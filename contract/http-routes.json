@@ -446,7 +446,7 @@
     {
      "name": "deduplicate",
      "serde": {
-      "default": true
+      "default": "default_deduplicate"
      },
      "shape": "bool"
     }
@@ -1428,7 +1428,7 @@
     {
      "name": "edge_total_count",
      "serde": {},
-     "shape": "int"
+     "shape": "opt(int)"
     },
     {
      "name": "edges_truncated",

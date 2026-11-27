@@ -86,6 +86,16 @@ TOMBSTONE_USER_REQUEST = 2
 class BrainHttpClient:
     """A synchronous HTTP client for the Brain edge."""
 
+    @classmethod
+    def from_url(cls, url: "BrainUrl") -> "BrainHttpClient":
+        return cls(**url.to_http_options())
+
+    @classmethod
+    def from_env(cls) -> "BrainHttpClient":
+        from ..url import BrainUrl
+
+        return cls.from_url(BrainUrl.from_env())
+
     def __init__(
         self,
         api_key: str,
@@ -1099,13 +1109,21 @@ class BrainHttpClient:
         session: Optional[int] = None,
         kind: Optional[int] = None,
         salience_hint: Optional[float] = None,
-        deduplicate: bool = False,
+        deduplicate: bool = True,
     ) -> EncodeResult:
         """Store a memory with a caller-supplied embedding.
 
         ``model_fingerprint`` (16 bytes as 32 hex characters) is required:
         vectors from different models are not comparable, so a recall that
         mixed them would rank nonsense confidently.
+
+        Retried under the policy, and safe to retry: Brain dedupes on
+        ``(space_id, session_id, BLAKE3(text))``, so a repeat after an
+        ambiguous failure returns the first attempt's ``memory_id`` with
+        ``was_deduplicated`` set rather than storing a second memory. Pass
+        ``deduplicate=False`` when the same text is a genuinely distinct
+        observation that must coexist, and two memories are the intended
+        outcome.
         """
         return EncodeResult.from_dict(
             self._request(
@@ -1502,9 +1520,9 @@ class BrainHttpClient:
         idempotent: bool = False,
         query: Optional[Mapping[str, Any]] = None,
     ) -> dict[str, Any]:
-        """Send the request, retrying idempotent verbs per the policy on ``503``
-        and transport/timeout failures with a jittered sleep. Non-idempotent
-        verbs run exactly once."""
+        """Send the request, retrying idempotent verbs per the policy on
+        ``503``, a hinted ``429`` and transport/timeout failures with a
+        jittered sleep. Non-idempotent verbs run exactly once."""
         attempt = 1
         while True:
             try:

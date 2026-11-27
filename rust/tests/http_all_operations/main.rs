@@ -422,7 +422,11 @@ async fn entity_and_statement_read_verbs() {
             })
             .await
             .expect("resolve");
-        assert_ne!(resolved.outcome, "");
+        assert!(
+            ["resolved", "created", "ambiguous", "not_found"].contains(&resolved.outcome.as_str()),
+            "unexpected resolve outcome {:?}",
+            resolved.outcome
+        );
     }
 
     let statements = client

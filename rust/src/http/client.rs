@@ -42,6 +42,36 @@ pub const DEFAULT_BASE_URL: &str = "http://127.0.0.1:8080";
 /// The default per-request timeout: a hung Brain must not hang the caller.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Configuration produced by consuming a [`crate::BrainUrl`]. The credential
+/// is private so callers can pass this seam to the client without a raw-key
+/// getter.
+pub struct BrainHttpClientConfig {
+    pub(crate) api_key: String,
+    pub(crate) base_url: String,
+    pub(crate) timeout: Duration,
+}
+
+impl BrainHttpClientConfig {
+    /// The endpoint requests are appended to, without the credential.
+    #[must_use]
+    pub fn base_url(&self) -> &str { &self.base_url }
+}
+
+/// Redacting `Debug`, written by hand rather than derived.
+///
+/// This struct holds a live credential. A derived `Debug` is one log line away
+/// from putting it in a file, and request logging is exactly the kind of thing
+/// added later by someone who has not read this file.
+impl core::fmt::Debug for BrainHttpClientConfig {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("BrainHttpClientConfig")
+            .field("api_key", &"<redacted>")
+            .field("base_url", &self.base_url)
+            .field("timeout", &self.timeout)
+            .finish()
+    }
+}
+
 /// Build the underlying `reqwest` client with a request timeout. Falls back to
 /// the default client if the builder rejects the config (never happens for a
 /// plain timeout, but we avoid a panic either way).
@@ -111,6 +141,25 @@ impl std::fmt::Debug for BrainHttpClient {
 }
 
 impl BrainHttpClient {
+    /// Build an HTTP client directly from a parsed connection URL.
+    pub fn from_url(url: crate::BrainUrl) -> Result<Self, crate::BrainError> {
+        Ok(Self::from_config(url.into_http_options()?))
+    }
+
+    /// Build an HTTP client directly from `BRAIN_URL`.
+    pub fn from_env() -> Result<Self, crate::BrainError> {
+        Self::from_url(crate::BrainUrl::from_env()?)
+    }
+
+    pub(crate) fn from_config(config: BrainHttpClientConfig) -> Self {
+        Self {
+            base: config.base_url.trim_end_matches('/').to_string(),
+            api_key: config.api_key,
+            http: build_http(config.timeout),
+            retry: HttpRetryPolicy::default(),
+        }
+    }
+
     /// Authenticate as `api_key` against `base_url`. Uses the
     /// [`DEFAULT_TIMEOUT`] request timeout and the default [`HttpRetryPolicy`].
     ///
@@ -228,25 +277,29 @@ impl BrainHttpClient {
         self
     }
 
-    /// Override the retry policy applied to idempotent verbs (`encode`,
-    /// `whoami`, `capabilities`). Pass [`HttpRetryPolicy::none`] to disable.
+    /// Override the retry policy applied to the 44 retried verbs; see
+    /// [`HttpRetryPolicy`] for which 13 are single-shot and stay single-shot
+    /// whatever the policy says. Pass [`HttpRetryPolicy::none`] to disable.
     #[must_use]
     pub fn with_retry_policy(mut self, policy: HttpRetryPolicy) -> Self {
         self.retry = policy;
         self
     }
 
-    /// Store a memory. Idempotent (stable server-side request id) — retried.
+    /// Store a memory. Retried: Brain dedupes on
+    /// `(space, session, BLAKE3(text))`, so a repeat after an ambiguous
+    /// failure returns the first attempt's `memory_id` with
+    /// `was_deduplicated` set rather than storing the text twice.
     pub async fn encode(&self, input: &EncodeInput) -> Result<EncodeResult, BrainHttpError> {
         self.send(reqwest::Method::POST, "/v1/memories", Some(input), true)
             .await
     }
 
-    /// Recall memories for a cue.
-    // A PURE READ IS RETRYABLE, whatever its method.
-    // `recall`, `plan`, `reason` and `traverse` are POSTs only because their filters need a body; none of them changes anything, so a transient 503/429 should be absorbed rather than raised at the caller.
-    // `validate_schema` already worked this way — it is a dry run — and the other four were left behind.
-    // What stays single-shot is what CREATES state: link, create_entity, resolve_entity (it can create), and the schema upload/replace.
+    /// Recall memories for a cue. Idempotent and retried: `recall`, `plan`,
+    /// `reason`, `traverse_relations`, `query_explain`, `query_trace` and
+    /// `validate_schema` are POSTs only because their filters need a body.
+    /// None of them changes anything, so a transient 503/429 is absorbed
+    /// rather than raised at the caller.
     pub async fn recall(&self, input: &RecallInput) -> Result<RecallResult, BrainHttpError> {
         self.send(reqwest::Method::POST, "/v1/recall", Some(input), true)
             .await
@@ -448,14 +501,14 @@ impl BrainHttpClient {
 
     // --- writes --------------------------------------------------------------
     //
-    // None of these is retried. A write that fails in flight may or may not
-    // have landed, and a second attempt would either duplicate it or race the
-    // first. `encode` above is the single exception, because the edge derives a
-    // stable request id for it and dedupes server-side.
+    // The writes that mint or move a row are single-shot: one that fails in
+    // flight may or may not have landed, and a second attempt would either
+    // duplicate it or race the first. `encode` is the exception, because Brain
+    // dedupes it on `(space, session, BLAKE3(text))`.
     //
-    // `validate_schema` is the other kind of exception: a write-shaped route
-    // that changes nothing — the edge parses the document and answers — so it
-    // is safe to repeat and is retried like a read.
+    // `validate_schema` is a write-shaped route that changes nothing — the edge
+    // parses the document and answers — so it is safe to repeat and is retried
+    // like a read.
     //
     // `replace_schema` is the destructive one. It drops every declared row in
     // the namespace before the new document lands, so it is never retried under
@@ -499,11 +552,9 @@ impl BrainHttpClient {
     // Entity writes. `create_entity` and `resolve_entity` both mint entities;
     // the difference is that `resolve_entity` first tries to match the name
     // against what is already there, and creates only when `allow_create` says
-    // it may. `traverse_relations` is a read in every sense except its verb —
-    // the walk it describes does not fit in a query string, which is why the
-    // edge takes a body for it — and it is left unretried all the same, so that
-    // "reads are retried, writes are not" stays a statement about the verb
-    // rather than one about intent.
+    // it may. Both are single-shot. `traverse_relations` takes a body only
+    // because the walk it describes does not fit in a query string; it changes
+    // nothing and is retried like any other read.
 
     /// Create an entity in the typed graph.
     pub async fn create_entity(
@@ -926,6 +977,12 @@ impl BrainHttpClient {
     /// `model_fingerprint` is required: vectors from different models are not
     /// comparable, so a recall that mixed them would rank nonsense
     /// confidently.
+    ///
+    /// Retried under the policy, and safe to retry: Brain dedupes on
+    /// `(space_id, session_id, BLAKE3(text))`, so a repeat after an ambiguous
+    /// failure returns the first attempt's `memory_id` with
+    /// `was_deduplicated` set rather than storing a second memory. Set
+    /// [`EncodeVectorInput::deduplicate`] to `false` to store every call.
     pub async fn encode_vector(
         &self,
         input: &EncodeVectorInput,

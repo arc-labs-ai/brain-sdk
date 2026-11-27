@@ -32,9 +32,53 @@ with BrainClient.connect("127.0.0.1", 9090, Auth.token(b"brain_...")) as client:
 
 `answer.answer_kind` is `"Single"`, `"Many"` or `"None"`. **`"None"` is an explicit "nothing I hold answers this"** — not an error, and not a nearest match returned out of politeness.
 
+## Connecting
+
+The URL is the configuration form for a Brain connection. There are two forms:
+
+```text
+brain://brain_REPLACE_WITH_YOUR_KEY@host:18080/acme  # Form A
+brain://brain_REPLACE_WITH_YOUR_KEY@host:18080       # Form B
+```
+
+Form A is a namespace-bound key. The `/acme` path is an assertion checked
+against the key, never a grant. Form B is a service principal: it names its
+target namespace and space with `act_as` on each request. A missing target is
+refused; it is never defaulted.
+
+Use `brain+https://` for the HTTP edge. The defaults are port `18080` for
+`brain://` and `443` for `brain+https://`; `brain+https://` with
+`sslmode=disable` defaults to port `80`. `sslmode=verify-full` is the default;
+the only accepted values are `verify-full`, `require`, and `disable`.
+`disable` is accepted only for `localhost`, `127.0.0.0/8`, or `::1`.
+
+Keep the URL in `BRAIN_URL`, rather than putting a credential on a command
+line where it lands in shell history and the process title. An explicit URL
+argument wins; `BRAIN_URL` is the fallback. The parser is already exposed for
+both cases:
+
+```python
+from brain_db_sdk import BrainUrl
+
+url = BrainUrl.parse("brain://brain_REPLACE_WITH_YOUR_KEY@host:18080/acme")
+from_env = BrainUrl.from_env()  # reads BRAIN_URL
+host, port, config = url.to_parts()
+# Pass host, port and config to BrainClient.connect_with(...).
+```
+
+A space never appears in a URL. A space is created by being written to, so a
+typo in a connection string would silently open an empty tenant instead of
+failing. Spaces are named per request. The URL path can assert only the
+namespace; it cannot grant access or select a space.
+
+The existing programmatic constructors still work and are the right choice for
+tests and embedded use. Use `BrainClient.connect` or `connect_with` when the
+application already has its host, port, and `Auth`/`ClientConfig`; use
+`BrainUrl` for configuration.
+
 ## What you can do
 
-75 verbs, each with a `_frames()` variant where the response streams.
+62 verbs; the 12 whose response streams also have a `_frames()` variant.
 
 | | Verbs |
 |---|---|
@@ -101,8 +145,8 @@ Same verb names, field names and error shape as the Rust and TypeScript SDKs; th
 ```python
 from brain_db_sdk import BrainHttpClient
 
-# base_url defaults to http://127.0.0.1:8080 — point it at your edge.
-brain = BrainHttpClient(api_key, base_url=base_url)
+# Reads BRAIN_URL and transfers its credential and HTTP endpoint.
+brain = BrainHttpClient.from_env()
 stored = brain.encode(text="the kettle whistled")
 answer = brain.recall(query="what whistled?", max_results=3)
 who = brain.whoami()  # namespace + space_id + permissions

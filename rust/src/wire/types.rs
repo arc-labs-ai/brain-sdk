@@ -31,18 +31,16 @@ use serde::{Deserialize, Serialize};
 
 /// Maximum byte length of a session `title` (`SESSION_CREATE`).
 ///
-/// **This cap is new.** The server previously enforced no session-title limit
-/// at all — a title was bounded only by the payload maximum — so a title over
-/// 256 bytes that an older server accepted is now refused with
-/// `InvalidArgument` rather than truncated. Measured in **bytes of UTF-8, not
-/// characters** — use `title.len()`, not `title.chars().count()`.
+/// A longer title is refused with `InvalidArgument`, never truncated; the
+/// refusal names `"title"` in `ErrorDetails` and carries both the cap and the
+/// actual length. Measured in **bytes of UTF-8, not characters** — use
+/// `title.len()`, not `title.chars().count()`.
 pub const SESSION_TITLE_MAX_BYTES: usize = 256;
 
 /// Maximum number of entries in a `session_filter`.
 ///
-/// Applies to `RECALL`, `SUBSCRIBE`, `QUERY` and `MATERIALIZE_PROCEDURAL`.
-/// **`QUERY` and `MATERIALIZE_PROCEDURAL` were previously unbounded**; over
-/// the cap is now `InvalidArgument` on all four. Split the filter and merge
+/// Applies to `RECALL`, `SUBSCRIBE`, `QUERY` and `MATERIALIZE_PROCEDURAL`;
+/// over the cap is `InvalidArgument` on all four. Split the filter and merge
 /// the results if a caller genuinely has more sessions than this.
 pub const SESSION_FILTER_MAX_ENTRIES: usize = 1024;
 
@@ -920,8 +918,6 @@ pub struct RecallRequest {
     /// error. Do not expect a validation failure here, and do not treat
     /// `results.len() < max_results` as an error: it is the normal answer
     /// both when the cap applied and when there simply were fewer matches.
-    /// A dedicated `TopKOutOfRange` code used to exist for this and has been
-    /// removed, because the refusal it named does not happen.
     pub max_results: u32,
     pub confidence_threshold: f32,
     /// Sessions to scope the recall to. `None` or empty = no restriction.
@@ -1937,10 +1933,32 @@ pub struct ReasonTrace {
     pub centroid: ReasonTraceCentroid,
 }
 
-/// The base observation's resolved candidate set, before any evidence walk.
+/// The base observation's resolved candidate set, before any evidence walk,
+/// together with the hits the stance pass found could not count towards
+/// either side of the aggregate.
+///
+/// `undetermined` and `unrelated` are what distinguish the two ways a REASON
+/// reaches confidence `0.0` with no evidence listed: the topic is covered but
+/// no agreement could be read, or the space holds nothing on the topic at all.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ReasonTraceBase {
     pub candidates: Vec<ReasonTraceCandidate>,
+    /// Base hits on the observation's topic whose agreement with it could not
+    /// be established, because one of the two texts asserts no state the
+    /// other can agree or disagree with. A caller may conclude that the topic
+    /// is covered here and nothing more — never agreement, and never that the
+    /// topic is unknown.
+    ///
+    /// Ids only: every one appears in `candidates`, which carries its text
+    /// and score. Empty for a `ByMemoryId` observation, whose resolved seed
+    /// IS the observation and so is never classified against it.
+    pub undetermined: Vec<WireMemoryId>,
+    /// Base hits that are not about the observation's topic. They bear on
+    /// nothing the observation claims, so a base set that is entirely
+    /// unrelated means the space holds no evidence on the topic either way.
+    ///
+    /// Shares `undetermined`'s id and `ByMemoryId` rules.
+    pub unrelated: Vec<WireMemoryId>,
 }
 
 /// One base-candidate hit surfaced in a REASON trace.
@@ -2165,24 +2183,19 @@ pub enum ErrorCodeWire {
     // Validation.
     /// A request field was rejected. The **only** validation code for
     /// field-level refusals: which field, and why, is carried in
-    /// [`ErrorResponse::details`] rather than in the code.
+    /// [`ErrorResponse::details`] rather than in the code, so branch on
+    /// `(InvalidArgument, details.field.as_deref())` and never on a code.
     ///
-    /// Nine narrower validation codes (`0x0041`–`0x004A`) used to exist and
-    /// were removed; the conditions they named now all arrive here with
-    /// [`ErrorDetails::field`] set. Branch on
-    /// `(InvalidArgument, details.field.as_deref())`, never on a code:
+    /// [`ErrorDetails::field`] is set when the refusal is an input over its
+    /// byte cap (also filling `expected` and `actual`) or a planner parameter
+    /// out of range (`field` only). Every other refusal arrives here with
+    /// `details` absent and the `message` as the only description — a wrong
+    /// vector dimension, a non-finite vector element, a vector outside the
+    /// unit-norm tolerance and a `model_fingerprint` mismatch among them.
+    /// [`crate::error::BrainError::invalid_field`] lists the field names.
     ///
-    /// | condition | `details.field` |
-    /// |---|---|
-    /// | `text` empty or over the size cap | `"text"` |
-    /// | a client tried to set a memory `kind` | `"kind"` |
-    /// | vector wrong dimension, non-finite, or wrong L2 norm | `"vector"` |
-    /// | `model_fingerprint` mismatch | `"model_fingerprint"` |
-    /// | plan or reason budget out of range | the budget field's name |
-    ///
-    /// Note that an over-cap RECALL `max_results` is **not** in that table:
-    /// the server clamps it instead of refusing, so it produces no error at
-    /// all. See [`RecallRequest::max_results`].
+    /// An over-cap RECALL `max_results` is not a refusal at all: the server
+    /// clamps it. See [`RecallRequest::max_results`].
     InvalidArgument = 0x0040,
     BadSessionId = 0x0044,
     PredicateNotInSchema = 0x004B,
@@ -2228,8 +2241,9 @@ pub enum ErrorCodeWire {
     Restarting = 0x0092,
     Maintenance = 0x0093,
     RetrieverDegraded = 0x0094,
-    /// The namespace's LLM credential could not be resolved right now —
-    /// broker unreachable, timed out, or transiently failing. **Retryable.**
+    /// The namespace's LLM credential could not be resolved right now: the
+    /// sealed credential store could not be read, or opening the sealed secret
+    /// failed transiently. **Retryable.**
     LlmCredentialUnavailable = 0x0095,
     // Operator intervention.
     /// The shard's write-ahead log latched into a terminal faulted state.
@@ -4310,10 +4324,7 @@ pub struct SchemaGetResponse {
     /// stored AST so the output is re-uploadable, falling back to the stored
     /// upload text when the AST cannot be rendered.
     ///
-    /// This is now the *only* carrier of the schema in this response. A
-    /// `source_blob` field used to sit beside it holding
-    /// `serde_json::to_vec(&Schema)` of the same parsed AST — the same schema
-    /// twice, in two formats. The server removed it; read `schema_document`.
+    /// The only carrier of the schema in this response.
     pub schema_document: String,
     pub uploaded_at_unix_nanos: u64,
     pub validator_version: u32,
@@ -4389,10 +4400,9 @@ pub struct SchemaValidateResponse {
 
 /// BYE (`0x001F`) — end the session cleanly.
 ///
-/// A goodbye is a CBOR map, **not** an empty payload. All three SDKs used to
-/// send zero bytes here, which the server cannot decode as a `ByeRequest`; it
-/// tolerates it today rather than rejecting, but the corpus `req_bye` vector
-/// pins the correct form.
+/// A goodbye is a CBOR map, **not** an empty payload: zero bytes does not
+/// decode as a `ByeRequest`. The server tolerates zero bytes rather than
+/// rejecting, and the corpus `req_bye` vector pins the correct form.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ByeRequest {
     /// Serialized unconditionally, as `null` when absent — the server declares
@@ -4727,8 +4737,12 @@ impl<'de> Deserialize<'de> for VerifyOutcome {
 /// of key material and must be treated as sensitive in logs and dashboards.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LlmCredentialView {
-    /// `"openai"` or `"anthropic"`.
+    /// The wire dialect: `"openai"` or `"anthropic"`.
+    pub kind: String,
+    /// The tenant's own label for this credential, shown back to them.
     pub provider: String,
+    /// The endpoint requests are sent to.
+    pub base_url: String,
     /// The model extraction and HyPE run on.
     pub model: String,
     /// The key's last four characters with a leading `…` (for example, `…4f2a`).
@@ -4748,8 +4762,18 @@ pub struct LlmCredentialView {
 /// arrival bound to the namespace and provider, and never returns it.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LlmCredentialPutRequest {
-    /// `"openai"` or `"anthropic"`.
+    /// The wire dialect this endpoint speaks: `"openai"` or `"anthropic"`.
+    /// It decides how the request is framed and how the key is presented,
+    /// and nothing else.
+    pub kind: String,
+    /// The tenant's own label for this credential, free text, shown back to
+    /// them.
     pub provider: String,
+    /// Everything a request path is appended to, e.g.
+    /// `https://acme-eu.openai.azure.example/openai/v1`. Required: there is
+    /// no default host, so a tenant names their own endpoint — their Azure
+    /// deployment, a VPC proxy, or a public endpoint.
+    pub base_url: String,
     /// Model this key should serve.
     pub model: String,
     /// The provider key. Sealed on arrival and never returned.
@@ -4768,7 +4792,9 @@ pub struct LlmCredentialPutRequest {
 impl core::fmt::Debug for LlmCredentialPutRequest {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("LlmCredentialPutRequest")
+            .field("kind", &self.kind)
             .field("provider", &self.provider)
+            .field("base_url", &self.base_url)
             .field("model", &self.model)
             .field("api_key", &"[redacted]")
             .finish_non_exhaustive()
@@ -4778,7 +4804,12 @@ impl core::fmt::Debug for LlmCredentialPutRequest {
 /// LLM_CREDENTIAL_PUT_RESP (`0x00F6`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LlmCredentialPutResponse {
+    /// The wire dialect used by the credential.
+    pub kind: String,
+    /// The tenant's own label for this credential.
     pub provider: String,
+    /// The endpoint requests are sent to.
+    pub base_url: String,
     pub model: String,
     /// The provider key's last four characters with a leading `…`; this is
     /// sensitive key material rather than an opaque identifier.

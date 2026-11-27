@@ -1,8 +1,9 @@
 """Feature: RECALL — read episodic memory (integration, real server).
 
 Gated on ``BRAIN_SDK_IT_DATA`` via the ``it`` fixture; skips offline. ENCODE is
-durable on ack but the semantic index becomes searchable a beat later, so these
-use ``recall_until`` to poll for read-your-writes visibility.
+durable on ack and already in the semantic index, but the lexical entry commits
+later and until it does RRF fusion can rank the new memory out of the result
+set, so these use ``recall_until`` to poll for read-your-writes visibility.
 """
 
 from __future__ import annotations

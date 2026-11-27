@@ -33,6 +33,59 @@ await client.close();
 
 `answer.answerKind` is `Single`, `Many` or `None`. **`None` is an explicit "nothing I hold answers this"** — not an error, and not a nearest match returned out of politeness.
 
+## Connecting
+
+The URL is the configuration form for a Brain connection. There are two forms:
+
+```text
+brain://brain_REPLACE_WITH_YOUR_KEY@host:18080/acme  # Form A
+brain://brain_REPLACE_WITH_YOUR_KEY@host:18080       # Form B
+```
+
+Form A is a namespace-bound key. The `/acme` path is an assertion checked
+against the key, never a grant. Form B is a service principal: it names its
+target namespace and space with `act_as` on each request. A missing target is
+refused; it is never defaulted.
+
+Use `brain+https://` for the HTTP edge. The defaults are port `18080` for
+`brain://` and `443` for `brain+https://`; `brain+https://` with
+`sslmode=disable` defaults to port `80`. `sslmode=verify-full` is the default;
+the only accepted values are `verify-full`, `require`, and `disable`.
+`disable` is accepted only for `localhost`, `127.0.0.0/8`, or `::1`.
+
+Keep the URL in `BRAIN_URL`, rather than putting a credential on a command
+line where it lands in shell history and the process title. An explicit URL
+argument wins; `BRAIN_URL` is the fallback. The parser is already exposed for
+both cases:
+
+```typescript
+import { brainUrlFromEnv, parseBrainUrl } from "@brain-db/sdk";
+
+const url = parseBrainUrl("brain://brain_REPLACE_WITH_YOUR_KEY@host:18080/acme");
+const fromEnv = brainUrlFromEnv(); // reads BRAIN_URL
+const { host, port, config } = url.toParts();
+const client = await BrainClient.connect(host, port, config);
+```
+
+For an HTTP URL, build the client with `brainHttpClientFromUrl(url)` (or
+`brainHttpClientFromEnv()` for `BRAIN_URL`). These live beside the parser
+rather than on `BrainHttpClient`, because the HTTP tier must stay loadable
+where `node:` is not:
+
+```ts
+const brain = brainHttpClientFromEnv();
+```
+
+A space never appears in a URL. A space is created by being written to, so a
+typo in a connection string would silently open an empty tenant instead of
+failing. Spaces are named per request. The URL path can assert only the
+namespace; it cannot grant access or select a space.
+
+The existing programmatic constructors still work and are the right choice for
+tests and embedded use. Use `BrainClient.connect` with a `ClientConfig` when
+the application already has its host, port, and credential; use the URL parser
+for configuration.
+
 ## What you can do
 
 Every verb that streams has a `*Frames()` sibling handing back raw frames instead of the drained projection.
@@ -113,8 +166,8 @@ When Brain sits behind an HTTP edge — the Arc cloud gateway, or a self-hosted 
 ```typescript
 import { BrainHttpClient } from "@brain-db/sdk/http";
 
-// baseUrl is your edge; http://127.0.0.1:8080 for a local brain-edge.
-const brain = new BrainHttpClient({ apiKey, baseUrl });
+// Reads BRAIN_URL, including its credential and edge endpoint.
+const brain = brainHttpClientFromEnv();
 const stored = await brain.encode({ text: "the kettle whistled" });
 const answer = await brain.recall({ query: "what whistled?", maxResults: 3 });
 const who = await brain.whoami(); // namespace + spaceId + permissions

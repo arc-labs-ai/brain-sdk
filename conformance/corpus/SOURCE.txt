@@ -1,6 +1,6 @@
 Corpus vendored from arc-labs-ai/brain-db
-commit: 2f718e0f+uncommitted (working tree; protocol src sha256 e0ab4470e4474316)
-date: 2026-11-16
+commit: 6ab60ad601bad1a7b2038430ec7d8f22c3e71132
+date: 2026-11-23
 
 req_entity_type_list / resp_entity_type_list added at this commit for the
 new ENTITY_TYPE_LIST opcode (0x0139 / 0x01B9, brain-db 4e8ed12a), copied
@@ -61,7 +61,25 @@ OperatorIntervention error category, which exists to tell a client to stop
 rather than retry a dead disk, so its encoding is worth pinning. Copied
 byte-for-byte from the server corpus; index.json re-vendored with them.
 
-Those four cases were copied from an uncommitted brain working tree rather
-than from a commit, so they describe a format no released server speaks yet.
-See ../SOURCE.txt for what that means and re-vendor from a real commit before
-release.
+req_llm_credential_put / resp_llm_credential_put and resp_llm_credential_get
+re-vendored for LlmCredentialPutRequest / LlmCredentialPutResponse /
+LlmCredentialView's kind and base_url: a credential names the wire dialect it
+speaks and the endpoint its requests are sent to, both always on the wire, so
+all three fixtures' bytes change. The fixtures carry kind=openai against a
+free-text provider label, so the corpus pins the dialect and the tenant's own
+name for the key as the separate fields they are. resp_reason_trace
+re-vendored for ReasonTraceBase's undetermined and unrelated, with both lists
+populated, so the corpus pins the two id sets that tell a covered topic with
+no readable agreement apart from a topic the space holds nothing on. Copied
+byte-for-byte from the server corpus; index.json re-vendored with them.
+
+Every case in this directory is byte-identical to the server corpus at the
+commit named above, so the whole corpus is reproducible with a plain copy
+from that checkout and no case here carries working-tree provenance any
+more.
+
+THAT COMMIT IS NOT ON brain's main. 6ab60ad6 sits on
+`fix/anthropic-structured-output` and is unpushed, so no released server
+speaks this format: the published 0.4.2 image does not. Re-vendor from the
+merge commit before this SDK is published. ../SOURCE.txt carries the
+protocol manifest's own provenance, which is one commit behind this corpus.

@@ -91,7 +91,7 @@ def stored(client: BrainHttpClient):
         client.forget(result.memory_id)
 
 
-# How long an HTTP-written memory may take to become searchable.
+# How long an HTTP-written memory may take to come back from RECALL.
 #
 # Measured, not guessed: six writes while the rest of this suite was running
 # against the same server took 1.9, 3.3, 4.0, 8.5, 11.2 and 22.5 seconds to
@@ -112,9 +112,11 @@ def _recall_until_found(
     """Poll RECALL until `memory_id` shows up, or give up.
 
     A Brain write has two halves. The synchronous half is durable the moment
-    POST /v1/memories returns; the asynchronous half — embedding, HyPE,
-    extraction — runs afterwards, and the semantic index only becomes
-    searchable when it does.
+    POST /v1/memories returns, and the memory is already in the semantic index:
+    the embedding and the HNSW insert both run before the ack. The asynchronous
+    half — HyPE, extraction, and the lexical index entry — runs afterwards, and
+    until the lexical entry commits RRF fusion can rank the new memory out of
+    the result set.
 
     Over the wire a caller can ask to wait for the second half
     (`WaitMode::Derived`). **Over HTTP they cannot**: the edge's `EncodeBody`
@@ -296,7 +298,7 @@ def test_resolve_entity_finds_an_existing_name(client: BrainHttpClient) -> None:
         pytest.skip("no entities in this namespace to resolve")
     name = page.entities[0].canonical_name
     resolved = client.resolve_entity(candidate_name=name)
-    assert resolved.outcome in {"resolved", "ambiguous", "created", "unresolved"}
+    assert resolved.outcome in {"resolved", "created", "ambiguous", "not_found"}
 
 
 # ── typed graph: writes ─────────────────────────────────────────────────────

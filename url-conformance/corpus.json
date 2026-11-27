@@ -1,0 +1,232 @@
+{
+  "version": 1,
+  "credential": "brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK",
+  "credential_redacted": "brain_AAAABBBB…",
+  "rules": {
+    "schemes": {
+      "brain": { "endpoint": "wire", "default_port": 18080 },
+      "brain+https": { "endpoint": "http", "default_port": 443, "default_port_when_sslmode_disable": 80 }
+    },
+    "scheme_case_insensitive": true,
+    "host_case_insensitive": true,
+    "credential_prefix": "brain_",
+    "credential_min_secret_chars": 20,
+    "credential_redaction_total_chars": 14,
+    "sslmode_default": "verify-full",
+    "sslmode_accepted": ["verify-full", "require", "disable"],
+    "sslmode_disable_allowed_hosts": ["localhost", "127.0.0.0/8", "::1"],
+    "params_accepted": ["sslmode", "connect_timeout_ms", "request_timeout_ms"],
+    "unknown_params_refused": true,
+    "duplicate_params_refused": true,
+    "display_canonicalization": "lowercase scheme and host; always render the resolved port and the resolved sslmode; render the namespace only when present; render a timeout only when set; render the credential redacted",
+    "debug_rendering": "Language-idiomatic and deliberately NOT pinned to one string: Rust Debug, Python repr and a JS toString have different conventions, and forcing one spelling would be churn rather than agreement. What IS required of every rendering, debug included, is that it must not contain secret_canary.",
+    "secret_canary": "CCCC"
+  },
+  "valid": [
+    {
+      "name": "wire_full",
+      "url": "brain://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@brain.acme.example:18080/acme?sslmode=verify-full",
+      "expect": {
+        "endpoint": "wire", "host": "brain.acme.example", "port": 18080,
+        "namespace": "acme", "sslmode": "verify-full",
+        "connect_timeout_ms": null, "request_timeout_ms": null,
+        "display": "brain://brain_AAAABBBB…@brain.acme.example:18080/acme?sslmode=verify-full"
+      }
+    },
+    {
+      "name": "wire_default_port",
+      "url": "brain://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@brain.acme.example/acme",
+      "expect": {
+        "endpoint": "wire", "host": "brain.acme.example", "port": 18080,
+        "namespace": "acme", "sslmode": "verify-full",
+        "connect_timeout_ms": null, "request_timeout_ms": null,
+        "display": "brain://brain_AAAABBBB…@brain.acme.example:18080/acme?sslmode=verify-full"
+      }
+    },
+    {
+      "name": "form_b_global_no_namespace",
+      "url": "brain://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@brain.acme.example:18080",
+      "expect": {
+        "endpoint": "wire", "host": "brain.acme.example", "port": 18080,
+        "namespace": null, "sslmode": "verify-full",
+        "connect_timeout_ms": null, "request_timeout_ms": null,
+        "display": "brain://brain_AAAABBBB…@brain.acme.example:18080?sslmode=verify-full"
+      }
+    },
+    {
+      "name": "form_b_trailing_slash_is_still_global",
+      "url": "brain://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@brain.acme.example:18080/",
+      "expect": {
+        "endpoint": "wire", "host": "brain.acme.example", "port": 18080,
+        "namespace": null, "sslmode": "verify-full",
+        "connect_timeout_ms": null, "request_timeout_ms": null,
+        "display": "brain://brain_AAAABBBB…@brain.acme.example:18080?sslmode=verify-full"
+      }
+    },
+    {
+      "name": "https_default_port",
+      "url": "brain+https://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@api.acme.example/acme",
+      "expect": {
+        "endpoint": "http", "host": "api.acme.example", "port": 443,
+        "namespace": "acme", "sslmode": "verify-full",
+        "connect_timeout_ms": null, "request_timeout_ms": null,
+        "display": "brain+https://brain_AAAABBBB…@api.acme.example:443/acme?sslmode=verify-full",
+        "http_options": { "base_url": "https://api.acme.example:443" }
+      }
+    },
+    {
+      "name": "https_disable_defaults_to_port_80_on_loopback",
+      "url": "brain+https://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@localhost/acme?sslmode=disable",
+      "expect": {
+        "endpoint": "http", "host": "localhost", "port": 80,
+        "namespace": "acme", "sslmode": "disable",
+        "connect_timeout_ms": null, "request_timeout_ms": null,
+        "display": "brain+https://brain_AAAABBBB…@localhost:80/acme?sslmode=disable",
+        "http_options": { "base_url": "http://localhost:80" }
+      }
+    },
+    {
+      "name": "loopback_ipv4_disable",
+      "url": "brain://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@127.0.0.1:18080/acme?sslmode=disable",
+      "expect": {
+        "endpoint": "wire", "host": "127.0.0.1", "port": 18080,
+        "namespace": "acme", "sslmode": "disable",
+        "connect_timeout_ms": null, "request_timeout_ms": null,
+        "display": "brain://brain_AAAABBBB…@127.0.0.1:18080/acme?sslmode=disable"
+      }
+    },
+    {
+      "name": "loopback_127_0_0_53_is_still_loopback",
+      "url": "brain://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@127.0.0.53:18080?sslmode=disable",
+      "expect": {
+        "endpoint": "wire", "host": "127.0.0.53", "port": 18080,
+        "namespace": null, "sslmode": "disable",
+        "connect_timeout_ms": null, "request_timeout_ms": null,
+        "display": "brain://brain_AAAABBBB…@127.0.0.53:18080?sslmode=disable"
+      }
+    },
+    {
+      "name": "loopback_localhost_disable_no_namespace",
+      "url": "brain://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@localhost:18080?sslmode=disable",
+      "expect": {
+        "endpoint": "wire", "host": "localhost", "port": 18080,
+        "namespace": null, "sslmode": "disable",
+        "connect_timeout_ms": null, "request_timeout_ms": null,
+        "display": "brain://brain_AAAABBBB…@localhost:18080?sslmode=disable"
+      }
+    },
+    {
+      "name": "ipv6_loopback_literal_disable",
+      "url": "brain://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@[::1]:18080/acme?sslmode=disable",
+      "expect": {
+        "endpoint": "wire", "host": "::1", "port": 18080,
+        "namespace": "acme", "sslmode": "disable",
+        "connect_timeout_ms": null, "request_timeout_ms": null,
+        "display": "brain://brain_AAAABBBB…@[::1]:18080/acme?sslmode=disable"
+      }
+    },
+    {
+      "name": "ipv6_remote_literal_verified",
+      "url": "brain://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@[2001:db8::1]:18080/acme",
+      "expect": {
+        "endpoint": "wire", "host": "2001:db8::1", "port": 18080,
+        "namespace": "acme", "sslmode": "verify-full",
+        "connect_timeout_ms": null, "request_timeout_ms": null,
+        "display": "brain://brain_AAAABBBB…@[2001:db8::1]:18080/acme?sslmode=verify-full"
+      }
+    },
+    {
+      "name": "ipv6_remote_literal_default_port",
+      "url": "brain://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@[2001:db8::1]/acme",
+      "expect": {
+        "endpoint": "wire", "host": "2001:db8::1", "port": 18080,
+        "namespace": "acme", "sslmode": "verify-full",
+        "connect_timeout_ms": null, "request_timeout_ms": null,
+        "display": "brain://brain_AAAABBBB…@[2001:db8::1]:18080/acme?sslmode=verify-full"
+      }
+    },
+    {
+      "name": "sslmode_require",
+      "url": "brain://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@brain.acme.example:18080/acme?sslmode=require",
+      "expect": {
+        "endpoint": "wire", "host": "brain.acme.example", "port": 18080,
+        "namespace": "acme", "sslmode": "require",
+        "connect_timeout_ms": null, "request_timeout_ms": null,
+        "display": "brain://brain_AAAABBBB…@brain.acme.example:18080/acme?sslmode=require"
+      }
+    },
+    {
+      "name": "both_timeouts",
+      "url": "brain://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@brain.acme.example:18080/acme?connect_timeout_ms=2500&request_timeout_ms=30000",
+      "expect": {
+        "endpoint": "wire", "host": "brain.acme.example", "port": 18080,
+        "namespace": "acme", "sslmode": "verify-full",
+        "connect_timeout_ms": 2500, "request_timeout_ms": 30000,
+        "display": "brain://brain_AAAABBBB…@brain.acme.example:18080/acme?sslmode=verify-full&connect_timeout_ms=2500&request_timeout_ms=30000"
+      }
+    },
+    {
+      "name": "namespace_hyphen_and_underscore",
+      "url": "brain://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@brain.acme.example:18080/acme-prod_eu",
+      "expect": {
+        "endpoint": "wire", "host": "brain.acme.example", "port": 18080,
+        "namespace": "acme-prod_eu", "sslmode": "verify-full",
+        "connect_timeout_ms": null, "request_timeout_ms": null,
+        "display": "brain://brain_AAAABBBB…@brain.acme.example:18080/acme-prod_eu?sslmode=verify-full"
+      }
+    },
+    {
+      "name": "namespace_single_char",
+      "url": "brain://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@brain.acme.example:18080/a",
+      "expect": {
+        "endpoint": "wire", "host": "brain.acme.example", "port": 18080,
+        "namespace": "a", "sslmode": "verify-full",
+        "connect_timeout_ms": null, "request_timeout_ms": null,
+        "display": "brain://brain_AAAABBBB…@brain.acme.example:18080/a?sslmode=verify-full"
+      }
+    },
+    {
+      "name": "scheme_and_host_case_are_normalized",
+      "url": "BRAIN://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@Brain.Acme.Example:18080/acme",
+      "expect": {
+        "endpoint": "wire", "host": "brain.acme.example", "port": 18080,
+        "namespace": "acme", "sslmode": "verify-full",
+        "connect_timeout_ms": null, "request_timeout_ms": null,
+        "display": "brain://brain_AAAABBBB…@brain.acme.example:18080/acme?sslmode=verify-full"
+      }
+    }
+  ],
+  "refuse": [
+    { "name": "scheme_postgres", "url": "postgresql://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@brain.acme.example/acme", "code": "unsupported_scheme", "message_must_contain": "brain" },
+    { "name": "scheme_plain_https", "url": "https://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@api.acme.example/acme", "code": "unsupported_scheme", "message_must_contain": "brain+https" },
+    { "name": "scheme_missing_entirely", "url": "brain.acme.example:18080/acme", "code": "unsupported_scheme", "message_must_contain": "scheme" },
+    { "name": "credential_missing", "url": "brain://brain.acme.example:18080/acme", "code": "missing_credential", "message_must_contain": "credential" },
+    { "name": "credential_wrong_prefix", "url": "brain://vendor_live_AAAABBBBCCCCDDDDEEEEFFFFGGGG@brain.acme.example/acme", "code": "credential_prefix", "message_must_contain": "brain_" },
+    { "name": "credential_two_slot_user_password", "url": "brain://svc:brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@brain.acme.example/acme", "code": "credential_two_slot", "message_must_contain": "no username" },
+    { "name": "credential_percent_encoded", "url": "brain://brain_AAAA%2FBBBBCCCCDDDDEEEEFFFFGGGGHHHH@brain.acme.example/acme", "code": "credential_encoding", "message_must_contain": "percent" },
+    { "name": "credential_too_short", "url": "brain://brain_short@brain.acme.example/acme", "code": "credential_too_short", "message_must_contain": "truncated" },
+    { "name": "credential_prefix_only", "url": "brain://brain_@brain.acme.example/acme", "code": "credential_too_short", "message_must_contain": "truncated" },
+    { "name": "space_in_path_second_segment", "url": "brain://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@brain.acme.example/acme/acme:u1", "code": "space_in_path", "message_must_contain": "per request" },
+    { "name": "space_shaped_single_segment_with_colon", "url": "brain://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@brain.acme.example/acme:u1", "code": "space_in_path", "message_must_contain": "per request" },
+    { "name": "space_query_parameter", "url": "brain://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@brain.acme.example/acme?space=acme:u1", "code": "space_param", "message_must_contain": "per request" },
+    { "name": "sslmode_prefer", "url": "brain://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@brain.acme.example/acme?sslmode=prefer", "code": "sslmode_unsupported", "message_must_contain": "verify-full" },
+    { "name": "sslmode_allow", "url": "brain://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@brain.acme.example/acme?sslmode=allow", "code": "sslmode_unsupported", "message_must_contain": "verify-full" },
+    { "name": "sslmode_verify_ca", "url": "brain://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@brain.acme.example/acme?sslmode=verify-ca", "code": "sslmode_unsupported", "message_must_contain": "verify-full" },
+    { "name": "sslmode_empty_value", "url": "brain://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@brain.acme.example/acme?sslmode=", "code": "sslmode_unsupported", "message_must_contain": "verify-full" },
+    { "name": "plaintext_against_remote_host", "url": "brain://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@brain.acme.example/acme?sslmode=disable", "code": "plaintext_remote_host", "message_must_contain": "loopback" },
+    { "name": "plaintext_against_remote_ipv6", "url": "brain://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@[2001:db8::1]/acme?sslmode=disable", "code": "plaintext_remote_host", "message_must_contain": "loopback" },
+    { "name": "port_zero", "url": "brain://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@brain.acme.example:0/acme", "code": "invalid_port", "message_must_contain": "port" },
+    { "name": "port_overflow", "url": "brain://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@brain.acme.example:70000/acme", "code": "invalid_port", "message_must_contain": "port" },
+    { "name": "port_non_numeric", "url": "brain://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@brain.acme.example:https/acme", "code": "invalid_port", "message_must_contain": "port" },
+    { "name": "host_empty", "url": "brain://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@/acme", "code": "missing_host", "message_must_contain": "host" },
+    { "name": "namespace_illegal_dot", "url": "brain://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@brain.acme.example/acme.prod", "code": "invalid_namespace", "message_must_contain": "namespace" },
+    { "name": "namespace_illegal_space_char", "url": "brain://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@brain.acme.example/acme%20prod", "code": "invalid_namespace", "message_must_contain": "namespace" },
+    { "name": "unknown_param", "url": "brain://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@brain.acme.example/acme?retryWrites=true", "code": "unknown_param", "message_must_contain": "retryWrites" },
+    { "name": "unknown_param_namespace_alias", "url": "brain://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@brain.acme.example?namespace=acme", "code": "unknown_param", "message_must_contain": "path" },
+    { "name": "duplicate_param", "url": "brain://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@brain.acme.example/acme?sslmode=require&sslmode=disable", "code": "duplicate_param", "message_must_contain": "sslmode" },
+    { "name": "fragment_present", "url": "brain://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@brain.acme.example/acme#frag", "code": "fragment_present", "message_must_contain": "fragment" },
+    { "name": "timeout_non_numeric", "url": "brain://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@brain.acme.example/acme?connect_timeout_ms=abc", "code": "invalid_timeout", "message_must_contain": "connect_timeout_ms" },
+    { "name": "timeout_zero", "url": "brain://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@brain.acme.example/acme?request_timeout_ms=0", "code": "invalid_timeout", "message_must_contain": "request_timeout_ms" },
+    { "name": "empty_string", "url": "", "code": "unsupported_scheme", "message_must_contain": "scheme" }
+  ]
+}

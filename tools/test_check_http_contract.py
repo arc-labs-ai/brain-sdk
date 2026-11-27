@@ -110,17 +110,6 @@ CONTRACT = {
             "request_body": "SupersedeThingBody",
             "response": "ThingDto",
         },
-        # Brain's own credential reaches this one, not a tenant's — excluded,
-        # and no SDK implements it.
-        {
-            "handler": "llm_proxy::messages",
-            "method": "POST",
-            "path": "/llm/ns/{namespace}/messages",
-            "plane": "broker",
-            "query": None,
-            "request_body": None,
-            "response": None,
-        },
     ],
     "unparsed": [],
 }
@@ -513,9 +502,8 @@ class FixtureCase(unittest.TestCase):
 
 
 class TestRoutesStillChecked(FixtureCase):
-    def test_route_coverage_survives_and_excludes_the_broker_plane(self):
+    def test_every_manifest_route_is_checked_against_every_sdk(self):
         self.assertIn("exposes 4 tenant method+path combos", self.out)
-        self.assertIn("(1 broker routes excluded)", self.out)
         for lang in ("rust", "python", "typescript"):
             self.assertRegex(self.out, rf"{lang}\s+4/4 routes\s+\[ok\]")
 

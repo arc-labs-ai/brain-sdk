@@ -21,7 +21,9 @@ from brain_db_sdk.wire.types import (
 )
 
 FAKE_KEY = "sk-fake-DO-NOT-USE"
-PROVIDER = "openai"
+KIND = "openai"
+PROVIDER = "acme-public"
+BASE_URL = "https://api.openai.com/v1"
 MODEL = "gpt-4o-mini"
 
 
@@ -45,10 +47,12 @@ def test_sync_llm_credential_round_trip(byok_it) -> None:
         assert absent.credential is None
 
         put = client.put_llm_credential(
-            LlmCredentialPutRequest(PROVIDER, MODEL, FAKE_KEY, new_id())
+            LlmCredentialPutRequest(KIND, PROVIDER, BASE_URL, MODEL, FAKE_KEY, new_id())
         )
         _assert_response_does_not_contain_key(put)
+        assert put.kind == KIND
         assert put.provider == PROVIDER
+        assert put.base_url == BASE_URL
         assert put.model == MODEL
         assert put.fingerprint == f"…{FAKE_KEY[-4:]}"
         assert put.fingerprint != FAKE_KEY
@@ -57,7 +61,9 @@ def test_sync_llm_credential_round_trip(byok_it) -> None:
         installed = client.get_llm_credential(LlmCredentialGetRequest())
         _assert_response_does_not_contain_key(installed)
         assert installed.credential is not None
+        assert installed.credential.kind == KIND
         assert installed.credential.provider == PROVIDER
+        assert installed.credential.base_url == BASE_URL
         assert installed.credential.model == MODEL
         assert installed.credential.fingerprint == put.fingerprint
         assert installed.credential.fingerprint == f"…{FAKE_KEY[-4:]}"
@@ -94,10 +100,12 @@ async def test_async_llm_credential_round_trip(byok_it) -> None:
         assert absent.credential is None
 
         put = await client.put_llm_credential(
-            LlmCredentialPutRequest(PROVIDER, MODEL, FAKE_KEY, new_id())
+            LlmCredentialPutRequest(KIND, PROVIDER, BASE_URL, MODEL, FAKE_KEY, new_id())
         )
         _assert_response_does_not_contain_key(put)
+        assert put.kind == KIND
         assert put.provider == PROVIDER
+        assert put.base_url == BASE_URL
         assert put.model == MODEL
         assert put.fingerprint == f"…{FAKE_KEY[-4:]}"
         assert put.fingerprint != FAKE_KEY
@@ -106,7 +114,9 @@ async def test_async_llm_credential_round_trip(byok_it) -> None:
         installed = await client.get_llm_credential(LlmCredentialGetRequest())
         _assert_response_does_not_contain_key(installed)
         assert installed.credential is not None
+        assert installed.credential.kind == KIND
         assert installed.credential.provider == PROVIDER
+        assert installed.credential.base_url == BASE_URL
         assert installed.credential.model == MODEL
         assert installed.credential.fingerprint == put.fingerprint
         assert installed.credential.fingerprint == f"…{FAKE_KEY[-4:]}"

@@ -214,7 +214,7 @@ describe.skipIf(!configured)("every HTTP operation, live", () => {
       }
 
       const resolved = await c.resolveEntity({ candidateName: page.entities[0]!.canonicalName });
-      expect(["resolved", "ambiguous", "created", "unresolved"]).toContain(resolved.outcome);
+      expect(["resolved", "created", "ambiguous", "not_found"]).toContain(resolved.outcome);
     }
 
     const statements = await c.listStatements({ limit: 5 });

@@ -58,7 +58,9 @@ fn unrelated_errors_do_not_match_credential_predicates() {
 fn wire_put_request_debug_redacts_the_provider_key() {
     let key = "sk-live-DO-NOT-LOG";
     let request = LlmCredentialPutRequest {
-        provider: "openai".into(),
+        kind: "openai".into(),
+        provider: "acme-public".into(),
+        base_url: "https://api.openai.com/v1".into(),
         model: "gpt-4o".into(),
         api_key: key.into(),
         request_id: [0; 16],

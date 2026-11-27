@@ -694,14 +694,13 @@ def check_fields(manifest: dict, root: Path, expected: set) -> tuple[Report, boo
 
     rep = Report()
     for route in manifest["routes"]:
-        if route.get("plane") == "broker":
-            continue
         compare_route(rep, route, dtos, sdks)
 
     # Say how much of the manifest never came under the comparison at all, so
     # the number of findings is read against the size of the blind spot rather
-    # than against 123 DTOs. A nested DTO is only reached when it is also some
-    # route's top-level shape; the rest are described in the module docstring.
+    # than against the manifest's DTO count. A nested DTO is only reached when
+    # it is also some route's top-level shape; the rest are described in the
+    # module docstring.
     top_level = {
         route[part]
         for route in manifest["routes"]
@@ -778,25 +777,10 @@ def main(argv: list[str]) -> int:
             print(f"  ! {u}")
         return 1
 
-    # The broker plane is excluded: Brain calls those routes with a
-    # deployment-wide token, not a tenant credential, so they are not the
-    # SDK's to implement. Without this they report missing from all three
-    # clients forever — and `ROUTE_CALL` only matches `/v1/` paths anyway, so
-    # the alarm could not be silenced even by implementing them.
-    #
-    # Read from the manifest's own `plane` rather than from a path prefix
-    # here, so the line moves when brain-edge's routers move.
-    broker = sorted(
-        (r["method"], r["path"]) for r in manifest["routes"] if r.get("plane") == "broker"
-    )
-    expected = {
-        (r["method"], normalize(r["path"]))
-        for r in manifest["routes"]
-        if r.get("plane") != "broker"
-    }
+    # Every route in the manifest is a tenant route the SDKs must implement.
+    expected = {(r["method"], normalize(r["path"])) for r in manifest["routes"]}
     print(f"brain-edge exposes {len(expected)} tenant method+path combos "
-          f"across {len({p for _, p in expected})} paths "
-          f"({len(broker)} broker routes excluded)\n")
+          f"across {len({p for _, p in expected})} paths\n")
 
     failed = False
     for lang, rel in CLIENTS.items():

@@ -100,9 +100,10 @@ async def _recall_until(
 ) -> list[str]:
     """Poll RECALL until `want` appears, or give up.
 
-    ENCODE is durable the instant it acks, but the semantic index becomes
-    *searchable* a beat later. Without the poll a read-your-writes assertion is
-    a race dressed up as a test.
+    ENCODE is durable the instant it acks and the memory is already in the
+    semantic index, but the lexical entry commits later; until it does, RRF
+    fusion can rank the new memory out of the result set. Without the poll a
+    read-your-writes assertion is a race dressed up as a test.
     """
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout

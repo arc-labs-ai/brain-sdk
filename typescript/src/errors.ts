@@ -20,6 +20,17 @@ export class BrainError extends Error {
   }
 }
 
+/** A connection URL was rejected before any network operation was attempted. */
+export class BrainUrlError extends BrainError {
+  constructor(
+    public readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = "BrainUrlError";
+  }
+}
+
 /**
  * The peer broke the protocol sequence — e.g. an unexpected opcode where the
  * handshake expects WELCOME, or a response on an unknown stream.
@@ -148,8 +159,8 @@ export function isLlmCredentialMissing(err: unknown): boolean {
 
 /**
  * Whether the failure is a transient BYOK credential-resolution failure
- * (`LlmCredentialUnavailable`, `0x0095`): the credential broker was
- * unreachable or timed out.
+ * (`LlmCredentialUnavailable`, `0x0095`): the sealed credential store could
+ * not be read, or opening the sealed secret failed transiently.
  *
  * **Retryable**, unlike {@link isLlmCredentialMissing}. Treating the two the
  * same would either hammer an endpoint that can never succeed, or permanently
@@ -182,22 +193,29 @@ export function isShardStorageFaulted(err: unknown): boolean {
 
 /**
  * For a validation refusal, the name of the request field the server rejected
- * — `"text"`, `"vector"`, and so on — or `null` when this is not an
+ * — `"text"`, `"title"`, and so on — or `null` when this is not an
  * `InvalidArgument` or the server named no field.
  *
- * `InvalidArgument` (`0x0040`) is now the *only* code for a field-level
- * refusal. Nine narrower codes used to carry that information in the code
- * itself and were removed; the conditions they named now arrive as
- * `InvalidArgument` with `ErrorDetails.field`: `"text"` for an empty or
- * oversize text, `"kind"` for a client-supplied memory kind,
- * `"vector"` for a wrong dimension, non-finite value or wrong L2 norm,
- * `"model_fingerprint"` for a mismatch, and the budget's own field name for
- * an out-of-range plan or reason budget.
+ * `InvalidArgument` (`0x0040`) is the only code for a field-level refusal, so
+ * branch on the `(code, field)` pair rather than on a dedicated code. Two
+ * kinds of refusal name a field in `ErrorDetails`:
  *
- * So code that read `if (err.code === WireErrorCode.TextTooLarge)` becomes
- * `if (invalidField(err) === "text")`. Treat the set of field names as open:
- * match the ones you handle and fall back to the message for the rest, rather
- * than assuming that list is exhaustive forever.
+ * - a client-supplied input over its byte cap — the input's own name
+ *   (`"title"`, `"alias"`, `"reason"`, `"query text"`, `"predicate qname"`,
+ *   `"relation_type qname"`, `"schema_document"`, …), with `expected` and
+ *   `actual` also set as human strings (`"at most 256 bytes"` / `"300 bytes"`);
+ * - a planner parameter out of range — `"text"`, `"kind"`, `"salience_hint"`,
+ *   `"edges"`, `"edges[].weight"`, `"request_id"`, `"depth"`,
+ *   `"confidence_threshold"`, `"max_inferences"`, `"k"`, `"budget.max_steps"`,
+ *   `"budget.max_branches_explored"` — with `expected` and `actual` null.
+ *
+ * Every other refusal carries no `details` at all, so this returns `null` and
+ * the message is the only description of what was wrong. A wrong vector
+ * dimension, a non-finite vector element, a vector outside the unit-norm
+ * tolerance and a `model_fingerprint` mismatch all arrive that way.
+ *
+ * Treat the set of field names as open: match the ones you handle and fall
+ * back to the message for the rest.
  */
 export function invalidField(err: unknown): string | null {
   if (!(err instanceof ServerError)) return null;

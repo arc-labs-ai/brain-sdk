@@ -188,8 +188,9 @@ class ErrorCode:
     # The write's namespace has no usable LLM provider credential. Terminal:
     # retrying cannot create a key, the tenant must register one.
     LLM_CREDENTIAL_MISSING = 0x0066
-    # The namespace's credential could not be resolved right now (broker
-    # unreachable or timing out). Retryable.
+    # The namespace's credential could not be resolved right now: the sealed
+    # credential store could not be read, or opening the sealed secret failed
+    # transiently. Retryable.
     LLM_CREDENTIAL_UNAVAILABLE = 0x0095
 
     # The shard's write-ahead log latched into a terminal faulted state
@@ -202,14 +203,15 @@ class ErrorCode:
     UNRECOVERABLE_INTERNAL = 0x00A1
 
     # Validation. The ONLY code for a field-level refusal: which field, and
-    # why, is carried in ``ErrorDetails.field`` rather than in the code. Nine
-    # narrower validation codes (0x0041-0x004A) were removed; the conditions
-    # they named now all arrive here with ``details.field`` set -- "text" for
-    # an empty or oversize text, "kind" for a client-supplied memory kind,
-    # "vector" for a wrong dimension / non-finite / wrong L2 norm,
-    # "model_fingerprint" for a mismatch, and the budget's own field name for
-    # an out-of-range plan or reason budget. Branch on
-    # ``(INVALID_ARGUMENT, details.field)``, never on a dedicated code.
+    # why, is carried in ``ErrorDetails.field`` rather than in the code, so
+    # branch on ``(INVALID_ARGUMENT, details.field)`` and never on a dedicated
+    # code. ``details.field`` is set when the refusal is an input over its
+    # byte cap (which also fills ``expected`` and ``actual``) or a planner
+    # parameter out of range (``field`` only). Every other refusal arrives
+    # here with ``details`` absent and the message as the only description --
+    # a wrong vector dimension, a non-finite vector element, a vector outside
+    # the unit-norm tolerance and a ``model_fingerprint`` mismatch among
+    # them. ``brain_db_sdk.errors.invalid_field`` lists the field names.
     INVALID_ARGUMENT = 0x0040
 
 
@@ -531,10 +533,9 @@ class AuthOkPayload:
 class ByeRequest:
     """BYE (``0x001F``) — end the session cleanly.
 
-    A goodbye is a CBOR map, **not** an empty payload. All three SDKs used to
-    send zero bytes here, which the server cannot decode as a ByeRequest; it
-    tolerates it today rather than rejecting, but the corpus ``req_bye`` vector
-    pins the correct form.
+    A goodbye is a CBOR map, **not** an empty payload: zero bytes does not
+    decode as a ``ByeRequest``. The server tolerates zero bytes rather than
+    rejecting, and the corpus ``req_bye`` vector pins the correct form.
 
     ``reason`` is written unconditionally, as ``null`` when absent, mirroring
     the server's attribute-free ``Option<String>``. The server accepts an
@@ -4124,16 +4125,46 @@ class ReasonTraceCandidate:
 
 @dataclass
 class ReasonTraceBase:
-    """The base observation's resolved candidate set, before any evidence walk — the full HNSW hit set, not just the subset that seeded the walk."""
+    """The base observation's resolved candidate set, before any evidence walk
+    — the full HNSW hit set, not just the subset that seeded the walk —
+    together with the hits the stance pass found could not count towards
+    either side of the aggregate.
+
+    ``undetermined`` and ``unrelated`` are what distinguish the two ways a
+    REASON reaches confidence ``0.0`` with no evidence listed: the topic is
+    covered but no agreement could be read, or the space holds nothing on the
+    topic at all.
+    """
 
     candidates: list[ReasonTraceCandidate]
+    #: Base hits on the observation's topic whose agreement with it could not
+    #: be established, because one of the two texts asserts no state the other
+    #: can agree or disagree with. A caller may conclude that the topic is
+    #: covered here and nothing more — never agreement, and never that the
+    #: topic is unknown. Ids only: every one appears in ``candidates``, which
+    #: carries its text and score. Empty for a ByMemoryId observation, whose
+    #: resolved seed IS the observation and so is never classified against it.
+    undetermined: list[int]  # list of u128
+    #: Base hits that are not about the observation's topic. They bear on
+    #: nothing the observation claims, so a base set that is entirely
+    #: unrelated means the space holds no evidence on the topic either way.
+    #: Shares ``undetermined``'s id and ByMemoryId rules.
+    unrelated: list[int]  # list of u128
 
     def to_map(self) -> dict[str, Any]:
-        return {"candidates": [c.to_map() for c in self.candidates]}
+        return {
+            "candidates": [c.to_map() for c in self.candidates],
+            "undetermined": list(self.undetermined),
+            "unrelated": list(self.unrelated),
+        }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> ReasonTraceBase:
-        return cls([ReasonTraceCandidate.from_map(c) for c in m["candidates"]])
+        return cls(
+            [ReasonTraceCandidate.from_map(c) for c in m["candidates"]],
+            list(m["undetermined"]),
+            list(m["unrelated"]),
+        )
 
 
 @dataclass
@@ -7625,7 +7656,12 @@ class LlmCredentialView:
     key material, not an opaque identifier, and must be treated as sensitive.
     """
 
+    #: The wire dialect: "openai" or "anthropic".
+    kind: str
+    #: The tenant's own label for this credential, shown back to them.
     provider: str
+    #: The endpoint requests are sent to.
+    base_url: str
     model: str
     fingerprint: str
     created_at_unix_nanos: int
@@ -7635,7 +7671,9 @@ class LlmCredentialView:
 
     def to_map(self) -> dict[str, Any]:
         return {
+            "kind": self.kind,
             "provider": self.provider,
+            "base_url": self.base_url,
             "model": self.model,
             "fingerprint": self.fingerprint,
             "created_at_unix_nanos": self.created_at_unix_nanos,
@@ -7645,7 +7683,9 @@ class LlmCredentialView:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> LlmCredentialView:
         return cls(
+            m["kind"],
             m["provider"],
+            m["base_url"],
             m["model"],
             m["fingerprint"],
             m["created_at_unix_nanos"],
@@ -7677,7 +7717,18 @@ class LlmCredentialPutRequest:
     it on arrival bound to the namespace and provider, and never returns it.
     """
 
-    provider: str  # "openai" | "anthropic"
+    #: The wire dialect this endpoint speaks: "openai" or "anthropic". It
+    #: decides how the request is framed and how the key is presented, and
+    #: nothing else.
+    kind: str
+    #: The tenant's own label for this credential, free text, shown back to
+    #: them.
+    provider: str
+    #: Everything a request path is appended to, e.g.
+    #: "https://acme-eu.openai.azure.example/openai/v1". Required: there is no
+    #: default host, so a tenant names their own endpoint — their Azure
+    #: deployment, a VPC proxy, or a public endpoint.
+    base_url: str
     model: str
     api_key: str
     request_id: bytes  # 16-byte byte string
@@ -7686,13 +7737,16 @@ class LlmCredentialPutRequest:
     def __repr__(self) -> str:
         # Hand-written so a logged request cannot carry a live provider key.
         return (
-            f"LlmCredentialPutRequest(provider={self.provider!r}, "
+            f"LlmCredentialPutRequest(kind={self.kind!r}, "
+            f"provider={self.provider!r}, base_url={self.base_url!r}, "
             f"model={self.model!r}, api_key='[redacted]')"
         )
 
     def to_map(self) -> dict[str, Any]:
         m: dict[str, Any] = {
+            "kind": self.kind,
             "provider": self.provider,
+            "base_url": self.base_url,
             "model": self.model,
             "api_key": self.api_key,
             "request_id": self.request_id,
@@ -7705,7 +7759,9 @@ class LlmCredentialPutRequest:
     def from_map(cls, m: dict[str, Any]) -> LlmCredentialPutRequest:
         act_as = m.get("act_as")
         return cls(
+            m["kind"],
             m["provider"],
+            m["base_url"],
             m["model"],
             m["api_key"],
             m["request_id"],
@@ -7718,7 +7774,12 @@ class LlmCredentialPutResponse:
     """LLM_CREDENTIAL_PUT_RESP (``0x00F6``). ``replaced`` distinguishes a first
     registration from a rotation."""
 
+    #: The wire dialect used by the credential.
+    kind: str
+    #: The tenant's own label for this credential.
     provider: str
+    #: The endpoint requests are sent to.
+    base_url: str
     model: str
     fingerprint: str
     created_at_unix_nanos: int
@@ -7726,7 +7787,9 @@ class LlmCredentialPutResponse:
 
     def to_map(self) -> dict[str, Any]:
         return {
+            "kind": self.kind,
             "provider": self.provider,
+            "base_url": self.base_url,
             "model": self.model,
             "fingerprint": self.fingerprint,
             "created_at_unix_nanos": self.created_at_unix_nanos,
@@ -7736,7 +7799,9 @@ class LlmCredentialPutResponse:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> LlmCredentialPutResponse:
         return cls(
+            m["kind"],
             m["provider"],
+            m["base_url"],
             m["model"],
             m["fingerprint"],
             m["created_at_unix_nanos"],

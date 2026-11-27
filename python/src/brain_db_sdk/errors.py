@@ -32,6 +32,14 @@ class BrainError(Exception):
     """Base class for every client-side failure."""
 
 
+class ConnectionUrlError(BrainError):
+    """A Brain connection URL failed client-side validation."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
 class ProtocolError(BrainError):
     """The peer broke the protocol sequence — e.g. an unexpected opcode
     where the handshake expects WELCOME, or a response on an unknown
@@ -124,12 +132,13 @@ class ShardStorageFaulted(ServerError):
 
 class LlmCredentialUnavailable(ServerError):
     """The namespace's LLM credential could not be resolved right now — the
-    credential broker is unreachable, timed out, or returned a transient error
-    (wire code ``0x0095``).
+    sealed credential store could not be read, or opening the sealed secret
+    failed transiently (wire code ``0x0095``).
 
     **Retryable**, and deliberately distinct from :class:`LlmCredentialMissing`:
-    collapsing the two would make a broker blip look like a permanently
-    unconfigured tenant and fail writes that should have succeeded on retry.
+    collapsing the two would make a transient store read look like a
+    permanently unconfigured tenant and fail writes that should have succeeded
+    on retry.
     """
 
 
@@ -145,28 +154,33 @@ _CODE_TO_ERROR: dict[int, type[ServerError]] = {
 
 def invalid_field(exc: BaseException) -> str | None:
     """For a validation refusal, the name of the request field the server
-    rejected -- ``"text"``, ``"vector"``, and so on -- or ``None`` when this is
+    rejected -- ``"text"``, ``"title"``, and so on -- or ``None`` when this is
     not an ``InvalidArgument`` or the server named no field.
 
-    ``InvalidArgument`` (``0x0040``) is now the *only* code for a field-level
-    refusal. Nine narrower codes used to carry that information in the code
-    itself and were removed; the conditions they named now arrive as
-    ``InvalidArgument`` with the field in ``ErrorDetails.field``:
+    ``InvalidArgument`` (``0x0040``) is the only code for a field-level
+    refusal, so branch on the ``(code, field)`` pair rather than on a
+    dedicated code. Two kinds of refusal name a field in ``ErrorDetails``:
 
-    ==========================================================  ===================
-    condition                                                   field
-    ==========================================================  ===================
-    ``text`` empty or over the size cap                         ``"text"``
-    a client tried to set a memory ``kind``                     ``"kind"``
-    vector wrong dimension, non-finite, or wrong L2 norm        ``"vector"``
-    ``model_fingerprint`` mismatch                              ``"model_fingerprint"``
-    plan or reason budget out of range                          that budget's name
-    ==========================================================  ===================
+    * a client-supplied input over its byte cap -- the input's own name
+      (``"title"``, ``"alias"``, ``"reason"``, ``"query text"``,
+      ``"predicate qname"``, ``"relation_type qname"``, ``"schema_document"``,
+      ...), with ``expected`` and ``actual`` also set as human strings
+      (``"at most 256 bytes"`` / ``"300 bytes"``);
+    * a planner parameter out of range -- ``"text"``, ``"kind"``,
+      ``"salience_hint"``, ``"edges"``, ``"edges[].weight"``,
+      ``"request_id"``, ``"depth"``, ``"confidence_threshold"``,
+      ``"max_inferences"``, ``"k"``, ``"budget.max_steps"``,
+      ``"budget.max_branches_explored"`` -- with ``expected`` and ``actual``
+      ``None``.
 
-    So code that read ``if exc.code == TEXT_TOO_LARGE`` becomes
-    ``if invalid_field(exc) == "text"``. Treat the set of field names as open:
-    match the ones you handle and fall back to ``exc.message`` for the rest,
-    rather than assuming the table above is exhaustive forever.
+    Every other refusal carries no ``details`` at all, so this returns
+    ``None`` and ``exc.message`` is the only description of what was wrong. A
+    wrong vector dimension, a non-finite vector element, a vector outside the
+    unit-norm tolerance and a ``model_fingerprint`` mismatch all arrive that
+    way.
+
+    Treat the set of field names as open: match the ones you handle and fall
+    back to ``exc.message`` for the rest.
     """
     if not isinstance(exc, ServerError):
         return None
@@ -194,6 +208,7 @@ __all__ = [
     "BrainError",
     "BrainTimeout",
     "ConnectionClosed",
+    "ConnectionUrlError",
     "LlmCredentialMissing",
     "LlmCredentialUnavailable",
     "ProtocolError",

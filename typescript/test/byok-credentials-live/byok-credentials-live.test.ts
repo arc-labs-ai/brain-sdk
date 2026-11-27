@@ -7,6 +7,10 @@ import { connectFresh, itLoopbackEnabled, itTarget } from "../common/harness.js"
 
 const T = itTarget();
 const FAKE_KEY = "sk-fake-DO-NOT-USE";
+const KIND = "openai";
+const PROVIDER = "acme-public";
+const BASE_URL = "https://api.openai.com/v1";
+const MODEL = "gpt-4o-mini";
 
 function assertRedacted(response: unknown): void {
   const serialized = JSON.stringify(response, (_key, value) =>
@@ -32,15 +36,19 @@ describe.skipIf(T === null || !itLoopbackEnabled())(
         expect(absent.credential).toBeNull();
 
         const put = await client.putLlmCredential({
-          provider: "openai",
-          model: "gpt-4o-mini",
+          kind: KIND,
+          provider: PROVIDER,
+          baseUrl: BASE_URL,
+          model: MODEL,
           apiKey: FAKE_KEY,
           requestId: newId(),
           actAs: null,
         });
         assertRedacted(put);
-        expect(put.provider).toBe("openai");
-        expect(put.model).toBe("gpt-4o-mini");
+        expect(put.kind).toBe(KIND);
+        expect(put.provider).toBe(PROVIDER);
+        expect(put.baseUrl).toBe(BASE_URL);
+        expect(put.model).toBe(MODEL);
         expect(put.fingerprint).toBe(`…${FAKE_KEY.slice(-4)}`);
         expect(put.fingerprint).not.toBe(FAKE_KEY);
         expect(put.fingerprint.length).toBeLessThan(FAKE_KEY.length);
@@ -49,8 +57,10 @@ describe.skipIf(T === null || !itLoopbackEnabled())(
         assertRedacted(installed);
         expect(installed.credential).not.toBeNull();
         expect(installed.credential).toMatchObject({
-          provider: "openai",
-          model: "gpt-4o-mini",
+          kind: KIND,
+          provider: PROVIDER,
+          baseUrl: BASE_URL,
+          model: MODEL,
           fingerprint: put.fingerprint,
         });
         expect(installed.credential?.fingerprint).toBe(`…${FAKE_KEY.slice(-4)}`);

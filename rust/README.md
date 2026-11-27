@@ -32,6 +32,50 @@ client.close().await?;
 
 `answer_kind` is `Single`, `Many`, or `None`. **`None` is an explicit "nothing I hold answers this"** — not an error, and not a nearest match returned out of politeness.
 
+## Connecting
+
+The URL is the configuration form for a Brain connection. There are two forms:
+
+```text
+brain://brain_REPLACE_WITH_YOUR_KEY@host:18080/acme  # Form A
+brain://brain_REPLACE_WITH_YOUR_KEY@host:18080       # Form B
+```
+
+Form A is a namespace-bound key. The `/acme` path is an assertion checked
+against the key, never a grant. Form B is a service principal: it names its
+target namespace and space with `act_as` on each request. A missing target is
+refused; it is never defaulted.
+
+Use `brain+https://` for the HTTP edge. The defaults are port `18080` for
+`brain://` and `443` for `brain+https://`; `brain+https://` with
+`sslmode=disable` defaults to port `80`. `sslmode=verify-full` is the default;
+the only accepted values are `verify-full`, `require`, and `disable`.
+`disable` is accepted only for `localhost`, `127.0.0.0/8`, or `::1`.
+
+Keep the URL in `BRAIN_URL`, rather than putting a credential on a command
+line where it lands in shell history and the process title. An explicit URL
+argument wins; `BRAIN_URL` is the fallback. The parser is already exposed for
+both cases:
+
+```rust
+use brain_db_sdk::{BrainUrl, BRAIN_URL_ENV};
+
+let url = BrainUrl::parse("brain://brain_REPLACE_WITH_YOUR_KEY@host:18080/acme")?;
+let from_env = BrainUrl::from_env()?; // reads BRAIN_URL_ENV ("BRAIN_URL")
+let (host, port, config) = url.into_parts();
+// Resolve host:port as needed, then pass `config` to BrainClient::connect_with.
+```
+
+A space never appears in a URL. A space is created by being written to, so a
+typo in a connection string would silently open an empty tenant instead of
+failing. Spaces are named per request. The URL path can assert only the
+namespace; it cannot grant access or select a space.
+
+The existing programmatic constructors still work and are the right choice for
+tests and embedded use. Use `BrainClient::connect` or `connect_with` when the
+application already has its host, port, and `ClientConfig`; use `BrainUrl` for
+configuration.
+
 ## What you can do
 
 | | Verbs |
@@ -77,19 +121,20 @@ The client above speaks Brain's **BRN0 wire protocol** straight to a socket, wit
 When Brain sits behind an HTTP edge — the Arc cloud gateway, or a self-hosted `brain-edge` — use [`BrainHttpClient`] instead. Same verb names, field names and error shape as the Python and TypeScript SDKs; the canonical contract is [`contract/http-routes.json`](https://github.com/arc-labs-ai/brain-sdk/blob/main/contract/http-routes.json).
 
 ```rust
-use brain_db_sdk::http::{BrainHttpClient, EncodeInput, RecallInput};
+use brain_db_sdk::{BrainHttpClient, BrainUrl};
+use brain_db_sdk::http::{EncodeInput, RecallInput};
 
-// Key first, URL second.
-let brain = BrainHttpClient::new(api_key, base_url);
+let brain = BrainHttpClient::from_env()?;
 let stored = brain.encode(&EncodeInput { text: "the kettle whistled".into(), ..Default::default() }).await?;
 let answer = brain.recall(&RecallInput { query: "what whistled?".into(), max_results: Some(3), ..Default::default() }).await?;
 ```
 
-> **`new` takes the API key first, the base URL second.** Both parameters are `impl Into<String>`, so a swapped call still compiles — and silently sends your URL as the bearer token. `BrainHttpClient::try_new(api_key, base_url)` is the checked form: it rejects an empty key and a `base_url` without an `http`/`https` scheme, which is what catches that swap, since an API key in the URL position has no scheme. `BrainHttpClient::localhost(api_key)` is the one-argument form against `DEFAULT_BASE_URL` (`http://127.0.0.1:8080`).
+`BrainHttpClient::from_env()` consumes the parsed `BRAIN_URL` into the HTTP client; a
+`brain://` wire URL is rejected because it addresses the native data plane.
 
 The HTTP tier also carries the edge-only surface the wire client has no opcode for: the SSE change feed (`subscribe()` → `http::Subscription`) and the BYOK LLM-credential verbs (`put_llm_credential()` and friends). Failures surface as [`BrainHttpError`] (`status` + `code`); idempotent verbs retry under [`HttpRetryPolicy`], overridable with `.with_retry_policy(…)`, and the 30s `DEFAULT_TIMEOUT` with `.with_timeout(…)`.
 
-Wire failures surface as [`BrainError`], whose `is_retryable()` drives the retry combinator. Three server codes get their own predicates, because a caller has to treat them differently and the category alone does not say which: `is_act_as_denied()`, `is_llm_credential_missing()` (terminal — no key is registered, so retrying cannot help) and `is_llm_credential_unavailable()` (retryable — the broker blipped). Python spells these as `ServerError` subclasses and TypeScript as `isActAsDenied`-style functions.
+Wire failures surface as [`BrainError`], whose `is_retryable()` drives the retry combinator. Three server codes get their own predicates, because a caller has to treat them differently and the category alone does not say which: `is_act_as_denied()`, `is_llm_credential_missing()` (terminal — no key is registered, so retrying cannot help) and `is_llm_credential_unavailable()` (retryable — the sealed credential store could not be read). Python spells these as `ServerError` subclasses and TypeScript as `isActAsDenied`-style functions.
 
 ## Tests
 

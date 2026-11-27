@@ -1,9 +1,10 @@
 //! Feature: RECALL — read episodic memory.
 //!
 //! Integration tests against a real server, gated on `BRAIN_SDK_IT_DATA`
-//! (see `scripts/it-server.sh`). ENCODE is durable on ack but the semantic
-//! index becomes searchable a beat later, so these use `common::recall_until`
-//! to poll for read-your-writes visibility rather than racing the index.
+//! (see `scripts/it-server.sh`). ENCODE is durable on ack and already in the
+//! semantic index, but the lexical entry commits later and until it does RRF
+//! fusion can rank the new memory out of the result set, so these use
+//! `common::recall_until` to poll for read-your-writes visibility.
 
 #[path = "../common/mod.rs"]
 mod common;

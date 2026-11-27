@@ -207,7 +207,7 @@ export function stringifyJsonWithBigInts(value: unknown): string {
  * coincidence rather than by a different rule.
  *
  * Generic rather than a hand-written mapping per field of every DTO across the
- * edge's 25 routes: every HTTP type here is a fixed-shape struct with plain
+ * edge's 58 routes: every HTTP type here is a fixed-shape struct with plain
  * snake_case keys, so the transform is total and mechanical. There are no
  * free-form maps whose keys would be wrongly rewritten, and the tagged unions
  * carry their tag in a value, which the transform does not touch.

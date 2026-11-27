@@ -67,6 +67,7 @@ from .errors import (
     BrainError,
     BrainTimeout,
     ConnectionClosed,
+    ConnectionUrlError,
     LlmCredentialMissing,
     LlmCredentialUnavailable,
     ProtocolError,
@@ -76,6 +77,7 @@ from .errors import (
     invalid_field,
     is_retryable,
 )
+from .url import BrainUrl
 from .http import BrainHttpClient, BrainHttpError
 from .mux import HandshakeOutcome, MuxConnection, Subscription
 from .pool import Pool
@@ -122,6 +124,8 @@ __all__ = [
     "BrainError",
     "ProtocolError",
     "ConnectionClosed",
+    "ConnectionUrlError",
+    "BrainUrl",
     "BrainTimeout",
     "VersionMismatch",
     "ServerError",

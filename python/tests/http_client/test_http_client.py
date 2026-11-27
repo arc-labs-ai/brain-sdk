@@ -38,9 +38,47 @@ class _Recorder:
         self.requests: list[dict] = []
         # Each entry: (status, body_dict_or_text, extra_headers)
         self.responses: list[tuple] = []
+        # Memory id already stored for a given text, when this edge applies the
+        # dedup rule. ``None`` leaves replies entirely to the queue.
+        self.deduped: dict[str, str] | None = None
+        # Memory ids handed out so far, so each fresh write gets its own.
+        self.minted = 0
 
     def next_response(self) -> tuple:
         return self.responses.pop(0) if self.responses else (200, {}, {})
+
+    def dedup_reply(self, body) -> tuple | None:
+        """The dedup rule the edge applies to a memory write, as the oracle.
+
+        A body that asks for dedup and repeats text already stored returns the
+        first memory's id with ``was_deduplicated`` set and stores nothing new,
+        while a body that does not ask stores a fresh memory every time.
+        ``None`` when this edge does not apply the rule.
+        """
+        if self.deduped is None:
+            return None
+        sent = body or {}
+        text = sent.get("text", "")
+        asked = sent.get("deduplicate") is True
+        if asked and text in self.deduped:
+            return (200, _encode_reply(self.deduped[text], True), {})
+        self.minted += 1
+        memory_id = f"mem-{self.minted}"
+        if asked:
+            self.deduped[text] = memory_id
+        return (200, _encode_reply(memory_id, False), {})
+
+
+def _encode_reply(memory_id: str, was_deduplicated: bool) -> dict:
+    """An ``EncodeResponseDto`` body naming one memory."""
+    return {
+        "memory_id": memory_id,
+        "was_deduplicated": was_deduplicated,
+        "salience": 0.5,
+        "kind": 0,
+        "created_at_unix_nanos": 7,
+        "auto_edges_added": 0,
+    }
 
 
 def _serve(rec: _Recorder):
@@ -62,7 +100,12 @@ def _serve(rec: _Recorder):
                     "body": json.loads(raw) if raw else None,
                 }
             )
-            status, body, extra = rec.next_response()
+            # The write is applied first and the queue second, so a queued
+            # failure loses the reply to a write that landed.
+            applied = rec.dedup_reply(rec.requests[-1]["body"])
+            status, body, extra = (
+                rec.responses.pop(0) if rec.responses else (applied or (200, {}, {}))
+            )
             payload = (body if isinstance(body, str) else json.dumps(body)).encode()
             self.send_response(status)
             self.send_header("content-type", "application/json")
@@ -158,10 +201,10 @@ def test_every_verb_hits_its_documented_route(edge, call, method, path) -> None:
     assert (rec.requests[0]["method"], rec.requests[0]["path"]) == (method, path)
 
 
-# The 16 routes the client did not reach before: entities, relations,
-# statements, graph, schema, and the paginated memory list. Each entry is the
-# call, the method and path it must produce, and the query string it must build
-# when every optional filter is supplied.
+# The 16 read-side routes: entities, relations, statements, graph, schema, and
+# the paginated memory list. Each entry is the call, the method and path it
+# must produce, and the query string it must build when every optional filter
+# is supplied.
 #
 # The query strings are asserted literally rather than parsed back into a dict,
 # because the two things most likely to be wrong are invisible to a dict
@@ -1107,3 +1150,69 @@ def test_http_retry_sleep_honors_a_server_hint_as_an_exact_floor() -> None:
     # When the server hint is the scheduled delay, no client can wake before
     # that floor even though the usual schedule is randomized.
     assert {policy.sleep_delay(1, hint) for _ in range(200)} == {hint}
+
+
+# --- encode_vector dedup ---------------------------------------------------
+
+
+def _vector_write(client, **overrides):
+    """The same vector write every time, with ``deduplicate`` left unset."""
+    return client.encode_vector(
+        "the kettle whistled",
+        [0.5, 0.5],
+        "0" * 32,
+        **overrides,
+    )
+
+
+def test_encode_vector_converges_on_a_repeat_by_default(edge) -> None:
+    client, rec = edge
+    rec.deduped = {}
+
+    first = _vector_write(client)
+    second = _vector_write(client)
+
+    assert len(rec.requests) == 2, "both calls reach the edge"
+    assert rec.requests[0]["body"]["deduplicate"] is True, (
+        "the default must ask the edge to dedupe — an absent field is the "
+        "edge's own no-dedup default, and a repeat then stores twice"
+    )
+    assert second.memory_id == first.memory_id, (
+        "a repeat must collapse onto the memory the first call stored"
+    )
+    assert first.was_deduplicated is False, "the first write is a real write"
+    assert second.was_deduplicated is True, "the repeat writes nothing new"
+
+
+def test_encode_vector_stores_two_when_duplicates_are_asked_for(edge) -> None:
+    client, rec = edge
+    rec.deduped = {}
+
+    first = _vector_write(client, deduplicate=False)
+    second = _vector_write(client, deduplicate=False)
+
+    assert "deduplicate" not in rec.requests[0]["body"], (
+        "the opt-out is the absent field, which is the edge's own default"
+    )
+    assert second.memory_id != first.memory_id, "the opt-out must store a distinct memory per call"
+    assert second.was_deduplicated is False
+
+
+def test_a_retried_encode_vector_stores_one_memory(edge) -> None:
+    # The write lands and its reply is lost: the edge records the memory, then
+    # answers 503, which sends the client back around. The retry must name the
+    # memory already stored rather than add a second one.
+    client, rec = edge
+    rec.deduped = {}
+    rec.responses = [(503, {"code": "unavailable", "title": "upstream is away"}, {})]
+
+    out = _vector_write(client)
+
+    assert len(rec.requests) == 2, "one lost reply, one retry"
+    assert all(r["body"]["deduplicate"] is True for r in rec.requests), (
+        "every attempt must carry the flag, or the retry adds a memory"
+    )
+    assert out.memory_id == "mem-1", "the retry names the memory the lost attempt stored"
+    assert out.was_deduplicated is True, (
+        "a retry must converge on the first attempt's write, not add a second"
+    )

@@ -14,14 +14,15 @@
 //! carry for a handful of canned replies. It speaks exactly enough HTTP/1.1 for
 //! reqwest: request line, headers, `Content-Length` body, `Connection: close`.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use brain_db_sdk::http::{
-    BrainHttpClient, CreateEntityInput, GetRelationQuery, GetStatementQuery, GraphFetchQuery,
-    HttpRetryPolicy, ListEntitiesQuery, ListRelationsQuery, ListStatementsQuery, MemoryListQuery,
-    RecallInput, ResolveEntityInput, SchemaGetQuery, SchemaReplaceInput, SchemaUploadInput,
-    SchemaValidateInput, StatementObject, StatementValue, TraverseInput,
+    BrainHttpClient, CreateEntityInput, EncodeVectorInput, GetRelationQuery, GetStatementQuery,
+    GraphFetchQuery, HttpRetryPolicy, ListEntitiesQuery, ListRelationsQuery, ListStatementsQuery,
+    MemoryListQuery, RecallInput, ResolveEntityInput, SchemaGetQuery, SchemaReplaceInput,
+    SchemaUploadInput, SchemaValidateInput, StatementObject, StatementValue, TraverseInput,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -40,6 +41,11 @@ struct State {
     seen: Vec<Seen>,
     /// Queued replies, consumed in order: `(status, body)`.
     replies: Vec<(u16, String)>,
+    /// Memory id already stored for a given text, when this edge applies the
+    /// dedup rule. `None` leaves replies entirely to the queue.
+    deduped: Option<HashMap<String, String>>,
+    /// Memory ids handed out so far, so each fresh write gets its own.
+    minted: u32,
 }
 
 struct MockEdge {
@@ -56,10 +62,23 @@ impl MockEdge {
 /// Boot the mock edge with a queue of canned replies. Requests past the end of
 /// the queue get `200 {}`.
 async fn mock_edge(replies: Vec<(u16, &str)>) -> MockEdge {
+    mock_edge_with(replies, false).await
+}
+
+/// Boot a mock edge that applies this route's dedup rule as well as serving
+/// the queue: see [`dedup_reply`]. The write is recorded before the queue is
+/// consulted, so a queued failure models a reply lost after the write landed.
+async fn dedup_edge(replies: Vec<(u16, &str)>) -> MockEdge {
+    mock_edge_with(replies, true).await
+}
+
+async fn mock_edge_with(replies: Vec<(u16, &str)>, dedup: bool) -> MockEdge {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("local_addr");
     let state = Arc::new(Mutex::new(State {
         seen: Vec::new(),
+        deduped: dedup.then(HashMap::new),
+        minted: 0,
         replies: replies
             .into_iter()
             .map(|(s, b)| (s, b.to_string()))
@@ -112,9 +131,13 @@ async fn mock_edge(replies: Vec<(u16, &str)>) -> MockEdge {
 
                 let (status, body) = {
                     let mut st = state.lock().expect("state lock");
+                    let sent = seen.body.clone();
                     st.seen.push(seen);
+                    // The write is applied first and the queue second, so a
+                    // queued failure loses the reply to a write that landed.
+                    let applied = dedup_reply(&mut st, &sent);
                     if st.replies.is_empty() {
-                        (200, "{}".to_string())
+                        applied.unwrap_or_else(|| (200, "{}".to_string()))
                     } else {
                         st.replies.remove(0)
                     }
@@ -147,6 +170,47 @@ async fn mock_edge(replies: Vec<(u16, &str)>) -> MockEdge {
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+/// The dedup rule the edge applies to a memory write, used as these tests'
+/// oracle: a body that asks for dedup and repeats text already stored returns
+/// the first memory's id with `was_deduplicated` set and stores nothing new,
+/// while a body that does not ask stores a fresh memory every time. `None`
+/// when this edge does not apply the rule.
+fn dedup_reply(st: &mut State, sent: &str) -> Option<(u16, String)> {
+    st.deduped.as_ref()?;
+    let text = json_string_field(sent, "text").unwrap_or_default();
+    let asked = sent.contains(r#""deduplicate":true"#);
+    if asked {
+        if let Some(id) = st.deduped.as_ref().and_then(|d| d.get(&text)) {
+            return Some((200, encode_reply(&id.clone(), true)));
+        }
+    }
+    st.minted += 1;
+    let id = format!("mem-{}", st.minted);
+    if asked {
+        st.deduped
+            .as_mut()
+            .expect("dedup store")
+            .insert(text, id.clone());
+    }
+    Some((200, encode_reply(&id, false)))
+}
+
+/// An `EncodeResponseDto` body naming one memory.
+fn encode_reply(memory_id: &str, was_deduplicated: bool) -> String {
+    format!(
+        r#"{{"memory_id":"{memory_id}","was_deduplicated":{was_deduplicated},"salience":0.5,
+            "kind":0,"created_at_unix_nanos":7,"auto_edges_added":0}}"#
+    )
+}
+
+/// One top-level JSON string field, read without a parser. The test bodies
+/// carry no escapes.
+fn json_string_field(body: &str, name: &str) -> Option<String> {
+    let needle = format!("\"{name}\":\"");
+    let rest = &body[body.find(&needle)? + needle.len()..];
+    Some(rest[..rest.find('"')?].to_string())
 }
 
 fn header(head: &str, name: &str) -> Option<String> {
@@ -1293,5 +1357,97 @@ fn a_wide_id_would_not_survive_a_64_bit_field() {
         observed & u128::from(u64::MAX),
         observed,
         "truncation would change the id"
+    );
+}
+
+// --- encode_vector dedup ---------------------------------------------------
+
+/// The same vector write twice over, with `deduplicate` left at its default.
+fn vector_input() -> EncodeVectorInput {
+    EncodeVectorInput {
+        text: "the kettle whistled".to_string(),
+        vector: vec![0.5, 0.5],
+        model_fingerprint: "0".repeat(32),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn encode_vector_converges_on_a_repeat_by_default() {
+    let edge = dedup_edge(vec![]).await;
+    let client = client(&edge);
+
+    let first = client.encode_vector(&vector_input()).await.expect("first");
+    let second = client.encode_vector(&vector_input()).await.expect("second");
+
+    let seen = edge.seen();
+    assert_eq!(seen.len(), 2, "both calls reach the edge");
+    assert!(
+        seen[0].body.contains(r#""deduplicate":true"#),
+        "the default must ask the edge to dedupe — an absent field is the \
+         edge's own no-dedup default, and a repeat then stores twice: {}",
+        seen[0].body
+    );
+    assert_eq!(
+        first.memory_id, second.memory_id,
+        "a repeat must collapse onto the memory the first call stored"
+    );
+    assert!(!first.was_deduplicated, "the first write is a real write");
+    assert!(second.was_deduplicated, "the repeat writes nothing new");
+}
+
+#[tokio::test]
+async fn encode_vector_stores_two_when_duplicates_are_asked_for() {
+    let edge = dedup_edge(vec![]).await;
+    let client = client(&edge);
+    let input = EncodeVectorInput {
+        deduplicate: false,
+        ..vector_input()
+    };
+
+    let first = client.encode_vector(&input).await.expect("first");
+    let second = client.encode_vector(&input).await.expect("second");
+
+    assert!(
+        !edge.seen()[0].body.contains("deduplicate"),
+        "the opt-out is the absent field, which is the edge's own default: {}",
+        edge.seen()[0].body
+    );
+    assert_ne!(
+        first.memory_id, second.memory_id,
+        "the opt-out must store a distinct memory per call"
+    );
+    assert!(
+        !second.was_deduplicated,
+        "nothing was collapsed, so nothing is reported as deduplicated"
+    );
+}
+
+#[tokio::test]
+async fn a_retried_encode_vector_stores_one_memory() {
+    // The write lands and its reply is lost: the edge records the memory, then
+    // answers 503, which sends the client back around. The retry must name the
+    // memory already stored rather than add a second one.
+    let edge = dedup_edge(vec![(503, "upstream is away")]).await;
+
+    let out = client(&edge)
+        .encode_vector(&vector_input())
+        .await
+        .expect("the retry succeeds");
+
+    let seen = edge.seen();
+    assert_eq!(seen.len(), 2, "one lost reply, one retry");
+    assert!(
+        seen.iter()
+            .all(|s| s.body.contains(r#""deduplicate":true"#)),
+        "every attempt must carry the flag, or the retry adds a memory"
+    );
+    assert_eq!(
+        out.memory_id, "mem-1",
+        "the retry names the memory the lost attempt stored"
+    );
+    assert!(
+        out.was_deduplicated,
+        "a retry must converge on the first attempt's write, not add a second"
     );
 }

@@ -432,6 +432,8 @@ export interface ResolveEntityInput {
   allowCreate?: boolean;
 }
 export interface ResolveEntityResult {
+  /** `"resolved"`, `"created"`, `"ambiguous"` or `"not_found"`. Any other
+   * value comes from a server newer than this build. */
   outcome: string;
   tier: number;
   confidence: number;
@@ -1096,6 +1098,14 @@ export interface EncodeVectorInput {
   session?: bigint;
   kind?: number;
   salienceHint?: number;
+  /**
+   * Collapse a repeat onto the memory it duplicates. `true` when left unset:
+   * Brain dedupes this route on `(spaceId, sessionId, BLAKE3(text))`, so
+   * re-sending the same text returns the existing `memoryId` with
+   * `wasDeduplicated` set and writes nothing new. Set `false` when the same
+   * text is a genuinely distinct observation that must coexist, and two
+   * memories are the intended outcome.
+   */
   deduplicate?: boolean;
 }
 export interface MaterializeProceduralInput {

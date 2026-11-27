@@ -611,6 +611,8 @@ pub struct ResolveEntityInput {
 /// entity; `candidate_ids` is the ranked list when it was ambiguous.
 #[derive(Clone, Debug, Deserialize)]
 pub struct ResolveEntityResult {
+    /// `"resolved"`, `"created"`, `"ambiguous"` or `"not_found"`. Any other
+    /// value comes from a server newer than this build.
     pub outcome: String,
     pub tier: u8,
     pub confidence: f32,
@@ -1669,7 +1671,7 @@ pub struct DropSchemaResult {
 ///
 /// `model_fingerprint` is required because vectors from different models are
 /// not comparable: a recall that mixed them would rank nonsense confidently.
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct EncodeVectorInput {
     pub text: String,
     pub vector: Vec<f32>,
@@ -1681,8 +1683,31 @@ pub struct EncodeVectorInput {
     pub kind: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub salience_hint: Option<f32>,
+    /// Collapse a repeat onto the memory it duplicates. `true` by default:
+    /// Brain dedupes this route on `(space_id, session_id, BLAKE3(text))`, so
+    /// re-sending the same text returns the existing `memory_id` with
+    /// `was_deduplicated` set and writes nothing new. Set `false` when the
+    /// same text is a genuinely distinct observation that must coexist, and
+    /// two memories are the intended outcome.
+    ///
+    /// Omitted from the body when `false`, which is also the edge's own
+    /// default for a body that does not carry the field.
     #[serde(skip_serializing_if = "is_false")]
     pub deduplicate: bool,
+}
+
+impl Default for EncodeVectorInput {
+    fn default() -> Self {
+        Self {
+            text: String::new(),
+            vector: Vec::new(),
+            model_fingerprint: String::new(),
+            session: None,
+            kind: None,
+            salience_hint: None,
+            deduplicate: true,
+        }
+    }
 }
 
 /// `materialize_procedural` input.

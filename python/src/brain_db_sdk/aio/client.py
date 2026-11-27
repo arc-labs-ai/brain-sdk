@@ -1115,7 +1115,7 @@ class AsyncBrainClient:
         connection default (``None`` defers to it). ``WaitMode.DERIVED`` waits
         out embedding, HyPE and graph extraction, so it gets
         ``derived_write_timeout``. Reading it off the request is what lets the
-        two populations differ without a second parameter on 71 verbs.
+        two populations differ without a second parameter on every verb.
 
         Not a coroutine: it does no I/O, and it is private, so the parity
         suite's "every verb is async" rule does not reach it.

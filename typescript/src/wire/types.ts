@@ -231,15 +231,16 @@ export enum WireErrorCode {
   /**
    * A request field was rejected — the **only** code for a field-level
    * refusal. Which field, and why, is carried in {@link ErrorDetails.field}
-   * rather than in the code.
+   * rather than in the code, so branch on the pair and never on a dedicated
+   * code.
    *
-   * Nine narrower validation codes (`0x0041`–`0x004A`) used to exist and were
-   * removed; the conditions they named now all arrive here with
-   * `details.field` set: `"text"` for an empty or oversize text, `"kind"` for
-   * a client-supplied memory kind, `"vector"` for a wrong dimension,
-   * non-finite value or wrong L2 norm, `"model_fingerprint"` for a mismatch,
-   * and the budget's own field name for an out-of-range plan or reason budget.
-   * Branch on the pair, never on a dedicated code.
+   * `details.field` is set when the refusal is an input over its byte cap
+   * (which also fills `expected` and `actual`) or a planner parameter out of
+   * range (`field` only). Every other refusal arrives here with `details`
+   * null and the message as the only description — a wrong vector dimension,
+   * a non-finite vector element, a vector outside the unit-norm tolerance and
+   * a `model_fingerprint` mismatch among them. `invalidField` in `errors.ts`
+   * lists the field names.
    */
   InvalidArgument = 0x0040,
   PermissionDenied = 0x0030,
@@ -253,10 +254,11 @@ export enum WireErrorCode {
    */
   LlmCredentialMissing = 0x0066,
   /**
-   * The namespace's LLM credential could not be resolved right now (broker
-   * unreachable or timing out). Category `Unavailable` — retryable.
-   * Deliberately distinct from {@link WireErrorCode.LlmCredentialMissing}:
-   * collapsing them would make a broker blip look like an unconfigured tenant.
+   * The namespace's LLM credential could not be resolved right now: the
+   * sealed credential store could not be read, or opening the sealed secret
+   * failed transiently. Category `Unavailable` — retryable. Deliberately
+   * distinct from {@link WireErrorCode.LlmCredentialMissing}: collapsing them
+   * would make a transient store read look like an unconfigured tenant.
    */
   LlmCredentialUnavailable = 0x0095,
   /**
@@ -556,10 +558,9 @@ export function decodeAuthOk(bytes: Uint8Array): AuthOkPayload {
 /**
  * BYE (`0x001F`) — end the session cleanly.
  *
- * A goodbye is a CBOR map, **not** an empty payload. All three SDKs used to
- * send zero bytes here, which the server cannot decode as a `ByeRequest`; it
- * tolerates it today rather than rejecting, but the corpus `req_bye` vector
- * pins the correct form.
+ * A goodbye is a CBOR map, **not** an empty payload: zero bytes does not
+ * decode as a `ByeRequest`. The server tolerates zero bytes rather than
+ * rejecting, and the corpus `req_bye` vector pins the correct form.
  *
  * `reason` is written unconditionally, as `null` when absent, mirroring the
  * server's attribute-free `Option<String>`. The server accepts an omitted
@@ -905,8 +906,7 @@ export function decodeSpaceList(bytes: Uint8Array): SpaceListRequest {
  * deployment. A shard only reads its own data, so it is `true` on a
  * single-shard deployment and `false` above one, where the listing really
  * is partial until cross-shard scatter-gather lands. Treat `false` as
- * partial — and note it is now a real signal: it used to be hardcoded
- * `false`, so it said "partial" even when the listing was complete. */
+ * partial. */
 export interface SpaceListResponse {
   spaces: SpaceView[];
   crossShardComplete: boolean;
@@ -2846,7 +2846,9 @@ export function decodeForgetResponse(bytes: Uint8Array): ForgetResponse {
 // ERROR.
 // ---------------------------------------------------------------------------
 
-/** Structured detail sidecar on an ERROR frame (field-level cause, retry hint). */
+/** Structured detail sidecar on an ERROR frame: which input was rejected, and
+ * the expected and actual values when the refusal knows them. Every member is
+ * nullable; the retry hint is `retryAfterMs` on the frame itself. */
 export interface ErrorDetails {
   field: string | null;
   expected: string | null;
@@ -5022,9 +5024,32 @@ export interface ReasonTraceCandidate {
   score: number;
 }
 
-/** The base observation's resolved candidate set, before any evidence walk. */
+/** The base observation's resolved candidate set, before any evidence walk,
+ * together with the hits the stance pass found could not count towards either
+ * side of the aggregate.
+ *
+ * `undetermined` and `unrelated` are what distinguish the two ways a REASON
+ * reaches confidence `0.0` with no evidence listed: the topic is covered but
+ * no agreement could be read, or the space holds nothing on the topic at
+ * all. */
 export interface ReasonTraceBase {
   candidates: ReasonTraceCandidate[];
+  /** Base hits on the observation's topic whose agreement with it could not
+   * be established, because one of the two texts asserts no state the other
+   * can agree or disagree with. A caller may conclude that the topic is
+   * covered here and nothing more — never agreement, and never that the topic
+   * is unknown.
+   *
+   * Ids only: every one appears in `candidates`, which carries its text and
+   * score. Empty for a `ByMemoryId` observation, whose resolved seed IS the
+   * observation and so is never classified against it. */
+  undetermined: bigint[];
+  /** Base hits that are not about the observation's topic. They bear on
+   * nothing the observation claims, so a base set that is entirely unrelated
+   * means the space holds no evidence on the topic either way.
+   *
+   * Shares `undetermined`'s id and `ByMemoryId` rules. */
+  unrelated: bigint[];
 }
 
 /** One edge the outward walk visited, considered or dropped. */
@@ -5215,7 +5240,11 @@ function encodeReasonTrace(t: ReasonTrace): Map<string, unknown> {
   return new Map<string, unknown>([
     [
       "base",
-      new Map<string, unknown>([["candidates", t.base.candidates.map(encodeReasonTraceCandidate)]]),
+      new Map<string, unknown>([
+        ["candidates", t.base.candidates.map(encodeReasonTraceCandidate)],
+        ["undetermined", t.base.undetermined],
+        ["unrelated", t.base.unrelated],
+      ]),
     ],
     [
       "walk",
@@ -5254,6 +5283,8 @@ function decodeReasonTrace(value: unknown): ReasonTrace {
   return {
     base: {
       candidates: asArray(field(base, "candidates")).map(decodeReasonTraceCandidate),
+      undetermined: asArray(field(base, "undetermined")).map(asBig),
+      unrelated: asArray(field(base, "unrelated")).map(asBig),
     },
     walk: {
       considered: asArray(field(walk, "considered")).map(decodeReasonTraceEdgeCandidate),
@@ -6839,11 +6870,9 @@ export function decodeSchemaGet(bytes: Uint8Array): SchemaGetRequest {
 /**
  * SCHEMA_GET_RESP (`0x01A1`): the schema document and its version metadata.
  *
- * `schemaDocument` is now the only carrier of the schema: the merged schema
+ * `schemaDocument` is the only carrier of the schema: the merged schema
  * rendered back to DSL from the stored AST so the output is re-uploadable,
- * falling back to the stored upload text when the AST cannot be rendered. A
- * `sourceBlob` field used to sit beside it holding the same parsed AST as
- * JSON — the same schema twice, in two formats. The server removed it.
+ * falling back to the stored upload text when the AST cannot be rendered.
  */
 export interface SchemaGetResponse {
   namespace: string;
@@ -8405,7 +8434,12 @@ export type VerifyOutcome =
  * last four characters of the provider key, verbatim: it is a small amount of
  * key material and must be treated as sensitive, not as an opaque identifier. */
 export interface LlmCredentialView {
+  /** The wire dialect: `"openai"` or `"anthropic"`. */
+  kind: string;
+  /** The tenant's own label for this credential, shown back to them. */
   provider: string;
+  /** The endpoint requests are sent to. */
+  baseUrl: string;
   model: string;
   /** Last-four display suffix of the key (e.g. `…4f2a`); sensitive key material. */
   fingerprint: string;
@@ -8421,8 +8455,18 @@ export interface LlmCredentialView {
  * The server refuses it unless the connection is TLS, mTLS or loopback, seals
  * it on arrival bound to the namespace and provider, and never returns it. */
 export interface LlmCredentialPutRequest {
-  /** `"openai"` or `"anthropic"`. */
+  /** The wire dialect this endpoint speaks: `"openai"` or `"anthropic"`. It
+   * decides how the request is framed and how the key is presented, and
+   * nothing else. */
+  kind: string;
+  /** The tenant's own label for this credential, free text, shown back to
+   * them. */
   provider: string;
+  /** Everything a request path is appended to, e.g.
+   * `https://acme-eu.openai.azure.example/openai/v1`. Required: there is no
+   * default host, so a tenant names their own endpoint — their Azure
+   * deployment, a VPC proxy, or a public endpoint. */
+  baseUrl: string;
   model: string;
   /** The provider key. Sealed on arrival and never returned. */
   apiKey: string;
@@ -8434,7 +8478,9 @@ export interface LlmCredentialPutRequest {
 export function encodeLlmCredentialPut(p: LlmCredentialPutRequest): Uint8Array {
   const map = requestMapWithActAs(
     [
+      ["kind", p.kind],
       ["provider", p.provider],
+      ["base_url", p.baseUrl],
       ["model", p.model],
       ["api_key", p.apiKey],
       ["request_id", p.requestId],
@@ -8448,7 +8494,9 @@ export function encodeLlmCredentialPut(p: LlmCredentialPutRequest): Uint8Array {
 export function decodeLlmCredentialPut(bytes: Uint8Array): LlmCredentialPutRequest {
   const m = asMap(fromCbor(bytes));
   return {
+    kind: asStr(field(m, "kind")),
     provider: asStr(field(m, "provider")),
+    baseUrl: asStr(field(m, "base_url")),
     model: asStr(field(m, "model")),
     apiKey: asStr(field(m, "api_key")),
     requestId: asBytes(field(m, "request_id")),
@@ -8458,7 +8506,12 @@ export function decodeLlmCredentialPut(bytes: Uint8Array): LlmCredentialPutReque
 
 /** LLM_CREDENTIAL_PUT_RESP (`0x00F6`). */
 export interface LlmCredentialPutResponse {
+  /** The wire dialect used by the credential. */
+  kind: string;
+  /** The tenant's own label for this credential. */
   provider: string;
+  /** The endpoint requests are sent to. */
+  baseUrl: string;
   model: string;
   /** Last-four display suffix of the key; sensitive key material, not an opaque identifier. */
   fingerprint: string;
@@ -8471,7 +8524,9 @@ export interface LlmCredentialPutResponse {
 /** Encode an LLM_CREDENTIAL_PUT_RESP (`0x00F6`) payload. */
 export function encodeLlmCredentialPutResponse(p: LlmCredentialPutResponse): Uint8Array {
   const map = new Map<string, unknown>();
+  map.set("kind", p.kind);
   map.set("provider", p.provider);
+  map.set("base_url", p.baseUrl);
   map.set("model", p.model);
   map.set("fingerprint", p.fingerprint);
   map.set("created_at_unix_nanos", p.createdAtUnixNanos);
@@ -8483,7 +8538,9 @@ export function encodeLlmCredentialPutResponse(p: LlmCredentialPutResponse): Uin
 export function decodeLlmCredentialPutResponse(bytes: Uint8Array): LlmCredentialPutResponse {
   const m = asMap(fromCbor(bytes));
   return {
+    kind: asStr(field(m, "kind")),
     provider: asStr(field(m, "provider")),
+    baseUrl: asStr(field(m, "base_url")),
     model: asStr(field(m, "model")),
     fingerprint: asStr(field(m, "fingerprint")),
     createdAtUnixNanos: asBig(field(m, "created_at_unix_nanos")),
@@ -8523,7 +8580,9 @@ export function encodeLlmCredentialGetResponse(p: LlmCredentialGetResponse): Uin
     map.set("credential", null);
   } else {
     const c = new Map<string, unknown>();
+    c.set("kind", p.credential.kind);
     c.set("provider", p.credential.provider);
+    c.set("base_url", p.credential.baseUrl);
     c.set("model", p.credential.model);
     c.set("fingerprint", p.credential.fingerprint);
     c.set("created_at_unix_nanos", p.credential.createdAtUnixNanos);
@@ -8543,7 +8602,9 @@ export function decodeLlmCredentialGetResponse(bytes: Uint8Array): LlmCredential
   const c = asMap(raw);
   return {
     credential: {
+      kind: asStr(field(c, "kind")),
       provider: asStr(field(c, "provider")),
+      baseUrl: asStr(field(c, "base_url")),
       model: asStr(field(c, "model")),
       fingerprint: asStr(field(c, "fingerprint")),
       createdAtUnixNanos: asBig(field(c, "created_at_unix_nanos")),

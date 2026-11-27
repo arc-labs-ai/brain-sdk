@@ -350,6 +350,8 @@ class CreateEntityResult:
 
 @dataclass
 class ResolveEntityResult:
+    #: ``"resolved"``, ``"created"``, ``"ambiguous"`` or ``"not_found"``. Any
+    #: other value comes from a server newer than this build.
     outcome: str
     tier: int
     confidence: float

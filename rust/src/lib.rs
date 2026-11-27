@@ -32,12 +32,14 @@ pub mod retry;
 pub mod transport;
 pub mod verbs;
 pub mod wire;
+pub mod url;
 
 pub use client::{
     derive_space_id, new_id, Auth, BrainClient, ClientConfig, ConnectionInfo, RecallAnswer,
     TlsConfig, DEFAULT_DERIVED_WRITE_TIMEOUT,
 };
 pub use error::{BrainError, Result};
+pub use url::{BrainUrl, Endpoint, SslMode, UrlErrorCode, BRAIN_URL_ENV};
 pub use mux::{HandshakeOutcome, MuxConnection, Subscription};
 pub use pool::Pool;
 pub use retry::{with_default_retry, with_retry, RetryPolicy};
@@ -46,7 +48,7 @@ pub use verbs::{EncodeBuilder, ForgetBuilder, RecallBuilder};
 // HTTP tier — the hosted-edge client (talks to `brain-edge` / the Arc gateway).
 // Only the client + error are re-exported at the root (unique names); the
 // contract types live under `http::` to avoid colliding with the wire types.
-pub use http::{BrainHttpClient, BrainHttpError, HttpRetryPolicy};
+pub use http::{BrainHttpClient, BrainHttpClientConfig, BrainHttpError, HttpRetryPolicy};
 
 /// This SDK crate's release version.
 ///
