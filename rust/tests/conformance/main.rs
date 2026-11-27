@@ -228,6 +228,10 @@ fn registry() -> BTreeMap<&'static str, Checker> {
     payload!("resp_encode_trace", EncodeResponse);
     payload!("resp_recall", RecallResponseFrame);
     payload!("resp_recall_trace", RecallResponseFrame);
+    // The two shapes a top-K response structurally cannot carry: a cell whose
+    // value is disputed, and the explicit "there is no such fact".
+    payload!("resp_recall_contested", RecallResponseFrame);
+    payload!("resp_recall_empty", RecallResponseFrame);
     payload!("req_memory_list", MemoryListRequest);
     payload!("resp_memory_list", MemoryListResponseFrame);
     payload!("req_memory_inspect", MemoryInspectRequest);
@@ -330,11 +334,23 @@ fn registry() -> BTreeMap<&'static str, Checker> {
     payload!("req_statement_supersede", StatementSupersedeRequest);
     payload!("req_statement_tombstone", StatementTombstoneRequest);
     payload!("req_statement_retract", StatementRetractRequest);
+    payload!(
+        "req_statement_resolve_conflict",
+        StatementResolveConflictRequest
+    );
+    payload!("req_statement_void", StatementVoidRequest);
+    payload!("req_statement_retier", StatementRetierRequest);
     payload!("req_statement_history", StatementHistoryRequest);
     payload!("req_statement_list", StatementListRequest);
     payload!("resp_statement_supersede", StatementSupersedeResponse);
     payload!("resp_statement_tombstone", StatementTombstoneResponse);
     payload!("resp_statement_retract", StatementRetractResponse);
+    payload!(
+        "resp_statement_resolve_conflict",
+        StatementResolveConflictResponse
+    );
+    payload!("resp_statement_void", StatementVoidResponse);
+    payload!("resp_statement_retier", StatementRetierResponse);
     payload!("resp_statement_history", StatementHistoryResponseFrame);
     payload!("req_schema_get", SchemaGetRequest);
     payload!("req_schema_list", SchemaListRequest);

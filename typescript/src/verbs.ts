@@ -18,7 +18,10 @@ import {
   type MemoryKindWire,
   type RecallRequest,
   type RecallScopeWire,
+  type ResolvedCell,
   WaitMode,
+  type WantWire,
+  type WireUuid,
 } from "./wire/types.js";
 
 /** Builder for an ENCODE request (defaults: session 0). */
@@ -101,6 +104,9 @@ export class RecallBuilder {
   private traceEnabled = false;
   private actAsIdentity: ActAs | null = null;
   private scopeValue: RecallScopeWire = "Space";
+  private wantShape: WantWire | null = null;
+  private cellValue: ResolvedCell | null = null;
+  private claimsCursorValue: Uint8Array = new Uint8Array();
 
   constructor(private readonly cueText: string) {}
 
@@ -179,6 +185,43 @@ export class RecallBuilder {
     return this;
   }
 
+  /**
+   * Ask the answer to take a particular shape.
+   *
+   * Honoured, refused, or displaced by the truth state with that state named —
+   * never approximated. Left unset the answer is `Passages`, and the response
+   * reports that as not-declared rather than as something the engine worked out
+   * about the cue.
+   *
+   * `WantWire.Singular` and `WantWire.Set` name a claim in a cell, so they also
+   * need {@link cell}; asked for without one they are refused rather than
+   * approximated with `Passages`.
+   */
+  want(want: WantWire): this {
+    this.wantShape = want;
+    return this;
+  }
+
+  /**
+   * Declare the `(subject, predicate)` cell the question is about.
+   *
+   * This is the truth-side address — the pair names the claim whose value is
+   * the answer — and is distinct from {@link subject}, which only seeds a rank
+   * lane. Both halves or neither: a pair missing either half addresses nothing.
+   */
+  cell(subject: WireUuid, predicate: string): this {
+    this.cellValue = { subject, predicate };
+    return this;
+  }
+
+  /** Resume a `WantWire.Set` answer from the `claimsNextCursor` the previous
+   * response carried. A set is complete and paged, never cut by a candidate
+   * bound, and {@link maxResults} bounds the page. */
+  claimsCursor(cursor: Uint8Array): this {
+    this.claimsCursorValue = cursor;
+    return this;
+  }
+
   /** Finish into a wire `RecallRequest`, minting a fresh `requestId`. */
   build(): RecallRequest {
     return {
@@ -199,6 +242,9 @@ export class RecallBuilder {
       trace: this.traceEnabled,
       actAs: this.actAsIdentity,
       scope: this.scopeValue,
+      want: this.wantShape,
+      resolvedCell: this.cellValue,
+      claimsCursor: this.claimsCursorValue,
     };
   }
 }

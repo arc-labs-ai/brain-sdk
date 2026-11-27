@@ -102,6 +102,17 @@ class Opcode(IntEnum):
     LLM_CREDENTIAL_VERIFY_REQ = 0x0079
     LLM_CREDENTIAL_VERIFY_RESP = 0x00F9
 
+    # Tenant embedding provider credentials. Separate from the LLM family
+    # above because an embedding key is constrained by the shard it runs on:
+    # a shard's HNSW indexes hold vectors from exactly one model, so the
+    # tenant brings a key and the operator's registry fixes the model.
+    EMBED_CREDENTIAL_PUT_REQ = 0x007A
+    EMBED_CREDENTIAL_PUT_RESP = 0x00FA
+    EMBED_CREDENTIAL_GET_REQ = 0x007B
+    EMBED_CREDENTIAL_GET_RESP = 0x00FB
+    EMBED_CREDENTIAL_DELETE_REQ = 0x007C
+    EMBED_CREDENTIAL_DELETE_RESP = 0x00FC
+
     # Transactions.
     TXN_BEGIN = 0x0040
     TXN_BEGIN_RESP = 0x00C0
@@ -168,6 +179,15 @@ class Opcode(IntEnum):
     STATEMENT_RETRACT_RESP = 0x01C4
     STATEMENT_HISTORY_REQ = 0x0145
     STATEMENT_HISTORY_RESP = 0x01C5
+    # The currency-moving operations. Each one changes which claim a cell
+    # reads as current, so all three ride RESOLVE rather than ENCODE, and
+    # each is additionally gated on the highest trust tier in the contest.
+    STATEMENT_RESOLVE_CONFLICT_REQ = 0x0147
+    STATEMENT_RESOLVE_CONFLICT_RESP = 0x01C7
+    STATEMENT_VOID_REQ = 0x0148
+    STATEMENT_VOID_RESP = 0x01C8
+    STATEMENT_RETIER_REQ = 0x0149
+    STATEMENT_RETIER_RESP = 0x01C9
     RELATION_CREATE_REQ = 0x0150
     RELATION_CREATE_RESP = 0x01D0
     RELATION_LIST_FROM_REQ = 0x0154
@@ -195,3 +215,19 @@ class Opcode(IntEnum):
     GRAPH_FETCH_RESP = 0x01E3
     MATERIALIZE_PROCEDURAL_REQ = 0x0164
     MATERIALIZE_PROCEDURAL_RESP = 0x01E4
+    # Entity-merge review queue — the typed-graph admin range (``0x017x``),
+    # which the shard owning the rows answers on this same connection rather
+    # than on the HTTP admin listener the substrate admin range is routed to.
+    #
+    # Numbers only, deliberately: no payload types and no client verb. None of
+    # the three requests carries ``act_as``, so under a hosted gateway holding
+    # one shared service principal they would decide proposals in the
+    # gateway's own ``(namespace, space)`` rather than the caller's. That is
+    # an engine-side gap a client cannot paper over. The numbers are here so a
+    # frame carrying one is recognised rather than read as an unknown opcode.
+    ADMIN_LIST_MERGE_PROPOSALS_REQ = 0x0170
+    ADMIN_LIST_MERGE_PROPOSALS_RESP = 0x01F0
+    ADMIN_APPROVE_MERGE_REQ = 0x0171
+    ADMIN_APPROVE_MERGE_RESP = 0x01F1
+    ADMIN_REJECT_MERGE_REQ = 0x0172
+    ADMIN_REJECT_MERGE_RESP = 0x01F2

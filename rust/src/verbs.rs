@@ -10,7 +10,7 @@
 use crate::client::new_id;
 use crate::wire::types::{
     ActAs, EncodeRequest, ForgetMode, ForgetRequest, MemoryKindWire, RecallRequest,
-    RecallScopeWire, WaitMode, WireMemoryId,
+    RecallScopeWire, ResolvedCell, WaitMode, WantWire, WireMemoryId, WireUuid,
 };
 
 /// Builder for an ENCODE request. Stores one text memory; `session` defaults
@@ -133,6 +133,9 @@ pub struct RecallBuilder {
     trace: bool,
     act_as: Option<ActAs>,
     scope: RecallScopeWire,
+    want: Option<WantWire>,
+    resolved_cell: Option<ResolvedCell>,
+    claims_cursor: Vec<u8>,
 }
 
 impl RecallBuilder {
@@ -156,7 +159,50 @@ impl RecallBuilder {
             trace: false,
             act_as: None,
             scope: RecallScopeWire::Space,
+            want: None,
+            resolved_cell: None,
+            claims_cursor: Vec::new(),
         }
+    }
+
+    /// Ask the answer to take a particular shape.
+    ///
+    /// Honoured, refused, or displaced by the truth state with that state
+    /// named — never approximated. Left unset the answer is `Passages`, and
+    /// the response reports that as not-declared rather than as something the
+    /// engine worked out about the cue.
+    ///
+    /// [`WantWire::Singular`] and [`WantWire::Set`] name a claim in a cell, so
+    /// they also need [`Self::cell`]; asked for without one they are refused
+    /// rather than approximated with `Passages`.
+    #[must_use]
+    pub fn want(mut self, want: WantWire) -> Self {
+        self.want = Some(want);
+        self
+    }
+
+    /// Declare the `(subject, predicate)` cell the question is about.
+    ///
+    /// This is the truth-side address — the pair names the claim whose value
+    /// is the answer — and is distinct from [`Self::subject`], which only
+    /// seeds a rank lane. Both halves or neither: a pair missing either half
+    /// addresses nothing.
+    #[must_use]
+    pub fn cell(mut self, subject: WireUuid, predicate: impl Into<String>) -> Self {
+        self.resolved_cell = Some(ResolvedCell {
+            subject,
+            predicate: predicate.into(),
+        });
+        self
+    }
+
+    /// Resume a [`WantWire::Set`] answer from the `claims_next_cursor` the
+    /// previous response carried. A set is complete and paged, never cut by a
+    /// candidate bound, and [`Self::max_results`] bounds the page.
+    #[must_use]
+    pub fn claims_cursor(mut self, cursor: Vec<u8>) -> Self {
+        self.claims_cursor = cursor;
+        self
     }
 
     /// Set the recall scope. [`RecallScopeWire::Space`] (default) searches the
@@ -281,6 +327,9 @@ impl RecallBuilder {
             trace: self.trace,
             act_as: self.act_as,
             scope: self.scope,
+            want: self.want,
+            resolved_cell: self.resolved_cell,
+            claims_cursor: self.claims_cursor,
         }
     }
 }

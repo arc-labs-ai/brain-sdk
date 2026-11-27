@@ -17,12 +17,14 @@ import { FrameChannel } from "../../src/transport.js";
 import { FLAG_EOS } from "../../src/wire/frame.js";
 import { Opcode } from "../../src/wire/opcode.js";
 import {
+  AnswerShapeWire,
   type AuthOkPayload,
   ForgetMode,
   type ForgetResponse,
   MemoryKindWire,
   type MemoryResult,
   type RecallResponseFrame,
+  ShapeDispositionWire,
   type WelcomePayload,
   decodeAuth,
   decodeForget,
@@ -100,6 +102,7 @@ async function serveRecallForget(sock: net.Socket): Promise<void> {
       canForget: true,
       canAdmin: false,
       canActAs: false,
+      canResolve: false,
     },
     namespace: "",
     serverTimeUnixNanos: 1n,
@@ -119,7 +122,14 @@ async function serveRecallForget(sock: net.Socket): Promise<void> {
   const sid = recallFrame.streamId;
 
   const first: RecallResponseFrame = {
-    answerKind: "Many",
+    shape: AnswerShapeWire.Passages,
+    shapeDisposition: ShapeDispositionWire.NotDeclared,
+    emptyReason: null,
+    emptiedByState: null,
+    cell: null,
+    claims: [],
+    claimsNextCursor: new Uint8Array(),
+    evidenceComplete: true,
     memories: [sampleResult(0xaa, "first hit")],
     isFinal: false,
     cumulativeCount: 1,
@@ -133,7 +143,14 @@ async function serveRecallForget(sock: net.Socket): Promise<void> {
   });
 
   const second: RecallResponseFrame = {
-    answerKind: "Many",
+    shape: AnswerShapeWire.Passages,
+    shapeDisposition: ShapeDispositionWire.NotDeclared,
+    emptyReason: null,
+    emptiedByState: null,
+    cell: null,
+    claims: [],
+    claimsNextCursor: new Uint8Array(),
+    evidenceComplete: true,
     memories: [sampleResult(0xbb, "second hit")],
     isFinal: true,
     cumulativeCount: 2,
@@ -187,7 +204,10 @@ describe("verbs", () => {
       const client = await BrainClient.connect("127.0.0.1", port, { auth: TEST_AUTH });
 
       const answer = await client.recall(new RecallBuilder("dark mode").maxResults(5).build());
-      expect(answer.answerKind).toBe("Many");
+      // The shape comes from the FINAL frame; `memories` is concatenated
+      // across every frame.
+      expect(answer.shape).toBe(AnswerShapeWire.Passages);
+      expect(answer.claims).toEqual([]);
       expect(answer.memories.length).toBe(2);
       expect(answer.memories[0]!.text).toBe("first hit");
       expect(answer.memories[1]!.text).toBe("second hit");

@@ -54,7 +54,9 @@ pub struct BrainHttpClientConfig {
 impl BrainHttpClientConfig {
     /// The endpoint requests are appended to, without the credential.
     #[must_use]
-    pub fn base_url(&self) -> &str { &self.base_url }
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
 }
 
 /// Redacting `Debug`, written by hand rather than derived.

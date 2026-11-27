@@ -90,6 +90,7 @@ async function handshake(chan: FrameChannel): Promise<Uint8Array> {
       canForget: true,
       canAdmin: true,
       canActAs: false,
+      canResolve: false,
     },
     namespace: "",
     serverTimeUnixNanos: 1n,

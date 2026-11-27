@@ -18,6 +18,7 @@ from brain_db_sdk.transport import read_frame, write_frame
 from brain_db_sdk.wire.frame import FLAG_EOS, Frame
 from brain_db_sdk.wire.opcode import Opcode
 from brain_db_sdk.wire.types import (
+    AnswerShapeWire,
     AuthOkPayload,
     AuthPayload,
     EncodeTrace,
@@ -293,7 +294,7 @@ def test_recall_trace_round_trips_via_frame() -> None:
         total_latency_ms=4.75,
     )
     frame = RecallResponseFrame(
-        answer_kind="None",
+        shape=AnswerShapeWire.PASSAGES,
         memories=[],
         is_final=True,
         cumulative_count=0,

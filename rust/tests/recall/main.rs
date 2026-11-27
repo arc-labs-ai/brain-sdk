@@ -9,7 +9,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
-use brain_db_sdk::wire::types::AnswerKindWire;
+use brain_db_sdk::wire::types::AnswerShapeWire;
 use brain_db_sdk::{EncodeBuilder, RecallBuilder};
 
 #[tokio::test]
@@ -33,8 +33,8 @@ async fn recall_finds_what_was_encoded() {
     .await;
 
     assert_ne!(
-        answer.answer_kind,
-        AnswerKindWire::None,
+        answer.shape,
+        AnswerShapeWire::Empty,
         "recall found something"
     );
     assert!(

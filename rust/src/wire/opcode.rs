@@ -105,6 +105,14 @@ pub enum Opcode {
     LlmCredentialDeleteResp = 0x00F8,
     LlmCredentialVerifyReq = 0x0079,
     LlmCredentialVerifyResp = 0x00F9,
+    // Tenant embedding credentials — a separate key from the LLM one, billed
+    // by every write and every semantic read rather than only by extraction.
+    EmbedCredentialPutReq = 0x007A,
+    EmbedCredentialPutResp = 0x00FA,
+    EmbedCredentialGetReq = 0x007B,
+    EmbedCredentialGetResp = 0x00FB,
+    EmbedCredentialDeleteReq = 0x007C,
+    EmbedCredentialDeleteResp = 0x00FC,
 
     // Error.
     Error = 0x00FF,
@@ -173,6 +181,16 @@ pub enum Opcode {
     StatementRetractResp = 0x01C4,
     StatementHistoryReq = 0x0145,
     StatementHistoryResp = 0x01C5,
+    // Currency-moving operations: which claim in a contested cell stands
+    // (resolve-conflict), that a claim's interval was never valid (void), and
+    // what provenance tier a claim carries (retier). All three need RESOLVE
+    // plus the highest trust tier present in the contest.
+    StatementResolveConflictReq = 0x0147,
+    StatementResolveConflictResp = 0x01C7,
+    StatementVoidReq = 0x0148,
+    StatementVoidResp = 0x01C8,
+    StatementRetierReq = 0x0149,
+    StatementRetierResp = 0x01C9,
     RelationCreateReq = 0x0150,
     RelationCreateResp = 0x01D0,
     RelationListFromReq = 0x0154,
@@ -198,6 +216,22 @@ pub enum Opcode {
     GraphFetchResp = 0x01E3,
     MaterializeProceduralReq = 0x0164,
     MaterializeProceduralResp = 0x01E4,
+    // Entity-merge review queue — the typed-graph admin range (`0x017x`),
+    // which the shard owning the rows answers on this same connection rather
+    // than on the HTTP admin listener the substrate admin range is routed to.
+    //
+    // Numbers only, deliberately: no payload types and no client verb. None of
+    // the three requests carries `act_as`, so under a hosted gateway holding
+    // one shared service principal they would decide proposals in the
+    // gateway's own `(namespace, space)` rather than the caller's. That is an
+    // engine-side gap a client cannot paper over. The numbers are here so a
+    // frame carrying one is recognised rather than read as an unknown opcode.
+    AdminListMergeProposalsReq = 0x0170,
+    AdminListMergeProposalsResp = 0x01F0,
+    AdminApproveMergeReq = 0x0171,
+    AdminApproveMergeResp = 0x01F1,
+    AdminRejectMergeReq = 0x0172,
+    AdminRejectMergeResp = 0x01F2,
 }
 
 impl Opcode {
@@ -258,6 +292,14 @@ mod tests {
         assert_eq!(Opcode::SessionDeleteReq.as_u16(), 0x0075);
         assert_eq!(Opcode::SessionDeleteResp.as_u16(), 0x00F5);
 
+        // Tenant provider credentials.
+        assert_eq!(Opcode::EmbedCredentialPutReq.as_u16(), 0x007A);
+        assert_eq!(Opcode::EmbedCredentialPutResp.as_u16(), 0x00FA);
+        assert_eq!(Opcode::EmbedCredentialGetReq.as_u16(), 0x007B);
+        assert_eq!(Opcode::EmbedCredentialGetResp.as_u16(), 0x00FB);
+        assert_eq!(Opcode::EmbedCredentialDeleteReq.as_u16(), 0x007C);
+        assert_eq!(Opcode::EmbedCredentialDeleteResp.as_u16(), 0x00FC);
+
         // Subscriptions.
         assert_eq!(Opcode::SubscribeReq.as_u16(), 0x0030);
         assert_eq!(Opcode::SubscribeEvent.as_u16(), 0x00B0);
@@ -293,6 +335,12 @@ mod tests {
         assert_eq!(Opcode::StatementGetResp.as_u16(), 0x01C1);
         assert_eq!(Opcode::StatementListReq.as_u16(), 0x0146);
         assert_eq!(Opcode::StatementListResp.as_u16(), 0x01C6);
+        assert_eq!(Opcode::StatementResolveConflictReq.as_u16(), 0x0147);
+        assert_eq!(Opcode::StatementResolveConflictResp.as_u16(), 0x01C7);
+        assert_eq!(Opcode::StatementVoidReq.as_u16(), 0x0148);
+        assert_eq!(Opcode::StatementVoidResp.as_u16(), 0x01C8);
+        assert_eq!(Opcode::StatementRetierReq.as_u16(), 0x0149);
+        assert_eq!(Opcode::StatementRetierResp.as_u16(), 0x01C9);
         assert_eq!(Opcode::RelationListFromReq.as_u16(), 0x0154);
         assert_eq!(Opcode::RelationListFromResp.as_u16(), 0x01D4);
         assert_eq!(Opcode::RelationListToReq.as_u16(), 0x0155);

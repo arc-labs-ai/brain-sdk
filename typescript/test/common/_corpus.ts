@@ -103,6 +103,12 @@ export const codecs: Record<string, Codec> = {
   req_recall_act_as: payloadRoundTrip(t.decodeRecall, t.encodeRecall),
   resp_recall: payloadRoundTrip(t.decodeRecallResponse, t.encodeRecallResponse),
   resp_recall_trace: payloadRoundTrip(t.decodeRecallResponse, t.encodeRecallResponse),
+  // The two pinned shaped answers: `Contested` (every disputing claim, each
+  // carrying its state) and `Empty` (a reason plus the state that emptied the
+  // cell). They are the only corpus evidence for `shape`, `cell`, `claims` and
+  // `empty_reason`.
+  resp_recall_contested: payloadRoundTrip(t.decodeRecallResponse, t.encodeRecallResponse),
+  resp_recall_empty: payloadRoundTrip(t.decodeRecallResponse, t.encodeRecallResponse),
 
   req_memory_list: payloadRoundTrip(t.decodeMemoryList, t.encodeMemoryList),
   resp_memory_list: payloadRoundTrip(t.decodeMemoryListResponse, t.encodeMemoryListResponse),
@@ -299,6 +305,24 @@ export const codecs: Record<string, Codec> = {
   resp_statement_history: payloadRoundTrip(
     t.decodeStatementHistoryResponse,
     t.encodeStatementHistoryResponse,
+  ),
+  req_statement_resolve_conflict: payloadRoundTrip(
+    t.decodeStatementResolveConflict,
+    t.encodeStatementResolveConflict,
+  ),
+  req_statement_void: payloadRoundTrip(t.decodeStatementVoid, t.encodeStatementVoid),
+  req_statement_retier: payloadRoundTrip(t.decodeStatementRetier, t.encodeStatementRetier),
+  resp_statement_resolve_conflict: payloadRoundTrip(
+    t.decodeStatementResolveConflictResponse,
+    t.encodeStatementResolveConflictResponse,
+  ),
+  resp_statement_void: payloadRoundTrip(
+    t.decodeStatementVoidResponse,
+    t.encodeStatementVoidResponse,
+  ),
+  resp_statement_retier: payloadRoundTrip(
+    t.decodeStatementRetierResponse,
+    t.encodeStatementRetierResponse,
   ),
   req_schema_get: payloadRoundTrip(t.decodeSchemaGet, t.encodeSchemaGet),
   req_schema_list: payloadRoundTrip(t.decodeSchemaList, t.encodeSchemaList),

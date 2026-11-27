@@ -30,7 +30,67 @@ client.forget(&ForgetBuilder::new(stored.memory_id).build()).await?;
 client.close().await?;
 ```
 
-`answer_kind` is `Single`, `Many`, or `None`. **`None` is an explicit "nothing I hold answers this"** — not an error, and not a nearest match returned out of politeness.
+## The shape of an answer
+
+A recall comes back on two channels, and the difference between them is the
+whole model: **`claims` is the answer** — the value Brain's cell index returned
+— and **`memories` is the evidence** for it. The recall above declares no
+shape, so it answers `Passages`: no claim, and the memories *are* the answer.
+
+Declare the `(subject, predicate)` cell the question is about and the claim
+channel fills in:
+
+```rust
+use brain_db_sdk::wire::types::WantWire;
+
+let answer = client
+    .recall(
+        &RecallBuilder::new("what plan is acme on?")
+            .want(WantWire::Singular)
+            .cell(acme_id, "billing:plan")
+            .build(),
+    )
+    .await?;
+
+for claim in &answer.claims {
+    println!("{} (tier {})", claim.object_label, claim.tier);
+}
+```
+
+`answer.shape` says what kind of answer this is:
+
+| | |
+|---|---|
+| `Singular` | one claim, current and in force, with its evidence |
+| `Set` | every current claim in the cell — complete, not sampled, paged by `claims_next_cursor` |
+| `Contested` | the cell is disputed and nothing in it is current; every contesting claim is in `claims`, and you close the contest by naming a survivor to `resolve_statement_conflict` |
+| `Scalar` | a number over the filter set, with the filter stated |
+| `Empty` | nothing, explicitly |
+| `Passages` | bounded memories — what an omitted `want` resolves to |
+
+**`Empty` is an explicit "nothing I hold answers this"** — not an error, and not
+a nearest match returned out of politeness. It is read from the cell index, so
+it can never be retrieval coming up short. `is_explicitly_empty()` tests for
+it, and `empty_reason` says which kind of nothing: `NoCell` (nothing was ever
+recorded at that subject and predicate), `NoCurrentClaim` (something was, and
+`emptied_by_state` names the state that ended it), or `NotInForce` (a current
+claim exists but is outside the read's world time — a lapsed lease, a future
+plan). A `Passages` answer carrying no memories is a different answer: a
+question Brain could not locate.
+
+`shape_disposition` says how the shape was reached — `Honoured` if the `want`
+was delivered as asked, `Displaced` if the truth state overrode it (asked
+`Singular`, cell contested, answered `Contested`), `NotDeclared` if no `want`
+was set. A shape is never approximated: `Singular` or `Set` asked for without a
+`.cell()` is refused `InvalidArgument` rather than quietly answered with
+`Passages`.
+
+`recall()` drains the stream into a `RecallAnswer`, which carries `shape`,
+`claims` and `memories`. The rest — `shape_disposition`, `empty_reason`,
+`emptied_by_state`, `cell`, `claims_next_cursor`, and `evidence_complete`
+(false when a filter or budget dropped a memory the answer cites: *this is true
+and I could not show you why*) — is on the streamed frames, so reach for
+`recall_frames()` when you need them.
 
 ## Connecting
 
@@ -82,14 +142,16 @@ configuration.
 |---|---|
 | **Memories** | `encode` · `recall` · `forget` · `link` / `unlink` · `encode_vector_direct` |
 | **Ask** | `plan` · `reason` · `query_explain` / `query_trace` |
-| **Entities** | `create_entity` · `get_entity` · `resolve_entity` · `list_entities` · `update_entity` · `rename_entity` · `merge_entities` / `unmerge_entity` · `tombstone_entity` |
+| **Entities** | `create_entity` · `get_entity` · `resolve_entity` · `list_entities` · `entity_type_list` · `update_entity` · `rename_entity` · `merge_entities` / `unmerge_entity` · `tombstone_entity` |
 | **Statements** | `create_statement` · `get_statement` · `list_statements` · `statement_history` · `supersede_statement` · `retract_statement` · `tombstone_statement` |
+| **Claim currency** | `resolve_statement_conflict` · `void_statement` · `retier_statement` — each needs the `RESOLVE` capability *and* a trust tier at least the highest in the contest |
 | **Relations** | `create_relation` · `get_relation` · `list_relations_from` / `list_relations_to` · `traverse_relations` · `supersede_relation` · `tombstone_relation` |
 | **Schema** | `upload_schema` · `get_schema` · `list_schemas` · `validate_schema` · `replace_schema` · `drop_schema` · `materialize_procedural` |
 | **Transactions** | `txn_begin` · `txn_commit` · `txn_abort` |
 | **Change feed** | `subscribe` → [`Subscription`] |
 | **Inspect** | `memory_list` · `memory_inspect` · `graph_fetch` · `capabilities` · `extractor_list` · `ping` |
 | **Spaces & sessions** | `create_space` / `list_spaces` / `delete_space` · `create_session` / `list_sessions` / `delete_session` |
+| **Provider keys** | `put_llm_credential` / `get_llm_credential` / `delete_llm_credential` / `verify_llm_credential` · `put_embed_credential` / `get_embed_credential` / `delete_embed_credential` — two separate keys: extraction bills to the first, every write and every semantic read to the second |
 
 `encode`, `recall` and `forget` get ergonomic builders ([`EncodeBuilder`] / [`RecallBuilder`] / [`ForgetBuilder`] — the only three in [`verbs`]); every other verb takes a struct from [`wire::types`]. Every streaming verb has a `*_frames()` sibling that hands back raw frames instead of the drained projection.
 
@@ -134,16 +196,16 @@ let answer = brain.recall(&RecallInput { query: "what whistled?".into(), max_res
 
 The HTTP tier also carries the edge-only surface the wire client has no opcode for: the SSE change feed (`subscribe()` → `http::Subscription`) and the BYOK LLM-credential verbs (`put_llm_credential()` and friends). Failures surface as [`BrainHttpError`] (`status` + `code`); idempotent verbs retry under [`HttpRetryPolicy`], overridable with `.with_retry_policy(…)`, and the 30s `DEFAULT_TIMEOUT` with `.with_timeout(…)`.
 
-Wire failures surface as [`BrainError`], whose `is_retryable()` drives the retry combinator. Three server codes get their own predicates, because a caller has to treat them differently and the category alone does not say which: `is_act_as_denied()`, `is_llm_credential_missing()` (terminal — no key is registered, so retrying cannot help) and `is_llm_credential_unavailable()` (retryable — the sealed credential store could not be read). Python spells these as `ServerError` subclasses and TypeScript as `isActAsDenied`-style functions.
+Wire failures surface as [`BrainError`], whose `is_retryable()` drives the retry combinator. Four server codes get their own predicates, because a caller has to treat them differently and the category alone does not say which: `is_act_as_denied()`, `is_llm_credential_missing()` (terminal — no key is registered, so retrying cannot help), `is_llm_credential_unavailable()` (retryable — the sealed credential store could not be read) and `is_shard_storage_faulted()` (terminal until an operator restarts the shard, so surface it as an outage and not as a blip). Python spells these as `ServerError` subclasses and TypeScript as `isActAsDenied`-style functions.
 
 ## Tests
 
 ```bash
-cargo test            # 180 tests across 32 suites, green with no server running
+cargo test            # 239 tests across 40 suites, with no server running
 cargo clippy --all-targets
 ```
 
-The wire codec is checked byte-for-byte against the shared conformance corpus: all 158 `.bin`/`.json` cases decode and re-encode to identical bytes, so this SDK and Brain cannot drift on the wire. The rest is mock-server round-trips — handshake, streaming recall, retry recovery, concurrent multiplexing, typed-graph verbs.
+The wire codec is checked byte-for-byte against the shared conformance corpus: all 181 `.bin`/`.json` cases decode and re-encode to identical bytes, so this SDK and Brain cannot drift on the wire. The rest is mock-server round-trips — handshake, streaming recall, retry recovery, concurrent multiplexing, typed-graph verbs.
 
 Integration suites run against a real server when `BRAIN_SDK_IT_DATA` is set and skip otherwise (`scripts/it-server.sh up` boots one and exports the vars; `BRAIN_SDK_IT_ADMIN`, `BRAIN_SDK_IT_ADMIN_SECRET` and `BRAIN_SDK_IT_NAMESPACE` all have defaults). Set `BRAIN_SDK_IT_REQUIRED=1` wherever a server is meant to be reachable, so a misconfigured one fails instead of reading as green.
 

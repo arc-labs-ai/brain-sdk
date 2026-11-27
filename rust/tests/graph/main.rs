@@ -57,6 +57,7 @@ async fn serve_graph(mut sock: TcpStream) {
         bound_shard_id: 0,
         permissions: SpacePermissions {
             can_act_as: false,
+            can_resolve: false,
             can_encode: true,
             can_recall: true,
             can_plan: true,
@@ -272,9 +273,9 @@ async fn typed_graph_verbs_round_trip() {
 // ===========================================================================
 
 use brain_db_sdk::wire::types::{
-    Capabilities, EntityGetRequest, EntityGetResponse, EntityListItem, EntityListRequest,
-    EntityListResponseFrame, EntityResolveRequest, EntityResolveResponse, EntityView,
-    GetCapabilitiesRequest, GetCapabilitiesResponse, RelationListFromRequest,
+    Capabilities, ClaimStateWire, EntityGetRequest, EntityGetResponse, EntityListItem,
+    EntityListRequest, EntityListResponseFrame, EntityResolveRequest, EntityResolveResponse,
+    EntityView, GetCapabilitiesRequest, GetCapabilitiesResponse, RelationListFromRequest,
     RelationListFromResponseFrame, RelationListToRequest, RelationListToResponseFrame,
     RelationView, ResolutionOutcomeWire, SchemaGetRequest, SchemaGetResponse, SchemaListItemWire,
     SchemaListRequest, SchemaListResponseFrame, SchemaValidateRequest, SchemaValidateResponse,
@@ -332,6 +333,7 @@ fn sample_statement_view() -> StatementView {
         tombstone_reason: 0,
         flags: 0,
         is_stateful: false,
+        state: ClaimStateWire::Current,
     }
 }
 
@@ -573,6 +575,7 @@ async fn serve_read(mut sock: TcpStream) {
         bound_shard_id: 0,
         permissions: SpacePermissions {
             can_act_as: false,
+            can_resolve: false,
             can_encode: true,
             can_recall: true,
             can_plan: true,
@@ -1133,6 +1136,7 @@ async fn serve_edge_cognitive(mut sock: TcpStream) {
         bound_shard_id: 0,
         permissions: SpacePermissions {
             can_act_as: false,
+            can_resolve: false,
             can_encode: true,
             can_recall: true,
             can_plan: true,
@@ -1419,6 +1423,7 @@ async fn serve_txn(mut sock: TcpStream) {
         bound_shard_id: 0,
         permissions: SpacePermissions {
             can_act_as: false,
+            can_resolve: false,
             can_encode: true,
             can_recall: true,
             can_plan: true,

@@ -30,19 +30,19 @@ pub mod mux;
 pub mod pool;
 pub mod retry;
 pub mod transport;
+pub mod url;
 pub mod verbs;
 pub mod wire;
-pub mod url;
 
 pub use client::{
     derive_space_id, new_id, Auth, BrainClient, ClientConfig, ConnectionInfo, RecallAnswer,
     TlsConfig, DEFAULT_DERIVED_WRITE_TIMEOUT,
 };
 pub use error::{BrainError, Result};
-pub use url::{BrainUrl, Endpoint, SslMode, UrlErrorCode, BRAIN_URL_ENV};
 pub use mux::{HandshakeOutcome, MuxConnection, Subscription};
 pub use pool::Pool;
 pub use retry::{with_default_retry, with_retry, RetryPolicy};
+pub use url::{BrainUrl, Endpoint, SslMode, UrlErrorCode, BRAIN_URL_ENV};
 pub use verbs::{EncodeBuilder, ForgetBuilder, RecallBuilder};
 
 // HTTP tier — the hosted-edge client (talks to `brain-edge` / the Arc gateway).

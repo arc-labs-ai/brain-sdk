@@ -12,9 +12,9 @@ use brain_db_sdk::wire::cbor::{from_cbor_bytes, to_cbor_bytes};
 use brain_db_sdk::wire::frame::{Frame, FLAG_EOS};
 use brain_db_sdk::wire::opcode::Opcode;
 use brain_db_sdk::wire::types::{
-    AnswerKindWire, AuthOkPayload, AuthPayload, ForgetRequest, ForgetResponse, HelloPayload,
+    AnswerShapeWire, AuthOkPayload, AuthPayload, ForgetRequest, ForgetResponse, HelloPayload,
     MemoryKindWire, MemoryResult, RecallRequest, RecallResponseFrame, ServerFeatures,
-    SpacePermissions, WelcomePayload,
+    ShapeDispositionWire, SpacePermissions, WelcomePayload,
 };
 use brain_db_sdk::{Auth, BrainClient, ForgetBuilder, RecallBuilder};
 
@@ -49,6 +49,7 @@ async fn serve_recall_forget(mut sock: TcpStream) {
         bound_shard_id: 0,
         permissions: SpacePermissions {
             can_act_as: false,
+            can_resolve: false,
             can_encode: true,
             can_recall: true,
             can_plan: true,
@@ -69,7 +70,14 @@ async fn serve_recall_forget(mut sock: TcpStream) {
     let sid = recall_frame.stream_id;
 
     let first = RecallResponseFrame {
-        answer_kind: AnswerKindWire::Many,
+        shape: AnswerShapeWire::Passages,
+        shape_disposition: ShapeDispositionWire::NotDeclared,
+        empty_reason: None,
+        emptied_by_state: None,
+        cell: None,
+        claims: Vec::new(),
+        claims_next_cursor: Vec::new(),
+        evidence_complete: true,
         memories: vec![sample_result(0xAA, "first hit")],
         is_final: false,
         cumulative_count: 1,
@@ -79,7 +87,14 @@ async fn serve_recall_forget(mut sock: TcpStream) {
     write_streamed(&mut sock, Opcode::RecallResp, sid, &first, false).await;
 
     let second = RecallResponseFrame {
-        answer_kind: AnswerKindWire::Many,
+        shape: AnswerShapeWire::Passages,
+        shape_disposition: ShapeDispositionWire::NotDeclared,
+        empty_reason: None,
+        emptied_by_state: None,
+        cell: None,
+        claims: Vec::new(),
+        claims_next_cursor: Vec::new(),
+        evidence_complete: true,
         memories: vec![sample_result(0xBB, "second hit")],
         is_final: true,
         cumulative_count: 2,
@@ -166,7 +181,7 @@ async fn recall_streams_and_flattens_then_forget() {
         .recall(&RecallBuilder::new("dark mode").max_results(5).build())
         .await
         .expect("recall");
-    assert_eq!(answer.answer_kind, AnswerKindWire::Many);
+    assert_eq!(answer.shape, AnswerShapeWire::Passages);
     assert_eq!(answer.memories.len(), 2);
     assert_eq!(answer.memories[0].text, "first hit");
     assert_eq!(answer.memories[1].text, "second hit");

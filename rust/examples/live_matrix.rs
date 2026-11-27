@@ -49,6 +49,9 @@ fn recall_req(cue: &str, threshold: f32) -> RecallRequest {
         trace: false,
         act_as: None,
         scope: RecallScopeWire::Space,
+        want: None,
+        resolved_cell: None,
+        claims_cursor: Vec::new(),
     }
 }
 
@@ -108,7 +111,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!(
                 "recall thr={thr:<4} {:<34} {:?} n={}",
                 &cue[..cue.len().min(34)],
-                a.answer_kind,
+                a.shape,
                 a.memories.len()
             );
         }

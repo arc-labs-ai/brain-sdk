@@ -26,40 +26,44 @@ use crate::transport::BrainStream;
 use crate::wire::cbor::{f32_slice_to_le_bytes, from_cbor_bytes, to_cbor_bytes};
 use crate::wire::opcode::Opcode;
 use crate::wire::types::{
-    AnswerKindWire, AuthCredentials, AuthMethod, AuthPayload, CancelStreamAck, CancelStreamRequest,
-    CancellationReason, EncodeRequest, EncodeResponse, EncodeVectorDirectRequest,
-    EntityCreateRequest, EntityCreateResponse, EntityGetRequest, EntityGetResponse, EntityListItem,
-    EntityListRequest, EntityListResponseFrame, EntityMergeRequest, EntityMergeResponse,
-    EntityRenameRequest, EntityRenameResponse, EntityResolveRequest, EntityResolveResponse,
-    EntityTombstoneRequest, EntityTombstoneResponse, EntityTypeListRequest,
-    EntityTypeListResponseFrame, EntityUnmergeRequest, EntityUnmergeResponse, EntityUpdateRequest,
-    EntityUpdateResponse, ExtractorListRequest, ExtractorListResponseFrame, ForgetRequest,
-    ForgetResponse, GetCapabilitiesRequest, GetCapabilitiesResponse, GraphEdge, GraphFetchRequest,
-    GraphFetchResponseFrame, GraphNode, HelloCapabilities, HelloPayload, InferenceStep,
-    LinkRequest, LinkResponse, LlmCredentialDeleteRequest, LlmCredentialDeleteResponse,
-    LlmCredentialGetRequest, LlmCredentialGetResponse, LlmCredentialPutRequest,
-    LlmCredentialPutResponse, LlmCredentialVerifyRequest, LlmCredentialVerifyResponse,
-    MaterializeProceduralRequest, MaterializeProceduralResponse, MemoryInspectRequest,
-    MemoryInspectResponse, MemoryListItem, MemoryListRequest, MemoryListResponseFrame,
-    MemoryResult, MtlsClaim, PingRequest, PlanRequest, PlanResponseFrame, PlanStep, PongResponse,
-    QueryExplainRequest, QueryExplainResponse, QueryTraceRequest, QueryTraceResponse,
-    ReasonRequest, ReasonResponseFrame, RecallRequest, RecallResponseFrame, RelationCreateRequest,
-    RelationCreateResponse, RelationGetRequest, RelationGetResponse, RelationListFromRequest,
-    RelationListFromResponseFrame, RelationListToRequest, RelationListToResponseFrame,
-    RelationSupersedeRequest, RelationSupersedeResponse, RelationTombstoneRequest,
-    RelationTombstoneResponse, RelationTraverseRequest, RelationTraverseResponseFrame,
-    RelationView, SchemaDropRequest, SchemaDropResponse, SchemaGetRequest, SchemaGetResponse,
-    SchemaListItemWire, SchemaListRequest, SchemaListResponseFrame, SchemaReplaceRequest,
-    SchemaReplaceResponse, SchemaUploadRequest, SchemaUploadResponse, SchemaValidateRequest,
-    SchemaValidateResponse, ServerFeatures, SessionCreateRequest, SessionCreateResponse,
-    SessionDeleteRequest, SessionDeleteResponse, SessionListRequest, SessionListResponse,
-    SpaceCreateRequest, SpaceCreateResponse, SpaceDeleteRequest, SpaceDeleteResponse,
-    SpaceListRequest, SpaceListResponse, SpacePermissions, StatementCreateRequest,
-    StatementCreateResponse, StatementGetRequest, StatementGetResponse, StatementHistoryRequest,
-    StatementHistoryResponseFrame, StatementListRequest, StatementListResponseFrame,
-    StatementRetractRequest, StatementRetractResponse, StatementSupersedeRequest,
-    StatementSupersedeResponse, StatementTombstoneRequest, StatementTombstoneResponse,
-    StatementView, SubscribeRequest, TraversalPathWire, TxnAbortRequest, TxnAbortResponse,
+    AnswerShapeWire, AuthCredentials, AuthMethod, AuthPayload, CancelStreamAck,
+    CancelStreamRequest, CancellationReason, ClaimView, EmbedCredentialDeleteRequest,
+    EmbedCredentialDeleteResponse, EmbedCredentialGetRequest, EmbedCredentialGetResponse,
+    EmbedCredentialPutRequest, EmbedCredentialPutResponse, EncodeRequest, EncodeResponse,
+    EncodeVectorDirectRequest, EntityCreateRequest, EntityCreateResponse, EntityGetRequest,
+    EntityGetResponse, EntityListItem, EntityListRequest, EntityListResponseFrame,
+    EntityMergeRequest, EntityMergeResponse, EntityRenameRequest, EntityRenameResponse,
+    EntityResolveRequest, EntityResolveResponse, EntityTombstoneRequest, EntityTombstoneResponse,
+    EntityTypeListRequest, EntityTypeListResponseFrame, EntityUnmergeRequest,
+    EntityUnmergeResponse, EntityUpdateRequest, EntityUpdateResponse, ExtractorListRequest,
+    ExtractorListResponseFrame, ForgetRequest, ForgetResponse, GetCapabilitiesRequest,
+    GetCapabilitiesResponse, GraphEdge, GraphFetchRequest, GraphFetchResponseFrame, GraphNode,
+    HelloCapabilities, HelloPayload, InferenceStep, LinkRequest, LinkResponse,
+    LlmCredentialDeleteRequest, LlmCredentialDeleteResponse, LlmCredentialGetRequest,
+    LlmCredentialGetResponse, LlmCredentialPutRequest, LlmCredentialPutResponse,
+    LlmCredentialVerifyRequest, LlmCredentialVerifyResponse, MaterializeProceduralRequest,
+    MaterializeProceduralResponse, MemoryInspectRequest, MemoryInspectResponse, MemoryListItem,
+    MemoryListRequest, MemoryListResponseFrame, MemoryResult, MtlsClaim, PingRequest, PlanRequest,
+    PlanResponseFrame, PlanStep, PongResponse, QueryExplainRequest, QueryExplainResponse,
+    QueryTraceRequest, QueryTraceResponse, ReasonRequest, ReasonResponseFrame, RecallRequest,
+    RecallResponseFrame, RelationCreateRequest, RelationCreateResponse, RelationGetRequest,
+    RelationGetResponse, RelationListFromRequest, RelationListFromResponseFrame,
+    RelationListToRequest, RelationListToResponseFrame, RelationSupersedeRequest,
+    RelationSupersedeResponse, RelationTombstoneRequest, RelationTombstoneResponse,
+    RelationTraverseRequest, RelationTraverseResponseFrame, RelationView, SchemaDropRequest,
+    SchemaDropResponse, SchemaGetRequest, SchemaGetResponse, SchemaListItemWire, SchemaListRequest,
+    SchemaListResponseFrame, SchemaReplaceRequest, SchemaReplaceResponse, SchemaUploadRequest,
+    SchemaUploadResponse, SchemaValidateRequest, SchemaValidateResponse, ServerFeatures,
+    SessionCreateRequest, SessionCreateResponse, SessionDeleteRequest, SessionDeleteResponse,
+    SessionListRequest, SessionListResponse, SpaceCreateRequest, SpaceCreateResponse,
+    SpaceDeleteRequest, SpaceDeleteResponse, SpaceListRequest, SpaceListResponse, SpacePermissions,
+    StatementCreateRequest, StatementCreateResponse, StatementGetRequest, StatementGetResponse,
+    StatementHistoryRequest, StatementHistoryResponseFrame, StatementListRequest,
+    StatementListResponseFrame, StatementResolveConflictRequest, StatementResolveConflictResponse,
+    StatementRetierRequest, StatementRetierResponse, StatementRetractRequest,
+    StatementRetractResponse, StatementSupersedeRequest, StatementSupersedeResponse,
+    StatementTombstoneRequest, StatementTombstoneResponse, StatementView, StatementVoidRequest,
+    StatementVoidResponse, SubscribeRequest, TraversalPathWire, TxnAbortRequest, TxnAbortResponse,
     TxnBeginRequest, TxnBeginResponse, TxnCommitRequest, TxnCommitResponse, UnlinkRequest,
     UnlinkResponse, WaitMode,
 };
@@ -282,22 +286,52 @@ pub struct ConnectionInfo {
 }
 
 /// The drained result of a RECALL. Brain recall is not always top-k: it
-/// answers "remember this" the way a real memory does. `answer_kind` reports
-/// what shape the answer took (a single memory, many memories, or none);
-/// `memories` carries the recalled memory hits.
+/// answers "remember this" the way a real memory does.
+///
+/// Two channels, and the difference between them is the answer model.
+/// `claims` is the **answer** — the value the cell index returned — and
+/// `memories` is the **evidence** for it. A `Passages` answer has no claim and
+/// its memories are the answer; a `Singular` answer is one claim plus however
+/// many memories evidence it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RecallAnswer {
-    /// What shape the answer took: one memory, many, or none.
-    pub answer_kind: AnswerKindWire,
+    /// The shape the answer came back in.
+    pub shape: AnswerShapeWire,
+    /// The claims the resolution returned: one for `Singular`, a page of the
+    /// complete current set for `Set`, every contesting claim for
+    /// `Contested`, and none for any other shape.
+    pub claims: Vec<ClaimView>,
     /// The recalled memories, in the order the server streamed them.
     pub memories: Vec<MemoryResult>,
 }
 
 impl RecallAnswer {
-    /// True when recall produced no memories.
+    /// True when the answer carried neither a claim nor a memory.
+    ///
+    /// Not the same question as [`Self::is_explicitly_empty`]: this one asks
+    /// whether anything came back, that one asks whether the engine looked at
+    /// a cell and found no current claim.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.memories.is_empty()
+        self.claims.is_empty() && self.memories.is_empty()
+    }
+
+    /// Whether this is the explicit "nothing" a cell-index read produces, as
+    /// opposed to a `Passages` answer that happens to carry no memories.
+    #[must_use]
+    pub fn is_explicitly_empty(&self) -> bool {
+        self.shape == AnswerShapeWire::Empty
+    }
+
+    /// The claims disputing a contested cell, each addressable by
+    /// `STATEMENT_RESOLVE_CONFLICT`. Empty for every other shape.
+    #[must_use]
+    pub fn contesting_claims(&self) -> &[ClaimView] {
+        if self.shape == AnswerShapeWire::Contested {
+            &self.claims
+        } else {
+            &[]
+        }
     }
 
     /// The recalled memory hits.
@@ -459,22 +493,28 @@ impl BrainClient {
 
     /// Retrieve a memory by cue. RECALL streams one or more `RECALL_RESP`
     /// frames terminated by EOS; this drains them into one [`RecallAnswer`].
-    /// `answer_kind` is the final frame's verdict; `memories` is concatenated
-    /// across every frame in order. Recall is not always top-k: the answer may
-    /// be a single memory, many memories, or none. For the raw streamed frames
-    /// (cumulative counts, `estimated_remaining`), use [`Self::recall_frames`].
+    ///
+    /// The shape and the claims are decided by a cell-index lookup before
+    /// retrieval runs, so every frame of one recall carries them identically
+    /// and taking the last frame's is taking them all. `memories` is
+    /// concatenated across every frame in order. For the raw streamed frames
+    /// (cumulative counts, `estimated_remaining`, the empty reason), use
+    /// [`Self::recall_frames`].
     pub async fn recall(&self, request: &RecallRequest) -> Result<RecallAnswer> {
         let frames = self.recall_frames(request).await?;
         let mut memories = Vec::new();
-        // The answer_kind on the final (EOS) frame is the authoritative
-        // verdict; default to None if the server sent nothing.
-        let mut answer_kind = AnswerKindWire::None;
+        // A server that sent nothing said nothing about the shape, and
+        // `Passages` is what an undeclared want resolves to.
+        let mut shape = AnswerShapeWire::Passages;
+        let mut claims = Vec::new();
         for frame in frames {
-            answer_kind = frame.answer_kind;
+            shape = frame.shape;
+            claims = frame.claims;
             memories.extend(frame.memories);
         }
         Ok(RecallAnswer {
-            answer_kind,
+            shape,
+            claims,
             memories,
         })
     }
@@ -1105,6 +1145,68 @@ impl BrainClient {
         .await
     }
 
+    /// Register or replace this namespace's **embedding** key, which is a
+    /// different key from the LLM one and the one every write and every
+    /// semantic read bills to.
+    ///
+    /// The request names a provider and nothing else: the operator's registry
+    /// entry fixes the model, its width and its vector space. A tenant cannot
+    /// bring a model, because a shard's indexes are shared by every tenant on
+    /// it and hold vectors from exactly one. Registration is refused over a
+    /// connection that is not TLS, mTLS or loopback, and refused again when
+    /// the named provider's measured vector space is not this shard's — or
+    /// could not be measured at all.
+    pub async fn put_embed_credential(
+        &self,
+        request: &EmbedCredentialPutRequest,
+    ) -> Result<EmbedCredentialPutResponse> {
+        self.unary(
+            Opcode::EmbedCredentialPutReq,
+            Opcode::EmbedCredentialPutResp,
+            "EMBED_CREDENTIAL_PUT_RESP",
+            request,
+        )
+        .await
+    }
+
+    /// What embedding credential this namespace resolves.
+    ///
+    /// Answers with the provider, the model, the vector space and a display
+    /// fingerprint, and never with anything a key can be rebuilt from.
+    /// `inherited` tells an owned credential from one resolved off the
+    /// namespace base, which is what a caller needs before deciding whether
+    /// removing it affects other spaces.
+    pub async fn get_embed_credential(
+        &self,
+        request: &EmbedCredentialGetRequest,
+    ) -> Result<EmbedCredentialGetResponse> {
+        self.unary(
+            Opcode::EmbedCredentialGetReq,
+            Opcode::EmbedCredentialGetResp,
+            "EMBED_CREDENTIAL_GET_RESP",
+            request,
+        )
+        .await
+    }
+
+    /// Revoke this namespace's embedding key.
+    ///
+    /// Reports whether anything was removed rather than always succeeding, so
+    /// a caller revoking during an incident can tell "revoked" from "there was
+    /// nothing there".
+    pub async fn delete_embed_credential(
+        &self,
+        request: &EmbedCredentialDeleteRequest,
+    ) -> Result<EmbedCredentialDeleteResponse> {
+        self.unary(
+            Opcode::EmbedCredentialDeleteReq,
+            Opcode::EmbedCredentialDeleteResp,
+            "EMBED_CREDENTIAL_DELETE_RESP",
+            request,
+        )
+        .await
+    }
+
     /// Client-initiated liveness probe (PING → PONG).
     ///
     /// Distinct from the server's idle-timer SERVER_PING keepalive, which the
@@ -1344,6 +1446,66 @@ impl BrainClient {
             Opcode::StatementRetractReq,
             Opcode::StatementRetractResp,
             "STATEMENT_RETRACT_RESP",
+            request,
+        )
+        .await
+    }
+
+    /// Close a contested cell in favour of one claim
+    /// (STATEMENT_RESOLVE_CONFLICT). Every other contesting claim is
+    /// superseded by the survivor and the survivor becomes current again.
+    ///
+    /// The cell is read from the survivor's own row, so a caller cannot name
+    /// a claim in one cell and close another. Needs the `RESOLVE` capability
+    /// **and** a trust tier at least the highest present in the contest, so a
+    /// connection whose `can_resolve` is set can still be refused a
+    /// particular contest.
+    pub async fn resolve_statement_conflict(
+        &self,
+        request: &StatementResolveConflictRequest,
+    ) -> Result<StatementResolveConflictResponse> {
+        self.unary(
+            Opcode::StatementResolveConflictReq,
+            Opcode::StatementResolveConflictResp,
+            "STATEMENT_RESOLVE_CONFLICT_RESP",
+            request,
+        )
+        .await
+    }
+
+    /// Declare a claim's interval never to have been valid (STATEMENT_VOID).
+    ///
+    /// "Was never true", which is a different end from "stopped being true":
+    /// the interval is excluded from every world-time read rather than dated,
+    /// and every `valid_to` the voided claim imposed on the claims it beat is
+    /// given back. Same gate as [`Self::resolve_statement_conflict`].
+    pub async fn void_statement(
+        &self,
+        request: &StatementVoidRequest,
+    ) -> Result<StatementVoidResponse> {
+        self.unary(
+            Opcode::StatementVoidReq,
+            Opcode::StatementVoidResp,
+            "STATEMENT_VOID_RESP",
+            request,
+        )
+        .await
+    }
+
+    /// Change the provenance tier a claim carries (STATEMENT_RETIER).
+    ///
+    /// A tier is immutable once written, so this is the only way to move one
+    /// — otherwise rewriting a claim would become an upgrade path. Two
+    /// bounds: the currency-moving gate, and a target tier no higher than the
+    /// acting identity's own.
+    pub async fn retier_statement(
+        &self,
+        request: &StatementRetierRequest,
+    ) -> Result<StatementRetierResponse> {
+        self.unary(
+            Opcode::StatementRetierReq,
+            Opcode::StatementRetierResp,
+            "STATEMENT_RETIER_RESP",
             request,
         )
         .await

@@ -55,6 +55,7 @@ async fn handshake(sock: &mut TcpStream, buf: &mut Vec<u8>) {
         bound_shard_id: 0,
         permissions: SpacePermissions {
             can_act_as: false,
+            can_resolve: false,
             can_encode: true,
             can_recall: true,
             can_plan: true,

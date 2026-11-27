@@ -23,12 +23,19 @@ from .mux import MuxConnection, Subscription
 from .wire.frame import Frame
 from .wire.opcode import Opcode
 from .wire.types import (
-    AnswerKind,
+    AnswerShapeWire,
     AuthCredentials,
     AuthMethod,
     AuthPayload,
     CancelStreamAck,
     CancelStreamRequest,
+    ClaimView,
+    EmbedCredentialDeleteRequest,
+    EmbedCredentialDeleteResponse,
+    EmbedCredentialGetRequest,
+    EmbedCredentialGetResponse,
+    EmbedCredentialPutRequest,
+    EmbedCredentialPutResponse,
     EncodeRequest,
     EncodeResponse,
     EncodeVectorDirectRequest,
@@ -149,6 +156,10 @@ from .wire.types import (
     StatementHistoryResponseFrame,
     StatementListRequest,
     StatementListResponseFrame,
+    StatementResolveConflictRequest,
+    StatementResolveConflictResponse,
+    StatementRetierRequest,
+    StatementRetierResponse,
     StatementRetractRequest,
     StatementRetractResponse,
     StatementSupersedeRequest,
@@ -156,6 +167,8 @@ from .wire.types import (
     StatementTombstoneRequest,
     StatementTombstoneResponse,
     StatementView,
+    StatementVoidRequest,
+    StatementVoidResponse,
     SubscribeRequest,
     TraversalPathWire,
     TxnAbortRequest,
@@ -488,22 +501,27 @@ class BrainClient:
 
     def recall(self, request: RecallRequest) -> RecallAnswer:
         """Retrieve the memory for a cue. RECALL streams one or more
-        ``RECALL_RESP`` frames terminated by EOS; this drains them into a
-        :class:`RecallAnswer` whose ``answer_kind`` is the terminal frame's and
-        whose ``memories`` are concatenated across every frame.
+        ``RECALL_RESP`` frames terminated by EOS; this drains them into one
+        :class:`RecallAnswer`.
 
-        ``answer_kind`` says how to read it: ``Single`` / ``Many`` carry the
-        answering ``memories``; ``None`` carries an empty list (nothing stored
-        answers the cue). Use :meth:`recall_frames` for the raw streamed frames
-        (cumulative counts, ``estimated_remaining``).
+        The shape and the claims are decided by a cell-index lookup before
+        retrieval runs, so every frame of one recall carries them identically
+        and taking the last frame's is taking them all. ``memories`` is
+        concatenated across every frame in order. Use :meth:`recall_frames`
+        for the raw streamed frames (cumulative counts,
+        ``estimated_remaining``, the empty reason).
         """
         frames = self.recall_frames(request)
         memories: list[MemoryResult] = []
-        answer_kind = AnswerKind.NONE
+        # A server that sent nothing said nothing about the shape, and
+        # ``PASSAGES`` is what an undeclared want resolves to.
+        shape = AnswerShapeWire.PASSAGES
+        claims: list[ClaimView] = []
         for frame in frames:
+            shape = frame.shape
+            claims = frame.claims
             memories.extend(frame.memories)
-            answer_kind = frame.answer_kind
-        return RecallAnswer(answer_kind=answer_kind, memories=memories)
+        return RecallAnswer(shape=shape, claims=claims, memories=memories)
 
     def recall_frames(self, request: RecallRequest) -> list[RecallResponseFrame]:
         """Retrieve memories by cue, returning each decoded ``RECALL_RESP``
@@ -672,6 +690,52 @@ class BrainClient:
             Opcode.STATEMENT_RETRACT_REQ,
             Opcode.STATEMENT_RETRACT_RESP,
             StatementRetractResponse,
+            request,
+        )
+
+    def resolve_statement_conflict(
+        self, request: StatementResolveConflictRequest
+    ) -> StatementResolveConflictResponse:
+        """Close a contested cell in favour of one claim
+        (STATEMENT_RESOLVE_CONFLICT). Every other claim contesting the cell is
+        superseded by the survivor and the survivor returns to current; the
+        cell is read from the survivor's own row, so naming a claim in one
+        cell cannot close another. Requires ``RESOLVE`` and a trust tier at
+        least the highest present in the contest — defeating a Curated claim
+        needs Curated, whichever side of the contest it sits on."""
+        return self._unary(
+            Opcode.STATEMENT_RESOLVE_CONFLICT_REQ,
+            Opcode.STATEMENT_RESOLVE_CONFLICT_RESP,
+            StatementResolveConflictResponse,
+            request,
+        )
+
+    def void_statement(self, request: StatementVoidRequest) -> StatementVoidResponse:
+        """Record that a claim's interval was never valid (STATEMENT_VOID).
+        "Was never true", not "stopped being true": the interval is excluded
+        from every world-time read rather than ended, and every ``valid_to``
+        the voided claim set is handed back to the rows it displaced. Strictly
+        more destructive than a supersede, so it carries the same gate —
+        ``RESOLVE`` plus the highest tier in the cell, the displaced claims
+        included."""
+        return self._unary(
+            Opcode.STATEMENT_VOID_REQ,
+            Opcode.STATEMENT_VOID_RESP,
+            StatementVoidResponse,
+            request,
+        )
+
+    def retier_statement(self, request: StatementRetierRequest) -> StatementRetierResponse:
+        """Change a claim's provenance tier (STATEMENT_RETIER). A tier is
+        immutable after write, so this is the only way one moves — otherwise a
+        later write becomes an upgrade path. A writer may lower a tier and
+        never raise one above its own ceiling, and the gate is ``RESOLVE``
+        rather than ``ADMIN``: a key that mints keys is not the same authority
+        as one that may defeat a curated claim."""
+        return self._unary(
+            Opcode.STATEMENT_RETIER_REQ,
+            Opcode.STATEMENT_RETIER_RESP,
+            StatementRetierResponse,
             request,
         )
 
@@ -1066,6 +1130,70 @@ class BrainClient:
             Opcode.LLM_CREDENTIAL_VERIFY_REQ,
             Opcode.LLM_CREDENTIAL_VERIFY_RESP,
             LlmCredentialVerifyResponse,
+            request,
+        )
+
+    def put_embed_credential(
+        self, request: EmbedCredentialPutRequest
+    ) -> EmbedCredentialPutResponse:
+        """Register or replace this namespace's embedding key
+        (EMBED_CREDENTIAL_PUT).
+
+        Every write Brain accepts and every semantic read it serves costs one
+        embedding call, and under bring-your-own-key that call bills here.
+
+        A tenant brings a key, never a model: ``provider`` names an entry in
+        the operator's registry, and that entry fixes the endpoint, the model,
+        the width and the vector space. Registration is refused unless the
+        named provider's measured vector space is the one this shard's index
+        is bound to — a shard's indexes hold vectors from exactly one model
+        and are read by every co-tenant, so a foreign space, or one the probe
+        could not measure, is refused rather than assumed.
+
+        Also refused over a connection that is not TLS, mTLS or loopback, for
+        a key under 8 characters or with surrounding whitespace, and for a key
+        the provider rejects. The reply's ``probe`` says whether the key was
+        proven or merely not condemned."""
+        return self._unary(
+            Opcode.EMBED_CREDENTIAL_PUT_REQ,
+            Opcode.EMBED_CREDENTIAL_PUT_RESP,
+            EmbedCredentialPutResponse,
+            request,
+        )
+
+    def get_embed_credential(
+        self, request: EmbedCredentialGetRequest | None = None
+    ) -> EmbedCredentialGetResponse:
+        """Report the embedding credential this namespace resolves
+        (EMBED_CREDENTIAL_GET).
+
+        Carries no key material — the provider, the model, the vector space
+        and a display-safe fingerprint. ``credential`` is None until the
+        namespace registers one, and ``inherited`` tells an owned credential
+        from one resolved from the namespace base, which is what a caller
+        needs before deciding whether removing it affects other spaces."""
+        request = request or EmbedCredentialGetRequest()
+        return self._unary(
+            Opcode.EMBED_CREDENTIAL_GET_REQ,
+            Opcode.EMBED_CREDENTIAL_GET_RESP,
+            EmbedCredentialGetResponse,
+            request,
+        )
+
+    def delete_embed_credential(
+        self, request: EmbedCredentialDeleteRequest
+    ) -> EmbedCredentialDeleteResponse:
+        """Revoke this namespace's embedding key (EMBED_CREDENTIAL_DELETE).
+
+        The namespace is the one the connection's key is bound to, so a key
+        can only ever revoke its own tenant's credential. ``existed`` is False
+        when there was no key installed — reported rather than always
+        succeeding, because a caller revoking during an incident needs to tell
+        "revoked" from "there was nothing there"."""
+        return self._unary(
+            Opcode.EMBED_CREDENTIAL_DELETE_REQ,
+            Opcode.EMBED_CREDENTIAL_DELETE_RESP,
+            EmbedCredentialDeleteResponse,
             request,
         )
 

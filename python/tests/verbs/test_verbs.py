@@ -16,7 +16,7 @@ from brain_db_sdk.transport import read_frame, write_frame
 from brain_db_sdk.wire.frame import FLAG_EOS, Frame
 from brain_db_sdk.wire.opcode import Opcode
 from brain_db_sdk.wire.types import (
-    AnswerKind,
+    AnswerShapeWire,
     AuthOkPayload,
     AuthPayload,
     ForgetMode,
@@ -27,8 +27,10 @@ from brain_db_sdk.wire.types import (
     MemoryResult,
     RecallRequest,
     RecallResponseFrame,
+    ResolvedCell,
     ServerFeatures,
     SpacePermissions,
+    WantWire,
     WelcomePayload,
     decode_payload,
     encode_payload,
@@ -120,7 +122,7 @@ def _serve_recall_forget(sock: socket.socket) -> None:
     sid = recall_frame.stream_id
 
     first = RecallResponseFrame(
-        answer_kind=AnswerKind.MANY,
+        shape=AnswerShapeWire.PASSAGES,
         memories=[_sample_result(0xAA, "first hit")],
         is_final=False,
         cumulative_count=1,
@@ -129,7 +131,7 @@ def _serve_recall_forget(sock: socket.socket) -> None:
     _write(sock, Opcode.RECALL_RESP, sid, encode_payload(first), eos=False)
 
     second = RecallResponseFrame(
-        answer_kind=AnswerKind.MANY,
+        shape=AnswerShapeWire.PASSAGES,
         memories=[_sample_result(0xBB, "second hit")],
         is_final=True,
         cumulative_count=2,
@@ -172,7 +174,7 @@ def test_recall_streams_and_flattens_then_forget() -> None:
         client = BrainClient.connect(host, port, Auth.token(b"opaque-token"))
 
         answer = client.recall(RecallBuilder("dark mode").limit(5).build())
-        assert answer.answer_kind == AnswerKind.MANY
+        assert answer.shape == AnswerShapeWire.PASSAGES
         assert len(answer.memories) == 2
         assert answer.memories[0].text == "first hit"
         assert answer.memories[1].text == "second hit"
@@ -195,6 +197,46 @@ def test_builder_defaults_are_sane() -> None:
     assert recall.include_text
     assert recall.include_edges
     assert recall.request_id is not None
+    # No shape declared and no cell: the answer is PASSAGES by the omission
+    # rule, which the response reports as not-declared.
+    assert recall.want is None
+    assert recall.resolved_cell is None
+    assert recall.claims_cursor == []
+
+
+def test_recall_builder_declares_a_shape_and_the_cell_it_is_about() -> None:
+    """``want`` and ``cell`` are the truth-side half of a recall: the cell
+    names the claim whose value is the answer, and ``subject`` does not —
+    it only seeds a rank lane. A typo in either wire key is silent, so the
+    built request is checked field by field."""
+    subject = bytes([0x44]) * 16
+    request = (
+        RecallBuilder("what colour is the sky")
+        .subject("sky")
+        .want(WantWire.SET)
+        .cell(subject, "acme:sky_color")
+        .claims_page([1, 2, 3])
+        .build()
+    )
+    assert request.want == WantWire.SET
+    assert request.resolved_cell == ResolvedCell(subject=subject, predicate="acme:sky_color")
+    assert request.resolved_cell.addresses_a_cell()
+    assert request.claims_cursor == [1, 2, 3]
+    assert request.subject_name == "sky"
+
+    # The declaration survives the codec under the server's own keys.
+    decoded = decode_payload(RecallRequest, encode_payload(request))
+    assert decoded.want == WantWire.SET
+    assert decoded.resolved_cell == request.resolved_cell
+    assert decoded.claims_cursor == [1, 2, 3]
+
+
+def test_a_half_declared_cell_addresses_nothing() -> None:
+    """Both halves or neither: the cell index is keyed on the pair, so a
+    missing subject or predicate names no cell and a claim shape asked for
+    against it is refused."""
+    assert not ResolvedCell(subject=bytes(16), predicate="acme:sky_color").addresses_a_cell()
+    assert not ResolvedCell(subject=bytes([0x44]) * 16, predicate="").addresses_a_cell()
 
     forget = ForgetBuilder(7).build()
     assert forget.memory_id == 7

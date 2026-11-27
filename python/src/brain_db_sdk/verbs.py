@@ -11,7 +11,7 @@ expose just the knobs a caller tunes. The verbs on
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 
 from .client import new_id
@@ -22,6 +22,7 @@ from .wire.types import (
     ForgetRequest,
     RecallRequest,
     RecallScope,
+    ResolvedCell,
     WaitMode,
 )
 
@@ -121,6 +122,41 @@ class RecallBuilder:
     trace_enabled: bool = False
     act_as_identity: Optional[ActAs] = None
     scope_selector: str = RecallScope.SPACE
+    want_shape: Optional[int] = None
+    resolved_cell: Optional[ResolvedCell] = None
+    claims_cursor: list[int] = field(default_factory=list)
+
+    def want(self, want: int) -> RecallBuilder:
+        """Ask the answer to take a particular shape (a ``WantWire``
+        discriminant).
+
+        Honoured, refused, or displaced by the truth state with that state
+        named — never approximated. Left unset the answer is ``PASSAGES``, and
+        the response reports that as not-declared rather than as something the
+        engine worked out about the cue.
+
+        ``WantWire.SINGULAR`` and ``WantWire.SET`` name a claim in a cell, so
+        they also need :meth:`cell`; asked for without one they are refused
+        rather than approximated with ``PASSAGES``."""
+        self.want_shape = want
+        return self
+
+    def cell(self, subject: bytes, predicate: str) -> RecallBuilder:
+        """Declare the ``(subject, predicate)`` cell the question is about.
+
+        This is the truth-side address — the pair names the claim whose value
+        is the answer — and is distinct from :meth:`subject`, which only seeds
+        a rank lane. Both halves or neither: a pair missing either half
+        addresses nothing."""
+        self.resolved_cell = ResolvedCell(subject=subject, predicate=predicate)
+        return self
+
+    def claims_page(self, cursor: list[int]) -> RecallBuilder:
+        """Resume a ``WantWire.SET`` answer from the ``claims_next_cursor``
+        the previous response carried. A set is complete and paged, never cut
+        by a candidate bound, and :meth:`limit` bounds the page."""
+        self.claims_cursor = list(cursor)
+        return self
 
     def subject(self, subject_name: str) -> RecallBuilder:
         """Name the entity a fact lookup is about, so recall resolves the
@@ -217,6 +253,9 @@ class RecallBuilder:
             trace=self.trace_enabled,
             act_as=self.act_as_identity,
             scope=self.scope_selector,
+            want=self.want_shape,
+            resolved_cell=self.resolved_cell,
+            claims_cursor=list(self.claims_cursor),
         )
 
 

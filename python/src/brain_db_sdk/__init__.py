@@ -83,7 +83,18 @@ from .mux import HandshakeOutcome, MuxConnection, Subscription
 from .pool import Pool
 from .retry import RetryPolicy, with_retry
 from .verbs import EncodeBuilder, ForgetBuilder, RecallBuilder
-from .wire.types import AnswerKind, RecallAnswer, RecallScope, WaitMode
+from .wire.types import (
+    AnswerShapeWire,
+    ClaimStateWire,
+    ClaimView,
+    EmptyReasonWire,
+    RecallAnswer,
+    RecallScope,
+    ResolvedCell,
+    ShapeDispositionWire,
+    WaitMode,
+    WantWire,
+)
 
 __all__ = [
     "wire",
@@ -116,7 +127,13 @@ __all__ = [
     "RecallBuilder",
     "ForgetBuilder",
     "RecallAnswer",
-    "AnswerKind",
+    "ClaimView",
+    "ResolvedCell",
+    "WantWire",
+    "AnswerShapeWire",
+    "ShapeDispositionWire",
+    "EmptyReasonWire",
+    "ClaimStateWire",
     "RecallScope",
     "WaitMode",
     "RetryPolicy",

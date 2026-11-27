@@ -79,6 +79,9 @@ describe.skipIf(!LIVE)("brain-db via the TypeScript SDK (live)", () => {
         trace: false,
         actAs: null,
         scope: "Space" as const,
+        want: null,
+        resolvedCell: null,
+        claimsCursor: new Uint8Array(),
       });
     for (const [cue, want] of [
       ["What does Nadia restore?", "motorcycles"],
@@ -87,11 +90,11 @@ describe.skipIf(!LIVE)("brain-db via the TypeScript SDK (live)", () => {
     ] as const) {
       const ans: any = await recall(cue);
       const texts = (ans.memories ?? []).map((m: any) => m.text ?? "").join(" | ");
-      const hit = want === null ? ans.answerKind === "None" : texts.includes(want);
+      const hit = want === null ? (ans.memories ?? []).length === 0 : texts.includes(want);
       note(
         `recall: ${cue.slice(0, 26)}`,
         hit ? "HIT" : "MISS",
-        `${ans.answerKind} ${texts.slice(0, 70)}`,
+        `shape=${ans.shape} ${texts.slice(0, 70)}`,
       );
     }
 

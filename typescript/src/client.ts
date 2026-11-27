@@ -17,12 +17,16 @@ import { MuxConnection, type Subscription } from "./mux.js";
 import type { Frame } from "./wire/frame.js";
 import { Opcode } from "./wire/opcode.js";
 import {
+  AnswerShapeWire,
   type AuthCredentials,
   AuthMethod,
   type AuthPayload,
   type CancellationReason,
   type CancelStreamAck,
   decodeCancelStreamAck,
+  decodeEmbedCredentialDeleteResponse,
+  decodeEmbedCredentialGetResponse,
+  decodeEmbedCredentialPutResponse,
   decodeEncodeResponse,
   decodeEntityCreateResponse,
   decodeEntityGetResponse,
@@ -74,14 +78,26 @@ import {
   decodeStatementGetResponse,
   decodeStatementHistoryResponseFrame,
   decodeStatementListResponse,
+  decodeStatementResolveConflictResponse,
+  decodeStatementRetierResponse,
   decodeStatementRetractResponse,
   decodeStatementSupersedeResponse,
   decodeStatementTombstoneResponse,
+  decodeStatementVoidResponse,
   decodeTxnAbortResponse,
   decodeTxnBeginResponse,
   decodeTxnCommitResponse,
   decodeUnlinkResponse,
+  type EmbedCredentialDeleteRequest,
+  type EmbedCredentialDeleteResponse,
+  type EmbedCredentialGetRequest,
+  type EmbedCredentialGetResponse,
+  type EmbedCredentialPutRequest,
+  type EmbedCredentialPutResponse,
   encodeCancelStream,
+  encodeEmbedCredentialDelete,
+  encodeEmbedCredentialGet,
+  encodeEmbedCredentialPut,
   encodeEncode,
   encodeEncodeVectorDirect,
   encodeEntityCreate,
@@ -138,7 +154,10 @@ import {
   encodeStatementHistory,
   encodeStatementList,
   encodeStatementReason,
+  encodeStatementResolveConflict,
+  encodeStatementRetier,
   encodeStatementSupersede,
+  encodeStatementVoid,
   encodeTxnAbort,
   encodeTxnBegin,
   encodeTxnCommit,
@@ -259,11 +278,17 @@ import {
   type StatementListRequest,
   type StatementListResponseFrame,
   type StatementReasonRequest,
+  type StatementResolveConflictRequest,
+  type StatementResolveConflictResponse,
+  type StatementRetierRequest,
+  type StatementRetierResponse,
   type StatementRetractResponse,
   type StatementSupersedeRequest,
   type StatementSupersedeResponse,
   type StatementTombstoneResponse,
   type StatementView,
+  type StatementVoidRequest,
+  type StatementVoidResponse,
   type SubscribeRequest,
   type TraversalPathWire,
   type TxnAbortRequest,
@@ -550,18 +575,24 @@ export class BrainClient {
   }
 
   /**
-   * Retrieve the answer for a cue. RECALL resolves to memories: `Single` for one
-   * memory, `Many` for several ranked, or `None` for a "don't know" outcome.
-   * RECALL streams one or more `RECALL_RESP` frames terminated by EOS; this
-   * drains them, takes `answerKind` from the final frame, and concatenates every
-   * frame's `memories`. For the raw streamed frames (cumulative counts,
-   * `estimatedRemaining`), use {@link recallFrames}.
+   * Retrieve the answer for a cue. RECALL streams one or more `RECALL_RESP`
+   * frames terminated by EOS; this drains them into one {@link RecallAnswer}.
+   *
+   * The shape and the claims are decided by a cell-index lookup before
+   * retrieval runs, so every frame of one recall carries them identically and
+   * taking the last frame's is taking them all. `memories` is concatenated
+   * across every frame in order. For the raw streamed frames (cumulative
+   * counts, `estimatedRemaining`, the empty reason), use
+   * {@link recallFrames}.
    */
   async recall(request: RecallRequest): Promise<RecallAnswer> {
     const frames = await this.recallFrames(request);
     const last = frames[frames.length - 1];
     return {
-      answerKind: last ? last.answerKind : "None",
+      // A server that sent nothing said nothing about the shape, and
+      // `Passages` is what an undeclared want resolves to.
+      shape: last ? last.shape : AnswerShapeWire.Passages,
+      claims: last ? last.claims : [],
       memories: frames.flatMap((f) => f.memories),
     };
   }
@@ -828,6 +859,71 @@ export class BrainClient {
     );
     this.expect(frame.opcode, Opcode.StatementRetractResp, "STATEMENT_RETRACT_RESP");
     return decodeStatementRetractResponse(frame.payload);
+  }
+
+  /**
+   * Close a contested cell in favour of one claim (STATEMENT_RESOLVE_CONFLICT).
+   *
+   * Every other contesting claim is superseded by the survivor and the
+   * survivor returns to current. Brain never picks a winner on its own, so a
+   * cell stays contested — and reads keep seeing the disagreement — until a
+   * caller resolves it.
+   *
+   * Needs RESOLVE and an acting trust tier at least the highest in the
+   * contest: defeating a curated claim takes a curated identity, whichever
+   * side of the contest that claim is on. Rejected when the named claim is not
+   * one of the contesting claims.
+   */
+  async resolveStatementConflict(
+    request: StatementResolveConflictRequest,
+  ): Promise<StatementResolveConflictResponse> {
+    const frame = await this.conn.requestOne(
+      Opcode.StatementResolveConflictReq,
+      encodeStatementResolveConflict(request),
+    );
+    this.expect(
+      frame.opcode,
+      Opcode.StatementResolveConflictResp,
+      "STATEMENT_RESOLVE_CONFLICT_RESP",
+    );
+    return decodeStatementResolveConflictResponse(frame.payload);
+  }
+
+  /**
+   * Record that a claim's interval was never valid (STATEMENT_VOID).
+   *
+   * "Was never true", not "stopped being true": the interval is excluded from
+   * world-time reads rather than ended, and every `validTo` this claim wrote
+   * onto the rows it beat is given back. Use it for an import that
+   * double-counted or a mis-extraction, and supersession for a fact that
+   * changed.
+   *
+   * Carries the same gate as the other currency-moving ops, and the claims the
+   * target displaced count towards the contest's tier. Rejected when the claim
+   * is already voided.
+   */
+  async voidStatement(request: StatementVoidRequest): Promise<StatementVoidResponse> {
+    const frame = await this.conn.requestOne(Opcode.StatementVoidReq, encodeStatementVoid(request));
+    this.expect(frame.opcode, Opcode.StatementVoidResp, "STATEMENT_VOID_RESP");
+    return decodeStatementVoidResponse(frame.payload);
+  }
+
+  /**
+   * Change a claim's provenance tier (STATEMENT_RETIER).
+   *
+   * A tier is immutable once written, so moving one is an explicit audited
+   * operation — otherwise re-stating a claim at a higher tier becomes the
+   * upgrade path the tier gate exists to close. The target tier may not exceed
+   * the acting identity's own: a writer may lower a tier, never raise one past
+   * its own ceiling. Rejected when the claim already carries the target tier.
+   */
+  async retierStatement(request: StatementRetierRequest): Promise<StatementRetierResponse> {
+    const frame = await this.conn.requestOne(
+      Opcode.StatementRetierReq,
+      encodeStatementRetier(request),
+    );
+    this.expect(frame.opcode, Opcode.StatementRetierResp, "STATEMENT_RETIER_RESP");
+    return decodeStatementRetierResponse(frame.payload);
   }
 
   /**
@@ -1198,6 +1294,74 @@ export class BrainClient {
     );
     this.expect(frame.opcode, Opcode.LlmCredentialVerifyResp, "LLM_CREDENTIAL_VERIFY_RESP");
     return decodeLlmCredentialVerifyResponse(frame.payload);
+  }
+
+  /**
+   * Register (or replace) this namespace's own embedding provider key
+   * (EMBED_CREDENTIAL_PUT).
+   *
+   * Every write Brain accepts and every semantic read it serves costs one
+   * embedding call, and under bring-your-own-key that call bills to the key
+   * registered here.
+   *
+   * A tenant brings a key, never a model: `provider` names an entry in the
+   * operator's embedding registry, and the model, its width and its vector
+   * space come from that entry. One shard's index holds every co-tenant's
+   * vectors, so a key whose provider measures into a different vector space is
+   * refused — as is one whose vector space could not be measured at all.
+   *
+   * Like {@link putLlmCredential}, this carries a plaintext key and is refused
+   * unless the connection is TLS, mTLS or loopback. The key is sealed on
+   * arrival and never returned; the response carries a display fingerprint and
+   * the probe outcome, which says `"unreachable"` when the provider could not
+   * be asked — a credential installed that nothing has yet verified.
+   */
+  async putEmbedCredential(
+    request: EmbedCredentialPutRequest,
+  ): Promise<EmbedCredentialPutResponse> {
+    const frame = await this.conn.requestOne(
+      Opcode.EmbedCredentialPutReq,
+      encodeEmbedCredentialPut(request),
+    );
+    this.expect(frame.opcode, Opcode.EmbedCredentialPutResp, "EMBED_CREDENTIAL_PUT_RESP");
+    return decodeEmbedCredentialPutResponse(frame.payload);
+  }
+
+  /**
+   * The embedding credential this namespace resolves (EMBED_CREDENTIAL_GET).
+   *
+   * `credential` is `null` until one is registered. `inherited` tells an owned
+   * credential from one resolved at the namespace base, which is what a caller
+   * needs before deciding whether revoking it affects other spaces.
+   */
+  async getEmbedCredential(
+    request: EmbedCredentialGetRequest,
+  ): Promise<EmbedCredentialGetResponse> {
+    const frame = await this.conn.requestOne(
+      Opcode.EmbedCredentialGetReq,
+      encodeEmbedCredentialGet(request),
+    );
+    this.expect(frame.opcode, Opcode.EmbedCredentialGetResp, "EMBED_CREDENTIAL_GET_RESP");
+    return decodeEmbedCredentialGetResponse(frame.payload);
+  }
+
+  /**
+   * Revoke this namespace's embedding key (EMBED_CREDENTIAL_DELETE).
+   *
+   * Removes it at the namespace base, so a space that was inheriting it loses
+   * it too. Reports whether anything was removed rather than always
+   * succeeding, so a caller revoking during an incident can tell "revoked"
+   * from "there was nothing there".
+   */
+  async deleteEmbedCredential(
+    request: EmbedCredentialDeleteRequest,
+  ): Promise<EmbedCredentialDeleteResponse> {
+    const frame = await this.conn.requestOne(
+      Opcode.EmbedCredentialDeleteReq,
+      encodeEmbedCredentialDelete(request),
+    );
+    this.expect(frame.opcode, Opcode.EmbedCredentialDeleteResp, "EMBED_CREDENTIAL_DELETE_RESP");
+    return decodeEmbedCredentialDeleteResponse(frame.payload);
   }
 
   /**

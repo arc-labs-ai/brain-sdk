@@ -13,6 +13,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  ClaimStateWire,
   EdgeKindWire,
   EventType,
   MemoryKindWire,
@@ -23,6 +24,12 @@ import {
   StageAuditStatus,
   StageKind,
   StageOutcome,
+  decodeEmbedCredentialDelete,
+  decodeEmbedCredentialDeleteResponse,
+  decodeEmbedCredentialGet,
+  decodeEmbedCredentialGetResponse,
+  decodeEmbedCredentialPut,
+  decodeEmbedCredentialPutResponse,
   decodeEntityGetResponse,
   decodeEntityList,
   decodeEntityListResponse,
@@ -60,6 +67,12 @@ import {
   decodeUnlinkResponse,
   decodeUnsubscribe,
   decodeUnsubscribeResponse,
+  encodeEmbedCredentialDelete,
+  encodeEmbedCredentialDeleteResponse,
+  encodeEmbedCredentialGet,
+  encodeEmbedCredentialGetResponse,
+  encodeEmbedCredentialPut,
+  encodeEmbedCredentialPutResponse,
   encodeEntityGetResponse,
   encodeEntityList,
   encodeEntityListResponse,
@@ -151,6 +164,7 @@ const STATEMENT_VIEW: StatementView = {
   tombstoneReason: 0,
   flags: 0,
   isStateful: true,
+  state: ClaimStateWire.Current,
 };
 
 const RELATION_VIEW: RelationView = {
@@ -672,5 +686,69 @@ describe("SUBSCRIBE round-trip", () => {
       },
     };
     rt(encodeSubscriptionEvent, decodeSubscriptionEvent, ev);
+  });
+});
+
+/**
+ * The embedding-credential family has no conformance corpus — brain blesses no
+ * vectors for 0x007A..0x007C — so the round-trip below plus the corpus-pinned
+ * CBOR codec is the only drift guard these three ops have. It is weaker than a
+ * golden vector and does not substitute for one.
+ *
+ * `credential: null` is covered because the server's `Option` carries no
+ * `skip_serializing_if`: absence is an explicit CBOR null, not a missing key,
+ * and an encoder that omitted it would still decode back to `null` here —
+ * which is exactly the hole a golden vector closes.
+ */
+describe("EMBED_CREDENTIAL round-trip", () => {
+  it("put request + response", () => {
+    rt(encodeEmbedCredentialPut, decodeEmbedCredentialPut, {
+      provider: "openai-small",
+      apiKey: "sk-not-a-real-key",
+      requestId: ID16(0x11),
+      actAs: null,
+    });
+    rt(encodeEmbedCredentialPut, decodeEmbedCredentialPut, {
+      provider: "openai-small",
+      apiKey: "sk-not-a-real-key",
+      requestId: ID16(0x11),
+      actAs: { namespace: "tenant-acme", space: "support-bot:user123" },
+    });
+    rt(encodeEmbedCredentialPutResponse, decodeEmbedCredentialPutResponse, {
+      provider: "openai-small",
+      model: "text-embedding-3-small",
+      vectorSpace: "openai/text-embedding-3-small@1536",
+      fingerprint: "…4f2a",
+      createdAtUnixNanos: 1_767_225_600_000_000_000n,
+      replaced: true,
+      probe: "ok",
+    });
+  });
+
+  it("get request + response, installed and absent", () => {
+    rt(encodeEmbedCredentialGet, decodeEmbedCredentialGet, { actAs: null });
+    rt(encodeEmbedCredentialGetResponse, decodeEmbedCredentialGetResponse, {
+      credential: {
+        provider: "openai-small",
+        model: "text-embedding-3-small",
+        vectorSpace: "openai/text-embedding-3-small@1536",
+        fingerprint: "…4f2a",
+        createdAtUnixNanos: 1_767_225_600_000_000_000n,
+        inherited: true,
+      },
+    });
+    rt(encodeEmbedCredentialGetResponse, decodeEmbedCredentialGetResponse, {
+      credential: null,
+    });
+  });
+
+  it("delete request + response", () => {
+    rt(encodeEmbedCredentialDelete, decodeEmbedCredentialDelete, {
+      requestId: ID16(0x22),
+      actAs: null,
+    });
+    rt(encodeEmbedCredentialDeleteResponse, decodeEmbedCredentialDeleteResponse, {
+      existed: false,
+    });
   });
 });

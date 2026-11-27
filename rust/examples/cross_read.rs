@@ -80,6 +80,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             trace: false,
             act_as: None,
             scope: RecallScopeWire::default(),
+            want: None,
+            resolved_cell: None,
+            claims_cursor: Vec::new(),
         })
         .await?;
     println!("recall_count         {}", hits.memories.len());

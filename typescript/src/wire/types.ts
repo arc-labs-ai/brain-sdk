@@ -144,6 +144,41 @@ export enum StageKind {
   Hype = 3,
 }
 
+/**
+ * A claim's stored state — whether the value it carries is believed, and if
+ * not, what took its currency away.
+ *
+ * `Contested` is the marker that makes a disagreement addressable: no claim in
+ * the cell is current, every contesting claim carries it, and a caller closes
+ * the contest by naming one of them as the survivor by its statement id.
+ *
+ * `Unspecified` is what a frame that states no claim state decodes to, and is
+ * also where a state this build cannot name lands so the surrounding frame
+ * still decodes. It is not a state a claim can be in: read it as "this peer
+ * did not say", never as `Current`.
+ */
+export enum ClaimStateWire {
+  /** Believed, and the only state a value is reported from. */
+  Current = 0,
+  /** Another claim in the cell displaced it. Kept, because the record axis
+   * answers what was believed when. */
+  Superseded = 1,
+  /** The cell's value is disputed and no claim in it is current. */
+  Contested = 2,
+  /** A derived claim whose evidence set changed since it was derived, so it is
+   * not current and is pending re-derivation. */
+  Stale = 3,
+  /** A claim whose evidence is all gone: not current, not deleted, revivable. */
+  Unsupported = 4,
+  /** Withdrawn by an explicit operation naming it. */
+  Retracted = 5,
+  /** Declared never to have been true, rather than to have stopped being true.
+   * A world-time read excludes the interval instead of reporting it. */
+  Voided = 6,
+  /** The peer carried no state for this claim, or named one this build cannot. */
+  Unspecified = 255,
+}
+
 /** Authentication method offered in WELCOME and selected in AUTH: a bearer token or an mTLS subject claim. */
 export enum AuthMethod {
   Token = 0,
@@ -466,7 +501,7 @@ export function decodeAuth(bytes: Uint8Array): AuthPayload {
   };
 }
 
-/** The capability grants the server resolved from the credential (encode/recall/plan/reason/forget/admin/act-as). */
+/** The capability grants the server resolved from the credential (encode/recall/plan/reason/forget/admin/act-as/resolve). */
 export interface SpacePermissions {
   canEncode: boolean;
   canRecall: boolean;
@@ -478,6 +513,13 @@ export interface SpacePermissions {
    * per-request `act_as` field. Held only by a trusted service principal
    * (an edge/gateway); a normal space's key never carries it. */
   canActAs: boolean;
+  /** Authorizes the operations that move a claim's currency —
+   * resolve-conflict, retract, void and re-tier. Insufficient on its own:
+   * each also requires the acting identity's trust tier to be at least the
+   * highest tier present in the contest, which this connection-level boolean
+   * cannot express. A connection holding it can still be refused a particular
+   * contest. */
+  canResolve: boolean;
 }
 
 /** AUTH_OK (`0x0082`): the server's post-auth grant — assigned space id, bound shard, permissions, resolved namespace, and server clock. */
@@ -509,6 +551,7 @@ export function encodeAuthOk(p: AuthOkPayload): Uint8Array {
           ["can_forget", perm.canForget],
           ["can_admin", perm.canAdmin],
           ["can_act_as", perm.canActAs],
+          ["can_resolve", perm.canResolve],
         ]),
       ],
       ["namespace", p.namespace],
@@ -538,6 +581,11 @@ export function decodeAuthOk(bytes: Uint8Array): AuthOkPayload {
       // value, so the SDK would silently decide the connection may not
       // act-as rather than report an unreadable handshake.
       canActAs: asBool(field(perm, "can_act_as")),
+      // REQUIRED, for the same reason as `can_act_as`: `false` is what a
+      // connection that genuinely may not close a contest looks like, so a
+      // silent fallback would turn an unreadable handshake into a plausible
+      // refusal the caller cannot distinguish from a real one.
+      canResolve: asBool(field(perm, "can_resolve")),
     },
     // Tolerate older servers that don't emit the field yet.
     // REQUIRED, same reasoning: an empty string is a plausible-looking
@@ -2073,11 +2121,244 @@ function decodeMemoryEdge(value: unknown): MemoryEdge {
 // ---------------------------------------------------------------------------
 
 /**
- * What kind of answer RECALL produced. On the wire this is the variant-name
- * text string. `None` is the "don't know" outcome; `Single` resolves to one
- * memory; `Many` carries several ranked memories.
+ * The shape a caller may ask a RECALL answer to take.
+ *
+ * Narrower than {@link AnswerShapeWire} by design: `Empty` and `Contested` are
+ * truth states the engine reports, never shapes a caller can request — asking
+ * for one would be asking the engine to go and find a disagreement rather than
+ * to answer a question.
  */
-export type AnswerKind = "Single" | "Many" | "None";
+export enum WantWire {
+  /** One claim, with its evidence. Requires a declared
+   * {@link RecallRequest.resolvedCell}. */
+  Singular = 0,
+  /** Every current claim in the cell, complete and paged by a cursor. Requires
+   * a declared cell. A cell that turns out to hold one claim is honoured as a
+   * one-element set, which is not an error. */
+  Set = 1,
+  /** A number over the filter set, with the filter stated. Resolves over the
+   * filter set rather than over a cell, so it needs no declaration; it is
+   * refused on a cue that cannot be filtered, with the paged `Set` form named
+   * instead. */
+  Scalar = 2,
+  /** Bounded memories: the honest shape for a cue that is not claim-shaped, and
+   * the only shape with a bound. What an omitted `want` resolves to. */
+  Passages = 3,
+  /** A want this build cannot name. Decoding stays total so a frame from a
+   * newer peer is still readable; the engine refuses a want it does not know
+   * rather than failing the frame. */
+  Unknown = 255,
+}
+
+/**
+ * The shape a RECALL answer came back in.
+ *
+ * An answer's shape comes from the caller's declaration plus the engine's truth
+ * state, and from nothing else. `maxResults` bounds candidate generation and
+ * never appears in a response, and the engine does not infer which cell a cue
+ * is about. Rank decides which candidates are *considered*; the cell index
+ * decides which value is *returned*. A thinned candidate set therefore changes
+ * an answer's evidence, never its shape.
+ */
+export enum AnswerShapeWire {
+  /** One claim with its evidence: the cell holds exactly one claim that is
+   * current and in force. {@link RecallResponseFrame.claims} carries it. */
+  Singular = 0,
+  /** Every current claim in the cell — complete, not sampled, and paged by
+   * {@link RecallResponseFrame.claimsNextCursor} rather than cut by a candidate
+   * bound. */
+  Set = 1,
+  /** The cell's value is disputed and no claim in it is current. Every
+   * contesting claim is in `claims`, each carrying
+   * {@link ClaimStateWire.Contested}, and a caller closes the contest by naming
+   * one of them as the survivor. Never a choice the engine makes: picking one
+   * would be rank deciding truth. */
+  Contested = 2,
+  /** A number over the filter set, with its filter stated. */
+  Scalar = 3,
+  /** Nothing, explicitly — read from the cell index, so never a retrieval
+   * shortfall. {@link RecallResponseFrame.emptyReason} says which of the three
+   * reasons applies. A retrieval shortfall cannot produce this shape: a
+   * declared cell with no candidates answers whatever the index says with
+   * `evidenceComplete` false, and never "there is no such fact". */
+  Empty = 4,
+  /** Bounded memories: the cue is not claim-shaped, or the caller asked for the
+   * corpus. The only shape with a bound, and what an omitted `want` resolves
+   * to. An empty `Passages` is a question the engine could not locate, which is
+   * a different answer from `Empty`. */
+  Passages = 5,
+  /** A shape this build cannot name. The surrounding frame still decodes, so a
+   * peer one version ahead can report a shape this build does not know. */
+  Unknown = 255,
+}
+
+/**
+ * Why an {@link AnswerShapeWire.Empty} answer is empty. Three reasons, because
+ * the engine knows three different things and a caller branches differently on
+ * each.
+ */
+export enum EmptyReasonWire {
+  /** No such cell: the index holds nothing at this `(subject, predicate)`.
+   * Names no state, because no claim was ever there to have one. */
+  NoCell = 0,
+  /** The cell exists and no claim in it is current.
+   * {@link RecallResponseFrame.emptiedByState} names the state that emptied
+   * it. */
+  NoCurrentClaim = 1,
+  /** The cell holds a current claim that is not in force at the read's world
+   * time — a lapsed lease or a future plan. Time eligibility is never a stored
+   * state, so this reason names time rather than a state and `emptiedByState`
+   * is absent. */
+  NotInForce = 2,
+  /** A reason this build cannot name; the surrounding frame still decodes. */
+  Unknown = 255,
+}
+
+/**
+ * How an answer's shape came to be the shape it is.
+ *
+ * A requested shape is honoured, refused, or displaced by the truth state with
+ * that state named — never approximated, and never silently. A refusal is an
+ * error response and so never appears here.
+ */
+export enum ShapeDispositionWire {
+  /** The caller declared no `want`, so the shape is `Passages` by the omission
+   * rule and not by anything the engine worked out about the cue. A declared
+   * cell does not change this: choosing a shape from the cell when the caller
+   * declared none would be the engine deriving a shape. */
+  NotDeclared = 0,
+  /** The caller's `want` was delivered as asked. */
+  Honoured = 1,
+  /** The caller's `want` was displaced by the truth state, and `shape` names
+   * the state that displaced it — asked `Singular`, state `Contested`,
+   * answered `Contested`. */
+  Displaced = 2,
+  /** A disposition this build cannot name; the surrounding frame still
+   * decodes. */
+  Unknown = 255,
+}
+
+/**
+ * The `(subject, predicate)` cell a caller declares a question to be about.
+ *
+ * Both halves or neither: the cell index is keyed on the pair and addressable
+ * by the pair alone, so half a declaration addresses nothing. The caller
+ * decides *which* cell and the engine decides its *value* — a candidate ranked
+ * first does not win on that account.
+ *
+ * A kind is deliberately absent. A kind is a row filter and never a key column,
+ * and one cell may hold rows of several kinds; putting one in the address would
+ * make a declared cell unaddressable.
+ */
+export interface ResolvedCell {
+  /** The subject's resolved entity id. 16 zero bytes declares no subject, which
+   * leaves the cell unaddressed. */
+  subject: WireUuid;
+  /** The canonical `"namespace:name"` predicate qname. Empty declares no
+   * predicate, which leaves the cell unaddressed. */
+  predicate: string;
+}
+
+/**
+ * Whether this declaration addresses a cell at all. A pair missing either half
+ * addresses nothing, and a claim shape asked for against it is refused.
+ */
+export function cellAddressesACell(cell: ResolvedCell): boolean {
+  return cell.predicate.length > 0 && cell.subject.some((b) => b !== 0);
+}
+
+function encodeResolvedCell(c: ResolvedCell): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["subject", c.subject],
+    ["predicate", c.predicate],
+  ]);
+}
+
+function decodeResolvedCell(value: unknown): ResolvedCell {
+  const m = asMap(value);
+  return {
+    subject: asBytes(field(m, "subject")),
+    predicate: asStr(field(m, "predicate")),
+  };
+}
+
+/**
+ * One claim in a shaped answer — the value the cell index returned, not a
+ * memory that mentions it.
+ *
+ * Subject and predicate are not repeated here: every claim in one answer comes
+ * from the one cell the frame echoes in {@link RecallResponseFrame.cell}.
+ */
+export interface ClaimView {
+  /** The claim's statement id — the handle `STATEMENT_SUPERSEDE`,
+   * `STATEMENT_RETRACT`, `STATEMENT_VOID` and `STATEMENT_RESOLVE_CONFLICT`
+   * name, so a contested answer is addressable by the operation that closes
+   * it. */
+  statementId: WireUuid;
+  /** Rendered object: the entity's canonical name for an entity object, the
+   * formatted scalar for a literal. */
+  objectLabel: string;
+  /** The object's entity id when the object **is** an entity; `null` for a
+   * literal. `objectLabel` alone cannot answer "is this an entity?", and
+   * guessing from the label invents links for a literal whose text happens to
+   * equal an entity's name. */
+  objectEntityId: WireUuid | null;
+  /** The claim's stored state. `Contested` on every claim of a contested cell;
+   * `Current` on a `Singular` or `Set` member. */
+  state: ClaimStateWire;
+  /** The claim's trust tier: `0` Reported, `1` Observed, `2` Asserted, `3`
+   * Curated. Every operation that moves a claim's currency requires the highest
+   * tier present in the cell, so a caller reads these to know whether it may
+   * close a contest at all. */
+  tier: number;
+  /** Reported, and it decides nothing. Confidence is not a rung of the
+   * resolution ladder: letting it arbitrate would mean the party that writes
+   * most often wins. */
+  confidence: number;
+  /** Start of the claim's world-time validity window; `0` when unbounded. */
+  validFromUnixNanos: bigint;
+  /** End of the claim's world-time validity window, exclusive. `0` when the
+   * claim has no end. A claim whose end is in the past is still `Current` and
+   * merely not in force, which answers `Empty` with reason `NotInForce` rather
+   * than naming a state. */
+  validToUnixNanos: bigint;
+  /** The memories this claim cites. A caller checks these against
+   * {@link RecallResponseFrame.memories} to see which of them the answer could
+   * not show; `evidenceComplete` is the engine's own verdict on the same
+   * question. */
+  evidence: bigint[];
+}
+
+function encodeClaimView(c: ClaimView): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["statement_id", c.statementId],
+    ["object_label", c.objectLabel],
+    ["object_entity_id", c.objectEntityId],
+    ["state", c.state],
+    ["tier", c.tier],
+    ["confidence", f32(c.confidence)],
+    ["valid_from_unix_nanos", c.validFromUnixNanos],
+    ["valid_to_unix_nanos", c.validToUnixNanos],
+    ["evidence", c.evidence.map((id) => id)],
+  ]);
+}
+
+function decodeClaimView(value: unknown): ClaimView {
+  const m = asMap(value);
+  return {
+    statementId: asBytes(field(m, "statement_id")),
+    objectLabel: asStr(field(m, "object_label")),
+    objectEntityId: asOptBytes(field(m, "object_entity_id")),
+    state: m.has("state")
+      ? (asWireEnum(field(m, "state"), ClaimStateWire) as ClaimStateWire)
+      : ClaimStateWire.Unspecified,
+    tier: asNum(field(m, "tier")),
+    confidence: asNum(field(m, "confidence")),
+    validFromUnixNanos: asBig(field(m, "valid_from_unix_nanos")),
+    validToUnixNanos: asBig(field(m, "valid_to_unix_nanos")),
+    evidence: asArray(field(m, "evidence")).map(asBig),
+  };
+}
 
 /**
  * RECALL scope selector. `Space` (default) serves the caller's single
@@ -2117,12 +2398,47 @@ export interface RecallRequest {
   actAs?: ActAs | null;
   /** Recall scope: the caller's single space (`"Space"`, default) or every
    * space in its namespace (`"Namespace"`). Always serialized, exactly as the
-   * server does — a plain recall carries `"Space"`. Positioned last, after
+   * server does — a plain recall carries `"Space"`. Positioned after
    * `act_as`. */
   scope: RecallScopeWire;
+  /**
+   * The shape the caller asks the answer to take.
+   *
+   * Honoured, refused, or displaced by the truth state with that state named —
+   * never approximated, and never silently. `null` (the common case,
+   * CBOR-omitted) declares no shape and resolves to `Passages`, which the
+   * response reports as not-declared rather than as an inference: the engine
+   * never derives a shape from the cue.
+   *
+   * `Singular` or `Set` asked for with no {@link resolvedCell} is refused
+   * `InvalidArgument`, with `Passages` named as the alternative — answering
+   * `Passages` instead would be an approximation of the shape the caller asked
+   * for.
+   */
+  want?: WantWire | null;
+  /**
+   * The `(subject, predicate)` cell the question is about, declared by the
+   * caller.
+   *
+   * This is the truth-side address: resolution reads the cell index by lookup,
+   * so the pair names the claim whose value is the answer. `null`
+   * (CBOR-omitted) declares no cell, and then no claim shape is reachable — the
+   * answer is `Passages`, the honest shape for a question the engine could not
+   * locate.
+   *
+   * Distinct from {@link subjectName}, which seeds a rank lane and never
+   * addresses a cell.
+   */
+  resolvedCell?: ResolvedCell | null;
+  /** Keyset cursor into a `Set` answer's claims: empty on the first page, then
+   * the `claimsNextCursor` the previous response carried. A `Set` is complete
+   * and paged, never cut by a candidate bound, and {@link maxResults} bounds
+   * the page. */
+  claimsCursor: Uint8Array;
 }
 
-/** Encode a RECALL (`0x0021`) request. `trace` precedes `act_as`; `scope` is last. */
+/** Encode a RECALL (`0x0021`) request. `trace` precedes `act_as`; the shape
+ *  declaration (`scope`, `want`, `resolved_cell`, `claims_cursor`) follows it. */
 export function encodeRecall(p: RecallRequest): Uint8Array {
   const map = requestMapWithActAs(
     [
@@ -2146,6 +2462,14 @@ export function encodeRecall(p: RecallRequest): Uint8Array {
   );
   // `scope` follows `act_as`, always present (never skipped).
   map.set("scope", p.scope ?? "Space");
+  // `want` and `resolved_cell` are omitted when undeclared — the server reads
+  // absence as "no shape asked for", which is not the same as asking for
+  // `Passages`.
+  if (p.want != null) map.set("want", p.want);
+  if (p.resolvedCell != null) map.set("resolved_cell", encodeResolvedCell(p.resolvedCell));
+  // `claims_cursor` is `Vec<u8>` without serde_bytes server-side → a CBOR array
+  // of ints, not a byte string, and always present.
+  map.set("claims_cursor", Array.from(p.claimsCursor ?? new Uint8Array()));
   return toCbor(map);
 }
 
@@ -2170,6 +2494,15 @@ export function decodeRecall(bytes: Uint8Array): RecallRequest {
     trace: m.has("trace") ? asBool(field(m, "trace")) : false,
     actAs: decodeOptActAs(m),
     scope: m.has("scope") ? (asStr(field(m, "scope")) as RecallScopeWire) : "Space",
+    want: m.has("want")
+      ? (asOpt(field(m, "want"), (v) => asWireEnum(v, WantWire)) as WantWire | null)
+      : null,
+    resolvedCell: m.has("resolved_cell")
+      ? asOpt(field(m, "resolved_cell"), decodeResolvedCell)
+      : null,
+    claimsCursor: m.has("claims_cursor")
+      ? Uint8Array.from(asArray(field(m, "claims_cursor")).map(asNum))
+      : new Uint8Array(),
   };
 }
 
@@ -2406,18 +2739,94 @@ function decodeMemoryResult(value: unknown): MemoryResult {
 }
 
 /**
- * The drained result of a RECALL: the final frame's `answerKind` with every
- * frame's `memories` concatenated. `answerKind` says how to read them — `Single`
- * resolves to one memory, `Many` to several, `None` to a "don't know".
+ * The drained result of a RECALL. Brain recall is not always top-k: it answers
+ * "remember this" the way a real memory does.
+ *
+ * Two channels, and the difference between them is the answer model. `claims`
+ * is the **answer** — the value the cell index returned — and `memories` is the
+ * **evidence** for it. A `Passages` answer has no claim and its memories are
+ * the answer; a `Singular` answer is one claim plus however many memories
+ * evidence it.
  */
 export interface RecallAnswer {
-  answerKind: AnswerKind;
+  /** The shape the answer came back in. */
+  shape: AnswerShapeWire;
+  /** The claims the resolution returned: one for `Singular`, a page of the
+   * complete current set for `Set`, every contesting claim for `Contested`, and
+   * none for any other shape. */
+  claims: ClaimView[];
+  /** The recalled memories, in the order the server streamed them. */
   memories: MemoryResult[];
 }
 
-/** RECALL_RESP (`0x00A1`), one streamed frame: a batch of memory hits plus the running answer verdict and remaining-count estimate. */
+/**
+ * RECALL_RESP (`0x00A1`), one streamed frame.
+ *
+ * The frame carries two channels, and the difference between them is the whole
+ * of the answer model: {@link claims} is the **answer** — the value the cell
+ * index returned — and {@link memories} is the **evidence** for it. A
+ * `Passages` answer has no claim and the memories are the answer; a `Singular`
+ * answer is one claim plus the memories that evidence it, which may be several.
+ *
+ * `shape`, `shapeDisposition`, `emptyReason`, `emptiedByState` and `cell` are
+ * decided by a cell-index lookup before retrieval runs, so every frame of one
+ * RECALL carries them identically.
+ */
 export interface RecallResponseFrame {
-  answerKind: AnswerKind;
+  /** The shape of this answer. `Passages` when absent from the wire. */
+  shape: AnswerShapeWire;
+  /** Whether the shape was asked for, and whether the truth state displaced
+   * what was asked for. */
+  shapeDisposition: ShapeDispositionWire;
+  /** Which of `Empty`'s three reasons applies. Non-null iff `shape` is
+   * {@link AnswerShapeWire.Empty}. */
+  emptyReason: EmptyReasonWire | null;
+  /**
+   * The state that emptied the cell. Non-null iff `emptyReason` is
+   * {@link EmptyReasonWire.NoCurrentClaim}: the other two name no state,
+   * because no claim was ever there and because time eligibility is not a
+   * state.
+   *
+   * Never `Contested`. A contested cell presents to the cell index as exactly
+   * "the cell exists and nothing is current", which is `Empty`'s own condition;
+   * the contest index is what separates them, and when the two disagree the
+   * contest index wins — so a contested cell answers `Contested` and never
+   * `Empty`.
+   */
+  emptiedByState: ClaimStateWire | null;
+  /** The cell this answer was resolved over, echoed as the engine resolved it.
+   * `null` when the caller declared no cell, which is also the only case in
+   * which no claim shape was reachable. */
+  cell: ResolvedCell | null;
+  /**
+   * The claims the resolution returned: exactly one for `Singular`, one page of
+   * the complete current set for `Set`, every contesting claim for `Contested`,
+   * and empty for every other shape.
+   *
+   * Read from the cell index, so this list is **not** subject to the per-memory
+   * graph-enrichment caps and **not** filtered to current rows: a `Contested`
+   * cell has no current row and every claim in it must still be reported.
+   */
+  claims: ClaimView[];
+  /** Keyset cursor for the next page of a `Set`'s claims. Empty when this page
+   * is the last — and a `Set` is complete, so an empty cursor means the caller
+   * has the whole cell. */
+  claimsNextCursor: Uint8Array;
+  /**
+   * Whether every memory the answer's claims cite is present in
+   * {@link memories}.
+   *
+   * False when a filter, the token budget, the diversity penalty or a declining
+   * lane removed a row the cell cites — *"this is true and I could not show you
+   * why"*. The shape never moves because of it. For `Passages` the candidate
+   * set is itself the evidence, so any drop makes it false; for `Scalar` the
+   * count runs over the complete filter set, so it is true; for `Empty` there
+   * is no claim and so nothing that could be missing. A frame that does not
+   * carry it asserts nothing, which reads as false.
+   */
+  evidenceComplete: boolean;
+  /** The memories that evidence the answer. For `Passages` these are the
+   * answer; for every claim shape they are its provenance. */
   memories: MemoryResult[];
   isFinal: boolean;
   cumulativeCount: number;
@@ -2430,12 +2839,22 @@ export interface RecallResponseFrame {
 /** Encode one RECALL_RESP (`0x00A1`) streamed frame. */
 export function encodeRecallResponse(p: RecallResponseFrame): Uint8Array {
   const map = new Map<string, unknown>([
-    ["answer_kind", p.answerKind],
-    ["memories", p.memories.map(encodeMemoryResult)],
-    ["is_final", p.isFinal],
-    ["cumulative_count", p.cumulativeCount],
-    ["estimated_remaining", p.estimatedRemaining],
+    ["shape", p.shape],
+    ["shape_disposition", p.shapeDisposition],
   ]);
+  // Omitted rather than null when they say nothing: only an `Empty` answer
+  // names a reason, and only `NoCurrentClaim` names the state behind it.
+  if (p.emptyReason != null) map.set("empty_reason", p.emptyReason);
+  if (p.emptiedByState != null) map.set("emptied_by_state", p.emptiedByState);
+  if (p.cell != null) map.set("cell", encodeResolvedCell(p.cell));
+  map.set("claims", p.claims.map(encodeClaimView));
+  // `claims_next_cursor` is `Vec<u8>` without serde_bytes → CBOR array of ints.
+  map.set("claims_next_cursor", Array.from(p.claimsNextCursor));
+  map.set("evidence_complete", p.evidenceComplete);
+  map.set("memories", p.memories.map(encodeMemoryResult));
+  map.set("is_final", p.isFinal);
+  map.set("cumulative_count", p.cumulativeCount);
+  map.set("estimated_remaining", p.estimatedRemaining);
   if (p.trace != null) map.set("trace", encodeRecallTrace(p.trace));
   return toCbor(map);
 }
@@ -2444,7 +2863,33 @@ export function encodeRecallResponse(p: RecallResponseFrame): Uint8Array {
 export function decodeRecallResponse(bytes: Uint8Array): RecallResponseFrame {
   const m = asMap(fromCbor(bytes));
   const out: RecallResponseFrame = {
-    answerKind: asStr(field(m, "answer_kind")) as AnswerKind,
+    // A frame carrying no shape can only have been `Passages`, which is what an
+    // omitted `want` resolves to.
+    shape: m.has("shape")
+      ? (asWireEnum(field(m, "shape"), AnswerShapeWire) as AnswerShapeWire)
+      : AnswerShapeWire.Passages,
+    // A frame that says nothing about how its shape was reached declared
+    // nothing — the only reading that does not credit the engine with an
+    // inference it is forbidden to make.
+    shapeDisposition: m.has("shape_disposition")
+      ? (asWireEnum(field(m, "shape_disposition"), ShapeDispositionWire) as ShapeDispositionWire)
+      : ShapeDispositionWire.NotDeclared,
+    emptyReason: m.has("empty_reason")
+      ? (asOpt(field(m, "empty_reason"), (v) =>
+          asWireEnum(v, EmptyReasonWire),
+        ) as EmptyReasonWire | null)
+      : null,
+    emptiedByState: m.has("emptied_by_state")
+      ? (asOpt(field(m, "emptied_by_state"), (v) =>
+          asWireEnum(v, ClaimStateWire),
+        ) as ClaimStateWire | null)
+      : null,
+    cell: m.has("cell") ? asOpt(field(m, "cell"), decodeResolvedCell) : null,
+    claims: m.has("claims") ? asArray(field(m, "claims")).map(decodeClaimView) : [],
+    claimsNextCursor: m.has("claims_next_cursor")
+      ? Uint8Array.from(asArray(field(m, "claims_next_cursor")).map(asNum))
+      : new Uint8Array(),
+    evidenceComplete: m.has("evidence_complete") ? asBool(field(m, "evidence_complete")) : false,
     memories: asArray(field(m, "memories")).map(decodeMemoryResult),
     isFinal: asBool(field(m, "is_final")),
     cumulativeCount: asNum(field(m, "cumulative_count")),
@@ -2452,6 +2897,28 @@ export function decodeRecallResponse(bytes: Uint8Array): RecallResponseFrame {
   };
   if (m.has("trace")) out.trace = decodeRecallTrace(field(m, "trace"));
   return out;
+}
+
+/**
+ * Whether this answer is the explicit "nothing" a cell-index read produces, as
+ * opposed to a `Passages` answer that happens to carry no memories. The two are
+ * different answers: only the first says the engine looked at a cell and found
+ * no current claim, a distinction a top-K response structurally cannot carry.
+ */
+export function isExplicitlyEmpty(answer: { shape: AnswerShapeWire }): boolean {
+  return answer.shape === AnswerShapeWire.Empty;
+}
+
+/**
+ * The claims disputing a contested cell, each addressable by
+ * `STATEMENT_RESOLVE_CONFLICT`. Empty for every other shape, including a `Set`
+ * that happens to carry several claims.
+ */
+export function contestingClaims(answer: {
+  shape: AnswerShapeWire;
+  claims: ClaimView[];
+}): ClaimView[] {
+  return answer.shape === AnswerShapeWire.Contested ? answer.claims : [];
 }
 
 // ---------------------------------------------------------------------------
@@ -5965,6 +6432,19 @@ export interface StatementView {
   tombstoneReason: number;
   flags: number;
   isStateful: boolean;
+  /**
+   * The claim's stored state.
+   *
+   * `Contested` is the marker that makes a disagreement addressable: no claim
+   * in the cell is current, every contesting claim carries it, and
+   * `STATEMENT_RESOLVE_CONFLICT` names the survivor by the `statementId` of one
+   * of them. A caller must not read `Unspecified` — what a peer that carries no
+   * state decodes to — as `Current`.
+   *
+   * Distinct from {@link flags}, which discriminates the subject's kind and
+   * carries no currency.
+   */
+  state: ClaimStateWire;
 }
 
 function encodeStatementView(s: StatementView): Map<string, unknown> {
@@ -5992,6 +6472,7 @@ function encodeStatementView(s: StatementView): Map<string, unknown> {
     ["tombstone_reason", s.tombstoneReason],
     ["flags", s.flags],
     ["is_stateful", s.isStateful],
+    ["state", s.state],
   ]);
 }
 
@@ -6021,6 +6502,9 @@ function decodeStatementView(value: unknown): StatementView {
     tombstoneReason: asNum(field(m, "tombstone_reason")),
     flags: asNum(field(m, "flags")),
     isStateful: asBool(field(m, "is_stateful")),
+    state: m.has("state")
+      ? (asWireEnum(field(m, "state"), ClaimStateWire) as ClaimStateWire)
+      : ClaimStateWire.Unspecified,
   };
 }
 
@@ -8313,6 +8797,261 @@ export function decodeStatementRetractResponse(bytes: Uint8Array): StatementRetr
   };
 }
 
+// ---------------------------------------------------------------------------
+// Moving a claim's currency — the three operations an ordinary write cannot
+// perform.
+//
+// Each needs the RESOLVE capability AND an acting trust tier at least the
+// highest tier present in the affected cell, so defeating a curated claim
+// takes a curated identity whichever side of the contest that claim sits on.
+// The cell is read from the named claim's own row, never from the request. A
+// claim outside the caller's effective `(namespace, space)` reads as absent,
+// so a caller never learns that another tenant holds the id.
+// ---------------------------------------------------------------------------
+
+/**
+ * STATEMENT_RESOLVE_CONFLICT (`0x0147`). Name the surviving claim in a
+ * contested cell.
+ *
+ * Every other contesting claim is superseded by the survivor, the survivor
+ * returns to current, and the conflict row records that it was closed and
+ * when. Leaving a contested cell is an operation and never an inference: the
+ * server will not pick a winner on its own.
+ *
+ * The survivor's id identifies the contest — the cell is that claim's own
+ * `(subject, predicate)` — so one cell cannot be closed by naming a claim from
+ * another. Refused when the named claim is not one of the contesting claims,
+ * when the caller lacks RESOLVE or ranks below the contest's highest tier, and
+ * when the id is unknown to the caller's scope.
+ */
+export interface StatementResolveConflictRequest {
+  survivorStatementId: WireUuid;
+  /** Audit note recorded with the resolution. At most 4 KiB. */
+  reasonMessage: string;
+  requestId: WireUuid;
+  /** Effective identity this resolution runs as. `null` (CBOR-omitted) runs as
+   * the connection's own key-bound identity. */
+  actAs?: ActAs | null;
+}
+
+/** Encode a STATEMENT_RESOLVE_CONFLICT (`0x0147`) request. */
+export function encodeStatementResolveConflict(p: StatementResolveConflictRequest): Uint8Array {
+  return toCbor(
+    requestMapWithActAs(
+      [
+        ["survivor_statement_id", p.survivorStatementId],
+        ["reason_message", p.reasonMessage],
+        ["request_id", p.requestId],
+      ],
+      p.actAs,
+    ),
+  );
+}
+
+/** Decode a STATEMENT_RESOLVE_CONFLICT (`0x0147`) request payload. */
+export function decodeStatementResolveConflict(bytes: Uint8Array): StatementResolveConflictRequest {
+  const m = asMap(fromCbor(bytes));
+  return {
+    survivorStatementId: asBytes(field(m, "survivor_statement_id")),
+    reasonMessage: asStr(field(m, "reason_message")),
+    requestId: asBytes(field(m, "request_id")),
+    actAs: decodeOptActAs(m),
+  };
+}
+
+/**
+ * STATEMENT_RESOLVE_CONFLICT_RESP (`0x01C7`). When the contest closed, and how
+ * many contesting claims the survivor displaced.
+ */
+export interface StatementResolveConflictResponse {
+  resolvedAtUnixNanos: bigint;
+  supersededCount: number;
+}
+
+/** Encode a STATEMENT_RESOLVE_CONFLICT_RESP (`0x01C7`) payload. */
+export function encodeStatementResolveConflictResponse(
+  p: StatementResolveConflictResponse,
+): Uint8Array {
+  return toCbor(
+    new Map<string, unknown>([
+      ["resolved_at_unix_nanos", p.resolvedAtUnixNanos],
+      ["superseded_count", p.supersededCount],
+    ]),
+  );
+}
+
+/** Decode a STATEMENT_RESOLVE_CONFLICT_RESP (`0x01C7`) payload. */
+export function decodeStatementResolveConflictResponse(
+  bytes: Uint8Array,
+): StatementResolveConflictResponse {
+  const m = asMap(fromCbor(bytes));
+  return {
+    resolvedAtUnixNanos: asBig(field(m, "resolved_at_unix_nanos")),
+    supersededCount: asNum(field(m, "superseded_count")),
+  };
+}
+
+/**
+ * STATEMENT_VOID (`0x0148`). Record that a claim's interval was never valid.
+ *
+ * "Was never true" is a different end from "stopped being true": the interval
+ * is excluded from world-time reads rather than superseded, and the row
+ * carries its own reason saying the interval was never valid.
+ *
+ * A void also gives back every `validTo` the voided claim caused. A winning
+ * claim ends the rows it beat at its own `validFrom`; without that revert
+ * those rows stay truncated by an interval that never existed, and both ends
+ * of the cell read as not current — which is why the claims the target
+ * displaced count towards the contest's highest tier.
+ *
+ * Refused when the claim is already voided — the reverts have run once and a
+ * second void is a conflict the caller must see, not a silent no-op — and when
+ * the id is unknown to the caller's scope.
+ */
+export interface StatementVoidRequest {
+  statementId: WireUuid;
+  /** Why the interval was never valid. Audit-only; at most 4 KiB. */
+  reasonMessage: string;
+  requestId: WireUuid;
+  /** Effective identity this void runs as. `null` (CBOR-omitted) runs as the
+   * connection's own key-bound identity. */
+  actAs?: ActAs | null;
+}
+
+/** Encode a STATEMENT_VOID (`0x0148`) request. */
+export function encodeStatementVoid(p: StatementVoidRequest): Uint8Array {
+  return toCbor(
+    requestMapWithActAs(
+      [
+        ["statement_id", p.statementId],
+        ["reason_message", p.reasonMessage],
+        ["request_id", p.requestId],
+      ],
+      p.actAs,
+    ),
+  );
+}
+
+/** Decode a STATEMENT_VOID (`0x0148`) request payload. */
+export function decodeStatementVoid(bytes: Uint8Array): StatementVoidRequest {
+  const m = asMap(fromCbor(bytes));
+  return {
+    statementId: asBytes(field(m, "statement_id")),
+    reasonMessage: asStr(field(m, "reason_message")),
+    requestId: asBytes(field(m, "request_id")),
+    actAs: decodeOptActAs(m),
+  };
+}
+
+/**
+ * STATEMENT_VOID_RESP (`0x01C8`). When the void landed, and how many rows got
+ * back a `validTo` the voided claim had set. Zero is the normal case for a
+ * claim that beat nobody.
+ */
+export interface StatementVoidResponse {
+  voidedAtUnixNanos: bigint;
+  revertedValidToCount: number;
+}
+
+/** Encode a STATEMENT_VOID_RESP (`0x01C8`) payload. */
+export function encodeStatementVoidResponse(p: StatementVoidResponse): Uint8Array {
+  return toCbor(
+    new Map<string, unknown>([
+      ["voided_at_unix_nanos", p.voidedAtUnixNanos],
+      ["reverted_valid_to_count", p.revertedValidToCount],
+    ]),
+  );
+}
+
+/** Decode a STATEMENT_VOID_RESP (`0x01C8`) payload. */
+export function decodeStatementVoidResponse(bytes: Uint8Array): StatementVoidResponse {
+  const m = asMap(fromCbor(bytes));
+  return {
+    voidedAtUnixNanos: asBig(field(m, "voided_at_unix_nanos")),
+    revertedValidToCount: asNum(field(m, "reverted_valid_to_count")),
+  };
+}
+
+/**
+ * STATEMENT_RETIER (`0x0149`). Change a claim's provenance tier.
+ *
+ * A tier is immutable once written, so moving one is an explicit audited
+ * operation rather than a later write — otherwise re-stating a claim becomes
+ * the upgrade path that the tier gate exists to close.
+ *
+ * Two bounds, not one. The caller passes the currency-moving gate, and the
+ * target tier may not exceed the acting identity's own: a writer may lower a
+ * tier and never raise one above its own ceiling. Refused when `newTier` names
+ * no tier, when the claim already carries that tier, and when the id is
+ * unknown to the caller's scope.
+ */
+export interface StatementRetierRequest {
+  statementId: WireUuid;
+  /** Target trust tier: `0` Reported, `1` Observed, `2` Asserted, `3` Curated. */
+  newTier: number;
+  /** Audit note recorded with the change. At most 4 KiB. */
+  reasonMessage: string;
+  requestId: WireUuid;
+  /** Effective identity this re-tier runs as. `null` (CBOR-omitted) runs as the
+   * connection's own key-bound identity. */
+  actAs?: ActAs | null;
+}
+
+/** Encode a STATEMENT_RETIER (`0x0149`) request. */
+export function encodeStatementRetier(p: StatementRetierRequest): Uint8Array {
+  return toCbor(
+    requestMapWithActAs(
+      [
+        ["statement_id", p.statementId],
+        ["new_tier", p.newTier],
+        ["reason_message", p.reasonMessage],
+        ["request_id", p.requestId],
+      ],
+      p.actAs,
+    ),
+  );
+}
+
+/** Decode a STATEMENT_RETIER (`0x0149`) request payload. */
+export function decodeStatementRetier(bytes: Uint8Array): StatementRetierRequest {
+  const m = asMap(fromCbor(bytes));
+  return {
+    statementId: asBytes(field(m, "statement_id")),
+    newTier: asNum(field(m, "new_tier")),
+    reasonMessage: asStr(field(m, "reason_message")),
+    requestId: asBytes(field(m, "request_id")),
+    actAs: decodeOptActAs(m),
+  };
+}
+
+/**
+ * STATEMENT_RETIER_RESP (`0x01C9`). When the change landed, and the tier the
+ * row carried before it, on the same `0..=3` scale as the request.
+ */
+export interface StatementRetierResponse {
+  retieredAtUnixNanos: bigint;
+  previousTier: number;
+}
+
+/** Encode a STATEMENT_RETIER_RESP (`0x01C9`) payload. */
+export function encodeStatementRetierResponse(p: StatementRetierResponse): Uint8Array {
+  return toCbor(
+    new Map<string, unknown>([
+      ["retiered_at_unix_nanos", p.retieredAtUnixNanos],
+      ["previous_tier", p.previousTier],
+    ]),
+  );
+}
+
+/** Decode a STATEMENT_RETIER_RESP (`0x01C9`) payload. */
+export function decodeStatementRetierResponse(bytes: Uint8Array): StatementRetierResponse {
+  const m = asMap(fromCbor(bytes));
+  return {
+    retieredAtUnixNanos: asBig(field(m, "retiered_at_unix_nanos")),
+    previousTier: asNum(field(m, "previous_tier")),
+  };
+}
+
 /**
  * STATEMENT_HISTORY (`0x0145`). A read — no `requestId`. Keyset-paginated on the
  * chain version: `limit` caps the page (`1..=1000`); `cursor` is the opaque
@@ -8708,6 +9447,264 @@ export function decodeLlmCredentialVerifyResponse(bytes: Uint8Array): LlmCredent
     model: m.has("model") ? asStr(field(m, "model")) : null,
     detail: m.has("detail") ? asStr(field(m, "detail")) : null,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Tenant embedding credentials (0x007A-0x007C)
+//
+// Every write Brain accepts and every semantic read it serves costs one
+// embedding call, and under bring-your-own-key that call bills to the key
+// registered here.
+//
+// A tenant brings a key, never a model. These shapes carry no model and no
+// dimension field: `provider` names an entry in the operator's embedding
+// registry, and the model, its width and its vector space come from that
+// entry. One shard's index holds every co-tenant's vectors, and vectors from
+// two models are not comparable, so registration is refused unless the named
+// provider measures into the vector space this shard is bound to — and
+// refused, rather than assumed, when that space could not be measured at all.
+//
+// The asymmetry is the contract: plaintext goes in exactly once, on the PUT.
+// Nothing that comes back out can reconstruct it — a read answers with the
+// provider, the model, the vector space and a display fingerprint.
+// ---------------------------------------------------------------------------
+
+/** What a read reports about an installed embedding credential. Carries no key
+ * material. */
+export interface EmbedCredentialView {
+  /** The embedding registry entry this key authenticates against. */
+  provider: string;
+  /** The model that entry fixes. Reported so a tenant can see what their key
+   * pays for; never chosen by the tenant. */
+  model: string;
+  /** The vector space the provider produces, which is the one this shard's
+   * index is bound to. Reported because it is the thing a tenant's key may not
+   * change. */
+  vectorSpace: string;
+  /** Display-safe tail of the key (e.g. `…4f2a`). */
+  fingerprint: string;
+  createdAtUnixNanos: bigint;
+  /** `true` when the answer came from the namespace base rather than the
+   * caller's own space, so a caller can tell an owned credential from an
+   * inherited one before deciding whether removing it affects other spaces. */
+  inherited: boolean;
+}
+
+function encodeEmbedCredentialView(v: EmbedCredentialView): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["provider", v.provider],
+    ["model", v.model],
+    ["vector_space", v.vectorSpace],
+    ["fingerprint", v.fingerprint],
+    ["created_at_unix_nanos", v.createdAtUnixNanos],
+    ["inherited", v.inherited],
+  ]);
+}
+
+function decodeEmbedCredentialView(value: unknown): EmbedCredentialView {
+  const c = asMap(value);
+  return {
+    provider: asStr(field(c, "provider")),
+    model: asStr(field(c, "model")),
+    vectorSpace: asStr(field(c, "vector_space")),
+    fingerprint: asStr(field(c, "fingerprint")),
+    createdAtUnixNanos: asBig(field(c, "created_at_unix_nanos")),
+    inherited: asBool(field(c, "inherited")),
+  };
+}
+
+/**
+ * EMBED_CREDENTIAL_PUT (`0x007A`): register or replace the namespace's
+ * embedding key. The key is sealed on arrival, bound to the namespace, the
+ * provider and the embedding purpose; the plaintext is not retained.
+ *
+ * Refused over a connection the server does not judge confidential — TLS,
+ * mTLS or a loopback peer — because the key would otherwise cross the network
+ * in cleartext. Also refused for a provider the deployment has not configured,
+ * a key under eight characters, a key carrying leading or trailing
+ * whitespace, a key the provider itself rejects, and a provider whose measured
+ * vector space is not this shard's.
+ */
+export interface EmbedCredentialPutRequest {
+  /** The name of an entry in the operator's embedding registry. That entry
+   * fixes the endpoint, the model, the width and the vector space; this
+   * request chooses none of them. */
+  provider: string;
+  /** The provider key. Sealed on arrival and never returned. */
+  apiKey: string;
+  requestId: WireUuid;
+  /** Effective identity this registration runs as. `null` (CBOR-omitted) runs
+   * as the connection's own key-bound identity. */
+  actAs?: ActAs | null;
+}
+
+/** Encode an EMBED_CREDENTIAL_PUT (`0x007A`) request. */
+export function encodeEmbedCredentialPut(p: EmbedCredentialPutRequest): Uint8Array {
+  return toCbor(
+    requestMapWithActAs(
+      [
+        ["provider", p.provider],
+        ["api_key", p.apiKey],
+        ["request_id", p.requestId],
+      ],
+      p.actAs,
+    ),
+  );
+}
+
+/** Decode an EMBED_CREDENTIAL_PUT (`0x007A`) request payload. */
+export function decodeEmbedCredentialPut(bytes: Uint8Array): EmbedCredentialPutRequest {
+  const m = asMap(fromCbor(bytes));
+  return {
+    provider: asStr(field(m, "provider")),
+    apiKey: asStr(field(m, "api_key")),
+    requestId: asBytes(field(m, "request_id")),
+    actAs: decodeOptActAs(m),
+  };
+}
+
+/** EMBED_CREDENTIAL_PUT_RESP (`0x00FA`). */
+export interface EmbedCredentialPutResponse {
+  provider: string;
+  /** The model the registry entry fixes, so a tenant sees what their key will
+   * be billed for. */
+  model: string;
+  /** The vector space the key was accepted against. */
+  vectorSpace: string;
+  fingerprint: string;
+  createdAtUnixNanos: bigint;
+  /** `true` when this displaced an embedding key already registered for this
+   * namespace, so a caller can tell a first registration from a rotation. */
+  replaced: boolean;
+  /** How the key fared against the provider at registration. A key is stored
+   * only when the provider did not condemn it, so this is `"ok"` when the key
+   * was proven and `"unreachable"` when the provider could not be asked — a
+   * tenant seeing `"unreachable"` has a credential installed that nothing has
+   * yet verified. */
+  probe: VerifyOutcome;
+}
+
+/** Encode an EMBED_CREDENTIAL_PUT_RESP (`0x00FA`) payload. */
+export function encodeEmbedCredentialPutResponse(p: EmbedCredentialPutResponse): Uint8Array {
+  return toCbor(
+    new Map<string, unknown>([
+      ["provider", p.provider],
+      ["model", p.model],
+      ["vector_space", p.vectorSpace],
+      ["fingerprint", p.fingerprint],
+      ["created_at_unix_nanos", p.createdAtUnixNanos],
+      ["replaced", p.replaced],
+      ["probe", p.probe],
+    ]),
+  );
+}
+
+/** Decode an EMBED_CREDENTIAL_PUT_RESP (`0x00FA`) payload. */
+export function decodeEmbedCredentialPutResponse(bytes: Uint8Array): EmbedCredentialPutResponse {
+  const m = asMap(fromCbor(bytes));
+  return {
+    provider: asStr(field(m, "provider")),
+    model: asStr(field(m, "model")),
+    vectorSpace: asStr(field(m, "vector_space")),
+    fingerprint: asStr(field(m, "fingerprint")),
+    createdAtUnixNanos: asBig(field(m, "created_at_unix_nanos")),
+    replaced: asBool(field(m, "replaced")),
+    probe: asStr(field(m, "probe")) as VerifyOutcome,
+  };
+}
+
+/** EMBED_CREDENTIAL_GET (`0x007B`): the embedding credential this namespace
+ * resolves, own or inherited. */
+export interface EmbedCredentialGetRequest {
+  /** Effective identity this read runs as. `null` (CBOR-omitted) runs as the
+   * connection's own key-bound identity. */
+  actAs?: ActAs | null;
+}
+
+/** Encode an EMBED_CREDENTIAL_GET (`0x007B`) request. */
+export function encodeEmbedCredentialGet(p: EmbedCredentialGetRequest): Uint8Array {
+  return toCbor(requestMapWithActAs([], p.actAs));
+}
+
+/** Decode an EMBED_CREDENTIAL_GET (`0x007B`) request payload. */
+export function decodeEmbedCredentialGet(bytes: Uint8Array): EmbedCredentialGetRequest {
+  const m = asMap(fromCbor(bytes));
+  return { actAs: decodeOptActAs(m) };
+}
+
+/** EMBED_CREDENTIAL_GET_RESP (`0x00FB`). `credential` is `null` until the
+ * namespace registers one — the state every namespace starts in. Whether
+ * writes still land in that state is the operator's no-credential policy, not
+ * a property of this response. */
+export interface EmbedCredentialGetResponse {
+  credential: EmbedCredentialView | null;
+}
+
+/** Encode an EMBED_CREDENTIAL_GET_RESP (`0x00FB`) payload. */
+export function encodeEmbedCredentialGetResponse(p: EmbedCredentialGetResponse): Uint8Array {
+  const map = new Map<string, unknown>();
+  // The server's `Option` carries no `skip_serializing_if`, so the absent case
+  // is an explicit CBOR null and not a missing key.
+  map.set(
+    "credential",
+    p.credential === null || p.credential === undefined
+      ? null
+      : encodeEmbedCredentialView(p.credential),
+  );
+  return toCbor(map);
+}
+
+/** Decode an EMBED_CREDENTIAL_GET_RESP (`0x00FB`) payload. */
+export function decodeEmbedCredentialGetResponse(bytes: Uint8Array): EmbedCredentialGetResponse {
+  const m = asMap(fromCbor(bytes));
+  const raw = field(m, "credential");
+  if (raw === null || raw === undefined) return { credential: null };
+  return { credential: decodeEmbedCredentialView(raw) };
+}
+
+/** EMBED_CREDENTIAL_DELETE (`0x007C`): revoke the namespace's embedding key.
+ * The key is removed at the namespace base, so a space that was inheriting it
+ * loses it too. */
+export interface EmbedCredentialDeleteRequest {
+  requestId: WireUuid;
+  /** Effective identity this revocation runs as. `null` (CBOR-omitted) runs as
+   * the connection's own key-bound identity. */
+  actAs?: ActAs | null;
+}
+
+/** Encode an EMBED_CREDENTIAL_DELETE (`0x007C`) request. */
+export function encodeEmbedCredentialDelete(p: EmbedCredentialDeleteRequest): Uint8Array {
+  return toCbor(requestMapWithActAs([["request_id", p.requestId]], p.actAs));
+}
+
+/** Decode an EMBED_CREDENTIAL_DELETE (`0x007C`) request payload. */
+export function decodeEmbedCredentialDelete(bytes: Uint8Array): EmbedCredentialDeleteRequest {
+  const m = asMap(fromCbor(bytes));
+  return {
+    requestId: asBytes(field(m, "request_id")),
+    actAs: decodeOptActAs(m),
+  };
+}
+
+/** EMBED_CREDENTIAL_DELETE_RESP (`0x00FC`). */
+export interface EmbedCredentialDeleteResponse {
+  /** `false` when the namespace had no embedding key installed. Reported
+   * rather than always succeeding, because a caller revoking during an
+   * incident needs to tell "revoked" from "there was nothing there". */
+  existed: boolean;
+}
+
+/** Encode an EMBED_CREDENTIAL_DELETE_RESP (`0x00FC`) payload. */
+export function encodeEmbedCredentialDeleteResponse(p: EmbedCredentialDeleteResponse): Uint8Array {
+  return toCbor(new Map<string, unknown>([["existed", p.existed]]));
+}
+
+/** Decode an EMBED_CREDENTIAL_DELETE_RESP (`0x00FC`) payload. */
+export function decodeEmbedCredentialDeleteResponse(
+  bytes: Uint8Array,
+): EmbedCredentialDeleteResponse {
+  const m = asMap(fromCbor(bytes));
+  return { existed: asBool(field(m, "existed")) };
 }
 
 // ---------------------------------------------------------------------------
