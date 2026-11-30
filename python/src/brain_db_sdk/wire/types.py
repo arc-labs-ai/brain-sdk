@@ -423,6 +423,77 @@ class AuthPayload:
         )
 
 
+class Permissions:
+    """The permission bitfield, mirroring the server's own table.
+
+    The wire carries a ``u32``; :class:`SpacePermissions` is its decoded form for
+    the *connection*. These constants exist for the one case the booleans cannot
+    answer: computing what an ``act_as`` identity may do, which is a function of
+    the delegator's bits and the per-request grant rather than of either alone.
+    """
+
+    #: May ENCODE memories.
+    ENCODE = 1 << 0
+    #: May RECALL / QUERY / PLAN / REASON.
+    RECALL = 1 << 1
+    #: May FORGET memories.
+    FORGET = 1 << 2
+    #: May LINK / UNLINK edges.
+    LINK = 1 << 3
+    #: May upload schemas.
+    SCHEMA_UPLOAD = 1 << 4
+    #: May call ADMIN_* ops, including key minting and revocation.
+    ADMIN = 1 << 5
+    #: May run ops on behalf of another identity via ``act_as``.
+    ACT_AS = 1 << 6
+    #: May register, inspect and remove the namespace's own provider credential.
+    #: Separate from :attr:`ADMIN` because a tenant who runs their own extraction
+    #: budget needs it, and separate from the write bundle because handing it out
+    #: with ordinary write access would let any key that can store a memory also
+    #: replace the key that pays for processing it.
+    LLM_CREDENTIAL = 1 << 7
+    #: May run the operations that move a claim's currency: resolve-conflict,
+    #: retract, void and re-tier. Never sufficient on its own — each also
+    #: requires the acting identity's trust tier to be at least the highest tier
+    #: present in the contest.
+    RESOLVE = 1 << 8
+
+    #: Every capability bit this protocol defines. A bitfield carrying anything
+    #: outside this mask names a capability that does not exist.
+    ALL = (
+        ENCODE | RECALL | FORGET | LINK | SCHEMA_UPLOAD | ADMIN | ACT_AS | LLM_CREDENTIAL | RESOLVE
+    )
+
+    #: Read, write and link: the bundle an ordinary space key carries.
+    STANDARD_SPACE = ENCODE | RECALL | FORGET | LINK
+
+    #: Bits that never survive a delegation hop: each one mints, grants or widens
+    #: authority, and authority a delegated principal holds outlives the request
+    #: it was delegated for. :attr:`ADMIN` mints and revokes keys, so a delegate
+    #: holding it can issue itself a credential its delegator never authorized;
+    #: :attr:`ACT_AS` is the right to delegate, so a delegate holding it
+    #: re-delegates; :attr:`LLM_CREDENTIAL` replaces the credential the namespace
+    #: pays with.
+    NON_DELEGABLE = ADMIN | ACT_AS | LLM_CREDENTIAL
+
+    #: Bits that may survive a delegation hop, subject to the delegator holding
+    #: them and the delegation naming them.
+    DELEGABLE = ALL & ~NON_DELEGABLE
+
+    @staticmethod
+    def delegated(delegator: int, grant: int) -> int:
+        """Effective permissions of a delegated (``act_as``) identity:
+        ``grant & delegator & DELEGABLE``.
+
+        Three bounds, all of them hard. The delegation must name a bit
+        (``grant``); the delegator must hold it; and the bit must be delegable.
+        Nothing is ORed in, so a delegated identity is never a superset of its
+        delegator and a delegation that names nothing receives nothing — a caller
+        that wants the standard space set must name it.
+        """
+        return grant & delegator & Permissions.DELEGABLE
+
+
 @dataclass
 class SpacePermissions:
     """The per-verb capability grants the server resolved for the authenticated agent."""
@@ -698,8 +769,12 @@ class ActAs:
     called ``space_id``: that name means the derived 16-byte id everywhere
     else in this protocol, and using it for the input string too meant one
     sentence had to carry both. An empty
-    string selects the key-bound space. ``grant`` carries optional delegated
-    schema/admin capability bits and is omitted when zero.
+    string selects the key-bound space. ``grant`` names the capability bits the
+    op runs with: the effective identity receives ``grant & principal &
+    DELEGABLE`` and nothing more, so a selector must name every bit its op needs
+    and a grant of zero conveys no capability at all. A bit outside
+    :attr:`Permissions.DELEGABLE`, or one the connection principal does not
+    itself hold, is refused rather than masked off. Zero is omitted on the wire.
 
     Honored server-side only when the connection principal holds
     ``can_act_as`` and ``namespace`` lies within its granted allowlist —
@@ -710,16 +785,24 @@ class ActAs:
     namespace: str
     space: str
     grant: int = 0
+    subject: str = ""
 
     def to_map(self) -> dict[str, Any]:
         m: dict[str, Any] = {"namespace": self.namespace, "space": self.space}
+        if self.subject:
+            m["subject"] = self.subject
         if self.grant:
             m["grant"] = self.grant
         return m
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> ActAs:
-        return cls(m["namespace"], m["space"], int(m.get("grant", 0)))
+        return cls(
+            m["namespace"],
+            m["space"],
+            int(m.get("grant", 0)),
+            str(m.get("subject", "")),
+        )
 
 
 # ===========================================================================
@@ -985,7 +1068,13 @@ class EncodeTraceEntity:
     """One entity artifact an ENCODE produced: its id, name, and schema type qname."""
 
     id: bytes  # 16-byte byte string
-    name: str
+    # The entity's readable name, or None when no readable spelling is left: a
+    # name lives on the mentions that supplied it, sealed under the
+    # contributing subject's data key, and every such subject has been erased.
+    # The entity still exists and is still addressable by `id`; only the name
+    # is unrecoverable. Not an empty name — substituting one erases the
+    # distinction.
+    name: Optional[str]
     type_qname: str
 
     def to_map(self) -> dict[str, Any]:
@@ -993,7 +1082,7 @@ class EncodeTraceEntity:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> EncodeTraceEntity:
-        return cls(m["id"], m["name"], m["type_qname"])
+        return cls(m["id"], m.get("name"), m["type_qname"])
 
 
 @dataclass
@@ -1001,9 +1090,14 @@ class EncodeTraceStatement:
     """One statement artifact an ENCODE produced, flattened to display strings plus its confidence."""
 
     id: bytes  # 16-byte byte string
-    subject_name: str
+    # The subject's readable name, or None when every subject who named that
+    # entity has been erased and no readable spelling is left. The statement
+    # still holds; only the name is unrecoverable.
+    subject_name: Optional[str]
     predicate: str
-    object_name: str
+    # The object's readable name, or None when no readable spelling is left
+    # for an entity object. A literal object always carries its text.
+    object_name: Optional[str]
     confidence: float  # f32
     # When the statement's EVENT happened, in unix nanos. Omitted from the
     # wire map for a statement with no event time.
@@ -1025,9 +1119,9 @@ class EncodeTraceStatement:
     def from_map(cls, m: dict[str, Any]) -> EncodeTraceStatement:
         return cls(
             m["id"],
-            m["subject_name"],
+            m.get("subject_name"),
             m["predicate"],
-            m["object_name"],
+            m.get("object_name"),
             m["confidence"],
             m.get("event_at_unix_nanos"),
         )
@@ -1037,9 +1131,13 @@ class EncodeTraceStatement:
 class EncodeTraceRelation:
     """One relation artifact an ENCODE produced: the two endpoint names and the connecting predicate."""
 
-    source_name: str
+    # The source endpoint's readable name, or None when every subject who
+    # named that entity has been erased. The edge still holds.
+    source_name: Optional[str]
     predicate: str
-    target_name: str
+    # The target endpoint's readable name, or None when every subject who
+    # named that entity has been erased. The edge still holds.
+    target_name: Optional[str]
 
     def to_map(self) -> dict[str, Any]:
         return {
@@ -1050,7 +1148,7 @@ class EncodeTraceRelation:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> EncodeTraceRelation:
-        return cls(m["source_name"], m["predicate"], m["target_name"])
+        return cls(m.get("source_name"), m["predicate"], m.get("target_name"))
 
 
 @dataclass
@@ -1212,7 +1310,10 @@ class EncodeGraphNode:
     """A node in the knowledge graph an ENCODE produced."""
 
     id: bytes  # 16-byte byte string
-    name: str
+    # The node's readable name, or None when every subject who named it has
+    # been erased and no readable spelling is left. The node is still
+    # addressable by `id` and still carries its edges.
+    name: Optional[str]
     kind: str
     type_qname: str
 
@@ -1226,7 +1327,7 @@ class EncodeGraphNode:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> EncodeGraphNode:
-        return cls(m["id"], m["name"], m["kind"], m["type_qname"])
+        return cls(m["id"], m.get("name"), m["kind"], m["type_qname"])
 
 
 @dataclass
@@ -1878,7 +1979,10 @@ class EnrichedEntity:
     """A graph entity attached to a recall result: its id, name, and type qname."""
 
     id: bytes
-    name: str
+    # The entity's display name, or None when every subject who named it has
+    # been erased and no readable spelling is left. A hit with an unnamed
+    # entity is still a hit: `id` and `type_qname` still identify it.
+    name: Optional[str]
     type_qname: str
 
     def to_map(self) -> dict[str, Any]:
@@ -1886,7 +1990,7 @@ class EnrichedEntity:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> EnrichedEntity:
-        return cls(m["id"], m["name"], m["type_qname"])
+        return cls(m["id"], m.get("name"), m["type_qname"])
 
 
 @dataclass
@@ -1894,9 +1998,14 @@ class EnrichedStatement:
     """A graph statement attached to a recall result: subject, predicate, object label, and confidence."""
 
     id: bytes
-    subject_name: str
+    # The subject's display name, or None when every subject who named that
+    # entity has been erased and no readable spelling is left.
+    subject_name: Optional[str]
     predicate: str
-    object_label: str
+    # The object rendered for display: a literal's text, or an entity object's
+    # name. None only for an entity object whose every naming subject has been
+    # erased — a literal always has its text.
+    object_label: Optional[str]
     confidence: float  # f32
     # When the statement's EVENT happened, in unix nanos. Omitted from the
     # wire map for a statement with no event time.
@@ -1926,9 +2035,9 @@ class EnrichedStatement:
     def from_map(cls, m: dict[str, Any]) -> EnrichedStatement:
         return cls(
             m["id"],
-            m["subject_name"],
+            m.get("subject_name"),
             m["predicate"],
-            m["object_label"],
+            m.get("object_label"),
             m["confidence"],
             m.get("event_at_unix_nanos"),
             m.get("object_entity_id"),
@@ -1939,16 +2048,20 @@ class EnrichedStatement:
 class EnrichedRelation:
     """A graph relation attached to a recall result: the from-name, predicate, and to-name."""
 
-    from_name: str
+    # The source endpoint's display name, or None when every subject who named
+    # that entity has been erased. The edge is still real.
+    from_name: Optional[str]
     predicate: str
-    to_name: str
+    # The target endpoint's display name, or None when every subject who named
+    # that entity has been erased. The edge is still real.
+    to_name: Optional[str]
 
     def to_map(self) -> dict[str, Any]:
         return {"from_name": self.from_name, "predicate": self.predicate, "to_name": self.to_name}
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> EnrichedRelation:
-        return cls(m["from_name"], m["predicate"], m["to_name"])
+        return cls(m.get("from_name"), m["predicate"], m.get("to_name"))
 
 
 @dataclass
@@ -2374,14 +2487,20 @@ class RecallTraceFilterChain:
 
 @dataclass
 class RecallTraceRerank:
-    """Outcome of the cross-encoder rerank stage in a RECALL trace: whether it applied, how many candidates it scored, and its latency (ms)."""
+    """Reordering outcome for one RECALL trace, covering the whole post-fusion region: recency boost, then cross-encoder rerank, then diversity/MMR. Carried on every traced recall, so its presence is not evidence that the cross-encoder ran. ``applied``, ``candidates`` and ``latency_ms`` describe the cross-encoder stage alone."""
 
+    # The cross-encoder's own verdict, and nothing wider. ``False`` does not
+    # distinguish a cross-encoder that is not loaded from one that scored the
+    # candidates and reordered nothing; ``GET /v1/capabilities`` reports
+    # ``rerank: bool`` for that.
     applied: bool
     candidates: int
     latency_ms: float  # f64
-    # Full-detail mode only: the fused (pre-rerank) and post-rerank orders,
-    # so the client can show exactly what the cross-encoder moved. Empty
-    # when trace detail wasn't requested or the server predates this field.
+    # Full-detail mode only: the item order entering the post-fusion region,
+    # and the order leaving it. Their difference is the combined effect of
+    # recency boost, cross-encoder rerank and diversity/MMR, not the
+    # cross-encoder's alone. Both empty unless the request asked for full
+    # trace detail.
     before_order: list[int] = field(default_factory=list)
     after_order: list[int] = field(default_factory=list)
 
@@ -2444,13 +2563,213 @@ class RecallTraceFusion:
 
 
 @dataclass
+class RecallTraceEmbed:
+    """Query-embedding cost for one traced RECALL. Neither figure states
+    whether the embedding was served from a cache."""
+
+    cue_latency_ms: float  # f64
+    query_latency_ms: float  # f64
+    # The query vector is the cue vector, so the query side embedded nothing
+    # and ``query_latency_ms`` is 0.0.
+    query_reused_cue: bool
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "cue_latency_ms": mark_f64(self.cue_latency_ms),
+            "query_latency_ms": mark_f64(self.query_latency_ms),
+            "query_reused_cue": self.query_reused_cue,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RecallTraceEmbed:
+        return cls(m["cue_latency_ms"], m["query_latency_ms"], m["query_reused_cue"])
+
+
+@dataclass
+class RecallTraceAssembly:
+    """What happened between the post-fusion order and the rows handed to
+    resolution: the graph-only demotion, the statement projection, and the
+    candidates the projector removed. An empty list means the stage moved and
+    removed nothing."""
+
+    # Candidates the cue-relevance guard moved behind every surviving row.
+    graph_only_demoted: list[int]  # list of u128
+    # Rows reached through a statement hit rather than a memory lane. The
+    # memory takes the statement's fused rank, so it can be returned ahead of
+    # memories the lanes ranked higher, or returned without appearing in
+    # ``RecallTraceRerank.after_order`` at all.
+    statement_sourced: list[RecallTraceStatementSource]
+    # Candidates the projector removed, and what removed each one. Removals
+    # the filter chain made are reported in ``RecallTraceResolution.gaps``
+    # instead, so the two never double-report a row.
+    projector_dropped: list[RecallTraceProjectorDrop]
+    # The order resolution received.
+    order_into_resolution: list[int]  # list of u128
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "graph_only_demoted": list(self.graph_only_demoted),
+            "statement_sourced": [s.to_map() for s in self.statement_sourced],
+            "projector_dropped": [d.to_map() for d in self.projector_dropped],
+            "order_into_resolution": list(self.order_into_resolution),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RecallTraceAssembly:
+        return cls(
+            list(m["graph_only_demoted"]),
+            [RecallTraceStatementSource.from_map(s) for s in m["statement_sourced"]],
+            [RecallTraceProjectorDrop.from_map(d) for d in m["projector_dropped"]],
+            list(m["order_into_resolution"]),
+        )
+
+
+@dataclass
+class RecallTraceStatementSource:
+    """One row a statement hit surfaced, and the statement that surfaced it."""
+
+    memory_id: int  # u128
+    statement_id: bytes  # 16-byte byte string
+    # Zero-based position in the fused order the projector walked.
+    fused_rank: int
+    fused_score: float  # f32
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "memory_id": self.memory_id,
+            "statement_id": self.statement_id,
+            "fused_rank": self.fused_rank,
+            "fused_score": round_f32(self.fused_score),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RecallTraceStatementSource:
+        return cls(m["memory_id"], m["statement_id"], m["fused_rank"], m["fused_score"])
+
+
+class RecallTraceProjectorDropCause:
+    """Why the projector removed a candidate, as its on-wire integer
+    discriminant."""
+
+    # An entity or relation hit, which carries no memory to answer with.
+    NOT_MEMORY_BACKED = 0
+    # A statement hit whose evidence chain names no memory.
+    STATEMENT_HAS_NO_EVIDENCE_MEMORY = 1
+    # The memory was already reached at a higher rank.
+    DUPLICATE_MEMORY = 2
+    MEMORY_ROW_MISSING = 3
+    MEMORY_TOMBSTONED = 4
+    # The row's owner scope is outside the caller's namespace or space.
+    OUT_OF_CALLER_SCOPE = 5
+    # A cause this build cannot name; the surrounding frame still decodes.
+    UNKNOWN = 255
+
+
+@dataclass
+class RecallTraceProjectorDrop:
+    """One candidate the projector removed."""
+
+    item: RecallTraceDroppedId
+    # A ``RecallTraceProjectorDropCause`` discriminant.
+    cause: int
+
+    def to_map(self) -> dict[str, Any]:
+        return {"item": self.item.to_map(), "cause": self.cause}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RecallTraceProjectorDrop:
+        return cls(RecallTraceDroppedId.from_map(m["item"]), m["cause"])
+
+
+class RecallTraceResolutionOutcome:
+    """The shape the resolution delivered, and the truth state that displaced
+    the requested one, as its on-wire integer discriminant."""
+
+    # No ``want`` was declared, which is not the same as nothing matching.
+    NOT_DECLARED = 0
+    HONOURED = 1
+    DISPLACED_CONTESTED = 2
+    DISPLACED_EMPTY_NO_CELL = 3
+    DISPLACED_EMPTY_NO_CURRENT_CLAIM = 4
+    DISPLACED_EMPTY_NOT_IN_FORCE = 5
+    DISPLACED_ONE_CURRENT_CLAIM = 6
+    DISPLACED_MULTI_VALUED = 7
+    # An outcome this build cannot name; the surrounding frame still decodes.
+    UNKNOWN = 255
+
+
+class RecallTraceDropReason:
+    """Which stage removed a row the answer cites, as its on-wire integer
+    discriminant."""
+
+    FILTER = 0
+    EXCLUDE = 1
+    BUDGET = 2
+    DIVERSITY = 3
+    # A lane declined, timed out or failed, so the row never entered the
+    # candidate set.
+    LANE_DECLINED = 4
+    # A reason this build cannot name; the surrounding frame still decodes.
+    UNKNOWN = 255
+
+
+@dataclass
+class RecallTraceGap:
+    """One row the answer cites that the caller did not receive."""
+
+    item: RecallTraceDroppedId
+    # A ``RecallTraceDropReason`` discriminant, and None when no stage
+    # recorded the removal: the lanes never surfaced the row, which the
+    # per-stage counts say and the ledger cannot attribute.
+    reason: Optional[int]
+
+    def to_map(self) -> dict[str, Any]:
+        return {"item": self.item.to_map(), "reason": self.reason}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RecallTraceGap:
+        return cls(RecallTraceDroppedId.from_map(m["item"]), m["reason"])
+
+
+@dataclass
+class RecallTraceResolution:
+    """Which stage removed each row the answer cites but the caller did not
+    receive."""
+
+    # A ``RecallTraceResolutionOutcome`` discriminant.
+    outcome: int
+    # The rows the answer cites and the caller did not get. This is what
+    # accounts for ``RecallResponseFrame.evidence_complete`` being False.
+    gaps: list[RecallTraceGap]
+
+    def to_map(self) -> dict[str, Any]:
+        return {"outcome": self.outcome, "gaps": [g.to_map() for g in self.gaps]}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RecallTraceResolution:
+        return cls(m["outcome"], [RecallTraceGap.from_map(g) for g in m["gaps"]])
+
+
+@dataclass
 class RecallTrace:
-    """Per-stage observability for one RECALL (surfaced on the final frame when the request set ``trace = True``): the retriever lanes, the filter chain, the rerank outcome, and total latency (ms)."""
+    """Per-stage observability for one RECALL (surfaced on the final frame when the request set ``trace = True``): the retriever lanes, the filter chain, the rerank outcome, total latency (ms), the assembly stage, the resolution gaps, and the query-embedding cost."""
 
     retrievers: list[RecallTraceRetriever]
     filter_chain: RecallTraceFilterChain
+    # Post-fusion reordering outcome, carried on every traced recall. A
+    # present block does not mean the cross-encoder ran; see
+    # ``RecallTraceRerank.applied``.
     rerank: Optional[RecallTraceRerank]
     total_latency_ms: float  # f64
+    # What happened between the post-fusion order and the rows handed to
+    # resolution. Empty lists mean the stage moved and removed nothing.
+    assembly: RecallTraceAssembly
+    # Which stage removed each row the answer cites but the caller did not
+    # receive. This is what accounts for
+    # ``RecallResponseFrame.evidence_complete`` being False.
+    resolution: RecallTraceResolution
+    # Query-embedding cost for this recall.
+    embed: RecallTraceEmbed
     # Full-detail mode only: per-fused-item score breakdown by contributing
     # lane. None when trace detail wasn't requested, fusion produced
     # nothing, or the connected server predates this field.
@@ -2463,6 +2782,9 @@ class RecallTrace:
             "rerank": None if self.rerank is None else self.rerank.to_map(),
             "total_latency_ms": mark_f64(self.total_latency_ms),
             "fusion": None if self.fusion is None else self.fusion.to_map(),
+            "assembly": self.assembly.to_map(),
+            "resolution": self.resolution.to_map(),
+            "embed": self.embed.to_map(),
         }
 
     @classmethod
@@ -2474,6 +2796,9 @@ class RecallTrace:
             RecallTraceFilterChain.from_map(m["filter_chain"]),
             None if rerank is None else RecallTraceRerank.from_map(rerank),
             m["total_latency_ms"],
+            RecallTraceAssembly.from_map(m["assembly"]),
+            RecallTraceResolution.from_map(m["resolution"]),
+            RecallTraceEmbed.from_map(m["embed"]),
             None if fusion is None else RecallTraceFusion.from_map(fusion),
         )
 
@@ -5269,7 +5594,11 @@ class EntityUpdatedEvent:
 
     entity_id: bytes
     entity_type_id: int
-    canonical_name: str
+    # The entity's canonical name, or None when every subject who named it has
+    # been erased. A subscriber keying a display cache on this must key on
+    # `entity_id` and treat None as "the name is gone", not as a rename to the
+    # empty string.
+    canonical_name: Optional[str]
     embedding_version_changed: bool
 
     def to_map(self) -> dict[str, Any]:
@@ -5285,7 +5614,7 @@ class EntityUpdatedEvent:
         return cls(
             m["entity_id"],
             m["entity_type_id"],
-            m["canonical_name"],
+            m.get("canonical_name"),
             m["embedding_version_changed"],
         )
 
@@ -5295,8 +5624,14 @@ class EntityRenamedEvent:
     """Graph event body for an entity rename: the id, old and new canonical names, and whether the old name became an alias."""
 
     entity_id: bytes
-    old_canonical_name: str
-    new_canonical_name: str
+    # The name the entity carried before the rename, or None when that
+    # spelling is no longer readable because every subject who supplied it has
+    # been erased.
+    old_canonical_name: Optional[str]
+    # The name the entity carries after the rename, or None when no readable
+    # spelling is left. A subscriber must not fall back to the old name on
+    # None: the entity is unnamed, not unchanged.
+    new_canonical_name: Optional[str]
     old_moved_to_alias: bool
 
     def to_map(self) -> dict[str, Any]:
@@ -5311,8 +5646,8 @@ class EntityRenamedEvent:
     def from_map(cls, m: dict[str, Any]) -> EntityRenamedEvent:
         return cls(
             m["entity_id"],
-            m["old_canonical_name"],
-            m["new_canonical_name"],
+            m.get("old_canonical_name"),
+            m.get("new_canonical_name"),
             m["old_moved_to_alias"],
         )
 
@@ -5820,13 +6155,25 @@ class EntityView:
 
     entity_id: bytes
     entity_type_id: int
-    canonical_name: str
-    normalized_name: str
+    # The entity's canonical name, or None when no readable spelling is left:
+    # the name lives on the mentions that supplied it, and every contributing
+    # subject has been erased. The row still exists, still has its type, its
+    # aliases and its edges; only the name is unrecoverable.
+    canonical_name: Optional[str]
+    # The folded form of `canonical_name` used for name lookup. None for the
+    # same reason `canonical_name` is: there is no readable name to fold.
+    normalized_name: Optional[str]
     aliases: list[str]
     attributes_blob: list[int]  # Vec<u8> -> array of ints
     mention_count: int
-    created_at_unix_nanos: int
-    updated_at_unix_nanos: int
+    # When the entity was first mentioned. An entity row carries no time of
+    # its own; this is read from a readable mention, so it is None for the
+    # same reason the name is — every contributing subject was erased. Never
+    # render None as the epoch: the entity was not created in 1970.
+    created_at_unix_nanos: Optional[int]
+    # When the entity was last mentioned, read from a readable mention and
+    # None when none is readable.
+    updated_at_unix_nanos: Optional[int]
     merged_into: bytes  # all-zero when not merged
     embedding_version: int
     flags: int
@@ -5852,13 +6199,13 @@ class EntityView:
         return cls(
             m["entity_id"],
             m["entity_type_id"],
-            m["canonical_name"],
-            m["normalized_name"],
+            m.get("canonical_name"),
+            m.get("normalized_name"),
             list(m["aliases"]),
             list(m["attributes_blob"]),
             m["mention_count"],
-            m["created_at_unix_nanos"],
-            m["updated_at_unix_nanos"],
+            m.get("created_at_unix_nanos"),
+            m.get("updated_at_unix_nanos"),
             m["merged_into"],
             m["embedding_version"],
             m["flags"],
@@ -8751,10 +9098,11 @@ class EmbedCredentialPutResponse:
     rotation.
 
     ``probe`` is one of :class:`VerifyOutcome` and says how the key fared
-    against the provider at registration. A key is stored only when the
-    provider did not condemn it, so this is ``OK`` when the key was proven and
-    ``UNREACHABLE`` when the provider could not be asked — a tenant seeing
-    ``UNREACHABLE`` has a credential installed that nothing has yet verified.
+    against the provider at registration. Always ``OK``: registration measures
+    the provider's vector space with the key, and a provider that could not be
+    reached measures nothing, so the request is refused before a response
+    exists. A tenant holding this response holds a key the provider has
+    proven.
     """
 
     provider: str

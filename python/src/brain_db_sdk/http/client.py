@@ -16,7 +16,12 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Mapping, Sequence
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
+
+if TYPE_CHECKING:
+    # Type-only. The runtime import stays inside `from_env` so this tier
+    # loads without `url`, which carries the connection-string parser.
+    from brain_db_sdk.url import BrainUrl
 
 from .errors import BrainHttpError, FieldError
 from .retry import HttpRetryPolicy
@@ -87,12 +92,16 @@ class BrainHttpClient:
     """A synchronous HTTP client for the Brain edge."""
 
     @classmethod
-    def from_url(cls, url: "BrainUrl") -> "BrainHttpClient":
+    def from_url(cls, url: BrainUrl) -> BrainHttpClient:
+        """Build a client from an already-parsed connection URL."""
         return cls(**url.to_http_options())
 
     @classmethod
-    def from_env(cls) -> "BrainHttpClient":
-        from ..url import BrainUrl
+    def from_env(cls) -> BrainHttpClient:
+        """Build a client from the documented ``BRAIN_URL`` environment variable."""
+        # Imported here, not at module scope, so this tier loads without `url`
+        # and its connection-string parser.
+        from brain_db_sdk.url import BrainUrl  # noqa: PLC0415
 
         return cls.from_url(BrainUrl.from_env())
 
@@ -1124,6 +1133,9 @@ class BrainHttpClient:
         ``deduplicate=False`` when the same text is a genuinely distinct
         observation that must coexist, and two memories are the intended
         outcome.
+
+        The flag is always on the wire. The edge dedupes a body that omits
+        the field, so only an explicit ``False`` expresses the opt-out.
         """
         return EncodeResult.from_dict(
             self._request(
@@ -1137,7 +1149,7 @@ class BrainHttpClient:
                         "session": session,
                         "kind": kind,
                         "salience_hint": salience_hint,
-                        "deduplicate": deduplicate or None,
+                        "deduplicate": deduplicate,
                     }
                 ),
                 idempotent=True,

@@ -66,6 +66,32 @@ impl EncodeBuilder {
         self.act_as = Some(ActAs {
             namespace: namespace.into(),
             space: space.into(),
+            subject: String::new(),
+            grant: 0,
+        });
+        self
+    }
+
+    /// Run this op on behalf of another `(namespace, space)` identity, for one
+    /// named end user within that space.
+    ///
+    /// The subject is opaque and is interpreted only inside the effective
+    /// space, so it need only be unique among that space's own end users. Its
+    /// rows are sealed beneath that subject's own data key, which is what
+    /// makes erasing the subject reach them. Delegating without a subject
+    /// leaves the op's rows with none, and nothing later can erase by end
+    /// user.
+    #[must_use]
+    pub fn act_as_for_subject(
+        mut self,
+        namespace: impl Into<String>,
+        space: impl Into<String>,
+        subject: impl Into<String>,
+    ) -> Self {
+        self.act_as = Some(ActAs {
+            namespace: namespace.into(),
+            space: space.into(),
+            subject: subject.into(),
             grant: 0,
         });
         self
@@ -223,6 +249,32 @@ impl RecallBuilder {
         self.act_as = Some(ActAs {
             namespace: namespace.into(),
             space: space.into(),
+            subject: String::new(),
+            grant: 0,
+        });
+        self
+    }
+
+    /// Run this op on behalf of another `(namespace, space)` identity, for one
+    /// named end user within that space.
+    ///
+    /// The subject is opaque and is interpreted only inside the effective
+    /// space, so it need only be unique among that space's own end users. Its
+    /// rows are sealed beneath that subject's own data key, which is what
+    /// makes erasing the subject reach them. Delegating without a subject
+    /// leaves the op's rows with none, and nothing later can erase by end
+    /// user.
+    #[must_use]
+    pub fn act_as_for_subject(
+        mut self,
+        namespace: impl Into<String>,
+        space: impl Into<String>,
+        subject: impl Into<String>,
+    ) -> Self {
+        self.act_as = Some(ActAs {
+            namespace: namespace.into(),
+            space: space.into(),
+            subject: subject.into(),
             grant: 0,
         });
         self
@@ -363,6 +415,32 @@ impl ForgetBuilder {
         self.act_as = Some(ActAs {
             namespace: namespace.into(),
             space: space.into(),
+            subject: String::new(),
+            grant: 0,
+        });
+        self
+    }
+
+    /// Run this op on behalf of another `(namespace, space)` identity, for one
+    /// named end user within that space.
+    ///
+    /// The subject is opaque and is interpreted only inside the effective
+    /// space, so it need only be unique among that space's own end users. Its
+    /// rows are sealed beneath that subject's own data key, which is what
+    /// makes erasing the subject reach them. Delegating without a subject
+    /// leaves the op's rows with none, and nothing later can erase by end
+    /// user.
+    #[must_use]
+    pub fn act_as_for_subject(
+        mut self,
+        namespace: impl Into<String>,
+        space: impl Into<String>,
+        subject: impl Into<String>,
+    ) -> Self {
+        self.act_as = Some(ActAs {
+            namespace: namespace.into(),
+            space: space.into(),
+            subject: subject.into(),
             grant: 0,
         });
         self

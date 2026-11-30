@@ -1,6 +1,6 @@
 Corpus vendored from arc-labs-ai/brain-db
-commit: dbd9f8a33d2de64f17811d555fa57b4ac573201b
-date: 2026-11-27
+commit: d6d319ea54fa7e9f9482890a753cf85565db6fc8
+date: 2026-11-28
 
 Every case in this directory is byte-identical to the server corpus at
 crates/brain-protocol/tests/conformance/corpus in the commit named above,
@@ -60,3 +60,9 @@ THAT COMMIT IS NOT ON brain's main. dbd9f8a3 is the tip of
 format: the published 0.4.2 image does not. Re-vendor from the merge commit
 before this SDK is published. ../SOURCE.txt carries the protocol manifest's
 own provenance and names the same commit.
+
+req/resp_embed_credential_put, _get, _get_absent and _delete added at this
+commit for the embed-credential family (0x007a-0x007c / 0x00fa-0x00fc). The
+get response is pinned twice: the absent arm encodes `credential` as an
+explicit CBOR null rather than omitting the key, which a client that omits it
+would get wrong.

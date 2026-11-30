@@ -276,20 +276,39 @@ pub mod permissions {
     /// tier says which contests it may run it against.
     pub const RESOLVE: u32 = 1 << 8;
 
-    /// The fixed mask every delegated (`act_as`) identity receives.
-    pub const STANDARD_SPACE: u32 = ENCODE | RECALL | FORGET | LINK;
-    /// The only bits an `act_as.grant` may add on top of [`STANDARD_SPACE`].
-    /// Excludes [`ACT_AS`]: a delegated op can never itself delegate.
-    pub const DELEGABLE: u32 = SCHEMA_UPLOAD | ADMIN;
+    /// Every capability bit this protocol defines. A bitfield carrying
+    /// anything outside this mask names a capability that does not exist.
+    pub const ALL: u32 =
+        ENCODE | RECALL | FORGET | LINK | SCHEMA_UPLOAD | ADMIN | ACT_AS | LLM_CREDENTIAL | RESOLVE;
 
-    /// What a delegated identity ends up with.
+    /// Read, write and link: the bundle an ordinary space key carries.
+    pub const STANDARD_SPACE: u32 = ENCODE | RECALL | FORGET | LINK;
+
+    /// Bits that never survive a delegation hop: each one mints, grants or
+    /// widens authority, and authority a delegated principal holds outlives
+    /// the request it was delegated for.
     ///
-    /// The server computes exactly this at ingress — a grant is bounded both
-    /// by what is delegable at all and by what the delegator itself holds, so
-    /// a gateway cannot hand a tenant more than it has.
+    /// [`ADMIN`] mints and revokes keys, so a delegate holding it can issue
+    /// itself a credential its delegator never authorized. [`ACT_AS`] is the
+    /// right to delegate, so a delegate holding it re-delegates.
+    /// [`LLM_CREDENTIAL`] replaces the credential the namespace pays with.
+    pub const NON_DELEGABLE: u32 = ADMIN | ACT_AS | LLM_CREDENTIAL;
+
+    /// Bits that may survive a delegation hop, subject to the delegator
+    /// holding them and the delegation naming them.
+    pub const DELEGABLE: u32 = ALL & !NON_DELEGABLE;
+
+    /// Effective permissions of a delegated (`act_as`) identity:
+    /// `grant & delegator & DELEGABLE`.
+    ///
+    /// Three bounds, all of them hard. The delegation must name a bit
+    /// (`grant`); the delegator must hold it; and the bit must be delegable.
+    /// Nothing is ORed in, so a delegated identity is never a superset of its
+    /// delegator and a delegation that names nothing receives nothing — a
+    /// caller that wants the standard space set must name it.
     #[must_use]
     pub const fn delegated(delegator: u32, grant: u32) -> u32 {
-        STANDARD_SPACE | (grant & delegator & DELEGABLE)
+        grant & delegator & DELEGABLE
     }
 }
 
@@ -468,21 +487,30 @@ pub struct ActAs {
     /// derives the 16-byte storage space id from it at ingress. An empty
     /// string selects the connection's key-bound space.
     pub space: String,
-    /// Extra capability bits granted to the effective caller for this op,
-    /// on top of the standard space mask. Only `SCHEMA_UPLOAD` (`1 << 4`)
-    /// and `ADMIN` (`1 << 5`) are grantable, and only when the connection
-    /// principal holds them itself. `0` is omitted on the wire, so a
-    /// grant-less selector encodes byte-identically to the pre-grant form.
+    /// The end user whose rows this op writes, within the effective space.
+    ///
+    /// Opaque to Brain and interpreted only inside `(namespace, space)`, so
+    /// one tenant's subject string can never name another tenant's subject.
+    /// The server derives a stable 16-byte subject id from it and seals this
+    /// op's rows beneath that subject's own data key; erasing the subject
+    /// destroys that key and with it every row sealed under it. A subject is
+    /// a data-partitioning claim, not an authority claim: it widens no
+    /// capability, and the grant below still bounds what the op may do.
+    ///
+    /// An empty string (omitted on the wire) files the op under the
+    /// connection's own credential identity — what a first-party key writing
+    /// for itself wants, and what leaves a delegated write with no subject to
+    /// erase.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub subject: String,
+    /// The capability bits this op runs with. The effective identity receives
+    /// `grant & principal & DELEGABLE` and nothing more, so a selector must
+    /// name every bit its op needs — a grant of `0` conveys no capability at
+    /// all. A bit outside [`permissions::DELEGABLE`], or one the connection
+    /// principal does not itself hold, is refused with `ActAsDenied` rather
+    /// than masked off. `0` is omitted on the wire.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub grant: u32,
-}
-
-/// Grantable [`ActAs::grant`] bits.
-pub mod act_as_grant {
-    /// May upload / validate-and-apply schema documents.
-    pub const SCHEMA_UPLOAD: u32 = 1 << 4;
-    /// May run destructive admin ops (`SCHEMA_REPLACE`, `SCHEMA_DROP`).
-    pub const ADMIN: u32 = 1 << 5;
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if passes &T
@@ -705,7 +733,13 @@ pub struct EncodeTraceArtifacts {
 pub struct EncodeTraceEntity {
     #[serde(with = "serde_bytes")]
     pub id: [u8; 16],
-    pub name: String,
+    /// The entity's readable name, or `None` when no readable spelling is
+    /// left: a name lives on the mentions that supplied it, sealed under the
+    /// contributing subject's data key, and every such subject has been
+    /// erased. The entity still exists and is still addressable by `id`;
+    /// only the name is unrecoverable. Not an empty name — substituting one
+    /// erases the distinction.
+    pub name: Option<String>,
     pub type_qname: String,
 }
 
@@ -714,9 +748,14 @@ pub struct EncodeTraceEntity {
 pub struct EncodeTraceStatement {
     #[serde(with = "serde_bytes")]
     pub id: [u8; 16],
-    pub subject_name: String,
+    /// The subject's readable name, or `None` when every subject who named
+    /// that entity has been erased and no readable spelling is left. The
+    /// statement still holds; only the name is unrecoverable.
+    pub subject_name: Option<String>,
     pub predicate: String,
-    pub object_name: String,
+    /// The object's readable name, or `None` when no readable spelling is
+    /// left for an entity object. A literal object always carries its text.
+    pub object_name: Option<String>,
     pub confidence: f32,
     /// When the statement's EVENT happened, in unix nanos — the reified
     /// Time slot of an Event-kind statement. Absent from the wire map for
@@ -728,9 +767,13 @@ pub struct EncodeTraceStatement {
 /// One relation artifact in an `EncodeTrace`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EncodeTraceRelation {
-    pub source_name: String,
+    /// The source endpoint's readable name, or `None` when every subject who
+    /// named that entity has been erased. The edge still holds.
+    pub source_name: Option<String>,
     pub predicate: String,
-    pub target_name: String,
+    /// The target endpoint's readable name, or `None` when every subject who
+    /// named that entity has been erased. The edge still holds.
+    pub target_name: Option<String>,
 }
 
 /// One index the write landed in.
@@ -795,7 +838,10 @@ pub struct EncodeStageKeywordField {
 pub struct EncodeGraphNode {
     #[serde(with = "serde_bytes")]
     pub id: [u8; 16],
-    pub name: String,
+    /// The node's readable name, or `None` when every subject who named it
+    /// has been erased and no readable spelling is left. The node is still
+    /// addressable by `id` and still carries its edges.
+    pub name: Option<String>,
     pub kind: String,
     pub type_qname: String,
 }
@@ -1398,7 +1444,7 @@ pub struct RecallResponseFrame {
     /// Per-stage read-pipeline trace, present only on the final frame and only
     /// when the request set `trace = true`; `None` otherwise.
     #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub trace: Option<RecallTrace>,
+    pub trace: Option<Box<RecallTrace>>,
 }
 
 impl RecallResponseFrame {
@@ -1430,12 +1476,23 @@ impl RecallResponseFrame {
 pub struct RecallTrace {
     pub retrievers: Vec<RecallTraceRetriever>,
     pub filter_chain: RecallTraceFilterChain,
+    /// Post-fusion reordering outcome, carried on every traced recall. A
+    /// present block does not mean the cross-encoder ran; see
+    /// `RecallTraceRerank::applied`.
     pub rerank: Option<RecallTraceRerank>,
     pub total_latency_ms: f64,
     /// Full-detail mode only: per-fused-item score breakdown by
     /// contributing lane. `None` when trace detail wasn't requested or
     /// fusion produced nothing.
     pub fusion: Option<RecallTraceFusion>,
+    /// What happened between the post-fusion order and the rows handed to
+    /// resolution. Empty vectors mean the stage moved and removed nothing.
+    pub assembly: RecallTraceAssembly,
+    /// Which stage removed each row the answer cites but the caller did not
+    /// receive. This is what accounts for `evidence_complete = false`.
+    pub resolution: RecallTraceResolution,
+    /// Query-embedding cost for this recall.
+    pub embed: RecallTraceEmbed,
 }
 
 /// What one retriever lane did during a traced RECALL.
@@ -1620,17 +1677,28 @@ pub struct RecallTraceFilterChain {
     pub dropped_by_limit: Vec<RecallTraceDroppedId>,
 }
 
-/// Outcome of the cross-encoder rerank stage in a RECALL trace.
+/// Reordering outcome for one RECALL trace, covering the whole post-fusion
+/// region: recency boost, then cross-encoder rerank, then diversity/MMR.
+/// Carried on every traced recall, so its presence is not evidence that the
+/// cross-encoder ran. `applied`, `candidates` and `latency_ms` describe the
+/// cross-encoder stage alone.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RecallTraceRerank {
+    /// The cross-encoder's own verdict, and nothing wider. `false` does not
+    /// distinguish a cross-encoder that is not loaded from one that scored
+    /// the candidates and reordered nothing; `GET /v1/capabilities` reports
+    /// `rerank: bool` for that.
     pub applied: bool,
     pub candidates: u32,
     pub latency_ms: f64,
-    /// Full-detail mode only: the fused (pre-rerank) order, so the client
-    /// can show exactly what the cross-encoder moved.
+    /// Full-detail mode only: the item order entering the post-fusion
+    /// region. Empty unless the request asked for full trace detail.
     pub before_order: Vec<WireMemoryId>,
-    /// Full-detail mode only: the post-rerank order, so the client can show
-    /// exactly what the cross-encoder moved.
+    /// Full-detail mode only: the item order leaving the post-fusion region.
+    /// Its difference from `before_order` is the combined effect of recency
+    /// boost, cross-encoder rerank and diversity/MMR, not the
+    /// cross-encoder's alone. Empty unless the request asked for full trace
+    /// detail.
     pub after_order: Vec<WireMemoryId>,
 }
 
@@ -1649,6 +1717,130 @@ pub struct RecallTraceFusionItem {
     pub memory_id: WireMemoryId,
     pub rrf_score: f32,
     pub lane_scores: Vec<(RetrieverNameWire, f32)>,
+}
+
+/// Query-embedding cost for one traced RECALL. Neither figure states whether
+/// the embedding was served from a cache.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RecallTraceEmbed {
+    pub cue_latency_ms: f64,
+    pub query_latency_ms: f64,
+    /// The query vector is the cue vector, so the query side embedded nothing
+    /// and `query_latency_ms` is `0.0`.
+    pub query_reused_cue: bool,
+}
+
+/// What happened between the post-fusion order and the rows handed to
+/// resolution: the graph-only demotion, the statement projection, and the
+/// candidates the projector removed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RecallTraceAssembly {
+    /// Candidates the cue-relevance guard moved behind every surviving row.
+    pub graph_only_demoted: Vec<WireMemoryId>,
+    /// Rows reached through a statement hit rather than a memory lane. The
+    /// memory takes the statement's fused rank, so it can be returned ahead of
+    /// memories the lanes ranked higher, or returned without appearing in
+    /// `RecallTraceRerank::after_order` at all.
+    pub statement_sourced: Vec<RecallTraceStatementSource>,
+    /// Candidates the projector removed, and what removed each one. Removals
+    /// the filter chain made are reported in `RecallTraceResolution::gaps`
+    /// instead.
+    pub projector_dropped: Vec<RecallTraceProjectorDrop>,
+    /// The order resolution received.
+    pub order_into_resolution: Vec<WireMemoryId>,
+}
+
+/// One row a statement hit surfaced, and the statement that surfaced it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RecallTraceStatementSource {
+    pub memory_id: WireMemoryId,
+    #[serde(with = "serde_bytes")]
+    pub statement_id: WireUuid,
+    /// Zero-based position in the fused order the projector walked.
+    pub fused_rank: u32,
+    pub fused_score: f32,
+}
+
+/// Why the projector removed a candidate. Integer discriminant on the wire.
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr, serde_repr::Deserialize_repr,
+)]
+#[repr(u8)]
+pub enum RecallTraceProjectorDropCause {
+    /// An entity or relation hit, which carries no memory to answer with.
+    NotMemoryBacked = 0,
+    /// A statement hit whose evidence chain names no memory.
+    StatementHasNoEvidenceMemory = 1,
+    /// The memory was already reached at a higher rank.
+    DuplicateMemory = 2,
+    MemoryRowMissing = 3,
+    MemoryTombstoned = 4,
+    /// The row's owner scope is outside the caller's namespace or space.
+    OutOfCallerScope = 5,
+    #[serde(other)]
+    Unknown = 255,
+}
+
+/// One candidate the projector removed.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RecallTraceProjectorDrop {
+    pub item: RecallTraceDroppedId,
+    pub cause: RecallTraceProjectorDropCause,
+}
+
+/// The shape the resolution delivered, and the truth state that displaced the
+/// requested one. Integer discriminant on the wire.
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr, serde_repr::Deserialize_repr,
+)]
+#[repr(u8)]
+pub enum RecallTraceResolutionOutcome {
+    /// No `want` was declared, which is not the same as nothing matching.
+    NotDeclared = 0,
+    Honoured = 1,
+    DisplacedContested = 2,
+    DisplacedEmptyNoCell = 3,
+    DisplacedEmptyNoCurrentClaim = 4,
+    DisplacedEmptyNotInForce = 5,
+    DisplacedOneCurrentClaim = 6,
+    DisplacedMultiValued = 7,
+    #[serde(other)]
+    Unknown = 255,
+}
+
+/// Which stage removed a row the answer cites. Integer discriminant on the
+/// wire.
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr, serde_repr::Deserialize_repr,
+)]
+#[repr(u8)]
+pub enum RecallTraceDropReason {
+    Filter = 0,
+    Exclude = 1,
+    Budget = 2,
+    Diversity = 3,
+    /// A lane declined, timed out or failed, so the row never entered the
+    /// candidate set.
+    LaneDeclined = 4,
+    #[serde(other)]
+    Unknown = 255,
+}
+
+/// One row the answer cites that the caller did not receive.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RecallTraceGap {
+    pub item: RecallTraceDroppedId,
+    /// `None` when no stage recorded the removal: the lanes never surfaced the
+    /// row, which the per-stage counts say and the ledger cannot attribute.
+    pub reason: Option<RecallTraceDropReason>,
+}
+
+/// Which stage removed each row the answer cites but the caller did not
+/// receive.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RecallTraceResolution {
+    pub outcome: RecallTraceResolutionOutcome,
+    pub gaps: Vec<RecallTraceGap>,
 }
 
 /// A single recalled memory.
@@ -1732,7 +1924,10 @@ pub struct GraphEnrichment {
 pub struct EnrichedEntity {
     #[serde(with = "serde_bytes")]
     pub id: [u8; 16],
-    pub name: String,
+    /// The entity's display name, or `None` when every subject who named it
+    /// has been erased and no readable spelling is left. A hit with an
+    /// unnamed entity is still a hit: `id` and `type_qname` still identify it.
+    pub name: Option<String>,
     pub type_qname: String,
 }
 
@@ -1743,9 +1938,14 @@ pub struct EnrichedEntity {
 pub struct EnrichedStatement {
     #[serde(with = "serde_bytes")]
     pub id: [u8; 16],
-    pub subject_name: String,
+    /// The subject's display name, or `None` when every subject who named
+    /// that entity has been erased and no readable spelling is left.
+    pub subject_name: Option<String>,
     pub predicate: String,
-    pub object_label: String,
+    /// The object rendered for display: a literal's text, or an entity
+    /// object's name. `None` only for an entity object whose every naming
+    /// subject has been erased — a literal always has its text.
+    pub object_label: Option<String>,
     /// The object's entity id when the object IS an entity; `None` for a
     /// literal value.
     ///
@@ -1768,9 +1968,13 @@ pub struct EnrichedStatement {
 /// to the two endpoint names and the connecting predicate.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EnrichedRelation {
-    pub from_name: String,
+    /// The source endpoint's display name, or `None` when every subject who
+    /// named that entity has been erased. The edge is still real.
+    pub from_name: Option<String>,
     pub predicate: String,
-    pub to_name: String,
+    /// The target endpoint's display name, or `None` when every subject who
+    /// named that entity has been erased. The edge is still real.
+    pub to_name: Option<String>,
 }
 
 // ===========================================================================
@@ -4316,7 +4520,11 @@ pub struct EntityUpdatedEvent {
     #[serde(with = "serde_bytes")]
     pub entity_id: WireUuid,
     pub entity_type_id: u32,
-    pub canonical_name: String,
+    /// The entity's canonical name, or `None` when every subject who named it
+    /// has been erased. A subscriber keying a display cache on this must key
+    /// on `entity_id` and treat `None` as "the name is gone", not as a rename
+    /// to the empty string.
+    pub canonical_name: Option<String>,
     pub embedding_version_changed: bool,
 }
 
@@ -4326,8 +4534,14 @@ pub struct EntityUpdatedEvent {
 pub struct EntityRenamedEvent {
     #[serde(with = "serde_bytes")]
     pub entity_id: WireUuid,
-    pub old_canonical_name: String,
-    pub new_canonical_name: String,
+    /// The name the entity carried before the rename, or `None` when that
+    /// spelling is no longer readable because every subject who supplied it
+    /// has been erased.
+    pub old_canonical_name: Option<String>,
+    /// The name the entity carries after the rename, or `None` when no
+    /// readable spelling is left. A subscriber must not fall back to the old
+    /// name on `None`: the entity is unnamed, not unchanged.
+    pub new_canonical_name: Option<String>,
     pub old_moved_to_alias: bool,
 }
 
@@ -4534,13 +4748,25 @@ pub struct EntityView {
     #[serde(with = "serde_bytes")]
     pub entity_id: WireUuid,
     pub entity_type_id: u32,
-    pub canonical_name: String,
-    pub normalized_name: String,
+    /// The entity's canonical name, or `None` when no readable spelling is
+    /// left: the name lives on the mentions that supplied it, and every
+    /// contributing subject has been erased. The row still exists, still has
+    /// its type, its aliases and its edges; only the name is unrecoverable.
+    pub canonical_name: Option<String>,
+    /// The folded form of `canonical_name` used for name lookup. `None` for
+    /// the same reason `canonical_name` is: there is no readable name to fold.
+    pub normalized_name: Option<String>,
     pub aliases: Vec<String>,
     pub attributes_blob: Vec<u8>,
     pub mention_count: u32,
-    pub created_at_unix_nanos: u64,
-    pub updated_at_unix_nanos: u64,
+    /// When the entity was first mentioned. An entity row carries no time of
+    /// its own; this is read from a readable mention, so it is `None` for the
+    /// same reason the name is — every contributing subject was erased. Never
+    /// render `None` as the epoch: the entity was not created in 1970.
+    pub created_at_unix_nanos: Option<u64>,
+    /// When the entity was last mentioned, read from a readable mention and
+    /// `None` when none is readable.
+    pub updated_at_unix_nanos: Option<u64>,
     /// `[0; 16]` when not merged; consumers treat all-zero as None.
     #[serde(with = "serde_bytes")]
     pub merged_into: WireUuid,
@@ -5586,12 +5812,11 @@ pub struct EmbedCredentialPutResponse {
     /// `true` when this displaced an embedding key already registered for this
     /// namespace, so a caller can tell a first registration from a rotation.
     pub replaced: bool,
-    /// How the key fared against the provider at registration. A key is stored
-    /// only when the provider did not condemn it, so this is
-    /// [`VerifyOutcome::Ok`] when the key was proven and
-    /// [`VerifyOutcome::Unreachable`] when the provider could not be asked —
-    /// a tenant seeing `Unreachable` has a credential installed that nothing
-    /// has yet verified.
+    /// How the key fared against the provider at registration. Always
+    /// [`VerifyOutcome::Ok`]: registration measures the provider's vector
+    /// space with the key, and a provider that could not be reached measures
+    /// nothing, so the request is refused before a response exists. A tenant
+    /// holding this response holds a key the provider has proven.
     pub probe: VerifyOutcome,
 }
 
@@ -5709,5 +5934,113 @@ mod credential_redaction_tests {
         let shown = format!("{hello:?}");
         assert!(!shown.contains(&leaked), "{shown}");
         assert!(shown.contains("ingest-worker"), "{shown}");
+    }
+}
+
+#[cfg(test)]
+mod delegation_parity_tests {
+    use super::permissions as p;
+
+    /// The engine's own bit values, transcribed from
+    /// `brain/crates/brain-metadata/src/tables/api_keys.rs` (`pub mod
+    /// permissions`). The engine decides what each bit means and which of
+    /// them may be delegated; this SDK only reports that decision, so a
+    /// disagreement is this SDK being wrong.
+    const ENGINE_ENCODE: u32 = 1 << 0;
+    const ENGINE_RECALL: u32 = 1 << 1;
+    const ENGINE_FORGET: u32 = 1 << 2;
+    const ENGINE_LINK: u32 = 1 << 3;
+    const ENGINE_SCHEMA_UPLOAD: u32 = 1 << 4;
+    const ENGINE_ADMIN: u32 = 1 << 5;
+    const ENGINE_ACT_AS: u32 = 1 << 6;
+    const ENGINE_LLM_CREDENTIAL: u32 = 1 << 7;
+    const ENGINE_RESOLVE: u32 = 1 << 8;
+
+    #[test]
+    fn every_bit_matches_the_engine() {
+        assert_eq!(p::ENCODE, ENGINE_ENCODE);
+        assert_eq!(p::RECALL, ENGINE_RECALL);
+        assert_eq!(p::FORGET, ENGINE_FORGET);
+        assert_eq!(p::LINK, ENGINE_LINK);
+        assert_eq!(p::SCHEMA_UPLOAD, ENGINE_SCHEMA_UPLOAD);
+        assert_eq!(p::ADMIN, ENGINE_ADMIN);
+        assert_eq!(p::ACT_AS, ENGINE_ACT_AS);
+        assert_eq!(p::LLM_CREDENTIAL, ENGINE_LLM_CREDENTIAL);
+        assert_eq!(p::RESOLVE, ENGINE_RESOLVE);
+    }
+
+    #[test]
+    fn all_is_the_union_of_every_declared_bit() {
+        assert_eq!(
+            p::ALL,
+            ENGINE_ENCODE
+                | ENGINE_RECALL
+                | ENGINE_FORGET
+                | ENGINE_LINK
+                | ENGINE_SCHEMA_UPLOAD
+                | ENGINE_ADMIN
+                | ENGINE_ACT_AS
+                | ENGINE_LLM_CREDENTIAL
+                | ENGINE_RESOLVE,
+            "a bit was added to this SDK without being added to ALL, or the \
+             engine declares a bit this SDK does not"
+        );
+    }
+
+    #[test]
+    fn admin_act_as_and_llm_credential_are_the_bits_that_may_not_be_delegated() {
+        assert_eq!(
+            p::NON_DELEGABLE,
+            ENGINE_ADMIN | ENGINE_ACT_AS | ENGINE_LLM_CREDENTIAL
+        );
+        assert_eq!(p::DELEGABLE, p::ALL & !p::NON_DELEGABLE);
+        assert_eq!(p::DELEGABLE & p::NON_DELEGABLE, 0);
+        assert_eq!(p::DELEGABLE | p::NON_DELEGABLE, p::ALL);
+    }
+
+    /// The literal the engine computes for `DELEGABLE`. Pinned rather than
+    /// derived, so that adding a bit to this SDK that the engine does not
+    /// consider delegable fails here instead of widening a delegation.
+    #[test]
+    fn the_delegable_set_is_the_engine_s() {
+        assert_eq!(
+            p::DELEGABLE,
+            ENGINE_ENCODE
+                | ENGINE_RECALL
+                | ENGINE_FORGET
+                | ENGINE_LINK
+                | ENGINE_SCHEMA_UPLOAD
+                | ENGINE_RESOLVE,
+            "the delegable set no longer matches brain-metadata's \
+             `permissions::DELEGABLE`"
+        );
+    }
+
+    #[test]
+    fn a_delegation_that_names_nothing_receives_nothing() {
+        assert_eq!(p::delegated(p::ALL, 0), 0);
+    }
+
+    #[test]
+    fn a_delegate_never_exceeds_its_delegator() {
+        assert_eq!(p::delegated(p::STANDARD_SPACE, p::ALL), p::STANDARD_SPACE);
+        assert_eq!(p::delegated(0, p::ALL), 0);
+    }
+
+    #[test]
+    fn a_non_delegable_bit_never_survives_a_hop() {
+        let hop1 = p::delegated(p::ALL, p::ALL);
+        assert_eq!(hop1 & p::NON_DELEGABLE, 0);
+        assert_eq!(p::delegated(hop1, p::ALL) & p::NON_DELEGABLE, 0);
+    }
+
+    #[test]
+    fn the_standard_space_set_is_delegable_in_full() {
+        assert_eq!(p::STANDARD_SPACE & !p::DELEGABLE, 0);
+        assert_eq!(
+            p::delegated(p::ALL, p::STANDARD_SPACE),
+            p::STANDARD_SPACE,
+            "a delegation naming the standard space set must convey it"
+        );
     }
 }

@@ -219,6 +219,17 @@ PAYLOAD_TYPES = {
     "resp_llm_credential_delete": t.LlmCredentialDeleteResponse,
     "req_llm_credential_verify": t.LlmCredentialVerifyRequest,
     "resp_llm_credential_verify": t.LlmCredentialVerifyResponse,
+    "req_embed_credential_put": t.EmbedCredentialPutRequest,
+    "resp_embed_credential_put": t.EmbedCredentialPutResponse,
+    "req_embed_credential_get": t.EmbedCredentialGetRequest,
+    "resp_embed_credential_get": t.EmbedCredentialGetResponse,
+    # The absent arm is pinned separately, on the same opcode: a namespace
+    # with no embedding key encodes `credential` as an explicit CBOR null, not
+    # as an omitted key, so a client that drops the key puts different bytes
+    # on the wire.
+    "resp_embed_credential_get_absent": t.EmbedCredentialGetResponse,
+    "req_embed_credential_delete": t.EmbedCredentialDeleteRequest,
+    "resp_embed_credential_delete": t.EmbedCredentialDeleteResponse,
     # Keepalive responses.
     "resp_pong": t.PongResponse,
     "resp_server_ping": t.ServerPingResponse,

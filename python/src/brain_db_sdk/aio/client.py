@@ -999,8 +999,11 @@ class AsyncBrainClient:
 
         Also refused over a connection that is not TLS, mTLS or loopback, for
         a key under 8 characters or with surrounding whitespace, and for a key
-        the provider rejects. The reply's ``probe`` says whether the key was
-        proven or merely not condemned."""
+        the provider rejects. The reply's ``probe`` is always ``OK``:
+        registration measures the provider's vector space with the key, and a
+        provider that could not be reached measures nothing, so the request is
+        refused before a response exists. A tenant holding this response holds
+        a key the provider has proven."""
         return await self._unary(
             Opcode.EMBED_CREDENTIAL_PUT_REQ,
             Opcode.EMBED_CREDENTIAL_PUT_RESP,

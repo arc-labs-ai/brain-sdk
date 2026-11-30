@@ -18,8 +18,45 @@
     "To cover a new opcode: add the case upstream in brain",
     "(crates/brain-protocol/tests/conformance.rs), re-bless with",
     "BRAIN_CONFORMANCE_BLESS=1, re-vendor the corpus, register a handler in",
-    "each SDK's conformance case table."
+    "each SDK's conformance case table.",
+    "",
+    "WHY THESE SIX ARE LISTED (2026-11-28).",
+    "",
+    "The SDKs declare these opcode numbers and nothing else: no payload types,",
+    "no client verbs. A frame carrying one is recognised rather than read as an",
+    "unknown opcode, and that is the whole of the surface.",
+    "",
+    "They are not exposed because none of the three requests carries act_as. A",
+    "hosted gateway holds one shared service principal for every tenant, so a",
+    "request with no act_as decides merge proposals in the gateway's own",
+    "(namespace, space) rather than the caller's. That is an engine-side gap a",
+    "client cannot paper over.",
+    "",
+    "A vector would be worse than this entry, not better. Each SDK round-trips",
+    "a case through its own payload type; with no type there is nothing to",
+    "register, and test_all_cases_present would fail until every SDK invented",
+    "types for a verb it declined to expose. Types built only to satisfy the",
+    "corpus are the self-consistent oracle this file exists to refuse. The",
+    "coverage gate matches on opcode value alone, so a vector would also turn",
+    "it green on opcodes no SDK can decode.",
+    "",
+    "Remove these when the engine adds act_as to the three requests and the",
+    "SDKs gain real payload types -- not before."
   ],
-  "uncovered": [],
-  "opcode_values": {}
+  "uncovered": [
+    "AdminListMergeProposalsReq",
+    "AdminListMergeProposalsResp",
+    "AdminApproveMergeReq",
+    "AdminApproveMergeResp",
+    "AdminRejectMergeReq",
+    "AdminRejectMergeResp"
+  ],
+  "opcode_values": {
+    "AdminListMergeProposalsReq": "0x0170",
+    "AdminListMergeProposalsResp": "0x01f0",
+    "AdminApproveMergeReq": "0x0171",
+    "AdminApproveMergeResp": "0x01f1",
+    "AdminRejectMergeReq": "0x0172",
+    "AdminRejectMergeResp": "0x01f2"
+  }
 }

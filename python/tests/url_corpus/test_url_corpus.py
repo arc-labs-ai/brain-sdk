@@ -36,7 +36,7 @@ def test_every_corpus_case_is_executed() -> None:
 
 
 def test_wire_url_is_refused_by_http_options() -> None:
-    with pytest.raises(ConnectionUrlError, match="native data plane.*brain\\+https://.*HTTP edge"):
+    with pytest.raises(ConnectionUrlError, match=r"native data plane.*brain\+https://.*HTTP edge"):
         BrainUrl.parse(
             "brain://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@brain.acme.example/acme"
         ).to_http_options()

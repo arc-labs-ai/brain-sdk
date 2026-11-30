@@ -734,7 +734,7 @@ export function decodeClientPong(bytes: Uint8Array): ClientPongRequest {
  * `namespace` lies within its granted allowlist — otherwise the op is rejected
  * with `ActAsDenied`. This is the wire form only; the trust model is enforced
  * by the server, not by this codec. On the wire the map is
- * `{ namespace: <text>, space_id: <text> }`, where `space_id` is the
+ * `{ namespace: <text>, space: <text> }`, where `space` is the
  * human-readable structured space string (e.g. `"support-bot:user123"`); an
  * empty string selects the key-bound space. The server derives the 16-byte
  * storage id from `(namespace, space_id)` at ingress. The whole field is
@@ -744,29 +744,122 @@ export function decodeClientPong(bytes: Uint8Array): ClientPongRequest {
 export interface ActAs {
   namespace: string;
   /** Effective space, as the human-readable structured space string (CBOR
-   * text string, key `space_id`). Empty selects the key-bound space. */
+   * text string, key `space`). Empty selects the key-bound space. */
   space: string;
-  /** Extra capability bits granted to the effective caller for this op, on
-   * top of the standard space mask — see {@link ActAsGrant}. Only honoured
-   * when the connection principal holds the bits itself. Omitted (or `0`) is
-   * CBOR-omitted, so a grant-less selector encodes byte-identically to the
-   * pre-grant form. */
+  /** The end user whose rows this op writes, within the effective space.
+   * Opaque to Brain and interpreted only inside `(namespace, space)`, so one
+   * tenant's subject string can never name another tenant's. The server
+   * derives a stable 16-byte subject id from it and seals this op's rows
+   * beneath that subject's own data key; erasing the subject destroys that
+   * key and every row under it. A subject widens no capability — `grant`
+   * still bounds what the op may do. Empty (or absent) files the op under the
+   * connection's own credential identity and is CBOR-omitted. */
+  subject?: string;
+  /** The capability bits this op runs with — see {@link Permissions}. The
+   * effective identity receives `grant & principal & Delegable` and nothing
+   * more, so a selector must name every bit its op needs and a grant of `0`
+   * conveys no capability at all. A bit outside {@link Permissions.Delegable},
+   * or one the connection principal does not itself hold, is refused rather
+   * than masked off. Omitted (or `0`) is CBOR-omitted. */
   grant?: number;
 }
 
-/** Grantable {@link ActAs.grant} bits. */
-export const ActAsGrant = {
-  /** Upload / apply schema documents. */
+/**
+ * The permission bitfield, mirroring the server's own table.
+ *
+ * The wire carries a `u32`; {@link SpacePermissions} is its decoded form for
+ * the *connection*. These constants exist for the one case the booleans cannot
+ * answer: computing what an `act_as` identity may do, which is a function of
+ * the delegator's bits and the per-request grant rather than of either alone.
+ */
+const PermissionBits = {
+  /** May ENCODE memories. */
+  Encode: 1 << 0,
+  /** May RECALL / QUERY / PLAN / REASON. */
+  Recall: 1 << 1,
+  /** May FORGET memories. */
+  Forget: 1 << 2,
+  /** May LINK / UNLINK edges. */
+  Link: 1 << 3,
+  /** May upload schemas. */
   SchemaUpload: 1 << 4,
-  /** Destructive admin ops (SCHEMA_REPLACE, SCHEMA_DROP). */
+  /** May call ADMIN_* ops, including key minting and revocation. */
   Admin: 1 << 5,
+  /** May run ops on behalf of another identity via `act_as`. */
+  ActAs: 1 << 6,
+  /**
+   * May register, inspect and remove the namespace's own provider credential.
+   * Separate from {@link Permissions.Admin} because a tenant who runs their own
+   * extraction budget needs it, and separate from the write bundle because
+   * handing it out with ordinary write access would let any key that can store
+   * a memory also replace the key that pays for processing it.
+   */
+  LlmCredential: 1 << 7,
+  /**
+   * May run the operations that move a claim's currency: resolve-conflict,
+   * retract, void and re-tier. Never sufficient on its own — each also requires
+   * the acting identity's trust tier to be at least the highest tier present in
+   * the contest.
+   */
+  Resolve: 1 << 8,
 } as const;
+
+/**
+ * Every capability bit this protocol defines. A bitfield carrying anything
+ * outside this mask names a capability that does not exist.
+ */
+const ALL = Object.values(PermissionBits).reduce((mask, bit) => mask | bit, 0);
+
+/**
+ * Bits that never survive a delegation hop: each one mints, grants or widens
+ * authority, and authority a delegated principal holds outlives the request it
+ * was delegated for. `Admin` mints and revokes keys, so a delegate holding it
+ * can issue itself a credential its delegator never authorized; `ActAs` is the
+ * right to delegate, so a delegate holding it re-delegates; `LlmCredential`
+ * replaces the credential the namespace pays with.
+ */
+const NON_DELEGABLE = PermissionBits.Admin | PermissionBits.ActAs | PermissionBits.LlmCredential;
+
+export const Permissions = {
+  ...PermissionBits,
+
+  /** Every capability bit this protocol defines. */
+  All: ALL,
+
+  /** Read, write and link: the bundle an ordinary space key carries. */
+  StandardSpace:
+    PermissionBits.Encode | PermissionBits.Recall | PermissionBits.Forget | PermissionBits.Link,
+
+  /** Bits that never survive a delegation hop. */
+  NonDelegable: NON_DELEGABLE,
+
+  /**
+   * Bits that may survive a delegation hop, subject to the delegator holding
+   * them and the delegation naming them.
+   */
+  Delegable: ALL & ~NON_DELEGABLE,
+} as const;
+
+/**
+ * Effective permissions of a delegated (`act_as`) identity:
+ * `grant & delegator & Delegable`.
+ *
+ * Three bounds, all of them hard. The delegation must name a bit (`grant`); the
+ * delegator must hold it; and the bit must be delegable. Nothing is ORed in, so
+ * a delegated identity is never a superset of its delegator and a delegation
+ * that names nothing receives nothing — a caller that wants the standard space
+ * set must name it.
+ */
+export function delegatedPermissions(delegator: number, grant: number): number {
+  return grant & delegator & Permissions.Delegable;
+}
 
 function encodeActAs(a: ActAs): Map<string, unknown> {
   const map = new Map<string, unknown>([
     ["namespace", a.namespace],
     ["space", a.space],
   ]);
+  if (a.subject) map.set("subject", a.subject);
   if (a.grant) map.set("grant", a.grant);
   return map;
 }
@@ -774,9 +867,11 @@ function encodeActAs(a: ActAs): Map<string, unknown> {
 function decodeActAs(value: unknown): ActAs {
   const m = asMap(value);
   const grant = m.has("grant") ? asNum(field(m, "grant")) : 0;
+  const subject = m.has("subject") ? asStr(field(m, "subject")) : "";
   return {
     namespace: asStr(field(m, "namespace")),
     space: asStr(field(m, "space")),
+    ...(subject ? { subject } : {}),
     ...(grant ? { grant } : {}),
   };
 }
@@ -1521,16 +1616,29 @@ export interface EncodeTraceStage {
 /** One entity artifact produced by a traced ENCODE. */
 export interface EncodeTraceEntity {
   id: Uint8Array;
-  name: string;
+  /** The entity's readable name, or `null` when no readable spelling is left:
+   * a name lives on the mentions that supplied it, sealed under the
+   * contributing subject's data key, and every such subject has been erased.
+   * The entity still exists and is still addressable by `id`; only the name is
+   * unrecoverable. Not an empty name — substituting one erases the
+   * distinction. Always present on the wire, as an explicit CBOR null. */
+  name: string | null;
   typeQname: string;
 }
 
 /** One statement artifact produced by a traced ENCODE. */
 export interface EncodeTraceStatement {
   id: Uint8Array;
-  subjectName: string;
+  /** The subject's readable name, or `null` when every subject who named that
+   * entity has been erased and no readable spelling is left. The statement
+   * still holds; only the name is unrecoverable. Always present on the wire,
+   * as an explicit CBOR null. */
+  subjectName: string | null;
   predicate: string;
-  objectName: string;
+  /** The object's readable name, or `null` when no readable spelling is left
+   * for an entity object. A literal object always carries its text. Always
+   * present on the wire, as an explicit CBOR null. */
+  objectName: string | null;
   confidence: number;
   /** When the statement's EVENT happened, in unix nanos — the reified Time
    * slot of an Event-kind statement. `null` when the statement has no event
@@ -1540,9 +1648,15 @@ export interface EncodeTraceStatement {
 
 /** One relation artifact produced by a traced ENCODE. */
 export interface EncodeTraceRelation {
-  sourceName: string;
+  /** The source endpoint's readable name, or `null` when every subject who
+   * named that entity has been erased. The edge still holds. Always present on
+   * the wire, as an explicit CBOR null. */
+  sourceName: string | null;
   predicate: string;
-  targetName: string;
+  /** The target endpoint's readable name, or `null` when every subject who
+   * named that entity has been erased. The edge still holds. Always present on
+   * the wire, as an explicit CBOR null. */
+  targetName: string | null;
 }
 
 /** One index the write landed in, plus its status. */
@@ -1678,7 +1792,7 @@ function decodeEncodeTraceArtifacts(value: unknown): EncodeTraceArtifacts {
       const e = asMap(v);
       return {
         id: asBytes(field(e, "id")),
-        name: asStr(field(e, "name")),
+        name: asOpt(field(e, "name"), asStr),
         typeQname: asStr(field(e, "type_qname")),
       };
     }),
@@ -1686,9 +1800,9 @@ function decodeEncodeTraceArtifacts(value: unknown): EncodeTraceArtifacts {
       const s = asMap(v);
       return {
         id: asBytes(field(s, "id")),
-        subjectName: asStr(field(s, "subject_name")),
+        subjectName: asOpt(field(s, "subject_name"), asStr),
         predicate: asStr(field(s, "predicate")),
-        objectName: asStr(field(s, "object_name")),
+        objectName: asOpt(field(s, "object_name"), asStr),
         confidence: asNum(field(s, "confidence")),
         eventAtUnixNanos: s.has("event_at_unix_nanos")
           ? asBig(field(s, "event_at_unix_nanos"))
@@ -1698,9 +1812,9 @@ function decodeEncodeTraceArtifacts(value: unknown): EncodeTraceArtifacts {
     relations: asArray(field(m, "relations")).map((v) => {
       const r = asMap(v);
       return {
-        sourceName: asStr(field(r, "source_name")),
+        sourceName: asOpt(field(r, "source_name"), asStr),
         predicate: asStr(field(r, "predicate")),
-        targetName: asStr(field(r, "target_name")),
+        targetName: asOpt(field(r, "target_name"), asStr),
       };
     }),
     indexes: asArray(field(m, "indexes")).map((v) => {
@@ -1801,8 +1915,11 @@ function decodeStageKeywordField(value: unknown): EncodeStageKeywordField {
 export interface EncodeGraphNode {
   /** Stable node id: entity id, memory id, or a synthetic literal-value id. */
   id: Uint8Array;
-  /** Display name / value. */
-  name: string;
+  /** Display name / value, or `null` when every subject who named this node
+   * has been erased and no readable spelling is left. The node is still
+   * addressable by `id` and still carries its edges. Always present on the
+   * wire, as an explicit CBOR null. */
+  name: string | null;
   /** `"entity"`, `"memory"`, or `"literal"`. */
   kind: string;
   /** For entity nodes, the `"namespace:typename"` (empty otherwise). */
@@ -1822,7 +1939,7 @@ function decodeStageGraphNode(value: unknown): EncodeGraphNode {
   const m = asMap(value);
   return {
     id: asBytes(field(m, "id")),
-    name: asStr(field(m, "name")),
+    name: asOpt(field(m, "name"), asStr),
     kind: asStr(field(m, "kind")),
     typeQname: asStr(field(m, "type_qname")),
   };
@@ -2516,16 +2633,27 @@ export interface EdgeView {
 /** A graph-enrichment entity node attached to a recall hit: id, display name, and type qname. */
 export interface EnrichedEntity {
   id: Uint8Array;
-  name: string;
+  /** The entity's display name, or `null` when every subject who named it has
+   * been erased and no readable spelling is left. A hit with an unnamed entity
+   * is still a hit: `id` and `typeQname` still identify it. Always present on
+   * the wire, as an explicit CBOR null. */
+  name: string | null;
   typeQname: string;
 }
 
 /** A graph-enrichment statement attached to a recall hit: subject/predicate/object labels and confidence. */
 export interface EnrichedStatement {
   id: Uint8Array;
-  subjectName: string;
+  /** The subject's display name, or `null` when every subject who named that
+   * entity has been erased and no readable spelling is left. Always present on
+   * the wire, as an explicit CBOR null. */
+  subjectName: string | null;
   predicate: string;
-  objectLabel: string;
+  /** The object rendered for display: a literal's text, or an entity object's
+   * name. `null` only for an entity object whose every naming subject has been
+   * erased — a literal always has its text. Always present on the wire, as an
+   * explicit CBOR null. */
+  objectLabel: string | null;
   /** The object's entity id when the object IS an entity; `null` for a
    * literal value. `objectLabel` alone cannot answer "is this an entity?" —
    * it stringifies both cases — so a consumer had to guess by matching the
@@ -2542,9 +2670,15 @@ export interface EnrichedStatement {
 
 /** A graph-enrichment relation attached to a recall hit: from-name, predicate, to-name. */
 export interface EnrichedRelation {
-  fromName: string;
+  /** The source endpoint's display name, or `null` when every subject who
+   * named that entity has been erased. The edge is still real. Always present
+   * on the wire, as an explicit CBOR null. */
+  fromName: string | null;
   predicate: string;
-  toName: string;
+  /** The target endpoint's display name, or `null` when every subject who
+   * named that entity has been erased. The edge is still real. Always present
+   * on the wire, as an explicit CBOR null. */
+  toName: string | null;
 }
 
 /** The typed-graph neighborhood optionally attached to a recall hit (entities, statements, relations). */
@@ -2678,7 +2812,7 @@ function decodeGraph(value: unknown): GraphEnrichment {
       const e = asMap(v);
       return {
         id: asBytes(field(e, "id")),
-        name: asStr(field(e, "name")),
+        name: asOpt(field(e, "name"), asStr),
         typeQname: asStr(field(e, "type_qname")),
       };
     }),
@@ -2686,9 +2820,9 @@ function decodeGraph(value: unknown): GraphEnrichment {
       const s = asMap(v);
       return {
         id: asBytes(field(s, "id")),
-        subjectName: asStr(field(s, "subject_name")),
+        subjectName: asOpt(field(s, "subject_name"), asStr),
         predicate: asStr(field(s, "predicate")),
-        objectLabel: asStr(field(s, "object_label")),
+        objectLabel: asOpt(field(s, "object_label"), asStr),
         confidence: asNum(field(s, "confidence")),
         eventAtUnixNanos: s.has("event_at_unix_nanos")
           ? asBig(field(s, "event_at_unix_nanos"))
@@ -2701,9 +2835,9 @@ function decodeGraph(value: unknown): GraphEnrichment {
     relations: asArray(field(m, "relations")).map((v) => {
       const r = asMap(v);
       return {
-        fromName: asStr(field(r, "from_name")),
+        fromName: asOpt(field(r, "from_name"), asStr),
         predicate: asStr(field(r, "predicate")),
-        toName: asStr(field(r, "to_name")),
+        toName: asOpt(field(r, "to_name"), asStr),
       };
     }),
   };
@@ -3023,15 +3157,26 @@ export interface RecallTraceFilterChain {
   droppedByLimit: RecallTraceDroppedId[];
 }
 
-/** Outcome of the cross-encoder rerank stage in a RECALL trace. */
+/** Reordering outcome for one RECALL trace, covering the whole post-fusion
+ * region: recency boost, then cross-encoder rerank, then diversity/MMR.
+ * Carried on every traced recall, so its presence is not evidence that the
+ * cross-encoder ran. `applied`, `candidates` and `latencyMs` describe the
+ * cross-encoder stage alone. */
 export interface RecallTraceRerank {
+  /** The cross-encoder's own verdict, and nothing wider. `false` does not
+   * distinguish a cross-encoder that is not loaded from one that scored the
+   * candidates and reordered nothing; `GET /v1/capabilities` reports
+   * `rerank: bool` for that. */
   applied: boolean;
   candidates: number;
   latencyMs: number;
-  /** Full-detail mode only: the fused (pre-rerank) order, so the client can
-   * show exactly what the cross-encoder moved. */
+  /** Full-detail mode only: the item order entering the post-fusion region.
+   * Empty unless the request asked for full trace detail. */
   beforeOrder: bigint[];
-  /** Full-detail mode only: the post-rerank order. */
+  /** Full-detail mode only: the item order leaving the post-fusion region.
+   * Its difference from `beforeOrder` is the combined effect of recency
+   * boost, cross-encoder rerank and diversity/MMR, not the cross-encoder's
+   * alone. Empty unless the request asked for full trace detail. */
   afterOrder: bigint[];
 }
 
@@ -3049,17 +3194,129 @@ export interface RecallTraceFusionItem {
   laneScores: [RetrieverNameWire, number][];
 }
 
+/** Query-embedding cost for one traced RECALL. Neither figure states whether
+ * the embedding was served from a cache. */
+export interface RecallTraceEmbed {
+  cueLatencyMs: number;
+  queryLatencyMs: number;
+  /** The query vector is the cue vector, so the query side embedded nothing
+   * and `queryLatencyMs` is `0.0`. */
+  queryReusedCue: boolean;
+}
+
+/** What happened between the post-fusion order and the rows handed to
+ * resolution: the graph-only demotion, the statement projection, and the
+ * candidates the projector removed. */
+export interface RecallTraceAssembly {
+  /** Candidates the cue-relevance guard moved behind every surviving row. */
+  graphOnlyDemoted: bigint[];
+  /** Rows reached through a statement hit rather than a memory lane. The
+   * memory takes the statement's fused rank, so it can be returned ahead of
+   * memories the lanes ranked higher, or returned without appearing in
+   * `RecallTraceRerank.afterOrder` at all. */
+  statementSourced: RecallTraceStatementSource[];
+  /** Candidates the projector removed, and what removed each one. Removals
+   * the filter chain made are reported in `RecallTraceResolution.gaps`
+   * instead. */
+  projectorDropped: RecallTraceProjectorDrop[];
+  /** The order resolution received. */
+  orderIntoResolution: bigint[];
+}
+
+/** One row a statement hit surfaced, and the statement that surfaced it. */
+export interface RecallTraceStatementSource {
+  memoryId: bigint;
+  statementId: WireUuid;
+  /** Zero-based position in the fused order the projector walked. */
+  fusedRank: number;
+  fusedScore: number;
+}
+
+/** Why the projector removed a candidate. Integer discriminant on the wire. */
+export enum RecallTraceProjectorDropCause {
+  /** An entity or relation hit, which carries no memory to answer with. */
+  NotMemoryBacked = 0,
+  /** A statement hit whose evidence chain names no memory. */
+  StatementHasNoEvidenceMemory = 1,
+  /** The memory was already reached at a higher rank. */
+  DuplicateMemory = 2,
+  MemoryRowMissing = 3,
+  MemoryTombstoned = 4,
+  /** The row's owner scope is outside the caller's namespace or space. */
+  OutOfCallerScope = 5,
+  Unknown = 255,
+}
+
+/** One candidate the projector removed. */
+export interface RecallTraceProjectorDrop {
+  item: RecallTraceDroppedId;
+  cause: RecallTraceProjectorDropCause;
+}
+
+/** The shape the resolution delivered, and the truth state that displaced the
+ * requested one. Integer discriminant on the wire. */
+export enum RecallTraceResolutionOutcome {
+  /** No `want` was declared, which is not the same as nothing matching. */
+  NotDeclared = 0,
+  Honoured = 1,
+  DisplacedContested = 2,
+  DisplacedEmptyNoCell = 3,
+  DisplacedEmptyNoCurrentClaim = 4,
+  DisplacedEmptyNotInForce = 5,
+  DisplacedOneCurrentClaim = 6,
+  DisplacedMultiValued = 7,
+  Unknown = 255,
+}
+
+/** Which stage removed a row the answer cites. Integer discriminant on the
+ * wire. */
+export enum RecallTraceDropReason {
+  Filter = 0,
+  Exclude = 1,
+  Budget = 2,
+  Diversity = 3,
+  /** A lane declined, timed out or failed, so the row never entered the
+   * candidate set. */
+  LaneDeclined = 4,
+  Unknown = 255,
+}
+
+/** One row the answer cites that the caller did not receive. */
+export interface RecallTraceGap {
+  item: RecallTraceDroppedId;
+  /** `null` when no stage recorded the removal: the lanes never surfaced the
+   * row, which the per-stage counts say and the ledger cannot attribute. */
+  reason: RecallTraceDropReason | null;
+}
+
+/** Which stage removed each row the answer cites but the caller did not
+ * receive. */
+export interface RecallTraceResolution {
+  outcome: RecallTraceResolutionOutcome;
+  gaps: RecallTraceGap[];
+}
+
 /** Per-stage observability for one traced RECALL. */
 export interface RecallTrace {
   retrievers: RecallTraceRetriever[];
   filterChain: RecallTraceFilterChain;
-  /** Rerank outcome, or `null` when the rerank stage did not run. */
+  /** Post-fusion reordering outcome, carried on every traced recall. A
+   * present block does not mean the cross-encoder ran; see
+   * `RecallTraceRerank.applied`. */
   rerank: RecallTraceRerank | null;
   totalLatencyMs: number;
   /** Full-detail mode only: per-fused-item score breakdown by contributing
    * lane. `null` when trace detail wasn't requested or fusion produced
    * nothing. */
   fusion: RecallTraceFusion | null;
+  /** What happened between the post-fusion order and the rows handed to
+   * resolution. Empty lists mean the stage moved and removed nothing. */
+  assembly: RecallTraceAssembly;
+  /** Which stage removed each row the answer cites but the caller did not
+   * receive. This is what accounts for `evidenceComplete = false`. */
+  resolution: RecallTraceResolution;
+  /** Query-embedding cost for this recall. */
+  embed: RecallTraceEmbed;
 }
 
 function encodeRecallTraceCandidate(c: RecallTraceCandidate): Map<string, unknown> {
@@ -3093,6 +3350,117 @@ function decodeRecallTraceDroppedId(value: unknown): RecallTraceDroppedId {
   return {
     kind: asWireEnum(field(d, "kind"), RankedItemKindWire) as RankedItemKindWire,
     id: asBig(field(d, "id")),
+  };
+}
+
+function encodeRecallTraceStatementSource(s: RecallTraceStatementSource): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["memory_id", s.memoryId],
+    ["statement_id", s.statementId],
+    ["fused_rank", s.fusedRank],
+    ["fused_score", f32(s.fusedScore)],
+  ]);
+}
+
+function decodeRecallTraceStatementSource(value: unknown): RecallTraceStatementSource {
+  const s = asMap(value);
+  return {
+    memoryId: asBig(field(s, "memory_id")),
+    statementId: asBytes(field(s, "statement_id")),
+    fusedRank: asNum(field(s, "fused_rank")),
+    fusedScore: asNum(field(s, "fused_score")),
+  };
+}
+
+function encodeRecallTraceProjectorDrop(d: RecallTraceProjectorDrop): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["item", encodeRecallTraceDroppedId(d.item)],
+    ["cause", d.cause],
+  ]);
+}
+
+function decodeRecallTraceProjectorDrop(value: unknown): RecallTraceProjectorDrop {
+  const d = asMap(value);
+  return {
+    item: decodeRecallTraceDroppedId(field(d, "item")),
+    cause: asWireEnum(
+      field(d, "cause"),
+      RecallTraceProjectorDropCause,
+    ) as RecallTraceProjectorDropCause,
+  };
+}
+
+function encodeRecallTraceGap(g: RecallTraceGap): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["item", encodeRecallTraceDroppedId(g.item)],
+    // An explicit null, never omitted: "no stage recorded the removal" is an
+    // answer, not an absent field.
+    ["reason", g.reason],
+  ]);
+}
+
+function decodeRecallTraceGap(value: unknown): RecallTraceGap {
+  const g = asMap(value);
+  return {
+    item: decodeRecallTraceDroppedId(field(g, "item")),
+    reason: asOpt(
+      field(g, "reason"),
+      (v) => asWireEnum(v, RecallTraceDropReason) as RecallTraceDropReason,
+    ),
+  };
+}
+
+function encodeRecallTraceAssembly(a: RecallTraceAssembly): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["graph_only_demoted", a.graphOnlyDemoted],
+    ["statement_sourced", a.statementSourced.map(encodeRecallTraceStatementSource)],
+    ["projector_dropped", a.projectorDropped.map(encodeRecallTraceProjectorDrop)],
+    ["order_into_resolution", a.orderIntoResolution],
+  ]);
+}
+
+function decodeRecallTraceAssembly(value: unknown): RecallTraceAssembly {
+  const a = asMap(value);
+  return {
+    graphOnlyDemoted: asArray(field(a, "graph_only_demoted")).map(asBig),
+    statementSourced: asArray(field(a, "statement_sourced")).map(decodeRecallTraceStatementSource),
+    projectorDropped: asArray(field(a, "projector_dropped")).map(decodeRecallTraceProjectorDrop),
+    orderIntoResolution: asArray(field(a, "order_into_resolution")).map(asBig),
+  };
+}
+
+function encodeRecallTraceResolution(r: RecallTraceResolution): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["outcome", r.outcome],
+    ["gaps", r.gaps.map(encodeRecallTraceGap)],
+  ]);
+}
+
+function decodeRecallTraceResolution(value: unknown): RecallTraceResolution {
+  const r = asMap(value);
+  return {
+    outcome: asWireEnum(
+      field(r, "outcome"),
+      RecallTraceResolutionOutcome,
+    ) as RecallTraceResolutionOutcome,
+    gaps: asArray(field(r, "gaps")).map(decodeRecallTraceGap),
+  };
+}
+
+function encodeRecallTraceEmbed(e: RecallTraceEmbed): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["cue_latency_ms", f64(e.cueLatencyMs)],
+    ["query_latency_ms", f64(e.queryLatencyMs)],
+    ["query_reused_cue", e.queryReusedCue],
+  ]);
+}
+
+function decodeRecallTraceEmbed(value: unknown): RecallTraceEmbed {
+  const e = asMap(value);
+  return {
+    cueLatencyMs: asNum(field(e, "cue_latency_ms")),
+    queryLatencyMs: asNum(field(e, "query_latency_ms")),
+    queryReusedCue: asBool(field(e, "query_reused_cue")),
   };
 }
 
@@ -3166,6 +3534,9 @@ function encodeRecallTrace(t: RecallTrace): Map<string, unknown> {
             ],
           ]),
     ],
+    ["assembly", encodeRecallTraceAssembly(t.assembly)],
+    ["resolution", encodeRecallTraceResolution(t.resolution)],
+    ["embed", encodeRecallTraceEmbed(t.embed)],
   ]);
 }
 
@@ -3236,6 +3607,9 @@ function decodeRecallTrace(value: unknown): RecallTrace {
         }),
       };
     }),
+    assembly: decodeRecallTraceAssembly(field(m, "assembly")),
+    resolution: decodeRecallTraceResolution(field(m, "resolution")),
+    embed: decodeRecallTraceEmbed(field(m, "embed")),
   };
 }
 
@@ -6110,13 +6484,26 @@ export function decodeExtractorListResponse(bytes: Uint8Array): ExtractorListRes
 export interface EntityView {
   entityId: WireUuid;
   entityTypeId: number;
-  canonicalName: string;
-  normalizedName: string;
+  /** The entity's canonical name, or `null` when no readable spelling is left:
+   * the name lives on the mentions that supplied it, and every contributing
+   * subject has been erased. The row still exists, still has its type, its
+   * aliases and its edges; only the name is unrecoverable. Always present on
+   * the wire, as an explicit CBOR null. */
+  canonicalName: string | null;
+  /** The folded form of `canonicalName` used for name lookup. `null` for the
+   * same reason `canonicalName` is: there is no readable name to fold. */
+  normalizedName: string | null;
   aliases: string[];
   attributesBlob: Uint8Array;
   mentionCount: number;
-  createdAtUnixNanos: bigint;
-  updatedAtUnixNanos: bigint;
+  /** When the entity was first mentioned. An entity row carries no time of its
+   * own; this is read from a readable mention, so it is `null` for the same
+   * reason the name is — every contributing subject was erased. Never render
+   * `null` as the epoch: the entity was not created in 1970. */
+  createdAtUnixNanos: bigint | null;
+  /** When the entity was last mentioned, read from a readable mention and
+   * `null` when none is readable. */
+  updatedAtUnixNanos: bigint | null;
   /** All-zero (16 bytes) means "not merged". */
   mergedInto: WireUuid;
   embeddingVersion: number;
@@ -6145,13 +6532,13 @@ function decodeEntityView(value: unknown): EntityView {
   return {
     entityId: asBytes(field(m, "entity_id")),
     entityTypeId: asNum(field(m, "entity_type_id")),
-    canonicalName: asStr(field(m, "canonical_name")),
-    normalizedName: asStr(field(m, "normalized_name")),
+    canonicalName: asOpt(field(m, "canonical_name"), asStr),
+    normalizedName: asOpt(field(m, "normalized_name"), asStr),
     aliases: asArray(field(m, "aliases")).map(asStr),
     attributesBlob: Uint8Array.from(asArray(field(m, "attributes_blob")).map(asNum)),
     mentionCount: asNum(field(m, "mention_count")),
-    createdAtUnixNanos: asBig(field(m, "created_at_unix_nanos")),
-    updatedAtUnixNanos: asBig(field(m, "updated_at_unix_nanos")),
+    createdAtUnixNanos: asOptBig(field(m, "created_at_unix_nanos")),
+    updatedAtUnixNanos: asOptBig(field(m, "updated_at_unix_nanos")),
     mergedInto: asBytes(field(m, "merged_into")),
     embeddingVersion: asNum(field(m, "embedding_version")),
     flags: asNum(field(m, "flags")),
@@ -7908,15 +8295,25 @@ export interface EntityCreatedEvent {
 export interface EntityUpdatedEvent {
   entityId: WireUuid;
   entityTypeId: number;
-  canonicalName: string;
+  /** The entity's canonical name, or `null` when every subject who named it
+   * has been erased. A subscriber keying a display cache on this must key on
+   * `entityId` and treat `null` as "the name is gone", not as a rename to the
+   * empty string. Always present on the wire, as an explicit CBOR null. */
+  canonicalName: string | null;
   embeddingVersionChanged: boolean;
 }
 
 /** SUBSCRIBE_EVENT detail: an entity was renamed. */
 export interface EntityRenamedEvent {
   entityId: WireUuid;
-  oldCanonicalName: string;
-  newCanonicalName: string;
+  /** The name the entity carried before the rename, or `null` when that
+   * spelling is no longer readable because every subject who supplied it has
+   * been erased. */
+  oldCanonicalName: string | null;
+  /** The name the entity carries after the rename, or `null` when no readable
+   * spelling is left. A subscriber must not fall back to the old name on
+   * `null`: the entity is unnamed, not unchanged. */
+  newCanonicalName: string | null;
   oldMovedToAlias: boolean;
 }
 
@@ -8133,7 +8530,7 @@ function decodeGraphEventPayload(value: unknown): GraphEventPayload {
       value: {
         entityId: asBytes(field(e, "entity_id")),
         entityTypeId: asNum(field(e, "entity_type_id")),
-        canonicalName: asStr(field(e, "canonical_name")),
+        canonicalName: asOpt(field(e, "canonical_name"), asStr),
         embeddingVersionChanged: asBool(field(e, "embedding_version_changed")),
       },
     };
@@ -8144,8 +8541,8 @@ function decodeGraphEventPayload(value: unknown): GraphEventPayload {
       kind: "EntityRenamed",
       value: {
         entityId: asBytes(field(e, "entity_id")),
-        oldCanonicalName: asStr(field(e, "old_canonical_name")),
-        newCanonicalName: asStr(field(e, "new_canonical_name")),
+        oldCanonicalName: asOpt(field(e, "old_canonical_name"), asStr),
+        newCanonicalName: asOpt(field(e, "new_canonical_name"), asStr),
         oldMovedToAlias: asBool(field(e, "old_moved_to_alias")),
       },
     };
@@ -9576,11 +9973,11 @@ export interface EmbedCredentialPutResponse {
   /** `true` when this displaced an embedding key already registered for this
    * namespace, so a caller can tell a first registration from a rotation. */
   replaced: boolean;
-  /** How the key fared against the provider at registration. A key is stored
-   * only when the provider did not condemn it, so this is `"ok"` when the key
-   * was proven and `"unreachable"` when the provider could not be asked — a
-   * tenant seeing `"unreachable"` has a credential installed that nothing has
-   * yet verified. */
+  /** How the key fared against the provider at registration. Always `"ok"`:
+   * registration measures the provider's vector space with the key, and a
+   * provider that could not be reached measures nothing, so the request is
+   * refused before a response exists. A tenant holding this response holds a
+   * key the provider has proven. */
   probe: VerifyOutcome;
 }
 

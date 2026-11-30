@@ -47,14 +47,15 @@ let minted: number;
  * The dedup rule the edge applies to a memory write, used as these tests'
  * oracle: a body that asks for dedup and repeats text already stored returns
  * the first memory's id with `was_deduplicated` set and stores nothing new,
- * while a body that does not ask stores a fresh memory every time. `null` when
+ * while a body that opts out stores a fresh memory every time. A body carrying
+ * no `deduplicate` field is deduped: that is the edge's default. `null` when
  * this edge does not apply the rule.
  */
 function dedupReply(body: unknown): [number, unknown] | null {
   if (deduped === null) return null;
   const sent = (body ?? {}) as { text?: string; deduplicate?: boolean };
   const text = sent.text ?? "";
-  const asked = sent.deduplicate === true;
+  const asked = sent.deduplicate !== false;
   if (asked) {
     const hit = deduped.get(text);
     if (hit !== undefined) return [200, encodeReply(hit, true)];

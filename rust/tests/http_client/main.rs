@@ -175,12 +175,13 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 /// The dedup rule the edge applies to a memory write, used as these tests'
 /// oracle: a body that asks for dedup and repeats text already stored returns
 /// the first memory's id with `was_deduplicated` set and stores nothing new,
-/// while a body that does not ask stores a fresh memory every time. `None`
-/// when this edge does not apply the rule.
+/// while a body that opts out stores a fresh memory every time. A body that
+/// carries no `deduplicate` field is deduped: that is the edge's default.
+/// `None` when this edge does not apply the rule.
 fn dedup_reply(st: &mut State, sent: &str) -> Option<(u16, String)> {
     st.deduped.as_ref()?;
     let text = json_string_field(sent, "text").unwrap_or_default();
-    let asked = sent.contains(r#""deduplicate":true"#);
+    let asked = !sent.contains(r#""deduplicate":false"#);
     if asked {
         if let Some(id) = st.deduped.as_ref().and_then(|d| d.get(&text)) {
             return Some((200, encode_reply(&id.clone(), true)));
@@ -237,7 +238,7 @@ fn client(edge: &MockEdge) -> BrainHttpClient {
 
 const WHOAMI: &str = r#"{"namespace":"ns","space_id":"00000000-0000-0000-0000-000000000000",
   "permissions":{"can_encode":true,"can_recall":true,"can_plan":true,
-  "can_reason":true,"can_forget":true,"can_admin":false}}"#;
+  "can_reason":true,"can_forget":true,"can_admin":false,"can_resolve":true}}"#;
 
 /// A `MemoryInspectDto` shaped as the manifest declares it, including a
 /// `StageGraphEdgeDto` with its optional `event_at_unix_nanos` absent.
@@ -267,16 +268,17 @@ const RELATION: &str = r#"{"relation_id":"r1","relation_type":"works_at",
 
 const STATEMENT: &str = r#"{"statement_id":"s1","kind":"Fact","subject":"e1",
   "predicate":"knows","object":{"kind":"entity","id":"e2"},"confidence":0.9,
-  "event_at_unix_nanos":1,"valid_from_unix_nanos":2,"valid_to_unix_nanos":0,
+  "state":"current","event_at_unix_nanos":1,"valid_from_unix_nanos":2,"valid_to_unix_nanos":0,
   "tombstoned":false}"#;
 
 const STATEMENTS: &str = r#"{"statements":[
   {"statement_id":"s1","kind":"Fact","subject":"e1","predicate":"knows",
-   "object":{"kind":"entity","id":"e2"},"confidence":0.9,"event_at_unix_nanos":1,
+   "object":{"kind":"entity","id":"e2"},"confidence":0.9,"state":"current",
+   "event_at_unix_nanos":1,
    "valid_from_unix_nanos":2,"valid_to_unix_nanos":0,"tombstoned":false},
   {"statement_id":"s2","kind":"Preference","subject":"e1","predicate":"drinks",
    "object":{"kind":"value","value":{"type":"text","value":"tea"}},"confidence":0.8,
-   "event_at_unix_nanos":1,"valid_from_unix_nanos":2,"valid_to_unix_nanos":0,
+   "state":"superseded","event_at_unix_nanos":1,"valid_from_unix_nanos":2,"valid_to_unix_nanos":0,
    "tombstoned":false}],"count":2}"#;
 
 // `ENTITY`, `RELATION` and `STATEMENT` above are what an edge predating the
@@ -297,7 +299,7 @@ const RELATION_V2: &str = r#"{"relation_id":"r2","relation_type":"works_at",
 
 const STATEMENT_V2: &str = r#"{"statement_id":"s2","kind":"Fact","subject":"e1",
   "predicate":"knows","object":{"kind":"entity","id":"e2"},"confidence":0.9,
-  "event_at_unix_nanos":1,"valid_from_unix_nanos":2,"valid_to_unix_nanos":0,
+  "state":"current","event_at_unix_nanos":1,"valid_from_unix_nanos":2,"valid_to_unix_nanos":0,
   "tombstoned":false,"version":2,"superseded_by":null,"supersedes":"s1",
   "chain_root":"s1","extractor_id":4,"extracted_at_unix_nanos":77,
   "schema_version":3,"tombstoned_at_unix_nanos":0,"tombstone_reason":0}"#;
@@ -447,7 +449,10 @@ async fn entity_reads_hit_their_routes() {
         "/v1/entities?prefix=Ada+L&include_merged=false&limit=5",
     );
     assert_eq!(out.count, 1);
-    assert_eq!(out.entities[0].canonical_name, "Ada Lovelace");
+    assert_eq!(
+        out.entities[0].canonical_name.as_deref(),
+        Some("Ada Lovelace")
+    );
     assert_eq!(out.entities[0].aliases, ["Ada"]);
     assert_eq!(out.entities[0].merged_into, None);
 
@@ -641,7 +646,11 @@ async fn an_edge_that_omits_the_provenance_fields_still_decodes() {
 async fn recall_sends_its_scope_only_when_one_is_asked_for() {
     // An omitted `scope` is what asks for the edge's own default (the caller's
     // own space); sending "space" explicitly would be the SDK deciding.
-    let edge = mock_edge(vec![(200, r#"{"answer_kind":"none","memories":[]}"#)]).await;
+    let edge = mock_edge(vec![(
+        200,
+        r#"{"shape":"passages","evidence_complete":true,"memories":[]}"#,
+    )])
+    .await;
     client(&edge)
         .recall(&RecallInput {
             query: "kettle".to_string(),
@@ -654,7 +663,11 @@ async fn recall_sends_its_scope_only_when_one_is_asked_for() {
         "scope must be absent"
     );
 
-    let edge = mock_edge(vec![(200, r#"{"answer_kind":"none","memories":[]}"#)]).await;
+    let edge = mock_edge(vec![(
+        200,
+        r#"{"shape":"passages","evidence_complete":true,"memories":[]}"#,
+    )])
+    .await;
     client(&edge)
         .recall(&RecallInput {
             query: "kettle".to_string(),
@@ -1384,8 +1397,8 @@ async fn encode_vector_converges_on_a_repeat_by_default() {
     assert_eq!(seen.len(), 2, "both calls reach the edge");
     assert!(
         seen[0].body.contains(r#""deduplicate":true"#),
-        "the default must ask the edge to dedupe — an absent field is the \
-         edge's own no-dedup default, and a repeat then stores twice: {}",
+        "the default must ask the edge to dedupe explicitly, so the flag says \
+         what the caller wants rather than relying on the edge's default: {}",
         seen[0].body
     );
     assert_eq!(
@@ -1409,8 +1422,9 @@ async fn encode_vector_stores_two_when_duplicates_are_asked_for() {
     let second = client.encode_vector(&input).await.expect("second");
 
     assert!(
-        !edge.seen()[0].body.contains("deduplicate"),
-        "the opt-out is the absent field, which is the edge's own default: {}",
+        edge.seen()[0].body.contains(r#""deduplicate":false"#),
+        "the opt-out must reach the wire as an explicit false — an absent \
+         field is deduped by the edge: {}",
         edge.seen()[0].body
     );
     assert_ne!(
@@ -1420,6 +1434,28 @@ async fn encode_vector_stores_two_when_duplicates_are_asked_for() {
     assert!(
         !second.was_deduplicated,
         "nothing was collapsed, so nothing is reported as deduplicated"
+    );
+}
+
+#[test]
+fn deduplicate_is_always_on_the_wire() {
+    // Serialization is where the opt-out is lost or kept, so assert the body
+    // bytes rather than the struct field.
+    let explicit_false = serde_json::to_string(&EncodeVectorInput {
+        deduplicate: false,
+        ..vector_input()
+    })
+    .expect("serialize the opt-out");
+    assert!(
+        explicit_false.contains(r#""deduplicate":false"#),
+        "an explicit false must reach the edge, or the opt-out cannot be \
+         expressed at all: {explicit_false}"
+    );
+
+    let defaulted = serde_json::to_string(&vector_input()).expect("serialize the default");
+    assert!(
+        defaulted.contains(r#""deduplicate":true"#),
+        "the default must ask for dedup explicitly: {defaulted}"
     );
 }
 

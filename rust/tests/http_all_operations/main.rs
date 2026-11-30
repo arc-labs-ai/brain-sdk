@@ -157,7 +157,9 @@ async fn encode_recall_inspect_and_list() {
             })
             .await
             .expect("recall");
-        assert!(["single", "many", "none"].contains(&answer.answer_kind.as_str()));
+        // This route cannot declare a `(subject, predicate)` cell, so the
+        // engine reports the only shape it can place the question in.
+        assert_eq!(answer.shape, "passages");
         assert!(answer.memories.iter().any(|m| m.memory_id == id));
 
         let inspected = c.memory_inspect(&id).await.expect("inspect");
@@ -417,7 +419,10 @@ async fn entity_and_statement_read_verbs() {
 
         let resolved = client
             .resolve_entity(&ResolveEntityInput {
-                candidate_name: entity.canonical_name.clone(),
+                candidate_name: entity
+                    .canonical_name
+                    .clone()
+                    .expect("a just-listed entity still has a readable name"),
                 ..Default::default()
             })
             .await
@@ -485,7 +490,11 @@ async fn create_entity_then_read_it_back() {
         .expect("create entity");
     let detail = client.get_entity(&created.entity_id).await.expect("get");
     assert_eq!(
-        detail.canonical_name.to_lowercase(),
+        detail
+            .canonical_name
+            .as_deref()
+            .expect("the name this test just supplied is still readable")
+            .to_lowercase(),
         name.to_lowercase(),
         "the entity read back under a different name"
     );

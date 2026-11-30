@@ -36,8 +36,21 @@ export type EdgeKind =
   | "references"
   | "part_of";
 
-/** The shape a recall answer took. */
-export type AnswerKind = "single" | "many" | "none";
+/**
+ * The shape of an answer: what kind of thing the engine found, not how much of
+ * it there was.
+ *
+ * `"unknown"` is what a server one version ahead reports — a shape this build
+ * cannot name. The response around it still decodes.
+ */
+export type AnswerShape =
+  | "singular"
+  | "set"
+  | "contested"
+  | "scalar"
+  | "empty"
+  | "passages"
+  | "unknown";
 
 // --- encode ---------------------------------------------------------------
 export interface EncodeInput {
@@ -98,7 +111,29 @@ export interface MemoryHit {
   graph?: RecallGraph;
 }
 export interface RecallResult {
-  answerKind: AnswerKind;
+  /**
+   * The shape of the answer.
+   *
+   * **On `/v1/recall` it is always `"passages"`**, and that is a property of
+   * the request rather than of the data. A claim shape is reachable only when
+   * the caller declares the `(subject, predicate)` cell the question is about,
+   * and {@link RecallInput} has no way to declare one, so the engine reports
+   * the only honest shape for a question it could not place. `"empty"` in
+   * particular can never appear here: it means a cell was read and held no
+   * claim in force, which is a different answer from `"passages"` with no
+   * memories.
+   */
+  shape: AnswerShape;
+  /**
+   * Whether every memory the answer rests on is in `memories`.
+   *
+   * `false` means *this is the answer and it is not all of the evidence*: a
+   * filter, the result bound, the token budget or a declining retriever lane
+   * removed some. For a `"passages"` answer the returned set IS the evidence,
+   * so any drop makes it false — most often because `maxResults` cut a longer
+   * list. It never changes the shape.
+   */
+  evidenceComplete: boolean;
   memories: MemoryHit[];
   /** The read-pipeline trace as a JSON STRING (retrievers, fusion, filter
    * chain, rerank), when `includeTrace` was set.
@@ -230,6 +265,16 @@ export interface Permissions {
   canReason: boolean;
   canForget: boolean;
   canAdmin: boolean;
+  /**
+   * Authorizes the operations that move a claim's currency — on this surface,
+   * `retractStatement`.
+   *
+   * Necessary and not sufficient: each such operation also requires the acting
+   * identity's trust tier to be at least the highest tier present in the
+   * contest, which a connection-level flag cannot express. A caller holding
+   * this can still be refused a particular statement.
+   */
+  canResolve: boolean;
 }
 export interface Whoami {
   namespace: string;
@@ -295,7 +340,16 @@ export interface StageKeywordField {
 }
 export interface StageGraphNode {
   id: string;
-  name: string;
+  /**
+   * The node's display name, or `null` when no readable spelling is left.
+   *
+   * A name lives on the mentions that supplied it, sealed under each
+   * contributing subject's key; erase every one of those subjects and the name
+   * is unrecoverable while the node itself remains. `null` is an erased name,
+   * never an empty one — do not render it as `""`, and do not render it as the
+   * id either.
+   */
+  name: string | null;
   kind: string;
   typeQname: string;
 }
@@ -383,7 +437,18 @@ export interface ListEntitiesQuery {
 export interface EntityDetail {
   entityId: string;
   entityTypeId: number;
-  canonicalName: string;
+  /**
+   * Canonical display name, or `null` when no readable spelling is left.
+   *
+   * An entity row holds no name of its own: the spelling lives on the mentions
+   * that supplied it, sealed under each contributing subject's key. Erase
+   * every one of those subjects and the name is unrecoverable while the entity
+   * itself remains — it keeps its type, its aliases, its edges and this id.
+   *
+   * `null` is an erased name, never an empty one. Do not substitute `""`: the
+   * two are different facts, and only one of them is recoverable by renaming.
+   */
+  canonicalName: string | null;
   aliases: string[];
   /** The opaque attribute blob as lowercase hex; absent when empty.
    *
@@ -392,8 +457,19 @@ export interface EntityDetail {
    * saw. Reading it here is the only way to write it back. */
   attributes?: string;
   mentionCount: number;
-  createdAtUnixNanos: bigint;
-  updatedAtUnixNanos: bigint;
+  /**
+   * First-mention time, or `null` when none is readable.
+   *
+   * An entity row carries no time of its own; this is read from a readable
+   * mention, so it is gone for the same reason the name is. **Never render
+   * `null` as `0n`** — the entity was not first mentioned at the epoch, and a
+   * caller that substitutes one sorts it to the beginning of every list it
+   * appears in.
+   */
+  createdAtUnixNanos: bigint | null;
+  /** Last-mention time, or `null` when none is readable. Same rule as
+   * `createdAtUnixNanos`. */
+  updatedAtUnixNanos: bigint | null;
   /** The entity this one was merged into, or `null`. */
   mergedInto: string | null;
   /** The merge redirects `getEntity` followed to reach this entity, oldest
@@ -622,6 +698,20 @@ export interface StatementDetail {
   predicate: string;
   object: StatementObject;
   confidence: number;
+  /**
+   * The claim's stored state: `current`, `superseded`, `contested`, `stale`,
+   * `unsupported`, `retracted`, `voided`, or `unspecified`.
+   *
+   * `contested` is the one that asks something of a caller: the cell's value
+   * is disputed, no claim in it is current, and every contesting claim carries
+   * it. Closing a contest means naming one of them as the survivor — never a
+   * choice the engine makes.
+   *
+   * Distinct from `tombstoned`, which is whether the row is deleted, and from
+   * `supersededBy`, which is one claim's link to its replacement. Read
+   * `unspecified` as "this server said nothing", never as `current`.
+   */
+  state: string;
   /** When the content happened (`0n` = unset). */
   eventAtUnixNanos: bigint;
   validFromUnixNanos: bigint;
@@ -1195,6 +1285,16 @@ export interface TestLlmCredentialInput {
 export interface LlmCredential {
   provider: string;
   model: string;
+  /**
+   * The endpoint this key is sent to, as registered — the host root, with
+   * Brain appending the provider's own request path.
+   *
+   * Reported because a credential names its host and this surface does not let
+   * a caller choose one: registration uses the provider's public endpoint,
+   * which is also the one the key was probed against. Reading it back is how a
+   * caller confirms which host a write will bill.
+   */
+  baseUrl: string;
   /**
    * Last-four display suffix of the provider key. This is a small amount of
    * key material, so treat it as sensitive rather than as an opaque identifier.

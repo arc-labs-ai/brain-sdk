@@ -77,11 +77,11 @@ from .errors import (
     invalid_field,
     is_retryable,
 )
-from .url import BrainUrl
 from .http import BrainHttpClient, BrainHttpError
 from .mux import HandshakeOutcome, MuxConnection, Subscription
 from .pool import Pool
 from .retry import RetryPolicy, with_retry
+from .url import BrainUrl
 from .verbs import EncodeBuilder, ForgetBuilder, RecallBuilder
 from .wire.types import (
     AnswerShapeWire,

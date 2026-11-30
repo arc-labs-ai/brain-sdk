@@ -293,6 +293,24 @@ fn registry() -> BTreeMap<&'static str, Checker> {
     payload!("resp_llm_credential_delete", LlmCredentialDeleteResponse);
     payload!("req_llm_credential_verify", LlmCredentialVerifyRequest);
     payload!("resp_llm_credential_verify", LlmCredentialVerifyResponse);
+
+    payload!("req_embed_credential_put", EmbedCredentialPutRequest);
+    payload!("resp_embed_credential_put", EmbedCredentialPutResponse);
+    payload!("req_embed_credential_get", EmbedCredentialGetRequest);
+    payload!("resp_embed_credential_get", EmbedCredentialGetResponse);
+    // Pinned separately from the present arm: an absent embedding credential
+    // encodes `credential` as an explicit CBOR null rather than omitting the
+    // key, so a client that omits it writes different bytes for the state
+    // every namespace sits in before it registers anything.
+    payload!(
+        "resp_embed_credential_get_absent",
+        EmbedCredentialGetResponse
+    );
+    payload!("req_embed_credential_delete", EmbedCredentialDeleteRequest);
+    payload!(
+        "resp_embed_credential_delete",
+        EmbedCredentialDeleteResponse
+    );
     payload!("req_entity_type_list", EntityTypeListRequest);
     payload!("resp_entity_type_list", EntityTypeListResponseFrame);
     payload!("req_extractor_list", ExtractorListRequest);

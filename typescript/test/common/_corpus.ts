@@ -201,6 +201,38 @@ export const codecs: Record<string, Codec> = {
     t.decodeLlmCredentialVerifyResponse,
     t.encodeLlmCredentialVerifyResponse,
   ),
+  req_embed_credential_put: payloadRoundTrip(
+    t.decodeEmbedCredentialPut,
+    t.encodeEmbedCredentialPut,
+  ),
+  resp_embed_credential_put: payloadRoundTrip(
+    t.decodeEmbedCredentialPutResponse,
+    t.encodeEmbedCredentialPutResponse,
+  ),
+  req_embed_credential_get: payloadRoundTrip(
+    t.decodeEmbedCredentialGet,
+    t.encodeEmbedCredentialGet,
+  ),
+  resp_embed_credential_get: payloadRoundTrip(
+    t.decodeEmbedCredentialGetResponse,
+    t.encodeEmbedCredentialGetResponse,
+  ),
+  // The absent arm is pinned separately: a namespace with no embedding key
+  // registered gets `credential` as an explicit CBOR null, not an omitted key,
+  // so a client that drops the key encodes different bytes and the vector
+  // catches it.
+  resp_embed_credential_get_absent: payloadRoundTrip(
+    t.decodeEmbedCredentialGetResponse,
+    t.encodeEmbedCredentialGetResponse,
+  ),
+  req_embed_credential_delete: payloadRoundTrip(
+    t.decodeEmbedCredentialDelete,
+    t.encodeEmbedCredentialDelete,
+  ),
+  resp_embed_credential_delete: payloadRoundTrip(
+    t.decodeEmbedCredentialDeleteResponse,
+    t.encodeEmbedCredentialDeleteResponse,
+  ),
   resp_materialize_procedural: payloadRoundTrip(
     t.decodeMaterializeProceduralResponse,
     t.encodeMaterializeProceduralResponse,

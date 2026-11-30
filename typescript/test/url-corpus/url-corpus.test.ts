@@ -29,6 +29,12 @@ interface RefusalCase {
 interface Corpus {
   valid: ValidCase[];
   refuse: RefusalCase[];
+  /**
+   * The corpus declares more than the two case lists; only what this suite
+   * reads is typed here. `secret_canary` is the string every rendering —
+   * display, debug, error text — must never contain.
+   */
+  rules: { secret_canary: string };
 }
 
 const corpus = JSON.parse(
@@ -38,9 +44,11 @@ const cases = [...corpus.valid, ...corpus.refuse];
 
 describe("connection URL corpus", () => {
   it("refuses a wire URL for the HTTP client", () => {
-    expect(() => parseBrainUrl(
-      "brain://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@brain.acme.example/acme",
-    ).toHttpOptions()).toThrow(/native data plane.*brain\+https:\/\/.*HTTP edge/);
+    expect(() =>
+      parseBrainUrl(
+        "brain://brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK@brain.acme.example/acme",
+      ).toHttpOptions(),
+    ).toThrow(/native data plane.*brain\+https:\/\/.*HTTP edge/);
   });
 
   it("executes every corpus case", () => {

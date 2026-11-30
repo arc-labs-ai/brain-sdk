@@ -6,6 +6,7 @@ import ipaddress
 import os
 import string
 from dataclasses import dataclass, field
+from typing import TypedDict
 from urllib.parse import urlsplit
 
 from .client import Auth, ClientConfig
@@ -31,6 +32,25 @@ def _is_loopback(host: str) -> bool:
         return ipaddress.ip_address(host).is_loopback
     except ValueError:
         return False
+
+
+class _HttpOptionsRequired(TypedDict):
+    """Always present: a credential and the edge to send it to."""
+
+    api_key: str
+    base_url: str
+
+
+class HttpOptions(_HttpOptionsRequired, total=False):
+    """What `BrainHttpClient` is constructed from.
+
+    `timeout` is absent when the URL names none, so the client keeps its own
+    default rather than being handed one the URL never carried. Split across
+    two classes because `NotRequired` needs 3.11 and this package supports
+    3.10 without `typing_extensions`.
+    """
+
+    timeout: float
 
 
 @dataclass(frozen=True)
@@ -73,7 +93,9 @@ class BrainUrl:
         if not userinfo:
             raise _refuse("missing_credential", "Brain URL is missing its credential")
         if "%" in userinfo:
-            raise _refuse("credential_encoding", "Brain credentials must not contain percent encoding")
+            raise _refuse(
+                "credential_encoding", "Brain credentials must not contain percent encoding"
+            )
         if not userinfo.startswith("brain_"):
             raise _refuse("credential_prefix", "Brain credential must start with brain_")
         secret = userinfo[len("brain_") :]
@@ -92,7 +114,12 @@ class BrainUrl:
         host = host.lower()
 
         authority = netloc.rsplit("@", 1)[1]
-        if authority.endswith(":") or (":" in authority and not authority.startswith("[") and authority.count(":") == 1 and explicit_port is None):
+        if authority.endswith(":") or (
+            ":" in authority
+            and not authority.startswith("[")
+            and authority.count(":") == 1
+            and explicit_port is None
+        ):
             raise _refuse("invalid_port", "Brain URL port is invalid")
         port = default_port if explicit_port is None else explicit_port
         if not 1 <= port <= 65535:
@@ -105,7 +132,9 @@ class BrainUrl:
             if not path.startswith("/") or path.count("/") != 1 or ":" in path:
                 raise _refuse("space_in_path", "spaces belong per request, not in a Brain URL path")
             namespace = path[1:]
-            if not namespace or any(char not in (string.ascii_letters + string.digits + "-_") for char in namespace):
+            if not namespace or any(
+                char not in (string.ascii_letters + string.digits + "-_") for char in namespace
+            ):
                 raise _refuse("invalid_namespace", "Brain URL namespace is invalid")
 
         query: dict[str, str] = {}
@@ -132,9 +161,13 @@ class BrainUrl:
 
         sslmode = query.get("sslmode", "verify-full")
         if sslmode not in _SSL_MODES:
-            raise _refuse("sslmode_unsupported", "Brain sslmode must be verify-full, require, or disable")
+            raise _refuse(
+                "sslmode_unsupported", "Brain sslmode must be verify-full, require, or disable"
+            )
         if sslmode == "disable" and not _is_loopback(host):
-            raise _refuse("plaintext_remote_host", "sslmode=disable is allowed only for a loopback host")
+            raise _refuse(
+                "plaintext_remote_host", "sslmode=disable is allowed only for a loopback host"
+            )
         if sslmode == "disable" and explicit_port is None:
             port = disable_port
 
@@ -145,7 +178,9 @@ class BrainUrl:
                 timeouts[name] = None
                 continue
             if not raw.isdigit() or int(raw) <= 0:
-                raise _refuse("invalid_timeout", f"{name} must be a positive integer in milliseconds")
+                raise _refuse(
+                    "invalid_timeout", f"{name} must be a positive integer in milliseconds"
+                )
             timeouts[name] = int(raw)
 
         return cls(
@@ -174,14 +209,18 @@ class BrainUrl:
             self.port,
             ClientConfig(
                 auth=Auth.token(self._credential.encode("ascii")),
-                connect_timeout=None if self.connect_timeout_ms is None else self.connect_timeout_ms / 1000,
-                request_timeout=None if self.request_timeout_ms is None else self.request_timeout_ms / 1000,
+                connect_timeout=None
+                if self.connect_timeout_ms is None
+                else self.connect_timeout_ms / 1000,
+                request_timeout=None
+                if self.request_timeout_ms is None
+                else self.request_timeout_ms / 1000,
                 tls=self.sslmode != "disable",
                 tls_server_name=self.host if self.sslmode == "verify-full" else None,
             ),
         )
 
-    def to_http_options(self) -> dict[str, object]:
+    def to_http_options(self) -> HttpOptions:
         """Consume this URL's HTTP configuration without exposing a getter."""
         if self.endpoint != "http":
             raise _refuse(
@@ -189,7 +228,7 @@ class BrainUrl:
                 "the wire scheme addresses the native data plane; brain+https:// addresses the HTTP edge",
             )
         host = f"[{self.host}]" if ":" in self.host else self.host
-        options: dict[str, object] = {
+        options: HttpOptions = {
             "api_key": self._credential,
             "base_url": f"{'http' if self.sslmode == 'disable' else 'https'}://{host}:{self.port}",
         }

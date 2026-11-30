@@ -39,8 +39,15 @@ from brain_db_sdk.wire.types import (
     MemoryListTimeAxis,
     RecallResponseFrame,
     RecallTrace,
+    RecallTraceAssembly,
+    RecallTraceDroppedId,
+    RecallTraceDropReason,
+    RecallTraceEmbed,
     RecallTraceFilterChain,
+    RecallTraceGap,
     RecallTraceRerank,
+    RecallTraceResolution,
+    RecallTraceResolutionOutcome,
     RecallTraceRetriever,
     RecallTraceRetrieverStatus,
     ServerFeatures,
@@ -292,6 +299,20 @@ def test_recall_trace_round_trips_via_frame() -> None:
         filter_chain=RecallTraceFilterChain(12, 12, 10, 8, 8, 7, 7, 5),
         rerank=RecallTraceRerank(True, 5, 2.25),
         total_latency_ms=4.75,
+        assembly=RecallTraceAssembly(
+            graph_only_demoted=[7],
+            statement_sourced=[],
+            projector_dropped=[],
+            order_into_resolution=[7, 9],
+        ),
+        resolution=RecallTraceResolution(
+            outcome=RecallTraceResolutionOutcome.NOT_DECLARED,
+            gaps=[
+                RecallTraceGap(RecallTraceDroppedId(0, 9), RecallTraceDropReason.BUDGET),
+                RecallTraceGap(RecallTraceDroppedId(0, 11), None),
+            ],
+        ),
+        embed=RecallTraceEmbed(1.25, 0.0, True),
     )
     frame = RecallResponseFrame(
         shape=AnswerShapeWire.PASSAGES,
@@ -307,6 +328,13 @@ def test_recall_trace_round_trips_via_frame() -> None:
     assert decoded.trace is not None
     assert decoded.trace.filter_chain.after_limit == 5
     assert len(decoded.trace.retrievers) == 2
+    assert decoded.trace.assembly.order_into_resolution == [7, 9]
+    assert decoded.trace.embed.query_reused_cue is True
+    # A gap with no reason means no stage recorded the removal: the lanes never
+    # surfaced that row. It must survive the round trip as null, not collapse
+    # to a reason the engine did not report.
+    assert decoded.trace.resolution.gaps[0].reason == RecallTraceDropReason.BUDGET
+    assert decoded.trace.resolution.gaps[1].reason is None
     # rerank is Optional and encodes as null when absent.
     frame.trace.rerank = None
     assert decode_payload(RecallResponseFrame, encode_payload(frame)).trace.rerank is None
