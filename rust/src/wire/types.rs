@@ -275,14 +275,45 @@ pub mod permissions {
     /// contest: the bit says the identity may run the operation at all, the
     /// tier says which contests it may run it against.
     pub const RESOLVE: u32 = 1 << 8;
+    /// May read namespace configuration through the extractor list.
+    pub const INTROSPECT: u32 = 1 << 9;
+    /// May replace and drop declared types in the caller's schema scope.
+    pub const SCHEMA_ADMIN: u32 = 1 << 10;
+    /// May cancel a backfill in the caller's scope by its id.
+    pub const MAINTENANCE: u32 = 1 << 11;
 
     /// Every capability bit this protocol defines. A bitfield carrying
     /// anything outside this mask names a capability that does not exist.
-    pub const ALL: u32 =
-        ENCODE | RECALL | FORGET | LINK | SCHEMA_UPLOAD | ADMIN | ACT_AS | LLM_CREDENTIAL | RESOLVE;
+    pub const ALL: u32 = ENCODE
+        | RECALL
+        | FORGET
+        | LINK
+        | SCHEMA_UPLOAD
+        | ADMIN
+        | ACT_AS
+        | LLM_CREDENTIAL
+        | RESOLVE
+        | INTROSPECT
+        | SCHEMA_ADMIN
+        | MAINTENANCE;
 
     /// Read, write and link: the bundle an ordinary space key carries.
     pub const STANDARD_SPACE: u32 = ENCODE | RECALL | FORGET | LINK;
+    /// Read-only observer, including namespace configuration reads.
+    pub const READ_ONLY: u32 = RECALL | INTROSPECT;
+    /// Ordinary reads, writes, additive schema uploads and configuration reads.
+    pub const READ_WRITE: u32 = ENCODE | RECALL | FORGET | LINK | SCHEMA_UPLOAD | INTROSPECT;
+    /// Full powers including admin; excludes act-as and claim resolution.
+    pub const FULL: u32 = ENCODE
+        | RECALL
+        | FORGET
+        | LINK
+        | SCHEMA_UPLOAD
+        | ADMIN
+        | LLM_CREDENTIAL
+        | INTROSPECT
+        | SCHEMA_ADMIN
+        | MAINTENANCE;
 
     /// Bits that never survive a delegation hop: each one mints, grants or
     /// widens authority, and authority a delegated principal holds outlives
@@ -5955,18 +5986,42 @@ mod delegation_parity_tests {
     const ENGINE_ACT_AS: u32 = 1 << 6;
     const ENGINE_LLM_CREDENTIAL: u32 = 1 << 7;
     const ENGINE_RESOLVE: u32 = 1 << 8;
+    const ENGINE_INTROSPECT: u32 = 1 << 9;
+    const ENGINE_SCHEMA_ADMIN: u32 = 1 << 10;
+    const ENGINE_MAINTENANCE: u32 = 1 << 11;
 
     #[test]
-    fn every_bit_matches_the_engine() {
-        assert_eq!(p::ENCODE, ENGINE_ENCODE);
-        assert_eq!(p::RECALL, ENGINE_RECALL);
-        assert_eq!(p::FORGET, ENGINE_FORGET);
-        assert_eq!(p::LINK, ENGINE_LINK);
-        assert_eq!(p::SCHEMA_UPLOAD, ENGINE_SCHEMA_UPLOAD);
-        assert_eq!(p::ADMIN, ENGINE_ADMIN);
-        assert_eq!(p::ACT_AS, ENGINE_ACT_AS);
-        assert_eq!(p::LLM_CREDENTIAL, ENGINE_LLM_CREDENTIAL);
-        assert_eq!(p::RESOLVE, ENGINE_RESOLVE);
+    fn every_bit_value_and_delegability_match_the_engine() {
+        let bits = [
+            ("ENCODE", p::ENCODE, ENGINE_ENCODE, true),
+            ("RECALL", p::RECALL, ENGINE_RECALL, true),
+            ("FORGET", p::FORGET, ENGINE_FORGET, true),
+            ("LINK", p::LINK, ENGINE_LINK, true),
+            ("SCHEMA_UPLOAD", p::SCHEMA_UPLOAD, ENGINE_SCHEMA_UPLOAD, true),
+            ("ADMIN", p::ADMIN, ENGINE_ADMIN, false),
+            ("ACT_AS", p::ACT_AS, ENGINE_ACT_AS, false),
+            ("LLM_CREDENTIAL", p::LLM_CREDENTIAL, ENGINE_LLM_CREDENTIAL, false),
+            ("RESOLVE", p::RESOLVE, ENGINE_RESOLVE, true),
+            ("INTROSPECT", p::INTROSPECT, ENGINE_INTROSPECT, true),
+            ("SCHEMA_ADMIN", p::SCHEMA_ADMIN, ENGINE_SCHEMA_ADMIN, true),
+            ("MAINTENANCE", p::MAINTENANCE, ENGINE_MAINTENANCE, true),
+        ];
+        for (name, bit, engine_bit, delegable) in bits {
+            assert_eq!(bit, engine_bit, "{name}");
+            assert_eq!(p::DELEGABLE & bit != 0, delegable, "{name}");
+            assert_eq!(p::NON_DELEGABLE & bit != 0, !delegable, "{name}");
+            let expected = if delegable { engine_bit } else { 0 };
+            assert_eq!(p::delegated(p::ALL, bit), expected, "{name}");
+            assert_eq!(p::delegated(bit, p::ALL), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn bundles_match_the_engine() {
+        assert_eq!(p::STANDARD_SPACE, 0x000f);
+        assert_eq!(p::READ_ONLY, 0x0202);
+        assert_eq!(p::READ_WRITE, 0x021f);
+        assert_eq!(p::FULL, 0x0ebf);
     }
 
     #[test]
@@ -5981,7 +6036,10 @@ mod delegation_parity_tests {
                 | ENGINE_ADMIN
                 | ENGINE_ACT_AS
                 | ENGINE_LLM_CREDENTIAL
-                | ENGINE_RESOLVE,
+                | ENGINE_RESOLVE
+                | ENGINE_INTROSPECT
+                | ENGINE_SCHEMA_ADMIN
+                | ENGINE_MAINTENANCE,
             "a bit was added to this SDK without being added to ALL, or the \
              engine declares a bit this SDK does not"
         );
@@ -6010,7 +6068,10 @@ mod delegation_parity_tests {
                 | ENGINE_FORGET
                 | ENGINE_LINK
                 | ENGINE_SCHEMA_UPLOAD
-                | ENGINE_RESOLVE,
+                | ENGINE_RESOLVE
+                | ENGINE_INTROSPECT
+                | ENGINE_SCHEMA_ADMIN
+                | ENGINE_MAINTENANCE,
             "the delegable set no longer matches brain-metadata's \
              `permissions::DELEGABLE`"
         );

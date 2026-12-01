@@ -26,6 +26,9 @@ const ENGINE_ADMIN = 1 << 5;
 const ENGINE_ACT_AS = 1 << 6;
 const ENGINE_LLM_CREDENTIAL = 1 << 7;
 const ENGINE_RESOLVE = 1 << 8;
+const ENGINE_INTROSPECT = 1 << 9;
+const ENGINE_SCHEMA_ADMIN = 1 << 10;
+const ENGINE_MAINTENANCE = 1 << 11;
 
 const ENGINE_ALL =
   ENGINE_ENCODE |
@@ -36,7 +39,10 @@ const ENGINE_ALL =
   ENGINE_ADMIN |
   ENGINE_ACT_AS |
   ENGINE_LLM_CREDENTIAL |
-  ENGINE_RESOLVE;
+  ENGINE_RESOLVE |
+  ENGINE_INTROSPECT |
+  ENGINE_SCHEMA_ADMIN |
+  ENGINE_MAINTENANCE;
 const ENGINE_NON_DELEGABLE = ENGINE_ADMIN | ENGINE_ACT_AS | ENGINE_LLM_CREDENTIAL;
 const ENGINE_DELEGABLE =
   ENGINE_ENCODE |
@@ -44,19 +50,44 @@ const ENGINE_DELEGABLE =
   ENGINE_FORGET |
   ENGINE_LINK |
   ENGINE_SCHEMA_UPLOAD |
-  ENGINE_RESOLVE;
+  ENGINE_RESOLVE |
+  ENGINE_INTROSPECT |
+  ENGINE_SCHEMA_ADMIN |
+  ENGINE_MAINTENANCE;
+
+const ENGINE_BITS = [
+  ["Encode", Permissions.Encode, ENGINE_ENCODE, true],
+  ["Recall", Permissions.Recall, ENGINE_RECALL, true],
+  ["Forget", Permissions.Forget, ENGINE_FORGET, true],
+  ["Link", Permissions.Link, ENGINE_LINK, true],
+  ["SchemaUpload", Permissions.SchemaUpload, ENGINE_SCHEMA_UPLOAD, true],
+  ["Admin", Permissions.Admin, ENGINE_ADMIN, false],
+  ["ActAs", Permissions.ActAs, ENGINE_ACT_AS, false],
+  ["LlmCredential", Permissions.LlmCredential, ENGINE_LLM_CREDENTIAL, false],
+  ["Resolve", Permissions.Resolve, ENGINE_RESOLVE, true],
+  ["Introspect", Permissions.Introspect, ENGINE_INTROSPECT, true],
+  ["SchemaAdmin", Permissions.SchemaAdmin, ENGINE_SCHEMA_ADMIN, true],
+  ["Maintenance", Permissions.Maintenance, ENGINE_MAINTENANCE, true],
+] as const;
 
 describe("permission bits", () => {
-  it("matches the engine bit for bit", () => {
-    expect(Permissions.Encode).toBe(ENGINE_ENCODE);
-    expect(Permissions.Recall).toBe(ENGINE_RECALL);
-    expect(Permissions.Forget).toBe(ENGINE_FORGET);
-    expect(Permissions.Link).toBe(ENGINE_LINK);
-    expect(Permissions.SchemaUpload).toBe(ENGINE_SCHEMA_UPLOAD);
-    expect(Permissions.Admin).toBe(ENGINE_ADMIN);
-    expect(Permissions.ActAs).toBe(ENGINE_ACT_AS);
-    expect(Permissions.LlmCredential).toBe(ENGINE_LLM_CREDENTIAL);
-    expect(Permissions.Resolve).toBe(ENGINE_RESOLVE);
+  it.each(ENGINE_BITS)(
+    "%s value and delegability match the engine",
+    (_name, bit, engineBit, delegable) => {
+      expect(bit).toBe(engineBit);
+      expect(Boolean(Permissions.Delegable & bit)).toBe(delegable);
+      expect(Boolean(Permissions.NonDelegable & bit)).toBe(!delegable);
+      const expected = delegable ? engineBit : 0;
+      expect(delegatedPermissions(Permissions.All, bit)).toBe(expected);
+      expect(delegatedPermissions(bit, Permissions.All)).toBe(expected);
+    },
+  );
+
+  it("matches the engine bundles", () => {
+    expect(Permissions.StandardSpace).toBe(0x000f);
+    expect(Permissions.ReadOnly).toBe(0x0202);
+    expect(Permissions.ReadWrite).toBe(0x021f);
+    expect(Permissions.Full).toBe(0x0ebf);
   });
 
   it("declares All as the union of every bit", () => {

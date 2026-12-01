@@ -802,6 +802,12 @@ const PermissionBits = {
    * the contest.
    */
   Resolve: 1 << 8,
+  /** May read namespace configuration through the extractor list. */
+  Introspect: 1 << 9,
+  /** May replace and drop declared types in the caller's schema scope. */
+  SchemaAdmin: 1 << 10,
+  /** May cancel a backfill in the caller's scope by its id. */
+  Maintenance: 1 << 11,
 } as const;
 
 /**
@@ -829,6 +835,31 @@ export const Permissions = {
   /** Read, write and link: the bundle an ordinary space key carries. */
   StandardSpace:
     PermissionBits.Encode | PermissionBits.Recall | PermissionBits.Forget | PermissionBits.Link,
+
+  /** Read-only observer, including namespace configuration reads. */
+  ReadOnly: PermissionBits.Recall | PermissionBits.Introspect,
+
+  /** Ordinary reads, writes, additive schema uploads and configuration reads. */
+  ReadWrite:
+    PermissionBits.Encode |
+    PermissionBits.Recall |
+    PermissionBits.Forget |
+    PermissionBits.Link |
+    PermissionBits.SchemaUpload |
+    PermissionBits.Introspect,
+
+  /** Full powers including admin; excludes act-as and claim resolution. */
+  Full:
+    PermissionBits.Encode |
+    PermissionBits.Recall |
+    PermissionBits.Forget |
+    PermissionBits.Link |
+    PermissionBits.SchemaUpload |
+    PermissionBits.Admin |
+    PermissionBits.LlmCredential |
+    PermissionBits.Introspect |
+    PermissionBits.SchemaAdmin |
+    PermissionBits.Maintenance,
 
   /** Bits that never survive a delegation hop. */
   NonDelegable: NON_DELEGABLE,

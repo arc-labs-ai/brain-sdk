@@ -26,6 +26,9 @@ ENGINE_ADMIN = 1 << 5
 ENGINE_ACT_AS = 1 << 6
 ENGINE_LLM_CREDENTIAL = 1 << 7
 ENGINE_RESOLVE = 1 << 8
+ENGINE_INTROSPECT = 1 << 9
+ENGINE_SCHEMA_ADMIN = 1 << 10
+ENGINE_MAINTENANCE = 1 << 11
 
 ENGINE_ALL = (
     ENGINE_ENCODE
@@ -37,6 +40,9 @@ ENGINE_ALL = (
     | ENGINE_ACT_AS
     | ENGINE_LLM_CREDENTIAL
     | ENGINE_RESOLVE
+    | ENGINE_INTROSPECT
+    | ENGINE_SCHEMA_ADMIN
+    | ENGINE_MAINTENANCE
 )
 ENGINE_NON_DELEGABLE = ENGINE_ADMIN | ENGINE_ACT_AS | ENGINE_LLM_CREDENTIAL
 ENGINE_DELEGABLE = (
@@ -46,19 +52,41 @@ ENGINE_DELEGABLE = (
     | ENGINE_LINK
     | ENGINE_SCHEMA_UPLOAD
     | ENGINE_RESOLVE
+    | ENGINE_INTROSPECT
+    | ENGINE_SCHEMA_ADMIN
+    | ENGINE_MAINTENANCE
 )
 
 
-def test_every_bit_matches_the_engine() -> None:
-    assert Permissions.ENCODE == ENGINE_ENCODE
-    assert Permissions.RECALL == ENGINE_RECALL
-    assert Permissions.FORGET == ENGINE_FORGET
-    assert Permissions.LINK == ENGINE_LINK
-    assert Permissions.SCHEMA_UPLOAD == ENGINE_SCHEMA_UPLOAD
-    assert Permissions.ADMIN == ENGINE_ADMIN
-    assert Permissions.ACT_AS == ENGINE_ACT_AS
-    assert Permissions.LLM_CREDENTIAL == ENGINE_LLM_CREDENTIAL
-    assert Permissions.RESOLVE == ENGINE_RESOLVE
+def test_every_bit_value_and_delegability_match_the_engine() -> None:
+    bits = [
+        ("ENCODE", Permissions.ENCODE, ENGINE_ENCODE, True),
+        ("RECALL", Permissions.RECALL, ENGINE_RECALL, True),
+        ("FORGET", Permissions.FORGET, ENGINE_FORGET, True),
+        ("LINK", Permissions.LINK, ENGINE_LINK, True),
+        ("SCHEMA_UPLOAD", Permissions.SCHEMA_UPLOAD, ENGINE_SCHEMA_UPLOAD, True),
+        ("ADMIN", Permissions.ADMIN, ENGINE_ADMIN, False),
+        ("ACT_AS", Permissions.ACT_AS, ENGINE_ACT_AS, False),
+        ("LLM_CREDENTIAL", Permissions.LLM_CREDENTIAL, ENGINE_LLM_CREDENTIAL, False),
+        ("RESOLVE", Permissions.RESOLVE, ENGINE_RESOLVE, True),
+        ("INTROSPECT", Permissions.INTROSPECT, ENGINE_INTROSPECT, True),
+        ("SCHEMA_ADMIN", Permissions.SCHEMA_ADMIN, ENGINE_SCHEMA_ADMIN, True),
+        ("MAINTENANCE", Permissions.MAINTENANCE, ENGINE_MAINTENANCE, True),
+    ]
+    for name, bit, engine_bit, delegable in bits:
+        assert bit == engine_bit, name
+        assert bool(Permissions.DELEGABLE & bit) == delegable, name
+        assert bool(Permissions.NON_DELEGABLE & bit) == (not delegable), name
+        expected = engine_bit if delegable else 0
+        assert Permissions.delegated(Permissions.ALL, bit) == expected, name
+        assert Permissions.delegated(bit, Permissions.ALL) == expected, name
+
+
+def test_bundles_match_the_engine() -> None:
+    assert Permissions.STANDARD_SPACE == 0x000F
+    assert Permissions.READ_ONLY == 0x0202
+    assert Permissions.READ_WRITE == 0x021F
+    assert Permissions.FULL == 0x0EBF
 
 
 def test_all_is_the_union_of_every_declared_bit() -> None:

@@ -457,15 +457,49 @@ class Permissions:
     #: requires the acting identity's trust tier to be at least the highest tier
     #: present in the contest.
     RESOLVE = 1 << 8
+    #: May read namespace configuration through the extractor list.
+    INTROSPECT = 1 << 9
+    #: May replace and drop declared types in the caller's schema scope.
+    SCHEMA_ADMIN = 1 << 10
+    #: May cancel a backfill in the caller's scope by its id.
+    MAINTENANCE = 1 << 11
 
     #: Every capability bit this protocol defines. A bitfield carrying anything
     #: outside this mask names a capability that does not exist.
     ALL = (
-        ENCODE | RECALL | FORGET | LINK | SCHEMA_UPLOAD | ADMIN | ACT_AS | LLM_CREDENTIAL | RESOLVE
+        ENCODE
+        | RECALL
+        | FORGET
+        | LINK
+        | SCHEMA_UPLOAD
+        | ADMIN
+        | ACT_AS
+        | LLM_CREDENTIAL
+        | RESOLVE
+        | INTROSPECT
+        | SCHEMA_ADMIN
+        | MAINTENANCE
     )
 
     #: Read, write and link: the bundle an ordinary space key carries.
     STANDARD_SPACE = ENCODE | RECALL | FORGET | LINK
+    #: Read-only observer, including namespace configuration reads.
+    READ_ONLY = RECALL | INTROSPECT
+    #: Ordinary reads, writes, additive schema uploads and configuration reads.
+    READ_WRITE = ENCODE | RECALL | FORGET | LINK | SCHEMA_UPLOAD | INTROSPECT
+    #: Full powers including admin; excludes act-as and claim resolution.
+    FULL = (
+        ENCODE
+        | RECALL
+        | FORGET
+        | LINK
+        | SCHEMA_UPLOAD
+        | ADMIN
+        | LLM_CREDENTIAL
+        | INTROSPECT
+        | SCHEMA_ADMIN
+        | MAINTENANCE
+    )
 
     #: Bits that never survive a delegation hop: each one mints, grants or widens
     #: authority, and authority a delegated principal holds outlives the request
