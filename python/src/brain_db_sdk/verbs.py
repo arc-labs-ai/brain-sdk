@@ -20,6 +20,7 @@ from .wire.types import (
     EncodeRequest,
     ForgetMode,
     ForgetRequest,
+    Permissions,
     RecallRequest,
     RecallScope,
     ResolvedCell,
@@ -72,8 +73,39 @@ class EncodeBuilder:
         on behalf of the connection principal. ``space`` is the human-readable
         structured space string (empty selects the key-bound space). Requires the
         connection's key to hold ``can_act_as``; otherwise the server rejects with
-        ``ActAsDenied``. Per-request, so one pooled client can serve many tenants."""
-        self.act_as_identity = ActAs(namespace=namespace, space=space)
+        ``ActAsDenied``. Per-request, so one pooled client can serve many tenants.
+
+        The grant carries :attr:`~brain_db_sdk.wire.types.Permissions.ENCODE` and
+        nothing else, because a delegated identity receives exactly
+        ``grant & delegator & DELEGABLE`` and there is no floor: a delegation
+        that names no bit is refused every capability, including the one this
+        verb needs. The bit is still bounded by the principal's own — naming it
+        here can never widen what the connection may do. A delegation that needs
+        a different set builds :class:`~brain_db_sdk.wire.types.ActAs` directly.
+
+        The op's rows name no subject, so nothing can later erase them by end
+        user; use :meth:`act_as_for_subject` when the rows belong to one."""
+        self.act_as_identity = ActAs(
+            namespace=namespace, space=space, subject="", grant=Permissions.ENCODE
+        )
+        return self
+
+    def act_as_for_subject(self, namespace: str, space: str, subject: str) -> EncodeBuilder:
+        """Run this encode as ``(namespace, space)`` for one named end user
+        within that space.
+
+        The subject is opaque and is interpreted only inside the effective
+        space, so it need only be unique among that space's own end users. Its
+        rows are sealed beneath that subject's own data key, which is what makes
+        erasing the subject reach them.
+
+        The grant carries :attr:`~brain_db_sdk.wire.types.Permissions.ENCODE`, on
+        the same terms as :meth:`act_as`. A subject is a partitioning claim and
+        never an authority one: it chooses the sealing key and widens no
+        capability."""
+        self.act_as_identity = ActAs(
+            namespace=namespace, space=space, subject=subject, grant=Permissions.ENCODE
+        )
         return self
 
     def allow_duplicates(self, allow: bool = True) -> EncodeBuilder:
@@ -229,8 +261,39 @@ class RecallBuilder:
         on behalf of the connection principal. ``space`` is the human-readable
         structured space string (empty selects the key-bound space). Requires the
         connection's key to hold ``can_act_as``; otherwise the server rejects with
-        ``ActAsDenied``. Per-request, so one pooled client can serve many tenants."""
-        self.act_as_identity = ActAs(namespace=namespace, space=space)
+        ``ActAsDenied``. Per-request, so one pooled client can serve many tenants.
+
+        The grant carries :attr:`~brain_db_sdk.wire.types.Permissions.RECALL` and
+        nothing else, because a delegated identity receives exactly
+        ``grant & delegator & DELEGABLE`` and there is no floor: a delegation
+        that names no bit is refused every capability, including the one this
+        verb needs. The bit is still bounded by the principal's own — naming it
+        here can never widen what the connection may do. A delegation that needs
+        a different set builds :class:`~brain_db_sdk.wire.types.ActAs` directly.
+
+        The op's rows name no subject, so nothing can later erase them by end
+        user; use :meth:`act_as_for_subject` when the rows belong to one."""
+        self.act_as_identity = ActAs(
+            namespace=namespace, space=space, subject="", grant=Permissions.RECALL
+        )
+        return self
+
+    def act_as_for_subject(self, namespace: str, space: str, subject: str) -> RecallBuilder:
+        """Run this recall as ``(namespace, space)`` for one named end user
+        within that space.
+
+        The subject is opaque and is interpreted only inside the effective
+        space, so it need only be unique among that space's own end users. Its
+        rows are sealed beneath that subject's own data key, which is what makes
+        erasing the subject reach them.
+
+        The grant carries :attr:`~brain_db_sdk.wire.types.Permissions.RECALL`, on
+        the same terms as :meth:`act_as`. A subject is a partitioning claim and
+        never an authority one: it chooses the sealing key and widens no
+        capability."""
+        self.act_as_identity = ActAs(
+            namespace=namespace, space=space, subject=subject, grant=Permissions.RECALL
+        )
         return self
 
     def build(self) -> RecallRequest:
@@ -284,8 +347,39 @@ class ForgetBuilder:
         on behalf of the connection principal. ``space`` is the human-readable
         structured space string (empty selects the key-bound space). Requires the
         connection's key to hold ``can_act_as``; otherwise the server rejects with
-        ``ActAsDenied``. Per-request, so one pooled client can serve many tenants."""
-        self.act_as_identity = ActAs(namespace=namespace, space=space)
+        ``ActAsDenied``. Per-request, so one pooled client can serve many tenants.
+
+        The grant carries :attr:`~brain_db_sdk.wire.types.Permissions.FORGET` and
+        nothing else, because a delegated identity receives exactly
+        ``grant & delegator & DELEGABLE`` and there is no floor: a delegation
+        that names no bit is refused every capability, including the one this
+        verb needs. The bit is still bounded by the principal's own — naming it
+        here can never widen what the connection may do. A delegation that needs
+        a different set builds :class:`~brain_db_sdk.wire.types.ActAs` directly.
+
+        The op's rows name no subject, so nothing can later erase them by end
+        user; use :meth:`act_as_for_subject` when the rows belong to one."""
+        self.act_as_identity = ActAs(
+            namespace=namespace, space=space, subject="", grant=Permissions.FORGET
+        )
+        return self
+
+    def act_as_for_subject(self, namespace: str, space: str, subject: str) -> ForgetBuilder:
+        """Run this forget as ``(namespace, space)`` for one named end user
+        within that space.
+
+        The subject is opaque and is interpreted only inside the effective
+        space, so it need only be unique among that space's own end users. Its
+        rows are sealed beneath that subject's own data key, which is what makes
+        erasing the subject reach them.
+
+        The grant carries :attr:`~brain_db_sdk.wire.types.Permissions.FORGET`, on
+        the same terms as :meth:`act_as`. A subject is a partitioning claim and
+        never an authority one: it chooses the sealing key and widens no
+        capability."""
+        self.act_as_identity = ActAs(
+            namespace=namespace, space=space, subject=subject, grant=Permissions.FORGET
+        )
         return self
 
     def build(self) -> ForgetRequest:

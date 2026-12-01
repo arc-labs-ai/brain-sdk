@@ -242,3 +242,60 @@ def test_a_half_declared_cell_addresses_nothing() -> None:
     assert forget.memory_id == 7
     assert forget.mode == ForgetMode.SOFT
     assert ForgetBuilder(7).hard().build().mode == ForgetMode.HARD
+
+
+def test_a_delegated_builder_names_the_bit_its_verb_needs() -> None:
+    """A delegated op is granted exactly ``grant & delegator & DELEGABLE``, with
+    no floor, so a builder that left the grant empty produced a request the
+    server refused every capability — including the one the verb itself needs.
+    Each builder therefore names its own bit, and names nothing else."""
+    from brain_db_sdk import EncodeBuilder
+    from brain_db_sdk.wire.types import Permissions
+
+    encode = EncodeBuilder("x").act_as("acme", "bot:u1").build()
+    recall = RecallBuilder("q").act_as("acme", "bot:u1").build()
+    forget = ForgetBuilder(7).act_as("acme", "bot:u1").build()
+
+    assert encode.act_as is not None
+    assert encode.act_as.grant == Permissions.ENCODE
+    assert recall.act_as is not None
+    assert recall.act_as.grant == Permissions.RECALL
+    assert forget.act_as is not None
+    assert forget.act_as.grant == Permissions.FORGET
+
+    # The bit is delegable and survives a principal that holds it, which is
+    # what makes the request permitted rather than merely well-formed.
+    for req, bit in (
+        (encode, Permissions.ENCODE),
+        (recall, Permissions.RECALL),
+        (forget, Permissions.FORGET),
+    ):
+        assert req.act_as is not None
+        delegator = Permissions.STANDARD_SPACE | Permissions.ACT_AS
+        assert Permissions.delegated(delegator, req.act_as.grant) == bit
+
+    # Naming the bit can never widen what the connection itself may do.
+    assert Permissions.delegated(Permissions.RECALL, encode.act_as.grant) == 0
+
+
+def test_a_delegated_builder_can_name_the_end_user() -> None:
+    """Rows are sealed beneath the named subject's own data key, so a delegated
+    write that names none leaves nothing that erasure can reach by end user.
+    ``act_as`` names no subject; ``act_as_for_subject`` does, and carries the
+    same grant."""
+    from brain_db_sdk import EncodeBuilder
+    from brain_db_sdk.wire.types import Permissions
+
+    plain = EncodeBuilder("x").act_as("acme", "bot:u1").build()
+    assert plain.act_as is not None
+    assert plain.act_as.subject == ""
+
+    named = EncodeBuilder("x").act_as_for_subject("acme", "bot:u1", "end-user-42").build()
+    assert named.act_as is not None
+    assert named.act_as.subject == "end-user-42"
+    assert named.act_as.grant == Permissions.ENCODE
+    assert named.act_as.namespace == "acme"
+    assert named.act_as.space == "bot:u1"
+
+    assert RecallBuilder("q").act_as_for_subject("acme", "s", "u").build().act_as.subject == "u"
+    assert ForgetBuilder(7).act_as_for_subject("acme", "s", "u").build().act_as.subject == "u"

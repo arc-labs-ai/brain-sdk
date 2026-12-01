@@ -9,7 +9,7 @@
 
 use crate::client::new_id;
 use crate::wire::types::{
-    ActAs, EncodeRequest, ForgetMode, ForgetRequest, MemoryKindWire, RecallRequest,
+    permissions, ActAs, EncodeRequest, ForgetMode, ForgetRequest, MemoryKindWire, RecallRequest,
     RecallScopeWire, ResolvedCell, WaitMode, WantWire, WireMemoryId, WireUuid,
 };
 
@@ -61,13 +61,23 @@ impl EncodeBuilder {
     /// Requires the connection principal to hold the `can_act_as` grant; set
     /// per request, never on the client, so a pooled client can serve many
     /// effective identities.
+    ///
+    /// The grant carries [`permissions::ENCODE`] and nothing else: a delegated
+    /// identity receives exactly `grant & delegator & DELEGABLE` and there is no
+    /// floor, so a delegation that names no bit is refused the very capability
+    /// this verb needs. The bit is still bounded by the principal's own, so
+    /// naming it here can never widen what the connection may do. Build
+    /// [`ActAs`] directly for a different set.
+    ///
+    /// The op's rows name no subject, so nothing can later erase them by end
+    /// user; use [`Self::act_as_for_subject`] when the rows belong to one.
     #[must_use]
     pub fn act_as(mut self, namespace: impl Into<String>, space: impl Into<String>) -> Self {
         self.act_as = Some(ActAs {
             namespace: namespace.into(),
             space: space.into(),
             subject: String::new(),
-            grant: 0,
+            grant: permissions::ENCODE,
         });
         self
     }
@@ -81,6 +91,10 @@ impl EncodeBuilder {
     /// makes erasing the subject reach them. Delegating without a subject
     /// leaves the op's rows with none, and nothing later can erase by end
     /// user.
+    ///
+    /// The grant carries this verb's own permission bit, on the same terms as
+    /// [`Self::act_as`]. A subject is a partitioning claim and never an
+    /// authority one: it chooses the sealing key and widens no capability.
     #[must_use]
     pub fn act_as_for_subject(
         mut self,
@@ -92,7 +106,7 @@ impl EncodeBuilder {
             namespace: namespace.into(),
             space: space.into(),
             subject: subject.into(),
-            grant: 0,
+            grant: permissions::ENCODE,
         });
         self
     }
@@ -244,13 +258,23 @@ impl RecallBuilder {
     /// Requires the connection principal to hold the `can_act_as` grant; set
     /// per request, never on the client, so a pooled client can serve many
     /// effective identities.
+    ///
+    /// The grant carries [`permissions::RECALL`] and nothing else: a delegated
+    /// identity receives exactly `grant & delegator & DELEGABLE` and there is no
+    /// floor, so a delegation that names no bit is refused the very capability
+    /// this verb needs. The bit is still bounded by the principal's own, so
+    /// naming it here can never widen what the connection may do. Build
+    /// [`ActAs`] directly for a different set.
+    ///
+    /// The op's rows name no subject, so nothing can later erase them by end
+    /// user; use [`Self::act_as_for_subject`] when the rows belong to one.
     #[must_use]
     pub fn act_as(mut self, namespace: impl Into<String>, space: impl Into<String>) -> Self {
         self.act_as = Some(ActAs {
             namespace: namespace.into(),
             space: space.into(),
             subject: String::new(),
-            grant: 0,
+            grant: permissions::RECALL,
         });
         self
     }
@@ -264,6 +288,10 @@ impl RecallBuilder {
     /// makes erasing the subject reach them. Delegating without a subject
     /// leaves the op's rows with none, and nothing later can erase by end
     /// user.
+    ///
+    /// The grant carries this verb's own permission bit, on the same terms as
+    /// [`Self::act_as`]. A subject is a partitioning claim and never an
+    /// authority one: it chooses the sealing key and widens no capability.
     #[must_use]
     pub fn act_as_for_subject(
         mut self,
@@ -275,7 +303,7 @@ impl RecallBuilder {
             namespace: namespace.into(),
             space: space.into(),
             subject: subject.into(),
-            grant: 0,
+            grant: permissions::RECALL,
         });
         self
     }
@@ -410,13 +438,23 @@ impl ForgetBuilder {
     /// Requires the connection principal to hold the `can_act_as` grant; set
     /// per request, never on the client, so a pooled client can serve many
     /// effective identities.
+    ///
+    /// The grant carries [`permissions::FORGET`] and nothing else: a delegated
+    /// identity receives exactly `grant & delegator & DELEGABLE` and there is no
+    /// floor, so a delegation that names no bit is refused the very capability
+    /// this verb needs. The bit is still bounded by the principal's own, so
+    /// naming it here can never widen what the connection may do. Build
+    /// [`ActAs`] directly for a different set.
+    ///
+    /// The op's rows name no subject, so nothing can later erase them by end
+    /// user; use [`Self::act_as_for_subject`] when the rows belong to one.
     #[must_use]
     pub fn act_as(mut self, namespace: impl Into<String>, space: impl Into<String>) -> Self {
         self.act_as = Some(ActAs {
             namespace: namespace.into(),
             space: space.into(),
             subject: String::new(),
-            grant: 0,
+            grant: permissions::FORGET,
         });
         self
     }
@@ -430,6 +468,10 @@ impl ForgetBuilder {
     /// makes erasing the subject reach them. Delegating without a subject
     /// leaves the op's rows with none, and nothing later can erase by end
     /// user.
+    ///
+    /// The grant carries this verb's own permission bit, on the same terms as
+    /// [`Self::act_as`]. A subject is a partitioning claim and never an
+    /// authority one: it chooses the sealing key and widens no capability.
     #[must_use]
     pub fn act_as_for_subject(
         mut self,
@@ -441,7 +483,7 @@ impl ForgetBuilder {
             namespace: namespace.into(),
             space: space.into(),
             subject: subject.into(),
-            grant: 0,
+            grant: permissions::FORGET,
         });
         self
     }

@@ -16,6 +16,7 @@ import {
   ForgetMode,
   type ForgetRequest,
   type MemoryKindWire,
+  Permissions,
   type RecallRequest,
   type RecallScopeWire,
   type ResolvedCell,
@@ -57,9 +58,36 @@ export class EncodeBuilder {
    * connection principal. `space` is the human-readable structured space
    * string (empty selects the key-bound space). Per-request, so one pooled
    * service key can serve many tenants. Requires the connection's `canActAs`
-   * grant server-side. */
+   * grant server-side.
+   *
+   * The grant carries {@link Permissions.Encode} and nothing else, because a
+   * delegated identity receives exactly `grant & delegator & Delegable` and
+   * there is no floor: a delegation that names no bit is refused every
+   * capability, including the one this verb needs. The bit is still bounded by
+   * the principal's own — naming it here can never widen what the connection
+   * may do. A delegation that needs a different set builds {@link ActAs}
+   * directly.
+   *
+   * The op's rows name no subject, so nothing can later erase them by end
+   * user; use {@link actAsForSubject} when the rows belong to one. */
   actAs(namespace: string, space: string): this {
-    this.actAsIdentity = { namespace, space };
+    this.actAsIdentity = { namespace, space, subject: "", grant: Permissions.Encode };
+    return this;
+  }
+
+  /** Run this encode as `(namespace, space)` for one named end user within
+   * that space.
+   *
+   * The subject is opaque and is interpreted only inside the effective space,
+   * so it need only be unique among that space's own end users. Its rows are
+   * sealed beneath that subject's own data key, which is what makes erasing
+   * the subject reach them.
+   *
+   * The grant carries {@link Permissions.Encode}, on the same terms as
+   * {@link actAs}. A subject is a partitioning claim and never an authority
+   * one: it chooses the sealing key and widens no capability. */
+  actAsForSubject(namespace: string, space: string, subject: string): this {
+    this.actAsIdentity = { namespace, space, subject, grant: Permissions.Encode };
     return this;
   }
 
@@ -170,10 +198,38 @@ export class RecallBuilder {
 
   /** Run this recall as an effective `(namespace, space)` on behalf of the
    * connection principal. `space` is the human-readable structured space
-   * string. Per-request; requires the connection's `canActAs` grant
-   * server-side. */
+   * string (empty selects the key-bound space). Per-request, so one pooled
+   * service key can serve many tenants. Requires the connection's `canActAs`
+   * grant server-side.
+   *
+   * The grant carries {@link Permissions.Recall} and nothing else, because a
+   * delegated identity receives exactly `grant & delegator & Delegable` and
+   * there is no floor: a delegation that names no bit is refused every
+   * capability, including the one this verb needs. The bit is still bounded by
+   * the principal's own — naming it here can never widen what the connection
+   * may do. A delegation that needs a different set builds {@link ActAs}
+   * directly.
+   *
+   * The op's rows name no subject, so nothing can later erase them by end
+   * user; use {@link actAsForSubject} when the rows belong to one. */
   actAs(namespace: string, space: string): this {
-    this.actAsIdentity = { namespace, space };
+    this.actAsIdentity = { namespace, space, subject: "", grant: Permissions.Recall };
+    return this;
+  }
+
+  /** Run this recall as `(namespace, space)` for one named end user within
+   * that space.
+   *
+   * The subject is opaque and is interpreted only inside the effective space,
+   * so it need only be unique among that space's own end users. Its rows are
+   * sealed beneath that subject's own data key, which is what makes erasing
+   * the subject reach them.
+   *
+   * The grant carries {@link Permissions.Recall}, on the same terms as
+   * {@link actAs}. A subject is a partitioning claim and never an authority
+   * one: it chooses the sealing key and widens no capability. */
+  actAsForSubject(namespace: string, space: string, subject: string): this {
+    this.actAsIdentity = { namespace, space, subject, grant: Permissions.Recall };
     return this;
   }
 
@@ -268,10 +324,38 @@ export class ForgetBuilder {
 
   /** Run this forget as an effective `(namespace, space)` on behalf of the
    * connection principal. `space` is the human-readable structured space
-   * string. Per-request; requires the connection's `canActAs` grant
-   * server-side. */
+   * string (empty selects the key-bound space). Per-request, so one pooled
+   * service key can serve many tenants. Requires the connection's `canActAs`
+   * grant server-side.
+   *
+   * The grant carries {@link Permissions.Forget} and nothing else, because a
+   * delegated identity receives exactly `grant & delegator & Delegable` and
+   * there is no floor: a delegation that names no bit is refused every
+   * capability, including the one this verb needs. The bit is still bounded by
+   * the principal's own — naming it here can never widen what the connection
+   * may do. A delegation that needs a different set builds {@link ActAs}
+   * directly.
+   *
+   * The op's rows name no subject, so nothing can later erase them by end
+   * user; use {@link actAsForSubject} when the rows belong to one. */
   actAs(namespace: string, space: string): this {
-    this.actAsIdentity = { namespace, space };
+    this.actAsIdentity = { namespace, space, subject: "", grant: Permissions.Forget };
+    return this;
+  }
+
+  /** Run this forget as `(namespace, space)` for one named end user within
+   * that space.
+   *
+   * The subject is opaque and is interpreted only inside the effective space,
+   * so it need only be unique among that space's own end users. Its rows are
+   * sealed beneath that subject's own data key, which is what makes erasing
+   * the subject reach them.
+   *
+   * The grant carries {@link Permissions.Forget}, on the same terms as
+   * {@link actAs}. A subject is a partitioning claim and never an authority
+   * one: it chooses the sealing key and widens no capability. */
+  actAsForSubject(namespace: string, space: string, subject: string): this {
+    this.actAsIdentity = { namespace, space, subject, grant: Permissions.Forget };
     return this;
   }
 
