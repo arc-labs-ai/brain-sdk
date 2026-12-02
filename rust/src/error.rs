@@ -7,7 +7,8 @@
 //! a timeout. The server-returned [`BrainError::Server`] carries the full
 //! [`ErrorResponse`] so callers can branch on its stable code and category and
 //! honor `retry_after_ms` — which the [`crate::retry`] combinator consumes to
-//! back off retryable failures.
+//! back off retryable failures. A missing `can_admin` permission surfaces as
+//! [`BrainError::AdminPermissionRequired`] with the full server response.
 
 use std::time::Duration;
 
@@ -57,6 +58,15 @@ pub enum BrainError {
     #[error("protocol violation: {0}")]
     Protocol(String),
 
+    /// The credential lacks the `can_admin` permission required by this call.
+    #[error("admin permission required: credential lacks can_admin: {message}")]
+    AdminPermissionRequired {
+        /// Human-readable detail from the server.
+        message: String,
+        /// The full decoded ERROR payload.
+        response: Box<ErrorResponse>,
+    },
+
     /// The server returned a structured ERROR frame in response to a
     /// request. The full payload is preserved for code/category branching.
     #[error("server error [{code:?} / {category:?}]: {message}")]
@@ -104,9 +114,15 @@ impl BrainError {
         }
     }
 
-    /// Build a [`BrainError::Server`] from a decoded ERROR payload.
+    /// Build a typed permission refusal or server error from an ERROR payload.
     #[must_use]
     pub fn from_server(response: ErrorResponse) -> Self {
+        if response.code == ErrorCodeWire::AdminPermissionRequired {
+            return Self::AdminPermissionRequired {
+                message: response.message.clone(),
+                response: Box::new(response),
+            };
+        }
         BrainError::Server {
             code: response.code,
             category: response.category,

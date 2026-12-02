@@ -216,22 +216,15 @@ pub enum Opcode {
     GraphFetchResp = 0x01E3,
     MaterializeProceduralReq = 0x0164,
     MaterializeProceduralResp = 0x01E4,
-    // Entity-merge review queue — the typed-graph admin range (`0x017x`),
-    // which the shard owning the rows answers on this same connection rather
-    // than on the HTTP admin listener the substrate admin range is routed to.
-    //
-    // Numbers only, deliberately: no payload types and no client verb. None of
-    // the three requests carries `act_as`, so under a hosted gateway holding
-    // one shared service principal they would decide proposals in the
-    // gateway's own `(namespace, space)` rather than the caller's. That is an
-    // engine-side gap a client cannot paper over. The numbers are here so a
-    // frame carrying one is recognised rather than read as an unknown opcode.
+    // Operator review queues. These wire operations require `can_admin`.
     AdminListMergeProposalsReq = 0x0170,
     AdminListMergeProposalsResp = 0x01F0,
     AdminApproveMergeReq = 0x0171,
     AdminApproveMergeResp = 0x01F1,
     AdminRejectMergeReq = 0x0172,
     AdminRejectMergeResp = 0x01F2,
+    AdminListPendingContradictionsReq = 0x0178,
+    AdminListPendingContradictionsResp = 0x01F8,
 }
 
 impl Opcode {
@@ -277,6 +270,8 @@ mod tests {
         assert_eq!(Opcode::EncodeVectorDirectReq.as_u16(), 0x002A);
         assert_eq!(Opcode::Error.as_u16(), 0x00FF);
         assert_eq!(Opcode::MaterializeProceduralReq.as_u16(), 0x0164);
+        assert_eq!(Opcode::AdminListPendingContradictionsReq.as_u16(), 0x0178);
+        assert_eq!(Opcode::AdminListPendingContradictionsResp.as_u16(), 0x01F8);
 
         // Space + session registry.
         assert_eq!(Opcode::SpaceCreateReq.as_u16(), 0x0070);

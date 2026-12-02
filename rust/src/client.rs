@@ -26,6 +26,9 @@ use crate::transport::BrainStream;
 use crate::wire::cbor::{f32_slice_to_le_bytes, from_cbor_bytes, to_cbor_bytes};
 use crate::wire::opcode::Opcode;
 use crate::wire::types::{
+    AdminApproveMergeRequest, AdminApproveMergeResponse, AdminListMergeProposalsRequest,
+    AdminListMergeProposalsResponse, AdminListPendingContradictionsRequest,
+    AdminListPendingContradictionsResponse, AdminRejectMergeRequest, AdminRejectMergeResponse,
     AnswerShapeWire, AuthCredentials, AuthMethod, AuthPayload, CancelStreamAck,
     CancelStreamRequest, CancellationReason, ClaimView, EmbedCredentialDeleteRequest,
     EmbedCredentialDeleteResponse, EmbedCredentialGetRequest, EmbedCredentialGetResponse,
@@ -370,6 +373,176 @@ fn hex16(id: &[u8; 16]) -> String {
         let _ = write!(s, "{b:02x}");
         s
     })
+}
+
+/// An admin bearer token. Its value is redacted from debug output.
+#[derive(Clone)]
+pub struct OperatorCredentials(Vec<u8>);
+
+impl OperatorCredentials {
+    /// Supply a token with the server's `can_admin` permission.
+    /// The server validates the permission when an admin call is made.
+    #[must_use]
+    pub fn token(token: Vec<u8>) -> Self {
+        Self(token)
+    }
+}
+
+impl std::fmt::Debug for OperatorCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("OperatorCredentials")
+            .field(&"[redacted]")
+            .finish()
+    }
+}
+
+/// A connection for admin operations, authenticated with operator credentials.
+///
+/// Ordinary clients do not expose operator methods:
+/// ```compile_fail
+/// use brain_db_sdk::{BrainClient, wire::types::AdminListMergeProposalsRequest};
+/// async fn list(client: &BrainClient) {
+///     client.list_merge_proposals(&AdminListMergeProposalsRequest { limit: 10 }).await;
+/// }
+/// ```
+/// ```compile_fail
+/// use brain_db_sdk::{BrainClient, wire::types::AdminApproveMergeRequest};
+/// async fn approve(client: &BrainClient, request: &AdminApproveMergeRequest) {
+///     client.approve_merge(request).await;
+/// }
+/// ```
+/// ```compile_fail
+/// use brain_db_sdk::{BrainClient, wire::types::AdminRejectMergeRequest};
+/// async fn reject(client: &BrainClient, request: &AdminRejectMergeRequest) {
+///     client.reject_merge(request).await;
+/// }
+/// ```
+/// ```compile_fail
+/// use brain_db_sdk::{BrainClient, wire::types::AdminListPendingContradictionsRequest};
+/// async fn list(client: &BrainClient) {
+///     client.list_pending_contradictions(&AdminListPendingContradictionsRequest { limit: 10 }).await;
+/// }
+/// ```
+/// Opening an operator connection requires an explicit operator credential:
+/// ```compile_fail
+/// use brain_db_sdk::{Auth, OperatorClient};
+/// async fn connect(addr: std::net::SocketAddr, ordinary_auth: Auth) {
+///     OperatorClient::connect(addr, ordinary_auth).await;
+/// }
+/// ```
+/// ```no_run
+/// use brain_db_sdk::{OperatorClient, OperatorCredentials};
+/// use brain_db_sdk::wire::types::{AdminListMergeProposalsRequest, AdminListPendingContradictionsRequest};
+/// # async fn example() -> brain_db_sdk::Result<()> {
+/// let credentials = OperatorCredentials::token(b"admin-token".to_vec());
+/// let client = OperatorClient::connect("127.0.0.1:9000".parse().unwrap(), credentials).await?;
+/// client.list_merge_proposals(&AdminListMergeProposalsRequest { limit: 10 }).await?;
+/// client.list_pending_contradictions(&AdminListPendingContradictionsRequest { limit: 10 }).await?;
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug)]
+pub struct OperatorClient {
+    client: BrainClient,
+}
+
+impl OperatorClient {
+    /// Connect and authenticate with an operator token using default settings.
+    pub async fn connect(addr: SocketAddr, credentials: OperatorCredentials) -> Result<Self> {
+        let config = ClientConfig::new(Auth::Token(credentials.0.clone()));
+        Self::connect_with(addr, config, credentials).await
+    }
+
+    /// Connect with explicit transport settings and operator credentials.
+    /// `credentials` supplies AUTH; `config.auth` is replaced before connecting.
+    pub async fn connect_with(
+        addr: SocketAddr,
+        mut config: ClientConfig,
+        credentials: OperatorCredentials,
+    ) -> Result<Self> {
+        config.auth = Auth::Token(credentials.0);
+        Ok(Self {
+            client: BrainClient::connect_with(addr, config).await?,
+        })
+    }
+
+    /// List pending entity-merge proposals. Requires `can_admin`.
+    /// A limit of zero requests the server default.
+    pub async fn list_merge_proposals(
+        &self,
+        request: &AdminListMergeProposalsRequest,
+    ) -> Result<AdminListMergeProposalsResponse> {
+        self.client
+            .unary(
+                Opcode::AdminListMergeProposalsReq,
+                Opcode::AdminListMergeProposalsResp,
+                "ADMIN_LIST_MERGE_PROPOSALS_RESP",
+                request,
+            )
+            .await
+    }
+
+    /// Approve a pending proposal and merge its entities. Requires `can_admin`.
+    /// Unknown, out-of-scope, or terminal proposals are refused.
+    /// Reuse `request.request_id` when retrying the same approval.
+    pub async fn approve_merge(
+        &self,
+        request: &AdminApproveMergeRequest,
+    ) -> Result<AdminApproveMergeResponse> {
+        self.client
+            .unary(
+                Opcode::AdminApproveMergeReq,
+                Opcode::AdminApproveMergeResp,
+                "ADMIN_APPROVE_MERGE_RESP",
+                request,
+            )
+            .await
+    }
+
+    /// Reject a pending proposal, leaving its entities untouched. Requires `can_admin`.
+    /// Unknown, out-of-scope, or terminal proposals are refused.
+    /// Reuse `request.request_id` when retrying the same rejection.
+    pub async fn reject_merge(
+        &self,
+        request: &AdminRejectMergeRequest,
+    ) -> Result<AdminRejectMergeResponse> {
+        self.client
+            .unary(
+                Opcode::AdminRejectMergeReq,
+                Opcode::AdminRejectMergeResp,
+                "ADMIN_REJECT_MERGE_RESP",
+                request,
+            )
+            .await
+    }
+
+    /// List open Fact-vs-Fact contradictions awaiting reconciliation.
+    /// Requires an operator token with `can_admin`; permission refusals return
+    /// [`BrainError::AdminPermissionRequired`]. A zero limit requests the server default.
+    pub async fn list_pending_contradictions(
+        &self,
+        request: &AdminListPendingContradictionsRequest,
+    ) -> Result<AdminListPendingContradictionsResponse> {
+        self.client
+            .unary(
+                Opcode::AdminListPendingContradictionsReq,
+                Opcode::AdminListPendingContradictionsResp,
+                "ADMIN_LIST_PENDING_CONTRADICTIONS_RESP",
+                request,
+            )
+            .await
+    }
+
+    /// Read the server-granted connection identity and permissions.
+    #[must_use]
+    pub fn connection_info(&self) -> &ConnectionInfo {
+        &self.client.connection
+    }
+
+    /// Send BYE and close the operator connection.
+    pub async fn close(self) -> Result<()> {
+        self.client.close().await
+    }
 }
 
 impl BrainClient {
@@ -1922,3 +2095,7 @@ mod credential_redaction_tests {
 #[cfg(test)]
 #[path = "../tests/provider_key_wire/cases.rs"]
 mod provider_key_transport_tests;
+
+#[cfg(test)]
+#[path = "admin_tests.rs"]
+mod admin_tests;
