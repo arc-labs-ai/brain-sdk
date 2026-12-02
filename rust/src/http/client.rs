@@ -10,6 +10,9 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
+use crate::error::INSECURE_TRANSPORT_MESSAGE;
+use crate::url::is_loopback;
+
 use super::error::BrainHttpError;
 use super::retry::HttpRetryPolicy;
 use super::sse::Subscription;
@@ -84,6 +87,39 @@ fn build_http(timeout: Duration) -> reqwest::Client {
         .unwrap_or_else(|_| reqwest::Client::new())
 }
 
+fn provider_key_http(base: &str, timeout: Duration) -> Result<reqwest::Client, BrainHttpError> {
+    // A redirect can replay the body to a different origin. A plaintext
+    // loopback request must also go directly to the local server.
+    let builder = reqwest::Client::builder()
+        .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none());
+    let builder = match reqwest::Url::parse(base) {
+        Ok(url) if url.scheme() == "https" => builder.https_only(true),
+        Ok(url)
+            if url.scheme() == "http"
+                && url.host_str().is_some_and(|host| {
+                    is_loopback(host.trim_start_matches('[').trim_end_matches(']'))
+                }) =>
+        {
+            builder.no_proxy()
+        }
+        _ => {
+            return Err(BrainHttpError {
+                status: 0,
+                code: "insecure_transport".into(),
+                message: INSECURE_TRANSPORT_MESSAGE.into(),
+                field_errors: Vec::new(),
+                engine_code: None,
+            });
+        }
+    };
+    builder.build().map_err(|err| {
+        BrainHttpError::transport(format!(
+            "building provider credential HTTP client failed: {err}"
+        ))
+    })
+}
+
 /// Percent-encode one path segment.
 ///
 /// Ids are caller data. An id carrying `/`, `?`, `#` — or the two dots of a
@@ -122,7 +158,10 @@ pub struct BrainHttpClient {
     base: String,
     api_key: String,
     http: reqwest::Client,
+    provider_http: Result<reqwest::Client, BrainHttpError>,
     retry: HttpRetryPolicy,
+    #[cfg(test)]
+    request_log: Option<std::sync::Arc<std::sync::Mutex<Vec<reqwest::Request>>>>,
 }
 
 /// Redacting `Debug`, written by hand rather than derived.
@@ -154,12 +193,7 @@ impl BrainHttpClient {
     }
 
     pub(crate) fn from_config(config: BrainHttpClientConfig) -> Self {
-        Self {
-            base: config.base_url.trim_end_matches('/').to_string(),
-            api_key: config.api_key,
-            http: build_http(config.timeout),
-            retry: HttpRetryPolicy::default(),
-        }
+        Self::configured(config.api_key, config.base_url, config.timeout)
     }
 
     /// Authenticate as `api_key` against `base_url`. Uses the
@@ -173,12 +207,20 @@ impl BrainHttpClient {
     /// [`Self::localhost`] covers the common case in one argument.
     #[must_use]
     pub fn new(api_key: impl Into<String>, base_url: impl Into<String>) -> Self {
-        let base = base_url.into().trim_end_matches('/').to_string();
+        Self::configured(api_key.into(), base_url.into(), DEFAULT_TIMEOUT)
+    }
+
+    fn configured(api_key: String, mut base: String, timeout: Duration) -> Self {
+        base.truncate(base.trim_end_matches('/').len());
+        let provider_http = provider_key_http(&base, timeout);
         Self {
             base,
-            api_key: api_key.into(),
-            http: build_http(DEFAULT_TIMEOUT),
+            api_key,
+            http: build_http(timeout),
+            provider_http,
             retry: HttpRetryPolicy::default(),
+            #[cfg(test)]
+            request_log: None,
         }
     }
 
@@ -276,6 +318,7 @@ impl BrainHttpClient {
     #[must_use]
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.http = build_http(timeout);
+        self.provider_http = provider_key_http(&self.base, timeout);
         self
     }
 
@@ -1047,13 +1090,17 @@ impl BrainHttpClient {
     ///
     /// The edge verifies the key with the provider before storing it and
     /// seals it on arrival; it is never returned.
+    /// The SDK refuses this request before sending unless the base URL uses
+    /// HTTPS or points to a loopback host.
     pub async fn put_llm_credential(
         &self,
         input: &PutLlmCredentialInput,
     ) -> Result<LlmCredential, BrainHttpError> {
-        self.send(
+        self.send_using(
+            self.provider_http.as_ref().map_err(Clone::clone)?,
             reqwest::Method::PUT,
             "/v1/llm-credential",
+            None::<&()>,
             Some(input),
             false,
         )
@@ -1079,13 +1126,17 @@ impl BrainHttpClient {
     /// Check a key WITHOUT storing it. Nothing is written and nothing
     /// existing is touched, so this is safe against a namespace that already
     /// has a working credential.
+    /// The SDK refuses this request before sending unless the base URL uses
+    /// HTTPS or points to a loopback host.
     pub async fn test_llm_credential(
         &self,
         input: &TestLlmCredentialInput,
     ) -> Result<LlmCredentialCheck, BrainHttpError> {
-        self.send(
+        self.send_using(
+            self.provider_http.as_ref().map_err(Clone::clone)?,
             reqwest::Method::POST,
             "/v1/llm-credential/test",
+            None::<&()>,
             Some(input),
             true,
         )
@@ -1205,10 +1256,28 @@ impl BrainHttpClient {
         Q: Serialize + ?Sized,
         R: DeserializeOwned,
     {
+        self.send_using(&self.http, method, path, query, body, idempotent)
+            .await
+    }
+
+    async fn send_using<B, Q, R>(
+        &self,
+        http: &reqwest::Client,
+        method: reqwest::Method,
+        path: &str,
+        query: Option<&Q>,
+        body: Option<&B>,
+        idempotent: bool,
+    ) -> Result<R, BrainHttpError>
+    where
+        B: Serialize + ?Sized,
+        Q: Serialize + ?Sized,
+        R: DeserializeOwned,
+    {
         let mut attempt = 1u32;
         loop {
             match self
-                .send_once::<B, Q, R>(method.clone(), path, query, body)
+                .send_once::<B, Q, R>(http, method.clone(), path, query, body)
                 .await
             {
                 Ok(value) => return Ok(value),
@@ -1228,6 +1297,7 @@ impl BrainHttpClient {
     /// server `Retry-After` hint for the retry scheduler.
     async fn send_once<B, Q, R>(
         &self,
+        http: &reqwest::Client,
         method: reqwest::Method,
         path: &str,
         query: Option<&Q>,
@@ -1239,12 +1309,18 @@ impl BrainHttpClient {
         R: DeserializeOwned,
     {
         let url = format!("{}{}", self.base, path);
-        let mut rb = self.http.request(method, &url).bearer_auth(&self.api_key);
+        let mut rb = http.request(method, &url).bearer_auth(&self.api_key);
         if let Some(q) = query {
             rb = rb.query(q);
         }
         if let Some(b) = body {
             rb = rb.json(b);
+        }
+        #[cfg(test)]
+        if let Some(requests) = &self.request_log {
+            let request = rb.build().expect("build request for mock HTTP transport");
+            requests.lock().unwrap().push(request);
+            return Err((BrainHttpError::from_body(400, "mock response"), None));
         }
         let resp = rb.send().await.map_err(|e| {
             (
@@ -1288,3 +1364,7 @@ mod credential_redaction_tests {
         assert!(shown.contains("[redacted]"), "{shown}");
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/provider_key_http/cases.rs"]
+mod provider_key_transport_tests;

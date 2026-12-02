@@ -6,8 +6,9 @@
  * clients. For the native wire protocol (streaming, transactions, typed-graph
  * management), use {@link BrainClient} instead.
  */
-import { BrainHttpError } from "./errors.js";
+import { BrainHttpError, InsecureTransport } from "./errors.js";
 import { decodeJsonBody, snakeCase, stringifyJsonWithBigInts, toSnakeKeys } from "./json.js";
+import { isLoopback } from "../credential-transport.js";
 import { describeThrown } from "../describe.js";
 import { Subscription } from "./sse.js";
 import type {
@@ -260,6 +261,7 @@ function pathId(id: string): string {
 
 export class BrainHttpClient {
   private readonly base: string;
+  private readonly canSendProviderKeys: boolean;
   private readonly apiKey: string;
   private readonly timeoutMs: number;
   private readonly retry: HttpRetryPolicy;
@@ -287,6 +289,7 @@ export class BrainHttpClient {
       throw new BrainHttpError(0, "config", "apiKey must not contain control characters");
     }
     this.base = (opts.baseUrl ?? "http://127.0.0.1:8080").replace(/\/+$/, "");
+    this.canSendProviderKeys = hasSecureHttpTransport(this.base);
     this.apiKey = opts.apiKey;
     this.timeoutMs = opts.timeoutMs ?? 30_000;
     this.retry = { ...DEFAULT_HTTP_RETRY, ...(opts.retry ?? {}) };
@@ -773,9 +776,12 @@ export class BrainHttpClient {
    *
    * The edge verifies the key with the provider before storing it, and seals
    * it on arrival; it is never returned.
+   * The SDK refuses before sending unless the base URL uses HTTPS or HTTP
+   * with a loopback host. Redirects are refused to keep the key on that connection.
    */
-  putLlmCredential(input: PutLlmCredentialInput): Promise<LlmCredential> {
-    return this.requestOnce("PUT", "/v1/llm-credential", input);
+  async putLlmCredential(input: PutLlmCredentialInput): Promise<LlmCredential> {
+    if (!this.canSendProviderKeys) throw new InsecureTransport();
+    return this.requestOnce("PUT", "/v1/llm-credential", input, undefined, undefined, "error");
   }
 
   /** What is installed for this tenant. The fingerprint is the provider key's
@@ -796,9 +802,19 @@ export class BrainHttpClient {
    * Check a key WITHOUT storing it. Nothing is written and nothing existing
    * is touched, so this is safe against a namespace that already has a
    * working credential.
+   * The SDK refuses before sending unless the base URL uses HTTPS or HTTP
+   * with a loopback host. Redirects are refused to keep the key on that connection.
    */
-  testLlmCredential(input: TestLlmCredentialInput): Promise<LlmCredentialCheck> {
-    return this.requestWithRetry("POST", "/v1/llm-credential/test", input);
+  async testLlmCredential(input: TestLlmCredentialInput): Promise<LlmCredentialCheck> {
+    if (!this.canSendProviderKeys) throw new InsecureTransport();
+    return this.requestWithRetry(
+      "POST",
+      "/v1/llm-credential/test",
+      input,
+      undefined,
+      undefined,
+      "error",
+    );
   }
 
   /**
@@ -909,11 +925,12 @@ export class BrainHttpClient {
     body?: unknown,
     query?: Query,
     extraHeaders?: Record<string, string>,
+    redirect?: RequestInit["redirect"],
   ): Promise<T> {
     let attempt = 1;
     for (;;) {
       try {
-        return await this.requestOnce<T>(method, path, body, query, extraHeaders);
+        return await this.requestOnce<T>(method, path, body, query, extraHeaders, redirect);
       } catch (e) {
         const err = e as ErrorWithRetryAfter;
         if (err instanceof BrainHttpError && this.shouldRetry(attempt, err)) {
@@ -933,6 +950,7 @@ export class BrainHttpClient {
     body?: unknown,
     query?: Query,
     extraHeaders?: Record<string, string>,
+    redirect?: RequestInit["redirect"],
   ): Promise<T> {
     const url = path + encodeQuery(query);
     const controller = new AbortController();
@@ -946,6 +964,7 @@ export class BrainHttpClient {
       authorization: `Bearer ${this.apiKey}`,
     };
     const init: RequestInit = { method, headers, signal: controller.signal };
+    if (redirect !== undefined) init.redirect = redirect;
     if (body !== undefined) {
       headers["content-type"] = "application/json";
       init.body = stringifyJsonWithBigInts(toSnakeKeys(body));
@@ -1000,6 +1019,16 @@ export class BrainHttpClient {
     } finally {
       clearTimeout(timer);
     }
+  }
+}
+
+function hasSecureHttpTransport(base: string): boolean {
+  try {
+    const { protocol, hostname } = new URL(base);
+    const host = hostname.startsWith("[") ? hostname.slice(1, -1) : hostname;
+    return protocol === "https:" || (protocol === "http:" && isLoopback(host));
+  } catch {
+    return false;
   }
 }
 

@@ -66,8 +66,12 @@ def test_valid_case(case: dict[str, object]) -> None:
     assert str(url) == expect["display"]
     assert repr(url) == f"BrainUrl({expect['display']!r})"
     canary = _corpus()["rules"]["secret_canary"]
-    assert canary not in str(url), "credential leaked in display"
-    assert canary not in repr(url), "credential leaked in repr"
+    for rendered in (str(url), repr(url), format(url), ascii(url)):
+        assert canary not in rendered
+        assert rendered.split("://", 1)[1].split("@", 1)[0] in (
+            "brain_…",
+            r"brain_\u2026",
+        )
     if "http_options" in expect:
         assert url.to_http_options()["base_url"] == expect["http_options"]["base_url"]
 

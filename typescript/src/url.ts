@@ -1,6 +1,7 @@
 import type { ClientConfig } from "./client.js";
 import { BrainHttpClient, type BrainHttpClientOptions } from "./http/client.js";
 import { BrainUrlError } from "./errors.js";
+import { isLoopback } from "./credential-transport.js";
 
 export type BrainUrlEndpoint = "wire" | "http";
 export type BrainUrlSslMode = "verify-full" | "require" | "disable";
@@ -44,16 +45,6 @@ function parsePort(raw: string | undefined): number | undefined {
     refuse("invalid_port", "port must be between 1 and 65535");
   }
   return port;
-}
-
-function isLoopback(host: string): boolean {
-  if (host === "localhost" || host === "::1") return true;
-  const octets = host.split(".");
-  return (
-    octets.length === 4 &&
-    octets.every((octet) => /^\d+$/.test(octet) && Number(octet) >= 0 && Number(octet) <= 255) &&
-    octets[0] === "127"
-  );
 }
 
 function parseAuthority(raw: string): { credential: string; host: string; port?: number } {
@@ -183,7 +174,7 @@ export function parseBrainUrl(value: string): BrainUrl {
   const port =
     explicitPort ??
     (sslmode === "disable" && endpoint === "http" ? 80 : endpoint === "wire" ? 18080 : 443);
-  const redacted = `${CREDENTIAL_PREFIX}${credential.slice(CREDENTIAL_PREFIX.length, CREDENTIAL_PREFIX.length + 8)}…`;
+  const redacted = `${CREDENTIAL_PREFIX}…`;
   const renderedHost = host.includes(":") ? `[${host}]` : host;
   const params = [`sslmode=${sslmode}`];
   if (connectTimeoutMs !== null) params.push(`connect_timeout_ms=${connectTimeoutMs}`);

@@ -55,6 +55,9 @@ practically useless.
 `repr` and a JavaScript `toString` have genuinely different conventions, so
 forcing a single spelling would buy churn rather than agreement. The requirement
 is a property instead: no rendering of a parsed URL may contain `secret_canary`.
-The canary sits past the redaction window in the corpus credential, so any
-rendering that leaks more of the secret than it should will contain it. Each
-language asserts that property in its own idiom.
+The redacted form shows the `brain_` prefix and no secret characters at all
+(`brain_…`): a connection URL is built to be logged, so even a few characters of
+the bearer secret would land in log aggregators. The canary is the first four
+secret characters of the corpus credential, so any rendering that leaks even the
+start of the secret will contain it. Each language asserts that property in its
+own idiom.

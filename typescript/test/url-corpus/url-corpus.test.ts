@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { format, inspect } from "node:util";
 import { describe, expect, it } from "vitest";
 
 import { BrainUrlError, parseBrainUrl } from "../../src/index.js";
@@ -77,7 +78,15 @@ describe("connection URL corpus", () => {
         request_timeout_ms: entry.expect.request_timeout_ms,
       });
       expect(url.toString()).toBe(entry.expect.display);
-      expect(url.toString()).not.toContain(corpus.rules.secret_canary);
+      for (const rendering of [
+        url.toString(),
+        String(url),
+        format("%s", url),
+        inspect(url, { showHidden: true }),
+        JSON.stringify(url),
+      ]) {
+        expect(rendering).not.toContain(corpus.rules.secret_canary);
+      }
       if (entry.expect.http_options) {
         expect(url.toHttpOptions().baseUrl).toBe(entry.expect.http_options.base_url);
       }
@@ -94,6 +103,7 @@ describe("connection URL corpus", () => {
         const urlError = error as BrainUrlError;
         expect(urlError.code).toBe(entry.code);
         expect(urlError.message).toContain(entry.message_must_contain);
+        expect(inspect(urlError)).not.toContain(corpus.rules.secret_canary);
       }
     });
   }

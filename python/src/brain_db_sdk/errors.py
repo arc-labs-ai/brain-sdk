@@ -28,8 +28,21 @@ _CATEGORY_RESOURCE_EXHAUSTED = 6
 _CATEGORY_UNAVAILABLE = 8
 
 
+INSECURE_TRANSPORT_MESSAGE = (
+    "refusing to send a provider key over a plaintext connection to a non-loopback host; "
+    "connect with TLS"
+)
+
+
 class BrainError(Exception):
     """Base class for every client-side failure."""
+
+
+class InsecureTransport(BrainError):
+    """The client refused to send a provider key over an insecure transport."""
+
+    def __init__(self) -> None:
+        super().__init__(INSECURE_TRANSPORT_MESSAGE)
 
 
 class ConnectionUrlError(BrainError):
@@ -209,6 +222,7 @@ __all__ = [
     "BrainTimeout",
     "ConnectionClosed",
     "ConnectionUrlError",
+    "InsecureTransport",
     "LlmCredentialMissing",
     "LlmCredentialUnavailable",
     "ProtocolError",

@@ -18,9 +18,16 @@ use crate::wire::types::{ErrorCategoryWire, ErrorCodeWire, ErrorResponse};
 /// Result alias for client operations.
 pub type Result<T> = std::result::Result<T, BrainError>;
 
+pub(crate) const INSECURE_TRANSPORT_MESSAGE: &str =
+    "refusing to send a provider key over a plaintext connection to a non-loopback host; connect with TLS";
+
 /// A failure from any client operation.
 #[derive(Debug, thiserror::Error)]
 pub enum BrainError {
+    /// A provider key was refused before sending over insecure transport.
+    #[error("{INSECURE_TRANSPORT_MESSAGE}")]
+    InsecureTransport,
+
     /// A connection URL was refused before any network operation.
     #[error("connection URL error [{code}]: {message}")]
     Url {

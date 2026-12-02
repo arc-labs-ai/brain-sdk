@@ -1,9 +1,11 @@
+import { INSECURE_TRANSPORT_MESSAGE } from "../credential-transport.js";
+
 /**
- * The one error type the HTTP client raises. Mirrors the Rust `BrainHttpError`
+ * The base error type the HTTP client raises. Mirrors the Rust `BrainHttpError`
  * and the Python `BrainHttpError`: `status` + `code` + `message`.
  */
 export class BrainHttpError extends Error {
-  /** HTTP status (or `0` for a transport failure). */
+  /** HTTP status (or `0` for a client-side failure). */
   readonly status: number;
   /** Stable error code from the edge (`"transport"` for network failures). */
   readonly code: string;
@@ -29,5 +31,13 @@ export class BrainHttpError extends Error {
     this.code = code;
     this.fieldErrors = options?.fieldErrors ?? [];
     this.engineCode = options?.engineCode;
+  }
+}
+
+/** A provider key was refused before sending because the transport is insecure. */
+export class InsecureTransport extends BrainHttpError {
+  constructor() {
+    super(0, "insecure_transport", INSECURE_TRANSPORT_MESSAGE);
+    this.name = "InsecureTransport";
   }
 }

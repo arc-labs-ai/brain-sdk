@@ -10,6 +10,7 @@
  * future retry policy can branch on it.
  */
 
+import { INSECURE_TRANSPORT_MESSAGE } from "./credential-transport.js";
 import { ErrorCategoryWire, WireErrorCode, type ErrorResponse } from "./wire/types.js";
 
 /** Base class for every client-side failure. */
@@ -17,6 +18,14 @@ export class BrainError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "BrainError";
+  }
+}
+
+/** A provider key was refused before sending because the transport is insecure. */
+export class InsecureTransport extends BrainError {
+  constructor() {
+    super(INSECURE_TRANSPORT_MESSAGE);
+    this.name = "InsecureTransport";
   }
 }
 

@@ -45,6 +45,7 @@ export {
   BrainUrlError,
   BrainTimeout,
   ConnectionClosed,
+  InsecureTransport,
   TransportError,
   ProtocolError,
   ServerError,
@@ -63,6 +64,7 @@ export {
 export {
   BrainHttpClient,
   BrainHttpError,
+  InsecureTransport as HttpInsecureTransport,
   DEFAULT_HTTP_RETRY,
   NO_HTTP_RETRY,
 } from "./http/index.js";

@@ -46,6 +46,7 @@ from brain_db_sdk.errors import (
     VersionMismatch,
 )
 from brain_db_sdk.mux import HANDSHAKE_STREAM_ID, HandshakeOutcome
+from brain_db_sdk.transport import check_provider_key_transport, is_loopback_peer
 from brain_db_sdk.wire.frame import FLAG_EOS, MAX_PAYLOAD_BYTES, Frame
 from brain_db_sdk.wire.opcode import Opcode
 from brain_db_sdk.wire.types import (
@@ -93,6 +94,9 @@ class AsyncMuxConnection:
     ) -> None:
         self._reader = reader
         self._writer = writer
+        self._allows_provider_keys = writer.get_extra_info("ssl_object") is not None or (
+            is_loopback_peer(writer.get_extra_info("peername"))
+        )
         self._request_timeout = request_timeout
         # The loop this connection was opened on. Every later operation must run
         # on it: the reader task, the queues and the stream pair are all bound
@@ -465,6 +469,7 @@ class AsyncMuxConnection:
         return frame
 
     async def _write(self, opcode: Opcode, stream_id: int, payload: bytes) -> None:
+        check_provider_key_transport(opcode, self._allows_provider_keys)
         if len(payload) > self._max_payload_size:
             raise ProtocolError(
                 f"payload is {len(payload)} bytes, over the "

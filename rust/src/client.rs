@@ -346,6 +346,7 @@ impl RecallAnswer {
 pub struct BrainClient {
     conn: MuxConnection<BrainStream>,
     connection: ConnectionInfo,
+    allows_provider_keys: bool,
     /// Deadline a [`WaitMode::Derived`] ENCODE runs under, carried from the
     /// config so [`Self::encode`] can apply it per request.
     derived_write_timeout: Option<Duration>,
@@ -403,6 +404,7 @@ impl BrainClient {
     /// multiplexed client. Factored out so the path is exercised by in-process
     /// tests over a loopback socket.
     async fn handshake_over(stream: BrainStream, config: ClientConfig) -> Result<Self> {
+        let allows_provider_keys = stream.allows_provider_keys();
         let hello = HelloPayload {
             client_id: config.client_id,
             supported_versions: config.supported_versions,
@@ -430,6 +432,7 @@ impl BrainClient {
         Ok(Self {
             conn,
             connection,
+            allows_provider_keys,
             derived_write_timeout: config.derived_write_timeout,
         })
     }
@@ -1070,17 +1073,18 @@ impl BrainClient {
     /// makes those stages able to run for a namespace — and until one is
     /// registered, ENCODE is refused with `LlmCredentialMissing`.
     ///
-    /// This is the only request in the protocol that carries a plaintext
-    /// provider key. The server refuses it unless the connection is TLS, mTLS
-    /// or loopback, so an SDK built without TLS can register a credential only
-    /// over loopback. The key is sealed on arrival and never returned: the
-    /// response carries a display fingerprint instead.
+    /// The SDK refuses this request before sending unless the connection uses
+    /// TLS (including mTLS) or the connected peer is loopback. The server seals
+    /// the key on arrival and returns a display fingerprint.
     /// The HTTP credential-test route is an edge convenience; the wire
     /// protocol intentionally has no probe opcode.
     pub async fn put_llm_credential(
         &self,
         request: &LlmCredentialPutRequest,
     ) -> Result<LlmCredentialPutResponse> {
+        if !self.allows_provider_keys {
+            return Err(BrainError::InsecureTransport);
+        }
         self.unary(
             Opcode::LlmCredentialPutReq,
             Opcode::LlmCredentialPutResp,
@@ -1152,14 +1156,17 @@ impl BrainClient {
     /// The request names a provider and nothing else: the operator's registry
     /// entry fixes the model, its width and its vector space. A tenant cannot
     /// bring a model, because a shard's indexes are shared by every tenant on
-    /// it and hold vectors from exactly one. Registration is refused over a
-    /// connection that is not TLS, mTLS or loopback, and refused again when
-    /// the named provider's measured vector space is not this shard's — or
-    /// could not be measured at all.
+    /// it and hold vectors from exactly one. The SDK refuses this request before
+    /// sending unless the connection uses TLS (including mTLS) or the connected
+    /// peer is loopback. The server also checks that the named provider's vector
+    /// space matches the shard's.
     pub async fn put_embed_credential(
         &self,
         request: &EmbedCredentialPutRequest,
     ) -> Result<EmbedCredentialPutResponse> {
+        if !self.allows_provider_keys {
+            return Err(BrainError::InsecureTransport);
+        }
         self.unary(
             Opcode::EmbedCredentialPutReq,
             Opcode::EmbedCredentialPutResp,
@@ -1911,3 +1918,7 @@ mod credential_redaction_tests {
         assert!(shown.contains("svc/ingest"), "{shown}");
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/provider_key_wire/cases.rs"]
+mod provider_key_transport_tests;

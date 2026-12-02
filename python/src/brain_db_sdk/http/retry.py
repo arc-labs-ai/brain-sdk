@@ -43,7 +43,7 @@ import random
 from dataclasses import dataclass
 from typing import Optional
 
-from .errors import BrainHttpError
+from .errors import BrainHttpError, InsecureTransport
 
 
 def _jittered(delay: float, floor: float) -> float:
@@ -82,7 +82,11 @@ class HttpRetryPolicy:
 
     def should_retry(self, attempt: int, err: BrainHttpError) -> bool:
         """Whether to retry after ``attempt`` (1-based) produced ``err``."""
-        return attempt < self.max_attempts and self.is_retryable(err.status, err.retry_after)
+        return (
+            not isinstance(err, InsecureTransport)
+            and attempt < self.max_attempts
+            and self.is_retryable(err.status, err.retry_after)
+        )
 
     def backoff(self, attempt: int, retry_after: Optional[float]) -> float:
         """Seconds to wait after ``attempt`` (1-based) failed. A server

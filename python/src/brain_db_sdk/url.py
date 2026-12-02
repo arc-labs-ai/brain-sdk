@@ -245,7 +245,7 @@ class BrainUrl:
             params.append(f"connect_timeout_ms={self.connect_timeout_ms}")
         if self.request_timeout_ms is not None:
             params.append(f"request_timeout_ms={self.request_timeout_ms}")
-        return f"{scheme}://{self._credential[:14]}…@{host}:{self.port}{path}?{'&'.join(params)}"
+        return f"{scheme}://brain_…@{host}:{self.port}{path}?{'&'.join(params)}"
 
     def __repr__(self) -> str:
         return f"BrainUrl({str(self)!r})"

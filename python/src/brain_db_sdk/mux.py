@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from typing import TypeVar, Union
 
 from .errors import BrainTimeout, ConnectionClosed, ProtocolError, ServerError, VersionMismatch
-from .transport import read_frame, write_frame
+from .transport import check_provider_key_transport, is_loopback_peer, read_frame, write_frame
 from .wire.frame import FLAG_EOS, MAX_PAYLOAD_BYTES, Frame
 from .wire.opcode import Opcode
 from .wire.types import (
@@ -86,6 +86,10 @@ class MuxConnection:
 
     def __init__(self, sock: socket.socket, request_timeout: float | None = None) -> None:
         self._sock = sock
+        self._allows_provider_keys = isinstance(sock, ssl.SSLSocket) and sock.version() is not None
+        if not self._allows_provider_keys:
+            with contextlib.suppress(OSError):
+                self._allows_provider_keys = is_loopback_peer(sock.getpeername())
         self._request_timeout = request_timeout
         # The server's WELCOME `max_payload_size`, enforced before every write.
         # A *policy* limit, not the frame format's structural 24-bit ceiling: a
@@ -390,6 +394,7 @@ class MuxConnection:
         return frame
 
     def _write(self, opcode: Opcode, stream_id: int, payload: bytes) -> None:
+        check_provider_key_transport(opcode, self._allows_provider_keys)
         if len(payload) > self._max_payload_size:
             raise ProtocolError(
                 f"payload is {len(payload)} bytes, over the "

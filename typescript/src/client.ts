@@ -12,7 +12,7 @@
 
 import { createHash, randomBytes } from "node:crypto";
 
-import { ProtocolError } from "./errors.js";
+import { InsecureTransport, ProtocolError } from "./errors.js";
 import { MuxConnection, type Subscription } from "./mux.js";
 import type { Frame } from "./wire/frame.js";
 import { Opcode } from "./wire/opcode.js";
@@ -1228,13 +1228,14 @@ export class BrainClient {
    * those stages able to run — and until one is registered, ENCODE is refused
    * with `LlmCredentialMissing`.
    *
-   * The only request in the protocol that carries a plaintext provider key.
-   * The server refuses it unless the connection is TLS, mTLS or loopback. The
+   * The SDK refuses this call before sending unless the connection uses
+   * TLS (including mTLS) or the connected peer is loopback. The
    * key is sealed on arrival and never returned: the response carries its
    * last-four display suffix instead. That suffix is a small amount of key
    * material and must be treated as sensitive, not as an opaque identifier.
    */
   async putLlmCredential(request: LlmCredentialPutRequest): Promise<LlmCredentialPutResponse> {
+    if (!this.conn.canSendProviderKeys) throw new InsecureTransport();
     const frame = await this.conn.requestOne(
       Opcode.LlmCredentialPutReq,
       encodeLlmCredentialPut(request),
@@ -1310,8 +1311,8 @@ export class BrainClient {
    * vectors, so a key whose provider measures into a different vector space is
    * refused — as is one whose vector space could not be measured at all.
    *
-   * Like {@link putLlmCredential}, this carries a plaintext key and is refused
-   * unless the connection is TLS, mTLS or loopback. The key is sealed on
+   * The SDK refuses this call before sending unless the connection uses
+   * TLS (including mTLS) or the connected peer is loopback. The key is sealed on
    * arrival and never returned; the response carries a display fingerprint and
    * the probe outcome, which says `"unreachable"` when the provider could not
    * be asked — a credential installed that nothing has yet verified.
@@ -1319,6 +1320,7 @@ export class BrainClient {
   async putEmbedCredential(
     request: EmbedCredentialPutRequest,
   ): Promise<EmbedCredentialPutResponse> {
+    if (!this.conn.canSendProviderKeys) throw new InsecureTransport();
     const frame = await this.conn.requestOne(
       Opcode.EmbedCredentialPutReq,
       encodeEmbedCredentialPut(request),

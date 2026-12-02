@@ -1071,9 +1071,9 @@ class BrainClient:
         makes those stages able to run -- and until one is registered, ENCODE
         is refused with ``LlmCredentialMissing``.
 
-        The only request in the protocol that carries a plaintext provider
-        key. The server refuses it unless the connection is TLS, mTLS or
-        loopback. The key is sealed on arrival and never returned in full: the
+        The SDK raises ``InsecureTransport`` before sending unless the
+        connection uses TLS (including mTLS) or its peer is loopback.
+        The key is sealed on arrival and never returned in full: the
         response carries the ``…`` plus its last four characters. That suffix
         is a small amount of key material and must be treated as sensitive.
         """
@@ -1150,9 +1150,10 @@ class BrainClient:
         and are read by every co-tenant, so a foreign space, or one the probe
         could not measure, is refused rather than assumed.
 
-        Also refused over a connection that is not TLS, mTLS or loopback, for
-        a key under 8 characters or with surrounding whitespace, and for a key
-        the provider rejects. The reply's ``probe`` is always ``OK``:
+        The SDK raises ``InsecureTransport`` before sending unless the
+        connection uses TLS (including mTLS) or its peer is loopback. The
+        server refuses keys under 8 characters, keys with surrounding
+        whitespace, and keys the provider rejects. The reply's ``probe`` is always ``OK``:
         registration measures the provider's vector space with the key, and a
         provider that could not be reached measures nothing, so the request is
         refused before a response exists. A tenant holding this response holds

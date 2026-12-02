@@ -1,7 +1,7 @@
 {
   "version": 1,
   "credential": "brain_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK",
-  "credential_redacted": "brain_AAAABBBB…",
+  "credential_redacted": "brain_…",
   "rules": {
     "schemes": {
       "brain": { "endpoint": "wire", "default_port": 18080 },
@@ -11,7 +11,7 @@
     "host_case_insensitive": true,
     "credential_prefix": "brain_",
     "credential_min_secret_chars": 20,
-    "credential_redaction_total_chars": 14,
+    "credential_redaction_total_chars": 6,
     "sslmode_default": "verify-full",
     "sslmode_accepted": ["verify-full", "require", "disable"],
     "sslmode_disable_allowed_hosts": ["localhost", "127.0.0.0/8", "::1"],
@@ -20,7 +20,7 @@
     "duplicate_params_refused": true,
     "display_canonicalization": "lowercase scheme and host; always render the resolved port and the resolved sslmode; render the namespace only when present; render a timeout only when set; render the credential redacted",
     "debug_rendering": "Language-idiomatic and deliberately NOT pinned to one string: Rust Debug, Python repr and a JS toString have different conventions, and forcing one spelling would be churn rather than agreement. What IS required of every rendering, debug included, is that it must not contain secret_canary.",
-    "secret_canary": "CCCC"
+    "secret_canary": "AAAA"
   },
   "valid": [
     {
@@ -30,7 +30,7 @@
         "endpoint": "wire", "host": "brain.acme.example", "port": 18080,
         "namespace": "acme", "sslmode": "verify-full",
         "connect_timeout_ms": null, "request_timeout_ms": null,
-        "display": "brain://brain_AAAABBBB…@brain.acme.example:18080/acme?sslmode=verify-full"
+        "display": "brain://brain_…@brain.acme.example:18080/acme?sslmode=verify-full"
       }
     },
     {
@@ -40,7 +40,7 @@
         "endpoint": "wire", "host": "brain.acme.example", "port": 18080,
         "namespace": "acme", "sslmode": "verify-full",
         "connect_timeout_ms": null, "request_timeout_ms": null,
-        "display": "brain://brain_AAAABBBB…@brain.acme.example:18080/acme?sslmode=verify-full"
+        "display": "brain://brain_…@brain.acme.example:18080/acme?sslmode=verify-full"
       }
     },
     {
@@ -50,7 +50,7 @@
         "endpoint": "wire", "host": "brain.acme.example", "port": 18080,
         "namespace": null, "sslmode": "verify-full",
         "connect_timeout_ms": null, "request_timeout_ms": null,
-        "display": "brain://brain_AAAABBBB…@brain.acme.example:18080?sslmode=verify-full"
+        "display": "brain://brain_…@brain.acme.example:18080?sslmode=verify-full"
       }
     },
     {
@@ -60,7 +60,7 @@
         "endpoint": "wire", "host": "brain.acme.example", "port": 18080,
         "namespace": null, "sslmode": "verify-full",
         "connect_timeout_ms": null, "request_timeout_ms": null,
-        "display": "brain://brain_AAAABBBB…@brain.acme.example:18080?sslmode=verify-full"
+        "display": "brain://brain_…@brain.acme.example:18080?sslmode=verify-full"
       }
     },
     {
@@ -70,7 +70,7 @@
         "endpoint": "http", "host": "api.acme.example", "port": 443,
         "namespace": "acme", "sslmode": "verify-full",
         "connect_timeout_ms": null, "request_timeout_ms": null,
-        "display": "brain+https://brain_AAAABBBB…@api.acme.example:443/acme?sslmode=verify-full",
+        "display": "brain+https://brain_…@api.acme.example:443/acme?sslmode=verify-full",
         "http_options": { "base_url": "https://api.acme.example:443" }
       }
     },
@@ -81,7 +81,7 @@
         "endpoint": "http", "host": "localhost", "port": 80,
         "namespace": "acme", "sslmode": "disable",
         "connect_timeout_ms": null, "request_timeout_ms": null,
-        "display": "brain+https://brain_AAAABBBB…@localhost:80/acme?sslmode=disable",
+        "display": "brain+https://brain_…@localhost:80/acme?sslmode=disable",
         "http_options": { "base_url": "http://localhost:80" }
       }
     },
@@ -92,7 +92,7 @@
         "endpoint": "wire", "host": "127.0.0.1", "port": 18080,
         "namespace": "acme", "sslmode": "disable",
         "connect_timeout_ms": null, "request_timeout_ms": null,
-        "display": "brain://brain_AAAABBBB…@127.0.0.1:18080/acme?sslmode=disable"
+        "display": "brain://brain_…@127.0.0.1:18080/acme?sslmode=disable"
       }
     },
     {
@@ -102,7 +102,7 @@
         "endpoint": "wire", "host": "127.0.0.53", "port": 18080,
         "namespace": null, "sslmode": "disable",
         "connect_timeout_ms": null, "request_timeout_ms": null,
-        "display": "brain://brain_AAAABBBB…@127.0.0.53:18080?sslmode=disable"
+        "display": "brain://brain_…@127.0.0.53:18080?sslmode=disable"
       }
     },
     {
@@ -112,7 +112,7 @@
         "endpoint": "wire", "host": "localhost", "port": 18080,
         "namespace": null, "sslmode": "disable",
         "connect_timeout_ms": null, "request_timeout_ms": null,
-        "display": "brain://brain_AAAABBBB…@localhost:18080?sslmode=disable"
+        "display": "brain://brain_…@localhost:18080?sslmode=disable"
       }
     },
     {
@@ -122,7 +122,7 @@
         "endpoint": "wire", "host": "::1", "port": 18080,
         "namespace": "acme", "sslmode": "disable",
         "connect_timeout_ms": null, "request_timeout_ms": null,
-        "display": "brain://brain_AAAABBBB…@[::1]:18080/acme?sslmode=disable"
+        "display": "brain://brain_…@[::1]:18080/acme?sslmode=disable"
       }
     },
     {
@@ -132,7 +132,7 @@
         "endpoint": "wire", "host": "2001:db8::1", "port": 18080,
         "namespace": "acme", "sslmode": "verify-full",
         "connect_timeout_ms": null, "request_timeout_ms": null,
-        "display": "brain://brain_AAAABBBB…@[2001:db8::1]:18080/acme?sslmode=verify-full"
+        "display": "brain://brain_…@[2001:db8::1]:18080/acme?sslmode=verify-full"
       }
     },
     {
@@ -142,7 +142,7 @@
         "endpoint": "wire", "host": "2001:db8::1", "port": 18080,
         "namespace": "acme", "sslmode": "verify-full",
         "connect_timeout_ms": null, "request_timeout_ms": null,
-        "display": "brain://brain_AAAABBBB…@[2001:db8::1]:18080/acme?sslmode=verify-full"
+        "display": "brain://brain_…@[2001:db8::1]:18080/acme?sslmode=verify-full"
       }
     },
     {
@@ -152,7 +152,7 @@
         "endpoint": "wire", "host": "brain.acme.example", "port": 18080,
         "namespace": "acme", "sslmode": "require",
         "connect_timeout_ms": null, "request_timeout_ms": null,
-        "display": "brain://brain_AAAABBBB…@brain.acme.example:18080/acme?sslmode=require"
+        "display": "brain://brain_…@brain.acme.example:18080/acme?sslmode=require"
       }
     },
     {
@@ -162,7 +162,7 @@
         "endpoint": "wire", "host": "brain.acme.example", "port": 18080,
         "namespace": "acme", "sslmode": "verify-full",
         "connect_timeout_ms": 2500, "request_timeout_ms": 30000,
-        "display": "brain://brain_AAAABBBB…@brain.acme.example:18080/acme?sslmode=verify-full&connect_timeout_ms=2500&request_timeout_ms=30000"
+        "display": "brain://brain_…@brain.acme.example:18080/acme?sslmode=verify-full&connect_timeout_ms=2500&request_timeout_ms=30000"
       }
     },
     {
@@ -172,7 +172,7 @@
         "endpoint": "wire", "host": "brain.acme.example", "port": 18080,
         "namespace": "acme-prod_eu", "sslmode": "verify-full",
         "connect_timeout_ms": null, "request_timeout_ms": null,
-        "display": "brain://brain_AAAABBBB…@brain.acme.example:18080/acme-prod_eu?sslmode=verify-full"
+        "display": "brain://brain_…@brain.acme.example:18080/acme-prod_eu?sslmode=verify-full"
       }
     },
     {
@@ -182,7 +182,7 @@
         "endpoint": "wire", "host": "brain.acme.example", "port": 18080,
         "namespace": "a", "sslmode": "verify-full",
         "connect_timeout_ms": null, "request_timeout_ms": null,
-        "display": "brain://brain_AAAABBBB…@brain.acme.example:18080/a?sslmode=verify-full"
+        "display": "brain://brain_…@brain.acme.example:18080/a?sslmode=verify-full"
       }
     },
     {
@@ -192,7 +192,7 @@
         "endpoint": "wire", "host": "brain.acme.example", "port": 18080,
         "namespace": "acme", "sslmode": "verify-full",
         "connect_timeout_ms": null, "request_timeout_ms": null,
-        "display": "brain://brain_AAAABBBB…@brain.acme.example:18080/acme?sslmode=verify-full"
+        "display": "brain://brain_…@brain.acme.example:18080/acme?sslmode=verify-full"
       }
     }
   ],

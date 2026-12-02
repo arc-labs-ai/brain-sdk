@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     # loads without `url`, which carries the connection-string parser.
     from brain_db_sdk.url import BrainUrl
 
-from .errors import BrainHttpError, FieldError
+from .errors import BrainHttpError, FieldError, InsecureTransport
 from .retry import HttpRetryPolicy
 from .sse import Subscription
 from .types import (
@@ -133,13 +133,24 @@ class BrainHttpClient:
         # `ftp://` base_url would turn an SDK call into a local file read.
         # base_url routinely comes from config or an environment variable, so
         # it is checked here, where it enters, rather than at each call site.
-        scheme = urllib.parse.urlparse(base_url).scheme.lower()
+        parsed_base = urllib.parse.urlparse(base_url)
+        scheme = parsed_base.scheme.lower()
         if scheme not in ("http", "https"):
             raise BrainHttpError(
                 0,
                 "config",
                 f"base_url must be http:// or https://, got {scheme or 'no'} scheme",
             )
+        from brain_db_sdk.url import _is_loopback  # noqa: PLC0415
+
+        self._allows_provider_keys = scheme == "https" or _is_loopback(parsed_base.hostname or "")
+        # A plaintext loopback request carrying a provider key must reach the local server itself:
+        # an HTTP(S)_PROXY from the environment would otherwise relay the key off the machine.
+        self._key_opener = (
+            urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            if scheme == "http"
+            else None
+        )
         self._base = base_url.rstrip("/")
         self._api_key = api_key
         self._timeout = timeout
@@ -1284,13 +1295,18 @@ class BrainHttpClient:
         """Register (or replace) this tenant's provider key.
 
         The edge verifies the key with the provider before storing it, and
-        seals it on arrival; it is never returned.
+        seals it on arrival; it is never returned. The SDK raises
+        ``InsecureTransport`` before sending unless the base URL uses HTTPS or
+        has a loopback host.
         """
+        if not self._allows_provider_keys:
+            raise InsecureTransport
         return LlmCredential.from_dict(
             self._request(
                 "PUT",
                 "/v1/llm-credential",
                 {"provider": provider, "model": model, "api_key": api_key},
+                carries_key=True,
             )
         )
 
@@ -1317,14 +1333,19 @@ class BrainHttpClient:
         """Check a key WITHOUT storing it.
 
         Nothing is written and nothing existing is touched, so this is safe
-        against a namespace that already has a working credential.
+        against a namespace that already has a working credential. The SDK
+        raises ``InsecureTransport`` before sending unless the base URL uses
+        HTTPS or has a loopback host.
         """
+        if not self._allows_provider_keys:
+            raise InsecureTransport
         return LlmCredentialCheck.from_dict(
             self._request(
                 "POST",
                 "/v1/llm-credential/test",
                 {"provider": provider, "api_key": api_key},
                 idempotent=True,
+                carries_key=True,
             )
         )
 
@@ -1531,6 +1552,8 @@ class BrainHttpClient:
         body: Optional[dict[str, Any]] = None,
         idempotent: bool = False,
         query: Optional[Mapping[str, Any]] = None,
+        *,
+        carries_key: bool = False,
     ) -> dict[str, Any]:
         """Send the request, retrying idempotent verbs per the policy on
         ``503``, a hinted ``429`` and transport/timeout failures with a
@@ -1538,7 +1561,7 @@ class BrainHttpClient:
         attempt = 1
         while True:
             try:
-                return self._request_once(method, path, body, query)
+                return self._request_once(method, path, body, query, carries_key=carries_key)
             except BrainHttpError as err:
                 if idempotent and self._retry.should_retry(attempt, err):
                     delay = self._retry.sleep_delay(attempt, err.retry_after)
@@ -1553,6 +1576,8 @@ class BrainHttpClient:
         path: str,
         body: Optional[dict[str, Any]],
         query: Optional[Mapping[str, Any]] = None,
+        *,
+        carries_key: bool = False,
     ) -> dict[str, Any]:
         url = self._base + path + _query_string(query)
         data = json.dumps(body).encode() if body is not None else None
@@ -1560,11 +1585,13 @@ class BrainHttpClient:
         if data is not None:
             headers["content-type"] = "application/json"
         # `__init__` rejects every scheme but http/https, which ruff cannot
-        # see from this call site — hence the two S310 suppressions.
+        # see from this call site — hence the S310 suppression on the Request.
         req = urllib.request.Request(url, data=data, method=method, headers=headers)  # noqa: S310
 
         try:
-            with urllib.request.urlopen(req, timeout=self._timeout) as resp:  # noqa: S310
+            opener = self._key_opener if carries_key else None
+            open_ = opener.open if opener is not None else urllib.request.urlopen
+            with open_(req, timeout=self._timeout) as resp:
                 text = resp.read().decode()
         except urllib.error.HTTPError as e:
             raise self._error_from(e) from None

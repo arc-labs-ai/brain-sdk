@@ -69,25 +69,33 @@ fn every_corpus_case_is_executed() {
             duration_ms(expect["request_timeout_ms"].as_u64()),
             "{name}: request timeout"
         );
-        assert_eq!(
-            parsed.to_string(),
-            expect["display"].as_str().unwrap(),
-            "{name}: display"
-        );
-        assert_eq!(
-            format!("{parsed:?}"),
-            expect["display"].as_str().unwrap(),
-            "{name}: debug"
-        );
         let canary = corpus["rules"]["secret_canary"].as_str().expect("canary");
-        assert!(
-            !parsed.to_string().contains(canary),
-            "{name}: credential leaked in display"
-        );
-        assert!(
-            !format!("{parsed:?}").contains(canary),
-            "{name}: credential leaked in debug"
-        );
+        let prefix_chars = corpus["rules"]["credential_redaction_total_chars"]
+            .as_u64()
+            .expect("public credential prefix length");
+        for (kind, rendered) in [
+            ("display", parsed.to_string()),
+            ("debug", format!("{parsed:?}")),
+            ("pretty debug", format!("{parsed:#?}")),
+        ] {
+            assert!(
+                !rendered.contains(canary),
+                "{name}: credential leaked in {kind}"
+            );
+            let (_, authority) = rendered.split_once("://").expect("URL scheme");
+            let (credential, _) = authority.split_once('@').expect("URL credential");
+            let prefix = credential.strip_suffix('…').expect("redaction marker");
+            assert_eq!(
+                prefix.chars().count() as u64,
+                prefix_chars,
+                "{name}: {kind}"
+            );
+            assert_eq!(
+                rendered,
+                expect["display"].as_str().unwrap(),
+                "{name}: {kind}"
+            );
+        }
         if let Some(http_options) = expect.get("http_options") {
             let options = parsed
                 .into_http_options()

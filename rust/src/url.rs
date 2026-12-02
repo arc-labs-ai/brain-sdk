@@ -133,9 +133,8 @@ impl fmt::Display for BrainUrl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{}://{}@{}:{}",
+            "{}://brain_…@{}:{}",
             self.scheme(),
-            self.redacted_credential(),
             self.url_host(),
             self.port
         )?;
@@ -320,9 +319,6 @@ impl BrainUrl {
             Endpoint::Wire => "brain",
             Endpoint::Http => "brain+https",
         }
-    }
-    fn redacted_credential(&self) -> String {
-        format!("brain_{}…", &self.credential[6..14])
     }
     fn url_host(&self) -> String {
         if self.host.parse::<Ipv6Addr>().is_ok() {
@@ -530,6 +526,6 @@ fn parse_namespace(path: Option<&str>) -> Result<Option<String>> {
     Ok(Some(path.to_string()))
 }
 
-fn is_loopback(host: &str) -> bool {
+pub(crate) fn is_loopback(host: &str) -> bool {
     host == "localhost" || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
