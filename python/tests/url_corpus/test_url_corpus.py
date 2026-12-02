@@ -42,6 +42,16 @@ def test_wire_url_is_refused_by_http_options() -> None:
         ).to_http_options()
 
 
+def test_invalid_netloc_does_not_leak_credential() -> None:
+    with pytest.raises(ConnectionUrlError) as caught:
+        BrainUrl.parse("brain://brain_SECRETSECRETSECRET@ho\uff03st")
+    err = caught.value
+    assert err.code == "unsupported_scheme"
+    assert "SECRETSECRET" not in str(err)
+    assert err.__cause__ is None
+    assert err.__suppress_context__ is True
+
+
 @pytest.mark.parametrize("case", _corpus()["valid"], ids=lambda case: case["name"])
 def test_valid_case(case: dict[str, object]) -> None:
     url = BrainUrl.parse(case["url"])

@@ -74,8 +74,8 @@ class BrainUrl:
 
         try:
             parts = urlsplit(value)
-        except ValueError as exc:
-            raise _refuse("unsupported_scheme", f"invalid Brain URL scheme: {exc}") from exc
+        except ValueError:
+            raise _refuse("unsupported_scheme", "invalid Brain URL") from None
 
         scheme = parts.scheme.lower()
         if scheme not in _SCHEMES:
