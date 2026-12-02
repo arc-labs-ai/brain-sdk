@@ -9324,3 +9324,234 @@ class EntityTypeListResponseFrame:
             [EntityTypeListItem.from_map(i) for i in m["items"]],
             m["total"],
         )
+
+
+@dataclass
+class AdminListMergeProposalsRequest:
+    """List pending merge proposals; zero limit requests the server default."""
+
+    limit: int
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "limit": self.limit,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> AdminListMergeProposalsRequest:
+        return cls(
+            m["limit"],
+        )
+
+
+@dataclass
+class MergeProposalView:
+    """A pending candidate pair; approval decides which entity survives."""
+
+    proposal_id: bytes
+    source_entity: bytes
+    candidate_entity: bytes
+    confidence: float
+    tier_that_proposed: int
+    status: int
+    proposed_at_unix_nanos: int
+    last_recheck_confidence: float
+    last_recheck_unix_nanos: int
+    resolved_at_unix_nanos: int
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "proposal_id": self.proposal_id,
+            "source_entity": self.source_entity,
+            "candidate_entity": self.candidate_entity,
+            "confidence": round_f32(self.confidence),
+            "tier_that_proposed": self.tier_that_proposed,
+            "status": self.status,
+            "proposed_at_unix_nanos": self.proposed_at_unix_nanos,
+            "last_recheck_confidence": round_f32(self.last_recheck_confidence),
+            "last_recheck_unix_nanos": self.last_recheck_unix_nanos,
+            "resolved_at_unix_nanos": self.resolved_at_unix_nanos,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> MergeProposalView:
+        return cls(
+            m["proposal_id"],
+            m["source_entity"],
+            m["candidate_entity"],
+            m["confidence"],
+            m["tier_that_proposed"],
+            m["status"],
+            m["proposed_at_unix_nanos"],
+            m["last_recheck_confidence"],
+            m["last_recheck_unix_nanos"],
+            m["resolved_at_unix_nanos"],
+        )
+
+
+@dataclass
+class AdminListMergeProposalsResponse:
+    """Pending merge proposals returned in one frame."""
+
+    proposals: list[MergeProposalView]
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "proposals": [item.to_map() for item in self.proposals],
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> AdminListMergeProposalsResponse:
+        return cls(
+            [MergeProposalView.from_map(item) for item in m["proposals"]],
+        )
+
+
+@dataclass
+class AdminApproveMergeRequest:
+    """Approve a pending proposal; reuse request_id when retrying."""
+
+    proposal_id: bytes
+    request_id: bytes
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "proposal_id": self.proposal_id,
+            "request_id": self.request_id,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> AdminApproveMergeRequest:
+        return cls(
+            m["proposal_id"],
+            m["request_id"],
+        )
+
+
+@dataclass
+class AdminApproveMergeResponse:
+    """The decided proposal and the merge audit row."""
+
+    proposal_id: bytes
+    audit_id: bytes
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "proposal_id": self.proposal_id,
+            "audit_id": self.audit_id,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> AdminApproveMergeResponse:
+        return cls(
+            m["proposal_id"],
+            m["audit_id"],
+        )
+
+
+@dataclass
+class AdminRejectMergeRequest:
+    """Reject a pending proposal; reuse request_id when retrying."""
+
+    proposal_id: bytes
+    request_id: bytes
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "proposal_id": self.proposal_id,
+            "request_id": self.request_id,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> AdminRejectMergeRequest:
+        return cls(
+            m["proposal_id"],
+            m["request_id"],
+        )
+
+
+@dataclass
+class AdminRejectMergeResponse:
+    """The rejected proposal; its entities remain untouched."""
+
+    proposal_id: bytes
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "proposal_id": self.proposal_id,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> AdminRejectMergeResponse:
+        return cls(
+            m["proposal_id"],
+        )
+
+
+@dataclass
+class AdminListPendingContradictionsRequest:
+    """List open Fact-vs-Fact contradictions; zero limit requests the server default."""
+
+    limit: int
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "limit": self.limit,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> AdminListPendingContradictionsRequest:
+        return cls(
+            m["limit"],
+        )
+
+
+@dataclass
+class ContradictionAuditView:
+    """Conflicting Facts for one subject and predicate; outcome zero means Pending."""
+
+    audit_id: bytes
+    subject_id: bytes
+    predicate_id: int
+    contradicting_statement_ids: list[bytes]
+    detected_at_unix_nanos: int
+    outcome: int
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "audit_id": self.audit_id,
+            "subject_id": self.subject_id,
+            "predicate_id": self.predicate_id,
+            "contradicting_statement_ids": self.contradicting_statement_ids,
+            "detected_at_unix_nanos": self.detected_at_unix_nanos,
+            "outcome": self.outcome,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> ContradictionAuditView:
+        return cls(
+            m["audit_id"],
+            m["subject_id"],
+            m["predicate_id"],
+            list(m["contradicting_statement_ids"]),
+            m["detected_at_unix_nanos"],
+            m["outcome"],
+        )
+
+
+@dataclass
+class AdminListPendingContradictionsResponse:
+    """Pending contradictions returned in one frame."""
+
+    contradictions: list[ContradictionAuditView]
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "contradictions": [item.to_map() for item in self.contradictions],
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> AdminListPendingContradictionsResponse:
+        return cls(
+            [ContradictionAuditView.from_map(item) for item in m["contradictions"]],
+        )

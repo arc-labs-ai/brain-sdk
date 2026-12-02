@@ -108,6 +108,16 @@ class ServerError(BrainError):
         return subclass(response)
 
 
+class AdminPermissionRequired(ServerError):
+    """The operator token lacks ``can_admin`` (wire code ``0x0031``)."""
+
+    permission = "can_admin"
+
+    def __init__(self, response: ErrorResponse) -> None:
+        super().__init__(response)
+        self.args = (f"requires can_admin: {self.args[0]}",)
+
+
 class ActAsDenied(ServerError):
     """The connection principal is not entitled to run the op under the
     per-request ``act_as`` identity — it lacks ``can_act_as`` or the requested
@@ -158,6 +168,7 @@ class LlmCredentialUnavailable(ServerError):
 # Wire error code -> ServerError subclass. Codes not listed here surface as the
 # base ``ServerError``.
 _CODE_TO_ERROR: dict[int, type[ServerError]] = {
+    ErrorCode.ADMIN_PERMISSION_REQUIRED: AdminPermissionRequired,
     ErrorCode.ACT_AS_DENIED: ActAsDenied,
     ErrorCode.LLM_CREDENTIAL_MISSING: LlmCredentialMissing,
     ErrorCode.LLM_CREDENTIAL_UNAVAILABLE: LlmCredentialUnavailable,
@@ -218,6 +229,7 @@ def is_retryable(exc: BaseException) -> bool:
 
 __all__ = [
     "ActAsDenied",
+    "AdminPermissionRequired",
     "BrainError",
     "BrainTimeout",
     "ConnectionClosed",

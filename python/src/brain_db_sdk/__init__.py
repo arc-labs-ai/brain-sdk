@@ -52,7 +52,13 @@ from . import (
     http,
     wire,
 )
-from .aio import AsyncBrainClient, AsyncMuxConnection, AsyncPool, AsyncSubscription
+from .aio import (
+    AsyncBrainClient,
+    AsyncMuxConnection,
+    AsyncOperatorClient,
+    AsyncPool,
+    AsyncSubscription,
+)
 from .client import (
     DEFAULT_DERIVED_WRITE_TIMEOUT,
     Auth,
@@ -64,6 +70,7 @@ from .client import (
 )
 from .errors import (
     ActAsDenied,
+    AdminPermissionRequired,
     BrainError,
     BrainTimeout,
     ConnectionClosed,
@@ -80,6 +87,7 @@ from .errors import (
 )
 from .http import BrainHttpClient, BrainHttpError
 from .mux import HandshakeOutcome, MuxConnection, Subscription
+from .operator import OperatorClient, OperatorCredentials
 from .pool import Pool
 from .retry import RetryPolicy, with_retry
 from .url import BrainUrl
@@ -104,6 +112,7 @@ __all__ = [
     # so the retry helpers stay reachable only through their own module.
     "aio",
     "AsyncBrainClient",
+    "AsyncOperatorClient",
     "AsyncMuxConnection",
     "AsyncSubscription",
     "AsyncPool",
@@ -114,6 +123,8 @@ __all__ = [
     "BrainHttpClient",
     "BrainHttpError",
     "BrainClient",
+    "OperatorClient",
+    "OperatorCredentials",
     "ClientConfig",
     "ConnectionInfo",
     "DEFAULT_DERIVED_WRITE_TIMEOUT",
@@ -149,6 +160,7 @@ __all__ = [
     "VersionMismatch",
     "ServerError",
     "ActAsDenied",
+    "AdminPermissionRequired",
     "LlmCredentialMissing",
     "LlmCredentialUnavailable",
     "ShardStorageFaulted",

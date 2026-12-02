@@ -43,9 +43,12 @@ from .wire.types import (
     UnsubscribeRequest,
     UnsubscribeResponse,
     WelcomePayload,
+    _WirePayload,
     decode_payload,
     encode_payload,
 )
+
+_T = TypeVar("_T")
 
 HANDSHAKE_STREAM_ID = 0
 
@@ -236,6 +239,24 @@ class MuxConnection:
         if len(frames) != 1:
             raise ProtocolError(f"expected a single response frame, got {len(frames)}")
         return frames[0]
+
+    def request_unary(
+        self,
+        req_opcode: Opcode,
+        resp_opcode: Opcode,
+        resp_type: type[_T],
+        request: _WirePayload,
+    ) -> _T:
+        """Send a typed unary request and validate its single response opcode.
+
+        Uses the authenticated connection's framing, deadlines and error mapping.
+        """
+        frame = self.request_one(req_opcode, encode_payload(request))
+        if frame.opcode != int(resp_opcode):
+            raise ProtocolError(
+                f"expected {resp_opcode.name} ({int(resp_opcode):#06x}), got {frame.opcode:#06x}"
+            )
+        return decode_payload(resp_type, frame.payload)
 
     def subscribe(self, request: SubscribeRequest) -> Subscription:
         """Open a long-lived subscription. Allocates a stream id, registers its

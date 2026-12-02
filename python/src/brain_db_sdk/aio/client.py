@@ -34,8 +34,8 @@ from brain_db_sdk.client import (
     Auth,
     ClientConfig,
     ConnectionInfo,
-    _tls_context,
     decode_pong,
+    tls_context,
 )
 from brain_db_sdk.errors import ProtocolError
 from brain_db_sdk.wire.opcode import Opcode
@@ -159,7 +159,6 @@ from brain_db_sdk.wire.types import (
     SpaceDeleteResponse,
     SpaceListRequest,
     SpaceListResponse,
-    SpacePermissions,
     StatementCreateRequest,
     StatementCreateResponse,
     StatementGetRequest,
@@ -271,24 +270,10 @@ class AsyncBrainClient:
             auth,
             connect_timeout=config.connect_timeout,
             request_timeout=config.request_timeout,
-            ssl_context=_tls_context(config),
+            ssl_context=tls_context(config),
             server_name=config.tls_server_name or host,
         )
-        # AUTH_OK decodes ``permissions`` as a raw map; lift it to the typed
-        # form so callers get attribute access.
-        permissions = outcome.auth_ok.permissions
-        if isinstance(permissions, dict):
-            permissions = SpacePermissions.from_map(permissions)
-        connection = ConnectionInfo(
-            space_id=outcome.auth_ok.space_id,
-            server_id=outcome.welcome.server_id,
-            chosen_version=outcome.welcome.chosen_version,
-            connection_id=outcome.welcome.connection_id,
-            bound_shard_id=outcome.auth_ok.bound_shard_id,
-            permissions=permissions,
-            namespace=outcome.auth_ok.namespace,
-            server_features=outcome.welcome.server_features,
-        )
+        connection = ConnectionInfo.from_handshake(outcome)
         return cls(conn, connection, config.derived_write_timeout)
 
     @property
@@ -1264,12 +1249,7 @@ class AsyncBrainClient:
         """Send one request and decode a single typed response frame, asserting
         the response opcode. The shape every single-shot typed-graph verb shares.
         """
-        frame = await self._conn.request_one(req_opcode, encode_payload(request))
-        if frame.opcode != int(resp_opcode):
-            raise ProtocolError(
-                f"expected {resp_opcode.name} ({int(resp_opcode):#06x}), got {frame.opcode:#06x}"
-            )
-        return decode_payload(resp_type, frame.payload)
+        return await self._conn.request_unary(req_opcode, resp_opcode, resp_type, request)
 
     async def aclose(self) -> None:
         """Send BYE, then close the socket and stop the reader task.

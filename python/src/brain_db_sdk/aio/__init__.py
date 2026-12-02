@@ -63,12 +63,14 @@ from __future__ import annotations
 
 from .client import AsyncBrainClient
 from .mux import AsyncMuxConnection, AsyncSubscription
+from .operator import AsyncOperatorClient
 from .pool import AsyncPool
 from .retry import RetryPolicy, with_retry
 from .transport import read_frame, write_frame
 
 __all__ = [
     "AsyncBrainClient",
+    "AsyncOperatorClient",
     "AsyncMuxConnection",
     "AsyncPool",
     "AsyncSubscription",

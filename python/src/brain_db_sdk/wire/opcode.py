@@ -215,19 +215,12 @@ class Opcode(IntEnum):
     GRAPH_FETCH_RESP = 0x01E3
     MATERIALIZE_PROCEDURAL_REQ = 0x0164
     MATERIALIZE_PROCEDURAL_RESP = 0x01E4
-    # Entity-merge review queue — the typed-graph admin range (``0x017x``),
-    # which the shard owning the rows answers on this same connection rather
-    # than on the HTTP admin listener the substrate admin range is routed to.
-    #
-    # Numbers only, deliberately: no payload types and no client verb. None of
-    # the three requests carries ``act_as``, so under a hosted gateway holding
-    # one shared service principal they would decide proposals in the
-    # gateway's own ``(namespace, space)`` rather than the caller's. That is
-    # an engine-side gap a client cannot paper over. The numbers are here so a
-    # frame carrying one is recognised rather than read as an unknown opcode.
+    # Operator review queues. Requires can_admin on the connection principal.
     ADMIN_LIST_MERGE_PROPOSALS_REQ = 0x0170
     ADMIN_LIST_MERGE_PROPOSALS_RESP = 0x01F0
     ADMIN_APPROVE_MERGE_REQ = 0x0171
     ADMIN_APPROVE_MERGE_RESP = 0x01F1
     ADMIN_REJECT_MERGE_REQ = 0x0172
     ADMIN_REJECT_MERGE_RESP = 0x01F2
+    ADMIN_LIST_PENDING_CONTRADICTIONS_REQ = 0x0178
+    ADMIN_LIST_PENDING_CONTRADICTIONS_RESP = 0x01F8

@@ -62,11 +62,14 @@ from brain_db_sdk.wire.types import (
     UnsubscribeRequest,
     UnsubscribeResponse,
     WelcomePayload,
+    _WirePayload,
     decode_payload,
     encode_payload,
 )
 
 from .transport import read_frame, write_frame
+
+_T = TypeVar("_T")
 
 
 # Sentinel a per-stream queue receives when the connection fails, so a waiting
@@ -263,6 +266,24 @@ class AsyncMuxConnection:
         if len(frames) != 1:
             raise ProtocolError(f"expected a single response frame, got {len(frames)}")
         return frames[0]
+
+    async def request_unary(
+        self,
+        req_opcode: Opcode,
+        resp_opcode: Opcode,
+        resp_type: type[_T],
+        request: _WirePayload,
+    ) -> _T:
+        """Send a typed unary request and validate its single response opcode.
+
+        Uses the authenticated connection's framing, deadlines and error mapping.
+        """
+        frame = await self.request_one(req_opcode, encode_payload(request))
+        if frame.opcode != int(resp_opcode):
+            raise ProtocolError(
+                f"expected {resp_opcode.name} ({int(resp_opcode):#06x}), got {frame.opcode:#06x}"
+            )
+        return decode_payload(resp_type, frame.payload)
 
     async def subscribe(self, request: SubscribeRequest) -> AsyncSubscription:
         """Open a long-lived subscription. Allocates a stream id, registers its
