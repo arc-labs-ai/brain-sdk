@@ -144,13 +144,15 @@ class BrainHttpClient:
         from brain_db_sdk.url import _is_loopback  # noqa: PLC0415
 
         self._allows_provider_keys = scheme == "https" or _is_loopback(parsed_base.hostname or "")
-        # A plaintext loopback request carrying a provider key must reach the local server itself:
-        # an HTTP(S)_PROXY from the environment would otherwise relay the key off the machine.
-        self._key_opener = (
-            urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            if scheme == "http"
-            else None
-        )
+        # A request carrying a provider key never follows a redirect: a 3xx surfaces as a
+        # BrainHttpError with that status, and nothing is sent to the Location target.
+        # A plaintext loopback one also ignores HTTP(S)_PROXY from the environment, so it
+        # reaches the local server itself; an HTTPS one honours HTTPS_PROXY and NO_PROXY through a
+        # CONNECT tunnel.
+        key_handlers: list[urllib.request.BaseHandler] = [_RefuseRedirect()]
+        if scheme == "http":
+            key_handlers.append(urllib.request.ProxyHandler({}))
+        self._key_opener = urllib.request.build_opener(*key_handlers)
         self._base = base_url.rstrip("/")
         self._api_key = api_key
         self._timeout = timeout
@@ -1589,8 +1591,7 @@ class BrainHttpClient:
         req = urllib.request.Request(url, data=data, method=method, headers=headers)  # noqa: S310
 
         try:
-            opener = self._key_opener if carries_key else None
-            open_ = opener.open if opener is not None else urllib.request.urlopen
+            open_ = self._key_opener.open if carries_key else urllib.request.urlopen
             with open_(req, timeout=self._timeout) as resp:
                 text = resp.read().decode()
         except urllib.error.HTTPError as e:
@@ -1649,6 +1650,13 @@ class BrainHttpClient:
         # scheduler. Not part of the public {status, code, message} shape.
         out.retry_after = _parse_retry_after(e)
         return out
+
+
+class _RefuseRedirect(urllib.request.HTTPRedirectHandler):
+    """Leaves every 3xx unfollowed, so it is raised as an ``HTTPError`` with its own status."""
+
+    def redirect_request(self, *_args: object, **_kwargs: object) -> None:
+        return None
 
 
 def _compact(d: dict[str, Any]) -> dict[str, Any]:

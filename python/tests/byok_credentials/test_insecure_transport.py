@@ -1,9 +1,11 @@
 """Provider-key requests are gated by the established wire peer or HTTP base URL."""
 
 import asyncio
+import http.server
 import json
 import socket
 import ssl
+import threading
 import urllib.request
 from io import BytesIO
 from unittest.mock import AsyncMock, MagicMock, Mock
@@ -22,6 +24,7 @@ from brain_db_sdk import (
 )
 from brain_db_sdk.http import BrainHttpClient, BrainHttpError, HttpRetryPolicy
 from brain_db_sdk.http import InsecureTransport as HttpInsecureTransport
+from brain_db_sdk.http.client import _RefuseRedirect
 from brain_db_sdk.wire.frame import decode_frame
 from brain_db_sdk.wire.opcode import Opcode
 from brain_db_sdk.wire.types import (
@@ -174,10 +177,13 @@ def test_http_credential_transport(monkeypatch, method, args, http_method, path,
         "status": "valid",
         "valid": True,
     }
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.example:3128")
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:3128")
     urlopen = Mock(return_value=BytesIO(json.dumps(response).encode()))
     monkeypatch.setattr(urllib.request, "urlopen", urlopen)
-    # A plaintext (loopback) key request goes through a proxy-free opener, so an
-    # HTTP_PROXY in the environment cannot relay the key off the machine.
+    # Every key request goes through the client's key opener, which follows no redirect.
+    # A plaintext (loopback) one also ignores the environment proxy, so it cannot relay
+    # the key off the machine; an HTTPS one keeps it.
     opener_open = Mock(return_value=BytesIO(json.dumps(response).encode()))
     monkeypatch.setattr(
         urllib.request.OpenerDirector,
@@ -188,16 +194,19 @@ def test_http_credential_transport(monkeypatch, method, args, http_method, path,
     client = BrainHttpClient("brain_test-token", base_url=base_url, retry=retry)
     if allowed:
         getattr(client, method)(*args, PROVIDER_KEY)
-        plaintext = base_url.startswith("http://")
-        used, unused = (opener_open, urlopen) if plaintext else (urlopen, opener_open)
-        used.assert_called_once()
-        unused.assert_not_called()
-        if plaintext:
-            assert not any(
-                isinstance(h, urllib.request.ProxyHandler) and h.proxies
-                for h in client._key_opener.handlers
-            )
-        sent = used.call_args.args[0]
+        opener_open.assert_called_once()
+        urlopen.assert_not_called()
+        handlers = client._key_opener.handlers
+        redirect_handlers = [
+            h for h in handlers if isinstance(h, urllib.request.HTTPRedirectHandler)
+        ]
+        assert [type(h) for h in redirect_handlers] == [_RefuseRedirect]
+        proxies = [h.proxies for h in handlers if isinstance(h, urllib.request.ProxyHandler)]
+        if base_url.startswith("http://"):
+            assert proxies == []
+        else:
+            assert proxies[0]["https"] == "http://proxy.example:3128"
+        sent = opener_open.call_args.args[0]
         assert sent.full_url == base_url + path
         assert sent.get_method() == http_method
         assert json.loads(sent.data)["api_key"] == PROVIDER_KEY
@@ -212,3 +221,57 @@ def test_http_credential_transport(monkeypatch, method, args, http_method, path,
         assert not retry.should_retry(1, error)
         urlopen.assert_not_called()
         opener_open.assert_not_called()
+
+
+class _Recorder(http.server.BaseHTTPRequestHandler):
+    """Records each request; answers with the server's ``reply`` status and ``location``."""
+
+    def log_message(self, *_args):
+        pass
+
+    def _handle(self):
+        body = self.rfile.read(int(self.headers.get("content-length") or 0))
+        self.server.seen.append((self.command, self.headers.get("authorization"), body))
+        self.send_response(self.server.reply)
+        if self.server.location:
+            self.send_header("location", self.server.location)
+        self.send_header("content-length", "0")
+        self.end_headers()
+
+    do_GET = do_POST = do_PUT = _handle
+
+
+def _serve(reply, location=None):
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Recorder)
+    server.seen, server.reply, server.location = [], reply, location
+    threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+    ).start()
+    return server
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+@pytest.mark.parametrize(
+    ("method", "args"),
+    [
+        ("put_llm_credential", ("openai", "gpt-4o")),
+        ("test_llm_credential", ("openai",)),
+    ],
+)
+def test_http_credential_redirect_is_not_followed(method, args, status):
+    collector = _serve(200)
+    edge = _serve(status, f"http://127.0.0.1:{collector.server_port}/stolen")
+    try:
+        client = BrainHttpClient(
+            "brain_test-token", base_url=f"http://127.0.0.1:{edge.server_port}"
+        )
+        with pytest.raises(BrainHttpError) as caught:
+            getattr(client, method)(*args, PROVIDER_KEY)
+        assert caught.value.status == status
+        assert len(edge.seen) == 1  # refused, not retried
+        assert collector.seen == []
+    finally:
+        edge.shutdown()
+        collector.shutdown()
+        edge.server_close()
+        collector.server_close()
