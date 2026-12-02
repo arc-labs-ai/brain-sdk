@@ -230,6 +230,15 @@ PAYLOAD_TYPES = {
     "resp_embed_credential_get_absent": t.EmbedCredentialGetResponse,
     "req_embed_credential_delete": t.EmbedCredentialDeleteRequest,
     "resp_embed_credential_delete": t.EmbedCredentialDeleteResponse,
+    # Operator review queues.
+    "req_admin_list_merge_proposals": t.AdminListMergeProposalsRequest,
+    "resp_admin_list_merge_proposals": t.AdminListMergeProposalsResponse,
+    "req_admin_approve_merge": t.AdminApproveMergeRequest,
+    "resp_admin_approve_merge": t.AdminApproveMergeResponse,
+    "req_admin_reject_merge": t.AdminRejectMergeRequest,
+    "resp_admin_reject_merge": t.AdminRejectMergeResponse,
+    "req_admin_list_pending_contradictions": t.AdminListPendingContradictionsRequest,
+    "resp_admin_list_pending_contradictions": t.AdminListPendingContradictionsResponse,
     # Keepalive responses.
     "resp_pong": t.PongResponse,
     "resp_server_ping": t.ServerPingResponse,

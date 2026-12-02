@@ -19,49 +19,8 @@
     "(crates/brain-protocol/tests/conformance.rs), re-bless with",
     "BRAIN_CONFORMANCE_BLESS=1, re-vendor the corpus, register a handler in",
     "each SDK's conformance case table.",
-    "",
-    "WHY THESE EIGHT ARE LISTED (2026-12-03).",
-    "",
-    "Each SDK now carries payload types and operator verbs for all four of",
-    "these operations. They are reachable only from a surface that demands",
-    "operator credentials, and an ordinary client offers no method and no",
-    "conversion that reaches them.",
-    "",
-    "They are operator-only because all four require ADMIN, and ADMIN cannot",
-    "survive a delegation hop: a delegate holding it could mint itself a",
-    "credential its delegator never authorized. So a hosted gateway cannot",
-    "perform them for a tenant, and must not forward them -- a gateway acting",
-    "on its own ADMIN key decides proposals in its own (namespace, space),",
-    "never the caller's. act_as is not the remedy. A selector on these four",
-    "requests would be accepted and then denied, which tells a caller their",
-    "scope was honoured when it was not.",
-    "",
-    "They stay on this list because the wire corpus has no vector for them, so",
-    "nothing cross-checks their shape between the engine and the three SDKs.",
-    "Each SDK pins the field order against bytes written out by hand, which",
-    "catches a drift inside one binding and not a disagreement with the engine.",
-    "",
-    "Remove an entry when brain's conformance corpus gains a case for that",
-    "opcode -- not before."
+    ""
   ],
-  "uncovered": [
-    "AdminListMergeProposalsReq",
-    "AdminListMergeProposalsResp",
-    "AdminApproveMergeReq",
-    "AdminApproveMergeResp",
-    "AdminRejectMergeReq",
-    "AdminRejectMergeResp",
-    "AdminListPendingContradictionsReq",
-    "AdminListPendingContradictionsResp"
-  ],
-  "opcode_values": {
-    "AdminListMergeProposalsReq": "0x0170",
-    "AdminListMergeProposalsResp": "0x01f0",
-    "AdminApproveMergeReq": "0x0171",
-    "AdminApproveMergeResp": "0x01f1",
-    "AdminRejectMergeReq": "0x0172",
-    "AdminRejectMergeResp": "0x01f2",
-    "AdminListPendingContradictionsReq": "0x0178",
-    "AdminListPendingContradictionsResp": "0x01f8"
-  }
+  "uncovered": [],
+  "opcode_values": {}
 }

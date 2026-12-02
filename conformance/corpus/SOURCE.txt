@@ -1,6 +1,6 @@
 Corpus vendored from arc-labs-ai/brain-db
-commit: d6d319ea54fa7e9f9482890a753cf85565db6fc8
-date: 2026-11-28
+commit: 9a51d55578362243d6e4153fbf132b570b59c84f
+date: 2026-12-03
 
 Every case in this directory is byte-identical to the server corpus at
 crates/brain-protocol/tests/conformance/corpus in the commit named above,

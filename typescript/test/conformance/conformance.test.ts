@@ -22,8 +22,24 @@ import { describe, it, expect } from "vitest";
 
 import { crc32c } from "../../src/wire/frame.js";
 import {
+  decodeAdminApproveMerge,
+  decodeAdminApproveMergeResponse,
+  decodeAdminListMergeProposals,
+  decodeAdminListMergeProposalsResponse,
+  decodeAdminListPendingContradictions,
+  decodeAdminListPendingContradictionsResponse,
+  decodeAdminRejectMerge,
+  decodeAdminRejectMergeResponse,
   decodeError,
   decodeMemoryInspectResponse,
+  encodeAdminApproveMerge,
+  encodeAdminApproveMergeResponse,
+  encodeAdminListMergeProposals,
+  encodeAdminListMergeProposalsResponse,
+  encodeAdminListPendingContradictions,
+  encodeAdminListPendingContradictionsResponse,
+  encodeAdminRejectMerge,
+  encodeAdminRejectMergeResponse,
   encodeError,
   encodeMemoryInspectResponse,
 } from "../../src/wire/types.js";
@@ -36,6 +52,38 @@ codecs.resp_memory_inspect_truncated = {
 codecs.resp_error_operator_intervention = {
   decode: decodeError,
   encode: (value: never) => encodeError(value),
+};
+codecs.req_admin_list_merge_proposals = {
+  decode: decodeAdminListMergeProposals,
+  encode: (value: never) => encodeAdminListMergeProposals(value),
+};
+codecs.resp_admin_list_merge_proposals = {
+  decode: decodeAdminListMergeProposalsResponse,
+  encode: (value: never) => encodeAdminListMergeProposalsResponse(value),
+};
+codecs.req_admin_approve_merge = {
+  decode: decodeAdminApproveMerge,
+  encode: (value: never) => encodeAdminApproveMerge(value),
+};
+codecs.resp_admin_approve_merge = {
+  decode: decodeAdminApproveMergeResponse,
+  encode: (value: never) => encodeAdminApproveMergeResponse(value),
+};
+codecs.req_admin_reject_merge = {
+  decode: decodeAdminRejectMerge,
+  encode: (value: never) => encodeAdminRejectMerge(value),
+};
+codecs.resp_admin_reject_merge = {
+  decode: decodeAdminRejectMergeResponse,
+  encode: (value: never) => encodeAdminRejectMergeResponse(value),
+};
+codecs.req_admin_list_pending_contradictions = {
+  decode: decodeAdminListPendingContradictions,
+  encode: (value: never) => encodeAdminListPendingContradictions(value),
+};
+codecs.resp_admin_list_pending_contradictions = {
+  decode: decodeAdminListPendingContradictionsResponse,
+  encode: (value: never) => encodeAdminListPendingContradictionsResponse(value),
 };
 
 function toHex(b: Uint8Array): string {

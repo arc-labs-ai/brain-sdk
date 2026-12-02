@@ -405,6 +405,27 @@ fn registry() -> BTreeMap<&'static str, Checker> {
     payload!("resp_encode_vector_direct", EncodeResponse);
     payload!("resp_cancel_stream_ack", CancelStreamAck);
 
+    payload!(
+        "req_admin_list_merge_proposals",
+        AdminListMergeProposalsRequest
+    );
+    payload!(
+        "resp_admin_list_merge_proposals",
+        AdminListMergeProposalsResponse
+    );
+    payload!("req_admin_approve_merge", AdminApproveMergeRequest);
+    payload!("resp_admin_approve_merge", AdminApproveMergeResponse);
+    payload!("req_admin_reject_merge", AdminRejectMergeRequest);
+    payload!("resp_admin_reject_merge", AdminRejectMergeResponse);
+    payload!(
+        "req_admin_list_pending_contradictions",
+        AdminListPendingContradictionsRequest
+    );
+    payload!(
+        "resp_admin_list_pending_contradictions",
+        AdminListPendingContradictionsResponse
+    );
+
     // One ERROR body per category; all share `ErrorResponse`.
     payload!("resp_error_protocol", ErrorResponse);
     payload!("resp_error_authentication", ErrorResponse);
