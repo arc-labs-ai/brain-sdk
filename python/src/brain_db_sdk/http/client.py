@@ -19,6 +19,9 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Optional
 
 if TYPE_CHECKING:
+    from http.client import HTTPMessage
+    from typing import IO
+
     # Type-only. The runtime import stays inside `from_env` so this tier
     # loads without `url`, which carries the connection-string parser.
     from brain_db_sdk.url import BrainUrl
@@ -129,7 +132,7 @@ class BrainHttpClient:
         if any((ord(ch) < 0x20 and ch != "\t") or ord(ch) == 0x7F for ch in api_key):
             # The message names no part of the key, because it is a credential.
             raise BrainHttpError(0, "config", "api_key must not contain control characters")
-        # `urlopen` honours every scheme urllib supports, so a `file://` or
+        # A urllib opener honours every scheme urllib supports, so a `file://` or
         # `ftp://` base_url would turn an SDK call into a local file read.
         # base_url routinely comes from config or an environment variable, so
         # it is checked here, where it enters, rather than at each call site.
@@ -153,6 +156,11 @@ class BrainHttpClient:
         if scheme == "http":
             key_handlers.append(urllib.request.ProxyHandler({}))
         self._key_opener = urllib.request.build_opener(*key_handlers)
+        # Every other request follows redirects and honours environment proxies, but sends
+        # its Authorization header only to the origin (scheme, host, port) that was asked
+        # for: a redirect to any other origin, an https -> http downgrade included, goes
+        # without it.
+        self._opener = urllib.request.build_opener(_SameOriginAuthRedirect())
         self._base = base_url.rstrip("/")
         self._api_key = api_key
         self._timeout = timeout
@@ -1426,7 +1434,7 @@ class BrainHttpClient:
         }
         req = urllib.request.Request(url, method=method, headers=headers)  # noqa: S310
         try:
-            resp = urllib.request.urlopen(req)  # noqa: S310
+            resp = self._opener.open(req)
         except urllib.error.HTTPError as e:
             raise self._error_from(e) from None
         except urllib.error.URLError as e:
@@ -1591,7 +1599,7 @@ class BrainHttpClient:
         req = urllib.request.Request(url, data=data, method=method, headers=headers)  # noqa: S310
 
         try:
-            open_ = self._key_opener.open if carries_key else urllib.request.urlopen
+            open_ = self._key_opener.open if carries_key else self._opener.open
             with open_(req, timeout=self._timeout) as resp:
                 text = resp.read().decode()
         except urllib.error.HTTPError as e:
@@ -1657,6 +1665,44 @@ class _RefuseRedirect(urllib.request.HTTPRedirectHandler):
 
     def redirect_request(self, *_args: object, **_kwargs: object) -> None:
         return None
+
+
+class _SameOriginAuthRedirect(urllib.request.HTTPRedirectHandler):
+    """Follows an http(s) redirect as urllib does, minus ``Authorization`` once the origin
+    changes. A redirect to any other scheme is not followed: its 3xx is raised as an
+    ``HTTPError`` with its own status."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: HTTPMessage,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        if urllib.parse.urlsplit(newurl).scheme.lower() not in ("http", "https"):
+            return None
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None:
+            target = _origin(new.full_url)
+            if target is None or target != _origin(req.full_url):
+                new.remove_header("Authorization")
+        return new
+
+
+def _origin(url: str) -> tuple[str, str, int] | None:
+    """``(scheme, host, port)`` with the scheme's default port filled in; ``None`` when the
+    URL has no readable port, which is then treated as a different origin."""
+    parsed = urllib.parse.urlsplit(url)
+    scheme = parsed.scheme.lower()
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    if port is None:
+        port = {"http": 80, "https": 443}.get(scheme, 0)
+    return scheme, parsed.hostname or "", port
 
 
 def _compact(d: dict[str, Any]) -> dict[str, Any]:

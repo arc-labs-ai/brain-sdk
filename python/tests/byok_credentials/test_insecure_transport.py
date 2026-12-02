@@ -179,7 +179,7 @@ def test_http_credential_transport(monkeypatch, method, args, http_method, path,
     }
     monkeypatch.setenv("HTTP_PROXY", "http://proxy.example:3128")
     monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:3128")
-    urlopen = Mock(return_value=BytesIO(json.dumps(response).encode()))
+    urlopen = Mock(side_effect=AssertionError("the SDK must not use the global urlopen"))
     monkeypatch.setattr(urllib.request, "urlopen", urlopen)
     # Every key request goes through the client's key opener, which follows no redirect.
     # A plaintext (loopback) one also ignores the environment proxy, so it cannot relay
@@ -188,7 +188,7 @@ def test_http_credential_transport(monkeypatch, method, args, http_method, path,
     monkeypatch.setattr(
         urllib.request.OpenerDirector,
         "open",
-        lambda _self, req, timeout=None: opener_open(req, timeout=timeout),
+        lambda self, req, timeout=None: opener_open(self, req, timeout=timeout),
     )
     retry = HttpRetryPolicy()
     client = BrainHttpClient("brain_test-token", base_url=base_url, retry=retry)
@@ -196,6 +196,7 @@ def test_http_credential_transport(monkeypatch, method, args, http_method, path,
         getattr(client, method)(*args, PROVIDER_KEY)
         opener_open.assert_called_once()
         urlopen.assert_not_called()
+        assert opener_open.call_args.args[0] is client._key_opener
         handlers = client._key_opener.handlers
         redirect_handlers = [
             h for h in handlers if isinstance(h, urllib.request.HTTPRedirectHandler)
@@ -206,7 +207,7 @@ def test_http_credential_transport(monkeypatch, method, args, http_method, path,
             assert proxies == []
         else:
             assert proxies[0]["https"] == "http://proxy.example:3128"
-        sent = opener_open.call_args.args[0]
+        sent = opener_open.call_args.args[1]
         assert sent.full_url == base_url + path
         assert sent.get_method() == http_method
         assert json.loads(sent.data)["api_key"] == PROVIDER_KEY

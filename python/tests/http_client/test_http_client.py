@@ -15,8 +15,13 @@ from __future__ import annotations
 
 import contextlib
 import json
+import socket
 import threading
+import urllib.request
+from collections.abc import Iterator
+from http.client import HTTPMessage
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from io import BytesIO
 
 import pytest
 
@@ -28,6 +33,7 @@ from brain_db_sdk.http import (
     StatementObject,
     StatementValue,
 )
+from brain_db_sdk.http.client import _SameOriginAuthRedirect
 from brain_db_sdk.http.retry import HttpRetryPolicy
 
 API_KEY = "brain_test-key"
@@ -126,28 +132,53 @@ def _serve(rec: _Recorder):
     return Handler
 
 
-@pytest.fixture
-def edge():
-    """An in-process stand-in for `brain-edge`. Yields (client, recorder)."""
-    rec = _Recorder()
+@pytest.fixture(autouse=True)
+def _no_global_urlopen(monkeypatch) -> None:
+    """Every request goes through the client's own openers, never the process-wide one."""
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("the SDK must not use urllib.request.urlopen")
+
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+
+
+@contextlib.contextmanager
+def _listening(rec: _Recorder) -> Iterator[str]:
+    """Serves ``rec`` on a loopback port; yields its base URL."""
     server = HTTPServer(("127.0.0.1", 0), _serve(rec))
     # poll_interval defaults to 0.5s, which is how long shutdown() blocks --
     # 7s of pure waiting across this suite.
     thread = threading.Thread(target=lambda: server.serve_forever(poll_interval=0.01), daemon=True)
     thread.start()
     host, port = server.server_address
-    client = BrainHttpClient(
-        API_KEY,
-        f"http://{host}:{port}",
-        # No sleeping in tests: the schedule is asserted separately from the
-        # decision to retry.
-        retry=HttpRetryPolicy(max_attempts=3, base_delay=0.0, max_delay=0.0),
-    )
     try:
-        yield client, rec
+        yield f"http://{host}:{port}"
     finally:
         server.shutdown()
         server.server_close()
+
+
+@pytest.fixture
+def edge():
+    """An in-process stand-in for `brain-edge`. Yields (client, recorder)."""
+    rec = _Recorder()
+    with _listening(rec) as base:
+        client = BrainHttpClient(
+            API_KEY,
+            base,
+            # No sleeping in tests: the schedule is asserted separately from the
+            # decision to retry.
+            retry=HttpRetryPolicy(max_attempts=3, base_delay=0.0, max_delay=0.0),
+        )
+        yield client, rec
+
+
+@pytest.fixture
+def collector():
+    """A second origin a redirect can point at. Yields (base_url, recorder)."""
+    rec = _Recorder()
+    with _listening(rec) as base:
+        yield base, rec
 
 
 # --- routing and auth ------------------------------------------------------
@@ -1328,3 +1359,114 @@ def test_an_omitted_entity_key_is_an_error_not_an_erased_name(missing: str) -> N
 def test_an_omitted_stage_node_name_is_an_error_not_an_erased_name() -> None:
     with pytest.raises(KeyError, match="name"):
         StageGraphNode.from_dict({"id": "11", "kind": "entity", "type_qname": "brain:Person"})
+
+
+# --- redirects -------------------------------------------------------------
+
+_CREDENTIAL = {
+    "provider": "openai",
+    "model": "gpt-4o",
+    "base_url": "https://api.openai.com/v1",
+    "fingerprint": "abcd",
+    "created_at_unix_secs": 1,
+}
+
+
+@pytest.mark.parametrize("status", [302, 307])
+@pytest.mark.parametrize(
+    ("call", "method"),
+    [
+        pytest.param(lambda c: c.get_llm_credential(), "GET", id="get_llm_credential"),
+        pytest.param(lambda c: c.whoami(), "GET", id="whoami"),
+        pytest.param(lambda c: c.subscribe().close(), "GET", id="subscribe"),
+        pytest.param(lambda c: c.encode("the sky is teal"), "POST", id="encode"),
+        pytest.param(lambda c: c.delete_llm_credential(), "DELETE", id="delete_llm_credential"),
+    ],
+)
+def test_a_cross_origin_redirect_never_carries_the_api_key(
+    edge, collector, call, method, status
+) -> None:
+    client, rec = edge
+    elsewhere, seen = collector
+    rec.responses = [(status, {}, {"location": f"{elsewhere}/stolen"})]
+    seen.responses = [(404, {}, {})]
+
+    with pytest.raises(BrainHttpError):
+        call(client)
+
+    assert len(rec.requests) == 1
+    assert rec.requests[0]["auth"] == f"Bearer {API_KEY}"
+    # urllib follows a 3xx on GET, and a 302 on POST as a GET; anything else
+    # surfaces the 3xx itself.
+    followed = method == "GET" or (method == "POST" and status == 302)
+    assert len(seen.requests) == (1 if followed else 0)
+    assert all(r["auth"] is None for r in seen.requests)
+
+
+@pytest.mark.parametrize("status", [302, 307])
+def test_a_same_origin_redirect_keeps_the_api_key(edge, status) -> None:
+    client, rec = edge
+    rec.responses = [
+        (status, {}, {"location": "/v1/llm-credential?moved=1"}),
+        (200, _CREDENTIAL, {}),
+    ]
+
+    out = client.get_llm_credential()
+
+    assert out.fingerprint == "abcd"
+    assert [r["path"] for r in rec.requests] == ["/v1/llm-credential", "/v1/llm-credential?moved=1"]
+    assert [r["auth"] for r in rec.requests] == [f"Bearer {API_KEY}"] * 2
+
+
+@pytest.mark.parametrize(
+    ("origin", "target", "kept"),
+    [
+        ("https://edge.example/a", "https://edge.example/b", True),
+        ("https://edge.example/a", "https://EDGE.example:443/b", True),
+        ("http://edge.example/a", "http://edge.example:80/b", True),
+        ("https://edge.example/a", "http://edge.example/b", False),
+        ("https://edge.example/a", "https://edge.example:8443/b", False),
+        ("https://edge.example/a", "https://attacker.example/b", False),
+        ("http://127.0.0.1:8080/a", "http://localhost:8080/b", False),
+    ],
+)
+def test_authorization_survives_a_redirect_only_within_one_origin(origin, target, kept) -> None:
+    req = urllib.request.Request(origin, headers={"authorization": f"Bearer {API_KEY}"})  # noqa: S310
+    new = _SameOriginAuthRedirect().redirect_request(
+        req, BytesIO(), 302, "Found", HTTPMessage(), target
+    )
+    assert new is not None
+    assert new.full_url == target
+    assert new.get_header("Authorization") == (f"Bearer {API_KEY}" if kept else None)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(lambda c: c.whoami(), id="whoami"),
+        pytest.param(lambda c: c.subscribe().close(), id="subscribe"),
+    ],
+)
+def test_a_redirect_off_http_is_refused_with_its_status(edge, call) -> None:
+    client, rec = edge
+    # A listener that never answers: a followed ftp:// redirect would wait on it forever.
+    silent = socket.create_server(("127.0.0.1", 0))
+    rec.responses = [(302, {}, {"location": f"ftp://127.0.0.1:{silent.getsockname()[1]}/x"})]
+    outcome: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            call(client)
+        except BaseException as e:  # noqa: BLE001 - handed to the asserting thread
+            outcome.append(e)
+
+    worker = threading.Thread(target=run, daemon=True)
+    try:
+        worker.start()
+        worker.join(timeout=5)
+        assert not worker.is_alive(), "the ftp:// redirect was followed"
+    finally:
+        silent.close()
+    assert len(outcome) == 1
+    assert isinstance(outcome[0], BrainHttpError)
+    assert outcome[0].status == 302
