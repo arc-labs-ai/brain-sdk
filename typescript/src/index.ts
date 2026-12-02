@@ -22,6 +22,8 @@ export * from "./wire/types.js";
 // Client + transport layers.
 export {
   BrainClient,
+  OperatorClient,
+  OperatorCredentials,
   newId,
   deriveSpaceId,
   DEFAULT_DERIVED_WRITE_TIMEOUT_MS,
@@ -49,6 +51,7 @@ export {
   TransportError,
   ProtocolError,
   ServerError,
+  AdminPermissionRequired,
   VersionMismatch,
   isRetryable,
   isActAsDenied,

@@ -10214,3 +10214,240 @@ export function decodeEntityTypeListResponse(bytes: Uint8Array): EntityTypeListR
     total: asNum(field(m, "total")),
   };
 }
+
+// Operator review queues. All calls require `can_admin`.
+
+export interface AdminListMergeProposalsRequest {
+  limit: number;
+}
+
+export function encodeAdminListMergeProposals(p: AdminListMergeProposalsRequest): Uint8Array {
+  return toCbor(new Map<string, unknown>([["limit", p.limit]]));
+}
+
+export function decodeAdminListMergeProposals(bytes: Uint8Array): AdminListMergeProposalsRequest {
+  const m = asMap(fromCbor(bytes));
+  return {
+    limit: asNum(field(m, "limit")),
+  };
+}
+
+/** A pending candidate pair; source and candidate do not determine the merge survivor. */
+export interface MergeProposalView {
+  proposalId: WireUuid;
+  sourceEntity: WireUuid;
+  candidateEntity: WireUuid;
+  confidence: number;
+  tierThatProposed: number;
+  /** The proposal status byte; the listing returns Pending rows only. */
+  status: number;
+  proposedAtUnixNanos: bigint;
+  /** Zero with `lastRecheckUnixNanos` until the first resolver recheck. */
+  lastRecheckConfidence: number;
+  lastRecheckUnixNanos: bigint;
+  /** Zero while pending. */
+  resolvedAtUnixNanos: bigint;
+}
+function mergeProposalViewToMap(p: MergeProposalView): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["proposal_id", p.proposalId],
+    ["source_entity", p.sourceEntity],
+    ["candidate_entity", p.candidateEntity],
+    ["confidence", f32(p.confidence)],
+    ["tier_that_proposed", p.tierThatProposed],
+    ["status", p.status],
+    ["proposed_at_unix_nanos", p.proposedAtUnixNanos],
+    ["last_recheck_confidence", f32(p.lastRecheckConfidence)],
+    ["last_recheck_unix_nanos", p.lastRecheckUnixNanos],
+    ["resolved_at_unix_nanos", p.resolvedAtUnixNanos],
+  ]);
+}
+function mergeProposalViewFromValue(value: unknown): MergeProposalView {
+  const m = asMap(value);
+  return {
+    proposalId: asBytes(field(m, "proposal_id")),
+    sourceEntity: asBytes(field(m, "source_entity")),
+    candidateEntity: asBytes(field(m, "candidate_entity")),
+    confidence: asNum(field(m, "confidence")),
+    tierThatProposed: asNum(field(m, "tier_that_proposed")),
+    status: asNum(field(m, "status")),
+    proposedAtUnixNanos: asBig(field(m, "proposed_at_unix_nanos")),
+    lastRecheckConfidence: asNum(field(m, "last_recheck_confidence")),
+    lastRecheckUnixNanos: asBig(field(m, "last_recheck_unix_nanos")),
+    resolvedAtUnixNanos: asBig(field(m, "resolved_at_unix_nanos")),
+  };
+}
+
+export interface AdminListMergeProposalsResponse {
+  proposals: MergeProposalView[];
+}
+
+export function encodeAdminListMergeProposalsResponse(
+  p: AdminListMergeProposalsResponse,
+): Uint8Array {
+  return toCbor(new Map<string, unknown>([["proposals", p.proposals.map(mergeProposalViewToMap)]]));
+}
+
+export function decodeAdminListMergeProposalsResponse(
+  bytes: Uint8Array,
+): AdminListMergeProposalsResponse {
+  const m = asMap(fromCbor(bytes));
+  return {
+    proposals: asArray(field(m, "proposals")).map(mergeProposalViewFromValue),
+  };
+}
+
+export interface AdminApproveMergeRequest {
+  proposalId: WireUuid;
+  requestId: WireUuid;
+}
+
+export function encodeAdminApproveMerge(p: AdminApproveMergeRequest): Uint8Array {
+  return toCbor(
+    new Map<string, unknown>([
+      ["proposal_id", p.proposalId],
+      ["request_id", p.requestId],
+    ]),
+  );
+}
+
+export function decodeAdminApproveMerge(bytes: Uint8Array): AdminApproveMergeRequest {
+  const m = asMap(fromCbor(bytes));
+  return {
+    proposalId: asBytes(field(m, "proposal_id")),
+    requestId: asBytes(field(m, "request_id")),
+  };
+}
+
+export interface AdminApproveMergeResponse {
+  proposalId: WireUuid;
+  auditId: WireUuid;
+}
+
+export function encodeAdminApproveMergeResponse(p: AdminApproveMergeResponse): Uint8Array {
+  return toCbor(
+    new Map<string, unknown>([
+      ["proposal_id", p.proposalId],
+      ["audit_id", p.auditId],
+    ]),
+  );
+}
+
+export function decodeAdminApproveMergeResponse(bytes: Uint8Array): AdminApproveMergeResponse {
+  const m = asMap(fromCbor(bytes));
+  return {
+    proposalId: asBytes(field(m, "proposal_id")),
+    auditId: asBytes(field(m, "audit_id")),
+  };
+}
+
+export interface AdminRejectMergeRequest {
+  proposalId: WireUuid;
+  requestId: WireUuid;
+}
+
+export function encodeAdminRejectMerge(p: AdminRejectMergeRequest): Uint8Array {
+  return toCbor(
+    new Map<string, unknown>([
+      ["proposal_id", p.proposalId],
+      ["request_id", p.requestId],
+    ]),
+  );
+}
+
+export function decodeAdminRejectMerge(bytes: Uint8Array): AdminRejectMergeRequest {
+  const m = asMap(fromCbor(bytes));
+  return {
+    proposalId: asBytes(field(m, "proposal_id")),
+    requestId: asBytes(field(m, "request_id")),
+  };
+}
+
+export interface AdminRejectMergeResponse {
+  proposalId: WireUuid;
+}
+
+export function encodeAdminRejectMergeResponse(p: AdminRejectMergeResponse): Uint8Array {
+  return toCbor(new Map<string, unknown>([["proposal_id", p.proposalId]]));
+}
+
+export function decodeAdminRejectMergeResponse(bytes: Uint8Array): AdminRejectMergeResponse {
+  const m = asMap(fromCbor(bytes));
+  return {
+    proposalId: asBytes(field(m, "proposal_id")),
+  };
+}
+
+export interface AdminListPendingContradictionsRequest {
+  limit: number;
+}
+
+export function encodeAdminListPendingContradictions(
+  p: AdminListPendingContradictionsRequest,
+): Uint8Array {
+  return toCbor(new Map<string, unknown>([["limit", p.limit]]));
+}
+
+export function decodeAdminListPendingContradictions(
+  bytes: Uint8Array,
+): AdminListPendingContradictionsRequest {
+  const m = asMap(fromCbor(bytes));
+  return {
+    limit: asNum(field(m, "limit")),
+  };
+}
+
+/** Current Facts with distinct objects for one subject and predicate. */
+export interface ContradictionAuditView {
+  auditId: WireUuid;
+  subjectId: WireUuid;
+  predicateId: number;
+  contradictingStatementIds: WireUuid[];
+  detectedAtUnixNanos: bigint;
+  /** Zero means Pending; this listing returns only Pending rows. */
+  outcome: number;
+}
+function contradictionAuditViewToMap(p: ContradictionAuditView): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["audit_id", p.auditId],
+    ["subject_id", p.subjectId],
+    ["predicate_id", p.predicateId],
+    ["contradicting_statement_ids", p.contradictingStatementIds],
+    ["detected_at_unix_nanos", p.detectedAtUnixNanos],
+    ["outcome", p.outcome],
+  ]);
+}
+function contradictionAuditViewFromValue(value: unknown): ContradictionAuditView {
+  const m = asMap(value);
+  return {
+    auditId: asBytes(field(m, "audit_id")),
+    subjectId: asBytes(field(m, "subject_id")),
+    predicateId: asNum(field(m, "predicate_id")),
+    contradictingStatementIds: asArray(field(m, "contradicting_statement_ids")).map(asBytes),
+    detectedAtUnixNanos: asBig(field(m, "detected_at_unix_nanos")),
+    outcome: asNum(field(m, "outcome")),
+  };
+}
+
+export interface AdminListPendingContradictionsResponse {
+  contradictions: ContradictionAuditView[];
+}
+
+export function encodeAdminListPendingContradictionsResponse(
+  p: AdminListPendingContradictionsResponse,
+): Uint8Array {
+  return toCbor(
+    new Map<string, unknown>([
+      ["contradictions", p.contradictions.map(contradictionAuditViewToMap)],
+    ]),
+  );
+}
+
+export function decodeAdminListPendingContradictionsResponse(
+  bytes: Uint8Array,
+): AdminListPendingContradictionsResponse {
+  const m = asMap(fromCbor(bytes));
+  return {
+    contradictions: asArray(field(m, "contradictions")).map(contradictionAuditViewFromValue),
+  };
+}

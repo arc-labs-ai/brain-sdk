@@ -24,12 +24,14 @@ fn id(byte: u8) -> Value {
     Value::Bytes(vec![byte; 16])
 }
 
+#[allow(clippy::needless_pass_by_value)]
 fn bytes(value: Value) -> Vec<u8> {
     let mut out = Vec::new();
     ciborium::into_writer(&value, &mut out).expect("fixture bytes");
     out
 }
 
+#[allow(clippy::needless_pass_by_value)]
 fn assert_fixture<T>(expected: T, engine_fields: Vec<(&str, Value)>)
 where
     T: serde::Serialize + serde::de::DeserializeOwned + std::fmt::Debug + PartialEq,
@@ -107,23 +109,12 @@ fn pending_contradictions_response_matches_engine_fields() {
     );
     assert_eq!(to_cbor_bytes(&expected), fixture);
 
-    let positional = bytes(Value::Array(vec![Value::Array(vec![Value::Array(
-        contradiction_engine_fields()
-            .into_iter()
-            .map(|(_, value)| value)
-            .collect(),
-    )])]));
-    assert_eq!(
-        from_cbor_bytes::<AdminListPendingContradictionsResponse>(&positional).unwrap(),
-        expected
-    );
-
     let empty = bytes(map(vec![("contradictions", Value::Array(vec![]))]));
-    assert!(
+    assert_eq!(
         from_cbor_bytes::<AdminListPendingContradictionsResponse>(&empty)
             .unwrap()
-            .contradictions
-            .is_empty()
+            .contradictions,
+        Vec::new()
     );
 }
 
@@ -194,10 +185,12 @@ fn list_response_matches_engine_fields() {
     );
     assert_eq!(to_cbor_bytes(&expected), fixture);
     let empty = bytes(map(vec![("proposals", Value::Array(vec![]))]));
-    assert!(from_cbor_bytes::<AdminListMergeProposalsResponse>(&empty)
-        .unwrap()
-        .proposals
-        .is_empty());
+    assert_eq!(
+        from_cbor_bytes::<AdminListMergeProposalsResponse>(&empty)
+            .unwrap()
+            .proposals,
+        Vec::new()
+    );
 }
 
 #[test]

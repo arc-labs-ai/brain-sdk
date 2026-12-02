@@ -11,6 +11,8 @@
  */
 
 import { createHash, randomBytes } from "node:crypto";
+import { inspect } from "node:util";
+import * as admin from "./wire/types.js";
 
 import { InsecureTransport, ProtocolError } from "./errors.js";
 import { MuxConnection, type Subscription } from "./mux.js";
@@ -468,6 +470,36 @@ export interface ConnectionInfo {
   serverFeatures: ServerFeatures;
 }
 
+async function connectWire(host: string, port: number, config: ClientConfig) {
+  const cfg = withDefaults(config);
+  const hello: HelloPayload = {
+    clientId: cfg.clientId,
+    supportedVersions: cfg.supportedVersions,
+    capabilities: cfg.capabilities,
+    clientConnectionToken: null,
+  };
+  const { method, credentials } = authToWire(cfg.auth);
+  const auth: AuthPayload = { method, credentials };
+
+  const { conn, outcome } = await MuxConnection.connect(host, port, hello, auth, {
+    connectTimeoutMs: cfg.connectTimeoutMs,
+    requestTimeoutMs: cfg.requestTimeoutMs,
+    tls: cfg.tls,
+  });
+  const { welcome, authOk } = outcome;
+  const connection: ConnectionInfo = {
+    spaceId: authOk.spaceId,
+    serverId: welcome.serverId,
+    chosenVersion: welcome.chosenVersion,
+    connectionId: welcome.connectionId,
+    boundShardId: authOk.boundShardId,
+    permissions: authOk.permissions,
+    namespace: authOk.namespace,
+    serverFeatures: welcome.serverFeatures,
+  };
+  return { conn, connection, derivedWriteTimeoutMs: cfg.derivedWriteTimeoutMs };
+}
+
 /**
  * A connected, handshaken Brain client over a multiplexed connection. Verb
  * calls are concurrency-safe: many can be in flight at once over the one
@@ -488,33 +520,8 @@ export class BrainClient {
    * connection's identity (agent, namespace, permissions) from it.
    */
   static async connect(host: string, port: number, config: ClientConfig): Promise<BrainClient> {
-    const cfg = withDefaults(config);
-    const hello: HelloPayload = {
-      clientId: cfg.clientId,
-      supportedVersions: cfg.supportedVersions,
-      capabilities: cfg.capabilities,
-      clientConnectionToken: null,
-    };
-    const { method, credentials } = authToWire(cfg.auth);
-    const auth: AuthPayload = { method, credentials };
-
-    const { conn, outcome } = await MuxConnection.connect(host, port, hello, auth, {
-      connectTimeoutMs: cfg.connectTimeoutMs,
-      requestTimeoutMs: cfg.requestTimeoutMs,
-      tls: cfg.tls,
-    });
-    const { welcome, authOk } = outcome;
-    const connection: ConnectionInfo = {
-      spaceId: authOk.spaceId,
-      serverId: welcome.serverId,
-      chosenVersion: welcome.chosenVersion,
-      connectionId: welcome.connectionId,
-      boundShardId: authOk.boundShardId,
-      permissions: authOk.permissions,
-      namespace: authOk.namespace,
-      serverFeatures: welcome.serverFeatures,
-    };
-    return new BrainClient(conn, connection, cfg.derivedWriteTimeoutMs);
+    const { conn, connection, derivedWriteTimeoutMs } = await connectWire(host, port, config);
+    return new BrainClient(conn, connection, derivedWriteTimeoutMs);
   }
 
   /** The resolved space id this connection acts as, as the server assigned it. */
@@ -1603,6 +1610,138 @@ export class BrainClient {
       await this.conn.sendBye();
     } finally {
       this.conn.close();
+    }
+  }
+}
+
+const operatorTokens = new WeakMap<OperatorCredentials, Uint8Array>();
+
+/** An explicit bearer credential with `can_admin`, validated by the server. */
+export class OperatorCredentials {
+  readonly #token: Uint8Array;
+
+  private constructor(token: Uint8Array) {
+    this.#token = token.slice();
+    operatorTokens.set(this, this.#token);
+  }
+
+  static token(token: Uint8Array): OperatorCredentials {
+    return new OperatorCredentials(token);
+  }
+
+  toString(): string {
+    return "OperatorCredentials([redacted])";
+  }
+
+  toJSON(): string {
+    return this.toString();
+  }
+
+  [inspect.custom](): string {
+    return this.toString();
+  }
+}
+
+/**
+ * A separate connection for operator review calls requiring `can_admin`.
+ * Calls use the operator credential's bound scope. Permission refusals raise
+ * `AdminPermissionRequired`.
+ */
+export class OperatorClient {
+  readonly #conn: MuxConnection;
+
+  private constructor(
+    conn: MuxConnection,
+    public readonly connection: ConnectionInfo,
+  ) {
+    this.#conn = conn;
+  }
+
+  /** Open a new connection authenticated with the supplied operator token. */
+  static async connect(
+    host: string,
+    port: number,
+    credentials: OperatorCredentials,
+    config: Omit<ClientConfig, "auth"> = {},
+  ): Promise<OperatorClient> {
+    const token = operatorTokens.get(credentials);
+    if (token === undefined) throw new TypeError("operator credentials required");
+    const { conn, connection } = await connectWire(host, port, {
+      ...config,
+      auth: { kind: "token", token: token.slice() },
+    });
+    return new OperatorClient(conn, connection);
+  }
+
+  /** List pending merge proposals. Zero limit requests the server default. Requires `can_admin`. */
+  async listMergeProposals(
+    request: admin.AdminListMergeProposalsRequest,
+  ): Promise<admin.AdminListMergeProposalsResponse> {
+    const frame = await this.#conn.requestOne(
+      Opcode.AdminListMergeProposalsReq,
+      admin.encodeAdminListMergeProposals(request),
+    );
+    if (frame.opcode !== Opcode.AdminListMergeProposalsResp) {
+      throw new ProtocolError(
+        `expected AdminListMergeProposalsResp, got 0x${frame.opcode.toString(16)}`,
+      );
+    }
+    return admin.decodeAdminListMergeProposalsResponse(frame.payload);
+  }
+
+  /** Approve a pending proposal and merge its entities. Requires `can_admin`.
+   * Unknown, out-of-scope, or terminal proposals are refused. Reuse `requestId` on retry. */
+  async approveMerge(
+    request: admin.AdminApproveMergeRequest,
+  ): Promise<admin.AdminApproveMergeResponse> {
+    const frame = await this.#conn.requestOne(
+      Opcode.AdminApproveMergeReq,
+      admin.encodeAdminApproveMerge(request),
+    );
+    if (frame.opcode !== Opcode.AdminApproveMergeResp) {
+      throw new ProtocolError(`expected AdminApproveMergeResp, got 0x${frame.opcode.toString(16)}`);
+    }
+    return admin.decodeAdminApproveMergeResponse(frame.payload);
+  }
+
+  /** Reject a pending proposal, leaving its entities untouched. Requires `can_admin`.
+   * Unknown, out-of-scope, or terminal proposals are refused. Reuse `requestId` on retry. */
+  async rejectMerge(
+    request: admin.AdminRejectMergeRequest,
+  ): Promise<admin.AdminRejectMergeResponse> {
+    const frame = await this.#conn.requestOne(
+      Opcode.AdminRejectMergeReq,
+      admin.encodeAdminRejectMerge(request),
+    );
+    if (frame.opcode !== Opcode.AdminRejectMergeResp) {
+      throw new ProtocolError(`expected AdminRejectMergeResp, got 0x${frame.opcode.toString(16)}`);
+    }
+    return admin.decodeAdminRejectMergeResponse(frame.payload);
+  }
+
+  /** List open Fact-vs-Fact contradictions. Requires `can_admin`.
+   * Zero limit requests the server default. */
+  async listPendingContradictions(
+    request: admin.AdminListPendingContradictionsRequest,
+  ): Promise<admin.AdminListPendingContradictionsResponse> {
+    const frame = await this.#conn.requestOne(
+      Opcode.AdminListPendingContradictionsReq,
+      admin.encodeAdminListPendingContradictions(request),
+    );
+    if (frame.opcode !== Opcode.AdminListPendingContradictionsResp) {
+      throw new ProtocolError(
+        `expected AdminListPendingContradictionsResp, got 0x${frame.opcode.toString(16)}`,
+      );
+    }
+    return admin.decodeAdminListPendingContradictionsResponse(frame.payload);
+  }
+
+  /** Send BYE and close the operator connection. */
+  async close(): Promise<void> {
+    try {
+      await this.#conn.sendBye();
+    } finally {
+      this.#conn.close();
     }
   }
 }

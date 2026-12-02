@@ -118,6 +118,24 @@ export class ServerError extends BrainError {
   }
 }
 
+/** The credential lacks the `can_admin` permission required by the call. */
+export class AdminPermissionRequired extends ServerError {
+  readonly permission = "can_admin";
+
+  constructor(response: ErrorResponse) {
+    super(response);
+    this.name = "AdminPermissionRequired";
+    this.message = `admin permission required: credential lacks can_admin: ${response.message}`;
+  }
+}
+
+/** Preserve the server payload and classify admin permission refusals. */
+export function serverError(response: ErrorResponse): ServerError {
+  return response.code === Number(WireErrorCode.AdminPermissionRequired)
+    ? new AdminPermissionRequired(response)
+    : new ServerError(response);
+}
+
 /**
  * Whether retrying the operation could plausibly succeed. A transient
  * transport drop or timeout, or a resource-exhaustion / unavailable server
@@ -125,6 +143,7 @@ export class ServerError extends BrainError {
  * category signal the `withRetry` combinator consults.
  */
 export function isRetryable(err: unknown): boolean {
+  if (err instanceof AdminPermissionRequired) return false;
   if (
     err instanceof ConnectionClosed ||
     err instanceof BrainTimeout ||

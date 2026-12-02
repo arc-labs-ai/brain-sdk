@@ -20,28 +20,29 @@
     "BRAIN_CONFORMANCE_BLESS=1, re-vendor the corpus, register a handler in",
     "each SDK's conformance case table.",
     "",
-    "WHY THESE SIX ARE LISTED (2026-11-28).",
+    "WHY THESE EIGHT ARE LISTED (2026-12-03).",
     "",
-    "The SDKs declare these opcode numbers and nothing else: no payload types,",
-    "no client verbs. A frame carrying one is recognised rather than read as an",
-    "unknown opcode, and that is the whole of the surface.",
+    "Each SDK now carries payload types and operator verbs for all four of",
+    "these operations. They are reachable only from a surface that demands",
+    "operator credentials, and an ordinary client offers no method and no",
+    "conversion that reaches them.",
     "",
-    "They are not exposed because none of the three requests carries act_as. A",
-    "hosted gateway holds one shared service principal for every tenant, so a",
-    "request with no act_as decides merge proposals in the gateway's own",
-    "(namespace, space) rather than the caller's. That is an engine-side gap a",
-    "client cannot paper over.",
+    "They are operator-only because all four require ADMIN, and ADMIN cannot",
+    "survive a delegation hop: a delegate holding it could mint itself a",
+    "credential its delegator never authorized. So a hosted gateway cannot",
+    "perform them for a tenant, and must not forward them -- a gateway acting",
+    "on its own ADMIN key decides proposals in its own (namespace, space),",
+    "never the caller's. act_as is not the remedy. A selector on these four",
+    "requests would be accepted and then denied, which tells a caller their",
+    "scope was honoured when it was not.",
     "",
-    "A vector would be worse than this entry, not better. Each SDK round-trips",
-    "a case through its own payload type; with no type there is nothing to",
-    "register, and test_all_cases_present would fail until every SDK invented",
-    "types for a verb it declined to expose. Types built only to satisfy the",
-    "corpus are the self-consistent oracle this file exists to refuse. The",
-    "coverage gate matches on opcode value alone, so a vector would also turn",
-    "it green on opcodes no SDK can decode.",
+    "They stay on this list because the wire corpus has no vector for them, so",
+    "nothing cross-checks their shape between the engine and the three SDKs.",
+    "Each SDK pins the field order against bytes written out by hand, which",
+    "catches a drift inside one binding and not a disagreement with the engine.",
     "",
-    "Remove these when the engine adds act_as to the three requests and the",
-    "SDKs gain real payload types -- not before."
+    "Remove an entry when brain's conformance corpus gains a case for that",
+    "opcode -- not before."
   ],
   "uncovered": [
     "AdminListMergeProposalsReq",
@@ -49,7 +50,9 @@
     "AdminApproveMergeReq",
     "AdminApproveMergeResp",
     "AdminRejectMergeReq",
-    "AdminRejectMergeResp"
+    "AdminRejectMergeResp",
+    "AdminListPendingContradictionsReq",
+    "AdminListPendingContradictionsResp"
   ],
   "opcode_values": {
     "AdminListMergeProposalsReq": "0x0170",
@@ -57,6 +60,8 @@
     "AdminApproveMergeReq": "0x0171",
     "AdminApproveMergeResp": "0x01f1",
     "AdminRejectMergeReq": "0x0172",
-    "AdminRejectMergeResp": "0x01f2"
+    "AdminRejectMergeResp": "0x01f2",
+    "AdminListPendingContradictionsReq": "0x0178",
+    "AdminListPendingContradictionsResp": "0x01f8"
   }
 }

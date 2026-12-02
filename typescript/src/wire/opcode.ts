@@ -200,21 +200,15 @@ export const Opcode = {
   MaterializeProceduralReq: 0x0164,
   MaterializeProceduralResp: 0x01e4,
 
-  // The entity merge-review queue, on the admin plane.
-  //
-  // Numbers only, deliberately: no payload types and no client verb, matching
-  // `rust/src/wire/opcode.rs`. None of the three requests carries `act_as`, so
-  // under a hosted gateway holding one shared service principal they would
-  // decide proposals in the gateway's own `(namespace, space)` rather than the
-  // caller's. That is an engine-side gap a client cannot paper over. The
-  // numbers are here so a frame carrying one is recognised rather than read as
-  // an unknown opcode.
+  // Operator review queues. Requires `can_admin`.
   AdminListMergeProposalsReq: 0x0170,
   AdminListMergeProposalsResp: 0x01f0,
   AdminApproveMergeReq: 0x0171,
   AdminApproveMergeResp: 0x01f1,
   AdminRejectMergeReq: 0x0172,
   AdminRejectMergeResp: 0x01f2,
+  AdminListPendingContradictionsReq: 0x0178,
+  AdminListPendingContradictionsResp: 0x01f8,
 } as const;
 
 export type Opcode = (typeof Opcode)[keyof typeof Opcode];

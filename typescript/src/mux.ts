@@ -21,7 +21,7 @@ import {
   BrainTimeout,
   ConnectionClosed,
   ProtocolError,
-  ServerError,
+  serverError,
   TransportError,
   VersionMismatch,
 } from "./errors.js";
@@ -236,7 +236,7 @@ export class MuxConnection {
       for (;;) {
         const frame = await this.nextFrame(sink, timeoutMs);
         if (frame.opcode === Opcode.Error) {
-          throw new ServerError(decodeError(frame.payload));
+          throw serverError(decodeError(frame.payload));
         }
         frames.push(frame);
         if ((frame.flags & FLAG_EOS) !== 0) return frames;
@@ -270,7 +270,7 @@ export class MuxConnection {
       for (;;) {
         const frame = await this.nextFrame(sink);
         if (frame.opcode === Opcode.Error) {
-          throw new ServerError(decodeError(frame.payload));
+          throw serverError(decodeError(frame.payload));
         }
         frames.push(frame);
         if ((frame.flags & FLAG_EOS) !== 0) return frames;
@@ -390,7 +390,7 @@ export class MuxConnection {
   private async expectReply(sink: StreamSink, expected: number): Promise<Frame> {
     const frame = await this.nextFrame(sink);
     if (frame.opcode === Opcode.Error) {
-      throw new ServerError(decodeError(frame.payload));
+      throw serverError(decodeError(frame.payload));
     }
     if (frame.opcode !== expected) {
       throw new ProtocolError(
@@ -585,7 +585,7 @@ export class Subscription implements AsyncIterableIterator<SubscriptionEvent> {
     }
     if (frame.opcode === Opcode.Error) {
       this.close();
-      throw new ServerError(decodeError(frame.payload));
+      throw serverError(decodeError(frame.payload));
     }
     if ((frame.flags & FLAG_EOS) !== 0) {
       // Last frame on the stream; mark ended and drop the route.
