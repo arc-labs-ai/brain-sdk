@@ -10,8 +10,8 @@
 //! What proves the framing is the *accepting* case, not the rejecting ones.
 //! Verified by dropping the trailer from the Python encoder: the wrong-length
 //! cases still passed, because zero floats is also a wrong count. Only the
-//! round-trip failed. A successful 384-float write can only happen if the
-//! trailer arrived, carried exactly 384 f32s, and was little-endian — the
+//! round-trip failed. A successful write can only happen if the trailer
+//! arrived, carried the advertised number of f32s, and was little-endian — the
 //! server checks all three. The rejection cases below prove the server
 //! validates rather than accepts anything, without which the accepting case
 //! would prove nothing.
@@ -20,7 +20,9 @@
 mod common;
 
 use brain_db_sdk::new_id;
-use brain_db_sdk::wire::types::{EncodeVectorDirectRequest, MemoryKindWire};
+use brain_db_sdk::wire::types::{
+    EncodeVectorDirectRequest, GetCapabilitiesRequest, MemoryKindWire,
+};
 use brain_db_sdk::EncodeBuilder;
 
 #[tokio::test]
@@ -30,25 +32,12 @@ async fn encode_vector_direct_round_trips() {
     };
     let (client, _agent) = it.connect_fresh().await;
 
-    // A direct-vector write must carry the server's embedding-model fingerprint
-    // so the pre-computed vector is known to match the model. A normal ENCODE
-    // response reports that fingerprint, so learn it first.
-    let probe = client
-        .encode(&EncodeBuilder::new("fingerprint probe").build())
-        .await
-        .expect("probe encode");
-    let fingerprint = probe.embedding_model_fp;
-
-    // BGE-small is 384-dim; a normalized constant vector is a valid unit-ish
-    // embedding for the direct-write path.
-    let dim = 384usize;
-    #[allow(clippy::cast_precision_loss)] // test dimensions are < 2^24
-    let v = (1.0f32 / (dim as f32).sqrt()).max(f32::MIN_POSITIVE);
-    let vector = vec![v; dim];
+    let fingerprint = fingerprint_of(&client).await;
+    let dim = vector_dim_of(&client).await;
 
     let req = EncodeVectorDirectRequest {
         text: "A memory written with a client-supplied vector.".to_string(),
-        vector,
+        vector: unit_vector(dim),
         model_fingerprint: fingerprint,
         session_id: 0,
         kind: MemoryKindWire::Episodic,
@@ -67,9 +56,6 @@ async fn encode_vector_direct_round_trips() {
     assert!(resp.lsn > 0, "direct-vector encode assigns a durable LSN");
     client.close().await.expect("close");
 }
-
-/// BGE-small is 384-dim.
-const DIM: usize = 384;
 
 fn unit_vector(dim: usize) -> Vec<f32> {
     {
@@ -113,6 +99,15 @@ async fn fingerprint_of(client: &brain_db_sdk::BrainClient) -> [u8; 16] {
         .embedding_model_fp
 }
 
+/// Learn the server's vector width from GET_CAPABILITIES.
+async fn vector_dim_of(client: &brain_db_sdk::BrainClient) -> usize {
+    let response = client
+        .capabilities(&GetCapabilitiesRequest { act_as: None })
+        .await
+        .expect("get capabilities");
+    usize::from(response.capabilities.vector_dim)
+}
+
 #[tokio::test]
 async fn a_wrong_length_vector_is_rejected() {
     // The server counts the f32s in the raw section. On its own this does not
@@ -124,8 +119,9 @@ async fn a_wrong_length_vector_is_rejected() {
     };
     let (client, _agent) = it.connect_fresh().await;
     let fp = fingerprint_of(&client).await;
+    let dim = vector_dim_of(&client).await;
 
-    for dim in [DIM - 1, DIM + 1, 8] {
+    for dim in [dim - 1, dim + 1, 8] {
         let err = client
             .encode_vector_direct(&request(fp, unit_vector(dim), "dim"))
             .await
@@ -151,8 +147,9 @@ async fn a_byte_swapped_vector_is_rejected() {
     };
     let (client, _agent) = it.connect_fresh().await;
     let fp = fingerprint_of(&client).await;
+    let dim = vector_dim_of(&client).await;
 
-    let swapped: Vec<f32> = unit_vector(DIM)
+    let swapped: Vec<f32> = unit_vector(dim)
         .into_iter()
         .map(|x| f32::from_le_bytes(x.to_be_bytes()))
         .collect();
@@ -176,9 +173,10 @@ async fn a_wrong_model_fingerprint_is_rejected() {
         return common::skip("a_wrong_model_fingerprint_is_rejected");
     };
     let (client, _agent) = it.connect_fresh().await;
+    let dim = vector_dim_of(&client).await;
 
     let err = client
-        .encode_vector_direct(&request([0u8; 16], unit_vector(DIM), "wrong fingerprint"))
+        .encode_vector_direct(&request([0u8; 16], unit_vector(dim), "wrong fingerprint"))
         .await
         .expect_err("a foreign fingerprint must be refused");
     assert!(
