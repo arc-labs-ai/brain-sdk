@@ -1,5 +1,5 @@
 Corpus vendored from arc-labs-ai/brain-db
-commit: 9a51d55578362243d6e4153fbf132b570b59c84f
+commit: c837dd7b8b08eca8242287510fceab9ea1c212b9
 date: 2026-12-03
 
 Every case in this directory is byte-identical to the server corpus at

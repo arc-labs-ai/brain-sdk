@@ -2456,6 +2456,33 @@
     }
    ]
   },
+  "RecallTraceCoverage": {
+   "encoding": "int",
+   "repr": "u8",
+   "serde": {},
+   "variants": [
+    {
+     "discriminant": 0,
+     "name": "Empty"
+    },
+    {
+     "discriminant": 1,
+     "name": "Covered"
+    },
+    {
+     "discriminant": 2,
+     "name": "Behind"
+    },
+    {
+     "discriminant": 3,
+     "name": "Diverged"
+    },
+    {
+     "discriminant": 255,
+     "name": "Unknown"
+    }
+   ]
+  },
   "RecallTraceDropReason": {
    "encoding": "int",
    "repr": "u8",
@@ -2515,6 +2542,37 @@
     {
      "discriminant": 5,
      "name": "OutOfCallerScope"
+    },
+    {
+     "discriminant": 255,
+     "name": "Unknown"
+    }
+   ]
+  },
+  "RecallTraceReadStrategy": {
+   "encoding": "int",
+   "repr": "u8",
+   "serde": {},
+   "variants": [
+    {
+     "discriminant": 0,
+     "name": "Rescore"
+    },
+    {
+     "discriminant": 1,
+     "name": "CodesThenRescore"
+    },
+    {
+     "discriminant": 2,
+     "name": "ResidentHnsw"
+    },
+    {
+     "discriminant": 3,
+     "name": "SharedHnsw"
+    },
+    {
+     "discriminant": 4,
+     "name": "Mixed"
     },
     {
      "discriminant": 255,
@@ -8665,6 +8723,13 @@
      "type": "Vec<RecallTraceRetriever>"
     },
     {
+     "name": "space_reads",
+     "serde": {
+      "default": true
+     },
+     "type": "Vec<RecallTraceSpaceRead>"
+    },
+    {
      "name": "filter_chain",
      "serde": {},
      "type": "RecallTraceFilterChain"
@@ -9003,6 +9068,71 @@
      "name": "candidates",
      "serde": {},
      "type": "Vec<RecallTraceCandidate>"
+    }
+   ],
+   "serde": {}
+  },
+  "RecallTraceSpaceRead": {
+   "fields": [
+    {
+     "name": "space",
+     "serde": {},
+     "type": "[u8; 16]"
+    },
+    {
+     "name": "tip",
+     "serde": {},
+     "type": "Option<RecallTraceSpaceTip>"
+    },
+    {
+     "name": "coverage",
+     "serde": {},
+     "type": "RecallTraceCoverage"
+    },
+    {
+     "name": "strategy",
+     "serde": {},
+     "type": "RecallTraceReadStrategy"
+    },
+    {
+     "name": "frames_opened",
+     "serde": {},
+     "type": "Option<u64>"
+    },
+    {
+     "name": "rows_scored",
+     "serde": {},
+     "type": "Option<u64>"
+    },
+    {
+     "name": "rows_dropped_dead",
+     "serde": {},
+     "type": "Option<u64>"
+    },
+    {
+     "name": "hits",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "latency_micros",
+     "serde": {},
+     "type": "u64"
+    }
+   ],
+   "serde": {}
+  },
+  "RecallTraceSpaceTip": {
+   "fields": [
+    {
+     "name": "frames",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "rows",
+     "serde": {},
+     "type": "u64"
     }
    ],
    "serde": {}

@@ -3090,6 +3090,51 @@ export function contestingClaims(answer: {
 // RECALL trace.
 // ---------------------------------------------------------------------------
 
+/** Resident coverage proved for a space read. Integer discriminant. */
+export enum RecallTraceCoverage {
+  Empty = 0,
+  Covered = 1,
+  Behind = 2,
+  Diverged = 3,
+  /** No coverage proof was available, or the peer reports an unfamiliar value. */
+  Unknown = 255,
+}
+
+/** The search used to read a space. Integer discriminant. */
+export enum RecallTraceReadStrategy {
+  Rescore = 0,
+  CodesThenRescore = 1,
+  ResidentHnsw = 2,
+  SharedHnsw = 3,
+  /** Repeated reads of this space used different strategies. */
+  Mixed = 4,
+  Unknown = 255,
+}
+
+/** Published counts in the space's active vector segment. */
+export interface RecallTraceSpaceTip {
+  frames: bigint;
+  rows: bigint;
+}
+
+/** What one space's semantic read did during RECALL. */
+export interface RecallTraceSpaceRead {
+  /** Plain `[u8; 16]` on the engine: a CBOR array, not a byte string. */
+  space: Uint8Array;
+  /** Published counts when the space read began; null if unavailable. */
+  tip: RecallTraceSpaceTip | null;
+  coverage: RecallTraceCoverage;
+  strategy: RecallTraceReadStrategy;
+  /** Frame-scan counters are absent for graph walks without a scan report. */
+  framesOpened: bigint | null;
+  rowsScored: bigint | null;
+  rowsDroppedDead: bigint | null;
+  /** Hits across this space's reads, including repeated retrieval passes. */
+  hits: bigint;
+  /** Shared graph walks charge every participating space; do not sum them. */
+  latencyMicros: bigint;
+}
+
 /** Terminal status of a retriever lane in a RECALL trace. Integer discriminant. */
 export enum RecallTraceRetrieverStatus {
   Success = 0,
@@ -3330,6 +3375,8 @@ export interface RecallTraceResolution {
 /** Per-stage observability for one traced RECALL. */
 export interface RecallTrace {
   retrievers: RecallTraceRetriever[];
+  /** Semantic read work, one entry per space in first-read order. */
+  spaceReads: RecallTraceSpaceRead[];
   filterChain: RecallTraceFilterChain;
   /** Post-fusion reordering outcome, carried on every traced recall. A
    * present block does not mean the cross-encoder ran; see
@@ -3495,6 +3542,48 @@ function decodeRecallTraceEmbed(value: unknown): RecallTraceEmbed {
   };
 }
 
+function encodeRecallTraceSpaceTip(t: RecallTraceSpaceTip): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["frames", t.frames],
+    ["rows", t.rows],
+  ]);
+}
+
+function decodeRecallTraceSpaceTip(value: unknown): RecallTraceSpaceTip {
+  const t = asMap(value);
+  return { frames: asBig(field(t, "frames")), rows: asBig(field(t, "rows")) };
+}
+
+function encodeRecallTraceSpaceRead(r: RecallTraceSpaceRead): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["space", Array.from(r.space)],
+    ["tip", r.tip === null ? null : encodeRecallTraceSpaceTip(r.tip)],
+    ["coverage", r.coverage],
+    ["strategy", r.strategy],
+    ["frames_opened", r.framesOpened],
+    ["rows_scored", r.rowsScored],
+    ["rows_dropped_dead", r.rowsDroppedDead],
+    ["hits", r.hits],
+    ["latency_micros", r.latencyMicros],
+  ]);
+}
+
+function decodeRecallTraceSpaceRead(value: unknown): RecallTraceSpaceRead {
+  const r = asMap(value);
+  const tip = r.get("tip");
+  return {
+    space: Uint8Array.from(asArray(field(r, "space")).map(asNum)),
+    tip: tip == null ? null : decodeRecallTraceSpaceTip(tip),
+    coverage: asWireEnum(field(r, "coverage"), RecallTraceCoverage) as RecallTraceCoverage,
+    strategy: asWireEnum(field(r, "strategy"), RecallTraceReadStrategy) as RecallTraceReadStrategy,
+    framesOpened: asOptBig(r.get("frames_opened")),
+    rowsScored: asOptBig(r.get("rows_scored")),
+    rowsDroppedDead: asOptBig(r.get("rows_dropped_dead")),
+    hits: asBig(field(r, "hits")),
+    latencyMicros: asBig(field(r, "latency_micros")),
+  };
+}
+
 function encodeRecallTrace(t: RecallTrace): Map<string, unknown> {
   return new Map<string, unknown>([
     [
@@ -3511,6 +3600,7 @@ function encodeRecallTrace(t: RecallTrace): Map<string, unknown> {
           ]),
       ),
     ],
+    ["space_reads", t.spaceReads.map(encodeRecallTraceSpaceRead)],
     [
       "filter_chain",
       new Map<string, unknown>([
@@ -3589,6 +3679,9 @@ function decodeRecallTrace(value: unknown): RecallTrace {
         candidates: asArray(field(r, "candidates")).map(decodeRecallTraceCandidate),
       };
     }),
+    spaceReads: m.has("space_reads")
+      ? asArray(field(m, "space_reads")).map(decodeRecallTraceSpaceRead)
+      : [],
     filterChain: {
       before: asNum(field(fc, "before")),
       afterType: asNum(field(fc, "after_type")),

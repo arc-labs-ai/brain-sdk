@@ -1506,6 +1506,9 @@ impl RecallResponseFrame {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RecallTrace {
     pub retrievers: Vec<RecallTraceRetriever>,
+    /// Semantic read work, one entry per space in first-read order.
+    #[serde(default)]
+    pub space_reads: Vec<RecallTraceSpaceRead>,
     pub filter_chain: RecallTraceFilterChain,
     /// Post-fusion reordering outcome, carried on every traced recall. A
     /// present block does not mean the cross-encoder ran; see
@@ -1524,6 +1527,96 @@ pub struct RecallTrace {
     pub resolution: RecallTraceResolution,
     /// Query-embedding cost for this recall.
     pub embed: RecallTraceEmbed,
+}
+
+/// What one space's semantic read did during RECALL.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RecallTraceSpaceRead {
+    pub space: [u8; 16],
+    /// Published frame counts when the space read began; absent if unavailable.
+    pub tip: Option<RecallTraceSpaceTip>,
+    pub coverage: RecallTraceCoverage,
+    pub strategy: RecallTraceReadStrategy,
+    /// Frame-scan counters are absent for graph walks without a scan report.
+    pub frames_opened: Option<u64>,
+    pub rows_scored: Option<u64>,
+    pub rows_dropped_dead: Option<u64>,
+    /// Hits across this space's reads, including repeated retrieval passes.
+    pub hits: u64,
+    /// Shared graph walks charge their elapsed time to every participating
+    /// space; these latencies must not be summed across those spaces.
+    pub latency_micros: u64,
+}
+
+/// Published counts in the space's active vector segment.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RecallTraceSpaceTip {
+    pub frames: u64,
+    pub rows: u64,
+}
+
+/// Resident coverage proved for a space read.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr)]
+#[repr(u8)]
+pub enum RecallTraceCoverage {
+    Empty = 0,
+    Covered = 1,
+    Behind = 2,
+    Diverged = 3,
+    /// No coverage proof was available, or the peer reports an unfamiliar value.
+    Unknown = 255,
+}
+
+impl RecallTraceCoverage {
+    #[must_use]
+    pub fn from_raw(raw: u8) -> Self {
+        match raw {
+            0 => Self::Empty,
+            1 => Self::Covered,
+            2 => Self::Behind,
+            3 => Self::Diverged,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for RecallTraceCoverage {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(Self::from_raw(u8::deserialize(d)?))
+    }
+}
+
+/// The search used to read a space.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr)]
+#[repr(u8)]
+pub enum RecallTraceReadStrategy {
+    Rescore = 0,
+    CodesThenRescore = 1,
+    ResidentHnsw = 2,
+    SharedHnsw = 3,
+    /// Repeated reads of this space used different strategies.
+    Mixed = 4,
+    Unknown = 255,
+}
+
+impl RecallTraceReadStrategy {
+    #[must_use]
+    pub fn from_raw(raw: u8) -> Self {
+        match raw {
+            0 => Self::Rescore,
+            1 => Self::CodesThenRescore,
+            2 => Self::ResidentHnsw,
+            3 => Self::SharedHnsw,
+            4 => Self::Mixed,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for RecallTraceReadStrategy {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(Self::from_raw(u8::deserialize(d)?))
+    }
 }
 
 /// What one retriever lane did during a traced RECALL.

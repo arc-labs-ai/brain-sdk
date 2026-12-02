@@ -2345,6 +2345,94 @@ class RecallResponseFrame:
 # ===========================================================================
 
 
+class RecallTraceCoverage:
+    """Resident coverage proved for a space read, as its wire integer.
+
+    Unrecognised values are preserved, like other wire enum discriminants.
+    """
+
+    EMPTY = 0
+    COVERED = 1
+    BEHIND = 2
+    DIVERGED = 3
+    UNKNOWN = 255
+
+
+class RecallTraceReadStrategy:
+    """The search used to read a space, as its wire integer.
+
+    Unrecognised values are preserved, like other wire enum discriminants.
+    """
+
+    RESCORE = 0
+    CODES_THEN_RESCORE = 1
+    RESIDENT_HNSW = 2
+    SHARED_HNSW = 3
+    MIXED = 4
+    UNKNOWN = 255
+
+
+@dataclass
+class RecallTraceSpaceTip:
+    """Published counts in the space's active vector segment."""
+
+    frames: int  # u64
+    rows: int  # u64
+
+    def to_map(self) -> dict[str, Any]:
+        return {"frames": self.frames, "rows": self.rows}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RecallTraceSpaceTip:
+        return cls(m["frames"], m["rows"])
+
+
+@dataclass
+class RecallTraceSpaceRead:
+    """What one space's semantic read did during RECALL."""
+
+    space: bytes  # [u8; 16] without serde_bytes -> CBOR array of ints
+    # Published counts when the space read began; absent if unavailable.
+    tip: Optional[RecallTraceSpaceTip]
+    coverage: int  # RecallTraceCoverage discriminant
+    strategy: int  # RecallTraceReadStrategy discriminant
+    # Frame-scan counters are absent for graph walks without a scan report.
+    frames_opened: Optional[int]  # u64
+    rows_scored: Optional[int]  # u64
+    rows_dropped_dead: Optional[int]  # u64
+    hits: int  # u64; includes repeated retrieval passes
+    # Shared graph walks charge every participating space; do not sum them.
+    latency_micros: int  # u64
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "space": list(self.space),
+            "tip": None if self.tip is None else self.tip.to_map(),
+            "coverage": self.coverage,
+            "strategy": self.strategy,
+            "frames_opened": self.frames_opened,
+            "rows_scored": self.rows_scored,
+            "rows_dropped_dead": self.rows_dropped_dead,
+            "hits": self.hits,
+            "latency_micros": self.latency_micros,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RecallTraceSpaceRead:
+        tip = m.get("tip")
+        return cls(
+            bytes(m["space"]),
+            None if tip is None else RecallTraceSpaceTip.from_map(tip),
+            m["coverage"],
+            m["strategy"],
+            m.get("frames_opened"),
+            m.get("rows_scored"),
+            m.get("rows_dropped_dead"),
+            m["hits"],
+            m["latency_micros"],
+        )
+
+
 class RecallTraceRetrieverStatus:
     """Terminal status of one retriever lane in a RECALL trace, as its on-wire integer discriminant."""
 
@@ -2808,10 +2896,13 @@ class RecallTrace:
     # lane. None when trace detail wasn't requested, fusion produced
     # nothing, or the connected server predates this field.
     fusion: Optional[RecallTraceFusion] = None
+    # Semantic read work, one entry per space in first-read order.
+    space_reads: list[RecallTraceSpaceRead] = field(default_factory=list)
 
     def to_map(self) -> dict[str, Any]:
         return {
             "retrievers": [r.to_map() for r in self.retrievers],
+            "space_reads": [r.to_map() for r in self.space_reads],
             "filter_chain": self.filter_chain.to_map(),
             "rerank": None if self.rerank is None else self.rerank.to_map(),
             "total_latency_ms": mark_f64(self.total_latency_ms),
@@ -2834,6 +2925,7 @@ class RecallTrace:
             RecallTraceResolution.from_map(m["resolution"]),
             RecallTraceEmbed.from_map(m["embed"]),
             None if fusion is None else RecallTraceFusion.from_map(fusion),
+            [RecallTraceSpaceRead.from_map(r) for r in m.get("space_reads", [])],
         )
 
 
