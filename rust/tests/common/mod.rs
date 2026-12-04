@@ -25,7 +25,9 @@ use brain_db_sdk::{new_id, Auth, BrainClient, RecallAnswer};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-/// How long [`recall_until`] polls before giving up.
+/// How long [`recall_until`] polls before giving up. ENCODE is durable on ack
+/// and already in the semantic index, but the lexical entry commits later and
+/// until it does RRF fusion can rank the new memory out of the result set.
 pub const VISIBILITY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A configured integration target: the data plane to speak the wire to, plus
@@ -154,11 +156,14 @@ impl It {
 /// Poll RECALL until `pred` holds on the answer or [`VISIBILITY_TIMEOUT`]
 /// elapses, returning the final answer.
 ///
-/// ENCODE is durable the instant it acks (WAL-before-ack), but the semantic
-/// index becomes *searchable* a beat later — so a recall fired immediately
-/// after an encode can miss it. Real read-your-writes against the retrieval
-/// path therefore needs a short poll; this helper centralizes that so a
-/// visibility lag never shows up as a flaky assertion.
+/// ENCODE is durable the instant it acks (WAL-before-ack) and the memory is
+/// already in the semantic index — the embedding and the HNSW insert both run
+/// before the ack. What lands later is the lexical entry, which the indexer
+/// commits in batches; until it does, RRF fusion can rank the new memory out
+/// of the result set, so a recall fired immediately after an encode can miss
+/// it. Real read-your-writes against the retrieval path therefore needs a
+/// short poll; this helper centralizes that so a visibility lag never shows up
+/// as a flaky assertion.
 pub async fn recall_until<F>(client: &BrainClient, req: &RecallRequest, pred: F) -> RecallAnswer
 where
     F: Fn(&RecallAnswer) -> bool,

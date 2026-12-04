@@ -19,7 +19,9 @@ import type { Auth } from "../../src/client.js";
 import type { RecallAnswer, RecallRequest } from "../../src/wire/types.js";
 
 /** How long {@link recallUntil} polls before giving up. ENCODE is durable on
- * ack but the semantic index becomes searchable a beat later. */
+ * ack and already in the semantic index, but the lexical entry commits later
+ * and until it does RRF fusion can rank the new memory out of the result
+ * set. */
 export const VISIBILITY_TIMEOUT_MS = 5000;
 
 export interface ItTarget {
@@ -123,10 +125,11 @@ export async function connectFresh(
 
 /**
  * Poll RECALL until `pred` holds or `timeoutMs` elapses, returning the final
- * answer. ENCODE is durable the instant it acks, but the semantic index
- * becomes *searchable* a beat later, so read-your-writes against the retrieval
- * path needs a short poll — centralized here so a visibility lag never shows up
- * as a flaky assertion.
+ * answer. ENCODE is durable the instant it acks and the memory is already in
+ * the semantic index, but the lexical entry commits later and until it does
+ * RRF fusion can rank the new memory out of the result set. Read-your-writes
+ * against the retrieval path therefore needs a short poll — centralized here
+ * so a visibility lag never shows up as a flaky assertion.
  */
 export async function recallUntil(
   client: BrainClient,

@@ -63,7 +63,7 @@ def test_missing_is_terminal_and_unavailable_is_retryable() -> None:
     missing = _err(ErrorCode.LLM_CREDENTIAL_MISSING, ErrorCategory.CONFLICT)
     unavailable = _err(ErrorCode.LLM_CREDENTIAL_UNAVAILABLE, ErrorCategory.UNAVAILABLE)
     assert not is_retryable(missing), "a missing provider key will not appear on retry"
-    assert is_retryable(unavailable), "a broker blip must be retried"
+    assert is_retryable(unavailable), "a transient credential-store read must be retried"
 
 
 def test_http_status_choice_is_not_retryable() -> None:
@@ -120,7 +120,14 @@ def test_hello_payload_repr_hides_the_resumption_token() -> None:
 
 
 def test_put_request_repr_hides_the_provider_key() -> None:
-    req = LlmCredentialPutRequest("openai", "gpt-4o", "sk-live-DO-NOT-LOG", b"\x00" * 16)
+    req = LlmCredentialPutRequest(
+        "openai",
+        "acme-public",
+        "https://api.openai.com/v1",
+        "gpt-4o",
+        "sk-live-DO-NOT-LOG",
+        b"\x00" * 16,
+    )
     shown = repr(req)
     assert "sk-live-DO-NOT-LOG" not in shown
     assert "openai" in shown

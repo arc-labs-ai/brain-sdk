@@ -30,8 +30,9 @@ from brain_db_sdk import Auth, BrainClient, RecallAnswer, new_id
 from brain_db_sdk.aio import AsyncBrainClient
 from brain_db_sdk.wire.types import RecallRequest
 
-# How long ``recall_until`` polls before giving up. ENCODE is durable on ack,
-# but the semantic index becomes searchable a beat later.
+# How long ``recall_until`` polls before giving up. ENCODE is durable on ack
+# and already in the semantic index, but the lexical entry commits later and
+# until it does RRF fusion can rank the new memory out of the result set.
 VISIBILITY_TIMEOUT_S = 5.0
 
 
@@ -142,10 +143,11 @@ def _poll_recall(
 ) -> RecallAnswer:
     """Poll RECALL until ``pred`` holds or ``timeout_s`` elapses.
 
-    ENCODE is durable the instant it acks, but the semantic index becomes
-    *searchable* a beat later, so read-your-writes against the retrieval path
-    needs a short poll — this centralizes it so a visibility lag never shows up
-    as a flaky assertion.
+    ENCODE is durable the instant it acks and the memory is already in the
+    semantic index, but the lexical entry commits later and until it does RRF
+    fusion can rank the new memory out of the result set. Read-your-writes
+    against the retrieval path therefore needs a short poll — this centralizes
+    it so a visibility lag never shows up as a flaky assertion.
     """
     deadline = time.monotonic() + timeout_s
     while True:

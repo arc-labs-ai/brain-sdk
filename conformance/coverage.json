@@ -18,7 +18,8 @@
     "To cover a new opcode: add the case upstream in brain",
     "(crates/brain-protocol/tests/conformance.rs), re-bless with",
     "BRAIN_CONFORMANCE_BLESS=1, re-vendor the corpus, register a handler in",
-    "each SDK's conformance case table."
+    "each SDK's conformance case table.",
+    ""
   ],
   "uncovered": [],
   "opcode_values": {}

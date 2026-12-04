@@ -110,7 +110,7 @@ describe.skipIf(!configured)("every HTTP operation, live", () => {
     await withMemory(async (id, text) => {
       const c = client();
       const answer = await c.recall({ query: text, maxResults: 5 });
-      expect(["single", "many", "none"]).toContain(answer.answerKind);
+      expect(answer.shape).toBe("passages");
       expect(answer.memories.some((m) => m.memoryId === id)).toBe(true);
 
       const inspected = await c.memoryInspect(id);
@@ -213,8 +213,13 @@ describe.skipIf(!configured)("every HTTP operation, live", () => {
         expect((await c.getRelation(relation.relationId)).relationId).toBe(relation.relationId);
       }
 
-      const resolved = await c.resolveEntity({ candidateName: page.entities[0]!.canonicalName });
-      expect(["resolved", "ambiguous", "created", "unresolved"]).toContain(resolved.outcome);
+      // A listed entity carries no name once every subject who named it has been
+      // erased; there is nothing to resolve by in that case.
+      const listedName = page.entities[0]!.canonicalName;
+      if (listedName !== null) {
+        const resolved = await c.resolveEntity({ candidateName: listedName });
+        expect(["resolved", "created", "ambiguous", "not_found"]).toContain(resolved.outcome);
+      }
     }
 
     const statements = await c.listStatements({ limit: 5 });
@@ -243,9 +248,9 @@ describe.skipIf(!configured)("every HTTP operation, live", () => {
     const name = `AllOps ${crypto.randomUUID().slice(0, 12)}`;
     const created = await c.createEntity({ entityTypeId: PERSON_TYPE_ID, canonicalName: name });
     expect(created.entityId).toBeTruthy();
-    expect((await c.getEntity(created.entityId)).canonicalName.toLowerCase()).toBe(
-      name.toLowerCase(),
-    );
+    const readBack = (await c.getEntity(created.entityId)).canonicalName;
+    expect(readBack).not.toBeNull();
+    expect(readBack!.toLowerCase()).toBe(name.toLowerCase());
   });
 
   it("reports a duplicate entity name as a conflict, not a server fault", async () => {

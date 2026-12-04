@@ -63,6 +63,7 @@ async fn serve_member_until(mut sock: TcpStream, tag: u128, hang_up: bool, byes:
         bound_shard_id: 0,
         permissions: SpacePermissions {
             can_act_as: false,
+            can_resolve: false,
             can_encode: true,
             can_recall: true,
             can_plan: true,

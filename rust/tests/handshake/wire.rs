@@ -62,6 +62,7 @@ async fn serve_one(mut sock: TcpStream) {
         bound_shard_id: 3,
         permissions: SpacePermissions {
             can_act_as: false,
+            can_resolve: false,
             can_encode: true,
             can_recall: true,
             can_plan: true,

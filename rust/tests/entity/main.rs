@@ -50,7 +50,11 @@ async fn update_then_rename_then_tombstone() {
         })
         .await
         .expect("update");
-    assert_eq!(updated.entity.canonical_name, "Ada Lovelace");
+    assert_eq!(
+        updated.entity.canonical_name.as_deref(),
+        Some("Ada Lovelace"),
+        "a name just written is readable; `None` would mean it had been erased"
+    );
 
     // RENAME with move_to_alias keeps the prior name reachable.
     let renamed = client
@@ -63,7 +67,10 @@ async fn update_then_rename_then_tombstone() {
         })
         .await
         .expect("rename");
-    assert_eq!(renamed.entity.canonical_name, "Countess Lovelace");
+    assert_eq!(
+        renamed.entity.canonical_name.as_deref(),
+        Some("Countess Lovelace")
+    );
     assert!(
         renamed.entity.aliases.iter().any(|a| a == "Ada Lovelace"),
         "the prior canonical name is retained as an alias"
@@ -80,7 +87,8 @@ async fn update_then_rename_then_tombstone() {
         .expect("get after rename")
         .entity;
     assert_eq!(
-        fetched.canonical_name, "Countess Lovelace",
+        fetched.canonical_name.as_deref(),
+        Some("Countess Lovelace"),
         "rename persisted"
     );
     assert!(

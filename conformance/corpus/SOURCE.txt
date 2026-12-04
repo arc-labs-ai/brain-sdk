@@ -1,67 +1,68 @@
 Corpus vendored from arc-labs-ai/brain-db
-commit: 2f718e0f+uncommitted (working tree; protocol src sha256 e0ab4470e4474316)
-date: 2026-11-16
+commit: c837dd7b8b08eca8242287510fceab9ea1c212b9
+date: 2026-12-03
 
-req_entity_type_list / resp_entity_type_list added at this commit for the
-new ENTITY_TYPE_LIST opcode (0x0139 / 0x01B9, brain-db 4e8ed12a), copied
-byte-for-byte from the server corpus. The request vector is a single `a0`,
-pinning the empty-CBOR-map encoding of a selector-only request; the
-response carries a declared built-in and a coined tenant type, so the
-`declared` flag is pinned in both states.
+Every case in this directory is byte-identical to the server corpus at
+crates/brain-protocol/tests/conformance/corpus in the commit named above,
+so the whole corpus is reproducible with a plain copy from that checkout
+and no case here carries working-tree provenance. There is no `--refresh`
+for the corpus — `./tools/check_protocol.sh --refresh` re-vendors the type
+manifest only. Refresh the corpus by copying from a clean checkout:
 
-req_schema_drop / resp_schema_drop added at an earlier commit for the
-SCHEMA_DROP opcode (0x0125 / 0x01A5, brain-db ee71f956), copied
-byte-for-byte from the server corpus.
+    cd <brain>
+    git archive <commit> crates/brain-protocol/tests/conformance/corpus \
+      | tar -x -C <scratch>
+    cp <scratch>/crates/brain-protocol/tests/conformance/corpus/* \
+       .../brain-sdk/conformance/corpus/
 
-resp_entity_get was re-blessed at 8d5e667a for the ENTITY_GET
-merge-redirect chain (EntityGetResponse.resolved_from, brain-db
-47f7cc88). resp_entity_get_merged is an SDK-curated case beyond the
-server's representative set; resolved_from was added to it in lockstep.
-The remaining cases carry over unchanged from the previous vendor
-(c1269a4, 2026-07-30) and are byte-identical to the server corpus.
+Each case is a `.bin` holding the exact CBOR payload and a `.json` holding
+the value that payload decodes to; index.json names every case with its
+opcode, kind and payload length. The manifest pins what the types DECLARE
+and this corpus pins what they ENCODE, which is why both exist: a field
+reordered or a discriminant changed moves bytes the manifest alone would
+pass.
 
-resp_subscribe_event_stage added for the populated StageCompleted form:
-stage_kind / stage_outcome / stage_payload set, with the extractor payload
-carrying its yield counts (dropped_count, contradiction_count,
-undeclared_entity_count) and has_active_schema. The existing
-resp_subscribe_event keeps the all-absent form. Copied byte-for-byte from
-the server corpus; index.json re-vendored with it.
+The corpus covers the data plane. The server's admin opcodes
+(0x0170-0x0172 / 0x01F0-0x01F2, the merge-proposal review) have no cases
+here and none upstream, because they are reached over the admin listener
+rather than the connection this SDK opens; compare_rust.py excludes the
+whole `Admin` family for the same reason.
 
-req_schema_validate and req_schema_validate_act_as re-vendored for
-SchemaValidateRequest.scope. VALIDATE predicts UPLOAD, so it now takes the
-same SchemaScope selector; the field is always on the wire, which changes
-both fixtures' bytes. The act_as fixture carries scope=Space so the corpus
-pins both encodings of the selector for this verb. Copied byte-for-byte
-from the server corpus; index.json re-vendored with them.
+RECALL's shaped answers are pinned in three states, because the shape a
+caller asked for and the shape it got are separate facts. resp_recall
+carries the honoured form; resp_recall_contested carries a cell whose
+claims disagree, with shape_disposition reporting that the requested shape
+was DISPLACED by the contest; resp_recall_empty carries the empty form with
+empty_reason and emptied_by_state naming which claim state emptied it, so a
+cell that exists but holds nothing in force is distinguishable from a cell
+that does not exist. req_recall and req_recall_act_as pin `want`,
+`resolved_cell` and `claims_cursor` on the request side, and
+frame_recall_eos re-pins the stream terminator against the new frame.
 
-req_schema_replace / req_schema_drop and their _act_as_grant variants
-re-vendored for the SchemaScope selector those two verbs now carry. A
-narrowing reaches exactly the declarations the named scope made, so the
-scope has to be on the wire; it is always present, which changes all four
-fixtures' bytes. The act_as variants carry scope=Space so each verb pins
-both encodings of the selector. Copied byte-for-byte from the server
-corpus; index.json re-vendored with them.
+The statement conflict verbs are pinned request and response:
+req/resp_statement_resolve_conflict (a survivor id and a reason, answered
+with the count it superseded), req/resp_statement_void (answered with the
+count of valid_to bounds it reverted, which is what makes voiding different
+from retracting), and req/resp_statement_retier (a new hierarchy tier,
+answered with the previous one). All three requests carry a reason_message,
+so the corpus pins the operator's justification as a wire field rather than
+a log line.
 
-The nine llm_credential_* cases (PUT / GET / GET_absent / VERIFY / DELETE,
-request and response) added for the LLM_CREDENTIAL ops brain-db v0.4.1
-ships. A credential request carries key material, so the fixtures pin the
-redacted shapes too: a GET response returns a fingerprint and never a key.
-Copied byte-for-byte from the server corpus at v0.4.1
-(75df00c7dcb11b4915eae53edf6b68f77b59b127); index.json re-vendored with
-them.
+resp_statement_get, resp_statement_list and resp_statement_history re-pin
+StatementView now that it carries `state`; resp_auth_ok and
+resp_auth_ok_act_as re-pin SpacePermissions now that it carries
+`can_resolve`; resp_relation_get and resp_relation_list_to re-pin an
+evidence reference in its `Inline` form, EvidenceRefWire having lost
+`Overflow`.
 
-resp_schema_get re-vendored because SchemaGetResponse no longer carries
-source_blob: the response is 158 bytes where it was 262. resp_memory_inspect
-re-vendored for MemoryInspectResponse's edge_total_count and edges_truncated,
-and resp_memory_inspect_truncated added beside it for the truncated form, so
-the corpus pins both states of the flag: the plain case keeps the complete
-edge list, the new case carries a cut-short list with the true total reported
-and the flag set. resp_error_operator_intervention added for the
-OperatorIntervention error category, which exists to tell a client to stop
-rather than retry a dead disk, so its encoding is worth pinning. Copied
-byte-for-byte from the server corpus; index.json re-vendored with them.
+THAT COMMIT IS NOT ON brain's main. dbd9f8a3 is the tip of
+`feat/rearchitecture` and is unpushed, so no released server speaks this
+format: the published 0.4.2 image does not. Re-vendor from the merge commit
+before this SDK is published. ../SOURCE.txt carries the protocol manifest's
+own provenance and names the same commit.
 
-Those four cases were copied from an uncommitted brain working tree rather
-than from a commit, so they describe a format no released server speaks yet.
-See ../SOURCE.txt for what that means and re-vendor from a real commit before
-release.
+req/resp_embed_credential_put, _get, _get_absent and _delete added at this
+commit for the embed-credential family (0x007a-0x007c / 0x00fa-0x00fc). The
+get response is pinned twice: the absent arm encodes `credential` as an
+explicit CBOR null rather than omitting the key, which a client that omits it
+would get wrong.

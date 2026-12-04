@@ -11,12 +11,13 @@ use brain_db_sdk::transport::{read_frame, write_frame};
 use brain_db_sdk::wire::cbor::{from_cbor_bytes, to_cbor_bytes};
 use brain_db_sdk::wire::frame::{Frame, FLAG_EOS};
 use brain_db_sdk::wire::opcode::Opcode;
+use brain_db_sdk::wire::types::permissions;
 use brain_db_sdk::wire::types::{
-    AnswerKindWire, AuthOkPayload, AuthPayload, ForgetRequest, ForgetResponse, HelloPayload,
+    AnswerShapeWire, AuthOkPayload, AuthPayload, ForgetRequest, ForgetResponse, HelloPayload,
     MemoryKindWire, MemoryResult, RecallRequest, RecallResponseFrame, ServerFeatures,
-    SpacePermissions, WelcomePayload,
+    ShapeDispositionWire, SpacePermissions, WelcomePayload,
 };
-use brain_db_sdk::{Auth, BrainClient, ForgetBuilder, RecallBuilder};
+use brain_db_sdk::{Auth, BrainClient, EncodeBuilder, ForgetBuilder, RecallBuilder};
 
 /// The agent id the mock server assigns from the credential.
 const SERVER_AGENT: [u8; 16] = [0x22; 16];
@@ -49,6 +50,7 @@ async fn serve_recall_forget(mut sock: TcpStream) {
         bound_shard_id: 0,
         permissions: SpacePermissions {
             can_act_as: false,
+            can_resolve: false,
             can_encode: true,
             can_recall: true,
             can_plan: true,
@@ -69,7 +71,14 @@ async fn serve_recall_forget(mut sock: TcpStream) {
     let sid = recall_frame.stream_id;
 
     let first = RecallResponseFrame {
-        answer_kind: AnswerKindWire::Many,
+        shape: AnswerShapeWire::Passages,
+        shape_disposition: ShapeDispositionWire::NotDeclared,
+        empty_reason: None,
+        emptied_by_state: None,
+        cell: None,
+        claims: Vec::new(),
+        claims_next_cursor: Vec::new(),
+        evidence_complete: true,
         memories: vec![sample_result(0xAA, "first hit")],
         is_final: false,
         cumulative_count: 1,
@@ -79,7 +88,14 @@ async fn serve_recall_forget(mut sock: TcpStream) {
     write_streamed(&mut sock, Opcode::RecallResp, sid, &first, false).await;
 
     let second = RecallResponseFrame {
-        answer_kind: AnswerKindWire::Many,
+        shape: AnswerShapeWire::Passages,
+        shape_disposition: ShapeDispositionWire::NotDeclared,
+        empty_reason: None,
+        emptied_by_state: None,
+        cell: None,
+        claims: Vec::new(),
+        claims_next_cursor: Vec::new(),
+        evidence_complete: true,
         memories: vec![sample_result(0xBB, "second hit")],
         is_final: true,
         cumulative_count: 2,
@@ -166,7 +182,7 @@ async fn recall_streams_and_flattens_then_forget() {
         .recall(&RecallBuilder::new("dark mode").max_results(5).build())
         .await
         .expect("recall");
-    assert_eq!(answer.answer_kind, AnswerKindWire::Many);
+    assert_eq!(answer.shape, AnswerShapeWire::Passages);
     assert_eq!(answer.memories.len(), 2);
     assert_eq!(answer.memories[0].text, "first hit");
     assert_eq!(answer.memories[1].text, "second hit");
@@ -200,4 +216,70 @@ fn builder_defaults_are_sane() {
         format!("{:?}", hard.mode),
         "hard() must change the mode"
     );
+}
+
+/// A delegated op is granted exactly `grant & delegator & DELEGABLE`, with no
+/// floor, so a builder that left the grant empty produced a request the server
+/// refused every capability — including the one the verb itself needs. Each
+/// builder names its own bit, and names nothing else.
+#[test]
+fn a_delegated_builder_names_the_bit_its_verb_needs() {
+    let encode = EncodeBuilder::new("x").act_as("acme", "bot:u1").build();
+    let recall = RecallBuilder::new("q").act_as("acme", "bot:u1").build();
+    let forget = ForgetBuilder::new(7).act_as("acme", "bot:u1").build();
+
+    assert_eq!(
+        encode.act_as.as_ref().expect("act_as").grant,
+        permissions::ENCODE
+    );
+    assert_eq!(
+        recall.act_as.as_ref().expect("act_as").grant,
+        permissions::RECALL
+    );
+    assert_eq!(
+        forget.act_as.as_ref().expect("act_as").grant,
+        permissions::FORGET
+    );
+
+    // The bit is delegable and survives a principal that holds it, which is
+    // what makes the request permitted rather than merely well-formed.
+    let delegator = permissions::STANDARD_SPACE | permissions::ACT_AS;
+    let effective = |grant: u32| grant & delegator & permissions::DELEGABLE;
+    assert_eq!(
+        effective(encode.act_as.as_ref().expect("act_as").grant),
+        permissions::ENCODE
+    );
+
+    // Naming the bit can never widen what the connection itself may do.
+    let narrow = permissions::RECALL;
+    assert_eq!(
+        encode.act_as.as_ref().expect("act_as").grant & narrow & permissions::DELEGABLE,
+        0
+    );
+}
+
+/// Rows are sealed beneath the named subject's own data key, so a delegated
+/// write that names none leaves nothing erasure can reach by end user.
+#[test]
+fn a_delegated_builder_can_name_the_end_user() {
+    let plain = EncodeBuilder::new("x").act_as("acme", "bot:u1").build();
+    assert_eq!(plain.act_as.as_ref().expect("act_as").subject, "");
+
+    let named = EncodeBuilder::new("x")
+        .act_as_for_subject("acme", "bot:u1", "end-user-42")
+        .build();
+    let act_as = named.act_as.as_ref().expect("act_as");
+    assert_eq!(act_as.subject, "end-user-42");
+    assert_eq!(act_as.grant, permissions::ENCODE);
+    assert_eq!(act_as.namespace, "acme");
+    assert_eq!(act_as.space, "bot:u1");
+
+    let r = RecallBuilder::new("q")
+        .act_as_for_subject("a", "s", "u")
+        .build();
+    assert_eq!(r.act_as.as_ref().expect("act_as").subject, "u");
+    let f = ForgetBuilder::new(7)
+        .act_as_for_subject("a", "s", "u")
+        .build();
+    assert_eq!(f.act_as.as_ref().expect("act_as").subject, "u");
 }

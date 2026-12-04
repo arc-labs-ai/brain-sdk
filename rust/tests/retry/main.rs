@@ -48,6 +48,7 @@ async fn serve_forget_then_recover(mut sock: TcpStream) {
         bound_shard_id: 0,
         permissions: SpacePermissions {
             can_act_as: false,
+            can_resolve: false,
             can_encode: true,
             can_recall: true,
             can_plan: true,
@@ -165,6 +166,7 @@ async fn with_retry_gives_up_and_surfaces_the_server_error() {
             bound_shard_id: 0,
             permissions: SpacePermissions {
                 can_act_as: false,
+                can_resolve: false,
                 can_encode: true,
                 can_recall: true,
                 can_plan: true,

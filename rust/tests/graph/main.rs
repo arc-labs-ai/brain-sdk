@@ -57,6 +57,7 @@ async fn serve_graph(mut sock: TcpStream) {
         bound_shard_id: 0,
         permissions: SpacePermissions {
             can_act_as: false,
+            can_resolve: false,
             can_encode: true,
             can_recall: true,
             can_plan: true,
@@ -272,9 +273,9 @@ async fn typed_graph_verbs_round_trip() {
 // ===========================================================================
 
 use brain_db_sdk::wire::types::{
-    Capabilities, EntityGetRequest, EntityGetResponse, EntityListItem, EntityListRequest,
-    EntityListResponseFrame, EntityResolveRequest, EntityResolveResponse, EntityView,
-    GetCapabilitiesRequest, GetCapabilitiesResponse, RelationListFromRequest,
+    Capabilities, ClaimStateWire, EntityGetRequest, EntityGetResponse, EntityListItem,
+    EntityListRequest, EntityListResponseFrame, EntityResolveRequest, EntityResolveResponse,
+    EntityView, GetCapabilitiesRequest, GetCapabilitiesResponse, RelationListFromRequest,
     RelationListFromResponseFrame, RelationListToRequest, RelationListToResponseFrame,
     RelationView, ResolutionOutcomeWire, SchemaGetRequest, SchemaGetResponse, SchemaListItemWire,
     SchemaListRequest, SchemaListResponseFrame, SchemaValidateRequest, SchemaValidateResponse,
@@ -294,16 +295,55 @@ fn sample_entity_view() -> EntityView {
     EntityView {
         entity_id: id(7),
         entity_type_id: 1,
-        canonical_name: "Alice".to_string(),
-        normalized_name: "alice".to_string(),
+        canonical_name: Some("Alice".to_string()),
+        normalized_name: Some("alice".to_string()),
         aliases: vec!["A.".to_string()],
         attributes_blob: b"x".to_vec(),
         mention_count: 3,
-        created_at_unix_nanos: 1_700_000_000_000_000_000,
-        updated_at_unix_nanos: 1_700_000_001_000_000_000,
+        created_at_unix_nanos: Some(1_700_000_000_000_000_000),
+        updated_at_unix_nanos: Some(1_700_000_001_000_000_000),
         merged_into: [0; 16],
         embedding_version: 1,
         flags: 0,
+    }
+}
+
+/// An entity whose every naming subject has been erased reaches the caller as
+/// an absence, not as an empty name or an epoch timestamp.
+///
+/// The server omits no key here, so the absence travels as an explicit CBOR
+/// null. A `skip_serializing_if` on any of these fields would drop the key and
+/// encode bytes the server does not, which is why this asserts the encoding
+/// and not only the decoded value.
+#[test]
+fn an_erased_name_survives_the_codec_as_an_absence() {
+    let erased = EntityView {
+        canonical_name: None,
+        normalized_name: None,
+        created_at_unix_nanos: None,
+        updated_at_unix_nanos: None,
+        ..sample_entity_view()
+    };
+
+    let bytes = to_cbor_bytes(&erased);
+    let decoded: EntityView = from_cbor_bytes(&bytes).expect("decode erased entity");
+    assert_eq!(decoded, erased);
+    assert_eq!(decoded.canonical_name, None, "not the empty string");
+    assert_eq!(decoded.created_at_unix_nanos, None, "not the epoch");
+
+    let map: ciborium::Value = from_cbor_bytes(&bytes).expect("decode as a CBOR map");
+    let entries = map.as_map().expect("a struct encodes as a map");
+    for key in [
+        "canonical_name",
+        "normalized_name",
+        "created_at_unix_nanos",
+        "updated_at_unix_nanos",
+    ] {
+        let (_, value) = entries
+            .iter()
+            .find(|(k, _)| k.as_text() == Some(key))
+            .unwrap_or_else(|| panic!("{key} is present as an explicit null, never omitted"));
+        assert!(value.is_null(), "{key} encodes as null");
     }
 }
 
@@ -332,6 +372,7 @@ fn sample_statement_view() -> StatementView {
         tombstone_reason: 0,
         flags: 0,
         is_stateful: false,
+        state: ClaimStateWire::Current,
     }
 }
 
@@ -573,6 +614,7 @@ async fn serve_read(mut sock: TcpStream) {
         bound_shard_id: 0,
         permissions: SpacePermissions {
             can_act_as: false,
+            can_resolve: false,
             can_encode: true,
             can_recall: true,
             can_plan: true,
@@ -824,7 +866,7 @@ async fn read_side_verbs_over_connection() {
         })
         .await
         .expect("get_entity");
-    assert_eq!(entity.entity.canonical_name, "Alice");
+    assert_eq!(entity.entity.canonical_name.as_deref(), Some("Alice"));
 
     let resolved = client
         .resolve_entity(&EntityResolveRequest {
@@ -1133,6 +1175,7 @@ async fn serve_edge_cognitive(mut sock: TcpStream) {
         bound_shard_id: 0,
         permissions: SpacePermissions {
             can_act_as: false,
+            can_resolve: false,
             can_encode: true,
             can_recall: true,
             can_plan: true,
@@ -1419,6 +1462,7 @@ async fn serve_txn(mut sock: TcpStream) {
         bound_shard_id: 0,
         permissions: SpacePermissions {
             can_act_as: false,
+            can_resolve: false,
             can_encode: true,
             can_recall: true,
             can_plan: true,

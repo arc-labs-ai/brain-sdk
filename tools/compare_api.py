@@ -62,6 +62,20 @@ LANGUAGE_LOCAL = {
     "try_new",
     "with_timeout",
     "with_retry_policy",
+    # `BrainHttpClient` construction from a parsed connection URL. Rust and
+    # Python carry it on the class, as `from_url` / `from_env`. TypeScript
+    # carries it in `src/url.ts`, as `brainHttpClientFromUrl` /
+    # `brainHttpClientFromEnv`, because the `./http` subpath export must stay
+    # loadable where `node:` does not exist: nothing reachable from
+    # `src/http/index.ts` may name a Node builtin, not even type-only, and
+    # `url.ts` reaches the wire tier's types. The dependency therefore points
+    # inward — `url.ts` imports `http/`, never the reverse — which
+    # `typescript/test/http-standalone/http-standalone.test.ts` enforces.
+    # Both are reachable in all three SDKs; only the spelling and the module
+    # differ. Neither name appears on the wire `BrainClient` surface in any
+    # language, so this entry masks nothing there.
+    "from_env",
+    "from_url",
     # Context-manager / disposal protocols, spelled differently per language.
     "enter",
     "exit",

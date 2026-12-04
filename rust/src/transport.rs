@@ -9,6 +9,7 @@
 //! drains exactly the frame's bytes once one decodes — leaving any trailing
 //! bytes (the start of the next frame) in the buffer.
 
+use std::net::IpAddr;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
@@ -30,6 +31,29 @@ pub enum BrainStream {
     Plain(TcpStream),
     /// The TLS 1.3 stream used when TLS is configured.
     Tls(Box<TlsStream<TcpStream>>),
+    /// An in-memory stream with simulated connection metadata for unit tests.
+    #[cfg(test)]
+    Mock {
+        /// Byte stream connected to the in-process server.
+        stream: tokio::io::DuplexStream,
+        /// Simulated connected peer IP address.
+        peer: IpAddr,
+        /// Whether the simulated connection negotiated TLS.
+        tls: bool,
+    },
+}
+
+impl BrainStream {
+    pub(crate) fn allows_provider_keys(&self) -> bool {
+        match self {
+            Self::Tls(_) => true,
+            Self::Plain(stream) => stream
+                .peer_addr()
+                .is_ok_and(|peer| is_loopback_ip(peer.ip())),
+            #[cfg(test)]
+            Self::Mock { peer, tls, .. } => *tls || is_loopback_ip(*peer),
+        }
+    }
 }
 
 impl AsyncRead for BrainStream {
@@ -41,6 +65,8 @@ impl AsyncRead for BrainStream {
         match self.get_mut() {
             Self::Plain(stream) => Pin::new(stream).poll_read(cx, buf),
             Self::Tls(stream) => Pin::new(stream).poll_read(cx, buf),
+            #[cfg(test)]
+            Self::Mock { stream, .. } => Pin::new(stream).poll_read(cx, buf),
         }
     }
 }
@@ -54,6 +80,8 @@ impl AsyncWrite for BrainStream {
         match self.get_mut() {
             Self::Plain(stream) => Pin::new(stream).poll_write(cx, buf),
             Self::Tls(stream) => Pin::new(stream).poll_write(cx, buf),
+            #[cfg(test)]
+            Self::Mock { stream, .. } => Pin::new(stream).poll_write(cx, buf),
         }
     }
 
@@ -61,6 +89,8 @@ impl AsyncWrite for BrainStream {
         match self.get_mut() {
             Self::Plain(stream) => Pin::new(stream).poll_flush(cx),
             Self::Tls(stream) => Pin::new(stream).poll_flush(cx),
+            #[cfg(test)]
+            Self::Mock { stream, .. } => Pin::new(stream).poll_flush(cx),
         }
     }
 
@@ -68,8 +98,15 @@ impl AsyncWrite for BrainStream {
         match self.get_mut() {
             Self::Plain(stream) => Pin::new(stream).poll_shutdown(cx),
             Self::Tls(stream) => Pin::new(stream).poll_shutdown(cx),
+            #[cfg(test)]
+            Self::Mock { stream, .. } => Pin::new(stream).poll_shutdown(cx),
         }
     }
+}
+
+fn is_loopback_ip(ip: IpAddr) -> bool {
+    ip.is_loopback()
+        || matches!(ip, IpAddr::V6(ip) if ip.to_ipv4_mapped().is_some_and(|ip| ip.is_loopback()))
 }
 
 /// Serialize `frame` and write all its bytes to `stream`.

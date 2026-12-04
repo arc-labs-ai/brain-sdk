@@ -84,7 +84,7 @@ fn missing_is_terminal_and_unavailable_is_retryable() {
     assert!(unavailable.is_llm_credential_unavailable());
     assert!(
         unavailable.is_retryable(),
-        "a broker blip must not permanently fail a tenant that has a key"
+        "a transient credential-store read must not permanently fail a tenant that has a key"
     );
 }
 

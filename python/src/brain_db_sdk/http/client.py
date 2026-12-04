@@ -16,9 +16,17 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Mapping, Sequence
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
-from .errors import BrainHttpError, FieldError
+if TYPE_CHECKING:
+    from http.client import HTTPMessage
+    from typing import IO
+
+    # Type-only. The runtime import stays inside `from_env` so this tier
+    # loads without `url`, which carries the connection-string parser.
+    from brain_db_sdk.url import BrainUrl
+
+from .errors import BrainHttpError, FieldError, InsecureTransport
 from .retry import HttpRetryPolicy
 from .sse import Subscription
 from .types import (
@@ -86,6 +94,20 @@ TOMBSTONE_USER_REQUEST = 2
 class BrainHttpClient:
     """A synchronous HTTP client for the Brain edge."""
 
+    @classmethod
+    def from_url(cls, url: BrainUrl) -> BrainHttpClient:
+        """Build a client from an already-parsed connection URL."""
+        return cls(**url.to_http_options())
+
+    @classmethod
+    def from_env(cls) -> BrainHttpClient:
+        """Build a client from the documented ``BRAIN_URL`` environment variable."""
+        # Imported here, not at module scope, so this tier loads without `url`
+        # and its connection-string parser.
+        from brain_db_sdk.url import BrainUrl  # noqa: PLC0415
+
+        return cls.from_url(BrainUrl.from_env())
+
     def __init__(
         self,
         api_key: str,
@@ -110,17 +132,35 @@ class BrainHttpClient:
         if any((ord(ch) < 0x20 and ch != "\t") or ord(ch) == 0x7F for ch in api_key):
             # The message names no part of the key, because it is a credential.
             raise BrainHttpError(0, "config", "api_key must not contain control characters")
-        # `urlopen` honours every scheme urllib supports, so a `file://` or
+        # A urllib opener honours every scheme urllib supports, so a `file://` or
         # `ftp://` base_url would turn an SDK call into a local file read.
         # base_url routinely comes from config or an environment variable, so
         # it is checked here, where it enters, rather than at each call site.
-        scheme = urllib.parse.urlparse(base_url).scheme.lower()
+        parsed_base = urllib.parse.urlparse(base_url)
+        scheme = parsed_base.scheme.lower()
         if scheme not in ("http", "https"):
             raise BrainHttpError(
                 0,
                 "config",
                 f"base_url must be http:// or https://, got {scheme or 'no'} scheme",
             )
+        from brain_db_sdk.url import _is_loopback  # noqa: PLC0415
+
+        self._allows_provider_keys = scheme == "https" or _is_loopback(parsed_base.hostname or "")
+        # A request carrying a provider key never follows a redirect: a 3xx surfaces as a
+        # BrainHttpError with that status, and nothing is sent to the Location target.
+        # A plaintext loopback one also ignores HTTP(S)_PROXY from the environment, so it
+        # reaches the local server itself; an HTTPS one honours HTTPS_PROXY and NO_PROXY through a
+        # CONNECT tunnel.
+        key_handlers: list[urllib.request.BaseHandler] = [_RefuseRedirect()]
+        if scheme == "http":
+            key_handlers.append(urllib.request.ProxyHandler({}))
+        self._key_opener = urllib.request.build_opener(*key_handlers)
+        # Every other request follows redirects and honours environment proxies, but sends
+        # its Authorization header only to the origin (scheme, host, port) that was asked
+        # for: a redirect to any other origin, an https -> http downgrade included, goes
+        # without it.
+        self._opener = urllib.request.build_opener(_SameOriginAuthRedirect())
         self._base = base_url.rstrip("/")
         self._api_key = api_key
         self._timeout = timeout
@@ -1099,13 +1139,24 @@ class BrainHttpClient:
         session: Optional[int] = None,
         kind: Optional[int] = None,
         salience_hint: Optional[float] = None,
-        deduplicate: bool = False,
+        deduplicate: bool = True,
     ) -> EncodeResult:
         """Store a memory with a caller-supplied embedding.
 
         ``model_fingerprint`` (16 bytes as 32 hex characters) is required:
         vectors from different models are not comparable, so a recall that
         mixed them would rank nonsense confidently.
+
+        Retried under the policy, and safe to retry: Brain dedupes on
+        ``(space_id, session_id, BLAKE3(text))``, so a repeat after an
+        ambiguous failure returns the first attempt's ``memory_id`` with
+        ``was_deduplicated`` set rather than storing a second memory. Pass
+        ``deduplicate=False`` when the same text is a genuinely distinct
+        observation that must coexist, and two memories are the intended
+        outcome.
+
+        The flag is always on the wire. The edge dedupes a body that omits
+        the field, so only an explicit ``False`` expresses the opt-out.
         """
         return EncodeResult.from_dict(
             self._request(
@@ -1119,7 +1170,7 @@ class BrainHttpClient:
                         "session": session,
                         "kind": kind,
                         "salience_hint": salience_hint,
-                        "deduplicate": deduplicate or None,
+                        "deduplicate": deduplicate,
                     }
                 ),
                 idempotent=True,
@@ -1254,13 +1305,18 @@ class BrainHttpClient:
         """Register (or replace) this tenant's provider key.
 
         The edge verifies the key with the provider before storing it, and
-        seals it on arrival; it is never returned.
+        seals it on arrival; it is never returned. The SDK raises
+        ``InsecureTransport`` before sending unless the base URL uses HTTPS or
+        has a loopback host.
         """
+        if not self._allows_provider_keys:
+            raise InsecureTransport
         return LlmCredential.from_dict(
             self._request(
                 "PUT",
                 "/v1/llm-credential",
                 {"provider": provider, "model": model, "api_key": api_key},
+                carries_key=True,
             )
         )
 
@@ -1287,14 +1343,19 @@ class BrainHttpClient:
         """Check a key WITHOUT storing it.
 
         Nothing is written and nothing existing is touched, so this is safe
-        against a namespace that already has a working credential.
+        against a namespace that already has a working credential. The SDK
+        raises ``InsecureTransport`` before sending unless the base URL uses
+        HTTPS or has a loopback host.
         """
+        if not self._allows_provider_keys:
+            raise InsecureTransport
         return LlmCredentialCheck.from_dict(
             self._request(
                 "POST",
                 "/v1/llm-credential/test",
                 {"provider": provider, "api_key": api_key},
                 idempotent=True,
+                carries_key=True,
             )
         )
 
@@ -1373,7 +1434,7 @@ class BrainHttpClient:
         }
         req = urllib.request.Request(url, method=method, headers=headers)  # noqa: S310
         try:
-            resp = urllib.request.urlopen(req)  # noqa: S310
+            resp = self._opener.open(req)
         except urllib.error.HTTPError as e:
             raise self._error_from(e) from None
         except urllib.error.URLError as e:
@@ -1501,14 +1562,16 @@ class BrainHttpClient:
         body: Optional[dict[str, Any]] = None,
         idempotent: bool = False,
         query: Optional[Mapping[str, Any]] = None,
+        *,
+        carries_key: bool = False,
     ) -> dict[str, Any]:
-        """Send the request, retrying idempotent verbs per the policy on ``503``
-        and transport/timeout failures with a jittered sleep. Non-idempotent
-        verbs run exactly once."""
+        """Send the request, retrying idempotent verbs per the policy on
+        ``503``, a hinted ``429`` and transport/timeout failures with a
+        jittered sleep. Non-idempotent verbs run exactly once."""
         attempt = 1
         while True:
             try:
-                return self._request_once(method, path, body, query)
+                return self._request_once(method, path, body, query, carries_key=carries_key)
             except BrainHttpError as err:
                 if idempotent and self._retry.should_retry(attempt, err):
                     delay = self._retry.sleep_delay(attempt, err.retry_after)
@@ -1523,6 +1586,8 @@ class BrainHttpClient:
         path: str,
         body: Optional[dict[str, Any]],
         query: Optional[Mapping[str, Any]] = None,
+        *,
+        carries_key: bool = False,
     ) -> dict[str, Any]:
         url = self._base + path + _query_string(query)
         data = json.dumps(body).encode() if body is not None else None
@@ -1530,11 +1595,12 @@ class BrainHttpClient:
         if data is not None:
             headers["content-type"] = "application/json"
         # `__init__` rejects every scheme but http/https, which ruff cannot
-        # see from this call site — hence the two S310 suppressions.
+        # see from this call site — hence the S310 suppression on the Request.
         req = urllib.request.Request(url, data=data, method=method, headers=headers)  # noqa: S310
 
         try:
-            with urllib.request.urlopen(req, timeout=self._timeout) as resp:  # noqa: S310
+            open_ = self._key_opener.open if carries_key else self._opener.open
+            with open_(req, timeout=self._timeout) as resp:
                 text = resp.read().decode()
         except urllib.error.HTTPError as e:
             raise self._error_from(e) from None
@@ -1592,6 +1658,51 @@ class BrainHttpClient:
         # scheduler. Not part of the public {status, code, message} shape.
         out.retry_after = _parse_retry_after(e)
         return out
+
+
+class _RefuseRedirect(urllib.request.HTTPRedirectHandler):
+    """Leaves every 3xx unfollowed, so it is raised as an ``HTTPError`` with its own status."""
+
+    def redirect_request(self, *_args: object, **_kwargs: object) -> None:
+        return None
+
+
+class _SameOriginAuthRedirect(urllib.request.HTTPRedirectHandler):
+    """Follows an http(s) redirect as urllib does, minus ``Authorization`` once the origin
+    changes. A redirect to any other scheme is not followed: its 3xx is raised as an
+    ``HTTPError`` with its own status."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: HTTPMessage,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        if urllib.parse.urlsplit(newurl).scheme.lower() not in ("http", "https"):
+            return None
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None:
+            target = _origin(new.full_url)
+            if target is None or target != _origin(req.full_url):
+                new.remove_header("Authorization")
+        return new
+
+
+def _origin(url: str) -> tuple[str, str, int] | None:
+    """``(scheme, host, port)`` with the scheme's default port filled in; ``None`` when the
+    URL has no readable port, which is then treated as a different origin."""
+    parsed = urllib.parse.urlsplit(url)
+    scheme = parsed.scheme.lower()
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    if port is None:
+        port = {"http": 80, "https": 443}.get(scheme, 0)
+    return scheme, parsed.hostname or "", port
 
 
 def _compact(d: dict[str, Any]) -> dict[str, Any]:

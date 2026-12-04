@@ -10,6 +10,9 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
+use crate::error::INSECURE_TRANSPORT_MESSAGE;
+use crate::url::is_loopback;
+
 use super::error::BrainHttpError;
 use super::retry::HttpRetryPolicy;
 use super::sse::Subscription;
@@ -42,6 +45,38 @@ pub const DEFAULT_BASE_URL: &str = "http://127.0.0.1:8080";
 /// The default per-request timeout: a hung Brain must not hang the caller.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Configuration produced by consuming a [`crate::BrainUrl`]. The credential
+/// is private so callers can pass this seam to the client without a raw-key
+/// getter.
+pub struct BrainHttpClientConfig {
+    pub(crate) api_key: String,
+    pub(crate) base_url: String,
+    pub(crate) timeout: Duration,
+}
+
+impl BrainHttpClientConfig {
+    /// The endpoint requests are appended to, without the credential.
+    #[must_use]
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+}
+
+/// Redacting `Debug`, written by hand rather than derived.
+///
+/// This struct holds a live credential. A derived `Debug` is one log line away
+/// from putting it in a file, and request logging is exactly the kind of thing
+/// added later by someone who has not read this file.
+impl core::fmt::Debug for BrainHttpClientConfig {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("BrainHttpClientConfig")
+            .field("api_key", &"<redacted>")
+            .field("base_url", &self.base_url)
+            .field("timeout", &self.timeout)
+            .finish()
+    }
+}
+
 /// Build the underlying `reqwest` client with a request timeout. Falls back to
 /// the default client if the builder rejects the config (never happens for a
 /// plain timeout, but we avoid a panic either way).
@@ -50,6 +85,39 @@ fn build_http(timeout: Duration) -> reqwest::Client {
         .timeout(timeout)
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
+}
+
+fn provider_key_http(base: &str, timeout: Duration) -> Result<reqwest::Client, BrainHttpError> {
+    // A redirect can replay the body to a different origin. A plaintext
+    // loopback request must also go directly to the local server.
+    let builder = reqwest::Client::builder()
+        .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none());
+    let builder = match reqwest::Url::parse(base) {
+        Ok(url) if url.scheme() == "https" => builder.https_only(true),
+        Ok(url)
+            if url.scheme() == "http"
+                && url.host_str().is_some_and(|host| {
+                    is_loopback(host.trim_start_matches('[').trim_end_matches(']'))
+                }) =>
+        {
+            builder.no_proxy()
+        }
+        _ => {
+            return Err(BrainHttpError {
+                status: 0,
+                code: "insecure_transport".into(),
+                message: INSECURE_TRANSPORT_MESSAGE.into(),
+                field_errors: Vec::new(),
+                engine_code: None,
+            });
+        }
+    };
+    builder.build().map_err(|err| {
+        BrainHttpError::transport(format!(
+            "building provider credential HTTP client failed: {err}"
+        ))
+    })
 }
 
 /// Percent-encode one path segment.
@@ -90,7 +158,10 @@ pub struct BrainHttpClient {
     base: String,
     api_key: String,
     http: reqwest::Client,
+    provider_http: Result<reqwest::Client, BrainHttpError>,
     retry: HttpRetryPolicy,
+    #[cfg(test)]
+    request_log: Option<std::sync::Arc<std::sync::Mutex<Vec<reqwest::Request>>>>,
 }
 
 /// Redacting `Debug`, written by hand rather than derived.
@@ -111,6 +182,20 @@ impl std::fmt::Debug for BrainHttpClient {
 }
 
 impl BrainHttpClient {
+    /// Build an HTTP client directly from a parsed connection URL.
+    pub fn from_url(url: crate::BrainUrl) -> Result<Self, crate::BrainError> {
+        Ok(Self::from_config(url.into_http_options()?))
+    }
+
+    /// Build an HTTP client directly from `BRAIN_URL`.
+    pub fn from_env() -> Result<Self, crate::BrainError> {
+        Self::from_url(crate::BrainUrl::from_env()?)
+    }
+
+    pub(crate) fn from_config(config: BrainHttpClientConfig) -> Self {
+        Self::configured(config.api_key, config.base_url, config.timeout)
+    }
+
     /// Authenticate as `api_key` against `base_url`. Uses the
     /// [`DEFAULT_TIMEOUT`] request timeout and the default [`HttpRetryPolicy`].
     ///
@@ -122,12 +207,20 @@ impl BrainHttpClient {
     /// [`Self::localhost`] covers the common case in one argument.
     #[must_use]
     pub fn new(api_key: impl Into<String>, base_url: impl Into<String>) -> Self {
-        let base = base_url.into().trim_end_matches('/').to_string();
+        Self::configured(api_key.into(), base_url.into(), DEFAULT_TIMEOUT)
+    }
+
+    fn configured(api_key: String, mut base: String, timeout: Duration) -> Self {
+        base.truncate(base.trim_end_matches('/').len());
+        let provider_http = provider_key_http(&base, timeout);
         Self {
             base,
-            api_key: api_key.into(),
-            http: build_http(DEFAULT_TIMEOUT),
+            api_key,
+            http: build_http(timeout),
+            provider_http,
             retry: HttpRetryPolicy::default(),
+            #[cfg(test)]
+            request_log: None,
         }
     }
 
@@ -225,28 +318,33 @@ impl BrainHttpClient {
     #[must_use]
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.http = build_http(timeout);
+        self.provider_http = provider_key_http(&self.base, timeout);
         self
     }
 
-    /// Override the retry policy applied to idempotent verbs (`encode`,
-    /// `whoami`, `capabilities`). Pass [`HttpRetryPolicy::none`] to disable.
+    /// Override the retry policy applied to the 44 retried verbs; see
+    /// [`HttpRetryPolicy`] for which 13 are single-shot and stay single-shot
+    /// whatever the policy says. Pass [`HttpRetryPolicy::none`] to disable.
     #[must_use]
     pub fn with_retry_policy(mut self, policy: HttpRetryPolicy) -> Self {
         self.retry = policy;
         self
     }
 
-    /// Store a memory. Idempotent (stable server-side request id) — retried.
+    /// Store a memory. Retried: Brain dedupes on
+    /// `(space, session, BLAKE3(text))`, so a repeat after an ambiguous
+    /// failure returns the first attempt's `memory_id` with
+    /// `was_deduplicated` set rather than storing the text twice.
     pub async fn encode(&self, input: &EncodeInput) -> Result<EncodeResult, BrainHttpError> {
         self.send(reqwest::Method::POST, "/v1/memories", Some(input), true)
             .await
     }
 
-    /// Recall memories for a cue.
-    // A PURE READ IS RETRYABLE, whatever its method.
-    // `recall`, `plan`, `reason` and `traverse` are POSTs only because their filters need a body; none of them changes anything, so a transient 503/429 should be absorbed rather than raised at the caller.
-    // `validate_schema` already worked this way — it is a dry run — and the other four were left behind.
-    // What stays single-shot is what CREATES state: link, create_entity, resolve_entity (it can create), and the schema upload/replace.
+    /// Recall memories for a cue. Idempotent and retried: `recall`, `plan`,
+    /// `reason`, `traverse_relations`, `query_explain`, `query_trace` and
+    /// `validate_schema` are POSTs only because their filters need a body.
+    /// None of them changes anything, so a transient 503/429 is absorbed
+    /// rather than raised at the caller.
     pub async fn recall(&self, input: &RecallInput) -> Result<RecallResult, BrainHttpError> {
         self.send(reqwest::Method::POST, "/v1/recall", Some(input), true)
             .await
@@ -448,14 +546,14 @@ impl BrainHttpClient {
 
     // --- writes --------------------------------------------------------------
     //
-    // None of these is retried. A write that fails in flight may or may not
-    // have landed, and a second attempt would either duplicate it or race the
-    // first. `encode` above is the single exception, because the edge derives a
-    // stable request id for it and dedupes server-side.
+    // The writes that mint or move a row are single-shot: one that fails in
+    // flight may or may not have landed, and a second attempt would either
+    // duplicate it or race the first. `encode` is the exception, because Brain
+    // dedupes it on `(space, session, BLAKE3(text))`.
     //
-    // `validate_schema` is the other kind of exception: a write-shaped route
-    // that changes nothing — the edge parses the document and answers — so it
-    // is safe to repeat and is retried like a read.
+    // `validate_schema` is a write-shaped route that changes nothing — the edge
+    // parses the document and answers — so it is safe to repeat and is retried
+    // like a read.
     //
     // `replace_schema` is the destructive one. It drops every declared row in
     // the namespace before the new document lands, so it is never retried under
@@ -499,11 +597,9 @@ impl BrainHttpClient {
     // Entity writes. `create_entity` and `resolve_entity` both mint entities;
     // the difference is that `resolve_entity` first tries to match the name
     // against what is already there, and creates only when `allow_create` says
-    // it may. `traverse_relations` is a read in every sense except its verb —
-    // the walk it describes does not fit in a query string, which is why the
-    // edge takes a body for it — and it is left unretried all the same, so that
-    // "reads are retried, writes are not" stays a statement about the verb
-    // rather than one about intent.
+    // it may. Both are single-shot. `traverse_relations` takes a body only
+    // because the walk it describes does not fit in a query string; it changes
+    // nothing and is retried like any other read.
 
     /// Create an entity in the typed graph.
     pub async fn create_entity(
@@ -926,6 +1022,12 @@ impl BrainHttpClient {
     /// `model_fingerprint` is required: vectors from different models are not
     /// comparable, so a recall that mixed them would rank nonsense
     /// confidently.
+    ///
+    /// Retried under the policy, and safe to retry: Brain dedupes on
+    /// `(space_id, session_id, BLAKE3(text))`, so a repeat after an ambiguous
+    /// failure returns the first attempt's `memory_id` with
+    /// `was_deduplicated` set rather than storing a second memory. Set
+    /// [`EncodeVectorInput::deduplicate`] to `false` to store every call.
     pub async fn encode_vector(
         &self,
         input: &EncodeVectorInput,
@@ -988,13 +1090,17 @@ impl BrainHttpClient {
     ///
     /// The edge verifies the key with the provider before storing it and
     /// seals it on arrival; it is never returned.
+    /// The SDK refuses this request before sending unless the base URL uses
+    /// HTTPS or points to a loopback host.
     pub async fn put_llm_credential(
         &self,
         input: &PutLlmCredentialInput,
     ) -> Result<LlmCredential, BrainHttpError> {
-        self.send(
+        self.send_using(
+            self.provider_http.as_ref().map_err(Clone::clone)?,
             reqwest::Method::PUT,
             "/v1/llm-credential",
+            None::<&()>,
             Some(input),
             false,
         )
@@ -1020,13 +1126,17 @@ impl BrainHttpClient {
     /// Check a key WITHOUT storing it. Nothing is written and nothing
     /// existing is touched, so this is safe against a namespace that already
     /// has a working credential.
+    /// The SDK refuses this request before sending unless the base URL uses
+    /// HTTPS or points to a loopback host.
     pub async fn test_llm_credential(
         &self,
         input: &TestLlmCredentialInput,
     ) -> Result<LlmCredentialCheck, BrainHttpError> {
-        self.send(
+        self.send_using(
+            self.provider_http.as_ref().map_err(Clone::clone)?,
             reqwest::Method::POST,
             "/v1/llm-credential/test",
+            None::<&()>,
             Some(input),
             true,
         )
@@ -1146,10 +1256,28 @@ impl BrainHttpClient {
         Q: Serialize + ?Sized,
         R: DeserializeOwned,
     {
+        self.send_using(&self.http, method, path, query, body, idempotent)
+            .await
+    }
+
+    async fn send_using<B, Q, R>(
+        &self,
+        http: &reqwest::Client,
+        method: reqwest::Method,
+        path: &str,
+        query: Option<&Q>,
+        body: Option<&B>,
+        idempotent: bool,
+    ) -> Result<R, BrainHttpError>
+    where
+        B: Serialize + ?Sized,
+        Q: Serialize + ?Sized,
+        R: DeserializeOwned,
+    {
         let mut attempt = 1u32;
         loop {
             match self
-                .send_once::<B, Q, R>(method.clone(), path, query, body)
+                .send_once::<B, Q, R>(http, method.clone(), path, query, body)
                 .await
             {
                 Ok(value) => return Ok(value),
@@ -1169,6 +1297,7 @@ impl BrainHttpClient {
     /// server `Retry-After` hint for the retry scheduler.
     async fn send_once<B, Q, R>(
         &self,
+        http: &reqwest::Client,
         method: reqwest::Method,
         path: &str,
         query: Option<&Q>,
@@ -1180,12 +1309,18 @@ impl BrainHttpClient {
         R: DeserializeOwned,
     {
         let url = format!("{}{}", self.base, path);
-        let mut rb = self.http.request(method, &url).bearer_auth(&self.api_key);
+        let mut rb = http.request(method, &url).bearer_auth(&self.api_key);
         if let Some(q) = query {
             rb = rb.query(q);
         }
         if let Some(b) = body {
             rb = rb.json(b);
+        }
+        #[cfg(test)]
+        if let Some(requests) = &self.request_log {
+            let request = rb.build().expect("build request for mock HTTP transport");
+            requests.lock().unwrap().push(request);
+            return Err((BrainHttpError::from_body(400, "mock response"), None));
         }
         let resp = rb.send().await.map_err(|e| {
             (
@@ -1229,3 +1364,7 @@ mod credential_redaction_tests {
         assert!(shown.contains("[redacted]"), "{shown}");
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/provider_key_http/cases.rs"]
+mod provider_key_transport_tests;

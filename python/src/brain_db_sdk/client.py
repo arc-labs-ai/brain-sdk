@@ -19,16 +19,23 @@ from dataclasses import dataclass, field
 from typing import TypeVar
 
 from .errors import ProtocolError
-from .mux import MuxConnection, Subscription
+from .mux import HandshakeOutcome, MuxConnection, Subscription
 from .wire.frame import Frame
 from .wire.opcode import Opcode
 from .wire.types import (
-    AnswerKind,
+    AnswerShapeWire,
     AuthCredentials,
     AuthMethod,
     AuthPayload,
     CancelStreamAck,
     CancelStreamRequest,
+    ClaimView,
+    EmbedCredentialDeleteRequest,
+    EmbedCredentialDeleteResponse,
+    EmbedCredentialGetRequest,
+    EmbedCredentialGetResponse,
+    EmbedCredentialPutRequest,
+    EmbedCredentialPutResponse,
     EncodeRequest,
     EncodeResponse,
     EncodeVectorDirectRequest,
@@ -149,6 +156,10 @@ from .wire.types import (
     StatementHistoryResponseFrame,
     StatementListRequest,
     StatementListResponseFrame,
+    StatementResolveConflictRequest,
+    StatementResolveConflictResponse,
+    StatementRetierRequest,
+    StatementRetierResponse,
     StatementRetractRequest,
     StatementRetractResponse,
     StatementSupersedeRequest,
@@ -156,6 +167,8 @@ from .wire.types import (
     StatementTombstoneRequest,
     StatementTombstoneResponse,
     StatementView,
+    StatementVoidRequest,
+    StatementVoidResponse,
     SubscribeRequest,
     TraversalPathWire,
     TxnAbortRequest,
@@ -317,7 +330,8 @@ class ClientConfig:
     tls_server_name: str | None = None
 
 
-def _tls_context(config: ClientConfig) -> ssl.SSLContext | None:
+def tls_context(config: ClientConfig) -> ssl.SSLContext | None:
+    """Build the TLS settings shared by ordinary and operator connections."""
     if not config.tls:
         return None
     context = ssl.create_default_context()
@@ -349,6 +363,25 @@ class ConnectionInfo:
     # namespace. Read-only — the client never sends a namespace.
     namespace: str
     server_features: ServerFeatures
+
+    @classmethod
+    def from_handshake(cls, outcome: HandshakeOutcome) -> ConnectionInfo:
+        """Interpret the server-granted identity without retaining credentials."""
+        # AUTH_OK decodes ``permissions`` as a raw map; lift it to the typed
+        # form so callers get attribute access.
+        permissions = outcome.auth_ok.permissions
+        if isinstance(permissions, dict):
+            permissions = SpacePermissions.from_map(permissions)
+        return cls(
+            space_id=outcome.auth_ok.space_id,
+            server_id=outcome.welcome.server_id,
+            chosen_version=outcome.welcome.chosen_version,
+            connection_id=outcome.welcome.connection_id,
+            bound_shard_id=outcome.auth_ok.bound_shard_id,
+            permissions=permissions,
+            namespace=outcome.auth_ok.namespace,
+            server_features=outcome.welcome.server_features,
+        )
 
 
 # `type[_T]` on the decode helpers below: the response type a caller passes in
@@ -416,24 +449,10 @@ class BrainClient:
             auth,
             connect_timeout=config.connect_timeout,
             request_timeout=config.request_timeout,
-            ssl_context=_tls_context(config),
+            ssl_context=tls_context(config),
             server_name=config.tls_server_name or host,
         )
-        # AUTH_OK decodes ``permissions`` as a raw map; lift it to the typed
-        # form so callers get attribute access.
-        permissions = outcome.auth_ok.permissions
-        if isinstance(permissions, dict):
-            permissions = SpacePermissions.from_map(permissions)
-        connection = ConnectionInfo(
-            space_id=outcome.auth_ok.space_id,
-            server_id=outcome.welcome.server_id,
-            chosen_version=outcome.welcome.chosen_version,
-            connection_id=outcome.welcome.connection_id,
-            bound_shard_id=outcome.auth_ok.bound_shard_id,
-            permissions=permissions,
-            namespace=outcome.auth_ok.namespace,
-            server_features=outcome.welcome.server_features,
-        )
+        connection = ConnectionInfo.from_handshake(outcome)
         return cls(conn, connection, config.derived_write_timeout)
 
     @property
@@ -488,22 +507,27 @@ class BrainClient:
 
     def recall(self, request: RecallRequest) -> RecallAnswer:
         """Retrieve the memory for a cue. RECALL streams one or more
-        ``RECALL_RESP`` frames terminated by EOS; this drains them into a
-        :class:`RecallAnswer` whose ``answer_kind`` is the terminal frame's and
-        whose ``memories`` are concatenated across every frame.
+        ``RECALL_RESP`` frames terminated by EOS; this drains them into one
+        :class:`RecallAnswer`.
 
-        ``answer_kind`` says how to read it: ``Single`` / ``Many`` carry the
-        answering ``memories``; ``None`` carries an empty list (nothing stored
-        answers the cue). Use :meth:`recall_frames` for the raw streamed frames
-        (cumulative counts, ``estimated_remaining``).
+        The shape and the claims are decided by a cell-index lookup before
+        retrieval runs, so every frame of one recall carries them identically
+        and taking the last frame's is taking them all. ``memories`` is
+        concatenated across every frame in order. Use :meth:`recall_frames`
+        for the raw streamed frames (cumulative counts,
+        ``estimated_remaining``, the empty reason).
         """
         frames = self.recall_frames(request)
         memories: list[MemoryResult] = []
-        answer_kind = AnswerKind.NONE
+        # A server that sent nothing said nothing about the shape, and
+        # ``PASSAGES`` is what an undeclared want resolves to.
+        shape = AnswerShapeWire.PASSAGES
+        claims: list[ClaimView] = []
         for frame in frames:
+            shape = frame.shape
+            claims = frame.claims
             memories.extend(frame.memories)
-            answer_kind = frame.answer_kind
-        return RecallAnswer(answer_kind=answer_kind, memories=memories)
+        return RecallAnswer(shape=shape, claims=claims, memories=memories)
 
     def recall_frames(self, request: RecallRequest) -> list[RecallResponseFrame]:
         """Retrieve memories by cue, returning each decoded ``RECALL_RESP``
@@ -672,6 +696,52 @@ class BrainClient:
             Opcode.STATEMENT_RETRACT_REQ,
             Opcode.STATEMENT_RETRACT_RESP,
             StatementRetractResponse,
+            request,
+        )
+
+    def resolve_statement_conflict(
+        self, request: StatementResolveConflictRequest
+    ) -> StatementResolveConflictResponse:
+        """Close a contested cell in favour of one claim
+        (STATEMENT_RESOLVE_CONFLICT). Every other claim contesting the cell is
+        superseded by the survivor and the survivor returns to current; the
+        cell is read from the survivor's own row, so naming a claim in one
+        cell cannot close another. Requires ``RESOLVE`` and a trust tier at
+        least the highest present in the contest — defeating a Curated claim
+        needs Curated, whichever side of the contest it sits on."""
+        return self._unary(
+            Opcode.STATEMENT_RESOLVE_CONFLICT_REQ,
+            Opcode.STATEMENT_RESOLVE_CONFLICT_RESP,
+            StatementResolveConflictResponse,
+            request,
+        )
+
+    def void_statement(self, request: StatementVoidRequest) -> StatementVoidResponse:
+        """Record that a claim's interval was never valid (STATEMENT_VOID).
+        "Was never true", not "stopped being true": the interval is excluded
+        from every world-time read rather than ended, and every ``valid_to``
+        the voided claim set is handed back to the rows it displaced. Strictly
+        more destructive than a supersede, so it carries the same gate —
+        ``RESOLVE`` plus the highest tier in the cell, the displaced claims
+        included."""
+        return self._unary(
+            Opcode.STATEMENT_VOID_REQ,
+            Opcode.STATEMENT_VOID_RESP,
+            StatementVoidResponse,
+            request,
+        )
+
+    def retier_statement(self, request: StatementRetierRequest) -> StatementRetierResponse:
+        """Change a claim's provenance tier (STATEMENT_RETIER). A tier is
+        immutable after write, so this is the only way one moves — otherwise a
+        later write becomes an upgrade path. A writer may lower a tier and
+        never raise one above its own ceiling, and the gate is ``RESOLVE``
+        rather than ``ADMIN``: a key that mints keys is not the same authority
+        as one that may defeat a curated claim."""
+        return self._unary(
+            Opcode.STATEMENT_RETIER_REQ,
+            Opcode.STATEMENT_RETIER_RESP,
+            StatementRetierResponse,
             request,
         )
 
@@ -1007,9 +1077,9 @@ class BrainClient:
         makes those stages able to run -- and until one is registered, ENCODE
         is refused with ``LlmCredentialMissing``.
 
-        The only request in the protocol that carries a plaintext provider
-        key. The server refuses it unless the connection is TLS, mTLS or
-        loopback. The key is sealed on arrival and never returned in full: the
+        The SDK raises ``InsecureTransport`` before sending unless the
+        connection uses TLS (including mTLS) or its peer is loopback.
+        The key is sealed on arrival and never returned in full: the
         response carries the ``…`` plus its last four characters. That suffix
         is a small amount of key material and must be treated as sensitive.
         """
@@ -1066,6 +1136,74 @@ class BrainClient:
             Opcode.LLM_CREDENTIAL_VERIFY_REQ,
             Opcode.LLM_CREDENTIAL_VERIFY_RESP,
             LlmCredentialVerifyResponse,
+            request,
+        )
+
+    def put_embed_credential(
+        self, request: EmbedCredentialPutRequest
+    ) -> EmbedCredentialPutResponse:
+        """Register or replace this namespace's embedding key
+        (EMBED_CREDENTIAL_PUT).
+
+        Every write Brain accepts and every semantic read it serves costs one
+        embedding call, and under bring-your-own-key that call bills here.
+
+        A tenant brings a key, never a model: ``provider`` names an entry in
+        the operator's registry, and that entry fixes the endpoint, the model,
+        the width and the vector space. Registration is refused unless the
+        named provider's measured vector space is the one this shard's index
+        is bound to — a shard's indexes hold vectors from exactly one model
+        and are read by every co-tenant, so a foreign space, or one the probe
+        could not measure, is refused rather than assumed.
+
+        The SDK raises ``InsecureTransport`` before sending unless the
+        connection uses TLS (including mTLS) or its peer is loopback. The
+        server refuses keys under 8 characters, keys with surrounding
+        whitespace, and keys the provider rejects. The reply's ``probe`` is always ``OK``:
+        registration measures the provider's vector space with the key, and a
+        provider that could not be reached measures nothing, so the request is
+        refused before a response exists. A tenant holding this response holds
+        a key the provider has proven."""
+        return self._unary(
+            Opcode.EMBED_CREDENTIAL_PUT_REQ,
+            Opcode.EMBED_CREDENTIAL_PUT_RESP,
+            EmbedCredentialPutResponse,
+            request,
+        )
+
+    def get_embed_credential(
+        self, request: EmbedCredentialGetRequest | None = None
+    ) -> EmbedCredentialGetResponse:
+        """Report the embedding credential this namespace resolves
+        (EMBED_CREDENTIAL_GET).
+
+        Carries no key material — the provider, the model, the vector space
+        and a display-safe fingerprint. ``credential`` is None until the
+        namespace registers one, and ``inherited`` tells an owned credential
+        from one resolved from the namespace base, which is what a caller
+        needs before deciding whether removing it affects other spaces."""
+        request = request or EmbedCredentialGetRequest()
+        return self._unary(
+            Opcode.EMBED_CREDENTIAL_GET_REQ,
+            Opcode.EMBED_CREDENTIAL_GET_RESP,
+            EmbedCredentialGetResponse,
+            request,
+        )
+
+    def delete_embed_credential(
+        self, request: EmbedCredentialDeleteRequest
+    ) -> EmbedCredentialDeleteResponse:
+        """Revoke this namespace's embedding key (EMBED_CREDENTIAL_DELETE).
+
+        The namespace is the one the connection's key is bound to, so a key
+        can only ever revoke its own tenant's credential. ``existed`` is False
+        when there was no key installed — reported rather than always
+        succeeding, because a caller revoking during an incident needs to tell
+        "revoked" from "there was nothing there"."""
+        return self._unary(
+            Opcode.EMBED_CREDENTIAL_DELETE_REQ,
+            Opcode.EMBED_CREDENTIAL_DELETE_RESP,
+            EmbedCredentialDeleteResponse,
             request,
         )
 
@@ -1259,7 +1397,7 @@ class BrainClient:
         connection default (``None`` defers to it). ``WaitMode.DERIVED`` waits
         out embedding, HyPE and graph extraction, so it gets
         ``derived_write_timeout``. Reading it off the request is what lets the
-        two populations differ without a second parameter on 71 verbs.
+        two populations differ without a second parameter on every verb.
         """
         return self._derived_write_timeout if request.wait == WaitMode.DERIVED else None
 
@@ -1273,12 +1411,7 @@ class BrainClient:
         """Send one request and decode a single typed response frame, asserting
         the response opcode. The shape every single-shot typed-graph verb shares.
         """
-        frame = self._conn.request_one(req_opcode, encode_payload(request))
-        if frame.opcode != int(resp_opcode):
-            raise ProtocolError(
-                f"expected {resp_opcode.name} ({int(resp_opcode):#06x}), got {frame.opcode:#06x}"
-            )
-        return decode_payload(resp_type, frame.payload)
+        return self._conn.request_unary(req_opcode, resp_opcode, resp_type, request)
 
     def close(self) -> None:
         """Send BYE and close the socket."""
@@ -1303,4 +1436,5 @@ __all__ = [
     "ConnectionInfo",
     "DEFAULT_DERIVED_WRITE_TIMEOUT",
     "new_id",
+    "tls_context",
 ]

@@ -64,6 +64,9 @@ describe("the package entry", () => {
   // decision, and removing a line from it is a reviewable act.
   const EXPECTED_CALLABLES = [
     "BrainClient",
+    "OperatorClient",
+    "OperatorCredentials",
+    "AdminPermissionRequired",
     "MuxConnection",
     "Pool",
     "Subscription",

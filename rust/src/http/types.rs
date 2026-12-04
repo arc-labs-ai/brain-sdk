@@ -137,7 +137,27 @@ pub struct MemoryHit {
 /// `recall` result.
 #[derive(Clone, Debug, Deserialize)]
 pub struct RecallResult {
-    pub answer_kind: String,
+    /// The shape of the answer: `singular`, `set`, `contested`, `scalar`,
+    /// `empty`, `passages`, or `unknown` from a server this build cannot
+    /// name.
+    ///
+    /// **On this route it is always `passages`**, and that is a property of
+    /// the request, not of the data. A claim shape is reachable only when the
+    /// caller declares the `(subject, predicate)` cell the question is about;
+    /// [`RecallInput`] has no way to declare one, so the engine reports the
+    /// only honest shape for a question it could not locate. `empty` in
+    /// particular can never appear here: it means a cell was read and held no
+    /// claim in force, which is a different answer from `passages` with no
+    /// memories — that one is a question the engine could not place.
+    pub shape: String,
+    /// Whether every memory the answer rests on is in `memories`.
+    ///
+    /// False means *this is the answer and I could not show you all of it*: a
+    /// filter, the result bound, the token budget or a declining retriever
+    /// lane removed evidence. For a `passages` answer the returned set IS the
+    /// evidence, so any drop makes it false — most often because
+    /// `max_results` cut a longer list. It never changes the shape.
+    pub evidence_complete: bool,
     pub memories: Vec<MemoryHit>,
     /// The read-pipeline trace as a JSON **string**, present only when
     /// `include_trace` was asked for. A string
@@ -348,6 +368,14 @@ pub struct Permissions {
     pub can_reason: bool,
     pub can_forget: bool,
     pub can_admin: bool,
+    /// Authorizes the operations that move a claim's currency — on this
+    /// surface, `retract_statement`.
+    ///
+    /// Necessary and not sufficient: each such operation also requires the
+    /// acting identity's trust tier to be at least the highest tier present
+    /// in the contest, which a connection-level flag cannot express. A caller
+    /// holding it can still be refused a particular statement.
+    pub can_resolve: bool,
 }
 
 /// `whoami` result.
@@ -441,7 +469,10 @@ pub struct StageKeywordField {
 #[derive(Clone, Debug, Deserialize)]
 pub struct StageGraphNode {
     pub id: String,
-    pub name: String,
+    /// The node's display name, or `None` when every subject who named it has
+    /// been erased — a name that is gone, never a name that is empty. The
+    /// node is still addressable by `id` and still carries its edges.
+    pub name: Option<String>,
     pub kind: String,
     pub type_qname: String,
 }
@@ -541,7 +572,18 @@ pub struct ListEntitiesQuery {
 pub struct EntityDetail {
     pub entity_id: String,
     pub entity_type_id: u32,
-    pub canonical_name: String,
+    /// Canonical display name, or `None` when no readable spelling is left.
+    ///
+    /// An entity row holds no name of its own: the spelling lives on the
+    /// mentions that supplied it, sealed under each contributing subject's
+    /// key. Erase every one of those subjects and the name is unrecoverable
+    /// while the entity itself remains — it keeps its type, its aliases, its
+    /// edges and this id.
+    ///
+    /// `None` is an erased name, never an empty one. Do not substitute `""`:
+    /// the two are different facts, and only one of them is recoverable by
+    /// renaming.
+    pub canonical_name: Option<String>,
     pub aliases: Vec<String>,
     /// The opaque attribute blob as lowercase hex; `None` when empty.
     ///
@@ -551,8 +593,17 @@ pub struct EntityDetail {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attributes: Option<String>,
     pub mention_count: u32,
-    pub created_at_unix_nanos: u64,
-    pub updated_at_unix_nanos: u64,
+    /// First-mention time (unix nanos), or `None` when none is readable.
+    ///
+    /// An entity row carries no time of its own; this is read from a readable
+    /// mention, so it is gone for the same reason the name is. **Never render
+    /// `None` as `0`** — the entity was not first mentioned at the epoch, and
+    /// a client that substitutes one will sort it to the beginning of every
+    /// list it appears in.
+    pub created_at_unix_nanos: Option<u64>,
+    /// Last-mention time (unix nanos), or `None` when none is readable. Same
+    /// rule as `created_at_unix_nanos`.
+    pub updated_at_unix_nanos: Option<u64>,
     /// The surviving entity when this one was merged away; `None` otherwise.
     pub merged_into: Option<String>,
     /// The merge redirects `get_entity` followed to reach this entity, oldest
@@ -611,6 +662,8 @@ pub struct ResolveEntityInput {
 /// entity; `candidate_ids` is the ranked list when it was ambiguous.
 #[derive(Clone, Debug, Deserialize)]
 pub struct ResolveEntityResult {
+    /// `"resolved"`, `"created"`, `"ambiguous"` or `"not_found"`. Any other
+    /// value comes from a server newer than this build.
     pub outcome: String,
     pub tier: u8,
     pub confidence: f32,
@@ -875,6 +928,18 @@ pub struct StatementDetail {
     pub predicate: String,
     pub object: StatementObject,
     pub confidence: f32,
+    /// The claim's stored state: `current`, `superseded`, `contested`,
+    /// `stale`, `unsupported`, `retracted`, `voided`, or `unspecified`.
+    ///
+    /// `contested` is the one that asks something of a caller: the cell's
+    /// value is disputed, no claim in it is current, and every contesting
+    /// claim carries it. Closing a contest means naming one of them as the
+    /// survivor — never a choice the engine makes for you.
+    ///
+    /// Distinct from `tombstoned`, which is whether the row is deleted, and
+    /// from `superseded_by`, which is one claim's link to its replacement.
+    /// Read `unspecified` as "this server said nothing", never as `current`.
+    pub state: String,
     pub event_at_unix_nanos: u64,
     pub valid_from_unix_nanos: u64,
     pub valid_to_unix_nanos: u64,
@@ -1152,7 +1217,7 @@ mod recall_trace_tests {
     #[test]
     fn trace_round_trips_as_an_opaque_string() {
         let r: RecallResult = serde_json::from_str(
-            r#"{"answer_kind":"single","memories":[],"trace":"{\"stages\":[]}"}"#,
+            r#"{"shape":"passages","evidence_complete":true,"memories":[],"trace":"{\"stages\":[]}"}"#,
         )
         .expect("deserialize");
         assert_eq!(r.trace.as_deref(), Some(r#"{"stages":[]}"#));
@@ -1163,8 +1228,59 @@ mod recall_trace_tests {
     #[test]
     fn a_missing_trace_is_none_not_an_error() {
         let r: RecallResult =
-            serde_json::from_str(r#"{"answer_kind":"none","memories":[]}"#).expect("deserialize");
+            serde_json::from_str(r#"{"shape":"passages","evidence_complete":true,"memories":[]}"#)
+                .expect("deserialize");
         assert!(r.trace.is_none());
+    }
+}
+
+#[cfg(test)]
+mod erased_name_tests {
+    use super::{EntityDetail, GraphEvent, StageGraphNode};
+
+    /// An erased name arrives as an explicit `null`, and decodes to `None`.
+    /// `""` would be a name the entity does not have.
+    #[test]
+    fn an_erased_entity_name_decodes_to_none() {
+        let e: EntityDetail = serde_json::from_str(
+            r#"{"entity_id":"1","entity_type_id":1,"canonical_name":null,
+                "aliases":["Lovelace"],"mention_count":3,
+                "created_at_unix_nanos":null,"updated_at_unix_nanos":null,
+                "merged_into":null}"#,
+        )
+        .expect("deserialize");
+        assert!(e.canonical_name.is_none());
+        assert!(e.created_at_unix_nanos.is_none());
+        assert!(e.updated_at_unix_nanos.is_none());
+        assert_eq!(e.aliases, vec!["Lovelace".to_string()]);
+    }
+
+    #[test]
+    fn an_erased_stage_node_name_decodes_to_none() {
+        let n: StageGraphNode = serde_json::from_str(
+            r#"{"id":"11","name":null,"kind":"entity","type_qname":"brain:Person"}"#,
+        )
+        .expect("deserialize");
+        assert!(n.name.is_none());
+    }
+
+    #[test]
+    fn an_erased_rename_endpoint_decodes_to_none() {
+        let g: GraphEvent = serde_json::from_str(
+            r#"{"type":"entity_renamed","entity_id":"1","old_canonical_name":null,
+                "new_canonical_name":null,"old_moved_to_alias":false}"#,
+        )
+        .expect("deserialize");
+        let GraphEvent::EntityRenamed {
+            old_canonical_name,
+            new_canonical_name,
+            ..
+        } = g
+        else {
+            panic!("entity_renamed");
+        };
+        assert!(old_canonical_name.is_none());
+        assert!(new_canonical_name.is_none());
     }
 }
 
@@ -1669,7 +1785,7 @@ pub struct DropSchemaResult {
 ///
 /// `model_fingerprint` is required because vectors from different models are
 /// not comparable: a recall that mixed them would rank nonsense confidently.
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct EncodeVectorInput {
     pub text: String,
     pub vector: Vec<f32>,
@@ -1681,8 +1797,30 @@ pub struct EncodeVectorInput {
     pub kind: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub salience_hint: Option<f32>,
-    #[serde(skip_serializing_if = "is_false")]
+    /// Collapse a repeat onto the memory it duplicates. `true` by default:
+    /// Brain dedupes this route on `(space_id, session_id, BLAKE3(text))`, so
+    /// re-sending the same text returns the existing `memory_id` with
+    /// `was_deduplicated` set and writes nothing new. Set `false` when the
+    /// same text is a genuinely distinct observation that must coexist, and
+    /// two memories are the intended outcome.
+    ///
+    /// Always on the wire. The edge dedupes a body that omits the field, so
+    /// only an explicit `false` expresses the opt-out.
     pub deduplicate: bool,
+}
+
+impl Default for EncodeVectorInput {
+    fn default() -> Self {
+        Self {
+            text: String::new(),
+            vector: Vec::new(),
+            model_fingerprint: String::new(),
+            session: None,
+            kind: None,
+            salience_hint: None,
+            deduplicate: true,
+        }
+    }
 }
 
 /// `materialize_procedural` input.
@@ -1833,6 +1971,14 @@ impl core::fmt::Debug for PutLlmCredentialInput {
 pub struct LlmCredential {
     pub provider: String,
     pub model: String,
+    /// The endpoint this key is sent to, as registered — the host root, with
+    /// Brain appending the provider's own request path.
+    ///
+    /// Reported because a credential names its host and this surface does not
+    /// let a caller choose one: registration uses the provider's public
+    /// endpoint, which is also the one the key was probed against. Reading it
+    /// back is how a caller confirms which host a write will bill.
+    pub base_url: String,
     /// The provider key's last four characters, verbatim. This is a small
     /// amount of real key material, not an opaque or display-safe identifier;
     /// treat it as sensitive.
@@ -1876,13 +2022,22 @@ pub enum GraphEvent {
     EntityUpdated {
         entity_id: String,
         entity_type_id: u32,
-        canonical_name: String,
+        /// The entity's canonical name, or `None` when every subject who
+        /// named it has been erased. A subscriber keying a display cache on
+        /// this must key on `entity_id` and treat `None` as "the name is
+        /// gone", not as a rename to the empty string.
+        canonical_name: Option<String>,
         embedding_version_changed: bool,
     },
     EntityRenamed {
         entity_id: String,
-        old_canonical_name: String,
-        new_canonical_name: String,
+        /// The name the entity carried before the rename, or `None` when that
+        /// spelling is no longer readable.
+        old_canonical_name: Option<String>,
+        /// The name it carries after, or `None` when no readable spelling is
+        /// left. **Do not fall back to the old name on `None`**: the entity
+        /// is unnamed, not unchanged.
+        new_canonical_name: Option<String>,
         old_moved_to_alias: bool,
     },
     EntityMerged {

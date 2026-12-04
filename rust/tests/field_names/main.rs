@@ -56,9 +56,19 @@ fn wire_types_never_rename_a_field() {
 /// than arriving unnoticed. `with` selects a codec (`serde_bytes`,
 /// `opt_byte_array16`), `skip_serializing_if` + `default` are the
 /// omitted-when-default convention, `skip` is the raw-trailer vector.
+///
+/// `other` is the one entry that changes no byte this SDK writes. It marks the
+/// catch-all variant of an integer-discriminant enum, so a discriminant this
+/// build cannot name decodes to that variant instead of failing the frame it
+/// arrived in. The server declares it on the same variants, and without it one
+/// unrecognised value from a newer server costs the caller the whole response
+/// rather than one field — which is how an unknown `ErrorCategoryWire` once
+/// turned a perfectly good error frame into "malformed response". It is
+/// deserialize-side only: the variant it marks still serializes as its own
+/// discriminant, and the corpus pins the known ones.
 #[test]
 fn wire_types_use_only_reviewed_serde_attributes() {
-    const ALLOWED: &[&str] = &["with", "skip_serializing_if", "default", "skip"];
+    const ALLOWED: &[&str] = &["with", "skip_serializing_if", "default", "skip", "other"];
 
     let mut unexpected: Vec<(usize, String)> = Vec::new();
     for (i, line) in WIRE_TYPES.lines().enumerate() {

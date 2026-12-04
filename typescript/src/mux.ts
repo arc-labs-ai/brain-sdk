@@ -13,14 +13,15 @@
  * streams (numbered from 1) are issued.
  */
 
-import { createConnection, type Socket } from "node:net";
-import { connect as connectTls, rootCertificates } from "node:tls";
+import { createConnection, isIP, type Socket } from "node:net";
+import { connect as connectTls, rootCertificates, TLSSocket } from "node:tls";
 
+import { isLoopback } from "./credential-transport.js";
 import {
   BrainTimeout,
   ConnectionClosed,
   ProtocolError,
-  ServerError,
+  serverError,
   TransportError,
   VersionMismatch,
 } from "./errors.js";
@@ -113,6 +114,8 @@ class StreamSink {
 
 /** A connection that serves many concurrent requests over one socket. */
 export class MuxConnection {
+  /** Whether the established connection can carry plaintext provider keys. */
+  readonly canSendProviderKeys: boolean;
   private buf: Uint8Array = new Uint8Array(0);
   private readonly routes = new Map<number, StreamSink>();
   private nextStreamId = 1;
@@ -138,6 +141,7 @@ export class MuxConnection {
     private readonly socket: Socket,
     private readonly requestTimeoutMs: number | undefined,
   ) {
+    this.canSendProviderKeys = socket instanceof TLSSocket || isLoopbackPeer(socket.remoteAddress);
     socket.on("data", (chunk: Buffer) => this.onData(chunk));
     socket.on("error", (err: Error) => this.failAll(new TransportError(err.message)));
     socket.on("close", () => this.failAll(new ConnectionClosed()));
@@ -232,7 +236,7 @@ export class MuxConnection {
       for (;;) {
         const frame = await this.nextFrame(sink, timeoutMs);
         if (frame.opcode === Opcode.Error) {
-          throw new ServerError(decodeError(frame.payload));
+          throw serverError(decodeError(frame.payload));
         }
         frames.push(frame);
         if ((frame.flags & FLAG_EOS) !== 0) return frames;
@@ -266,7 +270,7 @@ export class MuxConnection {
       for (;;) {
         const frame = await this.nextFrame(sink);
         if (frame.opcode === Opcode.Error) {
-          throw new ServerError(decodeError(frame.payload));
+          throw serverError(decodeError(frame.payload));
         }
         frames.push(frame);
         if ((frame.flags & FLAG_EOS) !== 0) return frames;
@@ -386,7 +390,7 @@ export class MuxConnection {
   private async expectReply(sink: StreamSink, expected: number): Promise<Frame> {
     const frame = await this.nextFrame(sink);
     if (frame.opcode === Opcode.Error) {
-      throw new ServerError(decodeError(frame.payload));
+      throw serverError(decodeError(frame.payload));
     }
     if (frame.opcode !== expected) {
       throw new ProtocolError(
@@ -581,7 +585,7 @@ export class Subscription implements AsyncIterableIterator<SubscriptionEvent> {
     }
     if (frame.opcode === Opcode.Error) {
       this.close();
-      throw new ServerError(decodeError(frame.payload));
+      throw serverError(decodeError(frame.payload));
     }
     if ((frame.flags & FLAG_EOS) !== 0) {
       // Last frame on the stream; mark ended and drop the route.
@@ -679,6 +683,21 @@ export class Subscription implements AsyncIterableIterator<SubscriptionEvent> {
 /** Wall-clock nanoseconds since the Unix epoch (ms precision). Stamps CLIENT_PONG. */
 function nowUnixNanos(): bigint {
   return BigInt(Date.now()) * 1_000_000n;
+}
+
+function isLoopbackPeer(address: string | undefined): boolean {
+  const ip = address?.split("%", 1)[0] ?? "";
+  switch (isIP(ip)) {
+    case 4:
+      return isLoopback(ip);
+    case 6: {
+      // Normalize expanded IPv6 and both spellings of IPv4-mapped addresses.
+      const host = new URL(`http://[${ip}]`).hostname;
+      return host === "[::1]" || /^\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]$/.test(host);
+    }
+    default:
+      return false;
+  }
 }
 
 function connectTcp(host: string, port: number, timeoutMs: number | undefined): Promise<Socket> {

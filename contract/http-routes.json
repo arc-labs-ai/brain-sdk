@@ -446,7 +446,7 @@
     {
      "name": "deduplicate",
      "serde": {
-      "default": true
+      "default": "default_deduplicate"
      },
      "shape": "bool"
     }
@@ -485,7 +485,7 @@
     {
      "name": "canonical_name",
      "serde": {},
-     "shape": "string"
+     "shape": "opt(string)"
     },
     {
      "name": "aliases",
@@ -507,12 +507,12 @@
     {
      "name": "created_at_unix_nanos",
      "serde": {},
-     "shape": "int"
+     "shape": "opt(int)"
     },
     {
      "name": "updated_at_unix_nanos",
      "serde": {},
-     "shape": "int"
+     "shape": "opt(int)"
     },
     {
      "name": "merged_into",
@@ -1254,6 +1254,11 @@
      "shape": "string"
     },
     {
+     "name": "base_url",
+     "serde": {},
+     "shape": "string"
+    },
+    {
      "name": "fingerprint",
      "serde": {},
      "shape": "string"
@@ -1428,7 +1433,7 @@
     {
      "name": "edge_total_count",
      "serde": {},
-     "shape": "int"
+     "shape": "opt(int)"
     },
     {
      "name": "edges_truncated",
@@ -1615,6 +1620,11 @@
     },
     {
      "name": "can_admin",
+     "serde": {},
+     "shape": "bool"
+    },
+    {
+     "name": "can_resolve",
      "serde": {},
      "shape": "bool"
     }
@@ -1983,7 +1993,7 @@
     {
      "name": "name",
      "serde": {},
-     "shape": "string"
+     "shape": "opt(string)"
     },
     {
      "name": "type_qname",
@@ -2016,7 +2026,7 @@
     {
      "name": "from_name",
      "serde": {},
-     "shape": "string"
+     "shape": "opt(string)"
     },
     {
      "name": "predicate",
@@ -2026,16 +2036,21 @@
     {
      "name": "to_name",
      "serde": {},
-     "shape": "string"
+     "shape": "opt(string)"
     }
    ]
   },
   "RecallResponseDto": {
    "fields": [
     {
-     "name": "answer_kind",
+     "name": "shape",
      "serde": {},
      "shape": "string"
+    },
+    {
+     "name": "evidence_complete",
+     "serde": {},
+     "shape": "bool"
     },
     {
      "name": "memories",
@@ -2061,7 +2076,7 @@
     {
      "name": "subject_name",
      "serde": {},
-     "shape": "string"
+     "shape": "opt(string)"
     },
     {
      "name": "predicate",
@@ -2071,7 +2086,7 @@
     {
      "name": "object_label",
      "serde": {},
-     "shape": "string"
+     "shape": "opt(string)"
     },
     {
      "name": "object_entity_id",
@@ -2860,7 +2875,7 @@
     {
      "name": "name",
      "serde": {},
-     "shape": "string"
+     "shape": "opt(string)"
     },
     {
      "name": "kind",
@@ -2963,6 +2978,11 @@
      "name": "confidence",
      "serde": {},
      "shape": "float"
+    },
+    {
+     "name": "state",
+     "serde": {},
+     "shape": "string"
     },
     {
      "name": "event_at_unix_nanos",
@@ -3627,7 +3647,7 @@
       },
       {
        "name": "canonical_name",
-       "shape": "string"
+       "shape": "opt(string)"
       },
       {
        "name": "embedding_version_changed",
@@ -3644,11 +3664,11 @@
       },
       {
        "name": "old_canonical_name",
-       "shape": "string"
+       "shape": "opt(string)"
       },
       {
        "name": "new_canonical_name",
-       "shape": "string"
+       "shape": "opt(string)"
       },
       {
        "name": "old_moved_to_alias",

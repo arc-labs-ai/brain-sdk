@@ -55,6 +55,8 @@ PAYLOAD_TYPES = {
     "resp_encode_trace": t.EncodeResponse,
     "resp_recall": t.RecallResponseFrame,
     "resp_recall_trace": t.RecallResponseFrame,
+    "resp_recall_contested": t.RecallResponseFrame,
+    "resp_recall_empty": t.RecallResponseFrame,
     "req_memory_list": t.MemoryListRequest,
     "resp_memory_list": t.MemoryListResponseFrame,
     "req_memory_inspect": t.MemoryInspectRequest,
@@ -126,6 +128,13 @@ PAYLOAD_TYPES = {
     "resp_statement_tombstone": t.StatementTombstoneResponse,
     "resp_statement_retract": t.StatementRetractResponse,
     "resp_statement_history": t.StatementHistoryResponseFrame,
+    # The currency-moving statement ops.
+    "req_statement_resolve_conflict": t.StatementResolveConflictRequest,
+    "resp_statement_resolve_conflict": t.StatementResolveConflictResponse,
+    "req_statement_void": t.StatementVoidRequest,
+    "resp_statement_void": t.StatementVoidResponse,
+    "req_statement_retier": t.StatementRetierRequest,
+    "resp_statement_retier": t.StatementRetierResponse,
     "req_schema_get": t.SchemaGetRequest,
     "req_schema_list": t.SchemaListRequest,
     "req_schema_validate": t.SchemaValidateRequest,
@@ -210,6 +219,26 @@ PAYLOAD_TYPES = {
     "resp_llm_credential_delete": t.LlmCredentialDeleteResponse,
     "req_llm_credential_verify": t.LlmCredentialVerifyRequest,
     "resp_llm_credential_verify": t.LlmCredentialVerifyResponse,
+    "req_embed_credential_put": t.EmbedCredentialPutRequest,
+    "resp_embed_credential_put": t.EmbedCredentialPutResponse,
+    "req_embed_credential_get": t.EmbedCredentialGetRequest,
+    "resp_embed_credential_get": t.EmbedCredentialGetResponse,
+    # The absent arm is pinned separately, on the same opcode: a namespace
+    # with no embedding key encodes `credential` as an explicit CBOR null, not
+    # as an omitted key, so a client that drops the key puts different bytes
+    # on the wire.
+    "resp_embed_credential_get_absent": t.EmbedCredentialGetResponse,
+    "req_embed_credential_delete": t.EmbedCredentialDeleteRequest,
+    "resp_embed_credential_delete": t.EmbedCredentialDeleteResponse,
+    # Operator review queues.
+    "req_admin_list_merge_proposals": t.AdminListMergeProposalsRequest,
+    "resp_admin_list_merge_proposals": t.AdminListMergeProposalsResponse,
+    "req_admin_approve_merge": t.AdminApproveMergeRequest,
+    "resp_admin_approve_merge": t.AdminApproveMergeResponse,
+    "req_admin_reject_merge": t.AdminRejectMergeRequest,
+    "resp_admin_reject_merge": t.AdminRejectMergeResponse,
+    "req_admin_list_pending_contradictions": t.AdminListPendingContradictionsRequest,
+    "resp_admin_list_pending_contradictions": t.AdminListPendingContradictionsResponse,
     # Keepalive responses.
     "resp_pong": t.PongResponse,
     "resp_server_ping": t.ServerPingResponse,

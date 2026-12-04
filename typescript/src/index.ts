@@ -22,11 +22,20 @@ export * from "./wire/types.js";
 // Client + transport layers.
 export {
   BrainClient,
+  OperatorClient,
+  OperatorCredentials,
   newId,
   deriveSpaceId,
   DEFAULT_DERIVED_WRITE_TIMEOUT_MS,
 } from "./client.js";
 export type { Auth, ClientConfig, ConnectionInfo } from "./client.js";
+export {
+  brainUrlFromEnv,
+  parseBrainUrl,
+  brainHttpClientFromEnv,
+  brainHttpClientFromUrl,
+} from "./url.js";
+export type { BrainUrl, BrainUrlEndpoint, BrainUrlParts, BrainUrlSslMode } from "./url.js";
 export { MuxConnection, Subscription } from "./mux.js";
 export type { HandshakeOutcome } from "./connection.js";
 export { Pool } from "./pool.js";
@@ -35,11 +44,14 @@ export type { RetryPolicy } from "./retry.js";
 export { EncodeBuilder, ForgetBuilder, RecallBuilder } from "./verbs.js";
 export {
   BrainError,
+  BrainUrlError,
   BrainTimeout,
   ConnectionClosed,
+  InsecureTransport,
   TransportError,
   ProtocolError,
   ServerError,
+  AdminPermissionRequired,
   VersionMismatch,
   isRetryable,
   isActAsDenied,
@@ -55,6 +67,7 @@ export {
 export {
   BrainHttpClient,
   BrainHttpError,
+  InsecureTransport as HttpInsecureTransport,
   DEFAULT_HTTP_RETRY,
   NO_HTTP_RETRY,
 } from "./http/index.js";

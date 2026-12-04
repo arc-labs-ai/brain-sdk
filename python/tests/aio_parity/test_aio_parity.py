@@ -1,9 +1,10 @@
 """The two clients must stay the same client.
 
-``AsyncBrainClient`` is a hand-written mirror of ``BrainClient``: 71 verbs
-whose bodies differ only by ``await``. That is a deliberate trade — it keeps
-full static typing and real docstrings, where generating one from the other at
-build time would hand users a file no editor can see into — but it only holds
+``AsyncBrainClient`` is a hand-written mirror of ``BrainClient``: 62 verbs and
+their 12 ``_frames()`` streaming variants, whose bodies differ only by
+``await``. That is a deliberate trade — it keeps full static typing and real
+docstrings, where generating one from the other at build time would hand users
+a file no editor can see into — but it only holds
 if nothing drifts. A verb added to one and forgotten on the other, a parameter
 renamed, a default changed: each is invisible at review time and silent at
 runtime, because the two files are never read together.

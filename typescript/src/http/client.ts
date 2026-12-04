@@ -6,8 +6,9 @@
  * clients. For the native wire protocol (streaming, transactions, typed-graph
  * management), use {@link BrainClient} instead.
  */
-import { BrainHttpError } from "./errors.js";
+import { BrainHttpError, InsecureTransport } from "./errors.js";
 import { decodeJsonBody, snakeCase, stringifyJsonWithBigInts, toSnakeKeys } from "./json.js";
+import { isLoopback } from "../credential-transport.js";
 import { describeThrown } from "../describe.js";
 import { Subscription } from "./sse.js";
 import type {
@@ -107,14 +108,37 @@ import type {
 } from "./types.js";
 
 /**
- * Retry policy for the HTTP tier — applied only to idempotent verbs (`encode`,
- * `whoami`, `capabilities`). Transport/timeout errors (`status === 0`), HTTP
- * `503` and `429` responses carrying `Retry-After` are retried; a `429`
- * without that hint and every other status are terminal. The backoff grows
- * exponentially from `baseDelayMs` (100ms, 200ms, …), capped at `maxDelayMs`;
- * a server hint overrides it. `maxAttempts` bounds total attempts, the
- * backoff caps the hint, and a 429 without a cool-off hint never spends retry
- * budget.
+ * Retry policy for the HTTP tier — it covers 44 of the client's 58 verbs.
+ *
+ * These 13 are single-shot, so a transient failure on one is raised at the
+ * caller rather than repeated: `link`, `createEntity`, `resolveEntity`,
+ * `createStatement`, `createRelation`, `supersedeStatement`,
+ * `supersedeRelation`, `mergeEntities`, `unmergeEntity`, `uploadSchema`,
+ * `replaceSchema`, `dropSchema`, `putLlmCredential`. `subscribe` opens a
+ * stream and never enters the retry path at all: only the caller knows where
+ * to resume it.
+ *
+ * Everything else is retried: every read whatever its method (`recall`,
+ * `plan`, `reason`, `traverseRelations`, `validateSchema`, `queryExplain`,
+ * `queryTrace`, `testLlmCredential`, `verifyLlmCredential`, every `GET`),
+ * every delete and tombstone (`forget`, `unlink`, `deleteSpace`,
+ * `deleteSession`, `deleteLlmCredential`, `tombstoneEntity`,
+ * `tombstoneStatement`, `tombstoneRelation`, `retractStatement`),
+ * `updateEntity` and `renameEntity`, `createSpace` and `createSession`,
+ * `materializeProcedural`, and `encode`, which Brain dedupes on
+ * `(space, session, BLAKE3(text))` so a repeat returns the first memory's id
+ * with `wasDeduplicated` set. `encodeVector` is retried on the same grounds:
+ * it dedupes on the same key by default, so a repeated attempt converges on
+ * the first memory unless the caller set `deduplicate` to `false` to ask for
+ * two.
+ *
+ * Transport/timeout errors (`status === 0`), HTTP `503` and
+ * `429` responses carrying `Retry-After` as integer seconds are retried; a
+ * `429` whose hint is absent or unparseable is terminal, as is every other
+ * status. The backoff grows exponentially from `baseDelayMs` (100ms, 200ms, …),
+ * capped at `maxDelayMs`; a server hint overrides it. `maxAttempts` bounds
+ * total attempts, the backoff caps the hint, and a 429 without a cool-off hint
+ * never spends retry budget.
  */
 export interface HttpRetryPolicy {
   /** Total attempts including the first. `1` disables retry. */
@@ -147,7 +171,7 @@ export interface BrainHttpClientOptions {
   baseUrl?: string;
   /** Per-request timeout in milliseconds (default 30_000). */
   timeoutMs?: number;
-  /** Retry policy for idempotent verbs. Defaults to {@link DEFAULT_HTTP_RETRY}. */
+  /** Retry policy for the 44 retried verbs. Defaults to {@link DEFAULT_HTTP_RETRY}. */
   retry?: Partial<HttpRetryPolicy>;
   /** Override the `fetch` implementation (defaults to the global). */
   fetch?: typeof fetch;
@@ -237,6 +261,7 @@ function pathId(id: string): string {
 
 export class BrainHttpClient {
   private readonly base: string;
+  private readonly canSendProviderKeys: boolean;
   private readonly apiKey: string;
   private readonly timeoutMs: number;
   private readonly retry: HttpRetryPolicy;
@@ -264,6 +289,7 @@ export class BrainHttpClient {
       throw new BrainHttpError(0, "config", "apiKey must not contain control characters");
     }
     this.base = (opts.baseUrl ?? "http://127.0.0.1:8080").replace(/\/+$/, "");
+    this.canSendProviderKeys = hasSecureHttpTransport(this.base);
     this.apiKey = opts.apiKey;
     this.timeoutMs = opts.timeoutMs ?? 30_000;
     this.retry = { ...DEFAULT_HTTP_RETRY, ...(opts.retry ?? {}) };
@@ -275,9 +301,12 @@ export class BrainHttpClient {
   }
 
   /**
-   * Store a memory. Retried: every attempt carries the same `Idempotency-Key`,
-   * so a retry after an ambiguous failure (the write landed, the response was
-   * lost) replays the original result instead of storing twice.
+   * Store a memory. Retried: Brain dedupes on
+   * `(space, session, BLAKE3(text))`, so a repeat after an ambiguous failure
+   * (the write landed, the response was lost) returns the first attempt's
+   * `memoryId` with `wasDeduplicated` set rather than storing the text twice.
+   * The `Idempotency-Key` identifies the logical write for a proxy in front of
+   * the edge; it is not what makes the repeat converge.
    */
   encode(input: EncodeInput): Promise<EncodeResult> {
     return this.requestWithRetry("POST", "/v1/memories", input, undefined, {
@@ -285,11 +314,11 @@ export class BrainHttpClient {
     });
   }
 
-  /* A PURE READ IS RETRYABLE, whatever its method.
-   * `recall`, `plan`, `reason` and `traverse` are POSTs only because their filters need a body; none of them changes anything, so a transient 503/429 should be absorbed rather than raised at the caller.
-   * `validate_schema` already worked this way — it is a dry run — and the other four were left behind.
-   * What stays single-shot is what CREATES state: link, create_entity, resolve_entity (it can create), and the schema upload/replace. */
-  /** Recall memories for a cue. */
+  /** Recall memories for a cue. Idempotent and retried: `recall`, `plan`,
+   * `reason`, `traverseRelations`, `queryExplain`, `queryTrace` and
+   * `validateSchema` are POSTs only because their filters need a body. None of
+   * them changes anything, so a transient 503/429 is absorbed rather than
+   * raised at the caller. */
   recall(input: RecallInput): Promise<RecallResult> {
     return this.requestWithRetry("POST", "/v1/recall", input);
   }
@@ -380,7 +409,8 @@ export class BrainHttpClient {
     return this.requestOnce("POST", "/v1/entities/resolve", input);
   }
 
-  /** Walk the relation graph out from one entity. Not retried. */
+  /** Walk the relation graph out from one entity. A read that takes a body —
+   * idempotent, and retried. */
   traverseRelations(entityId: string, input: TraverseInput = {}): Promise<TraverseResult> {
     return this.requestWithRetry("POST", `/v1/entities/${pathId(entityId)}/traverse`, input);
   }
@@ -693,11 +723,18 @@ export class BrainHttpClient {
   /**
    * Store a memory with a caller-supplied embedding.
    *
+   * Retried under the policy, and safe to retry: Brain dedupes on
+   * `(spaceId, sessionId, BLAKE3(text))`, so a repeat after an ambiguous
+   * failure returns the first attempt's `memoryId` with `wasDeduplicated` set
+   * rather than storing a second memory. Set `deduplicate` to `false` to
+   * store every call.
+   *
    * `modelFingerprint` is required: vectors from different models are not
    * comparable, so a recall that mixed them would rank nonsense confidently.
    */
   encodeVector(input: EncodeVectorInput): Promise<EncodeResult> {
-    return this.requestWithRetry("POST", "/v1/memories/vector", input, undefined, {
+    const body = { ...input, deduplicate: input.deduplicate ?? true };
+    return this.requestWithRetry("POST", "/v1/memories/vector", body, undefined, {
       "idempotency-key": newIdempotencyKey(),
     });
   }
@@ -739,9 +776,12 @@ export class BrainHttpClient {
    *
    * The edge verifies the key with the provider before storing it, and seals
    * it on arrival; it is never returned.
+   * The SDK refuses before sending unless the base URL uses HTTPS or HTTP
+   * with a loopback host. Redirects are refused to keep the key on that connection.
    */
-  putLlmCredential(input: PutLlmCredentialInput): Promise<LlmCredential> {
-    return this.requestOnce("PUT", "/v1/llm-credential", input);
+  async putLlmCredential(input: PutLlmCredentialInput): Promise<LlmCredential> {
+    if (!this.canSendProviderKeys) throw new InsecureTransport();
+    return this.requestOnce("PUT", "/v1/llm-credential", input, undefined, undefined, "error");
   }
 
   /** What is installed for this tenant. The fingerprint is the provider key's
@@ -762,9 +802,19 @@ export class BrainHttpClient {
    * Check a key WITHOUT storing it. Nothing is written and nothing existing
    * is touched, so this is safe against a namespace that already has a
    * working credential.
+   * The SDK refuses before sending unless the base URL uses HTTPS or HTTP
+   * with a loopback host. Redirects are refused to keep the key on that connection.
    */
-  testLlmCredential(input: TestLlmCredentialInput): Promise<LlmCredentialCheck> {
-    return this.requestWithRetry("POST", "/v1/llm-credential/test", input);
+  async testLlmCredential(input: TestLlmCredentialInput): Promise<LlmCredentialCheck> {
+    if (!this.canSendProviderKeys) throw new InsecureTransport();
+    return this.requestWithRetry(
+      "POST",
+      "/v1/llm-credential/test",
+      input,
+      undefined,
+      undefined,
+      "error",
+    );
   }
 
   /**
@@ -875,11 +925,12 @@ export class BrainHttpClient {
     body?: unknown,
     query?: Query,
     extraHeaders?: Record<string, string>,
+    redirect?: RequestInit["redirect"],
   ): Promise<T> {
     let attempt = 1;
     for (;;) {
       try {
-        return await this.requestOnce<T>(method, path, body, query, extraHeaders);
+        return await this.requestOnce<T>(method, path, body, query, extraHeaders, redirect);
       } catch (e) {
         const err = e as ErrorWithRetryAfter;
         if (err instanceof BrainHttpError && this.shouldRetry(attempt, err)) {
@@ -899,6 +950,7 @@ export class BrainHttpClient {
     body?: unknown,
     query?: Query,
     extraHeaders?: Record<string, string>,
+    redirect?: RequestInit["redirect"],
   ): Promise<T> {
     const url = path + encodeQuery(query);
     const controller = new AbortController();
@@ -912,6 +964,7 @@ export class BrainHttpClient {
       authorization: `Bearer ${this.apiKey}`,
     };
     const init: RequestInit = { method, headers, signal: controller.signal };
+    if (redirect !== undefined) init.redirect = redirect;
     if (body !== undefined) {
       headers["content-type"] = "application/json";
       init.body = stringifyJsonWithBigInts(toSnakeKeys(body));
@@ -966,6 +1019,16 @@ export class BrainHttpClient {
     } finally {
       clearTimeout(timer);
     }
+  }
+}
+
+function hasSecureHttpTransport(base: string): boolean {
+  try {
+    const { protocol, hostname } = new URL(base);
+    const host = hostname.startsWith("[") ? hostname.slice(1, -1) : hostname;
+    return protocol === "https:" || (protocol === "http:" && isLoopback(host));
+  } catch {
+    return false;
   }
 }
 

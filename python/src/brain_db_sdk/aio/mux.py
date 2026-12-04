@@ -46,6 +46,7 @@ from brain_db_sdk.errors import (
     VersionMismatch,
 )
 from brain_db_sdk.mux import HANDSHAKE_STREAM_ID, HandshakeOutcome
+from brain_db_sdk.transport import check_provider_key_transport, is_loopback_peer
 from brain_db_sdk.wire.frame import FLAG_EOS, MAX_PAYLOAD_BYTES, Frame
 from brain_db_sdk.wire.opcode import Opcode
 from brain_db_sdk.wire.types import (
@@ -61,11 +62,14 @@ from brain_db_sdk.wire.types import (
     UnsubscribeRequest,
     UnsubscribeResponse,
     WelcomePayload,
+    _WirePayload,
     decode_payload,
     encode_payload,
 )
 
 from .transport import read_frame, write_frame
+
+_T = TypeVar("_T")
 
 
 # Sentinel a per-stream queue receives when the connection fails, so a waiting
@@ -93,6 +97,9 @@ class AsyncMuxConnection:
     ) -> None:
         self._reader = reader
         self._writer = writer
+        self._allows_provider_keys = writer.get_extra_info("ssl_object") is not None or (
+            is_loopback_peer(writer.get_extra_info("peername"))
+        )
         self._request_timeout = request_timeout
         # The loop this connection was opened on. Every later operation must run
         # on it: the reader task, the queues and the stream pair are all bound
@@ -259,6 +266,24 @@ class AsyncMuxConnection:
         if len(frames) != 1:
             raise ProtocolError(f"expected a single response frame, got {len(frames)}")
         return frames[0]
+
+    async def request_unary(
+        self,
+        req_opcode: Opcode,
+        resp_opcode: Opcode,
+        resp_type: type[_T],
+        request: _WirePayload,
+    ) -> _T:
+        """Send a typed unary request and validate its single response opcode.
+
+        Uses the authenticated connection's framing, deadlines and error mapping.
+        """
+        frame = await self.request_one(req_opcode, encode_payload(request))
+        if frame.opcode != int(resp_opcode):
+            raise ProtocolError(
+                f"expected {resp_opcode.name} ({int(resp_opcode):#06x}), got {frame.opcode:#06x}"
+            )
+        return decode_payload(resp_type, frame.payload)
 
     async def subscribe(self, request: SubscribeRequest) -> AsyncSubscription:
         """Open a long-lived subscription. Allocates a stream id, registers its
@@ -465,6 +490,7 @@ class AsyncMuxConnection:
         return frame
 
     async def _write(self, opcode: Opcode, stream_id: int, payload: bytes) -> None:
+        check_provider_key_transport(opcode, self._allows_provider_keys)
         if len(payload) > self._max_payload_size:
             raise ProtocolError(
                 f"payload is {len(payload)} bytes, over the "

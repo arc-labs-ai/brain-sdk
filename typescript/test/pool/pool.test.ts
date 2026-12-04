@@ -69,6 +69,7 @@ async function serveMember(sock: net.Socket, tag: bigint): Promise<void> {
       canForget: true,
       canAdmin: false,
       canActAs: false,
+      canResolve: false,
     },
     namespace: "",
     serverTimeUnixNanos: 1n,

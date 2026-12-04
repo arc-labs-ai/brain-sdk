@@ -96,6 +96,7 @@ async function serveOne(sock: net.Socket): Promise<void> {
       canForget: true,
       canAdmin: false,
       canActAs: false,
+      canResolve: false,
     },
     namespace: "acme",
     serverTimeUnixNanos: 1_700_000_000_000_000_000n,

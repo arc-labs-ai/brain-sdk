@@ -29,9 +29,10 @@ VISIBILITY_TIMEOUT_S = 5.0
 async def _recall_until(client: AsyncBrainClient, cue: str, want: str) -> list[str]:
     """Poll RECALL until ``want`` shows up or the budget runs out.
 
-    ENCODE is durable the instant it acks, but the semantic index becomes
-    *searchable* a beat later; without this a read-your-writes assertion is a
-    race rather than a test.
+    ENCODE is durable the instant it acks and the memory is already in the
+    semantic index, but the lexical entry commits later; until it does, RRF
+    fusion can rank the new memory out of the result set. Without this a
+    read-your-writes assertion is a race rather than a test.
     """
     deadline = asyncio.get_running_loop().time() + VISIBILITY_TIMEOUT_S
     texts: list[str] = []

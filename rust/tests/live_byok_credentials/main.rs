@@ -14,7 +14,9 @@ use brain_db_sdk::wire::types::{
 };
 
 const FAKE_KEY: &str = "sk-fake-DO-NOT-USE";
-const PROVIDER: &str = "openai";
+const KIND: &str = "openai";
+const PROVIDER: &str = "acme-public";
+const BASE_URL: &str = "https://api.openai.com/v1";
 const MODEL: &str = "gpt-4o-mini";
 
 fn assert_full_key_is_absent<T: serde::Serialize>(response: &T) {
@@ -55,7 +57,9 @@ async fn credential_wire_round_trip_is_sealed_and_reversible() {
 
     let put = client
         .put_llm_credential(&LlmCredentialPutRequest {
+            kind: KIND.to_string(),
             provider: PROVIDER.to_string(),
+            base_url: BASE_URL.to_string(),
             model: MODEL.to_string(),
             api_key: FAKE_KEY.to_string(),
             request_id: new_id(),
@@ -64,7 +68,9 @@ async fn credential_wire_round_trip_is_sealed_and_reversible() {
         .await
         .expect("put credential");
     assert_full_key_is_absent(&put);
+    assert_eq!(put.kind, KIND);
     assert_eq!(put.provider, PROVIDER);
+    assert_eq!(put.base_url, BASE_URL);
     assert_eq!(put.model, MODEL);
     assert_eq!(
         put.fingerprint,
@@ -83,7 +89,9 @@ async fn credential_wire_round_trip_is_sealed_and_reversible() {
         .expect("get installed credential");
     assert_full_key_is_absent(&got);
     let view = got.credential.expect("credential is installed");
+    assert_eq!(view.kind, KIND);
     assert_eq!(view.provider, PROVIDER);
+    assert_eq!(view.base_url, BASE_URL);
     assert_eq!(view.model, MODEL);
     assert_eq!(view.fingerprint, put.fingerprint);
     assert_eq!(

@@ -85,6 +85,7 @@ async function serve(sock: net.Socket): Promise<void> {
       canForget: true,
       canAdmin: true,
       canActAs: false,
+      canResolve: false,
     },
     namespace: "",
     serverTimeUnixNanos: 1n,

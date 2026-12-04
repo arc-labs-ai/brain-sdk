@@ -26,7 +26,7 @@ from brain_db_sdk.verbs import EncodeBuilder, ForgetBuilder, RecallBuilder
 from brain_db_sdk.wire.frame import FLAG_EOS
 from brain_db_sdk.wire.opcode import Opcode
 from brain_db_sdk.wire.types import (
-    AnswerKind,
+    AnswerShapeWire,
     EncodeRequest,
     ErrorCategory,
     ForgetResponse,
@@ -120,9 +120,11 @@ def _list_request() -> MemoryListRequest:
 
 
 def _recall_frame(memories: list[MemoryResult], *, final: bool) -> bytes:
+    # Memories with no declared cell: the honest shape is PASSAGES, whether or
+    # not any came back. EMPTY is a cell-index verdict and this mock makes none.
     return encode_payload(
         RecallResponseFrame(
-            answer_kind=AnswerKind.MANY if memories else AnswerKind.NONE,
+            shape=AnswerShapeWire.PASSAGES,
             memories=memories,
             is_final=final,
             cumulative_count=len(memories),
@@ -232,7 +234,7 @@ async def test_forget_round_trips() -> None:
 
 async def test_recall_concatenates_memories_across_frames() -> None:
     """RECALL streams; ``recall`` is the flattened view and the terminal
-    frame's ``answer_kind`` is the one that counts."""
+    frame's shape is the one that counts."""
 
     async def handler(session: MockSession) -> None:
         await session.handshake()
@@ -255,7 +257,7 @@ async def test_recall_concatenates_memories_across_frames() -> None:
         try:
             answer = await client.recall(RecallBuilder("who is Ada?").build())
             assert [m.memory_id for m in answer.memories] == [1, 2, 3]
-            assert answer.answer_kind == AnswerKind.MANY
+            assert answer.shape == AnswerShapeWire.PASSAGES
         finally:
             await client.aclose()
 
@@ -274,7 +276,11 @@ async def test_recall_with_nothing_to_say_is_an_empty_answer_not_an_error() -> N
         try:
             answer = await client.recall(RecallBuilder("nothing").build())
             assert answer.memories == []
-            assert answer.answer_kind == AnswerKind.NONE
+            assert answer.claims == []
+            assert answer.is_empty
+            # A PASSAGES answer that found nothing is not the cell-index
+            # "there is no such fact".
+            assert not answer.is_explicitly_empty()
         finally:
             await client.aclose()
 

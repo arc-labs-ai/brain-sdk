@@ -9,8 +9,8 @@
 
 use crate::client::new_id;
 use crate::wire::types::{
-    ActAs, EncodeRequest, ForgetMode, ForgetRequest, MemoryKindWire, RecallRequest,
-    RecallScopeWire, WaitMode, WireMemoryId,
+    permissions, ActAs, EncodeRequest, ForgetMode, ForgetRequest, MemoryKindWire, RecallRequest,
+    RecallScopeWire, ResolvedCell, WaitMode, WantWire, WireMemoryId, WireUuid,
 };
 
 /// Builder for an ENCODE request. Stores one text memory; `session` defaults
@@ -61,12 +61,52 @@ impl EncodeBuilder {
     /// Requires the connection principal to hold the `can_act_as` grant; set
     /// per request, never on the client, so a pooled client can serve many
     /// effective identities.
+    ///
+    /// The grant carries [`permissions::ENCODE`] and nothing else: a delegated
+    /// identity receives exactly `grant & delegator & DELEGABLE` and there is no
+    /// floor, so a delegation that names no bit is refused the very capability
+    /// this verb needs. The bit is still bounded by the principal's own, so
+    /// naming it here can never widen what the connection may do. Build
+    /// [`ActAs`] directly for a different set.
+    ///
+    /// The op's rows name no subject, so nothing can later erase them by end
+    /// user; use [`Self::act_as_for_subject`] when the rows belong to one.
     #[must_use]
     pub fn act_as(mut self, namespace: impl Into<String>, space: impl Into<String>) -> Self {
         self.act_as = Some(ActAs {
             namespace: namespace.into(),
             space: space.into(),
-            grant: 0,
+            subject: String::new(),
+            grant: permissions::ENCODE,
+        });
+        self
+    }
+
+    /// Run this op on behalf of another `(namespace, space)` identity, for one
+    /// named end user within that space.
+    ///
+    /// The subject is opaque and is interpreted only inside the effective
+    /// space, so it need only be unique among that space's own end users. Its
+    /// rows are sealed beneath that subject's own data key, which is what
+    /// makes erasing the subject reach them. Delegating without a subject
+    /// leaves the op's rows with none, and nothing later can erase by end
+    /// user.
+    ///
+    /// The grant carries this verb's own permission bit, on the same terms as
+    /// [`Self::act_as`]. A subject is a partitioning claim and never an
+    /// authority one: it chooses the sealing key and widens no capability.
+    #[must_use]
+    pub fn act_as_for_subject(
+        mut self,
+        namespace: impl Into<String>,
+        space: impl Into<String>,
+        subject: impl Into<String>,
+    ) -> Self {
+        self.act_as = Some(ActAs {
+            namespace: namespace.into(),
+            space: space.into(),
+            subject: subject.into(),
+            grant: permissions::ENCODE,
         });
         self
     }
@@ -133,6 +173,9 @@ pub struct RecallBuilder {
     trace: bool,
     act_as: Option<ActAs>,
     scope: RecallScopeWire,
+    want: Option<WantWire>,
+    resolved_cell: Option<ResolvedCell>,
+    claims_cursor: Vec<u8>,
 }
 
 impl RecallBuilder {
@@ -156,7 +199,50 @@ impl RecallBuilder {
             trace: false,
             act_as: None,
             scope: RecallScopeWire::Space,
+            want: None,
+            resolved_cell: None,
+            claims_cursor: Vec::new(),
         }
+    }
+
+    /// Ask the answer to take a particular shape.
+    ///
+    /// Honoured, refused, or displaced by the truth state with that state
+    /// named — never approximated. Left unset the answer is `Passages`, and
+    /// the response reports that as not-declared rather than as something the
+    /// engine worked out about the cue.
+    ///
+    /// [`WantWire::Singular`] and [`WantWire::Set`] name a claim in a cell, so
+    /// they also need [`Self::cell`]; asked for without one they are refused
+    /// rather than approximated with `Passages`.
+    #[must_use]
+    pub fn want(mut self, want: WantWire) -> Self {
+        self.want = Some(want);
+        self
+    }
+
+    /// Declare the `(subject, predicate)` cell the question is about.
+    ///
+    /// This is the truth-side address — the pair names the claim whose value
+    /// is the answer — and is distinct from [`Self::subject`], which only
+    /// seeds a rank lane. Both halves or neither: a pair missing either half
+    /// addresses nothing.
+    #[must_use]
+    pub fn cell(mut self, subject: WireUuid, predicate: impl Into<String>) -> Self {
+        self.resolved_cell = Some(ResolvedCell {
+            subject,
+            predicate: predicate.into(),
+        });
+        self
+    }
+
+    /// Resume a [`WantWire::Set`] answer from the `claims_next_cursor` the
+    /// previous response carried. A set is complete and paged, never cut by a
+    /// candidate bound, and [`Self::max_results`] bounds the page.
+    #[must_use]
+    pub fn claims_cursor(mut self, cursor: Vec<u8>) -> Self {
+        self.claims_cursor = cursor;
+        self
     }
 
     /// Set the recall scope. [`RecallScopeWire::Space`] (default) searches the
@@ -172,12 +258,52 @@ impl RecallBuilder {
     /// Requires the connection principal to hold the `can_act_as` grant; set
     /// per request, never on the client, so a pooled client can serve many
     /// effective identities.
+    ///
+    /// The grant carries [`permissions::RECALL`] and nothing else: a delegated
+    /// identity receives exactly `grant & delegator & DELEGABLE` and there is no
+    /// floor, so a delegation that names no bit is refused the very capability
+    /// this verb needs. The bit is still bounded by the principal's own, so
+    /// naming it here can never widen what the connection may do. Build
+    /// [`ActAs`] directly for a different set.
+    ///
+    /// The op's rows name no subject, so nothing can later erase them by end
+    /// user; use [`Self::act_as_for_subject`] when the rows belong to one.
     #[must_use]
     pub fn act_as(mut self, namespace: impl Into<String>, space: impl Into<String>) -> Self {
         self.act_as = Some(ActAs {
             namespace: namespace.into(),
             space: space.into(),
-            grant: 0,
+            subject: String::new(),
+            grant: permissions::RECALL,
+        });
+        self
+    }
+
+    /// Run this op on behalf of another `(namespace, space)` identity, for one
+    /// named end user within that space.
+    ///
+    /// The subject is opaque and is interpreted only inside the effective
+    /// space, so it need only be unique among that space's own end users. Its
+    /// rows are sealed beneath that subject's own data key, which is what
+    /// makes erasing the subject reach them. Delegating without a subject
+    /// leaves the op's rows with none, and nothing later can erase by end
+    /// user.
+    ///
+    /// The grant carries this verb's own permission bit, on the same terms as
+    /// [`Self::act_as`]. A subject is a partitioning claim and never an
+    /// authority one: it chooses the sealing key and widens no capability.
+    #[must_use]
+    pub fn act_as_for_subject(
+        mut self,
+        namespace: impl Into<String>,
+        space: impl Into<String>,
+        subject: impl Into<String>,
+    ) -> Self {
+        self.act_as = Some(ActAs {
+            namespace: namespace.into(),
+            space: space.into(),
+            subject: subject.into(),
+            grant: permissions::RECALL,
         });
         self
     }
@@ -281,6 +407,9 @@ impl RecallBuilder {
             trace: self.trace,
             act_as: self.act_as,
             scope: self.scope,
+            want: self.want,
+            resolved_cell: self.resolved_cell,
+            claims_cursor: self.claims_cursor,
         }
     }
 }
@@ -309,12 +438,52 @@ impl ForgetBuilder {
     /// Requires the connection principal to hold the `can_act_as` grant; set
     /// per request, never on the client, so a pooled client can serve many
     /// effective identities.
+    ///
+    /// The grant carries [`permissions::FORGET`] and nothing else: a delegated
+    /// identity receives exactly `grant & delegator & DELEGABLE` and there is no
+    /// floor, so a delegation that names no bit is refused the very capability
+    /// this verb needs. The bit is still bounded by the principal's own, so
+    /// naming it here can never widen what the connection may do. Build
+    /// [`ActAs`] directly for a different set.
+    ///
+    /// The op's rows name no subject, so nothing can later erase them by end
+    /// user; use [`Self::act_as_for_subject`] when the rows belong to one.
     #[must_use]
     pub fn act_as(mut self, namespace: impl Into<String>, space: impl Into<String>) -> Self {
         self.act_as = Some(ActAs {
             namespace: namespace.into(),
             space: space.into(),
-            grant: 0,
+            subject: String::new(),
+            grant: permissions::FORGET,
+        });
+        self
+    }
+
+    /// Run this op on behalf of another `(namespace, space)` identity, for one
+    /// named end user within that space.
+    ///
+    /// The subject is opaque and is interpreted only inside the effective
+    /// space, so it need only be unique among that space's own end users. Its
+    /// rows are sealed beneath that subject's own data key, which is what
+    /// makes erasing the subject reach them. Delegating without a subject
+    /// leaves the op's rows with none, and nothing later can erase by end
+    /// user.
+    ///
+    /// The grant carries this verb's own permission bit, on the same terms as
+    /// [`Self::act_as`]. A subject is a partitioning claim and never an
+    /// authority one: it chooses the sealing key and widens no capability.
+    #[must_use]
+    pub fn act_as_for_subject(
+        mut self,
+        namespace: impl Into<String>,
+        space: impl Into<String>,
+        subject: impl Into<String>,
+    ) -> Self {
+        self.act_as = Some(ActAs {
+            namespace: namespace.into(),
+            space: space.into(),
+            subject: subject.into(),
+            grant: permissions::FORGET,
         });
         self
     }

@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from typing import TypeVar, Union
 
 from .errors import BrainTimeout, ConnectionClosed, ProtocolError, ServerError, VersionMismatch
-from .transport import read_frame, write_frame
+from .transport import check_provider_key_transport, is_loopback_peer, read_frame, write_frame
 from .wire.frame import FLAG_EOS, MAX_PAYLOAD_BYTES, Frame
 from .wire.opcode import Opcode
 from .wire.types import (
@@ -43,9 +43,12 @@ from .wire.types import (
     UnsubscribeRequest,
     UnsubscribeResponse,
     WelcomePayload,
+    _WirePayload,
     decode_payload,
     encode_payload,
 )
+
+_T = TypeVar("_T")
 
 HANDSHAKE_STREAM_ID = 0
 
@@ -86,6 +89,10 @@ class MuxConnection:
 
     def __init__(self, sock: socket.socket, request_timeout: float | None = None) -> None:
         self._sock = sock
+        self._allows_provider_keys = isinstance(sock, ssl.SSLSocket) and sock.version() is not None
+        if not self._allows_provider_keys:
+            with contextlib.suppress(OSError):
+                self._allows_provider_keys = is_loopback_peer(sock.getpeername())
         self._request_timeout = request_timeout
         # The server's WELCOME `max_payload_size`, enforced before every write.
         # A *policy* limit, not the frame format's structural 24-bit ceiling: a
@@ -232,6 +239,24 @@ class MuxConnection:
         if len(frames) != 1:
             raise ProtocolError(f"expected a single response frame, got {len(frames)}")
         return frames[0]
+
+    def request_unary(
+        self,
+        req_opcode: Opcode,
+        resp_opcode: Opcode,
+        resp_type: type[_T],
+        request: _WirePayload,
+    ) -> _T:
+        """Send a typed unary request and validate its single response opcode.
+
+        Uses the authenticated connection's framing, deadlines and error mapping.
+        """
+        frame = self.request_one(req_opcode, encode_payload(request))
+        if frame.opcode != int(resp_opcode):
+            raise ProtocolError(
+                f"expected {resp_opcode.name} ({int(resp_opcode):#06x}), got {frame.opcode:#06x}"
+            )
+        return decode_payload(resp_type, frame.payload)
 
     def subscribe(self, request: SubscribeRequest) -> Subscription:
         """Open a long-lived subscription. Allocates a stream id, registers its
@@ -390,6 +415,7 @@ class MuxConnection:
         return frame
 
     def _write(self, opcode: Opcode, stream_id: int, payload: bytes) -> None:
+        check_provider_key_transport(opcode, self._allows_provider_keys)
         if len(payload) > self._max_payload_size:
             raise ProtocolError(
                 f"payload is {len(payload)} bytes, over the "

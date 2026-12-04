@@ -12,17 +12,21 @@ import * as net from "node:net";
 
 import { BrainClient } from "../../src/client.js";
 import { SERVER_AGENT_ID, TEST_AUTH } from "../common/_auth.js";
-import { ForgetBuilder, RecallBuilder } from "../../src/verbs.js";
+import { EncodeBuilder, ForgetBuilder, RecallBuilder } from "../../src/verbs.js";
 import { FrameChannel } from "../../src/transport.js";
 import { FLAG_EOS } from "../../src/wire/frame.js";
 import { Opcode } from "../../src/wire/opcode.js";
 import {
+  AnswerShapeWire,
   type AuthOkPayload,
   ForgetMode,
+  Permissions,
+  delegatedPermissions,
   type ForgetResponse,
   MemoryKindWire,
   type MemoryResult,
   type RecallResponseFrame,
+  ShapeDispositionWire,
   type WelcomePayload,
   decodeAuth,
   decodeForget,
@@ -100,6 +104,7 @@ async function serveRecallForget(sock: net.Socket): Promise<void> {
       canForget: true,
       canAdmin: false,
       canActAs: false,
+      canResolve: false,
     },
     namespace: "",
     serverTimeUnixNanos: 1n,
@@ -119,7 +124,14 @@ async function serveRecallForget(sock: net.Socket): Promise<void> {
   const sid = recallFrame.streamId;
 
   const first: RecallResponseFrame = {
-    answerKind: "Many",
+    shape: AnswerShapeWire.Passages,
+    shapeDisposition: ShapeDispositionWire.NotDeclared,
+    emptyReason: null,
+    emptiedByState: null,
+    cell: null,
+    claims: [],
+    claimsNextCursor: new Uint8Array(),
+    evidenceComplete: true,
     memories: [sampleResult(0xaa, "first hit")],
     isFinal: false,
     cumulativeCount: 1,
@@ -133,7 +145,14 @@ async function serveRecallForget(sock: net.Socket): Promise<void> {
   });
 
   const second: RecallResponseFrame = {
-    answerKind: "Many",
+    shape: AnswerShapeWire.Passages,
+    shapeDisposition: ShapeDispositionWire.NotDeclared,
+    emptyReason: null,
+    emptiedByState: null,
+    cell: null,
+    claims: [],
+    claimsNextCursor: new Uint8Array(),
+    evidenceComplete: true,
     memories: [sampleResult(0xbb, "second hit")],
     isFinal: true,
     cumulativeCount: 2,
@@ -187,7 +206,10 @@ describe("verbs", () => {
       const client = await BrainClient.connect("127.0.0.1", port, { auth: TEST_AUTH });
 
       const answer = await client.recall(new RecallBuilder("dark mode").maxResults(5).build());
-      expect(answer.answerKind).toBe("Many");
+      // The shape comes from the FINAL frame; `memories` is concatenated
+      // across every frame.
+      expect(answer.shape).toBe(AnswerShapeWire.Passages);
+      expect(answer.claims).toEqual([]);
       expect(answer.memories.length).toBe(2);
       expect(answer.memories[0]!.text).toBe("first hit");
       expect(answer.memories[1]!.text).toBe("second hit");
@@ -214,5 +236,45 @@ describe("verbs", () => {
     expect(forget.memoryId).toBe(7n);
     expect(forget.mode).toBe(ForgetMode.Soft);
     expect(new ForgetBuilder(7n).hard().build().mode).toBe(ForgetMode.Hard);
+  });
+
+  it("names the bit its verb needs when delegating", () => {
+    // A delegated op is granted exactly `grant & delegator & Delegable`, with
+    // no floor, so a builder that left the grant empty produced a request the
+    // server refused every capability — including the one the verb itself
+    // needs. Each builder names its own bit, and names nothing else.
+    const encode = new EncodeBuilder("x").actAs("acme", "bot:u1").build();
+    const recall = new RecallBuilder("q").actAs("acme", "bot:u1").build();
+    const forget = new ForgetBuilder(7n).actAs("acme", "bot:u1").build();
+
+    expect(encode.actAs?.grant).toBe(Permissions.Encode);
+    expect(recall.actAs?.grant).toBe(Permissions.Recall);
+    expect(forget.actAs?.grant).toBe(Permissions.Forget);
+
+    // The bit is delegable and survives a principal that holds it, which is
+    // what makes the request permitted rather than merely well-formed.
+    const delegator = Permissions.StandardSpace | Permissions.ActAs;
+    expect(delegatedPermissions(delegator, encode.actAs?.grant ?? 0)).toBe(Permissions.Encode);
+    expect(delegatedPermissions(delegator, recall.actAs?.grant ?? 0)).toBe(Permissions.Recall);
+    expect(delegatedPermissions(delegator, forget.actAs?.grant ?? 0)).toBe(Permissions.Forget);
+
+    // Naming the bit can never widen what the connection itself may do.
+    expect(delegatedPermissions(Permissions.Recall, encode.actAs?.grant ?? 0)).toBe(0);
+  });
+
+  it("can name the end user a delegated op acts for", () => {
+    // Rows are sealed beneath the named subject's own data key, so a delegated
+    // write that names none leaves nothing erasure can reach by end user.
+    const plain = new EncodeBuilder("x").actAs("acme", "bot:u1").build();
+    expect(plain.actAs?.subject).toBe("");
+
+    const named = new EncodeBuilder("x").actAsForSubject("acme", "bot:u1", "end-user-42").build();
+    expect(named.actAs?.subject).toBe("end-user-42");
+    expect(named.actAs?.grant).toBe(Permissions.Encode);
+    expect(named.actAs?.namespace).toBe("acme");
+    expect(named.actAs?.space).toBe("bot:u1");
+
+    expect(new RecallBuilder("q").actAsForSubject("a", "s", "u").build().actAs?.subject).toBe("u");
+    expect(new ForgetBuilder(7n).actAsForSubject("a", "s", "u").build().actAs?.subject).toBe("u");
   });
 });

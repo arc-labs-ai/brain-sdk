@@ -7,7 +7,8 @@
 //! a timeout. The server-returned [`BrainError::Server`] carries the full
 //! [`ErrorResponse`] so callers can branch on its stable code and category and
 //! honor `retry_after_ms` — which the [`crate::retry`] combinator consumes to
-//! back off retryable failures.
+//! back off retryable failures. A missing `can_admin` permission surfaces as
+//! [`BrainError::AdminPermissionRequired`] with the full server response.
 
 use std::time::Duration;
 
@@ -18,9 +19,25 @@ use crate::wire::types::{ErrorCategoryWire, ErrorCodeWire, ErrorResponse};
 /// Result alias for client operations.
 pub type Result<T> = std::result::Result<T, BrainError>;
 
+pub(crate) const INSECURE_TRANSPORT_MESSAGE: &str =
+    "refusing to send a provider key over a plaintext connection to a non-loopback host; connect with TLS";
+
 /// A failure from any client operation.
 #[derive(Debug, thiserror::Error)]
 pub enum BrainError {
+    /// A provider key was refused before sending over insecure transport.
+    #[error("{INSECURE_TRANSPORT_MESSAGE}")]
+    InsecureTransport,
+
+    /// A connection URL was refused before any network operation.
+    #[error("connection URL error [{code}]: {message}")]
+    Url {
+        /// Stable machine-readable connection-URL refusal code.
+        code: crate::url::UrlErrorCode,
+        /// Human-readable explanation of the refusal.
+        message: String,
+    },
+
     /// Local socket I/O failed.
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
@@ -40,6 +57,15 @@ pub enum BrainError {
     /// stream.
     #[error("protocol violation: {0}")]
     Protocol(String),
+
+    /// The credential lacks the `can_admin` permission required by this call.
+    #[error("admin permission required: credential lacks can_admin: {message}")]
+    AdminPermissionRequired {
+        /// Human-readable detail from the server.
+        message: String,
+        /// The full decoded ERROR payload.
+        response: Box<ErrorResponse>,
+    },
 
     /// The server returned a structured ERROR frame in response to a
     /// request. The full payload is preserved for code/category branching.
@@ -79,9 +105,24 @@ pub enum BrainError {
 }
 
 impl BrainError {
-    /// Build a [`BrainError::Server`] from a decoded ERROR payload.
+    /// The machine-readable connection-URL refusal code, if this is a URL error.
+    #[must_use]
+    pub fn url_code(&self) -> Option<crate::url::UrlErrorCode> {
+        match self {
+            Self::Url { code, .. } => Some(*code),
+            _ => None,
+        }
+    }
+
+    /// Build a typed permission refusal or server error from an ERROR payload.
     #[must_use]
     pub fn from_server(response: ErrorResponse) -> Self {
+        if response.code == ErrorCodeWire::AdminPermissionRequired {
+            return Self::AdminPermissionRequired {
+                message: response.message.clone(),
+                response: Box::new(response),
+            };
+        }
         BrainError::Server {
             code: response.code,
             category: response.category,
@@ -148,8 +189,9 @@ impl BrainError {
     }
 
     /// Whether the namespace's BYOK credential could not be resolved right now
-    /// ([`ErrorCodeWire::LlmCredentialUnavailable`], `0x0095`) — the broker was
-    /// unreachable, timed out, or returned a transient error.
+    /// ([`ErrorCodeWire::LlmCredentialUnavailable`], `0x0095`) — the sealed
+    /// credential store could not be read, or opening the sealed secret failed
+    /// transiently.
     ///
     /// **Retryable**, and deliberately distinct from
     /// [`Self::is_llm_credential_missing`]: collapsing the two would either
@@ -180,29 +222,29 @@ impl BrainError {
     }
 
     /// For a validation refusal, the name of the request field the server
-    /// rejected — `Some("text")`, `Some("vector")`, and so on — or `None` when
+    /// rejected — `Some("text")`, `Some("title")`, and so on — or `None` when
     /// this is not an `InvalidArgument` or the server named no field.
     ///
-    /// # Why this exists
+    /// # What the server names
     ///
-    /// `InvalidArgument` (`0x0040`) is now the *only* code for a field-level
-    /// refusal. Nine narrower codes used to carry that information in the code
-    /// itself and were removed; the conditions they named now arrive as
-    /// `InvalidArgument` with the field in
+    /// `InvalidArgument` (`0x0040`) is the only code for a field-level
+    /// refusal, so branch on the `(code, field)` pair rather than on a
+    /// dedicated code. Two kinds of refusal name a field in
     /// [`crate::wire::types::ErrorDetails`]:
     ///
-    /// | condition | field |
-    /// |---|---|
-    /// | `text` empty or over the size cap | "text" |
-    /// | a client tried to set a memory `kind` | "kind" |
-    /// | vector wrong dimension, non-finite, or wrong L2 norm | "vector" |
-    /// | `model_fingerprint` mismatch | "model_fingerprint" |
-    /// | plan or reason budget out of range | that budget's field name |
+    /// | refusal | `field` | `expected` / `actual` |
+    /// |---|---|---|
+    /// | a client-supplied input over its byte cap | the input's own name — `"title"`, `"alias"`, `"reason"`, `"query text"`, `"predicate qname"`, `"relation_type qname"`, `"schema_document"`, … | both set, as human strings (`"at most 256 bytes"` / `"300 bytes"`) |
+    /// | a planner parameter out of range | `"text"`, `"kind"`, `"salience_hint"`, `"edges"`, `"edges[].weight"`, `"request_id"`, `"depth"`, `"confidence_threshold"`, `"max_inferences"`, `"k"`, `"budget.max_steps"`, `"budget.max_branches_explored"` | both `None` |
     ///
-    /// So code that read `if code == TextTooLarge` becomes
-    /// `if err.invalid_field() == Some("text")`. Treat the set of field names
-    /// as open: match the ones you handle and fall back to the `message` for
-    /// the rest, rather than assuming the table above is exhaustive forever.
+    /// Every other refusal carries no `ErrorDetails` at all, so this returns
+    /// `None` and the `message` is the only description of what was wrong. A
+    /// wrong vector dimension, a non-finite vector element, a vector outside
+    /// the unit-norm tolerance and a `model_fingerprint` mismatch all arrive
+    /// that way.
+    ///
+    /// Treat the set of field names as open: match the ones you handle and
+    /// fall back to the `message` for the rest.
     #[must_use]
     pub fn invalid_field(&self) -> Option<&str> {
         match self {

@@ -91,7 +91,7 @@ def stored(client: BrainHttpClient):
         client.forget(result.memory_id)
 
 
-# How long an HTTP-written memory may take to become searchable.
+# How long an HTTP-written memory may take to come back from RECALL.
 #
 # Measured, not guessed: six writes while the rest of this suite was running
 # against the same server took 1.9, 3.3, 4.0, 8.5, 11.2 and 22.5 seconds to
@@ -112,9 +112,11 @@ def _recall_until_found(
     """Poll RECALL until `memory_id` shows up, or give up.
 
     A Brain write has two halves. The synchronous half is durable the moment
-    POST /v1/memories returns; the asynchronous half — embedding, HyPE,
-    extraction — runs afterwards, and the semantic index only becomes
-    searchable when it does.
+    POST /v1/memories returns, and the memory is already in the semantic index:
+    the embedding and the HNSW insert both run before the ack. The asynchronous
+    half — HyPE, extraction, and the lexical index entry — runs afterwards, and
+    until the lexical entry commits RRF fusion can rank the new memory out of
+    the result set.
 
     Over the wire a caller can ask to wait for the second half
     (`WaitMode::Derived`). **Over HTTP they cannot**: the edge's `EncodeBody`
@@ -164,7 +166,9 @@ def test_encode_recall_inspect_list_forget(client: BrainHttpClient, stored) -> N
     assert result.was_deduplicated is False
 
     answer = _recall_until_found(client, text, result.memory_id)
-    assert answer.answer_kind in {"single", "many", "none"}
+    # This route cannot declare a `(subject, predicate)` cell, so the engine
+    # reports the only shape it can place the question in.
+    assert answer.shape == "passages"
     assert any(m.memory_id == result.memory_id for m in answer.memories), (
         f"the memory did not become searchable within {VISIBILITY_TIMEOUT_S}s. "
         "The write is durable on ack; the index lags it. If this fails "
@@ -295,8 +299,10 @@ def test_resolve_entity_finds_an_existing_name(client: BrainHttpClient) -> None:
     if not page.entities:
         pytest.skip("no entities in this namespace to resolve")
     name = page.entities[0].canonical_name
+    if name is None:
+        pytest.skip("the listed entity has no readable name left to resolve")
     resolved = client.resolve_entity(candidate_name=name)
-    assert resolved.outcome in {"resolved", "ambiguous", "created", "unresolved"}
+    assert resolved.outcome in {"resolved", "created", "ambiguous", "not_found"}
 
 
 # ── typed graph: writes ─────────────────────────────────────────────────────
@@ -306,7 +312,9 @@ def test_create_entity_then_read_it_back(client: BrainHttpClient) -> None:
     name = f"AllOps {uuid4().hex[:12]}"
     created = client.create_entity(entity_type_id=PERSON_TYPE_ID, canonical_name=name)
     assert created.entity_id
-    assert client.get_entity(created.entity_id).canonical_name.lower() == name.lower()
+    read_back = client.get_entity(created.entity_id).canonical_name
+    assert read_back is not None, "the name this test just supplied is still readable"
+    assert read_back.lower() == name.lower()
 
 
 def test_a_duplicate_entity_name_is_a_conflict_not_a_server_fault(

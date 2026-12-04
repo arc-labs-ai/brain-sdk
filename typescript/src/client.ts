@@ -11,18 +11,24 @@
  */
 
 import { createHash, randomBytes } from "node:crypto";
+import { inspect } from "node:util";
+import * as admin from "./wire/types.js";
 
-import { ProtocolError } from "./errors.js";
+import { InsecureTransport, ProtocolError } from "./errors.js";
 import { MuxConnection, type Subscription } from "./mux.js";
 import type { Frame } from "./wire/frame.js";
 import { Opcode } from "./wire/opcode.js";
 import {
+  AnswerShapeWire,
   type AuthCredentials,
   AuthMethod,
   type AuthPayload,
   type CancellationReason,
   type CancelStreamAck,
   decodeCancelStreamAck,
+  decodeEmbedCredentialDeleteResponse,
+  decodeEmbedCredentialGetResponse,
+  decodeEmbedCredentialPutResponse,
   decodeEncodeResponse,
   decodeEntityCreateResponse,
   decodeEntityGetResponse,
@@ -74,14 +80,26 @@ import {
   decodeStatementGetResponse,
   decodeStatementHistoryResponseFrame,
   decodeStatementListResponse,
+  decodeStatementResolveConflictResponse,
+  decodeStatementRetierResponse,
   decodeStatementRetractResponse,
   decodeStatementSupersedeResponse,
   decodeStatementTombstoneResponse,
+  decodeStatementVoidResponse,
   decodeTxnAbortResponse,
   decodeTxnBeginResponse,
   decodeTxnCommitResponse,
   decodeUnlinkResponse,
+  type EmbedCredentialDeleteRequest,
+  type EmbedCredentialDeleteResponse,
+  type EmbedCredentialGetRequest,
+  type EmbedCredentialGetResponse,
+  type EmbedCredentialPutRequest,
+  type EmbedCredentialPutResponse,
   encodeCancelStream,
+  encodeEmbedCredentialDelete,
+  encodeEmbedCredentialGet,
+  encodeEmbedCredentialPut,
   encodeEncode,
   encodeEncodeVectorDirect,
   encodeEntityCreate,
@@ -138,7 +156,10 @@ import {
   encodeStatementHistory,
   encodeStatementList,
   encodeStatementReason,
+  encodeStatementResolveConflict,
+  encodeStatementRetier,
   encodeStatementSupersede,
+  encodeStatementVoid,
   encodeTxnAbort,
   encodeTxnBegin,
   encodeTxnCommit,
@@ -259,11 +280,17 @@ import {
   type StatementListRequest,
   type StatementListResponseFrame,
   type StatementReasonRequest,
+  type StatementResolveConflictRequest,
+  type StatementResolveConflictResponse,
+  type StatementRetierRequest,
+  type StatementRetierResponse,
   type StatementRetractResponse,
   type StatementSupersedeRequest,
   type StatementSupersedeResponse,
   type StatementTombstoneResponse,
   type StatementView,
+  type StatementVoidRequest,
+  type StatementVoidResponse,
   type SubscribeRequest,
   type TraversalPathWire,
   type TxnAbortRequest,
@@ -443,6 +470,36 @@ export interface ConnectionInfo {
   serverFeatures: ServerFeatures;
 }
 
+async function connectWire(host: string, port: number, config: ClientConfig) {
+  const cfg = withDefaults(config);
+  const hello: HelloPayload = {
+    clientId: cfg.clientId,
+    supportedVersions: cfg.supportedVersions,
+    capabilities: cfg.capabilities,
+    clientConnectionToken: null,
+  };
+  const { method, credentials } = authToWire(cfg.auth);
+  const auth: AuthPayload = { method, credentials };
+
+  const { conn, outcome } = await MuxConnection.connect(host, port, hello, auth, {
+    connectTimeoutMs: cfg.connectTimeoutMs,
+    requestTimeoutMs: cfg.requestTimeoutMs,
+    tls: cfg.tls,
+  });
+  const { welcome, authOk } = outcome;
+  const connection: ConnectionInfo = {
+    spaceId: authOk.spaceId,
+    serverId: welcome.serverId,
+    chosenVersion: welcome.chosenVersion,
+    connectionId: welcome.connectionId,
+    boundShardId: authOk.boundShardId,
+    permissions: authOk.permissions,
+    namespace: authOk.namespace,
+    serverFeatures: welcome.serverFeatures,
+  };
+  return { conn, connection, derivedWriteTimeoutMs: cfg.derivedWriteTimeoutMs };
+}
+
 /**
  * A connected, handshaken Brain client over a multiplexed connection. Verb
  * calls are concurrency-safe: many can be in flight at once over the one
@@ -463,33 +520,8 @@ export class BrainClient {
    * connection's identity (agent, namespace, permissions) from it.
    */
   static async connect(host: string, port: number, config: ClientConfig): Promise<BrainClient> {
-    const cfg = withDefaults(config);
-    const hello: HelloPayload = {
-      clientId: cfg.clientId,
-      supportedVersions: cfg.supportedVersions,
-      capabilities: cfg.capabilities,
-      clientConnectionToken: null,
-    };
-    const { method, credentials } = authToWire(cfg.auth);
-    const auth: AuthPayload = { method, credentials };
-
-    const { conn, outcome } = await MuxConnection.connect(host, port, hello, auth, {
-      connectTimeoutMs: cfg.connectTimeoutMs,
-      requestTimeoutMs: cfg.requestTimeoutMs,
-      tls: cfg.tls,
-    });
-    const { welcome, authOk } = outcome;
-    const connection: ConnectionInfo = {
-      spaceId: authOk.spaceId,
-      serverId: welcome.serverId,
-      chosenVersion: welcome.chosenVersion,
-      connectionId: welcome.connectionId,
-      boundShardId: authOk.boundShardId,
-      permissions: authOk.permissions,
-      namespace: authOk.namespace,
-      serverFeatures: welcome.serverFeatures,
-    };
-    return new BrainClient(conn, connection, cfg.derivedWriteTimeoutMs);
+    const { conn, connection, derivedWriteTimeoutMs } = await connectWire(host, port, config);
+    return new BrainClient(conn, connection, derivedWriteTimeoutMs);
   }
 
   /** The resolved space id this connection acts as, as the server assigned it. */
@@ -550,18 +582,24 @@ export class BrainClient {
   }
 
   /**
-   * Retrieve the answer for a cue. RECALL resolves to memories: `Single` for one
-   * memory, `Many` for several ranked, or `None` for a "don't know" outcome.
-   * RECALL streams one or more `RECALL_RESP` frames terminated by EOS; this
-   * drains them, takes `answerKind` from the final frame, and concatenates every
-   * frame's `memories`. For the raw streamed frames (cumulative counts,
-   * `estimatedRemaining`), use {@link recallFrames}.
+   * Retrieve the answer for a cue. RECALL streams one or more `RECALL_RESP`
+   * frames terminated by EOS; this drains them into one {@link RecallAnswer}.
+   *
+   * The shape and the claims are decided by a cell-index lookup before
+   * retrieval runs, so every frame of one recall carries them identically and
+   * taking the last frame's is taking them all. `memories` is concatenated
+   * across every frame in order. For the raw streamed frames (cumulative
+   * counts, `estimatedRemaining`, the empty reason), use
+   * {@link recallFrames}.
    */
   async recall(request: RecallRequest): Promise<RecallAnswer> {
     const frames = await this.recallFrames(request);
     const last = frames[frames.length - 1];
     return {
-      answerKind: last ? last.answerKind : "None",
+      // A server that sent nothing said nothing about the shape, and
+      // `Passages` is what an undeclared want resolves to.
+      shape: last ? last.shape : AnswerShapeWire.Passages,
+      claims: last ? last.claims : [],
       memories: frames.flatMap((f) => f.memories),
     };
   }
@@ -828,6 +866,71 @@ export class BrainClient {
     );
     this.expect(frame.opcode, Opcode.StatementRetractResp, "STATEMENT_RETRACT_RESP");
     return decodeStatementRetractResponse(frame.payload);
+  }
+
+  /**
+   * Close a contested cell in favour of one claim (STATEMENT_RESOLVE_CONFLICT).
+   *
+   * Every other contesting claim is superseded by the survivor and the
+   * survivor returns to current. Brain never picks a winner on its own, so a
+   * cell stays contested — and reads keep seeing the disagreement — until a
+   * caller resolves it.
+   *
+   * Needs RESOLVE and an acting trust tier at least the highest in the
+   * contest: defeating a curated claim takes a curated identity, whichever
+   * side of the contest that claim is on. Rejected when the named claim is not
+   * one of the contesting claims.
+   */
+  async resolveStatementConflict(
+    request: StatementResolveConflictRequest,
+  ): Promise<StatementResolveConflictResponse> {
+    const frame = await this.conn.requestOne(
+      Opcode.StatementResolveConflictReq,
+      encodeStatementResolveConflict(request),
+    );
+    this.expect(
+      frame.opcode,
+      Opcode.StatementResolveConflictResp,
+      "STATEMENT_RESOLVE_CONFLICT_RESP",
+    );
+    return decodeStatementResolveConflictResponse(frame.payload);
+  }
+
+  /**
+   * Record that a claim's interval was never valid (STATEMENT_VOID).
+   *
+   * "Was never true", not "stopped being true": the interval is excluded from
+   * world-time reads rather than ended, and every `validTo` this claim wrote
+   * onto the rows it beat is given back. Use it for an import that
+   * double-counted or a mis-extraction, and supersession for a fact that
+   * changed.
+   *
+   * Carries the same gate as the other currency-moving ops, and the claims the
+   * target displaced count towards the contest's tier. Rejected when the claim
+   * is already voided.
+   */
+  async voidStatement(request: StatementVoidRequest): Promise<StatementVoidResponse> {
+    const frame = await this.conn.requestOne(Opcode.StatementVoidReq, encodeStatementVoid(request));
+    this.expect(frame.opcode, Opcode.StatementVoidResp, "STATEMENT_VOID_RESP");
+    return decodeStatementVoidResponse(frame.payload);
+  }
+
+  /**
+   * Change a claim's provenance tier (STATEMENT_RETIER).
+   *
+   * A tier is immutable once written, so moving one is an explicit audited
+   * operation — otherwise re-stating a claim at a higher tier becomes the
+   * upgrade path the tier gate exists to close. The target tier may not exceed
+   * the acting identity's own: a writer may lower a tier, never raise one past
+   * its own ceiling. Rejected when the claim already carries the target tier.
+   */
+  async retierStatement(request: StatementRetierRequest): Promise<StatementRetierResponse> {
+    const frame = await this.conn.requestOne(
+      Opcode.StatementRetierReq,
+      encodeStatementRetier(request),
+    );
+    this.expect(frame.opcode, Opcode.StatementRetierResp, "STATEMENT_RETIER_RESP");
+    return decodeStatementRetierResponse(frame.payload);
   }
 
   /**
@@ -1132,13 +1235,14 @@ export class BrainClient {
    * those stages able to run — and until one is registered, ENCODE is refused
    * with `LlmCredentialMissing`.
    *
-   * The only request in the protocol that carries a plaintext provider key.
-   * The server refuses it unless the connection is TLS, mTLS or loopback. The
+   * The SDK refuses this call before sending unless the connection uses
+   * TLS (including mTLS) or the connected peer is loopback. The
    * key is sealed on arrival and never returned: the response carries its
    * last-four display suffix instead. That suffix is a small amount of key
    * material and must be treated as sensitive, not as an opaque identifier.
    */
   async putLlmCredential(request: LlmCredentialPutRequest): Promise<LlmCredentialPutResponse> {
+    if (!this.conn.canSendProviderKeys) throw new InsecureTransport();
     const frame = await this.conn.requestOne(
       Opcode.LlmCredentialPutReq,
       encodeLlmCredentialPut(request),
@@ -1198,6 +1302,75 @@ export class BrainClient {
     );
     this.expect(frame.opcode, Opcode.LlmCredentialVerifyResp, "LLM_CREDENTIAL_VERIFY_RESP");
     return decodeLlmCredentialVerifyResponse(frame.payload);
+  }
+
+  /**
+   * Register (or replace) this namespace's own embedding provider key
+   * (EMBED_CREDENTIAL_PUT).
+   *
+   * Every write Brain accepts and every semantic read it serves costs one
+   * embedding call, and under bring-your-own-key that call bills to the key
+   * registered here.
+   *
+   * A tenant brings a key, never a model: `provider` names an entry in the
+   * operator's embedding registry, and the model, its width and its vector
+   * space come from that entry. One shard's index holds every co-tenant's
+   * vectors, so a key whose provider measures into a different vector space is
+   * refused — as is one whose vector space could not be measured at all.
+   *
+   * The SDK refuses this call before sending unless the connection uses
+   * TLS (including mTLS) or the connected peer is loopback. The key is sealed on
+   * arrival and never returned; the response carries a display fingerprint and
+   * the probe outcome, which says `"unreachable"` when the provider could not
+   * be asked — a credential installed that nothing has yet verified.
+   */
+  async putEmbedCredential(
+    request: EmbedCredentialPutRequest,
+  ): Promise<EmbedCredentialPutResponse> {
+    if (!this.conn.canSendProviderKeys) throw new InsecureTransport();
+    const frame = await this.conn.requestOne(
+      Opcode.EmbedCredentialPutReq,
+      encodeEmbedCredentialPut(request),
+    );
+    this.expect(frame.opcode, Opcode.EmbedCredentialPutResp, "EMBED_CREDENTIAL_PUT_RESP");
+    return decodeEmbedCredentialPutResponse(frame.payload);
+  }
+
+  /**
+   * The embedding credential this namespace resolves (EMBED_CREDENTIAL_GET).
+   *
+   * `credential` is `null` until one is registered. `inherited` tells an owned
+   * credential from one resolved at the namespace base, which is what a caller
+   * needs before deciding whether revoking it affects other spaces.
+   */
+  async getEmbedCredential(
+    request: EmbedCredentialGetRequest,
+  ): Promise<EmbedCredentialGetResponse> {
+    const frame = await this.conn.requestOne(
+      Opcode.EmbedCredentialGetReq,
+      encodeEmbedCredentialGet(request),
+    );
+    this.expect(frame.opcode, Opcode.EmbedCredentialGetResp, "EMBED_CREDENTIAL_GET_RESP");
+    return decodeEmbedCredentialGetResponse(frame.payload);
+  }
+
+  /**
+   * Revoke this namespace's embedding key (EMBED_CREDENTIAL_DELETE).
+   *
+   * Removes it at the namespace base, so a space that was inheriting it loses
+   * it too. Reports whether anything was removed rather than always
+   * succeeding, so a caller revoking during an incident can tell "revoked"
+   * from "there was nothing there".
+   */
+  async deleteEmbedCredential(
+    request: EmbedCredentialDeleteRequest,
+  ): Promise<EmbedCredentialDeleteResponse> {
+    const frame = await this.conn.requestOne(
+      Opcode.EmbedCredentialDeleteReq,
+      encodeEmbedCredentialDelete(request),
+    );
+    this.expect(frame.opcode, Opcode.EmbedCredentialDeleteResp, "EMBED_CREDENTIAL_DELETE_RESP");
+    return decodeEmbedCredentialDeleteResponse(frame.payload);
   }
 
   /**
@@ -1437,6 +1610,138 @@ export class BrainClient {
       await this.conn.sendBye();
     } finally {
       this.conn.close();
+    }
+  }
+}
+
+const operatorTokens = new WeakMap<OperatorCredentials, Uint8Array>();
+
+/** An explicit bearer credential with `can_admin`, validated by the server. */
+export class OperatorCredentials {
+  readonly #token: Uint8Array;
+
+  private constructor(token: Uint8Array) {
+    this.#token = token.slice();
+    operatorTokens.set(this, this.#token);
+  }
+
+  static token(token: Uint8Array): OperatorCredentials {
+    return new OperatorCredentials(token);
+  }
+
+  toString(): string {
+    return "OperatorCredentials([redacted])";
+  }
+
+  toJSON(): string {
+    return this.toString();
+  }
+
+  [inspect.custom](): string {
+    return this.toString();
+  }
+}
+
+/**
+ * A separate connection for operator review calls requiring `can_admin`.
+ * Calls use the operator credential's bound scope. Permission refusals raise
+ * `AdminPermissionRequired`.
+ */
+export class OperatorClient {
+  readonly #conn: MuxConnection;
+
+  private constructor(
+    conn: MuxConnection,
+    public readonly connection: ConnectionInfo,
+  ) {
+    this.#conn = conn;
+  }
+
+  /** Open a new connection authenticated with the supplied operator token. */
+  static async connect(
+    host: string,
+    port: number,
+    credentials: OperatorCredentials,
+    config: Omit<ClientConfig, "auth"> = {},
+  ): Promise<OperatorClient> {
+    const token = operatorTokens.get(credentials);
+    if (token === undefined) throw new TypeError("operator credentials required");
+    const { conn, connection } = await connectWire(host, port, {
+      ...config,
+      auth: { kind: "token", token: token.slice() },
+    });
+    return new OperatorClient(conn, connection);
+  }
+
+  /** List pending merge proposals. Zero limit requests the server default. Requires `can_admin`. */
+  async listMergeProposals(
+    request: admin.AdminListMergeProposalsRequest,
+  ): Promise<admin.AdminListMergeProposalsResponse> {
+    const frame = await this.#conn.requestOne(
+      Opcode.AdminListMergeProposalsReq,
+      admin.encodeAdminListMergeProposals(request),
+    );
+    if (frame.opcode !== Opcode.AdminListMergeProposalsResp) {
+      throw new ProtocolError(
+        `expected AdminListMergeProposalsResp, got 0x${frame.opcode.toString(16)}`,
+      );
+    }
+    return admin.decodeAdminListMergeProposalsResponse(frame.payload);
+  }
+
+  /** Approve a pending proposal and merge its entities. Requires `can_admin`.
+   * Unknown, out-of-scope, or terminal proposals are refused. Reuse `requestId` on retry. */
+  async approveMerge(
+    request: admin.AdminApproveMergeRequest,
+  ): Promise<admin.AdminApproveMergeResponse> {
+    const frame = await this.#conn.requestOne(
+      Opcode.AdminApproveMergeReq,
+      admin.encodeAdminApproveMerge(request),
+    );
+    if (frame.opcode !== Opcode.AdminApproveMergeResp) {
+      throw new ProtocolError(`expected AdminApproveMergeResp, got 0x${frame.opcode.toString(16)}`);
+    }
+    return admin.decodeAdminApproveMergeResponse(frame.payload);
+  }
+
+  /** Reject a pending proposal, leaving its entities untouched. Requires `can_admin`.
+   * Unknown, out-of-scope, or terminal proposals are refused. Reuse `requestId` on retry. */
+  async rejectMerge(
+    request: admin.AdminRejectMergeRequest,
+  ): Promise<admin.AdminRejectMergeResponse> {
+    const frame = await this.#conn.requestOne(
+      Opcode.AdminRejectMergeReq,
+      admin.encodeAdminRejectMerge(request),
+    );
+    if (frame.opcode !== Opcode.AdminRejectMergeResp) {
+      throw new ProtocolError(`expected AdminRejectMergeResp, got 0x${frame.opcode.toString(16)}`);
+    }
+    return admin.decodeAdminRejectMergeResponse(frame.payload);
+  }
+
+  /** List open Fact-vs-Fact contradictions. Requires `can_admin`.
+   * Zero limit requests the server default. */
+  async listPendingContradictions(
+    request: admin.AdminListPendingContradictionsRequest,
+  ): Promise<admin.AdminListPendingContradictionsResponse> {
+    const frame = await this.#conn.requestOne(
+      Opcode.AdminListPendingContradictionsReq,
+      admin.encodeAdminListPendingContradictions(request),
+    );
+    if (frame.opcode !== Opcode.AdminListPendingContradictionsResp) {
+      throw new ProtocolError(
+        `expected AdminListPendingContradictionsResp, got 0x${frame.opcode.toString(16)}`,
+      );
+    }
+    return admin.decodeAdminListPendingContradictionsResponse(frame.payload);
+  }
+
+  /** Send BYE and close the operator connection. */
+  async close(): Promise<void> {
+    try {
+      await this.#conn.sendBye();
+    } finally {
+      this.#conn.close();
     }
   }
 }

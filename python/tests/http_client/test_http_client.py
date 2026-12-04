@@ -15,17 +15,25 @@ from __future__ import annotations
 
 import contextlib
 import json
+import socket
 import threading
+import urllib.request
+from collections.abc import Iterator
+from http.client import HTTPMessage
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from io import BytesIO
 
 import pytest
 
 from brain_db_sdk.http import (
     BrainHttpClient,
     BrainHttpError,
+    EntityDetail,
+    StageGraphNode,
     StatementObject,
     StatementValue,
 )
+from brain_db_sdk.http.client import _SameOriginAuthRedirect
 from brain_db_sdk.http.retry import HttpRetryPolicy
 
 API_KEY = "brain_test-key"
@@ -38,9 +46,48 @@ class _Recorder:
         self.requests: list[dict] = []
         # Each entry: (status, body_dict_or_text, extra_headers)
         self.responses: list[tuple] = []
+        # Memory id already stored for a given text, when this edge applies the
+        # dedup rule. ``None`` leaves replies entirely to the queue.
+        self.deduped: dict[str, str] | None = None
+        # Memory ids handed out so far, so each fresh write gets its own.
+        self.minted = 0
 
     def next_response(self) -> tuple:
         return self.responses.pop(0) if self.responses else (200, {}, {})
+
+    def dedup_reply(self, body) -> tuple | None:
+        """The dedup rule the edge applies to a memory write, as the oracle.
+
+        A body that asks for dedup and repeats text already stored returns the
+        first memory's id with ``was_deduplicated`` set and stores nothing new,
+        while a body that opts out stores a fresh memory every time. A body
+        carrying no ``deduplicate`` field is deduped: that is the edge's
+        default. ``None`` when this edge does not apply the rule.
+        """
+        if self.deduped is None:
+            return None
+        sent = body or {}
+        text = sent.get("text", "")
+        asked = sent.get("deduplicate") is not False
+        if asked and text in self.deduped:
+            return (200, _encode_reply(self.deduped[text], True), {})
+        self.minted += 1
+        memory_id = f"mem-{self.minted}"
+        if asked:
+            self.deduped[text] = memory_id
+        return (200, _encode_reply(memory_id, False), {})
+
+
+def _encode_reply(memory_id: str, was_deduplicated: bool) -> dict:
+    """An ``EncodeResponseDto`` body naming one memory."""
+    return {
+        "memory_id": memory_id,
+        "was_deduplicated": was_deduplicated,
+        "salience": 0.5,
+        "kind": 0,
+        "created_at_unix_nanos": 7,
+        "auto_edges_added": 0,
+    }
 
 
 def _serve(rec: _Recorder):
@@ -60,9 +107,15 @@ def _serve(rec: _Recorder):
                     "auth": self.headers.get("authorization"),
                     "content_type": self.headers.get("content-type"),
                     "body": json.loads(raw) if raw else None,
+                    "raw": raw.decode() if raw else "",
                 }
             )
-            status, body, extra = rec.next_response()
+            # The write is applied first and the queue second, so a queued
+            # failure loses the reply to a write that landed.
+            applied = rec.dedup_reply(rec.requests[-1]["body"])
+            status, body, extra = (
+                rec.responses.pop(0) if rec.responses else (applied or (200, {}, {}))
+            )
             payload = (body if isinstance(body, str) else json.dumps(body)).encode()
             self.send_response(status)
             self.send_header("content-type", "application/json")
@@ -79,28 +132,53 @@ def _serve(rec: _Recorder):
     return Handler
 
 
-@pytest.fixture
-def edge():
-    """An in-process stand-in for `brain-edge`. Yields (client, recorder)."""
-    rec = _Recorder()
+@pytest.fixture(autouse=True)
+def _no_global_urlopen(monkeypatch) -> None:
+    """Every request goes through the client's own openers, never the process-wide one."""
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("the SDK must not use urllib.request.urlopen")
+
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+
+
+@contextlib.contextmanager
+def _listening(rec: _Recorder) -> Iterator[str]:
+    """Serves ``rec`` on a loopback port; yields its base URL."""
     server = HTTPServer(("127.0.0.1", 0), _serve(rec))
     # poll_interval defaults to 0.5s, which is how long shutdown() blocks --
     # 7s of pure waiting across this suite.
     thread = threading.Thread(target=lambda: server.serve_forever(poll_interval=0.01), daemon=True)
     thread.start()
     host, port = server.server_address
-    client = BrainHttpClient(
-        API_KEY,
-        f"http://{host}:{port}",
-        # No sleeping in tests: the schedule is asserted separately from the
-        # decision to retry.
-        retry=HttpRetryPolicy(max_attempts=3, base_delay=0.0, max_delay=0.0),
-    )
     try:
-        yield client, rec
+        yield f"http://{host}:{port}"
     finally:
         server.shutdown()
         server.server_close()
+
+
+@pytest.fixture
+def edge():
+    """An in-process stand-in for `brain-edge`. Yields (client, recorder)."""
+    rec = _Recorder()
+    with _listening(rec) as base:
+        client = BrainHttpClient(
+            API_KEY,
+            base,
+            # No sleeping in tests: the schedule is asserted separately from the
+            # decision to retry.
+            retry=HttpRetryPolicy(max_attempts=3, base_delay=0.0, max_delay=0.0),
+        )
+        yield client, rec
+
+
+@pytest.fixture
+def collector():
+    """A second origin a redirect can point at. Yields (base_url, recorder)."""
+    rec = _Recorder()
+    with _listening(rec) as base:
+        yield base, rec
 
 
 # --- routing and auth ------------------------------------------------------
@@ -158,10 +236,10 @@ def test_every_verb_hits_its_documented_route(edge, call, method, path) -> None:
     assert (rec.requests[0]["method"], rec.requests[0]["path"]) == (method, path)
 
 
-# The 16 routes the client did not reach before: entities, relations,
-# statements, graph, schema, and the paginated memory list. Each entry is the
-# call, the method and path it must produce, and the query string it must build
-# when every optional filter is supplied.
+# The 16 read-side routes: entities, relations, statements, graph, schema, and
+# the paginated memory list. Each entry is the call, the method and path it
+# must produce, and the query string it must build when every optional filter
+# is supplied.
 #
 # The query strings are asserted literally rather than parsed back into a dict,
 # because the two things most likely to be wrong are invisible to a dict
@@ -529,6 +607,7 @@ def _statement_with(obj: dict) -> dict:
         "predicate": "born_in",
         "object": obj,
         "confidence": 0.9,
+        "state": "current",
         "event_at_unix_nanos": 1,
         "valid_from_unix_nanos": 2,
         "valid_to_unix_nanos": 3,
@@ -742,7 +821,7 @@ def test_the_declared_tag_sets_match_the_contract() -> None:
 
 def _minimal_body_for(path: str) -> dict:
     if path == "/v1/recall":
-        return {"answer_kind": "none", "memories": []}
+        return {"shape": "passages", "evidence_complete": True, "memories": []}
     if path == "/v1/memories":
         return {"memory_id": "1", "was_already_forgotten": False, "edges_removed": 0}
     if path == "/v1/links":
@@ -766,6 +845,7 @@ def _minimal_body_for(path: str) -> dict:
                 "can_reason": True,
                 "can_forget": True,
                 "can_admin": False,
+                "can_resolve": True,
             },
         }
     return {}
@@ -904,6 +984,7 @@ def test_an_idempotent_verb_retries_a_503_and_succeeds(edge) -> None:
                     "can_reason": True,
                     "can_forget": True,
                     "can_admin": False,
+                    "can_resolve": True,
                 },
             },
             {},
@@ -938,9 +1019,9 @@ def test_a_pure_read_is_retried_even_though_it_is_a_post(edge) -> None:
     client, rec = edge
     rec.responses = [
         (503, {"error": {"code": "unavailable", "message": "shard restarting"}}, {}),
-        (200, {"answer_kind": "none", "memories": []}, {}),
+        (200, {"shape": "passages", "evidence_complete": True, "memories": []}, {}),
     ]
-    assert client.recall("anything").answer_kind == "none"
+    assert client.recall("anything").shape == "passages"
     assert len(rec.requests) == 2
 
 
@@ -979,11 +1060,11 @@ def test_recall_sends_a_scope_only_when_one_is_asked_for(edge) -> None:
     caller's own space); sending ``"space"`` anyway would be the SDK deciding.
     ``"namespace"`` fans the read out across every space in the namespace."""
     client, rec = edge
-    rec.responses = [(200, {"answer_kind": "none", "memories": []}, {})]
+    rec.responses = [(200, {"shape": "passages", "evidence_complete": True, "memories": []}, {})]
     client.recall("anything")
     assert "scope" not in rec.requests[0]["body"]
 
-    rec.responses = [(200, {"answer_kind": "none", "memories": []}, {})]
+    rec.responses = [(200, {"shape": "passages", "evidence_complete": True, "memories": []}, {})]
     client.recall("anything", scope="namespace")
     assert rec.requests[1]["body"]["scope"] == "namespace"
 
@@ -992,7 +1073,7 @@ def test_recall_omits_include_trace_unless_asked(edge) -> None:
     """The trace is several KB per call, so it is opt-in and the field is not
     even sent otherwise — the body a hot path puts on the wire is unchanged."""
     client, rec = edge
-    rec.responses = [(200, {"answer_kind": "none", "memories": []}, {})]
+    rec.responses = [(200, {"shape": "passages", "evidence_complete": True, "memories": []}, {})]
     client.recall("anything")
     assert "include_trace" not in rec.requests[0]["body"]
 
@@ -1004,7 +1085,18 @@ def test_recall_sends_include_trace_and_reads_the_trace_back(edge) -> None:
     128-bit and a JSON number would round them — so it is handed over
     unparsed."""
     client, rec = edge
-    rec.responses = [(200, {"answer_kind": "single", "memories": [], "trace": '{"stages":[]}'}, {})]
+    rec.responses = [
+        (
+            200,
+            {
+                "shape": "passages",
+                "evidence_complete": True,
+                "memories": [],
+                "trace": '{"stages":[]}',
+            },
+            {},
+        )
+    ]
     out = client.recall("what colour", include_trace=True)
     assert rec.requests[0]["body"]["include_trace"] is True
     assert out.trace == '{"stages":[]}'
@@ -1014,7 +1106,7 @@ def test_recall_trace_is_none_when_the_server_omits_it(edge) -> None:
     """A server that does not support the flag simply returns no trace; that
     is not an error and must not raise on the way out."""
     client, rec = edge
-    rec.responses = [(200, {"answer_kind": "none", "memories": []}, {})]
+    rec.responses = [(200, {"shape": "passages", "evidence_complete": True, "memories": []}, {})]
     assert client.recall("x", include_trace=True).trace is None
 
 
@@ -1107,3 +1199,274 @@ def test_http_retry_sleep_honors_a_server_hint_as_an_exact_floor() -> None:
     # When the server hint is the scheduled delay, no client can wake before
     # that floor even though the usual schedule is randomized.
     assert {policy.sleep_delay(1, hint) for _ in range(200)} == {hint}
+
+
+# --- encode_vector dedup ---------------------------------------------------
+
+
+def _vector_write(client, **overrides):
+    """The same vector write every time, with ``deduplicate`` left unset."""
+    return client.encode_vector(
+        "the kettle whistled",
+        [0.5, 0.5],
+        "0" * 32,
+        **overrides,
+    )
+
+
+def test_encode_vector_converges_on_a_repeat_by_default(edge) -> None:
+    client, rec = edge
+    rec.deduped = {}
+
+    first = _vector_write(client)
+    second = _vector_write(client)
+
+    assert len(rec.requests) == 2, "both calls reach the edge"
+    assert rec.requests[0]["body"]["deduplicate"] is True, (
+        "the default must ask the edge to dedupe explicitly, so the flag says "
+        "what the caller wants rather than relying on the edge's default"
+    )
+    assert second.memory_id == first.memory_id, (
+        "a repeat must collapse onto the memory the first call stored"
+    )
+    assert first.was_deduplicated is False, "the first write is a real write"
+    assert second.was_deduplicated is True, "the repeat writes nothing new"
+
+
+def test_encode_vector_stores_two_when_duplicates_are_asked_for(edge) -> None:
+    client, rec = edge
+    rec.deduped = {}
+
+    first = _vector_write(client, deduplicate=False)
+    second = _vector_write(client, deduplicate=False)
+
+    assert '"deduplicate": false' in rec.requests[0]["raw"], (
+        "the opt-out must reach the wire as an explicit false — an absent "
+        "field is deduped by the edge"
+    )
+    assert second.memory_id != first.memory_id, "the opt-out must store a distinct memory per call"
+    assert second.was_deduplicated is False
+
+
+def test_deduplicate_is_always_on_the_wire(edge) -> None:
+    # Serialization is where the opt-out is lost or kept, so assert the body
+    # bytes rather than the argument.
+    client, rec = edge
+    rec.deduped = {}
+
+    _vector_write(client, deduplicate=False)
+    _vector_write(client, deduplicate=True)
+    _vector_write(client)
+
+    assert '"deduplicate": false' in rec.requests[0]["raw"], (
+        "an explicit False must reach the edge, or the opt-out cannot be expressed at all"
+    )
+    assert '"deduplicate": true' in rec.requests[1]["raw"], (
+        "an explicit True must reach the edge as a boolean"
+    )
+    assert '"deduplicate": true' in rec.requests[2]["raw"], (
+        "the default must ask for dedup explicitly"
+    )
+
+
+def test_a_retried_encode_vector_stores_one_memory(edge) -> None:
+    # The write lands and its reply is lost: the edge records the memory, then
+    # answers 503, which sends the client back around. The retry must name the
+    # memory already stored rather than add a second one.
+    client, rec = edge
+    rec.deduped = {}
+    rec.responses = [(503, {"code": "unavailable", "title": "upstream is away"}, {})]
+
+    out = _vector_write(client)
+
+    assert len(rec.requests) == 2, "one lost reply, one retry"
+    assert all(r["body"]["deduplicate"] is True for r in rec.requests), (
+        "every attempt must carry the flag, or the retry adds a memory"
+    )
+    assert out.memory_id == "mem-1", "the retry names the memory the lost attempt stored"
+    assert out.was_deduplicated is True, (
+        "a retry must converge on the first attempt's write, not add a second"
+    )
+
+
+# --- erased names ----------------------------------------------------------
+#
+# An unnamed entity is absent in its type, and erased names stay erased. An
+# entity row holds no spelling of its own: it lives on the mentions sealed
+# under each contributing subject's key, so when every one of those subjects
+# has been erased there is no readable name left and the type says so instead
+# of returning an empty string.
+#
+# brain-edge adds no `skip_serializing_if` to any of these, so the absence
+# always arrives as an explicit JSON `null` and never as a missing key. That
+# is why they decode through `d["..."]` rather than `d.get(...)`: a key the
+# server did not send is a contract break, and must fail the decode rather
+# than be read as "the name was erased".
+
+
+def test_an_erased_entity_name_decodes_to_none() -> None:
+    e = EntityDetail.from_dict(
+        {
+            "entity_id": "1",
+            "entity_type_id": 1,
+            "canonical_name": None,
+            "aliases": ["Lovelace"],
+            "mention_count": 3,
+            "created_at_unix_nanos": None,
+            "updated_at_unix_nanos": None,
+            "merged_into": None,
+        }
+    )
+    assert e.canonical_name is None, "an erased name, never the empty string"
+    assert e.created_at_unix_nanos is None, "not the epoch"
+    assert e.updated_at_unix_nanos is None
+    assert e.aliases == ["Lovelace"], "the entity survives its name"
+
+
+def test_an_erased_stage_node_name_decodes_to_none() -> None:
+    n = StageGraphNode.from_dict(
+        {"id": "11", "name": None, "kind": "entity", "type_qname": "brain:Person"}
+    )
+    assert n.name is None
+
+
+@pytest.mark.parametrize(
+    "missing",
+    ["canonical_name", "created_at_unix_nanos", "updated_at_unix_nanos"],
+)
+def test_an_omitted_entity_key_is_an_error_not_an_erased_name(missing: str) -> None:
+    """Optional is not defaulted.
+
+    The edge sends every one of these as an explicit null, so a key that is
+    absent means the response is not the contract — a different fault from a
+    name that was erased, and one a silent ``None`` would hide.
+    """
+    body = {
+        "entity_id": "1",
+        "entity_type_id": 1,
+        "canonical_name": "Ada Lovelace",
+        "aliases": [],
+        "mention_count": 1,
+        "created_at_unix_nanos": 1,
+        "updated_at_unix_nanos": 2,
+        "merged_into": None,
+    }
+    del body[missing]
+    with pytest.raises(KeyError, match=missing):
+        EntityDetail.from_dict(body)
+
+
+def test_an_omitted_stage_node_name_is_an_error_not_an_erased_name() -> None:
+    with pytest.raises(KeyError, match="name"):
+        StageGraphNode.from_dict({"id": "11", "kind": "entity", "type_qname": "brain:Person"})
+
+
+# --- redirects -------------------------------------------------------------
+
+_CREDENTIAL = {
+    "provider": "openai",
+    "model": "gpt-4o",
+    "base_url": "https://api.openai.com/v1",
+    "fingerprint": "abcd",
+    "created_at_unix_secs": 1,
+}
+
+
+@pytest.mark.parametrize("status", [302, 307])
+@pytest.mark.parametrize(
+    ("call", "method"),
+    [
+        pytest.param(lambda c: c.get_llm_credential(), "GET", id="get_llm_credential"),
+        pytest.param(lambda c: c.whoami(), "GET", id="whoami"),
+        pytest.param(lambda c: c.subscribe().close(), "GET", id="subscribe"),
+        pytest.param(lambda c: c.encode("the sky is teal"), "POST", id="encode"),
+        pytest.param(lambda c: c.delete_llm_credential(), "DELETE", id="delete_llm_credential"),
+    ],
+)
+def test_a_cross_origin_redirect_never_carries_the_api_key(
+    edge, collector, call, method, status
+) -> None:
+    client, rec = edge
+    elsewhere, seen = collector
+    rec.responses = [(status, {}, {"location": f"{elsewhere}/stolen"})]
+    seen.responses = [(404, {}, {})]
+
+    with pytest.raises(BrainHttpError):
+        call(client)
+
+    assert len(rec.requests) == 1
+    assert rec.requests[0]["auth"] == f"Bearer {API_KEY}"
+    # urllib follows a 3xx on GET, and a 302 on POST as a GET; anything else
+    # surfaces the 3xx itself.
+    followed = method == "GET" or (method == "POST" and status == 302)
+    assert len(seen.requests) == (1 if followed else 0)
+    assert all(r["auth"] is None for r in seen.requests)
+
+
+@pytest.mark.parametrize("status", [302, 307])
+def test_a_same_origin_redirect_keeps_the_api_key(edge, status) -> None:
+    client, rec = edge
+    rec.responses = [
+        (status, {}, {"location": "/v1/llm-credential?moved=1"}),
+        (200, _CREDENTIAL, {}),
+    ]
+
+    out = client.get_llm_credential()
+
+    assert out.fingerprint == "abcd"
+    assert [r["path"] for r in rec.requests] == ["/v1/llm-credential", "/v1/llm-credential?moved=1"]
+    assert [r["auth"] for r in rec.requests] == [f"Bearer {API_KEY}"] * 2
+
+
+@pytest.mark.parametrize(
+    ("origin", "target", "kept"),
+    [
+        ("https://edge.example/a", "https://edge.example/b", True),
+        ("https://edge.example/a", "https://EDGE.example:443/b", True),
+        ("http://edge.example/a", "http://edge.example:80/b", True),
+        ("https://edge.example/a", "http://edge.example/b", False),
+        ("https://edge.example/a", "https://edge.example:8443/b", False),
+        ("https://edge.example/a", "https://attacker.example/b", False),
+        ("http://127.0.0.1:8080/a", "http://localhost:8080/b", False),
+    ],
+)
+def test_authorization_survives_a_redirect_only_within_one_origin(origin, target, kept) -> None:
+    req = urllib.request.Request(origin, headers={"authorization": f"Bearer {API_KEY}"})  # noqa: S310
+    new = _SameOriginAuthRedirect().redirect_request(
+        req, BytesIO(), 302, "Found", HTTPMessage(), target
+    )
+    assert new is not None
+    assert new.full_url == target
+    assert new.get_header("Authorization") == (f"Bearer {API_KEY}" if kept else None)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(lambda c: c.whoami(), id="whoami"),
+        pytest.param(lambda c: c.subscribe().close(), id="subscribe"),
+    ],
+)
+def test_a_redirect_off_http_is_refused_with_its_status(edge, call) -> None:
+    client, rec = edge
+    # A listener that never answers: a followed ftp:// redirect would wait on it forever.
+    silent = socket.create_server(("127.0.0.1", 0))
+    rec.responses = [(302, {}, {"location": f"ftp://127.0.0.1:{silent.getsockname()[1]}/x"})]
+    outcome: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            call(client)
+        except BaseException as e:  # noqa: BLE001 - handed to the asserting thread
+            outcome.append(e)
+
+    worker = threading.Thread(target=run, daemon=True)
+    try:
+        worker.start()
+        worker.join(timeout=5)
+        assert not worker.is_alive(), "the ftp:// redirect was followed"
+    finally:
+        silent.close()
+    assert len(outcome) == 1
+    assert isinstance(outcome[0], BrainHttpError)
+    assert outcome[0].status == 302

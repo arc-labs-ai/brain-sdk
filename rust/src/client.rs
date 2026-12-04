@@ -26,40 +26,47 @@ use crate::transport::BrainStream;
 use crate::wire::cbor::{f32_slice_to_le_bytes, from_cbor_bytes, to_cbor_bytes};
 use crate::wire::opcode::Opcode;
 use crate::wire::types::{
-    AnswerKindWire, AuthCredentials, AuthMethod, AuthPayload, CancelStreamAck, CancelStreamRequest,
-    CancellationReason, EncodeRequest, EncodeResponse, EncodeVectorDirectRequest,
-    EntityCreateRequest, EntityCreateResponse, EntityGetRequest, EntityGetResponse, EntityListItem,
-    EntityListRequest, EntityListResponseFrame, EntityMergeRequest, EntityMergeResponse,
-    EntityRenameRequest, EntityRenameResponse, EntityResolveRequest, EntityResolveResponse,
-    EntityTombstoneRequest, EntityTombstoneResponse, EntityTypeListRequest,
-    EntityTypeListResponseFrame, EntityUnmergeRequest, EntityUnmergeResponse, EntityUpdateRequest,
-    EntityUpdateResponse, ExtractorListRequest, ExtractorListResponseFrame, ForgetRequest,
-    ForgetResponse, GetCapabilitiesRequest, GetCapabilitiesResponse, GraphEdge, GraphFetchRequest,
-    GraphFetchResponseFrame, GraphNode, HelloCapabilities, HelloPayload, InferenceStep,
-    LinkRequest, LinkResponse, LlmCredentialDeleteRequest, LlmCredentialDeleteResponse,
-    LlmCredentialGetRequest, LlmCredentialGetResponse, LlmCredentialPutRequest,
-    LlmCredentialPutResponse, LlmCredentialVerifyRequest, LlmCredentialVerifyResponse,
-    MaterializeProceduralRequest, MaterializeProceduralResponse, MemoryInspectRequest,
-    MemoryInspectResponse, MemoryListItem, MemoryListRequest, MemoryListResponseFrame,
-    MemoryResult, MtlsClaim, PingRequest, PlanRequest, PlanResponseFrame, PlanStep, PongResponse,
-    QueryExplainRequest, QueryExplainResponse, QueryTraceRequest, QueryTraceResponse,
-    ReasonRequest, ReasonResponseFrame, RecallRequest, RecallResponseFrame, RelationCreateRequest,
-    RelationCreateResponse, RelationGetRequest, RelationGetResponse, RelationListFromRequest,
-    RelationListFromResponseFrame, RelationListToRequest, RelationListToResponseFrame,
-    RelationSupersedeRequest, RelationSupersedeResponse, RelationTombstoneRequest,
-    RelationTombstoneResponse, RelationTraverseRequest, RelationTraverseResponseFrame,
-    RelationView, SchemaDropRequest, SchemaDropResponse, SchemaGetRequest, SchemaGetResponse,
-    SchemaListItemWire, SchemaListRequest, SchemaListResponseFrame, SchemaReplaceRequest,
-    SchemaReplaceResponse, SchemaUploadRequest, SchemaUploadResponse, SchemaValidateRequest,
-    SchemaValidateResponse, ServerFeatures, SessionCreateRequest, SessionCreateResponse,
-    SessionDeleteRequest, SessionDeleteResponse, SessionListRequest, SessionListResponse,
-    SpaceCreateRequest, SpaceCreateResponse, SpaceDeleteRequest, SpaceDeleteResponse,
-    SpaceListRequest, SpaceListResponse, SpacePermissions, StatementCreateRequest,
-    StatementCreateResponse, StatementGetRequest, StatementGetResponse, StatementHistoryRequest,
-    StatementHistoryResponseFrame, StatementListRequest, StatementListResponseFrame,
-    StatementRetractRequest, StatementRetractResponse, StatementSupersedeRequest,
-    StatementSupersedeResponse, StatementTombstoneRequest, StatementTombstoneResponse,
-    StatementView, SubscribeRequest, TraversalPathWire, TxnAbortRequest, TxnAbortResponse,
+    AdminApproveMergeRequest, AdminApproveMergeResponse, AdminListMergeProposalsRequest,
+    AdminListMergeProposalsResponse, AdminListPendingContradictionsRequest,
+    AdminListPendingContradictionsResponse, AdminRejectMergeRequest, AdminRejectMergeResponse,
+    AnswerShapeWire, AuthCredentials, AuthMethod, AuthPayload, CancelStreamAck,
+    CancelStreamRequest, CancellationReason, ClaimView, EmbedCredentialDeleteRequest,
+    EmbedCredentialDeleteResponse, EmbedCredentialGetRequest, EmbedCredentialGetResponse,
+    EmbedCredentialPutRequest, EmbedCredentialPutResponse, EncodeRequest, EncodeResponse,
+    EncodeVectorDirectRequest, EntityCreateRequest, EntityCreateResponse, EntityGetRequest,
+    EntityGetResponse, EntityListItem, EntityListRequest, EntityListResponseFrame,
+    EntityMergeRequest, EntityMergeResponse, EntityRenameRequest, EntityRenameResponse,
+    EntityResolveRequest, EntityResolveResponse, EntityTombstoneRequest, EntityTombstoneResponse,
+    EntityTypeListRequest, EntityTypeListResponseFrame, EntityUnmergeRequest,
+    EntityUnmergeResponse, EntityUpdateRequest, EntityUpdateResponse, ExtractorListRequest,
+    ExtractorListResponseFrame, ForgetRequest, ForgetResponse, GetCapabilitiesRequest,
+    GetCapabilitiesResponse, GraphEdge, GraphFetchRequest, GraphFetchResponseFrame, GraphNode,
+    HelloCapabilities, HelloPayload, InferenceStep, LinkRequest, LinkResponse,
+    LlmCredentialDeleteRequest, LlmCredentialDeleteResponse, LlmCredentialGetRequest,
+    LlmCredentialGetResponse, LlmCredentialPutRequest, LlmCredentialPutResponse,
+    LlmCredentialVerifyRequest, LlmCredentialVerifyResponse, MaterializeProceduralRequest,
+    MaterializeProceduralResponse, MemoryInspectRequest, MemoryInspectResponse, MemoryListItem,
+    MemoryListRequest, MemoryListResponseFrame, MemoryResult, MtlsClaim, PingRequest, PlanRequest,
+    PlanResponseFrame, PlanStep, PongResponse, QueryExplainRequest, QueryExplainResponse,
+    QueryTraceRequest, QueryTraceResponse, ReasonRequest, ReasonResponseFrame, RecallRequest,
+    RecallResponseFrame, RelationCreateRequest, RelationCreateResponse, RelationGetRequest,
+    RelationGetResponse, RelationListFromRequest, RelationListFromResponseFrame,
+    RelationListToRequest, RelationListToResponseFrame, RelationSupersedeRequest,
+    RelationSupersedeResponse, RelationTombstoneRequest, RelationTombstoneResponse,
+    RelationTraverseRequest, RelationTraverseResponseFrame, RelationView, SchemaDropRequest,
+    SchemaDropResponse, SchemaGetRequest, SchemaGetResponse, SchemaListItemWire, SchemaListRequest,
+    SchemaListResponseFrame, SchemaReplaceRequest, SchemaReplaceResponse, SchemaUploadRequest,
+    SchemaUploadResponse, SchemaValidateRequest, SchemaValidateResponse, ServerFeatures,
+    SessionCreateRequest, SessionCreateResponse, SessionDeleteRequest, SessionDeleteResponse,
+    SessionListRequest, SessionListResponse, SpaceCreateRequest, SpaceCreateResponse,
+    SpaceDeleteRequest, SpaceDeleteResponse, SpaceListRequest, SpaceListResponse, SpacePermissions,
+    StatementCreateRequest, StatementCreateResponse, StatementGetRequest, StatementGetResponse,
+    StatementHistoryRequest, StatementHistoryResponseFrame, StatementListRequest,
+    StatementListResponseFrame, StatementResolveConflictRequest, StatementResolveConflictResponse,
+    StatementRetierRequest, StatementRetierResponse, StatementRetractRequest,
+    StatementRetractResponse, StatementSupersedeRequest, StatementSupersedeResponse,
+    StatementTombstoneRequest, StatementTombstoneResponse, StatementView, StatementVoidRequest,
+    StatementVoidResponse, SubscribeRequest, TraversalPathWire, TxnAbortRequest, TxnAbortResponse,
     TxnBeginRequest, TxnBeginResponse, TxnCommitRequest, TxnCommitResponse, UnlinkRequest,
     UnlinkResponse, WaitMode,
 };
@@ -282,22 +289,52 @@ pub struct ConnectionInfo {
 }
 
 /// The drained result of a RECALL. Brain recall is not always top-k: it
-/// answers "remember this" the way a real memory does. `answer_kind` reports
-/// what shape the answer took (a single memory, many memories, or none);
-/// `memories` carries the recalled memory hits.
+/// answers "remember this" the way a real memory does.
+///
+/// Two channels, and the difference between them is the answer model.
+/// `claims` is the **answer** — the value the cell index returned — and
+/// `memories` is the **evidence** for it. A `Passages` answer has no claim and
+/// its memories are the answer; a `Singular` answer is one claim plus however
+/// many memories evidence it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RecallAnswer {
-    /// What shape the answer took: one memory, many, or none.
-    pub answer_kind: AnswerKindWire,
+    /// The shape the answer came back in.
+    pub shape: AnswerShapeWire,
+    /// The claims the resolution returned: one for `Singular`, a page of the
+    /// complete current set for `Set`, every contesting claim for
+    /// `Contested`, and none for any other shape.
+    pub claims: Vec<ClaimView>,
     /// The recalled memories, in the order the server streamed them.
     pub memories: Vec<MemoryResult>,
 }
 
 impl RecallAnswer {
-    /// True when recall produced no memories.
+    /// True when the answer carried neither a claim nor a memory.
+    ///
+    /// Not the same question as [`Self::is_explicitly_empty`]: this one asks
+    /// whether anything came back, that one asks whether the engine looked at
+    /// a cell and found no current claim.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.memories.is_empty()
+        self.claims.is_empty() && self.memories.is_empty()
+    }
+
+    /// Whether this is the explicit "nothing" a cell-index read produces, as
+    /// opposed to a `Passages` answer that happens to carry no memories.
+    #[must_use]
+    pub fn is_explicitly_empty(&self) -> bool {
+        self.shape == AnswerShapeWire::Empty
+    }
+
+    /// The claims disputing a contested cell, each addressable by
+    /// `STATEMENT_RESOLVE_CONFLICT`. Empty for every other shape.
+    #[must_use]
+    pub fn contesting_claims(&self) -> &[ClaimView] {
+        if self.shape == AnswerShapeWire::Contested {
+            &self.claims
+        } else {
+            &[]
+        }
     }
 
     /// The recalled memory hits.
@@ -312,6 +349,7 @@ impl RecallAnswer {
 pub struct BrainClient {
     conn: MuxConnection<BrainStream>,
     connection: ConnectionInfo,
+    allows_provider_keys: bool,
     /// Deadline a [`WaitMode::Derived`] ENCODE runs under, carried from the
     /// config so [`Self::encode`] can apply it per request.
     derived_write_timeout: Option<Duration>,
@@ -335,6 +373,176 @@ fn hex16(id: &[u8; 16]) -> String {
         let _ = write!(s, "{b:02x}");
         s
     })
+}
+
+/// An admin bearer token. Its value is redacted from debug output.
+#[derive(Clone)]
+pub struct OperatorCredentials(Vec<u8>);
+
+impl OperatorCredentials {
+    /// Supply a token with the server's `can_admin` permission.
+    /// The server validates the permission when an admin call is made.
+    #[must_use]
+    pub fn token(token: Vec<u8>) -> Self {
+        Self(token)
+    }
+}
+
+impl std::fmt::Debug for OperatorCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("OperatorCredentials")
+            .field(&"[redacted]")
+            .finish()
+    }
+}
+
+/// A connection for admin operations, authenticated with operator credentials.
+///
+/// Ordinary clients do not expose operator methods:
+/// ```compile_fail
+/// use brain_db_sdk::{BrainClient, wire::types::AdminListMergeProposalsRequest};
+/// async fn list(client: &BrainClient) {
+///     client.list_merge_proposals(&AdminListMergeProposalsRequest { limit: 10 }).await;
+/// }
+/// ```
+/// ```compile_fail
+/// use brain_db_sdk::{BrainClient, wire::types::AdminApproveMergeRequest};
+/// async fn approve(client: &BrainClient, request: &AdminApproveMergeRequest) {
+///     client.approve_merge(request).await;
+/// }
+/// ```
+/// ```compile_fail
+/// use brain_db_sdk::{BrainClient, wire::types::AdminRejectMergeRequest};
+/// async fn reject(client: &BrainClient, request: &AdminRejectMergeRequest) {
+///     client.reject_merge(request).await;
+/// }
+/// ```
+/// ```compile_fail
+/// use brain_db_sdk::{BrainClient, wire::types::AdminListPendingContradictionsRequest};
+/// async fn list(client: &BrainClient) {
+///     client.list_pending_contradictions(&AdminListPendingContradictionsRequest { limit: 10 }).await;
+/// }
+/// ```
+/// Opening an operator connection requires an explicit operator credential:
+/// ```compile_fail
+/// use brain_db_sdk::{Auth, OperatorClient};
+/// async fn connect(addr: std::net::SocketAddr, ordinary_auth: Auth) {
+///     OperatorClient::connect(addr, ordinary_auth).await;
+/// }
+/// ```
+/// ```no_run
+/// use brain_db_sdk::{OperatorClient, OperatorCredentials};
+/// use brain_db_sdk::wire::types::{AdminListMergeProposalsRequest, AdminListPendingContradictionsRequest};
+/// # async fn example() -> brain_db_sdk::Result<()> {
+/// let credentials = OperatorCredentials::token(b"admin-token".to_vec());
+/// let client = OperatorClient::connect("127.0.0.1:9000".parse().unwrap(), credentials).await?;
+/// client.list_merge_proposals(&AdminListMergeProposalsRequest { limit: 10 }).await?;
+/// client.list_pending_contradictions(&AdminListPendingContradictionsRequest { limit: 10 }).await?;
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug)]
+pub struct OperatorClient {
+    client: BrainClient,
+}
+
+impl OperatorClient {
+    /// Connect and authenticate with an operator token using default settings.
+    pub async fn connect(addr: SocketAddr, credentials: OperatorCredentials) -> Result<Self> {
+        let config = ClientConfig::new(Auth::Token(credentials.0.clone()));
+        Self::connect_with(addr, config, credentials).await
+    }
+
+    /// Connect with explicit transport settings and operator credentials.
+    /// `credentials` supplies AUTH; `config.auth` is replaced before connecting.
+    pub async fn connect_with(
+        addr: SocketAddr,
+        mut config: ClientConfig,
+        credentials: OperatorCredentials,
+    ) -> Result<Self> {
+        config.auth = Auth::Token(credentials.0);
+        Ok(Self {
+            client: BrainClient::connect_with(addr, config).await?,
+        })
+    }
+
+    /// List pending entity-merge proposals. Requires `can_admin`.
+    /// A limit of zero requests the server default.
+    pub async fn list_merge_proposals(
+        &self,
+        request: &AdminListMergeProposalsRequest,
+    ) -> Result<AdminListMergeProposalsResponse> {
+        self.client
+            .unary(
+                Opcode::AdminListMergeProposalsReq,
+                Opcode::AdminListMergeProposalsResp,
+                "ADMIN_LIST_MERGE_PROPOSALS_RESP",
+                request,
+            )
+            .await
+    }
+
+    /// Approve a pending proposal and merge its entities. Requires `can_admin`.
+    /// Unknown, out-of-scope, or terminal proposals are refused.
+    /// Reuse `request.request_id` when retrying the same approval.
+    pub async fn approve_merge(
+        &self,
+        request: &AdminApproveMergeRequest,
+    ) -> Result<AdminApproveMergeResponse> {
+        self.client
+            .unary(
+                Opcode::AdminApproveMergeReq,
+                Opcode::AdminApproveMergeResp,
+                "ADMIN_APPROVE_MERGE_RESP",
+                request,
+            )
+            .await
+    }
+
+    /// Reject a pending proposal, leaving its entities untouched. Requires `can_admin`.
+    /// Unknown, out-of-scope, or terminal proposals are refused.
+    /// Reuse `request.request_id` when retrying the same rejection.
+    pub async fn reject_merge(
+        &self,
+        request: &AdminRejectMergeRequest,
+    ) -> Result<AdminRejectMergeResponse> {
+        self.client
+            .unary(
+                Opcode::AdminRejectMergeReq,
+                Opcode::AdminRejectMergeResp,
+                "ADMIN_REJECT_MERGE_RESP",
+                request,
+            )
+            .await
+    }
+
+    /// List open Fact-vs-Fact contradictions awaiting reconciliation.
+    /// Requires an operator token with `can_admin`; permission refusals return
+    /// [`BrainError::AdminPermissionRequired`]. A zero limit requests the server default.
+    pub async fn list_pending_contradictions(
+        &self,
+        request: &AdminListPendingContradictionsRequest,
+    ) -> Result<AdminListPendingContradictionsResponse> {
+        self.client
+            .unary(
+                Opcode::AdminListPendingContradictionsReq,
+                Opcode::AdminListPendingContradictionsResp,
+                "ADMIN_LIST_PENDING_CONTRADICTIONS_RESP",
+                request,
+            )
+            .await
+    }
+
+    /// Read the server-granted connection identity and permissions.
+    #[must_use]
+    pub fn connection_info(&self) -> &ConnectionInfo {
+        &self.client.connection
+    }
+
+    /// Send BYE and close the operator connection.
+    pub async fn close(self) -> Result<()> {
+        self.client.close().await
+    }
 }
 
 impl BrainClient {
@@ -369,6 +577,7 @@ impl BrainClient {
     /// multiplexed client. Factored out so the path is exercised by in-process
     /// tests over a loopback socket.
     async fn handshake_over(stream: BrainStream, config: ClientConfig) -> Result<Self> {
+        let allows_provider_keys = stream.allows_provider_keys();
         let hello = HelloPayload {
             client_id: config.client_id,
             supported_versions: config.supported_versions,
@@ -396,6 +605,7 @@ impl BrainClient {
         Ok(Self {
             conn,
             connection,
+            allows_provider_keys,
             derived_write_timeout: config.derived_write_timeout,
         })
     }
@@ -459,22 +669,28 @@ impl BrainClient {
 
     /// Retrieve a memory by cue. RECALL streams one or more `RECALL_RESP`
     /// frames terminated by EOS; this drains them into one [`RecallAnswer`].
-    /// `answer_kind` is the final frame's verdict; `memories` is concatenated
-    /// across every frame in order. Recall is not always top-k: the answer may
-    /// be a single memory, many memories, or none. For the raw streamed frames
-    /// (cumulative counts, `estimated_remaining`), use [`Self::recall_frames`].
+    ///
+    /// The shape and the claims are decided by a cell-index lookup before
+    /// retrieval runs, so every frame of one recall carries them identically
+    /// and taking the last frame's is taking them all. `memories` is
+    /// concatenated across every frame in order. For the raw streamed frames
+    /// (cumulative counts, `estimated_remaining`, the empty reason), use
+    /// [`Self::recall_frames`].
     pub async fn recall(&self, request: &RecallRequest) -> Result<RecallAnswer> {
         let frames = self.recall_frames(request).await?;
         let mut memories = Vec::new();
-        // The answer_kind on the final (EOS) frame is the authoritative
-        // verdict; default to None if the server sent nothing.
-        let mut answer_kind = AnswerKindWire::None;
+        // A server that sent nothing said nothing about the shape, and
+        // `Passages` is what an undeclared want resolves to.
+        let mut shape = AnswerShapeWire::Passages;
+        let mut claims = Vec::new();
         for frame in frames {
-            answer_kind = frame.answer_kind;
+            shape = frame.shape;
+            claims = frame.claims;
             memories.extend(frame.memories);
         }
         Ok(RecallAnswer {
-            answer_kind,
+            shape,
+            claims,
             memories,
         })
     }
@@ -1030,17 +1246,18 @@ impl BrainClient {
     /// makes those stages able to run for a namespace — and until one is
     /// registered, ENCODE is refused with `LlmCredentialMissing`.
     ///
-    /// This is the only request in the protocol that carries a plaintext
-    /// provider key. The server refuses it unless the connection is TLS, mTLS
-    /// or loopback, so an SDK built without TLS can register a credential only
-    /// over loopback. The key is sealed on arrival and never returned: the
-    /// response carries a display fingerprint instead.
+    /// The SDK refuses this request before sending unless the connection uses
+    /// TLS (including mTLS) or the connected peer is loopback. The server seals
+    /// the key on arrival and returns a display fingerprint.
     /// The HTTP credential-test route is an edge convenience; the wire
     /// protocol intentionally has no probe opcode.
     pub async fn put_llm_credential(
         &self,
         request: &LlmCredentialPutRequest,
     ) -> Result<LlmCredentialPutResponse> {
+        if !self.allows_provider_keys {
+            return Err(BrainError::InsecureTransport);
+        }
         self.unary(
             Opcode::LlmCredentialPutReq,
             Opcode::LlmCredentialPutResp,
@@ -1100,6 +1317,71 @@ impl BrainClient {
             Opcode::LlmCredentialVerifyReq,
             Opcode::LlmCredentialVerifyResp,
             "LLM_CREDENTIAL_VERIFY_RESP",
+            request,
+        )
+        .await
+    }
+
+    /// Register or replace this namespace's **embedding** key, which is a
+    /// different key from the LLM one and the one every write and every
+    /// semantic read bills to.
+    ///
+    /// The request names a provider and nothing else: the operator's registry
+    /// entry fixes the model, its width and its vector space. A tenant cannot
+    /// bring a model, because a shard's indexes are shared by every tenant on
+    /// it and hold vectors from exactly one. The SDK refuses this request before
+    /// sending unless the connection uses TLS (including mTLS) or the connected
+    /// peer is loopback. The server also checks that the named provider's vector
+    /// space matches the shard's.
+    pub async fn put_embed_credential(
+        &self,
+        request: &EmbedCredentialPutRequest,
+    ) -> Result<EmbedCredentialPutResponse> {
+        if !self.allows_provider_keys {
+            return Err(BrainError::InsecureTransport);
+        }
+        self.unary(
+            Opcode::EmbedCredentialPutReq,
+            Opcode::EmbedCredentialPutResp,
+            "EMBED_CREDENTIAL_PUT_RESP",
+            request,
+        )
+        .await
+    }
+
+    /// What embedding credential this namespace resolves.
+    ///
+    /// Answers with the provider, the model, the vector space and a display
+    /// fingerprint, and never with anything a key can be rebuilt from.
+    /// `inherited` tells an owned credential from one resolved off the
+    /// namespace base, which is what a caller needs before deciding whether
+    /// removing it affects other spaces.
+    pub async fn get_embed_credential(
+        &self,
+        request: &EmbedCredentialGetRequest,
+    ) -> Result<EmbedCredentialGetResponse> {
+        self.unary(
+            Opcode::EmbedCredentialGetReq,
+            Opcode::EmbedCredentialGetResp,
+            "EMBED_CREDENTIAL_GET_RESP",
+            request,
+        )
+        .await
+    }
+
+    /// Revoke this namespace's embedding key.
+    ///
+    /// Reports whether anything was removed rather than always succeeding, so
+    /// a caller revoking during an incident can tell "revoked" from "there was
+    /// nothing there".
+    pub async fn delete_embed_credential(
+        &self,
+        request: &EmbedCredentialDeleteRequest,
+    ) -> Result<EmbedCredentialDeleteResponse> {
+        self.unary(
+            Opcode::EmbedCredentialDeleteReq,
+            Opcode::EmbedCredentialDeleteResp,
+            "EMBED_CREDENTIAL_DELETE_RESP",
             request,
         )
         .await
@@ -1344,6 +1626,66 @@ impl BrainClient {
             Opcode::StatementRetractReq,
             Opcode::StatementRetractResp,
             "STATEMENT_RETRACT_RESP",
+            request,
+        )
+        .await
+    }
+
+    /// Close a contested cell in favour of one claim
+    /// (STATEMENT_RESOLVE_CONFLICT). Every other contesting claim is
+    /// superseded by the survivor and the survivor becomes current again.
+    ///
+    /// The cell is read from the survivor's own row, so a caller cannot name
+    /// a claim in one cell and close another. Needs the `RESOLVE` capability
+    /// **and** a trust tier at least the highest present in the contest, so a
+    /// connection whose `can_resolve` is set can still be refused a
+    /// particular contest.
+    pub async fn resolve_statement_conflict(
+        &self,
+        request: &StatementResolveConflictRequest,
+    ) -> Result<StatementResolveConflictResponse> {
+        self.unary(
+            Opcode::StatementResolveConflictReq,
+            Opcode::StatementResolveConflictResp,
+            "STATEMENT_RESOLVE_CONFLICT_RESP",
+            request,
+        )
+        .await
+    }
+
+    /// Declare a claim's interval never to have been valid (STATEMENT_VOID).
+    ///
+    /// "Was never true", which is a different end from "stopped being true":
+    /// the interval is excluded from every world-time read rather than dated,
+    /// and every `valid_to` the voided claim imposed on the claims it beat is
+    /// given back. Same gate as [`Self::resolve_statement_conflict`].
+    pub async fn void_statement(
+        &self,
+        request: &StatementVoidRequest,
+    ) -> Result<StatementVoidResponse> {
+        self.unary(
+            Opcode::StatementVoidReq,
+            Opcode::StatementVoidResp,
+            "STATEMENT_VOID_RESP",
+            request,
+        )
+        .await
+    }
+
+    /// Change the provenance tier a claim carries (STATEMENT_RETIER).
+    ///
+    /// A tier is immutable once written, so this is the only way to move one
+    /// — otherwise rewriting a claim would become an upgrade path. Two
+    /// bounds: the currency-moving gate, and a target tier no higher than the
+    /// acting identity's own.
+    pub async fn retier_statement(
+        &self,
+        request: &StatementRetierRequest,
+    ) -> Result<StatementRetierResponse> {
+        self.unary(
+            Opcode::StatementRetierReq,
+            Opcode::StatementRetierResp,
+            "STATEMENT_RETIER_RESP",
             request,
         )
         .await
@@ -1749,3 +2091,11 @@ mod credential_redaction_tests {
         assert!(shown.contains("svc/ingest"), "{shown}");
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/provider_key_wire/cases.rs"]
+mod provider_key_transport_tests;
+
+#[cfg(test)]
+#[path = "admin_tests.rs"]
+mod admin_tests;

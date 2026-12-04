@@ -35,10 +35,54 @@ let client: BrainHttpClient;
 let seen: Seen[];
 /** Queued replies, consumed in order: [status, body, extraHeaders]. */
 let replies: Array<[number, unknown, Record<string, string>?]>;
+/**
+ * Memory id already stored for a given text, when this edge applies the dedup
+ * rule. `null` leaves replies entirely to the queue.
+ */
+let deduped: Map<string, string> | null;
+/** Memory ids handed out so far, so each fresh write gets its own. */
+let minted: number;
+
+/**
+ * The dedup rule the edge applies to a memory write, used as these tests'
+ * oracle: a body that asks for dedup and repeats text already stored returns
+ * the first memory's id with `was_deduplicated` set and stores nothing new,
+ * while a body that opts out stores a fresh memory every time. A body carrying
+ * no `deduplicate` field is deduped: that is the edge's default. `null` when
+ * this edge does not apply the rule.
+ */
+function dedupReply(body: unknown): [number, unknown] | null {
+  if (deduped === null) return null;
+  const sent = (body ?? {}) as { text?: string; deduplicate?: boolean };
+  const text = sent.text ?? "";
+  const asked = sent.deduplicate !== false;
+  if (asked) {
+    const hit = deduped.get(text);
+    if (hit !== undefined) return [200, encodeReply(hit, true)];
+  }
+  minted += 1;
+  const id = `mem-${minted}`;
+  if (asked) deduped.set(text, id);
+  return [200, encodeReply(id, false)];
+}
+
+/** An `EncodeResponseDto` body naming one memory. */
+function encodeReply(memoryId: string, wasDeduplicated: boolean) {
+  return {
+    memory_id: memoryId,
+    was_deduplicated: wasDeduplicated,
+    salience: 0.5,
+    kind: 0,
+    created_at_unix_nanos: 7,
+    auto_edges_added: 0,
+  };
+}
 
 beforeEach(async () => {
   seen = [];
   replies = [];
+  deduped = null;
+  minted = 0;
   server = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on("data", (c: Buffer) => chunks.push(c));
@@ -52,7 +96,10 @@ beforeEach(async () => {
         idempotencyKey: req.headers["idempotency-key"] as string | undefined,
         body: raw ? JSON.parse(raw) : null,
       });
-      const [status, body, extra] = replies.shift() ?? [200, {}, {}];
+      // The write is applied first and the queue second, so a queued failure
+      // loses the reply to a write that landed.
+      const applied = dedupReply(seen[seen.length - 1]!.body);
+      const [status, body, extra] = replies.shift() ?? applied ?? [200, {}, {}];
       const payload = typeof body === "string" ? body : JSON.stringify(body);
       res.writeHead(status, { "content-type": "application/json", ...(extra ?? {}) });
       res.end(payload);
@@ -871,5 +918,72 @@ describe("cloud gateway wire shapes", () => {
     replies.push([200, WHOAMI]);
     await client.whoami();
     expect(seen).toHaveLength(2);
+  });
+});
+
+// --- encode_vector dedup ---------------------------------------------------
+
+describe("encodeVector dedup", () => {
+  /** The same vector write twice over, with `deduplicate` left unset. */
+  const vectorInput = () => ({
+    text: "the kettle whistled",
+    vector: [0.5, 0.5],
+    modelFingerprint: "0".repeat(32),
+  });
+
+  it("converges on a repeat by default", async () => {
+    deduped = new Map();
+
+    const first = await client.encodeVector(vectorInput());
+    const second = await client.encodeVector(vectorInput());
+
+    expect(seen).toHaveLength(2);
+    expect(
+      (seen[0]!.body as { deduplicate?: boolean }).deduplicate,
+      "the default must ask the edge to dedupe — an absent field is the edge's own no-dedup default, and a repeat then stores twice",
+    ).toBe(true);
+    expect(second.memoryId, "a repeat must collapse onto the first memory").toBe(first.memoryId);
+    expect(first.wasDeduplicated, "the first write is a real write").toBe(false);
+    expect(second.wasDeduplicated, "the repeat writes nothing new").toBe(true);
+  });
+
+  it("stores two when duplicates are asked for", async () => {
+    deduped = new Map();
+    const input = { ...vectorInput(), deduplicate: false };
+
+    const first = await client.encodeVector(input);
+    const second = await client.encodeVector(input);
+
+    expect(
+      (seen[0]!.body as { deduplicate?: boolean }).deduplicate,
+      "an explicit opt-out must reach the edge as false",
+    ).toBe(false);
+    expect(second.memoryId, "the opt-out must store a distinct memory per call").not.toBe(
+      first.memoryId,
+    );
+    expect(second.wasDeduplicated).toBe(false);
+  });
+
+  it("stores one memory across a retry", async () => {
+    // The write lands and its reply is lost: the edge records the memory, then
+    // answers 503, which sends the client back around. The retry must name the
+    // memory already stored rather than add a second one.
+    deduped = new Map();
+    replies.push([503, { code: "unavailable", title: "upstream is away" }]);
+
+    const out = await client.encodeVector(vectorInput());
+
+    expect(seen, "one lost reply, one retry").toHaveLength(2);
+    for (const s of seen) {
+      expect(
+        (s.body as { deduplicate?: boolean }).deduplicate,
+        "every attempt must carry the flag, or the retry adds a memory",
+      ).toBe(true);
+    }
+    expect(out.memoryId, "the retry names the memory the lost attempt stored").toBe("mem-1");
+    expect(
+      out.wasDeduplicated,
+      "a retry must converge on the first attempt's write, not add a second",
+    ).toBe(true);
   });
 });

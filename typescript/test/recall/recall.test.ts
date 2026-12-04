@@ -2,13 +2,16 @@
  * Feature: RECALL — read episodic memory (integration, real server).
  *
  * Gated on `BRAIN_SDK_IT_DATA` (see `scripts/it-server.sh`); skips offline.
- * ENCODE is durable on ack but the semantic index becomes searchable a beat
- * later, so these use `recallUntil` to poll for read-your-writes visibility.
+ * ENCODE is durable on ack and already in the semantic index, but the lexical
+ * entry commits later and until it does RRF fusion can rank the new memory out
+ * of the result set, so these use `recallUntil` to poll for read-your-writes
+ * visibility.
  */
 
 import { describe, expect, it } from "vitest";
 
 import { EncodeBuilder, RecallBuilder } from "../../src/verbs.js";
+import { isExplicitlyEmpty } from "../../src/wire/types.js";
 import { connectFresh, itTarget, recallUntil } from "../common/harness.js";
 
 const T = itTarget();
@@ -27,7 +30,9 @@ describe.skipIf(T === null)("recall (integration)", () => {
       const answer = await recallUntil(client, req, (a) =>
         a.memories.some((m) => m.memoryId === stored),
       );
-      expect(answer.answerKind).not.toBe("None");
+      // An undeclared cue answers `Passages`; `Empty` would mean the engine
+      // read a cell and found no current claim, which this recall never asks.
+      expect(isExplicitlyEmpty(answer)).toBe(false);
       expect(answer.memories.some((m) => m.memoryId === stored)).toBe(true);
     } finally {
       await client.close();

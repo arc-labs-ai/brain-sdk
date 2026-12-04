@@ -1,10 +1,13 @@
-"""The one error type the HTTP client raises."""
+"""Errors raised by the HTTP client."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Optional
+
+from brain_db_sdk.errors import INSECURE_TRANSPORT_MESSAGE
+from brain_db_sdk.errors import InsecureTransport as _InsecureTransport
 
 
 @dataclass(frozen=True)
@@ -55,3 +58,11 @@ class BrainHttpError(Exception):
         # would fail. Rust and TypeScript spell the same hint `retry_after_ms`
         # in milliseconds; seconds is what `time.sleep` takes.
         self.retry_after: float | None = None
+
+
+class InsecureTransport(_InsecureTransport, BrainHttpError):
+    """The HTTP client refused to send a provider key over an insecure transport."""
+
+    def __init__(self) -> None:
+        BrainHttpError.__init__(self, 0, "insecure_transport", INSECURE_TRANSPORT_MESSAGE)
+        self.args = (self.message,)

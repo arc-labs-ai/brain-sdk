@@ -63,7 +63,28 @@ class MemoryHit:
 
 @dataclass
 class RecallResult:
-    answer_kind: str
+    #: The shape of the answer: ``singular``, ``set``, ``contested``,
+    #: ``scalar``, ``empty``, ``passages``, or ``unknown`` from a server this
+    #: build cannot name.
+    #:
+    #: **On this route it is always** ``passages``, and that is a property of
+    #: the request, not of the data. A claim shape is reachable only when the
+    #: caller declares the ``(subject, predicate)`` cell the question is
+    #: about; :meth:`BrainHttpClient.recall` has no way to declare one, so the
+    #: engine reports the only honest shape for a question it could not
+    #: locate. ``empty`` in particular can never appear here: it means a cell
+    #: was read and held no claim in force, which is a different answer from
+    #: ``passages`` with no memories — that one is a question the engine could
+    #: not place.
+    shape: str
+    #: Whether every memory the answer rests on is in :attr:`memories`.
+    #:
+    #: ``False`` means *this is the answer and I could not show you all of
+    #: it*: a filter, the result bound, the token budget or a declining
+    #: retriever lane removed evidence. For a ``passages`` answer the returned
+    #: set IS the evidence, so any drop makes it false — most often because
+    #: ``max_results`` cut a longer list. It never changes :attr:`shape`.
+    evidence_complete: bool
     memories: list[MemoryHit]
     #: Brain's read-pipeline trace — which retrievers ran, how they were
     #: fused, what the filter chain dropped, what the reranker moved — as a
@@ -76,7 +97,8 @@ class RecallResult:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> RecallResult:
         return cls(
-            answer_kind=d["answer_kind"],
+            shape=d["shape"],
+            evidence_complete=d["evidence_complete"],
             memories=[MemoryHit.from_dict(m) for m in d.get("memories", [])],
             trace=d.get("trace"),
         )
@@ -222,6 +244,14 @@ class Permissions:
     can_reason: bool
     can_forget: bool
     can_admin: bool
+    #: Authorizes the operations that move a claim's currency — on this
+    #: surface, :meth:`BrainHttpClient.retract_statement`.
+    #:
+    #: Necessary and not sufficient: each such operation also requires the
+    #: acting identity's trust tier to be at least the highest tier present in
+    #: the contest, which a connection-level flag cannot express. A caller
+    #: holding it can still be refused a particular statement.
+    can_resolve: bool
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Permissions:
@@ -232,6 +262,7 @@ class Permissions:
             can_reason=d["can_reason"],
             can_forget=d["can_forget"],
             can_admin=d["can_admin"],
+            can_resolve=d["can_resolve"],
         )
 
 
@@ -278,11 +309,31 @@ class Capabilities:
 class EntityDetail:
     entity_id: str
     entity_type_id: int
-    canonical_name: str
+    #: Canonical display name, or ``None`` when no readable spelling is left.
+    #:
+    #: An entity row holds no name of its own: the spelling lives on the
+    #: mentions that supplied it, sealed under each contributing subject's
+    #: key. Erase every one of those subjects and the name is unrecoverable
+    #: while the entity itself remains — it keeps its type, its aliases, its
+    #: edges and this id.
+    #:
+    #: ``None`` is an erased name, never an empty one. Do not substitute
+    #: ``""``: the two are different facts, and only one of them is
+    #: recoverable by renaming.
+    canonical_name: Optional[str]
     aliases: list[str]
     mention_count: int
-    created_at_unix_nanos: int
-    updated_at_unix_nanos: int
+    #: First-mention time (unix nanos), or ``None`` when none is readable.
+    #:
+    #: An entity row carries no time of its own; this is read from a readable
+    #: mention, so it is gone for the same reason the name is. **Never render
+    #: ``None`` as ``0``** — the entity was not first mentioned at the epoch,
+    #: and a client that substitutes one will sort it to the beginning of
+    #: every list it appears in.
+    created_at_unix_nanos: Optional[int]
+    #: Last-mention time (unix nanos), or ``None`` when none is readable. Same
+    #: rule as :attr:`created_at_unix_nanos`.
+    updated_at_unix_nanos: Optional[int]
     merged_into: Optional[str]
 
     #: The merge redirects :meth:`BrainHttpClient.get_entity` followed to
@@ -350,6 +401,8 @@ class CreateEntityResult:
 
 @dataclass
 class ResolveEntityResult:
+    #: ``"resolved"``, ``"created"``, ``"ambiguous"`` or ``"not_found"``. Any
+    #: other value comes from a server newer than this build.
     outcome: str
     tier: int
     confidence: float
@@ -604,6 +657,20 @@ class StatementDetail:
     predicate: str
     object: StatementObject
     confidence: float
+    #: The claim's stored state: ``current``, ``superseded``, ``contested``,
+    #: ``stale``, ``unsupported``, ``retracted``, ``voided``, or
+    #: ``unspecified``.
+    #:
+    #: ``contested`` is the one that asks something of a caller: the cell's
+    #: value is disputed, no claim in it is current, and every contesting
+    #: claim carries it. Closing a contest means naming one of them as the
+    #: survivor — never a choice the engine makes for you.
+    #:
+    #: Distinct from :attr:`tombstoned`, which is whether the row is deleted,
+    #: and from :attr:`superseded_by`, which is one claim's link to its
+    #: replacement. Read ``unspecified`` as "this server said nothing", never
+    #: as ``current``.
+    state: str
     event_at_unix_nanos: int
     valid_from_unix_nanos: int
     valid_to_unix_nanos: int
@@ -662,6 +729,7 @@ class StatementDetail:
             predicate=d["predicate"],
             object=StatementObject.from_dict(d["object"]),
             confidence=d["confidence"],
+            state=d["state"],
             event_at_unix_nanos=d["event_at_unix_nanos"],
             valid_from_unix_nanos=d["valid_from_unix_nanos"],
             valid_to_unix_nanos=d["valid_to_unix_nanos"],
@@ -845,7 +913,10 @@ class StageKeywordField:
 @dataclass
 class StageGraphNode:
     id: str
-    name: str
+    #: The node's display name, or ``None`` when every subject who named it
+    #: has been erased — a name that is gone, never a name that is empty. The
+    #: node is still addressable by :attr:`id` and still carries its edges.
+    name: Optional[str]
     kind: str
     type_qname: str
 
@@ -1493,6 +1564,14 @@ class QueryTraceResult:
 class LlmCredential:
     provider: str
     model: str
+    #: The endpoint this key is sent to, as registered — the host root, with
+    #: Brain appending the provider's own request path.
+    #:
+    #: Reported because a credential names its host and this surface does not
+    #: let a caller choose one: registration uses the provider's public
+    #: endpoint, which is also the one the key was probed against. Reading it
+    #: back is how a caller confirms which host a write will bill.
+    base_url: str
     #: The ``…`` plus last four characters of the provider key. This is a small
     #: amount of key material, not an opaque identifier, and must be treated as
     #: sensitive even though it cannot reconstruct the full key.
@@ -1504,6 +1583,7 @@ class LlmCredential:
         return cls(
             provider=d["provider"],
             model=d["model"],
+            base_url=d["base_url"],
             fingerprint=d["fingerprint"],
             created_at_unix_secs=d["created_at_unix_secs"],
         )
