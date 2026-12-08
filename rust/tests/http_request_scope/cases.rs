@@ -57,6 +57,33 @@ async fn create_entity_sends_the_type_as_entity_type_id() {
 }
 
 #[tokio::test]
+async fn create_entity_sends_aliases_and_names_no_subject() {
+    let (client, requests) = logged(BrainHttpClient::new("brain_test", "http://127.0.0.1:1"));
+    let _ = client
+        .create_entity(&CreateEntityInput {
+            entity_type_id: 1,
+            canonical_name: "Grace Hopper".into(),
+            aliases: vec!["Amazing Grace".into(), "Grandma COBOL".into()],
+        })
+        .await;
+    let requests = requests.lock().unwrap();
+    let body = requests[0]
+        .body()
+        .and_then(reqwest::Body::as_bytes)
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(body).unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!({
+            "entity_type_id": 1,
+            "canonical_name": "Grace Hopper",
+            "aliases": ["Amazing Grace", "Grandma COBOL"],
+        })
+    );
+    assert!(requests[0].headers().get("x-brain-subject").is_none());
+}
+
+#[tokio::test]
 async fn space_and_subject_ride_every_request_of_a_scoped_client() {
     let base = BrainHttpClient::new("brain_test", "http://127.0.0.1:1");
     let scoped = base

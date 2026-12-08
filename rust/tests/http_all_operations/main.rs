@@ -26,10 +26,11 @@ use std::time::Duration;
 use tokio::sync::{Mutex, MutexGuard};
 
 use brain_db_sdk::http::{
-    BrainHttpClient, CreateEntityInput, EncodeInput, Endpoint, ForgetInput, GetRelationQuery,
-    GetStatementQuery, GraphFetchQuery, HttpRetryPolicy, LinkInput, ListEntitiesQuery,
-    ListRelationsQuery, ListStatementsQuery, MemoryListQuery, PlanInput, ReasonInput, RecallInput,
-    ResolveEntityInput, SchemaGetQuery, SchemaValidateInput, TraverseInput, UnlinkInput,
+    BrainHttpClient, CreateEntityInput, CreateStatementInput, EncodeInput, Endpoint, ForgetInput,
+    GetRelationQuery, GetStatementQuery, GraphFetchQuery, HttpRetryPolicy, LinkInput,
+    ListEntitiesQuery, ListRelationsQuery, ListStatementsQuery, MemoryListQuery, PlanInput,
+    ReasonInput, RecallInput, ResolveEntityInput, SchemaGetQuery, SchemaValidateInput,
+    StatementObject, StatementValue, TraverseInput, UnlinkInput,
 };
 
 /// `1` is Person in the stock schema. `list_entities` REQUIRES a type filter
@@ -498,6 +499,95 @@ async fn create_entity_then_read_it_back() {
         name.to_lowercase(),
         "the entity read back under a different name"
     );
+    // No subject was named, so the entity is the tenant's and nothing has
+    // mentioned it yet.
+    assert_eq!(detail.mention_count, 0);
+}
+
+#[tokio::test]
+async fn create_entity_with_aliases_reads_them_back() {
+    let _serial = serial().await;
+    let Some(client) = client() else { return };
+    let tag = &uuid::Uuid::now_v7().simple().to_string()[20..];
+    let created = client
+        .create_entity(&CreateEntityInput {
+            entity_type_id: PERSON_TYPE_ID,
+            canonical_name: format!("AllOps Alias {tag}"),
+            aliases: vec![format!("Alias One {tag}"), format!("Alias Two {tag}")],
+        })
+        .await
+        .expect("create entity with aliases");
+    let aliases: Vec<String> = client
+        .get_entity(&created.entity_id)
+        .await
+        .expect("get")
+        .aliases
+        .iter()
+        .map(|a| a.to_lowercase())
+        .collect();
+    for expected in [format!("alias one {tag}"), format!("alias two {tag}")] {
+        assert!(aliases.contains(&expected), "{expected} in {aliases:?}");
+    }
+}
+
+#[tokio::test]
+async fn nine_aliases_are_a_400_naming_the_field() {
+    let _serial = serial().await;
+    let Some(client) = client() else { return };
+    let tag = &uuid::Uuid::now_v7().simple().to_string()[20..];
+    let err = client
+        .create_entity(&CreateEntityInput {
+            entity_type_id: PERSON_TYPE_ID,
+            canonical_name: format!("AllOps Nine {tag}"),
+            aliases: (0..9).map(|i| format!("Alias {i} {tag}")).collect(),
+        })
+        .await
+        .expect_err("nine aliases are refused");
+    assert_eq!(err.status, 400, "{err}");
+    assert!(
+        err.field_errors.iter().any(|f| f.field == "aliases"),
+        "the refusal names aliases: {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn create_statement_about_an_entity_resting_on_a_memory() {
+    let _serial = serial().await;
+    let Some(client) = client() else { return };
+    let c = &client;
+    with_memory(c, |memory_id, _text| async move {
+        let subject = c
+            .create_entity(&CreateEntityInput {
+                entity_type_id: PERSON_TYPE_ID,
+                canonical_name: unique("AllOps Dana"),
+                ..Default::default()
+            })
+            .await
+            .expect("create the subject");
+        let created = c
+            .create_statement(&CreateStatementInput {
+                kind: "fact".into(),
+                subject: subject.entity_id.clone(),
+                predicate: "facts:prefers".into(),
+                object: StatementObject::Value {
+                    value: StatementValue::Text {
+                        value: "dark mode".into(),
+                    },
+                },
+                evidence: vec![memory_id],
+                ..Default::default()
+            })
+            .await
+            .expect("create statement");
+        assert_ne!(created.chain_root, "");
+        let read = c
+            .get_statement(&created.statement_id, &GetStatementQuery::default())
+            .await
+            .expect("get statement");
+        assert_eq!(read.statement_id, created.statement_id);
+        assert_eq!(read.subject, subject.entity_id);
+    })
+    .await;
 }
 
 #[tokio::test]

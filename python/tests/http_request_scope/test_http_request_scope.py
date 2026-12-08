@@ -90,6 +90,25 @@ def test_create_entity_sends_entity_type_id(served: tuple[_Recorder, str]) -> No
     assert "type_id" not in body
 
 
+def test_create_entity_sends_aliases_and_names_no_subject(
+    served: tuple[_Recorder, str],
+) -> None:
+    rec, base = served
+    rec.reply = {"entity_id": "1"}
+    BrainHttpClient("brain_test", base).create_entity(
+        entity_type_id=1,
+        canonical_name="Grace Hopper",
+        aliases=["Amazing Grace", "Grandma COBOL"],
+    )
+    sent = rec.requests[0]
+    assert sent["body"] == {
+        "entity_type_id": 1,
+        "canonical_name": "Grace Hopper",
+        "aliases": ["Amazing Grace", "Grandma COBOL"],
+    }
+    assert "x-brain-subject" not in sent["headers"]
+
+
 # --- recall scores --------------------------------------------------------
 
 

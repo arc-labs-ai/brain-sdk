@@ -511,7 +511,11 @@ export interface CreateEntityInput {
   /** `>= 1` — `0` is not a type and is rejected (`422`). */
   entityTypeId: number;
   canonicalName: string;
-  /** At most 64. */
+  /**
+   * Alternate names: at most 8, each non-blank and at most 256 bytes. Brain
+   * deduplicates them after normalising. A breach is a `400` whose
+   * `fieldErrors` name `aliases`.
+   */
   aliases?: string[];
 }
 export interface CreateEntityResult {

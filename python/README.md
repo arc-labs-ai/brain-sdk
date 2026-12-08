@@ -117,7 +117,7 @@ A space's graph is written by extraction, `create_entity`, `create_relation` and
 
 | Refused | Served |
 |---|---|
-| `update_entity` · `rename_entity` · `merge_entities` · `unmerge_entity` · `tombstone_entity` | `create_entity` — a same-name create returns the existing `entity_id`, never a conflict |
+| `update_entity` · `rename_entity` · `merge_entities` · `unmerge_entity` · `tombstone_entity` | `create_entity` — a same-name create returns the existing `entity_id`, never a conflict. It needs no subject (the entity is then the tenant's) and takes up to 8 `aliases`, each non-blank and at most 256 bytes; a breach is refused naming `aliases` |
 | `supersede_relation` · `tombstone_relation` · `create_relation` with `properties_blob` | `create_relation` — `evidence` must name 1-8 memory ids active in the caller's space (`EvidenceRef.inline([memory_id_bytes(m) for m in ids])`) |
 | `supersede_statement` · `tombstone_statement` · `retract_statement` · `void_statement` · `resolve_statement_conflict` · `retier_statement` | `create_statement` — its `evidence` names 1-8 active memory ids |
 

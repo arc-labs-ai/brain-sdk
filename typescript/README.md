@@ -221,7 +221,7 @@ Every verb that streams has a `*Frames()` sibling handing back raw frames instea
 |---|---|
 | **Memories** | `encode` · `recall` · `forget` · `link` / `unlink` · `encodeVectorDirect` |
 | **Ask** | `plan` · `reason` · `queryExplain` / `queryTrace` |
-| **Entities** | `createEntity` (a same-name entity returns its existing id, never a conflict) · `getEntity` · `resolveEntity` · `listEntities` · `updateEntity`† · `renameEntity`† · `mergeEntities`† / `unmergeEntity`† · `tombstoneEntity`† |
+| **Entities** | `createEntity` (a same-name entity returns its existing id, never a conflict; needs no subject; up to 8 `aliases`, each non-blank and at most 256 bytes) · `getEntity` · `resolveEntity` · `listEntities` · `updateEntity`† · `renameEntity`† · `mergeEntities`† / `unmergeEntity`† · `tombstoneEntity`† |
 | **Statements** | `createStatement` · `getStatement` · `listStatements` · `statementHistory` · `supersedeStatement`† · `retractStatement`† · `tombstoneStatement`† |
 | **Claim currency** | `resolveStatementConflict`† · `voidStatement`† · `retierStatement`† — each needs the `RESOLVE` capability *and* a trust tier at least the highest in the contest; `retierStatement` adds a second bound, that the target tier may not exceed the acting identity's own |
 | **Relations** | `createRelation` (1–8 evidence memories; properties†) · `getRelation` · `listRelationsFrom` / `listRelationsTo` · `traverseRelations` · `supersedeRelation`† · `tombstoneRelation`† |

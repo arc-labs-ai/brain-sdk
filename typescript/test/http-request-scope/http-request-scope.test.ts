@@ -72,6 +72,21 @@ describe("entity type filter", () => {
     expect(sent[0]!.body).toMatchObject({ entity_type_id: 7, canonical_name: "Ada" });
     expect(sent[0]!.body).not.toHaveProperty("type_id");
   });
+
+  it("createEntity sends aliases as given and names no subject", async () => {
+    const { client, sent } = recording({ entity_id: "1" });
+    await client.createEntity({
+      entityTypeId: 1,
+      canonicalName: "Grace Hopper",
+      aliases: ["Amazing Grace", "Grandma COBOL"],
+    });
+    expect(sent[0]!.body).toEqual({
+      entity_type_id: 1,
+      canonical_name: "Grace Hopper",
+      aliases: ["Amazing Grace", "Grandma COBOL"],
+    });
+    expect(sent[0]!.headers).not.toHaveProperty("x-brain-subject");
+  });
 });
 
 describe("recall scores", () => {

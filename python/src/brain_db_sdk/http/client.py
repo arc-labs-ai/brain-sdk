@@ -499,7 +499,14 @@ class BrainHttpClient:
         canonical_name: str,
         aliases: Optional[Sequence[str]] = None,
     ) -> CreateEntityResult:
-        """Create an entity outright, without resolution."""
+        """Create an entity outright, without resolution.
+
+        Needs no subject: without one the entity is owned by the tenant and
+        starts with ``mention_count`` 0. ``aliases`` holds at most 8 names,
+        each non-blank and at most 256 bytes; Brain deduplicates them after
+        normalising. A breach raises a 400 :class:`BrainHttpError` whose
+        ``field_errors`` name ``aliases``.
+        """
         body = _compact(
             {
                 "entity_type_id": entity_type_id,

@@ -782,7 +782,8 @@ impl BrainHttpClient {
     // because the walk it describes does not fit in a query string; it changes
     // nothing and is retried like any other read.
 
-    /// Create an entity in the typed graph.
+    /// Create an entity in the typed graph. Needs no subject: without one the
+    /// entity is owned by the tenant and starts with `mention_count` 0.
     pub async fn create_entity(
         &self,
         input: &CreateEntityInput,

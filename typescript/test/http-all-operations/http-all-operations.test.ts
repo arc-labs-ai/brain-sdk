@@ -254,9 +254,59 @@ describe.skipIf(!configured)("every HTTP operation, live", () => {
     const name = `AllOps ${crypto.randomUUID().slice(0, 12)}`;
     const created = await c.createEntity({ entityTypeId: PERSON_TYPE_ID, canonicalName: name });
     expect(created.entityId).toBeTruthy();
-    const readBack = (await c.getEntity(created.entityId)).canonicalName;
-    expect(readBack).not.toBeNull();
-    expect(readBack!.toLowerCase()).toBe(name.toLowerCase());
+    const detail = await c.getEntity(created.entityId);
+    expect(detail.canonicalName).not.toBeNull();
+    expect(detail.canonicalName!.toLowerCase()).toBe(name.toLowerCase());
+    // No subject was named, so the entity is the tenant's and nothing has
+    // mentioned it yet.
+    expect(detail.mentionCount).toBe(0);
+  });
+
+  it("creates an entity with aliases and reads them back", async () => {
+    const c = client();
+    const tag = crypto.randomUUID().slice(0, 12);
+    const created = await c.createEntity({
+      entityTypeId: PERSON_TYPE_ID,
+      canonicalName: `AllOps Alias ${tag}`,
+      aliases: [`Alias One ${tag}`, `Alias Two ${tag}`],
+    });
+    const aliases = (await c.getEntity(created.entityId)).aliases.map((a) => a.toLowerCase());
+    expect(aliases).toEqual(expect.arrayContaining([`alias one ${tag}`, `alias two ${tag}`]));
+  });
+
+  it("refuses nine aliases with a 400 naming the field", async () => {
+    const tag = crypto.randomUUID().slice(0, 12);
+    const err = await errorFrom(() =>
+      client().createEntity({
+        entityTypeId: PERSON_TYPE_ID,
+        canonicalName: `AllOps Nine ${tag}`,
+        aliases: Array.from({ length: 9 }, (_, i) => `Alias ${i} ${tag}`),
+      }),
+    );
+    expect(err?.status).toBe(400);
+    expect(err?.fieldErrors.map((f) => f.field)).toContain("aliases");
+  });
+
+  it("creates a statement about an entity, resting on a memory", async () => {
+    await withMemory(async (memoryId) => {
+      const c = client();
+      const subject = await c.createEntity({
+        entityTypeId: PERSON_TYPE_ID,
+        canonicalName: `AllOps Dana ${crypto.randomUUID().slice(0, 12)}`,
+      });
+      const created = await c.createStatement({
+        kind: "fact",
+        subject: subject.entityId,
+        predicate: "facts:prefers",
+        object: { kind: "value", value: { type: "text", value: "dark mode" } },
+        evidence: [memoryId],
+      });
+      expect(created.statementId).toBeTruthy();
+      expect(created.chainRoot).toBeTruthy();
+      const read = await c.getStatement(created.statementId);
+      expect(read.statementId).toBe(created.statementId);
+      expect(read.subject).toBe(subject.entityId);
+    });
   });
 
   it("returns the existing entity for a duplicate name, not a conflict", async () => {

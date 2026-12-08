@@ -324,9 +324,58 @@ def test_create_entity_then_read_it_back(client: BrainHttpClient) -> None:
     name = f"AllOps {uuid4().hex[:12]}"
     created = client.create_entity(entity_type_id=PERSON_TYPE_ID, canonical_name=name)
     assert created.entity_id
-    read_back = client.get_entity(created.entity_id).canonical_name
+    detail = client.get_entity(created.entity_id)
+    read_back = detail.canonical_name
     assert read_back is not None, "the name this test just supplied is still readable"
     assert read_back.lower() == name.lower()
+    # No subject was named, so the entity is the tenant's and nothing has
+    # mentioned it yet.
+    assert detail.mention_count == 0
+
+
+def test_create_entity_with_aliases_reads_them_back(client: BrainHttpClient) -> None:
+    tag = uuid4().hex[:12]
+    created = client.create_entity(
+        entity_type_id=PERSON_TYPE_ID,
+        canonical_name=f"AllOps Alias {tag}",
+        aliases=[f"Alias One {tag}", f"Alias Two {tag}"],
+    )
+    aliases = {a.lower() for a in client.get_entity(created.entity_id).aliases}
+    assert {f"alias one {tag}", f"alias two {tag}"} <= aliases
+
+
+def test_nine_aliases_are_a_400_naming_the_field(client: BrainHttpClient) -> None:
+    tag = uuid4().hex[:12]
+    with pytest.raises(BrainHttpError) as refused:
+        client.create_entity(
+            entity_type_id=PERSON_TYPE_ID,
+            canonical_name=f"AllOps Nine {tag}",
+            aliases=[f"Alias {i} {tag}" for i in range(9)],
+        )
+    assert refused.value.status == 400
+    assert "aliases" in [f.field for f in refused.value.field_errors]
+
+
+def test_create_statement_about_an_entity_resting_on_a_memory(
+    client: BrainHttpClient, stored
+) -> None:
+    result, _ = stored
+    subject = client.create_entity(
+        entity_type_id=PERSON_TYPE_ID,
+        canonical_name=f"AllOps Dana {uuid4().hex[:12]}",
+    )
+    created = client.create_statement(
+        kind="fact",
+        subject=subject.entity_id,
+        predicate="facts:prefers",
+        obj={"kind": "value", "value": {"type": "text", "value": "dark mode"}},
+        evidence=[result.memory_id],
+    )
+    assert created.statement_id
+    assert created.chain_root
+    read = client.get_statement(created.statement_id)
+    assert read.statement_id == created.statement_id
+    assert read.subject == subject.entity_id
 
 
 def test_a_duplicate_entity_name_returns_the_existing_entity(

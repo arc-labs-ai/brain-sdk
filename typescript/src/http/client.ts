@@ -483,7 +483,10 @@ export class BrainHttpClient {
     return this.requestWithRetry("GET", `/v1/entities/${pathId(entityId)}`);
   }
 
-  /** Mint an entity. Creates state — not retried. */
+  /**
+   * Mint an entity. Creates state — not retried. Needs no `subject`: without
+   * one the entity is owned by the tenant and starts with `mentionCount` 0.
+   */
   createEntity(input: CreateEntityInput): Promise<CreateEntityResult> {
     return this.requestOnce("POST", "/v1/entities", input);
   }

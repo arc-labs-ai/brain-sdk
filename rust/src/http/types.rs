@@ -662,6 +662,9 @@ pub struct ListEntitiesResult {
 pub struct CreateEntityInput {
     pub entity_type_id: u32,
     pub canonical_name: String,
+    /// Alternate names: at most 8, each non-blank and at most 256 bytes.
+    /// Brain deduplicates them after normalising. A breach is a `400` whose
+    /// `field_errors` name `aliases`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub aliases: Vec<String>,
 }
