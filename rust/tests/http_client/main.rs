@@ -19,10 +19,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use brain_db_sdk::http::{
-    BrainHttpClient, CreateEntityInput, EncodeVectorInput, GetRelationQuery, GetStatementQuery,
-    GraphFetchQuery, HttpRetryPolicy, ListEntitiesQuery, ListRelationsQuery, ListStatementsQuery,
-    MemoryListQuery, RecallInput, ResolveEntityInput, SchemaGetQuery, SchemaReplaceInput,
-    SchemaUploadInput, SchemaValidateInput, StatementObject, StatementValue, TraverseInput,
+    BrainHttpClient, CreateEntityInput, CreateSessionInput, DeleteSessionQuery, EncodeVectorInput,
+    GetRelationQuery, GetStatementQuery, GraphFetchQuery, HttpRetryPolicy, ListEntitiesQuery,
+    ListRelationsQuery, ListSessionsQuery, ListStatementsQuery, MemoryListQuery, RecallInput,
+    ResolveEntityInput, SchemaGetQuery, SchemaReplaceInput, SchemaUploadInput, SchemaValidateInput,
+    StatementObject, StatementValue, TraverseInput,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -237,6 +238,7 @@ fn client(edge: &MockEdge) -> BrainHttpClient {
 }
 
 const WHOAMI: &str = r#"{"namespace":"ns","space_id":"00000000-0000-0000-0000-000000000000",
+  "space":"notes","brain_space_id":"11111111-1111-1111-1111-111111111111",
   "permissions":{"can_encode":true,"can_recall":true,"can_plan":true,
   "can_reason":true,"can_forget":true,"can_admin":false,"can_resolve":true}}"#;
 
@@ -360,6 +362,56 @@ async fn encode_posts_to_the_right_route_carrying_the_key() {
     assert!(seen[0].body.contains("the sky is teal"));
     assert_eq!(out.memory_id, "42");
     assert_eq!(out.auto_edges_added, 1);
+}
+
+/// whoami and every session result carry the space's deployment id and
+/// Brain's storage id under their own names.
+#[tokio::test]
+async fn whoami_and_session_results_carry_both_space_ids() {
+    const ID: &str = "00000000-0000-0000-0000-000000000000";
+    const BRAIN: &str = "11111111-1111-1111-1111-111111111111";
+    let edge = mock_edge(vec![(200, WHOAMI)]).await;
+    let me = client(&edge).whoami().await.expect("whoami");
+    assert_eq!(me.space_id, ID);
+    assert_eq!(me.space.as_deref(), Some("notes"));
+    assert_eq!(me.brain_space_id, BRAIN);
+
+    let ids = format!(r#""space_id":"{ID}","brain_space_id":"{BRAIN}""#);
+    let provisioned = format!(
+        r#"{{{ids},"session_id":7,"created":true,"created_at_unix_nanos":0,
+        "last_active_unix_nanos":0,"memory_count":0}}"#
+    );
+    let listed = format!(r#"{{{ids},"sessions":[]}}"#);
+    let erased = format!(r#"{{{ids},"session_id":7,"existed":true,"memories_forgotten":0}}"#);
+    let edge = mock_edge(vec![(200, &provisioned), (200, &listed), (200, &erased)]).await;
+    let c = client(&edge);
+    let p = c
+        .create_session(&CreateSessionInput {
+            session_id: 7,
+            title: None,
+        })
+        .await
+        .expect("create");
+    assert_eq!(
+        (p.space_id.as_str(), p.brain_space_id.as_str()),
+        (ID, BRAIN)
+    );
+    let l = c
+        .list_sessions(&ListSessionsQuery::default())
+        .await
+        .expect("list");
+    assert_eq!(
+        (l.space_id.as_str(), l.brain_space_id.as_str()),
+        (ID, BRAIN)
+    );
+    let e = c
+        .delete_session(7, &DeleteSessionQuery::default())
+        .await
+        .expect("delete");
+    assert_eq!(
+        (e.space_id.as_str(), e.brain_space_id.as_str()),
+        (ID, BRAIN)
+    );
 }
 
 #[tokio::test]

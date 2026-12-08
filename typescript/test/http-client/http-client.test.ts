@@ -128,7 +128,13 @@ const PERMISSIONS = {
   can_forget: true,
   can_admin: false,
 };
-const WHOAMI = { namespace: "ns", space_id: "s", permissions: PERMISSIONS };
+const WHOAMI = {
+  namespace: "ns",
+  space_id: "s",
+  space: "notes",
+  brain_space_id: "b",
+  permissions: PERMISSIONS,
+};
 
 // --- routing and auth ------------------------------------------------------
 
@@ -892,6 +898,7 @@ describe("cloud gateway wire shapes", () => {
     const me = await client.whoami();
     expect(me.permissions.canEncode).toBe(true);
     expect(me.namespace).toBe("ns");
+    expect([me.spaceId, me.space, me.brainSpaceId]).toEqual(["s", "notes", "b"]);
   });
 
   it("sends one Idempotency-Key per encode, reused across its retries", async () => {

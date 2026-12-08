@@ -1103,6 +1103,11 @@
      "shape": "string"
     },
     {
+     "name": "brain_space_id",
+     "serde": {},
+     "shape": "string"
+    },
+    {
      "name": "sessions",
      "serde": {},
      "shape": "list(SessionSummaryDto)"
@@ -1378,6 +1383,16 @@
      "name": "similarity_score",
      "serde": {},
      "shape": "float"
+    },
+    {
+     "name": "fused_score",
+     "serde": {},
+     "shape": "float"
+    },
+    {
+     "name": "rerank_score",
+     "serde": {},
+     "shape": "opt(float)"
     },
     {
      "name": "confidence",
@@ -2625,6 +2640,11 @@
      "shape": "string"
     },
     {
+     "name": "brain_space_id",
+     "serde": {},
+     "shape": "string"
+    },
+    {
      "name": "session_id",
      "serde": {},
      "shape": "int"
@@ -2645,6 +2665,11 @@
    "fields": [
     {
      "name": "space_id",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "brain_space_id",
      "serde": {},
      "shape": "string"
     },
@@ -3600,6 +3625,16 @@
     },
     {
      "name": "space_id",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "space",
+     "serde": {},
+     "shape": "opt(string)"
+    },
+    {
+     "name": "brain_space_id",
      "serde": {},
      "shape": "string"
     },

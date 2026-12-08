@@ -273,7 +273,7 @@ describe("through BrainHttpClient", () => {
     // Otherwise one field has two runtime types depending on the value, and
     // `createdAtUnixNanos === someOtherTimestamp` is a coin flip.
     const { out } = await withEdge(
-      `{"space_id":"s","session_id":7,"created":true,"created_at_unix_nanos":0,` +
+      `{"space_id":"s","brain_space_id":"b","session_id":7,"created":true,"created_at_unix_nanos":0,` +
         `"last_active_unix_nanos":0,"memory_count":3}`,
       (c) => c.createSession({ sessionId: 7n }),
     );

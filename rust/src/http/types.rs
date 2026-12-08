@@ -398,7 +398,15 @@ pub struct Permissions {
 #[derive(Clone, Debug, Deserialize)]
 pub struct Whoami {
     pub namespace: String,
+    /// The id the deployment names the space by; a request may send it back
+    /// to address the same space.
     pub space_id: String,
+    /// The space's slug, which addresses it as well; `None` where the
+    /// deployment names spaces by id only.
+    pub space: Option<String>,
+    /// Brain's storage id for the space. Equal to `space_id` on a self-host
+    /// edge; not an address any request accepts.
+    pub brain_space_id: String,
     pub permissions: Permissions,
 }
 
@@ -1381,7 +1389,12 @@ pub struct CreateSessionInput {
 /// `create_session` result.
 #[derive(Clone, Debug, Deserialize)]
 pub struct SessionProvision {
+    /// The id the deployment names the space by; a request may send it back
+    /// to address the same space.
     pub space_id: String,
+    /// Brain's storage id for the space. Equal to `space_id` on a self-host
+    /// edge; not an address any request accepts.
+    pub brain_space_id: String,
     pub session_id: u64,
     /// Whether THIS call created it; the op is idempotent.
     pub created: bool,
@@ -1410,7 +1423,12 @@ pub struct SessionSummary {
 /// `list_sessions` result.
 #[derive(Clone, Debug, Deserialize)]
 pub struct ListSessionsResult {
+    /// The id the deployment names the space by; a request may send it back
+    /// to address the same space.
     pub space_id: String,
+    /// Brain's storage id for the space. Equal to `space_id` on a self-host
+    /// edge; not an address any request accepts.
+    pub brain_space_id: String,
     pub sessions: Vec<SessionSummary>,
 }
 
@@ -1424,7 +1442,12 @@ pub struct DeleteSessionQuery {
 /// `delete_session` result.
 #[derive(Clone, Debug, Deserialize)]
 pub struct SessionErased {
+    /// The id the deployment names the space by; a request may send it back
+    /// to address the same space.
     pub space_id: String,
+    /// Brain's storage id for the space. Equal to `space_id` on a self-host
+    /// edge; not an address any request accepts.
+    pub brain_space_id: String,
     pub session_id: u64,
     pub existed: bool,
     pub memories_forgotten: u64,

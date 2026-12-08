@@ -838,6 +838,8 @@ def _minimal_body_for(path: str) -> dict:
         return {
             "namespace": "ns",
             "space_id": "s",
+            "space": "notes",
+            "brain_space_id": "b",
             "permissions": {
                 "can_encode": True,
                 "can_recall": True,
@@ -977,6 +979,8 @@ def test_an_idempotent_verb_retries_a_503_and_succeeds(edge) -> None:
             {
                 "namespace": "ns",
                 "space_id": "s",
+                "space": None,
+                "brain_space_id": "s",
                 "permissions": {
                     "can_encode": True,
                     "can_recall": True,
@@ -1108,6 +1112,38 @@ def test_recall_trace_is_none_when_the_server_omits_it(edge) -> None:
     client, rec = edge
     rec.responses = [(200, {"shape": "passages", "evidence_complete": True, "memories": []}, {})]
     assert client.recall("x", include_trace=True).trace is None
+
+
+def test_whoami_and_session_results_carry_both_space_ids(edge) -> None:
+    """The whoami and session results name the space by the deployment's id
+    and carry Brain's storage id beside it."""
+    client, rec = edge
+    ids = {"space_id": "s", "brain_space_id": "b"}
+    rec.responses = [
+        (200, _minimal_body_for("/v1/whoami"), {}),
+        (
+            200,
+            {
+                **ids,
+                "session_id": 7,
+                "created": True,
+                "created_at_unix_nanos": 0,
+                "last_active_unix_nanos": 0,
+                "memory_count": 0,
+            },
+            {},
+        ),
+        (200, {**ids, "sessions": []}, {}),
+        (200, {**ids, "session_id": 7, "existed": True, "memories_forgotten": 0}, {}),
+    ]
+    me = client.whoami()
+    assert (me.space_id, me.space, me.brain_space_id) == ("s", "notes", "b")
+    for result in (
+        client.create_session(7),
+        client.list_sessions(),
+        client.delete_session(7),
+    ):
+        assert (result.space_id, result.brain_space_id) == ("s", "b")
 
 
 def test_a_rate_limit_is_retried_on_an_idempotent_verb(edge) -> None:

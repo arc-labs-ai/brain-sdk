@@ -293,7 +293,12 @@ export interface Permissions {
 }
 export interface Whoami {
   namespace: string;
+  /** The id the deployment names the space by; a request may send it back to address the same space. */
   spaceId: string;
+  /** The space's slug, which addresses it as well; `null` where the deployment names spaces by id only. */
+  space: string | null;
+  /** Brain's storage id for the space. Equal to `spaceId` on a self-host edge; not an address any request accepts. */
+  brainSpaceId: string;
   permissions: Permissions;
 }
 export interface Capabilities {
@@ -949,7 +954,10 @@ export interface CreateSessionInput {
   title?: string;
 }
 export interface SessionProvision {
+  /** The id the deployment names the space by; a request may send it back to address the same space. */
   spaceId: string;
+  /** Brain's storage id for the space. Equal to `spaceId` on a self-host edge; not an address any request accepts. */
+  brainSpaceId: string;
   sessionId: bigint;
   /** Whether THIS call created it; the op is idempotent. */
   created: boolean;
@@ -968,7 +976,10 @@ export interface SessionSummary {
   memoryCount: number;
 }
 export interface ListSessionsResult {
+  /** The id the deployment names the space by; a request may send it back to address the same space. */
   spaceId: string;
+  /** Brain's storage id for the space. Equal to `spaceId` on a self-host edge; not an address any request accepts. */
+  brainSpaceId: string;
   sessions: SessionSummary[];
 }
 export interface DeleteSessionQuery {
@@ -976,7 +987,10 @@ export interface DeleteSessionQuery {
   hard?: boolean;
 }
 export interface SessionErased {
+  /** The id the deployment names the space by; a request may send it back to address the same space. */
   spaceId: string;
+  /** Brain's storage id for the space. Equal to `spaceId` on a self-host edge; not an address any request accepts. */
+  brainSpaceId: string;
   sessionId: bigint;
   existed: boolean;
   memoriesForgotten: number;

@@ -287,7 +287,15 @@ class Permissions:
 @dataclass
 class Whoami:
     namespace: str
+    #: The id the deployment names the space by; a request may send it back
+    #: to address the same space.
     space_id: str
+    #: The space's slug, which addresses it as well; ``None`` where the
+    #: deployment names spaces by id only.
+    space: Optional[str]
+    #: Brain's storage id for the space. Equal to ``space_id`` on a self-host
+    #: edge; not an address any request accepts.
+    brain_space_id: str
     permissions: Permissions
 
     @classmethod
@@ -295,6 +303,8 @@ class Whoami:
         return cls(
             namespace=d["namespace"],
             space_id=d["space_id"],
+            space=d.get("space"),
+            brain_space_id=d["brain_space_id"],
             permissions=Permissions.from_dict(d["permissions"]),
         )
 
@@ -1244,7 +1254,10 @@ class SpaceErased:
 
 @dataclass
 class SessionProvision:
+    #: The id the deployment names the space by, as ``Whoami.space_id``.
     space_id: str
+    #: Brain's storage id for the space, as ``Whoami.brain_space_id``.
+    brain_space_id: str
     session_id: int
     #: Whether THIS call created it; the op is idempotent.
     created: bool
@@ -1256,6 +1269,7 @@ class SessionProvision:
     def from_dict(cls, d: dict[str, Any]) -> SessionProvision:
         return cls(
             space_id=d["space_id"],
+            brain_space_id=d["brain_space_id"],
             session_id=d["session_id"],
             created=d["created"],
             created_at_unix_nanos=d["created_at_unix_nanos"],
@@ -1285,20 +1299,27 @@ class SessionSummary:
 
 @dataclass
 class ListSessionsResult:
+    #: The id the deployment names the space by, as ``Whoami.space_id``.
     space_id: str
+    #: Brain's storage id for the space, as ``Whoami.brain_space_id``.
+    brain_space_id: str
     sessions: list[SessionSummary]
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> ListSessionsResult:
         return cls(
             space_id=d["space_id"],
+            brain_space_id=d["brain_space_id"],
             sessions=[SessionSummary.from_dict(s) for s in d.get("sessions", [])],
         )
 
 
 @dataclass
 class SessionErased:
+    #: The id the deployment names the space by, as ``Whoami.space_id``.
     space_id: str
+    #: Brain's storage id for the space, as ``Whoami.brain_space_id``.
+    brain_space_id: str
     session_id: int
     existed: bool
     memories_forgotten: int
@@ -1307,6 +1328,7 @@ class SessionErased:
     def from_dict(cls, d: dict[str, Any]) -> SessionErased:
         return cls(
             space_id=d["space_id"],
+            brain_space_id=d["brain_space_id"],
             session_id=d["session_id"],
             existed=d["existed"],
             memories_forgotten=d["memories_forgotten"],
