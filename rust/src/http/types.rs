@@ -118,11 +118,27 @@ pub struct RecallGraph {
 }
 
 /// One recalled memory.
+///
+/// `RecallResult::memories` keeps Brain's order. `fused_score` descending
+/// leads it, but the reranker, a diversity pass for list questions and
+/// off-topic graph-only hits can reorder it, so `fused_score` is not
+/// monotonic down the list.
 #[derive(Clone, Debug, Deserialize)]
 pub struct MemoryHit {
     pub memory_id: String,
     pub text: String,
+    /// Cosine similarity between the query and this memory from the semantic
+    /// lane. `0` for a hit only the lexical or graph lane found. It never
+    /// decides the order.
     pub similarity_score: f32,
+    /// Reciprocal-rank fusion of every retriever lane that found the hit: the
+    /// primary ranking score, higher first. An unbounded sum, not a
+    /// probability. Always present.
+    pub fused_score: f32,
+    /// The cross-encoder reranker's raw score for this hit; `None` when the
+    /// reranker did not score it (it did not run, or the hit was outside its
+    /// window).
+    pub rerank_score: Option<f32>,
     pub confidence: f32,
     pub salience: f32,
     pub kind: u8,
@@ -549,6 +565,9 @@ pub struct MemoryEdge {
 /// `list_entities` query. Each field is a filter; omitting it applies none.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct ListEntitiesQuery {
+    /// The entity type to list, sent as `type_id`: an
+    /// [`EntityType::entity_type_id`]. Brain refuses a listing without it
+    /// with a 400.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub type_id: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1723,11 +1742,12 @@ pub struct ListExtractorsResult {
     pub total: u32,
 }
 
-/// One entity type: the id every other entity call takes, its
-/// `<namespace>:<Name>` qname, and whether a schema document declared it.
+/// One entity type: its id, its `<namespace>:<Name>` qname, and whether a
+/// schema document declared it.
 #[derive(Clone, Debug, Deserialize)]
 pub struct EntityType {
-    /// What `entity_type_id` means on every other entity call.
+    /// The type's id: `entity_type_id` on `create_entity`, `type_id` on
+    /// `list_entities`.
     pub entity_type_id: u32,
     /// `brain:Person` for a built-in, the caller's own namespace for a type
     /// they declared or the extractor coined.

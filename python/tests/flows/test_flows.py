@@ -32,7 +32,7 @@ import pytest
 
 from brain_db_sdk.aio import AsyncBrainClient
 from brain_db_sdk.client import new_id
-from brain_db_sdk.errors import ServerError
+from brain_db_sdk.errors import ServerError, is_space_not_found
 from brain_db_sdk.verbs import EncodeBuilder, ForgetBuilder, RecallBuilder
 from brain_db_sdk.wire.types import (
     EdgeDirectionWire,
@@ -44,6 +44,7 @@ from brain_db_sdk.wire.types import (
     SessionCreateRequest,
     SessionDeleteRequest,
     SessionListRequest,
+    SpaceCreateRequest,
     SubscribeRequest,
     SubscriptionFilter,
     TxnAbortRequest,
@@ -376,7 +377,8 @@ async def test_a_write_reaches_an_open_subscription(it) -> None:
 
 async def test_one_space_cannot_see_another_space_s_memory(it) -> None:
     """Isolation is a property of a *pair* of connections, so it cannot be
-    tested from one. The absent-id answer is deliberately the same as a
+    tested from one. Both spaces are created, so the refusal is about the
+    memory, not the space. The absent-id answer is deliberately the same as a
     not-yours answer, so the verb is not an existence oracle."""
     first, _ = await it.connect_fresh_async()
     second, _ = await it.connect_fresh_async()
@@ -395,6 +397,26 @@ async def test_one_space_cannot_see_another_space_s_memory(it) -> None:
 
         listed = await second.memory_list(_list_request())
         assert written.memory_id not in [i.memory_id for i in listed]
+
+
+async def test_a_space_that_was_never_created_refuses_reads_and_writes(it) -> None:
+    """Brain serves nothing in a space before SPACE_CREATE: the write and the
+    list are both refused with the never-created refusal, and creating the
+    space is what lets the same write through."""
+    client, _ = await it.connect_fresh_async(create=False)
+    async with client:
+        with pytest.raises(ServerError) as caught:
+            await client.encode(EncodeBuilder("written too early").build())
+        assert is_space_not_found(caught.value), caught.value
+
+        with pytest.raises(ServerError) as caught:
+            await client.memory_list(_list_request())
+        assert is_space_not_found(caught.value), caught.value
+
+        await client.create_space(SpaceCreateRequest(request_id=new_id()))
+        written = await client.encode(EncodeBuilder("written after create").build())
+        listed = await client.memory_list(_list_request())
+        assert written.memory_id in [i.memory_id for i in listed]
 
 
 # ---------------------------------------------------------------------------

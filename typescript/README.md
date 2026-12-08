@@ -13,12 +13,16 @@ npm install @brain-db/sdk
 ## Quickstart
 
 ```typescript
-import { BrainClient, EncodeBuilder, RecallBuilder, ForgetBuilder } from "@brain-db/sdk";
+import { BrainClient, EncodeBuilder, RecallBuilder, ForgetBuilder, newId } from "@brain-db/sdk";
 
 // Auth is mandatory — there is no anonymous mode.
 const client = await BrainClient.connect("127.0.0.1", 9090, {
   auth: { kind: "token", token: new TextEncoder().encode("brain_...") },
 });
+
+// Create the space first: every read and write in a space that was never
+// created is refused. Idempotent — `created` is false when it already existed.
+await client.createSpace({ metadata: null, requestId: newId() });
 
 const stored = await client.encode(new EncodeBuilder("the user prefers dark mode").build());
 
@@ -196,9 +200,12 @@ share the parser with the wire client. A build that cannot load `node:` reaches
 the HTTP client the other way — `new BrainHttpClient({ apiKey, baseUrl })` from
 `@brain-db/sdk/http`.
 
-A space never appears in a URL. A space is created by being written to, so a
-typo in a connection string would silently open an empty tenant instead of
-failing. Spaces are named per request. The URL path can assert only the
+A space never appears in a URL, and writing to a space does not create it:
+`createSpace` (SPACE_CREATE) does, creating its namespace too when that is new.
+Until it has run, every read and write in the space is refused with
+`InvalidArgument` (`0x0040`) and the message `space not found: this space was
+never created; create it with SPACE_CREATE first` — `isSpaceNotFound(err)` is
+the check. Spaces are named per request. The URL path can assert only the
 namespace; it cannot grant access or select a space.
 
 The existing programmatic constructors still work and are the right choice for
@@ -214,16 +221,51 @@ Every verb that streams has a `*Frames()` sibling handing back raw frames instea
 |---|---|
 | **Memories** | `encode` · `recall` · `forget` · `link` / `unlink` · `encodeVectorDirect` |
 | **Ask** | `plan` · `reason` · `queryExplain` / `queryTrace` |
-| **Entities** | `createEntity` · `getEntity` · `resolveEntity` · `listEntities` · `updateEntity` · `renameEntity` · `mergeEntities` / `unmergeEntity` · `tombstoneEntity` |
-| **Statements** | `createStatement` · `getStatement` · `listStatements` · `statementHistory` · `supersedeStatement` · `retractStatement` · `tombstoneStatement` |
-| **Claim currency** | `resolveStatementConflict` · `voidStatement` · `retierStatement` — each needs the `RESOLVE` capability *and* a trust tier at least the highest in the contest; `retierStatement` adds a second bound, that the target tier may not exceed the acting identity's own |
-| **Relations** | `createRelation` · `getRelation` · `listRelationsFrom` / `listRelationsTo` · `traverseRelations` · `supersedeRelation` · `tombstoneRelation` |
+| **Entities** | `createEntity` (a same-name entity returns its existing id, never a conflict) · `getEntity` · `resolveEntity` · `listEntities` · `updateEntity`† · `renameEntity`† · `mergeEntities`† / `unmergeEntity`† · `tombstoneEntity`† |
+| **Statements** | `createStatement` · `getStatement` · `listStatements` · `statementHistory` · `supersedeStatement`† · `retractStatement`† · `tombstoneStatement`† |
+| **Claim currency** | `resolveStatementConflict`† · `voidStatement`† · `retierStatement`† — each needs the `RESOLVE` capability *and* a trust tier at least the highest in the contest; `retierStatement` adds a second bound, that the target tier may not exceed the acting identity's own |
+| **Relations** | `createRelation` (1–8 evidence memories; properties†) · `getRelation` · `listRelationsFrom` / `listRelationsTo` · `traverseRelations` · `supersedeRelation`† · `tombstoneRelation`† |
 | **Schema** | `uploadSchema` · `getSchema` · `listSchemas` · `validateSchema` · `replaceSchema` · `dropSchema` · `materializeProcedural` |
 | **Transactions** | `txnBegin` · `txnCommit` · `txnAbort` |
 | **Change feed** | `subscribe` → an async-iterable `Subscription` · `cancelStream` |
 | **Inspect** | `memoryList` · `memoryInspect` · `graphFetch` · `capabilities` · `entityTypeList` · `extractorList` · `ping` |
 | **Spaces & sessions** | `createSpace` / `listSpaces` / `deleteSpace` · `createSession` / `listSessions` / `deleteSession` |
-| **Provider keys** | `putLlmCredential` / `getLlmCredential` / `deleteLlmCredential` / `verifyLlmCredential` · `putEmbedCredential` / `getEmbedCredential` / `deleteEmbedCredential` — two separate keys: extraction and HyPE bill to the first, every write and every semantic read to the second |
+| **Provider keys** | `putLlmCredential` / `getLlmCredential` / `deleteLlmCredential` / `verifyLlmCredential` · `putEmbedCredential` / `getEmbedCredential` / `deleteEmbedCredential` — two separate keys: extraction (and HyPE, where it runs) bills to the first, every write and every semantic read to the second |
+
+† Refused on a created space with `InvalidArgument` (`0x0040`) and a message
+containing `is not supported on an exact space`; `isUnsupportedOnExactSpace(err)`
+is the check, and no retry changes the answer. A space's graph is written by
+extraction, `createEntity` and `createRelation`, and a claim there is corrected
+by writing a new memory or creating a new statement. `createRelation` refuses a non-empty `propertiesBlob` there, and its
+`evidence` must name 1 to 8 active memories in the caller's space — each id the
+16-byte big-endian form of the `memoryId` `encode` returned. Memory listing and
+the statement, entity, graph and relation reads answer from the caller's space
+only.
+
+`memoryIdBytes(id)` turns a `memoryId` from an `encode`, `memoryList` or
+`recall` result into that evidence form; `memoryIdFromBytes(bytes)` is the
+inverse. Each throws a `RangeError` for an id outside the u128 range or a
+byte array that is not 16 long, and a `TypeError` for an argument of the
+wrong type.
+
+```typescript
+import { memoryIdBytes, newId } from "@brain-db/sdk";
+
+const stored = await client.encode(new EncodeBuilder("Ada worked with Babbage").build());
+await client.createRelation({
+  relationType: "org:collaborated_with",
+  fromEntity: ada,
+  toEntity: babbage,
+  propertiesBlob: new Uint8Array(0),
+  evidence: { kind: "Inline", ids: [memoryIdBytes(stored.memoryId)] },
+  extractorId: 0,
+  confidence: 0.8,
+  validFromUnixNanos: 0n,
+  validToUnixNanos: (1n << 64n) - 1n,
+  sessionId: 0n,
+  requestId: newId(),
+});
+```
 
 Both credential writes carry a plaintext provider key, so both are refused on a
 connection the server does not judge confidential — TLS, mTLS, or loopback. And
@@ -305,6 +347,21 @@ const who = await brain.whoami(); // namespace + spaceId + permissions
 ```
 
 Field names are **camelCase in and out** — `maxResults`, not `max_results`. The client snake_cases bodies and query strings at the seam, because that is what the edge deserializes. A snake_case key passed in is an excess property that never reaches the wire, so the server silently applies its default instead.
+
+### Spaces and subjects
+
+A key has one scope. A **space key** is bound to one space: it may name nothing or its own space, and naming another is `403 scope.space_forbidden`. A **namespace key** addresses any space in its namespace and must name one on every memory request (`400 scope.space_required` otherwise). With the `space:create` capability, naming an unknown slug creates that space on first use; without it the answer is `404 space.not_found`, and past the plan's space limit `403 space.limit_reached`.
+
+```typescript
+import { BrainHttpClient } from "@brain-db/sdk/http";
+
+// Client-wide: every request names this space and acts for this user.
+const brain = new BrainHttpClient({ apiKey, space: "work-notes", subject: "user-42" });
+// Per request: a scoped copy; `brain` is unchanged.
+const hits = await brain.withSpace("journal").recall({ query: "q" });
+```
+
+`space` / `withSpace` send `X-Brain-Space`: a space UUID or a slug (lowercase `a-z0-9`, `-`, `.`, `_`, 1–63 characters, starting with a letter or digit); anything else throws before sending with `status: 0`, `code: "config"`. `subject` / `withSubject` send `X-Brain-Subject`, one stable id per end user, so extraction attributes memories to one person. The provider-credential calls belong to the namespace and never send `X-Brain-Space`, even from a scoped client. Each refusal has a predicate in `@brain-db/sdk/http` (prefixed `isHttp…` at the package root): `isSpaceRequired`, `isSpaceInvalid`, `isSpaceForbidden`, `isSpaceNotFound`, `isSpaceLimitReached` and `isSpaceNotApplicable` (`400 scope.space_not_applicable`: a space header on a namespace-level route).
 
 ### Import from `@brain-db/sdk/http` on a runtime without `node:`
 

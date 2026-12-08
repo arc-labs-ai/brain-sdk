@@ -99,10 +99,25 @@ export interface RecallGraph {
   statements: unknown[];
   relations: unknown[];
 }
+/** One recalled memory. `RecallResult.memories` keeps Brain's order:
+ * `fusedScore` descending leads it, but the reranker, a diversity pass for list
+ * questions and off-topic graph-only hits can reorder it, so `fusedScore` is
+ * not monotonic down the list. */
 export interface MemoryHit {
   memoryId: string;
   text: string;
+  /** Cosine similarity between the query and this memory from the semantic
+   * lane. `0` for a hit only the lexical or graph lane found. It never decides
+   * the order. */
   similarityScore: number;
+  /** Reciprocal-rank fusion of every retriever lane that found the hit: the
+   * primary ranking score, higher first. An unbounded sum, not a probability.
+   * Always present. */
+  fusedScore: number;
+  /** The cross-encoder reranker's raw score for this hit; `null` when the
+   * reranker did not score it (it did not run, or the hit was outside its
+   * window). */
+  rerankScore: number | null;
   confidence: number;
   salience: number;
   kind: number;
@@ -415,9 +430,8 @@ export interface MemoryInspect {
 /** `GET /v1/entities` filters. Omit a field to leave that filter off. */
 export interface ListEntitiesQuery {
   /**
-   * Entity-type filter. Effectively REQUIRED today: the edge and gateway pass
-   * `0`/omitted through as "every type", but Brain v1.0 rejects that with
-   * `400` ("entity_type_id filter is required"). Pass a real type id.
+   * The entity type to list, sent as `type_id`: an `EntityType.entityTypeId`
+   * from `listEntityTypes`. Brain refuses a listing without it with a `400`.
    */
   typeId?: number;
   /** Canonical-name prefix filter. */
@@ -1372,10 +1386,12 @@ export type FeedItem =
   | { kind: "event"; event: SubscriptionEvent }
   | { kind: "closed"; closed: SubscriptionClosed };
 
-/** One entity type: the id every other entity call takes, its
- * `<namespace>:<Name>` qname, and whether a schema document declared it
- * (`false` when the extractor coined it from a write). */
+/** One entity type: its id, its `<namespace>:<Name>` qname, and whether a
+ * schema document declared it (`false` when the extractor coined it from a
+ * write). */
 export interface EntityType {
+  /** The type's id: `entityTypeId` on `createEntity`, `typeId` (sent as
+   * `type_id`) on `listEntities`. */
   entityTypeId: number;
   typeQname: string;
   declared: boolean;

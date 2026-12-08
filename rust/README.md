@@ -14,10 +14,16 @@ MSRV 1.75, edition 2021, no cargo features — everything below builds unconditi
 ## Quickstart
 
 ```rust
-use brain_db_sdk::{Auth, BrainClient, EncodeBuilder, RecallBuilder, ForgetBuilder};
+use brain_db_sdk::{new_id, Auth, BrainClient, EncodeBuilder, RecallBuilder, ForgetBuilder};
+use brain_db_sdk::wire::types::SpaceCreateRequest;
 
 // Auth is mandatory — there is no anonymous mode.
 let client = BrainClient::connect(addr, Auth::Token(b"brain_...".to_vec())).await?;
+
+// A space refuses every read and write until it is created. Idempotent.
+client
+    .create_space(&SpaceCreateRequest { metadata: None, request_id: new_id(), act_as: None })
+    .await?;
 
 let stored = client.encode(&EncodeBuilder::new("the user prefers dark mode").build()).await?;
 
@@ -126,9 +132,11 @@ let (host, port, config) = url.into_parts();
 // Resolve host:port as needed, then pass `config` to BrainClient::connect_with.
 ```
 
-A space never appears in a URL. A space is created by being written to, so a
-typo in a connection string would silently open an empty tenant instead of
-failing. Spaces are named per request. The URL path can assert only the
+A space never appears in a URL. A space exists only once `create_space`
+(SPACE_CREATE) has run for it — which also creates its namespace when that is
+new — and every read or write before then is refused with `InvalidArgument`
+(`is_space_not_found()`). Reads answer from the caller's space only. Spaces
+are named per request. The URL path can assert only the
 namespace; it cannot grant access or select a space.
 
 The existing programmatic constructors still work and are the right choice for
@@ -142,16 +150,19 @@ configuration.
 |---|---|
 | **Memories** | `encode` · `recall` · `forget` · `link` / `unlink` · `encode_vector_direct` |
 | **Ask** | `plan` · `reason` · `query_explain` / `query_trace` |
-| **Entities** | `create_entity` · `get_entity` · `resolve_entity` · `list_entities` · `entity_type_list` · `update_entity` · `rename_entity` · `merge_entities` / `unmerge_entity` · `tombstone_entity` |
-| **Statements** | `create_statement` · `get_statement` · `list_statements` · `statement_history` · `supersede_statement` · `retract_statement` · `tombstone_statement` |
-| **Claim currency** | `resolve_statement_conflict` · `void_statement` · `retier_statement` — each needs the `RESOLVE` capability *and* a trust tier at least the highest in the contest |
-| **Relations** | `create_relation` · `get_relation` · `list_relations_from` / `list_relations_to` · `traverse_relations` · `supersede_relation` · `tombstone_relation` |
+| **Entities** | `create_entity` · `get_entity` · `resolve_entity` · `list_entities` · `entity_type_list` · `update_entity`¹ · `rename_entity`¹ · `merge_entities`¹ / `unmerge_entity`¹ · `tombstone_entity`¹ |
+| **Statements** | `create_statement` · `get_statement` · `list_statements` · `statement_history` · `supersede_statement`¹ · `retract_statement`¹ · `tombstone_statement`¹ |
+| **Claim currency** | `resolve_statement_conflict`¹ · `void_statement`¹ · `retier_statement`¹ — each needs the `RESOLVE` capability *and* a trust tier at least the highest in the contest |
+| **Relations** | `create_relation`² · `get_relation` · `list_relations_from` / `list_relations_to` · `traverse_relations` · `supersede_relation`¹ · `tombstone_relation`¹ |
 | **Schema** | `upload_schema` · `get_schema` · `list_schemas` · `validate_schema` · `replace_schema` · `drop_schema` · `materialize_procedural` |
 | **Transactions** | `txn_begin` · `txn_commit` · `txn_abort` |
 | **Change feed** | `subscribe` → [`Subscription`] |
 | **Inspect** | `memory_list` · `memory_inspect` · `graph_fetch` · `capabilities` · `extractor_list` · `ping` |
 | **Spaces & sessions** | `create_space` / `list_spaces` / `delete_space` · `create_session` / `list_sessions` / `delete_session` |
 | **Provider keys** | `put_llm_credential` / `get_llm_credential` / `delete_llm_credential` / `verify_llm_credential` · `put_embed_credential` / `get_embed_credential` / `delete_embed_credential` — two separate keys: extraction bills to the first, every write and every semantic read to the second |
+
+¹ Refused on an exact space with `InvalidArgument`; `is_unsupported_on_exact_space()` tests for it. An exact space's graph is written by extraction, `create_entity` and `create_relation`; to correct a claim there, write a new memory or create a new statement.
+² Needs 1–8 active evidence memories from the caller's space, as 16-byte ids: `memory_id_bytes(encoded.memory_id)` converts an ENCODE or MEMORY_LIST memory id to those big-endian bytes, and `memory_id_from_bytes` converts back; a request with a non-empty `properties_blob` is refused on an exact space. `create_entity` returns the existing id for a name the space already holds, never a conflict.
 
 `encode`, `recall` and `forget` get ergonomic builders ([`EncodeBuilder`] / [`RecallBuilder`] / [`ForgetBuilder`] — the only three in [`verbs`]); every other verb takes a struct from [`wire::types`]. Every streaming verb has a `*_frames()` sibling that hands back raw frames instead of the drained projection.
 
@@ -196,7 +207,20 @@ let answer = brain.recall(&RecallInput { query: "what whistled?".into(), max_res
 
 The HTTP tier also carries the edge-only surface the wire client has no opcode for: the SSE change feed (`subscribe()` → `http::Subscription`) and the BYOK LLM-credential verbs (`put_llm_credential()` and friends). Failures surface as [`BrainHttpError`] (`status` + `code`); idempotent verbs retry under [`HttpRetryPolicy`], overridable with `.with_retry_policy(…)`, and the 30s `DEFAULT_TIMEOUT` with `.with_timeout(…)`.
 
-Wire failures surface as [`BrainError`], whose `is_retryable()` drives the retry combinator. Four server codes get their own predicates, because a caller has to treat them differently and the category alone does not say which: `is_act_as_denied()`, `is_llm_credential_missing()` (terminal — no key is registered, so retrying cannot help), `is_llm_credential_unavailable()` (retryable — the sealed credential store could not be read) and `is_shard_storage_faulted()` (terminal until an operator restarts the shard, so surface it as an outage and not as a blip). Python spells these as `ServerError` subclasses and TypeScript as `isActAsDenied`-style functions.
+### Spaces and subjects
+
+A key has one scope. A **space key** is bound to one space: it may name nothing or its own space, and naming another is `403 scope.space_forbidden`. A **namespace key** addresses any space in its namespace and must name one on every memory request (`400 scope.space_required` otherwise). With the `space:create` capability, naming an unknown slug creates that space on first use; without it the answer is `404 space.not_found`, and past the plan's space limit `403 space.limit_reached`.
+
+```rust
+// Client-wide: every request names this space and acts for this user.
+let brain = BrainHttpClient::from_env()?.with_space("work-notes")?.with_subject("user-42")?;
+// Per request: a scoped copy; `brain` is unchanged.
+let hits = brain.with_space("journal")?.recall(&RecallInput { query: "q".into(), ..Default::default() }).await?;
+```
+
+`with_space` sends `X-Brain-Space`: a space UUID or a slug (lowercase `a-z0-9`, `-`, `.`, `_`, 1–63 characters, starting with a letter or digit); anything else is refused before sending with `status: 0`, `code: "config"`. `with_subject` sends `X-Brain-Subject`, one stable id per end user, so extraction attributes memories to one person. The provider-credential calls belong to the namespace and never send `X-Brain-Space`, even from a scoped client. Each refusal has a predicate on `BrainHttpError`: `is_space_required()`, `is_space_invalid()`, `is_space_forbidden()`, `is_space_not_found()`, `is_space_limit_reached()` and `is_space_not_applicable()` (`400 scope.space_not_applicable`: a space header on a namespace-level route).
+
+Wire failures surface as [`BrainError`], whose `is_retryable()` drives the retry combinator. Two `InvalidArgument` refusals have predicates on both [`BrainError`] and [`BrainHttpError`], matched by message: `is_space_not_found()` (create the space, then repeat) and `is_unsupported_on_exact_space()` (terminal for that space). Four server codes get their own predicates, because a caller has to treat them differently and the category alone does not say which: `is_act_as_denied()`, `is_llm_credential_missing()` (terminal — no key is registered, so retrying cannot help), `is_llm_credential_unavailable()` (retryable — the sealed credential store could not be read) and `is_shard_storage_faulted()` (terminal until an operator restarts the shard, so surface it as an outage and not as a blip). Python spells these as `ServerError` subclasses and TypeScript as `isActAsDenied`-style functions.
 
 ## Tests
 

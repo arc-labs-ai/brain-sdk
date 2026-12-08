@@ -136,7 +136,11 @@ export enum ForgetMode {
   Hard = 1,
 }
 
-/** A background write-pipeline stage a freshly-encoded memory is still pending (auto-edge, temporal-edge, extractor, or HyPE). */
+/**
+ * A background write-pipeline stage a freshly-encoded memory is still pending
+ * (auto-edge, temporal-edge, extractor, or HyPE). HyPE does not run for a write
+ * into a space, so a space write only ever reports the extractor pending.
+ */
 export enum StageKind {
   AutoEdge = 0,
   TemporalEdge = 1,
@@ -276,6 +280,12 @@ export enum WireErrorCode {
    * a non-finite vector element, a vector outside the unit-norm tolerance and
    * a `model_fingerprint` mismatch among them. `invalidField` in `errors.ts`
    * lists the field names.
+   *
+   * Two space refusals also arrive here, told apart only by the message:
+   * a space that was never created (`"space not found: …"`, until
+   * SPACE_CREATE runs) and a verb an exact space does not allow (`"… is not
+   * supported on an exact space"`). `isSpaceNotFound` and
+   * `isUnsupportedOnExactSpace` in `errors.ts` match them.
    */
   InvalidArgument = 0x0040,
   PermissionDenied = 0x0030,
@@ -1638,7 +1648,8 @@ export interface EncodeTraceStage {
   latencyUs: bigint;
   detail: string;
   /** The concrete data this stage produced (embedding vector, redb record,
-   * HyPE questions, analyzed keyword terms, or the extracted graph). Present
+   * analyzed keyword terms, or the extracted graph; HyPE questions only where
+   * HyPE ran, which a write into a space never does). Present
    * only when the caller set `trace = true` and the stage produced inspectable
    * output; absent (CBOR-omitted) otherwise. */
   artifact?: EncodeStageArtifact;
@@ -2045,7 +2056,8 @@ function decodeStageGraph(value: unknown): EncodeStageGraph {
  * output bag: every field is optional and each stage populates only the subset
  * it generated (`embed` → `vector`, `persist` → `record`, HyPE →
  * `hypeQuestions`, a text-index stage → `keywordFields`, the extractor →
- * `graph`). Empty/absent fields are omitted from the wire map. Reused as the
+ * `graph`). HyPE does not run for a write into a space, so its memories carry
+ * empty `hypeQuestions`. Empty/absent fields are omitted from the wire map. Reused as the
  * MEMORY_INSPECT bundle shape so the live trace and the stored view are one type.
  */
 export interface EncodeStageArtifact {
@@ -2054,7 +2066,8 @@ export interface EncodeStageArtifact {
   vector: number[];
   /** The metadata row the `persist` stage committed to redb; `null` when absent. */
   record: EncodeStageRecord | null;
-  /** Hypothetical questions the write-time HyPE step generated. */
+  /** Hypothetical questions the write-time HyPE step generated; empty for a
+   * write into a space, which does not run HyPE. */
   hypeQuestions: string[];
   /** The analyzed keyword terms a text-index stage derived, per index field. */
   keywordFields: EncodeStageKeywordField[];
@@ -4047,7 +4060,8 @@ export function decodeEntityCreate(bytes: Uint8Array): EntityCreateRequest {
   };
 }
 
-/** ENTITY_CREATE_RESP (`0x01B0`): the id minted for the new entity. */
+/** ENTITY_CREATE_RESP (`0x01B0`): the id of the entity — minted for a new
+ * name, or the existing id when the space already holds a same-name entity. */
 export interface EntityCreateResponse {
   entityId: WireUuid;
 }
@@ -4171,7 +4185,12 @@ export interface RelationCreateRequest {
   relationType: string;
   fromEntity: WireUuid;
   toEntity: WireUuid;
+  /** Must be empty on a space: a relation with properties is refused there
+   * as not supported on an exact space. */
   propertiesBlob: Uint8Array;
+  /** The memories that evidence the relation: 1 to 8 active memory ids in the
+   * caller's space, each the 16-byte big-endian form of an ENCODE `memoryId`
+   * (`memoryIdBytes` converts one). */
   evidence: EvidenceRefWire;
   extractorId: number;
   confidence: number;

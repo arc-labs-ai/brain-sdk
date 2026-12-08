@@ -3,7 +3,8 @@
 server).
 
 Gated on ``BRAIN_SDK_IT_DATA`` via the ``it`` fixture; skips offline. Each test
-mints a fresh, isolated agent, so the space it provisions is its own.
+mints a fresh, isolated agent with ``create=False``, so the space starts
+uncreated and the one it provisions is its own.
 
 Note: keys are minted from a raw 16-byte space id (``space_id_hex``), not a
 structured ``namespace:space`` string, so the server echoes an empty
@@ -29,7 +30,7 @@ def _space_count(client) -> int:
 
 
 def test_space_crud_round_trip(it):
-    client, _agent = it.connect_fresh()
+    client, _agent = it.connect_fresh(create=False)
     try:
         before = _space_count(client)
 
@@ -50,7 +51,7 @@ def test_space_crud_round_trip(it):
 
 
 def test_create_space_is_idempotent(it):
-    client, _agent = it.connect_fresh()
+    client, _agent = it.connect_fresh(create=False)
     try:
         first = client.create_space(SpaceCreateRequest(request_id=new_id()))
         assert first.created is True
@@ -64,7 +65,7 @@ def test_create_space_is_idempotent(it):
 
 
 def test_delete_space_that_never_existed_reports_absent(it):
-    client, _agent = it.connect_fresh()
+    client, _agent = it.connect_fresh(create=False)
     try:
         # Fresh agent that never provisioned or wrote: no registry row.
         deleted = client.delete_space(SpaceDeleteRequest(request_id=new_id()))

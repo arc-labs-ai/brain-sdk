@@ -42,6 +42,7 @@ export { Pool } from "./pool.js";
 export { DEFAULT_RETRY_POLICY, NO_RETRY, backoffMs, withRetry } from "./retry.js";
 export type { RetryPolicy } from "./retry.js";
 export { EncodeBuilder, ForgetBuilder, RecallBuilder } from "./verbs.js";
+export { MEMORY_ID_BYTES, memoryIdBytes, memoryIdFromBytes } from "./memory-id.js";
 export {
   BrainError,
   BrainUrlError,
@@ -59,6 +60,8 @@ export {
   isLlmCredentialUnavailable,
   isShardStorageFaulted,
   invalidField,
+  isSpaceNotFound,
+  isUnsupportedOnExactSpace,
 } from "./errors.js";
 
 // HTTP tier — the hosted-edge client (talks to `brain-edge` / the Arc gateway).
@@ -68,6 +71,13 @@ export {
   BrainHttpClient,
   BrainHttpError,
   InsecureTransport as HttpInsecureTransport,
+  isSpaceForbidden as isHttpSpaceForbidden,
+  isSpaceInvalid as isHttpSpaceInvalid,
+  isSpaceLimitReached as isHttpSpaceLimitReached,
+  isSpaceNotApplicable as isHttpSpaceNotApplicable,
+  isSpaceNotFound as isHttpSpaceNotFound,
+  isSpaceRequired as isHttpSpaceRequired,
+  isUnsupportedOnExactSpace as isHttpUnsupportedOnExactSpace,
   DEFAULT_HTTP_RETRY,
   NO_HTTP_RETRY,
 } from "./http/index.js";

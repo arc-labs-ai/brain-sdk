@@ -76,7 +76,11 @@ class ForgetMode:
 
 
 class StageKind:
-    """The write-pipeline background stage a subscription event reports, as its on-wire integer discriminant."""
+    """The write-pipeline background stage a subscription event reports, as its on-wire integer discriminant.
+
+    A space write lists only ``EXTRACTOR`` as pending. ``HYPE`` stays a valid
+    discriminant to decode, but HyPE is not run for space writes.
+    """
 
     AUTO_EDGE = 0
     TEMPORAL_EDGE = 1
@@ -251,11 +255,15 @@ class ErrorCode:
     # branch on ``(INVALID_ARGUMENT, details.field)`` and never on a dedicated
     # code. ``details.field`` is set when the refusal is an input over its
     # byte cap (which also fills ``expected`` and ``actual``) or a planner
-    # parameter out of range (``field`` only). Every other refusal arrives
-    # here with ``details`` absent and the message as the only description --
-    # a wrong vector dimension, a non-finite vector element, a vector outside
-    # the unit-norm tolerance and a ``model_fingerprint`` mismatch among
-    # them. ``brain_db_sdk.errors.invalid_field`` lists the field names.
+    # parameter out of range (``field`` only). Any other refusal here names
+    # no field and the message is the only description -- a wrong vector
+    # dimension, a non-finite vector element, a vector outside the unit-norm
+    # tolerance and a ``model_fingerprint`` mismatch among them. Two of those
+    # are recognised by message: a space that was never created ("space not
+    # found", ``errors.is_space_not_found``) and a verb a created space does
+    # not serve ("not supported on an exact space",
+    # ``errors.is_unsupported_on_exact_space``).
+    # ``brain_db_sdk.errors.invalid_field`` lists the field names.
     INVALID_ARGUMENT = 0x0040
 
 
@@ -1425,10 +1433,11 @@ class EncodeStageGraph:
 @dataclass
 class EncodeStageArtifact:
     """The concrete output one ENCODE stage produced (embed -> vector, persist
-    -> record, HyPE -> questions, text-index -> keyword terms, extractor ->
-    graph). Every field is optional and omitted from the CBOR map when
-    empty/absent (matching the server's ``skip_serializing_if``). Field order:
-    vector, record, hype_questions, keyword_fields, graph."""
+    -> record, text-index -> keyword terms, extractor -> graph).
+    ``hype_questions`` is decoded when present; a space write runs no HyPE, so
+    it is empty there. Every field is optional and omitted from the CBOR map
+    when empty/absent (matching the server's ``skip_serializing_if``). Field
+    order: vector, record, hype_questions, keyword_fields, graph."""
 
     vector: list[float] = field(default_factory=list)  # f32 elements
     record: Optional[EncodeStageRecord] = None

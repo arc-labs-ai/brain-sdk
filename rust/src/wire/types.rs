@@ -829,7 +829,8 @@ pub struct EncodeTraceDedup {
 // ===========================================================================
 
 /// The concrete output one ENCODE stage produced (embed → vector, persist →
-/// record, HyPE → questions, text-index → keyword terms, extractor → graph).
+/// record, text-index → keyword terms, extractor → graph). `hype_questions`
+/// stays empty for a space write: HyPE is not run for it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct EncodeStageArtifact {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2980,6 +2981,13 @@ pub enum ErrorCodeWire {
     /// vector dimension, a non-finite vector element, a vector outside the
     /// unit-norm tolerance and a `model_fingerprint` mismatch among them.
     /// [`crate::error::BrainError::invalid_field`] lists the field names.
+    ///
+    /// The space refusals also arrive here without `details`: a space that
+    /// was never created (message prefix `"space not found"`) and a verb an
+    /// exact space does not allow (message containing `"not supported on an
+    /// exact space"`). Test them with
+    /// [`crate::error::BrainError::is_space_not_found`] and
+    /// [`crate::error::BrainError::is_unsupported_on_exact_space`].
     ///
     /// An over-cap RECALL `max_results` is not a refusal at all: the server
     /// clamps it. See [`RecallRequest::max_results`].
@@ -5694,7 +5702,7 @@ pub struct LlmCredentialView {
     pub provider: String,
     /// The endpoint requests are sent to.
     pub base_url: String,
-    /// The model extraction and HyPE run on.
+    /// The model extraction runs on.
     pub model: String,
     /// The key's last four characters with a leading `…` (for example, `…4f2a`).
     /// This is a small, sensitive piece of key material, not an opaque ID.

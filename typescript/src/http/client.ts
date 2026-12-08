@@ -175,6 +175,20 @@ export interface BrainHttpClientOptions {
   retry?: Partial<HttpRetryPolicy>;
   /** Override the `fetch` implementation (defaults to the global). */
   fetch?: typeof fetch;
+  /**
+   * The space every request addresses, sent as `X-Brain-Space`: a space UUID
+   * or a slug (lowercase `a-z0-9`, `-`, `.`, `_`, 1–63 characters, starting
+   * with a letter or digit). A namespace key must name a space on every memory
+   * route and may address any space in its namespace; a space key accepts
+   * only its own space.
+   */
+  space?: string;
+  /**
+   * The end user every request acts for, sent as `X-Brain-Subject`, so
+   * extraction attributes memories to one stable person. Printable ASCII,
+   * non-empty, with no surrounding whitespace.
+   */
+  subject?: string;
 }
 
 type Method = "GET" | "POST" | "PUT" | "DELETE";
@@ -254,6 +268,53 @@ function hasControlCharacter(value: string): boolean {
   return false;
 }
 
+/** The most characters a space slug may hold. */
+const SPACE_SLUG_MAX_LEN = 63;
+
+const SPACE_SLUG = /^[a-z0-9][a-z0-9._-]*$/;
+const SPACE_UUID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+
+/** `space` as an `X-Brain-Space` value: a space UUID or a slug. */
+function spaceHeader(space: string): string {
+  const valid =
+    typeof space === "string" &&
+    (SPACE_UUID.test(space) || (space.length <= SPACE_SLUG_MAX_LEN && SPACE_SLUG.test(space)));
+  if (!valid) {
+    throw new BrainHttpError(
+      0,
+      "config",
+      "space must be a space UUID or a slug: lowercase a-z, 0-9, '-', '.', '_', " +
+        "1-63 characters, starting with a letter or digit",
+    );
+  }
+  return space;
+}
+
+/** `subject` as an `X-Brain-Subject` value: printable ASCII, non-empty, unpadded. */
+function subjectHeader(subject: string): string {
+  let printable = typeof subject === "string";
+  for (let i = 0; printable && i < subject.length; i += 1) {
+    const code = subject.charCodeAt(i);
+    printable = code >= 0x20 && code < 0x7f;
+  }
+  if (!printable || subject.length === 0 || subject.trim() !== subject) {
+    throw new BrainHttpError(
+      0,
+      "config",
+      "subject must be non-empty printable ASCII with no surrounding whitespace",
+    );
+  }
+  return subject;
+}
+
+/**
+ * What a route addresses, which decides the scope headers it carries: a
+ * space-level route carries `X-Brain-Space` when the client names a space; a
+ * namespace-level route (the provider credential) never does, and the gateway
+ * refuses it there with `400 scope.space_not_applicable`.
+ */
+type RouteLevel = "space" | "namespace";
+
 /** Interpolate a path id, escaped — an id is caller data, not a path fragment. */
 function pathId(id: string): string {
   return encodeURIComponent(id);
@@ -266,6 +327,8 @@ export class BrainHttpClient {
   private readonly timeoutMs: number;
   private readonly retry: HttpRetryPolicy;
   private readonly fetchImpl: typeof fetch;
+  private readonly options: BrainHttpClientOptions;
+  private readonly scopeHeaders: Record<RouteLevel, Record<string, string>>;
 
   constructor(opts: BrainHttpClientOptions) {
     // `opts` is non-optional in the type, but this package ships to JavaScript
@@ -298,6 +361,35 @@ export class BrainHttpClient {
       throw new BrainHttpError(0, "config", "no fetch available; pass opts.fetch");
     }
     this.fetchImpl = f;
+    const namespaceScope: Record<string, string> = {};
+    if (opts.subject !== undefined) namespaceScope["x-brain-subject"] = subjectHeader(opts.subject);
+    const spaceScope = { ...namespaceScope };
+    if (opts.space !== undefined) spaceScope["x-brain-space"] = spaceHeader(opts.space);
+    this.scopeHeaders = { space: spaceScope, namespace: namespaceScope };
+    this.options = { ...opts };
+  }
+
+  /**
+   * A client that names `space` in `X-Brain-Space` on every request, with
+   * this client's other options. Use it per request to address one space for
+   * that request only; this client is unchanged.
+   *
+   * @throws {BrainHttpError} `status: 0`, `code: "config"` for a value that is
+   * neither a space UUID nor a slug.
+   */
+  withSpace(space: string): BrainHttpClient {
+    return new BrainHttpClient({ ...this.options, space });
+  }
+
+  /**
+   * A client that names `subject` in `X-Brain-Subject` on every request, with
+   * this client's other options; this client is unchanged.
+   *
+   * @throws {BrainHttpError} `status: 0`, `code: "config"` for an empty value,
+   * one with surrounding whitespace, or one outside printable ASCII.
+   */
+  withSubject(subject: string): BrainHttpClient {
+    return new BrainHttpClient({ ...this.options, subject });
   }
 
   /**
@@ -379,13 +471,8 @@ export class BrainHttpClient {
   /**
    * A page of entities matching the filters. Idempotent GET — retried.
    *
-   * `typeId` is **required by Brain v1.0** even though `query` is optional
-   * here: a listing without it is refused with
-   * `400 entity_type_id filter is required in v1.0 ENTITY_LIST`. The
-   * parameter stays optional because the requirement is the engine's current
-   * version rather than the shape of the verb — a later Brain is expected to
-   * allow an unfiltered listing, and tightening the type now would be a
-   * breaking change to undo later.
+   * `typeId` is sent as the `type_id` query parameter. Brain refuses a listing
+   * without it with a `400`.
    */
   listEntities(query?: ListEntitiesQuery): Promise<ListEntitiesResult> {
     return this.requestWithRetry("GET", "/v1/entities", undefined, query);
@@ -482,8 +569,9 @@ export class BrainHttpClient {
 
   // --- space lifecycle -----------------------------------------------------
   //
-  // All three act on the caller's effective space: Brain resolves it from the
-  // credential and never takes it from the request, so none of them names one.
+  // All three act on the request's space: the one `X-Brain-Space` names (the
+  // `space` option or `withSpace`), or a space key's own space when it names
+  // none.
 
   /**
    * Provision the caller's space. Idempotent — read `created` to tell whether
@@ -692,11 +780,11 @@ export class BrainHttpClient {
   /**
    * The entity types this caller can use, with their ids.
    *
-   * Every other entity call takes `entityTypeId`, a number the registry
-   * assigns, and nothing else reports it: a schema document names its types
-   * without ids, and a type the extractor coined is in no document at all.
-   * Read this to turn a `typeQname` seen on a recalled memory into the id
-   * `createEntity` and `listEntities` require.
+   * The id is a number the registry assigns, and nothing else reports it: a
+   * schema document names its types without ids, and a type the extractor
+   * coined is in no document at all. Read this to turn a `typeQname` seen on a
+   * recalled memory into the id `createEntity` takes as `entityTypeId` and
+   * `listEntities` takes as `typeId` (`type_id` on the wire).
    */
   listEntityTypes(): Promise<ListEntityTypesResult> {
     return this.requestWithRetry("GET", "/v1/entity-types");
@@ -770,6 +858,9 @@ export class BrainHttpClient {
   }
 
   // --- BYOK provider credentials -------------------------------------------
+  //
+  // The provider credential belongs to the namespace: these calls never send
+  // `X-Brain-Space`, even from a client with a `space`.
 
   /**
    * Register (or replace) this tenant's provider key.
@@ -781,13 +872,13 @@ export class BrainHttpClient {
    */
   async putLlmCredential(input: PutLlmCredentialInput): Promise<LlmCredential> {
     if (!this.canSendProviderKeys) throw new InsecureTransport();
-    return this.requestOnce("PUT", "/v1/llm-credential", input, undefined, undefined, "error");
+    return this.namespaceRequestOnce("PUT", "/v1/llm-credential", input, "error");
   }
 
   /** What is installed for this tenant. The fingerprint is the provider key's
    * last-four display suffix: sensitive key material, not an opaque identifier. */
   getLlmCredential(): Promise<LlmCredential> {
-    return this.requestWithRetry("GET", "/v1/llm-credential");
+    return this.namespaceRequest("GET", "/v1/llm-credential");
   }
 
   /**
@@ -795,7 +886,7 @@ export class BrainHttpClient {
    * nothing there — which matters during an incident response.
    */
   deleteLlmCredential(): Promise<LlmCredentialDeleted> {
-    return this.requestWithRetry("DELETE", "/v1/llm-credential");
+    return this.namespaceRequest("DELETE", "/v1/llm-credential");
   }
 
   /**
@@ -807,14 +898,7 @@ export class BrainHttpClient {
    */
   async testLlmCredential(input: TestLlmCredentialInput): Promise<LlmCredentialCheck> {
     if (!this.canSendProviderKeys) throw new InsecureTransport();
-    return this.requestWithRetry(
-      "POST",
-      "/v1/llm-credential/test",
-      input,
-      undefined,
-      undefined,
-      "error",
-    );
+    return this.namespaceRequest("POST", "/v1/llm-credential/test", input, "error");
   }
 
   /**
@@ -823,7 +907,7 @@ export class BrainHttpClient {
    * opaque upstream 401 on a write.
    */
   verifyLlmCredential(): Promise<LlmCredentialCheck> {
-    return this.requestWithRetry("POST", "/v1/llm-credential/verify");
+    return this.namespaceRequest("POST", "/v1/llm-credential/verify");
   }
 
   // --- change feed ---------------------------------------------------------
@@ -879,6 +963,7 @@ export class BrainHttpClient {
       res = await this.fetchImpl(url, {
         method,
         headers: {
+          ...this.scopeHeaders.space,
           authorization: `Bearer ${this.apiKey}`,
           accept: "text/event-stream",
         },
@@ -918,6 +1003,26 @@ export class BrainHttpClient {
     return jitteredDelayMs(delay, floor);
   }
 
+  /** {@link requestWithRetry} for a namespace-level route: no `X-Brain-Space`. */
+  private namespaceRequest<T>(
+    method: Method,
+    path: string,
+    body?: unknown,
+    redirect?: RequestInit["redirect"],
+  ): Promise<T> {
+    return this.requestWithRetry(method, path, body, undefined, undefined, redirect, "namespace");
+  }
+
+  /** {@link requestOnce} for a namespace-level route: no `X-Brain-Space`. */
+  private namespaceRequestOnce<T>(
+    method: Method,
+    path: string,
+    body?: unknown,
+    redirect?: RequestInit["redirect"],
+  ): Promise<T> {
+    return this.requestOnce(method, path, body, undefined, undefined, redirect, "namespace");
+  }
+
   /** Run an idempotent request, retrying `503`/transport per the policy. */
   private async requestWithRetry<T>(
     method: Method,
@@ -926,11 +1031,12 @@ export class BrainHttpClient {
     query?: Query,
     extraHeaders?: Record<string, string>,
     redirect?: RequestInit["redirect"],
+    level: RouteLevel = "space",
   ): Promise<T> {
     let attempt = 1;
     for (;;) {
       try {
-        return await this.requestOnce<T>(method, path, body, query, extraHeaders, redirect);
+        return await this.requestOnce<T>(method, path, body, query, extraHeaders, redirect, level);
       } catch (e) {
         const err = e as ErrorWithRetryAfter;
         if (err instanceof BrainHttpError && this.shouldRetry(attempt, err)) {
@@ -951,6 +1057,7 @@ export class BrainHttpClient {
     query?: Query,
     extraHeaders?: Record<string, string>,
     redirect?: RequestInit["redirect"],
+    level: RouteLevel = "space",
   ): Promise<T> {
     const url = path + encodeQuery(query);
     const controller = new AbortController();
@@ -960,6 +1067,7 @@ export class BrainHttpClient {
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
 
     const headers: Record<string, string> = {
+      ...this.scopeHeaders[level],
       ...extraHeaders,
       authorization: `Bearer ${this.apiKey}`,
     };

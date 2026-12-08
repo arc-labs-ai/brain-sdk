@@ -1,6 +1,10 @@
 /**
- * Feature: typed-graph STATEMENT lifecycle — create → supersede → history →
- * tombstone / retract (integration, real server).
+ * Feature: typed-graph STATEMENT verbs on a created space — create → history,
+ * with supersede, tombstone and retract refused (integration, real server).
+ *
+ * STATEMENT_SUPERSEDE, STATEMENT_TOMBSTONE and STATEMENT_RETRACT are refused
+ * there with `InvalidArgument` and "is not supported on an exact space"; a
+ * claim is corrected by writing a new memory or creating a new statement.
  *
  * Gated on `BRAIN_SDK_IT_DATA` (see `scripts/it-server.sh`); skips offline.
  * Predicates must be namespaced ("namespace:name"); tombstone/retract reason
@@ -11,15 +15,16 @@ import { describe, expect, it } from "vitest";
 
 import { newId } from "../../src/client.js";
 import type { BrainClient } from "../../src/client.js";
+import { isUnsupportedOnExactSpace } from "../../src/errors.js";
 import type { StatementCreateRequest } from "../../src/wire/types.js";
-import { connectFresh, itTarget } from "../common/harness.js";
+import { connectFresh, itTarget, rejectionOf, uniqueName } from "../common/harness.js";
 
 const T = itTarget();
 
 async function subject(client: BrainClient): Promise<Uint8Array> {
   const r = await client.createEntity({
     entityTypeId: 1,
-    canonicalName: "Ada",
+    canonicalName: uniqueName("Ada"),
     aliases: [],
     attributesBlob: new Uint8Array(),
     sessionId: 0n,
@@ -51,19 +56,20 @@ function fact(subj: Uint8Array, obj: string): StatementCreateRequest {
 describe.skipIf(T === null)("statement (integration)", () => {
   const t = T!;
 
-  it("supersede builds a history chain", async () => {
+  it("create starts a history chain; supersede is refused", async () => {
     const { client } = await connectFresh(t);
     try {
       const subj = await subject(client);
       const first = await client.createStatement(fact(subj, "brain"));
 
-      const superseded = await client.supersedeStatement({
-        oldStatementId: first.statementId,
-        newStatement: fact(subj, "brain-db"),
-        requestId: newId(),
-      });
-      expect([...superseded.chainRoot]).toEqual([...first.chainRoot]);
-      expect(superseded.version).toBeGreaterThanOrEqual(2);
+      const superseded = await rejectionOf(
+        client.supersedeStatement({
+          oldStatementId: first.statementId,
+          newStatement: fact(subj, "brain-db"),
+          requestId: newId(),
+        }),
+      );
+      expect(isUnsupportedOnExactSpace(superseded), String(superseded)).toBe(true);
 
       const history = await client.statementHistory({
         anchorId: first.statementId,
@@ -73,34 +79,37 @@ describe.skipIf(T === null)("statement (integration)", () => {
         limit: 100,
         cursor: new Uint8Array(),
       });
-      expect(history.length).toBeGreaterThanOrEqual(2);
+      expect(history.length).toBeGreaterThanOrEqual(1);
     } finally {
       await client.close();
     }
   });
 
-  it("tombstone and retract are accepted", async () => {
+  it("tombstone and retract are refused", async () => {
     const { client } = await connectFresh(t);
     try {
       const subj = await subject(client);
 
       const a = await client.createStatement(fact(subj, "one"));
-      const ts = await client.tombstoneStatement({
-        statementId: a.statementId,
-        reason: 1,
-        reasonMessage: "superseded by hand",
-        requestId: newId(),
-      });
-      expect(ts.tombstonedAtUnixNanos > 0n).toBe(true);
+      const ts = await rejectionOf(
+        client.tombstoneStatement({
+          statementId: a.statementId,
+          reason: 1,
+          reasonMessage: "superseded by hand",
+          requestId: newId(),
+        }),
+      );
+      expect(isUnsupportedOnExactSpace(ts), String(ts)).toBe(true);
 
-      const b = await client.createStatement(fact(subj, "two"));
-      const rt = await client.retractStatement({
-        statementId: b.statementId,
-        reason: 1,
-        reasonMessage: "was wrong",
-        requestId: newId(),
-      });
-      expect(rt.willZeroAtUnixNanos >= rt.retractedAtUnixNanos).toBe(true);
+      const rt = await rejectionOf(
+        client.retractStatement({
+          statementId: a.statementId,
+          reason: 1,
+          reasonMessage: "was wrong",
+          requestId: newId(),
+        }),
+      );
+      expect(isUnsupportedOnExactSpace(rt), String(rt)).toBe(true);
     } finally {
       await client.close();
     }

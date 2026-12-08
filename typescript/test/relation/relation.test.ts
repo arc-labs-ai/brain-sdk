@@ -1,29 +1,36 @@
 /**
- * Feature: typed-graph RELATION lifecycle — create → get → supersede →
- * tombstone, plus traversal (integration, real server).
+ * Feature: typed-graph RELATION verbs on a created space — create → get →
+ * traverse, the evidence rule, and the refused editing verbs (integration,
+ * real server).
+ *
+ * RELATION_CREATE needs 1 to 8 active evidence memories in the caller's space.
+ * RELATION_SUPERSEDE, RELATION_TOMBSTONE and a create carrying properties are
+ * refused with `InvalidArgument` and "not supported on an exact space".
  *
  * None of these verbs has a conformance vector, so before this suite existed a
  * real server had never seen what TypeScript puts on the wire for any of them.
- *
- * Ported from the Rust suite, which had it while the other two SDKs did not.
  * Gated on `BRAIN_SDK_IT_DATA` (see `scripts/it-server.sh`); skips offline.
  */
 
 import { describe, expect, it } from "vitest";
 
 import { newId } from "../../src/client.js";
+import type { BrainClient } from "../../src/client.js";
+import { isUnsupportedOnExactSpace } from "../../src/errors.js";
+import { EncodeBuilder } from "../../src/verbs.js";
 import type { RelationCreateRequest, WireUuid } from "../../src/wire/types.js";
-import { connectFresh, itTarget } from "../common/harness.js";
+import { memoryIdBytes } from "../../src/memory-id.js";
+import { connectFresh, itTarget, rejectionOf, uniqueName } from "../common/harness.js";
 
 const T = itTarget();
 
 /** 2^64 - 1: "no end", the open upper bound of a bitemporal validity range. */
 const FOREVER = (1n << 64n) - 1n;
 
-async function entity(client: Awaited<ReturnType<typeof connectFresh>>["client"], name: string) {
+async function entity(client: BrainClient, name: string): Promise<WireUuid> {
   const resp = await client.createEntity({
     entityTypeId: 1,
-    canonicalName: name,
+    canonicalName: uniqueName(name),
     aliases: [],
     attributesBlob: new Uint8Array(0),
     sessionId: 0n,
@@ -33,13 +40,24 @@ async function entity(client: Awaited<ReturnType<typeof connectFresh>>["client"]
   return resp.entityId;
 }
 
-function relation(from: WireUuid, to: WireUuid): RelationCreateRequest {
+/** Encode `count` memories and return their ids in evidence form. */
+async function evidence(client: BrainClient, count: number): Promise<WireUuid[]> {
+  const ids: WireUuid[] = [];
+  for (let i = 0; i < count; i++) {
+    const text = `Ada and Babbage worked on the Analytical Engine (${uniqueName("note")}).`;
+    const stored = await client.encode(new EncodeBuilder(text).build());
+    ids.push(memoryIdBytes(stored.memoryId));
+  }
+  return ids;
+}
+
+function relation(from: WireUuid, to: WireUuid, ids: WireUuid[]): RelationCreateRequest {
   return {
     relationType: "org:collaborated_with",
     fromEntity: from,
     toEntity: to,
     propertiesBlob: new Uint8Array(0),
-    evidence: { kind: "Inline", ids: [] },
+    evidence: { kind: "Inline", ids },
     extractorId: 0,
     confidence: 0.8,
     validFromUnixNanos: 0n,
@@ -50,16 +68,17 @@ function relation(from: WireUuid, to: WireUuid): RelationCreateRequest {
   };
 }
 
-describe.skipIf(T === null)("relation lifecycle (integration)", () => {
+describe.skipIf(T === null)("relation (integration)", () => {
   const t = T!;
 
-  it("create → get → supersede → tombstone", async () => {
+  it("create → get, with supersede and tombstone refused", async () => {
     const { client } = await connectFresh(t);
     try {
       const a = await entity(client, "Ada");
       const b = await entity(client, "Babbage");
+      const ids = await evidence(client, 2);
 
-      const created = await client.createRelation(relation(a, b));
+      const created = await client.createRelation(relation(a, b, ids));
 
       const got = await client.getRelation({
         relationId: created.relationId,
@@ -71,47 +90,60 @@ describe.skipIf(T === null)("relation lifecycle (integration)", () => {
       expect(got.relation.fromEntity).toEqual(a);
       expect(got.relation.toEntity).toEqual(b);
 
-      const superseded = await client.supersedeRelation({
-        oldRelationId: created.relationId,
-        newRelation: relation(a, b),
-        requestId: newId(),
-      });
-      expect(
-        superseded.newRelationId,
-        "supersede mints a new relation rather than mutating the old one",
-      ).not.toEqual(created.relationId);
-      expect(superseded.version, "the chain version advances").toBeGreaterThan(1);
+      const superseded = await rejectionOf(
+        client.supersedeRelation({
+          oldRelationId: created.relationId,
+          newRelation: relation(a, b, ids),
+          requestId: newId(),
+        }),
+      );
+      expect(isUnsupportedOnExactSpace(superseded), String(superseded)).toBe(true);
 
-      // Following supersession from the original id lands on the chain head.
-      const head = await client.getRelation({
-        relationId: created.relationId,
-        followSupersession: true,
-        actAs: null,
-      });
-      expect(head.relation.relationId).toEqual(superseded.newRelationId);
-      expect(head.returnedViaSupersession).toBe(true);
-
-      const tombstoned = await client.tombstoneRelation({
-        relationId: superseded.newRelationId,
-        // The audit set, as a code: 2 = UserRequest. Free text goes in
-        // `reasonMessage` — the reason itself is a closed set shared with
-        // statement retirement, not a sentence.
-        reason: 2,
-        reasonMessage: "merged duplicate",
-        requestId: newId(),
-      });
-      expect(tombstoned.tombstonedAtUnixNanos > 0n).toBe(true);
+      const tombstoned = await rejectionOf(
+        client.tombstoneRelation({
+          relationId: created.relationId,
+          // 2 = UserRequest; free text goes in `reasonMessage`.
+          reason: 2,
+          reasonMessage: "merged duplicate",
+          requestId: newId(),
+        }),
+      );
+      expect(isUnsupportedOnExactSpace(tombstoned), String(tombstoned)).toBe(true);
     } finally {
       await client.close();
     }
   });
 
-  it("traverses from an anchor entity", async () => {
+  it("create needs 1 to 8 evidence memories and no properties", async () => {
     const { client } = await connectFresh(t);
     try {
       const a = await entity(client, "Ada");
       const b = await entity(client, "Babbage");
-      await client.createRelation(relation(a, b));
+      const ids = await evidence(client, 1);
+
+      await expect(client.createRelation(relation(a, b, []))).rejects.toThrow();
+
+      const nine = [...ids, ...Array.from({ length: 8 }, () => newId())];
+      await expect(client.createRelation(relation(a, b, nine))).rejects.toThrow();
+
+      const withProperties = relation(a, b, ids);
+      withProperties.propertiesBlob = new TextEncoder().encode("since=1833");
+      const refused = await rejectionOf(client.createRelation(withProperties));
+      expect(isUnsupportedOnExactSpace(refused), String(refused)).toBe(true);
+
+      const created = await client.createRelation(relation(a, b, ids));
+      expect(created.relationId.length).toBe(16);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("traverses from an anchor entity to the relation it created", async () => {
+    const { client } = await connectFresh(t);
+    try {
+      const a = await entity(client, "Ada");
+      const b = await entity(client, "Babbage");
+      const created = await client.createRelation(relation(a, b, await evidence(client, 1)));
 
       const paths = await client.traverseRelations({
         startEntity: a,
@@ -125,15 +157,18 @@ describe.skipIf(T === null)("relation lifecycle (integration)", () => {
         actAs: null,
       });
 
-      // Each step must name the relation it traversed and be depth-ordered
-      // from the anchor; whether a path exists is the server's business.
       for (const path of paths) {
         expect(path.steps.length, "a returned path carries at least one hop").toBeGreaterThan(0);
         path.steps.forEach((step, i) => {
           expect(step.depth, "hops are depth-ordered from the anchor").toBe(i + 1);
-          expect(step.relationType.length).toBeGreaterThan(0);
+          expect(step.relationType).toBe("org:collaborated_with");
         });
       }
+      const firstHops = paths.map((p) => p.steps[0]!);
+      expect(
+        firstHops.some((s) => [...s.relationId].join() === [...created.relationId].join()),
+        "the walk from the anchor reaches the relation created in this space",
+      ).toBe(true);
     } finally {
       await client.close();
     }

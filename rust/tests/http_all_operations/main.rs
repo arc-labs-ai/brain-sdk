@@ -501,11 +501,9 @@ async fn create_entity_then_read_it_back() {
 }
 
 #[tokio::test]
-async fn a_duplicate_entity_name_is_a_conflict_not_a_server_fault() {
-    // 409, not 502. The engine reports a duplicate as an internal error and
-    // the gateway used to pass it through — blaming the engine for the
-    // caller's mistake AND putting it in the retryable class, so the retry
-    // policy re-sent a request that could never succeed.
+async fn a_duplicate_entity_name_returns_the_existing_entity() {
+    // ENTITY_CREATE is idempotent by name within a space: a same-name create
+    // answers with the entity that already holds the name, never a 409.
     let _serial = serial().await;
     let Some(client) = client() else { return };
     let name = format!("AllOps Dup {}", &uuid::Uuid::now_v7().to_string()[..12]);
@@ -514,12 +512,15 @@ async fn a_duplicate_entity_name_is_a_conflict_not_a_server_fault() {
         canonical_name: name,
         ..Default::default()
     };
-    client.create_entity(&input).await.expect("first create");
-    let err = client
+    let first = client.create_entity(&input).await.expect("first create");
+    let second = client
         .create_entity(&input)
         .await
-        .expect_err("a duplicate canonical name must be refused");
-    assert_eq!(err.status, 409, "{err}");
+        .expect("a same-name create succeeds");
+    assert_eq!(
+        second.entity_id, first.entity_id,
+        "a same-name create returns the existing entity_id"
+    );
 }
 
 // ── reasoning ───────────────────────────────────────────────────────────────

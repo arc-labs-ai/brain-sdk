@@ -10,11 +10,15 @@ Zero third-party dependencies — built on :mod:`urllib.request`.
 
 from __future__ import annotations
 
+import copy
+import enum
 import json
+import re
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -84,6 +88,62 @@ from .types import (
 
 DEFAULT_BASE_URL = "http://127.0.0.1:8080"
 
+#: The header naming the space a request addresses.
+_SPACE_HEADER = "x-brain-space"
+
+
+class _RouteLevel(enum.Enum):
+    """What a route addresses, which decides the scope headers it carries."""
+
+    #: One space: the request carries ``X-Brain-Space`` when the client names
+    #: one.
+    SPACE = "space"
+    #: The whole namespace (the provider credential): the request never
+    #: carries ``X-Brain-Space``, which the gateway refuses there with
+    #: ``400 scope.space_not_applicable``.
+    NAMESPACE = "namespace"
+
+
+#: A space slug: lowercase ASCII ``a-z0-9``, ``-``, ``.``, ``_``, 1-63
+#: characters, starting with a letter or digit.
+_SPACE_SLUG = re.compile(r"[a-z0-9][a-z0-9._-]{0,62}")
+
+
+def _space_header(space: str) -> str:
+    """``space`` as an ``X-Brain-Space`` value: a space UUID or a slug."""
+    if isinstance(space, str) and (_SPACE_SLUG.fullmatch(space) or _is_uuid(space)):
+        return space
+    raise BrainHttpError(
+        0,
+        "config",
+        "space must be a space UUID or a slug: lowercase a-z, 0-9, '-', '.', '_', "
+        "1-63 characters, starting with a letter or digit",
+    )
+
+
+def _is_uuid(value: str) -> bool:
+    try:
+        uuid.UUID(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _subject_header(subject: str) -> str:
+    """``subject`` as an ``X-Brain-Subject`` value: printable ASCII,
+    non-empty, with no surrounding whitespace."""
+    if (
+        isinstance(subject, str)
+        and subject
+        and subject.strip() == subject
+        and all(0x20 <= ord(ch) < 0x7F for ch in subject)
+    ):
+        return subject
+    raise BrainHttpError(
+        0, "config", "subject must be non-empty printable ASCII with no surrounding whitespace"
+    )
+
+
 #: ``TombstoneReason::UserRequest``. Brain's audit set is ``1..=4`` and has no
 #: "unspecified" member, so a retire call has to name one; a caller retiring a
 #: row by hand is what this code describes, which makes it the only sensible
@@ -114,7 +174,24 @@ class BrainHttpClient:
         base_url: str = DEFAULT_BASE_URL,
         timeout: float = 30.0,
         retry: Optional[HttpRetryPolicy] = None,
+        space: Optional[str] = None,
+        subject: Optional[str] = None,
     ) -> None:
+        """Authenticate as ``api_key`` against ``base_url``.
+
+        ``space`` is the space every request addresses, sent as
+        ``X-Brain-Space``: a space UUID or a slug (lowercase ``a-z0-9``, ``-``,
+        ``.``, ``_``, 1-63 characters, starting with a letter or digit). A
+        namespace key must name a space on every memory route and may address
+        any space in its namespace; a space key accepts only its own space.
+
+        ``subject`` is the end user every request acts for, sent as
+        ``X-Brain-Subject``, so extraction attributes memories to one stable
+        person: printable ASCII, non-empty, with no surrounding whitespace.
+
+        Raises :class:`BrainHttpError` with ``status`` ``0`` and ``code``
+        ``"config"`` for a value that breaks these rules.
+        """
         if not api_key:
             raise BrainHttpError(0, "config", "api_key is required")
         # A credential read from an env file with a trailing newline is the
@@ -165,6 +242,42 @@ class BrainHttpClient:
         self._api_key = api_key
         self._timeout = timeout
         self._retry = retry if retry is not None else HttpRetryPolicy()
+        self._scope_headers: dict[str, str] = {}
+        if space is not None:
+            self._scope_headers[_SPACE_HEADER] = _space_header(space)
+        if subject is not None:
+            self._scope_headers["x-brain-subject"] = _subject_header(subject)
+
+    def with_space(self, space: str) -> BrainHttpClient:
+        """A client that names ``space`` in ``X-Brain-Space`` on every
+        request, with this client's other settings. Use it per request to
+        address one space for that request only; this client is unchanged.
+
+        Raises :class:`BrainHttpError` with ``status`` ``0`` and ``code``
+        ``"config"`` for a value that is neither a space UUID nor a slug.
+        """
+        return self._with_scope_header(_SPACE_HEADER, _space_header(space))
+
+    def with_subject(self, subject: str) -> BrainHttpClient:
+        """A client that names ``subject`` in ``X-Brain-Subject`` on every
+        request, with this client's other settings; this client is unchanged.
+
+        Raises :class:`BrainHttpError` with ``status`` ``0`` and ``code``
+        ``"config"`` for an empty value, one with surrounding whitespace, or
+        one outside printable ASCII.
+        """
+        return self._with_scope_header("x-brain-subject", _subject_header(subject))
+
+    def _scope_for(self, level: _RouteLevel) -> dict[str, str]:
+        """The client's scope headers a route at ``level`` carries."""
+        if level is _RouteLevel.NAMESPACE:
+            return {k: v for k, v in self._scope_headers.items() if k != _SPACE_HEADER}
+        return self._scope_headers
+
+    def _with_scope_header(self, name: str, value: str) -> BrainHttpClient:
+        scoped = copy.copy(self)
+        scoped._scope_headers = {**self._scope_headers, name: value}  # noqa: SLF001
+        return scoped
 
     # --- verbs ------------------------------------------------------------
 
@@ -351,13 +464,9 @@ class BrainHttpClient:
     ) -> ListEntitiesResult:
         """Entities in the space, filtered.
 
-        ``type_id`` is **required by Brain v1.0**, despite being optional in
-        this signature: an ENTITY_LIST without it is refused with
-        ``400 entity_type_id filter is required in v1.0 ENTITY_LIST``. It is
-        typed optional because the requirement is the engine's current
-        version, not the shape of the verb — a later Brain is expected to
-        allow an unfiltered listing, and narrowing the signature now would be
-        a breaking change to undo later.
+        ``type_id`` is the entity type to list, sent as the ``type_id`` query
+        parameter: an :attr:`EntityType.entity_type_id`. Brain refuses a
+        listing without it with a ``400``.
 
         ``cursor`` resumes after a previous page's ``next_cursor``; keep the
         other filters identical across pages, because the cursor is bound to
@@ -658,9 +767,9 @@ class BrainHttpClient:
 
     # --- space lifecycle --------------------------------------------------
     #
-    # All three act on the caller's effective space: Brain resolves it from
-    # the credential and never takes it from the request, so none of them
-    # names one.
+    # All three act on the request's space: the one ``X-Brain-Space`` names
+    # (``space=`` or :meth:`with_space`), or a space key's own space when it
+    # names none.
 
     def create_space(self, metadata: Optional[str] = None) -> SpaceProvision:
         """Provision the caller's space.
@@ -1086,12 +1195,11 @@ class BrainHttpClient:
     def list_entity_types(self) -> ListEntityTypesResult:
         """The entity types this caller can use, with their ids.
 
-        Every other entity call takes ``entity_type_id``, a number the
-        registry assigns. Nothing else reports it: a schema document names
-        its types without ids, and a type the extractor coined is in no
-        document at all. Read this to turn a ``type_qname`` seen on a
-        recalled memory into the id ``create_entity`` and ``list_entities``
-        require.
+        The id is a number the registry assigns. Nothing else reports it: a
+        schema document names its types without ids, and a type the extractor
+        coined is in no document at all. Read this to turn a ``type_qname``
+        seen on a recalled memory into the id :meth:`create_entity` takes as
+        ``entity_type_id`` and :meth:`list_entities` takes as ``type_id``.
         """
         return ListEntityTypesResult.from_dict(
             self._request("GET", "/v1/entity-types", idempotent=True)
@@ -1300,6 +1408,9 @@ class BrainHttpClient:
         )
 
     # --- BYOK provider credentials ----------------------------------------
+    #
+    # The provider credential belongs to the namespace: these calls never send
+    # ``X-Brain-Space``, even from a client with a space.
 
     def put_llm_credential(self, provider: str, model: str, api_key: str) -> LlmCredential:
         """Register (or replace) this tenant's provider key.
@@ -1312,7 +1423,7 @@ class BrainHttpClient:
         if not self._allows_provider_keys:
             raise InsecureTransport
         return LlmCredential.from_dict(
-            self._request(
+            self._namespace_request(
                 "PUT",
                 "/v1/llm-credential",
                 {"provider": provider, "model": model, "api_key": api_key},
@@ -1327,7 +1438,9 @@ class BrainHttpClient:
         so it is a small amount of real key material and must be treated as
         sensitive rather than as an opaque identifier.
         """
-        return LlmCredential.from_dict(self._request("GET", "/v1/llm-credential", idempotent=True))
+        return LlmCredential.from_dict(
+            self._namespace_request("GET", "/v1/llm-credential", idempotent=True)
+        )
 
     def delete_llm_credential(self) -> LlmCredentialDeleted:
         """Remove this tenant's provider key.
@@ -1336,7 +1449,7 @@ class BrainHttpClient:
         the call is part of an incident response.
         """
         return LlmCredentialDeleted.from_dict(
-            self._request("DELETE", "/v1/llm-credential", idempotent=True)
+            self._namespace_request("DELETE", "/v1/llm-credential", idempotent=True)
         )
 
     def test_llm_credential(self, provider: str, api_key: str) -> LlmCredentialCheck:
@@ -1350,7 +1463,7 @@ class BrainHttpClient:
         if not self._allows_provider_keys:
             raise InsecureTransport
         return LlmCredentialCheck.from_dict(
-            self._request(
+            self._namespace_request(
                 "POST",
                 "/v1/llm-credential/test",
                 {"provider": provider, "api_key": api_key},
@@ -1367,7 +1480,7 @@ class BrainHttpClient:
         write.
         """
         return LlmCredentialCheck.from_dict(
-            self._request("POST", "/v1/llm-credential/verify", idempotent=True)
+            self._namespace_request("POST", "/v1/llm-credential/verify", idempotent=True)
         )
 
     # --- change feed ------------------------------------------------------
@@ -1429,6 +1542,7 @@ class BrainHttpClient:
         """
         url = self._base + path + _query_string(query)
         headers = {
+            **self._scope_headers,
             "authorization": f"Bearer {self._api_key}",
             "accept": "text/event-stream",
         }
@@ -1555,6 +1669,26 @@ class BrainHttpClient:
 
     # --- transport --------------------------------------------------------
 
+    def _namespace_request(
+        self,
+        method: str,
+        path: str,
+        body: Optional[dict[str, Any]] = None,
+        idempotent: bool = False,
+        *,
+        carries_key: bool = False,
+    ) -> dict[str, Any]:
+        """:meth:`_request` for a namespace-level route: no ``X-Brain-Space``,
+        whatever space the client names."""
+        return self._request(
+            method,
+            path,
+            body,
+            idempotent,
+            carries_key=carries_key,
+            level=_RouteLevel.NAMESPACE,
+        )
+
     def _request(
         self,
         method: str,
@@ -1564,6 +1698,7 @@ class BrainHttpClient:
         query: Optional[Mapping[str, Any]] = None,
         *,
         carries_key: bool = False,
+        level: _RouteLevel = _RouteLevel.SPACE,
     ) -> dict[str, Any]:
         """Send the request, retrying idempotent verbs per the policy on
         ``503``, a hinted ``429`` and transport/timeout failures with a
@@ -1571,7 +1706,9 @@ class BrainHttpClient:
         attempt = 1
         while True:
             try:
-                return self._request_once(method, path, body, query, carries_key=carries_key)
+                return self._request_once(
+                    method, path, body, query, carries_key=carries_key, level=level
+                )
             except BrainHttpError as err:
                 if idempotent and self._retry.should_retry(attempt, err):
                     delay = self._retry.sleep_delay(attempt, err.retry_after)
@@ -1588,10 +1725,11 @@ class BrainHttpClient:
         query: Optional[Mapping[str, Any]] = None,
         *,
         carries_key: bool = False,
+        level: _RouteLevel = _RouteLevel.SPACE,
     ) -> dict[str, Any]:
         url = self._base + path + _query_string(query)
         data = json.dumps(body).encode() if body is not None else None
-        headers = {"authorization": f"Bearer {self._api_key}"}
+        headers = {**self._scope_for(level), "authorization": f"Bearer {self._api_key}"}
         if data is not None:
             headers["content-type"] = "application/json"
         # `__init__` rejects every scheme but http/https, which ruff cannot

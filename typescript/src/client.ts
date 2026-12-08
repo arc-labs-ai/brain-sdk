@@ -313,8 +313,8 @@ const DEFAULT_CLIENT_ID = "brain-db-sdk-typescript";
  * every other verb runs under.
  *
  * A write has two halves. The synchronous half is durable the instant it acks.
- * The asynchronous half — embedding, HyPE question generation, knowledge-graph
- * extraction — runs afterwards and makes LLM provider round trips, and a
+ * The asynchronous half — embedding and knowledge-graph extraction (HyPE
+ * question generation does not run for a write into a space) — runs afterwards and makes LLM provider round trips, and a
  * derived write is the caller blocking on *that*. Measured against a live
  * server: three derived encodes in isolation took 26.9s end to end (~9s each);
  * under concurrent load a single write's visibility latency ranged 1.9s to
@@ -650,7 +650,8 @@ export class BrainClient {
   /**
    * Inspect one memory's durable write-artifact bundle (MEMORY_INSPECT):
    * the embedding vector, redb record, analyzed keyword terms, write-time HyPE
-   * questions, and the extracted knowledge graph. Single-shot — the reply
+   * questions (empty for a memory in a space, where HyPE does not run), and
+   * the extracted knowledge graph. Single-shot — the reply
    * carries the whole bundle. `found = false` (with an empty `artifact`) when no
    * memory / no bundle exists for the id.
    */
@@ -661,9 +662,11 @@ export class BrainClient {
   }
 
   /**
-   * Provision the caller's effective space explicitly (SPACE_CREATE).
-   * Idempotent: a create for an existing space returns the existing row with
-   * `created = false`.
+   * Provision the caller's effective space (SPACE_CREATE), creating its
+   * namespace too when that is new. Every read and write in a space is refused
+   * until this has run, with `InvalidArgument` (`0x0040`) "space not found" —
+   * see {@link isSpaceNotFound}. Idempotent: a create for an existing space
+   * returns the existing row with `created = false`.
    */
   async createSpace(request: SpaceCreateRequest): Promise<SpaceCreateResponse> {
     const frame = await this.conn.requestOne(Opcode.SpaceCreateReq, encodeSpaceCreate(request));
@@ -766,7 +769,11 @@ export class BrainClient {
     return decodeForgetResponse(frame.payload);
   }
 
-  /** Create a typed entity (ENTITY_CREATE). */
+  /**
+   * Create a typed entity (ENTITY_CREATE). Idempotent on the name: when the
+   * space already holds an entity with this name, the response carries that
+   * entity's existing id rather than a conflict.
+   */
   async createEntity(request: EntityCreateRequest): Promise<EntityCreateResponse> {
     const frame = await this.conn.requestOne(Opcode.EntityCreateReq, encodeEntityCreate(request));
     this.expect(frame.opcode, Opcode.EntityCreateResp, "ENTITY_CREATE_RESP");
@@ -786,14 +793,24 @@ export class BrainClient {
     return decodeStatementCreateResponse(frame.payload);
   }
 
-  /** Replace an entity's name, aliases, and attributes (ENTITY_UPDATE). */
+  /**
+   * Replace an entity's name, aliases, and attributes (ENTITY_UPDATE).
+   *
+   * Refused on a created space with `InvalidArgument` (`0x0040`), "is not
+   * supported on an exact space" — see {@link isUnsupportedOnExactSpace}.
+   */
   async updateEntity(request: EntityUpdateRequest): Promise<EntityViewResponse> {
     const frame = await this.conn.requestOne(Opcode.EntityUpdateReq, encodeEntityUpdate(request));
     this.expect(frame.opcode, Opcode.EntityUpdateResp, "ENTITY_UPDATE_RESP");
     return decodeEntityViewResponse(frame.payload);
   }
 
-  /** Rename an entity, optionally keeping the old name as an alias (ENTITY_RENAME). */
+  /**
+   * Rename an entity, optionally keeping the old name as an alias (ENTITY_RENAME).
+   *
+   * Refused on a created space with `InvalidArgument` (`0x0040`), "is not
+   * supported on an exact space" — see {@link isUnsupportedOnExactSpace}.
+   */
   async renameEntity(request: EntityRenameRequest): Promise<EntityViewResponse> {
     const frame = await this.conn.requestOne(Opcode.EntityRenameReq, encodeEntityRename(request));
     this.expect(frame.opcode, Opcode.EntityRenameResp, "ENTITY_RENAME_RESP");
@@ -803,6 +820,9 @@ export class BrainClient {
   /**
    * Merge two entities that are the same real-world thing (ENTITY_MERGE).
    * Reversible within the returned grace window via {@link unmergeEntity}.
+   *
+   * Refused on a created space with `InvalidArgument` (`0x0040`), "is not
+   * supported on an exact space" — see {@link isUnsupportedOnExactSpace}.
    */
   async mergeEntities(request: EntityMergeRequest): Promise<EntityMergeResponse> {
     const frame = await this.conn.requestOne(Opcode.EntityMergeReq, encodeEntityMerge(request));
@@ -810,7 +830,12 @@ export class BrainClient {
     return decodeEntityMergeResponse(frame.payload);
   }
 
-  /** Undo a merge within its grace window (ENTITY_UNMERGE). */
+  /**
+   * Undo a merge within its grace window (ENTITY_UNMERGE).
+   *
+   * Refused on a created space with `InvalidArgument` (`0x0040`), "is not
+   * supported on an exact space" — see {@link isUnsupportedOnExactSpace}.
+   */
   async unmergeEntity(request: EntityUnmergeRequest): Promise<EntityUnmergeResponse> {
     const frame = await this.conn.requestOne(Opcode.EntityUnmergeReq, encodeEntityUnmerge(request));
     this.expect(frame.opcode, Opcode.EntityUnmergeResp, "ENTITY_UNMERGE_RESP");
@@ -820,6 +845,9 @@ export class BrainClient {
   /**
    * Retire an entity with an audit reason (ENTITY_TOMBSTONE). Soft: the row
    * survives but drops out of resolution and traversal.
+   *
+   * Refused on a created space with `InvalidArgument` (`0x0040`), "is not
+   * supported on an exact space" — see {@link isUnsupportedOnExactSpace}.
    */
   async tombstoneEntity(request: EntityTombstoneRequest): Promise<EntityTombstoneResponse> {
     const frame = await this.conn.requestOne(
@@ -833,6 +861,9 @@ export class BrainClient {
   /**
    * Replace a statement with a revised one (STATEMENT_SUPERSEDE), keeping both
    * on the same chain so history is preserved.
+   *
+   * Refused on a created space with `InvalidArgument` (`0x0040`), "is not
+   * supported on an exact space" — see {@link isUnsupportedOnExactSpace}.
    */
   async supersedeStatement(
     request: StatementSupersedeRequest,
@@ -845,7 +876,12 @@ export class BrainClient {
     return decodeStatementSupersedeResponse(frame.payload);
   }
 
-  /** Retire a statement with a coded reason (STATEMENT_TOMBSTONE). Recoverable. */
+  /**
+   * Retire a statement with a coded reason (STATEMENT_TOMBSTONE). Recoverable.
+   *
+   * Refused on a created space with `InvalidArgument` (`0x0040`), "is not
+   * supported on an exact space" — see {@link isUnsupportedOnExactSpace}.
+   */
   async tombstoneStatement(request: StatementReasonRequest): Promise<StatementTombstoneResponse> {
     const frame = await this.conn.requestOne(
       Opcode.StatementTombstoneReq,
@@ -858,6 +894,11 @@ export class BrainClient {
   /**
    * Assert a statement was wrong (STATEMENT_RETRACT). Unlike a tombstone,
    * retraction schedules a hard-zero so a genuine mistake gets scrubbed.
+   *
+   * Refused on a created space with `InvalidArgument` (`0x0040`), "is not
+   * supported on an exact space" — see {@link isUnsupportedOnExactSpace}.
+   * There a claim is corrected by writing a new memory or creating a new
+   * statement.
    */
   async retractStatement(request: StatementReasonRequest): Promise<StatementRetractResponse> {
     const frame = await this.conn.requestOne(
@@ -880,6 +921,11 @@ export class BrainClient {
    * contest: defeating a curated claim takes a curated identity, whichever
    * side of the contest that claim is on. Rejected when the named claim is not
    * one of the contesting claims.
+   *
+   * Refused on a created space with `InvalidArgument` (`0x0040`), "is not
+   * supported on an exact space" — see {@link isUnsupportedOnExactSpace}.
+   * There a claim is corrected by writing a new memory or creating a new
+   * statement.
    */
   async resolveStatementConflict(
     request: StatementResolveConflictRequest,
@@ -908,6 +954,11 @@ export class BrainClient {
    * Carries the same gate as the other currency-moving ops, and the claims the
    * target displaced count towards the contest's tier. Rejected when the claim
    * is already voided.
+   *
+   * Refused on a created space with `InvalidArgument` (`0x0040`), "is not
+   * supported on an exact space" — see {@link isUnsupportedOnExactSpace}.
+   * There a claim is corrected by writing a new memory or creating a new
+   * statement.
    */
   async voidStatement(request: StatementVoidRequest): Promise<StatementVoidResponse> {
     const frame = await this.conn.requestOne(Opcode.StatementVoidReq, encodeStatementVoid(request));
@@ -923,6 +974,11 @@ export class BrainClient {
    * upgrade path the tier gate exists to close. The target tier may not exceed
    * the acting identity's own: a writer may lower a tier, never raise one past
    * its own ceiling. Rejected when the claim already carries the target tier.
+   *
+   * Refused on a created space with `InvalidArgument` (`0x0040`), "is not
+   * supported on an exact space" — see {@link isUnsupportedOnExactSpace}.
+   * There a claim is corrected by writing a new memory or creating a new
+   * statement.
    */
   async retierStatement(request: StatementRetierRequest): Promise<StatementRetierResponse> {
     const frame = await this.conn.requestOne(
@@ -955,7 +1011,14 @@ export class BrainClient {
     );
   }
 
-  /** Create a relation between two entities (RELATION_CREATE). */
+  /**
+   * Create a relation between two entities (RELATION_CREATE).
+   *
+   * `evidence` must name 1 to 8 active memories in the caller's space, each id
+   * the 16-byte big-endian form of an ENCODE `memoryId` — see `memoryIdBytes`. On a created space a
+   * non-empty `propertiesBlob` is refused with `InvalidArgument` (`0x0040`),
+   * "not supported on an exact space" — see {@link isUnsupportedOnExactSpace}.
+   */
   async createRelation(request: RelationCreateRequest): Promise<RelationCreateResponse> {
     const frame = await this.conn.requestOne(
       Opcode.RelationCreateReq,
@@ -978,6 +1041,9 @@ export class BrainClient {
   /**
    * Revise a relation with a new one (RELATION_SUPERSEDE), keeping both on the
    * same chain so history is preserved.
+   *
+   * Refused on a created space with `InvalidArgument` (`0x0040`), "is not
+   * supported on an exact space" — see {@link isUnsupportedOnExactSpace}.
    */
   async supersedeRelation(request: RelationSupersedeRequest): Promise<RelationSupersedeResponse> {
     const frame = await this.conn.requestOne(
@@ -991,6 +1057,9 @@ export class BrainClient {
   /**
    * Soft-retire a relation with an audit reason (RELATION_TOMBSTONE). The row
    * survives but drops out of traversal.
+   *
+   * Refused on a created space with `InvalidArgument` (`0x0040`), "is not
+   * supported on an exact space" — see {@link isUnsupportedOnExactSpace}.
    */
   async tombstoneRelation(request: RelationTombstoneRequest): Promise<RelationTombstoneResponse> {
     const frame = await this.conn.requestOne(
@@ -1229,7 +1298,7 @@ export class BrainClient {
   /**
    * Register (or replace) this namespace's own LLM provider key.
    *
-   * Brain's extraction and HyPE stages call an LLM, and under
+   * Brain's extraction stage (and HyPE, where it runs) calls an LLM, and under
    * bring-your-own-key that call bills to the key registered here. A
    * deployment holds no provider credential of its own, so this is what makes
    * those stages able to run — and until one is registered, ENCODE is refused
@@ -1587,7 +1656,7 @@ export class BrainClient {
    *
    * {@link WaitMode.Ack} returns on durability — milliseconds — and keeps the
    * connection default (`undefined` defers to it). {@link WaitMode.Derived}
-   * waits out embedding, HyPE and graph extraction, so it gets
+   * waits out embedding and graph extraction, so it gets
    * `derivedWriteTimeoutMs`. Reading it off the request is what lets the two
    * populations differ without a second argument on every verb.
    */

@@ -20,8 +20,8 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use brain_db_sdk::wire::types::RecallRequest;
-use brain_db_sdk::{new_id, Auth, BrainClient, RecallAnswer};
+use brain_db_sdk::wire::types::{RecallRequest, SpaceCreateRequest, SpaceCreateResponse};
+use brain_db_sdk::{memory_id_bytes, new_id, Auth, BrainClient, EncodeBuilder, RecallAnswer};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -126,31 +126,86 @@ impl It {
             .to_string()
     }
 
-    /// Mint a token for `space_id` and connect a client as that space.
+    /// Mint a token for `space_id`, connect a client as that space, and
+    /// create the space. Every read and write in a space is refused until
+    /// SPACE_CREATE has run for it.
     pub async fn connect_as(&self, space_id: [u8; 16]) -> BrainClient {
+        let client = self.connect_uncreated(space_id).await;
+        create_space(&client).await;
+        client
+    }
+
+    /// Mint a token for `space_id` and connect a client as that space without
+    /// creating it, for tests of the space lifecycle itself.
+    pub async fn connect_uncreated(&self, space_id: [u8; 16]) -> BrainClient {
         let token = self.mint(space_id).await;
         BrainClient::connect(self.data, Auth::Token(token.into_bytes()))
             .await
             .expect("connect + handshake")
     }
 
-    /// Mint + connect as a space in a caller-selected namespace.
+    /// Mint + connect as a space in a caller-selected namespace, and create
+    /// the space (which creates the namespace when it is new).
     pub async fn connect_as_in_namespace(
         &self,
         space_id: [u8; 16],
         namespace: &str,
     ) -> BrainClient {
         let token = self.mint_in_namespace(space_id, namespace).await;
-        BrainClient::connect(self.data, Auth::Token(token.into_bytes()))
+        let client = BrainClient::connect(self.data, Auth::Token(token.into_bytes()))
             .await
-            .expect("connect + handshake")
+            .expect("connect + handshake");
+        create_space(&client).await;
+        client
     }
 
-    /// Mint + connect as a brand-new random space; returns `(client, space_id)`.
+    /// Mint + connect as a brand-new random space, created; returns
+    /// `(client, space_id)`.
     pub async fn connect_fresh(&self) -> (BrainClient, [u8; 16]) {
         let space = new_id();
         (self.connect_as(space).await, space)
     }
+
+    /// Mint + connect as a brand-new random space that is never created;
+    /// returns `(client, space_id)`.
+    pub async fn connect_fresh_uncreated(&self) -> (BrainClient, [u8; 16]) {
+        let space = new_id();
+        (self.connect_uncreated(space).await, space)
+    }
+}
+
+/// Create the connection's effective space (SPACE_CREATE). Idempotent.
+pub async fn create_space(client: &BrainClient) -> SpaceCreateResponse {
+    client
+        .create_space(&SpaceCreateRequest {
+            metadata: None,
+            request_id: new_id(),
+            act_as: None,
+        })
+        .await
+        .expect("create_space")
+}
+
+/// Encode `count` distinct memories and return their ids in the form
+/// RELATION_CREATE and STATEMENT_CREATE take as evidence. Each is active in
+/// the caller's space once its ENCODE acks.
+pub async fn evidence_memories(client: &BrainClient, count: usize) -> Vec<[u8; 16]> {
+    let mut ids = Vec::with_capacity(count);
+    for i in 0..count {
+        let text = format!("Evidence memory {i} for {}.", hex16(&new_id()));
+        let resp = client
+            .encode(&EncodeBuilder::new(text).build())
+            .await
+            .expect("encode evidence memory");
+        ids.push(memory_id_bytes(resp.memory_id));
+    }
+    ids
+}
+
+/// An entity name unique to this run, so a same-name create in a shared
+/// space never resolves to another test's entity.
+pub fn unique_name(stem: &str) -> String {
+    format!("{stem}-{}", hex16(&new_id()))
 }
 
 /// Poll RECALL until `pred` holds on the answer or [`VISIBILITY_TIMEOUT`]

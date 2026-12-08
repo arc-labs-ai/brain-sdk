@@ -67,13 +67,24 @@ def client() -> BrainHttpClient:
     Raising the cap past the window lets the hint through, which turns
     throttling into a pause instead of a failure — and exercises the 429 retry
     path against a real server while it is at it.
+
+    Brain serves no read or write in a space before it is created, so the
+    key's space is created (idempotently) once per configured target.
     """
     base_url, api_key = _config()
-    return BrainHttpClient(
+    client = BrainHttpClient(
         api_key,
         base_url,
         retry=HttpRetryPolicy(max_attempts=4, base_delay=0.5, max_delay=70.0),
     )
+    if (base_url, api_key) not in _CREATED_SPACES:
+        client.create_space()
+        _CREATED_SPACES.add((base_url, api_key))
+    return client
+
+
+#: The ``(base_url, api_key)`` targets whose space this run has created.
+_CREATED_SPACES: set[tuple[str, str]] = set()
 
 
 @pytest.fixture
@@ -81,7 +92,8 @@ def stored(client: BrainHttpClient):
     """One memory that exists for the duration of a test, then does not.
 
     Every test that needs stored state makes its own and forgets it, so the
-    suite is re-runnable and leaves the namespace as it found it.
+    suite is re-runnable and leaves the namespace as it found it. The space it
+    is written to was created by the ``client`` fixture.
     """
     text = f"all-ops probe {uuid4()}: Dana prefers dark mode in the editor."
     result = client.encode(text=text)
@@ -114,7 +126,7 @@ def _recall_until_found(
     A Brain write has two halves. The synchronous half is durable the moment
     POST /v1/memories returns, and the memory is already in the semantic index:
     the embedding and the HNSW insert both run before the ack. The asynchronous
-    half — HyPE, extraction, and the lexical index entry — runs afterwards, and
+    half — extraction and the lexical index entry — runs afterwards, and
     until the lexical entry commits RRF fusion can rank the new memory out of
     the result set.
 
@@ -317,18 +329,15 @@ def test_create_entity_then_read_it_back(client: BrainHttpClient) -> None:
     assert read_back.lower() == name.lower()
 
 
-def test_a_duplicate_entity_name_is_a_conflict_not_a_server_fault(
+def test_a_duplicate_entity_name_returns_the_existing_entity(
     client: BrainHttpClient,
 ) -> None:
-    """409, not 502. The engine reports a duplicate as an internal error and
-    the gateway used to pass that through — which blamed the engine for the
-    caller's mistake AND put it in the retryable class, so the SDK's retry
-    policy re-sent a request that could never succeed."""
+    """A same-name create in a space answers with the entity that name already
+    names, not a conflict."""
     name = f"AllOps Dup {uuid4().hex[:12]}"
-    client.create_entity(entity_type_id=PERSON_TYPE_ID, canonical_name=name)
-    with pytest.raises(BrainHttpError) as excinfo:
-        client.create_entity(entity_type_id=PERSON_TYPE_ID, canonical_name=name)
-    assert excinfo.value.status == 409
+    first = client.create_entity(entity_type_id=PERSON_TYPE_ID, canonical_name=name)
+    second = client.create_entity(entity_type_id=PERSON_TYPE_ID, canonical_name=name)
+    assert second.entity_id == first.entity_id
 
 
 # ── reasoning ───────────────────────────────────────────────────────────────

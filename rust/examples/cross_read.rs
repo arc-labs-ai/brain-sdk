@@ -5,12 +5,17 @@
 //! the evidence that the wire types agree in practice; a field-list
 //! comparator reads declarations, not bytes, and cannot give it.
 //!
+//! Every read answers from the space the key is bound to, so the corpus must
+//! have been written through a key for that same space. The example creates
+//! the space first (idempotent), because a never-created space refuses every
+//! read.
+//!
 //!   KEYFILE=/path/to/token PORT=18080 cargo run --example cross_read
 
 use brain_db_sdk::wire::types::{
     EntityListRequest, ExtractorListRequest, MemoryListDirWire, MemoryListRequest,
     MemoryListSortWire, MemoryListTimeAxisWire, RecallRequest, RecallScopeWire, SchemaGetRequest,
-    SpaceListRequest,
+    SpaceCreateRequest, SpaceListRequest,
 };
 use brain_db_sdk::{Auth, BrainClient};
 
@@ -54,6 +59,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await?;
     println!("namespace            {}", c.connection().namespace);
+    c.create_space(&SpaceCreateRequest {
+        metadata: None,
+        request_id: rid(),
+        act_as: None,
+    })
+    .await?;
 
     let rows = c.memory_list(&list_req("")).await?;
     println!("memory_list_count    {}", rows.len());

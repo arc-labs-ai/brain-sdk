@@ -41,3 +41,99 @@ export class InsecureTransport extends BrainHttpError {
     this.name = "InsecureTransport";
   }
 }
+
+/** Message prefix of the refusal for a space that was never created. */
+const SPACE_NOT_FOUND_PREFIX = "space not found";
+
+/** Message fragment of the refusal for a verb an exact space does not allow. */
+const UNSUPPORTED_ON_EXACT_SPACE = "not supported on an exact space";
+
+/** The message of an edge `400` carrying Brain's `InvalidArgument`, or `null`. */
+function invalidArgumentMessage(err: unknown): string | null {
+  if (!(err instanceof BrainHttpError)) return null;
+  if (err.status !== 400 || err.engineCode !== "invalid_argument") return null;
+  return err.message;
+}
+
+/** Whether `err` is the server's `status` refusal with problem `code`. */
+function isGatewayRefusal(err: unknown, status: number, code: string): boolean {
+  return err instanceof BrainHttpError && err.status === status && err.code === code;
+}
+
+/**
+ * Whether the request named a space that does not exist: the gateway's
+ * `404 space.not_found` for a space the key may not create, or the engine's
+ * `400` `invalid_argument` whose message starts with `"space not found"` for a
+ * space that was never created.
+ *
+ * Every read and write in a space is refused this way until the space exists.
+ * Terminal for the request as sent — call `createSpace` (`POST /v1/spaces`),
+ * or use a namespace key with `space:create`, then repeat it.
+ */
+export function isSpaceNotFound(err: unknown): boolean {
+  return (
+    isGatewayRefusal(err, 404, "space.not_found") ||
+    (invalidArgumentMessage(err)?.startsWith(SPACE_NOT_FOUND_PREFIX) ?? false)
+  );
+}
+
+/**
+ * Whether a namespace key sent a memory request without `X-Brain-Space`:
+ * `400 scope.space_required`. A namespace key has no default space; name one
+ * with the `space` option or `withSpace`.
+ */
+export function isSpaceRequired(err: unknown): boolean {
+  return isGatewayRefusal(err, 400, "scope.space_required");
+}
+
+/**
+ * Whether `X-Brain-Space` is neither a space UUID nor a slug:
+ * `400 scope.space_invalid`. The `space` option and `withSpace` refuse such a
+ * value before sending, so this comes from a header set outside the SDK.
+ */
+export function isSpaceInvalid(err: unknown): boolean {
+  return isGatewayRefusal(err, 400, "scope.space_invalid");
+}
+
+/**
+ * Whether a namespace-level route received `X-Brain-Space`:
+ * `400 scope.space_not_applicable`. The provider credential and the analytics
+ * routes belong to the namespace, not to one space.
+ */
+export function isSpaceNotApplicable(err: unknown): boolean {
+  return isGatewayRefusal(err, 400, "scope.space_not_applicable");
+}
+
+/**
+ * Whether a space key named a space other than its own:
+ * `403 scope.space_forbidden`. A space key addresses only the space it was
+ * minted for; no retry succeeds with the same key and space.
+ */
+export function isSpaceForbidden(err: unknown): boolean {
+  return isGatewayRefusal(err, 403, "scope.space_forbidden");
+}
+
+/**
+ * Whether creating the named space on first use would exceed the namespace's
+ * space limit: `403 space.limit_reached`. Address an existing space, or delete
+ * one, before naming a new slug.
+ */
+export function isSpaceLimitReached(err: unknown): boolean {
+  return isGatewayRefusal(err, 403, "space.limit_reached");
+}
+
+/**
+ * Whether the operation is refused on an exact space: a `400` whose
+ * `engine_code` is `invalid_argument` and whose message contains
+ * `"not supported on an exact space"`.
+ *
+ * A created space refuses entity update, rename, merge, unmerge and tombstone;
+ * relation supersede and tombstone; statement supersede, tombstone, retract,
+ * void, conflict resolution and retier; and a relation create that carries
+ * properties. A claim is corrected by writing a new memory or creating a new
+ * statement. Terminal — no retry or different
+ * argument makes the operation succeed on that space.
+ */
+export function isUnsupportedOnExactSpace(err: unknown): boolean {
+  return invalidArgumentMessage(err)?.includes(UNSUPPORTED_ON_EXACT_SPACE) ?? false;
+}

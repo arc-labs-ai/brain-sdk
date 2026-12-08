@@ -1,5 +1,6 @@
-//! Feature: typed-graph ENTITY lifecycle — create → update → rename → merge →
-//! unmerge → tombstone.
+//! Feature: typed-graph ENTITY verbs on an exact space — create is idempotent
+//! by name, every mutation after create is refused, and a never-created space
+//! refuses the create itself.
 //!
 //! Integration tests against a real server, gated on `BRAIN_SDK_IT_DATA` (see
 //! `scripts/it-server.sh`). Each test mints a fresh, isolated agent.
@@ -7,11 +8,11 @@
 #[path = "../common/mod.rs"]
 mod common;
 
-use brain_db_sdk::new_id;
 use brain_db_sdk::wire::types::{
     EntityCreateRequest, EntityGetRequest, EntityMergeRequest, EntityRenameRequest,
     EntityTombstoneRequest, EntityUnmergeRequest, EntityUpdateRequest,
 };
+use brain_db_sdk::{new_id, BrainError};
 
 fn create(name: &str) -> EntityCreateRequest {
     EntityCreateRequest {
@@ -25,152 +26,167 @@ fn create(name: &str) -> EntityCreateRequest {
     }
 }
 
+/// Assert `result` is the exact-space refusal for `verb`.
+fn assert_refused<T: std::fmt::Debug>(verb: &str, result: Result<T, BrainError>) {
+    let err = result.expect_err(verb);
+    assert!(
+        err.is_unsupported_on_exact_space(),
+        "{verb} is refused on an exact space, got {err:?}"
+    );
+}
+
 #[tokio::test]
-async fn update_then_rename_then_tombstone() {
+async fn create_returns_the_existing_id_for_a_same_name_entity() {
     let Some(it) = common::It::from_env() else {
-        return common::skip("update_then_rename_then_tombstone");
+        return common::skip("create_returns_the_existing_id_for_a_same_name_entity");
     };
     let (client, _agent) = it.connect_fresh().await;
+    let name = common::unique_name("ada");
+
+    let first = client
+        .create_entity(&create(&name))
+        .await
+        .expect("create")
+        .entity_id;
+    let second = client
+        .create_entity(&create(&name))
+        .await
+        .expect("a same-name create succeeds")
+        .entity_id;
+    assert_eq!(second, first, "a same-name create returns the existing id");
+
+    let fetched = client
+        .get_entity(&EntityGetRequest {
+            entity_id: first,
+            act_as: None,
+        })
+        .await
+        .expect("get")
+        .entity;
+    assert_eq!(fetched.canonical_name.as_deref(), Some(name.as_str()));
+    client.close().await.expect("close");
+}
+
+#[tokio::test]
+async fn update_rename_and_tombstone_are_refused() {
+    let Some(it) = common::It::from_env() else {
+        return common::skip("update_rename_and_tombstone_are_refused");
+    };
+    let (client, _agent) = it.connect_fresh().await;
+    let name = common::unique_name("ada");
 
     let id = client
-        .create_entity(&create("Ada"))
+        .create_entity(&create(&name))
         .await
         .expect("create")
         .entity_id;
 
-    // UPDATE replaces name + aliases + attributes wholesale.
-    let updated = client
-        .update_entity(&EntityUpdateRequest {
-            entity_id: id,
-            canonical_name: "Ada Lovelace".to_string(),
-            aliases: vec!["Ada".to_string()],
-            attributes_blob: b"role=mathematician".to_vec(),
-            request_id: new_id(),
-            act_as: None,
-        })
-        .await
-        .expect("update");
-    assert_eq!(
-        updated.entity.canonical_name.as_deref(),
-        Some("Ada Lovelace"),
-        "a name just written is readable; `None` would mean it had been erased"
+    assert_refused(
+        "ENTITY_UPDATE",
+        client
+            .update_entity(&EntityUpdateRequest {
+                entity_id: id,
+                canonical_name: "Ada Lovelace".to_string(),
+                aliases: vec!["Ada".to_string()],
+                attributes_blob: b"role=mathematician".to_vec(),
+                request_id: new_id(),
+                act_as: None,
+            })
+            .await,
+    );
+    assert_refused(
+        "ENTITY_RENAME",
+        client
+            .rename_entity(&EntityRenameRequest {
+                entity_id: id,
+                new_canonical_name: "Countess Lovelace".to_string(),
+                move_to_alias: true,
+                request_id: new_id(),
+                act_as: None,
+            })
+            .await,
+    );
+    assert_refused(
+        "ENTITY_TOMBSTONE",
+        client
+            .tombstone_entity(&EntityTombstoneRequest {
+                entity_id: id,
+                reason: "test cleanup".to_string(),
+                request_id: new_id(),
+                act_as: None,
+            })
+            .await,
     );
 
-    // RENAME with move_to_alias keeps the prior name reachable.
-    let renamed = client
-        .rename_entity(&EntityRenameRequest {
-            entity_id: id,
-            new_canonical_name: "Countess Lovelace".to_string(),
-            move_to_alias: true,
-            request_id: new_id(),
-            act_as: None,
-        })
-        .await
-        .expect("rename");
-    assert_eq!(
-        renamed.entity.canonical_name.as_deref(),
-        Some("Countess Lovelace")
-    );
-    assert!(
-        renamed.entity.aliases.iter().any(|a| a == "Ada Lovelace"),
-        "the prior canonical name is retained as an alias"
-    );
-
-    // Deep check: re-read from the server to prove the rename actually persisted
-    // — not merely echoed back in the mutation response.
+    // The refusals changed nothing: the entity still carries its created name.
     let fetched = client
         .get_entity(&EntityGetRequest {
             entity_id: id,
             act_as: None,
         })
         .await
-        .expect("get after rename")
+        .expect("get after refusals")
         .entity;
-    assert_eq!(
-        fetched.canonical_name.as_deref(),
-        Some("Countess Lovelace"),
-        "rename persisted"
-    );
-    assert!(
-        fetched.aliases.iter().any(|a| a == "Ada Lovelace"),
-        "alias persisted"
-    );
-
-    // TOMBSTONE retires it with an audit reason.
-    let ts = client
-        .tombstone_entity(&EntityTombstoneRequest {
-            entity_id: id,
-            reason: "test cleanup".to_string(),
-            request_id: new_id(),
-            act_as: None,
-        })
-        .await
-        .expect("tombstone");
-    assert!(ts.tombstoned_at_unix_nanos > 0, "tombstone records a time");
-
-    // Deep check: tombstone is *soft* — the row survives (recoverable) and is
-    // still fetchable by id; it's resolution/traversal that exclude it. So a
-    // direct get must still succeed and return the same entity.
-    let after = client
-        .get_entity(&EntityGetRequest {
-            entity_id: id,
-            act_as: None,
-        })
-        .await
-        .expect("tombstoned entity is still fetchable by id (soft)")
-        .entity;
-    assert_eq!(after.entity_id, id, "get-by-id survives a soft tombstone");
+    assert_eq!(fetched.canonical_name.as_deref(), Some(name.as_str()));
     client.close().await.expect("close");
 }
 
 #[tokio::test]
-async fn merge_then_unmerge() {
+async fn merge_and_unmerge_are_refused() {
     let Some(it) = common::It::from_env() else {
-        return common::skip("merge_then_unmerge");
+        return common::skip("merge_and_unmerge_are_refused");
     };
     let (client, _agent) = it.connect_fresh().await;
 
     let survivor = client
-        .create_entity(&create("NYC"))
+        .create_entity(&create(&common::unique_name("nyc")))
         .await
         .expect("create a")
         .entity_id;
     let merged = client
-        .create_entity(&create("New York City"))
+        .create_entity(&create(&common::unique_name("new-york-city")))
         .await
         .expect("create b")
         .entity_id;
+    assert_ne!(survivor, merged, "distinct names are distinct entities");
 
-    // MERGE folds `merged` into `survivor`; the response carries the grace
-    // window during which it can be undone.
-    let m = client
-        .merge_entities(&EntityMergeRequest {
-            survivor,
-            merged,
-            confidence: 0.95,
-            reason: "same city".to_string(),
-            request_id: new_id(),
-            act_as: None,
-        })
-        .await
-        .expect("merge");
-    assert!(
-        m.grace_period_seconds > 0,
-        "merge is reversible for a window"
+    assert_refused(
+        "ENTITY_MERGE",
+        client
+            .merge_entities(&EntityMergeRequest {
+                survivor,
+                merged,
+                confidence: 0.95,
+                reason: "same city".to_string(),
+                request_id: new_id(),
+                act_as: None,
+            })
+            .await,
     );
+    assert_refused(
+        "ENTITY_UNMERGE",
+        client
+            .unmerge_entity(&EntityUnmergeRequest {
+                merged_entity: merged,
+                request_id: new_id(),
+                act_as: None,
+            })
+            .await,
+    );
+    client.close().await.expect("close");
+}
 
-    // UNMERGE undoes it within that window.
-    let u = client
-        .unmerge_entity(&EntityUnmergeRequest {
-            merged_entity: merged,
-            request_id: new_id(),
-            act_as: None,
-        })
+#[tokio::test]
+async fn a_never_created_space_refuses_entity_create() {
+    let Some(it) = common::It::from_env() else {
+        return common::skip("a_never_created_space_refuses_entity_create");
+    };
+    let (client, _agent) = it.connect_fresh_uncreated().await;
+
+    let err = client
+        .create_entity(&create(&common::unique_name("ghost")))
         .await
-        .expect("unmerge");
-    assert_eq!(
-        u.restored_entity_id, merged,
-        "the folded entity is restored"
-    );
+        .expect_err("a never-created space refuses ENTITY_CREATE");
+    assert!(err.is_space_not_found(), "got {err:?}");
     client.close().await.expect("close");
 }

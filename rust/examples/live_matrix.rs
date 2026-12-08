@@ -3,7 +3,7 @@
 //!   KEYFILE=... cargo run --example live_matrix
 use brain_db_sdk::wire::types::{
     EdgeKindWire, EncodeRequest, LinkRequest, MemoryInspectRequest, RecallRequest, RecallScopeWire,
-    UnlinkRequest,
+    SpaceCreateRequest, UnlinkRequest,
 };
 use brain_db_sdk::{Auth, BrainClient};
 
@@ -66,6 +66,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .to_string();
     let c = BrainClient::connect("127.0.0.1:18092".parse()?, Auth::Token(key.into_bytes())).await?;
     println!("connected: namespace={}", c.connection().namespace);
+    // A space refuses every read and write until SPACE_CREATE has run for it.
+    c.create_space(&SpaceCreateRequest {
+        metadata: None,
+        request_id: rid(),
+        act_as: None,
+    })
+    .await?;
     let n = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();

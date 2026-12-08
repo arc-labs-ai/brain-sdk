@@ -7,7 +7,18 @@ gateway). The native wire client is :class:`brain_db_sdk.BrainClient`.
 from __future__ import annotations
 
 from .client import DEFAULT_BASE_URL, BrainHttpClient
-from .errors import BrainHttpError, FieldError, InsecureTransport
+from .errors import (
+    BrainHttpError,
+    FieldError,
+    InsecureTransport,
+    is_space_forbidden,
+    is_space_invalid,
+    is_space_limit_reached,
+    is_space_not_applicable,
+    is_space_not_found,
+    is_space_required,
+    is_unsupported_on_exact_space,
+)
 from .retry import HttpRetryPolicy
 from .types import (
     Capabilities,
@@ -171,4 +182,11 @@ __all__ = [
     "UnlinkResult",
     "UnmergeEntityResult",
     "Whoami",
+    "is_space_forbidden",
+    "is_space_invalid",
+    "is_space_limit_reached",
+    "is_space_not_applicable",
+    "is_space_not_found",
+    "is_space_required",
+    "is_unsupported_on_exact_space",
 ]

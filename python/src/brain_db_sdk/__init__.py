@@ -84,8 +84,11 @@ from .errors import (
     VersionMismatch,
     invalid_field,
     is_retryable,
+    is_space_not_found,
+    is_unsupported_on_exact_space,
 )
 from .http import BrainHttpClient, BrainHttpError
+from .memory_id import memory_id_bytes, memory_id_from_bytes
 from .mux import HandshakeOutcome, MuxConnection, Subscription
 from .operator import OperatorClient, OperatorCredentials
 from .pool import Pool
@@ -131,6 +134,8 @@ __all__ = [
     "Auth",
     "new_id",
     "derive_space_id",
+    "memory_id_bytes",
+    "memory_id_from_bytes",
     "HandshakeOutcome",
     "MuxConnection",
     "Subscription",
@@ -166,4 +171,6 @@ __all__ = [
     "ShardStorageFaulted",
     "invalid_field",
     "is_retryable",
+    "is_space_not_found",
+    "is_unsupported_on_exact_space",
 ]

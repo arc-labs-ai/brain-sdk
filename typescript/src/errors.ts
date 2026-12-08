@@ -162,21 +162,14 @@ export function isRetryable(err: unknown): boolean {
 }
 
 /**
- * Whether the failure is an `act_as` authorization denial (`ActAsDenied`,
- * `0x0033`): the connection principal lacks the `canActAs` grant, or the
- * requested `act_as` namespace is outside its allowlist. Never retryable —
- * the fix is a differently-scoped credential, not a repeat. Lets a pooled
- * multi-tenant caller distinguish this from an ordinary permission denial.
- */
-/**
  * Whether the failure is a missing BYOK provider credential
  * (`LlmCredentialMissing`, `0x0066`): the write's namespace has no LLM
  * provider key registered.
  *
  * **Never retryable** — retrying cannot create a key. Brain refuses the write
- * rather than storing a memory it cannot ground, because HyPE and extraction
- * are mandatory; an admitted write would land as text with no questions,
- * entities or statements and recall would quietly degrade. Surface this to the
+ * rather than storing a memory it cannot ground, because extraction is
+ * mandatory; an admitted write would land as text with no entities or
+ * statements and recall would quietly degrade. Surface this to the
  * operator as "register a provider key", not as a transient failure.
  */
 export function isLlmCredentialMissing(err: unknown): boolean {
@@ -240,7 +233,9 @@ export function isShardStorageFaulted(err: unknown): boolean {
  * Every other refusal carries no `details` at all, so this returns `null` and
  * the message is the only description of what was wrong. A wrong vector
  * dimension, a non-finite vector element, a vector outside the unit-norm
- * tolerance and a `model_fingerprint` mismatch all arrive that way.
+ * tolerance and a `model_fingerprint` mismatch all arrive that way, and so do
+ * the two space refusals, which have their own predicates:
+ * {@link isSpaceNotFound} and {@link isUnsupportedOnExactSpace}.
  *
  * Treat the set of field names as open: match the ones you handle and fall
  * back to the message for the rest.
@@ -252,10 +247,60 @@ export function invalidField(err: unknown): string | null {
   return err.response.details?.field ?? null;
 }
 
+/**
+ * Whether the failure is an `act_as` authorization denial (`ActAsDenied`,
+ * `0x0033`): the connection principal lacks the `canActAs` grant, or the
+ * requested `act_as` namespace is outside its allowlist. Never retryable —
+ * the fix is a differently-scoped credential, not a repeat. Lets a pooled
+ * multi-tenant caller distinguish this from an ordinary permission denial.
+ */
 export function isActAsDenied(err: unknown): boolean {
   // `code` is deliberately `number`, not `WireErrorCode`: a newer server may
   // send a code this SDK does not declare, and typing the field as the enum
   // would assert otherwise. Comparing the two is the intended use.
   // eslint-disable-next-line @typescript-eslint/no-unsafe-enum-comparison
   return err instanceof ServerError && err.code === WireErrorCode.ActAsDenied;
+}
+
+/** Message prefix of the refusal for a space that was never created. */
+const SPACE_NOT_FOUND_PREFIX = "space not found";
+
+/** Message fragment of the refusal for a verb an exact space does not allow. */
+const UNSUPPORTED_ON_EXACT_SPACE = "not supported on an exact space";
+
+/** The server message of an `InvalidArgument` refusal, or `null` for any other failure. */
+function invalidArgumentMessage(err: unknown): string | null {
+  if (!(err instanceof ServerError)) return null;
+  // eslint-disable-next-line @typescript-eslint/no-unsafe-enum-comparison
+  if (err.code !== WireErrorCode.InvalidArgument) return null;
+  return err.response.message;
+}
+
+/**
+ * Whether the request named a space that was never created: an
+ * `InvalidArgument` (`0x0040`) whose message starts with `"space not found"`.
+ *
+ * Every read and write in a space is refused this way until the space exists.
+ * **Terminal** for the request as sent — call `createSpace` (SPACE_CREATE)
+ * once, then repeat it.
+ */
+export function isSpaceNotFound(err: unknown): boolean {
+  return invalidArgumentMessage(err)?.startsWith(SPACE_NOT_FOUND_PREFIX) ?? false;
+}
+
+/**
+ * Whether the verb is refused on an exact space: an `InvalidArgument`
+ * (`0x0040`) whose message contains `"not supported on an exact space"`.
+ *
+ * A created space refuses ENTITY_UPDATE, ENTITY_RENAME, ENTITY_MERGE,
+ * ENTITY_UNMERGE, ENTITY_TOMBSTONE, RELATION_SUPERSEDE, RELATION_TOMBSTONE,
+ * STATEMENT_SUPERSEDE, STATEMENT_TOMBSTONE, STATEMENT_RETRACT, STATEMENT_VOID,
+ * STATEMENT_RESOLVE_CONFLICT, STATEMENT_RETIER, and a RELATION_CREATE that
+ * carries properties. Its graph is written by extraction, ENTITY_CREATE and
+ * RELATION_CREATE; a claim is corrected by writing a new memory or creating a
+ * new statement. **Terminal** — no retry or different argument makes the
+ * verb succeed on that space.
+ */
+export function isUnsupportedOnExactSpace(err: unknown): boolean {
+  return invalidArgumentMessage(err)?.includes(UNSUPPORTED_ON_EXACT_SPACE) ?? false;
 }

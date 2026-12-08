@@ -112,6 +112,90 @@ impl BrainHttpError {
             engine_code,
         }
     }
+
+    /// Whether the request named a space that does not exist: the gateway's
+    /// `404 space.not_found` for a space the key may not create, or the
+    /// engine's 400 `invalid_argument` whose message starts with
+    /// `"space not found"` for a space that was never created.
+    ///
+    /// Every read and write in a space is refused this way until the space
+    /// exists. Create it with [`crate::BrainHttpClient::create_space`], or use
+    /// a namespace key with `space:create`, then repeat the request.
+    #[must_use]
+    pub fn is_space_not_found(&self) -> bool {
+        self.is_gateway_refusal(404, "space.not_found")
+            || self
+                .invalid_argument_message()
+                .is_some_and(|message| message.starts_with("space not found"))
+    }
+
+    /// Whether a namespace key sent a memory request without
+    /// `X-Brain-Space`: `400 scope.space_required`. A namespace key has no
+    /// default space; name one with [`crate::BrainHttpClient::with_space`].
+    #[must_use]
+    pub fn is_space_required(&self) -> bool {
+        self.is_gateway_refusal(400, "scope.space_required")
+    }
+
+    /// Whether `X-Brain-Space` is neither a space UUID nor a slug:
+    /// `400 scope.space_invalid`. [`crate::BrainHttpClient::with_space`]
+    /// refuses such a value before sending, so this comes from a header set
+    /// outside the SDK.
+    #[must_use]
+    pub fn is_space_invalid(&self) -> bool {
+        self.is_gateway_refusal(400, "scope.space_invalid")
+    }
+
+    /// Whether a namespace-level route received `X-Brain-Space`:
+    /// `400 scope.space_not_applicable`. The provider credential and the
+    /// analytics routes belong to the namespace, not to one space.
+    #[must_use]
+    pub fn is_space_not_applicable(&self) -> bool {
+        self.is_gateway_refusal(400, "scope.space_not_applicable")
+    }
+
+    /// Whether a space key named a space other than its own:
+    /// `403 scope.space_forbidden`. A space key addresses only the space it
+    /// was minted for; no retry succeeds with the same key and space.
+    #[must_use]
+    pub fn is_space_forbidden(&self) -> bool {
+        self.is_gateway_refusal(403, "scope.space_forbidden")
+    }
+
+    /// Whether creating the named space on first use would exceed the
+    /// namespace's space limit: `403 space.limit_reached`. Address an
+    /// existing space, or delete one, before naming a new slug.
+    #[must_use]
+    pub fn is_space_limit_reached(&self) -> bool {
+        self.is_gateway_refusal(403, "space.limit_reached")
+    }
+
+    /// Whether the server answered `status` with problem `code`.
+    fn is_gateway_refusal(&self, status: u16, code: &str) -> bool {
+        self.status == status && self.code == code
+    }
+
+    /// Whether the operation is refused on an exact space: a 400 whose engine
+    /// code is `invalid_argument` and whose message contains
+    /// `"not supported on an exact space"`.
+    ///
+    /// A created space refuses entity update, rename, merge, unmerge and
+    /// tombstone; relation supersede and tombstone; statement supersede,
+    /// tombstone, retract, void, conflict resolution and retier; and a
+    /// relation create that carries properties. A claim is corrected by
+    /// writing a new memory or creating a new statement. No retry or
+    /// different argument makes the operation succeed on that space.
+    #[must_use]
+    pub fn is_unsupported_on_exact_space(&self) -> bool {
+        self.invalid_argument_message()
+            .is_some_and(|message| message.contains("not supported on an exact space"))
+    }
+
+    /// The message of a 400 the engine answered with `invalid_argument`.
+    fn invalid_argument_message(&self) -> Option<&str> {
+        (self.status == 400 && self.engine_code.as_deref() == Some("invalid_argument"))
+            .then_some(self.message.as_str())
+    }
 }
 
 /// The well-formed entries of an RFC 9457 `errors[]`. An entry without both a
@@ -199,6 +283,95 @@ mod tests {
         assert_eq!(title.message, "T");
         let neither = BrainHttpError::from_body(409, r#"{"code":"conflict"}"#);
         assert_eq!(neither.message, "HTTP 409");
+    }
+
+    #[test]
+    fn error_never_created_space_is_space_not_found() {
+        let e = BrainHttpError::from_body(
+            400,
+            r#"{"error":{"code":"bad_request","engine_code":"invalid_argument","message":"space not found: this space was never created; create it with SPACE_CREATE first"}}"#,
+        );
+        assert!(e.is_space_not_found());
+        assert!(!e.is_unsupported_on_exact_space());
+    }
+
+    #[test]
+    fn error_exact_space_refusal_is_recognised() {
+        let e = BrainHttpError::from_body(
+            400,
+            r#"{"error":{"code":"bad_request","engine_code":"invalid_argument","message":"RELATION_TOMBSTONE is not supported on an exact space: its graph is written by extraction, ENTITY_CREATE and RELATION_CREATE"}}"#,
+        );
+        assert!(e.is_unsupported_on_exact_space());
+        assert!(!e.is_space_not_found());
+    }
+
+    #[test]
+    fn error_space_predicates_need_the_invalid_argument_engine_code() {
+        let no_engine_code = BrainHttpError::from_body(
+            400,
+            r#"{"error":{"code":"bad_request","message":"space not found: x"}}"#,
+        );
+        assert!(!no_engine_code.is_space_not_found());
+        let other_status = BrainHttpError::from_body(
+            404,
+            r#"{"error":{"code":"not_found","engine_code":"invalid_argument","message":"ENTITY_MERGE is not supported on an exact space"}}"#,
+        );
+        assert!(!other_status.is_unsupported_on_exact_space());
+        assert!(!BrainHttpError::transport("space not found").is_space_not_found());
+    }
+
+    fn problem(status: u16, code: &str) -> BrainHttpError {
+        BrainHttpError::from_body(
+            status,
+            &format!(
+                r#"{{"type":"about:blank","title":"T","status":{status},"code":"{code}","detail":"D"}}"#
+            ),
+        )
+    }
+
+    #[test]
+    fn error_scope_refusals_are_recognised_by_status_and_code() {
+        type Predicate = fn(&BrainHttpError) -> bool;
+        let cases: [(u16, &str, Predicate); 6] = [
+            (
+                400,
+                "scope.space_required",
+                BrainHttpError::is_space_required,
+            ),
+            (400, "scope.space_invalid", BrainHttpError::is_space_invalid),
+            (
+                400,
+                "scope.space_not_applicable",
+                BrainHttpError::is_space_not_applicable,
+            ),
+            (
+                403,
+                "scope.space_forbidden",
+                BrainHttpError::is_space_forbidden,
+            ),
+            (
+                403,
+                "space.limit_reached",
+                BrainHttpError::is_space_limit_reached,
+            ),
+            (404, "space.not_found", BrainHttpError::is_space_not_found),
+        ];
+        for (i, (status, code, predicate)) in cases.iter().enumerate() {
+            let e = problem(*status, code);
+            assert!(predicate(&e), "{code}");
+            for (j, (_, _, other)) in cases.iter().enumerate() {
+                if i != j {
+                    assert!(!other(&e), "{code} matched another predicate");
+                }
+            }
+            assert!(
+                !predicate(&problem(500, code)),
+                "{code} at the wrong status"
+            );
+        }
+        assert!(!problem(400, "scope.space_unknown").is_space_invalid());
+        assert!(!BrainHttpError::transport("scope.space_invalid").is_space_invalid());
+        assert!(!BrainHttpError::transport("scope.space_required").is_space_required());
     }
 
     #[test]

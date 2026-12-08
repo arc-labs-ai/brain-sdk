@@ -1,0 +1,213 @@
+use super::BrainHttpClient;
+use crate::http::{
+    CreateEntityInput, ListEntitiesQuery, MemoryHit, PutLlmCredentialInput, RecallInput,
+    TestLlmCredentialInput,
+};
+use std::sync::{Arc, Mutex};
+
+type Log = Arc<Mutex<Vec<reqwest::Request>>>;
+
+fn logged(client: BrainHttpClient) -> (BrainHttpClient, Log) {
+    let mut client = client;
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    client.request_log = Some(Arc::clone(&requests));
+    (client, requests)
+}
+
+fn header(request: &reqwest::Request, name: &str) -> Option<String> {
+    request
+        .headers()
+        .get(name)
+        .map(|v| v.to_str().unwrap().to_string())
+}
+
+#[tokio::test]
+async fn list_entities_sends_the_type_filter_as_type_id() {
+    let (client, requests) = logged(BrainHttpClient::new("brain_test", "http://127.0.0.1:1"));
+    let _ = client
+        .list_entities(&ListEntitiesQuery {
+            type_id: Some(7),
+            limit: Some(2),
+            ..Default::default()
+        })
+        .await;
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests[0].url().path(), "/v1/entities");
+    assert_eq!(requests[0].url().query(), Some("type_id=7&limit=2"));
+}
+
+#[tokio::test]
+async fn create_entity_sends_the_type_as_entity_type_id() {
+    let (client, requests) = logged(BrainHttpClient::new("brain_test", "http://127.0.0.1:1"));
+    let _ = client
+        .create_entity(&CreateEntityInput {
+            entity_type_id: 7,
+            canonical_name: "Ada".into(),
+            aliases: Vec::new(),
+        })
+        .await;
+    let requests = requests.lock().unwrap();
+    let body = requests[0]
+        .body()
+        .and_then(reqwest::Body::as_bytes)
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(body).unwrap();
+    assert_eq!(json["entity_type_id"], 7);
+    assert!(json.get("type_id").is_none(), "{json}");
+}
+
+#[tokio::test]
+async fn space_and_subject_ride_every_request_of_a_scoped_client() {
+    let base = BrainHttpClient::new("brain_test", "http://127.0.0.1:1");
+    let scoped = base
+        .with_space("work-notes")
+        .unwrap()
+        .with_subject("user-42")
+        .unwrap();
+    let (scoped, requests) = logged(scoped);
+    let _ = scoped
+        .recall(&RecallInput {
+            query: "q".into(),
+            ..Default::default()
+        })
+        .await;
+    let _ = scoped.list_entities(&ListEntitiesQuery::default()).await;
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    for request in requests.iter() {
+        assert_eq!(
+            header(request, "x-brain-space").as_deref(),
+            Some("work-notes")
+        );
+        assert_eq!(
+            header(request, "x-brain-subject").as_deref(),
+            Some("user-42")
+        );
+        assert!(header(request, "x-brain-agent").is_none());
+    }
+}
+
+#[tokio::test]
+async fn a_per_request_space_leaves_the_base_client_unchanged() {
+    let (base, requests) = logged(BrainHttpClient::new("brain_test", "http://127.0.0.1:1"));
+    let id = "0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b";
+    let _ = base
+        .with_space(id)
+        .unwrap()
+        .list_entities(&ListEntitiesQuery::default())
+        .await;
+    let _ = base.list_entities(&ListEntitiesQuery::default()).await;
+    let requests = requests.lock().unwrap();
+    assert_eq!(header(&requests[0], "x-brain-space").as_deref(), Some(id));
+    assert!(header(&requests[1], "x-brain-space").is_none());
+    assert!(header(&requests[1], "x-brain-subject").is_none());
+}
+
+#[tokio::test]
+async fn provider_credential_calls_never_send_the_space() {
+    let scoped = BrainHttpClient::new("brain_test", "http://127.0.0.1:1")
+        .with_space("work-notes")
+        .unwrap()
+        .with_subject("user-42")
+        .unwrap();
+    let (scoped, requests) = logged(scoped);
+    let _ = scoped
+        .put_llm_credential(&PutLlmCredentialInput {
+            provider: "openai".into(),
+            model: "test".into(),
+            api_key: "sk-test".into(),
+        })
+        .await;
+    let _ = scoped.get_llm_credential().await;
+    let _ = scoped.delete_llm_credential().await;
+    let _ = scoped
+        .test_llm_credential(&TestLlmCredentialInput {
+            provider: "openai".into(),
+            api_key: "sk-test".into(),
+        })
+        .await;
+    let _ = scoped.verify_llm_credential().await;
+    let _ = scoped.list_entities(&ListEntitiesQuery::default()).await;
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 6);
+    for request in &requests[..5] {
+        assert!(
+            request.url().path().starts_with("/v1/llm-credential"),
+            "{}",
+            request.url()
+        );
+        assert!(
+            header(request, "x-brain-space").is_none(),
+            "{}",
+            request.url()
+        );
+        assert_eq!(
+            header(request, "x-brain-subject").as_deref(),
+            Some("user-42")
+        );
+    }
+    assert_eq!(
+        header(&requests[5], "x-brain-space").as_deref(),
+        Some("work-notes")
+    );
+}
+
+#[test]
+fn a_space_outside_the_uuid_and_slug_grammar_is_refused() {
+    let client = BrainHttpClient::new("brain_test", "http://127.0.0.1:1");
+    for ok in ["a", "0", "my-space", "a.b_c-d", &"a".repeat(63)] {
+        assert!(client.with_space(ok).is_ok(), "{ok}");
+    }
+    for bad in ["", "-a", ".a", "Work", "a b", "a/b", "ü", &"a".repeat(64)] {
+        let err = client.with_space(bad).unwrap_err();
+        assert_eq!((err.status, err.code.as_str()), (0, "config"), "{bad}");
+    }
+}
+
+#[test]
+fn a_subject_outside_printable_ascii_is_refused() {
+    let client = BrainHttpClient::new("brain_test", "http://127.0.0.1:1");
+    assert!(client.with_subject("user@example.com").is_ok());
+    for bad in ["", " user", "user ", "a\nb", "ü"] {
+        let err = client.with_subject(bad).unwrap_err();
+        assert_eq!((err.status, err.code.as_str()), (0, "config"), "{bad:?}");
+    }
+}
+
+#[test]
+fn the_subject_is_not_printed() {
+    let client = BrainHttpClient::new("brain_test", "http://127.0.0.1:1")
+        .with_subject("user-secret-42")
+        .unwrap();
+    assert!(!format!("{client:?}").contains("user-secret-42"));
+}
+
+#[test]
+fn a_recall_hit_decodes_its_fused_and_rerank_scores() {
+    let hit: MemoryHit = serde_json::from_str(
+        r#"{"memory_id":"1","text":"t","similarity_score":0.0,"fused_score":0.031,
+            "rerank_score":0.88,"confidence":0.9,"salience":0.5,"kind":0,
+            "created_at_unix_nanos":7}"#,
+    )
+    .unwrap();
+    assert_eq!(hit.similarity_score, 0.0);
+    assert_eq!(hit.fused_score, 0.031);
+    assert_eq!(hit.rerank_score, Some(0.88));
+
+    let hit: MemoryHit = serde_json::from_str(
+        r#"{"memory_id":"1","text":"t","similarity_score":0.7,"fused_score":0.5,
+            "rerank_score":null,"confidence":0.9,"salience":0.5,"kind":0,
+            "created_at_unix_nanos":7}"#,
+    )
+    .unwrap();
+    assert_eq!(hit.rerank_score, None);
+}
+
+#[test]
+fn a_recall_hit_without_fused_score_is_refused() {
+    let missing = serde_json::from_str::<MemoryHit>(
+        r#"{"memory_id":"1","text":"t","similarity_score":0.7,"rerank_score":null,
+            "confidence":0.9,"salience":0.5,"kind":0,"created_at_unix_nanos":7}"#,
+    );
+    assert!(missing.is_err());
+}

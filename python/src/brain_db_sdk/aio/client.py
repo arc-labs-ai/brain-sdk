@@ -400,7 +400,8 @@ class AsyncBrainClient:
         """Inspect one memory's durable write-artifact bundle (MEMORY_INSPECT):
         its text plus the per-stage record of what the write built — the
         embedding vector, the stored record, the analyzed keyword terms, the
-        write-time HyPE questions, the extracted knowledge graph, and the
+        write-time HyPE questions (empty for a space write, which runs no
+        HyPE), the extracted knowledge graph, and the
         memory's outgoing ``edges``.
 
         An id that does not exist under the caller's scope is refused with
@@ -441,14 +442,21 @@ class AsyncBrainClient:
         )
 
     async def create_entity(self, request: EntityCreateRequest) -> EntityCreateResponse:
-        """Create a typed entity (ENTITY_CREATE)."""
+        """Create a typed entity (ENTITY_CREATE).
+
+        Idempotent by name: creating an entity whose name matches an existing
+        one returns the existing ``entity_id`` rather than a conflict. The
+        space must have been created with :meth:`create_space` first."""
         return await self._unary(
             Opcode.ENTITY_CREATE_REQ, Opcode.ENTITY_CREATE_RESP, EntityCreateResponse, request
         )
 
     async def create_statement(self, request: StatementCreateRequest) -> StatementCreateResponse:
         """Create a statement (STATEMENT_CREATE). The response reports any
-        auto-superseded prior statement and the supersession chain root."""
+        auto-superseded prior statement and the supersession chain root.
+
+        On a created space the statement is a claim: its ``evidence`` names 1-8
+        distinct memory ids active in the caller's space."""
         return await self._unary(
             Opcode.STATEMENT_CREATE_REQ,
             Opcode.STATEMENT_CREATE_RESP,
@@ -457,34 +465,54 @@ class AsyncBrainClient:
         )
 
     async def update_entity(self, request: EntityUpdateRequest) -> EntityUpdateResponse:
-        """Replace an entity's name, aliases, and attributes (ENTITY_UPDATE)."""
+        """Replace an entity's name, aliases, and attributes (ENTITY_UPDATE).
+
+        Refused on a created space: InvalidArgument (``0x0040``) with a message
+        containing "not supported on an exact space"; see
+        :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`."""
         return await self._unary(
             Opcode.ENTITY_UPDATE_REQ, Opcode.ENTITY_UPDATE_RESP, EntityUpdateResponse, request
         )
 
     async def rename_entity(self, request: EntityRenameRequest) -> EntityRenameResponse:
         """Rename an entity, optionally keeping the old name as an alias
-        (ENTITY_RENAME)."""
+        (ENTITY_RENAME).
+
+        Refused on a created space: InvalidArgument (``0x0040``) with a message
+        containing "not supported on an exact space"; see
+        :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`."""
         return await self._unary(
             Opcode.ENTITY_RENAME_REQ, Opcode.ENTITY_RENAME_RESP, EntityRenameResponse, request
         )
 
     async def merge_entities(self, request: EntityMergeRequest) -> EntityMergeResponse:
         """Merge two entities that are the same real-world thing (ENTITY_MERGE).
-        Reversible within the returned grace window via :meth:`unmerge_entity`."""
+        Reversible within the returned grace window via :meth:`unmerge_entity`.
+
+        Refused on a created space: InvalidArgument (``0x0040``) with a message
+        containing "not supported on an exact space"; see
+        :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`."""
         return await self._unary(
             Opcode.ENTITY_MERGE_REQ, Opcode.ENTITY_MERGE_RESP, EntityMergeResponse, request
         )
 
     async def unmerge_entity(self, request: EntityUnmergeRequest) -> EntityUnmergeResponse:
-        """Undo a merge within its grace window (ENTITY_UNMERGE)."""
+        """Undo a merge within its grace window (ENTITY_UNMERGE).
+
+        Refused on a created space: InvalidArgument (``0x0040``) with a message
+        containing "not supported on an exact space"; see
+        :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`."""
         return await self._unary(
             Opcode.ENTITY_UNMERGE_REQ, Opcode.ENTITY_UNMERGE_RESP, EntityUnmergeResponse, request
         )
 
     async def tombstone_entity(self, request: EntityTombstoneRequest) -> EntityTombstoneResponse:
         """Retire an entity with an audit reason (ENTITY_TOMBSTONE). Soft: the
-        row survives but drops out of resolution and traversal."""
+        row survives but drops out of resolution and traversal.
+
+        Refused on a created space: InvalidArgument (``0x0040``) with a message
+        containing "not supported on an exact space"; see
+        :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`."""
         return await self._unary(
             Opcode.ENTITY_TOMBSTONE_REQ,
             Opcode.ENTITY_TOMBSTONE_RESP,
@@ -496,7 +524,11 @@ class AsyncBrainClient:
         self, request: StatementSupersedeRequest
     ) -> StatementSupersedeResponse:
         """Replace a statement with a revised one (STATEMENT_SUPERSEDE), keeping
-        both on the same chain so history is preserved."""
+        both on the same chain so history is preserved.
+
+        Refused on a created space: InvalidArgument (``0x0040``) with a message
+        containing "not supported on an exact space"; see
+        :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`."""
         return await self._unary(
             Opcode.STATEMENT_SUPERSEDE_REQ,
             Opcode.STATEMENT_SUPERSEDE_RESP,
@@ -508,7 +540,11 @@ class AsyncBrainClient:
         self, request: StatementTombstoneRequest
     ) -> StatementTombstoneResponse:
         """Retire a statement with a coded reason (STATEMENT_TOMBSTONE). Soft and
-        recoverable."""
+        recoverable.
+
+        Refused on a created space: InvalidArgument (``0x0040``) with a message
+        containing "not supported on an exact space"; see
+        :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`."""
         return await self._unary(
             Opcode.STATEMENT_TOMBSTONE_REQ,
             Opcode.STATEMENT_TOMBSTONE_RESP,
@@ -518,7 +554,12 @@ class AsyncBrainClient:
 
     async def retract_statement(self, request: StatementRetractRequest) -> StatementRetractResponse:
         """Assert a statement was wrong (STATEMENT_RETRACT). Unlike a tombstone,
-        retraction schedules a hard-zero so a genuine mistake gets scrubbed."""
+        retraction schedules a hard-zero so a genuine mistake gets scrubbed.
+
+        Refused on a created space: InvalidArgument (``0x0040``) with a message
+        containing "not supported on an exact space"; see
+        :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`. To correct a
+        claim on a space, write a new memory or create a new statement."""
         return await self._unary(
             Opcode.STATEMENT_RETRACT_REQ,
             Opcode.STATEMENT_RETRACT_RESP,
@@ -535,7 +576,12 @@ class AsyncBrainClient:
         cell is read from the survivor's own row, so naming a claim in one
         cell cannot close another. Requires ``RESOLVE`` and a trust tier at
         least the highest present in the contest — defeating a Curated claim
-        needs Curated, whichever side of the contest it sits on."""
+        needs Curated, whichever side of the contest it sits on.
+
+        Refused on a created space: InvalidArgument (``0x0040``) with a message
+        containing "not supported on an exact space"; see
+        :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`. To correct a
+        claim on a space, write a new memory or create a new statement."""
         return await self._unary(
             Opcode.STATEMENT_RESOLVE_CONFLICT_REQ,
             Opcode.STATEMENT_RESOLVE_CONFLICT_RESP,
@@ -550,7 +596,12 @@ class AsyncBrainClient:
         the voided claim set is handed back to the rows it displaced. Strictly
         more destructive than a supersede, so it carries the same gate —
         ``RESOLVE`` plus the highest tier in the cell, the displaced claims
-        included."""
+        included.
+
+        Refused on a created space: InvalidArgument (``0x0040``) with a message
+        containing "not supported on an exact space"; see
+        :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`. To correct a
+        claim on a space, write a new memory or create a new statement."""
         return await self._unary(
             Opcode.STATEMENT_VOID_REQ,
             Opcode.STATEMENT_VOID_RESP,
@@ -564,7 +615,12 @@ class AsyncBrainClient:
         later write becomes an upgrade path. A writer may lower a tier and
         never raise one above its own ceiling, and the gate is ``RESOLVE``
         rather than ``ADMIN``: a key that mints keys is not the same authority
-        as one that may defeat a curated claim."""
+        as one that may defeat a curated claim.
+
+        Refused on a created space: InvalidArgument (``0x0040``) with a message
+        containing "not supported on an exact space"; see
+        :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`. To correct a
+        claim on a space, write a new memory or create a new statement."""
         return await self._unary(
             Opcode.STATEMENT_RETIER_REQ,
             Opcode.STATEMENT_RETIER_RESP,
@@ -594,7 +650,12 @@ class AsyncBrainClient:
         )
 
     async def create_relation(self, request: RelationCreateRequest) -> RelationCreateResponse:
-        """Create a relation between two entities (RELATION_CREATE)."""
+        """Create a relation between two entities (RELATION_CREATE).
+
+        ``evidence`` must name 1-8 memory ids active in the caller's space
+        (``EvidenceRef.inline`` of :func:`~brain_db_sdk.memory_id_bytes` ids).
+        A request carrying ``properties_blob`` is refused on a created space
+        with a message containing "not supported on an exact space"."""
         return await self._unary(
             Opcode.RELATION_CREATE_REQ,
             Opcode.RELATION_CREATE_RESP,
@@ -612,7 +673,11 @@ class AsyncBrainClient:
     async def supersede_relation(
         self, request: RelationSupersedeRequest
     ) -> RelationSupersedeResponse:
-        """Revise a relation, keeping both on one chain (RELATION_SUPERSEDE)."""
+        """Revise a relation, keeping both on one chain (RELATION_SUPERSEDE).
+
+        Refused on a created space: InvalidArgument (``0x0040``) with a message
+        containing "not supported on an exact space"; see
+        :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`."""
         return await self._unary(
             Opcode.RELATION_SUPERSEDE_REQ,
             Opcode.RELATION_SUPERSEDE_RESP,
@@ -623,7 +688,11 @@ class AsyncBrainClient:
     async def tombstone_relation(
         self, request: RelationTombstoneRequest
     ) -> RelationTombstoneResponse:
-        """Soft-retire a relation with a reason (RELATION_TOMBSTONE)."""
+        """Soft-retire a relation with a reason (RELATION_TOMBSTONE).
+
+        Refused on a created space: InvalidArgument (``0x0040``) with a message
+        containing "not supported on an exact space"; see
+        :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`."""
         return await self._unary(
             Opcode.RELATION_TOMBSTONE_REQ,
             Opcode.RELATION_TOMBSTONE_RESP,
@@ -685,9 +754,13 @@ class AsyncBrainClient:
         )
 
     async def create_space(self, request: SpaceCreateRequest) -> SpaceCreateResponse:
-        """Provision the caller's effective space explicitly (SPACE_CREATE).
-        Idempotent: a create for an existing space returns the existing row
-        with ``created=False``."""
+        """Create the caller's effective space (SPACE_CREATE), and its
+        namespace when that is new. Every read and write in a space requires
+        this first: a space that was never created is refused with
+        InvalidArgument (``0x0040``) "space not found"; see
+        :func:`~brain_db_sdk.errors.is_space_not_found`. Idempotent: a create
+        for an existing space returns the existing row with
+        ``created=False``."""
         return await self._unary(
             Opcode.SPACE_CREATE_REQ, Opcode.SPACE_CREATE_RESP, SpaceCreateResponse, request
         )
@@ -897,10 +970,10 @@ class AsyncBrainClient:
     ) -> LlmCredentialPutResponse:
         """Register (or replace) this namespace's own LLM provider key.
 
-        Brain's extraction and HyPE stages call an LLM, and under
+        Brain's extraction stage calls an LLM, and under
         bring-your-own-key that call bills to the key registered here. A
         deployment holds no provider credential of its own, so this is what
-        makes those stages able to run -- and until one is registered, ENCODE
+        makes that stage able to run -- and until one is registered, ENCODE
         is refused with ``LlmCredentialMissing``.
 
         The SDK raises ``InsecureTransport`` before sending unless the
@@ -1230,7 +1303,7 @@ class AsyncBrainClient:
 
         ``WaitMode.ACK`` returns on durability — milliseconds — and keeps the
         connection default (``None`` defers to it). ``WaitMode.DERIVED`` waits
-        out embedding, HyPE and graph extraction, so it gets
+        out embedding and graph extraction, so it gets
         ``derived_write_timeout``. Reading it off the request is what lets the
         two populations differ without a second parameter on every verb.
 

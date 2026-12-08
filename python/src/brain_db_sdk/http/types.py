@@ -34,9 +34,25 @@ class EncodeResult:
 
 @dataclass
 class MemoryHit:
+    """One recalled memory. :attr:`RecallResult.memories` keeps Brain's
+    order: :attr:`fused_score` descending leads it, but the reranker, a
+    diversity pass for list questions and off-topic graph-only hits can
+    reorder it, so :attr:`fused_score` is not monotonic down the list."""
+
     memory_id: str
     text: str
+    #: Cosine similarity between the query and this memory from the semantic
+    #: lane. ``0`` for a hit only the lexical or graph lane found. It never
+    #: decides the order.
     similarity_score: float
+    #: Reciprocal-rank fusion of every retriever lane that found the hit: the
+    #: primary ranking score, higher first. An unbounded sum, not a
+    #: probability. Always present.
+    fused_score: float
+    #: The cross-encoder reranker's raw score for this hit; ``None`` when the
+    #: reranker did not score it (it did not run, or the hit was outside its
+    #: window).
+    rerank_score: Optional[float]
     confidence: float
     salience: float
     kind: int
@@ -53,6 +69,8 @@ class MemoryHit:
             memory_id=d["memory_id"],
             text=d["text"],
             similarity_score=d["similarity_score"],
+            fused_score=d["fused_score"],
+            rerank_score=d["rerank_score"],
             confidence=d["confidence"],
             salience=d["salience"],
             kind=d["kind"],
@@ -1688,10 +1706,12 @@ class SubscriptionClosed:
 
 @dataclass
 class EntityType:
-    """One entity type: the id every other entity call takes, its
-    ``<namespace>:<Name>`` qname, and whether a schema document declared it
-    (``False`` when the extractor coined it from a write)."""
+    """One entity type: its id, its ``<namespace>:<Name>`` qname, and whether
+    a schema document declared it (``False`` when the extractor coined it from
+    a write)."""
 
+    #: The type's id: ``entity_type_id`` on :meth:`BrainHttpClient.create_entity`,
+    #: ``type_id`` on :meth:`BrainHttpClient.list_entities`.
     entity_type_id: int
     type_qname: str
     declared: bool

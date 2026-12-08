@@ -54,6 +54,8 @@ EXPECTED_CALLABLES = [
     "ActAsDenied",
     "LlmCredentialMissing",
     "LlmCredentialUnavailable",
+    "is_space_not_found",
+    "is_unsupported_on_exact_space",
     # Retry.
     "RetryPolicy",
     "with_retry",
@@ -61,6 +63,8 @@ EXPECTED_CALLABLES = [
     # Ids.
     "new_id",
     "derive_space_id",
+    "memory_id_bytes",
+    "memory_id_from_bytes",
     # HTTP tier.
     "BrainHttpClient",
     "BrainHttpError",

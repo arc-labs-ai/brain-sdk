@@ -13,6 +13,8 @@ use serde::Serialize;
 use crate::error::INSECURE_TRANSPORT_MESSAGE;
 use crate::url::is_loopback;
 
+use reqwest::header::{HeaderName, HeaderValue};
+
 use super::error::BrainHttpError;
 use super::retry::HttpRetryPolicy;
 use super::sse::Subscription;
@@ -152,6 +154,127 @@ fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
         .map(Duration::from_secs)
 }
 
+// --- request scope: `X-Brain-Space` and `X-Brain-Subject` -------------------
+
+/// The header naming the space a request addresses.
+const SPACE_HEADER: HeaderName = HeaderName::from_static("x-brain-space");
+
+/// The header naming the end user a request acts for.
+const SUBJECT_HEADER: HeaderName = HeaderName::from_static("x-brain-subject");
+
+/// The most characters a space slug may hold.
+const SPACE_SLUG_MAX_LEN: usize = 63;
+
+/// A space named by its UUID or by its slug.
+///
+/// A slug is lowercase ASCII `a-z0-9`, `-`, `.`, `_`, 1–63 characters,
+/// starting with a letter or digit. A value that parses as a UUID names the
+/// space by id.
+#[derive(Clone, Debug)]
+struct SpaceHeader(HeaderValue);
+
+impl SpaceHeader {
+    /// Accept `raw` as written: a space UUID or a slug.
+    ///
+    /// # Errors
+    ///
+    /// [`BrainHttpError`] with `status: 0` and `code: "config"` for anything
+    /// else.
+    fn parse(raw: &str) -> Result<Self, BrainHttpError> {
+        if uuid::Uuid::try_parse(raw).is_ok() || is_slug(raw) {
+            HeaderValue::from_str(raw)
+                .map(Self)
+                .map_err(|_| invalid_space())
+        } else {
+            Err(invalid_space())
+        }
+    }
+
+    /// The header value.
+    fn value(&self) -> &HeaderValue {
+        &self.0
+    }
+}
+
+/// The end user a request acts for: printable ASCII, non-empty, with no
+/// surrounding whitespace.
+#[derive(Clone)]
+struct SubjectHeader(HeaderValue);
+
+impl SubjectHeader {
+    /// Accept `raw` as written.
+    ///
+    /// # Errors
+    ///
+    /// [`BrainHttpError`] with `status: 0` and `code: "config"` for an empty
+    /// value, one with surrounding whitespace, or one holding a character
+    /// outside printable ASCII.
+    fn parse(raw: &str) -> Result<Self, BrainHttpError> {
+        let printable = raw.bytes().all(|b| (0x20..0x7f).contains(&b));
+        if raw.is_empty() || raw.trim() != raw || !printable {
+            return Err(invalid_subject());
+        }
+        HeaderValue::from_str(raw)
+            .map(Self)
+            .map_err(|_| invalid_subject())
+    }
+
+    /// The header value.
+    fn value(&self) -> &HeaderValue {
+        &self.0
+    }
+}
+
+/// The subject names an end user, so it is not printed.
+impl std::fmt::Debug for SubjectHeader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SubjectHeader(<redacted>)")
+    }
+}
+
+fn is_slug(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    let first_ok = bytes
+        .first()
+        .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+    let rest_ok = bytes
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'.' | b'_'));
+    first_ok && rest_ok && bytes.len() <= SPACE_SLUG_MAX_LEN
+}
+
+fn invalid_space() -> BrainHttpError {
+    BrainHttpError::config(
+        "space must be a space UUID or a slug: lowercase a-z, 0-9, '-', '.', '_', \
+         1-63 characters, starting with a letter or digit",
+    )
+}
+
+fn invalid_subject() -> BrainHttpError {
+    BrainHttpError::config(
+        "subject must be non-empty printable ASCII with no surrounding whitespace",
+    )
+}
+
+/// What a route addresses, which decides the scope headers it carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RouteLevel {
+    /// One space: the request carries `X-Brain-Space` when the client names
+    /// one.
+    Space,
+    /// The whole namespace (the provider credential): the request never
+    /// carries `X-Brain-Space`, which the gateway refuses there with
+    /// `400 scope.space_not_applicable`.
+    Namespace,
+}
+
+/// The connection a request goes out on and the level of its route.
+#[derive(Clone, Copy)]
+struct Route<'a> {
+    http: &'a reqwest::Client,
+    level: RouteLevel,
+}
+
 /// An async HTTP client for the Brain edge.
 #[derive(Clone)]
 pub struct BrainHttpClient {
@@ -160,6 +283,8 @@ pub struct BrainHttpClient {
     http: reqwest::Client,
     provider_http: Result<reqwest::Client, BrainHttpError>,
     retry: HttpRetryPolicy,
+    space: Option<SpaceHeader>,
+    subject: Option<SubjectHeader>,
     #[cfg(test)]
     request_log: Option<std::sync::Arc<std::sync::Mutex<Vec<reqwest::Request>>>>,
 }
@@ -177,6 +302,7 @@ impl std::fmt::Debug for BrainHttpClient {
             .field("base", &self.base)
             .field("api_key", &"[redacted]")
             .field("retry", &self.retry)
+            .field("space", &self.space)
             .finish_non_exhaustive()
     }
 }
@@ -219,6 +345,8 @@ impl BrainHttpClient {
             http: build_http(timeout),
             provider_http,
             retry: HttpRetryPolicy::default(),
+            space: None,
+            subject: None,
             #[cfg(test)]
             request_log: None,
         }
@@ -320,6 +448,59 @@ impl BrainHttpClient {
         self.http = build_http(timeout);
         self.provider_http = provider_key_http(&self.base, timeout);
         self
+    }
+
+    /// A client that names `space` in `X-Brain-Space` on every request.
+    ///
+    /// `space` is a space UUID or a slug (lowercase `a-z0-9`, `-`, `.`, `_`,
+    /// 1–63 characters, starting with a letter or digit). A namespace key
+    /// must name a space on every memory route and may address any space in
+    /// its namespace; a space key accepts only its own space. Call it per
+    /// request to address one space for that request only.
+    ///
+    /// # Errors
+    ///
+    /// [`BrainHttpError`] with `status: 0` and `code: "config"` for a value
+    /// that is neither a UUID nor a slug.
+    pub fn with_space(&self, space: &str) -> Result<Self, BrainHttpError> {
+        let space = SpaceHeader::parse(space)?;
+        Ok(Self {
+            space: Some(space),
+            ..self.clone()
+        })
+    }
+
+    /// A client that names `subject` in `X-Brain-Subject` on every request:
+    /// the end user the memory belongs to, so extraction attributes it to
+    /// one stable person.
+    ///
+    /// # Errors
+    ///
+    /// [`BrainHttpError`] with `status: 0` and `code: "config"` for an empty
+    /// value, one with surrounding whitespace, or one outside printable
+    /// ASCII.
+    pub fn with_subject(&self, subject: &str) -> Result<Self, BrainHttpError> {
+        let subject = SubjectHeader::parse(subject)?;
+        Ok(Self {
+            subject: Some(subject),
+            ..self.clone()
+        })
+    }
+
+    /// Attach the client's `X-Brain-Subject`, and its `X-Brain-Space` on a
+    /// space-level route, when set.
+    fn scoped(
+        &self,
+        mut rb: reqwest::RequestBuilder,
+        level: RouteLevel,
+    ) -> reqwest::RequestBuilder {
+        if let (RouteLevel::Space, Some(space)) = (level, &self.space) {
+            rb = rb.header(SPACE_HEADER, space.value().clone());
+        }
+        if let Some(subject) = &self.subject {
+            rb = rb.header(SUBJECT_HEADER, subject.value().clone());
+        }
+        rb
     }
 
     /// Override the retry policy applied to the 44 retried verbs; see
@@ -643,9 +824,8 @@ impl BrainHttpClient {
 
     // --- space lifecycle -----------------------------------------------------
     //
-    // All three act on the caller's effective space: Brain resolves it from
-    // the credential and never takes it from the request, so none of them
-    // names one.
+    // All three act on the request's space: the one `X-Brain-Space` names
+    // (see `with_space`), or a space key's own space when it names none.
 
     /// Provision the caller's space. Idempotent — read `created` to tell
     /// whether this call made it.
@@ -983,11 +1163,11 @@ impl BrainHttpClient {
 
     /// The entity types this caller can use, with their ids.
     ///
-    /// Every other entity call takes `entity_type_id`, a number the registry
-    /// assigns, and nothing else reports it: a schema document names its
-    /// types without ids, and a type the extractor coined is in no document
-    /// at all. Read this to turn a `type_qname` seen on a recalled memory
-    /// into the id `create_entity` and `list_entities` require.
+    /// The id is a number the registry assigns, and nothing else reports it:
+    /// a schema document names its types without ids, and a type the
+    /// extractor coined is in no document at all. Read this to turn a
+    /// `type_qname` seen on a recalled memory into the id `create_entity`
+    /// takes as `entity_type_id` and `list_entities` takes as `type_id`.
     pub async fn list_entity_types(&self) -> Result<ListEntityTypesResult, BrainHttpError> {
         self.send::<(), _>(reqwest::Method::GET, "/v1/entity-types", None, true)
             .await
@@ -1085,6 +1265,9 @@ impl BrainHttpClient {
     }
 
     // --- BYOK provider credentials -------------------------------------------
+    //
+    // The provider credential belongs to the namespace: these calls never send
+    // `X-Brain-Space`, even from a client scoped with `with_space`.
 
     /// Register (or replace) this tenant's provider key.
     ///
@@ -1096,11 +1279,10 @@ impl BrainHttpClient {
         &self,
         input: &PutLlmCredentialInput,
     ) -> Result<LlmCredential, BrainHttpError> {
-        self.send_using(
+        self.send_namespace_level(
             self.provider_http.as_ref().map_err(Clone::clone)?,
             reqwest::Method::PUT,
             "/v1/llm-credential",
-            None::<&()>,
             Some(input),
             false,
         )
@@ -1112,15 +1294,27 @@ impl BrainHttpClient {
     /// key material and must be treated as sensitive rather than as an opaque
     /// identifier.
     pub async fn get_llm_credential(&self) -> Result<LlmCredential, BrainHttpError> {
-        self.send::<(), _>(reqwest::Method::GET, "/v1/llm-credential", None, true)
-            .await
+        self.send_namespace_level::<(), _>(
+            &self.http,
+            reqwest::Method::GET,
+            "/v1/llm-credential",
+            None,
+            true,
+        )
+        .await
     }
 
     /// Remove this tenant's provider key. `deleted: false` means there was
     /// nothing there — which matters during an incident response.
     pub async fn delete_llm_credential(&self) -> Result<LlmCredentialDeleted, BrainHttpError> {
-        self.send::<(), _>(reqwest::Method::DELETE, "/v1/llm-credential", None, true)
-            .await
+        self.send_namespace_level::<(), _>(
+            &self.http,
+            reqwest::Method::DELETE,
+            "/v1/llm-credential",
+            None,
+            true,
+        )
+        .await
     }
 
     /// Check a key WITHOUT storing it. Nothing is written and nothing
@@ -1132,11 +1326,10 @@ impl BrainHttpClient {
         &self,
         input: &TestLlmCredentialInput,
     ) -> Result<LlmCredentialCheck, BrainHttpError> {
-        self.send_using(
+        self.send_namespace_level(
             self.provider_http.as_ref().map_err(Clone::clone)?,
             reqwest::Method::POST,
             "/v1/llm-credential/test",
-            None::<&()>,
             Some(input),
             true,
         )
@@ -1147,7 +1340,8 @@ impl BrainHttpClient {
     /// be revoked or run out of credit later, where the first sign is
     /// otherwise an opaque upstream 401 on a write.
     pub async fn verify_llm_credential(&self) -> Result<LlmCredentialCheck, BrainHttpError> {
-        self.send::<(), _>(
+        self.send_namespace_level::<(), _>(
+            &self.http,
             reqwest::Method::POST,
             "/v1/llm-credential/verify",
             None,
@@ -1201,9 +1395,10 @@ impl BrainHttpClient {
     {
         let url = format!("{}{}", self.base, path);
         let resp = self
-            .http
-            .request(method, &url)
-            .bearer_auth(&self.api_key)
+            .scoped(
+                self.http.request(method, &url).bearer_auth(&self.api_key),
+                RouteLevel::Space,
+            )
             .query(query)
             // The per-request timeout would otherwise cut a healthy feed off
             // after 30s. A subscription is long-lived by definition; its
@@ -1256,13 +1451,51 @@ impl BrainHttpClient {
         Q: Serialize + ?Sized,
         R: DeserializeOwned,
     {
-        self.send_using(&self.http, method, path, query, body, idempotent)
-            .await
+        self.send_using(
+            Route {
+                http: &self.http,
+                level: RouteLevel::Space,
+            },
+            method,
+            path,
+            query,
+            body,
+            idempotent,
+        )
+        .await
+    }
+
+    /// [`Self::send`] for a namespace-level route: the request carries no
+    /// `X-Brain-Space`, whatever space the client names.
+    async fn send_namespace_level<B, R>(
+        &self,
+        http: &reqwest::Client,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&B>,
+        idempotent: bool,
+    ) -> Result<R, BrainHttpError>
+    where
+        B: Serialize + ?Sized,
+        R: DeserializeOwned,
+    {
+        self.send_using::<B, (), R>(
+            Route {
+                http,
+                level: RouteLevel::Namespace,
+            },
+            method,
+            path,
+            None,
+            body,
+            idempotent,
+        )
+        .await
     }
 
     async fn send_using<B, Q, R>(
         &self,
-        http: &reqwest::Client,
+        route: Route<'_>,
         method: reqwest::Method,
         path: &str,
         query: Option<&Q>,
@@ -1277,7 +1510,7 @@ impl BrainHttpClient {
         let mut attempt = 1u32;
         loop {
             match self
-                .send_once::<B, Q, R>(http, method.clone(), path, query, body)
+                .send_once::<B, Q, R>(route, method.clone(), path, query, body)
                 .await
             {
                 Ok(value) => return Ok(value),
@@ -1297,7 +1530,7 @@ impl BrainHttpClient {
     /// server `Retry-After` hint for the retry scheduler.
     async fn send_once<B, Q, R>(
         &self,
-        http: &reqwest::Client,
+        route: Route<'_>,
         method: reqwest::Method,
         path: &str,
         query: Option<&Q>,
@@ -1309,7 +1542,10 @@ impl BrainHttpClient {
         R: DeserializeOwned,
     {
         let url = format!("{}{}", self.base, path);
-        let mut rb = http.request(method, &url).bearer_auth(&self.api_key);
+        let mut rb = self.scoped(
+            route.http.request(method, &url).bearer_auth(&self.api_key),
+            route.level,
+        );
         if let Some(q) = query {
             rb = rb.query(q);
         }
@@ -1368,3 +1604,7 @@ mod credential_redaction_tests {
 #[cfg(test)]
 #[path = "../../tests/provider_key_http/cases.rs"]
 mod provider_key_transport_tests;
+
+#[cfg(test)]
+#[path = "../../tests/http_request_scope/cases.rs"]
+mod http_request_scope_tests;

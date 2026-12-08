@@ -14,11 +14,17 @@ Python 3.10+. One runtime dependency, `cbor2>=5.9` (a security floor, not a feat
 
 ```python
 from brain_db_sdk import (
-    Auth, BrainClient, EncodeBuilder, RecallBuilder, ForgetBuilder, RetryPolicy, with_retry,
+    Auth, BrainClient, EncodeBuilder, RecallBuilder, ForgetBuilder, RetryPolicy, new_id,
+    with_retry,
 )
+from brain_db_sdk.wire.types import SpaceCreateRequest
 
 # Auth is mandatory — there is no anonymous mode.
 with BrainClient.connect("127.0.0.1", 9090, Auth.token(b"brain_...")) as client:
+    # Brain serves no read or write in a space before it is created.
+    # Idempotent: creating an existing space returns it with created=False.
+    client.create_space(SpaceCreateRequest(request_id=new_id()))
+
     stored = client.encode(EncodeBuilder("the user prefers dark mode").build())
 
     answer = client.recall(RecallBuilder("ui preferences").limit(5).build())
@@ -75,10 +81,12 @@ host, port, config = url.to_parts()
 # Pass host, port and config to BrainClient.connect_with(...).
 ```
 
-A space never appears in a URL. A space is created by being written to, so a
-typo in a connection string would silently open an empty tenant instead of
-failing. Spaces are named per request. The URL path can assert only the
-namespace; it cannot grant access or select a space.
+A space never appears in a URL. A space is created only by `create_space`
+(SPACE_CREATE, which also creates the namespace when it is new), and every read
+and write in a space that was never created is refused with `InvalidArgument`
+(`0x0040`) "space not found" — test for it with `is_space_not_found`. Spaces
+are named per request. The URL path can assert only the namespace; it cannot
+grant access or select a space.
 
 The programmatic constructors are the right choice for tests and embedded use.
 Use `BrainClient.connect` or `connect_with` when the application already has
@@ -92,7 +100,7 @@ its host, port, and `Auth`/`ClientConfig`; use `BrainUrl` for configuration.
 |---|---|
 | **Memories** | `encode` · `recall` · `forget` · `link` / `unlink` · `encode_vector_direct` |
 | **Ask** | `plan` · `reason` · `query_explain` / `query_trace` |
-| **Typed graph** | `create_entity` · `create_statement` · `create_relation` · plus the read, supersede, retract and tombstone verbs for each |
+| **Typed graph** | `create_entity` · `create_statement` · `create_relation` · plus the read, supersede, retract and tombstone verbs for each (see [On a created space](#on-a-created-space)) |
 | **Claim currency** | `resolve_statement_conflict` · `void_statement` · `retier_statement` |
 | **Provider keys** | `put_llm_credential` / `get_llm_credential` / `delete_llm_credential` / `verify_llm_credential` · `put_embed_credential` / `get_embed_credential` / `delete_embed_credential` |
 | **Schema** | `upload_schema` · `validate_schema` · `replace_schema` · `drop_schema` · `materialize_procedural` |
@@ -101,7 +109,36 @@ its host, port, and `Auth`/`ClientConfig`; use `BrainUrl` for configuration.
 | **Inspect** | `memory_list` · `memory_inspect` · `graph_fetch` · `capabilities` · `extractor_list` · `entity_type_list` · `ping` |
 | **Spaces & sessions** | `create_space` / `list_spaces` / `delete_space` · `create_session` / `list_sessions` / `delete_session` |
 
-A **space** is the per-request isolation unit and a **session** groups a conversation; a trusted principal targets either with `act_as`.
+A **space** is the per-request isolation unit and a **session** groups a conversation; a trusted principal targets either with `act_as`. A space must be created with `create_space` before anything is read from or written to it; memory list and the statement, entity, graph and relation reads answer from the caller's space only.
+
+### On a created space
+
+A space's graph is written by extraction, `create_entity`, `create_relation` and `create_statement`. The edit verbs are refused with `InvalidArgument` (`0x0040`) and a message containing "not supported on an exact space" — `is_unsupported_on_exact_space(err)` recognises it, and so does `brain_db_sdk.http.is_unsupported_on_exact_space` on the HTTP tier:
+
+| Refused | Served |
+|---|---|
+| `update_entity` · `rename_entity` · `merge_entities` · `unmerge_entity` · `tombstone_entity` | `create_entity` — a same-name create returns the existing `entity_id`, never a conflict |
+| `supersede_relation` · `tombstone_relation` · `create_relation` with `properties_blob` | `create_relation` — `evidence` must name 1-8 memory ids active in the caller's space (`EvidenceRef.inline([memory_id_bytes(m) for m in ids])`) |
+| `supersede_statement` · `tombstone_statement` · `retract_statement` · `void_statement` · `resolve_statement_conflict` · `retier_statement` | `create_statement` — its `evidence` names 1-8 active memory ids |
+
+To correct a claim on a space, write a new memory or create a new statement; there is no in-place edit, retraction or tombstone.
+
+`memory_id_bytes(memory_id)` turns the integer `memory_id` that `encode`, `memory_list` and `recall` report into the 16 big-endian bytes relation and statement evidence carries; `memory_id_from_bytes` is its inverse. Both refuse anything that is not a u128 or exactly 16 bytes:
+
+```python
+from brain_db_sdk import memory_id_bytes, new_id
+from brain_db_sdk.wire.types import EvidenceRef, RelationCreateRequest
+
+note = client.encode(EncodeBuilder("Ada and Babbage built the engine together").build())
+client.create_relation(RelationCreateRequest(
+    relation_type="org:collaborated_with", from_entity=ada, to_entity=babbage,
+    properties_blob=[], evidence=EvidenceRef.inline([memory_id_bytes(note.memory_id)]),
+    extractor_id=0, confidence=0.9, valid_from_unix_nanos=0,
+    valid_to_unix_nanos=(1 << 64) - 1, session_id=0, request_id=new_id(),
+))
+```
+
+A space write runs no HyPE: its `pending_stages` names only the extractor. `StageKind.HYPE` and the `hype_questions` fields still decode.
 
 Entities, statements and relations share the **Typed graph** row because they share one key and one mental model — write them, read them, end them. **Claim currency** sits outside that row because it needs a capability the writing key does not have. **Provider keys** sits outside it because it is namespace-wide configuration that gates the write path rather than anything you reach along it: get these wrong and every `encode` is refused.
 
@@ -109,13 +146,13 @@ Entities, statements and relations share the **Typed graph** row because they sh
 
 The three verbs that decide which claim a cell reads as **current**. `resolve_statement_conflict` closes a contest by naming the survivor, and every other contesting claim is superseded by it; `void_statement` records that an interval was *never* valid — excluded from every world-time read, not ended — and hands back every `valid_to` the voided claim imposed on the rows it displaced; `retier_statement` changes a claim's provenance tier (`0` Reported, `1` Observed, `2` Asserted, `3` Curated), which is otherwise immutable after write.
 
-They are separated from the typed graph because they need a different key. Each requires the `RESOLVE` capability, **and** a trust tier at least the highest present in the contest — defeating a Curated claim needs Curated, whichever side of the contest it sits on. `RESOLVE` is in no permission bundle, so an `ENCODE` key reaches none of them. `retier_statement` carries a second bound on top: a writer may lower a tier and may never raise one above its own ceiling.
+All three are refused on a created space (see [On a created space](#on-a-created-space)). They are separated from the typed graph because they need a different key. Each requires the `RESOLVE` capability, **and** a trust tier at least the highest present in the contest — defeating a Curated claim needs Curated, whichever side of the contest it sits on. `RESOLVE` is in no permission bundle, so an `ENCODE` key reaches none of them. `retier_statement` carries a second bound on top: a writer may lower a tier and may never raise one above its own ceiling.
 
 `client.connection.permissions.can_resolve` tells you the connection holds the capability. It cannot tell you a *particular* contest will be allowed, because the tier comparison is per-cell and the connection flag cannot express it. Treat a refusal as routine rather than as a misconfiguration. An unknown statement id reads as not found rather than forbidden — a space boundary should not confirm that a row exists elsewhere.
 
 ### Provider keys
 
-Under bring-your-own-key a deployment holds no provider credential of its own, and there are **two keys, not one**. Extraction and HyPE bill to the LLM credential; every write Brain accepts and every semantic read it serves costs an embedding call, which bills to the embedding credential. Having registered one does not cover the other.
+Under bring-your-own-key a deployment holds no provider credential of its own, and there are **two keys, not one**. Extraction bills to the LLM credential; every write Brain accepts and every semantic read it serves costs an embedding call, which bills to the embedding credential. Having registered one does not cover the other.
 
 ```python
 import os
@@ -202,9 +239,24 @@ It covers the typed-graph verbs, an SSE `subscribe()` feed, its own `HttpRetryPo
 
 Three things the HTTP tier does not reach, and the choice of tier is where you meet them:
 
-- **No claim-currency verbs.** `resolve_statement_conflict`, `void_statement` and `retier_statement` are wire-only. `retract_statement` is available over HTTP; closing a contest is not.
+- **No claim-currency verbs.** `resolve_statement_conflict`, `void_statement` and `retier_statement` are wire-only. `retract_statement` is available over HTTP (and, like the wire verb, refused on a created space); closing a contest is not.
 - **No embedding credential.** There is no `put_embed_credential` here, so a tenant whose embedding key is unset cannot set it over HTTP.
 - **A narrower LLM credential.** `put_llm_credential(provider, model, api_key)` takes no `base_url` and no `kind`: the edge picks the endpoint. A tenant pointing at their own Azure deployment or VPC proxy needs the wire tier.
+
+#### Spaces and subjects
+
+A key has one scope. A **space key** is bound to one space: it may name nothing or its own space, and naming another is `403 scope.space_forbidden`. A **namespace key** addresses any space in its namespace and must name one on every memory request (`400 scope.space_required` otherwise). With the `space:create` capability, naming an unknown slug creates that space on first use; without it the answer is `404 space.not_found`, and past the plan's space limit `403 space.limit_reached`.
+
+```python
+from brain_db_sdk.http import BrainHttpClient
+
+# Client-wide: every request names this space and acts for this user.
+brain = BrainHttpClient(api_key, space="work-notes", subject="user-42")
+# Per request: a scoped copy; `brain` is unchanged.
+hits = brain.with_space("journal").recall("q")
+```
+
+`space=` / `with_space` send `X-Brain-Space`: a space UUID or a slug (lowercase `a-z0-9`, `-`, `.`, `_`, 1–63 characters, starting with a letter or digit); anything else raises `BrainHttpError` with `status` 0 and `code` `"config"` before sending. `subject=` / `with_subject` send `X-Brain-Subject`, one stable id per end user, so extraction attributes memories to one person. The provider-credential calls belong to the namespace and never send `X-Brain-Space`, even from a scoped client. Each refusal has a predicate in `brain_db_sdk.http`: `is_space_required`, `is_space_invalid`, `is_space_forbidden`, `is_space_not_found`, `is_space_limit_reached` and `is_space_not_applicable` (`400 scope.space_not_applicable`: a space header on a namespace-level route).
 
 The sync and async tiers are at full parity with each other — same verbs, same signatures, enforced by `tests/aio_parity`. The HTTP tier is deliberately a subset, not a third copy.
 
@@ -225,6 +277,7 @@ src/brain_db_sdk/
                + Subscription
   client.py    high-level BrainClient: connect, handshake, the whole verb surface
   verbs.py     ergonomic EncodeBuilder / RecallBuilder / ForgetBuilder
+  memory_id.py memory_id_bytes / memory_id_from_bytes: ids in evidence form
   retry.py     RetryPolicy + with_retry (exponential backoff, server retry_after)
   pool.py      Pool: fixed-size round-robin connections, get_healthy()
   url.py       BrainUrl: the brain:// and brain+https:// configuration form

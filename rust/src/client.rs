@@ -79,9 +79,9 @@ const DEFAULT_CLIENT_ID: &str = "brain-db-sdk-rust";
 /// other verb runs under.
 ///
 /// A write has two halves. The synchronous half is durable the instant it
-/// acks. The asynchronous half — embedding, HyPE question generation,
-/// knowledge-graph extraction — runs afterwards and makes LLM provider round
-/// trips, and a derived write is the caller blocking on *that*. Measured
+/// acks. The asynchronous half — knowledge-graph extraction, the one stage
+/// a space write leaves pending (HyPE is not run for it) — runs afterwards
+/// and makes LLM provider round trips, and a derived write is the caller blocking on *that*. Measured
 /// against a live server: three derived encodes in isolation took 26.9s end to
 /// end (~9s each); under concurrent load a single write's visibility latency
 /// ranged 1.9s to 22.5s; and a ten-way concurrent burst put three of the ten
@@ -657,7 +657,7 @@ impl BrainClient {
     ///
     /// [`WaitMode::Ack`] returns on durability — milliseconds — and keeps the
     /// connection default (`None` defers to it). [`WaitMode::Derived`] waits
-    /// out embedding, HyPE and graph extraction, so it gets
+    /// out graph extraction, so it gets
     /// `derived_write_timeout`. Reading it off the request is what lets the two
     /// populations differ without a second argument on every verb.
     fn encode_timeout(&self, request: &EncodeRequest) -> Option<Duration> {
@@ -793,6 +793,9 @@ impl BrainClient {
     }
 
     /// Create a typed entity (ENTITY_CREATE).
+    ///
+    /// Idempotent by name: creating an entity whose name already exists in
+    /// the space returns the existing entity's id rather than a conflict.
     pub async fn create_entity(
         &self,
         request: &EntityCreateRequest,
@@ -807,6 +810,9 @@ impl BrainClient {
     }
 
     /// Replace an entity's name, aliases, and attributes (ENTITY_UPDATE).
+    ///
+    /// Refused on an exact space with `InvalidArgument` (`0x0040`); see
+    /// [`BrainError::is_unsupported_on_exact_space`].
     pub async fn update_entity(
         &self,
         request: &EntityUpdateRequest,
@@ -822,6 +828,9 @@ impl BrainClient {
 
     /// Rename an entity, optionally keeping the old name as an alias
     /// (ENTITY_RENAME).
+    ///
+    /// Refused on an exact space with `InvalidArgument` (`0x0040`); see
+    /// [`BrainError::is_unsupported_on_exact_space`].
     pub async fn rename_entity(
         &self,
         request: &EntityRenameRequest,
@@ -837,6 +846,9 @@ impl BrainClient {
 
     /// Merge two entities that are the same real-world thing (ENTITY_MERGE).
     /// Reversible within the returned grace window via [`Self::unmerge_entity`].
+    ///
+    /// Refused on an exact space with `InvalidArgument` (`0x0040`); see
+    /// [`BrainError::is_unsupported_on_exact_space`].
     pub async fn merge_entities(
         &self,
         request: &EntityMergeRequest,
@@ -851,6 +863,9 @@ impl BrainClient {
     }
 
     /// Undo a merge within its grace window (ENTITY_UNMERGE).
+    ///
+    /// Refused on an exact space with `InvalidArgument` (`0x0040`); see
+    /// [`BrainError::is_unsupported_on_exact_space`].
     pub async fn unmerge_entity(
         &self,
         request: &EntityUnmergeRequest,
@@ -866,6 +881,9 @@ impl BrainClient {
 
     /// Retire an entity with an audit reason (ENTITY_TOMBSTONE). Soft: the row
     /// survives but drops out of resolution and traversal.
+    ///
+    /// Refused on an exact space with `InvalidArgument` (`0x0040`); see
+    /// [`BrainError::is_unsupported_on_exact_space`].
     pub async fn tombstone_entity(
         &self,
         request: &EntityTombstoneRequest,
@@ -895,6 +913,12 @@ impl BrainClient {
     }
 
     /// Create a relation between two entities (RELATION_CREATE).
+    ///
+    /// `evidence` must name 1 to 8 active memories in the caller's space;
+    /// [`memory_id_bytes`] converts a memory id to its evidence bytes. A
+    /// request carrying a non-empty `properties_blob` is refused on an exact
+    /// space with `InvalidArgument` (`0x0040`); see
+    /// [`BrainError::is_unsupported_on_exact_space`].
     pub async fn create_relation(
         &self,
         request: &RelationCreateRequest,
@@ -937,6 +961,9 @@ impl BrainClient {
     }
 
     /// Revise a relation, keeping both on one chain (RELATION_SUPERSEDE).
+    ///
+    /// Refused on an exact space with `InvalidArgument` (`0x0040`); see
+    /// [`BrainError::is_unsupported_on_exact_space`].
     pub async fn supersede_relation(
         &self,
         request: &RelationSupersedeRequest,
@@ -951,6 +978,9 @@ impl BrainClient {
     }
 
     /// Soft-retire a relation with a reason (RELATION_TOMBSTONE).
+    ///
+    /// Refused on an exact space with `InvalidArgument` (`0x0040`); see
+    /// [`BrainError::is_unsupported_on_exact_space`].
     pub async fn tombstone_relation(
         &self,
         request: &RelationTombstoneRequest,
@@ -1119,8 +1149,9 @@ impl BrainClient {
 
     /// Inspect one memory's durable write-artifact bundle (MEMORY_INSPECT):
     /// its text plus the per-stage record of what the write built — the
-    /// embedding vector, the stored record, the analyzed keyword terms, the
-    /// write-time HyPE questions, and the extracted knowledge graph. Returns
+    /// embedding vector, the stored record, the analyzed keyword terms and
+    /// the extracted knowledge graph (HyPE questions stay empty: HyPE is not
+    /// run for a space write). Returns
     /// `found = false` (with an empty `artifact`) for an id that doesn't exist
     /// under the caller's scope.
     pub async fn memory_inspect(
@@ -1240,10 +1271,10 @@ impl BrainClient {
 
     /// Register (or replace) this namespace's own LLM provider key.
     ///
-    /// Brain's extraction and HyPE stages call an LLM, and under
-    /// bring-your-own-key that call bills to the key registered here. A
-    /// deployment holds no provider credential of its own, so this is what
-    /// makes those stages able to run for a namespace — and until one is
+    /// Brain's extraction stage calls an LLM, and under bring-your-own-key
+    /// that call bills to the key registered here. A deployment holds no
+    /// provider credential of its own, so this is what makes extraction able
+    /// to run for a namespace — and until one is
     /// registered, ENCODE is refused with `LlmCredentialMissing`.
     ///
     /// The SDK refuses this request before sending unless the connection uses
@@ -1588,6 +1619,9 @@ impl BrainClient {
 
     /// Replace a statement with a revised one (STATEMENT_SUPERSEDE), keeping
     /// both on the same chain so history is preserved.
+    ///
+    /// Refused on an exact space with `InvalidArgument` (`0x0040`); see
+    /// [`BrainError::is_unsupported_on_exact_space`].
     pub async fn supersede_statement(
         &self,
         request: &StatementSupersedeRequest,
@@ -1603,6 +1637,9 @@ impl BrainClient {
 
     /// Retire a statement with a coded reason (STATEMENT_TOMBSTONE). Soft and
     /// recoverable.
+    ///
+    /// Refused on an exact space with `InvalidArgument` (`0x0040`); see
+    /// [`BrainError::is_unsupported_on_exact_space`].
     pub async fn tombstone_statement(
         &self,
         request: &StatementTombstoneRequest,
@@ -1618,6 +1655,10 @@ impl BrainClient {
 
     /// Assert a statement was wrong (STATEMENT_RETRACT). Unlike a tombstone,
     /// retraction schedules a hard-zero so a genuine mistake gets scrubbed.
+    ///
+    /// Refused on an exact space with `InvalidArgument` (`0x0040`); see
+    /// [`BrainError::is_unsupported_on_exact_space`]. Correct a claim on a
+    /// space by writing a new memory or creating a new statement.
     pub async fn retract_statement(
         &self,
         request: &StatementRetractRequest,
@@ -1640,6 +1681,10 @@ impl BrainClient {
     /// **and** a trust tier at least the highest present in the contest, so a
     /// connection whose `can_resolve` is set can still be refused a
     /// particular contest.
+    ///
+    /// Refused on an exact space with `InvalidArgument` (`0x0040`); see
+    /// [`BrainError::is_unsupported_on_exact_space`]. Correct a claim on a
+    /// space by writing a new memory or creating a new statement.
     pub async fn resolve_statement_conflict(
         &self,
         request: &StatementResolveConflictRequest,
@@ -1659,6 +1704,10 @@ impl BrainClient {
     /// the interval is excluded from every world-time read rather than dated,
     /// and every `valid_to` the voided claim imposed on the claims it beat is
     /// given back. Same gate as [`Self::resolve_statement_conflict`].
+    ///
+    /// Refused on an exact space with `InvalidArgument` (`0x0040`); see
+    /// [`BrainError::is_unsupported_on_exact_space`]. Correct a claim on a
+    /// space by writing a new memory or creating a new statement.
     pub async fn void_statement(
         &self,
         request: &StatementVoidRequest,
@@ -1678,6 +1727,10 @@ impl BrainClient {
     /// — otherwise rewriting a claim would become an upgrade path. Two
     /// bounds: the currency-moving gate, and a target tier no higher than the
     /// acting identity's own.
+    ///
+    /// Refused on an exact space with `InvalidArgument` (`0x0040`); see
+    /// [`BrainError::is_unsupported_on_exact_space`]. Correct a claim on a
+    /// space by writing a new memory or creating a new statement.
     pub async fn retier_statement(
         &self,
         request: &StatementRetierRequest,
@@ -1845,9 +1898,13 @@ impl BrainClient {
         .await
     }
 
-    /// Provision the caller's effective space explicitly (SPACE_CREATE).
-    /// Idempotent: a create for an existing space returns the existing row
-    /// with `created = false`.
+    /// Provision the caller's effective space (SPACE_CREATE), creating its
+    /// namespace when that is new. Idempotent: a create for an existing space
+    /// returns the existing row with `created = false`.
+    ///
+    /// Required before any read or write in the space: until then every one
+    /// is refused with `InvalidArgument` (`0x0040`); see
+    /// [`BrainError::is_space_not_found`].
     pub async fn create_space(&self, request: &SpaceCreateRequest) -> Result<SpaceCreateResponse> {
         self.unary(
             Opcode::SpaceCreateReq,
@@ -2039,6 +2096,51 @@ const BRAIN_ROOT_NAMESPACE_UUID: uuid::Uuid = uuid::Uuid::from_bytes([
 pub fn derive_space_id(namespace: &str, space: &str) -> [u8; 16] {
     let ns = uuid::Uuid::new_v5(&BRAIN_ROOT_NAMESPACE_UUID, namespace.as_bytes());
     *uuid::Uuid::new_v5(&ns, space.as_bytes()).as_bytes()
+}
+
+/// The 16 bytes RELATION_CREATE and STATEMENT_CREATE take as an evidence
+/// memory id: the memory id from an ENCODE or MEMORY_LIST result, big-endian.
+#[must_use]
+pub fn memory_id_bytes(id: crate::wire::types::WireMemoryId) -> [u8; 16] {
+    id.to_be_bytes()
+}
+
+/// The memory id 16 big-endian evidence bytes name, or `None` when `bytes`
+/// is not exactly 16 bytes long. Inverse of [`memory_id_bytes`].
+#[must_use]
+pub fn memory_id_from_bytes(bytes: &[u8]) -> Option<crate::wire::types::WireMemoryId> {
+    <[u8; 16]>::try_from(bytes).ok().map(u128::from_be_bytes)
+}
+
+#[cfg(test)]
+mod memory_id_tests {
+    use super::{memory_id_bytes, memory_id_from_bytes};
+
+    #[test]
+    fn memory_id_bytes_round_trip() {
+        for id in [0, 1, 42, u128::from(u64::MAX) + 7, u128::MAX] {
+            assert_eq!(memory_id_from_bytes(&memory_id_bytes(id)), Some(id));
+        }
+    }
+
+    #[test]
+    fn memory_id_bytes_are_big_endian() {
+        let id = 0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10_u128;
+        assert_eq!(
+            memory_id_bytes(id),
+            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        );
+        let mut one = [0u8; 16];
+        one[15] = 1;
+        assert_eq!(memory_id_bytes(1), one);
+    }
+
+    #[test]
+    fn memory_id_from_bytes_refuses_a_wrong_length() {
+        assert_eq!(memory_id_from_bytes(&[]), None);
+        assert_eq!(memory_id_from_bytes(&[0; 15]), None);
+        assert_eq!(memory_id_from_bytes(&[0; 17]), None);
+    }
 }
 
 #[cfg(test)]

@@ -34,10 +34,11 @@ maintained here by hand.
 - **`sslmode=disable` is legal only for a loopback host** (`localhost`,
   `127.0.0.0/8`, `::1`). This is what makes verified TLS the default by
   construction rather than by convention.
-- **A space never appears in a URL.** A space is created by being written to,
-  so a typo in a connection string would silently open an empty tenant instead
-  of failing. Spaces are named per request. `/ns/space` and `?space=` are both
-  hard refusals that say so.
+- **A space never appears in a URL.** A space is created only by SPACE_CREATE,
+  and a read or write in a space that was never created is refused with
+  "space not found", so a space in a connection string would be a second,
+  unchecked way to name one. Spaces are named per request. `/ns/space` and
+  `?space=` are both hard refusals that say so.
 - **Unknown and duplicated parameters are refused**, never ignored.
 - The credential is never percent-decoded: base64url is a subset of userinfo,
   so a `%` in a credential means someone mangled it.

@@ -130,8 +130,8 @@ class LlmCredentialMissing(ServerError):
 
     **Terminal.** Retrying cannot create a key; the fix is to register one.
     Brain refuses the write rather than storing a memory it cannot ground:
-    HyPE and extraction are mandatory, so an admitted write would land as text
-    with no questions, entities or statements and recall would quietly degrade.
+    extraction is mandatory, so an admitted write would land as text with no
+    entities or statements and recall would quietly degrade.
 
     Carries category ``Conflict``, so :func:`is_retryable` returns ``False``.
     """
@@ -197,11 +197,12 @@ def invalid_field(exc: BaseException) -> str | None:
       ``"budget.max_branches_explored"`` -- with ``expected`` and ``actual``
       ``None``.
 
-    Every other refusal carries no ``details`` at all, so this returns
+    Any other ``InvalidArgument`` refusal names no field, so this returns
     ``None`` and ``exc.message`` is the only description of what was wrong. A
     wrong vector dimension, a non-finite vector element, a vector outside the
-    unit-norm tolerance and a ``model_fingerprint`` mismatch all arrive that
-    way.
+    unit-norm tolerance and a ``model_fingerprint`` mismatch arrive that way,
+    and so do the two space refusals :func:`is_space_not_found` and
+    :func:`is_unsupported_on_exact_space` recognise from the message.
 
     Treat the set of field names as open: match the ones you handle and fall
     back to ``exc.message`` for the rest.
@@ -212,6 +213,49 @@ def invalid_field(exc: BaseException) -> str | None:
         return None
     details = exc.response.details
     return None if details is None else details.field
+
+
+SPACE_NOT_FOUND_PREFIX = "space not found"
+UNSUPPORTED_ON_EXACT_SPACE = "not supported on an exact space"
+
+
+def is_space_not_found(exc: BaseException) -> bool:
+    """Whether the server refused a read or write because the caller's space
+    was never created (``InvalidArgument`` ``0x0040``, message starting
+    ``"space not found"``).
+
+    **Terminal until the caller acts.** Brain serves no read or write in a
+    space before ``SPACE_CREATE`` creates it; call
+    :meth:`~brain_db_sdk.BrainClient.create_space` and retry. A retry without
+    it fails the same way, so :func:`is_retryable` returns ``False``.
+    """
+    return (
+        isinstance(exc, ServerError)
+        and exc.code == ErrorCode.INVALID_ARGUMENT
+        and exc.message.startswith(SPACE_NOT_FOUND_PREFIX)
+    )
+
+
+def is_unsupported_on_exact_space(exc: BaseException) -> bool:
+    """Whether the server refused a verb that a created space does not serve
+    (``InvalidArgument`` ``0x0040``, message containing ``"not supported on an
+    exact space"``).
+
+    A space's graph and claims are written by extraction, ENTITY_CREATE,
+    RELATION_CREATE (without properties) and STATEMENT_CREATE; ENTITY_UPDATE,
+    ENTITY_RENAME, ENTITY_MERGE, ENTITY_UNMERGE, ENTITY_TOMBSTONE,
+    RELATION_SUPERSEDE, RELATION_TOMBSTONE, STATEMENT_SUPERSEDE,
+    STATEMENT_TOMBSTONE, STATEMENT_RETRACT, STATEMENT_VOID,
+    STATEMENT_RESOLVE_CONFLICT, STATEMENT_RETIER and a RELATION_CREATE carrying
+    properties are refused this way. **Terminal**: no retry changes the
+    answer. To correct a claim on a space, write a new memory or create a new
+    statement.
+    """
+    return (
+        isinstance(exc, ServerError)
+        and exc.code == ErrorCode.INVALID_ARGUMENT
+        and UNSUPPORTED_ON_EXACT_SPACE in exc.message
+    )
 
 
 def is_retryable(exc: BaseException) -> bool:
@@ -243,4 +287,6 @@ __all__ = [
     "VersionMismatch",
     "invalid_field",
     "is_retryable",
+    "is_space_not_found",
+    "is_unsupported_on_exact_space",
 ]

@@ -35,8 +35,9 @@ pub mod verbs;
 pub mod wire;
 
 pub use client::{
-    derive_space_id, new_id, Auth, BrainClient, ClientConfig, ConnectionInfo, OperatorClient,
-    OperatorCredentials, RecallAnswer, TlsConfig, DEFAULT_DERIVED_WRITE_TIMEOUT,
+    derive_space_id, memory_id_bytes, memory_id_from_bytes, new_id, Auth, BrainClient,
+    ClientConfig, ConnectionInfo, OperatorClient, OperatorCredentials, RecallAnswer, TlsConfig,
+    DEFAULT_DERIVED_WRITE_TIMEOUT,
 };
 pub use error::{BrainError, Result};
 pub use mux::{HandshakeOutcome, MuxConnection, Subscription};

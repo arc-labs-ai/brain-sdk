@@ -87,6 +87,12 @@ async function errorFrom(fn: () => Promise<unknown>): Promise<BrainHttpError | u
 }
 
 describe.skipIf(!configured)("every HTTP operation, live", () => {
+  // Every read and write in a never-created space is refused; creating it is
+  // idempotent, so a re-run against the same key is unaffected.
+  beforeAll(async () => {
+    await client().createSpace();
+  });
+
   // ── identity ─────────────────────────────────────────────────────────────
 
   it("whoami reports named permission flags", async () => {
@@ -253,18 +259,14 @@ describe.skipIf(!configured)("every HTTP operation, live", () => {
     expect(readBack!.toLowerCase()).toBe(name.toLowerCase());
   });
 
-  it("reports a duplicate entity name as a conflict, not a server fault", async () => {
-    // 409, not 502. The engine reports a duplicate as an internal error and
-    // the gateway used to pass it through — blaming the engine for the
-    // caller's mistake AND putting it in the retryable class, so the SDK's
-    // retry policy re-sent a request that could never succeed.
+  it("returns the existing entity for a duplicate name, not a conflict", async () => {
+    // A same-name create converges on the entity the space already holds, so
+    // a repeat after an ambiguous failure is safe and answers the same id.
     const c = client();
     const name = `AllOps Dup ${crypto.randomUUID().slice(0, 12)}`;
-    await c.createEntity({ entityTypeId: PERSON_TYPE_ID, canonicalName: name });
-    const err = await errorFrom(() =>
-      c.createEntity({ entityTypeId: PERSON_TYPE_ID, canonicalName: name }),
-    );
-    expect(err?.status).toBe(409);
+    const first = await c.createEntity({ entityTypeId: PERSON_TYPE_ID, canonicalName: name });
+    const second = await c.createEntity({ entityTypeId: PERSON_TYPE_ID, canonicalName: name });
+    expect(second.entityId).toBe(first.entityId);
   });
 
   // ── reasoning ────────────────────────────────────────────────────────────

@@ -21,14 +21,26 @@ CORPUS = Path(__file__).resolve().parents[3] / "conformance" / "corpus"
 def space_reads() -> list[RecallTraceSpaceRead]:
     return [
         RecallTraceSpaceRead(
-            bytes([7] * 16), RecallTraceSpaceTip(2, 300),
-            RecallTraceCoverage.BEHIND, RecallTraceReadStrategy.RESCORE,
-            2, 298, 2, 3, (1 << 64) - 1,
+            bytes([7] * 16),
+            RecallTraceSpaceTip(2, 300),
+            RecallTraceCoverage.BEHIND,
+            RecallTraceReadStrategy.RESCORE,
+            2,
+            298,
+            2,
+            3,
+            (1 << 64) - 1,
         ),
         RecallTraceSpaceRead(
-            bytes([8] * 16), None,
-            RecallTraceCoverage.COVERED, RecallTraceReadStrategy.SHARED_HNSW,
-            None, None, None, 0, 80,
+            bytes([8] * 16),
+            None,
+            RecallTraceCoverage.COVERED,
+            RecallTraceReadStrategy.SHARED_HNSW,
+            None,
+            None,
+            None,
+            0,
+            80,
         ),
     ]
 
@@ -40,8 +52,15 @@ def test_space_read_types_round_trip() -> None:
         raw = from_cbor(wire)
         assert raw["space"] == list(read.space)
         assert list(raw) == [
-            "space", "tip", "coverage", "strategy", "frames_opened",
-            "rows_scored", "rows_dropped_dead", "hits", "latency_micros",
+            "space",
+            "tip",
+            "coverage",
+            "strategy",
+            "frames_opened",
+            "rows_scored",
+            "rows_dropped_dead",
+            "hits",
+            "latency_micros",
         ]
     tip = RecallTraceSpaceTip((1 << 64) - 1, (1 << 53) + 1)
     assert decode_payload(RecallTraceSpaceTip, encode_payload(tip)) == tip

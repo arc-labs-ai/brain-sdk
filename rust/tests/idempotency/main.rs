@@ -44,7 +44,7 @@ async fn repeated_create_entity_is_idempotent() {
     let req = EntityCreateRequest {
         act_as: None,
         entity_type_id: 1,
-        canonical_name: "Idempotent Ada".to_string(),
+        canonical_name: common::unique_name("idempotent-ada"),
         aliases: vec![],
         attributes_blob: vec![],
         session_id: 0,
