@@ -1,0 +1,514 @@
+use proc_macro2::{Delimiter, Spacing, Span, TokenStream, TokenTree};
+use quote::ToTokens;
+use serde_json::{json, Map, Number, Value};
+use std::collections::HashMap;
+use syn::punctuated::Punctuated;
+use syn::{
+    Attribute, Expr, Field, Fields, Ident, Item, ItemEnum, ItemStruct, Lit, LitStr, Meta, Token,
+    Visibility,
+};
+
+type Object = Map<String, Value>;
+type StructIndex<'a> = HashMap<String, Option<&'a ItemStruct>>;
+const CONVERSION_KEYS: [&str; 3] = ["from", "try_from", "into"];
+
+#[derive(Default)]
+pub struct FileProjection {
+    pub structs: Object,
+    pub enums: Object,
+    pub opcodes: Object,
+    pub diagnostics: Vec<String>,
+}
+
+pub fn project_file(source: &str) -> syn::Result<FileProjection> {
+    let file = syn::parse_file(source)?;
+    let mut items = Vec::new();
+    collect_items(&file.items, &mut items);
+
+    let mut structs = StructIndex::new();
+    for item in &items {
+        if let Item::Struct(item) = item {
+            structs
+                .entry(item.ident.to_string())
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(item));
+        }
+    }
+
+    let mut result = FileProjection::default();
+    for item in items {
+        match item {
+            Item::Struct(item) if is_public(&item.vis) => {
+                project_struct(item, &structs, &mut result)?
+            }
+            Item::Enum(item) if is_public(&item.vis) => project_enum(item, &mut result)?,
+            _ => {}
+        }
+    }
+    Ok(result)
+}
+
+fn collect_items<'a>(items: &'a [Item], ordered: &mut Vec<&'a Item>) {
+    for item in items {
+        ordered.push(item);
+        if let Item::Mod(module) = item {
+            if let Some((_, children)) = &module.content {
+                collect_items(children, ordered);
+            }
+        }
+    }
+}
+
+fn is_public(visibility: &Visibility) -> bool {
+    matches!(visibility, Visibility::Public(_))
+}
+
+#[derive(Default)]
+struct SerdeProjection {
+    refusal: Option<String>,
+    with_literals: HashMap<usize, LitStr>,
+}
+
+impl SerdeProjection {
+    fn metadata(&mut self, attrs: &[Attribute]) -> syn::Result<Object> {
+        let mut metadata = Object::new();
+        for attr in attrs {
+            if attr.path().is_ident("serde") {
+                let arguments =
+                    attr.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)?;
+                for argument in arguments {
+                    self.insert_argument(&mut metadata, &argument);
+                }
+            } else if attr.path().is_ident("cfg_attr") {
+                if let Meta::List(list) = &attr.meta {
+                    if cfg_attr_has_serde(list)? {
+                        self.refusal.get_or_insert_with(|| {
+                            "serde attribute under cfg_attr is not supported".to_owned()
+                        });
+                    }
+                }
+            }
+        }
+        Ok(metadata)
+    }
+
+    fn insert_argument(&mut self, metadata: &mut Object, argument: &Meta) {
+        let Some(key) = argument.path().get_ident().map(Ident::to_string) else {
+            return;
+        };
+        let conversion = CONVERSION_KEYS.contains(&key.as_str());
+        if !conversion
+            && !matches!(
+                key.as_str(),
+                "with" | "default" | "skip" | "skip_serializing_if" | "rename" | "rename_all"
+            )
+        {
+            return;
+        }
+
+        let value = match argument {
+            Meta::Path(_) if matches!(key.as_str(), "default" | "skip") => Value::Bool(true),
+            Meta::List(_) if !conversion => return,
+            Meta::NameValue(pair) if key != "skip" => match &pair.value {
+                Expr::Lit(expr) => match &expr.lit {
+                    Lit::Str(literal) => {
+                        let mut value = literal.value();
+                        if key == "with" {
+                            if let Some((_, terminal)) = value.rsplit_once("::") {
+                                value = terminal.to_owned();
+                            }
+                            let span = literal.span();
+                            self.with_literals
+                                .insert(span.byte_range().start, LitStr::new(&value, span));
+                        }
+                        Value::String(value)
+                    }
+                    _ => Value::Null,
+                },
+                _ => Value::Null,
+            },
+            _ => Value::Null,
+        };
+        if value.is_null() && !conversion {
+            self.refusal
+                .get_or_insert_with(|| format!("invalid serde {key} value"));
+        } else {
+            metadata.insert(key, value);
+        }
+    }
+
+    fn fields(&mut self, fields: &Fields) -> syn::Result<Vec<Object>> {
+        fields
+            .iter()
+            .map(|field| self.metadata(&field.attrs))
+            .collect()
+    }
+}
+
+fn cfg_attr_has_serde(list: &syn::MetaList) -> syn::Result<bool> {
+    let arguments = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)?;
+    for attribute in arguments.iter().skip(1) {
+        if attribute.path().is_ident("serde") {
+            return Ok(true);
+        }
+        if let Meta::List(nested) = attribute {
+            if nested.path.is_ident("cfg_attr") && cfg_attr_has_serde(nested)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn has_conversion(metadata: &Object) -> bool {
+    CONVERSION_KEYS
+        .iter()
+        .any(|key| metadata.contains_key(*key))
+}
+
+enum Conversion<'a> {
+    Ordinary,
+    LocalPair(&'a str),
+    Refused(&'static str),
+}
+
+impl<'a> Conversion<'a> {
+    fn select(name: &str, metadata: &'a Object) -> Self {
+        if metadata.contains_key("from") {
+            return Self::Refused("unsupported serde from on public struct");
+        }
+        if !has_conversion(metadata) {
+            return Self::Ordinary;
+        }
+        if let (Some(incoming), Some(outgoing)) = (
+            metadata.get("try_from").and_then(Value::as_str),
+            metadata.get("into").and_then(Value::as_str),
+        ) {
+            if incoming == outgoing
+                && incoming != name
+                && syn::parse_str::<Ident>(incoming).is_ok_and(|ident| ident == incoming)
+            {
+                return Self::LocalPair(incoming);
+            }
+        }
+        Self::Refused("serde try_from and into must name the same local struct")
+    }
+}
+
+fn project_struct(
+    item: &ItemStruct,
+    index: &StructIndex<'_>,
+    result: &mut FileProjection,
+) -> syn::Result<()> {
+    let name = item.ident.to_string();
+    let mut serde = SerdeProjection::default();
+    let metadata = serde.metadata(&item.attrs)?;
+    let own_fields = serde.fields(&item.fields)?;
+    let (fields, field_attrs, metadata, include_private) =
+        match Conversion::select(&name, &metadata) {
+            Conversion::Ordinary => {
+                let Fields::Named(fields) = &item.fields else {
+                    if let Some(reason) = serde.refusal {
+                        result.diagnostics.push(format!("struct {name}: {reason}"));
+                    }
+                    return Ok(());
+                };
+                (fields, own_fields, metadata, false)
+            }
+            Conversion::Refused(reason) => {
+                result.diagnostics.push(format!("struct {name}: {reason}"));
+                return Ok(());
+            }
+            Conversion::LocalPair(target) => {
+                let helper = index.get(target).copied().flatten();
+                let Some((helper, fields)) = helper.and_then(|helper| match &helper.fields {
+                    Fields::Named(fields) if helper.generics.params.is_empty() => {
+                        Some((helper, fields))
+                    }
+                    _ => None,
+                }) else {
+                    result.diagnostics.push(format!(
+                        "struct {name}: cannot resolve serde conversion struct {target}"
+                    ));
+                    return Ok(());
+                };
+                let helper_metadata = serde.metadata(&helper.attrs)?;
+                let helper_fields = serde.fields(&helper.fields)?;
+                if has_conversion(&helper_metadata) {
+                    result.diagnostics.push(format!(
+                        "struct {name}: serde conversion struct {target} has its own conversion"
+                    ));
+                    return Ok(());
+                }
+                (fields, helper_fields, helper_metadata, true)
+            }
+        };
+
+    if let Some(reason) = serde.refusal {
+        result.diagnostics.push(format!("struct {name}: {reason}"));
+        return Ok(());
+    }
+
+    let mut projected = Vec::new();
+    for (field, attrs) in fields.named.iter().zip(field_attrs) {
+        let ty = render_type(&field.ty);
+        let field_name = field.ident.as_ref().expect("named field").to_string();
+        if (!include_private && !is_public(&field.vis)) || field_name.starts_with("r#") {
+            result
+                .diagnostics
+                .push(format!("struct {name}: {field_name}: {ty},"));
+        } else {
+            projected.push(project_field(field_name, ty, attrs));
+        }
+    }
+    result
+        .structs
+        .insert(name, json!({ "fields": projected, "serde": metadata }));
+    Ok(())
+}
+
+fn project_field(name: String, ty: String, metadata: Object) -> Value {
+    json!({ "name": name, "type": ty, "serde": metadata })
+}
+
+fn named_variant_field(field: &Field, metadata: Object) -> Value {
+    let name = field.ident.as_ref().expect("named field").to_string();
+    project_field(name, render_type(&field.ty), metadata)
+}
+
+#[derive(Default)]
+struct TypeRenderer<'a> {
+    with_literals: Option<&'a HashMap<usize, LitStr>>,
+    text: String,
+    previous_end: Option<usize>,
+    pending_space: bool,
+}
+
+impl TypeRenderer<'_> {
+    fn push(&mut self, span: Span, spelling: &str) {
+        self.advance(span);
+        if self.pending_space && !self.text.is_empty() {
+            self.text.push(' ');
+        }
+        self.pending_space = false;
+        self.text.push_str(spelling);
+    }
+
+    fn advance(&mut self, span: Span) {
+        let range = span.byte_range();
+        self.pending_space |= self.previous_end.is_some_and(|end| end < range.start);
+        self.previous_end = Some(range.end);
+    }
+
+    fn render(&mut self, tokens: TokenStream, normalize: bool) {
+        let tokens: Vec<_> = tokens.into_iter().collect();
+        let mut index = 0;
+        while let Some(token) = tokens.get(index) {
+            let previous = index.checked_sub(1).and_then(|index| tokens.get(index));
+            let lifetime = punct(previous, '\'');
+            if normalize
+                && !lifetime
+                && matches!(token, TokenTree::Ident(_))
+                && matches!(&tokens.get(index + 1), Some(TokenTree::Punct(colon))
+                    if colon.as_char() == ':' && colon.spacing() == Spacing::Joint)
+                && punct(tokens.get(index + 2), ':')
+            {
+                self.advance(token.span());
+                self.previous_end = Some(tokens[index + 2].span().byte_range().end);
+                index += 3;
+                continue;
+            }
+            match token {
+                TokenTree::Group(group) => {
+                    let (open, close) = match group.delimiter() {
+                        Delimiter::Parenthesis => ("(", ")"),
+                        Delimiter::Bracket => ("[", "]"),
+                        Delimiter::Brace => ("{", "}"),
+                        Delimiter::None => ("", ""),
+                    };
+                    if !open.is_empty() {
+                        self.push(group.span_open(), open);
+                    }
+                    self.render(
+                        group.stream(),
+                        normalize
+                            && !punct(previous, '#')
+                            && !punct(previous, '!')
+                            && group.delimiter() != Delimiter::Brace,
+                    );
+                    if !close.is_empty() {
+                        self.push(group.span_close(), close);
+                    }
+                }
+                TokenTree::Ident(ident) if normalize && !lifetime => {
+                    let name = ident.to_string();
+                    self.push(
+                        ident.span(),
+                        match name.as_str() {
+                            "WireUuid" | "SpaceId" | "RequestId" | "TxnId" => "[u8; 16]",
+                            "WireSessionId" => "u64",
+                            "WireMemoryId" | "MemoryId" => "u128",
+                            _ => &name,
+                        },
+                    );
+                }
+                _ => {
+                    let span = token.span();
+                    let replacement = self
+                        .with_literals
+                        .and_then(|literals| literals.get(&span.byte_range().start));
+                    let spelling = match replacement {
+                        Some(literal) => literal.to_token_stream().to_string(),
+                        // Tokens without a source slice use their Rust token spelling.
+                        None => span.source_text().unwrap_or_else(|| token.to_string()),
+                    };
+                    self.push(span, &spelling);
+                }
+            }
+            index += 1;
+        }
+    }
+}
+
+fn punct(token: Option<&TokenTree>, character: char) -> bool {
+    matches!(token, Some(TokenTree::Punct(punct)) if punct.as_char() == character)
+}
+
+fn render_type(tokens: &impl ToTokens) -> String {
+    let mut renderer = TypeRenderer::default();
+    renderer.render(tokens.to_token_stream(), true);
+    renderer.text
+}
+
+fn enum_metadata(attrs: &[Attribute]) -> syn::Result<(&'static str, Option<String>)> {
+    let mut encoding = "tagged";
+    let mut repr = None;
+    for attr in attrs {
+        if attr.path().is_ident("derive") {
+            let paths =
+                attr.parse_args_with(Punctuated::<syn::Path, Token![,]>::parse_terminated)?;
+            if paths.iter().any(|path| {
+                path.segments
+                    .last()
+                    .is_some_and(|part| part.ident == "Serialize_repr")
+            }) {
+                encoding = "int";
+            }
+        } else if attr.path().is_ident("repr") {
+            let arguments =
+                attr.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)?;
+            if arguments.len() == 1 {
+                if let Some(Meta::Path(path)) = arguments.first() {
+                    if let Some(ident) = path.get_ident() {
+                        repr = Some(ident.to_string());
+                    }
+                }
+            }
+        }
+    }
+    Ok((encoding, repr))
+}
+
+fn discriminant(expr: &Expr) -> syn::Result<Number> {
+    let (operand, negative) = match expr {
+        Expr::Unary(unary) if matches!(unary.op, syn::UnOp::Neg(_)) => (&*unary.expr, true),
+        _ => (expr, false),
+    };
+    let Expr::Lit(literal) = operand else {
+        return Err(syn::Error::new_spanned(expr, "expected an integer literal"));
+    };
+    let Lit::Int(integer) = &literal.lit else {
+        return Err(syn::Error::new_spanned(expr, "expected an integer literal"));
+    };
+
+    let magnitude = integer.base10_parse::<Number>()?;
+    if negative && magnitude.as_str() != "0" {
+        format!("-{magnitude}")
+            .parse()
+            .map_err(|error| syn::Error::new_spanned(expr, error))
+    } else {
+        Ok(magnitude)
+    }
+}
+
+fn project_enum(item: &ItemEnum, result: &mut FileProjection) -> syn::Result<()> {
+    let name = item.ident.to_string();
+    let mut serde = SerdeProjection::default();
+    let metadata = serde.metadata(&item.attrs)?;
+    let (encoding, repr) = enum_metadata(&item.attrs)?;
+    let mut refusal =
+        has_conversion(&metadata).then(|| "unsupported serde conversion on public enum".to_owned());
+    let mut variants = Vec::new();
+    let mut opcodes = Object::new();
+    for variant in &item.variants {
+        serde.metadata(&variant.attrs)?;
+        let attrs = serde.fields(&variant.fields)?;
+        let variant_name = variant.ident.to_string();
+        let mut entry = Object::new();
+        entry.insert("name".into(), json!(variant_name));
+        match &variant.fields {
+            Fields::Unit => {}
+            Fields::Unnamed(fields) => {
+                let mut renderer = TypeRenderer {
+                    with_literals: Some(&serde.with_literals),
+                    ..TypeRenderer::default()
+                };
+                renderer.render(fields.unnamed.to_token_stream(), true);
+                entry.insert(
+                    "payload".into(),
+                    json!(renderer.text.trim_end_matches(',').trim_end()),
+                );
+            }
+            Fields::Named(fields) => {
+                let projected: Vec<_> = fields
+                    .named
+                    .iter()
+                    .zip(attrs)
+                    .map(|(field, attrs)| named_variant_field(field, attrs))
+                    .collect();
+                entry.insert("struct".into(), json!(projected));
+            }
+        }
+        let number = variant
+            .discriminant
+            .as_ref()
+            .map(|(_, expr)| discriminant(expr))
+            .transpose();
+        match number {
+            Ok(Some(number)) => {
+                if name == "Opcode" {
+                    if number.as_str().starts_with('-') {
+                        refusal.get_or_insert_with(|| format!("variant {variant_name} requires a nonnegative integer discriminant"));
+                    } else {
+                        opcodes.insert(variant_name, Value::Number(number.clone()));
+                    }
+                }
+                entry.insert("discriminant".into(), Value::Number(number));
+            }
+            Ok(None) if name == "Opcode" => {
+                refusal.get_or_insert_with(|| {
+                    format!("variant {variant_name} requires an explicit integer discriminant")
+                });
+            }
+            Err(error) => {
+                refusal.get_or_insert_with(|| {
+                    format!("variant {variant_name} has an unsupported discriminant: {error}")
+                });
+            }
+            Ok(None) => {}
+        }
+        variants.push(Value::Object(entry));
+    }
+    if let Some(reason) = serde.refusal.or(refusal) {
+        result.diagnostics.push(format!("enum {name}: {reason}"));
+    } else {
+        if name == "Opcode" {
+            result.opcodes = opcodes;
+        }
+        result.enums.insert(
+            name,
+            json!({ "encoding": encoding, "repr": repr, "serde": metadata, "variants": variants }),
+        );
+    }
+    Ok(())
+}
