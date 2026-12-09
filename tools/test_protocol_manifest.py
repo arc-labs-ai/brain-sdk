@@ -592,6 +592,32 @@ pub struct Ordinary {
 
 
 class ManifestCliRegressions(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix", "requires Unix stdout descriptors")
+    def test_cli_reports_stdout_write_failures(self):
+        command = [manifest_binary(), FIXTURES / "combined-r1/failure-inputs/blank.rs"]
+
+        with self.subTest(sink="read-only /dev/null"):
+            with open(os.devnull, "rb") as sink:
+                result = subprocess.run(command, stdout=sink, stderr=subprocess.PIPE, text=True)
+            self.assertNotEqual(result.returncode, 0, result.stderr)
+            self.assertIn("stdout: ", result.stderr)
+
+        with self.subTest(sink="pipe without a reader"):
+            read_fd, write_fd = os.pipe()
+            try:
+                os.close(read_fd)
+                result = subprocess.run(command, stdout=write_fd, stderr=subprocess.PIPE, text=True)
+            finally:
+                os.close(write_fd)
+            self.assertNotEqual(result.returncode, 0, result.stderr)
+            self.assertIn("stdout: ", result.stderr)
+
+        with self.subTest(sink="writable /dev/null"):
+            result = subprocess.run(
+                command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_multiline_comment_preserves_field_line_boundary(self):
         cases = (
             ("field", "pub b: u32,", {}),

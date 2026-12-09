@@ -122,6 +122,17 @@ fn run() -> Result<(), String> {
 
     let manifest =
         json!({ "enums": enums, "opcodes": opcodes, "structs": structs, "unparsed": unparsed });
+    #[cfg(unix)]
+    let mut stdout = {
+        use std::os::fd::AsFd;
+
+        let fd = io::stdout()
+            .as_fd()
+            .try_clone_to_owned()
+            .map_err(|error| format!("stdout: {error}"))?;
+        io::BufWriter::new(fs::File::from(fd))
+    };
+    #[cfg(not(unix))]
     let mut stdout = io::stdout().lock();
     write_value(
         &mut stdout,
@@ -131,8 +142,8 @@ fn run() -> Result<(), String> {
     .map_err(|error| format!("stdout: {error}"))?;
     stdout
         .write_all(b"\n")
-        .and_then(|()| stdout.flush())
-        .map_err(|error| format!("stdout: {error}"))
+        .map_err(|error| format!("stdout: {error}"))?;
+    stdout.flush().map_err(|error| format!("stdout: {error}"))
 }
 
 fn main() -> ExitCode {
