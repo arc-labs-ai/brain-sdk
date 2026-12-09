@@ -201,8 +201,8 @@ def invalid_field(exc: BaseException) -> str | None:
     ``None`` and ``exc.message`` is the only description of what was wrong. A
     wrong vector dimension, a non-finite vector element, a vector outside the
     unit-norm tolerance and a ``model_fingerprint`` mismatch arrive that way,
-    and so do the two space refusals :func:`is_space_not_found` and
-    :func:`is_unsupported_on_exact_space` recognise from the message.
+    as does a refusal for a space that was never created
+    (:func:`is_space_not_found`).
 
     Treat the set of field names as open: match the ones you handle and fall
     back to ``exc.message`` for the rest.
@@ -216,7 +216,6 @@ def invalid_field(exc: BaseException) -> str | None:
 
 
 SPACE_NOT_FOUND_PREFIX = "space not found"
-UNSUPPORTED_ON_EXACT_SPACE = "not supported on an exact space"
 
 
 def is_space_not_found(exc: BaseException) -> bool:
@@ -237,25 +236,10 @@ def is_space_not_found(exc: BaseException) -> bool:
 
 
 def is_unsupported_on_exact_space(exc: BaseException) -> bool:
-    """Whether the server refused a verb that a created space does not serve
-    (``InvalidArgument`` ``0x0040``, message containing ``"not supported on an
-    exact space"``).
-
-    A space's graph and claims are written by extraction, ENTITY_CREATE,
-    RELATION_CREATE (without properties) and STATEMENT_CREATE; ENTITY_UPDATE,
-    ENTITY_RENAME, ENTITY_MERGE, ENTITY_UNMERGE, ENTITY_TOMBSTONE,
-    RELATION_SUPERSEDE, RELATION_TOMBSTONE, STATEMENT_SUPERSEDE,
-    STATEMENT_TOMBSTONE, STATEMENT_RETRACT, STATEMENT_VOID,
-    STATEMENT_RESOLVE_CONFLICT, STATEMENT_RETIER and a RELATION_CREATE carrying
-    properties are refused this way. **Terminal**: no retry changes the
-    answer. To correct a claim on a space, write a new memory or create a new
-    statement.
+    """Whether a native server error carries ``EXACT_SPACE_UNSUPPORTED``
+    (``0x004E``). This refusal is terminal for the requested operation.
     """
-    return (
-        isinstance(exc, ServerError)
-        and exc.code == ErrorCode.INVALID_ARGUMENT
-        and UNSUPPORTED_ON_EXACT_SPACE in exc.message
-    )
+    return isinstance(exc, ServerError) and exc.code == ErrorCode.EXACT_SPACE_UNSUPPORTED
 
 
 def is_retryable(exc: BaseException) -> bool:
