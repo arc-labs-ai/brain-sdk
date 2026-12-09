@@ -54,6 +54,26 @@
     },
     {
      "name": "Timestamp"
+    },
+    {
+     "name": "Enum",
+     "struct": [
+      {
+       "name": "variants",
+       "serde": {},
+       "type": "Vec<String>"
+      }
+     ]
+    },
+    {
+     "name": "Ref",
+     "struct": [
+      {
+       "name": "target",
+       "serde": {},
+       "type": "String"
+      }
+     ]
     }
    ]
   },
@@ -203,7 +223,51 @@
    "encoding": "tagged",
    "repr": null,
    "serde": {},
-   "variants": []
+   "variants": [
+    {
+     "name": "Atom",
+     "struct": [
+      {
+       "name": "field",
+       "serde": {},
+       "type": "Vec<String>"
+      },
+      {
+       "name": "op",
+       "serde": {},
+       "type": "ConditionOp"
+      },
+      {
+       "name": "value",
+       "serde": {},
+       "type": "ConditionValue"
+      }
+     ]
+    },
+    {
+     "name": "Matches",
+     "struct": [
+      {
+       "name": "field",
+       "serde": {},
+       "type": "Vec<String>"
+      },
+      {
+       "name": "regex",
+       "serde": {},
+       "type": "String"
+      }
+     ]
+    },
+    {
+     "name": "And",
+     "payload": "Box<ConditionExpr>, Box<ConditionExpr>"
+    },
+    {
+     "name": "Or",
+     "payload": "Box<ConditionExpr>, Box<ConditionExpr>"
+    }
+   ]
   },
   "ConditionOp": {
    "encoding": "tagged",
@@ -1641,7 +1705,37 @@
    "encoding": "tagged",
    "repr": null,
    "serde": {},
-   "variants": []
+   "variants": [
+    {
+     "name": "Value",
+     "struct": [
+      {
+       "name": "value_type",
+       "serde": {},
+       "type": "AttrType"
+      }
+     ]
+    },
+    {
+     "name": "Entity",
+     "struct": [
+      {
+       "name": "entity_type",
+       "serde": {},
+       "type": "String"
+      }
+     ]
+    },
+    {
+     "name": "Memory"
+    },
+    {
+     "name": "Statement"
+    },
+    {
+     "name": "Any"
+    }
+   ]
   },
   "ObservationInput": {
    "encoding": "tagged",
@@ -2293,7 +2387,128 @@
    "encoding": "tagged",
    "repr": null,
    "serde": {},
-   "variants": []
+   "variants": [
+    {
+     "name": "Syntax",
+     "struct": [
+      {
+       "name": "line",
+       "serde": {},
+       "type": "usize"
+      },
+      {
+       "name": "col",
+       "serde": {},
+       "type": "usize"
+      },
+      {
+       "name": "message",
+       "serde": {},
+       "type": "String"
+      }
+     ]
+    },
+    {
+     "name": "InvalidNumber",
+     "struct": [
+      {
+       "name": "line",
+       "serde": {},
+       "type": "usize"
+      },
+      {
+       "name": "col",
+       "serde": {},
+       "type": "usize"
+      },
+      {
+       "name": "value",
+       "serde": {},
+       "type": "String"
+      }
+     ]
+    },
+    {
+     "name": "InvalidJson",
+     "struct": [
+      {
+       "name": "line",
+       "serde": {},
+       "type": "usize"
+      },
+      {
+       "name": "col",
+       "serde": {},
+       "type": "usize"
+      },
+      {
+       "name": "message",
+       "serde": {},
+       "type": "String"
+      }
+     ]
+    },
+    {
+     "name": "InvalidDuration",
+     "struct": [
+      {
+       "name": "line",
+       "serde": {},
+       "type": "usize"
+      },
+      {
+       "name": "col",
+       "serde": {},
+       "type": "usize"
+      },
+      {
+       "name": "value",
+       "serde": {},
+       "type": "String"
+      }
+     ]
+    },
+    {
+     "name": "InvalidCost",
+     "struct": [
+      {
+       "name": "line",
+       "serde": {},
+       "type": "usize"
+      },
+      {
+       "name": "col",
+       "serde": {},
+       "type": "usize"
+      },
+      {
+       "name": "message",
+       "serde": {},
+       "type": "String"
+      }
+     ]
+    },
+    {
+     "name": "MissingField",
+     "struct": [
+      {
+       "name": "line",
+       "serde": {},
+       "type": "usize"
+      },
+      {
+       "name": "col",
+       "serde": {},
+       "type": "usize"
+      },
+      {
+       "name": "field",
+       "serde": {},
+       "type": "String"
+      }
+     ]
+    }
+   ]
   },
   "PlanState": {
    "encoding": "tagged",
