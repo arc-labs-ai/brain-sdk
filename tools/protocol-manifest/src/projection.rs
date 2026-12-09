@@ -3,9 +3,11 @@ use quote::ToTokens;
 use serde_json::{json, Map, Number, Value};
 use std::collections::HashMap;
 use std::marker::PhantomData;
-use syn::parse::ParseStream;
+use syn::parse::discouraged::Speculative;
+use syn::parse::{ParseBuffer, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::visit::Visit;
+use syn::{braced, bracketed, parenthesized, token};
 use syn::{
     Attribute, Expr, Field, Fields, Ident, Item, ItemEnum, ItemStruct, Lit, LitStr, Meta, Token,
     Visibility,
@@ -75,7 +77,7 @@ struct SerdeAttributes<'ast> {
 }
 
 enum SerdeAttribute {
-    Direct(Punctuated<Meta, Token![,]>),
+    Direct(Vec<SerdeArgument>),
     Conditional,
 }
 
@@ -105,26 +107,140 @@ impl<'ast> Visit<'ast> for SerdeAttributes<'ast> {
     }
 }
 
+struct SerdeArgument {
+    key: String,
+    value: ArgumentValue,
+}
+
+enum ArgumentValue {
+    Flag,
+    List,
+    Value(Option<LitStr>),
+}
+
+#[derive(Clone, Copy)]
+enum Arguments {
+    DirectSerde,
+    NestedSerde,
+    Conditional,
+}
+
 fn parse_serde_attribute(meta: &Meta) -> syn::Result<Option<SerdeAttribute>> {
     if meta.path().is_ident("serde") {
-        return Ok(Some(SerdeAttribute::Direct(parse_serde_arguments(
-            meta.require_list()?,
-        )?)));
+        return meta
+            .require_list()?
+            .parse_args_with(|input: ParseStream<'_>| {
+                parse_attribute_arguments(input, Arguments::DirectSerde)
+            });
     }
     if let Meta::List(list) = meta {
         if list.path.is_ident("cfg_attr") {
-            let operands = list.parse_args_with(parse_cfg_attr_operands)?;
-            let mut contains_serde = false;
-            for operand in &operands {
-                contains_serde |= parse_serde_attribute(operand)?.is_some();
-            }
-            return Ok(contains_serde.then_some(SerdeAttribute::Conditional));
+            return list.parse_args_with(|input: ParseStream<'_>| {
+                parse_attribute_arguments(input, Arguments::Conditional)
+            });
         }
     }
     Ok(None)
 }
 
-fn parse_cfg_attr_operands(input: ParseStream<'_>) -> syn::Result<Punctuated<Meta, Token![,]>> {
+fn parse_attribute_arguments(
+    root: ParseStream<'_>,
+    root_kind: Arguments,
+) -> syn::Result<Option<SerdeAttribute>> {
+    let mut nested = Vec::<(ParseBuffer<'_>, Arguments)>::new();
+    let mut direct = Vec::new();
+    let mut contains_serde = false;
+    if matches!(root_kind, Arguments::Conditional) {
+        parse_cfg_predicate(root)?;
+    }
+    loop {
+        let (input, kind) = nested
+            .last()
+            .map_or((root, root_kind), |(input, kind)| (input, *kind));
+        if input.is_empty() {
+            if nested.pop().is_none() {
+                break;
+            }
+            continue;
+        }
+
+        let path = if input.peek(Token![unsafe]) {
+            let keyword = input.parse::<Token![unsafe]>()?;
+            syn::Path::from(Ident::new("unsafe", keyword.span))
+        } else {
+            input.call(syn::Path::parse_mod_style)?
+        };
+        let content = attribute_group(input)?;
+        let child_kind = match kind {
+            Arguments::DirectSerde | Arguments::NestedSerde => Some(Arguments::NestedSerde),
+            Arguments::Conditional if path.is_ident("serde") => {
+                if content.is_none() {
+                    return Err(input.error("expected serde argument list"));
+                }
+                contains_serde = true;
+                Some(Arguments::NestedSerde)
+            }
+            Arguments::Conditional if path.is_ident("cfg_attr") => Some(Arguments::Conditional),
+            Arguments::Conditional => None,
+        };
+        let value = if content.is_some() {
+            ArgumentValue::List
+        } else {
+            parse_argument_value(input)?
+        };
+        if matches!(kind, Arguments::DirectSerde) {
+            if let Some(key) = path.get_ident().map(Ident::to_string).filter(|key| {
+                CONVERSION_KEYS.contains(&key.as_str())
+                    || matches!(
+                        key.as_str(),
+                        "with"
+                            | "default"
+                            | "skip"
+                            | "skip_serializing_if"
+                            | "rename"
+                            | "rename_all"
+                    )
+            }) {
+                direct.push(SerdeArgument { key, value });
+            }
+        }
+        if !input.is_empty() {
+            input.parse::<Token![,]>()?;
+        }
+        if let Some(content) = content {
+            if let Some(child_kind) = child_kind {
+                if matches!(child_kind, Arguments::Conditional) {
+                    parse_cfg_predicate(&content)?;
+                }
+                nested.push((content, child_kind));
+            } else {
+                while !content.is_empty() {
+                    content.parse::<TokenTree>()?;
+                }
+            }
+        }
+    }
+    Ok(match root_kind {
+        Arguments::DirectSerde => Some(SerdeAttribute::Direct(direct)),
+        _ => contains_serde.then_some(SerdeAttribute::Conditional),
+    })
+}
+
+fn attribute_group<'a>(input: &ParseBuffer<'a>) -> syn::Result<Option<ParseBuffer<'a>>> {
+    let content;
+    if input.peek(token::Paren) {
+        parenthesized!(content in input);
+    } else if input.peek(token::Bracket) {
+        bracketed!(content in input);
+    } else if input.peek(token::Brace) {
+        braced!(content in input);
+    } else {
+        return Ok(None);
+    }
+    Ok(Some(content))
+}
+
+fn parse_cfg_predicate(input: ParseStream<'_>) -> syn::Result<()> {
     if input.is_empty() || input.peek(Token![,]) {
         return Err(input.error("expected cfg_attr predicate"));
     }
@@ -132,17 +248,34 @@ fn parse_cfg_attr_operands(input: ParseStream<'_>) -> syn::Result<Punctuated<Met
         input.parse::<TokenTree>()?;
     }
     input.parse::<Token![,]>()?;
-    Punctuated::parse_terminated(input)
+    Ok(())
 }
 
-fn parse_serde_arguments(list: &syn::MetaList) -> syn::Result<Punctuated<Meta, Token![,]>> {
-    let arguments = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)?;
-    for argument in &arguments {
-        if let Meta::List(nested) = argument {
-            parse_serde_arguments(nested)?;
-        }
+fn parse_argument_value(input: ParseStream<'_>) -> syn::Result<ArgumentValue> {
+    if !input.peek(Token![=]) || input.peek(Token![==]) || input.peek(Token![=>]) {
+        return Ok(ArgumentValue::Flag);
     }
-    Ok(arguments)
+    input.parse::<Token![=]>()?;
+    let ahead = input.fork();
+    let literal: Option<Lit> = ahead.parse()?;
+    if let (Some(literal), true) = (literal, ahead.is_empty()) {
+        input.advance_to(&ahead);
+        return Ok(ArgumentValue::Value(match literal {
+            Lit::Str(literal) => Some(literal),
+            _ => None,
+        }));
+    }
+    if input.peek(Token![#]) && input.peek2(token::Bracket) {
+        return Err(input.error("unexpected attribute inside of attribute"));
+    }
+    let literal = match input.parse::<Expr>()? {
+        Expr::Lit(expr) => match expr.lit {
+            Lit::Str(literal) => Some(literal),
+            _ => None,
+        },
+        _ => None,
+    };
+    Ok(ArgumentValue::Value(literal))
 }
 
 struct SerdeProjection<'a> {
@@ -180,48 +313,31 @@ impl<'a> SerdeProjection<'a> {
         metadata
     }
 
-    fn insert_argument(&mut self, metadata: &mut Object, argument: &Meta) {
-        let Some(key) = argument.path().get_ident().map(Ident::to_string) else {
-            return;
-        };
-        let conversion = CONVERSION_KEYS.contains(&key.as_str());
-        if !conversion
-            && !matches!(
-                key.as_str(),
-                "with" | "default" | "skip" | "skip_serializing_if" | "rename" | "rename_all"
-            )
-        {
-            return;
-        }
-
-        let value = match argument {
-            Meta::Path(_) if matches!(key.as_str(), "default" | "skip") => Value::Bool(true),
-            Meta::List(_) if !conversion => return,
-            Meta::NameValue(pair) if key != "skip" => match &pair.value {
-                Expr::Lit(expr) => match &expr.lit {
-                    Lit::Str(literal) => {
-                        let mut value = literal.value();
-                        if key == "with" {
-                            if let Some((_, terminal)) = value.rsplit_once("::") {
-                                value = terminal.to_owned();
-                            }
-                            let span = literal.span();
-                            self.with_literals
-                                .insert(span.byte_range().start, LitStr::new(&value, span));
-                        }
-                        Value::String(value)
+    fn insert_argument(&mut self, metadata: &mut Object, argument: &SerdeArgument) {
+        let key = argument.key.as_str();
+        let conversion = CONVERSION_KEYS.contains(&key);
+        let value = match &argument.value {
+            ArgumentValue::Flag if matches!(key, "default" | "skip") => Value::Bool(true),
+            ArgumentValue::List if !conversion => return,
+            ArgumentValue::Value(Some(literal)) if key != "skip" => {
+                let mut value = literal.value();
+                if key == "with" {
+                    if let Some((_, terminal)) = value.rsplit_once("::") {
+                        value = terminal.to_owned();
                     }
-                    _ => Value::Null,
-                },
-                _ => Value::Null,
-            },
+                    let span = literal.span();
+                    self.with_literals
+                        .insert(span.byte_range().start, LitStr::new(&value, span));
+                }
+                Value::String(value)
+            }
             _ => Value::Null,
         };
         if value.is_null() && !conversion {
             self.refusal
                 .get_or_insert_with(|| format!("invalid serde {key} value"));
         } else {
-            metadata.insert(key, value);
+            metadata.insert(key.to_owned(), value);
         }
     }
 

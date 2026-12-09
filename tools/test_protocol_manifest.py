@@ -1056,6 +1056,53 @@ const TEXT: &str = r#"#[serde(from = )]"#;
                     path.write_text(f"{contributions}\n{malformed}\n", encoding="utf-8")
                     assert_file_isolated(self, collect([path, COMPANION]), path.name, companion)
 
+    def test_nested_serde_validation_at_depth(self):
+        depth = 1024
+        companion = collect([COMPANION])
+        self.assertEqual(companion["unparsed"], [])
+        contributions = "pub struct Leak {} pub enum Opcode { Leaked = 91 }"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "input.rs"
+            path.write_text(contributions, encoding="utf-8")
+            projected = collect([path, COMPANION])
+            self.assertEqual(projected["unparsed"], [])
+            for key in MAPS:
+                self.assertNotEqual(projected[key], companion[key], key)
+
+            prefix = "cfg_attr(any(), serde(rename = \"earlier\"), "
+            for conditional in (False, True):
+                for malformed in (False, True):
+                    with self.subTest(conditional=conditional, malformed=malformed):
+                        leaf = 'rename = "leaf"' + (" default" if malformed else ",")
+                        if conditional:
+                            arguments = prefix * depth + f"serde({leaf})" + ")" * depth
+                        else:
+                            nested = "nested(" * depth + leaf + ")" * depth
+                            arguments = f'serde({nested}, rename = "outer",)'
+                        path.write_text(
+                            f"{contributions}\n#[{arguments}] pub struct Deep {{}}\n",
+                            encoding="utf-8",
+                        )
+                        manifest = collect([path, COMPANION])
+                        if malformed:
+                            assert_file_isolated(self, manifest, path.name, companion)
+                        elif conditional:
+                            self.assertEqual(manifest, {
+                                **projected,
+                                "unparsed": [
+                                    "input.rs: struct Deep: serde attribute under cfg_attr "
+                                    "is not supported",
+                                ],
+                            })
+                        else:
+                            self.assertEqual(manifest, {
+                                **projected,
+                                "structs": {
+                                    **projected["structs"],
+                                    "Deep": declaration(rename="outer"),
+                                },
+                            })
+
     def test_invalid_serde_values_and_conditional_serde_refuse_items(self):
         for attribute, diagnostic in (
             ("#[serde(rename = 42)]", "invalid serde rename value"),
