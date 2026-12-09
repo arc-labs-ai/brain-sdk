@@ -56,6 +56,7 @@ SDK_LOCAL_TYPES: dict[str, str] = {
 UNIMPLEMENTED_OPCODE_PREFIXES: dict[str, str] = {
     "Admin": "admin plane — reached over the server's separate admin listener, "
     "not the data-plane wire connection this SDK opens",
+    "MemoryFeedback": "the SDK has no native memory feedback operation",
 }
 
 

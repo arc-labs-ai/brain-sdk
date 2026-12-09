@@ -1205,6 +1205,25 @@
     }
    ]
   },
+  "FeedbackVerdictWire": {
+   "encoding": "int",
+   "repr": "u8",
+   "serde": {},
+   "variants": [
+    {
+     "discriminant": 0,
+     "name": "Used"
+    },
+    {
+     "discriminant": 1,
+     "name": "NotUsed"
+    },
+    {
+     "discriminant": 2,
+     "name": "Wrong"
+    }
+   ]
+  },
   "ForgetMode": {
    "encoding": "int",
    "repr": "u8",
@@ -1400,6 +1419,34 @@
     }
    ]
   },
+  "InvalidSchemaName": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {},
+   "variants": [
+    {
+     "name": "Empty"
+    },
+    {
+     "name": "TooLong"
+    },
+    {
+     "name": "PredicateSeparator"
+    },
+    {
+     "name": "PredicateStart"
+    },
+    {
+     "name": "PredicateCharacter"
+    },
+    {
+     "name": "RelationTypeStart"
+    },
+    {
+     "name": "RelationTypeCharacter"
+    }
+   ]
+  },
   "KindCardinalityAst": {
    "encoding": "tagged",
    "repr": null,
@@ -1440,6 +1487,59 @@
     },
     {
      "name": "Null"
+    }
+   ]
+  },
+  "MemoryFeedbackBoundError": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {},
+   "variants": [
+    {
+     "name": "NilRequestId"
+    },
+    {
+     "name": "NoItems"
+    },
+    {
+     "name": "TooManyItems",
+     "struct": [
+      {
+       "name": "count",
+       "serde": {},
+       "type": "usize"
+      }
+     ]
+    },
+    {
+     "name": "DuplicateMemory",
+     "struct": [
+      {
+       "name": "memory_id",
+       "serde": {},
+       "type": "u128"
+      }
+     ]
+    },
+    {
+     "name": "TooManyOutcomes",
+     "struct": [
+      {
+       "name": "count",
+       "serde": {},
+       "type": "usize"
+      }
+     ]
+    },
+    {
+     "name": "TooManyWrongClaims",
+     "struct": [
+      {
+       "name": "count",
+       "serde": {},
+       "type": "usize"
+      }
+     ]
     }
    ]
   },
@@ -1670,6 +1770,14 @@
     {
      "discriminant": 168,
      "name": "MemoryInspectResp"
+    },
+    {
+     "discriminant": 41,
+     "name": "MemoryFeedbackReq"
+    },
+    {
+     "discriminant": 169,
+     "name": "MemoryFeedbackResp"
     },
     {
      "discriminant": 42,
@@ -2704,6 +2812,10 @@
      "payload": "MemoryInspectRequest"
     },
     {
+     "name": "MemoryFeedback",
+     "payload": "MemoryFeedbackRequest"
+    },
+    {
      "name": "GraphFetch",
      "payload": "GraphFetchRequest"
     },
@@ -3044,6 +3156,10 @@
     {
      "name": "MemoryInspect",
      "payload": "MemoryInspectResponse"
+    },
+    {
+     "name": "MemoryFeedback",
+     "payload": "MemoryFeedbackResponse"
     },
     {
      "name": "GraphFetch",
@@ -3925,6 +4041,8 @@
   "LlmCredentialVerifyResp": 249,
   "MaterializeProceduralReq": 356,
   "MaterializeProceduralResp": 484,
+  "MemoryFeedbackReq": 41,
+  "MemoryFeedbackResp": 169,
   "MemoryInspectReq": 40,
   "MemoryInspectResp": 168,
   "MemoryListReq": 39,
@@ -7260,6 +7378,91 @@
       "default": true
      },
      "type": "Option<String>"
+    }
+   ],
+   "serde": {}
+  },
+  "MemoryFeedbackItem": {
+   "fields": [
+    {
+     "name": "memory_id",
+     "serde": {},
+     "type": "u128"
+    },
+    {
+     "name": "verdict",
+     "serde": {},
+     "type": "FeedbackVerdictWire"
+    },
+    {
+     "name": "statement_id",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none",
+      "with": "opt_byte_array16"
+     },
+     "type": "Option<[u8; 16]>"
+    }
+   ],
+   "serde": {}
+  },
+  "MemoryFeedbackRequest": {
+   "fields": [
+    {
+     "name": "request_id",
+     "serde": {
+      "with": "serde_bytes"
+     },
+     "type": "[u8; 16]"
+    },
+    {
+     "name": "recall_request_id",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none",
+      "with": "opt_byte_array16"
+     },
+     "type": "Option<[u8; 16]>"
+    },
+    {
+     "name": "items",
+     "serde": {},
+     "type": "Vec<MemoryFeedbackItem>"
+    },
+    {
+     "name": "act_as",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<ActAs>"
+    }
+   ],
+   "serde": {}
+  },
+  "MemoryFeedbackResponse": {
+   "fields": [
+    {
+     "name": "recorded",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "unknown",
+     "serde": {},
+     "type": "Vec<u128>"
+    },
+    {
+     "name": "wrong_claims",
+     "serde": {
+      "with": "vec_byte_array16"
+     },
+     "type": "Vec<[u8; 16]>"
+    },
+    {
+     "name": "recorded_at_unix_nanos",
+     "serde": {},
+     "type": "u64"
     }
    ],
    "serde": {}

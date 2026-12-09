@@ -1,6 +1,6 @@
 Corpus vendored from arc-labs-ai/brain-db
-commit: c837dd7b8b08eca8242287510fceab9ea1c212b9+uncommitted
-date: 2026-12-03
+commit: 1fcd9d611632623b817b864d40f5f926f47c5de8
+date: 2026-12-09
 
 Every case in this directory is byte-identical to the server corpus at
 crates/brain-protocol/tests/conformance/corpus in the commit named above,
@@ -55,28 +55,10 @@ resp_auth_ok_act_as re-pin SpacePermissions now that it carries
 evidence reference in its `Inline` form, EvidenceRefWire having lost
 `Overflow`.
 
-THAT COMMIT IS NOT ON brain's main. dbd9f8a3 is the tip of
-`feat/rearchitecture` and is unpushed, so no released server speaks this
-format: the published 0.4.2 image does not. Re-vendor from the merge commit
-before this SDK is published. ../SOURCE.txt carries the protocol manifest's
-own provenance and names the same commit.
+../SOURCE.txt records the same brain-db commit for the protocol manifest.
 
 req/resp_embed_credential_put, _get, _get_absent and _delete added at this
 commit for the embed-credential family (0x007a-0x007c / 0x00fa-0x00fc). The
 get response is pinned twice: the absent arm encodes `credential` as an
 explicit CBOR null rather than omitting the key, which a client that omits it
 would get wrong.
-
-WORKING-TREE DELTA, NOT YET COMMITTED UPSTREAM. resp_entity_get and
-resp_entity_get_merged (and their two index.json payload lengths) were copied
-from the brain-db working tree on `feat/rearchitecture` over 9f05df45, where
-ENTITY_GET gained `duplicate_candidates` (at most 8 ids, each a CBOR array of
-16 ints like `resolved_from`). Every other case still equals the commit named
-above. Re-vendor the whole corpus from the commit that lands that change.
-
-WORKING-TREE DELTA, NOT YET COMMITTED UPSTREAM. resp_encode_trace,
-resp_encode_vector_direct, resp_memory_inspect and
-resp_memory_inspect_truncated (and their index.json payload lengths) were
-copied from the same brain-db working tree, where EncodeStageArtifact no
-longer carries `hype_questions`. The whole directory now equals that working
-tree's corpus byte for byte.
