@@ -45,9 +45,6 @@ export class InsecureTransport extends BrainHttpError {
 /** Message prefix of the refusal for a space that was never created. */
 const SPACE_NOT_FOUND_PREFIX = "space not found";
 
-/** Message fragment of the refusal for a verb an exact space does not allow. */
-const UNSUPPORTED_ON_EXACT_SPACE = "not supported on an exact space";
-
 /** The message of an edge `400` carrying Brain's `InvalidArgument`, or `null`. */
 function invalidArgumentMessage(err: unknown): string | null {
   if (!(err instanceof BrainHttpError)) return null;
@@ -123,17 +120,9 @@ export function isSpaceLimitReached(err: unknown): boolean {
 }
 
 /**
- * Whether the operation is refused on an exact space: a `400` whose
- * `engine_code` is `invalid_argument` and whose message contains
- * `"not supported on an exact space"`.
- *
- * A created space refuses entity update, rename, merge, unmerge and tombstone;
- * relation supersede and tombstone; statement supersede, tombstone, retract,
- * void, conflict resolution and retier; and a relation create that carries
- * properties. A claim is corrected by writing a new memory or creating a new
- * statement. Terminal — no retry or different
- * argument makes the operation succeed on that space.
+ * Whether an HTTP error carries the engine code `exact_space_unsupported`,
+ * indicating the operation is refused on an exact space.
  */
 export function isUnsupportedOnExactSpace(err: unknown): boolean {
-  return invalidArgumentMessage(err)?.includes(UNSUPPORTED_ON_EXACT_SPACE) ?? false;
+  return err instanceof BrainHttpError && err.engineCode === "exact_space_unsupported";
 }
