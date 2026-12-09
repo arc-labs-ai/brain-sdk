@@ -26,16 +26,151 @@ from __future__ import annotations
 import json
 import re
 import sys
+from typing import NamedTuple
 from pathlib import Path
 
 # --- source cleanup --------------------------------------------------------
 
 
-def strip_comments(text: str) -> str:
-    """Remove line comments outside string literals."""
-    return SOURCE_TOKEN.sub(
-        lambda match: "" if match.group().startswith("//") else match.group(), text
-    )
+TOKEN_START = re.compile(
+    r"""//|/\*|(?<!\w)(?:br|cr|r)\#*"|(?<!\w)[bc]"|"|(?<!\w)b'|'|\#\s*\[|[][(),]"""
+)
+BLOCK_DELIMITER = re.compile(r"/\*|\*/")
+COOKED_DELIMITER = re.compile(r'["\\]')
+LIFETIME = re.compile(r"[^\W\d]\w*")
+SERDE_HEAD = re.compile(r"\s*serde\s*\(")
+
+
+class Token(NamedTuple):
+    kind: str
+    start: int
+    end: int
+    value: str | None = None
+
+
+def scan(text: str):
+    """Yield comment, literal and delimiter spans in source order.
+
+    Comments retain token separation and line boundaries when blanked.
+    Literals retain their spelling, including escapes and raw delimiters.
+    An unfinished literal in a Serde attribute ends recovery at its opening
+    line so the item parser can diagnose the owning item. Other unfinished
+    lexical spans reject the entire file, including its opcodes.
+    """
+    pos = 0
+    attribute_depth = 0
+    head_start = None
+    head_parts: list[str] = []
+    serde = False
+    while match := TOKEN_START.search(text, pos):
+        start, pos = match.span()
+        opener = match.group()
+        if opener == "//":
+            newline = text.find("\n", pos)
+            pos = len(text) if newline == -1 else newline
+        elif opener == "/*":
+            depth = 1
+            for delimiter in BLOCK_DELIMITER.finditer(text, pos):
+                depth += 1 if delimiter.group() == "/*" else -1
+                if depth == 0:
+                    pos = delimiter.end()
+                    break
+            if depth:
+                yield Token("unterminated block comment", start, len(text))
+                return
+        if opener in ("//", "/*"):
+            if head_start is not None:
+                head_parts.extend((text[head_start:start], " "))
+                head_start = pos
+            yield Token("comment", start, pos)
+            continue
+        if head_start is not None:
+            head_parts.append(text[head_start:start])
+            serde = opener == "(" and "".join(head_parts).strip() == "serde"
+            head_parts.clear()
+            head_start = None
+
+        if opener.endswith('"'):
+            if "r" in opener:
+                closing = '"' + opener[opener.index("r") + 1:-1]
+                end = text.find(closing, pos)
+            else:
+                closing = '"'
+                end = -1
+                cursor = pos
+                while delimiter := COOKED_DELIMITER.search(text, cursor):
+                    if delimiter.group() == '"':
+                        end = delimiter.start()
+                        break
+                    cursor = delimiter.end() + 1
+        elif opener.endswith("'"):
+            closing = "'"
+            end = pos + 1
+            if text.startswith("\\u{", pos):
+                brace = text.find("}", pos + 3)
+                end = brace + 1 if brace != -1 else len(text)
+            elif text.startswith("\\x", pos):
+                end = pos + 4
+            elif text.startswith("\\", pos):
+                end = pos + 2
+            if not text.startswith("'", end):
+                lifetime = LIFETIME.match(text, pos)
+                if opener == "'" and lifetime and not text.startswith("'", lifetime.end()):
+                    pos = lifetime.end()
+                    continue
+                end = -1
+        else:
+            if opener.startswith("#"):
+                if not attribute_depth:
+                    head_start = pos
+                attribute_depth += 1
+            elif attribute_depth:
+                if opener == "[":
+                    attribute_depth += 1
+                elif opener == "]":
+                    attribute_depth -= 1
+                    if not attribute_depth:
+                        serde = False
+            yield Token("#[" if opener.startswith("#") else opener, start, pos)
+            continue
+
+        if end != -1:
+            value = text[pos:end] if closing.startswith('"') and opener.startswith(('"', 'r')) else None
+            pos = end + len(closing)
+            yield Token("literal", start, pos, value)
+        elif serde:
+            newline = text.find("\n", pos)
+            pos = len(text) if newline == -1 else newline
+            yield Token("unterminated serde attribute", start, pos)
+            attribute_depth = 0
+            serde = False
+        else:
+            yield Token("unterminated literal", start, len(text))
+            return
+
+
+def blank_span(text: str) -> str:
+    return re.sub(r"[^\r\n]", " ", text)
+
+
+def source_views(text: str) -> tuple[str, str]:
+    """Return comment-cleaned text and the same text with literals blanked."""
+    cleaned = []
+    syntax = []
+    start = 0
+    for token in scan(text):
+        if token.kind in ("unterminated block comment", "unterminated literal"):
+            line = text.count("\n", 0, token.start) + 1
+            raise ValueError(f"line {line}: {token.kind}")
+        if token.kind not in ("comment", "literal", "unterminated serde attribute"):
+            continue
+        gap = text[start:token.start]
+        spelling = text[token.start:token.end]
+        blank = blank_span(spelling)
+        cleaned.extend((gap, blank if token.kind == "comment" else spelling))
+        syntax.extend((gap, blank))
+        start = token.end
+    return "".join(cleaned) + text[start:], "".join(syntax) + text[start:]
 
 
 def block_at(text: str, open_brace: int) -> tuple[str, int]:
@@ -53,23 +188,9 @@ def block_at(text: str, open_brace: int) -> tuple[str, int]:
 
 # --- attribute + type normalization ---------------------------------------
 
-RAW_STRING = r'r(?P<hashes>\#*)"(?P<raw>.*?)"(?P=hashes)'
-QUOTED_STRING = r'"(?P<quoted>(?:[^"\\]|\\.)*)"'
-CHAR_LITERAL = r"(?P<char>b?'(?:[^'\\\n\r\t]|\\(?:['\"\\nrt0]|x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}))')"
-LITERAL = rf'{RAW_STRING}|{QUOTED_STRING}|{CHAR_LITERAL}'
-SOURCE_TOKEN = re.compile(rf'{LITERAL}|//[^\n]*', re.S)
 SERDE_OPEN = "#[serde("
-ATTRIBUTE_TOKEN = re.compile(
-    rf'{LITERAL}|\#\[serde\(|\)\]|r\#*"|["(),]', re.S
-)
 DERIVE = re.compile(r"#\[derive\((.*?)\)\]", re.S)
 REPR = re.compile(r"#\[repr\((\w+)\)\]")
-MULTILINE_ATTR = re.compile(
-    rf'^(?P<indent>[ \t]*)(?=#\[)(?:#\[(?:{LITERAL}|'
-    rf'(?!r\#*"|^[ \t]*(?:#\[|(?:pub\s+)?(?:struct|enum)\b))[^"\]])*\][ \t]*)*'
-    r'(?:#\[serde\([^\n]*(?:\n(?P=indent)(?:[ \t]+(?=[^ \t\n])|(?=\)\]))[^\n]*)*)?',
-    re.M | re.S,
-)
 CONVERSION_KEYS = frozenset({"from", "try_from", "into"})
 
 
@@ -77,23 +198,33 @@ def attribute_arguments(text: str):
     """Yield arguments at the outer Serde delimiter depth."""
     start = None
     depth = 0
-    for match in ATTRIBUTE_TOKEN.finditer(text):
-        token = match.group()
-        if start is None:
-            if token == SERDE_OPEN:
-                start = match.end()
+    closing = False
+    for token in scan(text):
+        if not depth:
+            if closing:
+                if token.kind != "]" or text[start:token.start].strip():
+                    raise ValueError("unterminated serde attribute")
+                closing = False
+                start = None
+            elif token.kind == "#[" and (head := SERDE_HEAD.match(text, token.end)):
+                start = head.end()
+                depth = 1
             continue
-        if match.lastgroup in ("raw", "quoted", "char"):
+        if token.start < start:
             continue
-        if '"' in token:
+        if token.kind.startswith("unterminated"):
             raise ValueError("unterminated serde attribute")
-        if token in ("(", SERDE_OPEN):
+        if token.kind == "(":
             depth += 1
-        elif token == ")" or (token == ")]" and depth):
+        elif token.kind == ")":
             depth -= 1
-        elif depth == 0 and token in (",", ")]"):
-            yield text[start:match.start()]
-            start = match.end() if token == "," else None
+            if not depth:
+                yield text[start:token.start]
+                start = token.end
+                closing = True
+        elif token.kind == "," and depth == 1:
+            yield text[start:token.start]
+            start = token.end
     if start is not None:
         raise ValueError("unterminated serde attribute")
 
@@ -113,11 +244,12 @@ def serde_attrs(attr_text: str) -> dict:
         key, _, value = part.partition("=")
         key = key.strip()
         value = value.strip()
-        literal = SOURCE_TOKEN.fullmatch(value)
-        if literal and literal.group("raw") is not None:
-            value = literal.group("raw")
-        elif literal and literal.group("quoted") is not None:
-            value = literal.group("quoted")
+        literal = next(scan(value), None)
+        if (
+            literal and literal.kind == "literal" and literal.start == 0
+            and literal.end == len(value) and literal.value is not None
+        ):
+            value = literal.value
         if key == "with":
             # Codec module selection. Only the last path segment matters:
             # the SDK and the server reach the same codec by different
@@ -160,15 +292,46 @@ CONVERSION_FIELD = re.compile(r"^\s*(?:pub\s+)?(\w+)\s*:\s*(.+?),?\s*$")
 def attribute_lines(text: str):
     """Keep wrapped standalone attributes together, including literal newlines."""
     start = 0
-    for match in MULTILINE_ATTR.finditer(text):
-        if "\n" not in match.group():
+    depth = 0
+    attr_start = 0
+    attr_end = None
+    previous_end = None
+    for token in scan(text):
+        if attr_end is not None and token.start > attr_end:
+            yield from text[start:attr_start].splitlines()
+            yield text[attr_start:attr_end]
+            start = attr_end + 1
+            attr_end = None
+        if token.kind == "#[" and not depth:
+            line_start = max(start, text.rfind("\n", start, token.start) + 1)
+            adjacent = (
+                previous_end is not None
+                and line_start <= previous_end <= token.start
+                and not text[previous_end:token.start].strip()
+            )
+            if adjacent or not text[line_start:token.start].strip():
+                if not adjacent:
+                    attr_start = line_start
+                depth = 1
+                attr_end = None
             continue
-        yield from text[start:match.start()].splitlines()
-        end = text.find("\n", match.end())
-        if end < 0:
-            end = len(text)
-        yield text[match.start():end]
-        start = end + 1
+        if not depth:
+            continue
+        if token.kind in ("#[", "["):
+            depth += 1
+        elif token.kind == "]":
+            depth -= 1
+        elif token.kind == "unterminated serde attribute":
+            depth = 0
+        if not depth:
+            previous_end = token.end
+            if "\n" in text[attr_start:token.end]:
+                newline = text.find("\n", token.end)
+                attr_end = len(text) if newline == -1 else newline
+    if attr_end is not None:
+        yield from text[start:attr_start].splitlines()
+        yield text[attr_start:attr_end]
+        start = attr_end + 1
     yield from text[start:].splitlines()
 
 
@@ -263,7 +426,7 @@ def attrs_before(text: str, item_start: int) -> str:
         stripped = line.strip()
         if not stripped:
             continue
-        if stripped.startswith("#[") or stripped.startswith("///") or stripped.startswith("//!"):
+        if stripped.startswith("#["):
             collected.append(stripped)
             continue
         break
@@ -271,7 +434,7 @@ def attrs_before(text: str, item_start: int) -> str:
 
 
 def conversion_struct(
-    text: str, public_name: str, container: dict
+    text: str, syntax: str, public_name: str, container: dict
 ) -> tuple[str, dict]:
     if "from" in container:
         raise ValueError("unsupported serde from on public struct")
@@ -284,7 +447,7 @@ def conversion_struct(
     ):
         raise ValueError("serde try_from and into must name the same local struct")
     matches = list(
-        re.finditer(rf"^[ \t]*(?:pub[ \t]+)?struct[ \t]+{target}[ \t]*\{{", text, re.M)
+        re.finditer(rf"^[ \t]*(?:pub[ \t]+)?struct[ \t]+{target}[ \t]*\{{", syntax, re.M)
     )
     if len(matches) != 1:
         raise ValueError(f"cannot resolve serde conversion struct {target}")
@@ -292,32 +455,44 @@ def conversion_struct(
     serde = serde_attrs(attrs_before(text, match.start()))
     if any(key in serde for key in CONVERSION_KEYS):
         raise ValueError(f"serde conversion struct {target} has its own conversion")
-    body, _ = block_at(text, match.end() - 1)
-    return body, serde
+    _, end = block_at(syntax, match.end() - 1)
+    return text[match.end():end], serde
 
 
 def parse_source(text: str) -> dict:
-    text = strip_comments(text)
+    return parse_file(text, include_opcodes=False)
+
+
+def parse_file(text: str, *, include_opcodes: bool) -> dict:
+    try:
+        text, syntax = source_views(text)
+    except ValueError as exc:
+        parsed = {"structs": {}, "enums": {}, "unparsed": [str(exc)]}
+        if include_opcodes:
+            parsed["opcodes"] = {}
+        return parsed
     structs: dict = {}
     enums: dict = {}
     unparsed: list = []
 
-    for m in ITEM.finditer(text):
+    for m in ITEM.finditer(syntax):
         kind, name = m.group(1), m.group(2)
-        brace = text.index("{", m.end() - 1)
+        brace = m.end() - 1
         try:
-            body, _ = block_at(text, brace)
+            _, end = block_at(syntax, brace)
+            body = text[brace + 1:end]
             head = attrs_before(text, m.start())
             container = serde_attrs(head)
             if kind == "struct":
                 conversion = any(key in container for key in CONVERSION_KEYS)
                 if conversion:
-                    body, container = conversion_struct(text, name, container)
+                    body, container = conversion_struct(text, syntax, name, container)
                 fields, bad = parse_struct_body(body, conversion=conversion)
                 structs[name] = {"fields": fields, "serde": container}
             else:
-                derives = " ".join(d.group(1) for d in DERIVE.finditer(head))
-                repr_m = list(REPR.finditer(head))
+                _, head_syntax = source_views(head)
+                derives = " ".join(d.group(1) for d in DERIVE.finditer(head_syntax))
+                repr_m = list(REPR.finditer(head_syntax))
                 variants, bad = parse_enum_body(body)
                 enums[name] = {
                     "variants": variants,
@@ -331,16 +506,18 @@ def parse_source(text: str) -> dict:
             continue
         unparsed += [f"{kind} {name}: {b}" for b in bad]
 
-    return {"structs": structs, "enums": enums, "unparsed": unparsed}
+    parsed = {"structs": structs, "enums": enums, "unparsed": unparsed}
+    if include_opcodes:
+        parsed["opcodes"] = parse_opcodes(syntax)
+    return parsed
 
 
 def parse_opcodes(text: str) -> dict:
     """The `Opcode` enum's `Name = 0x....` variants."""
-    text = strip_comments(text)
     m = re.search(r"pub\s+enum\s+Opcode\s*\{", text)
     if not m:
         return {}
-    body, _ = block_at(text, text.index("{", m.end() - 1))
+    body, _ = block_at(text, m.end() - 1)
     return {
         name: int(value, 16)
         for name, value in re.findall(r"(\w+)\s*=\s*(0x[0-9A-Fa-f]+)", body)
@@ -355,13 +532,13 @@ def collect(paths: list[str]) -> dict:
         files += sorted(path.rglob("*.rs")) if path.is_dir() else [path]
     for f in files:
         text = f.read_text()
-        parsed = parse_source(text)
+        parsed = parse_file(text, include_opcodes=True)
         for name, value in parsed["structs"].items():
             manifest["structs"].setdefault(name, value)
         for name, value in parsed["enums"].items():
             manifest["enums"].setdefault(name, value)
         manifest["unparsed"] += [f"{f.name}: {u}" for u in parsed["unparsed"]]
-        manifest["opcodes"].update(parse_opcodes(text))
+        manifest["opcodes"].update(parsed["opcodes"])
     return manifest
 
 

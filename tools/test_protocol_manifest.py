@@ -1,6 +1,11 @@
 """Regression tests for protocol manifest extraction."""
 
+import json
+import subprocess
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 from protocol_manifest import parse_source, serde_arguments
 
@@ -439,6 +444,168 @@ pub struct Ordinary {
             },
         )
         self.assertEqual(manifest["unparsed"], ["struct Ordinary: hidden: u32,"])
+
+
+class SourceScannerTests(unittest.TestCase):
+    def test_multiline_comment_preserves_field_line_boundary(self):
+        cases = (
+            ("field", "pub b: u32,", {}),
+            ("field attribute", '#[serde(rename = "w")]\n    pub b: u32,', {"rename": "w"}),
+        )
+        for name, continuation, field_serde in cases:
+            with self.subTest(name=name):
+                manifest = parse_source(f"""
+pub struct Ordinary {{
+    pub a: u32, /* note
+    */ {continuation}
+}}
+""")
+                self.assertEqual(manifest, {
+                    "structs": {
+                        "Ordinary": {
+                            "fields": [
+                                {"name": "a", "type": "u32", "serde": {}},
+                                {"name": "b", "type": "u32", "serde": field_serde},
+                            ],
+                            "serde": {},
+                        },
+                    },
+                    "enums": {},
+                    "unparsed": [],
+                })
+
+    def test_quoted_comments_preserve_public_and_helper_refusals(self):
+        manifest = parse_source("""
+/* " */
+#[serde(from = "Incoming")]
+// "
+pub struct PublicFrom {}
+
+/* " */
+#[serde(from = "Incoming")]
+// "
+struct WireFields {}
+
+#[serde(try_from = "WireFields", into = "WireFields")]
+pub struct HelperFrom {}
+""")
+        self.assertEqual(manifest, {
+            "structs": {},
+            "enums": {},
+            "unparsed": [
+                "struct PublicFrom: unsupported serde from on public struct",
+                "struct HelperFrom: serde conversion struct WireFields has its own conversion",
+            ],
+        })
+
+    def test_nested_multiline_comments_preserve_metadata(self):
+        manifest = parse_source("""
+/* " // /* nested */
+pub struct Ignored {}
+#[serde(from = "Ignored")]
+*/
+#[serde(rename = "container")]
+/* " */ // "
+pub struct Ordinary {
+    #[derive(Any)] #[serde(
+        rename /* " */ = /* #[serde(skip)] */ "field"
+    )]
+    /* #[serde(skip)] */ // "
+    pub incoming: u32,
+}
+
+#[/* comment */ serde /* comment */ (rename_all = "snake_case")]
+/* " */ // "
+pub enum Example {
+    Variant,
+}
+""")
+        self.assertEqual(manifest, {
+            "structs": {
+                "Ordinary": {
+                    "fields": [{"name": "incoming", "type": "u32", "serde": {"rename": "field"}}],
+                    "serde": {"rename": "container"},
+                },
+            },
+            "enums": {
+                "Example": {
+                    "encoding": "tagged",
+                    "repr": None,
+                    "serde": {"rename_all": "snake_case"},
+                    "variants": [{"name": "Variant"}],
+                },
+            },
+            "unparsed": [],
+        })
+
+    def test_line_comment_cannot_open_a_block_comment(self):
+        manifest = parse_source("""
+ // /* "
+#[serde(from = "Incoming")]
+pub struct PublicFrom {}
+""")
+        self.assertEqual(manifest, {
+            "structs": {},
+            "enums": {},
+            "unparsed": ["struct PublicFrom: unsupported serde from on public struct"],
+        })
+
+    def test_literals_keep_comment_spellings_and_delimiters(self):
+        manifest = parse_source(r"""
+const BYTE: u8 = b'/';
+const CHAR: char = '"';
+const BYTES: &[u8] = br#"// /* ") ] */"#;
+const FAKE: &str = "pub struct Fake {}";
+#[serde(rename = r##"/* #[serde(from = "Fake")] */ // "# } )]"##)]
+pub struct Ordinary {
+    #[serde(rename = "escaped \" // /*")]
+    pub incoming: u32,
+}
+""")
+        self.assertEqual(manifest, {
+            "structs": {
+                "Ordinary": {
+                    "fields": [{
+                        "name": "incoming",
+                        "type": "u32",
+                        "serde": {"rename": r'escaped \" // /*'},
+                    }],
+                    "serde": {"rename": '/* #[serde(from = "Fake")] */ // "# } )]'},
+                },
+            },
+            "enums": {},
+            "unparsed": [],
+        })
+
+    def test_cli_isolates_files_with_unfinished_lexical_spans(self):
+        cli = Path(__file__).with_name("protocol_manifest.py")
+        with tempfile.TemporaryDirectory(prefix="manifest-lexical-") as directory:
+            directory = Path(directory)
+            good = directory / "good.rs"
+            good.write_text("pub enum Opcode { GOOD = 0x2 }\n")
+            for suffix, error in (
+                ('/* " /* nested */', "unterminated block comment"),
+                ('const BROKEN: &str = r#"/*', "unterminated literal"),
+            ):
+                with self.subTest(error=error):
+                    bad = directory / "bad.rs"
+                    bad.write_text(
+                        "pub struct Broken {}\npub enum Opcode { BAD = 0x1 }\n" + suffix
+                    )
+                    output = subprocess.check_output(
+                        [sys.executable, "-B", str(cli), str(bad), str(good)]
+                    )
+                    self.assertEqual(json.loads(output), {
+                        "structs": {},
+                        "enums": {"Opcode": {
+                            "encoding": "tagged",
+                            "repr": None,
+                            "serde": {},
+                            "variants": [{"name": "GOOD", "discriminant": 2}],
+                        }},
+                        "opcodes": {"GOOD": 2},
+                        "unparsed": [f"bad.rs: line 3: {error}"],
+                    })
 
 
 if __name__ == "__main__":
