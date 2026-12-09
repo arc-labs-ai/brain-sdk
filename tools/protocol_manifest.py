@@ -75,14 +75,16 @@ def block_at(text: str, open_brace: int) -> tuple[str, int]:
 
 # --- attribute + type normalization ---------------------------------------
 
-SERDE_ATTR = re.compile(r"#\[serde\((.*?)\)\]", re.S)
+QUOTED_STRING = r'"(?:[^"\\\n]|\\[^\n])*"'
+SERDE_ATTR = re.compile(rf'#\[serde\(((?:{QUOTED_STRING}|(?!\)\])[^"])*)\)\]')
 DERIVE = re.compile(r"#\[derive\((.*?)\)\]", re.S)
 REPR = re.compile(r"#\[repr\((\w+)\)\]")
 MULTILINE_ATTR = re.compile(
-    r"^[ \t]*#\[\w+\([ \t]*\n(?:(?!^[ \t]*#\[).)*?^[ \t]*\)\][ \t]*$",
+    rf'^[ \t]*#\[\w+\((?:{QUOTED_STRING}|(?!\)\])[^"\n])*\n'
+    rf'(?:{QUOTED_STRING}|(?!\)\]|^[ \t]*#\[)[^"])*\)\][ \t]*$',
     re.M | re.S,
 )
-CONVERSION_KEYS = ("try_from", "into")
+CONVERSION_KEYS = frozenset({"from", "try_from", "into"})
 
 
 def serde_attrs(attr_text: str) -> dict:
@@ -218,28 +220,15 @@ ITEM = re.compile(r"pub\s+(struct|enum)\s+(\w+)\s*(?:<[^>]*>)?\s*\{")
 
 
 def attrs_before(text: str, item_start: int) -> str:
-    """The attributes attached to the item starting at `item_start`.
-
-    Only the *contiguous* run of attribute and doc-comment lines directly above
-    the item counts. A naive fixed-size lookback picks up the previous item's
-    attributes — which it did, reporting `#[repr(u8)]` on three enums that do
-    not carry it. An attribute is a wire-level fact here, so mis-attributing one
-    is not a cosmetic bug.
-    """
+    """Collect attached attributes across whitespace up to the preceding item."""
     lines = text[:item_start].split("\n")
     # `lines[-1]` is the partial line the item sits on.
     collected: list[str] = []
     for line in reversed(lines[:-1]):
         stripped = line.strip()
         if not stripped:
-            # A blank line inside an attribute block is unusual but harmless;
-            # a blank line before one ends the run.
-            break
-        if stripped.startswith("#[") or stripped.startswith("///") or stripped.startswith("//!"):
-            collected.append(stripped)
             continue
-        # Continuation of a multi-line `#[derive(...)]`.
-        if collected and (stripped.endswith(",") or stripped.endswith(")]")):
+        if stripped.startswith("#[") or stripped.startswith("///") or stripped.startswith("//!"):
             collected.append(stripped)
             continue
         break
@@ -249,6 +238,8 @@ def attrs_before(text: str, item_start: int) -> str:
 def conversion_struct(
     text: str, public_name: str, container: dict
 ) -> tuple[str, dict]:
+    if "from" in container:
+        raise ValueError("unsupported serde from on public struct")
     target = container.get("into")
     if (
         not isinstance(target, str)

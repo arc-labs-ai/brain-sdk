@@ -109,19 +109,63 @@ pub struct PublicType {
 """
         cases = (
             (
+                "ambiguous helper",
                 "struct WireFields {}\nstruct WireFields {}\n",
                 "cannot resolve serde conversion struct WireFields",
             ),
             (
+                "nested matched pair",
                 '#[serde(try_from = "Inner", into = "Inner")]\nstruct WireFields {}\n',
                 "serde conversion struct WireFields has its own conversion",
             ),
+            (
+                "nested from",
+                '#[serde(from = "Inner")]\nstruct WireFields {}\n',
+                "serde conversion struct WireFields has its own conversion",
+            ),
+            (
+                "blank line before helper",
+                '#[serde(try_from = "Inner")]\n\nstruct WireFields {}\n',
+                "serde conversion struct WireFields has its own conversion",
+            ),
+            (
+                "first argument on opening line",
+                '#[serde(try_from = "Inner",\n    into = "Inner"\n)]\nstruct WireFields {}\n',
+                "serde conversion struct WireFields has its own conversion",
+            ),
+            (
+                "closing delimiter inside a quoted argument",
+                '#[serde(\n    rename = "a)]b",\n    from = "Inner"\n)]\n'
+                "struct WireFields {\n    recorded: u32,\n}\n",
+                "serde conversion struct WireFields has its own conversion",
+            ),
         )
-        for source, diagnostic in cases:
-            with self.subTest(diagnostic=diagnostic):
+        for layout, source, diagnostic in cases:
+            with self.subTest(layout=layout):
                 manifest = parse_source(wrapper + source)
                 self.assertEqual(manifest["structs"], {})
                 self.assertEqual(manifest["unparsed"], [f"struct PublicType: {diagnostic}"])
+
+    def test_refuses_public_from_without_affecting_the_next_item(self):
+        for args in ('from = "WireFields"', 'from = "WireFields", into = "WireFields"'):
+            with self.subTest(args=args):
+                manifest = parse_source(
+                    f"""
+#[serde({args})]
+pub struct PublicType {{
+    pub recorded: u32,
+}}
+
+pub struct Ordinary {{}}
+
+struct WireFields {{}}
+"""
+                )
+                self.assertEqual(manifest["structs"], {"Ordinary": {"fields": [], "serde": {}}})
+                self.assertEqual(
+                    manifest["unparsed"],
+                    ["struct PublicType: unsupported serde from on public struct"],
+                )
 
     def test_flags_a_truncated_conversion_field(self):
         manifest = parse_source(
