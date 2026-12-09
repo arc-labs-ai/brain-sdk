@@ -9,7 +9,7 @@ re-implementations stay honest.
 
 `../conformance/` and `../contract/` are **vendored**: generated upstream from
 Brain's `brain-protocol/src` and brain-edge's `src/`, refreshed only by
-`tools/check_protocol.sh --refresh`, with `SOURCE.txt` naming the commit. Do not
+`./tools/check protocol --refresh`, with `SOURCE.txt` naming the commit. Do not
 confuse this directory with those.
 
 A connection URL has **no upstream generator, because the server never sees

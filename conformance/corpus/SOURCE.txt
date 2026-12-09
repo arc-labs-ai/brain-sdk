@@ -6,7 +6,7 @@ Every case in this directory is byte-identical to the server corpus at
 crates/brain-protocol/tests/conformance/corpus in the commit named above,
 so the whole corpus is reproducible with a plain copy from that checkout
 and no case here carries working-tree provenance. There is no `--refresh`
-for the corpus — `./tools/check_protocol.sh --refresh` re-vendors the type
+for the corpus — `./tools/check protocol --refresh` re-vendors the type
 manifest only. Refresh the corpus by copying from a clean checkout:
 
     cd <brain>
@@ -25,7 +25,7 @@ pass.
 The corpus covers the data plane. The server's admin opcodes
 (0x0170-0x0172 / 0x01F0-0x01F2, the merge-proposal review) have no cases
 here and none upstream, because they are reached over the admin listener
-rather than the connection this SDK opens; compare_rust.py excludes the
+rather than the connection this SDK opens. The protocol gate excludes the
 whole `Admin` family for the same reason.
 
 RECALL's shaped answers are pinned in three states, because the shape a

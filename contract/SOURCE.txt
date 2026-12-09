@@ -12,7 +12,7 @@ from the same commit:
 It records every route (method, path, request body type, query type,
 response type) and every DTO's fields with their JSON shapes and serde
 attributes. The three SDK HTTP clients are checked against it by
-tools/check_http_contract.py.
+./tools/check http-contract.
 
 A route may also carry `"streaming": "sse"`, which means its response is a
 Server-Sent Events stream rather than a JSON body: `response` is then the

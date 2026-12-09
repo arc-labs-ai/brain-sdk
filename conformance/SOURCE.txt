@@ -7,13 +7,13 @@ crates/brain-protocol/src, which is the server's own definition of the
 wire format. Refresh it the same way the corpus is refreshed — a
 deliberate, reviewed step, never fetched in CI:
 
-    ./tools/check_protocol.sh --refresh <brain-checkout>
+    ./tools/check protocol --refresh <brain-checkout>
 
 The manifest records every struct (fields, types, serde attributes, and
 declaration order, which is CBOR map order), every enum (variants,
 discriminants, and whether it encodes as an integer or a tagged value),
-and every opcode. tools/compare_rust.py checks the Rust SDK against it;
-tools/compare_bindings.py checks Python and TypeScript against the Rust
+and every opcode. The protocol gate checks the Rust SDK against it;
+it checks Python and TypeScript against the Rust
 SDK, which serde keeps tied to the wire.
 
 This baseline pins brain-db's pushed feat/rearchitecture source.
@@ -36,7 +36,7 @@ re-architecture introduced them:
   ADMIN_LIST_MERGE_PROPOSALS / ADMIN_APPROVE_MERGE / ADMIN_REJECT_MERGE
   (0x0170-0x0172 / 0x01F0-0x01F2) — the admin plane's merge-proposal review.
   These are reached over the server's separate admin listener, not the
-  data-plane connection this SDK opens, so compare_rust.py excludes the
+  data-plane connection this SDK opens, so the protocol gate excludes the
   whole `Admin` opcode family and no SDK binding is owed for them.
 
 The re-architecture also gave RECALL a shaped-answer surface: RecallRequest takes `want`
@@ -64,4 +64,4 @@ and MemoryFeedbackResp (0x00A9) with their serialized payload declarations
 (MemoryFeedbackRequest, MemoryFeedbackItem, MemoryFeedbackResponse,
 FeedbackVerdictWire, MemoryFeedbackBoundError), the MemoryFeedback variants
 of RequestBody and ResponseBody, and InvalidSchemaName. The SDK declares the
-MemoryFeedback opcode family unsupported in tools/compare_rust.py.
+MemoryFeedback opcode family unsupported in the Rust wire comparison.
