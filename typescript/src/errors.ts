@@ -231,10 +231,10 @@ export function isShardStorageFaulted(err: unknown): boolean {
  *   `"budget.max_branches_explored"` — with `expected` and `actual` null.
  *
  * Every other refusal carries no `details` at all, so this returns `null` and
- * the message is the only description of what was wrong. A wrong vector
+ * the message describes what was refused. A wrong vector
  * dimension, a non-finite vector element, a vector outside the unit-norm
  * tolerance and a `model_fingerprint` mismatch all arrive that way, and so do
- * the two space refusals, which have their own predicates:
+ * space lookup and exact-space operation refusals, which have their own predicates:
  * {@link isSpaceNotFound} and {@link isUnsupportedOnExactSpace}.
  *
  * Treat the set of field names as open: match the ones you handle and fall
@@ -265,9 +265,6 @@ export function isActAsDenied(err: unknown): boolean {
 /** Message prefix of the refusal for a space that was never created. */
 const SPACE_NOT_FOUND_PREFIX = "space not found";
 
-/** Message fragment of the refusal for a verb an exact space does not allow. */
-const UNSUPPORTED_ON_EXACT_SPACE = "not supported on an exact space";
-
 /** The server message of an `InvalidArgument` refusal, or `null` for any other failure. */
 function invalidArgumentMessage(err: unknown): string | null {
   if (!(err instanceof ServerError)) return null;
@@ -289,18 +286,10 @@ export function isSpaceNotFound(err: unknown): boolean {
 }
 
 /**
- * Whether the verb is refused on an exact space: an `InvalidArgument`
- * (`0x0040`) whose message contains `"not supported on an exact space"`.
- *
- * A created space refuses ENTITY_UPDATE, ENTITY_RENAME, ENTITY_MERGE,
- * ENTITY_UNMERGE, ENTITY_TOMBSTONE, RELATION_SUPERSEDE, RELATION_TOMBSTONE,
- * STATEMENT_SUPERSEDE, STATEMENT_TOMBSTONE, STATEMENT_RETRACT, STATEMENT_VOID,
- * STATEMENT_RESOLVE_CONFLICT, STATEMENT_RETIER, and a RELATION_CREATE that
- * carries properties. Its graph is written by extraction, ENTITY_CREATE and
- * RELATION_CREATE; a claim is corrected by writing a new memory or creating a
- * new statement. **Terminal** — no retry or different argument makes the
- * verb succeed on that space.
+ * Whether the server refused the operation with `ExactSpaceUnsupported`
+ * (`0x004E`). The code identifies the refusal regardless of the message.
  */
 export function isUnsupportedOnExactSpace(err: unknown): boolean {
-  return invalidArgumentMessage(err)?.includes(UNSUPPORTED_ON_EXACT_SPACE) ?? false;
+  // eslint-disable-next-line @typescript-eslint/no-unsafe-enum-comparison
+  return err instanceof ServerError && err.code === WireErrorCode.ExactSpaceUnsupported;
 }
