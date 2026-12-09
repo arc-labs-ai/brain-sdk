@@ -523,6 +523,11 @@
      "name": "resolved_from",
      "serde": {},
      "shape": "list(string)"
+    },
+    {
+     "name": "duplicate_candidates",
+     "serde": {},
+     "shape": "list(string)"
     }
    ]
   },
@@ -2824,11 +2829,6 @@
      "shape": "opt(StageRecordDto)"
     },
     {
-     "name": "hype_questions",
-     "serde": {},
-     "shape": "list(string)"
-    },
-    {
      "name": "keyword_fields",
      "serde": {},
      "shape": "list(StageKeywordFieldDto)"
@@ -3951,23 +3951,6 @@
       }
      ],
      "name": "Extractor"
-    },
-    {
-     "fields": [
-      {
-       "name": "questions_written",
-       "shape": "int"
-      },
-      {
-       "name": "cost_micro_usd",
-       "shape": "int"
-      },
-      {
-       "name": "error_message",
-       "shape": "string"
-      }
-     ],
-     "name": "Hype"
     }
    ]
   },

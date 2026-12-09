@@ -3467,10 +3467,6 @@
     {
      "discriminant": 2,
      "name": "Extractor"
-    },
-    {
-     "discriminant": 3,
-     "name": "Hype"
     }
    ]
   },
@@ -3513,10 +3509,6 @@
     {
      "name": "Extractor",
      "payload": "StageExtractorPayload"
-    },
-    {
-     "name": "Hype",
-     "payload": "StageHypePayload"
     }
    ]
   },
@@ -4981,14 +4973,6 @@
      "type": "Option<EncodeStageRecord>"
     },
     {
-     "name": "hype_questions",
-     "serde": {
-      "default": true,
-      "skip_serializing_if": "Vec::is_empty"
-     },
-     "type": "Vec<String>"
-    },
-    {
      "name": "keyword_fields",
      "serde": {
       "default": true,
@@ -5549,6 +5533,11 @@
     },
     {
      "name": "resolved_from",
+     "serde": {},
+     "type": "Vec<[u8; 16]>"
+    },
+    {
+     "name": "duplicate_candidates",
      "serde": {},
      "type": "Vec<[u8; 16]>"
     }
@@ -10936,26 +10925,6 @@
      "name": "audit_status",
      "serde": {},
      "type": "StageAuditStatus"
-    },
-    {
-     "name": "error_message",
-     "serde": {},
-     "type": "String"
-    }
-   ],
-   "serde": {}
-  },
-  "StageHypePayload": {
-   "fields": [
-    {
-     "name": "questions_written",
-     "serde": {},
-     "type": "u32"
-    },
-    {
-     "name": "cost_micro_usd",
-     "serde": {},
-     "type": "u64"
     },
     {
      "name": "error_message",

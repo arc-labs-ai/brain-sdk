@@ -579,9 +579,7 @@ class BrainClient:
         """Inspect one memory's durable write-artifact bundle (MEMORY_INSPECT):
         its text plus the per-stage record of what the write built — the
         embedding vector, the stored record, the analyzed keyword terms, the
-        write-time HyPE questions (empty for a space write, which runs no
-        HyPE), the extracted knowledge graph, and the
-        memory's outgoing ``edges``.
+        extracted knowledge graph, and the memory's outgoing ``edges``.
 
         An id that does not exist under the caller's scope is refused with
         ``MemoryNotFound`` in the ``NotFound`` category, like every other read

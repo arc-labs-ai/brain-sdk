@@ -360,6 +360,7 @@ describe("ENTITY read-side round-trip", () => {
     rt(encodeEntityGetResponse, decodeEntityGetResponse, {
       entity: ENTITY_VIEW,
       resolvedFrom: [new Uint8Array(16).fill(7), new Uint8Array(16).fill(8)],
+      duplicateCandidates: [new Uint8Array(16).fill(9)],
     });
     rt(encodeEntityList, decodeEntityList, {
       entityTypeId: 7,
@@ -655,32 +656,6 @@ describe("SUBSCRIBE round-trip", () => {
           undeclaredEntityCount: 2,
           hasActiveSchema: true,
           auditStatus: StageAuditStatus.Succeeded,
-          errorMessage: "",
-        },
-      },
-    };
-    rt(encodeSubscriptionEvent, decodeSubscriptionEvent, ev);
-  });
-
-  it("stage-completed event (hype stage)", () => {
-    const ev: SubscriptionEvent = {
-      eventType: EventType.StageCompleted,
-      memoryId: 42n,
-      sessionId: 1n,
-      text: "",
-      kind: MemoryKindWire.Episodic,
-      salience: 0.0,
-      timestampUnixNanos: 1n,
-      lsn: 2n,
-      graphPayload: null,
-      edgePayload: null,
-      stageKind: StageKind.Hype,
-      stageOutcome: StageOutcome.Ok,
-      stagePayload: {
-        kind: "Hype",
-        value: {
-          questionsWritten: 4,
-          costMicroUsd: 1200n,
           errorMessage: "",
         },
       },

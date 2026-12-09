@@ -1,5 +1,5 @@
 http-routes.json vendored from arc-labs-ai/brain-edge
-commit: da5e1f5c32f2a13468a165bae10f31cf4fdb360b
+commit: da5e1f5c32f2a13468a165bae10f31cf4fdb360b+uncommitted
 date: 2026-12-08
 brain-edge src sha256: 6b0f0d288ea618291923e8509b88888eec21a223d3868d6144282779323f14a4
 http-routes.json sha256: 10019c2419262185e99b2dc41a43df556b24cd8307118750d71ac540878326aa
@@ -56,3 +56,14 @@ space by (the metadata space id under the hosted gateway) and
 
 c9e07a7 and 7bc0beb are not on brain-edge's main. Re-vendor from the merge
 commit before this SDK is published.
+
+WORKING-TREE DELTA OVER THIS VENDOR. EntityDetailDto gained
+`duplicate_candidates` (list of UUID strings, filled only by
+`GET /v1/entities/{id}`) from the brain-edge working tree, which carries other
+uncommitted DTO changes this copy does not take. The src digest above no
+longer reproduces this file; re-vendor from the commit that lands it.
+
+WORKING-TREE DELTA OVER THIS VENDOR. StageArtifactDto lost `hype_questions`
+and StageEventDto lost its `hype` variant, from the brain-edge working tree.
+This file now equals `python3 tools/http_manifest.py src` over that working
+tree byte for byte; re-vendor from the commit that lands it.

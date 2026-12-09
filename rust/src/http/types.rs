@@ -524,7 +524,6 @@ pub struct StageGraph {
 pub struct StageArtifact {
     pub vector: Vec<f32>,
     pub record: Option<StageRecord>,
-    pub hype_questions: Vec<String>,
     pub keyword_fields: Vec<StageKeywordField>,
     pub graph: Option<StageGraph>,
 }
@@ -643,6 +642,13 @@ pub struct EntityDetail {
     /// silently attributes `C`'s name, aliases and mentions to `A`.
     #[serde(default)]
     pub resolved_from: Vec<String>,
+    /// Live entities in the same space that a merge proposal pairs with this
+    /// one, on either side: at most 8, distinct, never this entity. A
+    /// non-empty list invites `merge_entities`; merging or deleting either side
+    /// removes the pair. Filled only by `get_entity`; always empty on
+    /// list, update and rename.
+    #[serde(default)]
+    pub duplicate_candidates: Vec<String>,
 }
 
 /// `list_entities` result.
@@ -2172,10 +2178,6 @@ pub enum StageEvent {
         statement_count: u32,
         relation_count: u32,
         error_message: String,
-    },
-    Hype {
-        questions_written: u32,
-        cost_micro_usd: u64,
     },
 }
 

@@ -155,6 +155,7 @@ async function serveUnaryAndStreamed(sock: net.Socket): Promise<void> {
         flags: 0,
       },
       resolvedFrom: [],
+      duplicateCandidates: [],
     }),
   });
 

@@ -389,7 +389,6 @@ export interface StageGraph {
 export interface StageArtifact {
   vector: number[];
   record: StageRecord | null;
-  hypeQuestions: string[];
   keywordFields: StageKeywordField[];
   graph: StageGraph | null;
 }
@@ -500,6 +499,12 @@ export interface EntityDetail {
    * response says the id changed, so a caller that ignores this field
    * silently attributes `C`'s name, aliases and mentions to `A`. */
   resolvedFrom: string[];
+  /** Live entities in the same space that a merge proposal pairs with this
+   * one, on either side: at most 8, distinct, never this entity. A non-empty
+   * list invites `mergeEntities`; merging or deleting either side removes the
+   * pair. Filled only by `getEntity`; always empty on list, update and
+   * rename. */
+  duplicateCandidates: string[];
 }
 export interface ListEntitiesResult {
   entities: EntityDetail[];

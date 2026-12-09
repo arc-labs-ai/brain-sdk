@@ -80,7 +80,7 @@ const DEFAULT_CLIENT_ID: &str = "brain-db-sdk-rust";
 ///
 /// A write has two halves. The synchronous half is durable the instant it
 /// acks. The asynchronous half — knowledge-graph extraction, the one stage
-/// a space write leaves pending (HyPE is not run for it) — runs afterwards
+/// a space write leaves pending — runs afterwards
 /// and makes LLM provider round trips, and a derived write is the caller blocking on *that*. Measured
 /// against a live server: three derived encodes in isolation took 26.9s end to
 /// end (~9s each); under concurrent load a single write's visibility latency
@@ -1150,8 +1150,7 @@ impl BrainClient {
     /// Inspect one memory's durable write-artifact bundle (MEMORY_INSPECT):
     /// its text plus the per-stage record of what the write built — the
     /// embedding vector, the stored record, the analyzed keyword terms and
-    /// the extracted knowledge graph (HyPE questions stay empty: HyPE is not
-    /// run for a space write). Returns
+    /// the extracted knowledge graph. Returns
     /// `found = false` (with an empty `artifact`) for an id that doesn't exist
     /// under the caller's scope.
     pub async fn memory_inspect(

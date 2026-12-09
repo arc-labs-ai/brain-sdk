@@ -313,8 +313,8 @@ const DEFAULT_CLIENT_ID = "brain-db-sdk-typescript";
  * every other verb runs under.
  *
  * A write has two halves. The synchronous half is durable the instant it acks.
- * The asynchronous half — embedding and knowledge-graph extraction (HyPE
- * question generation does not run for a write into a space) — runs afterwards and makes LLM provider round trips, and a
+ * The asynchronous half — embedding and knowledge-graph extraction — runs
+ * afterwards and makes LLM provider round trips, and a
  * derived write is the caller blocking on *that*. Measured against a live
  * server: three derived encodes in isolation took 26.9s end to end (~9s each);
  * under concurrent load a single write's visibility latency ranged 1.9s to
@@ -649,9 +649,8 @@ export class BrainClient {
 
   /**
    * Inspect one memory's durable write-artifact bundle (MEMORY_INSPECT):
-   * the embedding vector, redb record, analyzed keyword terms, write-time HyPE
-   * questions (empty for a memory in a space, where HyPE does not run), and
-   * the extracted knowledge graph. Single-shot — the reply
+   * the embedding vector, redb record, analyzed keyword terms, and the
+   * extracted knowledge graph. Single-shot — the reply
    * carries the whole bundle. `found = false` (with an empty `artifact`) when no
    * memory / no bundle exists for the id.
    */
@@ -1298,7 +1297,7 @@ export class BrainClient {
   /**
    * Register (or replace) this namespace's own LLM provider key.
    *
-   * Brain's extraction stage (and HyPE, where it runs) calls an LLM, and under
+   * Brain's extraction stage calls an LLM, and under
    * bring-your-own-key that call bills to the key registered here. A
    * deployment holds no provider credential of its own, so this is what makes
    * those stages able to run — and until one is registered, ENCODE is refused

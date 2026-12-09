@@ -250,7 +250,6 @@ const INSPECT: &str = r#"{"memory_id":"m1","text":"the kettle whistled",
   "artifact":{"vector":[0.25,0.5],
     "record":{"memory_id":"m1","kind":0,"salience":0.5,"created_at_unix_nanos":1,
       "occurred_at_unix_nanos":2,"vector_dim":768,"text_len":19,"lsn":9},
-    "hype_questions":["what whistled?"],
     "keyword_fields":[{"field":"text","terms":["kettle"]}],
     "graph":{"nodes":[{"id":"n1","name":"kettle","kind":"entity","type_qname":"brain:Thing"}],
       "edges":[{"source":"n1","target":"n2","predicate":"whistled",
@@ -290,7 +289,7 @@ const STATEMENTS: &str = r#"{"statements":[
 const ENTITY_REDIRECTED: &str = r#"{"entity_id":"e9","entity_type_id":7,
   "canonical_name":"Ada Lovelace","aliases":["Ada"],"attributes":"0badc0de",
   "mention_count":3,"created_at_unix_nanos":1,"updated_at_unix_nanos":2,
-  "merged_into":null,"resolved_from":["e1","e5"]}"#;
+  "merged_into":null,"resolved_from":["e1","e5"],"duplicate_candidates":["e3"]}"#;
 
 const RELATION_V2: &str = r#"{"relation_id":"r2","relation_type":"works_at",
   "from_entity":"e1","to_entity":"e2","confidence":0.9,"valid_from_unix_nanos":1,
@@ -662,6 +661,7 @@ async fn a_merged_away_id_is_disclosed_by_resolved_from() {
     let out = client(&edge).get_entity("e1").await.expect("get_entity");
     assert_eq!(out.entity_id, "e9", "the survivor, not the id requested");
     assert_eq!(out.resolved_from, ["e1", "e5"]);
+    assert_eq!(out.duplicate_candidates, ["e3"]);
     // `update_entity` replaces this blob, so a caller must be able to read it.
     assert_eq!(out.attributes.as_deref(), Some("0badc0de"));
 }
@@ -672,6 +672,7 @@ async fn an_edge_that_omits_the_provenance_fields_still_decodes() {
     let edge = mock_edge(vec![(200, ENTITY)]).await;
     let out = client(&edge).get_entity("e1").await.expect("get_entity");
     assert_eq!(out.resolved_from, Vec::<String>::new());
+    assert_eq!(out.duplicate_candidates, Vec::<String>::new());
     assert_eq!(out.attributes, None);
 
     let edge = mock_edge(vec![(200, RELATION)]).await;

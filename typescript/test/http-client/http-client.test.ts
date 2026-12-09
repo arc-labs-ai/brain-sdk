@@ -588,12 +588,14 @@ describe("supersession, provenance and merge redirects", () => {
           updated_at_unix_nanos: 2,
           merged_into: null,
           resolved_from: ["e1", "e5"],
+          duplicate_candidates: ["e3"],
         },
       ],
     ];
     const out = await client.getEntity("e1");
     expect(out.entityId, "the survivor, not the id requested").toBe("e9");
     expect(out.resolvedFrom).toEqual(["e1", "e5"]);
+    expect(out.duplicateCandidates).toEqual(["e3"]);
     // `updateEntity` replaces this blob, so a caller must be able to read it.
     expect(out.attributes).toBe("0badc0de");
   });
@@ -617,6 +619,7 @@ describe("supersession, provenance and merge redirects", () => {
     ];
     const out = await client.getEntity("e1");
     expect(out.resolvedFrom).toBeUndefined();
+    expect(out.duplicateCandidates).toBeUndefined();
     expect(out.attributes).toBeUndefined();
     expect(out.canonicalName, "the rest of the row still arrives").toBe("Ada Lovelace");
   });

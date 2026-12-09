@@ -138,14 +138,13 @@ export enum ForgetMode {
 
 /**
  * A background write-pipeline stage a freshly-encoded memory is still pending
- * (auto-edge, temporal-edge, extractor, or HyPE). HyPE does not run for a write
- * into a space, so a space write only ever reports the extractor pending.
+ * (auto-edge, temporal-edge or extractor). A space write only ever reports the
+ * extractor pending.
  */
 export enum StageKind {
   AutoEdge = 0,
   TemporalEdge = 1,
   Extractor = 2,
-  Hype = 3,
 }
 
 /**
@@ -1648,8 +1647,7 @@ export interface EncodeTraceStage {
   latencyUs: bigint;
   detail: string;
   /** The concrete data this stage produced (embedding vector, redb record,
-   * analyzed keyword terms, or the extracted graph; HyPE questions only where
-   * HyPE ran, which a write into a space never does). Present
+   * analyzed keyword terms, or the extracted graph). Present
    * only when the caller set `trace = true` and the stage produced inspectable
    * output; absent (CBOR-omitted) otherwise. */
   artifact?: EncodeStageArtifact;
@@ -1881,7 +1879,7 @@ function decodeEncodeTraceArtifacts(value: unknown): EncodeTraceArtifacts {
 //
 // Every field of `EncodeStageArtifact` is optional and OMITTED from the CBOR
 // map when empty/absent — mirroring the server's `skip_serializing_if`. Field
-// order is fixed: vector, record, hype_questions, keyword_fields, graph.
+// order is fixed: vector, record, keyword_fields, graph.
 // ---------------------------------------------------------------------------
 
 /** The redb metadata row a `persist` stage committed — the durable record fields. */
@@ -2054,10 +2052,9 @@ function decodeStageGraph(value: unknown): EncodeStageGraph {
 /**
  * The concrete output one ENCODE stage produced behind the scenes. A per-stage
  * output bag: every field is optional and each stage populates only the subset
- * it generated (`embed` → `vector`, `persist` → `record`, HyPE →
- * `hypeQuestions`, a text-index stage → `keywordFields`, the extractor →
- * `graph`). HyPE does not run for a write into a space, so its memories carry
- * empty `hypeQuestions`. Empty/absent fields are omitted from the wire map. Reused as the
+ * it generated (`embed` → `vector`, `persist` → `record`, a text-index stage →
+ * `keywordFields`, the extractor → `graph`). Empty/absent fields are omitted
+ * from the wire map. Reused as the
  * MEMORY_INSPECT bundle shape so the live trace and the stored view are one type.
  */
 export interface EncodeStageArtifact {
@@ -2066,9 +2063,6 @@ export interface EncodeStageArtifact {
   vector: number[];
   /** The metadata row the `persist` stage committed to redb; `null` when absent. */
   record: EncodeStageRecord | null;
-  /** Hypothetical questions the write-time HyPE step generated; empty for a
-   * write into a space, which does not run HyPE. */
-  hypeQuestions: string[];
   /** The analyzed keyword terms a text-index stage derived, per index field. */
   keywordFields: EncodeStageKeywordField[];
   /** The knowledge-graph fragment this stage produced; `null` when absent. */
@@ -2079,7 +2073,6 @@ function encodeStageArtifact(a: EncodeStageArtifact): Map<string, unknown> {
   const map = new Map<string, unknown>();
   if (a.vector.length > 0) map.set("vector", a.vector.map(f32));
   if (a.record !== null) map.set("record", encodeStageRecord(a.record));
-  if (a.hypeQuestions.length > 0) map.set("hype_questions", a.hypeQuestions);
   if (a.keywordFields.length > 0) {
     map.set("keyword_fields", a.keywordFields.map(encodeStageKeywordField));
   }
@@ -2092,7 +2085,6 @@ function decodeStageArtifact(value: unknown): EncodeStageArtifact {
   return {
     vector: m.has("vector") ? asArray(field(m, "vector")).map(asNum) : [],
     record: m.has("record") ? decodeStageRecord(field(m, "record")) : null,
-    hypeQuestions: m.has("hype_questions") ? asArray(field(m, "hype_questions")).map(asStr) : [],
     keywordFields: m.has("keyword_fields")
       ? asArray(field(m, "keyword_fields")).map(decodeStageKeywordField)
       : [],
@@ -2129,7 +2121,7 @@ export function decodeMemoryInspect(bytes: Uint8Array): MemoryInspectRequest {
 
 /** MEMORY_INSPECT_RESP (`0x00A8`): the durable per-memory artifact bundle —
  * what each write stage produced (embedding vector, redb record, keyword terms,
- * HyPE questions, extracted graph) plus the memory text.
+ * extracted graph) plus the memory text.
  *
  * There is no `found` flag. An id with no memory behind it — or one owned by
  * another `(namespace, space)`, which is deliberately indistinguishable — is
@@ -6720,6 +6712,12 @@ export interface EntityGetResponse {
    *  of 16 ints (major type 4), not a byte string — encoded here the same way
    *  as `attributesBlob`. */
   resolvedFrom: WireUuid[];
+  /** Live entities of the caller's `(namespace, space)` that a merge proposal
+   *  pairs with `entity`, on either side: at most 8, distinct, never `entity`
+   *  itself. A non-empty list invites `ENTITY_MERGE`; a merge or tombstone of
+   *  either side removes the pair. Empty when no proposal names the entity.
+   *  Each id encodes as a CBOR array of 16 ints, like `resolvedFrom`. */
+  duplicateCandidates: WireUuid[];
 }
 
 /** Encode an ENTITY_GET_RESP (`0x01B1`) payload. */
@@ -6728,6 +6726,7 @@ export function encodeEntityGetResponse(p: EntityGetResponse): Uint8Array {
     new Map<string, unknown>([
       ["entity", encodeEntityView(p.entity)],
       ["resolved_from", p.resolvedFrom.map((u) => Array.from(u))],
+      ["duplicate_candidates", p.duplicateCandidates.map((u) => Array.from(u))],
     ]),
   );
 }
@@ -6738,6 +6737,9 @@ export function decodeEntityGetResponse(bytes: Uint8Array): EntityGetResponse {
   return {
     entity: decodeEntityView(field(m, "entity")),
     resolvedFrom: asArray(field(m, "resolved_from")).map((u) =>
+      Uint8Array.from(asArray(u).map(asNum)),
+    ),
+    duplicateCandidates: asArray(field(m, "duplicate_candidates")).map((u) =>
       Uint8Array.from(asArray(u).map(asNum)),
     ),
   };
@@ -8185,19 +8187,11 @@ export interface StageExtractorPayload {
   errorMessage: string;
 }
 
-/** StageCompleted detail for the HyPE stage: how many hypothetical questions were embedded/persisted/indexed, LLM spend (0 on a cache hit), and any error. */
-export interface StageHypePayload {
-  questionsWritten: number;
-  costMicroUsd: bigint;
-  errorMessage: string;
-}
-
 /** Per-stage detail sidecar on StageCompleted events. Externally tagged. */
 export type StagePayload =
   | { kind: "AutoEdge"; value: StageAutoEdgePayload }
   | { kind: "TemporalEdge"; value: StageTemporalEdgePayload }
-  | { kind: "Extractor"; value: StageExtractorPayload }
-  | { kind: "Hype"; value: StageHypePayload };
+  | { kind: "Extractor"; value: StageExtractorPayload };
 
 function encodeStagePayload(s: StagePayload): unknown {
   switch (s.kind) {
@@ -8222,17 +8216,6 @@ function encodeStagePayload(s: StagePayload): unknown {
             ["undeclared_entity_count", s.value.undeclaredEntityCount],
             ["has_active_schema", s.value.hasActiveSchema],
             ["audit_status", s.value.auditStatus],
-            ["error_message", s.value.errorMessage],
-          ]),
-        ],
-      ]);
-    case "Hype":
-      return new Map<string, unknown>([
-        [
-          "Hype",
-          new Map<string, unknown>([
-            ["questions_written", s.value.questionsWritten],
-            ["cost_micro_usd", s.value.costMicroUsd],
             ["error_message", s.value.errorMessage],
           ]),
         ],
@@ -8266,17 +8249,6 @@ function decodeStagePayload(value: unknown): StagePayload {
         undeclaredEntityCount: asNum(field(inner, "undeclared_entity_count")),
         hasActiveSchema: asBool(field(inner, "has_active_schema")),
         auditStatus: asNum(field(inner, "audit_status")),
-        errorMessage: asStr(field(inner, "error_message")),
-      },
-    };
-  }
-  if (m.has("Hype")) {
-    const inner = asMap(m.get("Hype"));
-    return {
-      kind: "Hype",
-      value: {
-        questionsWritten: asNum(field(inner, "questions_written")),
-        costMicroUsd: asBig(field(inner, "cost_micro_usd")),
         errorMessage: asStr(field(inner, "error_message")),
       },
     };

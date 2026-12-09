@@ -584,7 +584,6 @@ def test_memory_inspect_tolerates_a_stage_artifact_with_no_record_or_graph(edge)
                 "artifact": {
                     "vector": [0.5, 0.25],
                     "record": None,
-                    "hype_questions": ["what colour?"],
                     "keyword_fields": [{"field": "body", "terms": ["sky", "teal"]}],
                     "graph": None,
                 },
@@ -765,6 +764,7 @@ def test_a_merged_away_id_is_disclosed_by_resolved_from(edge) -> None:
                 "updated_at_unix_nanos": 2,
                 "merged_into": None,
                 "resolved_from": ["ent-1", "ent-5"],
+                "duplicate_candidates": ["ent-3"],
             },
             {},
         )
@@ -772,6 +772,7 @@ def test_a_merged_away_id_is_disclosed_by_resolved_from(edge) -> None:
     out = client.get_entity("ent-1")
     assert out.entity_id == "ent-9", "the survivor, not the id requested"
     assert out.resolved_from == ["ent-1", "ent-5"]
+    assert out.duplicate_candidates == ["ent-3"]
     # `update_entity` replaces this blob, so a caller must be able to read it.
     assert out.attributes == "0badc0de"
 
@@ -797,6 +798,7 @@ def test_an_edge_that_omits_the_provenance_fields_still_decodes(edge) -> None:
     ]
     ent = client.get_entity("ent-1")
     assert ent.resolved_from == [] and ent.attributes is None
+    assert ent.duplicate_candidates == []
 
     rec.responses = [(200, _statement_with({"kind": "entity", "id": "ent-2"}), {})]
     stmt = client.get_statement("stmt-1")

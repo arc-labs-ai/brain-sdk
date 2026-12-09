@@ -39,8 +39,8 @@ METRICS_PORT="${BRAIN_SDK_IT_METRICS_PORT:-19091}"
 ADMIN_PORT="${BRAIN_SDK_IT_ADMIN_PORT:-19092}"
 ADMIN_SECRET="${BRAIN_SDK_IT_ADMIN_SECRET:-sdk-it-admin-secret}"
 NAMESPACE="${BRAIN_SDK_IT_NAMESPACE:-sdk-it}"
-# The server refuses to boot without a WORKING provider key: write-time HyPE
-# and extraction are always-on, and the boot preflight sends a 1-token
+# The server refuses to boot without a WORKING provider key: extraction is
+# always-on, and the boot preflight sends a 1-token
 # completion, failing the start on a rejected key. An empty key is rejected
 # earlier still, at config validation — so there is no placeholder path and no
 # "disabled" mode. Export BRAIN__LLM__API_KEY before `up`.

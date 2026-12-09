@@ -230,7 +230,7 @@ Every verb that streams has a `*Frames()` sibling handing back raw frames instea
 | **Change feed** | `subscribe` → an async-iterable `Subscription` · `cancelStream` |
 | **Inspect** | `memoryList` · `memoryInspect` · `graphFetch` · `capabilities` · `entityTypeList` · `extractorList` · `ping` |
 | **Spaces & sessions** | `createSpace` / `listSpaces` / `deleteSpace` · `createSession` / `listSessions` / `deleteSession` |
-| **Provider keys** | `putLlmCredential` / `getLlmCredential` / `deleteLlmCredential` / `verifyLlmCredential` · `putEmbedCredential` / `getEmbedCredential` / `deleteEmbedCredential` — two separate keys: extraction (and HyPE, where it runs) bills to the first, every write and every semantic read to the second |
+| **Provider keys** | `putLlmCredential` / `getLlmCredential` / `deleteLlmCredential` / `verifyLlmCredential` · `putEmbedCredential` / `getEmbedCredential` / `deleteEmbedCredential` — two separate keys: extraction bills to the first, every write and every semantic read to the second |
 
 † Refused on a created space with `InvalidArgument` (`0x0040`) and a message
 containing `is not supported on an exact space`; `isUnsupportedOnExactSpace(err)`

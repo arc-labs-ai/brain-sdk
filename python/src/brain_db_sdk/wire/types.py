@@ -78,14 +78,12 @@ class ForgetMode:
 class StageKind:
     """The write-pipeline background stage a subscription event reports, as its on-wire integer discriminant.
 
-    A space write lists only ``EXTRACTOR`` as pending. ``HYPE`` stays a valid
-    discriminant to decode, but HyPE is not run for space writes.
+    A space write lists only ``EXTRACTOR`` as pending.
     """
 
     AUTO_EDGE = 0
     TEMPORAL_EDGE = 1
     EXTRACTOR = 2
-    HYPE = 3
 
 
 class ClaimStateWire:
@@ -1287,9 +1285,8 @@ class EncodeTrace:
 # durable MEMORY_INSPECT bundle. Every ``EncodeStageArtifact`` field is
 # optional and omitted from the CBOR map when empty/absent, matching the
 # server's ``skip_serializing_if``: ``vector`` when empty, ``record`` when
-# None, ``hype_questions`` when empty, ``keyword_fields`` when empty,
-# ``graph`` when None. Field order: vector, record, hype_questions,
-# keyword_fields, graph.
+# None, ``keyword_fields`` when empty, ``graph`` when None. Field order:
+# vector, record, keyword_fields, graph.
 # ===========================================================================
 
 
@@ -1434,14 +1431,12 @@ class EncodeStageGraph:
 class EncodeStageArtifact:
     """The concrete output one ENCODE stage produced (embed -> vector, persist
     -> record, text-index -> keyword terms, extractor -> graph).
-    ``hype_questions`` is decoded when present; a space write runs no HyPE, so
-    it is empty there. Every field is optional and omitted from the CBOR map
-    when empty/absent (matching the server's ``skip_serializing_if``). Field
-    order: vector, record, hype_questions, keyword_fields, graph."""
+    Every field is optional and omitted from the CBOR map when empty/absent
+    (matching the server's ``skip_serializing_if``). Field order: vector,
+    record, keyword_fields, graph."""
 
     vector: list[float] = field(default_factory=list)  # f32 elements
     record: Optional[EncodeStageRecord] = None
-    hype_questions: list[str] = field(default_factory=list)
     keyword_fields: list[EncodeStageKeywordField] = field(default_factory=list)
     graph: Optional[EncodeStageGraph] = None
 
@@ -1451,8 +1446,6 @@ class EncodeStageArtifact:
             m["vector"] = [round_f32(x) for x in self.vector]
         if self.record is not None:
             m["record"] = self.record.to_map()
-        if self.hype_questions:
-            m["hype_questions"] = list(self.hype_questions)
         if self.keyword_fields:
             m["keyword_fields"] = [k.to_map() for k in self.keyword_fields]
         if self.graph is not None:
@@ -1466,7 +1459,6 @@ class EncodeStageArtifact:
         return cls(
             [float(x) for x in m.get("vector", [])],
             None if record is None else EncodeStageRecord.from_map(record),
-            list(m.get("hype_questions", [])),
             [EncodeStageKeywordField.from_map(k) for k in m.get("keyword_fields", [])],
             None if graph is None else EncodeStageGraph.from_map(graph),
         )
@@ -5461,32 +5453,6 @@ class StageTemporalEdgePayload:
 
 
 @dataclass
-class StageHypePayload:
-    """HyPE stage detail: how many hypothetical questions were embedded and
-    persisted, the LLM micro-USD spent generating them (``0`` on a cache
-    hit), and why the stage failed when it did."""
-
-    questions_written: int
-    cost_micro_usd: int
-    error_message: str
-
-    def to_map(self) -> dict[str, Any]:
-        return {
-            "questions_written": self.questions_written,
-            "cost_micro_usd": self.cost_micro_usd,
-            "error_message": self.error_message,
-        }
-
-    @classmethod
-    def from_map(cls, m: dict[str, Any]) -> StageHypePayload:
-        return cls(
-            m["questions_written"],
-            m["cost_micro_usd"],
-            m["error_message"],
-        )
-
-
-@dataclass
 class StageExtractorPayload:
     """Extractor stage detail: what the extraction yielded, what it threw away,
     the audit status, and any error message.
@@ -5540,7 +5506,7 @@ class StageExtractorPayload:
 @dataclass
 class StagePayload:
     """Externally-tagged per-stage detail: ``{"AutoEdge": {...}}`` /
-    ``{"TemporalEdge": {...}}`` / ``{"Extractor": {...}}`` / ``{"Hype": {...}}``.
+    ``{"TemporalEdge": {...}}`` / ``{"Extractor": {...}}``.
     """
 
     variant: str
@@ -5559,8 +5525,6 @@ class StagePayload:
             return cls("TemporalEdge", StageTemporalEdgePayload.from_map(value))
         if variant == "Extractor":
             return cls("Extractor", StageExtractorPayload.from_map(value))
-        if variant == "Hype":
-            return cls("Hype", StageHypePayload.from_map(value))
         raise ValueError(f"unknown stage payload variant {variant!r}")
 
 
@@ -6387,11 +6351,19 @@ class EntityGetResponse:
     # ``attributes_blob``, ``to_map`` spreads each id to a ``list[int]`` and
     # ``from_map`` reassembles the bytes.
     resolved_from: list[bytes]
+    # Live entities of the caller's ``(namespace, space)`` that a merge
+    # proposal pairs with ``entity``, on either side: at most 8, distinct, never
+    # ``entity`` itself. A non-empty list invites ``ENTITY_MERGE``; a merge or
+    # tombstone of either side removes the pair. Empty when no proposal names
+    # the entity. Encoded like ``resolved_from``: each id a CBOR array of 16
+    # ints.
+    duplicate_candidates: list[bytes]
 
     def to_map(self) -> dict[str, Any]:
         return {
             "entity": self.entity.to_map(),
             "resolved_from": [list(x) for x in self.resolved_from],
+            "duplicate_candidates": [list(x) for x in self.duplicate_candidates],
         }
 
     @classmethod
@@ -6399,6 +6371,7 @@ class EntityGetResponse:
         return cls(
             EntityView.from_map(m["entity"]),
             [bytes(x) for x in m["resolved_from"]],
+            [bytes(x) for x in m["duplicate_candidates"]],
         )
 
 

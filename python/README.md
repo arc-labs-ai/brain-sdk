@@ -138,7 +138,7 @@ client.create_relation(RelationCreateRequest(
 ))
 ```
 
-A space write runs no HyPE: its `pending_stages` names only the extractor. `StageKind.HYPE` and the `hype_questions` fields still decode.
+A space write's `pending_stages` names only the extractor.
 
 Entities, statements and relations share the **Typed graph** row because they share one key and one mental model — write them, read them, end them. **Claim currency** sits outside that row because it needs a capability the writing key does not have. **Provider keys** sits outside it because it is namespace-wide configuration that gates the write path rather than anything you reach along it: get these wrong and every `encode` is refused.
 

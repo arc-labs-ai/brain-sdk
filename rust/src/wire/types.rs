@@ -108,7 +108,6 @@ pub enum StageKind {
     AutoEdge = 0,
     TemporalEdge = 1,
     Extractor = 2,
-    Hype = 3,
 }
 
 /// The one stored state a claim is in, as a read reports it.
@@ -829,16 +828,13 @@ pub struct EncodeTraceDedup {
 // ===========================================================================
 
 /// The concrete output one ENCODE stage produced (embed → vector, persist →
-/// record, text-index → keyword terms, extractor → graph). `hype_questions`
-/// stays empty for a space write: HyPE is not run for it.
+/// record, text-index → keyword terms, extractor → graph).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct EncodeStageArtifact {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub vector: Vec<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub record: Option<EncodeStageRecord>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub hype_questions: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keyword_fields: Vec<EncodeStageKeywordField>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4482,20 +4478,6 @@ pub struct StageExtractorPayload {
     pub error_message: String,
 }
 
-/// [`StagePayload::Hype`] body: hypothetical questions generated for the new
-/// memory (write-time HyPE), embedded and inserted into the memory HNSW
-/// index.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StageHypePayload {
-    /// How many hypothetical questions were embedded, persisted, and
-    /// inserted into the memory HNSW index.
-    pub questions_written: u32,
-    /// LLM micro-USD spent generating the questions (`0` on a cache hit).
-    pub cost_micro_usd: u64,
-    /// Populated only when the parent outcome is `Failed`; empty otherwise.
-    pub error_message: String,
-}
-
 /// Per-stage detail sidecar on `StageCompleted` events. Externally-tagged
 /// enum (CBOR map keyed by the variant name), matching the server.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -4503,7 +4485,6 @@ pub enum StagePayload {
     AutoEdge(StageAutoEdgePayload),
     TemporalEdge(StageTemporalEdgePayload),
     Extractor(StageExtractorPayload),
-    Hype(StageHypePayload),
 }
 
 /// Vector-similarity subscription filter.
@@ -4931,6 +4912,13 @@ pub struct EntityGetResponse {
     /// (plain `[u8; 16]`), matching the server's default serde encoding for
     /// this field.
     pub resolved_from: Vec<WireUuid>,
+    /// Live entities of the caller's `(namespace, space)` that a merge
+    /// proposal pairs with `entity`, on either side: at most 8, distinct, never
+    /// `entity` itself. A non-empty list invites `ENTITY_MERGE`; a merge or
+    /// tombstone of either side removes the pair. Empty when no proposal names
+    /// the entity. Each id encodes as a CBOR array of 16 ints, like
+    /// `resolved_from`.
+    pub duplicate_candidates: Vec<WireUuid>,
 }
 
 /// ENTITY_LIST (`0x0137`). An empty `name_prefix` means no name filter, and

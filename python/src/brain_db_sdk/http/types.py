@@ -375,6 +375,14 @@ class EntityDetail:
     #: silently attributes ``C``'s name, aliases and mentions to ``A``.
     resolved_from: list[str] = field(default_factory=list)
 
+    #: Live entities in the same space that a merge proposal pairs with this
+    #: one, on either side: at most 8, distinct, never this entity. A
+    #: non-empty list invites :meth:`BrainHttpClient.merge_entities`; merging or
+    #: deleting either side removes the pair. Filled only by
+    #: :meth:`BrainHttpClient.get_entity`; always empty on list, update and
+    #: rename.
+    duplicate_candidates: list[str] = field(default_factory=list)
+
     #: The opaque attribute blob as lowercase hex; ``None`` when empty.
     #:
     #: :meth:`BrainHttpClient.update_entity` replaces the blob rather than
@@ -395,6 +403,7 @@ class EntityDetail:
             updated_at_unix_nanos=d["updated_at_unix_nanos"],
             merged_into=d.get("merged_into"),
             resolved_from=list(d.get("resolved_from", [])),
+            duplicate_candidates=list(d.get("duplicate_candidates", [])),
             attributes=d.get("attributes"),
         )
 
@@ -996,7 +1005,6 @@ class StageGraph:
 class StageArtifact:
     vector: list[float]
     record: Optional[StageRecord]
-    hype_questions: list[str]
     keyword_fields: list[StageKeywordField]
     graph: Optional[StageGraph]
 
@@ -1007,7 +1015,6 @@ class StageArtifact:
         return cls(
             vector=list(d.get("vector", [])),
             record=StageRecord.from_dict(record) if record is not None else None,
-            hype_questions=list(d.get("hype_questions", [])),
             keyword_fields=[StageKeywordField.from_dict(k) for k in d.get("keyword_fields", [])],
             graph=StageGraph.from_dict(graph) if graph is not None else None,
         )

@@ -1,5 +1,5 @@
 Corpus vendored from arc-labs-ai/brain-db
-commit: c837dd7b8b08eca8242287510fceab9ea1c212b9
+commit: c837dd7b8b08eca8242287510fceab9ea1c212b9+uncommitted
 date: 2026-12-03
 
 Every case in this directory is byte-identical to the server corpus at
@@ -66,3 +66,17 @@ commit for the embed-credential family (0x007a-0x007c / 0x00fa-0x00fc). The
 get response is pinned twice: the absent arm encodes `credential` as an
 explicit CBOR null rather than omitting the key, which a client that omits it
 would get wrong.
+
+WORKING-TREE DELTA, NOT YET COMMITTED UPSTREAM. resp_entity_get and
+resp_entity_get_merged (and their two index.json payload lengths) were copied
+from the brain-db working tree on `feat/rearchitecture` over 9f05df45, where
+ENTITY_GET gained `duplicate_candidates` (at most 8 ids, each a CBOR array of
+16 ints like `resolved_from`). Every other case still equals the commit named
+above. Re-vendor the whole corpus from the commit that lands that change.
+
+WORKING-TREE DELTA, NOT YET COMMITTED UPSTREAM. resp_encode_trace,
+resp_encode_vector_direct, resp_memory_inspect and
+resp_memory_inspect_truncated (and their index.json payload lengths) were
+copied from the same brain-db working tree, where EncodeStageArtifact no
+longer carries `hype_questions`. The whole directory now equals that working
+tree's corpus byte for byte.
