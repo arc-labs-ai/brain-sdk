@@ -12,16 +12,17 @@ from functools import cache
 from pathlib import Path
 
 SDK = Path(__file__).resolve().parents[1]
-ROOT = SDK.parent
-TASK_SCRATCH = ROOT / ".work/scratchpad/181-protocol-manifest-real-parser"
-FIXTURES = ROOT / ".work/scratchpad/176-sdk-revendor"
+FIXTURES = SDK / "tools/protocol-manifest/tests/fixtures"
 PIN = "1fcd9d611632623b817b864d40f5f926f47c5de8"
+BASELINE_MEDIAN_SECONDS = 1.196
+BASELINE_MAX_RSS_MB = 22.0
 MAPS = ("structs", "enums", "opcodes")
 
 
 @cache
 def manifest_binary(release=False):
-    target = TASK_SCRATCH / "target"
+    target_dir = os.environ.get("CARGO_TARGET_DIR") or "rust/target/protocol-manifest"
+    target = (SDK / target_dir).resolve()
     command = [
         "cargo", "build", "--quiet", "--locked", "--manifest-path",
         SDK / "tools/protocol-manifest/Cargo.toml", "--target-dir", target,
@@ -37,7 +38,7 @@ def collect(paths):
 
 
 def parse_source(source):
-    with tempfile.TemporaryDirectory(dir=TASK_SCRATCH) as directory:
+    with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "input.rs"
         path.write_text(source, encoding="utf-8")
         manifest = collect([path])
@@ -54,6 +55,12 @@ def assert_syntax_error(test, manifest, filename):
     test.assertEqual(len(manifest["unparsed"]), 1)
     diagnostic = manifest["unparsed"][0]
     test.assertTrue(diagnostic.startswith(f"{filename}: Rust syntax error: "), diagnostic)
+
+
+def assert_file_isolated(test, manifest, filename, companion):
+    assert_syntax_error(test, manifest, filename)
+    for key in MAPS:
+        test.assertEqual(manifest[key], companion[key], key)
 
 
 def field(name, rust_type="u32", **serde):
@@ -716,7 +723,7 @@ pub struct Ordinary {
         })
 
     def test_cli_isolates_files_with_unfinished_lexical_spans(self):
-        with tempfile.TemporaryDirectory(dir=TASK_SCRATCH) as directory:
+        with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)
             good = directory / "good.rs"
             good.write_text("pub enum Opcode { GOOD = 0x2 }\n", encoding="utf-8")
@@ -735,12 +742,7 @@ pub struct Ordinary {
                         "pub struct Broken {}\npub enum Opcode { BAD = 0x1 }\n" + suffix,
                         encoding="utf-8",
                     )
-                    self.assert_file_isolated(collect([bad, good]), "bad.rs", expected)
-
-    def assert_file_isolated(self, manifest, filename, companion):
-        assert_syntax_error(self, manifest, filename)
-        for key in MAPS:
-            self.assertEqual(manifest[key], companion[key], key)
+                    assert_file_isolated(self, collect([bad, good]), "bad.rs", expected)
 
     def assert_projection(self, manifest, structs=None, enums=None, opcodes=None, errors=()):
         self.assertEqual(manifest, {
@@ -776,7 +778,7 @@ pub struct Converted { state: usize }
         })
 
     def test_opcode_requires_a_nonnegative_explicit_integer(self):
-        with tempfile.TemporaryDirectory(dir=TASK_SCRATCH) as directory:
+        with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "input.rs"
             for variant, diagnostic in (
                 ("A = -1", "requires a nonnegative integer discriminant"),
@@ -789,7 +791,7 @@ pub struct Converted { state: usize }
                     )
 
     def test_cli_merges_explicit_files_in_argument_order(self):
-        with tempfile.TemporaryDirectory(dir=TASK_SCRATCH) as directory:
+        with tempfile.TemporaryDirectory() as directory:
             first = Path(directory) / "z.rs"
             second = Path(directory) / "a.rs"
             first.write_text(
@@ -819,7 +821,7 @@ pub struct Converted { state: usize }
             )
 
     def test_cli_sorts_directory_paths_before_merging(self):
-        with tempfile.TemporaryDirectory(dir=TASK_SCRATCH) as directory:
+        with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "sub").mkdir()
             (root / "b.rs").write_text(
@@ -949,13 +951,7 @@ pub struct Converted { state: usize }
         companion = collect([COMPANION])
         for path in paths:
             with self.subTest(path=path.name):
-                self.assert_file_isolated(collect([path, COMPANION]), path.name, companion)
-
-    def test_orphan_in_pin_preserves_other_files(self):
-        tree = FIXTURES / EDGE_FIXTURES / "pin-with-orphan"
-        memory = tree / "ops/memory.rs"
-        companion = collect(sorted(path for path in tree.rglob("*.rs") if path != memory))
-        self.assert_file_isolated(collect([tree]), "memory.rs", companion)
+                assert_file_isolated(self, collect([path, COMPANION]), path.name, companion)
 
     def test_missing_file_exits_nonzero(self):
         path = FIXTURES / EDGE_FIXTURES / "missing.rs"
@@ -963,33 +959,8 @@ pub struct Converted { state: usize }
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(str(path), result.stderr)
 
-    def assert_pin_conversion(self, manifest):
-        self.assertNotIn("MemoryFeedbackRequest", manifest["structs"])
-        self.assertEqual(manifest["unparsed"], [PIN_CONVERSION])
-
-    def test_comment_split_pin_refuses_conversion(self):
-        self.assert_pin_conversion(collect([FIXTURES / "combined-r4-comment-split-pin"]))
-
-    def test_historical_pin_conversion_manifests(self):
-        saved = FIXTURES / "combined-r3-db-block-comment-balanced-round2.json"
-        reference = json.loads(saved.read_bytes())
-        for name, variants in D4_ENUM_VARIANTS.items():
-            reference["enums"][name]["variants"] = variants
-        expected = (
-            json.dumps(reference, ensure_ascii=False, sort_keys=True, indent=1) + "\n"
-        ).encode("utf-8")
-        for tree in (
-            "combined-r1/db-nested-conversion", "combined-r2-db-quoted-conversion",
-            "combined-r3-db-block-comment-balanced", "combined-r3-db-block-comment-control",
-            "combined-r3-db-block-comment-quoted",
-        ):
-            with self.subTest(tree=tree):
-                output = subprocess.check_output([manifest_binary(), FIXTURES / tree])
-                self.assert_pin_conversion(json.loads(output))
-                self.assertEqual(output, expected)
-
     def test_unsupported_opcode_expression_is_omitted(self):
-        with tempfile.TemporaryDirectory(dir=TASK_SCRATCH) as directory:
+        with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "input.rs"
             path.write_text("pub enum Opcode { Bad = 1 << 2 }", encoding="utf-8")
             manifest = collect([path])
@@ -1600,17 +1571,105 @@ pub struct Converted { state: usize }
 
 
 class ManifestPinEvidence(unittest.TestCase):
+    def setUp(self):
+        repo = os.environ.get("BRAIN_REPO")
+        if not repo:
+            self.skipTest("BRAIN_REPO is unset")
+        self.brain_repo = Path(repo).resolve()
+        if not self.brain_repo.is_dir():
+            self.skipTest(f"BRAIN_REPO is not a directory: {self.brain_repo}")
+        pin = subprocess.run(
+            ["git", "-C", self.brain_repo, "cat-file", "-t", PIN],
+            capture_output=True, text=True,
+        )
+        if pin.returncode != 0:
+            self.skipTest(f"Pinned commit {PIN} unavailable in BRAIN_REPO: {pin.stderr.strip()}")
+        self.assertEqual(pin.stdout.strip(), "commit")
+
     def archive_pin(self, directory):
         source = "crates/brain-protocol/src"
-        archive = subprocess.check_output(["git", "-C", ROOT / "brain-db", "archive", PIN, source])
+        archive = subprocess.check_output(["git", "-C", self.brain_repo, "archive", PIN, source])
         subprocess.run(["tar", "-x", "-C", directory], input=archive, check=True)
         return Path(directory) / source
+
+    def assert_pin_conversion(self, manifest):
+        self.assertNotIn("MemoryFeedbackRequest", manifest["structs"])
+        self.assertEqual(manifest["unparsed"], [PIN_CONVERSION])
+
+    def insert_helper_attribute(self, memory, attribute):
+        source = memory.read_bytes()
+        marker = b"struct MemoryFeedbackRequestFields {"
+        self.assertEqual(source.count(marker), 1)
+        memory.write_bytes(source.replace(marker, attribute + b"\n" + marker, 1))
+
+    def test_orphan_in_pin_preserves_other_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tree = self.archive_pin(directory)
+            memory = tree / "ops/memory.rs"
+            with memory.open("ab") as sink:
+                sink.write(b'\n#[serde(rename = r#"truncated\n')
+            companion = collect(sorted(path for path in tree.rglob("*.rs") if path != memory))
+            assert_file_isolated(self, collect([tree]), "memory.rs", companion)
+
+    def test_comment_split_pin_refuses_conversion(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tree = self.archive_pin(directory)
+            self.insert_helper_attribute(
+                tree / "ops/memory.rs", b'# /* gap */ [serde(from = "ReviewIncoming")]',
+            )
+            self.assert_pin_conversion(collect([tree]))
+
+    def test_historical_pin_conversion_manifests(self):
+        saved = FIXTURES / "combined-r3-db-block-comment-balanced-round2.json"
+        reference = json.loads(saved.read_bytes())
+        for name, variants in D4_ENUM_VARIANTS.items():
+            reference["enums"][name]["variants"] = variants
+        expected = (
+            json.dumps(reference, ensure_ascii=False, sort_keys=True, indent=1) + "\n"
+        ).encode("utf-8")
+        conversion = b'#[serde(from = "ReviewIncoming")]'
+        nested_conversion_tail = (
+            b"\n#[derive(serde::Deserialize)]\n"
+            b"struct ReviewIncoming {\n"
+            b"    replacement: u32,\n"
+            b"}\n\n"
+            b"impl From<ReviewIncoming> for MemoryFeedbackRequestFields {\n"
+            b"    fn from(_: ReviewIncoming) -> Self {\n"
+            b"        Self {\n"
+            b"            request_id: [1; 16],\n"
+            b"            recall_request_id: None,\n"
+            b"            items: Vec::new(),\n"
+            b"            act_as: None,\n"
+            b"        }\n"
+            b"    }\n"
+            b"}\n"
+        )
+        for name, attribute in (
+            ("nested-conversion", conversion),
+            (
+                "quoted-conversion",
+                b'#[serde(deny_unknown_fields, from = "ReviewIncoming", rename = "feedback)")]',
+            ),
+            ("block-comment-balanced", b'/* example: " */\n' + conversion + b'\n// example: "'),
+            ("block-comment-control", b'/* example:  */\n' + conversion + b'\n// note'),
+            ("block-comment-quoted", b'/* example: " */\n' + conversion + b'\n// note'),
+        ):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                tree = self.archive_pin(directory)
+                memory = tree / "ops/memory.rs"
+                self.insert_helper_attribute(memory, attribute)
+                if name == "nested-conversion":
+                    with memory.open("ab") as sink:
+                        sink.write(nested_conversion_tail)
+                output = subprocess.check_output([manifest_binary(), tree])
+                self.assert_pin_conversion(json.loads(output))
+                self.assertEqual(output, expected)
 
     def test_pinned_manifest_bytes(self):
         provenance = (SDK / "conformance/SOURCE.txt").read_text(encoding="utf-8")
         self.assertIn(f"commit: {PIN}", provenance.splitlines())
         binary = manifest_binary(release=True)
-        with tempfile.TemporaryDirectory(dir=TASK_SCRATCH) as directory:
+        with tempfile.TemporaryDirectory() as directory:
             source = self.archive_pin(directory)
             self.assertEqual(
                 subprocess.check_output([binary, source]),
@@ -1626,7 +1685,7 @@ class ManifestPinEvidence(unittest.TestCase):
         expected = (SDK / "conformance/protocol.json").read_bytes()
         wall_times = []
         rss_samples = []
-        with tempfile.TemporaryDirectory(dir=TASK_SCRATCH) as directory:
+        with tempfile.TemporaryDirectory() as directory:
             source = self.archive_pin(directory)
             command = ["/usr/bin/time", "-l", binary, source]
             for _ in range(3):
@@ -1647,10 +1706,13 @@ class ManifestPinEvidence(unittest.TestCase):
             f"Median {statistics.median(wall_times):.3f} s, "
             f"max RSS {maximum} bytes ({maximum / 1e6:.1f} MB)"
         )
-        print("Task 176 baseline: 1.196 s median, 22.0 MB max RSS")
+        print(
+            f"Task 176 baseline: {BASELINE_MEDIAN_SECONDS:.3f} s median, "
+            f"{BASELINE_MAX_RSS_MB:.1f} MB max RSS"
+        )
 
     def test_gate_rejects_incomplete_sdk_manifest(self):
-        with tempfile.TemporaryDirectory(dir=TASK_SCRATCH) as directory:
+        with tempfile.TemporaryDirectory() as directory:
             staged = Path(directory)
             for relative in (
                 "tools/check_protocol.sh", "tools/baseline_provenance.py",
@@ -1668,11 +1730,7 @@ class ManifestPinEvidence(unittest.TestCase):
             result = subprocess.run(
                 ["bash", "tools/check_protocol.sh", "--strict-provenance"],
                 cwd=staged, capture_output=True, text=True,
-                env={
-                    **os.environ,
-                    "CARGO_TARGET_DIR": str(TASK_SCRATCH / "target"),
-                    "TMPDIR": str(TASK_SCRATCH),
-                },
+                env={**os.environ, "BRAIN_REPO": str(self.brain_repo)},
             )
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("error: Rust SDK manifest has unparsed declarations", result.stderr)
@@ -1684,4 +1742,4 @@ class ManifestPinEvidence(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    unittest.main(verbosity=2)
