@@ -83,6 +83,8 @@ PAYLOAD_TYPES = {
     "resp_auth_ok_act_as": t.AuthOkPayload,
     "resp_error_act_as_denied": t.ErrorResponse,
     "resp_error_operator_intervention": t.ErrorResponse,
+    "resp_error_space_required": t.ErrorResponse,
+    "resp_error_exact_space_unsupported": t.ErrorResponse,
     # Typed-graph ops.
     "req_entity_create": t.EntityCreateRequest,
     "resp_entity_create": t.EntityCreateResponse,

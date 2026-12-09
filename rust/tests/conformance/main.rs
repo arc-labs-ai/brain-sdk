@@ -437,6 +437,8 @@ fn registry() -> BTreeMap<&'static str, Checker> {
     payload!("resp_error_internal", ErrorResponse);
     payload!("resp_error_unavailable", ErrorResponse);
     payload!("resp_error_operator_intervention", ErrorResponse);
+    payload!("resp_error_space_required", ErrorResponse);
+    payload!("resp_error_exact_space_unsupported", ErrorResponse);
 
     // Full-frame cases: 32-byte header + payload.
     m.insert("frame_hello", Box::new(check_frame) as Checker);
