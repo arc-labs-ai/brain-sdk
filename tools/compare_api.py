@@ -29,6 +29,7 @@ Usage: compare_api.py
 
 from __future__ import annotations
 
+import ast
 import re
 import sys
 from pathlib import Path
@@ -236,17 +237,17 @@ def rust_struct_fields(text: str) -> dict[str, set[str]]:
 
 
 def python_dataclass_fields(text: str) -> dict[str, set[str]]:
-    out: dict[str, set[str]] = {}
-    for m in re.finditer(r"^class (\w+):\n(.*?)(?=\n\nclass |\n\n@|\Z)", text, re.S | re.M):
-        fields = set()
-        for line in m.group(2).split("\n"):
-            if re.match(r"^    def |^    @", line):
-                break  # past the attribute block, into methods
-            fm = re.match(r"^    (\w+)\s*:", line)
-            if fm:
-                fields.add(fm.group(1))
-        out[m.group(1)] = fields
-    return out
+    return {
+        node.name: {
+            field.target.id
+            for field in node.body
+            if isinstance(field, ast.AnnAssign)
+            and field.simple
+            and isinstance(field.target, ast.Name)
+        }
+        for node in ast.parse(text).body
+        if isinstance(node, ast.ClassDef) and not (node.bases or node.keywords)
+    }
 
 
 def ts_interface_fields(text: str) -> dict[str, set[str]]:

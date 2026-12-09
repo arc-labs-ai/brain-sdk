@@ -78,6 +78,11 @@ def block_at(text: str, open_brace: int) -> tuple[str, int]:
 SERDE_ATTR = re.compile(r"#\[serde\((.*?)\)\]", re.S)
 DERIVE = re.compile(r"#\[derive\((.*?)\)\]", re.S)
 REPR = re.compile(r"#\[repr\((\w+)\)\]")
+MULTILINE_ATTR = re.compile(
+    r"^[ \t]*#\[\w+\([ \t]*\n(?:(?!^[ \t]*#\[).)*?^[ \t]*\)\][ \t]*$",
+    re.M | re.S,
+)
+CONVERSION_KEYS = ("try_from", "into")
 
 
 def serde_attrs(attr_text: str) -> dict:
@@ -96,7 +101,7 @@ def serde_attrs(attr_text: str) -> dict:
                 # the SDK and the server reach the same codec by different
                 # paths (`crate::wire::cbor::x` vs `crate::codec::cbor::x`).
                 found["with"] = value.rsplit("::", 1)[-1]
-            elif key in ("default", "skip", "skip_serializing_if", "rename", "rename_all"):
+            elif key in ("default", "skip", "skip_serializing_if", "rename", "rename_all", *CONVERSION_KEYS):
                 found[key] = value or True
     return found
 
@@ -127,10 +132,12 @@ def normalize_type(ty: str) -> str:
 # --- item parsing ----------------------------------------------------------
 
 FIELD = re.compile(r"^\s*pub\s+(\w+)\s*:\s*(.+?),?\s*$")
+CONVERSION_FIELD = re.compile(r"^\s*(?:pub\s+)?(\w+)\s*:\s*(.+?),?\s*$")
 
 
-def parse_struct_body(body: str) -> tuple[list, list]:
+def parse_struct_body(body: str, *, conversion: bool = False) -> tuple[list, list]:
     """`(fields, unparsed_lines)` for a struct body."""
+    field_pattern = CONVERSION_FIELD if conversion else FIELD
     fields: list = []
     unparsed: list = []
     pending: list[str] = []
@@ -144,11 +151,11 @@ def parse_struct_body(body: str) -> tuple[list, list]:
             pending.append(line)
             continue
         buffer = (buffer + " " + line).strip() if buffer else line
-        depth += buffer.count("<") - buffer.count(">")
-        depth += buffer.count("(") - buffer.count(")")
+        depth += line.count("<") - line.count(">")
+        depth += line.count("(") - line.count(")")
         if depth > 0:
             continue
-        m = FIELD.match(buffer)
+        m = field_pattern.match(buffer)
         if m:
             fields.append(
                 {
@@ -161,6 +168,8 @@ def parse_struct_body(body: str) -> tuple[list, list]:
             unparsed.append(buffer)
         pending = []
         buffer = ""
+    if buffer:
+        unparsed.append(buffer)
     return fields, unparsed
 
 
@@ -237,8 +246,35 @@ def attrs_before(text: str, item_start: int) -> str:
     return "\n".join(reversed(collected))
 
 
+def conversion_struct(
+    text: str, public_name: str, container: dict
+) -> tuple[str, dict]:
+    target = container.get("into")
+    if (
+        not isinstance(target, str)
+        or not re.fullmatch(r"\w+", target)
+        or target == public_name
+        or container.get("try_from") != target
+    ):
+        raise ValueError("serde try_from and into must name the same local struct")
+    matches = list(
+        re.finditer(rf"^[ \t]*(?:pub[ \t]+)?struct[ \t]+{target}[ \t]*\{{", text, re.M)
+    )
+    if len(matches) != 1:
+        raise ValueError(f"cannot resolve serde conversion struct {target}")
+    match = matches[0]
+    serde = serde_attrs(attrs_before(text, match.start()))
+    if any(key in serde for key in CONVERSION_KEYS):
+        raise ValueError(f"serde conversion struct {target} has its own conversion")
+    body, _ = block_at(text, match.end() - 1)
+    return body, serde
+
+
 def parse_source(text: str) -> dict:
-    text = strip_comments(text)
+    text = MULTILINE_ATTR.sub(
+        lambda match: " ".join(line.strip() for line in match.group().splitlines()),
+        strip_comments(text),
+    )
     structs: dict = {}
     enums: dict = {}
     unparsed: list = []
@@ -258,7 +294,14 @@ def parse_source(text: str) -> dict:
         container = serde_attrs(head)
 
         if kind == "struct":
-            fields, bad = parse_struct_body(body)
+            conversion = any(key in container for key in CONVERSION_KEYS)
+            if conversion:
+                try:
+                    body, container = conversion_struct(text, name, container)
+                except ValueError as exc:
+                    unparsed.append(f"struct {name}: {exc}")
+                    continue
+            fields, bad = parse_struct_body(body, conversion=conversion)
             structs[name] = {"fields": fields, "serde": container}
             unparsed += [f"struct {name}: {b}" for b in bad]
         else:
