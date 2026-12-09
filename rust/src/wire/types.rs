@@ -2978,12 +2978,9 @@ pub enum ErrorCodeWire {
     /// unit-norm tolerance and a `model_fingerprint` mismatch among them.
     /// [`crate::error::BrainError::invalid_field`] lists the field names.
     ///
-    /// The space refusals also arrive here without `details`: a space that
-    /// was never created (message prefix `"space not found"`) and a verb an
-    /// exact space does not allow (message containing `"not supported on an
-    /// exact space"`). Test them with
-    /// [`crate::error::BrainError::is_space_not_found`] and
-    /// [`crate::error::BrainError::is_unsupported_on_exact_space`].
+    /// A space that was never created arrives here without `details` and with
+    /// the message prefix `"space not found"`. Test it with
+    /// [`crate::error::BrainError::is_space_not_found`].
     ///
     /// An over-cap RECALL `max_results` is not a refusal at all: the server
     /// clamps it. See [`RecallRequest::max_results`].
@@ -2991,6 +2988,10 @@ pub enum ErrorCodeWire {
     BadSessionId = 0x0044,
     PredicateNotInSchema = 0x004B,
     RelationTypeNotInSchema = 0x004C,
+    /// The request requires a space and did not name one.
+    SpaceRequired = 0x004D,
+    /// The command is unsupported on an exact space.
+    ExactSpaceUnsupported = 0x004E,
     // Not found.
     MemoryNotFound = 0x0050,
     ContextNotFound = 0x0051,
@@ -3105,6 +3106,8 @@ impl ErrorCodeWire {
             0x0044 => Self::BadSessionId,
             0x004B => Self::PredicateNotInSchema,
             0x004C => Self::RelationTypeNotInSchema,
+            0x004D => Self::SpaceRequired,
+            0x004E => Self::ExactSpaceUnsupported,
             0x0050 => Self::MemoryNotFound,
             0x0051 => Self::ContextNotFound,
             0x0052 => Self::SubscriptionNotFound,
