@@ -9,7 +9,6 @@ from typing import Optional
 from brain_db_sdk.errors import (
     INSECURE_TRANSPORT_MESSAGE,
     SPACE_NOT_FOUND_PREFIX,
-    UNSUPPORTED_ON_EXACT_SPACE,
 )
 from brain_db_sdk.errors import InsecureTransport as _InsecureTransport
 
@@ -138,16 +137,8 @@ def is_space_limit_reached(err: BaseException) -> bool:
 
 
 def is_unsupported_on_exact_space(err: BaseException) -> bool:
-    """Whether the edge relayed the engine's refusal of a verb a created space
-    does not serve: ``engine_code`` ``"invalid_argument"`` and a message
-    containing ``"not supported on an exact space"``. Terminal: entity update,
-    rename, merge, unmerge and tombstone, relation supersede and tombstone,
-    statement supersede, tombstone and retract, and a relation create carrying
-    properties are refused this way. To correct a claim on a space, write a new
-    memory or create a new statement.
+    """Whether the HTTP error carries engine code ``"exact_space_unsupported"``.
+
+    This refusal is terminal for the requested operation.
     """
-    return (
-        isinstance(err, BrainHttpError)
-        and err.engine_code == ENGINE_INVALID_ARGUMENT
-        and UNSUPPORTED_ON_EXACT_SPACE in err.message
-    )
+    return isinstance(err, BrainHttpError) and err.engine_code == "exact_space_unsupported"
