@@ -2,7 +2,7 @@
 
 import unittest
 
-from protocol_manifest import parse_source
+from protocol_manifest import parse_source, serde_arguments
 
 
 class ConversionStructTests(unittest.TestCase):
@@ -181,6 +181,237 @@ struct WireFields {
 """
         )
         self.assertEqual(manifest["unparsed"], ["struct PublicType: unfinished: Vec<"])
+
+    def test_refuses_helper_conversions_after_quoted_parentheses(self):
+        wrapper = """
+#[serde(try_from = "WireFields", into = "WireFields")]
+pub struct PublicType {
+    private_state: usize,
+}
+"""
+        for attribute in (
+            r'#[serde(rename = "wire\")", from = "Inner")]',
+            '#[serde(rename = "wire)",\n    try_from = "Inner"\n)]',
+        ):
+            with self.subTest(attribute=attribute):
+                manifest = parse_source(wrapper + attribute + "\nstruct WireFields {}\n")
+                self.assertEqual(manifest["structs"], {})
+                self.assertEqual(
+                    manifest["unparsed"],
+                    ["struct PublicType: serde conversion struct WireFields has its own conversion"],
+                )
+
+    def test_refuses_public_from_after_quoted_parenthesis(self):
+        manifest = parse_source(
+            """
+#[serde(rename = "wire)", from = "WireFields")]
+pub struct PublicType {
+    pub incoming: u32,
+}
+struct WireFields {}
+"""
+        )
+        self.assertEqual(manifest["structs"], {})
+        self.assertEqual(
+            manifest["unparsed"],
+            ["struct PublicType: unsupported serde from on public struct"],
+        )
+
+    def test_preserves_literal_metadata_and_ignores_nested_arguments(self):
+        nested = 'rename_all(serialize = "camelCase", deserialize = "snake_case")'
+        self.assertEqual(list(serde_arguments(f"{nested}, default")), [nested, " default"])
+        manifest = parse_source(
+            r'''
+#[serde(rename = "wire, from = \"Inner\"", rename_all(serialize = "camelCase", deserialize = "snake_case"), default)]
+pub struct Ordinary {
+    pub incoming: u32,
+}
+
+#[serde(try_from = "WireFields", into = "WireFields")]
+pub struct PublicType {
+    private_state: usize,
+}
+#[serde(rename = "helper, from = Inner")]
+struct WireFields {
+    recorded: u32,
+}
+'''
+        )
+        self.assertEqual(
+            manifest["structs"],
+            {
+                "Ordinary": {
+                    "fields": [{"name": "incoming", "type": "u32", "serde": {}}],
+                    "serde": {"rename": r'wire, from = \"Inner\"', "default": True},
+                },
+                "PublicType": {
+                    "fields": [{"name": "recorded", "type": "u32", "serde": {}}],
+                    "serde": {"rename": "helper, from = Inner"},
+                },
+            },
+        )
+        self.assertEqual(manifest["unparsed"], [])
+
+    def test_ignores_serde_syntax_in_a_non_serde_attribute(self):
+        manifest = parse_source(
+            r'''
+#[doc = "Example \"syntax\": #[serde(from)]"]
+pub struct PublicType {
+    #[doc = "Example: #[serde(skip)]"]
+    #[serde(rename = "wire")]
+    pub incoming: u32,
+}
+'''
+        )
+        self.assertEqual(
+            manifest["structs"],
+            {
+                "PublicType": {
+                    "fields": [
+                        {"name": "incoming", "type": "u32", "serde": {"rename": "wire"}}
+                    ],
+                    "serde": {},
+                }
+            },
+        )
+        self.assertEqual(manifest["unparsed"], [])
+
+
+    def test_same_line_serde_attributes(self):
+        manifest = parse_source("""
+#[derive(Deserialize)] #[serde(from = "WireFields")]
+pub struct PublicFrom {}
+
+#[serde(try_from = "WireFields", into = "WireFields")]
+pub struct HelperFrom {}
+#[serde(rename = "helper")] #[serde(from = "Inner")]
+struct WireFields {}
+
+pub struct Ordinary {
+    #[serde(rename = "wire")] #[serde(skip)]
+    pub incoming: u32,
+}
+
+#[derive(Serialize)] #[serde(rename_all = "snake_case")]
+pub enum Example {
+    Variant,
+}
+""")
+        self.assertEqual(manifest, {
+            "structs": {
+                "Ordinary": {
+                    "fields": [
+                        {"name": "incoming", "type": "u32", "serde": {"rename": "wire", "skip": True}}
+                    ],
+                    "serde": {},
+                },
+            },
+            "enums": {
+                "Example": {
+                    "variants": [{"name": "Variant"}],
+                    "repr": None,
+                    "encoding": "tagged",
+                    "serde": {"rename_all": "snake_case"},
+                },
+            },
+            "unparsed": [
+                "struct PublicFrom: unsupported serde from on public struct",
+                "struct HelperFrom: serde conversion struct WireFields has its own conversion",
+            ],
+        })
+
+    def test_raw_serde_literals(self):
+        for literal, rename in (
+            (r'r"wire, from = Inner\"', "wire, from = Inner\\"),
+            ('r##"wire")]"#, from = Inner"##', 'wire")]"#, from = Inner'),
+        ):
+            with self.subTest(literal=literal):
+                manifest = parse_source(f"""
+#[serde(rename = {literal})]
+pub struct Ordinary {{
+    pub incoming: u32,
+}}
+
+#[serde(rename = {literal}, from = "WireFields")]
+pub struct PublicFrom {{}}
+
+#[serde(try_from = r"WireFields", into = r#"WireFields"#)]
+pub struct HelperFrom {{}}
+#[serde(rename = {literal}, from = "Inner")]
+struct WireFields {{}}
+""")
+                self.assertEqual(manifest, {
+                    "structs": {
+                        "Ordinary": {
+                            "fields": [{"name": "incoming", "type": "u32", "serde": {}}],
+                            "serde": {"rename": rename},
+                        },
+                    },
+                    "enums": {},
+                    "unparsed": [
+                        "struct PublicFrom: unsupported serde from on public struct",
+                        "struct HelperFrom: serde conversion struct WireFields has its own conversion",
+                    ],
+                })
+
+    def test_unterminated_serde_attribute_omits_its_item(self):
+        for source, item in (
+            ('#[serde(rename = "a)]\npub struct PublicType {}', "struct PublicType"),
+            ('#[serde(\n    rename = "a)]\npub struct PublicType {}', "struct PublicType"),
+            ('#[serde(rename = r#"a)]\npub enum Example {}', "enum Example"),
+            (
+                'pub struct PublicType {\n    #[serde(rename = "a)]\n    pub incoming: u32,\n}',
+                "struct PublicType",
+            ),
+            (
+                '#[serde(try_from = "WireFields", into = "WireFields")]\npub struct PublicType {}\n'
+                '#[serde(rename = r#"a)]\n#[serde(from = "Inner")]\nstruct WireFields {}',
+                "struct PublicType",
+            ),
+        ):
+            with self.subTest(item=item, source=source):
+                self.assertEqual(parse_source(source), {
+                    "structs": {},
+                    "enums": {},
+                    "unparsed": [f"{item}: unterminated serde attribute"],
+                })
+
+    def test_char_and_byte_literals_preserve_comment_stripping(self):
+        helper_conversion = """
+const Q: char = '"';
+#[serde(from = "Inner")]
+// note
+struct WireFields {
+    recorded: u32,
+}
+#[serde(try_from = "WireFields", into = "WireFields")]
+pub struct PublicType {}
+"""
+        self.assertEqual(parse_source(helper_conversion), {
+            "structs": {},
+            "enums": {},
+            "unparsed": ["struct PublicType: serde conversion struct WireFields has its own conversion"],
+        })
+
+        valid_public = """
+const Q: u8 = b'"';
+#[derive(serde::Serialize)]
+#[serde(rename = "wire")]
+// #[serde(from = "X")]
+pub struct PublicType {
+    pub incoming: u32,
+}
+"""
+        self.assertEqual(parse_source(valid_public), {
+            "structs": {
+                "PublicType": {
+                    "fields": [{"name": "incoming", "type": "u32", "serde": {}}],
+                    "serde": {"rename": "wire"},
+                },
+            },
+            "enums": {},
+            "unparsed": [],
+        })
 
     def test_ordinary_struct_keeps_public_fields_across_continuation_lines(self):
         manifest = parse_source(

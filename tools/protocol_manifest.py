@@ -32,32 +32,10 @@ from pathlib import Path
 
 
 def strip_comments(text: str) -> str:
-    """Remove line comments but keep doc comments' line structure intact.
-
-    Only `//`-style comments are stripped, and only outside string literals.
-    Block comments do not appear in these files; if one shows up, the item it
-    guards lands in `unparsed` rather than being silently mis-read.
-    """
-    out = []
-    for line in text.split("\n"):
-        in_str = False
-        escaped = False
-        cut = len(line)
-        for i, c in enumerate(line):
-            if escaped:
-                escaped = False
-                continue
-            if c == "\\":
-                escaped = True
-                continue
-            if c == '"':
-                in_str = not in_str
-                continue
-            if not in_str and c == "/" and i + 1 < len(line) and line[i + 1] == "/":
-                cut = i
-                break
-        out.append(line[:cut].rstrip())
-    return "\n".join(out)
+    """Remove line comments outside string literals."""
+    return SOURCE_TOKEN.sub(
+        lambda match: "" if match.group().startswith("//") else match.group(), text
+    )
 
 
 def block_at(text: str, open_brace: int) -> tuple[str, int]:
@@ -75,36 +53,78 @@ def block_at(text: str, open_brace: int) -> tuple[str, int]:
 
 # --- attribute + type normalization ---------------------------------------
 
-QUOTED_STRING = r'"(?:[^"\\\n]|\\[^\n])*"'
-SERDE_ATTR = re.compile(rf'#\[serde\(((?:{QUOTED_STRING}|(?!\)\])[^"])*)\)\]')
+RAW_STRING = r'r(?P<hashes>\#*)"(?P<raw>.*?)"(?P=hashes)'
+QUOTED_STRING = r'"(?P<quoted>(?:[^"\\]|\\.)*)"'
+CHAR_LITERAL = r"(?P<char>b?'(?:[^'\\\n\r\t]|\\(?:['\"\\nrt0]|x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}))')"
+LITERAL = rf'{RAW_STRING}|{QUOTED_STRING}|{CHAR_LITERAL}'
+SOURCE_TOKEN = re.compile(rf'{LITERAL}|//[^\n]*', re.S)
+SERDE_OPEN = "#[serde("
+ATTRIBUTE_TOKEN = re.compile(
+    rf'{LITERAL}|\#\[serde\(|\)\]|r\#*"|["(),]', re.S
+)
 DERIVE = re.compile(r"#\[derive\((.*?)\)\]", re.S)
 REPR = re.compile(r"#\[repr\((\w+)\)\]")
 MULTILINE_ATTR = re.compile(
-    rf'^[ \t]*#\[\w+\((?:{QUOTED_STRING}|(?!\)\])[^"\n])*\n'
-    rf'(?:{QUOTED_STRING}|(?!\)\]|^[ \t]*#\[)[^"])*\)\][ \t]*$',
+    rf'^(?P<indent>[ \t]*)(?=#\[)(?:#\[(?:{LITERAL}|'
+    rf'(?!r\#*"|^[ \t]*(?:#\[|(?:pub\s+)?(?:struct|enum)\b))[^"\]])*\][ \t]*)*'
+    r'(?:#\[serde\([^\n]*(?:\n(?P=indent)(?:[ \t]+(?=[^ \t\n])|(?=\)\]))[^\n]*)*)?',
     re.M | re.S,
 )
 CONVERSION_KEYS = frozenset({"from", "try_from", "into"})
 
 
+def attribute_arguments(text: str):
+    """Yield arguments at the outer Serde delimiter depth."""
+    start = None
+    depth = 0
+    for match in ATTRIBUTE_TOKEN.finditer(text):
+        token = match.group()
+        if start is None:
+            if token == SERDE_OPEN:
+                start = match.end()
+            continue
+        if match.lastgroup in ("raw", "quoted", "char"):
+            continue
+        if '"' in token:
+            raise ValueError("unterminated serde attribute")
+        if token in ("(", SERDE_OPEN):
+            depth += 1
+        elif token == ")" or (token == ")]" and depth):
+            depth -= 1
+        elif depth == 0 and token in (",", ")]"):
+            yield text[start:match.start()]
+            start = match.end() if token == "," else None
+    if start is not None:
+        raise ValueError("unterminated serde attribute")
+
+
+def serde_arguments(arguments: str):
+    """Yield top-level arguments with literals and nested lists intact."""
+    yield from attribute_arguments(f"{SERDE_OPEN}{arguments})]")
+
+
 def serde_attrs(attr_text: str) -> dict:
     """Normalize the serde attributes that change what goes on the wire."""
     found: dict = {}
-    for m in SERDE_ATTR.finditer(attr_text):
-        for part in re.split(r",(?![^()]*\))", m.group(1)):
-            part = part.strip()
-            if not part:
-                continue
-            key, _, value = part.partition("=")
-            key = key.strip()
-            value = value.strip().strip('"')
-            if key == "with":
-                # Codec module selection. Only the last path segment matters:
-                # the SDK and the server reach the same codec by different
-                # paths (`crate::wire::cbor::x` vs `crate::codec::cbor::x`).
-                found["with"] = value.rsplit("::", 1)[-1]
-            elif key in ("default", "skip", "skip_serializing_if", "rename", "rename_all", *CONVERSION_KEYS):
-                found[key] = value or True
+    for part in attribute_arguments(attr_text):
+        part = part.strip()
+        if not part:
+            continue
+        key, _, value = part.partition("=")
+        key = key.strip()
+        value = value.strip()
+        literal = SOURCE_TOKEN.fullmatch(value)
+        if literal and literal.group("raw") is not None:
+            value = literal.group("raw")
+        elif literal and literal.group("quoted") is not None:
+            value = literal.group("quoted")
+        if key == "with":
+            # Codec module selection. Only the last path segment matters:
+            # the SDK and the server reach the same codec by different
+            # paths (`crate::wire::cbor::x` vs `crate::codec::cbor::x`).
+            found["with"] = value.rsplit("::", 1)[-1]
+        elif key in ("default", "skip", "skip_serializing_if", "rename", "rename_all", *CONVERSION_KEYS):
+            found[key] = value or True
     return found
 
 
@@ -137,6 +157,21 @@ FIELD = re.compile(r"^\s*pub\s+(\w+)\s*:\s*(.+?),?\s*$")
 CONVERSION_FIELD = re.compile(r"^\s*(?:pub\s+)?(\w+)\s*:\s*(.+?),?\s*$")
 
 
+def attribute_lines(text: str):
+    """Keep wrapped standalone attributes together, including literal newlines."""
+    start = 0
+    for match in MULTILINE_ATTR.finditer(text):
+        if "\n" not in match.group():
+            continue
+        yield from text[start:match.start()].splitlines()
+        end = text.find("\n", match.end())
+        if end < 0:
+            end = len(text)
+        yield text[match.start():end]
+        start = end + 1
+    yield from text[start:].splitlines()
+
+
 def parse_struct_body(body: str, *, conversion: bool = False) -> tuple[list, list]:
     """`(fields, unparsed_lines)` for a struct body."""
     field_pattern = CONVERSION_FIELD if conversion else FIELD
@@ -145,7 +180,7 @@ def parse_struct_body(body: str, *, conversion: bool = False) -> tuple[list, lis
     pending: list[str] = []
     depth = 0
     buffer = ""
-    for raw in body.split("\n"):
+    for raw in attribute_lines(body):
         line = raw.strip()
         if not line:
             continue
@@ -163,7 +198,7 @@ def parse_struct_body(body: str, *, conversion: bool = False) -> tuple[list, lis
                 {
                     "name": m.group(1),
                     "type": normalize_type(m.group(2)),
-                    "serde": serde_attrs(" ".join(pending)),
+                    "serde": serde_attrs("\n".join(pending)),
                 }
             )
         elif buffer not in ("", "}"):
@@ -181,7 +216,7 @@ def parse_enum_body(body: str) -> tuple[list, list]:
     unparsed: list = []
     depth = 0
     buffer = ""
-    for raw in body.split("\n"):
+    for raw in attribute_lines(body):
         line = raw.strip()
         if not line or line.startswith("#["):
             continue
@@ -221,10 +256,10 @@ ITEM = re.compile(r"pub\s+(struct|enum)\s+(\w+)\s*(?:<[^>]*>)?\s*\{")
 
 def attrs_before(text: str, item_start: int) -> str:
     """Collect attached attributes across whitespace up to the preceding item."""
-    lines = text[:item_start].split("\n")
-    # `lines[-1]` is the partial line the item sits on.
+    head = text[:item_start]
+    lines = list(attribute_lines(head[:head.rfind("\n") + 1]))
     collected: list[str] = []
-    for line in reversed(lines[:-1]):
+    for line in reversed(lines):
         stripped = line.strip()
         if not stripped:
             continue
@@ -262,10 +297,7 @@ def conversion_struct(
 
 
 def parse_source(text: str) -> dict:
-    text = MULTILINE_ATTR.sub(
-        lambda match: " ".join(line.strip() for line in match.group().splitlines()),
-        strip_comments(text),
-    )
+    text = strip_comments(text)
     structs: dict = {}
     enums: dict = {}
     unparsed: list = []
@@ -275,36 +307,29 @@ def parse_source(text: str) -> dict:
         brace = text.index("{", m.end() - 1)
         try:
             body, _ = block_at(text, brace)
-        except ValueError:
-            unparsed.append(f"{kind} {name}: unbalanced braces")
-            continue
-
-        head = attrs_before(text, m.start())
-        derives = " ".join(d.group(1) for d in DERIVE.finditer(head))
-        repr_m = list(REPR.finditer(head))
-        container = serde_attrs(head)
-
-        if kind == "struct":
-            conversion = any(key in container for key in CONVERSION_KEYS)
-            if conversion:
-                try:
+            head = attrs_before(text, m.start())
+            container = serde_attrs(head)
+            if kind == "struct":
+                conversion = any(key in container for key in CONVERSION_KEYS)
+                if conversion:
                     body, container = conversion_struct(text, name, container)
-                except ValueError as exc:
-                    unparsed.append(f"struct {name}: {exc}")
-                    continue
-            fields, bad = parse_struct_body(body, conversion=conversion)
-            structs[name] = {"fields": fields, "serde": container}
-            unparsed += [f"struct {name}: {b}" for b in bad]
-        else:
-            variants, bad = parse_enum_body(body)
-            enums[name] = {
-                "variants": variants,
-                # The distinction that decides integer-vs-string on the wire.
-                "repr": repr_m[-1].group(1) if repr_m else None,
-                "encoding": "int" if "Serialize_repr" in derives else "tagged",
-                "serde": container,
-            }
-            unparsed += [f"enum {name}: {b}" for b in bad]
+                fields, bad = parse_struct_body(body, conversion=conversion)
+                structs[name] = {"fields": fields, "serde": container}
+            else:
+                derives = " ".join(d.group(1) for d in DERIVE.finditer(head))
+                repr_m = list(REPR.finditer(head))
+                variants, bad = parse_enum_body(body)
+                enums[name] = {
+                    "variants": variants,
+                    # The distinction that decides integer-vs-string on the wire.
+                    "repr": repr_m[-1].group(1) if repr_m else None,
+                    "encoding": "int" if "Serialize_repr" in derives else "tagged",
+                    "serde": container,
+                }
+        except ValueError as exc:
+            unparsed.append(f"{kind} {name}: {exc}")
+            continue
+        unparsed += [f"{kind} {name}: {b}" for b in bad]
 
     return {"structs": structs, "enums": enums, "unparsed": unparsed}
 
