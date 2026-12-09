@@ -291,7 +291,7 @@ class SerdeArgumentTests(unittest.TestCase):
                         "enums": {}, "unparsed": [],
                     })
 
-    def test_round_two_surface_cases(self):
+    def test_helper_conversions_across_token_boundaries(self):
         PAIR = '#[serde(try_from = "WireFields", into = "WireFields")]\npub struct PublicType {\n    private_state: usize,\n}\n'
         def helper(attr, pre=""):
             return pre + PAIR + attr + "\nstruct WireFields {\n    recorded: u32,\n}\n"

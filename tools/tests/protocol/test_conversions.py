@@ -3,7 +3,13 @@
 import unittest
 
 from .support import (
+    FIXTURES,
+    HELPER_CONVERSION,
+    PUBLIC_FROM,
+    ProjectionAssertions,
     assert_syntax_error,
+    declaration,
+    field,
     parse_source,
 )
 
@@ -221,3 +227,54 @@ struct WireFields {}
             manifest["unparsed"],
             ["struct PublicType: unsupported serde from on public struct"],
         )
+
+
+class ConversionFixtureTests(ProjectionAssertions):
+    def test_conversion_refusals_across_attribute_boundaries(self):
+        cases = (
+            ("attributes/refused-helper-from-separated.rs", "Ordinary",
+             "serde conversion struct Fields has its own conversion"),
+            ("attributes/refused-public-from-adjacent-control.rs", "Ordinary", PUBLIC_FROM),
+            ("attributes/refused-public-from-after-multiline-attribute.rs", "Ordinary", PUBLIC_FROM),
+            ("attributes/refused-public-from-multiline-with-spaces.rs", "Ordinary", PUBLIC_FROM),
+            ("attributes/refused-public-from-separated.rs", "Ordinary", PUBLIC_FROM),
+        )
+        for relative, item, error in cases:
+            with self.subTest(path=relative):
+                self.assert_conversion_refusal(FIXTURES / relative, item, error)
+
+    def test_unsupported_public_and_helper_conversions(self):
+        cases = (
+            ("conversions/refused-helper-from-on-public-fields.rs", "PublicType",
+             "serde conversion struct PublicFields has its own conversion"),
+            ("conversions/refused-helper-from-with-quoted-paren.rs", "PublicType", HELPER_CONVERSION),
+            ("conversions/refused-helper-from-with-rename-control.rs", "PublicType", HELPER_CONVERSION),
+            ("conversions/refused-helper-try-from-after-blank-line.rs", "PublicType", HELPER_CONVERSION),
+            ("conversions/refused-helper-try-from-multiline.rs", "PublicType", HELPER_CONVERSION),
+            ("conversions/refused-helper-try-from-with-quoted-paren.rs", "PublicType", HELPER_CONVERSION),
+            ("conversions/refused-missing-conversion.rs", "PublicType",
+             "cannot resolve serde conversion struct WireFields"),
+            ("conversions/refused-nested-from.rs", "PublicType", HELPER_CONVERSION),
+            ("conversions/refused-nested-try-from.rs", "PublicType", HELPER_CONVERSION),
+            ("conversions/refused-public-from-with-deserialize.rs", "Pub", PUBLIC_FROM),
+            ("conversions/refused-public-from-with-quoted-paren.rs", "PublicType", PUBLIC_FROM),
+            ("conversions/refused-public-from-with-rename-and-derive.rs", "Ordinary", PUBLIC_FROM),
+            ("conversions/refused-public-from-with-serialize-deserialize.rs", "PublicOnlyFrom", PUBLIC_FROM),
+        )
+        for relative, item, error in cases:
+            with self.subTest(path=relative):
+                self.assert_conversion_refusal(FIXTURES / relative, item, error)
+
+    def test_conversion_keywords_in_rename_strings(self):
+        cases = (
+            ("conversions/kept-helper-rename-with-comma-and-from.rs", {
+                "PublicType": declaration(field("recorded"), rename="wire, from = Inner"),
+            }),
+            ("conversions/kept-public-rename-with-comma-and-from.rs", {
+                "PublicType": declaration(field("incoming"), rename="wire, from = Inner"),
+            }),
+            ("conversions/kept-public-rename-with-from-control.rs", {
+                "PublicType": declaration(field("incoming"), rename="wire from = Inner"),
+            }),
+        )
+        self.assert_struct_fixtures(cases)

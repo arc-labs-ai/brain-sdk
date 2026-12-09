@@ -162,9 +162,68 @@ PIN_CONVERSION = (
 COMPANION = FIXTURES / "malformed/kept-companion-control.rs"
 
 
+def helper_source(pre, attr='#[serde(from = "Inner")]', post=""):
+    return (pre + attr + post + "\nstruct WireFields {\n    recorded: u32,\n}\n"
+            '#[serde(try_from = "WireFields", into = "WireFields")]\n'
+            "pub struct PublicType {\n    private_state: usize,\n}\n")
+
+
+def public_source(pre, attr='#[serde(from = "X")]', post="", kw="pub struct"):
+    return pre + attr + post + "\n" + kw + " Ordinary {\n    pub incoming: u32,\n}\n"
+
+
+def ordinary_projection(serde, field_serde=None):
+    return {"Ordinary": declaration(field("incoming", **(field_serde or {})), **serde)}
+
+
+OPCODE_SOURCE = (
+    "pub enum Opcode {\n    A = 0x01,\n    /* B = 0x02, */\n    // C = 0x03,\n"
+    "    /* /* D = 0x04 */ E = 0x05 */\n    F = 0x06, // '\n}\n"
+)
+
+
 class ProjectionAssertions(unittest.TestCase):
     def assert_projection(self, manifest, structs=None, enums=None, opcodes=None, errors=()):
         self.assertEqual(manifest, {
             "structs": structs or {}, "enums": enums or {},
             "opcodes": opcodes or {}, "unparsed": list(errors),
         })
+
+    def assert_fixture_source(self, name, source):
+        path = FIXTURES / name
+        self.assertEqual(path.read_bytes(), source.encode("utf-8"))
+        return path
+
+    def assert_conversion_refusal(self, path, item, error):
+        self.assert_projection(collect([path]), errors=[f"{path.name}: struct {item}: {error}"])
+
+    def assert_conversion_fixtures(self, cases, item, error):
+        for name, source in cases.items():
+            with self.subTest(path=name):
+                path = self.assert_fixture_source(name, source)
+                self.assert_conversion_refusal(path, item, error)
+
+    def assert_struct_fixtures(self, cases):
+        for name, structs in cases:
+            with self.subTest(path=name):
+                self.assert_projection(collect([FIXTURES / name]), structs)
+
+    def assert_kept_fixtures(self, cases, projection_key):
+        for name, (source, expected) in cases.items():
+            with self.subTest(path=name):
+                path = self.assert_fixture_source(name, source)
+                self.assert_projection(collect([path]), **{projection_key: expected})
+
+    def assert_opcode_fixtures(self, cases):
+        for name, source in cases.items():
+            with self.subTest(path=name):
+                path = self.assert_fixture_source(name, source)
+                self.assert_projection(
+                    collect([path]), opcodes={"A": 1, "F": 6}, enums={"Opcode": {
+                        "encoding": "tagged", "repr": None, "serde": {},
+                        "variants": [
+                            {"name": "A", "discriminant": 1},
+                            {"name": "F", "discriminant": 6},
+                        ],
+                    }},
+                )

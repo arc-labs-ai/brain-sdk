@@ -3,7 +3,12 @@
 import unittest
 
 from .support import (
-    assert_syntax_error,
+    FIXTURES,
+    ProjectionAssertions,
+    collect,
+    declaration,
+    example_enum,
+    field,
     parse_source,
 )
 
@@ -144,81 +149,18 @@ struct WireFields {{}}
                     ],
                 })
 
-    def test_unterminated_serde_attribute_omits_its_file(self):
-        for source in (
-            '#[serde(rename = "a)]\npub struct PublicType {}',
-            '#[serde(\n    rename = "a)]\npub struct PublicType {}',
-            '#[serde(rename = r#"a)]\npub enum Example {}',
-            'pub struct PublicType {\n    #[serde(rename = "a)]\n    pub incoming: u32,\n}',
-            '#[serde(try_from = "WireFields", into = "WireFields")]\npub struct PublicType {}\n'
-            '#[serde(rename = r#"a)]\n#[serde(from = "Inner")]\nstruct WireFields {}',
-        ):
-            with self.subTest(source=source):
-                manifest = parse_source(source)
-                self.assertEqual(manifest["structs"], {})
-                self.assertEqual(manifest["enums"], {})
-                assert_syntax_error(self, manifest, "input.rs")
 
-    def test_char_and_byte_literals_preserve_comment_stripping(self):
-        helper_conversion = """
-const Q: char = '"';
-#[serde(from = "Inner")]
-// note
-struct WireFields {
-    recorded: u32,
-}
-#[serde(try_from = "WireFields", into = "WireFields")]
-pub struct PublicType {}
-"""
-        self.assertEqual(parse_source(helper_conversion), {
-            "structs": {},
-            "enums": {},
-            "unparsed": ["struct PublicType: serde conversion struct WireFields has its own conversion"],
-        })
-
-        valid_public = """
-const Q: u8 = b'"';
-#[derive(serde::Serialize)]
-#[serde(rename = "wire")]
-// #[serde(from = "X")]
-pub struct PublicType {
-    pub incoming: u32,
-}
-"""
-        self.assertEqual(parse_source(valid_public), {
-            "structs": {
-                "PublicType": {
-                    "fields": [{"name": "incoming", "type": "u32", "serde": {}}],
-                    "serde": {"rename": "wire"},
-                },
-            },
-            "enums": {},
-            "unparsed": [],
-        })
-
-    def test_ordinary_struct_keeps_public_fields_across_continuation_lines(self):
-        manifest = parse_source(
-            """
-#[derive(serde::Serialize)]
-pub struct Ordinary {
-    pub kept: Option<
-        Vec<u8>,
-    >,
-    hidden: u32,
-    pub last: u64,
-}
-"""
+class MetadataFixtureTests(ProjectionAssertions):
+    def test_separated_metadata(self):
+        self.assert_projection(
+            collect([FIXTURES / "attributes/kept-separated-rename-metadata.rs"]),
+            {"Ordinary": declaration(field("incoming", rename="wire"), rename="container")},
+            {"Example": example_enum()},
         )
-        self.assertEqual(
-            manifest["structs"],
-            {
-                "Ordinary": {
-                    "serde": {},
-                    "fields": [
-                        {"name": "kept", "type": "Option< Vec<u8>, >", "serde": {}},
-                        {"name": "last", "type": "u64", "serde": {}},
-                    ],
-                }
-            },
+
+    def test_field_rename_with_derive(self):
+        cases = (
+            ("attributes/kept-field-rename-with-derive-control.rs",
+             {"Plain": declaration(field("incoming", rename="wire"))}),
         )
-        self.assertEqual(manifest["unparsed"], ["struct Ordinary: hidden: u32,"])
+        self.assert_struct_fixtures(cases)

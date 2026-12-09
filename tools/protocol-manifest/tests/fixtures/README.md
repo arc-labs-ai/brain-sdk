@@ -5,12 +5,12 @@ Fixture names describe the expected projection or refusal. A control ends in
 
 | Folder | Coverage | Readers |
 | --- | --- | --- |
-| `attributes/` | Serde metadata and conversions across attribute spacing and line boundaries | `test_projection_fixtures.py` |
-| `comments/` | Comment delimiters around declarations, attributes and opcodes | `test_projection_fixtures.py`, `test_literal_fixtures.py` |
-| `conversions/` | Supported metadata and refused public or nested Serde conversions | `test_projection_fixtures.py` |
-| `declarations/` | Empty input and inline struct fields | `test_projection_fixtures.py`, `test_traversal.py` |
-| `literals/` | Strings, byte and character literals, labels and lifetimes | `test_projection_fixtures.py`, `test_literal_fixtures.py` |
-| `malformed/` | Syntax refusals and the valid companion used to check file isolation | `test_projection_fixtures.py`, `test_literal_fixtures.py`, `test_traversal.py` |
+| `attributes/` | Serde metadata and conversions across attribute spacing and line boundaries | `test_conversions.py`, `test_metadata.py` |
+| `comments/` | Comment delimiters around declarations, attributes and opcodes | `test_comments.py` |
+| `conversions/` | Supported metadata and refused public or nested Serde conversions | `test_conversions.py` |
+| `declarations/` | Empty input and inline struct fields | `test_traversal.py` |
+| `literals/` | Strings, byte and character literals, labels and lifetimes | `test_literals.py` |
+| `malformed/` | Syntax refusals and the valid companion used to check file isolation | `test_malformed.py`, `test_serde_isolation.py`, `test_traversal.py` |
 | `wire/` | SDK wire oracle and pinned protocol projection | `test_pin.py` |
 
 The root `rustfmt.toml` applies the fixture formatting policy to all folders.

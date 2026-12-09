@@ -1,120 +1,23 @@
-"""Projection across Rust comments, literals, and labels."""
+"""Projection across Rust literals, labels, and lifetimes."""
 
 import unittest
 
 from .support import (
+    FIXTURES,
     HELPER_CONVERSION,
-    assert_syntax_error,
+    OPCODE_SOURCE,
+    ProjectionAssertions,
+    collect,
     declaration,
     field,
+    helper_source,
+    ordinary_projection,
     parse_source,
+    public_source,
 )
 
 
 class LiteralTests(unittest.TestCase):
-    def test_multiline_comment_preserves_field_line_boundary(self):
-        cases = (
-            ("field", "pub b: u32,", {}),
-            ("field attribute", '#[serde(rename = "w")]\n    pub b: u32,', {"rename": "w"}),
-        )
-        for name, continuation, field_serde in cases:
-            with self.subTest(name=name):
-                manifest = parse_source(f"""
-pub struct Ordinary {{
-    pub a: u32, /* note
-    */ {continuation}
-}}
-""")
-                self.assertEqual(manifest, {
-                    "structs": {
-                        "Ordinary": {
-                            "fields": [
-                                {"name": "a", "type": "u32", "serde": {}},
-                                {"name": "b", "type": "u32", "serde": field_serde},
-                            ],
-                            "serde": {},
-                        },
-                    },
-                    "enums": {},
-                    "unparsed": [],
-                })
-
-    def test_quoted_comments_preserve_public_and_helper_refusals(self):
-        manifest = parse_source("""
-/* " */
-#[serde(from = "Incoming")]
-// "
-pub struct PublicFrom {}
-
-/* " */
-#[serde(from = "Incoming")]
-// "
-struct WireFields {}
-
-#[serde(try_from = "WireFields", into = "WireFields")]
-pub struct HelperFrom {}
-""")
-        self.assertEqual(manifest, {
-            "structs": {},
-            "enums": {},
-            "unparsed": [
-                "struct PublicFrom: unsupported serde from on public struct",
-                "struct HelperFrom: serde conversion struct WireFields has its own conversion",
-            ],
-        })
-
-    def test_nested_multiline_comments_preserve_metadata(self):
-        manifest = parse_source("""
-/* " // /* nested */
-pub struct Ignored {}
-#[serde(from = "Ignored")]
-*/
-#[serde(rename = "container")]
-/* " */ // "
-pub struct Ordinary {
-    #[derive(Any)] #[serde(
-        rename /* " */ = /* #[serde(skip)] */ "field"
-    )]
-    /* #[serde(skip)] */ // "
-    pub incoming: u32,
-}
-
-#[/* comment */ serde /* comment */ (rename_all = "snake_case")]
-/* " */ // "
-pub enum Example {
-    Variant,
-}
-""")
-        self.assertEqual(manifest, {
-            "structs": {
-                "Ordinary": {
-                    "fields": [{"name": "incoming", "type": "u32", "serde": {"rename": "field"}}],
-                    "serde": {"rename": "container"},
-                },
-            },
-            "enums": {
-                "Example": {
-                    "encoding": "tagged",
-                    "repr": None,
-                    "serde": {"rename_all": "snake_case"},
-                    "variants": [{"name": "Variant"}],
-                },
-            },
-            "unparsed": [],
-        })
-
-    def test_line_comment_cannot_open_a_block_comment(self):
-        manifest = parse_source("""
- // /* "
-#[serde(from = "Incoming")]
-pub struct PublicFrom {}
-""")
-        self.assertEqual(manifest, {
-            "structs": {},
-            "enums": {},
-            "unparsed": ["struct PublicFrom: unsupported serde from on public struct"],
-        })
-
     def test_literals_keep_comment_spellings_and_delimiters(self):
         manifest = parse_source(r"""
 const BYTE: u8 = b'/';
@@ -198,19 +101,85 @@ pub struct Ordinary {
                     "unparsed": [f"struct PublicType: {HELPER_CONVERSION}"],
                 })
 
-    def test_unclosed_serde_parentheses(self):
-        wrapper = (
-            '#[serde(try_from = "WireFields", into = "WireFields")]\n'
-            "pub struct PublicType {\n    private_state: usize,\n}\n"
-        )
-        for attribute in (
-            '#[serde(rename = "x", from = "Inner")',
-            '#[serde(rename(serialize = "x"]\n#[serde(from = "Inner")]',
+    def test_char_and_byte_literals_preserve_comment_stripping(self):
+        helper_conversion = """
+const Q: char = '"';
+#[serde(from = "Inner")]
+// note
+struct WireFields {
+    recorded: u32,
+}
+#[serde(try_from = "WireFields", into = "WireFields")]
+pub struct PublicType {}
+"""
+        self.assertEqual(parse_source(helper_conversion), {
+            "structs": {},
+            "enums": {},
+            "unparsed": ["struct PublicType: serde conversion struct WireFields has its own conversion"],
+        })
+
+        valid_public = """
+const Q: u8 = b'"';
+#[derive(serde::Serialize)]
+#[serde(rename = "wire")]
+// #[serde(from = "X")]
+pub struct PublicType {
+    pub incoming: u32,
+}
+"""
+        self.assertEqual(parse_source(valid_public), {
+            "structs": {
+                "PublicType": {
+                    "fields": [{"name": "incoming", "type": "u32", "serde": {}}],
+                    "serde": {"rename": "wire"},
+                },
+            },
+            "enums": {},
+            "unparsed": [],
+        })
+
+
+class LiteralFixtureTests(ProjectionAssertions):
+    def test_lifetime_fixtures(self):
+        for path, fields in (
+            ("literals/kept-unicode-lifetime.rs", [field("incoming", "&'℘ str")]),
+            ("literals/kept-raw-and-underscored-lifetimes.rs", [
+                field("incoming", "&'a str"), field("raw", "&'r#fn str"),
+                field("under", "&'_x9 [u8]"), field("ch", "char"),
+            ]),
         ):
-            with self.subTest(attribute=attribute):
-                manifest = parse_source(
-                    wrapper + attribute + "\nstruct WireFields {\n    recorded: u32,\n}\n"
-                )
-                self.assertEqual(manifest["structs"], {})
-                self.assertEqual(manifest["enums"], {})
-                assert_syntax_error(self, manifest, "input.rs")
+            with self.subTest(path=path):
+                self.assert_projection(collect([FIXTURES / path]), {"Ordinary": declaration(*fields)})
+
+    def test_helper_conversion_refusals_with_literals(self):
+        cases = {
+            "literals/refused-helper-byte-char-quote.rs": helper_source("const Q: u8 = b'\"'; const S: u8 = b'/';\n", post='\n// "'),
+            "literals/refused-helper-byte-string.rs": helper_source('const B: &[u8] = b"/*"; const R: &[u8] = br#"*/ "#;\n'),
+            "literals/refused-helper-char-slash-star.rs": helper_source("const A: char = '/'; const B: char = '*'; const Q: char = '\"';\n", post='\n// "'),
+            "literals/refused-helper-label-block.rs": helper_source("fn g() { 'outer: loop { break 'outer; } } /* \" */\n", post='\n// "'),
+            "literals/refused-helper-lifetime-block.rs": helper_source("fn f<'a>(x: &'a str) -> &'a str /* ' */ { x }\n", post="\n// '"),
+            "literals/refused-helper-raw-string-slash-star.rs": helper_source('const S: &str = r#"/* " "#;\n', post='\n// "'),
+            "literals/refused-helper-string-escaped-backslash.rs": helper_source('const S: &str = "\\\\"; /* " */\n', post='\n// "'),
+            "literals/refused-helper-string-slash-star.rs": helper_source('const S: &str = "/*";\n', post='\n// "'),
+        }
+        self.assert_conversion_fixtures(cases, "PublicType", HELPER_CONVERSION)
+
+    def test_struct_projection_with_literals(self):
+        cases = {
+            "literals/kept-field-lifetime.rs": ("pub struct Ordinary<'a> {\n    // it's\n    pub incoming: &'a str, /* ' */\n}\n",
+                               {"Ordinary": {"fields": [{"name": "incoming", "type": "&'a str", "serde": {}}], "serde": {}}}),
+            "literals/kept-raw-rename-comment-markers.rs": (public_source("", attr='#[serde(rename = r#"x//y/*"#)]'),
+                                           ordinary_projection({"rename": "x//y/*"})),
+            "literals/kept-rename-holds-slash-star.rs": (public_source("", attr='#[serde(rename = "a/*b")]', post='\n// "'),
+                                        ordinary_projection({"rename": "a/*b"})),
+            "literals/kept-rename-holds-slashes.rs": (public_source("", attr='#[serde(rename = "a//b")]'), ordinary_projection({"rename": "a//b"})),
+        }
+        self.assert_kept_fixtures(cases, "structs")
+
+    def test_opcode_projection_with_literals(self):
+        cases = {
+            "literals/kept-opcodes-with-label-at-eof-control.rs": OPCODE_SOURCE + "fn g() { 'l: loop { break 'l; } }\n",
+            "literals/kept-opcodes-with-lifetime-at-eof-control.rs": OPCODE_SOURCE + "fn f<'a>(x: &'a u8) {}\n",
+            "literals/kept-opcodes-with-string-with-close-marker-control.rs": OPCODE_SOURCE + 'const S: &str = "*/";\n',
+        }
+        self.assert_opcode_fixtures(cases)

@@ -182,3 +182,39 @@ pub struct Converted { state: usize }
             r"^input\.rs: enum Opcode: variant Bad has an unsupported discriminant:",
         )
         self.assert_projection(manifest, errors=manifest["unparsed"])
+
+    def test_ordinary_struct_keeps_public_fields_across_continuation_lines(self):
+        manifest = parse_source(
+            """
+#[derive(serde::Serialize)]
+pub struct Ordinary {
+    pub kept: Option<
+        Vec<u8>,
+    >,
+    hidden: u32,
+    pub last: u64,
+}
+"""
+        )
+        self.assertEqual(
+            manifest["structs"],
+            {
+                "Ordinary": {
+                    "serde": {},
+                    "fields": [
+                        {"name": "kept", "type": "Option< Vec<u8>, >", "serde": {}},
+                        {"name": "last", "type": "u64", "serde": {}},
+                    ],
+                }
+            },
+        )
+        self.assertEqual(manifest["unparsed"], ["struct Ordinary: hidden: u32,"])
+
+    def test_empty_input_and_inline_struct_fields(self):
+        cases = (
+            ("declarations/kept-empty-input.rs", {}),
+            ("declarations/kept-inline-two-fields.rs", {
+                "PublicType": declaration(field("recorded"), field("unknown", "u64")),
+            }),
+        )
+        self.assert_struct_fixtures(cases)
