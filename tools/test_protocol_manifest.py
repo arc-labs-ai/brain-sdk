@@ -1,13 +1,158 @@
 """Regression tests for protocol manifest extraction."""
 
 import json
+import os
+import re
+import shutil
+import statistics
 import subprocess
-import sys
 import tempfile
 import unittest
+from functools import cache
 from pathlib import Path
 
-from protocol_manifest import parse_source, serde_arguments
+SDK = Path(__file__).resolve().parents[1]
+ROOT = SDK.parent
+TASK_SCRATCH = ROOT / ".work/scratchpad/181-protocol-manifest-real-parser"
+FIXTURES = ROOT / ".work/scratchpad/176-sdk-revendor"
+PIN = "1fcd9d611632623b817b864d40f5f926f47c5de8"
+MAPS = ("structs", "enums", "opcodes")
+
+
+@cache
+def manifest_binary(release=False):
+    target = TASK_SCRATCH / "target"
+    command = [
+        "cargo", "build", "--quiet", "--locked", "--manifest-path",
+        SDK / "tools/protocol-manifest/Cargo.toml", "--target-dir", target,
+    ]
+    if release:
+        command.append("--release")
+    subprocess.run(command, check=True)
+    return target / ("release" if release else "debug") / "protocol-manifest"
+
+
+def collect(paths):
+    return json.loads(subprocess.check_output([manifest_binary(), *paths]))
+
+
+def parse_source(source):
+    with tempfile.TemporaryDirectory(dir=TASK_SCRATCH) as directory:
+        path = Path(directory) / "input.rs"
+        path.write_text(source, encoding="utf-8")
+        manifest = collect([path])
+    manifest["unparsed"] = [
+        entry if entry.startswith("input.rs: Rust syntax error: ")
+        else entry.removeprefix("input.rs: ")
+        for entry in manifest["unparsed"]
+    ]
+    del manifest["opcodes"]
+    return manifest
+
+
+def assert_syntax_error(test, manifest, filename):
+    test.assertEqual(len(manifest["unparsed"]), 1)
+    diagnostic = manifest["unparsed"][0]
+    test.assertTrue(diagnostic.startswith(f"{filename}: Rust syntax error: "), diagnostic)
+
+
+def field(name, rust_type="u32", **serde):
+    return {"name": name, "type": rust_type, "serde": serde}
+
+
+def declaration(*fields, **serde):
+    return {"fields": list(fields), "serde": serde}
+
+
+def example_enum():
+    return {
+        "encoding": "tagged", "repr": None, "variants": [{"name": "Variant"}],
+        "serde": {"rename_all": "snake_case"},
+    }
+
+
+D4_ENUM_VARIANTS = {
+    "AttrType": [
+        {"name": "Text"},
+        {"name": "Number"},
+        {"name": "Bool"},
+        {"name": "Date"},
+        {"name": "Timestamp"},
+        {"name": "Enum", "struct": [
+            field("variants", "Vec<String>"),
+        ]},
+        {"name": "Ref", "struct": [
+            field("target", "String"),
+        ]},
+    ],
+    "ConditionExpr": [
+        {"name": "Atom", "struct": [
+            field("field", "Vec<String>"),
+            field("op", "ConditionOp"),
+            field("value", "ConditionValue"),
+        ]},
+        {"name": "Matches", "struct": [
+            field("field", "Vec<String>"),
+            field("regex", "String"),
+        ]},
+        {"name": "And", "payload": "Box<ConditionExpr>, Box<ConditionExpr>"},
+        {"name": "Or", "payload": "Box<ConditionExpr>, Box<ConditionExpr>"},
+    ],
+    "ObjectTypeDecl": [
+        {"name": "Value", "struct": [
+            field("value_type", "AttrType"),
+        ]},
+        {"name": "Entity", "struct": [
+            field("entity_type", "String"),
+        ]},
+        {"name": "Memory"},
+        {"name": "Statement"},
+        {"name": "Any"},
+    ],
+    "ParseError": [
+        {"name": "Syntax", "struct": [
+            field("line", "usize"),
+            field("col", "usize"),
+            field("message", "String"),
+        ]},
+        {"name": "InvalidNumber", "struct": [
+            field("line", "usize"),
+            field("col", "usize"),
+            field("value", "String"),
+        ]},
+        {"name": "InvalidJson", "struct": [
+            field("line", "usize"),
+            field("col", "usize"),
+            field("message", "String"),
+        ]},
+        {"name": "InvalidDuration", "struct": [
+            field("line", "usize"),
+            field("col", "usize"),
+            field("value", "String"),
+        ]},
+        {"name": "InvalidCost", "struct": [
+            field("line", "usize"),
+            field("col", "usize"),
+            field("message", "String"),
+        ]},
+        {"name": "MissingField", "struct": [
+            field("line", "usize"),
+            field("col", "usize"),
+            field("field", "String"),
+        ]},
+    ],
+}
+
+
+PUBLIC_FROM = "unsupported serde from on public struct"
+HELPER_CONVERSION = "serde conversion struct WireFields has its own conversion"
+PIN_CONVERSION = (
+    "memory.rs: struct MemoryFeedbackRequest: serde conversion struct "
+    "MemoryFeedbackRequestFields has its own conversion"
+)
+EDGE_FIXTURES = "combined-r4-scanner-edge-fixtures"
+COMMENT_FIXTURES = "fix-3-probe-files"
+COMPANION = FIXTURES / COMMENT_FIXTURES / "valid-companion.rs"
 
 
 class ConversionStructTests(unittest.TestCase):
@@ -185,7 +330,9 @@ struct WireFields {
 }
 """
         )
-        self.assertEqual(manifest["unparsed"], ["struct PublicType: unfinished: Vec<"])
+        self.assertEqual(manifest["structs"], {})
+        self.assertEqual(manifest["enums"], {})
+        assert_syntax_error(self, manifest, "input.rs")
 
     def test_refuses_helper_conversions_after_quoted_parentheses(self):
         wrapper = """
@@ -223,8 +370,6 @@ struct WireFields {}
         )
 
     def test_preserves_literal_metadata_and_ignores_nested_arguments(self):
-        nested = 'rename_all(serialize = "camelCase", deserialize = "snake_case")'
-        self.assertEqual(list(serde_arguments(f"{nested}, default")), [nested, " default"])
         manifest = parse_source(
             r'''
 #[serde(rename = "wire, from = \"Inner\"", rename_all(serialize = "camelCase", deserialize = "snake_case"), default)]
@@ -247,7 +392,7 @@ struct WireFields {
             {
                 "Ordinary": {
                     "fields": [{"name": "incoming", "type": "u32", "serde": {}}],
-                    "serde": {"rename": r'wire, from = \"Inner\"', "default": True},
+                    "serde": {"rename": 'wire, from = "Inner"', "default": True},
                 },
                 "PublicType": {
                     "fields": [{"name": "recorded", "type": "u32", "serde": {}}],
@@ -359,27 +504,20 @@ struct WireFields {{}}
                     ],
                 })
 
-    def test_unterminated_serde_attribute_omits_its_item(self):
-        for source, item in (
-            ('#[serde(rename = "a)]\npub struct PublicType {}', "struct PublicType"),
-            ('#[serde(\n    rename = "a)]\npub struct PublicType {}', "struct PublicType"),
-            ('#[serde(rename = r#"a)]\npub enum Example {}', "enum Example"),
-            (
-                'pub struct PublicType {\n    #[serde(rename = "a)]\n    pub incoming: u32,\n}',
-                "struct PublicType",
-            ),
-            (
-                '#[serde(try_from = "WireFields", into = "WireFields")]\npub struct PublicType {}\n'
-                '#[serde(rename = r#"a)]\n#[serde(from = "Inner")]\nstruct WireFields {}',
-                "struct PublicType",
-            ),
+    def test_unterminated_serde_attribute_omits_its_file(self):
+        for source in (
+            '#[serde(rename = "a)]\npub struct PublicType {}',
+            '#[serde(\n    rename = "a)]\npub struct PublicType {}',
+            '#[serde(rename = r#"a)]\npub enum Example {}',
+            'pub struct PublicType {\n    #[serde(rename = "a)]\n    pub incoming: u32,\n}',
+            '#[serde(try_from = "WireFields", into = "WireFields")]\npub struct PublicType {}\n'
+            '#[serde(rename = r#"a)]\n#[serde(from = "Inner")]\nstruct WireFields {}',
         ):
-            with self.subTest(item=item, source=source):
-                self.assertEqual(parse_source(source), {
-                    "structs": {},
-                    "enums": {},
-                    "unparsed": [f"{item}: unterminated serde attribute"],
-                })
+            with self.subTest(source=source):
+                manifest = parse_source(source)
+                self.assertEqual(manifest["structs"], {})
+                self.assertEqual(manifest["enums"], {})
+                assert_syntax_error(self, manifest, "input.rs")
 
     def test_char_and_byte_literals_preserve_comment_stripping(self):
         helper_conversion = """
@@ -446,7 +584,7 @@ pub struct Ordinary {
         self.assertEqual(manifest["unparsed"], ["struct Ordinary: hidden: u32,"])
 
 
-class SourceScannerTests(unittest.TestCase):
+class ManifestCliRegressions(unittest.TestCase):
     def test_multiline_comment_preserves_field_line_boundary(self):
         cases = (
             ("field", "pub b: u32,", {}),
@@ -568,7 +706,7 @@ pub struct Ordinary {
                     "fields": [{
                         "name": "incoming",
                         "type": "u32",
-                        "serde": {"rename": r'escaped \" // /*'},
+                        "serde": {"rename": 'escaped " // /*'},
                     }],
                     "serde": {"rename": '/* #[serde(from = "Fake")] */ // "# } )]'},
                 },
@@ -578,34 +716,971 @@ pub struct Ordinary {
         })
 
     def test_cli_isolates_files_with_unfinished_lexical_spans(self):
-        cli = Path(__file__).with_name("protocol_manifest.py")
-        with tempfile.TemporaryDirectory(prefix="manifest-lexical-") as directory:
+        with tempfile.TemporaryDirectory(dir=TASK_SCRATCH) as directory:
             directory = Path(directory)
             good = directory / "good.rs"
-            good.write_text("pub enum Opcode { GOOD = 0x2 }\n")
-            for suffix, error in (
-                ('/* " /* nested */', "unterminated block comment"),
-                ('const BROKEN: &str = r#"/*', "unterminated literal"),
-            ):
-                with self.subTest(error=error):
+            good.write_text("pub enum Opcode { GOOD = 0x2 }\n", encoding="utf-8")
+            expected = {
+                "structs": {},
+                "enums": {"Opcode": {
+                    "encoding": "tagged", "repr": None, "serde": {},
+                    "variants": [{"name": "GOOD", "discriminant": 2}],
+                }},
+                "opcodes": {"GOOD": 2},
+            }
+            for suffix in ('/* " /* nested */', 'const BROKEN: &str = r#"/*'):
+                with self.subTest(suffix=suffix):
                     bad = directory / "bad.rs"
                     bad.write_text(
-                        "pub struct Broken {}\npub enum Opcode { BAD = 0x1 }\n" + suffix
+                        "pub struct Broken {}\npub enum Opcode { BAD = 0x1 }\n" + suffix,
+                        encoding="utf-8",
                     )
-                    output = subprocess.check_output(
-                        [sys.executable, "-B", str(cli), str(bad), str(good)]
+                    self.assert_file_isolated(collect([bad, good]), "bad.rs", expected)
+
+    def assert_file_isolated(self, manifest, filename, companion):
+        assert_syntax_error(self, manifest, filename)
+        for key in MAPS:
+            self.assertEqual(manifest[key], companion[key], key)
+
+    def assert_projection(self, manifest, structs=None, enums=None, opcodes=None, errors=()):
+        self.assertEqual(manifest, {
+            "structs": structs or {}, "enums": enums or {},
+            "opcodes": opcodes or {}, "unparsed": list(errors),
+        })
+
+    def test_inline_modules_project_declarations_and_resolve_unique_helpers(self):
+        source = """
+mod nested {
+    pub struct Visible { pub projected: u32 }
+    struct WireFields { wire: String }
+}
+
+#[serde(try_from = "WireFields", into = "WireFields")]
+pub struct Converted { state: usize }
+"""
+        visible = declaration(field("projected"))
+        self.assertEqual(parse_source(source), {
+            "structs": {
+                "Visible": visible,
+                "Converted": declaration(field("wire", "String")),
+            },
+            "enums": {},
+            "unparsed": [],
+        })
+        self.assertEqual(parse_source(
+            source + "mod other { struct WireFields { duplicate: bool } }"
+        ), {
+            "structs": {"Visible": visible},
+            "enums": {},
+            "unparsed": ["struct Converted: cannot resolve serde conversion struct WireFields"],
+        })
+
+    def test_opcode_requires_a_nonnegative_explicit_integer(self):
+        with tempfile.TemporaryDirectory(dir=TASK_SCRATCH) as directory:
+            path = Path(directory) / "input.rs"
+            for variant, diagnostic in (
+                ("A = -1", "requires a nonnegative integer discriminant"),
+                ("A", "requires an explicit integer discriminant"),
+            ):
+                with self.subTest(variant=variant):
+                    path.write_text(f"pub enum Opcode {{ {variant} }}", encoding="utf-8")
+                    self.assert_projection(
+                        collect([path]), errors=[f"input.rs: enum Opcode: variant A {diagnostic}"],
                     )
-                    self.assertEqual(json.loads(output), {
-                        "structs": {},
-                        "enums": {"Opcode": {
-                            "encoding": "tagged",
-                            "repr": None,
-                            "serde": {},
-                            "variants": [{"name": "GOOD", "discriminant": 2}],
-                        }},
-                        "opcodes": {"GOOD": 2},
-                        "unparsed": [f"bad.rs: line 3: {error}"],
+
+    def test_cli_merges_explicit_files_in_argument_order(self):
+        with tempfile.TemporaryDirectory(dir=TASK_SCRATCH) as directory:
+            first = Path(directory) / "z.rs"
+            second = Path(directory) / "a.rs"
+            first.write_text(
+                "pub struct Shared { pub first: u32 } "
+                "pub enum Choice { First } pub enum Opcode { A = 1 }",
+                encoding="utf-8",
+            )
+            second.write_text(
+                "pub struct Shared { pub second: bool } "
+                "pub enum Choice { Second } pub enum Opcode { A = 2 }",
+                encoding="utf-8",
+            )
+            self.assert_projection(
+                collect([first, second]),
+                structs={"Shared": declaration(field("first"))},
+                enums={
+                    "Choice": {
+                        "encoding": "tagged", "repr": None, "serde": {},
+                        "variants": [{"name": "First"}],
+                    },
+                    "Opcode": {
+                        "encoding": "tagged", "repr": None, "serde": {},
+                        "variants": [{"name": "A", "discriminant": 1}],
+                    },
+                },
+                opcodes={"A": 2},
+            )
+
+    def test_cli_sorts_directory_paths_before_merging(self):
+        with tempfile.TemporaryDirectory(dir=TASK_SCRATCH) as directory:
+            root = Path(directory)
+            (root / "sub").mkdir()
+            (root / "b.rs").write_text(
+                '#[serde(from = "Wire")] pub struct B {} '
+                'pub struct Shared { pub second: bool }',
+                encoding="utf-8",
+            )
+            (root / "a.rs").write_text(
+                '#[serde(from = "Wire")] pub struct A {} '
+                'pub struct Shared { pub first: u32 }',
+                encoding="utf-8",
+            )
+            (root / "sub/c.rs").write_text(
+                '#[serde(from = "Wire")] pub struct C {}', encoding="utf-8",
+            )
+            self.assert_projection(
+                collect([root]),
+                structs={"Shared": declaration(field("first"))},
+                errors=[
+                    f"a.rs: struct A: {PUBLIC_FROM}",
+                    f"b.rs: struct B: {PUBLIC_FROM}",
+                    f"c.rs: struct C: {PUBLIC_FROM}",
+                ],
+            )
+
+    def test_lifetime_fixtures(self):
+        for path, fields in (
+            ("combined-r4-unicode-lifetime.rs", [field("incoming", "&'℘ str")]),
+            ("mangu-r4/lifetime-forms.rs", [
+                field("incoming", "&'a str"), field("raw", "&'r#fn str"),
+                field("under", "&'_x9 [u8]"), field("ch", "char"),
+            ]),
+        ):
+            with self.subTest(path=path):
+                self.assert_projection(collect([FIXTURES / path]), {"Ordinary": declaration(*fields)})
+
+    def test_separated_metadata(self):
+        self.assert_projection(
+            collect([FIXTURES / EDGE_FIXTURES / "separated-metadata.rs"]),
+            {"Ordinary": declaration(field("incoming", rename="wire"), rename="container")},
+            {"Example": example_enum()},
+        )
+
+    def test_conversion_refusal_fixtures(self):
+        cases = (
+            (f"{EDGE_FIXTURES}/separated-public.rs", "Ordinary", PUBLIC_FROM),
+            (f"{EDGE_FIXTURES}/attached-zero-gap-control.rs", "Ordinary", PUBLIC_FROM),
+            (f"{EDGE_FIXTURES}/separated-helper.rs", "Ordinary",
+             "serde conversion struct Fields has its own conversion"),
+            ("changu-r4-lexer-probe/realistic.rs", "Ordinary", PUBLIC_FROM),
+            ("combined-r1/failure-inputs/missing-conversion.rs", "PublicType",
+             "cannot resolve serde conversion struct WireFields"),
+            ("combined-r1/failure-inputs/nested-try-from.rs", "PublicType", HELPER_CONVERSION),
+            ("combined-r1/failure-inputs/nested-from.rs", "PublicType", HELPER_CONVERSION),
+            ("mangu-r1/helper-from.rs", "PublicType",
+             "serde conversion struct PublicFields has its own conversion"),
+            ("mangu-r1/public-from.rs", "PublicOnlyFrom", PUBLIC_FROM),
+            ("changu-r1/public-from.rs", "Pub", PUBLIC_FROM),
+            ("nested-try-from-blank-line.rs", "PublicType", HELPER_CONVERSION),
+            ("nested-try-from-multiline.rs", "PublicType", HELPER_CONVERSION),
+            ("combined-r2-hidden-helper-from.rs", "PublicType", HELPER_CONVERSION),
+            ("combined-r2-hidden-helper-from-control.rs", "PublicType", HELPER_CONVERSION),
+            ("combined-r2-hidden-helper-wrapped-try-from.rs", "PublicType", HELPER_CONVERSION),
+            ("combined-r2-hidden-public-from.rs", "PublicType", PUBLIC_FROM),
+            ("combined-r3-block-control-helper.rs", "PublicType", HELPER_CONVERSION),
+            ("combined-r3-block-quote-helper.rs", "PublicType", HELPER_CONVERSION),
+            ("combined-r3-block-quote-public-balanced.rs", "Ordinary", PUBLIC_FROM),
+            ("combined-r3-block-quote-required-public.rs", "Ordinary", PUBLIC_FROM),
+            ("combined-r3-multiline-with-spaces.rs", "Ordinary", PUBLIC_FROM),
+            ("combined-r3-non-serde-multiline-line-boundary.rs", "Ordinary", PUBLIC_FROM),
+        )
+        for relative, item, error in cases:
+            with self.subTest(path=relative):
+                path = FIXTURES / relative
+                self.assert_projection(
+                    collect([path]), errors=[f"{path.name}: struct {item}: {error}"],
+                )
+
+    def test_projection_fixtures(self):
+        cases = (
+            ("changu-r4-lexer-probe/realistic-control.rs",
+             {"Plain": declaration(field("incoming", rename="wire"))}),
+            ("combined-r1/failure-inputs/blank.rs", {}),
+            ("combined-r1/failure-inputs/inline-two-fields.rs", {
+                "PublicType": declaration(field("recorded"), field("unknown", "u64")),
+            }),
+            ("combined-r2-quoted-helper-false-from.rs", {
+                "PublicType": declaration(field("recorded"), rename="wire, from = Inner"),
+            }),
+            ("combined-r2-quoted-public-false-from.rs", {
+                "PublicType": declaration(field("incoming"), rename="wire, from = Inner"),
+            }),
+            ("combined-r2-quoted-public-false-from-control.rs", {
+                "PublicType": declaration(field("incoming"), rename="wire from = Inner"),
+            }),
+            ("standalone-doc-false-from.rs", {"PublicType": declaration(field("incoming"))}),
+            ("combined-r3-block-control-public.rs",
+             {"Ordinary": declaration(field("incoming"), rename="wire")}),
+            ("combined-r3-block-quote-public.rs",
+             {"Ordinary": declaration(field("incoming"), rename="wire")}),
+            ("combined-r3-block-quote-field.rs",
+             {"Ordinary": declaration(field("incoming", rename="wire"))}),
+            ("combined-r3-block-quote-field-balanced.rs",
+             {"Ordinary": declaration(field("incoming", rename="wire"))}),
+            ("combined-r3-split-multiline-doc.rs", {"Ordinary": declaration(field("incoming"))}),
+        )
+        for relative, structs in cases:
+            with self.subTest(path=relative):
+                self.assert_projection(collect([FIXTURES / relative]), structs)
+        for name in ("combined-r3-block-quote-enum.rs", "combined-r3-block-quote-enum-balanced.rs"):
+            with self.subTest(path=name):
+                self.assert_projection(collect([FIXTURES / name]), enums={"Example": example_enum()})
+
+    def test_malformed_fixtures_preserve_companion(self):
+        paths = [
+            FIXTURES / EDGE_FIXTURES / name
+            for name in ("orphan-serde.rs", "orphan-serde-control.rs", "inside-enum-variant.rs")
+        ]
+        paths += [
+            FIXTURES / "combined-r1/failure-inputs/truncated.rs",
+            FIXTURES / COMMENT_FIXTURES / "refuse-helper-doc-block.rs",
+        ]
+        for pattern in ("unterminated-*.rs", "serde-unterminated-*.rs"):
+            matches = sorted((FIXTURES / COMMENT_FIXTURES).glob(pattern))
+            self.assertTrue(matches, pattern)
+            paths.extend(matches)
+        companion = collect([COMPANION])
+        for path in paths:
+            with self.subTest(path=path.name):
+                self.assert_file_isolated(collect([path, COMPANION]), path.name, companion)
+
+    def test_orphan_in_pin_preserves_other_files(self):
+        tree = FIXTURES / EDGE_FIXTURES / "pin-with-orphan"
+        memory = tree / "ops/memory.rs"
+        companion = collect(sorted(path for path in tree.rglob("*.rs") if path != memory))
+        self.assert_file_isolated(collect([tree]), "memory.rs", companion)
+
+    def test_missing_file_exits_nonzero(self):
+        path = FIXTURES / EDGE_FIXTURES / "missing.rs"
+        result = subprocess.run([manifest_binary(), path], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(str(path), result.stderr)
+
+    def assert_pin_conversion(self, manifest):
+        self.assertNotIn("MemoryFeedbackRequest", manifest["structs"])
+        self.assertEqual(manifest["unparsed"], [PIN_CONVERSION])
+
+    def test_comment_split_pin_refuses_conversion(self):
+        self.assert_pin_conversion(collect([FIXTURES / "combined-r4-comment-split-pin"]))
+
+    def test_historical_pin_conversion_manifests(self):
+        saved = FIXTURES / "combined-r3-db-block-comment-balanced-round2.json"
+        reference = json.loads(saved.read_bytes())
+        for name, variants in D4_ENUM_VARIANTS.items():
+            reference["enums"][name]["variants"] = variants
+        expected = (
+            json.dumps(reference, ensure_ascii=False, sort_keys=True, indent=1) + "\n"
+        ).encode("utf-8")
+        for tree in (
+            "combined-r1/db-nested-conversion", "combined-r2-db-quoted-conversion",
+            "combined-r3-db-block-comment-balanced", "combined-r3-db-block-comment-control",
+            "combined-r3-db-block-comment-quoted",
+        ):
+            with self.subTest(tree=tree):
+                output = subprocess.check_output([manifest_binary(), FIXTURES / tree])
+                self.assert_pin_conversion(json.loads(output))
+                self.assertEqual(output, expected)
+
+    def test_unsupported_opcode_expression_is_omitted(self):
+        with tempfile.TemporaryDirectory(dir=TASK_SCRATCH) as directory:
+            path = Path(directory) / "input.rs"
+            path.write_text("pub enum Opcode { Bad = 1 << 2 }", encoding="utf-8")
+            manifest = collect([path])
+        self.assertEqual(len(manifest["unparsed"]), 1)
+        self.assertRegex(
+            manifest["unparsed"][0],
+            r"^input\.rs: enum Opcode: variant Bad has an unsupported discriminant:",
+        )
+        self.assert_projection(manifest, errors=manifest["unparsed"])
+
+    def test_malformed_serde_arguments_omit_the_file(self):
+        manifest = parse_source('#[serde(rename = "x" default)] pub struct Broken {}')
+        self.assertEqual(manifest["structs"], {})
+        self.assertEqual(manifest["enums"], {})
+        assert_syntax_error(self, manifest, "input.rs")
+
+    def test_invalid_serde_values_and_conditional_serde_refuse_items(self):
+        for attribute, diagnostic in (
+            ("#[serde(rename = 42)]", "invalid serde rename value"),
+            ("#[serde(skip = true)]", "invalid serde skip value"),
+            ('#[cfg_attr(feature = "wire", serde(rename = "wire"))]',
+             "serde attribute under cfg_attr is not supported"),
+        ):
+            with self.subTest(attribute=attribute):
+                manifest = parse_source(f"{attribute} pub struct Broken {{}} pub struct Good {{}}")
+                self.assertEqual(manifest, {
+                    "structs": {"Good": declaration()}, "enums": {},
+                    "unparsed": [f"struct Broken: {diagnostic}"],
+                })
+
+    def test_adversarial_serde_arguments(self):
+        PAIR = '#[serde(try_from = "WireFields", into = "WireFields")]\npub struct PublicType {\n    private_state: usize,\n}\n'
+        HELPER_CONV = "struct PublicType: serde conversion struct WireFields has its own conversion"
+        PUBLIC_FROM = "struct PublicType: unsupported serde from on public struct"
+
+
+        def helper(attr: str) -> str:
+            return PAIR + attr + "\nstruct WireFields {\n    recorded: u32,\n}\n"
+
+
+        def public(attr: str) -> str:
+            return attr + "\npub struct PublicType {\n    pub incoming: u32,\n}\n"
+
+
+        REC = [{"name": "recorded", "type": "u32", "serde": {}}]
+        INC = [{"name": "incoming", "type": "u32", "serde": {}}]
+
+        cases = (
+            (
+                "helper quoted comma then from",
+                helper('#[serde(rename = "a,b", from = "Inner")]'),
+                ("refuse", HELPER_CONV),
+            ),
+            (
+                "helper quoted open paren then from",
+                helper('#[serde(rename = "a(b", from = "Inner")]'),
+                ("refuse", HELPER_CONV),
+            ),
+            (
+                "helper quoted close paren then from",
+                helper('#[serde(rename = "a)b", from = "Inner")]'),
+                ("refuse", HELPER_CONV),
+            ),
+            (
+                "helper quoted )] then from",
+                helper('#[serde(rename = "a)]b", from = "Inner")]'),
+                ("refuse", HELPER_CONV),
+            ),
+            (
+                "helper quoted brackets then from",
+                helper('#[serde(rename = "a[b]", from = "Inner")]'),
+                ("refuse", HELPER_CONV),
+            ),
+            (
+                "helper quoted ] then try_from",
+                helper('#[serde(rename = "a]", try_from = "Inner")]'),
+                ("refuse", HELPER_CONV),
+            ),
+            (
+                "helper escaped quote then from",
+                helper(r'#[serde(rename = "a\"),", from = "Inner")]'),
+                ("refuse", HELPER_CONV),
+            ),
+            (
+                "helper escaped backslash then from",
+                helper(r'#[serde(rename = "a\\", from = "Inner")]'),
+                ("refuse", HELPER_CONV),
+            ),
+            (
+                "helper from first then quoted )",
+                helper('#[serde(from = "Inner", rename = "x)")]'),
+                ("refuse", HELPER_CONV),
+            ),
+            ("helper into last", helper('#[serde(rename = "x,(", into = "Inner")]'), ("refuse", HELPER_CONV)),
+            (
+                "helper nested list then from",
+                helper('#[serde(rename(serialize = "a)", deserialize = "b,"), from = "Inner")]'),
+                ("refuse", HELPER_CONV),
+            ),
+            (
+                "helper bound with generics then from",
+                helper('#[serde(bound(deserialize = "T: From<U>"), from = "Inner")]'),
+                ("refuse", HELPER_CONV),
+            ),
+            (
+                "helper separate attr lines rename then from",
+                helper('#[serde(rename = "x)")]\n#[serde(from = "Inner")]'),
+                ("refuse", HELPER_CONV),
+            ),
+            (
+                "helper from attr then derive",
+                helper('#[serde(from = "Inner")]\n#[derive(Deserialize)]'),
+                ("refuse", HELPER_CONV),
+            ),
+            (
+                "helper doc then from",
+                helper('/// docs with "quotes" and )]\n#[serde(from = "Inner")]'),
+                ("refuse", HELPER_CONV),
+            ),
+            (
+                "helper wrapped quoted comma then from",
+                helper('#[serde(\n    rename = "a, b)",\n    from = "Inner"\n)]'),
+                ("refuse", HELPER_CONV),
+            ),
+            (
+                "helper wrapped escaped quote then try_from",
+                helper('#[serde(\n    rename = "a\\")]",\n    try_from = "Inner",\n)]'),
+                ("refuse", HELPER_CONV),
+            ),
+            ("helper no-space from", helper('#[serde(rename="a)",from="Inner")]'), ("refuse", HELPER_CONV)),
+            (
+                "helper url in rename then from",
+                helper('#[serde(rename = "http://x)", from = "Inner")]'),
+                ("refuse", HELPER_CONV),
+            ),
+            (
+                "helper two attrs one line",
+                helper('#[serde(rename = "x")] #[serde(from = "Inner")]'),
+                ("refuse", HELPER_CONV),
+            ),
+            (
+                "helper derive and serde one line",
+                helper('#[derive(Deserialize)] #[serde(from = "Inner")]'),
+                ("refuse", HELPER_CONV),
+            ),
+            (
+                "helper raw string then from",
+                helper('#[serde(rename = r"a)", from = "Inner")]'),
+                ("refuse", HELPER_CONV),
+            ),
+            (
+                "helper raw string backslash then from",
+                helper('#[serde(rename = r"a\\", from = "Inner")]'),
+                ("refuse", HELPER_CONV),
+            ),
+            (
+                "helper raw hash string with quote then from",
+                helper('#[serde(rename = r#"a"b"#, from = "Inner")]'),
+                ("refuse", HELPER_CONV),
+            ),
+            (
+                "helper raw hash string with )] then from",
+                helper('#[serde(rename = r#"a")]"#, from = "Inner")]'),
+                ("refuse", HELPER_CONV),
+            ),
+            (
+                "helper CRLF wrapped from",
+                helper('#[serde(\r\n    rename = "a",\r\n    from = "Inner"\r\n)]').replace("\n", "\r\n").replace("\r\r\n", "\r\n"),
+                ("refuse", HELPER_CONV),
+            ),
+            (
+                "public quoted comma then from",
+                public('#[serde(rename = "a,b", from = "WireFields")]'),
+                ("refuse", PUBLIC_FROM),
+            ),
+            (
+                "public escaped quote then from",
+                public(r'#[serde(rename = "a\",)", from = "WireFields")]'),
+                ("refuse", PUBLIC_FROM),
+            ),
+            (
+                "public separate lines from",
+                public('#[serde(rename = "a)")]\n#[serde(from = "WireFields")]'),
+                ("refuse", PUBLIC_FROM),
+            ),
+            (
+                "public two attrs one line",
+                public('#[serde(rename = "x")] #[serde(from = "WireFields")]'),
+                ("refuse", PUBLIC_FROM),
+            ),
+            (
+                "public raw hash string then from",
+                public('#[serde(rename = r#"a")]"#, from = "WireFields")]'),
+                ("refuse", PUBLIC_FROM),
+            ),
+            (
+                "public rename comma from",
+                public('#[serde(rename = "wire, from = Inner")]'),
+                ("extract", {"rename": "wire, from = Inner"}, INC),
+            ),
+            (
+                "public rename parens",
+                public('#[serde(rename = "a(b), try_from = c)")]'),
+                ("extract", {"rename": "a(b), try_from = c)"}, INC),
+            ),
+            (
+                "public rename brackets",
+                public('#[serde(rename = "a)]#[serde(from = X)]")]'),
+                ("extract", {"rename": "a)]#[serde(from = X)]"}, INC),
+            ),
+            (
+                "public rename escaped quote",
+                public(r'#[serde(rename = "a\", from = \"X")]'),
+                ("extract", {"rename": 'a", from = "X'}, INC),
+            ),
+            (
+                "public default then rename",
+                public('#[serde(default, rename = "x, into = Y")]'),
+                ("extract", {"default": True, "rename": "x, into = Y"}, INC),
+            ),
+            (
+                "public nested rename_all then rename",
+                public('#[serde(rename_all(serialize = "a, from = b"), rename = "w")]'),
+                ("extract", {"rename": "w"}, INC),
+            ),
+            (
+                "public doc with serde from",
+                public('#[doc = "x #[serde(from = \\"X\\")]"]'),
+                ("extract", {}, INC),
+            ),
+            ("public line doc with serde from", public('/// #[serde(from = "X")]'), ("extract", {}, INC)),
+            (
+                "public raw rename comma",
+                public('#[serde(rename = r"wire, from = Inner")]'),
+                ("extract", {"rename": "wire, from = Inner"}, INC),
+            ),
+            (
+                "public raw hash rename",
+                public('#[serde(rename = r#"wi"re"#)]'),
+                ("extract", {"rename": 'wi"re'}, INC),
+            ),
+            (
+                "helper pair rename comma",
+                helper('#[serde(deny_unknown_fields, rename = "x)(,from = y")]'),
+                ("extract", {"rename": "x)(,from = y"}, REC),
+            ),
+            (
+                "helper pair wrapped rename",
+                helper('#[serde(\n    rename = "a, from = b)]",\n    deny_unknown_fields\n)]'),
+                ("extract", {"rename": "a, from = b)]"}, REC),
+            ),
+            (
+                "public pair order into first",
+                '#[serde(into = "WireFields", try_from = "WireFields")]\npub struct PublicType {\n    s: usize,\n}\nstruct WireFields {\n    recorded: u32,\n}\n',
+                ("extract", {}, REC),
+            ),
+            (
+                "public pair split attrs",
+                '#[serde(try_from = "WireFields")]\n#[serde(into = "WireFields")]\npub struct PublicType {\n    s: usize,\n}\nstruct WireFields {\n    recorded: u32,\n}\n',
+                ("extract", {}, REC),
+            ),
+            (
+                "field rename comma skip",
+                'pub struct PublicType {\n    #[serde(rename = "a, skip")]\n    pub incoming: u32,\n}\n',
+                ("extract", {}, [{"name": "incoming", "type": "u32", "serde": {"rename": "a, skip"}}]),
+            ),
+            (
+                "field wrapped rename paren",
+                'pub struct PublicType {\n    #[serde(\n        default,\n        rename = "a)"\n    )]\n    pub incoming: u32,\n}\n',
+                ("extract", {}, [{"name": "incoming", "type": "u32", "serde": {"default": True, "rename": "a)"}}]),
+            ),
+            (
+                "field two attrs one line keeps skip",
+                'pub struct PublicType {\n    #[serde(rename = "x")] #[serde(skip)]\n    pub incoming: u32,\n}\n',
+                ("extract", {}, [{"name": "incoming", "type": "u32", "serde": {"rename": "x", "skip": True}}]),
+            ),
+            ("public unterminated serde attr", public('#[serde(rename = "a)]'), ("syntax",)),
+            ("helper unterminated serde attr then from", helper('#[serde(rename = r#"a)]'), ("syntax",)),
+            (
+                "enum two attrs one line keeps rename_all",
+                '#[derive(Serialize)] #[serde(rename_all = "snake_case")]\npub enum PublicType {\n    A,\n}\n',
+                ("enum", {"rename_all": "snake_case"}),
+            ),
+        )
+        for name, source, expected in cases:
+            with self.subTest(name=name):
+                manifest = parse_source(source)
+                kind, *value = expected
+                if kind == "syntax":
+                    self.assertEqual(manifest["structs"], {})
+                    self.assertEqual(manifest["enums"], {})
+                    assert_syntax_error(self, manifest, "input.rs")
+                elif kind == "refuse":
+                    self.assertEqual(manifest, {"structs": {}, "enums": {}, "unparsed": value})
+                elif kind == "enum":
+                    enum = {
+                        "encoding": "tagged", "repr": None, "serde": value[0],
+                        "variants": [{"name": "A"}],
+                    }
+                    self.assertEqual(manifest, {
+                        "structs": {}, "enums": {"PublicType": enum}, "unparsed": [],
                     })
+                else:
+                    serde, fields = value
+                    self.assertEqual(manifest, {
+                        "structs": {"PublicType": {"fields": fields, "serde": serde}},
+                        "enums": {}, "unparsed": [],
+                    })
+
+    def test_round_two_surface_cases(self):
+        PAIR = '#[serde(try_from = "WireFields", into = "WireFields")]\npub struct PublicType {\n    private_state: usize,\n}\n'
+        def helper(attr, pre=""):
+            return pre + PAIR + attr + "\nstruct WireFields {\n    recorded: u32,\n}\n"
+        cases = [
+            (
+                "char quote literal earlier, comment between from and helper",
+                helper('#[serde(from = "Inner")]\n// note', pre="const Q: char = '\"';\n"),
+                "refuse",
+            ),
+            (
+                "char quote literal earlier, plain helper from",
+                helper('#[serde(from = "Inner")]', pre="const Q: char = '\"';\n"),
+                "refuse",
+            ),
+            (
+                "char quote literal earlier, valid pair",
+                helper('#[serde(deny_unknown_fields)]', pre="const Q: char = '\"';\n"),
+                "extract",
+            ),
+            ("comment line between from and helper", helper('#[serde(from = "Inner")]\n// note'), "refuse"),
+            ("misindented closing wrapped from", helper('  #[serde(\nfrom = "Inner",\n)]'), "refuse"),
+            ("closing less indented in mod", helper('    #[serde(\n        from = "Inner",\n)]'), "refuse"),
+            (
+                "CRLF whole file helper from",
+                helper('#[serde(\n    rename = "a, b)",\n    from = "Inner"\n)]').replace("\n", "\r\n"),
+                "refuse",
+            ),
+            (
+                "CRLF whole file valid pair",
+                helper('#[serde(\n    rename = "x, from = y"\n)]').replace("\n", "\r\n"),
+                "extract",
+            ),
+            ("raw doc with serde from", helper('#[doc = r#"#[serde(from = "X")]"#]'), "extract"),
+            (
+                "doc with quote then real from same line",
+                helper('#[doc = "a)]"] #[serde(from = "Inner")]'),
+                "refuse",
+            ),
+            ("block comment hides nothing", helper('/* x */\n#[serde(from = "Inner")]'), "refuse"),
+            (
+                "raw identifier field",
+                PAIR + '#[serde(deny_unknown_fields)]\nstruct WireFields {\n    r#type: u32,\n}\n',
+                "raw identifier",
+            ),
+        ]
+        for name, source, outcome in cases:
+            with self.subTest(name=name):
+                manifest = parse_source(source)
+                if outcome == "refuse":
+                    expected = {"structs": {}, "unparsed": [f"struct PublicType: {HELPER_CONVERSION}"]}
+                elif outcome == "raw identifier":
+                    expected = {
+                        "structs": {"PublicType": declaration()},
+                        "unparsed": ["struct PublicType: r#type: u32,"],
+                    }
+                else:
+                    serde = {"rename": "x, from = y"} if "\r\n" in source else {}
+                    expected = {
+                        "structs": {"PublicType": declaration(field("recorded"), **serde)},
+                        "unparsed": [],
+                    }
+                self.assertEqual(manifest, {**expected, "enums": {}})
+
+    def test_character_literal_prefix_cases(self):
+        HELPER_FIRST = (
+            "const Q: char = '\"';\n"
+            '#[serde(from = "Inner")]\n'
+            "// note\n"
+            "struct WireFields {\n    recorded: u32,\n}\n"
+            '#[serde(try_from = "WireFields", into = "WireFields")]\n'
+            "pub struct PublicType {\n    private_state: usize,\n}\n"
+        )
+        VALID = (
+            "fn q() -> u8 { b'\"' }\n"
+            '#[serde(rename = "wire")]\n'
+            "// #[serde(from = \"X\")]\n"
+            "pub struct PublicType {\n    pub incoming: u32,\n}\n"
+        )
+        LIFETIME = (
+            "fn f<'a>(x: &'a str) -> &'a str { x }\n"
+            "const Q: char = '\\'';\n"
+            '#[serde(from = "Inner")]\n'
+            "// note\n"
+            "struct WireFields {\n    recorded: u32,\n}\n"
+            '#[serde(try_from = "WireFields", into = "WireFields")]\n'
+            "pub struct PublicType {\n    private_state: usize,\n}\n"
+        )
+        for source in (HELPER_FIRST, LIFETIME):
+            with self.subTest(source=source):
+                self.assertEqual(parse_source(source), {
+                    "structs": {}, "enums": {},
+                    "unparsed": [f"struct PublicType: {HELPER_CONVERSION}"],
+                })
+        self.assertEqual(parse_source(VALID), {
+            "structs": {"PublicType": declaration(field("incoming"), rename="wire")},
+            "enums": {}, "unparsed": [],
+        })
+
+    def test_lifetime_and_label_prefix_cases(self):
+        TAIL = ('#[serde(from = "Inner")]\n// note "odd\n'
+                "struct WireFields {\n    recorded: u32,\n}\n"
+                '#[serde(try_from = "WireFields", into = "WireFields")]\n'
+                "pub struct PublicType {\n    private_state: usize,\n}\n")
+        prefixes = {
+            "generic lifetimes": "impl<'a, 'b> X<'a, 'b> for Y<'a> { fn f(&self) -> &'a str { \"x\" } }\n",
+            "label": "fn g() { 'outer: loop { break 'outer; } }\n",
+            "slash char then comment": "const S: char = '/'; // \"\n",
+            "unicode char": "const E: char = '\\u{1F600}'; const A: char = 'é';\n",
+            "backslash byte": "fn h(b: u8) -> bool { b == b'\\\\' || b == b'\"' }\n",
+            "string with apostrophe": "const T: &str = \"it's\"; const U: char = '\\'';\n",
+            "static lifetime": "static N: &'static str = \"n\";\n",
+        }
+        for name, prefix in prefixes.items():
+            with self.subTest(name=name):
+                self.assertEqual(parse_source(prefix + TAIL), {
+                    "structs": {}, "enums": {},
+                    "unparsed": [f"struct PublicType: {HELPER_CONVERSION}"],
+                })
+
+    def test_unclosed_serde_parentheses(self):
+        wrapper = (
+            '#[serde(try_from = "WireFields", into = "WireFields")]\n'
+            "pub struct PublicType {\n    private_state: usize,\n}\n"
+        )
+        for attribute in (
+            '#[serde(rename = "x", from = "Inner")',
+            '#[serde(rename(serialize = "x"]\n#[serde(from = "Inner")]',
+        ):
+            with self.subTest(attribute=attribute):
+                manifest = parse_source(
+                    wrapper + attribute + "\nstruct WireFields {\n    recorded: u32,\n}\n"
+                )
+                self.assertEqual(manifest["structs"], {})
+                self.assertEqual(manifest["enums"], {})
+                assert_syntax_error(self, manifest, "input.rs")
+
+    def test_comment_and_literal_probe_tables(self):
+        def helper(pre, attr='#[serde(from = "Inner")]', post=""):
+            return (pre + attr + post + "\nstruct WireFields {\n    recorded: u32,\n}\n"
+                    '#[serde(try_from = "WireFields", into = "WireFields")]\n'
+                    "pub struct PublicType {\n    private_state: usize,\n}\n")
+
+
+        def public(pre, attr='#[serde(from = "X")]', post="", kw="pub struct"):
+            return pre + attr + post + "\n" + kw + " Ordinary {\n    pub incoming: u32,\n}\n"
+
+
+        def ordinary(serde, field_serde=None, name="incoming"):
+            return {"Ordinary": {"fields": [{"name": name, "type": "u32", "serde": field_serde or {}}], "serde": serde}}
+
+
+        REFUSE_HELPER = {
+            "nested-block-quote": helper('/* a /* b " */ c " */\n', post='\n// tail "'),
+            "nested-block-apostrophe": helper("/* it's /* don't */ ok' */\n", post="\n// it's"),
+            "line-opens-block": helper("// /* not a block\n", post="\n// */ also not"),
+            "line-opens-block-quote": helper('// /* " \n', post='\n// " */'),
+            "block-holds-line": helper("/* // \" */\n", post='\n// "'),
+            "block-escape-quote": helper('/* \\" */\n', post='\n// \\"'),
+            "block-backslash-end": helper("/* \\*/\n", post="\n// \\"),
+            "slash-star-slash": helper('/*/ " */\n', post='\n// "'),
+            "empty-block": helper("/**/\n", post="\n/***/"),
+            "doc-block": helper('/** doc " */\n', post='\n/*! inner " */'),
+            "multiline-block-attr-text": helper('/*\n#[serde(rename = "x")]\n"\n*/\n', post='\n// "'),
+            "raw-string-slash-star": helper('const S: &str = r#"/* " "#;\n', post='\n// "'),
+            "string-slash-star": helper('const S: &str = "/*";\n', post='\n// "'),
+            "string-escaped-backslash": helper('const S: &str = "\\\\"; /* " */\n', post='\n// "'),
+            "byte-string": helper('const B: &[u8] = b"/*"; const R: &[u8] = br#"*/ "#;\n'),
+            "char-slash-star": helper("const A: char = '/'; const B: char = '*'; const Q: char = '\"';\n", post='\n// "'),
+            "byte-char-quote": helper("const Q: u8 = b'\"'; const S: u8 = b'/';\n", post='\n// "'),
+            "lifetime-block": helper("fn f<'a>(x: &'a str) -> &'a str /* ' */ { x }\n", post="\n// '"),
+            "label-block": helper("fn g() { 'outer: loop { break 'outer; } } /* \" */\n", post='\n// "'),
+            "inline-in-attr": None,
+            "inline-in-attr-quote": None,
+            "trailing-line-on-attr": helper("", post=' // " /*'),
+            "trailing-block-on-attr": helper("", post=' /* " */'),
+            "raw-string-in-block": helper('/* r#" */\n', post='\n// "#'),
+            "char-in-line": helper("// '\n", post="\n/* ' */"),
+        }
+        REFUSE_HELPER["inline-in-attr"] = helper("", attr='#[serde(/* x */ from = "Inner")]')
+        REFUSE_HELPER["inline-in-attr-quote"] = helper("", attr='#[serde(rename = "w", /* " */ from /* , */ = "Inner")]')
+
+        REFUSE_PUBLIC = {
+            "nested-block-quote": public('/* /* " */ */\n', post='\n// "'),
+            "line-opens-block": public("// /*\n", post="\n// */"),
+            "pub-comment-struct": public("", kw="pub/**/struct"),
+            "pub-comment-struct-quote": public("", kw='pub /* " */ struct'),
+            "attr-split-by-block": public("", attr='#[serde(\n    /* " */\n    from = "X",\n)]'),
+        }
+
+        KEEP = {
+            "comment-attr-before-rename": (public('/* #[serde(from = "X")] */\n// #[serde(from = "Y")]\n',
+                                                  attr='#[serde(rename = "wire")]'), ordinary({"rename": "wire"})),
+            "rename-holds-slash-star": (public("", attr='#[serde(rename = "a/*b")]', post='\n// "'),
+                                        ordinary({"rename": "a/*b"})),
+            "rename-holds-slashes": (public("", attr='#[serde(rename = "a//b")]'), ordinary({"rename": "a//b"})),
+            "raw-rename-comment-markers": (public("", attr='#[serde(rename = r#"x//y/*"#)]'),
+                                           ordinary({"rename": "x//y/*"})),
+            "inline-comment-tokens": (public("", attr='#[serde(rename /* c */ = /* " */ "wire")]'),
+                                      ordinary({"rename": "wire"})),
+            "block-between-attr-and-item": (public("", attr='#[serde(rename = "wire")]', post='\n/* " */'),
+                                            ordinary({"rename": "wire"})),
+            "trailing-line-after-attr": (public("", attr='#[serde(rename = "wire")]', post=' // "'),
+                                         ordinary({"rename": "wire"})),
+            "field-rename-comments": ('/* " */\npub struct Ordinary {\n    /* " */\n    #[serde(rename = "wire")] // "\n'
+                                      "    pub incoming: u32, // it's\n}\n", ordinary({}, {"rename": "wire"})),
+            "field-lifetime": ("pub struct Ordinary<'a> {\n    // it's\n    pub incoming: &'a str, /* ' */\n}\n",
+                               {"Ordinary": {"fields": [{"name": "incoming", "type": "&'a str", "serde": {}}], "serde": {}}}),
+            "nested-multiline-comment": ('/* outer\n /* #[serde(from = "X")] " */\n #[serde(try_from = "Y")]\n*/\n'
+                                         '#[serde(rename = "wire")]\npub struct Ordinary {\n    pub incoming: u32,\n}\n',
+                                         ordinary({"rename": "wire"})),
+        }
+
+        KEEP_ENUM = {
+            "enum-rename-all": ('/* /* " */ */\n#[serde(rename_all = "snake_case")]\n// "\npub enum Example {\n'
+                                "    Variant, // '\n    /* Gone, */\n}\n",
+                                {"Example": {"encoding": "tagged", "repr": None, "serde": {"rename_all": "snake_case"},
+                                             "variants": [{"name": "Variant"}]}}),
+        }
+
+        OPCODES = ("pub enum Opcode {\n    A = 0x01,\n    /* B = 0x02, */\n    // C = 0x03,\n"
+                   "    /* /* D = 0x04 */ E = 0x05 */\n    F = 0x06, // '\n}\n")
+
+        UNTERMINATED = {
+            "open-block": "/* never closed\n" + OPCODES,
+            "open-nested-block": "/* /* */\n" + OPCODES,
+            "open-string": OPCODES + 'const S: &str = "never closed;\n',
+            "open-raw-string": OPCODES + 'const S: &str = r#"abc";\n',
+            "open-byte-string": OPCODES + 'const S: &[u8] = b"abc;\n',
+            "open-char": OPCODES + "const C: char = '\\';\n",
+        }
+
+        NOT_UNTERMINATED = {
+            "lifetime-at-eof": OPCODES + "fn f<'a>(x: &'a u8) {}\n",
+            "label-at-eof": OPCODES + "fn g() { 'l: loop { break 'l; } }\n",
+            "line-comment-at-eof-no-newline": OPCODES + "// /* trailing",
+            "string-with-close-marker": OPCODES + 'const S: &str = "*/";\n',
+        }
+
+        for prefix, cases, item, error in (
+            ("refuse-helper", REFUSE_HELPER, "PublicType", HELPER_CONVERSION),
+            ("refuse-public", REFUSE_PUBLIC, "Ordinary", PUBLIC_FROM),
+        ):
+            for name, source in cases.items():
+                with self.subTest(group=prefix, name=name):
+                    path = FIXTURES / COMMENT_FIXTURES / f"{prefix}-{name}.rs"
+                    self.assertEqual(path.read_text(encoding="utf-8"), source)
+                    if name == "doc-block":
+                        manifest = parse_source(source)
+                        self.assertEqual(manifest["structs"], {})
+                        self.assertEqual(manifest["enums"], {})
+                        assert_syntax_error(self, manifest, "input.rs")
+                    else:
+                        self.assert_projection(
+                            collect([path]), errors=[f"{path.name}: struct {item}: {error}"],
+                        )
+        for cases, key in ((KEEP, "structs"), (KEEP_ENUM, "enums")):
+            for name, (source, expected) in cases.items():
+                with self.subTest(name=name):
+                    path = FIXTURES / COMMENT_FIXTURES / f"keep-{name}.rs"
+                    self.assertEqual(path.read_text(encoding="utf-8"), source)
+                    self.assert_projection(collect([path]), **{key: expected})
+
+        for name, source in {"opcodes-comments": OPCODES, **{
+            f"not-unterminated-{name}": source for name, source in NOT_UNTERMINATED.items()
+        }}.items():
+            with self.subTest(name=name):
+                path = FIXTURES / COMMENT_FIXTURES / f"{name}.rs"
+                self.assertEqual(path.read_text(encoding="utf-8"), source)
+                self.assert_projection(
+                    collect([path]), opcodes={"A": 1, "F": 6}, enums={"Opcode": {
+                        "encoding": "tagged", "repr": None, "serde": {},
+                        "variants": [
+                            {"name": "A", "discriminant": 1},
+                            {"name": "F", "discriminant": 6},
+                        ],
+                    }},
+                )
+
+        for name, source in UNTERMINATED.items():
+            with self.subTest(name=name):
+                source += "pub struct Leak {\n    pub y: u8,\n}\n"
+                path = FIXTURES / COMMENT_FIXTURES / f"unterminated-{name}.rs"
+                self.assertEqual(path.read_text(encoding="utf-8"), source)
+                manifest = parse_source(source)
+                self.assertEqual(manifest["structs"], {})
+                self.assertEqual(manifest["enums"], {})
+                assert_syntax_error(self, manifest, "input.rs")
+
+    def test_valid_companion_projection(self):
+        self.assert_projection(
+            collect([COMPANION]), {"Good": declaration(field("x", "u8"))},
+            enums={"Opcode": {
+                "encoding": "tagged", "repr": None, "serde": {},
+                "variants": [{"name": "Z", "discriminant": 127}],
+            }},
+            opcodes={"Z": 127},
+        )
+
+
+class ManifestPinEvidence(unittest.TestCase):
+    def archive_pin(self, directory):
+        source = "crates/brain-protocol/src"
+        archive = subprocess.check_output(["git", "-C", ROOT / "brain-db", "archive", PIN, source])
+        subprocess.run(["tar", "-x", "-C", directory], input=archive, check=True)
+        return Path(directory) / source
+
+    def test_pinned_manifest_bytes(self):
+        provenance = (SDK / "conformance/SOURCE.txt").read_text(encoding="utf-8")
+        self.assertIn(f"commit: {PIN}", provenance.splitlines())
+        binary = manifest_binary(release=True)
+        with tempfile.TemporaryDirectory(dir=TASK_SCRATCH) as directory:
+            source = self.archive_pin(directory)
+            self.assertEqual(
+                subprocess.check_output([binary, source]),
+                (SDK / "conformance/protocol.json").read_bytes(),
+            )
+        self.assertEqual(
+            subprocess.check_output([binary, SDK / "rust/src/wire"]),
+            (FIXTURES / "combined-r1/sdk-wire.json").read_bytes(),
+        )
+
+    def test_clean_pin_resources(self):
+        binary = manifest_binary(release=True)
+        expected = (SDK / "conformance/protocol.json").read_bytes()
+        wall_times = []
+        rss_samples = []
+        with tempfile.TemporaryDirectory(dir=TASK_SCRATCH) as directory:
+            source = self.archive_pin(directory)
+            command = ["/usr/bin/time", "-l", binary, source]
+            for _ in range(3):
+                result = subprocess.run(command, capture_output=True, check=True)
+                self.assertEqual(result.stdout, expected)
+                output = result.stderr.decode()
+                wall = re.search(r"^\s*(\d+(?:\.\d+)?) real\b", output, re.MULTILINE)
+                rss = re.search(r"^\s*(\d+)\s+maximum resident set size$", output, re.MULTILINE)
+                self.assertIsNotNone(wall, output)
+                self.assertIsNotNone(rss, output)
+                wall_times.append(float(wall[1]))
+                rss_samples.append(int(rss[1]))
+        print(f"Release profile, clean pin {PIN}, command {[str(part) for part in command]}")
+        for index, (wall, rss) in enumerate(zip(wall_times, rss_samples), 1):
+            print(f"Run {index}: {wall:.3f} s wall, {rss} bytes max RSS")
+        maximum = max(rss_samples)
+        print(
+            f"Median {statistics.median(wall_times):.3f} s, "
+            f"max RSS {maximum} bytes ({maximum / 1e6:.1f} MB)"
+        )
+        print("Task 176 baseline: 1.196 s median, 22.0 MB max RSS")
+
+    def test_gate_rejects_incomplete_sdk_manifest(self):
+        with tempfile.TemporaryDirectory(dir=TASK_SCRATCH) as directory:
+            staged = Path(directory)
+            for relative in (
+                "tools/check_protocol.sh", "tools/baseline_provenance.py",
+                "conformance/SOURCE.txt", "conformance/protocol.json",
+            ):
+                destination = staged / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(SDK / relative, destination)
+            (staged / "tools/protocol-manifest").symlink_to(
+                SDK / "tools/protocol-manifest", target_is_directory=True,
+            )
+            malformed = staged / "rust/src/wire/malformed.rs"
+            malformed.parent.mkdir(parents=True)
+            malformed.write_text('pub struct Leak {}\n#[serde(rename = "broken)]', encoding="utf-8")
+            result = subprocess.run(
+                ["bash", "tools/check_protocol.sh", "--strict-provenance"],
+                cwd=staged, capture_output=True, text=True,
+                env={
+                    **os.environ,
+                    "CARGO_TARGET_DIR": str(TASK_SCRATCH / "target"),
+                    "TMPDIR": str(TASK_SCRATCH),
+                },
+            )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("error: Rust SDK manifest has unparsed declarations", result.stderr)
+        self.assertIn("malformed.rs: Rust syntax error: ", result.stderr)
+        for heading in ("Rust SDK vs server", "Python vs Rust SDK", "TypeScript vs Rust SDK"):
+            self.assertNotIn(heading, result.stdout + result.stderr)
+        for binding in ("python/src/", "typescript/src/"):
+            self.assertNotIn(binding, result.stderr)
 
 
 if __name__ == "__main__":

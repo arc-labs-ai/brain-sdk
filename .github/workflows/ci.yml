@@ -31,6 +31,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
       # Compares all three SDKs' declared wire types against the vendored
       # server manifest. Runs first and gates nothing else explicitly, but a
       # failure here explains most failures below.

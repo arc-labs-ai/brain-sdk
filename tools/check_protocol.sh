@@ -44,6 +44,12 @@ DEFAULT_BRAIN_REPO="${BRAIN_REPO:-$(cd .. 2>/dev/null && pwd)/brain}"
 
 die() { echo "error: $*" >&2; exit 1; }
 
+protocol_manifest() {
+  cargo run --quiet --locked \
+    --manifest-path tools/protocol-manifest/Cargo.toml \
+    --target-dir "${CARGO_TARGET_DIR:-rust/target/protocol-manifest}" -- "$@"
+}
+
 # ---------------------------------------------------------------------------
 # --refresh: re-vendor conformance/protocol.json from the server.
 # ---------------------------------------------------------------------------
@@ -77,7 +83,8 @@ change first, then refresh — that ordering is the point, not a formality."
 
   local work
   work="$(mktemp -d -t protomanifest.XXXXXX)"
-  # shellcheck disable=SC2064 — expand $work now, not at trap time.
+  # The cleanup path is captured while work is in scope.
+  # shellcheck disable=SC2064
   trap "rm -rf '$work'" RETURN
 
   # `git archive`, not a copy of the worktree: the bytes come from the commit,
@@ -85,7 +92,7 @@ change first, then refresh — that ordering is the point, not a formality."
   git -C "$repo" archive "$commit" "$src_path" | tar -x -C "$work"
 
   local fresh="$work/manifest.json"
-  python3 tools/protocol_manifest.py "$work/$src_path" > "$fresh"
+  protocol_manifest "$work/$src_path" > "$fresh"
 
   # A non-empty `unparsed` means the parser met something it could not read and
   # said so rather than dropping it. Vendoring that would silently narrow the
@@ -95,7 +102,7 @@ change first, then refresh — that ordering is the point, not a formality."
 import json, sys
 print(len(json.load(open(sys.argv[1]))["unparsed"]))' "$fresh")"
   [ "$unparsed" = "0" ] || die "the generated manifest has $unparsed unparsed declarations.
-Fix tools/protocol_manifest.py to read them before vendoring — a manifest that
+Fix tools/protocol-manifest to read them before vendoring — a manifest that
 skipped part of the protocol is not a gate."
 
   python3 -c '
@@ -185,7 +192,19 @@ PY_SRC="$(mktemp -t py_wire.XXXXXX)"
 TS_SRC="$(mktemp -t ts_wire.XXXXXX)"
 trap 'rm -f "$RUST_MANIFEST" "$PY_SRC" "$TS_SRC"' EXIT
 
-python3 tools/protocol_manifest.py rust/src/wire > "$RUST_MANIFEST"
+protocol_manifest rust/src/wire > "$RUST_MANIFEST"
+python3 - "$RUST_MANIFEST" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as source:
+    diagnostics = json.load(source)["unparsed"]
+if diagnostics:
+    print("error: Rust SDK manifest has unparsed declarations", file=sys.stderr)
+    for diagnostic in diagnostics:
+        print(diagnostic, file=sys.stderr)
+    sys.exit(1)
+PY
 
 # The bindings split the wire surface across modules; the comparators take one
 # blob, so concatenate rather than teach them a module graph.
