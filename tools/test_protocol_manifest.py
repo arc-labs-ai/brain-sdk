@@ -1024,6 +1024,28 @@ pub struct Converted { state: usize }
             "module": 'mod inline { #![serde(from = )] }',
             "field": 'pub struct Broken { #[serde(from = )] pub value: u8 }',
             "variant": 'pub enum Broken { #[serde(from = )] Value }',
+            "foreign-plain": 'unsafe extern "C" { #[serde(from = )] fn local(); }',
+            "foreign-safe": 'unsafe extern "C" { #[serde(from = )] safe fn local(); }',
+            "foreign-safe-static": 'unsafe extern "C" { #[serde(from = )] safe static LOCAL: u8; }',
+            "foreign-safe-conditional": 'unsafe extern "C" { '
+                                        '#[cfg_attr(any(), serde(rename = "x"), serde(from = ))] '
+                                        'safe fn local(); }',
+            "foreign-plain-parameter": 'unsafe extern "C" { pub fn local('
+                                       '#[cfg_attr(any(), serde(from = ))] arg: u8); }',
+            "foreign-safe-parameter": 'unsafe extern "C" { pub safe fn local('
+                                      '#[cfg_attr(any(), serde(from = ))] arg: u8); }',
+            "foreign-safe-static-type": 'unsafe extern "C" { '
+                                        'safe static LOCAL: fn(#[serde(from = )] u8); }',
+            "declarative-macro": '#[serde(from = )] pub macro local() {}',
+            "verbatim-item": 'fn local(#[serde(from = )] arg: u8);',
+            "verbatim-trait-item": 'trait Local { pub fn local(#[serde(from = )] arg: u8); }',
+            "verbatim-impl-item": 'impl Leak { fn local(#[serde(from = )] arg: u8); }',
+            "verbatim-expr": 'fn local() { become { #[serde(from = )] fn nested() {} }; }',
+            "verbatim-pattern": 'fn local() { let box Local { #[serde(from = )] field } = value; }',
+            "verbatim-type": 'struct Local { nested: struct { #[serde(from = )] field: u8 } }',
+            "verbatim-type-bound": 'fn local<T: const Trait<{ '
+                                   '#[serde(from = )] fn nested() {} 1 }>>() {}',
+            "verbatim-use": '#[serde(from = )] use {::core::fmt};',
         }
         contributions = "pub struct Leak {} pub enum Opcode { Leaked = 91 }"
         companion = collect([COMPANION])
@@ -1040,6 +1062,15 @@ struct Hidden { a: u8 }
 #[cfg_attr(true, allow(dead_code))]
 fn local() {}
 opaque!(#[serde(from = )]);
+pub macro local_macro() { #[serde(from = )] }
+unsafe extern "C" {
+    #[allow(dead_code)]
+    pub safe fn local_safe(#[allow(unused)] arg: u8);
+    safe static LOCAL: u8;
+    unsafe static UNSAFE_LOCAL: u8;
+}
+fn empty_statement() { ; }
+use {::core::fmt};
 const TEXT: &str = r#"#[serde(from = )]"#;
 // #[serde(from = )]
 """, encoding="utf-8")
@@ -1871,15 +1902,27 @@ class ManifestPinEvidence(unittest.TestCase):
             marker = b"pub struct HelloCapabilities {"
             self.assertEqual(source.count(marker), 1)
             attribute = b'#[serde(rename_all(serialize = "camelCase" deserialize = "snake_case"))]'
-            wire.write_bytes(source.replace(marker, attribute + b"\n" + marker, 1))
-            result = run_gate()
-
-        output = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 1, output)
-        self.assertIn("error: Rust SDK manifest has unparsed declarations", result.stderr)
-        self.assertEqual(result.stderr.count("types.rs: Rust syntax error: "), 1, result.stderr)
-        for heading in ("Rust SDK vs server", "Python vs Rust SDK", "TypeScript vs Rust SDK"):
-            self.assertNotIn(heading, output)
+            mutations = {
+                "dto": source.replace(marker, attribute + b"\n" + marker, 1),
+                "safe-extern": source + (
+                    b'\nunsafe extern "C" { safe fn probe('
+                    b'#[cfg_attr(any(), serde(rename = "x" default))] arg: u8); }\n'
+                ),
+            }
+            for case, mutated_source in mutations.items():
+                with self.subTest(case=case):
+                    wire.write_bytes(mutated_source)
+                    result = run_gate()
+                    output = result.stdout + result.stderr
+                    self.assertEqual(result.returncode, 1, output)
+                    self.assertIn("error: Rust SDK manifest has unparsed declarations", result.stderr)
+                    diagnostics = [
+                        line for line in result.stderr.splitlines() if "Rust syntax error: " in line
+                    ]
+                    self.assertEqual(len(diagnostics), 1, output)
+                    self.assertTrue(diagnostics[0].startswith("types.rs: Rust syntax error: "), output)
+                    for heading in ("Rust SDK vs server", "Python vs Rust SDK", "TypeScript vs Rust SDK"):
+                        self.assertNotIn(heading, output)
 
     def test_gate_rejects_incomplete_sdk_manifest(self):
         with tempfile.TemporaryDirectory() as directory:
