@@ -1,5 +1,5 @@
 protocol.json vendored from arc-labs-ai/brain-db
-commit: 129bfea9b9edcc91b988ad189d99897a66bb7ffc
+commit: aab1aae175ad9e98896b366d68f1bb583b364547
 date: 2026-12-10
 protocol.json sha256: 5363c0e24215426497ab535182ba629473e38bacf1703a5b17198a4207a17a64
 
