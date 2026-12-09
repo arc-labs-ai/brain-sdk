@@ -7,7 +7,6 @@ import unittest
 from pathlib import Path
 
 from .support import (
-    EDGE_FIXTURES,
     FIXTURES,
     PUBLIC_FROM,
     ProjectionAssertions,
@@ -23,7 +22,7 @@ from .support import (
 class ManifestTraversalTests(ProjectionAssertions):
     @unittest.skipUnless(os.name == "posix", "requires Unix stdout descriptors")
     def test_cli_reports_stdout_write_failures(self):
-        command = [manifest_binary(), FIXTURES / "combined-r1/failure-inputs/blank.rs"]
+        command = [manifest_binary(), FIXTURES / "declarations/kept-empty-input.rs"]
 
         with self.subTest(sink="read-only /dev/null"):
             with open(os.devnull, "rb") as sink:
@@ -167,7 +166,7 @@ pub struct Converted { state: usize }
             )
 
     def test_missing_file_exits_nonzero(self):
-        path = FIXTURES / EDGE_FIXTURES / "missing.rs"
+        path = FIXTURES / "malformed/missing.rs"
         result = subprocess.run([manifest_binary(), path], capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(str(path), result.stderr)

@@ -62,7 +62,7 @@ class ManifestPinEvidence(unittest.TestCase):
             self.assert_pin_conversion(collect([tree]))
 
     def test_historical_pin_conversion_manifests(self):
-        saved = FIXTURES / "combined-r3-db-block-comment-balanced-round2.json"
+        saved = FIXTURES / "wire/pin-with-refused-helper-conversion.json"
         reference = json.loads(saved.read_bytes())
         for name, variants in D4_ENUM_VARIANTS.items():
             reference["enums"][name]["variants"] = variants
@@ -119,7 +119,7 @@ class ManifestPinEvidence(unittest.TestCase):
             )
         self.assertEqual(
             subprocess.check_output([binary, SDK / "rust/src/wire"]),
-            (FIXTURES / "combined-r1/sdk-wire.json").read_bytes(),
+            (FIXTURES / "wire/expected-sdk-wire.json").read_bytes(),
         )
 
     def test_clean_pin_resources(self):

@@ -159,9 +159,7 @@ PIN_CONVERSION = (
     "memory.rs: struct MemoryFeedbackRequest: serde conversion struct "
     "MemoryFeedbackRequestFields has its own conversion"
 )
-EDGE_FIXTURES = "combined-r4-scanner-edge-fixtures"
-COMMENT_FIXTURES = "fix-3-probe-files"
-COMPANION = FIXTURES / COMMENT_FIXTURES / "valid-companion.rs"
+COMPANION = FIXTURES / "malformed/kept-companion-control.rs"
 
 
 class ProjectionAssertions(unittest.TestCase):

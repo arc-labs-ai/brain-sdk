@@ -60,6 +60,7 @@ support.
 - `tools/tests/http_contract/fixtures.py` holds synthetic contracts and SDK
   sources as Python strings. Each HTTP test builds a temporary tree with one
   deliberate drift.
-- `tools/protocol-manifest/tests/fixtures/` keeps Rust regression inputs beside
-  the generator crate they exercise. The Python suite locates these same
-  inputs through `FIXTURES` in `tests/protocol/support.py` under `tools/`.
+- The [protocol manifest fixtures](protocol-manifest/tests/fixtures/README.md)
+  group Rust inputs and wire snapshots by behavior and list the Python tests
+  that read each group. Name each input for its expected projection or refusal
+  and end control names in `-control`.

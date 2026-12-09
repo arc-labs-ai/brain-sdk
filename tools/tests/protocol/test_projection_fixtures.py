@@ -1,9 +1,7 @@
 """Protocol manifest projection fixtures tests."""
 
 from .support import (
-    COMMENT_FIXTURES,
     COMPANION,
-    EDGE_FIXTURES,
     FIXTURES,
     HELPER_CONVERSION,
     PUBLIC_FROM,
@@ -19,8 +17,8 @@ from .support import (
 class ManifestProjectionFixtureTests(ProjectionAssertions):
     def test_lifetime_fixtures(self):
         for path, fields in (
-            ("combined-r4-unicode-lifetime.rs", [field("incoming", "&'℘ str")]),
-            ("mangu-r4/lifetime-forms.rs", [
+            ("literals/kept-unicode-lifetime.rs", [field("incoming", "&'℘ str")]),
+            ("literals/kept-raw-and-underscored-lifetimes.rs", [
                 field("incoming", "&'a str"), field("raw", "&'r#fn str"),
                 field("under", "&'_x9 [u8]"), field("ch", "char"),
             ]),
@@ -30,38 +28,38 @@ class ManifestProjectionFixtureTests(ProjectionAssertions):
 
     def test_separated_metadata(self):
         self.assert_projection(
-            collect([FIXTURES / EDGE_FIXTURES / "separated-metadata.rs"]),
+            collect([FIXTURES / "attributes/kept-separated-rename-metadata.rs"]),
             {"Ordinary": declaration(field("incoming", rename="wire"), rename="container")},
             {"Example": example_enum()},
         )
 
     def test_conversion_refusal_fixtures(self):
         cases = (
-            (f"{EDGE_FIXTURES}/separated-public.rs", "Ordinary", PUBLIC_FROM),
-            (f"{EDGE_FIXTURES}/attached-zero-gap-control.rs", "Ordinary", PUBLIC_FROM),
-            (f"{EDGE_FIXTURES}/separated-helper.rs", "Ordinary",
+            ("attributes/refused-helper-from-separated.rs", "Ordinary",
              "serde conversion struct Fields has its own conversion"),
-            ("changu-r4-lexer-probe/realistic.rs", "Ordinary", PUBLIC_FROM),
-            ("combined-r1/failure-inputs/missing-conversion.rs", "PublicType",
-             "cannot resolve serde conversion struct WireFields"),
-            ("combined-r1/failure-inputs/nested-try-from.rs", "PublicType", HELPER_CONVERSION),
-            ("combined-r1/failure-inputs/nested-from.rs", "PublicType", HELPER_CONVERSION),
-            ("mangu-r1/helper-from.rs", "PublicType",
+            ("attributes/refused-public-from-adjacent-control.rs", "Ordinary", PUBLIC_FROM),
+            ("attributes/refused-public-from-after-multiline-attribute.rs", "Ordinary", PUBLIC_FROM),
+            ("attributes/refused-public-from-multiline-with-spaces.rs", "Ordinary", PUBLIC_FROM),
+            ("attributes/refused-public-from-separated.rs", "Ordinary", PUBLIC_FROM),
+            ("comments/refused-helper-from-after-block-control.rs", "PublicType", HELPER_CONVERSION),
+            ("comments/refused-helper-from-after-block-quote.rs", "PublicType", HELPER_CONVERSION),
+            ("comments/refused-public-from-after-balanced-block-quotes-control.rs", "Ordinary", PUBLIC_FROM),
+            ("comments/refused-public-from-after-block-quote.rs", "Ordinary", PUBLIC_FROM),
+            ("conversions/refused-helper-from-on-public-fields.rs", "PublicType",
              "serde conversion struct PublicFields has its own conversion"),
-            ("mangu-r1/public-from.rs", "PublicOnlyFrom", PUBLIC_FROM),
-            ("changu-r1/public-from.rs", "Pub", PUBLIC_FROM),
-            ("nested-try-from-blank-line.rs", "PublicType", HELPER_CONVERSION),
-            ("nested-try-from-multiline.rs", "PublicType", HELPER_CONVERSION),
-            ("combined-r2-hidden-helper-from.rs", "PublicType", HELPER_CONVERSION),
-            ("combined-r2-hidden-helper-from-control.rs", "PublicType", HELPER_CONVERSION),
-            ("combined-r2-hidden-helper-wrapped-try-from.rs", "PublicType", HELPER_CONVERSION),
-            ("combined-r2-hidden-public-from.rs", "PublicType", PUBLIC_FROM),
-            ("combined-r3-block-control-helper.rs", "PublicType", HELPER_CONVERSION),
-            ("combined-r3-block-quote-helper.rs", "PublicType", HELPER_CONVERSION),
-            ("combined-r3-block-quote-public-balanced.rs", "Ordinary", PUBLIC_FROM),
-            ("combined-r3-block-quote-required-public.rs", "Ordinary", PUBLIC_FROM),
-            ("combined-r3-multiline-with-spaces.rs", "Ordinary", PUBLIC_FROM),
-            ("combined-r3-non-serde-multiline-line-boundary.rs", "Ordinary", PUBLIC_FROM),
+            ("conversions/refused-helper-from-with-quoted-paren.rs", "PublicType", HELPER_CONVERSION),
+            ("conversions/refused-helper-from-with-rename-control.rs", "PublicType", HELPER_CONVERSION),
+            ("conversions/refused-helper-try-from-after-blank-line.rs", "PublicType", HELPER_CONVERSION),
+            ("conversions/refused-helper-try-from-multiline.rs", "PublicType", HELPER_CONVERSION),
+            ("conversions/refused-helper-try-from-with-quoted-paren.rs", "PublicType", HELPER_CONVERSION),
+            ("conversions/refused-missing-conversion.rs", "PublicType",
+             "cannot resolve serde conversion struct WireFields"),
+            ("conversions/refused-nested-from.rs", "PublicType", HELPER_CONVERSION),
+            ("conversions/refused-nested-try-from.rs", "PublicType", HELPER_CONVERSION),
+            ("conversions/refused-public-from-with-deserialize.rs", "Pub", PUBLIC_FROM),
+            ("conversions/refused-public-from-with-quoted-paren.rs", "PublicType", PUBLIC_FROM),
+            ("conversions/refused-public-from-with-rename-and-derive.rs", "Ordinary", PUBLIC_FROM),
+            ("conversions/refused-public-from-with-serialize-deserialize.rs", "PublicOnlyFrom", PUBLIC_FROM),
         )
         for relative, item, error in cases:
             with self.subTest(path=relative):
@@ -70,52 +68,52 @@ class ManifestProjectionFixtureTests(ProjectionAssertions):
                     collect([path]), errors=[f"{path.name}: struct {item}: {error}"],
                 )
 
-    def test_projection_fixtures(self):
+    def test_kept_declarations_and_metadata(self):
         cases = (
-            ("changu-r4-lexer-probe/realistic-control.rs",
+            ("attributes/kept-field-rename-with-derive-control.rs",
              {"Plain": declaration(field("incoming", rename="wire"))}),
-            ("combined-r1/failure-inputs/blank.rs", {}),
-            ("combined-r1/failure-inputs/inline-two-fields.rs", {
-                "PublicType": declaration(field("recorded"), field("unknown", "u64")),
-            }),
-            ("combined-r2-quoted-helper-false-from.rs", {
+            ("comments/kept-field-rename-after-balanced-block-quotes-control.rs",
+             {"Ordinary": declaration(field("incoming", rename="wire"))}),
+            ("comments/kept-field-rename-after-block-quote.rs",
+             {"Ordinary": declaration(field("incoming", rename="wire"))}),
+            ("comments/kept-public-rename-after-block-control.rs",
+             {"Ordinary": declaration(field("incoming"), rename="wire")}),
+            ("comments/kept-public-rename-after-block-quote.rs",
+             {"Ordinary": declaration(field("incoming"), rename="wire")}),
+            ("comments/kept-struct-after-multiline-doc-attribute.rs", {"Ordinary": declaration(field("incoming"))}),
+            ("comments/kept-struct-with-from-in-doc-text.rs", {"PublicType": declaration(field("incoming"))}),
+            ("conversions/kept-helper-rename-with-comma-and-from.rs", {
                 "PublicType": declaration(field("recorded"), rename="wire, from = Inner"),
             }),
-            ("combined-r2-quoted-public-false-from.rs", {
+            ("conversions/kept-public-rename-with-comma-and-from.rs", {
                 "PublicType": declaration(field("incoming"), rename="wire, from = Inner"),
             }),
-            ("combined-r2-quoted-public-false-from-control.rs", {
+            ("conversions/kept-public-rename-with-from-control.rs", {
                 "PublicType": declaration(field("incoming"), rename="wire from = Inner"),
             }),
-            ("standalone-doc-false-from.rs", {"PublicType": declaration(field("incoming"))}),
-            ("combined-r3-block-control-public.rs",
-             {"Ordinary": declaration(field("incoming"), rename="wire")}),
-            ("combined-r3-block-quote-public.rs",
-             {"Ordinary": declaration(field("incoming"), rename="wire")}),
-            ("combined-r3-block-quote-field.rs",
-             {"Ordinary": declaration(field("incoming", rename="wire"))}),
-            ("combined-r3-block-quote-field-balanced.rs",
-             {"Ordinary": declaration(field("incoming", rename="wire"))}),
-            ("combined-r3-split-multiline-doc.rs", {"Ordinary": declaration(field("incoming"))}),
+            ("declarations/kept-empty-input.rs", {}),
+            ("declarations/kept-inline-two-fields.rs", {
+                "PublicType": declaration(field("recorded"), field("unknown", "u64")),
+            }),
         )
         for relative, structs in cases:
             with self.subTest(path=relative):
                 self.assert_projection(collect([FIXTURES / relative]), structs)
-        for name in ("combined-r3-block-quote-enum.rs", "combined-r3-block-quote-enum-balanced.rs"):
+        for name in ("comments/kept-enum-after-block-quote.rs", "comments/kept-enum-after-balanced-block-quotes-control.rs"):
             with self.subTest(path=name):
                 self.assert_projection(collect([FIXTURES / name]), enums={"Example": example_enum()})
 
     def test_malformed_fixtures_preserve_companion(self):
+        malformed = FIXTURES / "malformed"
         paths = [
-            FIXTURES / EDGE_FIXTURES / name
-            for name in ("orphan-serde.rs", "orphan-serde-control.rs", "inside-enum-variant.rs")
+            malformed / "refused-orphan-serde-attribute.rs",
+            malformed / "refused-unterminated-constant-control.rs",
+            malformed / "refused-unterminated-variant-rename.rs",
+            malformed / "refused-truncated-struct.rs",
+            malformed / "refused-inner-doc-after-helper-attribute.rs",
         ]
-        paths += [
-            FIXTURES / "combined-r1/failure-inputs/truncated.rs",
-            FIXTURES / COMMENT_FIXTURES / "refuse-helper-doc-block.rs",
-        ]
-        for pattern in ("unterminated-*.rs", "serde-unterminated-*.rs"):
-            matches = sorted((FIXTURES / COMMENT_FIXTURES).glob(pattern))
+        for pattern in ("refused-unterminated-open-*.rs", "refused-unterminated-serde-*.rs"):
+            matches = sorted(malformed.glob(pattern))
             self.assertTrue(matches, pattern)
             paths.extend(matches)
         companion = collect([COMPANION])
