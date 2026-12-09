@@ -11,12 +11,9 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 from ..shared import load_manifest
+from .process import capture, diagnose, pipeline
 
 _PROTOCOL_SOURCE = "crates/brain-protocol/src"
-
-
-def _status(returncode: int) -> int:
-    return 128 - returncode if returncode < 0 else returncode
 
 
 def _refuse(message: str) -> int:
@@ -24,19 +21,15 @@ def _refuse(message: str) -> int:
     return 1
 
 
-def _extract(root: Path, git: list[str], commit: str, work: Path) -> int:
-    sys.stdout.flush()
-    sys.stderr.flush()
-    with subprocess.Popen(
-        [*git, "archive", commit, _PROTOCOL_SOURCE], cwd=root, stdout=subprocess.PIPE
-    ) as archive:
-        assert archive.stdout is not None
-        with archive.stdout:
-            with subprocess.Popen(["tar", "-x", "-C", work], cwd=root, stdin=archive.stdout) as tar:
-                archive.stdout.close()
-                tar_status = _status(tar.wait())
-        archive_status = _status(archive.wait())
-    return tar_status or archive_status
+def _git_text(root: Path, git: list[str], *args: str) -> str | int:
+    step = f"protocol refresh: git {args[0]}"
+    result = capture(root, step, *git, *args)
+    if result.returncode:
+        return result.returncode
+    try:
+        return result.stdout.rstrip(b"\n").decode()
+    except UnicodeError as error:
+        return diagnose(step, error)
 
 
 def _summarize(old: dict, new: dict) -> None:
@@ -67,50 +60,55 @@ def _replace(path: Path, content: bytes) -> None:
 def refresh(
     root: Path, repo: str, generate: Callable[[Path, Path], subprocess.CompletedProcess[bytes]]
 ) -> int:
-    if not (root / repo / ".git").is_dir():
-        return _refuse(f"no git checkout at '{repo}'.\n"
-                       "Pass the path: ./tools/check protocol --refresh /path/to/brain\n"
-                       "or set BRAIN_REPO.")
-    if not (root / repo / _PROTOCOL_SOURCE).is_dir():
-        return _refuse(f"'{repo}' has no {_PROTOCOL_SOURCE} — is that the brain repo?")
+    try:
+        if not (root / repo / ".git").is_dir():
+            return _refuse(f"no git checkout at '{repo}'.\n"
+                           "Pass the path: ./tools/check protocol --refresh /path/to/brain\n"
+                           "or set BRAIN_REPO.")
+        if not (root / repo / _PROTOCOL_SOURCE).is_dir():
+            return _refuse(f"'{repo}' has no {_PROTOCOL_SOURCE} — is that the brain repo?")
+    except OSError as error:
+        return diagnose("protocol refresh: inspect checkout", error)
 
     git = ["git", "-C", repo]
 
-    def capture(*args: str) -> subprocess.CompletedProcess[bytes]:
-        sys.stdout.flush()
-        sys.stderr.flush()
-        return subprocess.run([*git, *args], cwd=root, stdout=subprocess.PIPE)
-
-    result = capture("status", "--porcelain", "--", _PROTOCOL_SOURCE)
-    if result.returncode:
-        return _status(result.returncode)
-    dirty = result.stdout.rstrip(b"\n").decode()
+    dirty = _git_text(root, git, "status", "--porcelain", "--", _PROTOCOL_SOURCE)
+    if isinstance(dirty, int):
+        return dirty
     if dirty:
         return _refuse(f"{_PROTOCOL_SOURCE} has uncommitted changes in '{repo}':\n\n"
                        f"{dirty}\n\n"
                        "The manifest is a claim about what the server SHIPS. Commit the protocol\n"
                        "change first, then refresh — that ordering is the point, not a formality.")
 
-    result = capture("rev-parse", "HEAD")
-    if result.returncode:
-        return _status(result.returncode)
-    commit = result.stdout.rstrip(b"\n").decode()
-    result = capture("show", "-s", "--format=%cs", commit)
-    if result.returncode:
-        return _status(result.returncode)
-    date = result.stdout.rstrip(b"\n").decode()
+    commit = _git_text(root, git, "rev-parse", "HEAD")
+    if isinstance(commit, int):
+        return commit
+    date = _git_text(root, git, "show", "-s", "--format=%cs", commit)
+    if isinstance(date, int):
+        return date
 
-    with TemporaryDirectory(prefix="protomanifest.") as directory:
-        work = Path(directory)
-        status = _extract(root, git, commit, work)
-        if status:
-            return status
-        generated = generate(root, work / _PROTOCOL_SOURCE)
-        if generated.returncode:
-            return _status(generated.returncode)
+    try:
+        with TemporaryDirectory(prefix="protomanifest.") as directory:
+            work = Path(directory)
+            status = pipeline(
+                root, "protocol refresh: archive",
+                [*git, "archive", commit, _PROTOCOL_SOURCE],
+                ["tar", "-x", "-C", work],
+            )
+            if status:
+                return status
+            generated = generate(root, work / _PROTOCOL_SOURCE)
+            if generated.returncode:
+                return generated.returncode
+    except OSError as error:
+        return diagnose("protocol refresh: stage generated manifest", error)
 
-    new = json.loads(generated.stdout.decode("utf-8"))
-    unparsed = len(new["unparsed"])
+    try:
+        new = json.loads(generated.stdout.decode("utf-8"))
+        unparsed = len(new["unparsed"])
+    except (LookupError, TypeError, ValueError, RecursionError) as error:
+        return diagnose("protocol refresh: generated manifest", error)
     if unparsed:
         return _refuse(f"the generated manifest has {unparsed} unparsed declarations.\n"
                        "Fix tools/protocol-manifest to read them before vendoring — a manifest that\n"
@@ -119,16 +117,27 @@ def refresh(
     manifest = Path("conformance/protocol.json")
     source = root / "conformance/SOURCE.txt"
     try:
-        old = load_manifest(root / manifest)
-    except FileNotFoundError:
-        old = {"structs": {}, "enums": {}, "opcodes": {}}
-    _summarize(old, new)
+        try:
+            old = load_manifest(root / manifest)
+        except FileNotFoundError:
+            old = {}
+        _summarize(old, new)
+    except (OSError, AttributeError, LookupError, TypeError, ValueError, RecursionError) as error:
+        return diagnose(f"protocol refresh: summarize {manifest}", error)
 
-    text = source.read_text()
-    text = re.sub(r"^commit: .*$", f"commit: {commit}", text, count=1, flags=re.M)
-    text = re.sub(r"^date: .*$", f"date: {date}", text, count=1, flags=re.M)
-    _replace(root / manifest, generated.stdout)
-    _replace(source, text.encode())
+    try:
+        text = source.read_text()
+        text = re.sub(r"^commit: .*$", f"commit: {commit}", text, count=1, flags=re.M)
+        text = re.sub(r"^date: .*$", f"date: {date}", text, count=1, flags=re.M)
+        provenance = text.encode()
+    except (OSError, UnicodeError, re.error) as error:
+        return diagnose("protocol refresh: read conformance/SOURCE.txt", error)
+
+    for path, content in ((root / manifest, generated.stdout), (source, provenance)):
+        try:
+            _replace(path, content)
+        except OSError as error:
+            return diagnose(f"protocol refresh: publish {path.relative_to(root)}", error)
 
     print()
     print(f"Vendored {manifest} from {commit} ({date}).")

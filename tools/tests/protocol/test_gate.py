@@ -1,5 +1,6 @@
 """Exercise the protocol CLI against staged SDK wire sources."""
 
+import json
 import os
 import shutil
 import subprocess
@@ -26,11 +27,16 @@ def _stage_gate(staged):
         shutil.copytree(SDK / relative, staged / relative)
 
 
-def _run_gate(staged):
+def _run_gate(staged, *args, path=None):
     return subprocess.run(
-        [sys.executable, "tools/check", "protocol", "--strict-provenance"],
+        [sys.executable, "-B", "tools/check", "protocol", *(args or ("--strict-provenance",))],
         cwd=staged, capture_output=True, text=True,
-        env={**os.environ, "CARGO_TARGET_DIR": str(cargo_target_dir())},
+        env={
+            **os.environ,
+            "CARGO_TARGET_DIR": str(cargo_target_dir()),
+            "PATH": os.environ["PATH"] if path is None else str(path),
+            "PYTHONUTF8": "1",
+        },
     )
 
 
@@ -88,3 +94,125 @@ class ProtocolGateTests(unittest.TestCase):
         for binding in ("python/src/", "typescript/src/"):
             self.assertNotIn(binding, result.stderr)
 
+
+
+class ProtocolFailureTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.staged = Path(directory.name)
+        _stage_gate(self.staged)
+        self.manifest = self.staged / "conformance/protocol.json"
+        self.bin = self.staged / "bin"
+        self.bin.mkdir()
+
+    def _stage_wire(self):
+        for relative in ("rust/src/wire", "python/src/brain_db_sdk/wire", "typescript/src/wire"):
+            shutil.copytree(SDK / relative, self.staged / relative)
+
+    def _stub(self, name, script):
+        executable = self.bin / name
+        executable.write_text(f"#!{sys.executable}\n{script}\n", encoding="utf-8")
+        executable.chmod(0o755)
+
+    def _assert_preflight_failure(self, result, status, diagnostic):
+        self.assertEqual(result.returncode, status, result.stderr)
+        self.assertIn("── Vendored protocol baseline", result.stdout)
+        self.assertEqual(result.stdout.count("──"), 1, result.stdout)
+        self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+        self.assertRegex(result.stderr, diagnostic)
+
+    def _assert_remaining_reports(self, result, failed, cause):
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        heads = [line for line in result.stdout.splitlines() if line.startswith("──")]
+        self.assertEqual(len(heads), 4, result.stdout)
+        for heading, prefix in zip(heads, (
+            "── Vendored protocol baseline", "── Rust SDK vs server (commit:",
+            "── Python vs Rust SDK", "── TypeScript vs Rust SDK",
+        )):
+            self.assertTrue(heading.startswith(prefix), heads)
+        for step, report in (
+            ("Rust", "SDK declares"),
+            ("Python", "python: extracted"),
+            ("TypeScript", "typescript: extracted"),
+        ):
+            if step == failed:
+                self.assertNotIn(report, result.stdout)
+            else:
+                self.assertIn(report, result.stdout)
+        self.assertEqual(result.stdout.count("discrepancies: 0"), 2, result.stdout)
+        diagnostic, advice = result.stderr.split("\n", 1)
+        self.assertTrue(diagnostic.startswith(f"protocol: {failed} comparison: "), diagnostic)
+        self.assertIn(cause, diagnostic)
+        self.assertTrue(advice.startswith("Protocol type drift detected"), advice)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_invalid_binding_encoding_keeps_other_reports(self):
+        self._stage_wire()
+        for language, relative in (
+            ("Python", "python/src/brain_db_sdk/wire/frame.py"),
+            ("TypeScript", "typescript/src/wire/frame.ts"),
+        ):
+            with self.subTest(language=language):
+                binding = self.staged / relative
+                content = binding.read_bytes()
+                binding.write_bytes(content + b"\xff")
+                result = _run_gate(self.staged)
+                binding.write_bytes(content)
+                self._assert_remaining_reports(result, language, "invalid start byte")
+
+    def test_blank_vendored_json_refused_before_comparisons(self):
+        self.manifest.write_bytes(b"")
+        result = _run_gate(self.staged, path=self.bin)
+        self._assert_preflight_failure(result, 1, r"^protocol: conformance/protocol\.json: Expecting value:")
+
+    def test_missing_structs_keeps_binding_reports(self):
+        self._stage_wire()
+        server = json.loads(self.manifest.read_bytes())
+        del server["structs"]
+        self.manifest.write_text(json.dumps(server), encoding="utf-8")
+        result = _run_gate(self.staged)
+        self._assert_remaining_reports(result, "Rust", "'structs'")
+
+    def test_missing_cargo_reports_status_127(self):
+        result = _run_gate(self.staged, path=self.bin)
+        self._assert_preflight_failure(result, 127, r"^protocol: cargo not found\n$")
+
+    def test_refresh_missing_provenance_keeps_starting_manifest(self):
+        repo = self.staged / "stub-brain"
+        (repo / ".git").mkdir(parents=True)
+        (repo / "crates/brain-protocol/src").mkdir(parents=True)
+        source = self.staged / "conformance/SOURCE.txt"
+        source.unlink()
+        starting = b'{"structs": {}, "enums": {}, "opcodes": {}, "unparsed": []}\n'
+        generated = b'{"structs": {"New": {}}, "enums": {}, "opcodes": {}, "unparsed": []}\n'
+        self.assertNotEqual(starting, generated)
+        self.manifest.write_bytes(starting)
+
+        # Deterministic dependencies model a clean checkout and known generator output.
+        self._stub("git", """import sys
+action = sys.argv[3]
+if action == "rev-parse":
+    print("1fcd9d611632623b817b864d40f5f926f47c5de8")
+elif action == "show":
+    print("2026-12-09")
+elif action not in ("status", "archive"):
+    sys.exit(f"unexpected git action: {action}")
+""")
+        self._stub("tar", "import sys; sys.stdin.buffer.read()")
+        self._stub("cargo", f"import sys; sys.stdout.buffer.write({generated!r})")
+
+        result = _run_gate(self.staged, "--refresh", str(repo), path=self.bin)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(result.stdout, (
+            "  structs     1  (+1 -0 ~0)\n"
+            "      added   New\n"
+            "  enums       0  (+0 -0 ~0)\n"
+            "  opcodes     0  (+0 -0 ~0)\n"
+        ))
+        self.assertRegex(
+            result.stderr,
+            r"^protocol refresh: read conformance/SOURCE\.txt: .*No such file or directory[^\n]*\n$",
+        )
+        self.assertEqual(self.manifest.read_bytes(), starting)
+        self.assertFalse(source.exists())
