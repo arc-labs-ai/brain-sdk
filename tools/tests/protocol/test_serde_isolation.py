@@ -107,7 +107,7 @@ const TEXT: &str = r#"#[serde(from = )]"#;
                     assert_file_isolated(self, collect([path, COMPANION]), path.name, companion)
 
     def test_nested_serde_validation_at_depth(self):
-        depth = 1024
+        depth = 60
         companion = collect([COMPANION])
         self.assertEqual(companion["unparsed"], [])
         contributions = "pub struct Leak {} pub enum Opcode { Leaked = 91 }"
@@ -152,6 +152,32 @@ const TEXT: &str = r#"#[serde(from = )]"#;
                                     "Deep": declaration(rename="outer"),
                                 },
                             })
+
+    def test_token_nesting_limit_isolates_files(self):
+        companion = collect([COMPANION])
+        self.assertEqual(companion["unparsed"], [])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "input.rs"
+            for depth in (64, 65):
+                nested = "nested(" * (depth - 2) + 'rename = "leaf"' + ")" * (depth - 2)
+                serde = f'#[serde({nested}, rename = "outer")]\npub struct Deep {{}}\n'
+                seed_depth = depth - 60
+                expr = "{" * seed_depth + " 1 " + "}" * seed_depth
+                for _ in range(15):
+                    expr = '{unsafe extern "C" { pub safe fn f(arg: &[u8; ' + expr + ']); } 1 }'
+                safe_fn = f"const _: usize = {expr};\npub struct Deep {{}}\n"
+                for syntax, source in (("serde", serde), ("safe fn", safe_fn)):
+                    with self.subTest(syntax=syntax, depth=depth):
+                        path.write_text(source, encoding="utf-8")
+                        manifest = collect([path, COMPANION])
+                        if depth == 64:
+                            self.assertEqual(manifest["unparsed"], [])
+                            self.assertIn("Deep", manifest["structs"])
+                        else:
+                            assert_file_isolated(self, manifest, path.name, companion)
+                            self.assertEqual(manifest["unparsed"], [
+                                "input.rs: Rust syntax error: token nesting exceeds 64 levels",
+                            ])
 
     def test_invalid_serde_values_and_conditional_serde_refuse_items(self):
         for attribute, diagnostic in (

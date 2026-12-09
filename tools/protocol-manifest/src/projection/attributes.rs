@@ -7,7 +7,7 @@ use serde_json::Value;
 use syn::{Attribute, Fields, LitStr};
 
 use self::arguments::{ArgumentValue, SerdeArgument, SerdeAttribute};
-pub use self::validate::SerdeAttributes;
+pub use self::validate::{parse_file, SerdeAttributes};
 use super::{conversions::CONVERSION_KEYS, Object};
 
 pub struct SerdeProjection<'a> {

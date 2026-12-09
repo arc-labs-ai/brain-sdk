@@ -77,7 +77,7 @@ impl Manifest {
 }
 
 pub fn project_file(source: &str) -> syn::Result<FileProjection> {
-    let file = syn::parse_file(source)?;
+    let file = attributes::parse_file(source)?;
     let serde = SerdeAttributes::validate(&file)?;
     let mut items = Vec::new();
     collect_items(&file.items, &mut items);

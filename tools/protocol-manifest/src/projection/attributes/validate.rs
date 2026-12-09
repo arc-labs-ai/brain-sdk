@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::marker::PhantomData;
 
-use proc_macro2::TokenStream;
+use proc_macro2::{TokenStream, TokenTree};
 use syn::parse::{ParseStream, Parser};
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
@@ -9,6 +9,113 @@ use syn::{braced, parenthesized, token, Attribute, Expr, Ident, Item, Token, Vis
 
 use super::super::conversions::PROJECTED_KEYS;
 use super::arguments::{parse_serde_attribute, SerdeAttribute};
+
+const MAX_NESTING: usize = 64;
+
+pub fn parse_file(source: &str) -> syn::Result<syn::File> {
+    let lexical = source.strip_prefix('\u{feff}').unwrap_or(source);
+    let lexical = match lexical.strip_prefix("#!") {
+        Some(rest) if !starts_with_inner_attribute(rest) => {
+            lexical.find('\n').map_or("", |newline| &lexical[newline..])
+        }
+        _ => lexical,
+    };
+    // Syn supplies the file syntax diagnostic when lexing fails.
+    if let Ok(stream) = lexical.parse::<TokenStream>() {
+        check_nesting(stream, || {})?;
+    }
+    syn::parse_file(source)
+}
+
+fn starts_with_inner_attribute(mut rest: &str) -> bool {
+    loop {
+        rest = rest.trim_start_matches(|ch: char| {
+            ch.is_whitespace() || matches!(ch, '\u{200e}' | '\u{200f}')
+        });
+        if rest.starts_with("//")
+            && !rest.starts_with("//!")
+            && (!rest.starts_with("///") || rest.starts_with("////"))
+        {
+            let Some((_, after)) = rest.split_once('\n') else {
+                return false;
+            };
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix("/**/") {
+            rest = after;
+        } else if rest.starts_with("/*")
+            && !rest.starts_with("/*!")
+            && (!rest.starts_with("/**") || rest.starts_with("/***"))
+        {
+            let Some(after) = after_block_comment(&rest[2..]) else {
+                return false;
+            };
+            rest = after;
+        } else {
+            return rest.starts_with('[');
+        }
+    }
+}
+
+fn after_block_comment(mut rest: &str) -> Option<&str> {
+    let mut depth = 1;
+    while let Some(index) = rest.find(['/', '*']) {
+        rest = &rest[index..];
+        if let Some(after) = rest.strip_prefix("*/") {
+            depth -= 1;
+            if depth == 0 {
+                return Some(after);
+            }
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix("/*") {
+            depth += 1;
+            rest = after;
+        } else {
+            rest = &rest[1..];
+        }
+    }
+    None
+}
+
+fn check_nesting(stream: TokenStream, mut visit_group: impl FnMut()) -> syn::Result<()> {
+    let mut stack = vec![stream.into_iter()];
+    while let Some(tokens) = stack.last_mut() {
+        match tokens.next() {
+            Some(TokenTree::Group(group)) => {
+                visit_group();
+                if stack.len() > MAX_NESTING {
+                    return Err(syn::Error::new(
+                        group.span(),
+                        format!("token nesting exceeds {MAX_NESTING} levels"),
+                    ));
+                }
+                stack.push(group.stream().into_iter());
+            }
+            Some(_) => {}
+            None => {
+                stack.pop();
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_nesting;
+
+    #[test]
+    fn depth_walk_stops_at_first_excess_group() {
+        for (depth, visits, accepted) in [(64, 64, true), (256, 65, false), (384, 65, false)] {
+            let stream = format!("{}{}", "(".repeat(depth), ")".repeat(depth))
+                .parse()
+                .unwrap();
+            let mut visited = 0;
+            let result = check_nesting(stream, || visited += 1);
+            assert_eq!(visited, visits, "input depth {depth}");
+            assert_eq!(result.is_ok(), accepted, "input depth {depth}");
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct SerdeAttributes<'ast> {
