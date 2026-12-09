@@ -2,7 +2,10 @@ use proc_macro2::{Delimiter, Spacing, Span, TokenStream, TokenTree};
 use quote::ToTokens;
 use serde_json::{json, Map, Number, Value};
 use std::collections::HashMap;
+use std::marker::PhantomData;
+use syn::parse::ParseStream;
 use syn::punctuated::Punctuated;
+use syn::visit::Visit;
 use syn::{
     Attribute, Expr, Field, Fields, Ident, Item, ItemEnum, ItemStruct, Lit, LitStr, Meta, Token,
     Visibility,
@@ -22,6 +25,7 @@ pub struct FileProjection {
 
 pub fn project_file(source: &str) -> syn::Result<FileProjection> {
     let file = syn::parse_file(source)?;
+    let serde = SerdeAttributes::validate(&file)?;
     let mut items = Vec::new();
     collect_items(&file.items, &mut items);
 
@@ -39,9 +43,9 @@ pub fn project_file(source: &str) -> syn::Result<FileProjection> {
     for item in items {
         match item {
             Item::Struct(item) if is_public(&item.vis) => {
-                project_struct(item, &structs, &mut result)?
+                project_struct(item, &structs, &serde, &mut result)
             }
-            Item::Enum(item) if is_public(&item.vis) => project_enum(item, &mut result)?,
+            Item::Enum(item) if is_public(&item.vis) => project_enum(item, &serde, &mut result)?,
             _ => {}
         }
     }
@@ -64,32 +68,116 @@ fn is_public(visibility: &Visibility) -> bool {
 }
 
 #[derive(Default)]
-struct SerdeProjection {
+struct SerdeAttributes<'ast> {
+    parsed: HashMap<*const Attribute, SerdeAttribute>,
+    error: Option<syn::Error>,
+    file: PhantomData<&'ast syn::File>,
+}
+
+enum SerdeAttribute {
+    Direct(Punctuated<Meta, Token![,]>),
+    Conditional,
+}
+
+impl<'ast> SerdeAttributes<'ast> {
+    fn validate(file: &'ast syn::File) -> syn::Result<Self> {
+        let mut attributes = Self::default();
+        attributes.visit_file(file);
+        match attributes.error.take() {
+            Some(error) => Err(error),
+            None => Ok(attributes),
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for SerdeAttributes<'ast> {
+    fn visit_attribute(&mut self, attribute: &'ast Attribute) {
+        if self.error.is_some() {
+            return;
+        }
+        match parse_serde_attribute(&attribute.meta) {
+            Ok(Some(parsed)) => {
+                self.parsed.insert(attribute, parsed);
+            }
+            Ok(None) => {}
+            Err(error) => self.error = Some(error),
+        }
+    }
+}
+
+fn parse_serde_attribute(meta: &Meta) -> syn::Result<Option<SerdeAttribute>> {
+    if meta.path().is_ident("serde") {
+        return Ok(Some(SerdeAttribute::Direct(parse_serde_arguments(
+            meta.require_list()?,
+        )?)));
+    }
+    if let Meta::List(list) = meta {
+        if list.path.is_ident("cfg_attr") {
+            let operands = list.parse_args_with(parse_cfg_attr_operands)?;
+            let mut contains_serde = false;
+            for operand in &operands {
+                contains_serde |= parse_serde_attribute(operand)?.is_some();
+            }
+            return Ok(contains_serde.then_some(SerdeAttribute::Conditional));
+        }
+    }
+    Ok(None)
+}
+
+fn parse_cfg_attr_operands(input: ParseStream<'_>) -> syn::Result<Punctuated<Meta, Token![,]>> {
+    if input.is_empty() || input.peek(Token![,]) {
+        return Err(input.error("expected cfg_attr predicate"));
+    }
+    while !input.is_empty() && !input.peek(Token![,]) {
+        input.parse::<TokenTree>()?;
+    }
+    input.parse::<Token![,]>()?;
+    Punctuated::parse_terminated(input)
+}
+
+fn parse_serde_arguments(list: &syn::MetaList) -> syn::Result<Punctuated<Meta, Token![,]>> {
+    let arguments = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)?;
+    for argument in &arguments {
+        if let Meta::List(nested) = argument {
+            parse_serde_arguments(nested)?;
+        }
+    }
+    Ok(arguments)
+}
+
+struct SerdeProjection<'a> {
+    attributes: &'a SerdeAttributes<'a>,
     refusal: Option<String>,
     with_literals: HashMap<usize, LitStr>,
 }
 
-impl SerdeProjection {
-    fn metadata(&mut self, attrs: &[Attribute]) -> syn::Result<Object> {
+impl<'a> SerdeProjection<'a> {
+    fn new(attributes: &'a SerdeAttributes<'a>) -> Self {
+        Self {
+            attributes,
+            refusal: None,
+            with_literals: HashMap::new(),
+        }
+    }
+
+    fn metadata(&mut self, attrs: &'a [Attribute]) -> Object {
         let mut metadata = Object::new();
         for attr in attrs {
-            if attr.path().is_ident("serde") {
-                let arguments =
-                    attr.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)?;
-                for argument in arguments {
-                    self.insert_argument(&mut metadata, &argument);
-                }
-            } else if attr.path().is_ident("cfg_attr") {
-                if let Meta::List(list) = &attr.meta {
-                    if cfg_attr_has_serde(list)? {
-                        self.refusal.get_or_insert_with(|| {
-                            "serde attribute under cfg_attr is not supported".to_owned()
-                        });
+            match self.attributes.parsed.get(&(attr as *const Attribute)) {
+                Some(SerdeAttribute::Direct(arguments)) => {
+                    for argument in arguments {
+                        self.insert_argument(&mut metadata, argument);
                     }
                 }
+                Some(SerdeAttribute::Conditional) => {
+                    self.refusal.get_or_insert_with(|| {
+                        "serde attribute under cfg_attr is not supported".to_owned()
+                    });
+                }
+                None => {}
             }
         }
-        Ok(metadata)
+        metadata
     }
 
     fn insert_argument(&mut self, metadata: &mut Object, argument: &Meta) {
@@ -137,27 +225,12 @@ impl SerdeProjection {
         }
     }
 
-    fn fields(&mut self, fields: &Fields) -> syn::Result<Vec<Object>> {
+    fn fields(&mut self, fields: &'a Fields) -> Vec<Object> {
         fields
             .iter()
             .map(|field| self.metadata(&field.attrs))
             .collect()
     }
-}
-
-fn cfg_attr_has_serde(list: &syn::MetaList) -> syn::Result<bool> {
-    let arguments = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)?;
-    for attribute in arguments.iter().skip(1) {
-        if attribute.path().is_ident("serde") {
-            return Ok(true);
-        }
-        if let Meta::List(nested) = attribute {
-            if nested.path.is_ident("cfg_attr") && cfg_attr_has_serde(nested)? {
-                return Ok(true);
-            }
-        }
-    }
-    Ok(false)
 }
 
 fn has_conversion(metadata: &Object) -> bool {
@@ -198,12 +271,13 @@ impl<'a> Conversion<'a> {
 fn project_struct(
     item: &ItemStruct,
     index: &StructIndex<'_>,
+    attributes: &SerdeAttributes<'_>,
     result: &mut FileProjection,
-) -> syn::Result<()> {
+) {
     let name = item.ident.to_string();
-    let mut serde = SerdeProjection::default();
-    let metadata = serde.metadata(&item.attrs)?;
-    let own_fields = serde.fields(&item.fields)?;
+    let mut serde = SerdeProjection::new(attributes);
+    let metadata = serde.metadata(&item.attrs);
+    let own_fields = serde.fields(&item.fields);
     let (fields, field_attrs, metadata, include_private) =
         match Conversion::select(&name, &metadata) {
             Conversion::Ordinary => {
@@ -211,13 +285,13 @@ fn project_struct(
                     if let Some(reason) = serde.refusal {
                         result.diagnostics.push(format!("struct {name}: {reason}"));
                     }
-                    return Ok(());
+                    return;
                 };
                 (fields, own_fields, metadata, false)
             }
             Conversion::Refused(reason) => {
                 result.diagnostics.push(format!("struct {name}: {reason}"));
-                return Ok(());
+                return;
             }
             Conversion::LocalPair(target) => {
                 let helper = index.get(target).copied().flatten();
@@ -230,15 +304,15 @@ fn project_struct(
                     result.diagnostics.push(format!(
                         "struct {name}: cannot resolve serde conversion struct {target}"
                     ));
-                    return Ok(());
+                    return;
                 };
-                let helper_metadata = serde.metadata(&helper.attrs)?;
-                let helper_fields = serde.fields(&helper.fields)?;
+                let helper_metadata = serde.metadata(&helper.attrs);
+                let helper_fields = serde.fields(&helper.fields);
                 if has_conversion(&helper_metadata) {
                     result.diagnostics.push(format!(
                         "struct {name}: serde conversion struct {target} has its own conversion"
                     ));
-                    return Ok(());
+                    return;
                 }
                 (fields, helper_fields, helper_metadata, true)
             }
@@ -246,7 +320,7 @@ fn project_struct(
 
     if let Some(reason) = serde.refusal {
         result.diagnostics.push(format!("struct {name}: {reason}"));
-        return Ok(());
+        return;
     }
 
     let mut projected = Vec::new();
@@ -264,7 +338,6 @@ fn project_struct(
     result
         .structs
         .insert(name, json!({ "fields": projected, "serde": metadata }));
-    Ok(())
 }
 
 fn project_field(name: String, ty: String, metadata: Object) -> Value {
@@ -431,18 +504,22 @@ fn discriminant(expr: &Expr) -> syn::Result<Number> {
     }
 }
 
-fn project_enum(item: &ItemEnum, result: &mut FileProjection) -> syn::Result<()> {
+fn project_enum(
+    item: &ItemEnum,
+    attributes: &SerdeAttributes<'_>,
+    result: &mut FileProjection,
+) -> syn::Result<()> {
     let name = item.ident.to_string();
-    let mut serde = SerdeProjection::default();
-    let metadata = serde.metadata(&item.attrs)?;
+    let mut serde = SerdeProjection::new(attributes);
+    let metadata = serde.metadata(&item.attrs);
     let (encoding, repr) = enum_metadata(&item.attrs)?;
     let mut refusal =
         has_conversion(&metadata).then(|| "unsupported serde conversion on public enum".to_owned());
     let mut variants = Vec::new();
     let mut opcodes = Object::new();
     for variant in &item.variants {
-        serde.metadata(&variant.attrs)?;
-        let attrs = serde.fields(&variant.fields)?;
+        serde.metadata(&variant.attrs);
+        let attrs = serde.fields(&variant.fields);
         let variant_name = variant.ident.to_string();
         let mut entry = Object::new();
         entry.insert("name".into(), json!(variant_name));

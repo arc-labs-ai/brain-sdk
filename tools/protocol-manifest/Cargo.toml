@@ -8,4 +8,4 @@ publish = false
 proc-macro2 = { version = "=1.0.106", features = ["span-locations"] }
 quote = "=1.0.45"
 serde_json = { version = "=1.0.150", features = ["arbitrary_precision"] }
-syn = { version = "=2.0.117", features = ["full"] }
+syn = { version = "=2.0.117", features = ["full", "visit"] }

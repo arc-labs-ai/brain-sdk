@@ -977,11 +977,66 @@ pub struct Converted { state: usize }
         self.assertEqual(manifest["enums"], {})
         assert_syntax_error(self, manifest, "input.rs")
 
+    def test_malformed_serde_isolates_the_file(self):
+        cases = {
+            "outer": '#[serde(rename = "x" default)] pub struct Broken {}',
+            "nested": '#[serde(rename_all(serialize = "x" deserialize = "y"))] '
+                      'pub struct Broken {}',
+            "private": '#[serde(from = )] struct Hidden {}',
+            "conditional": '#[cfg_attr(any(), serde(rename = "x" default))] '
+                           'pub struct Broken {}',
+            "boolean-conditional": '#[cfg_attr(true, serde(rename = "x" default))] '
+                                   'pub struct Broken {}',
+            "empty-predicate": '#[cfg_attr(, derive(Debug))] pub struct Broken {}',
+            "missing-predicate-comma": '#[cfg_attr(true)] pub struct Broken {}',
+            "nested-conditional": '#[cfg_attr(any(), cfg_attr(all(), serde(from = )))] '
+                                  'pub struct Broken {}',
+            "later-conditional": '#[cfg_attr(any(), serde(rename = "x"), '
+                                 'cfg_attr(all(), serde(rename = "y" default)))] '
+                                 'pub struct Broken {}',
+            "parameter": '#[allow(unused)] fn local(#[serde(rename = "x" default)] arg: u8) {}',
+            "module": 'mod inline { #![serde(from = )] }',
+            "field": 'pub struct Broken { #[serde(from = )] pub value: u8 }',
+            "variant": 'pub enum Broken { #[serde(from = )] Value }',
+        }
+        contributions = "pub struct Leak {} pub enum Opcode { Leaked = 91 }"
+        companion = collect([COMPANION])
+        self.assertEqual(companion["unparsed"], [])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "input.rs"
+            path.write_text(contributions + """
+#[cfg_attr(any(), unrelated(tokens without commas))]
+pub struct Opaque {}
+#[cfg_attr(true, derive(Debug))]
+pub struct T { pub a: u8 }
+#[cfg_attr(true, derive(Debug))]
+struct Hidden { a: u8 }
+#[cfg_attr(true, allow(dead_code))]
+fn local() {}
+opaque!(#[serde(from = )]);
+const TEXT: &str = r#"#[serde(from = )]"#;
+// #[serde(from = )]
+""", encoding="utf-8")
+            control = collect([path, COMPANION])
+            self.assertEqual(control["unparsed"], [])
+            self.assertEqual(set(control["structs"]), set(companion["structs"]) | {
+                "Leak", "Opaque", "T",
+            })
+            for key in MAPS:
+                self.assertNotEqual(control[key], companion[key], key)
+
+            for case, malformed in cases.items():
+                with self.subTest(case=case):
+                    path.write_text(f"{contributions}\n{malformed}\n", encoding="utf-8")
+                    assert_file_isolated(self, collect([path, COMPANION]), path.name, companion)
+
     def test_invalid_serde_values_and_conditional_serde_refuse_items(self):
         for attribute, diagnostic in (
             ("#[serde(rename = 42)]", "invalid serde rename value"),
             ("#[serde(skip = true)]", "invalid serde skip value"),
             ('#[cfg_attr(feature = "wire", serde(rename = "wire"))]',
+             "serde attribute under cfg_attr is not supported"),
+            ('#[cfg_attr(false, serde(rename = "x"))]',
              "serde attribute under cfg_attr is not supported"),
         ):
             with self.subTest(attribute=attribute):
@@ -1710,6 +1765,48 @@ class ManifestPinEvidence(unittest.TestCase):
             f"Task 176 baseline: {BASELINE_MEDIAN_SECONDS:.3f} s median, "
             f"{BASELINE_MAX_RSS_MB:.1f} MB max RSS"
         )
+
+    def test_gate_rejects_malformed_nested_serde(self):
+        with tempfile.TemporaryDirectory() as directory:
+            staged = Path(directory)
+            for relative in (
+                "tools/check_protocol.sh", "tools/baseline_provenance.py",
+                "tools/compare_rust.py", "tools/compare_bindings.py",
+                "conformance/SOURCE.txt", "conformance/protocol.json",
+            ):
+                destination = staged / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(SDK / relative, destination)
+            for relative in ("rust/src/wire", "python/src/brain_db_sdk/wire", "typescript/src/wire"):
+                shutil.copytree(SDK / relative, staged / relative)
+            (staged / "tools/protocol-manifest").symlink_to(
+                SDK / "tools/protocol-manifest", target_is_directory=True,
+            )
+
+            def run_gate():
+                return subprocess.run(
+                    ["bash", "tools/check_protocol.sh", "--strict-provenance"],
+                    cwd=staged, capture_output=True, text=True,
+                    env={**os.environ, "BRAIN_REPO": str(self.brain_repo)},
+                )
+
+            clean = run_gate()
+            self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
+            self.assertEqual(clean.stdout.count("discrepancies: 0"), 3, clean.stdout)
+            wire = staged / "rust/src/wire/types.rs"
+            source = wire.read_bytes()
+            marker = b"pub struct HelloCapabilities {"
+            self.assertEqual(source.count(marker), 1)
+            attribute = b'#[serde(rename_all(serialize = "camelCase" deserialize = "snake_case"))]'
+            wire.write_bytes(source.replace(marker, attribute + b"\n" + marker, 1))
+            result = run_gate()
+
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 1, output)
+        self.assertIn("error: Rust SDK manifest has unparsed declarations", result.stderr)
+        self.assertEqual(result.stderr.count("types.rs: Rust syntax error: "), 1, result.stderr)
+        for heading in ("Rust SDK vs server", "Python vs Rust SDK", "TypeScript vs Rust SDK"):
+            self.assertNotIn(heading, output)
 
     def test_gate_rejects_incomplete_sdk_manifest(self):
         with tempfile.TemporaryDirectory() as directory:
