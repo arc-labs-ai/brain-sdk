@@ -127,7 +127,7 @@ async def test_a_pool_spreads_work_over_real_sockets(it) -> None:
         responses = await asyncio.gather(
             *(pool.get().encode(EncodeBuilder(f"pooled fact {i}").build()) for i in range(6))
         )
-        assert len({r.memory_id for r in responses}) == 6
+        assert len({r.value.memory_id for r in responses}) == 6
 
 
 async def test_retry_passes_a_successful_call_straight_through(it) -> None:

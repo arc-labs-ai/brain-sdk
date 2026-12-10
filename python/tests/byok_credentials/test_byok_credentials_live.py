@@ -12,6 +12,7 @@ from __future__ import annotations
 import uuid
 from uuid import uuid4
 
+from brain_db_sdk import CallOptions
 from brain_db_sdk.wire.types import (
     LlmCredentialDeleteRequest,
     LlmCredentialGetRequest,
@@ -23,7 +24,7 @@ from brain_db_sdk.wire.types import (
 FAKE_KEY = "sk-fake-DO-NOT-USE"
 KIND = "openai"
 PROVIDER = "acme-public"
-BASE_URL = "https://api.openai.com/v1"
+BASE_URL = "https://llm-stub.invalid/v1"
 MODEL = "gpt-4o-mini"
 
 
@@ -47,7 +48,8 @@ def test_sync_llm_credential_round_trip(byok_it) -> None:
         assert absent.credential is None
 
         put = client.put_llm_credential(
-            LlmCredentialPutRequest(KIND, PROVIDER, BASE_URL, MODEL, FAKE_KEY, uuid.uuid4().bytes)
+            LlmCredentialPutRequest(KIND, PROVIDER, BASE_URL, MODEL, FAKE_KEY),
+            CallOptions(idempotency_key=uuid.uuid4().bytes),
         ).value
         _assert_response_does_not_contain_key(put)
         assert put.kind == KIND
@@ -71,18 +73,20 @@ def test_sync_llm_credential_round_trip(byok_it) -> None:
         assert len(installed.credential.fingerprint) < len(FAKE_KEY)
 
         verified = client.verify_llm_credential(
-            LlmCredentialVerifyRequest(uuid.uuid4().bytes)
+            LlmCredentialVerifyRequest(), CallOptions(idempotency_key=uuid.uuid4().bytes)
         ).value
         _assert_response_does_not_contain_key(verified)
         assert verified.outcome
         assert verified.outcome != VerifyOutcome.OK
 
-        deleted = client.delete_llm_credential(LlmCredentialDeleteRequest(uuid.uuid4().bytes)).value
+        deleted = client.delete_llm_credential(
+            LlmCredentialDeleteRequest(), CallOptions(idempotency_key=uuid.uuid4().bytes)
+        ).value
         _assert_response_does_not_contain_key(deleted)
         assert deleted.existed is True
 
         deleted_again = client.delete_llm_credential(
-            LlmCredentialDeleteRequest(uuid.uuid4().bytes)
+            LlmCredentialDeleteRequest(), CallOptions(idempotency_key=uuid.uuid4().bytes)
         ).value
         _assert_response_does_not_contain_key(deleted_again)
         assert deleted_again.existed is False
@@ -105,9 +109,8 @@ async def test_async_llm_credential_round_trip(byok_it) -> None:
 
         put = (
             await client.put_llm_credential(
-                LlmCredentialPutRequest(
-                    KIND, PROVIDER, BASE_URL, MODEL, FAKE_KEY, uuid.uuid4().bytes
-                )
+                LlmCredentialPutRequest(KIND, PROVIDER, BASE_URL, MODEL, FAKE_KEY),
+                CallOptions(idempotency_key=uuid.uuid4().bytes),
             )
         ).value
         _assert_response_does_not_contain_key(put)
@@ -132,20 +135,26 @@ async def test_async_llm_credential_round_trip(byok_it) -> None:
         assert len(installed.credential.fingerprint) < len(FAKE_KEY)
 
         verified = (
-            await client.verify_llm_credential(LlmCredentialVerifyRequest(uuid.uuid4().bytes))
+            await client.verify_llm_credential(
+                LlmCredentialVerifyRequest(), CallOptions(idempotency_key=uuid.uuid4().bytes)
+            )
         ).value
         _assert_response_does_not_contain_key(verified)
         assert verified.outcome
         assert verified.outcome != VerifyOutcome.OK
 
         deleted = (
-            await client.delete_llm_credential(LlmCredentialDeleteRequest(uuid.uuid4().bytes))
+            await client.delete_llm_credential(
+                LlmCredentialDeleteRequest(), CallOptions(idempotency_key=uuid.uuid4().bytes)
+            )
         ).value
         _assert_response_does_not_contain_key(deleted)
         assert deleted.existed is True
 
         deleted_again = (
-            await client.delete_llm_credential(LlmCredentialDeleteRequest(uuid.uuid4().bytes))
+            await client.delete_llm_credential(
+                LlmCredentialDeleteRequest(), CallOptions(idempotency_key=uuid.uuid4().bytes)
+            )
         ).value
         _assert_response_does_not_contain_key(deleted_again)
         assert deleted_again.existed is False

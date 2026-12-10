@@ -406,7 +406,7 @@ async def test_one_space_cannot_see_another_space_s_memory(it) -> None:
             "another space's memory must read as absent, not as forbidden"
         )
 
-        listed = await second.memory_list(_list_request())
+        listed = (await second.memory_list(_list_request())).value
         assert written.memory_id not in [i.memory_id for i in listed]
 
 

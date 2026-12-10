@@ -42,6 +42,10 @@ def test_encode_is_idempotent_on_identical_text(it):
         req = EncodeBuilder("A fact I might repeat verbatim.").build()
         first = client.encode(req).value
         second = client.encode(req).value
-        assert first.lsn > 0 and second.lsn > 0
+        assert first.lsn > 0
+        assert not first.was_deduplicated
+        assert second.memory_id == first.memory_id
+        assert second.was_deduplicated
+        assert second.lsn == 0
     finally:
         client.close()
