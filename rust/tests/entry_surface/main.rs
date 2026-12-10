@@ -87,6 +87,7 @@ async fn it_retries_through_the_exported_combinator() {
     // Proves the binding is wired, not merely present: a re-export pointing
     // at the wrong module would still compile and still be callable.
     let policy = RetryPolicy {
+        max_total_wait: Duration::from_secs(10),
         max_attempts: 3,
         base_delay: Duration::ZERO,
         max_delay: Duration::ZERO,
@@ -113,6 +114,7 @@ async fn it_retries_through_the_exported_combinator() {
 #[tokio::test]
 async fn it_gives_up_on_a_non_retryable_error_without_rerunning() {
     let policy = RetryPolicy {
+        max_total_wait: Duration::from_secs(10),
         max_attempts: 3,
         base_delay: Duration::ZERO,
         max_delay: Duration::ZERO,

@@ -37,8 +37,10 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::error::{BrainError, Result};
+use crate::retry::{overload_delay, run_retry, RetryPolicy};
 use crate::transport::{read_frame, write_frame};
 use crate::wire::cbor::{from_cbor_bytes, to_cbor_bytes};
+use crate::wire::envelope::can_retry_overload;
 use crate::wire::frame::{Frame, FLAG_EOS, MAX_PAYLOAD_BYTES};
 use crate::wire::opcode::Opcode;
 use crate::wire::types::{
@@ -168,14 +170,13 @@ where
     /// wants an unbounded wait sets `request_timeout: None` on the config.
     async fn request_on(
         &self,
-        stream_id: u32,
+        frame: &Frame,
         mut rx: mpsc::UnboundedReceiver<Frame>,
-        opcode: Opcode,
-        payload: Vec<u8>,
         timeout: Option<Duration>,
     ) -> Result<Vec<Frame>> {
-        let frame = Frame::new(opcode.as_u16(), FLAG_EOS, stream_id, payload);
-        if let Err(e) = self.write(&frame).await {
+        let stream_id = frame.stream_id;
+        let opcode = frame.opcode;
+        if let Err(e) = self.write(frame).await {
             self.deregister(stream_id);
             return Err(e);
         }
@@ -198,7 +199,7 @@ where
                     self.deregister(stream_id);
                     return Err(decode_server_error(
                         &frame.payload,
-                        stream_id != 0 && opcode != Opcode::CancelStream,
+                        stream_id != 0 && opcode != Opcode::CancelStream.as_u16(),
                     )?);
                 }
                 Some(frame) => {
@@ -235,6 +236,7 @@ where
 pub struct MuxConnection<S> {
     shared: Arc<Shared<S>>,
     reader: JoinHandle<()>,
+    retry: RetryPolicy,
 }
 
 impl<S> MuxConnection<S> {
@@ -342,8 +344,19 @@ where
             },
         });
 
-        let conn = Self { shared, reader };
+        let conn = Self {
+            shared,
+            reader,
+            retry: RetryPolicy::default(),
+        };
         Ok((conn, HandshakeOutcome { welcome, auth_ok }))
+    }
+
+    /// Set the retry policy for overload refusals on this connection.
+    #[must_use]
+    pub fn with_retry_policy(mut self, policy: RetryPolicy) -> Self {
+        self.retry = policy;
+        self
     }
 
     /// Send one request and collect its response frames up to and including the
@@ -365,11 +378,33 @@ where
         payload: Vec<u8>,
         timeout: Option<Duration>,
     ) -> Result<Vec<Frame>> {
-        let stream_id = self.shared.alloc_stream_id();
-        let rx = self.shared.register(stream_id)?;
-        self.shared
-            .request_on(stream_id, rx, opcode, payload, timeout)
-            .await
+        run_retry(
+            Frame::new(opcode.as_u16(), FLAG_EOS, 0, payload),
+            self.retry.max_total_wait,
+            |mut frame| async move {
+                frame.stream_id = self.shared.alloc_stream_id();
+                let result = match self.shared.register(frame.stream_id) {
+                    Ok(rx) => self.shared.request_on(&frame, rx, timeout).await,
+                    Err(err) => Err(err),
+                };
+                (frame, result)
+            },
+            |frame, attempt, err, remaining| {
+                if !err.is_overloaded()
+                    || attempt >= self.retry.max_attempts
+                    || opcode == Opcode::CancelStream
+                    || (attempt == 1 && !can_retry_overload(opcode, &frame.payload))
+                {
+                    return None;
+                }
+                let floor = err
+                    .retry_after()
+                    .or_else(|| self.retry.backoff(attempt, None))
+                    .unwrap_or_default();
+                overload_delay(floor, remaining)
+            },
+        )
+        .await
     }
 
     /// Send a CONNECTION-LEVEL request and collect its response frames.
@@ -391,7 +426,11 @@ where
     ) -> Result<Vec<Frame>> {
         let rx = self.shared.register(HANDSHAKE_STREAM_ID)?;
         self.shared
-            .request_on(HANDSHAKE_STREAM_ID, rx, opcode, payload, None)
+            .request_on(
+                &Frame::new(opcode.as_u16(), FLAG_EOS, HANDSHAKE_STREAM_ID, payload),
+                rx,
+                None,
+            )
             .await
     }
 
@@ -614,7 +653,16 @@ where
         let rx = self.shared.register(stream_id)?;
         let mut frames = self
             .shared
-            .request_on(stream_id, rx, Opcode::UnsubscribeReq, payload, None)
+            .request_on(
+                &Frame::new(
+                    Opcode::UnsubscribeReq.as_u16(),
+                    FLAG_EOS,
+                    stream_id,
+                    payload,
+                ),
+                rx,
+                None,
+            )
             .await?;
         if frames.len() != 1 {
             return Err(BrainError::Protocol(format!(
@@ -789,4 +837,156 @@ async fn read_handshake_reply<R: AsyncRead + Unpin>(
         )));
     }
     Ok(frame)
+}
+
+#[cfg(test)]
+mod overload_tests {
+    use super::*;
+    use crate::wire::cbor::from_cbor_prefix;
+    use crate::wire::envelope::{Receipt, ReceiptOutcome, ServerRequestId};
+    use crate::wire::types::{ErrorCategoryWire, ErrorCodeWire};
+    use std::collections::BTreeMap;
+    use tokio::io::duplex;
+
+    async fn exercise_overload(
+        keyed: bool,
+        refusals: usize,
+        budget_ms: u64,
+        expected_attempts: usize,
+    ) {
+        let (client, mut peer) = duplex(4096);
+        let (read_half, write_half) = split(client);
+        let table = Arc::new(Mutex::new(RouteTable {
+            routes: HashMap::new(),
+            closed: None,
+        }));
+        let writer = Arc::new(tokio::sync::Mutex::new(write_half));
+        let reader = tokio::spawn(reader_loop(
+            read_half,
+            Vec::new(),
+            Arc::clone(&table),
+            Arc::clone(&writer),
+            None,
+        ));
+        let conn = MuxConnection {
+            shared: Arc::new(Shared {
+                writer,
+                table,
+                next_stream_id: AtomicU32::new(1),
+                request_timeout: Some(Duration::from_secs(2)),
+                max_payload_size: MAX_PAYLOAD_BYTES,
+            }),
+            reader,
+            retry: RetryPolicy {
+                max_total_wait: Duration::from_millis(budget_ms),
+                ..RetryPolicy::new(3, Duration::from_millis(1), Duration::from_millis(2))
+            },
+        };
+        let opcode = Opcode::EncodeReq;
+        let payload = if keyed {
+            CallOptions::default().encode(opcode, vec![0xa0]).unwrap()
+        } else {
+            vec![0xa0, 0xa0]
+        };
+        let serve = async {
+            let mut buffer = Vec::new();
+            let mut first_key = None;
+            let mut last_refusal = None::<tokio::time::Instant>;
+            let mut attempts = 0;
+            while let Ok(request) = read_frame(&mut peer, &mut buffer).await {
+                attempts += 1;
+                if let Some(sent) = last_refusal {
+                    assert!(sent.elapsed() >= Duration::from_millis(20));
+                }
+                let (options, _) = from_cbor_prefix::<CallOptions>(&request.payload).unwrap();
+                if attempts == 1 {
+                    first_key = options.idempotency_key;
+                    assert_eq!(first_key.is_some(), keyed);
+                }
+                assert_eq!(options.idempotency_key, first_key);
+                let refused = attempts <= refusals;
+                let response = if refused {
+                    let id = ServerRequestId(attempts as u128);
+                    let envelope = ResponseEnvelope {
+                        server_request_id: id,
+                        trace_id: None,
+                        receipt: Receipt {
+                            op: opcode.as_u16(),
+                            namespace: None,
+                            space: None,
+                            server_request_id: id,
+                            replayed: false,
+                            stages_us: BTreeMap::new(),
+                            total_us: 0,
+                            memories_read: None,
+                            memories_written: None,
+                            rows_scanned: None,
+                            bytes_read: None,
+                            bytes_written: None,
+                            provider_calls: None,
+                            embed_tokens: None,
+                            cache_hits: None,
+                            cache_misses: None,
+                            provider_usage: Vec::new(),
+                            schema_version: None,
+                            schema_decl: None,
+                            outcome: ReceiptOutcome::Refused { code: 0x0091 },
+                        },
+                    };
+                    let mut payload = to_cbor_bytes(&envelope);
+                    payload.extend(to_cbor_bytes(&ErrorResponse {
+                        code: ErrorCodeWire::Overloaded,
+                        category: ErrorCategoryWire::Unavailable,
+                        message: "busy".into(),
+                        details: None,
+                        retry_after_ms: Some(20),
+                    }));
+                    last_refusal = Some(tokio::time::Instant::now());
+                    Frame::new(Opcode::Error.as_u16(), FLAG_EOS, request.stream_id, payload)
+                } else {
+                    Frame::new(
+                        Opcode::EncodeResp.as_u16(),
+                        FLAG_EOS,
+                        request.stream_id,
+                        vec![],
+                    )
+                };
+                write_frame(&mut peer, &response).await.unwrap();
+            }
+            assert_eq!(attempts, expected_attempts);
+        };
+        let request = async move {
+            let result = conn.request_one(opcode, payload).await;
+            if expected_attempts > refusals {
+                assert_eq!(result.unwrap().opcode, Opcode::EncodeResp.as_u16());
+            } else {
+                assert!(result.unwrap_err().is_overloaded());
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(serve, request)
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn overload_reuses_the_write_key_and_honors_the_hint() {
+        exercise_overload(true, 1, 100, 2).await;
+    }
+
+    #[tokio::test]
+    async fn overload_returns_the_typed_error_at_the_attempt_limit() {
+        exercise_overload(true, 4, 100, 3).await;
+    }
+
+    #[tokio::test]
+    async fn overload_returns_the_typed_error_at_the_wait_limit() {
+        exercise_overload(true, 4, 30, 2).await;
+    }
+
+    #[tokio::test]
+    async fn overload_does_not_replay_a_keyless_write() {
+        exercise_overload(false, 1, 100, 1).await;
+    }
 }

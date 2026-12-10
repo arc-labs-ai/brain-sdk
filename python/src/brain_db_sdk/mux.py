@@ -27,12 +27,14 @@ from dataclasses import dataclass
 from typing import TypeVar, Union
 
 from .errors import BrainTimeout, ConnectionClosed, ProtocolError, ServerError, VersionMismatch
+from .retry import RetryPolicy, overload_retry_delay, run_retry
 from .transport import check_provider_key_transport, is_loopback_peer, read_frame, write_frame
 from .wire.envelope import (
     DEFAULT_CALL_OPTIONS,
     Answered,
     CallOptions,
     ResponseEnvelope,
+    can_retry_overload,
     decode_response,
     encode_request,
 )
@@ -95,13 +97,19 @@ _RouteQueue = queue.Queue[Union[Frame, "_Closed"]]
 class MuxConnection:
     """A connection that serves many concurrent requests over one socket."""
 
-    def __init__(self, sock: socket.socket, request_timeout: float | None = None) -> None:
+    def __init__(
+        self,
+        sock: socket.socket,
+        request_timeout: float | None = None,
+        retry: RetryPolicy | None = None,
+    ) -> None:
         self._sock = sock
         self._allows_provider_keys = isinstance(sock, ssl.SSLSocket) and sock.version() is not None
         if not self._allows_provider_keys:
             with contextlib.suppress(OSError):
                 self._allows_provider_keys = is_loopback_peer(sock.getpeername())
         self._request_timeout = request_timeout
+        self._retry = retry if retry is not None else RetryPolicy()
         # The server's WELCOME `max_payload_size`, enforced before every write.
         # A *policy* limit, not the frame format's structural 24-bit ceiling: a
         # server may advertise less than 16 MiB, and nothing checked it — all
@@ -134,6 +142,7 @@ class MuxConnection:
         auth: AuthPayload,
         connect_timeout: float | None = 10.0,
         request_timeout: float | None = 30.0,
+        retry: RetryPolicy | None = None,
         ssl_context: ssl.SSLContext | None = None,
         server_name: str | None = None,
     ) -> tuple[MuxConnection, HandshakeOutcome]:
@@ -150,7 +159,7 @@ class MuxConnection:
             sock = ssl_context.wrap_socket(sock, server_hostname=server_name or host)
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         sock.settimeout(None)  # the reader thread blocks; per-request waits use the queue
-        conn = cls(sock, request_timeout=request_timeout)
+        conn = cls(sock, request_timeout=request_timeout, retry=retry)
         try:
             outcome = conn.handshake(hello, auth)
         except BaseException:
@@ -186,7 +195,20 @@ class MuxConnection:
         finally:
             self._deregister(HANDSHAKE_STREAM_ID)
 
-    def request(self, opcode: Opcode, payload: bytes, timeout: float | None = None) -> list[Frame]:
+    def request(
+        self, opcode: Opcode, payload: bytes, timeout: float | None = None
+    ) -> list[Frame]:
+        """Collect a response, retrying overload refusals on replayable requests."""
+        return run_retry(
+            lambda: self._request_attempt(opcode, payload, timeout),
+            self._retry.max_total_wait,
+            overload_retry_delay(
+                self._retry,
+                lambda: opcode != Opcode.CANCEL_STREAM and can_retry_overload(opcode, payload),
+            ),
+        )
+
+    def _request_attempt(self, opcode: Opcode, payload: bytes, timeout: float | None = None) -> list[Frame]:
         """Send one request and collect its response frames up to and including
         the EOS frame. Safe to call from many threads; responses route back by
         ``stream_id``.

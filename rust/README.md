@@ -174,13 +174,17 @@ Every verb takes `&self`, so **one connection serves many requests at once**. [`
 
 ## Retry
 
-`with_retry` wraps a verb directly. The stable `request_id` each builder mints makes the resend idempotent, and the backoff honors a server-sent `retry_after_ms` as a floor:
+Native requests automatically retry engine overload (0x0091), and HTTP requests retry 503 with engine code `overloaded`. Each write attempt sends the same idempotency key. The client waits for the server hint or exponential backoff with up to 20% additional jitter, defaults to five total attempts and ten seconds of cumulative backoff, and returns the overload error if the next retry cannot fit. Configure these limits through `ClientConfig::retry` or `with_retry_policy` for HTTP. Use `with_retry` to opt into retries for other native transient failures.
 
 ```rust
 use brain_db_sdk::{with_retry, RetryPolicy};
 
 let req = ForgetBuilder::new(stored.memory_id).build();
-let resp = with_retry(&RetryPolicy::default(), || client.forget(&req)).await?;
+let resp = with_retry(&RetryPolicy::default(), |options| {
+    let client = &client;
+    let req = &req;
+    async move { client.forget(req, &options).await }
+}).await?;
 ```
 
 ## Configuration

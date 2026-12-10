@@ -1,6 +1,7 @@
 //! Retry policy and a combinator that applies it to any client operation.
 //!
-//! Retrying is opt-in and composable rather than baked into every verb: wrap a
+//! Native connections retry overload refusals. To opt into retrying other
+//! transient failures, wrap a
 //! call in [`with_retry`] and it re-runs the operation while the error is
 //! retryable ([`BrainError::is_retryable`]) and attempts remain, sleeping a
 //! backoff between tries. The backoff honors a server-supplied `retry_after_ms`
@@ -53,10 +54,15 @@ fn jittered(delay: Duration, floor: Duration) -> Duration {
     floor + Duration::from_nanos(extra)
 }
 
+/// Apply positive jitter to overload backoff within the remaining wait budget.
+#[must_use]
+pub fn overload_delay(floor: Duration, remaining: Duration) -> Option<Duration> {
+    let headroom = remaining.checked_sub(floor)?;
+    Some(jittered(floor + headroom.min(floor / 5), floor))
+}
+
 /// What to do after an attempt failed: wait the given backoff then retry, or
-/// give up and surface the error. Produced by [`RetryPolicy::step`] and driven
-/// by both the free [`with_retry`] combinator and the client's per-verb
-/// `*_with_retry` methods.
+/// give up and surface the error. Produced by [`RetryPolicy::step`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RetryStep {
     /// Retry after an optional sleep.
@@ -74,6 +80,8 @@ pub struct RetryPolicy {
     pub base_delay: Duration,
     /// Upper bound on any single backoff (also caps a server `retry_after`).
     pub max_delay: Duration,
+    /// Maximum cumulative backoff per logical request.
+    pub max_total_wait: Duration,
 }
 
 impl RetryPolicy {
@@ -84,6 +92,7 @@ impl RetryPolicy {
             max_attempts: 1,
             base_delay: Duration::ZERO,
             max_delay: Duration::ZERO,
+            max_total_wait: Duration::ZERO,
         }
     }
 
@@ -94,6 +103,7 @@ impl RetryPolicy {
             max_attempts: max_attempts.max(1),
             base_delay,
             max_delay,
+            max_total_wait: Duration::from_secs(10),
         }
     }
 
@@ -144,11 +154,12 @@ impl RetryPolicy {
 }
 
 impl Default for RetryPolicy {
-    /// 3 attempts, 100ms base backoff, 5s cap.
+    /// 5 attempts, 100ms base backoff, 5s cap.
     fn default() -> Self {
         Self {
-            max_attempts: 3,
+            max_attempts: 5,
             base_delay: Duration::from_millis(100),
+            max_total_wait: Duration::from_secs(10),
             max_delay: Duration::from_secs(5),
         }
     }
@@ -163,20 +174,54 @@ where
     Fut: Future<Output = Result<T>>,
 {
     let options = crate::CallOptions::for_retry();
-    let mut attempt: u32 = 1;
+    run_retry(
+        (),
+        policy.max_total_wait,
+        |()| {
+            let future = op(options.clone());
+            async move { ((), future.await) }
+        },
+        |(), attempt, err, _| {
+            if err.is_overloaded() {
+                return None;
+            }
+            match policy.step(attempt, err) {
+                RetryStep::Retry(delay) => Some(delay.unwrap_or_default()),
+                RetryStep::GiveUp => None,
+            }
+        },
+    )
+    .await
+}
+
+/// Run attempts with reusable request state and a cumulative backoff budget.
+pub async fn run_retry<S, T, F, Fut, D>(
+    mut state: S,
+    mut remaining: Duration,
+    mut operation: F,
+    delay_for: D,
+) -> Result<T>
+where
+    F: FnMut(S) -> Fut,
+    Fut: Future<Output = (S, Result<T>)>,
+    D: Fn(&S, u32, &BrainError, Duration) -> Option<Duration>,
+{
+    let mut attempt = 1;
     loop {
-        match op(options.clone()).await {
-            Ok(value) => return Ok(value),
-            Err(err) => match policy.step(attempt, &err) {
-                RetryStep::Retry(delay) => {
-                    if let Some(delay) = delay {
-                        tokio::time::sleep(delay).await;
-                    }
-                    attempt += 1;
-                }
-                RetryStep::GiveUp => return Err(err),
-            },
+        let (next_state, result) = operation(state).await;
+        let Err(err) = &result else { return result };
+        let Some(delay) = delay_for(&next_state, attempt, err, remaining) else {
+            return result;
+        };
+        let Some(next) = remaining.checked_sub(delay) else {
+            return result;
+        };
+        remaining = next;
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
         }
+        state = next_state;
+        attempt += 1;
     }
 }
 

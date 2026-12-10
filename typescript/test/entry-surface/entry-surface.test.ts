@@ -105,9 +105,10 @@ describe("the package entry", () => {
     // and `withRetry` — the thing that composes them — was not.
     expect(entry.withRetry).toBeTypeOf("function");
     expect(entry.DEFAULT_RETRY_POLICY).toEqual({
-      maxAttempts: 3,
+      maxAttempts: 5,
       baseDelayMs: 100,
       maxDelayMs: 5000,
+      maxTotalWaitMs: 10_000,
     });
     expect(entry.NO_RETRY.maxAttempts).toBe(1);
   });

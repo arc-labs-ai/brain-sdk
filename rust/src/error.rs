@@ -173,6 +173,18 @@ impl BrainError {
         }
     }
 
+    /// Whether the engine refused admission due to overload.
+    #[must_use]
+    pub fn is_overloaded(&self) -> bool {
+        matches!(
+            self,
+            Self::Server {
+                code: ErrorCodeWire::Overloaded,
+                ..
+            }
+        )
+    }
+
     /// Whether retrying the operation could plausibly succeed. A transient
     /// transport drop or a resource-exhaustion / unavailable server verdict
     /// is retryable; a malformed-input or auth verdict is not. Consumed by

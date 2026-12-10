@@ -261,6 +261,7 @@ class ErrorCode:
     # ``errors.is_space_not_found``).
     # ``brain_db_sdk.errors.invalid_field`` lists the field names.
     INVALID_ARGUMENT = 0x0040
+    OVERLOADED = 0x0091
     SPACE_REQUIRED = 0x004D
     EXACT_SPACE_UNSUPPORTED = 0x004E
 

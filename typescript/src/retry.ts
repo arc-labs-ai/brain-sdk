@@ -1,9 +1,11 @@
+import { overloadDelayMs } from "./retry-delay.js";
 import { currentContext } from "./otel.js";
 import type { CallOptions } from "./wire/envelope.js";
 /**
  * Retry policy and a helper that applies it to any async client operation.
  *
- * Retrying is opt-in and composable rather than baked into every verb: wrap a
+ * Native connections retry overload refusals. To opt into retrying other
+ * transient failures, wrap a
  * call in `withRetry` and it re-runs the operation while the error is retryable
  * (`isRetryable`) and attempts remain, sleeping a backoff between tries. The
  * backoff honors a server-supplied `retryAfterMs` when present, else grows
@@ -19,6 +21,7 @@ import type { CallOptions } from "./wire/envelope.js";
  */
 
 import { ServerError, isRetryable } from "./errors.js";
+import { WireErrorCode } from "./wire/types.js";
 
 /** How many times to retry and how long to wait between tries (milliseconds). */
 export interface RetryPolicy {
@@ -28,11 +31,14 @@ export interface RetryPolicy {
   baseDelayMs: number;
   /** Upper bound on any single backoff (also caps a server `retryAfter`). */
   maxDelayMs: number;
+  /** Maximum cumulative backoff per logical request (default 10,000ms). */
+  maxTotalWaitMs?: number;
 }
 
-/** The default policy: 3 attempts, 100ms base backoff, 5s cap. */
+/** The default policy: 5 attempts, 100ms base backoff, 5s cap. */
 export const DEFAULT_RETRY_POLICY: RetryPolicy = {
-  maxAttempts: 3,
+  maxAttempts: 5,
+  maxTotalWaitMs: 10_000,
   baseDelayMs: 100,
   maxDelayMs: 5000,
 };
@@ -86,6 +92,43 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function isOverloaded(err: unknown): err is ServerError {
+  return err instanceof ServerError && err.code === Number(WireErrorCode.Overloaded);
+}
+
+export function overloadRetryDelay(
+  policy: RetryPolicy,
+  eligible: () => boolean,
+): (attempt: number, err: unknown, remaining: number) => number | null {
+  return (attempt, err, remaining) => {
+    if (!(attempt < policy.maxAttempts) || !isOverloaded(err) || (attempt === 1 && !eligible())) {
+      return null;
+    }
+    const floor = err.retryAfterMs ?? backoffMs(policy, attempt, null) ?? 0;
+    return overloadDelayMs(floor, remaining);
+  };
+}
+
+export async function runRetry<T>(
+  op: () => Promise<T>,
+  policy: RetryPolicy,
+  nextDelay: (attempt: number, err: unknown, remaining: number) => number | null,
+): Promise<T> {
+  let remaining = policy.maxTotalWaitMs ?? 10_000;
+  let attempt = 1;
+  for (;;) {
+    try {
+      return await op();
+    } catch (err) {
+      const delay = nextDelay(attempt, err, remaining);
+      if (delay === null) throw err;
+      if (delay > 0) await sleep(delay);
+      remaining -= delay;
+      attempt += 1;
+    }
+  }
+}
+
 /**
  * Run `op`, retrying per `policy` while the error is retryable and attempts
  * remain. Forward the supplied options to the same verb on each attempt.
@@ -99,25 +142,15 @@ export async function withRetry<T>(
     idempotencyKey: crypto.getRandomValues(new Uint8Array(16)),
     ...(traceContext === undefined ? {} : { traceContext }),
   };
-  let attempt = 1;
-  for (;;) {
-    try {
-      return await op(options);
-    } catch (err) {
-      if (attempt < policy.maxAttempts && isRetryable(err)) {
-        const serverFloor = serverRetryAfterMs(err);
-        const delay = backoffMs(policy, attempt, serverFloor);
-        if (delay !== null) {
-          // The server hint is the floor; jitter spreads the actual sleep
-          // across [floor, delay] so a herd doesn't retry in lockstep.
-          // `backoffMs` already capped the hint at maxDelayMs.
-          const floor = serverFloor !== null ? Math.min(serverFloor, policy.maxDelayMs) : 0;
-          await sleep(jittered(delay, floor));
-        }
-        attempt += 1;
-        continue;
-      }
-      throw err;
-    }
-  }
+  return runRetry(
+    () => op(options),
+    policy,
+    (attempt, err, remaining) => {
+      if (!(attempt < policy.maxAttempts) || isOverloaded(err) || !isRetryable(err)) return null;
+      const hint = serverRetryAfterMs(err);
+      const backoff = backoffMs(policy, attempt, hint) ?? 0;
+      const delay = jittered(backoff, hint ?? 0);
+      return delay <= remaining ? delay : null;
+    },
+  );
 }

@@ -1,9 +1,7 @@
 //! Retry policy for the HTTP tier.
 //!
-//! Self-contained (it does not reach into the wire [`crate::retry`] module) so
-//! the `http` module stays a standalone client. The policy covers 44 of the
-//! client's 58 verbs. These 13 are single-shot — a transient failure on one is
-//! raised at the caller, never repeated:
+//! HTTP 503 with engine code `overloaded` can be replayed with a stable
+//! write key. The following verbs retry only explicit overload refusals:
 //!
 //! `link`, `create_entity`, `resolve_entity`, `create_statement`,
 //! `create_relation`, `supersede_statement`, `supersede_relation`,
@@ -81,14 +79,17 @@ pub struct HttpRetryPolicy {
     pub base_delay: Duration,
     /// Upper bound on any single backoff (also caps a server `Retry-After`).
     pub max_delay: Duration,
+    /// Maximum cumulative backoff per logical request.
+    pub max_total_wait: Duration,
 }
 
 impl Default for HttpRetryPolicy {
-    /// 3 attempts, 100ms base backoff, 2s cap.
+    /// 5 attempts, 100ms base backoff, 2s cap.
     fn default() -> Self {
         Self {
-            max_attempts: 3,
+            max_attempts: 5,
             base_delay: Duration::from_millis(100),
+            max_total_wait: Duration::from_secs(10),
             max_delay: Duration::from_secs(2),
         }
     }
@@ -102,6 +103,7 @@ impl HttpRetryPolicy {
             max_attempts: 1,
             base_delay: Duration::ZERO,
             max_delay: Duration::ZERO,
+            max_total_wait: Duration::ZERO,
         }
     }
 
@@ -112,6 +114,7 @@ impl HttpRetryPolicy {
             max_attempts: max_attempts.max(1),
             base_delay,
             max_delay,
+            max_total_wait: Duration::from_secs(10),
         }
     }
 
@@ -132,6 +135,20 @@ impl HttpRetryPolicy {
         retry_after: Option<Duration>,
     ) -> bool {
         attempt < self.max_attempts && Self::is_retryable(err.status, retry_after)
+    }
+
+    /// Wait for the overload hint or the exponential schedule, within budget.
+    #[must_use]
+    pub fn overload_delay(
+        &self,
+        attempt: u32,
+        hint: Option<Duration>,
+        remaining: Duration,
+    ) -> Option<Duration> {
+        crate::retry::overload_delay(
+            hint.unwrap_or_else(|| self.backoff(attempt, None)),
+            remaining,
+        )
     }
 
     /// The backoff to wait *after* `attempt` (1-based) failed and *before* the
@@ -267,7 +284,7 @@ mod tests {
 
     #[test]
     fn should_retry_respects_attempts_and_status() {
-        let p = HttpRetryPolicy::default(); // 3 attempts
+        let p = HttpRetryPolicy::default();
         let transient = BrainHttpError {
             metadata: None,
             status: 503,
@@ -287,7 +304,7 @@ mod tests {
         assert!(p.should_retry(1, &transient, None));
         assert!(p.should_retry(2, &transient, None));
         assert!(
-            !p.should_retry(3, &transient, None),
+            !p.should_retry(5, &transient, None),
             "exhausted at max_attempts"
         );
         assert!(!p.should_retry(1, &client_err, None), "4xx never retries");

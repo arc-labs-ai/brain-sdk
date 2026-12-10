@@ -524,7 +524,7 @@ impl BrainHttpClient {
         Ok(self)
     }
 
-    /// Override the retry policy applied to the 44 retried verbs; see
+    /// Override the retry policy for overload and idempotent requests; see
     /// [`HttpRetryPolicy`] for which 13 are single-shot and stay single-shot
     /// whatever the policy says. Pass [`HttpRetryPolicy::none`] to disable.
     #[must_use]
@@ -748,18 +748,16 @@ impl BrainHttpClient {
 
     // --- writes --------------------------------------------------------------
     //
-    // The writes that mint or move a row are single-shot: one that fails in
-    // flight may or may not have landed, and a second attempt would either
-    // duplicate it or race the first. `encode` is the exception, because Brain
-    // dedupes it on `(space, session, BLAKE3(text))`.
+    // Writes that mint or move a row retry explicit overload refusals only.
+    // ENCODE also retries ambiguous failures using its idempotency key.
     //
     // `validate_schema` is a write-shaped route that changes nothing — the edge
     // parses the document and answers — so it is safe to repeat and is retried
     // like a read.
     //
     // `replace_schema` is the destructive one. It drops every declared row in
-    // the namespace before the new document lands, so it is never retried under
-    // any policy, and its confirmation flag has no default to fall back on.
+    // the namespace before the new document lands. Its confirmation flag has
+    // no default.
 
     /// Check a schema document and report what an upload would do. A dry run
     /// that changes nothing, so it is idempotent and retried.
@@ -786,7 +784,7 @@ impl BrainHttpClient {
     }
 
     /// Replace the namespace's schema, dropping every declared row first.
-    /// Irreversible, and never retried: a second attempt would drop what the
+    /// Irreversible. A retry after an ambiguous failure would drop what the
     /// first one just wrote.
     pub async fn replace_schema(
         &self,
@@ -1446,8 +1444,7 @@ impl BrainHttpClient {
         Ok(Subscription::new(resp))
     }
 
-    /// Send with the retry policy applied when `idempotent`. Non-idempotent
-    /// verbs (`retry == false`) run exactly once.
+    /// Send with overload retries and additional transient retries for idempotent verbs.
     async fn send<B, R>(
         &self,
         method: reqwest::Method,
@@ -1535,11 +1532,14 @@ impl BrainHttpClient {
         Q: Serialize + ?Sized,
         R: DeserializeOwned,
     {
-        let key = self.idempotency_key.clone().or_else(|| {
-            http_write(&method, path).then(|| uuid::Uuid::new_v4().simple().to_string())
-        });
+        let write = http_write(&method, path);
+        let key = self
+            .idempotency_key
+            .clone()
+            .or_else(|| write.then(|| uuid::Uuid::new_v4().simple().to_string()));
         let trace = crate::otel::current_context();
         let mut attempt = 1u32;
+        let mut remaining = self.retry.max_total_wait;
         loop {
             match self
                 .send_once::<B, Q, R>(
@@ -1557,12 +1557,27 @@ impl BrainHttpClient {
             {
                 Ok(value) => return Ok(value),
                 Err((err, retry_after)) => {
-                    if idempotent && self.retry.should_retry(attempt, &err, retry_after) {
-                        tokio::time::sleep(self.retry.sleep_delay(attempt, retry_after)).await;
-                        attempt += 1;
-                    } else {
+                    let overloaded =
+                        err.status == 503 && err.engine_code.as_deref() == Some("overloaded");
+                    if (write && key.as_deref().map_or(true, str::is_empty))
+                        || !(idempotent || overloaded)
+                        || !self.retry.should_retry(attempt, &err, retry_after)
+                    {
                         return Err(*err);
                     }
+                    let delay = if overloaded {
+                        self.retry.overload_delay(attempt, retry_after, remaining)
+                    } else {
+                        Some(self.retry.sleep_delay(attempt, retry_after))
+                    };
+                    let Some((delay, next)) = delay
+                        .and_then(|delay| remaining.checked_sub(delay).map(|next| (delay, next)))
+                    else {
+                        return Err(*err);
+                    };
+                    remaining = next;
+                    tokio::time::sleep(delay).await;
+                    attempt += 1;
                 }
             }
         }
@@ -1734,3 +1749,118 @@ mod provider_key_transport_tests;
 #[cfg(test)]
 #[path = "../../tests/http_request_scope/cases.rs"]
 mod http_request_scope_tests;
+
+#[cfg(test)]
+mod overload_tests {
+    use super::*;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+
+    async fn exercise_overload(keyed: bool, refusals: usize, budget_ms: u64, expected: usize) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let mut client =
+            BrainHttpClient::new("brain_test", base).with_retry_policy(HttpRetryPolicy {
+                max_total_wait: Duration::from_millis(budget_ms),
+                ..HttpRetryPolicy::new(3, Duration::ZERO, Duration::ZERO)
+            });
+        if !keyed {
+            client.idempotency_key = Some(String::new());
+        }
+
+        let serve = async {
+            let mut first_key = None;
+            let mut last_refusal = None::<tokio::time::Instant>;
+            for attempt in 1..=expected {
+                let (socket, _) = listener.accept().await.unwrap();
+                if let Some(sent) = last_refusal {
+                    assert!(sent.elapsed() >= Duration::from_secs(1));
+                }
+                let mut socket = BufReader::new(socket);
+                let mut key = String::new();
+                let mut line = String::new();
+                loop {
+                    assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(header) = line.strip_prefix("idempotency-key:") {
+                        key = header.trim().to_owned();
+                    }
+                    line.clear();
+                }
+                assert_eq!(!key.is_empty(), keyed);
+                assert_eq!(first_key.get_or_insert_with(|| key.clone()), &key);
+
+                let (status, hint, body) = if attempt <= refusals {
+                    last_refusal = Some(tokio::time::Instant::now());
+                    (
+                        "503 Service Unavailable",
+                        "retry-after: 1\r\n",
+                        r#"{"engine_code":"overloaded","detail":"busy"}"#,
+                    )
+                } else {
+                    (
+                        "200 OK",
+                        "",
+                        r#"{"memory_id":"42","was_deduplicated":false,"salience":0.5,"kind":0,"created_at_unix_nanos":7,"auto_edges_added":0}"#,
+                    )
+                };
+                let response = format!(
+                    "HTTP/1.1 {status}\r\n{hint}connection: close\r\ncontent-length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                socket
+                    .get_mut()
+                    .write_all(response.as_bytes())
+                    .await
+                    .unwrap();
+            }
+            // Keep accepting during the client's next backoff to catch extra attempts.
+            assert!(
+                tokio::time::timeout(Duration::from_millis(1250), listener.accept())
+                    .await
+                    .is_err()
+            );
+        };
+        let call = async {
+            let result = client
+                .encode(&EncodeInput {
+                    text: "fact".into(),
+                    session: None,
+                    occurred_at_unix_nanos: None,
+                })
+                .await;
+            if expected > refusals {
+                assert_eq!(result.unwrap().memory_id, "42");
+            } else {
+                let err = result.unwrap_err();
+                assert_eq!(err.status, 503);
+                assert_eq!(err.engine_code.as_deref(), Some("overloaded"));
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(6), async { tokio::join!(serve, call) })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn http_overload_reuses_the_write_key_and_honors_the_hint() {
+        exercise_overload(true, 1, 3000, 2).await;
+    }
+
+    #[tokio::test]
+    async fn http_overload_returns_the_error_at_the_attempt_limit() {
+        exercise_overload(true, 4, 5000, 3).await;
+    }
+
+    #[tokio::test]
+    async fn http_overload_returns_the_error_at_the_wait_limit() {
+        exercise_overload(true, 4, 1500, 2).await;
+    }
+
+    #[tokio::test]
+    async fn http_overload_does_not_replay_a_keyless_write() {
+        exercise_overload(false, 1, 3000, 1).await;
+    }
+}

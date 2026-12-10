@@ -46,11 +46,13 @@ from brain_db_sdk.errors import (
     VersionMismatch,
 )
 from brain_db_sdk.mux import HANDSHAKE_STREAM_ID, HandshakeOutcome, subscription_opening
+from brain_db_sdk.retry import RetryPolicy, overload_retry_delay
 from brain_db_sdk.transport import check_provider_key_transport, is_loopback_peer
 from brain_db_sdk.wire.envelope import (
     DEFAULT_CALL_OPTIONS,
     Answered,
     CallOptions,
+    can_retry_overload,
     decode_response,
     encode_request,
 )
@@ -73,6 +75,8 @@ from brain_db_sdk.wire.types import (
     decode_payload,
     encode_payload,
 )
+
+from .retry import run_retry
 
 from .transport import read_frame, write_frame
 
@@ -101,6 +105,7 @@ class AsyncMuxConnection:
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
         request_timeout: float | None = None,
+        retry: RetryPolicy | None = None,
     ) -> None:
         self._reader = reader
         self._writer = writer
@@ -108,6 +113,7 @@ class AsyncMuxConnection:
             is_loopback_peer(writer.get_extra_info("peername"))
         )
         self._request_timeout = request_timeout
+        self._retry = retry if retry is not None else RetryPolicy()
         # The loop this connection was opened on. Every later operation must run
         # on it: the reader task, the queues and the stream pair are all bound
         # to it, and driving them from a second loop does not fail — it waits
@@ -140,6 +146,7 @@ class AsyncMuxConnection:
         auth: AuthPayload,
         connect_timeout: float | None = 10.0,
         request_timeout: float | None = 30.0,
+        retry: RetryPolicy | None = None,
         ssl_context: object | None = None,
         server_name: str | None = None,
     ) -> tuple[AsyncMuxConnection, HandshakeOutcome]:
@@ -167,7 +174,7 @@ class AsyncMuxConnection:
             # Best-effort — a transport without a real socket just skips it.
             with contextlib.suppress(OSError):
                 sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        conn = cls(reader, writer, request_timeout=request_timeout)
+        conn = cls(reader, writer, request_timeout=request_timeout, retry=retry)
         try:
             outcome = await conn.handshake(hello, auth)
         except BaseException:
@@ -203,6 +210,19 @@ class AsyncMuxConnection:
             self._deregister(HANDSHAKE_STREAM_ID)
 
     async def request(
+        self, opcode: Opcode, payload: bytes, timeout: float | None = None
+    ) -> list[Frame]:
+        """Collect a response, retrying overload refusals on replayable requests."""
+        return await run_retry(
+            lambda: self._request_attempt(opcode, payload, timeout),
+            self._retry.max_total_wait,
+            overload_retry_delay(
+                self._retry,
+                lambda: opcode != Opcode.CANCEL_STREAM and can_retry_overload(opcode, payload),
+            ),
+        )
+
+    async def _request_attempt(
         self, opcode: Opcode, payload: bytes, timeout: float | None = None
     ) -> list[Frame]:
         """Send one request and collect its response frames up to and including

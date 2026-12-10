@@ -1,9 +1,8 @@
 """Retry policy for the HTTP tier.
 
-Self-contained (it does not reach into the wire ``brain_db_sdk`` retry code) so
-the ``http`` package stays a standalone client. The policy covers 44 of the
-client's 58 verbs. These 13 are single-shot -- a transient failure on one is
-raised at the caller, never repeated: ``link``, ``create_entity``,
+HTTP 503 with engine code ``overloaded`` can be replayed with a stable
+write key. The following verbs only retry explicit overload refusals:
+``link``, ``create_entity``,
 ``resolve_entity``, ``create_statement``, ``create_relation``,
 ``supersede_statement``, ``supersede_relation``, ``merge_entities``,
 ``unmerge_entity``, ``upload_schema``, ``replace_schema``, ``drop_schema``,
@@ -64,9 +63,10 @@ def _jittered(delay: float, floor: float) -> float:
 class HttpRetryPolicy:
     """How many times to retry and how long to wait between tries (seconds)."""
 
-    max_attempts: int = 3
+    max_attempts: int = 5
     base_delay: float = 0.1
     max_delay: float = 2.0
+    max_total_wait: float = 10.0
 
     @staticmethod
     def none() -> HttpRetryPolicy:

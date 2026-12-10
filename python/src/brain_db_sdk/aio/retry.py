@@ -17,12 +17,30 @@ import os
 from collections.abc import Awaitable, Callable
 from typing import Optional, TypeVar
 
-from brain_db_sdk.errors import is_retryable
 from brain_db_sdk.otel import current_context
-from brain_db_sdk.retry import RetryPolicy, sleep_before_retry
+from brain_db_sdk.retry import RetryPolicy, explicit_retry_delay
 from brain_db_sdk.wire.envelope import CallOptions
 
 T = TypeVar("T")
+
+
+async def run_retry(
+    op: Callable[[], Awaitable[T]],
+    budget: float,
+    next_delay: Callable[[int, Exception, float], float | None],
+) -> T:
+    attempt = 1
+    while True:
+        try:
+            return await op()
+        except Exception as exc:
+            delay = next_delay(attempt, exc, budget)
+            if delay is None:
+                raise
+            if delay:
+                await asyncio.sleep(delay)
+            budget -= delay
+            attempt += 1
 
 
 async def with_retry(
@@ -35,18 +53,9 @@ async def with_retry(
     """
     policy = policy or RetryPolicy()
     options = CallOptions(idempotency_key=os.urandom(16), trace_context=current_context())
-    attempt = 1
-    while True:
-        try:
-            return await op(options)
-        except Exception as exc:
-            if attempt < policy.max_attempts and is_retryable(exc):
-                delay = sleep_before_retry(policy, attempt, exc)
-                if delay:
-                    await asyncio.sleep(delay)
-                attempt += 1
-                continue
-            raise
+    return await run_retry(
+        lambda: op(options), policy.max_total_wait, explicit_retry_delay(policy)
+    )
 
 
 __all__ = ["RetryPolicy", "with_retry"]

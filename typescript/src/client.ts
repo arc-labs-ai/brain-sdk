@@ -409,6 +409,8 @@ function authToWire(auth: Auth): { method: AuthMethod; credentials: AuthCredenti
  * other field has a local/dev-friendly default.
  */
 export interface ClientConfig {
+  /** Retry policy for native overload refusals. */
+  retry?: Partial<import("./retry.js").RetryPolicy>;
   /** How to authenticate after WELCOME. Mandatory: a connection with no
    * credential cannot exist. */
   auth: Auth;
@@ -487,6 +489,7 @@ async function connectWire(host: string, port: number, config: ClientConfig) {
   const { conn, outcome } = await MuxConnection.connect(host, port, hello, auth, {
     connectTimeoutMs: cfg.connectTimeoutMs,
     requestTimeoutMs: cfg.requestTimeoutMs,
+    retry: config.retry,
     tls: cfg.tls,
   });
   const { welcome, authOk } = outcome;

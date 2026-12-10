@@ -275,6 +275,7 @@ class AsyncBrainClient:
             auth,
             connect_timeout=config.connect_timeout,
             request_timeout=config.request_timeout,
+            retry=config.retry,
             ssl_context=tls_context(config),
             server_name=config.tls_server_name or host,
         )

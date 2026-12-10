@@ -95,6 +95,25 @@ const mutating = new Set<number>([
   Opcode.EmbedCredentialDeleteReq,
 ]);
 
+function isMutating(opcode: number, body: Uint8Array): boolean {
+  return (
+    mutating.has(opcode) ||
+    (opcode === Opcode.EntityResolveReq &&
+      metadataMap(fromCbor(body, true)).get("allow_create") === true)
+  );
+}
+
+/** Check replay eligibility using the metadata sent on the wire. */
+export function canRetryOverload(opcode: number, payload: Uint8Array): boolean {
+  try {
+    const { options, body } = decodeRequest(payload);
+    return options.idempotencyKey !== undefined || !isMutating(opcode, body);
+  } catch (error) {
+    if (error instanceof CborError) return false;
+    throw error;
+  }
+}
+
 export function encodeRequest(opcode: number, body: Uint8Array, options: CallOptions): Uint8Array {
   const fields = new Map<string, unknown>();
   const trace = options.traceContext ?? currentContext();
@@ -111,10 +130,7 @@ export function encodeRequest(opcode: number, body: Uint8Array, options: CallOpt
     }
     fields.set("trace_context", context);
   }
-  const writes =
-    mutating.has(opcode) ||
-    (opcode === Opcode.EntityResolveReq &&
-      metadataMap(fromCbor(body, true)).get("allow_create") === true);
+  const writes = isMutating(opcode, body);
   const key =
     options.idempotencyKey ?? (writes ? crypto.getRandomValues(new Uint8Array(16)) : undefined);
   if (key !== undefined) fields.set("idempotency_key", id(key));

@@ -19,6 +19,7 @@ from typing import TypeVar
 
 from .errors import ProtocolError
 from .mux import HandshakeOutcome, MuxConnection, Subscription
+from .retry import RetryPolicy
 from .wire.envelope import (
     DEFAULT_CALL_OPTIONS,
     Answered,
@@ -322,6 +323,7 @@ class ClientConfig:
     )
     connect_timeout: float | None = 10.0
     request_timeout: float | None = 30.0
+    retry: RetryPolicy = field(default_factory=RetryPolicy)
     # Deadline for a derived ENCODE only — the one verb that waits on the
     # asynchronous half of a write. Everything else keeps ``request_timeout``;
     # see ``DEFAULT_DERIVED_WRITE_TIMEOUT`` for the measurements behind it.
@@ -450,6 +452,7 @@ class BrainClient:
             auth,
             connect_timeout=config.connect_timeout,
             request_timeout=config.request_timeout,
+            retry=config.retry,
             ssl_context=tls_context(config),
             server_name=config.tls_server_name or host,
         )

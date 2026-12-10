@@ -1,6 +1,7 @@
 import {
   type Answered,
   type CallOptions,
+  canRetryOverload,
   decodeAnswered,
   decodeResponse,
   encodeRequest,
@@ -23,6 +24,7 @@ import {
 import { createConnection, isIP, type Socket } from "node:net";
 import { connect as connectTls, rootCertificates, TLSSocket } from "node:tls";
 
+import { DEFAULT_RETRY_POLICY, overloadRetryDelay, type RetryPolicy, runRetry } from "./retry.js";
 import { isLoopback } from "./credential-transport.js";
 import {
   BrainTimeout,
@@ -147,6 +149,7 @@ export class MuxConnection {
   private constructor(
     private readonly socket: Socket,
     private readonly requestTimeoutMs: number | undefined,
+    private readonly retry: RetryPolicy = DEFAULT_RETRY_POLICY,
   ) {
     this.canSendProviderKeys = socket instanceof TLSSocket || isLoopbackPeer(socket.remoteAddress);
     socket.on("data", (chunk: Buffer) => this.onData(chunk));
@@ -167,6 +170,7 @@ export class MuxConnection {
     options: {
       connectTimeoutMs?: number | undefined;
       requestTimeoutMs?: number | undefined;
+      retry?: Partial<RetryPolicy> | undefined;
       tls?:
         | {
             ca?: string | undefined;
@@ -180,7 +184,10 @@ export class MuxConnection {
         ? await connectTcp(host, port, options.connectTimeoutMs)
         : await connectTlsSocket(host, port, options.tls, options.connectTimeoutMs);
     socket.setNoDelay(true);
-    const conn = new MuxConnection(socket, options.requestTimeoutMs);
+    const conn = new MuxConnection(socket, options.requestTimeoutMs, {
+      ...DEFAULT_RETRY_POLICY,
+      ...options.retry,
+    });
     const outcome = await conn.handshake(hello, auth);
     return { conn, outcome };
   }
@@ -233,6 +240,21 @@ export class MuxConnection {
    * mechanism lives here.
    */
   async request(opcode: number, payload: Uint8Array, timeoutMs?: number): Promise<Frame[]> {
+    return runRetry(
+      () => this.requestAttempt(opcode, payload, timeoutMs),
+      this.retry,
+      overloadRetryDelay(
+        this.retry,
+        () => opcode !== Opcode.CancelStream && canRetryOverload(opcode, payload),
+      ),
+    );
+  }
+
+  private async requestAttempt(
+    opcode: number,
+    payload: Uint8Array,
+    timeoutMs?: number,
+  ): Promise<Frame[]> {
     if (this.closedError) throw this.closedError;
     const streamId = this.takeStreamId();
     const sink = new StreamSink();

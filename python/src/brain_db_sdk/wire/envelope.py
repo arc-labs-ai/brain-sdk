@@ -153,6 +153,22 @@ _MUTATING = frozenset(
 )
 
 
+def _is_mutating(opcode: Opcode, body: bytes) -> bool:
+    return opcode.name.removesuffix("_REQ") in _MUTATING or (
+        opcode == Opcode.ENTITY_RESOLVE_REQ
+        and _map(from_cbor(body)).get("allow_create") is True
+    )
+
+
+def can_retry_overload(opcode: Opcode, payload: bytes) -> bool:
+    """Check replay eligibility using the metadata sent on the wire."""
+    try:
+        options, body = decode_request(payload)
+        return options.idempotency_key is not None or not _is_mutating(opcode, body)
+    except CborError:
+        return False
+
+
 def encode_request(opcode: Opcode, body: bytes, options: CallOptions) -> bytes:
     """Prefix an operation body with its request envelope."""
     fields: dict[str, object] = {}
@@ -167,13 +183,7 @@ def encode_request(opcode: Opcode, body: bytes, options: CallOptions) -> bytes:
             context["tracestate"] = trace.tracestate
         fields["trace_context"] = context
     key = options.idempotency_key
-    if key is None and (
-        opcode.name.removesuffix("_REQ") in _MUTATING
-        or (
-            opcode == Opcode.ENTITY_RESOLVE_REQ
-            and _map(from_cbor(body)).get("allow_create") is True
-        )
-    ):
+    if key is None and _is_mutating(opcode, body):
         key = os.urandom(16)
     if key is not None:
         fields["idempotency_key"] = _id(key)

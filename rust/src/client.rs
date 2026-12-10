@@ -172,6 +172,8 @@ pub struct ClientConfig {
     /// asynchronous half of a write. Everything else keeps `request_timeout`;
     /// see [`DEFAULT_DERIVED_WRITE_TIMEOUT`] for the measurements behind it.
     pub derived_write_timeout: Option<Duration>,
+    /// Retry policy for native overload refusals.
+    pub retry: crate::RetryPolicy,
     /// Optional TLS transport settings. `None` keeps plaintext TCP as the
     /// default for compatibility with existing deployments.
     pub tls: Option<TlsConfig>,
@@ -258,6 +260,7 @@ impl ClientConfig {
             connect_timeout: Some(Duration::from_secs(10)),
             request_timeout: Some(Duration::from_secs(30)),
             derived_write_timeout: Some(DEFAULT_DERIVED_WRITE_TIMEOUT),
+            retry: crate::RetryPolicy::default(),
             tls: None,
         }
     }
@@ -614,7 +617,7 @@ impl BrainClient {
             server_features: welcome.server_features,
         };
         Ok(Self {
-            conn,
+            conn: conn.with_retry_policy(config.retry),
             connection,
             allows_provider_keys,
             derived_write_timeout: config.derived_write_timeout,

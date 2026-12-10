@@ -266,6 +266,7 @@ export enum ErrorCategoryWire {
  * sends a request carrying an `act_as` selector.
  */
 export enum WireErrorCode {
+  Overloaded = 0x0091,
   /**
    * A request field was rejected — the **only** code for a field-level
    * refusal. Which field, and why, is carried in {@link ErrorDetails.field}

@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from brain_db_sdk.url import BrainUrl
 
 from brain_db_sdk.otel import current_context
+from brain_db_sdk.retry import overload_delay
 
 from .errors import BrainHttpError, FieldError, InsecureTransport
 from .metadata import REQUEST_ID_HEADER, parse_receipt, parse_request_id
@@ -1725,12 +1726,14 @@ class BrainHttpClient:
     ) -> dict[str, Any]:
         """Send the request, retrying idempotent verbs per the policy on
         ``503``, a hinted ``429`` and transport/timeout failures with a
-        jittered sleep. Non-idempotent verbs run exactly once."""
+        jittered sleep. Other verbs retry overload refusals only."""
         key = self._idempotency_key
-        if key is None and _http_write(method, path, body):
+        write = _http_write(method, path, body)
+        if key is None and write:
             key = os.urandom(16).hex()
         trace_headers = _trace_headers()
         attempt = 1
+        remaining = self._retry.max_total_wait
         while True:
             try:
                 return self._request_once(
@@ -1744,12 +1747,25 @@ class BrainHttpClient:
                     trace_headers=trace_headers,
                 )
             except BrainHttpError as err:
-                if idempotent and self._retry.should_retry(attempt, err):
+                overloaded = err.status == 503 and err.engine_code == "overloaded"
+                if (
+                    (write and not key)
+                    or not (idempotent or overloaded)
+                    or not self._retry.should_retry(attempt, err)
+                ):
+                    raise
+                if overloaded:
+                    floor = err.retry_after
+                    if floor is None:
+                        floor = self._retry.backoff(attempt, None)
+                    delay = overload_delay(floor, remaining)
+                else:
                     delay = self._retry.sleep_delay(attempt, err.retry_after)
-                    time.sleep(delay)
-                    attempt += 1
-                    continue
-                raise
+                if delay is None or delay > remaining:
+                    raise
+                remaining -= delay
+                time.sleep(delay)
+                attempt += 1
 
     def _request_once(
         self,

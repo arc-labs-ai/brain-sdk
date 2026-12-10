@@ -295,6 +295,14 @@ impl CallOptions {
     }
 }
 
+/// Check replay eligibility using the metadata that was sent on the wire.
+#[must_use]
+pub fn can_retry_overload(opcode: Opcode, payload: &[u8]) -> bool {
+    from_cbor_prefix::<CallOptions>(payload).is_ok_and(|(options, consumed)| {
+        options.idempotency_key.is_some() || !is_mutating(opcode, &payload[consumed..])
+    })
+}
+
 fn is_mutating(opcode: Opcode, body: &[u8]) -> bool {
     if opcode == Opcode::EntityResolveReq {
         return super::cbor::from_cbor_bytes::<super::types::EntityResolveRequest>(body)

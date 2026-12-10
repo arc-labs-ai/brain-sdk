@@ -112,6 +112,7 @@ describe("the HTTP tier is standalone", () => {
       "credential-transport.ts",
       "describe.ts",
       "otel.ts",
+      "retry-delay.ts",
       "wire/cbor.ts",
       "wire/envelope.ts",
       "wire/opcode.ts",

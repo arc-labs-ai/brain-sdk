@@ -1,6 +1,7 @@
 """Retry policy and a helper that applies it to any client operation.
 
-Retrying is opt-in and composable rather than baked into every verb: wrap a
+Native connections retry overload refusals. To opt into retrying other
+transient failures, wrap a
 call in :func:`with_retry` and it re-runs the operation while the error is
 retryable (:func:`brain_db_sdk.errors.is_retryable`) and attempts remain,
 sleeping a backoff between tries. The backoff honors a server-supplied
@@ -28,6 +29,7 @@ from typing import Optional, TypeVar
 from .errors import ServerError, is_retryable
 from .otel import current_context
 from .wire.envelope import CallOptions
+from .wire.types import ErrorCode
 
 T = TypeVar("T")
 
@@ -55,9 +57,10 @@ class RetryPolicy:
     ``retry_after``). Delays are in seconds.
     """
 
-    max_attempts: int = 3
+    max_attempts: int = 5
     base_delay: float = 0.1
     max_delay: float = 5.0
+    max_total_wait: float = 10.0
 
     @staticmethod
     def none() -> RetryPolicy:
@@ -102,6 +105,65 @@ def sleep_before_retry(policy: RetryPolicy, attempt: int, exc: BaseException) ->
     return _jittered(delay, floor)
 
 
+def is_overloaded(exc: BaseException) -> bool:
+    return isinstance(exc, ServerError) and exc.code == ErrorCode.OVERLOADED
+
+
+def overload_delay(floor: float, remaining: float) -> float | None:
+    """Apply positive jitter within the remaining wait budget."""
+    if not 0.0 <= floor <= remaining:
+        return None
+    return _jittered(min(floor * 1.2, remaining), floor)
+
+
+def overload_retry_delay(
+    policy: RetryPolicy, eligible: Callable[[], bool]
+) -> Callable[[int, Exception, float], float | None]:
+    def next_delay(attempt: int, exc: Exception, remaining: float) -> float | None:
+        if not (
+            attempt < policy.max_attempts
+            and is_overloaded(exc)
+            and (attempt > 1 or eligible())
+        ):
+            return None
+        hint = _server_retry_after_seconds(exc)
+        floor = hint if hint is not None else policy.backoff(attempt, None)
+        return overload_delay(floor or 0.0, remaining)
+
+    return next_delay
+
+
+def explicit_retry_delay(
+    policy: RetryPolicy,
+) -> Callable[[int, Exception, float], float | None]:
+    def next_delay(attempt: int, exc: Exception, remaining: float) -> float | None:
+        if attempt >= policy.max_attempts or is_overloaded(exc) or not is_retryable(exc):
+            return None
+        delay = sleep_before_retry(policy, attempt, exc) or 0.0
+        return delay if delay <= remaining else None
+
+    return next_delay
+
+
+def run_retry(
+    op: Callable[[], T],
+    budget: float,
+    next_delay: Callable[[int, Exception, float], float | None],
+) -> T:
+    attempt = 1
+    while True:
+        try:
+            return op()
+        except Exception as exc:
+            delay = next_delay(attempt, exc, budget)
+            if delay is None:
+                raise
+            if delay:
+                time.sleep(delay)
+            budget -= delay
+            attempt += 1
+
+
 def with_retry(op: Callable[[CallOptions], T], policy: Optional[RetryPolicy] = None) -> T:
     """Retry one logical call with the same options on every attempt.
 
@@ -109,18 +171,7 @@ def with_retry(op: Callable[[CallOptions], T], policy: Optional[RetryPolicy] = N
     """
     policy = policy or RetryPolicy()
     options = CallOptions(idempotency_key=os.urandom(16), trace_context=current_context())
-    attempt = 1
-    while True:
-        try:
-            return op(options)
-        except Exception as exc:
-            if attempt < policy.max_attempts and is_retryable(exc):
-                delay = sleep_before_retry(policy, attempt, exc)
-                if delay:
-                    time.sleep(delay)
-                attempt += 1
-                continue
-            raise
+    return run_retry(lambda: op(options), policy.max_total_wait, explicit_retry_delay(policy))
 
 
 __all__ = ["RetryPolicy", "sleep_before_retry", "with_retry"]
