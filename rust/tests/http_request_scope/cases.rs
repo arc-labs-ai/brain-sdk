@@ -238,3 +238,95 @@ fn a_recall_hit_without_fused_score_is_refused() {
     );
     assert!(missing.is_err());
 }
+
+#[tokio::test]
+async fn http_envelope_receipt() {
+    use crate::wire::envelope::ReceiptOutcome;
+    use crate::ServerRequestId;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+
+    const ID: ServerRequestId = ServerRequestId(0x5eed_0001_0003_0000_0000_0000_0000_002a);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = BrainHttpClient::new(
+        "brain_test",
+        format!("http://{}", listener.local_addr().unwrap()),
+    )
+    .with_retry_policy(crate::http::HttpRetryPolicy::none());
+
+    let serve = async {
+        for (status, outcome) in [
+            ("200 OK", serde_json::json!({"kind": "ok"})),
+            (
+                "403 Forbidden",
+                serde_json::json!({"kind": "refused", "code": 51}),
+            ),
+            ("503 Service Unavailable", serde_json::Value::Null),
+        ] {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            let mut line = String::new();
+            loop {
+                assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                line.clear();
+            }
+            let (headers, body) = if outcome.is_null() {
+                (
+                    String::new(),
+                    serde_json::json!({"detail": "gateway unavailable"}),
+                )
+            } else {
+                (
+                    format!("brain-server-request-id: {ID}\r\n"),
+                    serde_json::json!({
+                        "entity_id": "42",
+                        "receipt": {
+                            "op": crate::wire::Opcode::EntityCreateReq.as_u16(),
+                            "server_request_id": ID,
+                            "replayed": false,
+                            "stages_us": {"apply": 3},
+                            "total_us": 7,
+                            "outcome": outcome
+                        }
+                    }),
+                )
+            };
+            let body = body.to_string();
+            let reply = format!(
+                "HTTP/1.1 {status}\r\n{headers}connection: close\r\ncontent-length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            socket.get_mut().write_all(reply.as_bytes()).await.unwrap();
+        }
+    };
+    let call = async {
+        let input = CreateEntityInput {
+            entity_type_id: 1,
+            canonical_name: "example".into(),
+            aliases: Vec::new(),
+        };
+        let result = client.create_entity(&input).await.unwrap();
+        assert_eq!(result.entity_id, "42");
+        assert_eq!(result.server_request_id, Some(ID));
+        let receipt = result.receipt.unwrap();
+        assert_eq!(receipt.server_request_id, ID);
+        assert_eq!(receipt.outcome, ReceiptOutcome::Ok);
+        assert_eq!(receipt.stages_us.get(&8), Some(&3));
+
+        let error = client.create_entity(&input).await.unwrap_err();
+        assert_eq!(error.status, 403);
+        assert_eq!(error.server_request_id(), Some(ID));
+        let receipt = error.receipt().unwrap();
+        assert_eq!(receipt.server_request_id, ID);
+        assert_eq!(receipt.outcome, ReceiptOutcome::Refused { code: 51 });
+
+        let error = client.create_entity(&input).await.unwrap_err();
+        assert_eq!(error.status, 503);
+        assert!(error.server_request_id().is_none());
+        assert!(error.receipt().is_none());
+    };
+    tokio::join!(serve, call);
+}

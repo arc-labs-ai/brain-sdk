@@ -20,13 +20,12 @@ async fn reply(
     write_frame(stream, &frame).await.expect("write reply");
 }
 
-async fn serve(mut stream: impl AsyncRead + AsyncWrite + Unpin, allows_keys: bool) {
-    let mut buf = Vec::new();
-    let hello = read_frame(&mut stream, &mut buf).await.expect("HELLO");
+async fn mock_handshake(stream: &mut (impl AsyncRead + AsyncWrite + Unpin), buf: &mut Vec<u8>) {
+    let hello = read_frame(stream, buf).await.expect("HELLO");
     assert_eq!(hello.opcode, Opcode::Hello.as_u16());
     let hello: HelloPayload = from_cbor_bytes(&hello.payload).expect("decode HELLO");
     reply(
-        &mut stream,
+        stream,
         Opcode::Welcome,
         0,
         &WelcomePayload {
@@ -44,10 +43,10 @@ async fn serve(mut stream: impl AsyncRead + AsyncWrite + Unpin, allows_keys: boo
     )
     .await;
 
-    let auth = read_frame(&mut stream, &mut buf).await.expect("AUTH");
+    let auth = read_frame(stream, buf).await.expect("AUTH");
     assert_eq!(auth.opcode, Opcode::Auth.as_u16());
     reply(
-        &mut stream,
+        stream,
         Opcode::AuthOk,
         0,
         &AuthOkPayload {
@@ -59,6 +58,11 @@ async fn serve(mut stream: impl AsyncRead + AsyncWrite + Unpin, allows_keys: boo
         },
     )
     .await;
+}
+
+async fn serve(mut stream: impl AsyncRead + AsyncWrite + Unpin, allows_keys: bool) {
+    let mut buf = Vec::new();
+    mock_handshake(&mut stream, &mut buf).await;
 
     if allows_keys {
         for opcode in [Opcode::LlmCredentialPutReq, Opcode::EmbedCredentialPutReq] {
@@ -203,4 +207,128 @@ async fn loopback_plaintext_sends_both_calls() {
 #[tokio::test]
 async fn tls_to_non_loopback_sends_both_calls() {
     check_transport("192.0.2.1", true, true).await;
+}
+
+#[tokio::test]
+async fn envelope_receipt() {
+    use crate::wire::envelope::{ReceiptOutcome, ResponseEnvelope, ServerRequestId};
+
+    const KEY: [u8; 16] = [7; 16];
+    const SUCCESS_ID: ServerRequestId = ServerRequestId(0x5eed_0001_0003_0000_0000_0000_0000_002a);
+    const ERROR_ID: ServerRequestId = ServerRequestId(SUCCESS_ID.0 + 1);
+
+    #[cfg(feature = "otel")]
+    let _span = {
+        use opentelemetry::trace::{
+            SpanContext, SpanId, TraceContextExt, TraceFlags, TraceId, TraceState,
+        };
+        opentelemetry::Context::new()
+            .with_remote_span_context(SpanContext::new(
+                TraceId::from_bytes([0x11; 16]),
+                SpanId::from_bytes([0x22; 8]),
+                TraceFlags::SAMPLED,
+                false,
+                TraceState::from_key_value([("vendor", "sample")]).unwrap(),
+            ))
+            .attach()
+    };
+
+    let (stream, mut peer) = tokio::io::duplex(4096);
+    let serve = async {
+        let mut buf = Vec::new();
+        mock_handshake(&mut peer, &mut buf).await;
+        for (id, opcode, body, outcome) in [
+            (
+                SUCCESS_ID,
+                Opcode::EncodeResp,
+                include_bytes!("../../../conformance/corpus/resp_encode.bin").as_slice(),
+                serde_json::json!({"kind": "ok"}),
+            ),
+            (
+                ERROR_ID,
+                Opcode::Error,
+                include_bytes!("../../../conformance/corpus/resp_error_act_as_denied.bin")
+                    .as_slice(),
+                serde_json::json!({"kind": "refused", "code": 51}),
+            ),
+        ] {
+            let request = read_frame(&mut peer, &mut buf).await.unwrap();
+            assert_eq!(request.opcode, Opcode::EncodeReq.as_u16());
+            let (options, _) = from_cbor_prefix::<crate::CallOptions>(&request.payload).unwrap();
+            assert_eq!(options.idempotency_key, Some(KEY));
+            #[cfg(feature = "otel")]
+            {
+                let trace = options.trace_context.unwrap();
+                assert_eq!(
+                    &trace.traceparent,
+                    b"00-11111111111111111111111111111111-2222222222222222-01"
+                );
+                assert_eq!(trace.tracestate.as_deref(), Some("vendor=sample"));
+            }
+            #[cfg(not(feature = "otel"))]
+            assert!(options.trace_context.is_none());
+
+            let envelope: ResponseEnvelope = serde_json::from_value(serde_json::json!({
+                "server_request_id": id,
+                "trace_id": "11111111111111111111111111111111",
+                "receipt": {
+                    "op": request.opcode,
+                    "server_request_id": id,
+                    "replayed": false,
+                    "stages_us": {"apply": 3},
+                    "total_us": 7,
+                    "outcome": outcome
+                }
+            }))
+            .unwrap();
+            let mut payload = to_cbor_bytes(&envelope);
+            payload.extend_from_slice(body);
+            write_frame(
+                &mut peer,
+                &Frame::new(opcode.as_u16(), FLAG_EOS, request.stream_id, payload),
+            )
+            .await
+            .unwrap();
+        }
+        assert_eq!(
+            read_frame(&mut peer, &mut buf).await.unwrap().opcode,
+            Opcode::Bye.as_u16()
+        );
+    };
+    let call = async {
+        let client = BrainClient::handshake_over(
+            BrainStream::Mock {
+                stream,
+                peer: std::net::Ipv4Addr::LOCALHOST.into(),
+                tls: false,
+            },
+            ClientConfig::new(Auth::Token(b"test".to_vec())),
+        )
+        .await
+        .unwrap();
+        let request = crate::EncodeBuilder::new("example").build();
+        let options = crate::CallOptions {
+            idempotency_key: Some(KEY),
+            ..Default::default()
+        };
+        let result = client.encode(&request, &options).await.unwrap();
+        assert_eq!(result.server_request_id, SUCCESS_ID);
+        assert_eq!(result.receipt.server_request_id, SUCCESS_ID);
+        assert_eq!(result.receipt.op, Opcode::EncodeReq.as_u16());
+        assert_eq!(result.receipt.outcome, ReceiptOutcome::Ok);
+        assert_eq!(result.receipt.total_us, 7);
+        assert_eq!(result.receipt.stages_us.get(&8), Some(&3));
+        assert_eq!(result.receipt.memories_read, None);
+        assert_eq!(result.trace_id, Some([0x11; 16]));
+
+        let error = client.encode(&request, &options).await.unwrap_err();
+        assert!(error.is_act_as_denied());
+        assert_eq!(error.server_request_id(), Some(ERROR_ID));
+        let receipt = error.receipt().unwrap();
+        assert_eq!(receipt.server_request_id, ERROR_ID);
+        assert_eq!(receipt.outcome, ReceiptOutcome::Refused { code: 51 });
+        assert_eq!(receipt.total_us, 7);
+        client.close().await.unwrap();
+    };
+    tokio::join!(serve, call);
 }
