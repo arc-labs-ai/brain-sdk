@@ -1,11 +1,8 @@
-"""Live REASON refusals on exact spaces."""
+"""Live REASON round trips on exact spaces."""
 
 from __future__ import annotations
 
-import pytest
-
 from brain_db_sdk import EncodeBuilder
-from brain_db_sdk.errors import ServerError
 from brain_db_sdk.wire.types import ObservationInput, ReasonRequest
 
 MAX_INFERENCES = 32
@@ -24,25 +21,25 @@ def _request(observation: ObservationInput) -> ReasonRequest:
     )
 
 
-def test_reason_from_a_text_observation_is_refused(it):
+def test_reason_from_a_text_observation_round_trips(it):
     client, _space = it.connect_fresh()
     try:
-        with pytest.raises(ServerError, match="REASON") as excinfo:
-            client.reason(_request(ObservationInput.by_text("the lights are off")))
-        assert excinfo.value.code == 0x004E
+        inferences = client.reason(_request(ObservationInput.by_text("the lights are off"))).value
+        assert len(inferences) <= MAX_INFERENCES
+        assert [step.step_index for step in inferences] == list(range(len(inferences)))
     finally:
         client.close()
 
 
-def test_reason_from_a_memory_observation_is_refused(it):
+def test_reason_from_a_memory_observation_round_trips(it):
     client, _space = it.connect_fresh()
     try:
         memory_id = client.encode(
             EncodeBuilder("The server room lost power at 3am.").build()
         ).value.memory_id
 
-        with pytest.raises(ServerError, match="REASON") as excinfo:
-            client.reason(_request(ObservationInput.by_memory_id(memory_id)))
-        assert excinfo.value.code == 0x004E
+        inferences = client.reason(_request(ObservationInput.by_memory_id(memory_id))).value
+        assert len(inferences) <= MAX_INFERENCES
+        assert [step.step_index for step in inferences] == list(range(len(inferences)))
     finally:
         client.close()

@@ -617,38 +617,36 @@ async fn a_duplicate_entity_name_returns_the_existing_entity() {
 // ── reasoning ───────────────────────────────────────────────────────────────
 
 #[tokio::test]
-async fn plan_and_reason_are_refused() {
+async fn plan_and_reason_return_search_results() {
     let _serial = serial().await;
     let Some(client) = client() else { return };
     let text = "The editor prefers concise headings.";
-    let plan_error = client
+    let plan = client
         .plan(&PlanInput {
             start: Endpoint::text(text),
             goal: Endpoint::text("editor preference"),
             ..Default::default()
         })
         .await
-        .expect_err("PLAN must be refused on an exact space");
-    assert_eq!(plan_error.status, 400);
-    assert_eq!(
-        plan_error.engine_code.as_deref(),
-        Some("exact_space_unsupported")
-    );
-    assert!(plan_error.message.contains("PLAN"));
+        .expect("plan");
+    assert!(matches!(
+        plan.status.as_deref(),
+        Some("goal_reached" | "no_path_found")
+    ));
+    for (index, step) in plan.steps.iter().enumerate() {
+        assert_eq!(step.step_index as usize, index);
+    }
 
-    let reason_error = client
+    let reason = client
         .reason(&ReasonInput {
             observation: Endpoint::text(text),
+            max_inferences: Some(3),
             ..Default::default()
         })
         .await
-        .expect_err("REASON must be refused on an exact space");
-    assert_eq!(reason_error.status, 400);
-    assert_eq!(
-        reason_error.engine_code.as_deref(),
-        Some("exact_space_unsupported")
-    );
-    assert!(reason_error.message.contains("REASON"));
+        .expect("reason");
+    assert_eq!(reason.status.as_deref(), Some("complete"));
+    assert!(reason.inferences.len() <= 3);
 }
 
 // ── schema ──────────────────────────────────────────────────────────────────

@@ -395,25 +395,22 @@ def test_a_duplicate_entity_name_returns_the_existing_entity(
 # ── reasoning ───────────────────────────────────────────────────────────────
 
 
-def test_plan_is_refused(client: BrainHttpClient) -> None:
-    with pytest.raises(BrainHttpError) as excinfo:
-        client.plan(
-            start={"text": "The editor prefers concise headings."},
-            goal={"text": "editor preference"},
-        )
-
-    assert excinfo.value.status == 400
-    assert excinfo.value.engine_code == "exact_space_unsupported"
-    assert "PLAN" in excinfo.value.message
+def test_plan_returns_search_results(client: BrainHttpClient) -> None:
+    plan = client.plan(
+        start={"text": "The editor prefers concise headings."},
+        goal={"text": "editor preference"},
+    )
+    assert plan.status in {"goal_reached", "no_path_found"}
+    assert [step.step_index for step in plan.steps] == list(range(len(plan.steps)))
 
 
-def test_reason_is_refused(client: BrainHttpClient) -> None:
-    with pytest.raises(BrainHttpError) as excinfo:
-        client.reason(observation={"text": "The editor prefers concise headings."})
-
-    assert excinfo.value.status == 400
-    assert excinfo.value.engine_code == "exact_space_unsupported"
-    assert "REASON" in excinfo.value.message
+def test_reason_returns_search_results(client: BrainHttpClient) -> None:
+    reason = client.reason(
+        observation={"text": "The editor prefers concise headings."},
+        max_inferences=3,
+    )
+    assert reason.status == "complete"
+    assert len(reason.inferences) <= 3
 
 
 # ── schema ──────────────────────────────────────────────────────────────────

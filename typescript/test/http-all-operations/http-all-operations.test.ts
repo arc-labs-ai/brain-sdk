@@ -324,17 +324,16 @@ describe.skipIf(!configured)("every HTTP operation, live", () => {
 
   // ── reasoning ────────────────────────────────────────────────────────────
 
-  it.each(["PLAN", "REASON"])("refuses %s on an exact space", async (command) => {
+  it("returns plan steps and bounded inferences", async () => {
     const c = client();
     const text = "The editor prefers concise headings.";
-    const error = await errorFrom(() =>
-      command === "PLAN"
-        ? c.plan({ start: { text }, goal: { text: "editor preference" } })
-        : c.reason({ observation: { text } }),
-    );
-    expect(error?.status).toBe(400);
-    expect(error?.engineCode).toBe("exact_space_unsupported");
-    expect(error?.message).toContain(command);
+    const plan = await c.plan({ start: { text }, goal: { text: "editor preference" } });
+    expect(["goal_reached", "no_path_found"]).toContain(plan.status);
+    expect(plan.steps.map((step) => step.stepIndex)).toEqual(plan.steps.map((_, index) => index));
+
+    const reason = await c.reason({ observation: { text }, maxInferences: 3 });
+    expect(reason.status).toBe("complete");
+    expect(reason.inferences.length).toBeLessThanOrEqual(3);
   });
 
   // ── schema ───────────────────────────────────────────────────────────────
