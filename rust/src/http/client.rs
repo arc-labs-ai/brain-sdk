@@ -525,8 +525,7 @@ impl BrainHttpClient {
     }
 
     /// Override the retry policy for overload and idempotent requests; see
-    /// [`HttpRetryPolicy`] for which 13 are single-shot and stay single-shot
-    /// whatever the policy says. Pass [`HttpRetryPolicy::none`] to disable.
+    /// [`HttpRetryPolicy`] for the retryable failures. Pass [`HttpRetryPolicy::none`] to disable.
     #[must_use]
     pub fn with_retry_policy(mut self, policy: HttpRetryPolicy) -> Self {
         self.retry = policy;
@@ -748,7 +747,7 @@ impl BrainHttpClient {
 
     // --- writes --------------------------------------------------------------
     //
-    // Writes that mint or move a row retry explicit overload refusals only.
+    // Writes that mint or move a row retry overload and rate-limit refusals.
     // ENCODE also retries ambiguous failures using its idempotency key.
     //
     // `validate_schema` is a write-shaped route that changes nothing — the edge
@@ -797,7 +796,7 @@ impl BrainHttpClient {
     // Entity writes. `create_entity` and `resolve_entity` both mint entities;
     // the difference is that `resolve_entity` first tries to match the name
     // against what is already there, and creates only when `allow_create` says
-    // it may. Both are single-shot. `traverse_relations` takes a body only
+    // it may. `traverse_relations` takes a body only
     // because the walk it describes does not fit in a query string; it changes
     // nothing and is retried like any other read.
 
@@ -1557,15 +1556,15 @@ impl BrainHttpClient {
             {
                 Ok(value) => return Ok(value),
                 Err((err, retry_after)) => {
-                    let overloaded =
-                        err.status == 503 && err.engine_code.as_deref() == Some("overloaded");
+                    let refused_before_execution = err.status == 429
+                        || (err.status == 503 && err.engine_code.as_deref() == Some("overloaded"));
                     if (write && key.as_deref().map_or(true, str::is_empty))
-                        || !(idempotent || overloaded)
+                        || !(idempotent || refused_before_execution)
                         || !self.retry.should_retry(attempt, &err, retry_after)
                     {
                         return Err(*err);
                     }
-                    let delay = if overloaded {
+                    let delay = if refused_before_execution {
                         self.retry.overload_delay(attempt, retry_after, remaining)
                     } else {
                         Some(self.retry.sleep_delay(attempt, retry_after))
@@ -1756,7 +1755,13 @@ mod overload_tests {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpListener;
 
-    async fn exercise_overload(keyed: bool, refusals: usize, budget_ms: u64, expected: usize) {
+    async fn exercise_overload(
+        keyed: bool,
+        refusals: usize,
+        budget_ms: u64,
+        expected: usize,
+        rate_limited: bool,
+    ) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let mut client =
@@ -1794,17 +1799,21 @@ mod overload_tests {
 
                 let (status, hint, body) = if attempt <= refusals {
                     last_refusal = Some(tokio::time::Instant::now());
-                    (
-                        "503 Service Unavailable",
-                        "retry-after: 1\r\n",
-                        r#"{"engine_code":"overloaded","detail":"busy"}"#,
-                    )
+                    if rate_limited {
+                        (
+                            "429 Too Many Requests",
+                            "retry-after: 1\r\n",
+                            r#"{"code":"rate_limited","detail":"busy"}"#,
+                        )
+                    } else {
+                        (
+                            "503 Service Unavailable",
+                            "retry-after: 1\r\n",
+                            r#"{"engine_code":"overloaded","detail":"busy"}"#,
+                        )
+                    }
                 } else {
-                    (
-                        "200 OK",
-                        "",
-                        r#"{"memory_id":"42","was_deduplicated":false,"salience":0.5,"kind":0,"created_at_unix_nanos":7,"auto_edges_added":0}"#,
-                    )
+                    ("200 OK", "", r#"{"entity_id":"42"}"#)
                 };
                 let response = format!(
                     "HTTP/1.1 {status}\r\n{hint}connection: close\r\ncontent-length: {}\r\n\r\n{body}",
@@ -1825,18 +1834,23 @@ mod overload_tests {
         };
         let call = async {
             let result = client
-                .encode(&EncodeInput {
-                    text: "fact".into(),
-                    session: None,
-                    occurred_at_unix_nanos: None,
+                .create_entity(&CreateEntityInput {
+                    entity_type_id: 1,
+                    canonical_name: "fact".into(),
+                    aliases: Vec::new(),
                 })
                 .await;
             if expected > refusals {
-                assert_eq!(result.unwrap().memory_id, "42");
+                assert_eq!(result.unwrap().entity_id, "42");
             } else {
                 let err = result.unwrap_err();
-                assert_eq!(err.status, 503);
-                assert_eq!(err.engine_code.as_deref(), Some("overloaded"));
+                if rate_limited {
+                    assert_eq!(err.status, 429);
+                    assert_eq!(err.code, "rate_limited");
+                } else {
+                    assert_eq!(err.status, 503);
+                    assert_eq!(err.engine_code.as_deref(), Some("overloaded"));
+                }
             }
         };
         tokio::time::timeout(Duration::from_secs(6), async { tokio::join!(serve, call) })
@@ -1846,21 +1860,25 @@ mod overload_tests {
 
     #[tokio::test]
     async fn http_overload_reuses_the_write_key_and_honors_the_hint() {
-        exercise_overload(true, 1, 3000, 2).await;
+        exercise_overload(true, 1, 3000, 2, false).await;
+        exercise_overload(true, 1, 3000, 2, true).await;
     }
 
     #[tokio::test]
     async fn http_overload_returns_the_error_at_the_attempt_limit() {
-        exercise_overload(true, 4, 5000, 3).await;
+        exercise_overload(true, 4, 5000, 3, false).await;
+        exercise_overload(true, 4, 5000, 3, true).await;
     }
 
     #[tokio::test]
     async fn http_overload_returns_the_error_at_the_wait_limit() {
-        exercise_overload(true, 4, 1500, 2).await;
+        exercise_overload(true, 4, 1500, 2, false).await;
+        exercise_overload(true, 4, 1500, 2, true).await;
     }
 
     #[tokio::test]
     async fn http_overload_does_not_replay_a_keyless_write() {
-        exercise_overload(false, 1, 3000, 1).await;
+        exercise_overload(false, 1, 3000, 1, false).await;
+        exercise_overload(false, 1, 3000, 1, true).await;
     }
 }

@@ -868,7 +868,7 @@ describe("cloud gateway wire shapes", () => {
     expect(err.fieldErrors).toEqual([]);
   });
 
-  it("does not retry a 429 without Retry-After", async () => {
+  it("does not retry a quota verdict without Retry-After", async () => {
     replies.push([429, { type: "https://brain.test/problems/quota.exceeded", detail: "quota" }]);
     const err = (await client.recall({ query: "x" }).catch((e) => e)) as BrainHttpError;
     expect(err.status).toBe(429);
@@ -919,18 +919,15 @@ describe("cloud gateway wire shapes", () => {
     expect(keys[2]).not.toBe(keys[0]);
   });
 
-  it("retries a 429 on an idempotent call", async () => {
-    replies.push([
-      429,
-      { code: "rate_limited", title: "Too many requests" },
-      { "retry-after": "0" },
-    ]);
-    // The body is incidental here — this test is about the retry — but it
-    // still has to be a body a server actually sends.
-    replies.push([200, WHOAMI]);
-    await client.whoami();
-    expect(seen).toHaveLength(2);
-  });
+  it.each([{ "retry-after": "0" }, undefined])(
+    "retries rate_limited on a read (%j)",
+    async (headers) => {
+      replies.push([429, { code: "rate_limited", title: "Too many requests" }, headers ?? {}]);
+      replies.push([200, WHOAMI]);
+      await client.whoami();
+      expect(seen).toHaveLength(2);
+    },
+  );
 });
 
 // --- encode_vector dedup ---------------------------------------------------

@@ -42,14 +42,7 @@ const ABSENT_UUID: &str = "00000000-0000-0000-0000-000000000000";
 
 /// A client tuned for a LIVE suite, not for a hot path.
 ///
-/// The plan's ceiling is 60 requests/minute on Free (`arc_entitlements`), and
-/// an all-operations pass makes more than that — so being throttled part-way
-/// through is the normal case, not an error. The server answers 429 with
-/// `Retry-After`; the default policy clamps that hint to `max_delay` (2s),
-/// far short of a 60s fixed window, so the retries burn out and the suite
-/// fails on a condition that would have cleared by itself. Raising the cap
-/// past the window lets the hint through, which turns throttling into a pause
-/// — and exercises the 429 retry path against a real server while it is at it.
+/// The live client can wait through one complete gateway rate-limit window.
 fn client() -> Option<BrainHttpClient> {
     let base_url = env::var("BRAIN_SDK_IT_HTTP").ok();
     let api_key = env::var("BRAIN_SDK_IT_HTTP_KEY")
@@ -57,11 +50,10 @@ fn client() -> Option<BrainHttpClient> {
         .ok();
     match (base_url, api_key) {
         (Some(base_url), Some(api_key)) => Some(
-            BrainHttpClient::new(api_key, base_url).with_retry_policy(HttpRetryPolicy::new(
-                4,
-                Duration::from_millis(500),
-                Duration::from_secs(70),
-            )),
+            BrainHttpClient::new(api_key, base_url).with_retry_policy(HttpRetryPolicy {
+                max_total_wait: Duration::from_secs(70),
+                ..HttpRetryPolicy::new(4, Duration::from_millis(500), Duration::from_secs(70))
+            }),
         ),
         _ if env::var("BRAIN_SDK_IT_REQUIRED").as_deref() == Ok("1") => {
             panic!("live edge tests require BRAIN_SDK_IT_HTTP and BRAIN_SDK_IT_HTTP_KEY");

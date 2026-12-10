@@ -1,18 +1,4 @@
-"""Feature: QUERY introspection — explain (plan) and trace (execution).
-
-Carries the regression test for the bug this suite's absence allowed. The
-server's ``RetrieverWire`` encodes as the **variant-name string**, not its
-discriminant, and Python was sending integers — so every QUERY_EXPLAIN and
-QUERY_TRACE from this SDK was rejected. Nothing caught it because QUERY has no
-conformance vector, Python had no query integration suite at all, and the one
-Rust test that existed used ``Auto`` — a bare string in either encoding, so it
-exercised nothing.
-
-Every case here therefore uses ``Explicit``. A real server is the only oracle
-that will reject a wrong encoding outright.
-
-Integration only; gated on ``BRAIN_SDK_IT_DATA`` via the ``it`` fixture.
-"""
+"""Live QUERY introspection on an exact space."""
 
 from __future__ import annotations
 
@@ -47,14 +33,14 @@ def _query(text: str, *, retrievers: RetrieverSelection) -> QueryRequest:
     )
 
 
-def test_explain_returns_a_plan_with_explicit_retrievers(it):
+def test_explain_returns_a_plan_with_auto_retrievers(it):
     client, _space = it.connect_fresh()
     try:
         resp = client.query_explain(
             QueryExplainRequest(
                 _query(
                     "coffee",
-                    retrievers=RetrieverSelection.explicit([Retriever.SEMANTIC, Retriever.GRAPH]),
+                    retrievers=RetrieverSelection.auto(),
                 )
             )
         ).value
@@ -83,20 +69,16 @@ def test_query_trace_with_explicit_retrievers_is_refused(it):
         client.close()
 
 
-def test_every_retriever_name_is_accepted_by_the_server(it):
-    """Each variant individually — a wrong name fails only for that one.
-
-    A single combined request would let one bad name hide behind a good one in
-    whatever order the server validates.
-    """
+@pytest.mark.parametrize("retriever", [Retriever.SEMANTIC, Retriever.LEXICAL, Retriever.GRAPH])
+def test_explain_refuses_explicit_retrievers(it, retriever):
     client, _space = it.connect_fresh()
     try:
-        for name in (Retriever.SEMANTIC, Retriever.LEXICAL, Retriever.GRAPH):
-            resp = client.query_explain(
+        with pytest.raises(ServerError, match="QUERY_EXPLAIN requires Auto retriever selection") as excinfo:
+            client.query_explain(
                 QueryExplainRequest(
-                    _query("anything", retrievers=RetrieverSelection.explicit([name]))
+                    _query("anything", retrievers=RetrieverSelection.explicit([retriever]))
                 )
-            ).value
-            assert resp.plan_text, f"server rejected retriever {name!r}"
+            )
+        assert excinfo.value.code == 0x0040
     finally:
         client.close()

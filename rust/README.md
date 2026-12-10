@@ -174,7 +174,7 @@ Every verb takes `&self`, so **one connection serves many requests at once**. [`
 
 ## Retry
 
-Native requests automatically retry engine overload (0x0091), and HTTP requests retry 503 with engine code `overloaded`. Each write attempt sends the same idempotency key. The client waits for the server hint or exponential backoff with up to 20% additional jitter, defaults to five total attempts and ten seconds of cumulative backoff, and returns the overload error if the next retry cannot fit. Configure these limits through `ClientConfig::retry` or `with_retry_policy` for HTTP. Use `with_retry` to opt into retries for other native transient failures.
+Native requests automatically retry engine overload (0x0091), and HTTP requests retry 503 with engine code `overloaded` and 429 with `Retry-After` or code `rate_limited`. Each write attempt sends the same idempotency key. The client waits for the server hint or exponential backoff with up to 20% additional jitter, defaults to five total attempts and ten seconds of cumulative backoff, and returns the last refusal if the next retry cannot fit. Configure these limits through `ClientConfig::retry` or `with_retry_policy` for HTTP. Use `with_retry` to opt into retries for other native transient failures.
 
 ```rust
 use brain_db_sdk::{with_retry, RetryPolicy};

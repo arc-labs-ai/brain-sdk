@@ -1724,9 +1724,7 @@ class BrainHttpClient:
         carries_key: bool = False,
         level: _RouteLevel = _RouteLevel.SPACE,
     ) -> dict[str, Any]:
-        """Send the request, retrying idempotent verbs per the policy on
-        ``503``, a hinted ``429`` and transport/timeout failures with a
-        jittered sleep. Other verbs retry overload refusals only."""
+        """Retry overload and rate-limit refusals, and transient failures on idempotent verbs."""
         key = self._idempotency_key
         write = _http_write(method, path, body)
         if key is None and write:
@@ -1747,14 +1745,16 @@ class BrainHttpClient:
                     trace_headers=trace_headers,
                 )
             except BrainHttpError as err:
-                overloaded = err.status == 503 and err.engine_code == "overloaded"
+                refused_before_execution = err.status == 429 or (
+                    err.status == 503 and err.engine_code == "overloaded"
+                )
                 if (
                     (write and not key)
-                    or not (idempotent or overloaded)
+                    or not (idempotent or refused_before_execution)
                     or not self._retry.should_retry(attempt, err)
                 ):
                     raise
-                if overloaded:
+                if refused_before_execution:
                     floor = err.retry_after
                     if floor is None:
                         floor = self._retry.backoff(attempt, None)

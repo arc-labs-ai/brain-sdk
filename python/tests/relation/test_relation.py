@@ -9,7 +9,6 @@ Gated on ``BRAIN_SDK_IT_DATA`` via the ``it`` fixture.
 
 from __future__ import annotations
 
-import uuid
 from uuid import uuid4
 
 import pytest
@@ -130,22 +129,25 @@ def test_supersede_creates_a_new_relation_version(it):
         client.close()
 
 
-def test_tombstone_and_properties_are_refused(it):
+def test_tombstone_updates_the_relation_and_properties_are_refused(it):
     client, _space = it.connect_fresh()
     try:
         a = _entity(client, "Ada")
         b = _entity(client, "Babbage")
         evidence = _evidence(client)
         created = client.create_relation(_relation(a, b, evidence)).value
-        _refused(
-            lambda: client.tombstone_relation(
-                RelationTombstoneRequest(
-                    relation_id=created.relation_id,
-                    reason=2,
-                    reason_message="merged duplicate",
-                )
+        tombstoned = client.tombstone_relation(
+            RelationTombstoneRequest(
+                relation_id=created.relation_id,
+                reason=2,
+                reason_message="merged duplicate",
             )
-        )
+        ).value
+        got = client.get_relation(
+            RelationGetRequest(relation_id=created.relation_id, follow_supersession=False)
+        ).value.relation
+        assert got.tombstoned
+        assert got.tombstoned_at_unix_nanos == tombstoned.tombstoned_at_unix_nanos > 0
         _refused(lambda: client.create_relation(_relation(a, b, evidence, b"since=1833")))
     finally:
         client.close()

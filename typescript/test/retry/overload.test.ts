@@ -44,8 +44,8 @@ it.each(cases)("native overload handles $name", async ({ keyed, refusals, budget
   const keys: (Uint8Array | undefined)[] = [];
   const times: number[] = [];
   Object.assign(mux, {
-    requestAttempt: async (_opcode: number, payload: Uint8Array) => {
-      keys.push(decodeRequest(payload).options.idempotencyKey);
+    requestAttempt: async (_opcode: number, requestPayload: Uint8Array) => {
+      keys.push(decodeRequest(requestPayload).options.idempotencyKey);
       times.push(Date.now());
       if (keys.length <= refusals) throw error;
       return [frame];
@@ -72,42 +72,45 @@ it.each(cases)("native overload handles $name", async ({ keyed, refusals, budget
   }
 });
 
-it.each(cases)("HTTP overload handles $name", async ({ keyed, refusals, budget, attempts }) => {
-  vi.useFakeTimers();
-  vi.spyOn(Math, "random").mockReturnValue(0.5);
-  const keys: (string | null)[] = [];
-  const times: number[] = [];
-  const client = new BrainHttpClient({
-    apiKey: "brain_test",
-    baseUrl: "http://127.0.0.1:8080",
-    retry: { maxAttempts: 3, maxTotalWaitMs: budget, maxDelayMs: 10 },
-    fetch: async (_url, init) => {
-      keys.push(new Headers(init?.headers).get("idempotency-key"));
-      times.push(Date.now());
-      if (keys.length <= refusals) {
-        return Response.json(
-          { engine_code: "overloaded", detail: "busy" },
-          {
-            status: 503,
-            headers: { "retry-after": "1" },
-          },
-        );
-      }
-      return Response.json({ memory_id: "42", was_deduplicated: false });
-    },
-  });
-  if (!keyed) Object.assign(client, { options: { idempotencyKey: "" } });
-  const op = client.encode({ text: "fact" });
-  const outcome =
-    attempts > refusals
-      ? expect(op).resolves.toMatchObject({ memoryId: "42" })
-      : expect(op).rejects.toMatchObject({ status: 503, engineCode: "overloaded" });
-  await vi.runAllTimersAsync();
-  await outcome;
-  expect(keys).toHaveLength(attempts);
-  expect(Boolean(keys[0])).toBe(keyed);
-  expect(keys.every((key) => key === keys[0])).toBe(true);
-  for (let index = 1; index < times.length; index++) {
-    expect(times[index]! - times[index - 1]!).toBe(1100);
-  }
-});
+it.each([503, 429].flatMap((status) => cases.map((testCase) => ({ ...testCase, status }))))(
+  "HTTP $status handles $name",
+  async ({ keyed, refusals, budget, attempts, status }) => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    const keys: (string | null)[] = [];
+    const times: number[] = [];
+    const client = new BrainHttpClient({
+      apiKey: "brain_test",
+      baseUrl: "http://127.0.0.1:8080",
+      retry: { maxAttempts: 3, maxTotalWaitMs: budget, maxDelayMs: 10 },
+      fetch: async (_url, init) => {
+        keys.push(new Headers(init?.headers).get("idempotency-key"));
+        times.push(Date.now());
+        if (keys.length <= refusals) {
+          return Response.json(
+            status === 429 ? { code: "rate_limited" } : { engine_code: "overloaded" },
+            {
+              status,
+              headers: { "retry-after": "1" },
+            },
+          );
+        }
+        return Response.json({ entity_id: "42" });
+      },
+    });
+    if (!keyed) Object.assign(client, { options: { idempotencyKey: "" } });
+    const op = client.createEntity({ entityTypeId: 1, canonicalName: "fact" });
+    const outcome =
+      attempts > refusals
+        ? expect(op).resolves.toMatchObject({ entityId: "42" })
+        : expect(op).rejects.toMatchObject({ status });
+    await vi.runAllTimersAsync();
+    await outcome;
+    expect(keys).toHaveLength(attempts);
+    expect(Boolean(keys[0])).toBe(keyed);
+    expect(keys.every((key) => key === keys[0])).toBe(true);
+    for (let index = 1; index < times.length; index++) {
+      expect(times[index]! - times[index - 1]!).toBe(1100);
+    }
+  },
+);

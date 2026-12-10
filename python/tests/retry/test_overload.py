@@ -23,7 +23,7 @@ CASES = [
 
 
 @pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
-@pytest.mark.parametrize("keyed,refusals,budget,attempts", CASES)
+@pytest.mark.parametrize(("keyed", "refusals", "budget", "attempts"), CASES)
 async def test_native_overload(monkeypatch, asynchronous, keyed, refusals, budget, attempts):
     mux = object.__new__(AsyncMuxConnection if asynchronous else MuxConnection)
     mux._retry = RetryPolicy(max_attempts=3, max_delay=0.01, max_total_wait=budget)
@@ -73,15 +73,20 @@ async def test_native_overload(monkeypatch, asynchronous, keyed, refusals, budge
     assert all(1.0 <= delay <= 1.2 for delay in sleeps)
 
 
-@pytest.mark.parametrize("keyed,refusals,budget,attempts", CASES)
-def test_http_overload(monkeypatch, keyed, refusals, budget, attempts):
+@pytest.mark.parametrize("status", [503, 429])
+@pytest.mark.parametrize(("keyed", "refusals", "budget", "attempts"), CASES)
+def test_http_overload(monkeypatch, keyed, refusals, budget, attempts, status):
     client = BrainHttpClient(
         "brain_test", "http://127.0.0.1:8080",
         retry=HttpRetryPolicy(max_attempts=3, max_delay=0.01, max_total_wait=budget),
     )
     if not keyed:
         client._idempotency_key = ""
-    error = BrainHttpError(503, "engine.unavailable", "busy", engine_code="overloaded")
+    error = (
+        BrainHttpError(429, "rate_limited", "busy")
+        if status == 429
+        else BrainHttpError(503, "engine.unavailable", "busy", engine_code="overloaded")
+    )
     error.retry_after = 1.0
     calls = []
     sleeps = []
@@ -90,18 +95,15 @@ def test_http_overload(monkeypatch, keyed, refusals, budget, attempts):
         calls.append(idempotency_key)
         if len(calls) <= refusals:
             raise error
-        return {
-            "memory_id": "42", "was_deduplicated": False, "salience": 0.5, "kind": 0,
-            "created_at_unix_nanos": 7, "auto_edges_added": 0,
-        }
+        return {"entity_id": "42"}
 
     monkeypatch.setattr(client, "_request_once", attempt)
     monkeypatch.setattr("brain_db_sdk.http.client.time.sleep", sleeps.append)
     if attempts > refusals:
-        assert client.encode("fact").memory_id == "42"
+        assert client.create_entity(1, "fact").entity_id == "42"
     else:
         with pytest.raises(BrainHttpError) as caught:
-            client.encode("fact")
+            client.create_entity(1, "fact")
         assert caught.value is error
     assert len(calls) == attempts
     assert bool(calls[0]) is keyed

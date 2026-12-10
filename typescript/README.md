@@ -283,7 +283,7 @@ One connection, many requests. `MuxConnection` owns the socket and runs a single
 
 `Pool` opens a fixed set of connections and hands them out round-robin; `Pool.getHealthy()` replaces a member whose socket has died before handing it out, and concurrent callers landing on the same dead slot share one reconnect. A verb call on an already-dropped connection is not transparently retried — open a fresh one.
 
-Native requests retry engine overload (0x0091), and HTTP requests retry 503 with engine code `overloaded`. Each write attempt sends the same idempotency key. The client uses the server hint or exponential backoff with up to 20% additional jitter and returns the overload error when the retry budget runs out. The `retry` client option controls `maxAttempts` and `maxTotalWaitMs`, which default to five total attempts and 10,000ms of cumulative backoff. Use `withRetry` for other native transient failures.
+Native requests retry engine overload (0x0091), and HTTP requests retry 503 with engine code `overloaded` and 429 with `Retry-After` or code `rate_limited`. Each write attempt sends the same idempotency key. The client uses the server hint or exponential backoff with up to 20% additional jitter and returns the last refusal when the retry budget runs out. The `retry` client option controls `maxAttempts` and `maxTotalWaitMs`, which default to five total attempts and 10,000ms of cumulative backoff. Use `withRetry` for other native transient failures.
 
 ## Disposable subscriptions
 

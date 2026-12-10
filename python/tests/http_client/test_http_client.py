@@ -1180,14 +1180,14 @@ def test_whoami_and_session_results_carry_both_space_ids(edge) -> None:
         assert (result.space_id, result.brain_space_id) == ("s", "b")
 
 
-def test_a_rate_limit_is_retried_on_an_idempotent_verb(edge) -> None:
-    """A hinted 429 is retried because the server says waiting can clear it."""
+@pytest.mark.parametrize("headers", [{"retry-after": "0"}, {}], ids=["hinted", "unhinted"])
+def test_a_rate_limit_is_retried_on_an_idempotent_verb(edge, headers) -> None:
     client, rec = edge
     rec.responses = [
         (
             429,
             {"type": "https://brain.test/problems/rate_limited", "detail": "slow down"},
-            {"retry-after": "0"},
+            headers,
         ),
         (200, _minimal_body_for("/v1/whoami"), {}),
     ]
@@ -1195,7 +1195,7 @@ def test_a_rate_limit_is_retried_on_an_idempotent_verb(edge) -> None:
     assert len(rec.requests) == 2, "the 429 should have been retried once"
 
 
-def test_a_rate_limit_without_a_hint_is_not_retried(edge) -> None:
+def test_a_quota_verdict_without_a_hint_is_not_retried(edge) -> None:
     client, rec = edge
     rec.responses = [
         (429, {"type": "https://brain.test/problems/quota.exceeded", "detail": "quota"}, {}),
@@ -1206,14 +1206,7 @@ def test_a_rate_limit_without_a_hint_is_not_retried(edge) -> None:
     assert excinfo.value.status == 429
 
 
-def test_a_rate_limit_is_not_retried_on_a_state_creating_verb(edge) -> None:
-    """`create_entity` runs exactly once whatever the status.
-
-    The retry decision belongs to the policy, but only verbs that are safe to
-    repeat are offered to it. `encode` IS offered — it carries a stable
-    server-side request id, so a repeat cannot double-write — while minting an
-    entity has no such key and a blind repeat is a second entity.
-    """
+def test_a_rate_limit_is_retried_on_a_keyed_state_creating_verb(edge) -> None:
     client, rec = edge
     rec.responses = [
         (
@@ -1222,10 +1215,9 @@ def test_a_rate_limit_is_not_retried_on_a_state_creating_verb(edge) -> None:
             {"retry-after": "0"},
         ),
     ]
-    with pytest.raises(BrainHttpError) as excinfo:
-        client.create_entity(entity_type_id=1, canonical_name="x")
-    assert excinfo.value.status == 429
-    assert len(rec.requests) == 1
+    rec.responses.append((200, {"entity_id": "42"}, {}))
+    assert client.create_entity(entity_type_id=1, canonical_name="x").entity_id == "42"
+    assert len(rec.requests) == 2
 
 
 def test_a_rate_limited_encode_is_retried_because_it_is_idempotent(edge) -> None:

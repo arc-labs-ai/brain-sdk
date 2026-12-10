@@ -1,7 +1,7 @@
 //! Retry policy for the HTTP tier.
 //!
 //! HTTP 503 with engine code `overloaded` can be replayed with a stable
-//! write key. The following verbs retry only explicit overload refusals:
+//! write key. The following verbs retry only overload and rate-limit refusals:
 //!
 //! `link`, `create_entity`, `resolve_entity`, `create_statement`,
 //! `create_relation`, `supersede_statement`, `supersede_relation`,
@@ -25,15 +25,11 @@
 //! converges on the first memory unless the caller cleared `deduplicate` to
 //! ask for two.
 //!
-//! Retryable failures are transport/timeout errors (`status == 0`), HTTP `503`,
-//! and HTTP `429` responses carrying `Retry-After` as integer seconds. A `429`
-//! whose hint is absent or unparseable is a terminal verdict, as are all other
-//! statuses. The backoff grows exponentially from `base_delay` (100ms, 200ms,
-//! …), capped at `max_delay`; a server hint overrides the computed schedule;
-//! the actual sleep is full-jittered within `[hint, delay]` so a herd of
-//! clients does not retry in lockstep. `max_attempts` bounds total attempts,
-//! `backoff` caps the hint at `max_delay`, and a 429 without a cool-off hint
-//! never spends retry budget.
+//! Idempotent calls also retry transport/timeout errors and other HTTP 503s.
+//! HTTP 429 is retryable with a valid integer-seconds `Retry-After` or the
+//! `rate_limited` code. These 429s and engine overloads use the server hint
+//! as the minimum wait, or exponential backoff when no hint is available.
+//! Retries stop when the next wait or attempt would exceed the budget.
 
 use std::time::Duration;
 
@@ -121,8 +117,6 @@ impl HttpRetryPolicy {
     /// Whether a failure has a server-approved path to recovery.
     #[must_use]
     pub(crate) fn is_retryable(status: u16, retry_after: Option<Duration>) -> bool {
-        // max_attempts bounds total attempts, backoff caps Retry-After at
-        // max_delay, and a 429 without a cool-off hint never spends budget.
         status == 0 || status == 503 || (status == 429 && retry_after.is_some())
     }
 
@@ -134,7 +128,9 @@ impl HttpRetryPolicy {
         err: &BrainHttpError,
         retry_after: Option<Duration>,
     ) -> bool {
-        attempt < self.max_attempts && Self::is_retryable(err.status, retry_after)
+        attempt < self.max_attempts
+            && (Self::is_retryable(err.status, retry_after)
+                || (err.status == 429 && err.code == "rate_limited"))
     }
 
     /// Wait for the overload hint or the exponential schedule, within budget.
@@ -308,5 +304,14 @@ mod tests {
             "exhausted at max_attempts"
         );
         assert!(!p.should_retry(1, &client_err, None), "4xx never retries");
+    }
+    #[test]
+    fn rate_limit_without_a_hint_uses_the_retry_policy() {
+        let p = HttpRetryPolicy::default();
+        let rate_limit = BrainHttpError::from_body(429, r#"{"code":"rate_limited"}"#);
+        let quota = BrainHttpError::from_body(429, r#"{"code":"quota.exceeded"}"#);
+        assert!(p.should_retry(1, &rate_limit, None));
+        assert!(!p.should_retry(p.max_attempts, &rate_limit, None));
+        assert!(!p.should_retry(1, &quota, None));
     }
 }

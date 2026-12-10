@@ -15,17 +15,16 @@ fn client() -> Option<BrainHttpClient> {
         .or_else(|_| env::var("BRAIN_SDK_IT_API_KEY"))
         .ok();
     match (base_url, api_key) {
-        // Live suites run against a rate-limited plan, so the client is
-        // patient: the Free ceiling is 60 requests/minute and the server
-        // answers 429 with `Retry-After`, which the default policy clamps to
-        // 2s — far short of a 60s window. Raising the cap past the window
-        // turns throttling into a pause instead of a failure.
+        // The live client can wait through one complete gateway rate-limit window.
         (Some(base_url), Some(api_key)) => Some(
-            BrainHttpClient::new(api_key, base_url).with_retry_policy(HttpRetryPolicy::new(
-                4,
-                std::time::Duration::from_millis(500),
-                std::time::Duration::from_secs(70),
-            )),
+            BrainHttpClient::new(api_key, base_url).with_retry_policy(HttpRetryPolicy {
+                max_total_wait: std::time::Duration::from_secs(70),
+                ..HttpRetryPolicy::new(
+                    4,
+                    std::time::Duration::from_millis(500),
+                    std::time::Duration::from_secs(70),
+                )
+            }),
         ),
         _ if env::var("BRAIN_SDK_IT_REQUIRED").as_deref() == Ok("1") => {
             panic!("live edge tests require BRAIN_SDK_IT_HTTP and BRAIN_SDK_IT_HTTP_KEY");

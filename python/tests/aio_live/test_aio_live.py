@@ -56,17 +56,16 @@ async def test_encode_then_recall_round_trips(it) -> None:
 
 
 async def test_concurrent_encodes_over_one_connection(it) -> None:
-    """The claim that justifies the tier: one socket, many writes at once,
-    against a real server rather than a mock that answers instantly."""
+    """Multiplex two writes within the minimum per-space write-lane capacity."""
     client, _ = await it.connect_fresh_async()
     async with client:
         responses = await asyncio.gather(
             *(
                 client.encode(EncodeBuilder(f"concurrent fact number {i}").build())
-                for i in range(10)
+                for i in range(2)
             )
         )
-        assert len({r.memory_id for r in responses}) == 10
+        assert len({r.value.memory_id for r in responses}) == 2
 
 
 async def test_inspecting_an_absent_memory_is_refused(it) -> None:

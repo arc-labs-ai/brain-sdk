@@ -225,7 +225,7 @@ Two things that will bite otherwise:
 - **Don't mix tiers.** The sync client blocks the event loop from inside a coroutine; wrapping the async one in `asyncio.run` from sync code opens and tears down a loop per call, and raises outright if a loop is already running (FastAPI, Jupyter).
 - **A connection belongs to the loop it was opened on.** That binding is checked on every call rather than left to chance, because a connection driven from a second loop does not raise — it waits forever on a future nothing will complete.
 
-Native sync and asyncio requests retry engine overload (0x0091), and HTTP requests retry 503 with engine code `overloaded`. Each write attempt sends the same idempotency key. The client uses the server hint or exponential backoff with up to 20% additional jitter. The defaults are five total attempts and ten seconds of cumulative backoff, configurable via `ClientConfig.retry` or the HTTP client's `retry` option. Exhaustion returns the overload error.
+Native sync and asyncio requests retry engine overload (0x0091), and HTTP requests retry 503 with engine code `overloaded` and 429 with `Retry-After` or code `rate_limited`. Each write attempt sends the same idempotency key. The client uses the server hint or exponential backoff with up to 20% additional jitter. The defaults are five total attempts and ten seconds of cumulative backoff, configurable via `ClientConfig.retry` or the HTTP client's `retry` option. Exhaustion returns the last refusal.
 
 ### HTTP
 

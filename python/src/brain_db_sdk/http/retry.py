@@ -1,7 +1,7 @@
 """Retry policy for the HTTP tier.
 
 HTTP 503 with engine code ``overloaded`` can be replayed with a stable
-write key. The following verbs only retry explicit overload refusals:
+write key. The following verbs only retry overload and rate-limit refusals:
 ``link``, ``create_entity``,
 ``resolve_entity``, ``create_statement``, ``create_relation``,
 ``supersede_statement``, ``supersede_relation``, ``merge_entities``,
@@ -26,14 +26,11 @@ grounds: it dedupes on the same key by default, so a repeated attempt
 converges on the first memory unless the caller passed ``deduplicate=False``
 to ask for two.
 
-Retryable failures are transport/timeout errors (``status == 0``), HTTP
-``503``, and HTTP ``429`` responses carrying ``Retry-After`` as integer
-seconds. A ``429`` whose hint is absent or unparseable is a terminal verdict,
-as are all other statuses. The backoff grows exponentially from ``base_delay``
-(0.1s, 0.2s, …), capped at ``max_delay``; a server hint overrides the computed
-schedule; the actual sleep is full-jittered within ``[hint, delay]``.
-``max_attempts`` bounds total attempts, ``backoff`` caps the hint, and a 429
-without a cool-off hint never spends retry budget.
+Idempotent calls also retry transport/timeout errors and other HTTP 503s.
+HTTP 429 is retryable with a valid integer-seconds ``Retry-After`` or the
+``rate_limited`` code. These 429s and engine overloads use the server hint
+as the minimum wait, or exponential backoff when no hint is available.
+Retries stop when the next wait or attempt would exceed the budget.
 """
 
 from __future__ import annotations
@@ -76,8 +73,6 @@ class HttpRetryPolicy:
     @staticmethod
     def is_retryable(status: int, retry_after: Optional[float]) -> bool:
         """Whether waiting can clear the failure."""
-        # max_attempts bounds total attempts, backoff caps Retry-After, and a
-        # 429 without a cool-off hint never spends retry budget.
         return status in (0, 503) or (status == 429 and retry_after is not None)
 
     def should_retry(self, attempt: int, err: BrainHttpError) -> bool:
@@ -85,7 +80,10 @@ class HttpRetryPolicy:
         return (
             not isinstance(err, InsecureTransport)
             and attempt < self.max_attempts
-            and self.is_retryable(err.status, err.retry_after)
+            and (
+                self.is_retryable(err.status, err.retry_after)
+                or (err.status == 429 and err.code == "rate_limited")
+            )
         )
 
     def backoff(self, attempt: int, retry_after: Optional[float]) -> float:

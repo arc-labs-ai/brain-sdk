@@ -117,7 +117,7 @@ import type {
 } from "./types.js";
 
 /**
- * HTTP retry policy. These verbs retry only explicit overload refusals: `link`, `createEntity`, `resolveEntity`,
+ * HTTP retry policy. These verbs retry only overload and rate-limit refusals: `link`, `createEntity`, `resolveEntity`,
  * `createStatement`, `createRelation`, `supersedeStatement`,
  * `supersedeRelation`, `mergeEntities`, `unmergeEntity`, `uploadSchema`,
  * `replaceSchema`, `dropSchema`, `putLlmCredential`. `subscribe` opens a
@@ -138,13 +138,11 @@ import type {
  * the first memory unless the caller set `deduplicate` to `false` to ask for
  * two.
  *
- * Transport/timeout errors (`status === 0`), HTTP `503` and
- * `429` responses carrying `Retry-After` as integer seconds are retried; a
- * `429` whose hint is absent or unparseable is terminal, as is every other
- * status. The backoff grows exponentially from `baseDelayMs` (100ms, 200ms, …),
- * capped at `maxDelayMs`; a server hint overrides it. `maxAttempts` bounds
- * total attempts, the backoff caps the hint, and a 429 without a cool-off hint
- * never spends retry budget.
+ * Idempotent calls also retry transport/timeout errors and other HTTP 503s.
+ * HTTP 429 is retryable with a valid integer-seconds `Retry-After` or the
+ * `rate_limited` code. These 429s and engine overloads use the server hint
+ * as the minimum wait, or exponential backoff when no hint is available.
+ * Retries stop when the next wait or attempt would exceed the budget.
  */
 export interface HttpRetryPolicy {
   /** Maximum cumulative backoff per logical request (default 10,000ms). */
@@ -506,7 +504,7 @@ export class BrainHttpClient {
   }
 
   /**
-   * Mint an entity. Retries only overload refusals. Needs no `subject`: without
+   * Mint an entity. Retries only overload and rate-limit refusals. Needs no `subject`: without
    * one the entity is owned by the tenant and starts with `mentionCount` 0.
    */
   createEntity(input: CreateEntityInput): Promise<CreateEntityResult> {
@@ -514,8 +512,7 @@ export class BrainHttpClient {
   }
 
   /**
-   * Resolve a name to an entity. Not retried: with `allowCreate` it mints one,
-   * and the outcome of a replay is not the outcome of the first attempt.
+   * Resolve a name to an entity, optionally creating it on a miss.
    */
   resolveEntity(input: ResolveEntityInput): Promise<ResolveEntityResult> {
     return this.requestOverloadOnly("POST", "/v1/entities/resolve", input);
@@ -562,7 +559,7 @@ export class BrainHttpClient {
     return this.requestWithRetry("GET", "/v1/schema", undefined, query);
   }
 
-  /** Upload a schema version. Retries only overload refusals. */
+  /** Upload a schema version. Retries only overload and rate-limit refusals. */
   uploadSchema(input: SchemaUploadInput): Promise<SchemaUploadResult> {
     return this.requestOverloadOnly("POST", "/v1/schema", input);
   }
@@ -579,7 +576,7 @@ export class BrainHttpClient {
    * Replace the schema wholesale.
    *
    * Destructive: with `forceDropExisting` it drops the types the new document
-   * omits, along with their data. Retries only overload refusals.
+   * omits, along with their data. Retries only overload and rate-limit refusals.
    */
   replaceSchema(input: SchemaReplaceInput): Promise<SchemaReplaceResult> {
     return this.requestOverloadOnly("PUT", "/v1/schema", input);
@@ -587,7 +584,11 @@ export class BrainHttpClient {
 
   /** Whether to retry after `attempt` (1-based) produced `err`. */
   private shouldRetry(attempt: number, err: ErrorWithRetryAfter): boolean {
-    return attempt < this.retry.maxAttempts && isRetryable(err.status, err.retryAfterMs);
+    return (
+      attempt < this.retry.maxAttempts &&
+      (isRetryable(err.status, err.retryAfterMs) ||
+        (err.status === 429 && err.code === "rate_limited"))
+    );
   }
 
   // --- space lifecycle -----------------------------------------------------
@@ -711,7 +712,11 @@ export class BrainHttpClient {
     statementId: string,
     input: CreateStatementInput,
   ): Promise<SupersedeStatementResult> {
-    return this.requestOverloadOnly("POST", `/v1/statements/${pathId(statementId)}/supersede`, input);
+    return this.requestOverloadOnly(
+      "POST",
+      `/v1/statements/${pathId(statementId)}/supersede`,
+      input,
+    );
   }
 
   /** Retire a claim. The row stays; reads stop returning it. */
@@ -1042,7 +1047,15 @@ export class BrainHttpClient {
     body?: unknown,
     redirect?: RequestInit["redirect"],
   ): Promise<T> {
-    return this.requestOverloadOnly(method, path, body, undefined, undefined, redirect, "namespace");
+    return this.requestOverloadOnly(
+      method,
+      path,
+      body,
+      undefined,
+      undefined,
+      redirect,
+      "namespace",
+    );
   }
 
   /** Run an idempotent request, retrying `503`/transport per the policy. */
@@ -1066,14 +1079,15 @@ export class BrainHttpClient {
       } catch (e) {
         const err = e as ErrorWithRetryAfter;
         if (!(err instanceof BrainHttpError)) throw e;
-        const overloaded = err.status === 503 && err.engineCode === "overloaded";
+        const refusedBeforeExecution =
+          err.status === 429 || (err.status === 503 && err.engineCode === "overloaded");
         if (
           (write && !headers["idempotency-key"]) ||
-          !(idempotent || overloaded) ||
+          !(idempotent || refusedBeforeExecution) ||
           !this.shouldRetry(attempt, err)
         )
           throw err;
-        const delay = overloaded
+        const delay = refusedBeforeExecution
           ? overloadDelayMs(err.retryAfterMs ?? this.backoffMs(attempt, undefined), remaining)
           : this.sleepDelayMs(attempt, err.retryAfterMs);
         if (delay === null || delay > remaining) throw err;
@@ -1263,8 +1277,6 @@ export function jitteredDelayMs(delayMs: number, floorMs: number): number {
 }
 
 function isRetryable(status: number, retryAfterMs: number | undefined): boolean {
-  // maxAttempts bounds total attempts, the backoff caps Retry-After, and a
-  // 429 without a cool-off hint never spends retry budget.
   return status === 0 || status === 503 || (status === 429 && retryAfterMs !== undefined);
 }
 
