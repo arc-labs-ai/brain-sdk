@@ -596,7 +596,7 @@ fn read_side_types_round_trip() {
     round_trip(&SchemaValidateRequest {
         schema_document: "entity Person {}".to_string(),
         act_as: None,
-        scope: SchemaScope::Namespace,
+        scope: None,
     });
     round_trip(&SchemaValidateResponse {
         namespace: "people".to_string(),
@@ -950,7 +950,7 @@ async fn read_side_verbs_over_connection() {
             &SchemaValidateRequest {
                 schema_document: "entity Person {}".to_string(),
                 act_as: None,
-                scope: SchemaScope::Namespace,
+                scope: Some(SchemaScope::Namespace),
             },
             &brain_db_sdk::CallOptions::default(),
         )

@@ -41,6 +41,7 @@ import {
   decodeAdminRejectMergeResponse,
   decodeError,
   decodeMemoryInspectResponse,
+  decodeSchemaValidate,
   encodeAdminApproveMerge,
   encodeAdminApproveMergeResponse,
   encodeAdminListMergeProposals,
@@ -51,6 +52,7 @@ import {
   encodeAdminRejectMergeResponse,
   encodeError,
   encodeMemoryInspectResponse,
+  encodeSchemaValidate,
   WireErrorCode,
 } from "../../src/wire/types.js";
 import { codecs, corpusDir, corpusIndex, readBin, reencode } from "../common/_corpus.js";
@@ -103,6 +105,11 @@ function toHex(b: Uint8Array): string {
 function expectBytesEqual(actual: Uint8Array, expected: Uint8Array, name: string): void {
   expect(toHex(actual), `re-encode mismatch for ${name}`).toBe(toHex(expected));
 }
+
+it("req_schema_validate preserves omitted scope", () => {
+  const request = { schemaDocument: "namespace people" };
+  expect(decodeSchemaValidate(encodeSchemaValidate(request))).toEqual(request);
+});
 
 it("crc32c check vector pins the polynomial choice", () => {
   expect(crc32c(new TextEncoder().encode("123456789"))).toBe(0xe3069283);

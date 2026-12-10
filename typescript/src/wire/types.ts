@@ -7956,33 +7956,25 @@ export interface SchemaValidateRequest {
   /** Run as a tenant on a shared-pool connection (see {@link ActAs}).
    * Absent / `null` is CBOR-omitted. */
   actAs?: ActAs | null;
-  /** Which scope the document is validated against: the namespace base, or an
-   * overlay at the caller's effective space. See {@link SchemaScope}.
-   *
-   * VALIDATE predicts UPLOAD, so it takes the same selector — validating a
-   * space's document against the namespace base reports references to that
-   * space's own types as undeclared.
-   *
-   * ALWAYS ON THE WIRE — never skipped. The server declares it the same way,
-   * so a client that omits it sends a map the server cannot decode. */
-  scope: SchemaScope;
+  /** Explicit validation scope. Brain resolves omissions. */
+  scope?: SchemaScope;
 }
 
 /** Encode a SCHEMA_VALIDATE (`0x0123`) request. `scope` is last, after `act_as`. */
 export function encodeSchemaValidate(p: SchemaValidateRequest): Uint8Array {
   const map = requestMapWithActAs([["schema_document", p.schemaDocument]], p.actAs ?? null);
-  // `scope` follows `act_as`, always present (never skipped).
-  map.set("scope", p.scope ?? SchemaScope.Namespace);
+  if (p.scope !== undefined) map.set("scope", p.scope);
   return toCbor(map);
 }
 
 /** Decode a SCHEMA_VALIDATE (`0x0123`) request payload. */
 export function decodeSchemaValidate(bytes: Uint8Array): SchemaValidateRequest {
   const m = asMap(fromCbor(bytes));
+  const scope = m.get("scope");
   return {
     schemaDocument: asStr(field(m, "schema_document")),
     ...spreadOptActAs(m),
-    scope: asNum(field(m, "scope")),
+    ...(scope == null ? {} : { scope: asNum(scope) }),
   };
 }
 

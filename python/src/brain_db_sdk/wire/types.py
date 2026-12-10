@@ -7105,23 +7105,15 @@ class SchemaValidateRequest:
 
     schema_document: str
     act_as: Optional[ActAs] = None
-    #: Which scope the document is validated against: the namespace base, or
-    #: an overlay at the caller's effective space. See :class:`SchemaScope`.
-    #:
-    #: VALIDATE predicts UPLOAD, so it takes the same selector -- validating
-    #: a space's document against the namespace base reports references to
-    #: that space's own types as undeclared.
-    #:
-    #: ALWAYS ON THE WIRE -- never skipped. The server declares it the same
-    #: way, so a client that omits it sends a map the server cannot decode.
-    scope: int = SchemaScope.NAMESPACE
+    #: Explicit validation scope. Brain resolves omissions.
+    scope: Optional[int] = None
 
     def to_map(self) -> dict[str, Any]:
         m: dict[str, Any] = {"schema_document": self.schema_document}
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
-        # ``scope`` follows ``act_as``, always present (never skipped).
-        m["scope"] = self.scope
+        if self.scope is not None:
+            m["scope"] = self.scope
         return m
 
     @classmethod
@@ -7130,7 +7122,7 @@ class SchemaValidateRequest:
         return cls(
             m["schema_document"],
             None if act_as is None else ActAs.from_map(act_as),
-            m["scope"],
+            m.get("scope"),
         )
 
 

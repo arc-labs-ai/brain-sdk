@@ -5253,17 +5253,9 @@ pub struct SchemaValidateRequest {
     /// Run as a tenant on a shared-pool connection (see [`ActAs`]).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub act_as: Option<ActAs>,
-    /// Which scope the document is validated against: the namespace base,
-    /// or an overlay at the caller's effective space. See [`SchemaScope`].
-    ///
-    /// VALIDATE predicts UPLOAD, so it takes the same selector — validating
-    /// a space's document against the namespace base reports references to
-    /// that space's own types as undeclared.
-    ///
-    /// ALWAYS ON THE WIRE — no `serde(default)`, no `skip_serializing_if`.
-    /// The server declares it the same way, so a client that omits it sends
-    /// a map the server cannot decode. A caller states its scope.
-    pub scope: SchemaScope,
+    /// Explicit validation scope. Omission lets Brain resolve the scope.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub scope: Option<SchemaScope>,
 }
 
 /// SCHEMA_VALIDATE_RESP (`0x01A3`).
