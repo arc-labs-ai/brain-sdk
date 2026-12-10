@@ -390,8 +390,11 @@ describe.skipIf(!configured)("every HTTP operation, live", () => {
     expect((await errorFrom(() => client().memoryInspect("1")))?.status).toBe(404);
   });
 
-  it("forgets an unknown memory without erroring", async () => {
-    expect((await client().forget({ memoryId: "1" })).wasAlreadyForgotten).toBe(true);
+  it("refuses to forget an unknown memory with not found", async () => {
+    const err = await errorFrom(() => client().forget({ memoryId: "1" }));
+    expect(err?.status).toBe(404);
+    expect(err?.code).toBe("not_found");
+    expect(err?.engineCode).toBe("memory_not_found");
   });
 
   it("carries a status and a code on every error", async () => {

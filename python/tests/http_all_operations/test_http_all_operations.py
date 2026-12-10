@@ -478,8 +478,12 @@ def test_inspecting_an_unknown_memory_is_a_404(client: BrainHttpClient) -> None:
     assert excinfo.value.status == 404
 
 
-def test_forgetting_an_unknown_memory_is_not_an_error(client: BrainHttpClient) -> None:
-    assert client.forget("1").was_already_forgotten is True
+def test_forgetting_an_unknown_memory_refuses_with_not_found(client: BrainHttpClient) -> None:
+    with pytest.raises(BrainHttpError) as excinfo:
+        client.forget("1")
+    assert excinfo.value.status == 404
+    assert excinfo.value.code == "not_found"
+    assert excinfo.value.engine_code == "memory_not_found"
 
 
 def test_errors_carry_a_status_and_a_code(client: BrainHttpClient) -> None:

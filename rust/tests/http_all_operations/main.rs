@@ -736,7 +736,7 @@ async fn an_unknown_entity_is_404_and_carries_a_code() {
 }
 
 #[tokio::test]
-async fn an_unknown_memory_is_a_404_and_an_unknown_forget_is_not() {
+async fn forgetting_an_unknown_memory_refuses_with_not_found() {
     let _serial = serial().await;
     let Some(client) = client() else { return };
     // `inspect` is a single-resource read, so an id that does not exist (or
@@ -751,14 +751,14 @@ async fn an_unknown_memory_is_a_404_and_an_unknown_forget_is_not() {
         .expect_err("an unknown memory must not read as a success");
     assert_eq!(err.status, 404, "got {err}");
 
-    // `forget`, by contrast, is idempotent: forgetting what is already gone
-    // is the outcome the caller asked for, not a failure.
-    let forgotten = client
+    let err = client
         .forget(&ForgetInput {
             memory_id: "1".into(),
             hard: false,
         })
         .await
-        .expect("forget");
-    assert!(forgotten.was_already_forgotten);
+        .expect_err("forgetting an unknown memory must be refused");
+    assert_eq!(err.status, 404, "{err}");
+    assert_eq!(err.code, "not_found");
+    assert_eq!(err.engine_code.as_deref(), Some("memory_not_found"));
 }
