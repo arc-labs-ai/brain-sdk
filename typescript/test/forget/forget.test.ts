@@ -22,7 +22,7 @@ describe.skipIf(T === null)("forget (integration)", () => {
     try {
       const id = (
         await client.encode(new EncodeBuilder("The meeting is scheduled for Tuesday.").build())
-      ).memoryId;
+      ).value.memoryId;
 
       const req = new RecallBuilder("When is the meeting?").text(true).build();
       // Wait until it is actually recallable, so the post-forget assertion is
@@ -32,7 +32,7 @@ describe.skipIf(T === null)("forget (integration)", () => {
       );
       expect(before.memories.some((m) => m.memoryId === id)).toBe(true);
 
-      await client.forget(new ForgetBuilder(id).withMode(ForgetMode.Soft).build());
+      (await client.forget(new ForgetBuilder(id).withMode(ForgetMode.Soft).build())).value;
 
       const after = await recallUntil(
         client,
@@ -50,11 +50,11 @@ describe.skipIf(T === null)("forget (integration)", () => {
     try {
       const id = (
         await client.encode(new EncodeBuilder("A secret worth zeroing immediately.").build())
-      ).memoryId;
+      ).value.memoryId;
 
       // Hard FORGET zeroes the slot now; a retry is a lenient no-op success.
-      await client.forget(new ForgetBuilder(id).hard().build());
-      await client.forget(new ForgetBuilder(id).hard().build());
+      (await client.forget(new ForgetBuilder(id).hard().build())).value;
+      (await client.forget(new ForgetBuilder(id).hard().build())).value;
     } finally {
       await client.close();
     }

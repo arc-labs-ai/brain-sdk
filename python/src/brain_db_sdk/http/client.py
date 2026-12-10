@@ -13,6 +13,7 @@ from __future__ import annotations
 import copy
 import enum
 import json
+import os
 import re
 import time
 import urllib.error
@@ -30,7 +31,10 @@ if TYPE_CHECKING:
     # loads without `url`, which carries the connection-string parser.
     from brain_db_sdk.url import BrainUrl
 
+from brain_db_sdk.otel import current_context
+
 from .errors import BrainHttpError, FieldError, InsecureTransport
+from .metadata import REQUEST_ID_HEADER, parse_receipt, parse_request_id
 from .retry import HttpRetryPolicy
 from .sse import Subscription
 from .types import (
@@ -242,6 +246,7 @@ class BrainHttpClient:
         self._api_key = api_key
         self._timeout = timeout
         self._retry = retry if retry is not None else HttpRetryPolicy()
+        self._idempotency_key: str | None = None
         self._scope_headers: dict[str, str] = {}
         if space is not None:
             self._scope_headers[_SPACE_HEADER] = _space_header(space)
@@ -267,6 +272,16 @@ class BrainHttpClient:
         one outside printable ASCII.
         """
         return self._with_scope_header("x-brain-subject", _subject_header(subject))
+
+    def with_idempotency_key(self, key: str) -> BrainHttpClient:
+        """Return a client scoped to retries of one logical write."""
+        if re.fullmatch(r"[!-~]{1,255}", key) is None:
+            raise BrainHttpError(
+                0, "config", "idempotency key must be 1 to 255 visible ASCII characters"
+            )
+        client = copy.copy(self)
+        client._idempotency_key = key  # noqa: SLF001 - scoped clone
+        return client
 
     def _scope_for(self, level: _RouteLevel) -> dict[str, str]:
         """The client's scope headers a route at ``level`` carries."""
@@ -1550,6 +1565,7 @@ class BrainHttpClient:
         url = self._base + path + _query_string(query)
         headers = {
             **self._scope_headers,
+            **_trace_headers(),
             "authorization": f"Bearer {self._api_key}",
             "accept": "text/event-stream",
         }
@@ -1710,11 +1726,22 @@ class BrainHttpClient:
         """Send the request, retrying idempotent verbs per the policy on
         ``503``, a hinted ``429`` and transport/timeout failures with a
         jittered sleep. Non-idempotent verbs run exactly once."""
+        key = self._idempotency_key
+        if key is None and _http_write(method, path, body):
+            key = os.urandom(16).hex()
+        trace_headers = _trace_headers()
         attempt = 1
         while True:
             try:
                 return self._request_once(
-                    method, path, body, query, carries_key=carries_key, level=level
+                    method,
+                    path,
+                    body,
+                    query,
+                    carries_key=carries_key,
+                    level=level,
+                    idempotency_key=key,
+                    trace_headers=trace_headers,
                 )
             except BrainHttpError as err:
                 if idempotent and self._retry.should_retry(attempt, err):
@@ -1732,11 +1759,17 @@ class BrainHttpClient:
         query: Optional[Mapping[str, Any]] = None,
         *,
         carries_key: bool = False,
+        idempotency_key: str | None = None,
+        trace_headers: dict[str, str] | None = None,
         level: _RouteLevel = _RouteLevel.SPACE,
     ) -> dict[str, Any]:
         url = self._base + path + _query_string(query)
         data = json.dumps(body).encode() if body is not None else None
         headers = {**self._scope_for(level), "authorization": f"Bearer {self._api_key}"}
+        if trace_headers is not None:
+            headers.update(trace_headers)
+        if idempotency_key is not None:
+            headers["idempotency-key"] = idempotency_key
         if data is not None:
             headers["content-type"] = "application/json"
         # `__init__` rejects every scheme but http/https, which ruff cannot
@@ -1747,6 +1780,7 @@ class BrainHttpClient:
             open_ = self._key_opener.open if carries_key else self._opener.open
             with open_(req, timeout=self._timeout) as resp:
                 text = resp.read().decode()
+                request_id = parse_request_id(resp.headers.get(REQUEST_ID_HEADER))
         except urllib.error.HTTPError as e:
             raise self._error_from(e) from None
         except urllib.error.URLError as e:
@@ -1766,26 +1800,27 @@ class BrainHttpClient:
             # contract did not hold.
             raise BrainHttpError(0, "transport", f"request to {url} failed: {e}") from None
 
-        return json.loads(text) if text else {}
+        payload = json.loads(text) if text else {}
+        if request_id is not None:
+            payload["server_request_id"] = request_id
+        return payload
 
     @staticmethod
     def _error_from(e: urllib.error.HTTPError) -> BrainHttpError:
         code, message = "http_error", f"HTTP {e.code}"
         field_errors: list[FieldError] = []
         engine_code: str | None = None
+        payload = None
         try:
             payload = json.loads(e.read().decode())
-            err = payload.get("error") if isinstance(payload, dict) else None
-            if isinstance(err, dict):
-                # brain-edge's envelope.
-                code = err.get("code", code)
-                message = err.get("message", message)
-                raw_engine_code = err.get("engine_code")
-                engine_code = raw_engine_code if isinstance(raw_engine_code, str) else None
-                field_errors = _field_errors(err.get("errors"))
-            elif isinstance(payload, dict) and isinstance(payload.get("code"), str):
+            if isinstance(payload, dict):
                 # The cloud gateway's RFC 9457 `application/problem+json`.
-                code = payload["code"]
+                problem_type = payload.get("type")
+                code = payload.get("code") or (
+                    problem_type.rsplit("/", 1)[-1] if isinstance(problem_type, str) else code
+                )
+                raw_engine_code = payload.get("engine_code")
+                engine_code = raw_engine_code if isinstance(raw_engine_code, str) else None
                 for key in ("detail", "title"):
                     if isinstance(payload.get(key), str):
                         message = payload[key]
@@ -1799,10 +1834,43 @@ class BrainHttpClient:
         except Exception:  # noqa: BLE001 - best-effort error body parse
             pass
         out = BrainHttpError(e.code, code, message, field_errors, engine_code)
+        out.server_request_id = parse_request_id(e.headers.get(REQUEST_ID_HEADER))
+        if isinstance(payload, dict):
+            out.expected = payload.get("expected")
+            out.actual = payload.get("actual")
+            if "receipt" in payload:
+                out.receipt = parse_receipt(payload["receipt"])
         # Attach a server Retry-After hint (integer seconds) for the retry
         # scheduler. Not part of the public {status, code, message} shape.
         out.retry_after = _parse_retry_after(e)
         return out
+
+
+def _http_write(method: str, path: str, body: dict[str, Any] | None) -> bool:
+    if method in ("GET", "HEAD"):
+        return False
+    if path == "/v1/entities/resolve":
+        return body is not None and body.get("allow_create") is True
+    return path not in {
+        "/v1/recall",
+        "/v1/plan",
+        "/v1/reason",
+        "/v1/schema/validate",
+        "/v1/query/explain",
+        "/v1/query/trace",
+        "/v1/llm-credential/verify",
+        "/v1/llm-credential/test",
+    } and not path.endswith("/traverse")
+
+
+def _trace_headers() -> dict[str, str]:
+    trace = current_context()
+    if trace is None:
+        return {}
+    headers = {"traceparent": trace.traceparent}
+    if trace.tracestate is not None:
+        headers["tracestate"] = trace.tracestate
+    return headers
 
 
 class _RefuseRedirect(urllib.request.HTTPRedirectHandler):

@@ -1,3 +1,10 @@
+import {
+  type Answered,
+  type CallOptions,
+  decodeAnswered,
+  decodeResponse,
+  encodeRequest,
+} from "./wire/envelope.js";
 /**
  * Multiplexed connection: many requests in flight at once over one socket.
  *
@@ -236,7 +243,9 @@ export class MuxConnection {
       for (;;) {
         const frame = await this.nextFrame(sink, timeoutMs);
         if (frame.opcode === Opcode.Error) {
-          throw serverError(decodeError(frame.payload));
+          throw opcode === Opcode.CancelStream
+            ? serverError(decodeError(frame.payload))
+            : operationError(frame.payload);
         }
         frames.push(frame);
         if ((frame.flags & FLAG_EOS) !== 0) return frames;
@@ -297,18 +306,31 @@ export class MuxConnection {
    * `for await`). Unlike {@link request}, this does NOT collect to EOS — the
    * server pushes events until the client unsubscribes.
    */
-  async subscribe(request: SubscribeRequest): Promise<Subscription> {
+  async subscribe(
+    request: SubscribeRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<Subscription>> {
     if (this.closedError) throw this.closedError;
     const streamId = this.takeStreamId();
     const sink = new StreamSink();
     this.routes.set(streamId, sink);
     try {
-      await this.writeFrame(Opcode.SubscribeReq, streamId, encodeSubscribe(request));
+      await this.writeFrame(
+        Opcode.SubscribeReq,
+        streamId,
+        encodeRequest(Opcode.SubscribeReq, encodeSubscribe(request), options),
+      );
+      const opening = await this.nextFrame(sink);
+      if (opening.opcode === Opcode.Error) throw operationError(opening.payload);
+      if (opening.opcode !== Opcode.SubscribeEvent)
+        throw new ProtocolError("expected SUBSCRIBE_EVENT opening frame");
+      const { envelope, body } = decodeResponse(opening.payload);
+      if (body.length !== 0) throw new ProtocolError("unexpected subscription opening body");
+      return { ...envelope, value: new Subscription(this, streamId, sink) };
     } catch (err) {
       this.routes.delete(streamId);
       throw err;
     }
-    return new Subscription(this, streamId, sink);
   }
 
   /**
@@ -611,10 +633,14 @@ export class Subscription implements AsyncIterableIterator<SubscriptionEvent> {
    * await its UNSUBSCRIBE_RESP. The server then EOS-closes the event stream,
    * which a subsequent {@link nextEvent} observes as `null`.
    */
-  async unsubscribe(): Promise<UnsubscribeResponse> {
+  async unsubscribe(options: CallOptions = {}): Promise<Answered<UnsubscribeResponse>> {
     const frame = await this.conn.requestOne(
       Opcode.UnsubscribeReq,
-      encodeUnsubscribe({ targetStreamId: this.streamIdValue }),
+      encodeRequest(
+        Opcode.UnsubscribeReq,
+        encodeUnsubscribe({ targetStreamId: this.streamIdValue }),
+        options,
+      ),
     );
     if (frame.opcode !== Opcode.UnsubscribeResp) {
       throw new ProtocolError(
@@ -622,7 +648,7 @@ export class Subscription implements AsyncIterableIterator<SubscriptionEvent> {
           `0x${frame.opcode.toString(16)}`,
       );
     }
-    return decodeUnsubscribeResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeUnsubscribeResponse);
   }
 
   /**
@@ -766,4 +792,9 @@ function connectTlsSocket(
       reject(new TransportError(err.message));
     });
   });
+}
+
+function operationError(payload: Uint8Array) {
+  const { envelope, body } = decodeResponse(payload);
+  return serverError(decodeError(body), envelope);
 }

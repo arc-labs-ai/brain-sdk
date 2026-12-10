@@ -1,3 +1,5 @@
+import { parseReceipt } from "./metadata.js";
+import { parseJsonWithBigInts } from "./json.js";
 /**
  * The change feed over Server-Sent Events.
  *
@@ -40,7 +42,10 @@ export class Subscription implements AsyncIterable<FeedItem> {
   private lastId: string | undefined;
   private closed = false;
 
-  constructor(body: ReadableStream<Uint8Array>) {
+  constructor(
+    body: ReadableStream<Uint8Array>,
+    readonly serverRequestId?: bigint,
+  ) {
     this.reader = body.getReader();
   }
 
@@ -72,7 +77,7 @@ export class Subscription implements AsyncIterable<FeedItem> {
         // read — one TCP segment often carries several events.
         let frame = this.takeFrame();
         while (frame) {
-          yield decode(frame);
+          yield decode(frame, this.serverRequestId);
           frame = this.takeFrame();
         }
         const { done, value } = await this.reader.read();
@@ -129,7 +134,11 @@ export class Subscription implements AsyncIterable<FeedItem> {
   }
 }
 
-function decode(frame: Frame): FeedItem {
+function decode(frame: Frame, serverRequestId: bigint | undefined): FeedItem {
+  if (frame.event === "receipt") {
+    const payload = parseJsonWithBigInts(frame.data) as { receipt: unknown };
+    return { kind: "receipt", receipt: parseReceipt(payload.receipt), serverRequestId };
+  }
   let payload: unknown;
   try {
     payload = decodeJsonBody(frame.data);

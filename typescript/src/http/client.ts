@@ -1,3 +1,6 @@
+import { currentContext } from "../otel.js";
+import { parseReceipt, parseRequestId } from "./metadata.js";
+import type { Receipt } from "../wire/envelope.js";
 /**
  * {@link BrainHttpClient} — the HTTP tier of the Brain SDK.
  *
@@ -7,7 +10,13 @@
  * management), use {@link BrainClient} instead.
  */
 import { BrainHttpError, InsecureTransport } from "./errors.js";
-import { decodeJsonBody, snakeCase, stringifyJsonWithBigInts, toSnakeKeys } from "./json.js";
+import {
+  parseJsonWithBigInts,
+  snakeCase,
+  stringifyJsonWithBigInts,
+  toCamelKeys,
+  toSnakeKeys,
+} from "./json.js";
 import { isLoopback } from "../credential-transport.js";
 import { describeThrown } from "../describe.js";
 import { Subscription } from "./sse.js";
@@ -165,6 +174,8 @@ export const NO_HTTP_RETRY: HttpRetryPolicy = {
 
 /** Options for {@link BrainHttpClient}. */
 export interface BrainHttpClientOptions {
+  /** Key for retries of one logical HTTP write. */
+  idempotencyKey?: string;
   /** The API key, sent as `Authorization: Bearer <apiKey>`. */
   apiKey: string;
   /** Base URL of the edge. Defaults to `http://127.0.0.1:8080` (self-host). */
@@ -351,6 +362,13 @@ export class BrainHttpClient {
       // The message names no part of the key, because it is a credential.
       throw new BrainHttpError(0, "config", "apiKey must not contain control characters");
     }
+    if (opts.idempotencyKey !== undefined && !/^[!-~]{1,255}$/.test(opts.idempotencyKey)) {
+      throw new BrainHttpError(
+        0,
+        "config",
+        "idempotency key must be 1–255 visible ASCII characters",
+      );
+    }
     this.base = (opts.baseUrl ?? "http://127.0.0.1:8080").replace(/\/+$/, "");
     this.canSendProviderKeys = hasSecureHttpTransport(this.base);
     this.apiKey = opts.apiKey;
@@ -392,18 +410,20 @@ export class BrainHttpClient {
     return new BrainHttpClient({ ...this.options, subject });
   }
 
+  /** Return a client scoped to retries of one logical write. */
+  withIdempotencyKey(idempotencyKey: string): BrainHttpClient {
+    return new BrainHttpClient({ ...this.options, idempotencyKey });
+  }
+
   /**
    * Store a memory. Retried: Brain dedupes on
    * `(space, session, BLAKE3(text))`, so a repeat after an ambiguous failure
    * (the write landed, the response was lost) returns the first attempt's
    * `memoryId` with `wasDeduplicated` set rather than storing the text twice.
-   * The `Idempotency-Key` identifies the logical write for a proxy in front of
-   * the edge; it is not what makes the repeat converge.
+   * The same idempotency key is sent on every attempt.
    */
   encode(input: EncodeInput): Promise<EncodeResult> {
-    return this.requestWithRetry("POST", "/v1/memories", input, undefined, {
-      "idempotency-key": newIdempotencyKey(),
-    });
+    return this.requestWithRetry("POST", "/v1/memories", input);
   }
 
   /** Recall memories for a cue. Idempotent and retried: `recall`, `plan`,
@@ -825,9 +845,7 @@ export class BrainHttpClient {
    */
   encodeVector(input: EncodeVectorInput): Promise<EncodeResult> {
     const body = { ...input, deduplicate: input.deduplicate ?? true };
-    return this.requestWithRetry("POST", "/v1/memories/vector", body, undefined, {
-      "idempotency-key": newIdempotencyKey(),
-    });
+    return this.requestWithRetry("POST", "/v1/memories/vector", body);
   }
 
   /**
@@ -967,6 +985,7 @@ export class BrainHttpClient {
         method,
         headers: {
           ...this.scopeHeaders.space,
+          ...traceHeaders(),
           authorization: `Bearer ${this.apiKey}`,
           accept: "text/event-stream",
         },
@@ -978,16 +997,16 @@ export class BrainHttpClient {
       });
     }
     if (!res.ok) {
-      const { code, message, fieldErrors, engineCode } = parseErrorBody(
-        res.status,
-        await res.text(),
-      );
-      throw new BrainHttpError(res.status, code, message, { fieldErrors, engineCode });
+      const { code, message, ...metadata } = parseErrorBody(res.status, await res.text());
+      throw new BrainHttpError(res.status, code, message, {
+        ...metadata,
+        serverRequestId: parseRequestId(res.headers.get("brain-server-request-id")),
+      });
     }
     if (!res.body) {
       throw new BrainHttpError(0, "transport", `subscribe to ${url} returned no body`);
     }
-    return new Subscription(res.body);
+    return new Subscription(res.body, parseRequestId(res.headers.get("brain-server-request-id")));
   }
 
   /** Milliseconds to wait after `attempt` (1-based) failed; a server hint wins. */
@@ -1036,10 +1055,11 @@ export class BrainHttpClient {
     redirect?: RequestInit["redirect"],
     level: RouteLevel = "space",
   ): Promise<T> {
+    const headers = this.callHeaders(method, path, body, extraHeaders);
     let attempt = 1;
     for (;;) {
       try {
-        return await this.requestOnce<T>(method, path, body, query, extraHeaders, redirect, level);
+        return await this.requestAttempt<T>(method, path, body, query, headers, redirect, level);
       } catch (e) {
         const err = e as ErrorWithRetryAfter;
         if (err instanceof BrainHttpError && this.shouldRetry(attempt, err)) {
@@ -1053,6 +1073,23 @@ export class BrainHttpClient {
     }
   }
 
+  private callHeaders(
+    method: Method,
+    path: string,
+    body: unknown,
+    headers?: Record<string, string>,
+  ) {
+    const key =
+      headers?.["idempotency-key"] ??
+      this.options.idempotencyKey ??
+      (httpWrite(method, path, body) ? newIdempotencyKey() : undefined);
+    return {
+      ...traceHeaders(),
+      ...headers,
+      ...(key === undefined ? {} : { "idempotency-key": key }),
+    };
+  }
+
   private async requestOnce<T>(
     method: Method,
     path: string,
@@ -1061,6 +1098,26 @@ export class BrainHttpClient {
     extraHeaders?: Record<string, string>,
     redirect?: RequestInit["redirect"],
     level: RouteLevel = "space",
+  ): Promise<T> {
+    return this.requestAttempt(
+      method,
+      path,
+      body,
+      query,
+      this.callHeaders(method, path, body, extraHeaders),
+      redirect,
+      level,
+    );
+  }
+
+  private async requestAttempt<T>(
+    method: Method,
+    path: string,
+    body: unknown,
+    query: Query | undefined,
+    callHeaders: Record<string, string>,
+    redirect: RequestInit["redirect"] | undefined,
+    level: RouteLevel,
   ): Promise<T> {
     const url = path + encodeQuery(query);
     const controller = new AbortController();
@@ -1071,7 +1128,7 @@ export class BrainHttpClient {
 
     const headers: Record<string, string> = {
       ...this.scopeHeaders[level],
-      ...extraHeaders,
+      ...callHeaders,
       authorization: `Bearer ${this.apiKey}`,
     };
     const init: RequestInit = { method, headers, signal: controller.signal };
@@ -1114,11 +1171,12 @@ export class BrainHttpClient {
         );
       }
 
+      const serverRequestId = parseRequestId(res.headers.get("brain-server-request-id"));
       if (!res.ok) {
-        const { code, message, fieldErrors, engineCode } = parseErrorBody(res.status, text);
+        const { code, message, ...metadata } = parseErrorBody(res.status, text);
         const err: ErrorWithRetryAfter = new BrainHttpError(res.status, code, message, {
-          fieldErrors,
-          engineCode,
+          ...metadata,
+          serverRequestId,
         });
         // Attach a server Retry-After hint for the retry scheduler. Not part of
         // the public {status, code, message} shape.
@@ -1126,7 +1184,16 @@ export class BrainHttpClient {
         if (retryAfterMs !== undefined) err.retryAfterMs = retryAfterMs;
         throw err;
       }
-      return (text ? decodeJsonBody(text) : undefined) as T;
+      const raw = text ? parseJsonWithBigInts(text) : undefined;
+      const decoded = toCamelKeys(raw);
+      if (decoded && typeof decoded === "object" && !Array.isArray(decoded)) {
+        const result = decoded as Record<string, unknown>;
+        if (serverRequestId !== undefined) result.serverRequestId = serverRequestId;
+        if ("receipt" in result) {
+          result.receipt = parseReceipt((raw as Record<string, unknown>).receipt);
+        }
+      }
+      return decoded as T;
     } finally {
       clearTimeout(timer);
     }
@@ -1145,11 +1212,44 @@ function hasSecureHttpTransport(base: string): boolean {
 
 /** A fresh idempotency key for one logical write (reused across its retries). */
 function newIdempotencyKey(): string {
-  const c = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
-  if (c?.randomUUID) return c.randomUUID();
-  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}${Math.random()
-    .toString(36)
-    .slice(2)}`;
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
+function traceHeaders(): Record<string, string> {
+  const trace = currentContext();
+  if (!trace) return {};
+  return trace.tracestate === undefined
+    ? { traceparent: trace.traceparent }
+    : {
+        traceparent: trace.traceparent,
+        tracestate: trace.tracestate,
+      };
+}
+
+function httpWrite(method: Method, path: string, body: unknown): boolean {
+  if (method === "GET") return false;
+  if (path === "/v1/entities/resolve") {
+    return (
+      typeof body === "object" &&
+      body !== null &&
+      "allowCreate" in body &&
+      body.allowCreate === true
+    );
+  }
+  return (
+    ![
+      "/v1/recall",
+      "/v1/plan",
+      "/v1/reason",
+      "/v1/schema/validate",
+      "/v1/query/explain",
+      "/v1/query/trace",
+      "/v1/llm-credential/verify",
+      "/v1/llm-credential/test",
+    ].includes(path) && !path.endsWith("/traverse")
+  );
 }
 
 /** Return a full-jitter delay, never earlier than the server's floor. */
@@ -1179,28 +1279,25 @@ function parseErrorBody(
   message: string;
   fieldErrors: { field: string; code?: string; message: string }[];
   engineCode?: string | undefined;
+  receipt?: Receipt | undefined;
+  expected?: unknown;
+  actual?: unknown;
 } {
   let code = "http_error";
   let message = text || `HTTP ${status}`;
   let fieldErrors: { field: string; code?: string; message: string }[] = [];
   let engineCode: string | undefined;
+  let parsed: Record<string, unknown> | null = null;
   try {
-    const parsed = JSON.parse(text) as Record<string, unknown> | null;
-    const nested = parsed?.error as
-      | {
-          code?: string;
-          message?: string;
-          engine_code?: string;
-          errors?: unknown;
-        }
-      | undefined;
-    if (nested && typeof nested === "object") {
-      code = nested.code ?? code;
-      message = nested.message ?? message;
-      engineCode = typeof nested.engine_code === "string" ? nested.engine_code : undefined;
-      fieldErrors = parseFieldErrors(nested.errors);
-    } else if (parsed && typeof parsed.code === "string") {
-      code = parsed.code;
+    parsed = parseJsonWithBigInts(text) as Record<string, unknown> | null;
+    if (parsed) {
+      code =
+        typeof parsed.code === "string"
+          ? parsed.code
+          : typeof parsed.type === "string"
+            ? (parsed.type.split("/").at(-1) ?? code)
+            : code;
+      engineCode = typeof parsed.engine_code === "string" ? parsed.engine_code : undefined;
       const detail = typeof parsed.detail === "string" ? parsed.detail : undefined;
       const title = typeof parsed.title === "string" ? parsed.title : undefined;
       message = detail ?? title ?? message;
@@ -1213,7 +1310,16 @@ function parseErrorBody(
   } catch {
     // not JSON — keep the raw text
   }
-  return { code, message, fieldErrors, engineCode };
+  const receipt = parsed && "receipt" in parsed ? parseReceipt(parsed.receipt) : undefined;
+  return {
+    code,
+    message,
+    fieldErrors,
+    engineCode,
+    receipt,
+    expected: parsed?.expected,
+    actual: parsed?.actual,
+  };
 }
 
 function parseFieldErrors(raw: unknown): { field: string; code?: string; message: string }[] {

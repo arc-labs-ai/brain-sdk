@@ -45,8 +45,15 @@ from brain_db_sdk.errors import (
     ServerError,
     VersionMismatch,
 )
-from brain_db_sdk.mux import HANDSHAKE_STREAM_ID, HandshakeOutcome
+from brain_db_sdk.mux import HANDSHAKE_STREAM_ID, HandshakeOutcome, subscription_opening
 from brain_db_sdk.transport import check_provider_key_transport, is_loopback_peer
+from brain_db_sdk.wire.envelope import (
+    DEFAULT_CALL_OPTIONS,
+    Answered,
+    CallOptions,
+    decode_response,
+    encode_request,
+)
 from brain_db_sdk.wire.frame import FLAG_EOS, MAX_PAYLOAD_BYTES, Frame
 from brain_db_sdk.wire.opcode import Opcode
 from brain_db_sdk.wire.types import (
@@ -220,7 +227,11 @@ class AsyncMuxConnection:
             while True:
                 frame = await self._next(q, timeout)
                 if frame.opcode == Opcode.ERROR:
-                    raise ServerError.from_response(decode_payload(ErrorResponse, frame.payload))
+                    raise (
+                        _operation_error(frame.payload)
+                        if opcode != Opcode.CANCEL_STREAM
+                        else ServerError.from_response(decode_payload(ErrorResponse, frame.payload))
+                    )
                 frames.append(frame)
                 if frame.flags & FLAG_EOS:
                     return frames
@@ -273,19 +284,35 @@ class AsyncMuxConnection:
         resp_opcode: Opcode,
         resp_type: type[_T],
         request: _WirePayload,
-    ) -> _T:
+        options: CallOptions,
+        timeout: float | None = None,
+    ) -> Answered[_T]:
         """Send a typed unary request and validate its single response opcode.
 
         Uses the authenticated connection's framing, deadlines and error mapping.
         """
-        frame = await self.request_one(req_opcode, encode_payload(request))
+        frame = await self.request_one(
+            req_opcode, encode_request(req_opcode, encode_payload(request), options), timeout
+        )
         if frame.opcode != int(resp_opcode):
             raise ProtocolError(
                 f"expected {resp_opcode.name} ({int(resp_opcode):#06x}), got {frame.opcode:#06x}"
             )
+        envelope, body = decode_response(frame.payload)
+        return envelope.answer(decode_payload(resp_type, body))
+
+    async def request_control(
+        self, req_opcode: Opcode, resp_opcode: Opcode, resp_type: type[_T], request: _WirePayload
+    ) -> _T:
+        """Send a control request, which carries no metadata envelope."""
+        frame = await self.request_one(req_opcode, encode_payload(request))
+        if frame.opcode != int(resp_opcode):
+            raise ProtocolError(f"expected {resp_opcode.name}, got {frame.opcode:#06x}")
         return decode_payload(resp_type, frame.payload)
 
-    async def subscribe(self, request: SubscribeRequest) -> AsyncSubscription:
+    async def subscribe(
+        self, request: SubscribeRequest, options: CallOptions
+    ) -> Answered[AsyncSubscription]:
         """Open a long-lived subscription. Allocates a stream id, registers its
         route, sends the SUBSCRIBE frame as one EOS frame, and returns an
         :class:`AsyncSubscription` the caller drains with ``next()``. Unlike
@@ -295,11 +322,17 @@ class AsyncMuxConnection:
         stream_id = self._take_stream_id()
         q = self._register(stream_id)
         try:
-            await self._write(Opcode.SUBSCRIBE_REQ, stream_id, encode_payload(request))
+            await self._write(
+                Opcode.SUBSCRIBE_REQ,
+                stream_id,
+                encode_request(Opcode.SUBSCRIBE_REQ, encode_payload(request), options),
+            )
+            opening = await self._next(q)
+            envelope = subscription_opening(opening)
         except BaseException:
             self._deregister(stream_id)
             raise
-        return AsyncSubscription(self, stream_id, q)
+        return envelope.answer(AsyncSubscription(self, stream_id, q))
 
     def route_count(self) -> int:
         """Number of live routes in the table. Test/diagnostics hook: a clean
@@ -598,18 +631,16 @@ class AsyncSubscription:
             raise StopAsyncIteration
         return event
 
-    async def unsubscribe(self) -> UnsubscribeResponse:
+    async def unsubscribe(
+        self, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[UnsubscribeResponse]:
         """Tear the subscription down cleanly: send UNSUBSCRIBE on a fresh
         stream and await its UNSUBSCRIBE_RESP. The server then EOS-closes the
         event stream, which a subsequent :meth:`next` observes as ``None``."""
         req = UnsubscribeRequest(target_stream_id=self._stream_id)
-        frame = await self._conn.request_one(Opcode.UNSUBSCRIBE_REQ, encode_payload(req))
-        if frame.opcode != int(Opcode.UNSUBSCRIBE_RESP):
-            raise ProtocolError(
-                f"expected UNSUBSCRIBE_RESP ({int(Opcode.UNSUBSCRIBE_RESP):#06x}), got "
-                f"{frame.opcode:#06x}"
-            )
-        return decode_payload(UnsubscribeResponse, frame.payload)
+        return await self._conn.request_unary(
+            Opcode.UNSUBSCRIBE_REQ, Opcode.UNSUBSCRIBE_RESP, UnsubscribeResponse, req, options
+        )
 
     async def aclose(self) -> None:
         """Deregister the subscription's route so a forgotten handle doesn't
@@ -634,3 +665,8 @@ __all__ = [
     "AsyncSubscription",
     "HandshakeOutcome",
 ]
+
+
+def _operation_error(payload: bytes) -> ServerError:
+    envelope, body = decode_response(payload)
+    return ServerError.from_response(decode_payload(ErrorResponse, body), envelope)

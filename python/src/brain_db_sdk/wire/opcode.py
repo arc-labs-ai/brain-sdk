@@ -122,6 +122,11 @@ class Opcode(IntEnum):
     TXN_ABORT_RESP = 0x00C2
 
     # Error.
+    SPACE_STATE_REQ = 0x007D
+    SPACE_STATE_RESP = 0x00FD
+    RECEIPT_LOOKUP_REQ = 0x007E
+    RECEIPT_LOOKUP_RESP = 0x00FE
+
     ERROR = 0x00FF
 
     # Typed-graph ops exercised by the corpus.

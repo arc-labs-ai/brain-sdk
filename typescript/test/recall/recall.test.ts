@@ -24,7 +24,7 @@ describe.skipIf(T === null)("recall (integration)", () => {
     try {
       const stored = (
         await client.encode(new EncodeBuilder("My favorite programming language is Rust.").build())
-      ).memoryId;
+      ).value.memoryId;
 
       const req = new RecallBuilder("What language do I like?").maxResults(10).text(true).build();
       const answer = await recallUntil(client, req, (a) =>
@@ -43,7 +43,8 @@ describe.skipIf(T === null)("recall (integration)", () => {
     const { client } = await connectFresh(t);
     try {
       for (let i = 0; i < 8; i++) {
-        await client.encode(new EncodeBuilder(`Fact number ${i} about coffee brewing.`).build());
+        (await client.encode(new EncodeBuilder(`Fact number ${i} about coffee brewing.`).build()))
+          .value;
       }
       const req = new RecallBuilder("coffee").maxResults(3).text(true).build();
       const answer = await recallUntil(client, req, (a) => a.memories.length > 0);
@@ -57,7 +58,7 @@ describe.skipIf(T === null)("recall (integration)", () => {
   it("accepts a confidence threshold", async () => {
     const { client } = await connectFresh(t);
     try {
-      await client.encode(new EncodeBuilder("The capital of Japan is Tokyo.").build());
+      (await client.encode(new EncodeBuilder("The capital of Japan is Tokyo.").build())).value;
       const req = new RecallBuilder("capital of Japan").confidence(0).text(true).build();
       const answer = await recallUntil(client, req, (a) => a.memories.length > 0);
       expect(answer.memories.length).toBeGreaterThan(0);

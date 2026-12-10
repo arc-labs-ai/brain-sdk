@@ -12,7 +12,7 @@ from brain_db_sdk import EncodeBuilder
 def test_encode_returns_a_durable_id(it):
     client, _agent = it.connect_fresh()
     try:
-        resp = client.encode(EncodeBuilder("The Eiffel Tower is in Paris.").build())
+        resp = client.encode(EncodeBuilder("The Eiffel Tower is in Paris.").build()).value
         # WAL-before-ack: a returned response means the write was durably
         # logged, so the log sequence number is assigned and non-zero.
         assert resp.lsn > 0
@@ -30,7 +30,7 @@ def test_encode_carries_context_and_event_time(it):
             .occurred_at(1_700_000_000_000_000_000)
             .build()
         )
-        resp = client.encode(req)
+        resp = client.encode(req).value
         assert resp.lsn > 0
     finally:
         client.close()
@@ -40,8 +40,8 @@ def test_encode_is_idempotent_on_identical_text(it):
     client, _agent = it.connect_fresh()
     try:
         req = EncodeBuilder("A fact I might repeat verbatim.").build()
-        first = client.encode(req)
-        second = client.encode(req)
+        first = client.encode(req).value
+        second = client.encode(req).value
         assert first.lsn > 0 and second.lsn > 0
     finally:
         client.close()

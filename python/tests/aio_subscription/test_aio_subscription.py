@@ -93,7 +93,7 @@ async def test_events_arrive_in_order_and_async_for_ends_at_eos() -> None:
     async with MockBrain(handler) as server:
         client = await _client(server)
         try:
-            sub = await client.subscribe(_subscribe())
+            sub = (await client.subscribe(_subscribe())).value
             seen = [event.text async for event in sub]
             assert seen == ["e1", "e2", "e3"]
             assert await sub.next() is None, "a finished stream keeps answering None"
@@ -116,7 +116,7 @@ async def test_an_event_riding_the_eos_frame_is_still_delivered() -> None:
     async with MockBrain(handler) as server:
         client = await _client(server)
         try:
-            sub = await client.subscribe(_subscribe())
+            sub = (await client.subscribe(_subscribe())).value
             event = await sub.next()
             assert event is not None
             assert event.text == "last"
@@ -149,10 +149,10 @@ async def test_unsubscribe_round_trips_on_its_own_stream() -> None:
     async with MockBrain(handler) as server:
         client = await _client(server)
         try:
-            sub = await client.subscribe(_subscribe())
+            sub = (await client.subscribe(_subscribe())).value
             first = await sub.next()
             assert first is not None and first.text == "e1"
-            response = await sub.unsubscribe()
+            response = (await sub.unsubscribe()).value
             assert response.target_stream_id == sub.stream_id
             assert await sub.next() is None
             assert client._conn.route_count() == 0
@@ -171,7 +171,7 @@ async def test_an_unexpected_answer_to_unsubscribe_is_a_protocol_error() -> None
     async with MockBrain(handler) as server:
         client = await _client(server)
         try:
-            sub = await client.subscribe(_subscribe())
+            sub = (await client.subscribe(_subscribe())).value
             with pytest.raises(ProtocolError, match="expected UNSUBSCRIBE_RESP"):
                 await sub.unsubscribe()
         finally:
@@ -192,7 +192,7 @@ async def test_an_error_frame_on_the_event_stream_raises_and_ends_it() -> None:
     async with MockBrain(handler) as server:
         client = await _client(server)
         try:
-            sub = await client.subscribe(_subscribe())
+            sub = (await client.subscribe(_subscribe())).value
             with pytest.raises(ServerError, match="too many subscriptions"):
                 await sub.next()
             assert client._conn.route_count() == 0, "a failed stream must drop its route"
@@ -212,7 +212,7 @@ async def test_closing_a_subscription_without_unsubscribing_leaks_no_route() -> 
     async with MockBrain(handler) as server:
         client = await _client(server)
         try:
-            sub = await client.subscribe(_subscribe())
+            sub = (await client.subscribe(_subscribe())).value
             assert client._conn.route_count() == 1
             await sub.aclose()
             assert client._conn.route_count() == 0
@@ -230,7 +230,7 @@ async def test_the_async_context_manager_drops_the_route() -> None:
     async with MockBrain(handler) as server:
         client = await _client(server)
         try:
-            async with await client.subscribe(_subscribe()):
+            async with (await client.subscribe(_subscribe())).value:
                 assert client._conn.route_count() == 1
             assert client._conn.route_count() == 0
         finally:
@@ -252,7 +252,7 @@ async def test_a_feed_cut_mid_stream_raises_rather_than_ending() -> None:
     async with MockBrain(handler) as server:
         client = await _client(server)
         try:
-            sub = await client.subscribe(_subscribe())
+            sub = (await client.subscribe(_subscribe())).value
             first = await sub.next()
             assert first is not None and first.text == "e1"
             with pytest.raises(ConnectionClosed):
@@ -277,7 +277,7 @@ async def test_a_quiet_feed_outlives_the_request_deadline() -> None:
     async with MockBrain(handler) as server:
         client = await _client(server, ClientConfig(auth=AUTH, request_timeout=0.2))
         try:
-            sub = await client.subscribe(_subscribe())
+            sub = (await client.subscribe(_subscribe())).value
             event = await sub.next()
             assert event is not None and event.text == "e1"
             assert await sub.next() is None
@@ -299,7 +299,7 @@ async def test_a_subscription_reports_the_last_delivered_cursor() -> None:
     async with MockBrain(handler) as server:
         client = await _client(server)
         try:
-            sub = await client.subscribe(_subscribe())
+            sub = (await client.subscribe(_subscribe())).value
             assert (await sub.next()).lsn == 1
             assert (await sub.next()).lsn == 2
             assert sub.last_lsn == 2
@@ -323,7 +323,7 @@ async def test_a_forgotten_handle_drops_its_route() -> None:
         try:
 
             async def open_and_forget() -> None:
-                sub = await client.subscribe(_subscribe())
+                sub = (await client.subscribe(_subscribe())).value
                 assert sub.stream_id % 2 == 1, "a client-initiated stream id is odd"
                 assert client._conn.route_count() == 1
 

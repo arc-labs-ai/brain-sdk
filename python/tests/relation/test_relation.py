@@ -10,11 +10,12 @@ Gated on ``BRAIN_SDK_IT_DATA`` via the ``it`` fixture.
 
 from __future__ import annotations
 
+import uuid
 from uuid import uuid4
 
 import pytest
 
-from brain_db_sdk import memory_id_bytes, new_id
+from brain_db_sdk import memory_id_bytes
 from brain_db_sdk.errors import ServerError, is_unsupported_on_exact_space
 from brain_db_sdk.verbs import EncodeBuilder
 from brain_db_sdk.wire.types import (
@@ -40,9 +41,8 @@ def _entity(client, label: str) -> bytes:
             aliases=[],
             attributes_blob=[],
             session_id=0,
-            request_id=new_id(),
         )
-    ).entity_id
+    ).value.entity_id
 
 
 def _evidence(client, count: int = 2) -> list[bytes]:
@@ -51,7 +51,7 @@ def _evidence(client, count: int = 2) -> list[bytes]:
         memory_id_bytes(
             client.encode(
                 EncodeBuilder(f"Ada and Babbage worked together, note {i} {uuid4()}").build()
-            ).memory_id
+            ).value.memory_id
         )
         for i in range(count)
     ]
@@ -71,7 +71,6 @@ def _relation(
         valid_from_unix_nanos=0,
         valid_to_unix_nanos=FOREVER,
         session_id=0,
-        request_id=new_id(),
     )
 
 
@@ -87,11 +86,11 @@ def test_create_with_evidence_then_get(it):
         a = _entity(client, "Ada")
         b = _entity(client, "Babbage")
 
-        created = client.create_relation(_relation(a, b, _evidence(client)))
+        created = client.create_relation(_relation(a, b, _evidence(client))).value
 
         got = client.get_relation(
             RelationGetRequest(relation_id=created.relation_id, follow_supersession=False)
-        )
+        ).value
         assert got.relation.relation_id == created.relation_id
         assert got.relation.relation_type == RELATION_TYPE
         assert got.relation.from_entity == a
@@ -117,14 +116,13 @@ def test_supersede_tombstone_and_properties_are_refused(it):
         a = _entity(client, "Ada")
         b = _entity(client, "Babbage")
         evidence = _evidence(client)
-        created = client.create_relation(_relation(a, b, evidence))
+        created = client.create_relation(_relation(a, b, evidence)).value
 
         _refused(
             lambda: client.supersede_relation(
                 RelationSupersedeRequest(
                     old_relation_id=created.relation_id,
                     new_relation=_relation(a, b, evidence),
-                    request_id=new_id(),
                 )
             )
         )
@@ -134,7 +132,6 @@ def test_supersede_tombstone_and_properties_are_refused(it):
                     relation_id=created.relation_id,
                     reason=2,
                     reason_message="merged duplicate",
-                    request_id=new_id(),
                 )
             )
         )
@@ -148,7 +145,7 @@ def test_traverse_finds_the_created_relation(it):
     try:
         a = _entity(client, "Ada")
         b = _entity(client, "Babbage")
-        created = client.create_relation(_relation(a, b, _evidence(client, count=1)))
+        created = client.create_relation(_relation(a, b, _evidence(client, count=1))).value
 
         paths = client.traverse_relations(
             RelationTraverseRequest(
@@ -159,9 +156,8 @@ def test_traverse_finds_the_created_relation(it):
                 max_nodes=100,
                 time_at_unix_nanos=0,
                 include_superseded=False,
-                request_id=new_id(),
             )
-        )
+        ).value
         for path in paths:
             assert path.steps, "a returned path carries at least one hop"
             for depth, step in enumerate(path.steps, start=1):

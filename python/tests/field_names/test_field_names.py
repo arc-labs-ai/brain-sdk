@@ -34,6 +34,8 @@ from pathlib import Path
 
 import pytest
 
+from corpus_fixtures import read_body_fixture, read_mirror
+
 from brain_db_sdk.wire.cbor import _FloatField
 from brain_db_sdk.wire.types import decode_payload
 
@@ -70,11 +72,11 @@ MIRROR_OMITS = {"vector"}
 
 
 def _read_bin(name: str) -> bytes:
-    return (CORPUS / f"{name}.bin").read_bytes()
+    return read_body_fixture(CORPUS, name)
 
 
 def _read_json(name: str):
-    return json.loads((CORPUS / f"{name}.json").read_text())
+    return read_mirror(CORPUS, name)
 
 
 def _project(value):

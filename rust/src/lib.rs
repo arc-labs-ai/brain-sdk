@@ -35,8 +35,8 @@ pub mod verbs;
 pub mod wire;
 
 pub use client::{
-    derive_space_id, memory_id_bytes, memory_id_from_bytes, new_id, Auth, BrainClient,
-    ClientConfig, ConnectionInfo, OperatorClient, OperatorCredentials, RecallAnswer, TlsConfig,
+    derive_space_id, memory_id_bytes, memory_id_from_bytes, Auth, BrainClient, ClientConfig,
+    ConnectionInfo, OperatorClient, OperatorCredentials, RecallAnswer, TlsConfig,
     DEFAULT_DERIVED_WRITE_TIMEOUT,
 };
 pub use error::{BrainError, Result};
@@ -65,3 +65,11 @@ pub use http::{BrainHttpClient, BrainHttpClientConfig, BrainHttpError, HttpRetry
 /// the other side — a Rust caller had no way to report which SDK it was
 /// running. `env!` closes it without adding a thing to maintain.
 pub const SDK_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+pub use wire::envelope::{
+    Answered, CallOptions, Receipt, RequestEnvelope, ResponseEnvelope, ServerRequestId,
+    TraceContext,
+};
+/// HTTP-to-native idempotency key derivation.
+pub mod idempotency;
+mod otel;

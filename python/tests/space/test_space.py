@@ -17,7 +17,6 @@ namespace between a test's own calls.
 
 from __future__ import annotations
 
-from brain_db_sdk import new_id
 from brain_db_sdk.wire.types import (
     SpaceCreateRequest,
     SpaceDeleteRequest,
@@ -26,7 +25,7 @@ from brain_db_sdk.wire.types import (
 
 
 def _space_count(client) -> int:
-    return len(client.list_spaces(SpaceListRequest(limit=0)).spaces)
+    return len(client.list_spaces(SpaceListRequest(limit=0)).value.spaces)
 
 
 def test_space_crud_round_trip(it):
@@ -34,14 +33,14 @@ def test_space_crud_round_trip(it):
     try:
         before = _space_count(client)
 
-        created = client.create_space(SpaceCreateRequest(request_id=new_id()))
+        created = client.create_space(SpaceCreateRequest()).value
         # A never-before-provisioned effective space is genuinely new.
         assert created.created is True
 
         # list_spaces must now surface exactly one more space — ours.
         assert _space_count(client) == before + 1
 
-        deleted = client.delete_space(SpaceDeleteRequest(request_id=new_id()))
+        deleted = client.delete_space(SpaceDeleteRequest()).value
         assert deleted.existed is True
 
         # After a GDPR erase the registry row is gone.
@@ -53,11 +52,11 @@ def test_space_crud_round_trip(it):
 def test_create_space_is_idempotent(it):
     client, _agent = it.connect_fresh(create=False)
     try:
-        first = client.create_space(SpaceCreateRequest(request_id=new_id()))
+        first = client.create_space(SpaceCreateRequest()).value
         assert first.created is True
 
         # A create for an existing space returns the existing row, created=False.
-        second = client.create_space(SpaceCreateRequest(request_id=new_id()))
+        second = client.create_space(SpaceCreateRequest()).value
         assert second.created is False
         assert second.space == first.space
     finally:
@@ -68,7 +67,7 @@ def test_delete_space_that_never_existed_reports_absent(it):
     client, _agent = it.connect_fresh(create=False)
     try:
         # Fresh agent that never provisioned or wrote: no registry row.
-        deleted = client.delete_space(SpaceDeleteRequest(request_id=new_id()))
+        deleted = client.delete_space(SpaceDeleteRequest()).value
         assert deleted.existed is False
         assert deleted.memories_forgotten == 0
     finally:

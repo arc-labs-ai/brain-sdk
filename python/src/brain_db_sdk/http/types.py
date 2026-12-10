@@ -10,9 +10,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from .metadata import HttpMetadata, result_metadata
+
 
 @dataclass
-class EncodeResult:
+class EncodeResult(HttpMetadata):
     memory_id: str
     was_deduplicated: bool
     salience: float
@@ -23,6 +25,7 @@ class EncodeResult:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> EncodeResult:
         return cls(
+            **result_metadata(d),
             memory_id=d["memory_id"],
             was_deduplicated=d["was_deduplicated"],
             salience=d["salience"],
@@ -80,7 +83,7 @@ class MemoryHit:
 
 
 @dataclass
-class RecallResult:
+class RecallResult(HttpMetadata):
     #: The shape of the answer: ``singular``, ``set``, ``contested``,
     #: ``scalar``, ``empty``, ``passages``, or ``unknown`` from a server this
     #: build cannot name.
@@ -115,6 +118,7 @@ class RecallResult:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> RecallResult:
         return cls(
+            **result_metadata(d),
             shape=d["shape"],
             evidence_complete=d["evidence_complete"],
             memories=[MemoryHit.from_dict(m) for m in d.get("memories", [])],
@@ -123,7 +127,7 @@ class RecallResult:
 
 
 @dataclass
-class ForgetResult:
+class ForgetResult(HttpMetadata):
     memory_id: str
     was_already_forgotten: bool
     edges_removed: int
@@ -131,6 +135,7 @@ class ForgetResult:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> ForgetResult:
         return cls(
+            **result_metadata(d),
             memory_id=d["memory_id"],
             was_already_forgotten=d["was_already_forgotten"],
             edges_removed=d["edges_removed"],
@@ -138,7 +143,7 @@ class ForgetResult:
 
 
 @dataclass
-class LinkResult:
+class LinkResult(HttpMetadata):
     source: str
     target: str
     kind: str
@@ -149,6 +154,7 @@ class LinkResult:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> LinkResult:
         return cls(
+            **result_metadata(d),
             source=d["source"],
             target=d["target"],
             kind=d["kind"],
@@ -159,7 +165,7 @@ class LinkResult:
 
 
 @dataclass
-class UnlinkResult:
+class UnlinkResult(HttpMetadata):
     source: str
     target: str
     kind: str
@@ -167,7 +173,13 @@ class UnlinkResult:
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> UnlinkResult:
-        return cls(source=d["source"], target=d["target"], kind=d["kind"], removed=d["removed"])
+        return cls(
+            **result_metadata(d),
+            source=d["source"],
+            target=d["target"],
+            kind=d["kind"],
+            removed=d["removed"],
+        )
 
 
 @dataclass
@@ -192,7 +204,7 @@ class PlanStep:
 
 
 @dataclass
-class PlanResult:
+class PlanResult(HttpMetadata):
     steps: list[PlanStep]
     #: How the search ended — goal reached, a budget exhausted, or nothing
     #: found. A budget-limited result is a real answer rather than an error,
@@ -206,6 +218,7 @@ class PlanResult:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> PlanResult:
         return cls(
+            **result_metadata(d),
             steps=[PlanStep.from_dict(s) for s in d.get("steps", [])],
             status=d.get("status"),
             trace=d.get("trace"),
@@ -234,7 +247,7 @@ class InferenceStep:
 
 
 @dataclass
-class ReasonResult:
+class ReasonResult(HttpMetadata):
     inferences: list[InferenceStep]
     #: How the search ended — goal reached, a budget exhausted, or nothing
     #: found. A budget-limited result is a real answer rather than an error,
@@ -248,6 +261,7 @@ class ReasonResult:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> ReasonResult:
         return cls(
+            **result_metadata(d),
             inferences=[InferenceStep.from_dict(s) for s in d.get("inferences", [])],
             status=d.get("status"),
             trace=d.get("trace"),
@@ -285,7 +299,7 @@ class Permissions:
 
 
 @dataclass
-class Whoami:
+class Whoami(HttpMetadata):
     namespace: str
     #: The id the deployment names the space by; a request may send it back
     #: to address the same space.
@@ -301,6 +315,7 @@ class Whoami:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Whoami:
         return cls(
+            **result_metadata(d),
             namespace=d["namespace"],
             space_id=d["space_id"],
             space=d.get("space"),
@@ -310,7 +325,7 @@ class Whoami:
 
 
 @dataclass
-class Capabilities:
+class Capabilities(HttpMetadata):
     rerank: bool
     llm_extractor: bool
     classifier_extractor: bool
@@ -321,6 +336,7 @@ class Capabilities:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Capabilities:
         return cls(
+            **result_metadata(d),
             rerank=d["rerank"],
             llm_extractor=d["llm_extractor"],
             classifier_extractor=d["classifier_extractor"],
@@ -334,7 +350,7 @@ class Capabilities:
 
 
 @dataclass
-class EntityDetail:
+class EntityDetail(HttpMetadata):
     entity_id: str
     entity_type_id: int
     #: Canonical display name, or ``None`` when no readable spelling is left.
@@ -394,6 +410,7 @@ class EntityDetail:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> EntityDetail:
         return cls(
+            **result_metadata(d),
             entity_id=d["entity_id"],
             entity_type_id=d["entity_type_id"],
             canonical_name=d["canonical_name"],
@@ -409,7 +426,7 @@ class EntityDetail:
 
 
 @dataclass
-class ListEntitiesResult:
+class ListEntitiesResult(HttpMetadata):
     entities: list[EntityDetail]
     count: int
 
@@ -421,6 +438,7 @@ class ListEntitiesResult:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> ListEntitiesResult:
         return cls(
+            **result_metadata(d),
             entities=[EntityDetail.from_dict(e) for e in d.get("entities", [])],
             count=d["count"],
             next_cursor=d.get("next_cursor"),
@@ -428,16 +446,16 @@ class ListEntitiesResult:
 
 
 @dataclass
-class CreateEntityResult:
+class CreateEntityResult(HttpMetadata):
     entity_id: str
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> CreateEntityResult:
-        return cls(entity_id=d["entity_id"])
+        return cls(**result_metadata(d), entity_id=d["entity_id"])
 
 
 @dataclass
-class ResolveEntityResult:
+class ResolveEntityResult(HttpMetadata):
     #: ``"resolved"``, ``"created"``, ``"ambiguous"`` or ``"not_found"``. Any
     #: other value comes from a server newer than this build.
     outcome: str
@@ -449,6 +467,7 @@ class ResolveEntityResult:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> ResolveEntityResult:
         return cls(
+            **result_metadata(d),
             outcome=d["outcome"],
             tier=d["tier"],
             confidence=d["confidence"],
@@ -505,7 +524,7 @@ class TraversalPath:
 
 
 @dataclass
-class TraverseResult:
+class TraverseResult(HttpMetadata):
     paths: list[TraversalPath]
     total_paths: int
     truncated: bool
@@ -513,6 +532,7 @@ class TraverseResult:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> TraverseResult:
         return cls(
+            **result_metadata(d),
             paths=[TraversalPath.from_dict(p) for p in d.get("paths", [])],
             total_paths=d["total_paths"],
             truncated=d["truncated"],
@@ -523,7 +543,7 @@ class TraverseResult:
 
 
 @dataclass
-class RelationDetail:
+class RelationDetail(HttpMetadata):
     relation_id: str
     relation_type: str
     from_entity: str
@@ -581,6 +601,7 @@ class RelationDetail:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> RelationDetail:
         return cls(
+            **result_metadata(d),
             relation_id=d["relation_id"],
             relation_type=d["relation_type"],
             from_entity=d["from_entity"],
@@ -604,7 +625,7 @@ class RelationDetail:
 
 
 @dataclass
-class ListRelationsResult:
+class ListRelationsResult(HttpMetadata):
     relations: list[RelationDetail]
     count: int
 
@@ -616,6 +637,7 @@ class ListRelationsResult:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> ListRelationsResult:
         return cls(
+            **result_metadata(d),
             relations=[RelationDetail.from_dict(r) for r in d.get("relations", [])],
             count=d["count"],
             next_cursor=d.get("next_cursor"),
@@ -687,7 +709,7 @@ class StatementObject:
 
 
 @dataclass
-class StatementDetail:
+class StatementDetail(HttpMetadata):
     statement_id: str
     kind: str
     subject: str
@@ -760,6 +782,7 @@ class StatementDetail:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> StatementDetail:
         return cls(
+            **result_metadata(d),
             statement_id=d["statement_id"],
             kind=d["kind"],
             subject=d["subject"],
@@ -786,7 +809,7 @@ class StatementDetail:
 
 
 @dataclass
-class ListStatementsResult:
+class ListStatementsResult(HttpMetadata):
     statements: list[StatementDetail]
     count: int
 
@@ -798,6 +821,7 @@ class ListStatementsResult:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> ListStatementsResult:
         return cls(
+            **result_metadata(d),
             statements=[StatementDetail.from_dict(s) for s in d.get("statements", [])],
             count=d["count"],
             next_cursor=d.get("next_cursor"),
@@ -842,7 +866,7 @@ class GraphEdge:
 
 
 @dataclass
-class GraphPage:
+class GraphPage(HttpMetadata):
     nodes: list[GraphNode]
     edges: list[GraphEdge]
     next_cursor: Optional[str]
@@ -850,6 +874,7 @@ class GraphPage:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> GraphPage:
         return cls(
+            **result_metadata(d),
             nodes=[GraphNode.from_dict(n) for n in d.get("nodes", [])],
             edges=[GraphEdge.from_dict(e) for e in d.get("edges", [])],
             # ``skip_serializing_if = Option::is_none`` — absent, not null, on
@@ -895,13 +920,14 @@ class MemoryListItem:
 
 
 @dataclass
-class MemoryListPage:
+class MemoryListPage(HttpMetadata):
     items: list[MemoryListItem]
     next_cursor: Optional[str]
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> MemoryListPage:
         return cls(
+            **result_metadata(d),
             items=[MemoryListItem.from_dict(i) for i in d.get("items", [])],
             # ``skip_serializing_if = Option::is_none`` — absent, not null, on
             # the last page.
@@ -1047,7 +1073,7 @@ class MemoryEdge:
 
 
 @dataclass
-class MemoryInspect:
+class MemoryInspect(HttpMetadata):
     """``memory_inspect`` result.
 
     There is no ``found`` flag: the edge answers an unknown (or another
@@ -1073,6 +1099,7 @@ class MemoryInspect:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> MemoryInspect:
         return cls(
+            **result_metadata(d),
             memory_id=d["memory_id"],
             text=d["text"],
             artifact=StageArtifact.from_dict(d["artifact"]),
@@ -1107,7 +1134,7 @@ class SchemaError:
 
 
 @dataclass
-class Schema:
+class Schema(HttpMetadata):
     namespace: str
     schema_version: int
     schema_document: str
@@ -1117,6 +1144,7 @@ class Schema:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Schema:
         return cls(
+            **result_metadata(d),
             namespace=d["namespace"],
             schema_version=d["schema_version"],
             schema_document=d["schema_document"],
@@ -1126,7 +1154,7 @@ class Schema:
 
 
 @dataclass
-class SchemaUpload:
+class SchemaUpload(HttpMetadata):
     namespace: str
     schema_version: int
     backward_compatible: bool
@@ -1135,6 +1163,7 @@ class SchemaUpload:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> SchemaUpload:
         return cls(
+            **result_metadata(d),
             namespace=d["namespace"],
             schema_version=d["schema_version"],
             backward_compatible=d["backward_compatible"],
@@ -1143,7 +1172,7 @@ class SchemaUpload:
 
 
 @dataclass
-class SchemaValidate:
+class SchemaValidate(HttpMetadata):
     namespace: str
     would_be_version: int
     validation_errors: list[SchemaError]
@@ -1151,6 +1180,7 @@ class SchemaValidate:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> SchemaValidate:
         return cls(
+            **result_metadata(d),
             namespace=d["namespace"],
             would_be_version=d["would_be_version"],
             validation_errors=[SchemaError.from_dict(e) for e in d.get("validation_errors", [])],
@@ -1158,7 +1188,7 @@ class SchemaValidate:
 
 
 @dataclass
-class SchemaReplace:
+class SchemaReplace(HttpMetadata):
     namespace: str
     schema_version: int
     dropped_count: int
@@ -1167,6 +1197,7 @@ class SchemaReplace:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> SchemaReplace:
         return cls(
+            **result_metadata(d),
             namespace=d["namespace"],
             schema_version=d["schema_version"],
             dropped_count=d["dropped_count"],
@@ -1181,7 +1212,7 @@ class SchemaReplace:
 
 
 @dataclass
-class SpaceProvision:
+class SpaceProvision(HttpMetadata):
     space: str
     #: Whether THIS call created it. The op is idempotent, so the rest of the
     #: body is identical either way and this is the only thing that tells
@@ -1195,6 +1226,7 @@ class SpaceProvision:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> SpaceProvision:
         return cls(
+            **result_metadata(d),
             space=d["space"],
             created=d["created"],
             created_at_unix_nanos=d["created_at_unix_nanos"],
@@ -1224,7 +1256,7 @@ class SpaceSummary:
 
 
 @dataclass
-class ListSpacesResult:
+class ListSpacesResult(HttpMetadata):
     spaces: list[SpaceSummary]
     #: ``False`` when the listing covered only the caller's shard. Treat a
     #: ``False`` as partial: concluding a space is gone from an incomplete
@@ -1234,13 +1266,14 @@ class ListSpacesResult:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> ListSpacesResult:
         return cls(
+            **result_metadata(d),
             spaces=[SpaceSummary.from_dict(s) for s in d.get("spaces", [])],
             cross_shard_complete=d["cross_shard_complete"],
         )
 
 
 @dataclass
-class SpaceErased:
+class SpaceErased(HttpMetadata):
     space: str
     #: ``False`` when there was no registry row — already erased, or never
     #: written to.
@@ -1250,6 +1283,7 @@ class SpaceErased:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> SpaceErased:
         return cls(
+            **result_metadata(d),
             space=d["space"],
             existed=d["existed"],
             memories_forgotten=d["memories_forgotten"],
@@ -1260,7 +1294,7 @@ class SpaceErased:
 
 
 @dataclass
-class SessionProvision:
+class SessionProvision(HttpMetadata):
     #: The id the deployment names the space by, as ``Whoami.space_id``.
     space_id: str
     #: Brain's storage id for the space, as ``Whoami.brain_space_id``.
@@ -1275,6 +1309,7 @@ class SessionProvision:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> SessionProvision:
         return cls(
+            **result_metadata(d),
             space_id=d["space_id"],
             brain_space_id=d["brain_space_id"],
             session_id=d["session_id"],
@@ -1305,7 +1340,7 @@ class SessionSummary:
 
 
 @dataclass
-class ListSessionsResult:
+class ListSessionsResult(HttpMetadata):
     #: The id the deployment names the space by, as ``Whoami.space_id``.
     space_id: str
     #: Brain's storage id for the space, as ``Whoami.brain_space_id``.
@@ -1315,6 +1350,7 @@ class ListSessionsResult:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> ListSessionsResult:
         return cls(
+            **result_metadata(d),
             space_id=d["space_id"],
             brain_space_id=d["brain_space_id"],
             sessions=[SessionSummary.from_dict(s) for s in d.get("sessions", [])],
@@ -1322,7 +1358,7 @@ class ListSessionsResult:
 
 
 @dataclass
-class SessionErased:
+class SessionErased(HttpMetadata):
     #: The id the deployment names the space by, as ``Whoami.space_id``.
     space_id: str
     #: Brain's storage id for the space, as ``Whoami.brain_space_id``.
@@ -1334,6 +1370,7 @@ class SessionErased:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> SessionErased:
         return cls(
+            **result_metadata(d),
             space_id=d["space_id"],
             brain_space_id=d["brain_space_id"],
             session_id=d["session_id"],
@@ -1346,36 +1383,40 @@ class SessionErased:
 
 
 @dataclass
-class MergeEntitiesResult:
+class MergeEntitiesResult(HttpMetadata):
     audit_id: str
     #: How long the merge stays reversible.
     grace_period_seconds: int
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> MergeEntitiesResult:
-        return cls(audit_id=d["audit_id"], grace_period_seconds=d["grace_period_seconds"])
+        return cls(
+            **result_metadata(d),
+            audit_id=d["audit_id"],
+            grace_period_seconds=d["grace_period_seconds"],
+        )
 
 
 @dataclass
-class UnmergeEntityResult:
+class UnmergeEntityResult(HttpMetadata):
     restored_entity_id: str
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> UnmergeEntityResult:
-        return cls(restored_entity_id=d["restored_entity_id"])
+        return cls(**result_metadata(d), restored_entity_id=d["restored_entity_id"])
 
 
 @dataclass
-class TombstoneResult:
+class TombstoneResult(HttpMetadata):
     tombstoned_at_unix_nanos: int
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> TombstoneResult:
-        return cls(tombstoned_at_unix_nanos=d["tombstoned_at_unix_nanos"])
+        return cls(**result_metadata(d), tombstoned_at_unix_nanos=d["tombstoned_at_unix_nanos"])
 
 
 @dataclass
-class CreateStatementResult:
+class CreateStatementResult(HttpMetadata):
     statement_id: str
     #: A statement this one automatically superseded, when Brain recognised it
     #: as a revision of an existing claim.
@@ -1386,6 +1427,7 @@ class CreateStatementResult:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> CreateStatementResult:
         return cls(
+            **result_metadata(d),
             statement_id=d["statement_id"],
             auto_superseded=d.get("auto_superseded"),
             chain_root=d["chain_root"],
@@ -1393,7 +1435,7 @@ class CreateStatementResult:
 
 
 @dataclass
-class SupersedeStatementResult:
+class SupersedeStatementResult(HttpMetadata):
     new_statement_id: str
     chain_root: str
     version: int
@@ -1401,6 +1443,7 @@ class SupersedeStatementResult:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> SupersedeStatementResult:
         return cls(
+            **result_metadata(d),
             new_statement_id=d["new_statement_id"],
             chain_root=d["chain_root"],
             version=d["version"],
@@ -1408,7 +1451,7 @@ class SupersedeStatementResult:
 
 
 @dataclass
-class RetractStatementResult:
+class RetractStatementResult(HttpMetadata):
     retracted_at_unix_nanos: int
     #: When the content itself is scheduled to be zeroed. A retraction is
     #: stronger than a tombstone for exactly this reason.
@@ -1417,13 +1460,14 @@ class RetractStatementResult:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> RetractStatementResult:
         return cls(
+            **result_metadata(d),
             retracted_at_unix_nanos=d["retracted_at_unix_nanos"],
             will_zero_at_unix_nanos=d["will_zero_at_unix_nanos"],
         )
 
 
 @dataclass
-class StatementHistoryResult:
+class StatementHistoryResult(HttpMetadata):
     items: list[StatementDetail]
     chain_root: str
     total_versions: int
@@ -1432,6 +1476,7 @@ class StatementHistoryResult:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> StatementHistoryResult:
         return cls(
+            **result_metadata(d),
             items=[StatementDetail.from_dict(i) for i in d.get("items", [])],
             chain_root=d["chain_root"],
             total_versions=d["total_versions"],
@@ -1440,22 +1485,22 @@ class StatementHistoryResult:
 
 
 @dataclass
-class CreateRelationResult:
+class CreateRelationResult(HttpMetadata):
     relation_id: str
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> CreateRelationResult:
-        return cls(relation_id=d["relation_id"])
+        return cls(**result_metadata(d), relation_id=d["relation_id"])
 
 
 @dataclass
-class SupersedeRelationResult:
+class SupersedeRelationResult(HttpMetadata):
     new_relation_id: str
     version: int
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> SupersedeRelationResult:
-        return cls(new_relation_id=d["new_relation_id"], version=d["version"])
+        return cls(**result_metadata(d), new_relation_id=d["new_relation_id"], version=d["version"])
 
 
 # --- schema introspection + drop -------------------------------------------
@@ -1481,7 +1526,7 @@ class SchemaVersion:
 
 
 @dataclass
-class ListSchemasResult:
+class ListSchemasResult(HttpMetadata):
     namespace: str
     items: list[SchemaVersion]
     total: int
@@ -1490,6 +1535,7 @@ class ListSchemasResult:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> ListSchemasResult:
         return cls(
+            **result_metadata(d),
             namespace=d["namespace"],
             items=[SchemaVersion.from_dict(i) for i in d.get("items", [])],
             total=d["total"],
@@ -1521,20 +1567,21 @@ class Extractor:
 
 
 @dataclass
-class ListExtractorsResult:
+class ListExtractorsResult(HttpMetadata):
     items: list[Extractor]
     total: int
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> ListExtractorsResult:
         return cls(
+            **result_metadata(d),
             items=[Extractor.from_dict(i) for i in d.get("items", [])],
             total=d["total"],
         )
 
 
 @dataclass
-class DropSchemaResult:
+class DropSchemaResult(HttpMetadata):
     namespace: str
     #: The new active version, or ``0`` when nothing was dropped.
     schema_version: int
@@ -1549,6 +1596,7 @@ class DropSchemaResult:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> DropSchemaResult:
         return cls(
+            **result_metadata(d),
             namespace=d["namespace"],
             schema_version=d["schema_version"],
             target_kind=d["target_kind"],
@@ -1563,7 +1611,7 @@ class DropSchemaResult:
 
 
 @dataclass
-class MaterializeProceduralResult:
+class MaterializeProceduralResult(HttpMetadata):
     system_block: str
     #: The statements it was rendered from, so a caller can show its work.
     statement_ids: list[str]
@@ -1575,6 +1623,7 @@ class MaterializeProceduralResult:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> MaterializeProceduralResult:
         return cls(
+            **result_metadata(d),
             system_block=d["system_block"],
             statement_ids=list(d.get("statement_ids", [])),
             total_candidates=d["total_candidates"],
@@ -1583,32 +1632,36 @@ class MaterializeProceduralResult:
 
 
 @dataclass
-class QueryExplainResult:
+class QueryExplainResult(HttpMetadata):
     plan_text: str
     #: An estimate — nothing ran. For the real figure, trace it.
     estimated_cost_ms: float
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> QueryExplainResult:
-        return cls(plan_text=d["plan_text"], estimated_cost_ms=d["estimated_cost_ms"])
+        return cls(
+            **result_metadata(d), plan_text=d["plan_text"], estimated_cost_ms=d["estimated_cost_ms"]
+        )
 
 
 @dataclass
-class QueryTraceResult:
+class QueryTraceResult(HttpMetadata):
     trace_text: str
     #: A measurement — the query RAN to produce this.
     total_latency_ms: float
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> QueryTraceResult:
-        return cls(trace_text=d["trace_text"], total_latency_ms=d["total_latency_ms"])
+        return cls(
+            **result_metadata(d), trace_text=d["trace_text"], total_latency_ms=d["total_latency_ms"]
+        )
 
 
 # --- BYOK provider credentials ---------------------------------------------
 
 
 @dataclass
-class LlmCredential:
+class LlmCredential(HttpMetadata):
     provider: str
     model: str
     #: The endpoint this key is sent to, as registered — the host root, with
@@ -1628,6 +1681,7 @@ class LlmCredential:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> LlmCredential:
         return cls(
+            **result_metadata(d),
             provider=d["provider"],
             model=d["model"],
             base_url=d["base_url"],
@@ -1637,18 +1691,18 @@ class LlmCredential:
 
 
 @dataclass
-class LlmCredentialDeleted:
+class LlmCredentialDeleted(HttpMetadata):
     #: ``False`` when there was nothing to remove — which matters when the
     #: call is part of an incident response.
     deleted: bool
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> LlmCredentialDeleted:
-        return cls(deleted=d["deleted"])
+        return cls(**result_metadata(d), deleted=d["deleted"])
 
 
 @dataclass
-class LlmCredentialCheck:
+class LlmCredentialCheck(HttpMetadata):
     """What a provider said about a key.
 
     Three outcomes, not a boolean: "the provider rejected this key" and "I
@@ -1666,6 +1720,7 @@ class LlmCredentialCheck:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> LlmCredentialCheck:
         return cls(
+            **result_metadata(d),
             status=d["status"],
             valid=d.get("valid"),
             reason=d.get("reason"),
@@ -1757,13 +1812,14 @@ class EntityType:
 
 
 @dataclass
-class ListEntityTypesResult:
+class ListEntityTypesResult(HttpMetadata):
     items: list[EntityType]
     total: int
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> ListEntityTypesResult:
         return cls(
+            **result_metadata(d),
             items=[EntityType.from_dict(i) for i in d.get("items", [])],
             total=d["total"],
         )

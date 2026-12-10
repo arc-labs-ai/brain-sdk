@@ -29,9 +29,51 @@ pub struct BrainHttpError {
     pub field_errors: Vec<FieldError>,
     /// Engine-specific code from the edge envelope, when present.
     pub engine_code: Option<String>,
+    /// Brain operation metadata, when present in the response.
+    pub metadata: Option<Box<HttpErrorMetadata>>,
+}
+
+/// Receipt and precondition facts attached to an HTTP error.
+#[derive(Clone, Debug, Default)]
+pub struct HttpErrorMetadata {
+    /// Brain-assigned request identity.
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts, when Brain answered.
+    pub receipt: Option<crate::Receipt>,
+    /// Expected value on a failed precondition.
+    pub expected: Option<serde_json::Value>,
+    /// Actual value on a failed precondition.
+    pub actual: Option<serde_json::Value>,
 }
 
 impl BrainHttpError {
+    /// Brain-assigned request identity.
+    #[must_use]
+    pub fn server_request_id(&self) -> Option<crate::ServerRequestId> {
+        self.metadata
+            .as_ref()
+            .and_then(|metadata| metadata.server_request_id)
+    }
+
+    /// Accounting facts attached to this response.
+    #[must_use]
+    pub fn receipt(&self) -> Option<&crate::Receipt> {
+        self.metadata
+            .as_ref()
+            .and_then(|metadata| metadata.receipt.as_ref())
+    }
+
+    /// Set the identity read from the HTTP response headers.
+    #[must_use]
+    pub fn with_request_id(mut self, id: Option<crate::ServerRequestId>) -> Self {
+        if let Some(id) = id {
+            self.metadata
+                .get_or_insert_with(Box::default)
+                .server_request_id = Some(id);
+        }
+        self
+    }
+
     /// A client-side configuration failure, raised before any request is
     /// attempted. `status` is `0` and `code` is `"config"`, matching what the
     /// Python and TypeScript clients raise for the same conditions.
@@ -42,6 +84,7 @@ impl BrainHttpError {
             message: message.into(),
             field_errors: Vec::new(),
             engine_code: None,
+            metadata: None,
         }
     }
 
@@ -53,51 +96,55 @@ impl BrainHttpError {
             message: message.into(),
             field_errors: Vec::new(),
             engine_code: None,
+            metadata: None,
         }
     }
 
-    /// Read an error body in either shape a Brain HTTP server sends:
-    /// brain-edge's `{ "error": { code, message } }`, or the cloud gateway's
-    /// RFC 9457 `application/problem+json` (`{ code, title, detail, errors[] }`).
-    /// A summary that names nothing is replaced by the fields; a real message
-    /// is kept.
+    /// Read the HTTP problem detail and any associated Brain receipt.
     pub(crate) fn from_body(status: u16, body: &str) -> Self {
         let (mut code, mut message) = ("http_error".to_string(), format!("HTTP {status}"));
         let mut field_errors = Vec::new();
         let mut engine_code = None;
+        let mut receipt = None;
+        let mut expected = None;
+        let mut actual = None;
         match serde_json::from_str::<serde_json::Value>(body) {
             Ok(v) => {
-                if let Some(err) = v.get("error").filter(|e| e.is_object()) {
-                    if let Some(c) = err.get("code").and_then(|c| c.as_str()) {
-                        code = c.to_string();
+                engine_code = v
+                    .get("engine_code")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+                expected = v.get("expected").cloned();
+                actual = v.get("actual").cloned();
+                if let Some(value) = v.get("receipt") {
+                    match serde_json::from_value(value.clone()) {
+                        Ok(value) => receipt = Some(value),
+                        Err(error) => message = format!("{message}: invalid receipt: {error}"),
                     }
-                    if let Some(m) = err.get("message").and_then(|m| m.as_str()) {
-                        message = m.to_string();
-                    }
-                    engine_code = err
-                        .get("engine_code")
-                        .and_then(|c| c.as_str())
-                        .map(str::to_string);
-                    field_errors = parse_field_errors(err.get("errors"));
-                } else if let Some(c) = v.get("code").and_then(|c| c.as_str()) {
+                }
+                if let Some(c) = v.get("code").and_then(|c| c.as_str()).or_else(|| {
+                    v.get("type")
+                        .and_then(|t| t.as_str())
+                        .and_then(|t| t.rsplit('/').next())
+                }) {
                     code = c.to_string();
-                    if let Some(m) = v
-                        .get("detail")
-                        .and_then(|d| d.as_str())
-                        .or_else(|| v.get("title").and_then(|t| t.as_str()))
-                    {
-                        message = m.to_string();
-                    }
-                    field_errors = parse_field_errors(v.get("errors"));
-                    if !field_errors.is_empty() {
-                        // "one or more fields are invalid" says nothing; name
-                        // the fields.
-                        message = field_errors
-                            .iter()
-                            .map(|e| format!("{}: {}", e.field, e.message))
-                            .collect::<Vec<_>>()
-                            .join("; ");
-                    }
+                }
+                if let Some(m) = v
+                    .get("detail")
+                    .and_then(|d| d.as_str())
+                    .or_else(|| v.get("title").and_then(|t| t.as_str()))
+                {
+                    message = m.to_string();
+                }
+                field_errors = parse_field_errors(v.get("errors"));
+                if !field_errors.is_empty() {
+                    // "one or more fields are invalid" says nothing; name
+                    // the fields.
+                    message = field_errors
+                        .iter()
+                        .map(|e| format!("{}: {}", e.field, e.message))
+                        .collect::<Vec<_>>()
+                        .join("; ");
                 }
             }
             // Not JSON — keep the raw text rather than a bare "HTTP 500".
@@ -110,6 +157,14 @@ impl BrainHttpError {
             message,
             field_errors,
             engine_code,
+            metadata: (receipt.is_some() || expected.is_some() || actual.is_some()).then(|| {
+                Box::new(HttpErrorMetadata {
+                    server_request_id: None,
+                    receipt,
+                    expected,
+                    actual,
+                })
+            }),
         }
     }
 
@@ -228,8 +283,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_edge_envelope_is_read() {
-        let e = BrainHttpError::from_body(404, r#"{"error":{"code":"not_found","message":"no"}}"#);
+    fn the_edge_problem_is_read() {
+        let e = BrainHttpError::from_body(
+            404,
+            r#"{"type":"https://brain.test/problems/not_found","detail":"no"}"#,
+        );
         assert_eq!(
             (e.status, e.code.as_str(), e.message.as_str()),
             (404, "not_found", "no")
@@ -242,11 +300,11 @@ mod tests {
     fn edge_field_errors_and_engine_code_keep_the_engine_message() {
         let e = BrainHttpError::from_body(
             400,
-            r#"{"error":{"code":"bad_request","engine_code":"invalid_argument","message":"text must not be empty","errors":[{"field":"text","code":"invalid_argument","message":"text must not be empty"}]}}"#,
+            r#"{"type":"https://brain.test/problems/bad_request","engine_code":"invalid_argument","detail":"text must not be empty","errors":[{"field":"text","code":"invalid_argument","message":"text must not be empty"}]}"#,
         );
         assert_eq!(e.field_errors[0].field, "text");
         assert_eq!(e.engine_code.as_deref(), Some("invalid_argument"));
-        assert_eq!(e.message, "text must not be empty");
+        assert_eq!(e.message, "text: text must not be empty");
     }
 
     #[test]
@@ -287,7 +345,7 @@ mod tests {
     fn error_never_created_space_is_space_not_found() {
         let e = BrainHttpError::from_body(
             400,
-            r#"{"error":{"code":"bad_request","engine_code":"invalid_argument","message":"space not found: this space was never created; create it with SPACE_CREATE first"}}"#,
+            r#"{"type":"https://brain.test/problems/bad_request","engine_code":"invalid_argument","detail":"space not found: this space was never created; create it with SPACE_CREATE first"}"#,
         );
         assert!(e.is_space_not_found());
         assert!(!e.is_unsupported_on_exact_space());
@@ -295,7 +353,7 @@ mod tests {
 
     #[test]
     fn error_exact_space_refusal_is_recognised() {
-        let typed_body = r#"{"error":{"code":"bad_request","engine_code":"exact_space_unsupported","message":"Cannot execute this command here."}}"#;
+        let typed_body = r#"{"type":"https://brain.test/problems/bad_request","engine_code":"exact_space_unsupported","detail":"Cannot execute this command here."}"#;
         let typed = BrainHttpError::from_body(400, typed_body);
         assert!(typed.is_unsupported_on_exact_space());
         assert!(!typed.is_space_not_found());
@@ -308,7 +366,7 @@ mod tests {
 
         let legacy = BrainHttpError::from_body(
             400,
-            r#"{"error":{"code":"bad_request","engine_code":"invalid_argument","message":"ENTITY_MERGE is not supported on an exact space"}}"#,
+            r#"{"type":"https://brain.test/problems/bad_request","engine_code":"invalid_argument","detail":"ENTITY_MERGE is not supported on an exact space"}"#,
         );
         assert!(
             !legacy.is_unsupported_on_exact_space(),
@@ -317,7 +375,7 @@ mod tests {
 
         let missing = BrainHttpError::from_body(
             400,
-            r#"{"error":{"code":"bad_request","message":"ENTITY_MERGE is not supported on an exact space"}}"#,
+            r#"{"type":"https://brain.test/problems/bad_request","detail":"ENTITY_MERGE is not supported on an exact space"}"#,
         );
         assert!(
             !missing.is_unsupported_on_exact_space(),
@@ -326,7 +384,7 @@ mod tests {
 
         let space_required = BrainHttpError::from_body(
             400,
-            r#"{"error":{"code":"bad_request","engine_code":"space_required","message":"ENTITY_MERGE is not supported on an exact space"}}"#,
+            r#"{"type":"https://brain.test/problems/bad_request","engine_code":"space_required","detail":"ENTITY_MERGE is not supported on an exact space"}"#,
         );
         assert!(
             !space_required.is_unsupported_on_exact_space(),
@@ -338,7 +396,7 @@ mod tests {
     fn error_engine_space_not_found_needs_the_invalid_argument_engine_code() {
         let no_engine_code = BrainHttpError::from_body(
             400,
-            r#"{"error":{"code":"bad_request","message":"space not found: x"}}"#,
+            r#"{"type":"https://brain.test/problems/bad_request","detail":"space not found: x"}"#,
         );
         assert!(!no_engine_code.is_space_not_found());
         assert!(!BrainHttpError::transport("space not found").is_space_not_found());

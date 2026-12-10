@@ -12,11 +12,12 @@ mints a fresh, isolated agent and its own subject entity.
 
 from __future__ import annotations
 
+import uuid
 from uuid import uuid4
 
 import pytest
 
-from brain_db_sdk import memory_id_bytes, new_id
+from brain_db_sdk import memory_id_bytes
 from brain_db_sdk.errors import ServerError, is_unsupported_on_exact_space
 from brain_db_sdk.verbs import EncodeBuilder
 from brain_db_sdk.wire.types import (
@@ -40,13 +41,12 @@ def _subject(client) -> bytes:
             aliases=[],
             attributes_blob=[],
             session_id=0,
-            request_id=new_id(),
         )
-    ).entity_id
+    ).value.entity_id
 
 
 def _evidence(client) -> bytes:
-    written = client.encode(EncodeBuilder(f"Ada works on the engine, note {uuid4()}").build())
+    written = client.encode(EncodeBuilder(f"Ada works on the engine, note {uuid4()}").build()).value
     return memory_id_bytes(written.memory_id)
 
 
@@ -65,7 +65,6 @@ def _fact(subject: bytes, obj: str, evidence: bytes) -> StatementCreateRequest:
         event_at_unix_nanos=0,
         schema_version=1,
         session_id=0,
-        request_id=new_id(),
     )
 
 
@@ -80,14 +79,13 @@ def test_supersede_tombstone_and_retract_are_refused(it):
     try:
         subject = _subject(client)
         evidence = _evidence(client)
-        first = client.create_statement(_fact(subject, "brain", evidence))
+        first = client.create_statement(_fact(subject, "brain", evidence)).value
 
         _refused(
             lambda: client.supersede_statement(
                 StatementSupersedeRequest(
                     old_statement_id=first.statement_id,
                     new_statement=_fact(subject, "brain-db", evidence),
-                    request_id=new_id(),
                 )
             )
         )
@@ -97,7 +95,6 @@ def test_supersede_tombstone_and_retract_are_refused(it):
                     statement_id=first.statement_id,
                     reason=1,
                     reason_message="superseded by hand",
-                    request_id=new_id(),
                 )
             )
         )
@@ -107,7 +104,6 @@ def test_supersede_tombstone_and_retract_are_refused(it):
                     statement_id=first.statement_id,
                     reason=1,
                     reason_message="was wrong",
-                    request_id=new_id(),
                 )
             )
         )
@@ -119,8 +115,8 @@ def test_a_correction_is_a_new_statement(it):
     client, _agent = it.connect_fresh()
     try:
         subject = _subject(client)
-        first = client.create_statement(_fact(subject, "one", _evidence(client)))
-        second = client.create_statement(_fact(subject, "two", _evidence(client)))
+        first = client.create_statement(_fact(subject, "one", _evidence(client))).value
+        second = client.create_statement(_fact(subject, "two", _evidence(client))).value
         assert second.statement_id != first.statement_id
     finally:
         client.close()

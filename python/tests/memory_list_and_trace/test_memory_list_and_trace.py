@@ -14,7 +14,7 @@ import socket
 import threading
 
 from brain_db_sdk import Auth, BrainClient, EncodeBuilder, RecallBuilder
-from brain_db_sdk.transport import read_frame, write_frame
+from mock_frames import read_frame, write_frame
 from brain_db_sdk.wire.frame import FLAG_EOS, Frame
 from brain_db_sdk.wire.opcode import Opcode
 from brain_db_sdk.wire.types import (
@@ -221,9 +221,9 @@ def test_memory_list_streams_and_flattens() -> None:
     thread.start()
     try:
         client = BrainClient.connect(host, port, Auth.token(b"tok"))
-        items = client.memory_list(_sample_request())
+        items = client.memory_list(_sample_request()).value
         assert [i.text for i in items] == ["one", "two"]
-        frames = client.memory_list_frames(_sample_request())
+        frames = client.memory_list_frames(_sample_request()).value
         assert frames[-1].is_final
         assert frames[-1].next_cursor == b""
         client.close()

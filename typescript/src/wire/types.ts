@@ -998,7 +998,6 @@ export interface SpaceCreateRequest {
   /** Opaque caller metadata blob (quota hints, labels). `null` for a bare
    * provision — CBOR-omitted when null. */
   metadata: Uint8Array | null;
-  requestId: WireUuid;
   /** Effective identity this create runs as. `null` (CBOR-omitted) runs as
    * the connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -1008,7 +1007,6 @@ export interface SpaceCreateRequest {
 export function encodeSpaceCreate(p: SpaceCreateRequest): Uint8Array {
   const entries: [string, unknown][] = [];
   if (p.metadata !== null) entries.push(["metadata", Array.from(p.metadata)]);
-  entries.push(["request_id", p.requestId]);
   return toCbor(requestMapWithActAs(entries, p.actAs));
 }
 
@@ -1017,7 +1015,6 @@ export function decodeSpaceCreate(bytes: Uint8Array): SpaceCreateRequest {
   const m = asMap(fromCbor(bytes));
   return {
     metadata: m.has("metadata") ? Uint8Array.from(asArray(field(m, "metadata")).map(asNum)) : null,
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -1118,7 +1115,6 @@ export function decodeSpaceListResponse(bytes: Uint8Array): SpaceListResponse {
 /** SPACE_DELETE (`0x0072`): GDPR erasure of the caller's effective space —
  * removes every row under `(namespace, space)`. Hard/immediate. */
 export interface SpaceDeleteRequest {
-  requestId: WireUuid;
   /** Effective identity this delete runs as. `null` (CBOR-omitted) runs as
    * the connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -1126,14 +1122,13 @@ export interface SpaceDeleteRequest {
 
 /** Encode a SPACE_DELETE (`0x0072`) request. */
 export function encodeSpaceDelete(p: SpaceDeleteRequest): Uint8Array {
-  return toCbor(requestMapWithActAs([["request_id", p.requestId]], p.actAs));
+  return toCbor(requestMapWithActAs([], p.actAs));
 }
 
 /** Decode a SPACE_DELETE (`0x0072`) request payload. */
 export function decodeSpaceDelete(bytes: Uint8Array): SpaceDeleteRequest {
   const m = asMap(fromCbor(bytes));
   return {
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -1216,7 +1211,6 @@ export interface SessionCreateRequest {
   sessionId: bigint;
   /** Optional human label; `null` (CBOR-omitted) leaves it unset. */
   title: string | null;
-  requestId: WireUuid;
   /** Effective identity this create runs as. `null` (CBOR-omitted) runs as
    * the connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -1226,7 +1220,6 @@ export interface SessionCreateRequest {
 export function encodeSessionCreate(p: SessionCreateRequest): Uint8Array {
   const entries: [string, unknown][] = [["session_id", p.sessionId]];
   if (p.title !== null) entries.push(["title", p.title]);
-  entries.push(["request_id", p.requestId]);
   return toCbor(requestMapWithActAs(entries, p.actAs));
 }
 
@@ -1236,7 +1229,6 @@ export function decodeSessionCreate(bytes: Uint8Array): SessionCreateRequest {
   return {
     sessionId: asBig(field(m, "session_id")),
     title: m.has("title") ? asStr(field(m, "title")) : null,
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -1337,7 +1329,6 @@ export interface SessionDeleteRequest {
   /** `true` ⇒ hard tombstone (immediate); `false` (default) ⇒ soft. Always
    * present on the wire. */
   hard: boolean;
-  requestId: WireUuid;
   /** Effective identity this delete runs as. `null` (CBOR-omitted) runs as
    * the connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -1350,7 +1341,6 @@ export function encodeSessionDelete(p: SessionDeleteRequest): Uint8Array {
       [
         ["session_id", p.sessionId],
         ["hard", p.hard],
-        ["request_id", p.requestId],
       ],
       p.actAs,
     ),
@@ -1363,7 +1353,6 @@ export function decodeSessionDelete(bytes: Uint8Array): SessionDeleteRequest {
   return {
     sessionId: asBig(field(m, "session_id")),
     hard: m.has("hard") ? asBool(field(m, "hard")) : false,
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -1446,7 +1435,6 @@ export enum WaitMode {
 export interface EncodeRequest {
   text: string;
   sessionId: bigint;
-  requestId: WireUuid;
   txnId: WireUuid | null;
   occurredAtUnixNanos: bigint | null;
   /** Effective identity this encode runs as, on behalf of the connection
@@ -1475,7 +1463,6 @@ export function encodeEncode(p: EncodeRequest): Uint8Array {
     [
       ["text", p.text],
       ["session_id", p.sessionId],
-      ["request_id", p.requestId],
       ["txn_id", p.txnId],
       ["occurred_at_unix_nanos", p.occurredAtUnixNanos],
     ],
@@ -1492,7 +1479,6 @@ export function decodeEncode(bytes: Uint8Array): EncodeRequest {
   return {
     text: asStr(field(m, "text")),
     sessionId: asBig(field(m, "session_id")),
-    requestId: asBytes(field(m, "request_id")),
     txnId: asOptBytes(field(m, "txn_id")),
     occurredAtUnixNanos: asOpt(field(m, "occurred_at_unix_nanos"), asBig),
     actAs: decodeOptActAs(m),
@@ -1511,7 +1497,6 @@ export interface EncodeVectorDirectRequest {
   kind: MemoryKindWire;
   salienceHint: number;
   edges: EdgeRequest[];
-  requestId: WireUuid;
   txnId: WireUuid | null;
   deduplicate: boolean;
   /** Effective identity this direct-vector encode runs as. `null` (CBOR-omitted)
@@ -1530,7 +1515,6 @@ export function encodeEncodeVectorDirect(p: EncodeVectorDirectRequest): Uint8Arr
         ["kind", p.kind],
         ["salience_hint", f32(p.salienceHint)],
         ["edges", p.edges.map(encodeEdge)],
-        ["request_id", p.requestId],
         ["txn_id", p.txnId],
         ["deduplicate", p.deduplicate],
       ],
@@ -1557,7 +1541,6 @@ export function decodeEncodeVectorDirect(bytes: Uint8Array): EncodeVectorDirectR
     kind: asNum(field(m, "kind")),
     salienceHint: asNum(field(m, "salience_hint")),
     edges: asArray(field(m, "edges")).map(decodeEdge),
-    requestId: asBytes(field(m, "request_id")),
     txnId: asOptBytes(field(m, "txn_id")),
     deduplicate: asBool(field(m, "deduplicate")),
     actAs: decodeOptActAs(m),
@@ -2540,7 +2523,6 @@ export interface RecallRequest {
   includeEdges: boolean;
   includeGraph: boolean;
   includeText: boolean;
-  requestId: WireUuid | null;
   txnId: WireUuid | null;
   /** Opt-in per-stage read-pipeline trace. When `true`, the final RECALL_RESP
    * frame carries a populated `trace: RecallTrace`; when `false` (the default)
@@ -2608,7 +2590,6 @@ export function encodeRecall(p: RecallRequest): Uint8Array {
       ["include_edges", p.includeEdges],
       ["include_graph", p.includeGraph],
       ["include_text", p.includeText],
-      ["request_id", p.requestId],
       ["txn_id", p.txnId],
       ["trace", p.trace ?? false],
     ],
@@ -2643,7 +2624,6 @@ export function decodeRecall(bytes: Uint8Array): RecallRequest {
     includeEdges: asBool(field(m, "include_edges")),
     includeGraph: asBool(field(m, "include_graph")),
     includeText: asBool(field(m, "include_text")),
-    requestId: asOptBytes(field(m, "request_id")),
     txnId: asOptBytes(field(m, "txn_id")),
     trace: m.has("trace") ? asBool(field(m, "trace")) : false,
     actAs: decodeOptActAs(m),
@@ -3751,7 +3731,6 @@ function decodeRecallTrace(value: unknown): RecallTrace {
 export interface ForgetRequest {
   memoryId: bigint;
   mode: ForgetMode;
-  requestId: WireUuid;
   txnId: WireUuid | null;
   /** Effective identity this forget runs as. `null` (CBOR-omitted) runs as
    * the connection's own key-bound identity. */
@@ -3765,7 +3744,6 @@ export function encodeForget(p: ForgetRequest): Uint8Array {
       [
         ["memory_id", p.memoryId],
         ["mode", p.mode],
-        ["request_id", p.requestId],
         ["txn_id", p.txnId],
       ],
       p.actAs,
@@ -3779,7 +3757,6 @@ export function decodeForget(bytes: Uint8Array): ForgetRequest {
   return {
     memoryId: asBig(field(m, "memory_id")),
     mode: asNum(field(m, "mode")),
-    requestId: asBytes(field(m, "request_id")),
     txnId: asOptBytes(field(m, "txn_id")),
     actAs: decodeOptActAs(m),
   };
@@ -4016,7 +3993,6 @@ export interface EntityCreateRequest {
   aliases: string[];
   attributesBlob: Uint8Array;
   sessionId: bigint;
-  requestId: WireUuid;
   /** Effective identity this entity create runs as. `null` (CBOR-omitted)
    * runs as the connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -4032,7 +4008,6 @@ export function encodeEntityCreate(p: EntityCreateRequest): Uint8Array {
         ["aliases", p.aliases],
         ["attributes_blob", Array.from(p.attributesBlob)],
         ["session_id", p.sessionId],
-        ["request_id", p.requestId],
       ],
       p.actAs,
     ),
@@ -4048,7 +4023,6 @@ export function decodeEntityCreate(bytes: Uint8Array): EntityCreateRequest {
     aliases: asArray(field(m, "aliases")).map(asStr),
     attributesBlob: Uint8Array.from(asArray(field(m, "attributes_blob")).map(asNum)),
     sessionId: asBig(field(m, "session_id")),
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -4084,7 +4058,6 @@ export interface StatementCreateRequest {
   eventAtUnixNanos: bigint;
   schemaVersion: number;
   sessionId: bigint;
-  requestId: WireUuid;
   /** Effective identity this statement create runs as. `null` (CBOR-omitted)
    * runs as the connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -4108,7 +4081,6 @@ function statementCreateMap(p: StatementCreateRequest): Map<string, unknown> {
       ["event_at_unix_nanos", p.eventAtUnixNanos],
       ["schema_version", p.schemaVersion],
       ["session_id", p.sessionId],
-      ["request_id", p.requestId],
     ],
     p.actAs,
   );
@@ -4130,7 +4102,6 @@ function statementCreateFromMap(m: Map<string, unknown>): StatementCreateRequest
     eventAtUnixNanos: asBig(field(m, "event_at_unix_nanos")),
     schemaVersion: asNum(field(m, "schema_version")),
     sessionId: asBig(field(m, "session_id")),
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -4190,7 +4161,6 @@ export interface RelationCreateRequest {
   validFromUnixNanos: bigint;
   validToUnixNanos: bigint;
   sessionId: bigint;
-  requestId: WireUuid;
   /** Effective identity this relation create runs as. `null` (CBOR-omitted)
    * runs as the connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -4212,7 +4182,6 @@ function relationCreateMap(p: RelationCreateRequest): Map<string, unknown> {
       ["valid_from_unix_nanos", p.validFromUnixNanos],
       ["valid_to_unix_nanos", p.validToUnixNanos],
       ["session_id", p.sessionId],
-      ["request_id", p.requestId],
     ],
     p.actAs,
   );
@@ -4232,7 +4201,6 @@ function relationCreateFromMap(m: Map<string, unknown>): RelationCreateRequest {
     validFromUnixNanos: asBig(field(m, "valid_from_unix_nanos")),
     validToUnixNanos: asBig(field(m, "valid_to_unix_nanos")),
     sessionId: asBig(field(m, "session_id")),
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -4287,7 +4255,6 @@ export interface SchemaUploadRequest {
   schemaDocument: string;
   dryRun: boolean;
   allowBreaking: boolean;
-  requestId: WireUuid;
   /** Run as a tenant on a shared-pool connection (see {@link ActAs}).
    * Absent / `null` is CBOR-omitted. */
   actAs?: ActAs | null;
@@ -4306,7 +4273,6 @@ export function encodeSchemaUpload(p: SchemaUploadRequest): Uint8Array {
       ["schema_document", p.schemaDocument],
       ["dry_run", p.dryRun],
       ["allow_breaking", p.allowBreaking],
-      ["request_id", p.requestId],
     ],
     p.actAs ?? null,
   );
@@ -4322,7 +4288,6 @@ export function decodeSchemaUpload(bytes: Uint8Array): SchemaUploadRequest {
     schemaDocument: asStr(field(m, "schema_document")),
     dryRun: asBool(field(m, "dry_run")),
     allowBreaking: asBool(field(m, "allow_breaking")),
-    requestId: asBytes(field(m, "request_id")),
     ...spreadOptActAs(m),
     scope: asNum(field(m, "scope")),
   };
@@ -4352,7 +4317,6 @@ export interface SchemaDropRequest {
   targetKind: number;
   targetName: string;
   force: boolean;
-  requestId: Uint8Array;
   /** Run as a tenant on a shared-pool connection (see {@link ActAs}).
    * Absent / `null` is CBOR-omitted. */
   actAs?: ActAs | null;
@@ -4378,7 +4342,6 @@ export function encodeSchemaDrop(p: SchemaDropRequest): Uint8Array {
       ["target_kind", p.targetKind],
       ["target_name", p.targetName],
       ["force", p.force],
-      ["request_id", p.requestId],
     ],
     p.actAs ?? null,
   );
@@ -4395,7 +4358,6 @@ export function decodeSchemaDrop(bytes: Uint8Array): SchemaDropRequest {
     targetKind: asNum(field(m, "target_kind")),
     targetName: asStr(field(m, "target_name")),
     force: asBool(field(m, "force")),
-    requestId: asBytes(field(m, "request_id")),
     ...spreadOptActAs(m),
     scope: asNum(field(m, "scope")),
   };
@@ -4487,7 +4449,6 @@ export function decodeSchemaDropResponse(bytes: Uint8Array): SchemaDropResponse 
 export interface SchemaReplaceRequest {
   schemaDocument: string;
   forceDropExisting: boolean;
-  requestId: Uint8Array;
   /** Run as a tenant on a shared-pool connection (see {@link ActAs}).
    * Absent / `null` is CBOR-omitted. */
   actAs?: ActAs | null;
@@ -4511,7 +4472,6 @@ export function encodeSchemaReplace(p: SchemaReplaceRequest): Uint8Array {
     [
       ["schema_document", p.schemaDocument],
       ["force_drop_existing", p.forceDropExisting],
-      ["request_id", p.requestId],
     ],
     p.actAs ?? null,
   );
@@ -4526,7 +4486,6 @@ export function decodeSchemaReplace(bytes: Uint8Array): SchemaReplaceRequest {
   return {
     schemaDocument: asStr(field(m, "schema_document")),
     forceDropExisting: asBool(field(m, "force_drop_existing")),
-    requestId: asBytes(field(m, "request_id")),
     ...spreadOptActAs(m),
     scope: asNum(field(m, "scope")),
   };
@@ -4786,7 +4745,6 @@ export interface QueryRequest {
   limit: number;
   retrievers: RetrieverSelectionWire;
   fusionConfig: FusionConfigWire | null;
-  requestId: WireUuid;
 }
 
 /** The CBOR map for a QUERY payload — shared so QUERY_EXPLAIN / QUERY_TRACE can
@@ -4824,7 +4782,6 @@ function queryMap(p: QueryRequest): Map<string, unknown> {
             ["graph_weight", f32(p.fusionConfig.graphWeight)],
           ]),
     ],
-    ["request_id", p.requestId],
   ]);
 }
 
@@ -4859,7 +4816,6 @@ function queryFromMap(m: Map<string, unknown>): QueryRequest {
         graphWeight: asNum(field(fc, "graph_weight")),
       };
     }),
-    requestId: asBytes(field(m, "request_id")),
   };
 }
 
@@ -4871,7 +4827,6 @@ export interface MaterializeProceduralRequest {
   topK: number;
   minConfidence: number;
   categories: string[];
-  requestId: WireUuid;
   /** Effective identity this materialization runs as. `null` (CBOR-omitted)
    * runs as the connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -4887,7 +4842,6 @@ export function encodeMaterializeProcedural(p: MaterializeProceduralRequest): Ui
         ["top_k", p.topK],
         ["min_confidence", f32(p.minConfidence)],
         ["categories", p.categories],
-        ["request_id", p.requestId],
       ],
       p.actAs,
     ),
@@ -4903,7 +4857,6 @@ export function decodeMaterializeProcedural(bytes: Uint8Array): MaterializeProce
     topK: asNum(field(m, "top_k")),
     minConfidence: asNum(field(m, "min_confidence")),
     categories: asArray(field(m, "categories")).map(asStr),
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -4954,7 +4907,6 @@ export interface LinkRequest {
   kind: EdgeKindWire;
   /** `[0, 1]` for most kinds; `[-1, 1]` for Contradicts. */
   weight: number;
-  requestId: WireUuid;
   txnId: WireUuid | null;
   /** Effective identity this link runs as. `null` (CBOR-omitted) runs as the
    * connection's own key-bound identity. */
@@ -4970,7 +4922,6 @@ export function encodeLink(p: LinkRequest): Uint8Array {
         ["target", p.target],
         ["kind", p.kind],
         ["weight", f32(p.weight)],
-        ["request_id", p.requestId],
         ["txn_id", p.txnId],
       ],
       p.actAs,
@@ -4986,7 +4937,6 @@ export function decodeLink(bytes: Uint8Array): LinkRequest {
     target: asBig(field(m, "target")),
     kind: asNum(field(m, "kind")),
     weight: asNum(field(m, "weight")),
-    requestId: asBytes(field(m, "request_id")),
     txnId: asOptBytes(field(m, "txn_id")),
     actAs: decodeOptActAs(m),
   };
@@ -5035,7 +4985,6 @@ export interface UnlinkRequest {
   source: bigint;
   target: bigint;
   kind: EdgeKindWire;
-  requestId: WireUuid;
   txnId: WireUuid | null;
   /** Effective identity this unlink runs as. `null` (CBOR-omitted) runs as the
    * connection's own key-bound identity. */
@@ -5050,7 +4999,6 @@ export function encodeUnlink(p: UnlinkRequest): Uint8Array {
         ["source", p.source],
         ["target", p.target],
         ["kind", p.kind],
-        ["request_id", p.requestId],
         ["txn_id", p.txnId],
       ],
       p.actAs,
@@ -5065,7 +5013,6 @@ export function decodeUnlink(bytes: Uint8Array): UnlinkRequest {
     source: asBig(field(m, "source")),
     target: asBig(field(m, "target")),
     kind: asNum(field(m, "kind")),
-    requestId: asBytes(field(m, "request_id")),
     txnId: asOptBytes(field(m, "txn_id")),
     actAs: decodeOptActAs(m),
   };
@@ -5558,7 +5505,6 @@ export interface PlanRequest {
   budget: PlanBudget;
   strategyHint: PlanStrategy | null;
   sessionFilter: bigint[] | null;
-  requestId: WireUuid | null;
   txnId: WireUuid | null;
   /** Opt-in per-stage observability. When `true`, the final PLAN_RESP frame
    * carries a populated `trace: PlanTrace` describing every node the
@@ -5582,7 +5528,6 @@ export function encodePlan(p: PlanRequest): Uint8Array {
         ["budget", encodePlanBudget(p.budget)],
         ["strategy_hint", p.strategyHint === null ? null : p.strategyHint],
         ["session_filter", p.sessionFilter === null ? null : p.sessionFilter],
-        ["request_id", p.requestId],
         ["txn_id", p.txnId],
         ["trace", p.trace ?? false],
       ],
@@ -5600,7 +5545,6 @@ export function decodePlan(bytes: Uint8Array): PlanRequest {
     budget: decodePlanBudget(field(m, "budget")),
     strategyHint: asOpt(field(m, "strategy_hint"), (v) => asNum(v)),
     sessionFilter: asOpt(field(m, "session_filter"), (v) => asArray(v).map(asBig)),
-    requestId: asOptBytes(field(m, "request_id")),
     txnId: asOptBytes(field(m, "txn_id")),
     trace: m.has("trace") ? asBool(field(m, "trace")) : false,
     actAs: decodeOptActAs(m),
@@ -5838,7 +5782,6 @@ export interface ReasonRequest {
   sessionFilter: bigint[] | null;
   maxInferences: number;
   budgetWallTimeMs: number;
-  requestId: WireUuid | null;
   txnId: WireUuid | null;
   /** Opt-in per-stage observability. When `true`, the final REASON_RESP frame
    * carries a populated `trace: ReasonTrace` describing the full
@@ -5864,7 +5807,6 @@ export function encodeReason(p: ReasonRequest): Uint8Array {
         ["session_filter", p.sessionFilter === null ? null : p.sessionFilter],
         ["max_inferences", p.maxInferences],
         ["budget_wall_time_ms", p.budgetWallTimeMs],
-        ["request_id", p.requestId],
         ["txn_id", p.txnId],
         ["trace", p.trace ?? false],
       ],
@@ -5883,7 +5825,6 @@ export function decodeReason(bytes: Uint8Array): ReasonRequest {
     sessionFilter: asOpt(field(m, "session_filter"), (v) => asArray(v).map(asBig)),
     maxInferences: asNum(field(m, "max_inferences")),
     budgetWallTimeMs: asNum(field(m, "budget_wall_time_ms")),
-    requestId: asOptBytes(field(m, "request_id")),
     txnId: asOptBytes(field(m, "txn_id")),
     trace: m.has("trace") ? asBool(field(m, "trace")) : false,
     actAs: decodeOptActAs(m),
@@ -6858,7 +6799,6 @@ export interface EntityResolveRequest {
   /** `0` = no hint; otherwise an entity type id. */
   entityTypeHint: number;
   allowCreate: boolean;
-  requestId: WireUuid;
   /** Effective identity this resolve runs as, on behalf of the connection
    * principal. `null` (the common case, CBOR-omitted) runs as the
    * connection's own key-bound identity. Resolution is scoped to the
@@ -6875,7 +6815,6 @@ export function encodeEntityResolve(p: EntityResolveRequest): Uint8Array {
         ["resolution_context", p.resolutionContext],
         ["entity_type_hint", p.entityTypeHint],
         ["allow_create", p.allowCreate],
-        ["request_id", p.requestId],
       ],
       p.actAs,
     ),
@@ -6890,7 +6829,6 @@ export function decodeEntityResolve(bytes: Uint8Array): EntityResolveRequest {
     resolutionContext: asStr(field(m, "resolution_context")),
     entityTypeHint: asNum(field(m, "entity_type_hint")),
     allowCreate: asBool(field(m, "allow_create")),
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -7499,7 +7437,6 @@ export function decodeRelationGetResponse(bytes: Uint8Array): RelationGetRespons
 export interface RelationSupersedeRequest {
   oldRelationId: WireUuid;
   newRelation: RelationCreateRequest;
-  requestId: WireUuid;
   /** Effective identity this relation supersede runs as. `null` (CBOR-omitted)
    * runs as the connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -7513,7 +7450,6 @@ export function encodeRelationSupersede(p: RelationSupersedeRequest): Uint8Array
         ["old_relation_id", p.oldRelationId],
         // Nest the relation map directly — no re-encode round-trip.
         ["new_relation", relationCreateMap(p.newRelation)],
-        ["request_id", p.requestId],
       ],
       p.actAs,
     ),
@@ -7526,7 +7462,6 @@ export function decodeRelationSupersede(bytes: Uint8Array): RelationSupersedeReq
   return {
     oldRelationId: asBytes(field(m, "old_relation_id")),
     newRelation: relationCreateFromMap(asMap(field(m, "new_relation"))),
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -7567,7 +7502,6 @@ export interface RelationTombstoneRequest {
   relationId: WireUuid;
   reason: number;
   reasonMessage: string;
-  requestId: WireUuid;
   /** Effective identity this relation tombstone runs as. `null` (CBOR-omitted)
    * runs as the connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -7581,7 +7515,6 @@ export function encodeRelationTombstone(p: RelationTombstoneRequest): Uint8Array
         ["relation_id", p.relationId],
         ["reason", p.reason],
         ["reason_message", p.reasonMessage],
-        ["request_id", p.requestId],
       ],
       p.actAs,
     ),
@@ -7595,7 +7528,6 @@ export function decodeRelationTombstone(bytes: Uint8Array): RelationTombstoneReq
     relationId: asBytes(field(m, "relation_id")),
     reason: asNum(field(m, "reason")),
     reasonMessage: asStr(field(m, "reason_message")),
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -7676,7 +7608,6 @@ export interface RelationTraverseRequest {
   maxNodes: number;
   timeAtUnixNanos: bigint;
   includeSuperseded: boolean;
-  requestId: WireUuid;
   /** Effective identity this traversal runs as, on behalf of the connection
    * principal. `null` (the common case, CBOR-omitted) runs as the connection's
    * own key-bound identity. The walk is scoped to the effective
@@ -7696,7 +7627,6 @@ export function encodeRelationTraverse(p: RelationTraverseRequest): Uint8Array {
         ["max_nodes", p.maxNodes],
         ["time_at_unix_nanos", p.timeAtUnixNanos],
         ["include_superseded", p.includeSuperseded],
-        ["request_id", p.requestId],
       ],
       p.actAs,
     ),
@@ -7714,7 +7644,6 @@ export function decodeRelationTraverse(bytes: Uint8Array): RelationTraverseReque
     maxNodes: asNum(field(m, "max_nodes")),
     timeAtUnixNanos: asBig(field(m, "time_at_unix_nanos")),
     includeSuperseded: asBool(field(m, "include_superseded")),
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -8883,7 +8812,6 @@ export interface EntityUpdateRequest {
   canonicalName: string;
   aliases: string[];
   attributesBlob: Uint8Array;
-  requestId: WireUuid;
   /** Effective identity this entity update runs as. `null` (CBOR-omitted)
    * runs as the connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -8898,7 +8826,6 @@ export function encodeEntityUpdate(p: EntityUpdateRequest): Uint8Array {
         ["canonical_name", p.canonicalName],
         ["aliases", p.aliases],
         ["attributes_blob", Array.from(p.attributesBlob)],
-        ["request_id", p.requestId],
       ],
       p.actAs,
     ),
@@ -8913,7 +8840,6 @@ export function decodeEntityUpdate(bytes: Uint8Array): EntityUpdateRequest {
     canonicalName: asStr(field(m, "canonical_name")),
     aliases: asArray(field(m, "aliases")).map(asStr),
     attributesBlob: Uint8Array.from(asArray(field(m, "attributes_blob")).map(asNum)),
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -8952,7 +8878,6 @@ export interface EntityRenameRequest {
   entityId: WireUuid;
   newCanonicalName: string;
   moveToAlias: boolean;
-  requestId: WireUuid;
   /** Effective identity this entity rename runs as. `null` (CBOR-omitted)
    * runs as the connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -8966,7 +8891,6 @@ export function encodeEntityRename(p: EntityRenameRequest): Uint8Array {
         ["entity_id", p.entityId],
         ["new_canonical_name", p.newCanonicalName],
         ["move_to_alias", p.moveToAlias],
-        ["request_id", p.requestId],
       ],
       p.actAs,
     ),
@@ -8980,7 +8904,6 @@ export function decodeEntityRename(bytes: Uint8Array): EntityRenameRequest {
     entityId: asBytes(field(m, "entity_id")),
     newCanonicalName: asStr(field(m, "new_canonical_name")),
     moveToAlias: asBool(field(m, "move_to_alias")),
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -8991,7 +8914,6 @@ export interface EntityMergeRequest {
   merged: WireUuid;
   confidence: number;
   reason: string;
-  requestId: WireUuid;
   /** Effective identity this entity merge runs as. `null` (CBOR-omitted)
    * runs as the connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -9006,7 +8928,6 @@ export function encodeEntityMerge(p: EntityMergeRequest): Uint8Array {
         ["merged", p.merged],
         ["confidence", f32(p.confidence)],
         ["reason", p.reason],
-        ["request_id", p.requestId],
       ],
       p.actAs,
     ),
@@ -9021,7 +8942,6 @@ export function decodeEntityMerge(bytes: Uint8Array): EntityMergeRequest {
     merged: asBytes(field(m, "merged")),
     confidence: asNum(field(m, "confidence")),
     reason: asStr(field(m, "reason")),
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -9054,7 +8974,6 @@ export function decodeEntityMergeResponse(bytes: Uint8Array): EntityMergeRespons
 /** ENTITY_UNMERGE (`0x0135`). Undo a merge within its grace window. */
 export interface EntityUnmergeRequest {
   mergedEntity: WireUuid;
-  requestId: WireUuid;
   /** Effective identity this entity unmerge runs as. `null` (CBOR-omitted)
    * runs as the connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -9062,15 +8981,7 @@ export interface EntityUnmergeRequest {
 
 /** Encode an ENTITY_UNMERGE (`0x0135`) request. */
 export function encodeEntityUnmerge(p: EntityUnmergeRequest): Uint8Array {
-  return toCbor(
-    requestMapWithActAs(
-      [
-        ["merged_entity", p.mergedEntity],
-        ["request_id", p.requestId],
-      ],
-      p.actAs,
-    ),
-  );
+  return toCbor(requestMapWithActAs([["merged_entity", p.mergedEntity]], p.actAs));
 }
 
 /** Decode an ENTITY_UNMERGE (`0x0135`) request payload. */
@@ -9078,7 +8989,6 @@ export function decodeEntityUnmerge(bytes: Uint8Array): EntityUnmergeRequest {
   const m = asMap(fromCbor(bytes));
   return {
     mergedEntity: asBytes(field(m, "merged_entity")),
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -9103,7 +9013,6 @@ export function decodeEntityUnmergeResponse(bytes: Uint8Array): EntityUnmergeRes
 export interface EntityTombstoneRequest {
   entityId: WireUuid;
   reason: string;
-  requestId: WireUuid;
   /** Effective identity this entity tombstone runs as. `null` (CBOR-omitted)
    * runs as the connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -9116,7 +9025,6 @@ export function encodeEntityTombstone(p: EntityTombstoneRequest): Uint8Array {
       [
         ["entity_id", p.entityId],
         ["reason", p.reason],
-        ["request_id", p.requestId],
       ],
       p.actAs,
     ),
@@ -9129,7 +9037,6 @@ export function decodeEntityTombstone(bytes: Uint8Array): EntityTombstoneRequest
   return {
     entityId: asBytes(field(m, "entity_id")),
     reason: asStr(field(m, "reason")),
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -9159,7 +9066,6 @@ export function decodeEntityTombstoneResponse(bytes: Uint8Array): EntityTombston
 export interface StatementSupersedeRequest {
   oldStatementId: WireUuid;
   newStatement: StatementCreateRequest;
-  requestId: WireUuid;
   /** Effective identity this statement supersede runs as. `null` (CBOR-omitted)
    * runs as the connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -9173,7 +9079,6 @@ export function encodeStatementSupersede(p: StatementSupersedeRequest): Uint8Arr
         ["old_statement_id", p.oldStatementId],
         // Nest the statement map directly — no re-encode round-trip.
         ["new_statement", statementCreateMap(p.newStatement)],
-        ["request_id", p.requestId],
       ],
       p.actAs,
     ),
@@ -9186,7 +9091,6 @@ export function decodeStatementSupersede(bytes: Uint8Array): StatementSupersedeR
   return {
     oldStatementId: asBytes(field(m, "old_statement_id")),
     newStatement: statementCreateFromMap(asMap(field(m, "new_statement"))),
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -9224,7 +9128,6 @@ export interface StatementReasonRequest {
   statementId: WireUuid;
   reason: number;
   reasonMessage: string;
-  requestId: WireUuid;
   /** Effective identity this tombstone/retraction runs as. `null`
    * (CBOR-omitted) runs as the connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -9238,7 +9141,6 @@ export function encodeStatementReason(p: StatementReasonRequest): Uint8Array {
         ["statement_id", p.statementId],
         ["reason", p.reason],
         ["reason_message", p.reasonMessage],
-        ["request_id", p.requestId],
       ],
       p.actAs,
     ),
@@ -9252,7 +9154,6 @@ export function decodeStatementReason(bytes: Uint8Array): StatementReasonRequest
     statementId: asBytes(field(m, "statement_id")),
     reason: asNum(field(m, "reason")),
     reasonMessage: asStr(field(m, "reason_message")),
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -9341,7 +9242,6 @@ export interface StatementResolveConflictRequest {
   survivorStatementId: WireUuid;
   /** Audit note recorded with the resolution. At most 4 KiB. */
   reasonMessage: string;
-  requestId: WireUuid;
   /** Effective identity this resolution runs as. `null` (CBOR-omitted) runs as
    * the connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -9354,7 +9254,6 @@ export function encodeStatementResolveConflict(p: StatementResolveConflictReques
       [
         ["survivor_statement_id", p.survivorStatementId],
         ["reason_message", p.reasonMessage],
-        ["request_id", p.requestId],
       ],
       p.actAs,
     ),
@@ -9367,7 +9266,6 @@ export function decodeStatementResolveConflict(bytes: Uint8Array): StatementReso
   return {
     survivorStatementId: asBytes(field(m, "survivor_statement_id")),
     reasonMessage: asStr(field(m, "reason_message")),
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -9425,7 +9323,6 @@ export interface StatementVoidRequest {
   statementId: WireUuid;
   /** Why the interval was never valid. Audit-only; at most 4 KiB. */
   reasonMessage: string;
-  requestId: WireUuid;
   /** Effective identity this void runs as. `null` (CBOR-omitted) runs as the
    * connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -9438,7 +9335,6 @@ export function encodeStatementVoid(p: StatementVoidRequest): Uint8Array {
       [
         ["statement_id", p.statementId],
         ["reason_message", p.reasonMessage],
-        ["request_id", p.requestId],
       ],
       p.actAs,
     ),
@@ -9451,7 +9347,6 @@ export function decodeStatementVoid(bytes: Uint8Array): StatementVoidRequest {
   return {
     statementId: asBytes(field(m, "statement_id")),
     reasonMessage: asStr(field(m, "reason_message")),
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -9504,7 +9399,6 @@ export interface StatementRetierRequest {
   newTier: number;
   /** Audit note recorded with the change. At most 4 KiB. */
   reasonMessage: string;
-  requestId: WireUuid;
   /** Effective identity this re-tier runs as. `null` (CBOR-omitted) runs as the
    * connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -9518,7 +9412,6 @@ export function encodeStatementRetier(p: StatementRetierRequest): Uint8Array {
         ["statement_id", p.statementId],
         ["new_tier", p.newTier],
         ["reason_message", p.reasonMessage],
-        ["request_id", p.requestId],
       ],
       p.actAs,
     ),
@@ -9532,7 +9425,6 @@ export function decodeStatementRetier(bytes: Uint8Array): StatementRetierRequest
     statementId: asBytes(field(m, "statement_id")),
     newTier: asNum(field(m, "new_tier")),
     reasonMessage: asStr(field(m, "reason_message")),
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -9722,7 +9614,6 @@ export interface LlmCredentialPutRequest {
   model: string;
   /** The provider key. Sealed on arrival and never returned. */
   apiKey: string;
-  requestId: WireUuid;
   actAs?: ActAs | null;
 }
 
@@ -9735,7 +9626,6 @@ export function encodeLlmCredentialPut(p: LlmCredentialPutRequest): Uint8Array {
       ["base_url", p.baseUrl],
       ["model", p.model],
       ["api_key", p.apiKey],
-      ["request_id", p.requestId],
     ],
     p.actAs ?? null,
   );
@@ -9751,7 +9641,6 @@ export function decodeLlmCredentialPut(bytes: Uint8Array): LlmCredentialPutReque
     baseUrl: asStr(field(m, "base_url")),
     model: asStr(field(m, "model")),
     apiKey: asStr(field(m, "api_key")),
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -9867,21 +9756,18 @@ export function decodeLlmCredentialGetResponse(bytes: Uint8Array): LlmCredential
 
 /** LLM_CREDENTIAL_DELETE (`0x0078`): revoke the authenticated namespace's key. */
 export interface LlmCredentialDeleteRequest {
-  requestId: WireUuid;
   actAs?: ActAs | null;
 }
 
 /** Encode an LLM_CREDENTIAL_DELETE (`0x0078`) request. */
 export function encodeLlmCredentialDelete(p: LlmCredentialDeleteRequest): Uint8Array {
-  const map = requestMapWithActAs([["request_id", p.requestId]], p.actAs ?? null);
-  return toCbor(map);
+  return toCbor(requestMapWithActAs([], p.actAs));
 }
 
 /** Decode an LLM_CREDENTIAL_DELETE (`0x0078`) request payload. */
 export function decodeLlmCredentialDelete(bytes: Uint8Array): LlmCredentialDeleteRequest {
   const m = asMap(fromCbor(bytes));
   return {
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -9910,21 +9796,18 @@ export function decodeLlmCredentialDeleteResponse(bytes: Uint8Array): LlmCredent
 /** LLM_CREDENTIAL_VERIFY (`0x0079`): exercise the registered key against its
  * provider with the cheapest call that proves it works. */
 export interface LlmCredentialVerifyRequest {
-  requestId: WireUuid;
   actAs?: ActAs | null;
 }
 
 /** Encode an LLM_CREDENTIAL_VERIFY (`0x0079`) request. */
 export function encodeLlmCredentialVerify(p: LlmCredentialVerifyRequest): Uint8Array {
-  const map = requestMapWithActAs([["request_id", p.requestId]], p.actAs ?? null);
-  return toCbor(map);
+  return toCbor(requestMapWithActAs([], p.actAs));
 }
 
 /** Decode an LLM_CREDENTIAL_VERIFY (`0x0079`) request payload. */
 export function decodeLlmCredentialVerify(bytes: Uint8Array): LlmCredentialVerifyRequest {
   const m = asMap(fromCbor(bytes));
   return {
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -10045,7 +9928,6 @@ export interface EmbedCredentialPutRequest {
   provider: string;
   /** The provider key. Sealed on arrival and never returned. */
   apiKey: string;
-  requestId: WireUuid;
   /** Effective identity this registration runs as. `null` (CBOR-omitted) runs
    * as the connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -10058,7 +9940,6 @@ export function encodeEmbedCredentialPut(p: EmbedCredentialPutRequest): Uint8Arr
       [
         ["provider", p.provider],
         ["api_key", p.apiKey],
-        ["request_id", p.requestId],
       ],
       p.actAs,
     ),
@@ -10071,7 +9952,6 @@ export function decodeEmbedCredentialPut(bytes: Uint8Array): EmbedCredentialPutR
   return {
     provider: asStr(field(m, "provider")),
     apiKey: asStr(field(m, "api_key")),
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -10179,7 +10059,6 @@ export function decodeEmbedCredentialGetResponse(bytes: Uint8Array): EmbedCreden
  * The key is removed at the namespace base, so a space that was inheriting it
  * loses it too. */
 export interface EmbedCredentialDeleteRequest {
-  requestId: WireUuid;
   /** Effective identity this revocation runs as. `null` (CBOR-omitted) runs as
    * the connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -10187,14 +10066,13 @@ export interface EmbedCredentialDeleteRequest {
 
 /** Encode an EMBED_CREDENTIAL_DELETE (`0x007C`) request. */
 export function encodeEmbedCredentialDelete(p: EmbedCredentialDeleteRequest): Uint8Array {
-  return toCbor(requestMapWithActAs([["request_id", p.requestId]], p.actAs));
+  return toCbor(requestMapWithActAs([], p.actAs));
 }
 
 /** Decode an EMBED_CREDENTIAL_DELETE (`0x007C`) request payload. */
 export function decodeEmbedCredentialDelete(bytes: Uint8Array): EmbedCredentialDeleteRequest {
   const m = asMap(fromCbor(bytes));
   return {
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -10384,23 +10262,16 @@ export function decodeAdminListMergeProposalsResponse(
 
 export interface AdminApproveMergeRequest {
   proposalId: WireUuid;
-  requestId: WireUuid;
 }
 
 export function encodeAdminApproveMerge(p: AdminApproveMergeRequest): Uint8Array {
-  return toCbor(
-    new Map<string, unknown>([
-      ["proposal_id", p.proposalId],
-      ["request_id", p.requestId],
-    ]),
-  );
+  return toCbor(new Map<string, unknown>([["proposal_id", p.proposalId]]));
 }
 
 export function decodeAdminApproveMerge(bytes: Uint8Array): AdminApproveMergeRequest {
   const m = asMap(fromCbor(bytes));
   return {
     proposalId: asBytes(field(m, "proposal_id")),
-    requestId: asBytes(field(m, "request_id")),
   };
 }
 
@@ -10428,23 +10299,16 @@ export function decodeAdminApproveMergeResponse(bytes: Uint8Array): AdminApprove
 
 export interface AdminRejectMergeRequest {
   proposalId: WireUuid;
-  requestId: WireUuid;
 }
 
 export function encodeAdminRejectMerge(p: AdminRejectMergeRequest): Uint8Array {
-  return toCbor(
-    new Map<string, unknown>([
-      ["proposal_id", p.proposalId],
-      ["request_id", p.requestId],
-    ]),
-  );
+  return toCbor(new Map<string, unknown>([["proposal_id", p.proposalId]]));
 }
 
 export function decodeAdminRejectMerge(bytes: Uint8Array): AdminRejectMergeRequest {
   const m = asMap(fromCbor(bytes));
   return {
     proposalId: asBytes(field(m, "proposal_id")),
-    requestId: asBytes(field(m, "request_id")),
   };
 }
 

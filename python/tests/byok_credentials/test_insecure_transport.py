@@ -25,6 +25,7 @@ from brain_db_sdk import (
 from brain_db_sdk.http import BrainHttpClient, BrainHttpError, HttpRetryPolicy
 from brain_db_sdk.http import InsecureTransport as HttpInsecureTransport
 from brain_db_sdk.http.client import _RefuseRedirect
+from brain_db_sdk.wire.envelope import decode_request
 from brain_db_sdk.wire.frame import decode_frame
 from brain_db_sdk.wire.opcode import Opcode
 from brain_db_sdk.wire.types import (
@@ -48,10 +49,10 @@ class _FrameWritten(Exception):
 def wire_call(request):
     if request.param == "put_llm_credential":
         payload = LlmCredentialPutRequest(
-            "openai", "acme", "https://api.openai.com/v1", "gpt-4o", PROVIDER_KEY, b"\x00" * 16
+            "openai", "acme", "https://api.openai.com/v1", "gpt-4o", PROVIDER_KEY
         )
         return request.param, payload, Opcode.LLM_CREDENTIAL_PUT_REQ
-    payload = EmbedCredentialPutRequest("openai", PROVIDER_KEY, b"\x00" * 16)
+    payload = EmbedCredentialPutRequest("openai", PROVIDER_KEY)
     return request.param, payload, Opcode.EMBED_CREDENTIAL_PUT_REQ
 
 
@@ -86,7 +87,9 @@ def _assert_wire_write(write, opcode, payload):
     frame, rest = decode_frame(write.call_args.args[0])
     assert not rest
     assert frame.opcode == opcode
-    assert decode_payload(type(payload), frame.payload).api_key == PROVIDER_KEY
+    options, body = decode_request(frame.payload)
+    assert options.idempotency_key is not None
+    assert decode_payload(type(payload), body).api_key == PROVIDER_KEY
 
 
 def test_sync_wire_credential_transport(monkeypatch, wire_call, wire_transport):
@@ -184,7 +187,9 @@ def test_http_credential_transport(monkeypatch, method, args, http_method, path,
     # Every key request goes through the client's key opener, which follows no redirect.
     # A plaintext (loopback) one also ignores the environment proxy, so it cannot relay
     # the key off the machine; an HTTPS one keeps it.
-    opener_open = Mock(return_value=BytesIO(json.dumps(response).encode()))
+    reply = BytesIO(json.dumps(response).encode())
+    reply.headers = {}
+    opener_open = Mock(return_value=reply)
     monkeypatch.setattr(
         urllib.request.OpenerDirector,
         "open",

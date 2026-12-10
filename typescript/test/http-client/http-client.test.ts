@@ -659,7 +659,7 @@ describe("idempotency of the new routes", () => {
   for (const [name, call] of retried) {
     it(`${name} retries a 503`, async () => {
       replies = [
-        [503, { error: { code: "unavailable", message: "shard restarting" } }],
+        [503, { type: "https://brain.test/problems/unavailable", detail: "shard restarting" }],
         [200, {}],
       ];
       await call().catch(() => {
@@ -685,7 +685,7 @@ describe("idempotency of the new routes", () => {
   for (const [name, call] of notRetried) {
     it(`${name} never retries a 503`, async () => {
       replies = [
-        [503, { error: { code: "unavailable", message: "shard restarting" } }],
+        [503, { type: "https://brain.test/problems/unavailable", detail: "shard restarting" }],
         [200, {}],
       ];
       await expect(call()).rejects.toBeInstanceOf(BrainHttpError);
@@ -698,7 +698,7 @@ describe("idempotency of the new routes", () => {
 
 describe("error mapping", () => {
   it("turns an error body into a structured error", async () => {
-    replies = [[404, { error: { code: "not_found", message: "no such memory" } }]];
+    replies = [[404, { type: "https://brain.test/problems/not_found", detail: "no such memory" }]];
     const err = await client.forget({ memoryId: "999" }).catch((e) => e);
     expect(err).toBeInstanceOf(BrainHttpError);
     expect(err.status).toBe(404);
@@ -779,7 +779,7 @@ describe("retry", () => {
 
   it("retries a 503 on an idempotent verb and succeeds", async () => {
     replies = [
-      [503, { error: { code: "unavailable", message: "shard restarting" } }],
+      [503, { type: "https://brain.test/problems/unavailable", detail: "shard restarting" }],
       [200, WHOAMI],
     ];
     await client.whoami();
@@ -792,7 +792,7 @@ describe("retry", () => {
     // is whether the call CREATES something: `link` mints an edge and has no
     // request id to collapse a repeat, so it runs exactly once.
     replies = [
-      [503, { error: { code: "unavailable", message: "shard restarting" } }],
+      [503, { type: "https://brain.test/problems/unavailable", detail: "shard restarting" }],
       [200, {}],
     ];
     await expect(client.link({ source: "1", target: "2", kind: "caused" })).rejects.toBeInstanceOf(
@@ -803,7 +803,7 @@ describe("retry", () => {
 
   it("retries a pure read even though it is a POST", async () => {
     replies = [
-      [503, { error: { code: "unavailable", message: "shard restarting" } }],
+      [503, { type: "https://brain.test/problems/unavailable", detail: "shard restarting" }],
       [200, { answer_kind: "none", memories: [] }],
     ];
     await client.recall({ query: "anything" });
@@ -813,7 +813,11 @@ describe("retry", () => {
   it("gives up after maxAttempts", async () => {
     replies = Array.from(
       { length: 5 },
-      () => [503, { error: { code: "unavailable", message: "no" } }] as [number, unknown],
+      () =>
+        [503, { type: "https://brain.test/problems/unavailable", detail: "no" }] as [
+          number,
+          unknown,
+        ],
     );
     const err = await client.whoami().catch((e) => e);
     expect(err.status).toBe(503);
@@ -823,7 +827,7 @@ describe("retry", () => {
   it("does not retry a 4xx", async () => {
     // Retrying a client error just multiplies it — the request will not become
     // valid on a second attempt.
-    replies = [[401, { error: { code: "unauthorized", message: "bad key" } }]];
+    replies = [[401, { type: "https://brain.test/problems/unauthorized", detail: "bad key" }]];
     const err = await client.whoami().catch((e) => e);
     expect(err.status).toBe(401);
     expect(seen).toHaveLength(1);
@@ -857,15 +861,15 @@ describe("cloud gateway wire shapes", () => {
     ]);
   });
 
-  it("still reads brain-edge's { error: { code, message } }", async () => {
-    replies.push([400, { error: { code: "bad_request", message: "no" } }]);
+  it("reads brain-edge's problem detail", async () => {
+    replies.push([400, { type: "https://brain.test/problems/bad_request", detail: "no" }]);
     const err = (await client.recall({ query: "x" }).catch((e) => e)) as BrainHttpError;
     expect([err.code, err.message]).toEqual(["bad_request", "no"]);
     expect(err.fieldErrors).toEqual([]);
   });
 
   it("does not retry a 429 without Retry-After", async () => {
-    replies.push([429, { error: { code: "quota.exceeded", message: "quota" } }]);
+    replies.push([429, { type: "https://brain.test/problems/quota.exceeded", detail: "quota" }]);
     const err = (await client.recall({ query: "x" }).catch((e) => e)) as BrainHttpError;
     expect(err.status).toBe(429);
     expect(seen).toHaveLength(1);
@@ -875,18 +879,16 @@ describe("cloud gateway wire shapes", () => {
     replies.push([
       400,
       {
-        error: {
-          code: "bad_request",
-          engine_code: "invalid_argument",
-          message: "text is invalid",
-          errors: [{ field: "text", code: "invalid_argument", message: "text is invalid" }],
-        },
+        type: "https://brain.test/problems/bad_request",
+        engine_code: "invalid_argument",
+        detail: "text is invalid",
+        errors: [{ field: "text", code: "invalid_argument", message: "text is invalid" }],
       },
     ]);
     const err = (await client.recall({ query: "x" }).catch((e) => e)) as BrainHttpError;
     expect(err.fieldErrors[0]?.field).toBe("text");
     expect(err.engineCode).toBe("invalid_argument");
-    expect(err.message).toBe("text is invalid");
+    expect(err.message).toBe("text: text is invalid");
   });
 
   /*
@@ -905,7 +907,7 @@ describe("cloud gateway wire shapes", () => {
   });
 
   it("sends one Idempotency-Key per encode, reused across its retries", async () => {
-    replies.push([503, { error: { code: "unavailable", message: "x" } }]);
+    replies.push([503, { type: "https://brain.test/problems/unavailable", detail: "x" }]);
     replies.push([200, { memory_id: "1" }]);
     await client.encode({ text: "a" });
     replies.push([200, { memory_id: "2" }]);

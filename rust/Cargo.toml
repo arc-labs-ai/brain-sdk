@@ -16,7 +16,13 @@ categories = ["database", "api-bindings", "network-programming"]
 name = "brain_db_sdk"
 path = "src/lib.rs"
 
+[features]
+otel = ["dep:opentelemetry"]
+
 [dependencies]
+opentelemetry = { version = "0.31", optional = true, default-features = false, features = ["trace"] }
+sha2 = "0.10"
+
 # Wire codec: independent re-implementation of Brain's frame + payload encoding.
 # Versions pinned to match brain-protocol so produced bytes are identical to the
 # conformance corpus (the byte-level oracle we test against).
@@ -42,7 +48,7 @@ tokio-rustls = "0.26"
 rustls-native-certs = "0.8"
 rustls-pemfile = "2"
 # request_id / agent_id minting: time-ordered UUIDv7, taken as 16 raw bytes.
-uuid = { version = "1", features = ["v5", "v7"] }
+uuid = { version = "1", features = ["v4", "v5", "v7"] }
 
 # HTTP tier (`http` module): the BrainHttpClient talks JSON to the Brain HTTP
 # edge. reqwest with rustls (no OpenSSL); serde_json for the JSON bodies.

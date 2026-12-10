@@ -25,3 +25,16 @@ in CI, because cross-repo CI/coupling into the Brain repo is disallowed. The cop
 records the Brain commit it came from; a refresh is a deliberate, reviewed step.
 Target: `conformance/corpus/` here mirrors the Brain corpus, with `SOURCE.txt`
 naming the upstream commit.
+
+## C1 telemetry fixtures
+
+`c1-envelope-vectors.json` records the three golden CBOR envelopes from the
+telemetry plan's C1 contract. These vectors are SDK fixtures with plan
+provenance. The corpus source pins continue to describe the vendored bytes.
+
+`c1-removed-request-id.json` projects request bodies from that pinned corpus.
+Each entry contains ordered `[start, end, replacement]` edits on the original
+CBOR body. A null replacement removes a `request_id` key and its 16-byte value.
+A numeric replacement updates the enclosing map's single-byte header. Frame
+entries use payload-relative offsets. All surviving byte ranges, including
+vector tails, are copied directly from the original fixtures.

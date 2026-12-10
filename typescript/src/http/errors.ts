@@ -1,3 +1,4 @@
+import type { Receipt } from "../wire/envelope.js";
 import { INSECURE_TRANSPORT_MESSAGE } from "../credential-transport.js";
 
 /**
@@ -15,6 +16,10 @@ export class BrainHttpError extends Error {
   readonly fieldErrors: ReadonlyArray<{ field: string; code?: string; message: string }>;
   /** Engine-specific code from the edge envelope, when present. */
   readonly engineCode?: string | undefined;
+  readonly serverRequestId: bigint | undefined;
+  readonly receipt: Receipt | undefined;
+  readonly expected: unknown;
+  readonly actual: unknown;
 
   constructor(
     status: number,
@@ -23,6 +28,10 @@ export class BrainHttpError extends Error {
     options?: ErrorOptions & {
       fieldErrors?: ReadonlyArray<{ field: string; code?: string; message: string }>;
       engineCode?: string | undefined;
+      serverRequestId?: bigint | undefined;
+      receipt?: Receipt | undefined;
+      expected?: unknown;
+      actual?: unknown;
     },
   ) {
     super(message, options);
@@ -31,6 +40,10 @@ export class BrainHttpError extends Error {
     this.code = code;
     this.fieldErrors = options?.fieldErrors ?? [];
     this.engineCode = options?.engineCode;
+    this.serverRequestId = options?.serverRequestId;
+    this.receipt = options?.receipt;
+    this.expected = options?.expected;
+    this.actual = options?.actual;
   }
 }
 

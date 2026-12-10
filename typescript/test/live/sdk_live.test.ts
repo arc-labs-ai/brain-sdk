@@ -24,7 +24,6 @@ const enc = (c: any, text: string) =>
   c.encode({
     text,
     sessionId: 1n,
-    requestId: rid(),
     txnId: null,
     occurredAtUnixNanos: null,
     actAs: null,
@@ -74,7 +73,6 @@ describe.skipIf(!LIVE)("brain-db via the TypeScript SDK (live)", () => {
         includeEdges: true,
         includeGraph: false,
         includeText: true,
-        requestId: rid(),
         txnId: null,
         trace: false,
         actAs: null,
@@ -88,7 +86,7 @@ describe.skipIf(!LIVE)("brain-db via the TypeScript SDK (live)", () => {
       ["Who teaches cello?", "Omar"],
       ["What is the boiling point of tin?", null],
     ] as const) {
-      const ans: any = await recall(cue);
+      const ans: any = (await recall(cue)).value;
       const texts = (ans.memories ?? []).map((m: any) => m.text ?? "").join(" | ");
       const hit = want === null ? (ans.memories ?? []).length === 0 : texts.includes(want);
       note(
@@ -101,16 +99,17 @@ describe.skipIf(!LIVE)("brain-db via the TypeScript SDK (live)", () => {
     // relations + the new read-back
     const b = await enc(c, `Pia sails the Baltic each June. ${N}`);
     for (const k of [EdgeKindWire.Caused, EdgeKindWire.Supports]) {
-      await c.link({
-        source: a.memoryId,
-        target: b.memoryId,
-        kind: k,
-        weight: 1,
-        requestId: rid(),
-        txnId: null,
-      });
+      (
+        await c.link({
+          source: a.memoryId,
+          target: b.memoryId,
+          kind: k,
+          weight: 1,
+          txnId: null,
+        })
+      ).value;
     }
-    const insp: any = await c.memoryInspect({ memoryId: a.memoryId, actAs: null });
+    const insp: any = (await c.memoryInspect({ memoryId: a.memoryId, actAs: null })).value;
     note(
       "edges read back",
       `n=${insp.edges.length}`,
@@ -118,14 +117,15 @@ describe.skipIf(!LIVE)("brain-db via the TypeScript SDK (live)", () => {
     );
     note("peer matches target", String(insp.edges.some((e: any) => e.peer === b.memoryId)));
 
-    await c.unlink({
-      source: a.memoryId,
-      target: b.memoryId,
-      kind: EdgeKindWire.Caused,
-      requestId: rid(),
-      txnId: null,
-    });
-    const after: any = await c.memoryInspect({ memoryId: a.memoryId, actAs: null });
+    (
+      await c.unlink({
+        source: a.memoryId,
+        target: b.memoryId,
+        kind: EdgeKindWire.Caused,
+        txnId: null,
+      })
+    ).value;
+    const after: any = (await c.memoryInspect({ memoryId: a.memoryId, actAs: null })).value;
     const stillCaused = after.edges.some(
       (e: any) => e.kind === EdgeKindWire.Caused && e.peer === b.memoryId,
     );
@@ -133,14 +133,15 @@ describe.skipIf(!LIVE)("brain-db via the TypeScript SDK (live)", () => {
 
     // failures
     try {
-      await c.link({
-        source: a.memoryId,
-        target: 99999999999n,
-        kind: 0,
-        weight: 1,
-        requestId: rid(),
-        txnId: null,
-      });
+      (
+        await c.link({
+          source: a.memoryId,
+          target: 99999999999n,
+          kind: 0,
+          weight: 1,
+          txnId: null,
+        })
+      ).value;
       note("link unknown target", "UNEXPECTED ok");
     } catch (e) {
       note("link unknown target", "rejected", String(e).slice(0, 80));
@@ -148,7 +149,7 @@ describe.skipIf(!LIVE)("brain-db via the TypeScript SDK (live)", () => {
     // An unknown id is a `MemoryNotFound` error now, not a success carrying a
     // flag — the same answer every sibling read gives.
     try {
-      await c.memoryInspect({ memoryId: 12345n, actAs: null });
+      (await c.memoryInspect({ memoryId: 12345n, actAs: null })).value;
       note("inspect unknown id", "UNEXPECTED ok");
     } catch (e) {
       note("inspect unknown id", "rejected", String(e).slice(0, 80));

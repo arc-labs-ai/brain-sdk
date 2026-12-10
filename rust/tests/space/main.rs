@@ -21,14 +21,13 @@ use brain_db_sdk::wire::types::{
     MemoryListSortWire, MemoryListTimeAxisWire, SpaceCreateRequest, SpaceDeleteRequest,
     SpaceListRequest,
 };
-use brain_db_sdk::{new_id, EncodeBuilder};
+use brain_db_sdk::EncodeBuilder;
 
 /// A space is provisioned for the caller's *effective* space — the one bound to
 /// the auth token — so there is no space to pass; the token is the identity.
 fn create() -> SpaceCreateRequest {
     SpaceCreateRequest {
         metadata: None,
-        request_id: new_id(),
         act_as: None,
     }
 }
@@ -41,23 +40,33 @@ async fn create_list_delete_round_trip() {
     let (client, _agent) = it.connect_fresh_uncreated().await;
 
     // CREATE provisions the caller's effective space and stamps its birth time.
-    let created = client.create_space(&create()).await.expect("create_space");
-    assert!(created.created, "a brand-new space reports created = true");
+    let created = client
+        .create_space(&create(), &brain_db_sdk::CallOptions::default())
+        .await
+        .expect("create_space");
+    assert!(
+        created.value.created,
+        "a brand-new space reports created = true"
+    );
     // This unique nanosecond stamp is our handle on the row in a shared-namespace
     // listing (the space string is empty for hex-minted keys — see header).
-    let birth = created.created_at_unix_nanos;
+    let birth = created.value.created_at_unix_nanos;
     assert!(birth > 0, "create stamps a birth time");
 
     // LIST the namespace's spaces — the one we just made must be present.
     let listed = client
-        .list_spaces(&SpaceListRequest {
-            limit: 0,
-            act_as: None,
-        })
+        .list_spaces(
+            &SpaceListRequest {
+                limit: 0,
+                act_as: None,
+            },
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("list_spaces");
     assert!(
         listed
+            .value
             .spaces
             .iter()
             .any(|s| s.created_at_unix_nanos == birth),
@@ -66,24 +75,34 @@ async fn create_list_delete_round_trip() {
 
     // DELETE erases the caller's effective space (GDPR-hard cascade).
     let deleted = client
-        .delete_space(&SpaceDeleteRequest {
-            request_id: new_id(),
-            act_as: None,
-        })
+        .delete_space(
+            &SpaceDeleteRequest { act_as: None },
+            &brain_db_sdk::CallOptions {
+                idempotency_key: Some(*uuid::Uuid::now_v7().as_bytes()),
+                ..Default::default()
+            },
+        )
         .await
         .expect("delete_space");
-    assert!(deleted.existed, "the space had a registry row to delete");
+    assert!(
+        deleted.value.existed,
+        "the space had a registry row to delete"
+    );
 
     // LIST again — the space must be gone.
     let after = client
-        .list_spaces(&SpaceListRequest {
-            limit: 0,
-            act_as: None,
-        })
+        .list_spaces(
+            &SpaceListRequest {
+                limit: 0,
+                act_as: None,
+            },
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("list_spaces after delete");
     assert!(
         !after
+            .value
             .spaces
             .iter()
             .any(|s| s.created_at_unix_nanos == birth),
@@ -101,18 +120,24 @@ async fn create_is_idempotent() {
     let (client, _agent) = it.connect_fresh_uncreated().await;
 
     // First create provisions the row.
-    let first = client.create_space(&create()).await.expect("first create");
-    assert!(first.created, "first create reports created = true");
+    let first = client
+        .create_space(&create(), &brain_db_sdk::CallOptions::default())
+        .await
+        .expect("first create");
+    assert!(first.value.created, "first create reports created = true");
 
     // Second create for the same effective space is a no-op that returns the
     // existing row with created = false and the same birth time.
-    let second = client.create_space(&create()).await.expect("second create");
+    let second = client
+        .create_space(&create(), &brain_db_sdk::CallOptions::default())
+        .await
+        .expect("second create");
     assert!(
-        !second.created,
+        !second.value.created,
         "an idempotent create of an existing space reports created = false"
     );
     assert_eq!(
-        second.created_at_unix_nanos, first.created_at_unix_nanos,
+        second.value.created_at_unix_nanos, first.value.created_at_unix_nanos,
         "the idempotent replay returns the original birth time"
     );
 
@@ -129,18 +154,21 @@ async fn delete_missing_space_reports_absent() {
     let (client, _agent) = it.connect_fresh_uncreated().await;
 
     let deleted = client
-        .delete_space(&SpaceDeleteRequest {
-            request_id: new_id(),
-            act_as: None,
-        })
+        .delete_space(
+            &SpaceDeleteRequest { act_as: None },
+            &brain_db_sdk::CallOptions {
+                idempotency_key: Some(*uuid::Uuid::now_v7().as_bytes()),
+                ..Default::default()
+            },
+        )
         .await
         .expect("delete of an unprovisioned space succeeds as a no-op");
     assert!(
-        !deleted.existed,
+        !deleted.value.existed,
         "a space that was never created reports existed = false"
     );
     assert_eq!(
-        deleted.memories_forgotten, 0,
+        deleted.value.memories_forgotten, 0,
         "nothing to cascade-forget on an empty space"
     );
 
@@ -173,13 +201,16 @@ async fn a_never_created_space_refuses_reads_and_writes() {
     let (client, _agent) = it.connect_fresh_uncreated().await;
 
     let write = client
-        .encode(&EncodeBuilder::new("Written before the space exists.").build())
+        .encode(
+            &EncodeBuilder::new("Written before the space exists.").build(),
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect_err("ENCODE in a never-created space is refused");
     assert!(write.is_space_not_found(), "got {write:?}");
 
     let read = client
-        .memory_list(&memory_list())
+        .memory_list(&memory_list(), &brain_db_sdk::CallOptions::default())
         .await
         .expect_err("MEMORY_LIST in a never-created space is refused");
     assert!(read.is_space_not_found(), "got {read:?}");
@@ -187,7 +218,10 @@ async fn a_never_created_space_refuses_reads_and_writes() {
     // SPACE_CREATE admits the space; the same write then succeeds.
     assert!(common::create_space(&client).await.created);
     client
-        .encode(&EncodeBuilder::new("Written after the space exists.").build())
+        .encode(
+            &EncodeBuilder::new("Written after the space exists.").build(),
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("ENCODE after SPACE_CREATE");
     client.close().await.expect("close");
@@ -201,49 +235,80 @@ async fn reads_answer_from_the_callers_space_only() {
     let (owner, _a) = it.connect_fresh().await;
     let (other, _b) = it.connect_fresh().await;
 
-    let text = format!("Only the owner space holds {}.", common::hex16(&new_id()));
+    let text = format!(
+        "Only the owner space holds {}.",
+        common::hex16(uuid::Uuid::now_v7().as_bytes())
+    );
     let memory = owner
-        .encode(&EncodeBuilder::new(text).build())
+        .encode(
+            &EncodeBuilder::new(text).build(),
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("encode")
+        .value
         .memory_id;
     let entity = owner
-        .create_entity(&EntityCreateRequest {
-            act_as: None,
-            entity_type_id: 1,
-            canonical_name: common::unique_name("owner-only"),
-            aliases: vec![],
-            attributes_blob: vec![],
-            session_id: 0,
-            request_id: new_id(),
-        })
+        .create_entity(
+            &EntityCreateRequest {
+                act_as: None,
+                entity_type_id: 1,
+                canonical_name: common::unique_name("owner-only"),
+                aliases: vec![],
+                attributes_blob: vec![],
+                session_id: 0,
+            },
+            &brain_db_sdk::CallOptions {
+                idempotency_key: Some(*uuid::Uuid::now_v7().as_bytes()),
+                ..Default::default()
+            },
+        )
         .await
         .expect("create entity")
+        .value
         .entity_id;
 
-    let owner_items = owner.memory_list(&memory_list()).await.expect("owner list");
+    let owner_items = owner
+        .memory_list(&memory_list(), &brain_db_sdk::CallOptions::default())
+        .await
+        .expect("owner list");
     assert!(
-        owner_items.iter().any(|item| item.memory_id == memory),
+        owner_items
+            .value
+            .iter()
+            .any(|item| item.memory_id == memory),
         "the owner lists its own memory"
     );
-    let other_items = other.memory_list(&memory_list()).await.expect("other list");
+    let other_items = other
+        .memory_list(&memory_list(), &brain_db_sdk::CallOptions::default())
+        .await
+        .expect("other list");
     assert!(
-        other_items.iter().all(|item| item.memory_id != memory),
+        other_items
+            .value
+            .iter()
+            .all(|item| item.memory_id != memory),
         "another space never lists the owner's memory"
     );
 
     owner
-        .get_entity(&EntityGetRequest {
-            entity_id: entity,
-            act_as: None,
-        })
+        .get_entity(
+            &EntityGetRequest {
+                entity_id: entity,
+                act_as: None,
+            },
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("the owner reads its own entity");
     other
-        .get_entity(&EntityGetRequest {
-            entity_id: entity,
-            act_as: None,
-        })
+        .get_entity(
+            &EntityGetRequest {
+                entity_id: entity,
+                act_as: None,
+            },
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect_err("another space cannot read the owner's entity");
 

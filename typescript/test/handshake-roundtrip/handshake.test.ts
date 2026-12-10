@@ -14,10 +14,10 @@
 import { describe, expect, it } from "vitest";
 import * as net from "node:net";
 
-import { BrainClient, newId } from "../../src/client.js";
+import { BrainClient } from "../../src/client.js";
 import { SERVER_AGENT_ID, TEST_AUTH } from "../common/_auth.js";
 import { VersionMismatch } from "../../src/errors.js";
-import { FrameChannel } from "../../src/transport.js";
+import { MockFrames as FrameChannel } from "../common/mock-frames.js";
 import { FLAG_EOS } from "../../src/wire/frame.js";
 import { Opcode } from "../../src/wire/opcode.js";
 import {
@@ -143,7 +143,6 @@ function sampleEncodeRequest(): EncodeRequest {
   return {
     text: "the user prefers dark mode",
     sessionId: 9n,
-    requestId: newId(),
     txnId: null,
     occurredAtUnixNanos: null,
     actAs: null,
@@ -173,7 +172,7 @@ describe("connection / handshake", () => {
       expect(s.namespace).toBe("acme");
 
       const req = sampleEncodeRequest();
-      const resp = await client.encode(req);
+      const resp = (await client.encode(req)).value;
       expect(resp.memoryId).toBe(MEMORY_ID);
       expect(resp.lsn).toBe(42n);
       expect(resp.sessionId).toBe(req.sessionId);

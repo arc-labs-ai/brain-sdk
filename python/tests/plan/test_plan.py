@@ -33,8 +33,8 @@ def _assert_contiguous(steps) -> None:
 def test_plan_between_two_memories_round_trips(it):
     client, _space = it.connect_fresh()
     try:
-        start = client.encode(EncodeBuilder("Start: I am in Paris.").build()).memory_id
-        goal = client.encode(EncodeBuilder("Goal: I want to reach Rome.").build()).memory_id
+        start = client.encode(EncodeBuilder("Start: I am in Paris.").build()).value.memory_id
+        goal = client.encode(EncodeBuilder("Goal: I want to reach Rome.").build()).value.memory_id
 
         steps = client.plan(
             PlanRequest(
@@ -43,11 +43,10 @@ def test_plan_between_two_memories_round_trips(it):
                 budget=_budget(),
                 strategy_hint=PlanStrategy.AUTO,
                 session_filter=None,
-                request_id=None,
                 txn_id=None,
                 trace=False,
             )
-        )
+        ).value
         # A path may or may not exist between two unlinked memories; either way
         # the server answers with a well-formed step list rather than erroring.
         _assert_contiguous(steps)
@@ -58,7 +57,9 @@ def test_plan_between_two_memories_round_trips(it):
 def test_plan_to_a_text_goal_round_trips(it):
     client, _space = it.connect_fresh()
     try:
-        start = client.encode(EncodeBuilder("The project kicked off in January.").build()).memory_id
+        start = client.encode(
+            EncodeBuilder("The project kicked off in January.").build()
+        ).value.memory_id
 
         steps = client.plan(
             PlanRequest(
@@ -67,11 +68,10 @@ def test_plan_to_a_text_goal_round_trips(it):
                 budget=_budget(),
                 strategy_hint=PlanStrategy.A_STAR,
                 session_filter=None,
-                request_id=None,
                 txn_id=None,
                 trace=False,
             )
-        )
+        ).value
         _assert_contiguous(steps)
     finally:
         client.close()

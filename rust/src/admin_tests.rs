@@ -1,5 +1,6 @@
 use super::*;
 use crate::transport::{read_frame, write_frame};
+use crate::wire::cbor::from_cbor_prefix;
 use crate::wire::frame::{Frame, FLAG_EOS};
 use crate::wire::types::{
     AdminApproveMergeRequest, AdminApproveMergeResponse, AdminListMergeProposalsRequest,
@@ -123,9 +124,8 @@ fn approve_request_round_trip() {
     assert_fixture(
         AdminApproveMergeRequest {
             proposal_id: [1; 16],
-            request_id: [2; 16],
         },
-        vec![("proposal_id", id(1)), ("request_id", id(2))],
+        vec![("proposal_id", id(1))],
     );
 }
 
@@ -134,9 +134,8 @@ fn reject_request_round_trip() {
     assert_fixture(
         AdminRejectMergeRequest {
             proposal_id: [3; 16],
-            request_id: [4; 16],
         },
-        vec![("proposal_id", id(3)), ("request_id", id(4))],
+        vec![("proposal_id", id(3))],
     );
 }
 
@@ -327,37 +326,71 @@ async fn operator_calls_and_permission_refusal_over_wire() {
             assert_ne!(request.stream_id, 0);
             assert_ne!(request.stream_id, previous_stream_id);
             previous_stream_id = request.stream_id;
+            let (options, consumed) = from_cbor_prefix::<Value>(&request.payload).unwrap();
+            let key = match opcode {
+                0x0171 => Some(id(2)),
+                0x0172 => Some(id(4)),
+                _ => None,
+            };
+            assert_eq!(
+                options,
+                map(key
+                    .into_iter()
+                    .map(|value| ("idempotency_key", value))
+                    .collect())
+            );
+            let body = &request.payload[consumed..];
             match opcode {
                 0x0170 => assert_eq!(
-                    from_cbor_bytes::<AdminListMergeProposalsRequest>(&request.payload)
+                    from_cbor_bytes::<AdminListMergeProposalsRequest>(body)
                         .unwrap()
                         .limit,
                     37
                 ),
                 0x0171 => assert_eq!(
-                    from_cbor_bytes::<AdminApproveMergeRequest>(&request.payload).unwrap(),
+                    from_cbor_bytes::<AdminApproveMergeRequest>(body).unwrap(),
                     AdminApproveMergeRequest {
                         proposal_id: [1; 16],
-                        request_id: [2; 16]
                     }
                 ),
                 0x0172 => assert_eq!(
-                    from_cbor_bytes::<AdminRejectMergeRequest>(&request.payload).unwrap(),
+                    from_cbor_bytes::<AdminRejectMergeRequest>(body).unwrap(),
                     AdminRejectMergeRequest {
                         proposal_id: [3; 16],
-                        request_id: [4; 16]
                     }
                 ),
                 0x0178 => assert_eq!(
-                    from_cbor_bytes::<AdminListPendingContradictionsRequest>(&request.payload)
-                        .unwrap(),
+                    from_cbor_bytes::<AdminListPendingContradictionsRequest>(body).unwrap(),
                     AdminListPendingContradictionsRequest { limit: 37 }
                 ),
                 _ => unreachable!(),
             }
+            let outcome = if response_opcode == Opcode::Error.as_u16() {
+                vec![
+                    ("kind", Value::Text("refused".into())),
+                    ("code", Value::Integer(0x31.into())),
+                ]
+            } else {
+                vec![("kind", Value::Text("ok".into()))]
+            };
+            let mut payload = bytes(map(vec![
+                ("server_request_id", id(9)),
+                (
+                    "receipt",
+                    map(vec![
+                        ("op", Value::Integer(opcode.into())),
+                        ("server_request_id", id(9)),
+                        ("replayed", Value::Bool(false)),
+                        ("stages_us", map(vec![])),
+                        ("total_us", Value::Integer(1.into())),
+                        ("outcome", map(outcome)),
+                    ]),
+                ),
+            ]));
+            payload.extend(response_bytes);
             write_frame(
                 &mut sock,
-                &Frame::new(response_opcode, FLAG_EOS, request.stream_id, response_bytes),
+                &Frame::new(response_opcode, FLAG_EOS, request.stream_id, payload),
             )
             .await
             .unwrap();
@@ -377,17 +410,28 @@ async fn operator_calls_and_permission_refusal_over_wire() {
     assert!(client.connection_info().permissions.can_admin);
     let list = AdminListMergeProposalsRequest { limit: 37 };
     assert_eq!(
-        client.list_merge_proposals(&list).await.unwrap().proposals,
+        client
+            .list_merge_proposals(&list, &crate::CallOptions::default())
+            .await
+            .unwrap()
+            .value
+            .proposals,
         vec![proposal()]
     );
     assert_eq!(
         client
-            .approve_merge(&AdminApproveMergeRequest {
-                proposal_id: [1; 16],
-                request_id: [2; 16],
-            })
+            .approve_merge(
+                &AdminApproveMergeRequest {
+                    proposal_id: [1; 16],
+                },
+                &crate::CallOptions {
+                    idempotency_key: Some([2; 16]),
+                    ..Default::default()
+                }
+            )
             .await
-            .unwrap(),
+            .unwrap()
+            .value,
         AdminApproveMergeResponse {
             proposal_id: [1; 16],
             audit_id: [5; 16]
@@ -395,12 +439,18 @@ async fn operator_calls_and_permission_refusal_over_wire() {
     );
     assert_eq!(
         client
-            .reject_merge(&AdminRejectMergeRequest {
-                proposal_id: [3; 16],
-                request_id: [4; 16],
-            })
+            .reject_merge(
+                &AdminRejectMergeRequest {
+                    proposal_id: [3; 16],
+                },
+                &crate::CallOptions {
+                    idempotency_key: Some([4; 16]),
+                    ..Default::default()
+                }
+            )
             .await
-            .unwrap(),
+            .unwrap()
+            .value,
         AdminRejectMergeResponse {
             proposal_id: [3; 16]
         }
@@ -408,21 +458,24 @@ async fn operator_calls_and_permission_refusal_over_wire() {
     let contradictions = AdminListPendingContradictionsRequest { limit: 37 };
     assert_eq!(
         client
-            .list_pending_contradictions(&contradictions)
+            .list_pending_contradictions(&contradictions, &crate::CallOptions::default())
             .await
-            .unwrap(),
+            .unwrap()
+            .value,
         AdminListPendingContradictionsResponse {
             contradictions: vec![contradiction()]
         }
     );
     let error = client
-        .list_pending_contradictions(&contradictions)
+        .list_pending_contradictions(&contradictions, &crate::CallOptions::default())
         .await
         .unwrap_err();
     assert!(!error.is_retryable());
     assert!(error.to_string().contains("can_admin"));
     match error {
-        BrainError::AdminPermissionRequired { response, message } => {
+        BrainError::AdminPermissionRequired {
+            response, message, ..
+        } => {
             assert_eq!(response.code, ErrorCodeWire::AdminPermissionRequired);
             assert_eq!(response.category, ErrorCategoryWire::Authorization);
             assert_eq!(message, "contradictions require an operator token");
@@ -430,11 +483,16 @@ async fn operator_calls_and_permission_refusal_over_wire() {
         }
         other => panic!("expected typed permission refusal, got {other:?}"),
     }
-    let error = client.list_merge_proposals(&list).await.unwrap_err();
+    let error = client
+        .list_merge_proposals(&list, &crate::CallOptions::default())
+        .await
+        .unwrap_err();
     assert!(!error.is_retryable());
     assert!(error.to_string().contains("can_admin"));
     match error {
-        BrainError::AdminPermissionRequired { response, message } => {
+        BrainError::AdminPermissionRequired {
+            response, message, ..
+        } => {
             assert_eq!(response.code, ErrorCodeWire::AdminPermissionRequired);
             assert_eq!(response.category, ErrorCategoryWire::Authorization);
             assert_eq!(message, "operator token required");

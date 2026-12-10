@@ -12,7 +12,6 @@
 
 import { describe, expect, it } from "vitest";
 
-import { newId } from "../../src/client.js";
 import type { BrainClient } from "../../src/client.js";
 import { isUnsupportedOnExactSpace } from "../../src/errors.js";
 import { connectFresh, itTarget, rejectionOf, uniqueName } from "../common/harness.js";
@@ -20,15 +19,16 @@ import { connectFresh, itTarget, rejectionOf, uniqueName } from "../common/harne
 const T = itTarget();
 
 async function createEntity(client: BrainClient, name: string): Promise<Uint8Array> {
-  const r = await client.createEntity({
-    entityTypeId: 1,
-    canonicalName: name,
-    aliases: [],
-    attributesBlob: new Uint8Array(),
-    sessionId: 0n,
-    requestId: newId(),
-    actAs: null,
-  });
+  const r = (
+    await client.createEntity({
+      entityTypeId: 1,
+      canonicalName: name,
+      aliases: [],
+      attributesBlob: new Uint8Array(),
+      sessionId: 0n,
+      actAs: null,
+    })
+  ).value;
   return r.entityId;
 }
 
@@ -49,7 +49,7 @@ describe.skipIf(T === null)("entity (integration)", () => {
       const second = await createEntity(client, name);
       expect([...second]).toEqual([...first]);
 
-      const got = await client.getEntity({ entityId: first, actAs: null });
+      const got = (await client.getEntity({ entityId: first, actAs: null })).value;
       expect(got.entity.canonicalName).toBe(name);
     } finally {
       await client.close();
@@ -67,7 +67,6 @@ describe.skipIf(T === null)("entity (integration)", () => {
           canonicalName: uniqueName("Ada Lovelace"),
           aliases: ["Ada"],
           attributesBlob: new TextEncoder().encode("role=mathematician"),
-          requestId: newId(),
         }),
       );
       await expectRefused(
@@ -75,12 +74,9 @@ describe.skipIf(T === null)("entity (integration)", () => {
           entityId: id,
           newCanonicalName: uniqueName("Countess Lovelace"),
           moveToAlias: true,
-          requestId: newId(),
         }),
       );
-      await expectRefused(
-        client.tombstoneEntity({ entityId: id, reason: "test cleanup", requestId: newId() }),
-      );
+      await expectRefused(client.tombstoneEntity({ entityId: id, reason: "test cleanup" }));
     } finally {
       await client.close();
     }
@@ -98,10 +94,9 @@ describe.skipIf(T === null)("entity (integration)", () => {
           merged,
           confidence: 0.95,
           reason: "same city",
-          requestId: newId(),
         }),
       );
-      await expectRefused(client.unmergeEntity({ mergedEntity: merged, requestId: newId() }));
+      await expectRefused(client.unmergeEntity({ mergedEntity: merged }));
     } finally {
       await client.close();
     }

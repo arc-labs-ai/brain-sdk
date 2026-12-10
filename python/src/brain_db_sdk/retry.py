@@ -9,9 +9,7 @@ capped at ``max_delay``; the actual sleep then gets full jitter (a random point
 in ``[floor, delay]``, with the server hint as the floor) so clients that failed
 together don't retry in lockstep.
 
-Because every request builder mints a stable ``request_id``, re-sending the
-*same* request is idempotent on the server (24h idempotency window), so a
-retried verb does not double-apply. A server ``ResourceExhausted`` /
+Each attempt receives the same metadata for one logical call. A server ``ResourceExhausted`` /
 ``Unavailable`` verdict arrives as a normal ERROR frame, leaving the connection
 usable — so those retry in place. A transport drop is reported retryable too,
 but on a single non-reconnecting connection it re-fails fast; transparent
@@ -20,6 +18,7 @@ reconnect is a later phase.
 
 from __future__ import annotations
 
+import os
 import random
 import time
 from collections.abc import Callable
@@ -27,6 +26,8 @@ from dataclasses import dataclass
 from typing import Optional, TypeVar
 
 from .errors import ServerError, is_retryable
+from .otel import current_context
+from .wire.envelope import CallOptions
 
 T = TypeVar("T")
 
@@ -101,18 +102,17 @@ def sleep_before_retry(policy: RetryPolicy, attempt: int, exc: BaseException) ->
     return _jittered(delay, floor)
 
 
-def with_retry(op: Callable[[], T], policy: Optional[RetryPolicy] = None) -> T:
-    """Run ``op``, retrying per ``policy`` while the error is retryable and
-    attempts remain. ``op`` is re-invoked from scratch each try, so pass a
-    thunk that rebuilds the call (e.g. ``lambda: client.forget(req)``); reusing
-    the same ``req`` keeps a stable ``request_id``, making the retry
-    idempotent server-side. With no policy, uses :class:`RetryPolicy` defaults.
+def with_retry(op: Callable[[CallOptions], T], policy: Optional[RetryPolicy] = None) -> T:
+    """Retry one logical call with the same options on every attempt.
+
+    Forward the options to the same native verb and request on every attempt.
     """
     policy = policy or RetryPolicy()
+    options = CallOptions(idempotency_key=os.urandom(16), trace_context=current_context())
     attempt = 1
     while True:
         try:
-            return op()
+            return op(options)
         except Exception as exc:
             if attempt < policy.max_attempts and is_retryable(exc):
                 delay = sleep_before_retry(policy, attempt, exc)

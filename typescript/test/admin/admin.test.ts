@@ -11,7 +11,7 @@ import {
   isRetryable,
 } from "../../src/index.js";
 import type { Auth } from "../../src/client.js";
-import { FrameChannel } from "../../src/transport.js";
+import { MockFrames as FrameChannel } from "../common/mock-frames.js";
 import { FLAG_EOS } from "../../src/wire/frame.js";
 import { Opcode } from "../../src/wire/opcode.js";
 import * as wire from "../../src/wire/types.js";
@@ -19,8 +19,8 @@ import * as wire from "../../src/wire/types.js";
 const id = (byte: number): Uint8Array => new Uint8Array(16).fill(byte);
 const hex = (value: string): Uint8Array => Uint8Array.from(Buffer.from(value, "hex"));
 const list = { limit: 37 };
-const approve = { proposalId: id(1), requestId: id(2) };
-const reject = { proposalId: id(3), requestId: id(4) };
+const approve = { proposalId: id(1) };
+const reject = { proposalId: id(3) };
 const proposal: wire.MergeProposalView = {
   proposalId: id(1),
   sourceEntity: id(2),
@@ -44,14 +44,8 @@ const contradiction: wire.ContradictionAuditView = {
 
 // Literal CBOR maps in the field order of rust/src/wire/types.rs.
 const listRequestBytes = hex("a1656c696d69741825");
-const approveRequestBytes = hex(
-  "a26b70726f706f73616c5f696450010101010101010101010101010101016a726571756573745f696450020202020202" +
-    "02020202020202020202",
-);
-const rejectRequestBytes = hex(
-  "a26b70726f706f73616c5f696450030303030303030303030303030303036a726571756573745f696450040404040404" +
-    "04040404040404040404",
-);
+const approveRequestBytes = hex("a16b70726f706f73616c5f69645001010101010101010101010101010101");
+const rejectRequestBytes = hex("a16b70726f706f73616c5f69645003030303030303030303030303030303");
 const proposalsBytes = hex(
   "a16970726f706f73616c7381aa6b70726f706f73616c5f696450010101010101010101010101010101016d736f757263" +
     "655f656e7469747950020202020202020202020202020202027063616e6469646174655f656e74697479500303030303" +
@@ -255,6 +249,11 @@ async function serve(socket: net.Socket): Promise<void> {
     const request = await channel.read();
     expect(request.opcode).toBe(requestOpcode);
     expect(request.payload).toEqual(requestBytes);
+    if (
+      requestOpcode === Opcode.AdminApproveMergeReq ||
+      requestOpcode === Opcode.AdminRejectMergeReq
+    )
+      expect(request.options?.idempotencyKey).toHaveLength(16);
     expect(request.streamId).toBeGreaterThan(previousStream);
     previousStream = request.streamId;
     await channel.write({
@@ -293,10 +292,13 @@ it("authenticates with operator credentials, serves four calls, and types permis
     token.fill(0);
     client = await OperatorClient.connect("127.0.0.1", port, credentials);
     expect(client.connection.permissions.canAdmin).toBe(true);
-    expect(await client.listMergeProposals(list)).toEqual({ proposals: [proposal] });
-    expect(await client.approveMerge(approve)).toEqual({ proposalId: id(1), auditId: id(5) });
-    expect(await client.rejectMerge(reject)).toEqual({ proposalId: id(3) });
-    expect(await client.listPendingContradictions(list)).toEqual({
+    expect((await client.listMergeProposals(list)).value).toEqual({ proposals: [proposal] });
+    expect((await client.approveMerge(approve)).value).toEqual({
+      proposalId: id(1),
+      auditId: id(5),
+    });
+    expect((await client.rejectMerge(reject)).value).toEqual({ proposalId: id(3) });
+    expect((await client.listPendingContradictions(list)).value).toEqual({
       contradictions: [contradiction],
     });
     for (const call of [

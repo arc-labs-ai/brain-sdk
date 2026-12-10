@@ -36,6 +36,7 @@ from brain_db_sdk.errors import (
     ServerError,
     VersionMismatch,
 )
+from brain_db_sdk.wire.envelope import decode_response
 from brain_db_sdk.wire.frame import FLAG_EOS
 from brain_db_sdk.wire.opcode import Opcode
 from brain_db_sdk.wire.types import (
@@ -65,7 +66,6 @@ def _request(session_id: int = 0) -> bytes:
         EncodeRequest(
             text=f"memory {session_id}",
             session_id=session_id,
-            request_id=bytes([session_id % 256]) * 16,
             txn_id=None,
             occurred_at_unix_nanos=None,
         )
@@ -117,7 +117,7 @@ async def test_a_version_the_client_never_offered_is_refused() -> None:
 
 async def test_an_unexpected_opcode_during_the_handshake_is_a_protocol_error() -> None:
     async def handler(session: MockSession) -> None:
-        await session.read()  # HELLO
+        await session.read(raw=True)  # HELLO
         await session.write(Opcode.PONG, 0, b"\xa0")  # not WELCOME
         await asyncio.sleep(0.5)
 
@@ -128,7 +128,7 @@ async def test_an_unexpected_opcode_during_the_handshake_is_a_protocol_error() -
 
 async def test_a_rejected_credential_surfaces_as_a_server_error() -> None:
     async def handler(session: MockSession) -> None:
-        await session.read()  # HELLO — refused before WELCOME even goes out
+        await session.read(raw=True)  # HELLO — refused before WELCOME even goes out
         await session.error(
             0,
             code=ErrorCode.PERMISSION_DENIED,
@@ -187,8 +187,8 @@ async def test_concurrent_requests_answered_in_reverse_order_route_correctly() -
 
     async def handler(session: MockSession) -> None:
         await session.handshake()
-        first = await session.read()
-        second = await session.read()
+        first = await session.read(raw=True)
+        second = await session.read(raw=True)
         # Answer the *second* request first; each payload carries a memory_id
         # matching the stream it belongs to, so a mis-route is visible.
         await session.write(
@@ -210,7 +210,10 @@ async def test_concurrent_requests_answered_in_reverse_order_route_correctly() -
             for frame in (a, b):
                 from brain_db_sdk.wire.types import EncodeResponse
 
-                assert decode_payload(EncodeResponse, frame.payload).memory_id == frame.stream_id
+                assert (
+                    decode_payload(EncodeResponse, decode_response(frame.payload)[1]).memory_id
+                    == frame.stream_id
+                )
         finally:
             await conn.aclose()
 
@@ -222,7 +225,7 @@ async def test_many_requests_in_flight_at_once_all_come_back() -> None:
 
     async def handler(session: MockSession) -> None:
         await session.handshake()
-        pending = [await session.read() for _ in range(count)]
+        pending = [await session.read(raw=True) for _ in range(count)]
         for frame in reversed(pending):
             await session.write(
                 Opcode.ENCODE_RESP, frame.stream_id, mock_encode_response(frame.stream_id)
@@ -249,7 +252,7 @@ async def test_client_stream_ids_are_non_zero_and_odd() -> None:
     async def handler(session: MockSession) -> None:
         await session.handshake()
         for _ in range(4):
-            frame = await session.read()
+            frame = await session.read(raw=True)
             seen.append(frame.stream_id)
             await session.write(Opcode.ENCODE_RESP, frame.stream_id, mock_encode_response())
         await asyncio.sleep(0.5)
@@ -267,7 +270,7 @@ async def test_client_stream_ids_are_non_zero_and_odd() -> None:
 async def test_a_streamed_response_collects_every_frame_up_to_eos() -> None:
     async def handler(session: MockSession) -> None:
         await session.handshake()
-        frame = await session.read()
+        frame = await session.read(raw=True)
         for i in range(3):
             await session.write(
                 Opcode.RECALL_RESP,
@@ -294,7 +297,7 @@ async def test_request_one_refuses_a_multi_frame_answer() -> None:
 
     async def handler(session: MockSession) -> None:
         await session.handshake()
-        frame = await session.read()
+        frame = await session.read(raw=True)
         await session.write(Opcode.ENCODE_RESP, frame.stream_id, mock_encode_response(), flags=0)
         await session.write(Opcode.ENCODE_RESP, frame.stream_id, mock_encode_response())
         await asyncio.sleep(0.5)
@@ -316,7 +319,7 @@ async def test_the_server_heartbeat_is_answered_without_a_caller() -> None:
     async def handler(session: MockSession) -> None:
         await session.handshake()
         await session.write(Opcode.SERVER_PING, 0, encode_payload_server_ping())
-        frame = await session.read()
+        frame = await session.read(raw=True)
         if not pong.done():
             pong.set_result(frame)
         await asyncio.sleep(0.5)
@@ -345,7 +348,7 @@ async def test_a_malformed_heartbeat_is_still_answered() -> None:
     async def handler(session: MockSession) -> None:
         await session.handshake()
         await session.write(Opcode.SERVER_PING, 0, b"\xff\xff\xff")  # not valid CBOR
-        frame = await session.read()
+        frame = await session.read(raw=True)
         if not pong.done():
             pong.set_result(frame)
         await asyncio.sleep(0.5)
@@ -367,7 +370,7 @@ async def test_a_frame_for_an_unknown_stream_is_dropped() -> None:
     async def handler(session: MockSession) -> None:
         await session.handshake()
         await session.write(Opcode.ENCODE_RESP, 9999, mock_encode_response())
-        frame = await session.read()
+        frame = await session.read(raw=True)
         await session.write(Opcode.ENCODE_RESP, frame.stream_id, mock_encode_response(7))
         await asyncio.sleep(0.5)
 
@@ -379,7 +382,7 @@ async def test_a_frame_for_an_unknown_stream_is_dropped() -> None:
             frame = await conn.request_one(Opcode.ENCODE_REQ, _request())
             from brain_db_sdk.wire.types import EncodeResponse
 
-            assert decode_payload(EncodeResponse, frame.payload).memory_id == 7
+            assert decode_payload(EncodeResponse, decode_response(frame.payload)[1]).memory_id == 7
         finally:
             await conn.aclose()
 
@@ -395,7 +398,7 @@ async def test_an_error_frame_raises_the_mapped_subclass() -> None:
 
     async def handler(session: MockSession) -> None:
         await session.handshake()
-        frame = await session.read()
+        frame = await session.read(raw=True)
         await session.error(
             frame.stream_id,
             code=ErrorCode.ACT_AS_DENIED,
@@ -418,7 +421,7 @@ async def test_an_error_frame_raises_the_mapped_subclass() -> None:
 async def test_an_unmapped_error_code_is_the_base_server_error() -> None:
     async def handler(session: MockSession) -> None:
         await session.handshake()
-        frame = await session.read()
+        frame = await session.read(raw=True)
         await session.error(
             frame.stream_id,
             code=MEMORY_NOT_FOUND_CODE,
@@ -441,7 +444,7 @@ async def test_an_unmapped_error_code_is_the_base_server_error() -> None:
 async def test_a_request_that_is_never_answered_times_out() -> None:
     async def handler(session: MockSession) -> None:
         await session.handshake()
-        await session.read()
+        await session.read(raw=True)
         await asyncio.sleep(5)
 
     async with MockBrain(handler) as server:
@@ -462,7 +465,7 @@ async def test_cancelling_a_request_deregisters_its_route() -> None:
 
     async def handler(session: MockSession) -> None:
         await session.handshake()
-        await session.read()
+        await session.read(raw=True)
         await asyncio.sleep(5)
 
     async with MockBrain(handler) as server:
@@ -484,7 +487,7 @@ async def test_a_dropped_connection_fails_every_request_in_flight() -> None:
     async def handler(session: MockSession) -> None:
         await session.handshake()
         for _ in range(3):
-            await session.read()
+            await session.read(raw=True)
         await session.close()
 
     async with MockBrain(handler) as server:
@@ -565,7 +568,7 @@ async def test_a_payload_exactly_at_the_cap_is_allowed() -> None:
 
     async def handler(session: MockSession) -> None:
         await session.handshake(max_payload_size=cap)
-        frame = await session.read()
+        frame = await session.read(raw=True)
         assert len(frame.payload) == cap
         await session.write(Opcode.ENCODE_RESP, frame.stream_id, mock_encode_response())
         await asyncio.sleep(0.5)
@@ -584,7 +587,7 @@ async def test_a_server_advertising_zero_means_unset_not_nothing() -> None:
 
     async def handler(session: MockSession) -> None:
         await session.handshake(max_payload_size=0)
-        frame = await session.read()
+        frame = await session.read(raw=True)
         await session.write(Opcode.ENCODE_RESP, frame.stream_id, mock_encode_response())
         await asyncio.sleep(0.5)
 
@@ -602,7 +605,7 @@ async def test_an_empty_payload_is_sent_as_is() -> None:
 
     async def handler(session: MockSession) -> None:
         await session.handshake(max_payload_size=MOCK_MAX_PAYLOAD)
-        frame = await session.read()
+        frame = await session.read(raw=True)
         assert frame.payload == b""
         await session.write(Opcode.ENCODE_RESP, frame.stream_id, mock_encode_response())
         await asyncio.sleep(0.5)
@@ -674,7 +677,7 @@ async def _silence(session: MockSession) -> None:
     """Handshake, then never answer anything."""
     await session.handshake()
     while True:
-        await session.read()
+        await session.read(raw=True)
 
 
 async def _connect_client_mux(server: MockBrain) -> AsyncMuxConnection:

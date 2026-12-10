@@ -33,15 +33,60 @@ fn corpus_dir() -> PathBuf {
         .join("corpus")
 }
 
+fn edits(name: &str) -> &'static [(usize, usize, Option<u8>)] {
+    type Edits = std::collections::HashMap<String, Vec<(usize, usize, Option<u8>)>>;
+    static EDITS: std::sync::OnceLock<Edits> = std::sync::OnceLock::new();
+    EDITS
+        .get_or_init(|| {
+            serde_json::from_str(include_str!(
+                "../../../conformance/c1-removed-request-id.json"
+            ))
+            .expect("C1 body projection")
+        })
+        .get(name)
+        .map_or(&[], Vec::as_slice)
+}
+
+fn project_body(name: &str, raw: &[u8]) -> Vec<u8> {
+    let mut projected = Vec::with_capacity(raw.len());
+    let mut offset = 0;
+    for &(start, end, replacement) in edits(name) {
+        projected.extend_from_slice(&raw[offset..start]);
+        projected.extend(replacement);
+        offset = end;
+    }
+    projected.extend_from_slice(&raw[offset..]);
+    projected
+}
+
 fn read_bin(name: &str) -> Vec<u8> {
-    std::fs::read(corpus_dir().join(format!("{name}.bin")))
-        .unwrap_or_else(|e| panic!("read {name}.bin: {e}"))
+    let raw = std::fs::read(corpus_dir().join(format!("{name}.bin")))
+        .unwrap_or_else(|e| panic!("read {name}.bin: {e}"));
+    if name.starts_with("frame_") {
+        raw
+    } else {
+        project_body(name, &raw)
+    }
+}
+
+fn remove_request_ids(value: &mut serde_json::Value) {
+    if let Some(fields) = value.as_object_mut() {
+        fields.remove("request_id");
+        for child in fields.values_mut() {
+            remove_request_ids(child);
+        }
+    }
 }
 
 fn read_json(name: &str) -> serde_json::Value {
     let text = std::fs::read_to_string(corpus_dir().join(format!("{name}.json")))
         .unwrap_or_else(|e| panic!("read {name}.json: {e}"));
-    serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse {name}.json: {e}"))
+    let mut mirror =
+        serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse {name}.json: {e}"));
+    if !name.starts_with("frame_") && !edits(name).is_empty() {
+        remove_request_ids(&mut mirror);
+    }
+    mirror
 }
 
 fn hex(b: &[u8]) -> String {
@@ -165,18 +210,19 @@ fn check_vector_frame(name: &str) {
     let (frame, rest) = Frame::decode(&bin).expect("decode frame");
     assert_eq!(rest, &[] as &[u8]);
 
+    let body = project_body(name, &frame.payload);
     let (mut req, consumed): (EncodeVectorDirectRequest, usize) =
-        from_cbor_prefix(&frame.payload).expect("cbor prefix");
-    req.vector = le_bytes_to_f32_vec(&frame.payload[consumed..]).expect("trailing f32");
+        from_cbor_prefix(&body).expect("cbor prefix");
+    req.vector = le_bytes_to_f32_vec(&body[consumed..]).expect("trailing f32");
     // LE trailer: 0000803f 0000003f 000080be 0000003e.
     assert_eq!(req.vector, vec![1.0_f32, 0.5, -0.25, 0.125]);
 
     let mut payload = to_cbor_bytes(&req);
     assert_eq!(payload.len(), consumed, "CBOR prefix invariant to vector");
     payload.extend_from_slice(&f32_slice_to_le_bytes(&req.vector));
-    assert_eq!(payload, frame.payload, "re-encoded payload != original");
+    assert_eq!(payload, body, "re-encoded payload != projected body");
 
-    let rebuilt = Frame::new(frame.opcode, frame.flags, frame.stream_id, payload)
+    let rebuilt = frame
         .encode()
         .expect("corpus frames fit the 24-bit length field");
     assert_eq!(rebuilt, bin, "re-encoded frame != .bin");
@@ -705,5 +751,50 @@ fn recall_space_read_enum_discriminants_round_trip() {
             value
         );
         assert_eq!(to_cbor_bytes(&value), to_cbor_bytes(&raw));
+    }
+}
+
+#[test]
+fn c1_envelopes_match_the_plan_vectors() {
+    use brain_db_sdk::wire::envelope::{RequestEnvelope, ResponseEnvelope, ServerRequestId};
+    use brain_db_sdk::wire::opcode::Opcode;
+
+    let vectors: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../conformance/c1-envelope-vectors.json"
+    ))
+    .expect("C1 vectors");
+    let golden = |name| hex_to_bytes(vectors[name].as_str().expect("vector hex"));
+    let body = [0xa0];
+
+    let request = golden("request");
+    let options: RequestEnvelope = from_cbor_bytes(&request).expect("request envelope");
+    assert_eq!(
+        options.idempotency_key,
+        Some(std::array::from_fn(|i| u8::try_from(i).unwrap()))
+    );
+    assert_eq!(
+        options.trace_context.as_ref().unwrap().traceparent,
+        *b"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+    );
+    assert_eq!(
+        options.encode(Opcode::EncodeReq, body.to_vec()).unwrap(),
+        [request.as_slice(), &body].concat()
+    );
+
+    for (name, op) in [("success", 32), ("refusal", 33)] {
+        let expected = golden(name);
+        let payload = [expected.as_slice(), &body].concat();
+        let (envelope, remaining) = ResponseEnvelope::decode_prefix(&payload).unwrap();
+        assert_eq!(remaining, body);
+        assert_eq!(
+            envelope.server_request_id,
+            ServerRequestId(0x5eed_0001_0003_0000_0000_0000_0000_002a)
+        );
+        assert_eq!(
+            envelope.receipt.server_request_id,
+            envelope.server_request_id
+        );
+        assert_eq!(envelope.receipt.op, op);
+        assert_eq!(to_cbor_bytes(&envelope), expected);
     }
 }

@@ -3,7 +3,7 @@
 The wire dataclasses in :mod:`brain_db_sdk.wire.types` mirror the protocol
 exactly — every field present, in wire order. That is what the codec needs but
 a poor calling convention: most fields have an obvious default and only a few
-matter per call. These builders fill the defaults, mint a ``request_id``, and
+matter per call. These builders fill the defaults, and
 expose just the knobs a caller tunes. The verbs on
 :class:`~brain_db_sdk.client.BrainClient` accept either a builder (via
 ``.build()``) or a hand-built wire dataclass.
@@ -14,7 +14,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Optional
 
-from .client import new_id
 from .wire.types import (
     ActAs,
     EncodeRequest,
@@ -123,7 +122,6 @@ class EncodeBuilder:
         return EncodeRequest(
             text=self.text,
             session_id=self.session_id,
-            request_id=new_id(),
             txn_id=None,
             occurred_at_unix_nanos=self.occurred_at_unix_nanos,
             act_as=self.act_as_identity,
@@ -311,7 +309,6 @@ class RecallBuilder:
             include_edges=self.include_edges,
             include_graph=self.include_graph,
             include_text=self.include_text,
-            request_id=new_id(),
             txn_id=None,
             trace=self.trace_enabled,
             act_as=self.act_as_identity,
@@ -387,7 +384,6 @@ class ForgetBuilder:
         return ForgetRequest(
             memory_id=self.memory_id,
             mode=self.mode,
-            request_id=new_id(),
             txn_id=None,
             act_as=self.act_as_identity,
         )

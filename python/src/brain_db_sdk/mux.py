@@ -28,6 +28,14 @@ from typing import TypeVar, Union
 
 from .errors import BrainTimeout, ConnectionClosed, ProtocolError, ServerError, VersionMismatch
 from .transport import check_provider_key_transport, is_loopback_peer, read_frame, write_frame
+from .wire.envelope import (
+    DEFAULT_CALL_OPTIONS,
+    Answered,
+    CallOptions,
+    ResponseEnvelope,
+    decode_response,
+    encode_request,
+)
 from .wire.frame import FLAG_EOS, MAX_PAYLOAD_BYTES, Frame
 from .wire.opcode import Opcode
 from .wire.types import (
@@ -196,7 +204,11 @@ class MuxConnection:
             while True:
                 frame = self._next(q, timeout)
                 if frame.opcode == Opcode.ERROR:
-                    raise ServerError.from_response(decode_payload(ErrorResponse, frame.payload))
+                    raise (
+                        _operation_error(frame.payload)
+                        if opcode != Opcode.CANCEL_STREAM
+                        else ServerError.from_response(decode_payload(ErrorResponse, frame.payload))
+                    )
                 frames.append(frame)
                 if frame.flags & FLAG_EOS:
                     return frames
@@ -246,19 +258,33 @@ class MuxConnection:
         resp_opcode: Opcode,
         resp_type: type[_T],
         request: _WirePayload,
-    ) -> _T:
+        options: CallOptions,
+        timeout: float | None = None,
+    ) -> Answered[_T]:
         """Send a typed unary request and validate its single response opcode.
 
         Uses the authenticated connection's framing, deadlines and error mapping.
         """
-        frame = self.request_one(req_opcode, encode_payload(request))
+        frame = self.request_one(
+            req_opcode, encode_request(req_opcode, encode_payload(request), options), timeout
+        )
         if frame.opcode != int(resp_opcode):
             raise ProtocolError(
                 f"expected {resp_opcode.name} ({int(resp_opcode):#06x}), got {frame.opcode:#06x}"
             )
+        envelope, body = decode_response(frame.payload)
+        return envelope.answer(decode_payload(resp_type, body))
+
+    def request_control(
+        self, req_opcode: Opcode, resp_opcode: Opcode, resp_type: type[_T], request: _WirePayload
+    ) -> _T:
+        """Send a control request, which carries no metadata envelope."""
+        frame = self.request_one(req_opcode, encode_payload(request))
+        if frame.opcode != int(resp_opcode):
+            raise ProtocolError(f"expected {resp_opcode.name}, got {frame.opcode:#06x}")
         return decode_payload(resp_type, frame.payload)
 
-    def subscribe(self, request: SubscribeRequest) -> Subscription:
+    def subscribe(self, request: SubscribeRequest, options: CallOptions) -> Answered[Subscription]:
         """Open a long-lived subscription. Allocates a stream id, registers its
         route, sends the SUBSCRIBE frame as one EOS frame, and returns a
         :class:`Subscription` the caller drains with ``next()``. Unlike
@@ -267,11 +293,17 @@ class MuxConnection:
         stream_id = self._take_stream_id()
         q = self._register(stream_id)
         try:
-            self._write(Opcode.SUBSCRIBE_REQ, stream_id, encode_payload(request))
+            self._write(
+                Opcode.SUBSCRIBE_REQ,
+                stream_id,
+                encode_request(Opcode.SUBSCRIBE_REQ, encode_payload(request), options),
+            )
+            opening = self._next(q)
+            envelope = subscription_opening(opening)
         except Exception:
             self._deregister(stream_id)
             raise
-        return Subscription(self, stream_id, q)
+        return envelope.answer(Subscription(self, stream_id, q))
 
     def route_count(self) -> int:
         """Number of live routes in the table. Test/diagnostics hook: a clean
@@ -525,18 +557,16 @@ class Subscription:
             raise StopIteration
         return event
 
-    def unsubscribe(self) -> UnsubscribeResponse:
+    def unsubscribe(
+        self, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[UnsubscribeResponse]:
         """Tear the subscription down cleanly: send UNSUBSCRIBE on a fresh
         stream and await its UNSUBSCRIBE_RESP. The server then EOS-closes the
         event stream, which a subsequent :meth:`next` observes as ``None``."""
         req = UnsubscribeRequest(target_stream_id=self._stream_id)
-        frame = self._conn.request_one(Opcode.UNSUBSCRIBE_REQ, encode_payload(req))
-        if frame.opcode != int(Opcode.UNSUBSCRIBE_RESP):
-            raise ProtocolError(
-                f"expected UNSUBSCRIBE_RESP ({int(Opcode.UNSUBSCRIBE_RESP):#06x}), got "
-                f"{frame.opcode:#06x}"
-            )
-        return decode_payload(UnsubscribeResponse, frame.payload)
+        return self._conn.request_unary(
+            Opcode.UNSUBSCRIBE_REQ, Opcode.UNSUBSCRIBE_RESP, UnsubscribeResponse, req, options
+        )
 
     def close(self) -> None:
         """Deregister the subscription's route so a forgotten handle doesn't
@@ -552,3 +582,20 @@ class Subscription:
 
 
 __all__ = ["HANDSHAKE_STREAM_ID", "HandshakeOutcome", "MuxConnection", "Subscription"]
+
+
+def _operation_error(payload: bytes) -> ServerError:
+    envelope, body = decode_response(payload)
+    return ServerError.from_response(decode_payload(ErrorResponse, body), envelope)
+
+
+def subscription_opening(frame: Frame) -> ResponseEnvelope:
+    """Decode the frame acknowledging subscription admission."""
+    if frame.opcode == Opcode.ERROR:
+        raise _operation_error(frame.payload)
+    if frame.opcode != Opcode.SUBSCRIBE_EVENT:
+        raise ProtocolError("expected SUBSCRIBE_EVENT opening frame")
+    envelope, body = decode_response(frame.payload)
+    if body:
+        raise ProtocolError("unexpected subscription opening body")
+    return envelope

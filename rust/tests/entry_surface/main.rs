@@ -27,7 +27,7 @@ use std::time::Duration;
 // guarded. A list is a decision, and removing a line from it is a reviewable
 // act.
 use brain_db_sdk::{
-    derive_space_id, new_id, with_default_retry, with_retry, Auth, BrainClient, BrainError,
+    derive_space_id, with_default_retry, with_retry, Auth, BrainClient, BrainError,
     BrainHttpClient, BrainHttpError, ClientConfig, ConnectionInfo, EncodeBuilder, ForgetBuilder,
     HandshakeOutcome, HttpRetryPolicy, MuxConnection, Pool, RecallAnswer, RecallBuilder,
     RetryPolicy, Subscription, DEFAULT_DERIVED_WRITE_TIMEOUT,
@@ -56,7 +56,7 @@ fn the_root_surface_is_nameable() {
     takes_type::<BrainHttpError>();
     takes_type::<HttpRetryPolicy>();
 
-    let _: fn() -> [u8; 16] = new_id;
+    let _: fn() -> brain_db_sdk::CallOptions = brain_db_sdk::CallOptions::for_retry;
     let _: Duration = DEFAULT_DERIVED_WRITE_TIMEOUT;
     let _ = derive_space_id;
     let _: brain_db_sdk::Result<()> = Ok(());
@@ -92,7 +92,7 @@ async fn it_retries_through_the_exported_combinator() {
         max_delay: Duration::ZERO,
     };
     let calls = std::cell::Cell::new(0u32);
-    let out: String = with_retry(&policy, || async {
+    let out: String = with_retry(&policy, |_| async {
         calls.set(calls.get() + 1);
         if calls.get() < 3 {
             // A socket-level failure, which the shared retry contract in
@@ -118,7 +118,7 @@ async fn it_gives_up_on_a_non_retryable_error_without_rerunning() {
         max_delay: Duration::ZERO,
     };
     let calls = std::cell::Cell::new(0u32);
-    let err = with_retry(&policy, || async {
+    let err = with_retry(&policy, |_| async {
         calls.set(calls.get() + 1);
         Err::<(), _>(BrainError::Protocol("a bug, not a blip".into()))
     })
@@ -131,7 +131,7 @@ async fn it_gives_up_on_a_non_retryable_error_without_rerunning() {
 #[tokio::test]
 async fn the_default_retry_entry_point_is_wired_too() {
     let calls = std::cell::Cell::new(0u32);
-    let out: u8 = with_default_retry(|| async {
+    let out: u8 = with_default_retry(|_| async {
         calls.set(calls.get() + 1);
         Ok(7u8)
     })

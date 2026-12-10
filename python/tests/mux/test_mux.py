@@ -22,10 +22,10 @@ from brain_db_sdk import (
     MuxConnection,
     ProtocolError,
     RecallBuilder,
-    new_id,
 )
 from brain_db_sdk.errors import ConnectionClosed
-from brain_db_sdk.transport import read_frame, write_frame
+from mock_frames import read_frame, write_frame
+from brain_db_sdk.wire.envelope import CallOptions, decode_response, encode_request
 from brain_db_sdk.wire.frame import FLAG_EOS, Frame
 from brain_db_sdk.wire.opcode import Opcode
 from brain_db_sdk.wire.types import (
@@ -81,7 +81,6 @@ def _request(session_id: int) -> EncodeRequest:
     return EncodeRequest(
         text=f"memory {session_id}",
         session_id=session_id,
-        request_id=new_id(),
         txn_id=None,
         occurred_at_unix_nanos=None,
     )
@@ -180,8 +179,13 @@ def test_two_requests_in_flight_route_back_correctly() -> None:
         results: dict[int, EncodeResponse] = {}
 
         def do(session_id: int) -> None:
-            frame = conn.request_one(Opcode.ENCODE_REQ, encode_payload(_request(session_id)))
-            results[session_id] = decode_payload(EncodeResponse, frame.payload)
+            frame = conn.request_one(
+                Opcode.ENCODE_REQ,
+                encode_request(
+                    Opcode.ENCODE_REQ, encode_payload(_request(session_id)), CallOptions()
+                ),
+            )
+            results[session_id] = decode_payload(EncodeResponse, decode_response(frame.payload)[1])
 
         t1 = threading.Thread(target=do, args=(100,))
         t2 = threading.Thread(target=do, args=(200,))
@@ -270,7 +274,11 @@ def test_idle_watchdog_wakes_waiter_with_idle_timeout_reason() -> None:
         conn, _outcome = MuxConnection.connect(host, port, hello, auth, request_timeout=None)
         try:
             with pytest.raises(ConnectionClosed, match=r"^connection idle timeout$"):
-                conn.request_one(Opcode.ENCODE_REQ, encode_payload(_request(1)), timeout=10)
+                conn.request_one(
+                    Opcode.ENCODE_REQ,
+                    encode_request(Opcode.ENCODE_REQ, encode_payload(_request(1)), CallOptions()),
+                    timeout=10,
+                )
             assert conn.is_closed()
         finally:
             release.set()
@@ -302,7 +310,10 @@ def test_idle_watchdog_stays_off_when_server_advertises_zero() -> None:
 
         def wait_for_request() -> None:
             try:
-                conn.request_one(Opcode.ENCODE_REQ, encode_payload(_request(2)))
+                conn.request_one(
+                    Opcode.ENCODE_REQ,
+                    encode_request(Opcode.ENCODE_REQ, encode_payload(_request(2)), CallOptions()),
+                )
             except Exception as exc:  # noqa: BLE001 - client close ends the probe
                 result["error"] = exc
 
@@ -468,8 +479,9 @@ def test_subscription_drains_events_unsubscribes_and_leaks_no_route() -> None:
                 include_history=False,
                 from_lsn=None,
                 max_inflight=8,
-            )
-        )
+            ),
+            CallOptions(),
+        ).value
 
         # The subscription occupies exactly one route while live.
         assert conn.route_count() == 1
@@ -484,7 +496,7 @@ def test_subscription_drains_events_unsubscribes_and_leaks_no_route() -> None:
 
         # Clean teardown: UNSUBSCRIBE on a fresh stream; server EOS-closes the
         # subscription stream in response.
-        resp = sub.unsubscribe()
+        resp = sub.unsubscribe().value
         assert resp.final_lsn == 2
 
         # The terminating EOS event ends the stream.
@@ -575,8 +587,9 @@ def test_a_quiet_feed_outlives_the_request_deadline() -> None:
                 include_history=False,
                 from_lsn=None,
                 max_inflight=8,
-            )
-        )
+            ),
+            CallOptions(),
+        ).value
         # A feed is quiet by design, so the request deadline has no business here.
         event = sub.next()
         assert event is not None and event.lsn == 1
@@ -655,8 +668,9 @@ def test_a_feed_cut_mid_stream_raises_rather_than_ending() -> None:
                 include_history=False,
                 from_lsn=None,
                 max_inflight=8,
-            )
-        )
+            ),
+            CallOptions(),
+        ).value
         event = sub.next()
         assert event is not None and event.lsn == 1
         with pytest.raises(ConnectionClosed):
@@ -916,11 +930,18 @@ def test_a_per_request_deadline_overrides_the_connection_default() -> None:
         conn, _outcome = MuxConnection.connect(host, port, hello, auth, request_timeout=_FLAT)
 
         with pytest.raises(BrainTimeout) as default_timeout:
-            conn.request_one(Opcode.ENCODE_REQ, encode_payload(_request(1)))
+            conn.request_one(
+                Opcode.ENCODE_REQ,
+                encode_request(Opcode.ENCODE_REQ, encode_payload(_request(1)), CallOptions()),
+            )
         assert default_timeout.value.timeout == _FLAT
 
         with pytest.raises(BrainTimeout) as overridden:
-            conn.request_one(Opcode.ENCODE_REQ, encode_payload(_request(2)), _DERIVED)
+            conn.request_one(
+                Opcode.ENCODE_REQ,
+                encode_request(Opcode.ENCODE_REQ, encode_payload(_request(2)), CallOptions()),
+                _DERIVED,
+            )
         assert overridden.value.timeout == _DERIVED
 
         conn.close()

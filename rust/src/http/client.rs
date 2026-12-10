@@ -107,6 +107,7 @@ fn provider_key_http(base: &str, timeout: Duration) -> Result<reqwest::Client, B
         }
         _ => {
             return Err(BrainHttpError {
+                metadata: None,
                 status: 0,
                 code: "insecure_transport".into(),
                 message: INSECURE_TRANSPORT_MESSAGE.into(),
@@ -275,6 +276,11 @@ struct Route<'a> {
     level: RouteLevel,
 }
 
+struct CallHeaders<'a> {
+    idempotency_key: Option<&'a str>,
+    trace: Option<&'a crate::TraceContext>,
+}
+
 /// An async HTTP client for the Brain edge.
 #[derive(Clone)]
 pub struct BrainHttpClient {
@@ -285,6 +291,7 @@ pub struct BrainHttpClient {
     retry: HttpRetryPolicy,
     space: Option<SpaceHeader>,
     subject: Option<SubjectHeader>,
+    idempotency_key: Option<String>,
     #[cfg(test)]
     request_log: Option<std::sync::Arc<std::sync::Mutex<Vec<reqwest::Request>>>>,
 }
@@ -347,6 +354,7 @@ impl BrainHttpClient {
             retry: HttpRetryPolicy::default(),
             space: None,
             subject: None,
+            idempotency_key: None,
             #[cfg(test)]
             request_log: None,
         }
@@ -501,6 +509,19 @@ impl BrainHttpClient {
             rb = rb.header(SUBJECT_HEADER, subject.value().clone());
         }
         rb
+    }
+
+    /// Use a caller-provided key for one logical HTTP write and its retries.
+    pub fn with_idempotency_key(mut self, key: impl Into<String>) -> Result<Self, BrainHttpError> {
+        let key = key.into();
+        if !(1..=255).contains(&key.len()) || !key.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
+        {
+            return Err(BrainHttpError::config(
+                "idempotency key must be 1–255 visible ASCII characters",
+            ));
+        }
+        self.idempotency_key = Some(key);
+        Ok(self)
     }
 
     /// Override the retry policy applied to the 44 retried verbs; see
@@ -1395,11 +1416,11 @@ impl BrainHttpClient {
         Q: Serialize + ?Sized,
     {
         let url = format!("{}{}", self.base, path);
-        let resp = self
-            .scoped(
-                self.http.request(method, &url).bearer_auth(&self.api_key),
-                RouteLevel::Space,
-            )
+        let request = self.scoped(
+            self.http.request(method, &url).bearer_auth(&self.api_key),
+            RouteLevel::Space,
+        );
+        let resp = trace_headers(request, crate::otel::current_context().as_ref())
             .query(query)
             // The per-request timeout would otherwise cut a healthy feed off
             // after 30s. A subscription is long-lived by definition; its
@@ -1413,8 +1434,14 @@ impl BrainHttpClient {
 
         let status = resp.status();
         if !status.is_success() {
-            let text = resp.text().await.unwrap_or_default();
-            return Err(BrainHttpError::from_body(status.as_u16(), &text));
+            let request_id = response_request_id(resp.headers());
+            let text = resp
+                .text()
+                .await
+                .map_err(|e| BrainHttpError::transport(format!("read body from {url}: {e}")))?;
+            return Err(
+                BrainHttpError::from_body(status.as_u16(), &text).with_request_id(request_id)
+            );
         }
         Ok(Subscription::new(resp))
     }
@@ -1508,10 +1535,24 @@ impl BrainHttpClient {
         Q: Serialize + ?Sized,
         R: DeserializeOwned,
     {
+        let key = self.idempotency_key.clone().or_else(|| {
+            http_write(&method, path).then(|| uuid::Uuid::new_v4().simple().to_string())
+        });
+        let trace = crate::otel::current_context();
         let mut attempt = 1u32;
         loop {
             match self
-                .send_once::<B, Q, R>(route, method.clone(), path, query, body)
+                .send_once::<B, Q, R>(
+                    route,
+                    method.clone(),
+                    path,
+                    query,
+                    body,
+                    CallHeaders {
+                        idempotency_key: key.as_deref(),
+                        trace: trace.as_ref(),
+                    },
+                )
                 .await
             {
                 Ok(value) => return Ok(value),
@@ -1520,7 +1561,7 @@ impl BrainHttpClient {
                         tokio::time::sleep(self.retry.sleep_delay(attempt, retry_after)).await;
                         attempt += 1;
                     } else {
-                        return Err(err);
+                        return Err(*err);
                     }
                 }
             }
@@ -1536,7 +1577,8 @@ impl BrainHttpClient {
         path: &str,
         query: Option<&Q>,
         body: Option<&B>,
-    ) -> Result<R, (BrainHttpError, Option<Duration>)>
+        headers: CallHeaders<'_>,
+    ) -> Result<R, (Box<BrainHttpError>, Option<Duration>)>
     where
         B: Serialize + ?Sized,
         Q: Serialize + ?Sized,
@@ -1547,6 +1589,10 @@ impl BrainHttpClient {
             route.http.request(method, &url).bearer_auth(&self.api_key),
             route.level,
         );
+        rb = trace_headers(rb, headers.trace);
+        if let Some(key) = headers.idempotency_key {
+            rb = rb.header("idempotency-key", key);
+        }
         if let Some(q) = query {
             rb = rb.query(q);
         }
@@ -1557,34 +1603,113 @@ impl BrainHttpClient {
         if let Some(requests) = &self.request_log {
             let request = rb.build().expect("build request for mock HTTP transport");
             requests.lock().unwrap().push(request);
-            return Err((BrainHttpError::from_body(400, "mock response"), None));
+            return Err((
+                Box::new(BrainHttpError::from_body(400, "mock response")),
+                None,
+            ));
         }
         let resp = rb.send().await.map_err(|e| {
             (
-                BrainHttpError::transport(format!("request to {url} failed: {e}")),
+                Box::new(BrainHttpError::transport(format!(
+                    "request to {url} failed: {e}"
+                ))),
                 None,
             )
         })?;
         let status = resp.status();
         let retry_after = parse_retry_after(resp.headers());
+        let server_request_id = response_request_id(resp.headers());
         let text = resp.text().await.map_err(|e| {
             (
-                BrainHttpError::transport(format!("read body from {url}: {e}")),
+                Box::new(BrainHttpError::transport(format!(
+                    "read body from {url}: {e}"
+                ))),
                 None,
             )
         })?;
         if !status.is_success() {
             return Err((
-                BrainHttpError::from_body(status.as_u16(), &text),
+                Box::new(
+                    BrainHttpError::from_body(status.as_u16(), &text)
+                        .with_request_id(server_request_id),
+                ),
                 retry_after,
             ));
         }
-        serde_json::from_str(&text).map_err(|e| {
+        let decoded = if let Some(request_id) = server_request_id {
+            serde_json::from_str::<serde_json::Value>(&text).and_then(|mut value| {
+                if let Some(object) = value.as_object_mut() {
+                    object.insert(
+                        "server_request_id".into(),
+                        serde_json::Value::String(request_id.to_string()),
+                    );
+                }
+                serde_json::from_value(value)
+            })
+        } else {
+            serde_json::from_str(&text)
+        };
+        decoded.map_err(|e| {
             (
-                BrainHttpError::transport(format!("decode {url} response: {e}")),
+                Box::new(BrainHttpError::transport(format!(
+                    "decode {url} response: {e}"
+                ))),
                 None,
             )
         })
+    }
+}
+
+fn trace_headers(
+    mut request: reqwest::RequestBuilder,
+    trace: Option<&crate::TraceContext>,
+) -> reqwest::RequestBuilder {
+    if let Some(trace) = trace {
+        request = request.header("traceparent", trace.traceparent.as_slice());
+        if let Some(state) = &trace.tracestate {
+            request = request.header("tracestate", state);
+        }
+    }
+    request
+}
+
+fn http_write(method: &reqwest::Method, path: &str) -> bool {
+    match *method {
+        reqwest::Method::GET | reqwest::Method::HEAD => false,
+        reqwest::Method::POST => {
+            !matches!(
+                path,
+                "/v1/recall"
+                    | "/v1/plan"
+                    | "/v1/reason"
+                    | "/v1/schema/validate"
+                    | "/v1/query/explain"
+                    | "/v1/query/trace"
+                    | "/v1/llm-credential/verify"
+                    | "/v1/llm-credential/test"
+            ) && !path.ends_with("/traverse")
+        }
+        _ => true,
+    }
+}
+
+/// Read the Brain-assigned id carried in an HTTP response.
+#[must_use]
+pub fn response_request_id(headers: &reqwest::header::HeaderMap) -> Option<crate::ServerRequestId> {
+    let header = headers.get("brain-server-request-id")?;
+    let Ok(text) = header.to_str() else {
+        return None;
+    };
+    if text.len() != 32
+        || !text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return None;
+    }
+    match u128::from_str_radix(text, 16) {
+        Ok(id) => Some(crate::ServerRequestId(id)),
+        Err(_) => None,
     }
 }
 

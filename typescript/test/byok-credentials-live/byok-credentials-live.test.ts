@@ -2,7 +2,6 @@
 
 import { describe, expect, it } from "vitest";
 
-import { newId } from "../../src/client.js";
 import { connectFresh, itLoopbackEnabled, itTarget } from "../common/harness.js";
 
 const T = itTarget();
@@ -31,19 +30,20 @@ describe.skipIf(T === null || !itLoopbackEnabled())(
       const { client } = await connectFresh(t, namespace);
 
       try {
-        const absent = await client.getLlmCredential({ actAs: null });
+        const absent = (await client.getLlmCredential({ actAs: null })).value;
         assertRedacted(absent);
         expect(absent.credential).toBeNull();
 
-        const put = await client.putLlmCredential({
-          kind: KIND,
-          provider: PROVIDER,
-          baseUrl: BASE_URL,
-          model: MODEL,
-          apiKey: FAKE_KEY,
-          requestId: newId(),
-          actAs: null,
-        });
+        const put = (
+          await client.putLlmCredential({
+            kind: KIND,
+            provider: PROVIDER,
+            baseUrl: BASE_URL,
+            model: MODEL,
+            apiKey: FAKE_KEY,
+            actAs: null,
+          })
+        ).value;
         assertRedacted(put);
         expect(put.kind).toBe(KIND);
         expect(put.provider).toBe(PROVIDER);
@@ -53,7 +53,7 @@ describe.skipIf(T === null || !itLoopbackEnabled())(
         expect(put.fingerprint).not.toBe(FAKE_KEY);
         expect(put.fingerprint.length).toBeLessThan(FAKE_KEY.length);
 
-        const installed = await client.getLlmCredential({ actAs: null });
+        const installed = (await client.getLlmCredential({ actAs: null })).value;
         assertRedacted(installed);
         expect(installed.credential).not.toBeNull();
         expect(installed.credential).toMatchObject({
@@ -67,23 +67,24 @@ describe.skipIf(T === null || !itLoopbackEnabled())(
         expect(installed.credential?.fingerprint).not.toBe(FAKE_KEY);
         expect(installed.credential?.fingerprint.length).toBeLessThan(FAKE_KEY.length);
 
-        const verified = await client.verifyLlmCredential({
-          requestId: newId(),
-          actAs: null,
-        });
+        const verified = (
+          await client.verifyLlmCredential({
+            actAs: null,
+          })
+        ).value;
         assertRedacted(verified);
         expect(verified).toHaveProperty("outcome");
         expect(verified.outcome).not.toBe("ok");
 
-        const deleted = await client.deleteLlmCredential({ requestId: newId(), actAs: null });
+        const deleted = (await client.deleteLlmCredential({ actAs: null })).value;
         assertRedacted(deleted);
         expect(deleted.existed).toBe(true);
 
-        const deletedAgain = await client.deleteLlmCredential({ requestId: newId(), actAs: null });
+        const deletedAgain = (await client.deleteLlmCredential({ actAs: null })).value;
         assertRedacted(deletedAgain);
         expect(deletedAgain.existed).toBe(false);
 
-        const absentAgain = await client.getLlmCredential({ actAs: null });
+        const absentAgain = (await client.getLlmCredential({ actAs: null })).value;
         assertRedacted(absentAgain);
         expect(absentAgain.credential).toBeNull();
       } finally {

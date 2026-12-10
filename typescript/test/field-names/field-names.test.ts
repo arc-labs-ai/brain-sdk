@@ -29,7 +29,14 @@
 
 import { describe, it, expect } from "vitest";
 
-import { FRAME_CASE, codecs, corpusIndex, readBin, readJsonText } from "../common/_corpus.js";
+import {
+  FRAME_CASE,
+  codecs,
+  corpusIndex,
+  readBin,
+  readJsonText,
+  removeLegacyRequestIds,
+} from "../common/_corpus.js";
 
 /**
  * Structurally absent from the CBOR map, so absence from the mirror says
@@ -226,7 +233,9 @@ describe("declared property names match the server", () => {
     it(entry.name, () => {
       const decoded = codec.decode(readBin(entry.name));
       const errors: string[] = [];
-      compare(project(decoded), parseMirror(readJsonText(entry.name)), entry.name, errors);
+      const mirror = parseMirror(readJsonText(entry.name));
+      if (entry.kind === "request") removeLegacyRequestIds(mirror);
+      compare(project(decoded), mirror, entry.name, errors);
       expect(
         errors,
         `${entry.name}: declared properties disagree with the server\n  ${errors.join("\n  ")}`,

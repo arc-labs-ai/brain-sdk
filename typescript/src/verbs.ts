@@ -4,12 +4,11 @@
  * The wire interfaces in `./wire/types` mirror the protocol exactly — every
  * field present, in wire order. That is what the codec needs but a poor calling
  * convention: most fields have an obvious default and only a few matter per
- * call. These builders fill the defaults, mint a `requestId`, and expose just
+ * call. These builders fill the defaults, and expose just
  * the knobs a caller tunes. The verbs on `BrainClient` accept either a builder
  * (via `.build()`) or a hand-built wire object.
  */
 
-import { newId } from "./client.js";
 import {
   type ActAs,
   type EncodeRequest,
@@ -101,12 +100,11 @@ export class EncodeBuilder {
     return this;
   }
 
-  /** Finish into a wire `EncodeRequest`, minting a fresh `requestId`. */
+  /** Finish into a wire `EncodeRequest`. */
   build(): EncodeRequest {
     return {
       text: this.text,
       sessionId: this.sessionId,
-      requestId: newId(),
       txnId: null,
       occurredAtUnixNanos: this.occurredAtUnixNanos,
       actAs: this.actAsIdentity,
@@ -278,7 +276,7 @@ export class RecallBuilder {
     return this;
   }
 
-  /** Finish into a wire `RecallRequest`, minting a fresh `requestId`. */
+  /** Finish into a wire `RecallRequest`. */
   build(): RecallRequest {
     return {
       cueText: this.cueText,
@@ -293,7 +291,6 @@ export class RecallBuilder {
       includeEdges: this.includeEdges,
       includeGraph: this.includeGraph,
       includeText: this.includeText,
-      requestId: newId(),
       txnId: null,
       trace: this.traceEnabled,
       actAs: this.actAsIdentity,
@@ -359,12 +356,11 @@ export class ForgetBuilder {
     return this;
   }
 
-  /** Finish into a wire `ForgetRequest`, minting a fresh `requestId`. */
+  /** Finish into a wire `ForgetRequest`. */
   build(): ForgetRequest {
     return {
       memoryId: this.memoryId,
       mode: this.mode,
-      requestId: newId(),
       txnId: null,
       actAs: this.actAsIdentity,
     };

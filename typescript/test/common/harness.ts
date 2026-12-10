@@ -18,7 +18,7 @@
  * suite that exercises the never-created state passes `{ createSpace: false }`.
  */
 
-import { BrainClient, newId } from "../../src/client.js";
+import { BrainClient } from "../../src/client.js";
 import type { Auth } from "../../src/client.js";
 import type { RecallAnswer, RecallRequest } from "../../src/wire/types.js";
 
@@ -131,7 +131,7 @@ export async function connectAs(
   const key = `${namespace}/${hex(spaceId)}`;
   if ((options.createSpace ?? true) && !createdSpaces.has(key)) {
     try {
-      await client.createSpace({ metadata: null, requestId: newId(), actAs: null });
+      (await client.createSpace({ metadata: null, actAs: null })).value;
     } catch (err) {
       await client.close();
       throw err;
@@ -147,14 +147,14 @@ export async function connectFresh(
   namespace = t.namespace,
   options: ConnectOptions = {},
 ): Promise<{ client: BrainClient; spaceId: Uint8Array }> {
-  const spaceId = newId();
+  const spaceId = crypto.getRandomValues(new Uint8Array(16));
   return { client: await connectAs(t, spaceId, namespace, options), spaceId };
 }
 
 /** A name no other test or run has used, so ENTITY_CREATE's same-name
  * convergence never hands one test another's entity. */
 export function uniqueName(base: string): string {
-  return `${base} ${hex(newId()).slice(0, 12)}`;
+  return `${base} ${hex(crypto.getRandomValues(new Uint8Array(16))).slice(0, 12)}`;
 }
 
 /**
@@ -173,7 +173,7 @@ export async function recallUntil(
 ): Promise<RecallAnswer> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    const answer = await client.recall(req);
+    const answer = (await client.recall(req)).value;
     if (pred(answer) || Date.now() >= deadline) return answer;
     await new Promise((r) => setTimeout(r, 150));
   }

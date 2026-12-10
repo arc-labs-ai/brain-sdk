@@ -13,7 +13,6 @@
 
 import { describe, expect, it } from "vitest";
 
-import { newId } from "../../src/client.js";
 import type { BrainClient } from "../../src/client.js";
 import { isUnsupportedOnExactSpace } from "../../src/errors.js";
 import type { StatementCreateRequest } from "../../src/wire/types.js";
@@ -22,15 +21,16 @@ import { connectFresh, itTarget, rejectionOf, uniqueName } from "../common/harne
 const T = itTarget();
 
 async function subject(client: BrainClient): Promise<Uint8Array> {
-  const r = await client.createEntity({
-    entityTypeId: 1,
-    canonicalName: uniqueName("Ada"),
-    aliases: [],
-    attributesBlob: new Uint8Array(),
-    sessionId: 0n,
-    requestId: newId(),
-    actAs: null,
-  });
+  const r = (
+    await client.createEntity({
+      entityTypeId: 1,
+      canonicalName: uniqueName("Ada"),
+      aliases: [],
+      attributesBlob: new Uint8Array(),
+      sessionId: 0n,
+      actAs: null,
+    })
+  ).value;
   return r.entityId;
 }
 
@@ -48,7 +48,6 @@ function fact(subj: Uint8Array, obj: string): StatementCreateRequest {
     eventAtUnixNanos: 0n,
     schemaVersion: 1,
     sessionId: 0n,
-    requestId: newId(),
     actAs: null,
   };
 }
@@ -60,25 +59,26 @@ describe.skipIf(T === null)("statement (integration)", () => {
     const { client } = await connectFresh(t);
     try {
       const subj = await subject(client);
-      const first = await client.createStatement(fact(subj, "brain"));
+      const first = (await client.createStatement(fact(subj, "brain"))).value;
 
       const superseded = await rejectionOf(
         client.supersedeStatement({
           oldStatementId: first.statementId,
           newStatement: fact(subj, "brain-db"),
-          requestId: newId(),
         }),
       );
       expect(isUnsupportedOnExactSpace(superseded), String(superseded)).toBe(true);
 
-      const history = await client.statementHistory({
-        anchorId: first.statementId,
-        includeTombstoned: true,
-        // `0` is rejected by the server ("limit must be in 1..=1000");
-        // 100 matches the Python SDK's default.
-        limit: 100,
-        cursor: new Uint8Array(),
-      });
+      const history = (
+        await client.statementHistory({
+          anchorId: first.statementId,
+          includeTombstoned: true,
+          // `0` is rejected by the server ("limit must be in 1..=1000");
+          // 100 matches the Python SDK's default.
+          limit: 100,
+          cursor: new Uint8Array(),
+        })
+      ).value;
       expect(history.length).toBeGreaterThanOrEqual(1);
     } finally {
       await client.close();
@@ -90,13 +90,12 @@ describe.skipIf(T === null)("statement (integration)", () => {
     try {
       const subj = await subject(client);
 
-      const a = await client.createStatement(fact(subj, "one"));
+      const a = (await client.createStatement(fact(subj, "one"))).value;
       const ts = await rejectionOf(
         client.tombstoneStatement({
           statementId: a.statementId,
           reason: 1,
           reasonMessage: "superseded by hand",
-          requestId: newId(),
         }),
       );
       expect(isUnsupportedOnExactSpace(ts), String(ts)).toBe(true);
@@ -106,7 +105,6 @@ describe.skipIf(T === null)("statement (integration)", () => {
           statementId: a.statementId,
           reason: 1,
           reasonMessage: "was wrong",
-          requestId: newId(),
         }),
       );
       expect(isUnsupportedOnExactSpace(rt), String(rt)).toBe(true);

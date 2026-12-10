@@ -10,7 +10,9 @@ Ported from the Rust suite, which had it and the other two SDKs did not.
 
 from __future__ import annotations
 
-from brain_db_sdk import EncodeBuilder, new_id
+import uuid
+
+from brain_db_sdk import CallOptions, EncodeBuilder
 from brain_db_sdk.wire.types import EntityCreateRequest
 
 
@@ -20,8 +22,9 @@ def test_repeated_encode_is_idempotent(it):
         # One request value, so one request_id, sent twice: a retry, not a
         # second write.
         req = EncodeBuilder("A memory that must not double on retry.").build()
-        first = client.encode(req)
-        second = client.encode(req)
+        options = CallOptions(idempotency_key=uuid.uuid4().bytes)
+        first = client.encode(req, options).value
+        second = client.encode(req, options).value
 
         assert first.memory_id == second.memory_id, (
             "same request_id must return the same memory, not a second row"
@@ -40,10 +43,10 @@ def test_repeated_create_entity_is_idempotent(it):
             aliases=[],
             attributes_blob=[],
             session_id=0,
-            request_id=new_id(),
         )
-        first = client.create_entity(req)
-        second = client.create_entity(req)
+        options = CallOptions(idempotency_key=uuid.uuid4().bytes)
+        first = client.create_entity(req, options).value
+        second = client.create_entity(req, options).value
 
         assert first.entity_id == second.entity_id, (
             "same request_id must resolve to the same entity"

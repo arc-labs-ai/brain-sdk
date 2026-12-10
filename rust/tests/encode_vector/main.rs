@@ -19,7 +19,6 @@
 #[path = "../common/mod.rs"]
 mod common;
 
-use brain_db_sdk::new_id;
 use brain_db_sdk::wire::types::{
     EncodeVectorDirectRequest, GetCapabilitiesRequest, MemoryKindWire,
 };
@@ -43,17 +42,19 @@ async fn encode_vector_direct_round_trips() {
         kind: MemoryKindWire::Episodic,
         salience_hint: 0.5,
         edges: vec![],
-        request_id: new_id(),
         txn_id: None,
         deduplicate: false,
         act_as: None,
     };
     let resp = client
-        .encode_vector_direct(&req)
+        .encode_vector_direct(&req, &brain_db_sdk::CallOptions::default())
         .await
         .expect("encode_vector_direct");
     // Same durability contract as ENCODE: a returned response is WAL-durable.
-    assert!(resp.lsn > 0, "direct-vector encode assigns a durable LSN");
+    assert!(
+        resp.value.lsn > 0,
+        "direct-vector encode assigns a durable LSN"
+    );
     client.close().await.expect("close");
 }
 
@@ -74,7 +75,6 @@ fn request(fingerprint: [u8; 16], vector: Vec<f32>, label: &str) -> EncodeVector
         kind: MemoryKindWire::Episodic,
         salience_hint: 0.5,
         edges: vec![],
-        request_id: new_id(),
         txn_id: None,
         deduplicate: false,
         act_as: None,
@@ -83,29 +83,39 @@ fn request(fingerprint: [u8; 16], vector: Vec<f32>, label: &str) -> EncodeVector
 
 /// A per-call unique suffix so repeated runs do not dedupe into one memory.
 fn uuid_like() -> String {
-    new_id().iter().fold(String::with_capacity(32), |mut s, b| {
-        use std::fmt::Write as _;
-        let _ = write!(s, "{b:02x}");
-        s
-    })
+    uuid::Uuid::now_v7()
+        .as_bytes()
+        .iter()
+        .fold(String::with_capacity(32), |mut s, b| {
+            use std::fmt::Write as _;
+            let _ = write!(s, "{b:02x}");
+            s
+        })
 }
 
 /// Learn the server's embedding-model fingerprint from a normal ENCODE.
 async fn fingerprint_of(client: &brain_db_sdk::BrainClient) -> [u8; 16] {
     client
-        .encode(&EncodeBuilder::new("fingerprint probe").build())
+        .encode(
+            &EncodeBuilder::new("fingerprint probe").build(),
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("probe encode")
+        .value
         .embedding_model_fp
 }
 
 /// Learn the server's vector width from GET_CAPABILITIES.
 async fn vector_dim_of(client: &brain_db_sdk::BrainClient) -> usize {
     let response = client
-        .capabilities(&GetCapabilitiesRequest { act_as: None })
+        .capabilities(
+            &GetCapabilitiesRequest { act_as: None },
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("get capabilities");
-    usize::from(response.capabilities.vector_dim)
+    usize::from(response.value.capabilities.vector_dim)
 }
 
 #[tokio::test]
@@ -123,7 +133,10 @@ async fn a_wrong_length_vector_is_rejected() {
 
     for dim in [dim - 1, dim + 1, 8] {
         let err = client
-            .encode_vector_direct(&request(fp, unit_vector(dim), "dim"))
+            .encode_vector_direct(
+                &request(fp, unit_vector(dim), "dim"),
+                &brain_db_sdk::CallOptions::default(),
+            )
             .await
             .expect_err("a wrong-length vector must be refused");
         assert!(
@@ -154,7 +167,10 @@ async fn a_byte_swapped_vector_is_rejected() {
         .map(|x| f32::from_le_bytes(x.to_be_bytes()))
         .collect();
     let err = client
-        .encode_vector_direct(&request(fp, swapped, "byte-swapped"))
+        .encode_vector_direct(
+            &request(fp, swapped, "byte-swapped"),
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect_err("a mis-ordered vector must be refused");
     assert!(
@@ -176,7 +192,10 @@ async fn a_wrong_model_fingerprint_is_rejected() {
     let dim = vector_dim_of(&client).await;
 
     let err = client
-        .encode_vector_direct(&request([0u8; 16], unit_vector(dim), "wrong fingerprint"))
+        .encode_vector_direct(
+            &request([0u8; 16], unit_vector(dim), "wrong fingerprint"),
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect_err("a foreign fingerprint must be refused");
     assert!(

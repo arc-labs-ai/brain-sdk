@@ -24,7 +24,6 @@ export {
   BrainClient,
   OperatorClient,
   OperatorCredentials,
-  newId,
   deriveSpaceId,
   DEFAULT_DERIVED_WRITE_TIMEOUT_MS,
 } from "./client.js";
@@ -102,3 +101,11 @@ export * as http from "./http/types.js";
  * impossible rather than merely detectable.
  */
 export const SDK_VERSION = "0.4.5"; // x-release-please-version
+
+export type {
+  Answered,
+  CallOptions,
+  Receipt,
+  ResponseEnvelope,
+  TraceContext,
+} from "./wire/envelope.js";

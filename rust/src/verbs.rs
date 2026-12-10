@@ -3,11 +3,10 @@
 //! The wire structs in [`crate::wire::types`] mirror the protocol exactly —
 //! every field present, in wire order. That is what the codec needs, but it is
 //! a poor calling convention: most fields have an obvious default and only a
-//! few matter per call. These builders fill the defaults, mint a `request_id`,
+//! few matter per call. These builders fill the defaults,
 //! and expose just the knobs a caller tunes. The verbs on [`crate::BrainClient`]
 //! accept either the builder (via `.build()`) or a hand-built wire struct.
 
-use crate::client::new_id;
 use crate::wire::types::{
     permissions, ActAs, EncodeRequest, ForgetMode, ForgetRequest, MemoryKindWire, RecallRequest,
     RecallScopeWire, ResolvedCell, WaitMode, WantWire, WireMemoryId, WireUuid,
@@ -137,13 +136,12 @@ impl EncodeBuilder {
         self
     }
 
-    /// Finish into a wire [`EncodeRequest`], minting a fresh `request_id`.
+    /// Finish into a wire [`EncodeRequest`].
     #[must_use]
     pub fn build(self) -> EncodeRequest {
         EncodeRequest {
             text: self.text,
             session_id: self.session_id,
-            request_id: new_id(),
             txn_id: None,
             occurred_at_unix_nanos: self.occurred_at_unix_nanos,
             act_as: self.act_as,
@@ -386,7 +384,7 @@ impl RecallBuilder {
         self
     }
 
-    /// Finish into a wire [`RecallRequest`], minting a fresh `request_id`.
+    /// Finish into a wire [`RecallRequest`].
     #[must_use]
     pub fn build(self) -> RecallRequest {
         RecallRequest {
@@ -402,7 +400,6 @@ impl RecallBuilder {
             include_edges: self.include_edges,
             include_graph: self.include_graph,
             include_text: self.include_text,
-            request_id: Some(new_id()),
             txn_id: None,
             trace: self.trace,
             act_as: self.act_as,
@@ -502,13 +499,12 @@ impl ForgetBuilder {
         self
     }
 
-    /// Finish into a wire [`ForgetRequest`], minting a fresh `request_id`.
+    /// Finish into a wire [`ForgetRequest`].
     #[must_use]
     pub fn build(self) -> ForgetRequest {
         ForgetRequest {
             memory_id: self.memory_id,
             mode: self.mode,
-            request_id: new_id(),
             txn_id: None,
             act_as: self.act_as,
         }

@@ -269,6 +269,7 @@ mod tests {
     fn should_retry_respects_attempts_and_status() {
         let p = HttpRetryPolicy::default(); // 3 attempts
         let transient = BrainHttpError {
+            metadata: None,
             status: 503,
             code: "unavailable".into(),
             message: String::new(),
@@ -276,6 +277,7 @@ mod tests {
             engine_code: None,
         };
         let client_err = BrainHttpError {
+            metadata: None,
             status: 401,
             code: "unauthorized".into(),
             message: String::new(),

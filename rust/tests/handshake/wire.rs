@@ -20,7 +20,7 @@ use brain_db_sdk::wire::types::{
     AuthOkPayload, AuthPayload, EncodeRequest, EncodeResponse, HelloPayload, MemoryKindWire,
     ServerFeatures, SpacePermissions, StageKind, WaitMode, WelcomePayload,
 };
-use brain_db_sdk::{new_id, Auth, BrainClient, BrainError};
+use brain_db_sdk::{Auth, BrainClient, BrainError};
 
 const SESSION_ID: [u8; 16] = [0xAB; 16];
 /// The agent id the mock server assigns from the credential. The client never
@@ -127,7 +127,6 @@ fn sample_encode_request() -> EncodeRequest {
         act_as: None,
         text: "the user prefers dark mode".to_string(),
         session_id: 9,
-        request_id: new_id(),
         txn_id: None,
         occurred_at_unix_nanos: None,
         wait: WaitMode::Ack,
@@ -159,13 +158,16 @@ async fn connect_handshake_encode_round_trip_against_mock_server() {
     assert_eq!(session.server_features.max_concurrent_streams, 256);
 
     let req = sample_encode_request();
-    let resp = client.encode(&req).await.expect("encode");
-    assert_eq!(resp.memory_id, MEMORY_ID);
-    assert_eq!(resp.lsn, 42);
-    assert_eq!(resp.session_id, req.session_id);
-    assert_eq!(resp.space_id, client.space_id());
+    let resp = client
+        .encode(&req, &brain_db_sdk::CallOptions::default())
+        .await
+        .expect("encode");
+    assert_eq!(resp.value.memory_id, MEMORY_ID);
+    assert_eq!(resp.value.lsn, 42);
+    assert_eq!(resp.value.session_id, req.session_id);
+    assert_eq!(resp.value.space_id, client.space_id());
     assert_eq!(
-        resp.pending_stages,
+        resp.value.pending_stages,
         vec![StageKind::AutoEdge, StageKind::Extractor]
     );
 

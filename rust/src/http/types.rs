@@ -53,6 +53,12 @@ pub struct EncodeInput {
 /// `encode` result.
 #[derive(Clone, Debug, Deserialize)]
 pub struct EncodeResult {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub memory_id: String,
     pub was_deduplicated: bool,
     pub salience: f32,
@@ -153,6 +159,12 @@ pub struct MemoryHit {
 /// `recall` result.
 #[derive(Clone, Debug, Deserialize)]
 pub struct RecallResult {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     /// The shape of the answer: `singular`, `set`, `contested`, `scalar`,
     /// `empty`, `passages`, or `unknown` from a server this build cannot
     /// name.
@@ -196,6 +208,12 @@ pub struct ForgetInput {
 /// `forget` result.
 #[derive(Clone, Debug, Deserialize)]
 pub struct ForgetResult {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub memory_id: String,
     pub was_already_forgotten: bool,
     pub edges_removed: u32,
@@ -216,6 +234,12 @@ pub struct LinkInput {
 /// `link` result.
 #[derive(Clone, Debug, Deserialize)]
 pub struct LinkResult {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub source: String,
     pub target: String,
     pub kind: String,
@@ -235,6 +259,12 @@ pub struct UnlinkInput {
 /// `unlink` result.
 #[derive(Clone, Debug, Deserialize)]
 pub struct UnlinkResult {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub source: String,
     pub target: String,
     pub kind: String,
@@ -309,6 +339,12 @@ pub struct PlanStep {
 /// `plan` result.
 #[derive(Clone, Debug, Deserialize)]
 pub struct PlanResult {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub steps: Vec<PlanStep>,
     /// How the search ended — whether it reached the goal, exhausted a
     /// budget, or found nothing. A budget-limited result is a real answer
@@ -359,6 +395,12 @@ pub struct InferenceStep {
 /// `reason` result.
 #[derive(Clone, Debug, Deserialize)]
 pub struct ReasonResult {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub inferences: Vec<InferenceStep>,
     /// How the search ended — whether it reached the goal, exhausted a
     /// budget, or found nothing. A budget-limited result is a real answer
@@ -397,6 +439,12 @@ pub struct Permissions {
 /// `whoami` result.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Whoami {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub namespace: String,
     /// The id the deployment names the space by; a request may send it back
     /// to address the same space.
@@ -413,6 +461,12 @@ pub struct Whoami {
 /// `capabilities` result.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Capabilities {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub rerank: bool,
     pub llm_extractor: bool,
     pub classifier_extractor: bool,
@@ -465,6 +519,12 @@ pub struct MemoryListItem {
 /// `memory_list` result. `next_cursor` is absent on the last page.
 #[derive(Clone, Debug, Deserialize)]
 pub struct MemoryListPage {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub items: Vec<MemoryListItem>,
     pub next_cursor: Option<String>,
 }
@@ -534,6 +594,12 @@ pub struct StageArtifact {
 /// tenant's) id with `404`, which surfaces here as a `BrainHttpError`.
 #[derive(Clone, Debug, Deserialize)]
 pub struct MemoryInspect {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub memory_id: String,
     pub text: String,
     pub artifact: StageArtifact,
@@ -596,6 +662,12 @@ pub struct ListEntitiesQuery {
 /// One entity, as the edge projects it.
 #[derive(Clone, Debug, Deserialize)]
 pub struct EntityDetail {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub entity_id: String,
     pub entity_type_id: u32,
     /// Canonical display name, or `None` when no readable spelling is left.
@@ -654,6 +726,12 @@ pub struct EntityDetail {
 /// `list_entities` result.
 #[derive(Clone, Debug, Deserialize)]
 pub struct ListEntitiesResult {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub entities: Vec<EntityDetail>,
     pub count: usize,
     /// Present when more rows follow; pass it back as `cursor`. Absent (not
@@ -678,6 +756,12 @@ pub struct CreateEntityInput {
 /// `create_entity` result.
 #[derive(Clone, Debug, Deserialize)]
 pub struct CreateEntityResult {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub entity_id: String,
 }
 
@@ -698,6 +782,12 @@ pub struct ResolveEntityInput {
 /// entity; `candidate_ids` is the ranked list when it was ambiguous.
 #[derive(Clone, Debug, Deserialize)]
 pub struct ResolveEntityResult {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     /// `"resolved"`, `"created"`, `"ambiguous"` or `"not_found"`. Any other
     /// value comes from a server newer than this build.
     pub outcome: String,
@@ -750,6 +840,12 @@ pub struct TraversalPath {
 /// `traverse_relations` result. `truncated` means a bound cut the walk short.
 #[derive(Clone, Debug, Deserialize)]
 pub struct TraverseResult {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub paths: Vec<TraversalPath>,
     pub total_paths: u32,
     pub truncated: bool,
@@ -781,6 +877,12 @@ pub struct ListRelationsQuery {
 /// One relation, as the edge projects it.
 #[derive(Clone, Debug, Deserialize)]
 pub struct RelationDetail {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub relation_id: String,
     pub relation_type: String,
     pub from_entity: String,
@@ -847,6 +949,12 @@ pub struct RelationDetail {
 /// `list_relations` result.
 #[derive(Clone, Debug, Deserialize)]
 pub struct ListRelationsResult {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub relations: Vec<RelationDetail>,
     pub count: usize,
     /// Present when more rows follow; pass it back as `cursor`. Absent (not
@@ -956,6 +1064,12 @@ pub enum StatementObject {
 /// One statement, as the edge projects it.
 #[derive(Clone, Debug, Deserialize)]
 pub struct StatementDetail {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub statement_id: String,
     /// The statement's own kind (`Fact`, `Preference`, `Event`) — not the
     /// `kind` tag inside [`StatementObject`], which discriminates the object.
@@ -1039,6 +1153,12 @@ pub struct StatementDetail {
 /// `list_statements` result.
 #[derive(Clone, Debug, Deserialize)]
 pub struct ListStatementsResult {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub statements: Vec<StatementDetail>,
     pub count: usize,
     /// Present when more rows follow; pass it back as `cursor`. Absent (not
@@ -1096,6 +1216,12 @@ pub struct GraphEdge {
 /// `graph_fetch` result. `next_cursor` is absent on the last page.
 #[derive(Clone, Debug, Deserialize)]
 pub struct GraphPage {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub nodes: Vec<GraphNode>,
     pub edges: Vec<GraphEdge>,
     pub next_cursor: Option<String>,
@@ -1116,6 +1242,12 @@ pub struct SchemaGetQuery {
 /// `get_schema` result.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Schema {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub namespace: String,
     pub schema_version: u32,
     pub schema_document: String,
@@ -1156,6 +1288,12 @@ pub struct SchemaUploadInput {
 /// `upload_schema` result. A non-empty `validation_errors` means nothing landed.
 #[derive(Clone, Debug, Deserialize)]
 pub struct SchemaUploadResult {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub namespace: String,
     pub schema_version: u32,
     pub backward_compatible: bool,
@@ -1180,6 +1318,12 @@ pub struct SchemaValidateInput {
 /// `validate_schema` result. `would_be_version` is what an upload would produce.
 #[derive(Clone, Debug, Deserialize)]
 pub struct SchemaValidateResult {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub namespace: String,
     pub would_be_version: u32,
     pub validation_errors: Vec<SchemaError>,
@@ -1211,6 +1355,12 @@ pub struct SchemaReplaceInput {
 /// removed.
 #[derive(Clone, Debug, Deserialize)]
 pub struct SchemaReplaceResult {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub namespace: String,
     pub schema_version: u32,
     pub dropped_count: u32,
@@ -1336,6 +1486,12 @@ pub struct CreateSpaceInput {
 /// `create_space` result.
 #[derive(Clone, Debug, Deserialize)]
 pub struct SpaceProvision {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub space: String,
     /// Whether THIS call created it. The op is idempotent, so the rest of the
     /// body is identical either way and this is the only thing that tells
@@ -1367,6 +1523,12 @@ pub struct SpaceSummary {
 /// `list_spaces` result.
 #[derive(Clone, Debug, Deserialize)]
 pub struct ListSpacesResult {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub spaces: Vec<SpaceSummary>,
     /// `false` when the listing covered only the caller's shard. Treat a
     /// `false` as partial: concluding a space is gone from an incomplete
@@ -1377,6 +1539,12 @@ pub struct ListSpacesResult {
 /// `delete_space` result.
 #[derive(Clone, Debug, Deserialize)]
 pub struct SpaceErased {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub space: String,
     /// `false` when there was no registry row — already erased, or never
     /// written to.
@@ -1398,6 +1566,12 @@ pub struct CreateSessionInput {
 /// `create_session` result.
 #[derive(Clone, Debug, Deserialize)]
 pub struct SessionProvision {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     /// The id the deployment names the space by; a request may send it back
     /// to address the same space.
     pub space_id: String,
@@ -1432,6 +1606,12 @@ pub struct SessionSummary {
 /// `list_sessions` result.
 #[derive(Clone, Debug, Deserialize)]
 pub struct ListSessionsResult {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     /// The id the deployment names the space by; a request may send it back
     /// to address the same space.
     pub space_id: String,
@@ -1451,6 +1631,12 @@ pub struct DeleteSessionQuery {
 /// `delete_session` result.
 #[derive(Clone, Debug, Deserialize)]
 pub struct SessionErased {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     /// The id the deployment names the space by; a request may send it back
     /// to address the same space.
     pub space_id: String,
@@ -1519,6 +1705,12 @@ impl Default for MergeEntitiesInput {
 /// `merge_entities` result.
 #[derive(Clone, Debug, Deserialize)]
 pub struct MergeEntitiesResult {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub audit_id: String,
     /// How long the merge stays reversible.
     pub grace_period_seconds: u64,
@@ -1527,6 +1719,12 @@ pub struct MergeEntitiesResult {
 /// `unmerge_entity` result.
 #[derive(Clone, Debug, Deserialize)]
 pub struct UnmergeEntityResult {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub restored_entity_id: String,
 }
 
@@ -1540,6 +1738,12 @@ pub struct TombstoneEntityQuery {
 /// `tombstone_entity` result.
 #[derive(Clone, Debug, Deserialize)]
 pub struct TombstoneResult {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub tombstoned_at_unix_nanos: u64,
 }
 
@@ -1599,6 +1803,12 @@ impl Default for CreateStatementInput {
 /// `create_statement` result.
 #[derive(Clone, Debug, Deserialize)]
 pub struct CreateStatementResult {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub statement_id: String,
     /// A statement this one automatically superseded, when Brain recognised it
     /// as a revision of an existing claim.
@@ -1610,6 +1820,12 @@ pub struct CreateStatementResult {
 /// `supersede_statement` result.
 #[derive(Clone, Debug, Deserialize)]
 pub struct SupersedeStatementResult {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub new_statement_id: String,
     pub chain_root: String,
     pub version: u32,
@@ -1630,6 +1846,12 @@ pub struct RetireStatementQuery {
 /// to be zeroed, and `will_zero_at_unix_nanos` says when.
 #[derive(Clone, Debug, Deserialize)]
 pub struct RetractStatementResult {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub retracted_at_unix_nanos: u64,
     pub will_zero_at_unix_nanos: u64,
 }
@@ -1648,6 +1870,12 @@ pub struct StatementHistoryQuery {
 /// `statement_history` result — every version of one claim, oldest first.
 #[derive(Clone, Debug, Deserialize)]
 pub struct StatementHistoryResult {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub items: Vec<StatementDetail>,
     pub chain_root: String,
     pub total_versions: u32,
@@ -1699,12 +1927,24 @@ impl Default for CreateRelationInput {
 /// `create_relation` result.
 #[derive(Clone, Debug, Deserialize)]
 pub struct CreateRelationResult {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub relation_id: String,
 }
 
 /// `supersede_relation` result.
 #[derive(Clone, Debug, Deserialize)]
 pub struct SupersedeRelationResult {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub new_relation_id: String,
     pub version: u32,
 }
@@ -1748,6 +1988,12 @@ pub struct SchemaVersion {
 /// `list_schemas` result.
 #[derive(Clone, Debug, Deserialize)]
 pub struct ListSchemasResult {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub namespace: String,
     pub items: Vec<SchemaVersion>,
     pub total: u32,
@@ -1770,6 +2016,12 @@ pub struct Extractor {
 /// `list_extractors` result. Read-only: extraction is always-on.
 #[derive(Clone, Debug, Deserialize)]
 pub struct ListExtractorsResult {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub items: Vec<Extractor>,
     pub total: u32,
 }
@@ -1793,6 +2045,12 @@ pub struct EntityType {
 /// `list_entity_types` result.
 #[derive(Clone, Debug, Deserialize)]
 pub struct ListEntityTypesResult {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub items: Vec<EntityType>,
     pub total: u32,
 }
@@ -1819,6 +2077,12 @@ pub struct DropSchemaQuery {
 /// `drop_schema` result.
 #[derive(Clone, Debug, Deserialize)]
 pub struct DropSchemaResult {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub namespace: String,
     /// The new active version, or `0` when nothing was dropped.
     pub schema_version: u32,
@@ -1890,6 +2154,12 @@ pub struct MaterializeProceduralInput {
 /// `materialize_procedural` result — directives rendered for a system prompt.
 #[derive(Clone, Debug, Deserialize)]
 pub struct MaterializeProceduralResult {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub system_block: String,
     /// The statements it was rendered from, so a caller can show its work.
     pub statement_ids: Vec<String>,
@@ -1957,6 +2227,12 @@ pub struct QueryInput {
 /// `query_explain` result. An estimate — nothing ran.
 #[derive(Clone, Debug, Deserialize)]
 pub struct QueryExplainResult {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub plan_text: String,
     pub estimated_cost_ms: f32,
 }
@@ -1964,6 +2240,12 @@ pub struct QueryExplainResult {
 /// `query_trace` result. A measurement — the query RAN.
 #[derive(Clone, Debug, Deserialize)]
 pub struct QueryTraceResult {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub trace_text: String,
     pub total_latency_ms: f64,
 }
@@ -2021,6 +2303,12 @@ impl core::fmt::Debug for PutLlmCredentialInput {
 /// identifier.
 #[derive(Clone, Debug, Deserialize)]
 pub struct LlmCredential {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     pub provider: String,
     pub model: String,
     /// The endpoint this key is sent to, as registered — the host root, with
@@ -2041,6 +2329,12 @@ pub struct LlmCredential {
 /// `delete_llm_credential` result.
 #[derive(Clone, Debug, Deserialize)]
 pub struct LlmCredentialDeleted {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     /// `false` when there was nothing to remove — which matters when the call
     /// is part of an incident response.
     pub deleted: bool,
@@ -2053,6 +2347,12 @@ pub struct LlmCredentialDeleted {
 /// `valid` is `None` — the probe learned nothing about the key.
 #[derive(Clone, Debug, Deserialize)]
 pub struct LlmCredentialCheck {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::Receipt>,
     /// `valid` | `rejected` | `unreachable`.
     pub status: String,
     pub valid: Option<bool>,

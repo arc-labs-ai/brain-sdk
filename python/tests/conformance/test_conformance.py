@@ -31,6 +31,8 @@ from pathlib import Path
 
 import pytest
 
+from corpus_fixtures import project_body, read_body_fixture, read_mirror
+
 from brain_db_sdk.wire import types as t
 from brain_db_sdk.wire.cbor import _FloatField
 from brain_db_sdk.wire.frame import decode_frame, encode_frame
@@ -270,11 +272,11 @@ FRAME_PAYLOAD_TYPES = {
 
 
 def _read_bin(name: str) -> bytes:
-    return (CORPUS / f"{name}.bin").read_bytes()
+    return read_body_fixture(CORPUS, name)
 
 
 def _read_json(name: str):
-    return json.loads((CORPUS / f"{name}.json").read_text())
+    return read_mirror(CORPUS, name)
 
 
 def _load_index():
@@ -380,11 +382,12 @@ def test_frame_round_trip(name):
     # The decoded payload must itself round-trip to the same payload bytes,
     # then the whole frame must re-encode byte-exact.
     payload_type = FRAME_PAYLOAD_TYPES[name]
-    value = decode_payload(payload_type, frame.payload)
+    body = project_body(CORPUS, name, frame.payload)
+    value = decode_payload(payload_type, body)
     payload = encode_payload(value)
-    assert payload == frame.payload, f"{name}: re-encoded payload != original"
+    assert payload == body, f"{name}: re-encoded payload != projected body"
 
-    rebuilt = encode_frame(frame.opcode, frame.stream_id, frame.flags, payload)
+    rebuilt = encode_frame(frame.opcode, frame.stream_id, frame.flags, frame.payload)
     assert rebuilt == bin_, f"{name}: re-encoded frame != .bin"
 
 
@@ -396,3 +399,38 @@ def test_all_cases_present():
     names = {c["name"] for c in index}
     missing = names - covered
     assert not missing, f"corpus cases not covered by the test: {sorted(missing)}"
+
+
+def test_c1_request_envelope():
+    from brain_db_sdk.wire.envelope import decode_request, encode_request
+    from brain_db_sdk.wire.opcode import Opcode
+
+    vectors = json.loads((CORPUS.parent / "c1-envelope-vectors.json").read_text())
+    golden = bytes.fromhex(vectors["request"])
+    body = b"\xa0"
+    options, decoded = decode_request(golden + body)
+    assert decoded == body
+    assert options.idempotency_key == bytes(range(16))
+    assert options.trace_context is not None
+    assert (
+        options.trace_context.traceparent
+        == "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+    )
+    assert encode_request(Opcode.ENCODE_REQ, body, options) == golden + body
+
+
+@pytest.mark.parametrize(
+    ("name", "op", "outcome"), [("success", 32, "ok"), ("refusal", 33, "refused")]
+)
+def test_c1_response_envelope(name, op, outcome):
+    from brain_db_sdk.wire.envelope import decode_response, encode_response
+
+    vectors = json.loads((CORPUS.parent / "c1-envelope-vectors.json").read_text())
+    golden = bytes.fromhex(vectors[name])
+    envelope, body = decode_response(golden + b"\xa0")
+    assert body == b"\xa0"
+    assert envelope.server_request_id == 0x5EED000100030000000000000000002A
+    assert envelope.receipt.server_request_id == envelope.server_request_id
+    assert envelope.receipt.op == op
+    assert envelope.receipt.outcome.kind == outcome
+    assert encode_response(envelope, body) == golden + body

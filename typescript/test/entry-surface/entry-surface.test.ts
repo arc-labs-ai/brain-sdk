@@ -90,7 +90,7 @@ describe("the package entry", () => {
     "memoryIdFromBytes",
     "backoffMs",
     "withRetry",
-    "newId",
+
     "deriveSpaceId",
     "BrainHttpClient",
     "BrainHttpError",

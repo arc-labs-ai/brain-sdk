@@ -9,9 +9,7 @@
 //! `[floor, delay]`, with the server hint as the floor) so clients that failed
 //! together don't retry in lockstep.
 //!
-//! Because every request builder mints a stable `request_id`, re-sending the
-//! *same* request is idempotent on the server (24h idempotency window), so a
-//! retried verb does not double-apply. A server `ResourceExhausted` /
+//! Each attempt receives the same options for one logical call. A server `ResourceExhausted` /
 //! `Unavailable` verdict arrives as a normal ERROR frame, leaving the
 //! connection usable — so those retry in place. A transport drop is reported
 //! retryable too, but on a single non-reconnecting connection it will simply
@@ -157,17 +155,17 @@ impl Default for RetryPolicy {
 }
 
 /// Run `op`, retrying per `policy` while the error is retryable and attempts
-/// remain. `op` is re-invoked from scratch each try, so pass a closure that
-/// rebuilds the future (e.g. `|| client.forget(&req)`); the same `req` keeps a
-/// stable `request_id`, making the retry idempotent server-side.
+/// remain. The closure receives the same call options on each attempt.
+/// Forward the options to the same native verb and request on every attempt.
 pub async fn with_retry<T, F, Fut>(policy: &RetryPolicy, mut op: F) -> Result<T>
 where
-    F: FnMut() -> Fut,
+    F: FnMut(crate::CallOptions) -> Fut,
     Fut: Future<Output = Result<T>>,
 {
+    let options = crate::CallOptions::for_retry();
     let mut attempt: u32 = 1;
     loop {
-        match op().await {
+        match op(options.clone()).await {
             Ok(value) => return Ok(value),
             Err(err) => match policy.step(attempt, &err) {
                 RetryStep::Retry(delay) => {
@@ -185,7 +183,7 @@ where
 /// Convenience: [`with_retry`] with the [`RetryPolicy::default`] schedule.
 pub async fn with_default_retry<T, F, Fut>(op: F) -> Result<T>
 where
-    F: FnMut() -> Fut,
+    F: FnMut(crate::CallOptions) -> Fut,
     Fut: Future<Output = Result<T>>,
 {
     with_retry(&RetryPolicy::default(), op).await
@@ -271,7 +269,7 @@ mod tests {
         let calls = Cell::new(0u32);
         // Fail twice (retryable), succeed on the third attempt.
         let policy = RetryPolicy::new(5, Duration::ZERO, Duration::ZERO);
-        let out: Result<u32> = with_retry(&policy, || {
+        let out: Result<u32> = with_retry(&policy, |_| {
             let n = calls.get() + 1;
             calls.set(n);
             async move {
@@ -291,7 +289,7 @@ mod tests {
     async fn does_not_retry_a_non_retryable_error() {
         let calls = Cell::new(0u32);
         let policy = RetryPolicy::new(5, Duration::ZERO, Duration::ZERO);
-        let out: Result<u32> = with_retry(&policy, || {
+        let out: Result<u32> = with_retry(&policy, |_| {
             calls.set(calls.get() + 1);
             async move { Err(BrainError::Protocol("nope".into())) }
         })
@@ -304,7 +302,7 @@ mod tests {
     async fn gives_up_after_max_attempts() {
         let calls = Cell::new(0u32);
         let policy = RetryPolicy::new(3, Duration::ZERO, Duration::ZERO);
-        let out: Result<u32> = with_retry(&policy, || {
+        let out: Result<u32> = with_retry(&policy, |_| {
             calls.set(calls.get() + 1);
             async move { Err(BrainError::Closed) }
         })

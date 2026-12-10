@@ -26,7 +26,6 @@
 
 import { beforeAll, describe, expect, it } from "vitest";
 
-import { newId } from "../../src/client.js";
 import { EncodeBuilder } from "../../src/verbs.js";
 import { MemoryKindWire } from "../../src/wire/types.js";
 import type { EncodeVectorDirectRequest, WireUuid } from "../../src/wire/types.js";
@@ -52,7 +51,6 @@ function request(
     kind: MemoryKindWire.Episodic,
     salienceHint: 0.5,
     edges: [],
-    requestId: newId(),
     txnId: null,
     deduplicate: false,
   };
@@ -67,9 +65,9 @@ describe.skipIf(T === null)("encode_vector_direct (integration)", () => {
   beforeAll(async () => {
     const { client } = await connectFresh(t);
     try {
-      const probe = await client.encode(new EncodeBuilder("fingerprint probe").build());
+      const probe = (await client.encode(new EncodeBuilder("fingerprint probe").build())).value;
       fp = probe.embeddingModelFp;
-      const { capabilities } = await client.capabilities();
+      const { capabilities } = (await client.capabilities()).value;
       vectorDim = capabilities.vectorDim;
     } finally {
       await client.close();
@@ -79,9 +77,11 @@ describe.skipIf(T === null)("encode_vector_direct (integration)", () => {
   it("round-trips a client-supplied vector", async () => {
     const { client } = await connectFresh(t);
     try {
-      const resp = await client.encodeVectorDirect(
-        request(fp, unitVector(vectorDim), "client-supplied vector"),
-      );
+      const resp = (
+        await client.encodeVectorDirect(
+          request(fp, unitVector(vectorDim), "client-supplied vector"),
+        )
+      ).value;
       // Same durability contract as ENCODE: a returned response is WAL-durable.
       expect(resp.lsn > 0n, "a direct-vector encode assigns a durable LSN").toBe(true);
       expect(resp.memoryId, "the write must come back with a memory id").toBeDefined();

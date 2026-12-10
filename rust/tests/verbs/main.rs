@@ -179,21 +179,27 @@ async fn recall_streams_and_flattens_then_forget() {
 
     // RECALL: builder defaults + the two streamed frames flatten in order.
     let answer = client
-        .recall(&RecallBuilder::new("dark mode").max_results(5).build())
+        .recall(
+            &RecallBuilder::new("dark mode").max_results(5).build(),
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("recall");
-    assert_eq!(answer.shape, AnswerShapeWire::Passages);
-    assert_eq!(answer.memories.len(), 2);
-    assert_eq!(answer.memories[0].text, "first hit");
-    assert_eq!(answer.memories[1].text, "second hit");
+    assert_eq!(answer.value.shape, AnswerShapeWire::Passages);
+    assert_eq!(answer.value.memories.len(), 2);
+    assert_eq!(answer.value.memories[0].text, "first hit");
+    assert_eq!(answer.value.memories[1].text, "second hit");
 
     // FORGET via the builder.
     let resp = client
-        .forget(&ForgetBuilder::new(0xAA).build())
+        .forget(
+            &ForgetBuilder::new(0xAA).build(),
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("forget");
-    assert_eq!(resp.memory_id, 0xAA);
-    assert_eq!(resp.edges_removed, 3);
+    assert_eq!(resp.value.memory_id, 0xAA);
+    assert_eq!(resp.value.edges_removed, 3);
 
     client.close().await.expect("bye");
     server.await.expect("server task");
@@ -205,7 +211,6 @@ fn builder_defaults_are_sane() {
     assert_eq!(recall.max_results, 10);
     assert!(recall.include_text);
     assert!(recall.include_edges);
-    assert!(recall.request_id.is_some());
 
     let forget = ForgetBuilder::new(7).build();
     assert_eq!(forget.memory_id, 7);

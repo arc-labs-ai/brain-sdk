@@ -482,7 +482,11 @@ def test_schema_validate_is_retried_despite_being_a_post(edge) -> None:
     replay. It is the only POST on the surface that is."""
     client, rec = edge
     rec.responses = [
-        (503, {"error": {"code": "unavailable", "message": "shard restarting"}}, {}),
+        (
+            503,
+            {"type": "https://brain.test/problems/unavailable", "detail": "shard restarting"},
+            {},
+        ),
         (200, {"namespace": "app", "would_be_version": 4, "validation_errors": []}, {}),
     ]
     out = client.validate_schema("entity Person {}")
@@ -496,7 +500,11 @@ def test_replace_schema_is_never_retried(edge) -> None:
     already moved."""
     client, rec = edge
     rec.responses = [
-        (503, {"error": {"code": "unavailable", "message": "shard restarting"}}, {}),
+        (
+            503,
+            {"type": "https://brain.test/problems/unavailable", "detail": "shard restarting"},
+            {},
+        ),
         (200, {}, {}),
     ]
     with pytest.raises(BrainHttpError):
@@ -508,7 +516,11 @@ def test_schema_upload_is_never_retried(edge) -> None:
     """A retried upload mints a second schema version."""
     client, rec = edge
     rec.responses = [
-        (503, {"error": {"code": "unavailable", "message": "shard restarting"}}, {}),
+        (
+            503,
+            {"type": "https://brain.test/problems/unavailable", "detail": "shard restarting"},
+            {},
+        ),
         (200, {}, {}),
     ]
     with pytest.raises(BrainHttpError):
@@ -519,7 +531,11 @@ def test_schema_upload_is_never_retried(edge) -> None:
 def test_a_read_side_get_is_retried(edge) -> None:
     client, rec = edge
     rec.responses = [
-        (503, {"error": {"code": "unavailable", "message": "shard restarting"}}, {}),
+        (
+            503,
+            {"type": "https://brain.test/problems/unavailable", "detail": "shard restarting"},
+            {},
+        ),
         (200, {"entities": [], "count": 0}, {}),
     ]
     client.list_entities()
@@ -860,7 +876,9 @@ def _minimal_body_for(path: str) -> dict:
 
 def test_error_body_becomes_a_structured_error(edge) -> None:
     client, rec = edge
-    rec.responses = [(404, {"error": {"code": "not_found", "message": "no such memory"}}, {})]
+    rec.responses = [
+        (404, {"type": "https://brain.test/problems/not_found", "detail": "no such memory"}, {})
+    ]
     with pytest.raises(BrainHttpError) as excinfo:
         client.forget("999")
 
@@ -930,31 +948,29 @@ def test_problem_json_without_field_errors_uses_detail_then_title(edge) -> None:
     assert excinfo.value.message == "Conflict"
 
 
-def test_the_edge_envelope_carries_field_errors_and_engine_code(edge) -> None:
+def test_the_edge_problem_carries_field_errors_and_engine_code(edge) -> None:
     client, rec = edge
     rec.responses = [
         (
             400,
             {
-                "error": {
-                    "code": "bad_request",
-                    "engine_code": "invalid_argument",
-                    "message": "text is invalid",
-                    "errors": [
-                        {
-                            "field": "text",
-                            "code": "invalid_argument",
-                            "message": "text is invalid",
-                        }
-                    ],
-                }
+                "type": "https://brain.test/problems/bad_request",
+                "engine_code": "invalid_argument",
+                "detail": "text is invalid",
+                "errors": [
+                    {
+                        "field": "text",
+                        "code": "invalid_argument",
+                        "message": "text is invalid",
+                    }
+                ],
             },
             {},
         )
     ]
     with pytest.raises(BrainHttpError) as excinfo:
         client.whoami()
-    assert excinfo.value.message == "text is invalid"
+    assert excinfo.value.message == "text: text is invalid"
     assert excinfo.value.field_errors[0].field == "text"
     assert excinfo.value.engine_code == "invalid_argument"
 
@@ -975,7 +991,11 @@ def test_transport_failure_is_a_brain_error_not_a_raw_socket_error(edge) -> None
 def test_an_idempotent_verb_retries_a_503_and_succeeds(edge) -> None:
     client, rec = edge
     rec.responses = [
-        (503, {"error": {"code": "unavailable", "message": "shard restarting"}}, {}),
+        (
+            503,
+            {"type": "https://brain.test/problems/unavailable", "detail": "shard restarting"},
+            {},
+        ),
         (
             200,
             {
@@ -1011,7 +1031,11 @@ def test_a_state_creating_verb_is_never_retried(edge) -> None:
     """
     client, rec = edge
     rec.responses = [
-        (503, {"error": {"code": "unavailable", "message": "shard restarting"}}, {}),
+        (
+            503,
+            {"type": "https://brain.test/problems/unavailable", "detail": "shard restarting"},
+            {},
+        ),
         (200, _minimal_body_for("/v1/links"), {}),
     ]
     with pytest.raises(BrainHttpError):
@@ -1024,7 +1048,11 @@ def test_a_pure_read_is_retried_even_though_it_is_a_post(edge) -> None:
     asked again — not something to hand to the caller."""
     client, rec = edge
     rec.responses = [
-        (503, {"error": {"code": "unavailable", "message": "shard restarting"}}, {}),
+        (
+            503,
+            {"type": "https://brain.test/problems/unavailable", "detail": "shard restarting"},
+            {},
+        ),
         (200, {"shape": "passages", "evidence_complete": True, "memories": []}, {}),
     ]
     assert client.recall("anything").shape == "passages"
@@ -1033,7 +1061,9 @@ def test_a_pure_read_is_retried_even_though_it_is_a_post(edge) -> None:
 
 def test_retry_gives_up_after_max_attempts(edge) -> None:
     client, rec = edge
-    rec.responses = [(503, {"error": {"code": "unavailable", "message": "no"}}, {})] * 5
+    rec.responses = [
+        (503, {"type": "https://brain.test/problems/unavailable", "detail": "no"}, {})
+    ] * 5
     with pytest.raises(BrainHttpError) as excinfo:
         client.whoami()
     assert excinfo.value.status == 503
@@ -1044,7 +1074,9 @@ def test_a_4xx_is_not_retried(edge) -> None:
     """Retrying a client error just multiplies it — the request will not become
     valid on a second attempt."""
     client, rec = edge
-    rec.responses = [(401, {"error": {"code": "unauthorized", "message": "bad key"}}, {})] * 3
+    rec.responses = [
+        (401, {"type": "https://brain.test/problems/unauthorized", "detail": "bad key"}, {})
+    ] * 3
     with pytest.raises(BrainHttpError) as excinfo:
         client.whoami()
     assert excinfo.value.status == 401
@@ -1152,7 +1184,11 @@ def test_a_rate_limit_is_retried_on_an_idempotent_verb(edge) -> None:
     """A hinted 429 is retried because the server says waiting can clear it."""
     client, rec = edge
     rec.responses = [
-        (429, {"error": {"code": "rate_limited", "message": "slow down"}}, {"retry-after": "0"}),
+        (
+            429,
+            {"type": "https://brain.test/problems/rate_limited", "detail": "slow down"},
+            {"retry-after": "0"},
+        ),
         (200, _minimal_body_for("/v1/whoami"), {}),
     ]
     assert client.whoami().namespace == "ns"
@@ -1162,7 +1198,7 @@ def test_a_rate_limit_is_retried_on_an_idempotent_verb(edge) -> None:
 def test_a_rate_limit_without_a_hint_is_not_retried(edge) -> None:
     client, rec = edge
     rec.responses = [
-        (429, {"error": {"code": "quota.exceeded", "message": "quota"}}, {}),
+        (429, {"type": "https://brain.test/problems/quota.exceeded", "detail": "quota"}, {}),
     ]
     with pytest.raises(BrainHttpError) as excinfo:
         client.whoami()
@@ -1180,7 +1216,11 @@ def test_a_rate_limit_is_not_retried_on_a_state_creating_verb(edge) -> None:
     """
     client, rec = edge
     rec.responses = [
-        (429, {"error": {"code": "rate_limited", "message": "slow down"}}, {"retry-after": "0"}),
+        (
+            429,
+            {"type": "https://brain.test/problems/rate_limited", "detail": "slow down"},
+            {"retry-after": "0"},
+        ),
     ]
     with pytest.raises(BrainHttpError) as excinfo:
         client.create_entity(entity_type_id=1, canonical_name="x")
@@ -1193,7 +1233,11 @@ def test_a_rate_limited_encode_is_retried_because_it_is_idempotent(edge) -> None
     — which is what makes retrying it safe."""
     client, rec = edge
     rec.responses = [
-        (429, {"error": {"code": "rate_limited", "message": "slow down"}}, {"retry-after": "0"}),
+        (
+            429,
+            {"type": "https://brain.test/problems/rate_limited", "detail": "slow down"},
+            {"retry-after": "0"},
+        ),
         (
             200,
             {
@@ -1215,7 +1259,9 @@ def test_a_client_error_is_never_retried(edge) -> None:
     """Retrying a 400 or a 409 cannot change the answer, so it must not spend
     the caller's latency budget discovering that three times."""
     client, rec = edge
-    rec.responses = [(409, {"error": {"code": "conflict", "message": "duplicate"}}, {})]
+    rec.responses = [
+        (409, {"type": "https://brain.test/problems/conflict", "detail": "duplicate"}, {})
+    ]
     with pytest.raises(BrainHttpError):
         client.whoami()
     assert len(rec.requests) == 1

@@ -108,7 +108,14 @@ describe("the HTTP tier is standalone", () => {
     // above already covers for the whole closure. This one keeps the surface
     // small enough to stay reviewable.
     const outside = http.filter((f) => !f.startsWith("http/"));
-    expect(outside).toEqual(["credential-transport.ts", "describe.ts"]);
+    expect(outside).toEqual([
+      "credential-transport.ts",
+      "describe.ts",
+      "otel.ts",
+      "wire/cbor.ts",
+      "wire/envelope.ts",
+      "wire/opcode.ts",
+    ]);
   });
 });
 

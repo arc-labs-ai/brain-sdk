@@ -9,7 +9,6 @@ use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 
 use brain_db_sdk::mux::MuxConnection;
-use brain_db_sdk::new_id;
 use brain_db_sdk::transport::{read_frame, write_frame};
 use brain_db_sdk::wire::cbor::{from_cbor_bytes, to_cbor_bytes};
 use brain_db_sdk::wire::frame::{Frame, FLAG_EOS};
@@ -245,7 +244,6 @@ fn encode_request(session_id: u64) -> EncodeRequest {
         act_as: None,
         text: format!("memory {session_id}"),
         session_id,
-        request_id: new_id(),
         txn_id: None,
         occurred_at_unix_nanos: None,
         wait: WaitMode::Ack,
@@ -560,19 +558,22 @@ async fn subscription_drains_events_unsubscribes_and_leaks_no_route() {
     let conn = Arc::new(conn);
 
     let mut sub = conn
-        .subscribe(&SubscribeRequest {
-            filter: SubscriptionFilter {
-                session_filter: None,
-                kinds: None,
-                similar_to: None,
-                spaces: None,
-                memory_ids: None,
+        .subscribe(
+            &SubscribeRequest {
+                filter: SubscriptionFilter {
+                    session_filter: None,
+                    kinds: None,
+                    similar_to: None,
+                    spaces: None,
+                    memory_ids: None,
+                },
+                include_history: false,
+                from_lsn: None,
+                max_inflight: 8,
+                act_as: None,
             },
-            include_history: false,
-            from_lsn: None,
-            max_inflight: 8,
-            act_as: None,
-        })
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("subscribe");
 
@@ -580,24 +581,41 @@ async fn subscription_drains_events_unsubscribes_and_leaks_no_route() {
     assert_eq!(conn.route_count(), 1, "subscription route registered");
 
     // Drain exactly the two pushed events.
-    let e1 = sub.next().await.expect("event 1").expect("event 1 ok");
+    let e1 = sub
+        .value
+        .next()
+        .await
+        .expect("event 1")
+        .expect("event 1 ok");
     assert_eq!(e1.lsn, 1);
-    let e2 = sub.next().await.expect("event 2").expect("event 2 ok");
+    let e2 = sub
+        .value
+        .next()
+        .await
+        .expect("event 2")
+        .expect("event 2 ok");
     assert_eq!(e2.lsn, 2);
     assert_eq!(
-        sub.last_lsn(),
+        sub.value.last_lsn(),
         Some(2),
         "the handle carries the resume cursor"
     );
 
     // Clean teardown: UNSUBSCRIBE on a fresh stream; server EOS-closes the
     // subscription stream in response.
-    let resp = sub.unsubscribe().await.expect("unsubscribe");
-    assert_eq!(resp.final_lsn, 2);
+    let resp = sub
+        .value
+        .unsubscribe(&brain_db_sdk::CallOptions::default())
+        .await
+        .expect("unsubscribe");
+    assert_eq!(resp.value.final_lsn, 2);
 
     // The terminating EOS event ends the stream — no deadlock here proves the
     // subscription path doesn't block forever waiting on EOS like `request()`.
-    assert!(sub.next().await.is_none(), "stream ended after unsubscribe");
+    assert!(
+        sub.value.next().await.is_none(),
+        "stream ended after unsubscribe"
+    );
 
     // No leaked route: the subscription stream's route was removed on EOS, and
     // the unsubscribe stream's route was removed on its own EOS response.
@@ -642,30 +660,33 @@ async fn a_feed_cut_mid_stream_is_an_error_not_an_ending() {
         .await
         .expect("handshake");
     let mut sub = conn
-        .subscribe(&SubscribeRequest {
-            filter: SubscriptionFilter {
-                session_filter: None,
-                kinds: None,
-                similar_to: None,
-                spaces: None,
-                memory_ids: None,
+        .subscribe(
+            &SubscribeRequest {
+                filter: SubscriptionFilter {
+                    session_filter: None,
+                    kinds: None,
+                    similar_to: None,
+                    spaces: None,
+                    memory_ids: None,
+                },
+                include_history: false,
+                from_lsn: None,
+                max_inflight: 8,
+                act_as: None,
             },
-            include_history: false,
-            from_lsn: None,
-            max_inflight: 8,
-            act_as: None,
-        })
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("subscribe");
 
-    let event = sub.next().await.expect("event").expect("event ok");
+    let event = sub.value.next().await.expect("event").expect("event ok");
     assert_eq!(event.lsn, 1);
     assert!(
-        matches!(sub.next().await, Some(Err(_))),
+        matches!(sub.value.next().await, Some(Err(_))),
         "a severed feed is an error"
     );
     assert_eq!(
-        sub.last_lsn(),
+        sub.value.last_lsn(),
         Some(1),
         "the handle carries the resume cursor"
     );
@@ -985,7 +1006,10 @@ async fn a_derived_encode_waits_under_the_derived_deadline() {
 
     let started = std::time::Instant::now();
     let err = client
-        .encode(&EncodeBuilder::new("a derived write").wait_derived().build())
+        .encode(
+            &EncodeBuilder::new("a derived write").wait_derived().build(),
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect_err("the server never answers");
     let elapsed = started.elapsed();
@@ -1012,7 +1036,10 @@ async fn an_ack_encode_and_a_read_keep_the_flat_deadline() {
 
     let started = std::time::Instant::now();
     let err = client
-        .encode(&EncodeBuilder::new("an ordinary write").build())
+        .encode(
+            &EncodeBuilder::new("an ordinary write").build(),
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect_err("the server never answers");
     assert!(
@@ -1021,7 +1048,10 @@ async fn an_ack_encode_and_a_read_keep_the_flat_deadline() {
     );
 
     let err = client
-        .recall(&RecallBuilder::new("a cue").build())
+        .recall(
+            &RecallBuilder::new("a cue").build(),
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect_err("the server never answers");
     assert!(

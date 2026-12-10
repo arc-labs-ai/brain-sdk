@@ -1,3 +1,5 @@
+import type { HttpMetadata } from "./metadata.js";
+import type { Receipt } from "../wire/envelope.js";
 /**
  * The Brain HTTP contract — request/response shapes for {@link BrainHttpClient}.
  *
@@ -58,7 +60,7 @@ export interface EncodeInput {
   session?: bigint;
   occurredAtUnixNanos?: bigint;
 }
-export interface EncodeResult {
+export interface EncodeResult extends HttpMetadata {
   memoryId: string;
   wasDeduplicated: boolean;
   salience: number;
@@ -125,7 +127,7 @@ export interface MemoryHit {
   /** What this memory is connected to, when `includeGraph` was set. */
   graph?: RecallGraph;
 }
-export interface RecallResult {
+export interface RecallResult extends HttpMetadata {
   /**
    * The shape of the answer.
    *
@@ -162,7 +164,7 @@ export interface ForgetInput {
   memoryId: string;
   hard?: boolean;
 }
-export interface ForgetResult {
+export interface ForgetResult extends HttpMetadata {
   memoryId: string;
   wasAlreadyForgotten: boolean;
   edgesRemoved: number;
@@ -175,7 +177,7 @@ export interface LinkInput {
   kind: EdgeKind;
   weight?: number;
 }
-export interface LinkResult {
+export interface LinkResult extends HttpMetadata {
   source: string;
   target: string;
   kind: EdgeKind;
@@ -188,7 +190,7 @@ export interface UnlinkInput {
   target: string;
   kind: EdgeKind;
 }
-export interface UnlinkResult {
+export interface UnlinkResult extends HttpMetadata {
   source: string;
   target: string;
   kind: EdgeKind;
@@ -225,7 +227,7 @@ export interface PlanStep {
   confidence: number;
   estimatedDistanceToGoal: number;
 }
-export interface PlanResult {
+export interface PlanResult extends HttpMetadata {
   steps: PlanStep[];
   /** How the search ended — goal reached, a budget exhausted, or nothing
    * found. A budget-limited result is a real answer rather than an error, so
@@ -260,7 +262,7 @@ export interface InferenceStep {
   confidence: number;
   inferenceKind: string;
 }
-export interface ReasonResult {
+export interface ReasonResult extends HttpMetadata {
   inferences: InferenceStep[];
   /** How the search ended — goal reached, a budget exhausted, or nothing
    * found. A budget-limited result is a real answer rather than an error, so
@@ -291,7 +293,7 @@ export interface Permissions {
    */
   canResolve: boolean;
 }
-export interface Whoami {
+export interface Whoami extends HttpMetadata {
   namespace: string;
   /** The id the deployment names the space by; a request may send it back to address the same space. */
   spaceId: string;
@@ -301,7 +303,7 @@ export interface Whoami {
   brainSpaceId: string;
   permissions: Permissions;
 }
-export interface Capabilities {
+export interface Capabilities extends HttpMetadata {
   rerank: boolean;
   llmExtractor: boolean;
   classifierExtractor: boolean;
@@ -337,7 +339,7 @@ export interface MemoryListItem {
   entityCount: number;
   relationCount: number;
 }
-export interface MemoryListPage {
+export interface MemoryListPage extends HttpMetadata {
   items: MemoryListItem[];
   /** Absent on the last page. */
   nextCursor?: string;
@@ -411,7 +413,7 @@ export interface MemoryEdge {
  * There is no `found` flag: the edge answers an unknown (or another tenant's)
  * id with `404`, which surfaces here as a thrown `BrainHttpError`.
  */
-export interface MemoryInspect {
+export interface MemoryInspect extends HttpMetadata {
   memoryId: string;
   text: string;
   artifact: StageArtifact;
@@ -452,7 +454,7 @@ export interface ListEntitiesQuery {
    * filters identical across pages — the cursor is bound to them. */
   cursor?: string;
 }
-export interface EntityDetail {
+export interface EntityDetail extends HttpMetadata {
   entityId: string;
   entityTypeId: number;
   /**
@@ -506,7 +508,7 @@ export interface EntityDetail {
    * rename. */
   duplicateCandidates: string[];
 }
-export interface ListEntitiesResult {
+export interface ListEntitiesResult extends HttpMetadata {
   entities: EntityDetail[];
   count: number;
   /** Present when more rows follow; pass it back as `cursor`. */
@@ -523,7 +525,7 @@ export interface CreateEntityInput {
    */
   aliases?: string[];
 }
-export interface CreateEntityResult {
+export interface CreateEntityResult extends HttpMetadata {
   entityId: string;
 }
 export interface ResolveEntityInput {
@@ -535,7 +537,7 @@ export interface ResolveEntityInput {
   /** Mint a new entity on a miss (default false — a pure read). */
   allowCreate?: boolean;
 }
-export interface ResolveEntityResult {
+export interface ResolveEntityResult extends HttpMetadata {
   /** `"resolved"`, `"created"`, `"ambiguous"` or `"not_found"`. Any other
    * value comes from a server newer than this build. */
   outcome: string;
@@ -609,7 +611,7 @@ export interface GetRelationQuery {
   /** Follow supersession to the current chain head (default true). */
   followSupersession?: boolean;
 }
-export interface RelationDetail {
+export interface RelationDetail extends HttpMetadata {
   relationId: string;
   relationType: string;
   fromEntity: string;
@@ -659,7 +661,7 @@ export interface RelationDetail {
   /** Display name of `toEntity`; absent when it could not be resolved. */
   toName?: string;
 }
-export interface ListRelationsResult {
+export interface ListRelationsResult extends HttpMetadata {
   relations: RelationDetail[];
   count: number;
   /** Present when more rows follow; pass it back as `cursor`. */
@@ -719,7 +721,7 @@ export interface GetStatementQuery {
   /** Follow supersession to the current chain head (default true). */
   followSupersession?: boolean;
 }
-export interface StatementDetail {
+export interface StatementDetail extends HttpMetadata {
   statementId: string;
   kind: string;
   subject: string;
@@ -786,7 +788,7 @@ export interface StatementDetail {
   /** Display name of an entity object (absent for values); absent when it could not be resolved. */
   objectName?: string;
 }
-export interface ListStatementsResult {
+export interface ListStatementsResult extends HttpMetadata {
   statements: StatementDetail[];
   count: number;
   /** Present when more rows follow; pass it back as `cursor`. */
@@ -822,7 +824,7 @@ export interface GraphEdge {
   kind: string;
   label: string;
 }
-export interface GraphPage {
+export interface GraphPage extends HttpMetadata {
   nodes: GraphNode[];
   edges: GraphEdge[];
   /** Absent on the last page. */
@@ -838,7 +840,7 @@ export interface SchemaGetQuery {
   /** Version; `0`/omitted = the current one. */
   version?: number;
 }
-export interface Schema {
+export interface Schema extends HttpMetadata {
   namespace: string;
   schemaVersion: number;
   schemaDocument: string;
@@ -868,7 +870,7 @@ export interface SchemaUploadInput {
    * effective space, which almost every request names. */
   scope?: "namespace" | "space";
 }
-export interface SchemaUploadResult {
+export interface SchemaUploadResult extends HttpMetadata {
   namespace: string;
   schemaVersion: number;
   backwardCompatible: boolean;
@@ -882,7 +884,7 @@ export interface SchemaValidateInput {
    * space; anything but those two values is rejected. */
   scope?: string;
 }
-export interface SchemaValidateResult {
+export interface SchemaValidateResult extends HttpMetadata {
   namespace: string;
   wouldBeVersion: number;
   validationErrors: SchemaError[];
@@ -897,7 +899,7 @@ export interface SchemaReplaceInput {
    * space; anything but those two values is rejected. */
   scope?: string;
 }
-export interface SchemaReplaceResult {
+export interface SchemaReplaceResult extends HttpMetadata {
   namespace: string;
   schemaVersion: number;
   droppedCount: number;
@@ -913,7 +915,7 @@ export interface CreateSpaceInput {
   /** Opaque caller metadata. Write-only: no op returns it. */
   metadata?: string;
 }
-export interface SpaceProvision {
+export interface SpaceProvision extends HttpMetadata {
   space: string;
   /**
    * Whether THIS call created it. The op is idempotent, so the rest of the
@@ -936,7 +938,7 @@ export interface SpaceSummary {
   memoryCount: number;
   sessionCount: number;
 }
-export interface ListSpacesResult {
+export interface ListSpacesResult extends HttpMetadata {
   spaces: SpaceSummary[];
   /**
    * `false` when the listing covered only the caller's shard. Treat a `false`
@@ -945,7 +947,7 @@ export interface ListSpacesResult {
    */
   crossShardComplete: boolean;
 }
-export interface SpaceErased {
+export interface SpaceErased extends HttpMetadata {
   space: string;
   /** `false` when there was no registry row — already erased, or never written to. */
   existed: boolean;
@@ -962,7 +964,7 @@ export interface CreateSessionInput {
   sessionId: bigint;
   title?: string;
 }
-export interface SessionProvision {
+export interface SessionProvision extends HttpMetadata {
   /** The id the deployment names the space by; a request may send it back to address the same space. */
   spaceId: string;
   /** Brain's storage id for the space. Equal to `spaceId` on a self-host edge; not an address any request accepts. */
@@ -984,7 +986,7 @@ export interface SessionSummary {
   title?: string;
   memoryCount: number;
 }
-export interface ListSessionsResult {
+export interface ListSessionsResult extends HttpMetadata {
   /** The id the deployment names the space by; a request may send it back to address the same space. */
   spaceId: string;
   /** Brain's storage id for the space. Equal to `spaceId` on a self-host edge; not an address any request accepts. */
@@ -995,7 +997,7 @@ export interface DeleteSessionQuery {
   /** The irreversible form, which has to be asked for by name. */
   hard?: boolean;
 }
-export interface SessionErased {
+export interface SessionErased extends HttpMetadata {
   /** The id the deployment names the space by; a request may send it back to address the same space. */
   spaceId: string;
   /** Brain's storage id for the space. Equal to `spaceId` on a self-host edge; not an address any request accepts. */
@@ -1032,18 +1034,18 @@ export interface MergeEntitiesInput {
   confidence?: number;
   reason?: string;
 }
-export interface MergeEntitiesResult {
+export interface MergeEntitiesResult extends HttpMetadata {
   auditId: string;
   /** How long the merge stays reversible. */
   gracePeriodSeconds: number;
 }
-export interface UnmergeEntityResult {
+export interface UnmergeEntityResult extends HttpMetadata {
   restoredEntityId: string;
 }
 export interface TombstoneEntityQuery {
   reason?: string;
 }
-export interface TombstoneResult {
+export interface TombstoneResult extends HttpMetadata {
   tombstonedAtUnixNanos: bigint;
 }
 
@@ -1072,7 +1074,7 @@ export interface CreateStatementInput {
   /** Memory ids this claim rests on — 128-bit decimal strings. */
   evidence?: string[];
 }
-export interface CreateStatementResult {
+export interface CreateStatementResult extends HttpMetadata {
   statementId: string;
   /**
    * A statement this one automatically superseded, when Brain recognised it
@@ -1082,7 +1084,7 @@ export interface CreateStatementResult {
   /** The chain this claim belongs to — its identity across revisions. */
   chainRoot: string;
 }
-export interface SupersedeStatementResult {
+export interface SupersedeStatementResult extends HttpMetadata {
   newStatementId: string;
   chainRoot: string;
   version: number;
@@ -1091,7 +1093,7 @@ export interface RetireStatementQuery {
   reason?: number;
   message?: string;
 }
-export interface RetractStatementResult {
+export interface RetractStatementResult extends HttpMetadata {
   retractedAtUnixNanos: bigint;
   /**
    * When the content itself is scheduled to be zeroed. A retraction is
@@ -1104,7 +1106,7 @@ export interface StatementHistoryQuery {
   limit?: number;
   cursor?: string;
 }
-export interface StatementHistoryResult {
+export interface StatementHistoryResult extends HttpMetadata {
   items: StatementDetail[];
   chainRoot: string;
   totalVersions: number;
@@ -1129,10 +1131,10 @@ export interface CreateRelationInput {
    */
   properties?: string;
 }
-export interface CreateRelationResult {
+export interface CreateRelationResult extends HttpMetadata {
   relationId: string;
 }
-export interface SupersedeRelationResult {
+export interface SupersedeRelationResult extends HttpMetadata {
   newRelationId: string;
   version: number;
 }
@@ -1161,7 +1163,7 @@ export interface SchemaVersion {
   validatorVersion: number;
   hasSourceText: boolean;
 }
-export interface ListSchemasResult {
+export interface ListSchemasResult extends HttpMetadata {
   namespace: string;
   items: SchemaVersion[];
   total: number;
@@ -1177,7 +1179,7 @@ export interface Extractor {
   schemaVersion: number;
   createdAtUnixNanos: bigint;
 }
-export interface ListExtractorsResult {
+export interface ListExtractorsResult extends HttpMetadata {
   items: Extractor[];
   total: number;
 }
@@ -1194,7 +1196,7 @@ export interface DropSchemaQuery {
    * space; anything but those two values is rejected. */
   scope?: string;
 }
-export interface DropSchemaResult {
+export interface DropSchemaResult extends HttpMetadata {
   namespace: string;
   /** The new active version, or `0` when nothing was dropped. */
   schemaVersion: number;
@@ -1241,7 +1243,7 @@ export interface MaterializeProceduralInput {
   minConfidence?: number;
   categories?: string[];
 }
-export interface MaterializeProceduralResult {
+export interface MaterializeProceduralResult extends HttpMetadata {
   systemBlock: string;
   /** The statements it was rendered from, so a caller can show its work. */
   statementIds: string[];
@@ -1292,12 +1294,12 @@ export interface QueryInput {
   retrievers?: string[];
   fusion?: FusionConfig;
 }
-export interface QueryExplainResult {
+export interface QueryExplainResult extends HttpMetadata {
   planText: string;
   /** An estimate — nothing ran. For the real figure, trace it. */
   estimatedCostMs: number;
 }
-export interface QueryTraceResult {
+export interface QueryTraceResult extends HttpMetadata {
   traceText: string;
   /** A measurement — the query RAN to produce this. */
   totalLatencyMs: number;
@@ -1319,7 +1321,7 @@ export interface TestLlmCredentialInput {
   /** Sealed by the edge on arrival; never returned. */
   apiKey: string;
 }
-export interface LlmCredential {
+export interface LlmCredential extends HttpMetadata {
   provider: string;
   model: string;
   /**
@@ -1339,7 +1341,7 @@ export interface LlmCredential {
   fingerprint: string;
   createdAtUnixSecs: number;
 }
-export interface LlmCredentialDeleted {
+export interface LlmCredentialDeleted extends HttpMetadata {
   /**
    * `false` when there was nothing to remove — which matters when the call is
    * part of an incident response.
@@ -1354,7 +1356,7 @@ export interface LlmCredentialDeleted {
  * `valid` is absent — the probe learned nothing about the key, and reporting
  * `false` would read as a rejection.
  */
-export interface LlmCredentialCheck {
+export interface LlmCredentialCheck extends HttpMetadata {
   /** `valid` | `rejected` | `unreachable`. */
   status: string;
   valid?: boolean;
@@ -1406,6 +1408,7 @@ export interface SubscriptionClosed {
 }
 /** What arrives on the feed: a change, or the terminal close. */
 export type FeedItem =
+  | { kind: "receipt"; receipt: Receipt; serverRequestId: bigint | undefined }
   | { kind: "event"; event: SubscriptionEvent }
   | { kind: "closed"; closed: SubscriptionClosed };
 
@@ -1422,7 +1425,7 @@ export interface EntityType {
 }
 
 /** `listEntityTypes` result. */
-export interface ListEntityTypesResult {
+export interface ListEntityTypesResult extends HttpMetadata {
   items: EntityType[];
   total: number;
 }

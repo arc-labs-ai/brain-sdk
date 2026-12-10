@@ -14,7 +14,6 @@
 
 import { describe, expect, it } from "vitest";
 
-import { newId } from "../../src/client.js";
 import type { BrainClient } from "../../src/client.js";
 import { isUnsupportedOnExactSpace } from "../../src/errors.js";
 import { EncodeBuilder } from "../../src/verbs.js";
@@ -28,15 +27,16 @@ const T = itTarget();
 const FOREVER = (1n << 64n) - 1n;
 
 async function entity(client: BrainClient, name: string): Promise<WireUuid> {
-  const resp = await client.createEntity({
-    entityTypeId: 1,
-    canonicalName: uniqueName(name),
-    aliases: [],
-    attributesBlob: new Uint8Array(0),
-    sessionId: 0n,
-    requestId: newId(),
-    actAs: null,
-  });
+  const resp = (
+    await client.createEntity({
+      entityTypeId: 1,
+      canonicalName: uniqueName(name),
+      aliases: [],
+      attributesBlob: new Uint8Array(0),
+      sessionId: 0n,
+      actAs: null,
+    })
+  ).value;
   return resp.entityId;
 }
 
@@ -45,7 +45,7 @@ async function evidence(client: BrainClient, count: number): Promise<WireUuid[]>
   const ids: WireUuid[] = [];
   for (let i = 0; i < count; i++) {
     const text = `Ada and Babbage worked on the Analytical Engine (${uniqueName("note")}).`;
-    const stored = await client.encode(new EncodeBuilder(text).build());
+    const stored = (await client.encode(new EncodeBuilder(text).build())).value;
     ids.push(memoryIdBytes(stored.memoryId));
   }
   return ids;
@@ -63,7 +63,6 @@ function relation(from: WireUuid, to: WireUuid, ids: WireUuid[]): RelationCreate
     validFromUnixNanos: 0n,
     validToUnixNanos: FOREVER,
     sessionId: 0n,
-    requestId: newId(),
     actAs: null,
   };
 }
@@ -78,13 +77,15 @@ describe.skipIf(T === null)("relation (integration)", () => {
       const b = await entity(client, "Babbage");
       const ids = await evidence(client, 2);
 
-      const created = await client.createRelation(relation(a, b, ids));
+      const created = (await client.createRelation(relation(a, b, ids))).value;
 
-      const got = await client.getRelation({
-        relationId: created.relationId,
-        followSupersession: false,
-        actAs: null,
-      });
+      const got = (
+        await client.getRelation({
+          relationId: created.relationId,
+          followSupersession: false,
+          actAs: null,
+        })
+      ).value;
       expect(got.relation.relationId).toEqual(created.relationId);
       expect(got.relation.relationType).toBe("org:collaborated_with");
       expect(got.relation.fromEntity).toEqual(a);
@@ -94,7 +95,6 @@ describe.skipIf(T === null)("relation (integration)", () => {
         client.supersedeRelation({
           oldRelationId: created.relationId,
           newRelation: relation(a, b, ids),
-          requestId: newId(),
         }),
       );
       expect(isUnsupportedOnExactSpace(superseded), String(superseded)).toBe(true);
@@ -105,7 +105,6 @@ describe.skipIf(T === null)("relation (integration)", () => {
           // 2 = UserRequest; free text goes in `reasonMessage`.
           reason: 2,
           reasonMessage: "merged duplicate",
-          requestId: newId(),
         }),
       );
       expect(isUnsupportedOnExactSpace(tombstoned), String(tombstoned)).toBe(true);
@@ -123,7 +122,10 @@ describe.skipIf(T === null)("relation (integration)", () => {
 
       await expect(client.createRelation(relation(a, b, []))).rejects.toThrow();
 
-      const nine = [...ids, ...Array.from({ length: 8 }, () => newId())];
+      const nine = [
+        ...ids,
+        ...Array.from({ length: 8 }, () => crypto.getRandomValues(new Uint8Array(16))),
+      ];
       await expect(client.createRelation(relation(a, b, nine))).rejects.toThrow();
 
       const withProperties = relation(a, b, ids);
@@ -131,7 +133,7 @@ describe.skipIf(T === null)("relation (integration)", () => {
       const refused = await rejectionOf(client.createRelation(withProperties));
       expect(isUnsupportedOnExactSpace(refused), String(refused)).toBe(true);
 
-      const created = await client.createRelation(relation(a, b, ids));
+      const created = (await client.createRelation(relation(a, b, ids))).value;
       expect(created.relationId.length).toBe(16);
     } finally {
       await client.close();
@@ -143,19 +145,21 @@ describe.skipIf(T === null)("relation (integration)", () => {
     try {
       const a = await entity(client, "Ada");
       const b = await entity(client, "Babbage");
-      const created = await client.createRelation(relation(a, b, await evidence(client, 1)));
+      const created = (await client.createRelation(relation(a, b, await evidence(client, 1))))
+        .value;
 
-      const paths = await client.traverseRelations({
-        startEntity: a,
-        relationTypes: ["org:collaborated_with"],
-        direction: 0, // outgoing
-        maxDepth: 2,
-        maxNodes: 100,
-        timeAtUnixNanos: 0n,
-        includeSuperseded: false,
-        requestId: newId(),
-        actAs: null,
-      });
+      const paths = (
+        await client.traverseRelations({
+          startEntity: a,
+          relationTypes: ["org:collaborated_with"],
+          direction: 0, // outgoing
+          maxDepth: 2,
+          maxNodes: 100,
+          timeAtUnixNanos: 0n,
+          includeSuperseded: false,
+          actAs: null,
+        })
+      ).value;
 
       for (const path of paths) {
         expect(path.steps.length, "a returned path carries at least one hop").toBeGreaterThan(0);

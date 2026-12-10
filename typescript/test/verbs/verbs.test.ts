@@ -13,7 +13,7 @@ import * as net from "node:net";
 import { BrainClient } from "../../src/client.js";
 import { SERVER_AGENT_ID, TEST_AUTH } from "../common/_auth.js";
 import { EncodeBuilder, ForgetBuilder, RecallBuilder } from "../../src/verbs.js";
-import { FrameChannel } from "../../src/transport.js";
+import { MockFrames as FrameChannel } from "../common/mock-frames.js";
 import { FLAG_EOS } from "../../src/wire/frame.js";
 import { Opcode } from "../../src/wire/opcode.js";
 import {
@@ -205,7 +205,8 @@ describe("verbs", () => {
     try {
       const client = await BrainClient.connect("127.0.0.1", port, { auth: TEST_AUTH });
 
-      const answer = await client.recall(new RecallBuilder("dark mode").maxResults(5).build());
+      const answer = (await client.recall(new RecallBuilder("dark mode").maxResults(5).build()))
+        .value;
       // The shape comes from the FINAL frame; `memories` is concatenated
       // across every frame.
       expect(answer.shape).toBe(AnswerShapeWire.Passages);
@@ -214,7 +215,7 @@ describe("verbs", () => {
       expect(answer.memories[0]!.text).toBe("first hit");
       expect(answer.memories[1]!.text).toBe("second hit");
 
-      const resp = await client.forget(new ForgetBuilder(0xaan).build());
+      const resp = (await client.forget(new ForgetBuilder(0xaan).build())).value;
       expect(resp.memoryId).toBe(0xaan);
       expect(resp.edgesRemoved).toBe(3);
 
@@ -230,7 +231,6 @@ describe("verbs", () => {
     expect(recall.includeText).toBe(true);
     expect(recall.includeEdges).toBe(true);
     expect(recall.txnId).toBeNull();
-    expect(recall.requestId).not.toBeNull();
 
     const forget = new ForgetBuilder(7n).build();
     expect(forget.memoryId).toBe(7n);

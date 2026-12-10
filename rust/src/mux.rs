@@ -26,6 +26,7 @@
 //! can send its own UNSUBSCRIBE on a fresh stream without borrowing the
 //! connection.
 
+use crate::{Answered, CallOptions, ResponseEnvelope};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -195,8 +196,10 @@ where
             match next {
                 Some(frame) if frame.opcode == Opcode::Error as u16 => {
                     self.deregister(stream_id);
-                    let err: ErrorResponse = from_cbor_bytes(&frame.payload)?;
-                    return Err(BrainError::from_server(err));
+                    return Err(decode_server_error(
+                        &frame.payload,
+                        stream_id != 0 && opcode != Opcode::CancelStream,
+                    )?);
                 }
                 Some(frame) => {
                     let is_last = frame.flags & FLAG_EOS != 0;
@@ -420,26 +423,48 @@ where
     /// caller drains with [`Subscription::next`]. Unlike [`Self::request`],
     /// this does **not** collect to EOS — the server pushes events until the
     /// client unsubscribes.
-    pub async fn subscribe(&self, request: &SubscribeRequest) -> Result<Subscription<S>> {
+    pub async fn subscribe(
+        &self,
+        request: &SubscribeRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<Subscription<S>>> {
+        let payload = options.encode(Opcode::SubscribeReq, to_cbor_bytes(request))?;
         let stream_id = self.shared.alloc_stream_id();
         let rx = self.shared.register(stream_id)?;
-        let frame = Frame::new(
-            Opcode::SubscribeReq.as_u16(),
-            FLAG_EOS,
-            stream_id,
-            to_cbor_bytes(request),
-        );
+        let frame = Frame::new(Opcode::SubscribeReq.as_u16(), FLAG_EOS, stream_id, payload);
         if let Err(e) = self.shared.write(&frame).await {
             self.shared.deregister(stream_id);
             return Err(e);
         }
-        Ok(Subscription {
+        let mut subscription = Subscription {
             shared: Arc::clone(&self.shared),
             stream_id,
             rx,
             ended: false,
             last_lsn: None,
-        })
+        };
+        let opening = match self.shared.request_timeout {
+            Some(timeout) => tokio::time::timeout(timeout, subscription.rx.recv())
+                .await
+                .map_err(|_| BrainError::Timeout(timeout))?,
+            None => subscription.rx.recv().await,
+        }
+        .ok_or_else(|| self.shared.closed_error())?;
+        if opening.opcode == Opcode::Error.as_u16() {
+            return Err(decode_server_error(&opening.payload, true)?);
+        }
+        if opening.opcode != Opcode::SubscribeEvent.as_u16() {
+            return Err(BrainError::Protocol(
+                "expected SUBSCRIBE_EVENT opening frame".into(),
+            ));
+        }
+        let (envelope, body) = ResponseEnvelope::decode_prefix(&opening.payload)?;
+        if !body.is_empty() {
+            return Err(BrainError::Protocol(
+                "unexpected subscription opening payload".into(),
+            ));
+        }
+        Ok(envelope.answer(subscription))
     }
 
     /// Send BYE to end the session cleanly.
@@ -577,21 +602,19 @@ where
     /// Tear the subscription down cleanly: send UNSUBSCRIBE on a fresh stream
     /// and await its UNSUBSCRIBE_RESP. The server then EOS-closes the event
     /// stream, which a subsequent [`Self::next`] observes as `None`.
-    pub async fn unsubscribe(&self) -> Result<UnsubscribeResponse> {
+    pub async fn unsubscribe(
+        &self,
+        options: &CallOptions,
+    ) -> Result<Answered<UnsubscribeResponse>> {
         let req = UnsubscribeRequest {
             target_stream_id: self.stream_id,
         };
+        let payload = options.encode(Opcode::UnsubscribeReq, to_cbor_bytes(&req))?;
         let stream_id = self.shared.alloc_stream_id();
         let rx = self.shared.register(stream_id)?;
         let mut frames = self
             .shared
-            .request_on(
-                stream_id,
-                rx,
-                Opcode::UnsubscribeReq,
-                to_cbor_bytes(&req),
-                None,
-            )
+            .request_on(stream_id, rx, Opcode::UnsubscribeReq, payload, None)
             .await?;
         if frames.len() != 1 {
             return Err(BrainError::Protocol(format!(
@@ -607,7 +630,17 @@ where
                 frame.opcode
             )));
         }
-        Ok(from_cbor_bytes(&frame.payload)?)
+        let (envelope, body) = ResponseEnvelope::decode_prefix(&frame.payload)?;
+        Ok(envelope.answer(from_cbor_bytes(body)?))
+    }
+}
+
+fn decode_server_error(payload: &[u8], enveloped: bool) -> Result<BrainError> {
+    if enveloped {
+        let (envelope, body) = ResponseEnvelope::decode_prefix(payload)?;
+        Ok(BrainError::from_operation(from_cbor_bytes(body)?, envelope))
+    } else {
+        Ok(BrainError::from_server(from_cbor_bytes(payload)?))
     }
 }
 

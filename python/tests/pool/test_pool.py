@@ -14,8 +14,8 @@ import time
 
 import pytest
 
-from brain_db_sdk import Auth, Pool, ProtocolError, new_id
-from brain_db_sdk.transport import read_frame, write_frame
+from brain_db_sdk import Auth, Pool, ProtocolError
+from mock_frames import read_frame, write_frame
 from brain_db_sdk.wire.frame import FLAG_EOS, Frame
 from brain_db_sdk.wire.opcode import Opcode
 from brain_db_sdk.wire.types import (
@@ -114,7 +114,6 @@ def _request() -> EncodeRequest:
     return EncodeRequest(
         text="pooled",
         session_id=1,
-        request_id=new_id(),
         txn_id=None,
         occurred_at_unix_nanos=None,
     )
@@ -143,7 +142,7 @@ def test_pool_spreads_requests_across_all_members() -> None:
         seen = set()
         for _ in range(size):
             client = pool.get()
-            resp = client.encode(_request())
+            resp = client.encode(_request()).value
             seen.add(resp.memory_id)
         assert seen == set(range(size)), "round-robin must spread across every pooled socket"
 

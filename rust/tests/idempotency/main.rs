@@ -8,7 +8,6 @@
 #[path = "../common/mod.rs"]
 mod common;
 
-use brain_db_sdk::new_id;
 use brain_db_sdk::wire::types::EntityCreateRequest;
 use brain_db_sdk::EncodeBuilder;
 
@@ -21,14 +20,15 @@ async fn repeated_encode_is_idempotent() {
 
     // One request value (so one request_id) sent twice: a retry, not a new write.
     let req = EncodeBuilder::new("A memory that must not double on retry.").build();
-    let first = client.encode(&req).await.expect("first encode");
-    let second = client.encode(&req).await.expect("retry encode");
+    let options = brain_db_sdk::CallOptions::for_retry();
+    let first = client.encode(&req, &options).await.expect("first encode");
+    let second = client.encode(&req, &options).await.expect("retry encode");
     assert_eq!(
-        first.memory_id, second.memory_id,
+        first.value.memory_id, second.value.memory_id,
         "same request_id must return the same memory, not a second row"
     );
     assert_eq!(
-        first.lsn, second.lsn,
+        first.value.lsn, second.value.lsn,
         "the retry replays the cached response"
     );
     client.close().await.expect("close");
@@ -48,12 +48,18 @@ async fn repeated_create_entity_is_idempotent() {
         aliases: vec![],
         attributes_blob: vec![],
         session_id: 0,
-        request_id: new_id(),
     };
-    let first = client.create_entity(&req).await.expect("first create");
-    let second = client.create_entity(&req).await.expect("retry create");
+    let options = brain_db_sdk::CallOptions::for_retry();
+    let first = client
+        .create_entity(&req, &options)
+        .await
+        .expect("first create");
+    let second = client
+        .create_entity(&req, &options)
+        .await
+        .expect("retry create");
     assert_eq!(
-        first.entity_id, second.entity_id,
+        first.value.entity_id, second.value.entity_id,
         "same request_id must resolve to the same entity"
     );
     client.close().await.expect("close");

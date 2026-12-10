@@ -20,11 +20,23 @@ from dataclasses import dataclass
 from http.client import HTTPResponse
 from typing import Any, Optional, Union
 
+from brain_db_sdk.wire.envelope import Receipt
+
 from .errors import BrainHttpError
+from .metadata import REQUEST_ID_HEADER, parse_receipt, parse_request_id
 from .types import SubscriptionClosed, SubscriptionEvent
 
+
+@dataclass(frozen=True)
+class SubscriptionReceipt:
+    """Receipt for opening a change feed."""
+
+    server_request_id: int | None
+    receipt: Receipt
+
+
 #: What arrives on the feed: a change, or the terminal close.
-FeedItem = Union[SubscriptionEvent, SubscriptionClosed]
+FeedItem = Union[SubscriptionEvent, SubscriptionClosed, SubscriptionReceipt]
 
 
 @dataclass
@@ -45,6 +57,7 @@ class Subscription:
 
     def __init__(self, response: HTTPResponse) -> None:
         self._resp = response
+        self.server_request_id = parse_request_id(response.headers.get(REQUEST_ID_HEADER))
         self._buf = b""
         self._event: Optional[str] = None
         self._data: list[str] = []
@@ -127,8 +140,7 @@ class Subscription:
             # `retry` and anything unknown are ignored, per the SSE spec.
         return None
 
-    @staticmethod
-    def _decode(frame: _Frame) -> FeedItem:
+    def _decode(self, frame: _Frame) -> FeedItem:
         try:
             payload: dict[str, Any] = json.loads(frame.data)
         except ValueError as exc:
@@ -137,6 +149,8 @@ class Subscription:
             # constructor, and calling one turned a malformed frame into an
             # AttributeError from inside the error path itself.
             raise BrainHttpError(0, "transport", f"decode subscription frame: {exc}") from exc
+        if frame.event == "receipt":
+            return SubscriptionReceipt(self.server_request_id, parse_receipt(payload["receipt"]))
         if frame.event == "closed":
             return SubscriptionClosed.from_dict(payload)
         return SubscriptionEvent.from_dict(payload)

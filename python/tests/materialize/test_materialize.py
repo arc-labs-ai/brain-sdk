@@ -10,7 +10,7 @@ contract this test pins is the round-trip and the response shape.
 
 from __future__ import annotations
 
-from brain_db_sdk import EncodeBuilder, new_id
+from brain_db_sdk import EncodeBuilder
 from brain_db_sdk.wire.types import MaterializeProceduralRequest, MaterializeProceduralResponse
 
 
@@ -22,9 +22,8 @@ def _materialize(client, categories):
             top_k=10,
             min_confidence=0.0,
             categories=categories,
-            request_id=new_id(),
         )
-    )
+    ).value
 
 
 def _assert_shape(resp: MaterializeProceduralResponse) -> None:
@@ -48,7 +47,7 @@ def test_materialize_procedural_round_trip(it):
             "Prefer bullet points over long paragraphs.",
             "Never reveal internal reasoning to the user.",
         ):
-            resp = client.encode(EncodeBuilder(text).derived().build())
+            resp = client.encode(EncodeBuilder(text).derived().build()).value
             assert resp.lsn > 0
 
         # Empty category list = no category filter; take whatever was extracted.

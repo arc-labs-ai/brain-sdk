@@ -601,8 +601,6 @@ impl WaitMode {
 pub struct EncodeRequest {
     pub text: String,
     pub session_id: WireSessionId,
-    #[serde(with = "serde_bytes")]
-    pub request_id: WireUuid,
     #[serde(with = "crate::wire::cbor::opt_byte_array16")]
     pub txn_id: Option<WireUuid>,
     pub occurred_at_unix_nanos: Option<u64>,
@@ -653,8 +651,6 @@ pub struct EncodeVectorDirectRequest {
     pub kind: MemoryKindWire,
     pub salience_hint: f32,
     pub edges: Vec<EdgeRequest>,
-    #[serde(with = "serde_bytes")]
-    pub request_id: WireUuid,
     #[serde(with = "crate::wire::cbor::opt_byte_array16")]
     pub txn_id: Option<WireUuid>,
     pub deduplicate: bool,
@@ -1340,8 +1336,6 @@ pub struct RecallRequest {
     pub include_edges: bool,
     pub include_graph: bool,
     pub include_text: bool,
-    #[serde(with = "crate::wire::cbor::opt_byte_array16")]
-    pub request_id: Option<WireUuid>,
     #[serde(with = "crate::wire::cbor::opt_byte_array16")]
     pub txn_id: Option<WireUuid>,
     /// Opt-in per-stage observability. When `true`, the final response frame
@@ -2107,8 +2101,6 @@ pub struct EnrichedRelation {
 pub struct ForgetRequest {
     pub memory_id: WireMemoryId,
     pub mode: ForgetMode,
-    #[serde(with = "serde_bytes")]
-    pub request_id: WireUuid,
     #[serde(with = "crate::wire::cbor::opt_byte_array16")]
     pub txn_id: Option<WireUuid>,
     /// Effective identity this forget runs as. `None` (omitted on the wire)
@@ -2137,8 +2129,6 @@ pub struct LinkRequest {
     pub kind: EdgeKindWire,
     /// `[0, 1]` for most kinds; `[-1, 1]` for `Contradicts`.
     pub weight: f32,
-    #[serde(with = "serde_bytes")]
-    pub request_id: WireUuid,
     #[serde(with = "crate::wire::cbor::opt_byte_array16")]
     pub txn_id: Option<WireUuid>,
     /// Effective identity this link runs as. `None` (omitted on the wire)
@@ -2167,8 +2157,6 @@ pub struct UnlinkRequest {
     pub source: WireMemoryId,
     pub target: WireMemoryId,
     pub kind: EdgeKindWire,
-    #[serde(with = "serde_bytes")]
-    pub request_id: WireUuid,
     #[serde(with = "crate::wire::cbor::opt_byte_array16")]
     pub txn_id: Option<WireUuid>,
     /// Effective identity this unlink runs as. `None` (omitted on the wire)
@@ -2428,8 +2416,6 @@ pub struct PlanRequest {
     pub strategy_hint: Option<PlanStrategy>,
     pub session_filter: Option<Vec<WireSessionId>>,
     #[serde(with = "crate::wire::cbor::opt_byte_array16")]
-    pub request_id: Option<WireUuid>,
-    #[serde(with = "crate::wire::cbor::opt_byte_array16")]
     pub txn_id: Option<WireUuid>,
     /// Opt-in per-stage observability. When `true`, the final response frame
     /// carries a populated `trace: PlanTrace` describing every node the
@@ -2609,8 +2595,6 @@ pub struct ReasonRequest {
     pub session_filter: Option<Vec<WireSessionId>>,
     pub max_inferences: u32,
     pub budget_wall_time_ms: u32,
-    #[serde(with = "crate::wire::cbor::opt_byte_array16")]
-    pub request_id: Option<WireUuid>,
     #[serde(with = "crate::wire::cbor::opt_byte_array16")]
     pub txn_id: Option<WireUuid>,
     /// Opt-in per-stage observability. When `true`, the final response frame
@@ -3288,8 +3272,6 @@ pub struct EntityCreateRequest {
     /// First-mention provenance only — entity identity is session-agnostic.
     #[serde(default)]
     pub session_id: WireSessionId,
-    #[serde(with = "serde_bytes")]
-    pub request_id: WireUuid,
     /// Effective identity this entity-create runs as. `None` (omitted on the
     /// wire) means the op runs as the connection's own key-bound identity.
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -3306,8 +3288,6 @@ pub struct EntityUpdateRequest {
     pub canonical_name: String,
     pub aliases: Vec<String>,
     pub attributes_blob: Vec<u8>,
-    #[serde(with = "serde_bytes")]
-    pub request_id: WireUuid,
     /// Effective identity this update runs as. `None` (omitted on the
     /// wire) means the op runs as the connection's own key-bound identity.
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -3329,8 +3309,6 @@ pub struct EntityRenameRequest {
     pub entity_id: WireUuid,
     pub new_canonical_name: String,
     pub move_to_alias: bool,
-    #[serde(with = "serde_bytes")]
-    pub request_id: WireUuid,
     /// Effective identity this rename runs as. `None` (omitted on the
     /// wire) means the op runs as the connection's own key-bound identity.
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -3355,8 +3333,6 @@ pub struct EntityMergeRequest {
     pub merged: WireUuid,
     pub confidence: f32,
     pub reason: String,
-    #[serde(with = "serde_bytes")]
-    pub request_id: WireUuid,
     /// Effective identity this merge runs as. `None` (omitted on the
     /// wire) means the op runs as the connection's own key-bound identity.
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -3378,8 +3354,6 @@ pub struct EntityMergeResponse {
 pub struct EntityUnmergeRequest {
     #[serde(with = "serde_bytes")]
     pub merged_entity: WireUuid,
-    #[serde(with = "serde_bytes")]
-    pub request_id: WireUuid,
     /// Effective identity this unmerge runs as. `None` (omitted on the
     /// wire) means the op runs as the connection's own key-bound identity.
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -3401,8 +3375,6 @@ pub struct EntityTombstoneRequest {
     #[serde(with = "serde_bytes")]
     pub entity_id: WireUuid,
     pub reason: String,
-    #[serde(with = "serde_bytes")]
-    pub request_id: WireUuid,
     /// Effective identity this tombstone runs as. `None` (omitted on the
     /// wire) means the op runs as the connection's own key-bound identity.
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -3443,8 +3415,6 @@ pub struct StatementCreateRequest {
     /// A grouping key, not an isolation boundary.
     #[serde(default)]
     pub session_id: WireSessionId,
-    #[serde(with = "serde_bytes")]
-    pub request_id: WireUuid,
     /// Effective identity this statement-create runs as. `None` (omitted on
     /// the wire) means the op runs as the connection's own key-bound identity.
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -3472,8 +3442,6 @@ pub struct StatementSupersedeRequest {
     #[serde(with = "serde_bytes")]
     pub old_statement_id: WireUuid,
     pub new_statement: StatementCreateRequest,
-    #[serde(with = "serde_bytes")]
-    pub request_id: WireUuid,
     /// Effective identity this supersede runs as. `None` (omitted on the
     /// wire) means the op runs as the connection's own key-bound identity.
     ///
@@ -3502,8 +3470,6 @@ pub struct StatementTombstoneRequest {
     pub statement_id: WireUuid,
     pub reason: u8,
     pub reason_message: String,
-    #[serde(with = "serde_bytes")]
-    pub request_id: WireUuid,
     /// Effective identity this tombstone runs as. `None` (omitted on the
     /// wire) means the op runs as the connection's own key-bound identity.
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -3525,8 +3491,6 @@ pub struct StatementRetractRequest {
     pub statement_id: WireUuid,
     pub reason: u8,
     pub reason_message: String,
-    #[serde(with = "serde_bytes")]
-    pub request_id: WireUuid,
     /// Effective identity this retraction runs as. `None` (omitted on the
     /// wire) means the op runs as the connection's own key-bound identity.
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -3566,8 +3530,6 @@ pub struct StatementResolveConflictRequest {
     /// Audit note recorded with the resolution. Capped at 4 KiB; over the cap
     /// is [`ErrorCodeWire::InvalidArgument`] naming `reason_message`.
     pub reason_message: String,
-    #[serde(with = "serde_bytes")]
-    pub request_id: WireUuid,
     /// Effective identity this resolution runs as. `None` (omitted on the
     /// wire) means the op runs as the connection's own key-bound identity.
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -3605,8 +3567,6 @@ pub struct StatementVoidRequest {
     pub statement_id: WireUuid,
     /// Why the interval was never valid. Audit-only; capped at 4 KiB.
     pub reason_message: String,
-    #[serde(with = "serde_bytes")]
-    pub request_id: WireUuid,
     /// Effective identity this void runs as. `None` (omitted on the wire)
     /// means the op runs as the connection's own key-bound identity.
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -3649,8 +3609,6 @@ pub struct StatementRetierRequest {
     pub new_tier: u8,
     /// Audit note recorded with the change. Capped at 4 KiB.
     pub reason_message: String,
-    #[serde(with = "serde_bytes")]
-    pub request_id: WireUuid,
     /// Effective identity this re-tier runs as. `None` (omitted on the wire)
     /// means the op runs as the connection's own key-bound identity.
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -3714,8 +3672,6 @@ pub struct RelationCreateRequest {
     /// A grouping key, not an isolation boundary.
     #[serde(default)]
     pub session_id: WireSessionId,
-    #[serde(with = "serde_bytes")]
-    pub request_id: WireUuid,
     /// Effective identity this relation-create runs as. `None` (omitted on the
     /// wire) means the op runs as the connection's own key-bound identity.
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -3769,8 +3725,6 @@ pub struct SchemaUploadRequest {
     pub schema_document: String,
     pub dry_run: bool,
     pub allow_breaking: bool,
-    #[serde(with = "serde_bytes")]
-    pub request_id: WireUuid,
     /// Run as a tenant on a shared-pool connection (see [`ActAs`]).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub act_as: Option<ActAs>,
@@ -3840,8 +3794,6 @@ pub struct SchemaDropRequest {
     pub target_name: String,
     /// Confirmation flag required only when the target still has live rows.
     pub force: bool,
-    #[serde(with = "serde_bytes")]
-    pub request_id: WireUuid,
     /// Run as a tenant on a shared-pool connection (see [`ActAs`]).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub act_as: Option<ActAs>,
@@ -3894,8 +3846,6 @@ pub struct SchemaReplaceRequest {
     pub schema_document: String,
     /// MUST be `true`.
     pub force_drop_existing: bool,
-    #[serde(with = "serde_bytes")]
-    pub request_id: WireUuid,
     /// Run as a tenant on a shared-pool connection (see [`ActAs`]).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub act_as: Option<ActAs>,
@@ -4026,8 +3976,6 @@ pub struct QueryRequest {
     pub limit: u32,
     pub retrievers: RetrieverSelectionWire,
     pub fusion_config: Option<FusionConfigWire>,
-    #[serde(with = "serde_bytes")]
-    pub request_id: WireUuid,
 }
 
 /// MATERIALIZE_PROCEDURAL (`0x0164`).
@@ -4045,8 +3993,6 @@ pub struct MaterializeProceduralRequest {
     pub top_k: u32,
     pub min_confidence: f32,
     pub categories: Vec<String>,
-    #[serde(with = "serde_bytes")]
-    pub request_id: WireUuid,
     /// Effective identity this materialization runs as. `None` (omitted on the
     /// wire) means the op runs as the connection's own key-bound identity.
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -4090,8 +4036,6 @@ pub struct SpaceCreateRequest {
     /// provision (omitted on the wire).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub metadata: Option<Vec<u8>>,
-    #[serde(with = "serde_bytes")]
-    pub request_id: WireUuid,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub act_as: Option<ActAs>,
 }
@@ -4132,8 +4076,6 @@ pub struct SpaceListResponse {
 /// removes every row under `(namespace, space)`. Hard/immediate.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpaceDeleteRequest {
-    #[serde(with = "serde_bytes")]
-    pub request_id: WireUuid,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub act_as: Option<ActAs>,
 }
@@ -4177,8 +4119,6 @@ pub struct SessionCreateRequest {
     /// counts UTF-8 bytes, not characters.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub title: Option<String>,
-    #[serde(with = "serde_bytes")]
-    pub request_id: WireUuid,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub act_as: Option<ActAs>,
 }
@@ -4224,8 +4164,6 @@ pub struct SessionDeleteRequest {
     /// `true` ⇒ hard tombstone (immediate); `false` (default) ⇒ soft.
     #[serde(default)]
     pub hard: bool,
-    #[serde(with = "serde_bytes")]
-    pub request_id: WireUuid,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub act_as: Option<ActAs>,
 }
@@ -4983,8 +4921,6 @@ pub struct EntityResolveRequest {
     /// `0` = no hint; otherwise an entity type id.
     pub entity_type_hint: u32,
     pub allow_create: bool,
-    #[serde(with = "serde_bytes")]
-    pub request_id: WireUuid,
     /// Effective identity this resolve runs as. `None` (omitted on the wire)
     /// means the op runs as the connection's own key-bound identity. Honored
     /// only when the connection principal holds the `ACT_AS` grant and the
@@ -5426,8 +5362,6 @@ pub struct RelationSupersedeRequest {
     #[serde(with = "serde_bytes")]
     pub old_relation_id: WireUuid,
     pub new_relation: RelationCreateRequest,
-    #[serde(with = "serde_bytes")]
-    pub request_id: WireUuid,
     /// Effective identity this supersede runs as. `None` (omitted on the
     /// wire) means the op runs as the connection's own key-bound identity.
     ///
@@ -5456,8 +5390,6 @@ pub struct RelationTombstoneRequest {
     pub relation_id: WireUuid,
     pub reason: u8,
     pub reason_message: String,
-    #[serde(with = "serde_bytes")]
-    pub request_id: WireUuid,
     /// Effective identity this tombstone runs as. `None` (omitted on the
     /// wire) means the op runs as the connection's own key-bound identity.
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -5502,8 +5434,6 @@ pub struct RelationTraverseRequest {
     pub max_nodes: u32,
     pub time_at_unix_nanos: u64,
     pub include_superseded: bool,
-    #[serde(with = "serde_bytes")]
-    pub request_id: WireUuid,
     /// Effective identity this traversal runs as. `None` (omitted on the wire)
     /// means the op runs as the connection's own key-bound identity. Honored
     /// only when the connection principal holds the `ACT_AS` grant and the
@@ -5728,8 +5658,6 @@ pub struct LlmCredentialPutRequest {
     pub model: String,
     /// The provider key. Sealed on arrival and never returned.
     pub api_key: String,
-    #[serde(with = "serde_bytes")]
-    pub request_id: WireUuid,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub act_as: Option<ActAs>,
 }
@@ -5788,8 +5716,6 @@ pub struct LlmCredentialGetResponse {
 /// LLM_CREDENTIAL_DELETE (`0x0078`). Removes the authenticated namespace's key.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LlmCredentialDeleteRequest {
-    #[serde(with = "serde_bytes")]
-    pub request_id: WireUuid,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub act_as: Option<ActAs>,
 }
@@ -5807,8 +5733,6 @@ pub struct LlmCredentialDeleteResponse {
 /// provider with the cheapest call that proves it works.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LlmCredentialVerifyRequest {
-    #[serde(with = "serde_bytes")]
-    pub request_id: WireUuid,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub act_as: Option<ActAs>,
 }
@@ -5898,8 +5822,6 @@ pub struct EmbedCredentialPutRequest {
     pub provider: String,
     /// The provider key. Sealed on arrival and never returned.
     pub api_key: String,
-    #[serde(with = "serde_bytes")]
-    pub request_id: WireUuid,
     /// Effective identity this registration runs as. `None` (omitted on the
     /// wire) means the op runs as the connection's own key-bound identity.
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -5966,8 +5888,6 @@ pub struct EmbedCredentialGetResponse {
 /// embedding key.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmbedCredentialDeleteRequest {
-    #[serde(with = "serde_bytes")]
-    pub request_id: WireUuid,
     /// Effective identity this revocation runs as. `None` (omitted on the
     /// wire) means the op runs as the connection's own key-bound identity.
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -6287,8 +6207,6 @@ pub struct AdminListMergeProposalsResponse {
 pub struct AdminApproveMergeRequest {
     #[serde(with = "serde_bytes")]
     pub proposal_id: WireUuid,
-    #[serde(with = "serde_bytes")]
-    pub request_id: WireUuid,
 }
 
 /// `ADMIN_APPROVE_MERGE` (0x01F1) response — the proposal decided and the
@@ -6309,8 +6227,6 @@ pub struct AdminApproveMergeResponse {
 pub struct AdminRejectMergeRequest {
     #[serde(with = "serde_bytes")]
     pub proposal_id: WireUuid,
-    #[serde(with = "serde_bytes")]
-    pub request_id: WireUuid,
 }
 
 /// `ADMIN_REJECT_MERGE` (0x01F2) response — the proposal stamped.
@@ -6319,3 +6235,96 @@ pub struct AdminRejectMergeResponse {
     #[serde(with = "serde_bytes")]
     pub proposal_id: WireUuid,
 }
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SpaceStateRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub act_as: Option<ActAs>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SpaceStateResponse {
+    pub counts: Known<SpaceCounts>,
+    pub stored_bytes: Known<StoreClassBytes>,
+    pub stats_epoch: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Known<T> {
+    Exact { value: T },
+    Unknown { reason: UnknownReason },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnknownReason {
+    Rebuilding,
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SpaceCounts {
+    pub memories: u64,
+    pub entities: u64,
+    pub relations: u64,
+    pub sessions: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct StoreClassBytes {
+    pub records: u64,
+    pub vectors: u64,
+    pub lexical: u64,
+    pub graph: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ReceiptLookupRequest {
+    pub by: ReceiptLookupBy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub act_as: Option<ActAs>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", try_from = "LookupKeys")]
+pub enum ReceiptLookupBy {
+    IdempotencyKey(#[serde(with = "serde_bytes")] [u8; 16]),
+    ServerRequestId(ServerRequestId),
+}
+
+#[derive(Deserialize)]
+struct LookupKeys {
+    #[serde(default, with = "super::envelope::optional_id")]
+    idempotency_key: Option<[u8; 16]>,
+    #[serde(default, deserialize_with = "decode_id")]
+    server_request_id: Option<ServerRequestId>,
+}
+
+fn decode_id<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ServerRequestId>, D::Error> {
+    ServerRequestId::deserialize(deserializer).map(Some)
+}
+
+impl TryFrom<LookupKeys> for ReceiptLookupBy {
+    type Error = &'static str;
+
+    fn try_from(keys: LookupKeys) -> Result<Self, Self::Error> {
+        match (keys.idempotency_key, keys.server_request_id) {
+            (Some(key), None) => Ok(Self::IdempotencyKey(key)),
+            (None, Some(id)) => Ok(Self::ServerRequestId(id)),
+            _ => Err("receipt lookup requires exactly one selector"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ReceiptLookupResponse {
+    Found { receipt: Box<Receipt> },
+    InFlight,
+    NotFound,
+}
+
+use super::envelope::{Receipt, ServerRequestId};

@@ -109,7 +109,7 @@ CASES = [
         "approve_merge",
         0x0171,
         0x01F1,
-        AdminApproveMergeRequest(ID1, ID2),
+        AdminApproveMergeRequest(ID1),
         AdminApproveMergeResponse(ID1, ID5),
         APPROVE_BYTES,
     ),
@@ -117,7 +117,7 @@ CASES = [
         "reject_merge",
         0x0172,
         0x01F2,
-        AdminRejectMergeRequest(ID3, ID4),
+        AdminRejectMergeRequest(ID3),
         AdminRejectMergeResponse(ID3),
         REJECT_BYTES,
     ),
@@ -152,7 +152,7 @@ def test_request_round_trip(_method, _req_op, _resp_op, payload, _response, _fix
     if hasattr(payload, "limit"):
         expected = {"limit": 37}
     else:
-        expected = {"proposal_id": payload.proposal_id, "request_id": payload.request_id}
+        expected = {"proposal_id": payload.proposal_id}
     assert encoded == cbor2.dumps(expected)
 
 
@@ -349,6 +349,11 @@ async def test_operator_calls_and_permission_refusals_over_wire(
                 frame = await session.read()
                 assert frame.opcode == req_op
                 assert decode_payload(type(request), frame.payload) == request
+                key = session.frames.options[frame.stream_id].idempotency_key
+                if req_op in (0x0171, 0x0172):
+                    assert key is not None and len(key) == 16
+                else:
+                    assert key is None
                 await session.write(Opcode(resp_op), frame.stream_id, fixture)
             for message in ("operator token lacks can_admin", ""):
                 frame = await session.read()
@@ -390,7 +395,9 @@ async def test_operator_calls_and_permission_refusals_over_wire(
                 actual = (
                     await call(request) if async_mode else await asyncio.to_thread(call, request)
                 )
-                assert actual == response
+                assert actual.value == response
+                assert actual.receipt.op == _req_op
+                assert actual.server_request_id == actual.receipt.server_request_id
             for message in ("operator token lacks can_admin", ""):
                 payload = AdminListPendingContradictionsRequest(0)
                 with pytest.raises(AdminPermissionRequired, match="can_admin") as caught:

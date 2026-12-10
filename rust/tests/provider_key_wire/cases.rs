@@ -1,6 +1,7 @@
 use super::*;
 use crate::error::INSECURE_TRANSPORT_MESSAGE;
 use crate::transport::{read_frame, write_frame};
+use crate::wire::cbor::from_cbor_prefix;
 use crate::wire::frame::{Frame, FLAG_EOS};
 use crate::wire::types::{
     AuthOkPayload, ErrorCategoryWire, ErrorCodeWire, ErrorResponse, WelcomePayload,
@@ -65,29 +66,58 @@ async fn serve(mut stream: impl AsyncRead + AsyncWrite + Unpin, allows_keys: boo
                 .await
                 .expect("credential request");
             assert_eq!(request.opcode, opcode.as_u16());
+            let (options, consumed) = from_cbor_prefix::<ciborium::value::Value>(&request.payload)
+                .expect("request envelope");
+            assert_eq!(
+                options,
+                ciborium::value::Value::Map(vec![(
+                    ciborium::value::Value::Text("idempotency_key".into()),
+                    ciborium::value::Value::Bytes(vec![
+                        u8::from(
+                            opcode == Opcode::EmbedCredentialPutReq
+                        );
+                        16
+                    ]),
+                )])
+            );
+            let body = &request.payload[consumed..];
             let key = if opcode == Opcode::LlmCredentialPutReq {
-                from_cbor_bytes::<LlmCredentialPutRequest>(&request.payload)
+                from_cbor_bytes::<LlmCredentialPutRequest>(body)
                     .expect("LLM credential request")
                     .api_key
             } else {
-                from_cbor_bytes::<EmbedCredentialPutRequest>(&request.payload)
+                from_cbor_bytes::<EmbedCredentialPutRequest>(body)
                     .expect("embed credential request")
                     .api_key
             };
             assert_eq!(key, KEY);
-            reply(
+            let envelope: crate::wire::envelope::ResponseEnvelope =
+                serde_json::from_value(serde_json::json!({
+                    "server_request_id": "09090909090909090909090909090909",
+                    "receipt": {
+                        "op": opcode.as_u16(),
+                        "server_request_id": "09090909090909090909090909090909",
+                        "replayed": false,
+                        "stages_us": {},
+                        "total_us": 1,
+                        "outcome": {"kind": "refused", "code": ErrorCodeWire::ActAsDenied as u16}
+                    }
+                }))
+                .expect("response envelope fixture");
+            let mut payload = to_cbor_bytes(&envelope);
+            payload.extend(to_cbor_bytes(&ErrorResponse {
+                code: ErrorCodeWire::ActAsDenied,
+                category: ErrorCategoryWire::Authorization,
+                message: "mock refusal".into(),
+                details: None,
+                retry_after_ms: None,
+            }));
+            write_frame(
                 &mut stream,
-                Opcode::Error,
-                request.stream_id,
-                &ErrorResponse {
-                    code: ErrorCodeWire::ActAsDenied,
-                    category: ErrorCategoryWire::Authorization,
-                    message: "mock refusal".into(),
-                    details: None,
-                    retry_after_ms: None,
-                },
+                &Frame::new(Opcode::Error.as_u16(), FLAG_EOS, request.stream_id, payload),
             )
-            .await;
+            .await
+            .expect("write refusal");
         }
     }
 
@@ -100,24 +130,34 @@ async fn serve(mut stream: impl AsyncRead + AsyncWrite + Unpin, allows_keys: boo
 
 async fn check_calls(client: BrainClient, allows_keys: bool) {
     let llm = client
-        .put_llm_credential(&LlmCredentialPutRequest {
-            kind: "openai".into(),
-            provider: "test".into(),
-            base_url: "https://provider.example".into(),
-            model: "test".into(),
-            api_key: KEY.into(),
-            request_id: [0; 16],
-            act_as: None,
-        })
+        .put_llm_credential(
+            &LlmCredentialPutRequest {
+                kind: "openai".into(),
+                provider: "test".into(),
+                base_url: "https://provider.example".into(),
+                model: "test".into(),
+                api_key: KEY.into(),
+                act_as: None,
+            },
+            &crate::CallOptions {
+                idempotency_key: Some([0; 16]),
+                ..Default::default()
+            },
+        )
         .await
         .expect_err("mock refusal or client-side refusal");
     let embed = client
-        .put_embed_credential(&EmbedCredentialPutRequest {
-            provider: "test".into(),
-            api_key: KEY.into(),
-            request_id: [1; 16],
-            act_as: None,
-        })
+        .put_embed_credential(
+            &EmbedCredentialPutRequest {
+                provider: "test".into(),
+                api_key: KEY.into(),
+                act_as: None,
+            },
+            &crate::CallOptions {
+                idempotency_key: Some([1; 16]),
+                ..Default::default()
+            },
+        )
         .await
         .expect_err("mock refusal or client-side refusal");
     for error in [llm, embed] {

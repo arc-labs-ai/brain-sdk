@@ -30,7 +30,11 @@ def test_exact_space_refusal_uses_engine_code(
 ) -> None:
     base_url = "https://brain.example"
     client = BrainHttpClient("brain_test", base_url, space="test-space")
-    body = {"error": {"code": "bad_request", "engine_code": engine_code, "message": message}}
+    body = {
+        "type": "https://brain.test/problems/bad_request",
+        "engine_code": engine_code,
+        "detail": message,
+    }
     headers = Message()
     headers["Content-Type"] = "application/json"
     response = HTTPError(

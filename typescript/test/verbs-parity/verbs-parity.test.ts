@@ -13,7 +13,7 @@ import * as net from "node:net";
 
 import { BrainClient } from "../../src/client.js";
 import { SERVER_AGENT_ID, TEST_AUTH } from "../common/_auth.js";
-import { FrameChannel } from "../../src/transport.js";
+import { MockFrames as FrameChannel } from "../common/mock-frames.js";
 import { FLAG_EOS } from "../../src/wire/frame.js";
 import { Opcode } from "../../src/wire/opcode.js";
 import {
@@ -373,65 +373,71 @@ describe("parity verbs over a mock server", () => {
     try {
       const client = await BrainClient.connect("127.0.0.1", port, { auth: TEST_AUTH });
 
-      const caps = await client.capabilities();
+      const caps = (await client.capabilities()).value;
       expect(caps.capabilities.vectorDim).toBe(384);
       expect(caps.capabilities.rerank).toBe(true);
 
-      const entity = await client.getEntity({ entityId: ENTITY_ID, actAs: null });
+      const entity = (await client.getEntity({ entityId: ENTITY_ID, actAs: null })).value;
       expect(entity.entity.canonicalName).toBe("Ada Lovelace");
 
-      const resolved = await client.resolveEntity({
-        candidateName: "Ada Lovelace",
-        resolutionContext: "",
-        entityTypeHint: 1,
-        allowCreate: false,
-        requestId: new Uint8Array(16),
-        actAs: null,
-      });
+      const resolved = (
+        await client.resolveEntity({
+          candidateName: "Ada Lovelace",
+          resolutionContext: "",
+          entityTypeHint: 1,
+          allowCreate: false,
+          actAs: null,
+        })
+      ).value;
       expect(resolved.outcome).toBe(ResolutionOutcomeWire.Resolved);
       expect([...resolved.resolvedEntity]).toEqual([...ENTITY_ID]);
 
-      const link = await client.link({
-        source: 1n,
-        target: 2n,
-        kind: 0,
-        weight: 0.5,
-        requestId: new Uint8Array(16),
-        txnId: null,
-        actAs: null,
-      });
+      const link = (
+        await client.link({
+          source: 1n,
+          target: 2n,
+          kind: 0,
+          weight: 0.5,
+          txnId: null,
+          actAs: null,
+        })
+      ).value;
       expect(link.alreadyExisted).toBe(false);
 
-      const begun = await client.txnBegin({ txnId: TXN_ID, timeoutSeconds: 30, actAs: null });
+      const begun = (await client.txnBegin({ txnId: TXN_ID, timeoutSeconds: 30, actAs: null }))
+        .value;
       expect([...begun.txnId]).toEqual([...TXN_ID]);
-      const committed = await client.txnCommit({ txnId: TXN_ID });
+      const committed = (await client.txnCommit({ txnId: TXN_ID })).value;
       expect(committed.operationsApplied).toBe(1);
 
-      const entities = await client.listEntities({
-        entityTypeId: 0,
-        namePrefix: "",
-        mentionCountMin: 0,
-        includeTombstoned: false,
-        includeMerged: false,
-        limit: 100,
-        cursor: new Uint8Array(0),
-        actAs: null,
-      });
+      const entities = (
+        await client.listEntities({
+          entityTypeId: 0,
+          namePrefix: "",
+          mentionCountMin: 0,
+          includeTombstoned: false,
+          includeMerged: false,
+          limit: 100,
+          cursor: new Uint8Array(0),
+          actAs: null,
+        })
+      ).value;
       expect(entities.length).toBe(2);
       expect(entities[0]!.entity.canonicalName).toBe("e1");
       expect(entities[1]!.entity.canonicalName).toBe("e2");
 
-      const steps = await client.plan({
-        start: { kind: "ByText", text: "start" },
-        goal: { kind: "ByText", text: "goal" },
-        budget: { maxSteps: 4, maxWallTimeMs: 100, maxBranchesExplored: 8 },
-        strategyHint: null,
-        sessionFilter: null,
-        requestId: null,
-        txnId: null,
-        trace: false,
-        actAs: null,
-      });
+      const steps = (
+        await client.plan({
+          start: { kind: "ByText", text: "start" },
+          goal: { kind: "ByText", text: "goal" },
+          budget: { maxSteps: 4, maxWallTimeMs: 100, maxBranchesExplored: 8 },
+          strategyHint: null,
+          sessionFilter: null,
+          txnId: null,
+          trace: false,
+          actAs: null,
+        })
+      ).value;
       expect(steps.length).toBe(2);
       expect(steps[1]!.text).toBe("goal");
 
@@ -452,19 +458,21 @@ describe("parity verbs over a mock server", () => {
     try {
       const client = await BrainClient.connect("127.0.0.1", port, { auth: TEST_AUTH });
 
-      const sub = await client.subscribe({
-        filter: {
-          sessionFilter: null,
-          kinds: null,
-          similarTo: null,
-          spaces: null,
-          memoryIds: null,
-        },
-        includeHistory: false,
-        fromLsn: null,
-        maxInflight: 8,
-        actAs: null,
-      });
+      const sub = (
+        await client.subscribe({
+          filter: {
+            sessionFilter: null,
+            kinds: null,
+            similarTo: null,
+            spaces: null,
+            memoryIds: null,
+          },
+          includeHistory: false,
+          fromLsn: null,
+          maxInflight: 8,
+          actAs: null,
+        })
+      ).value;
 
       const first = await sub.nextEvent();
       expect(first).not.toBeNull();
@@ -473,8 +481,8 @@ describe("parity verbs over a mock server", () => {
       expect(second!.memoryId).toBe(2n);
 
       const resp = await sub.unsubscribe();
-      expect(resp.targetStreamId).toBe(sub.streamId);
-      expect(resp.finalLsn).toBe(2n);
+      expect(resp.value.targetStreamId).toBe(sub.streamId);
+      expect(resp.value.finalLsn).toBe(2n);
 
       // The server EOS-closed the event stream; the next pull ends iteration.
       const done = await sub.nextEvent();
@@ -490,19 +498,21 @@ describe("parity verbs over a mock server", () => {
     const { server, port } = await startServer(serveSubscription);
     try {
       const client = await BrainClient.connect("127.0.0.1", port, { auth: TEST_AUTH });
-      const sub = await client.subscribe({
-        filter: {
-          sessionFilter: null,
-          kinds: null,
-          similarTo: null,
-          spaces: null,
-          memoryIds: null,
-        },
-        includeHistory: false,
-        fromLsn: null,
-        maxInflight: 8,
-        actAs: null,
-      });
+      const sub = (
+        await client.subscribe({
+          filter: {
+            sessionFilter: null,
+            kinds: null,
+            similarTo: null,
+            spaces: null,
+            memoryIds: null,
+          },
+          includeHistory: false,
+          fromLsn: null,
+          maxInflight: 8,
+          actAs: null,
+        })
+      ).value;
 
       const drained: bigint[] = [];
       // Drive unsubscribe out-of-band so the server EOS-closes after 2 events.

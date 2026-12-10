@@ -1,3 +1,4 @@
+import type { Receipt, ResponseEnvelope } from "./wire/envelope.js";
 /**
  * Client error taxonomy.
  *
@@ -104,8 +105,10 @@ export class ServerError extends BrainError {
   readonly category: ErrorCategoryWire;
   readonly retryAfterMs: number | null;
   readonly response: ErrorResponse;
+  readonly serverRequestId: bigint | undefined;
+  readonly receipt: Receipt | undefined;
 
-  constructor(response: ErrorResponse) {
+  constructor(response: ErrorResponse, envelope?: ResponseEnvelope) {
     super(
       `server error [code=0x${response.code.toString(16).padStart(4, "0")} ` +
         `category=${response.category}]: ${response.message}`,
@@ -115,6 +118,8 @@ export class ServerError extends BrainError {
     this.category = response.category;
     this.retryAfterMs = response.retryAfterMs;
     this.response = response;
+    this.serverRequestId = envelope?.serverRequestId;
+    this.receipt = envelope?.receipt;
   }
 }
 
@@ -122,18 +127,18 @@ export class ServerError extends BrainError {
 export class AdminPermissionRequired extends ServerError {
   readonly permission = "can_admin";
 
-  constructor(response: ErrorResponse) {
-    super(response);
+  constructor(response: ErrorResponse, envelope?: ResponseEnvelope) {
+    super(response, envelope);
     this.name = "AdminPermissionRequired";
     this.message = `admin permission required: credential lacks can_admin: ${response.message}`;
   }
 }
 
 /** Preserve the server payload and classify admin permission refusals. */
-export function serverError(response: ErrorResponse): ServerError {
+export function serverError(response: ErrorResponse, envelope?: ResponseEnvelope): ServerError {
   return response.code === Number(WireErrorCode.AdminPermissionRequired)
-    ? new AdminPermissionRequired(response)
-    : new ServerError(response);
+    ? new AdminPermissionRequired(response, envelope)
+    : new ServerError(response, envelope);
 }
 
 /**

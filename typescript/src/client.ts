@@ -1,3 +1,10 @@
+import {
+  type Answered,
+  type CallOptions,
+  decodeAnswered,
+  decodeResponse,
+  encodeRequest,
+} from "./wire/envelope.js";
 /**
  * The high-level client: connect, handshake, and serve the v1 + typed-graph
  * verbs over a multiplexed connection.
@@ -6,8 +13,7 @@
  * resolves to a client bound to the session the server granted. The client
  * sits on a `MuxConnection`, whose single `data` pump demultiplexes responses
  * by `streamId` — so many requests run in flight at once over the one
- * connection. To add retry, wrap a verb call in `withRetry`; the stable
- * `requestId` each builder mints makes the resend idempotent.
+ * connection. Pass the options received from `withRetry` to every attempt.
  */
 
 import { createHash, randomBytes } from "node:crypto";
@@ -334,9 +340,6 @@ const DEFAULT_CLIENT_ID = "brain-db-sdk-typescript";
 export const DEFAULT_DERIVED_WRITE_TIMEOUT_MS = 120_000;
 
 /** Mint a fresh 16-byte identifier. */
-export function newId(): Uint8Array {
-  return new Uint8Array(randomBytes(16));
-}
 
 /** Root namespace UUID for space-id derivation: the 16 bytes of the ASCII
  * string `"brain-space-root"`. Must match the server's frozen seed. */
@@ -545,16 +548,19 @@ export class BrainClient {
 
   /**
    * Store a memory from text (ENCODE). Build the request by hand or with the
-   * {@link EncodeBuilder}, which fills defaults and mints the `requestId`.
+   * {@link EncodeBuilder}, which fills the request body defaults.
    *
    * A request built with {@link WaitMode.Derived} blocks on the asynchronous
    * half of the write and runs under `derivedWriteTimeoutMs` instead of the
    * flat `requestTimeoutMs`; see {@link encodeTimeoutMs}.
    */
-  async encode(request: EncodeRequest): Promise<EncodeResponse> {
+  async encode(
+    request: EncodeRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<EncodeResponse>> {
     const frame = await this.conn.requestOne(
       Opcode.EncodeReq,
-      encodeEncode(request),
+      encodeRequest(Opcode.EncodeReq, encodeEncode(request), options),
       this.encodeTimeoutMs(request),
     );
     if (frame.opcode !== Opcode.EncodeResp) {
@@ -563,7 +569,7 @@ export class BrainClient {
           `0x${frame.opcode.toString(16)}`,
       );
     }
-    return decodeEncodeResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeEncodeResponse);
   }
 
   /**
@@ -572,13 +578,16 @@ export class BrainClient {
    * section of the frame, not the CBOR map; the reply is an ordinary
    * {@link EncodeResponse}.
    */
-  async encodeVectorDirect(request: EncodeVectorDirectRequest): Promise<EncodeResponse> {
+  async encodeVectorDirect(
+    request: EncodeVectorDirectRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<EncodeResponse>> {
     const frame = await this.conn.requestOne(
       Opcode.EncodeVectorDirectReq,
-      encodeEncodeVectorDirect(request),
+      encodeRequest(Opcode.EncodeVectorDirectReq, encodeEncodeVectorDirect(request), options),
     );
     this.expect(frame.opcode, Opcode.EncodeVectorDirectResp, "ENCODE_VECTOR_DIRECT_RESP");
-    return decodeEncodeResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeEncodeResponse);
   }
 
   /**
@@ -592,15 +601,19 @@ export class BrainClient {
    * counts, `estimatedRemaining`, the empty reason), use
    * {@link recallFrames}.
    */
-  async recall(request: RecallRequest): Promise<RecallAnswer> {
-    const frames = await this.recallFrames(request);
+  async recall(request: RecallRequest, options: CallOptions = {}): Promise<Answered<RecallAnswer>> {
+    const answer = await this.recallFrames(request, options);
+    const frames = answer.value;
     const last = frames[frames.length - 1];
     return {
-      // A server that sent nothing said nothing about the shape, and
-      // `Passages` is what an undeclared want resolves to.
-      shape: last ? last.shape : AnswerShapeWire.Passages,
-      claims: last ? last.claims : [],
-      memories: frames.flatMap((f) => f.memories),
+      ...answer,
+      value: {
+        // A server that sent nothing said nothing about the shape, and
+        // `Passages` is what an undeclared want resolves to.
+        shape: last ? last.shape : AnswerShapeWire.Passages,
+        claims: last ? last.claims : [],
+        memories: frames.flatMap((f) => f.memories),
+      },
     };
   }
 
@@ -609,17 +622,18 @@ export class BrainClient {
    * streamed (preserving `isFinal` / `cumulativeCount` / `estimatedRemaining`).
    * The last frame carries the EOS flag.
    */
-  async recallFrames(request: RecallRequest): Promise<RecallResponseFrame[]> {
-    const frames = await this.conn.request(Opcode.RecallReq, encodeRecall(request));
-    return frames.map((frame) => {
-      if (frame.opcode !== Opcode.RecallResp) {
-        throw new ProtocolError(
-          `expected RECALL_RESP (0x${Opcode.RecallResp.toString(16)}), got ` +
-            `0x${frame.opcode.toString(16)}`,
-        );
-      }
-      return decodeRecallResponse(frame.payload);
-    });
+  async recallFrames(
+    request: RecallRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<RecallResponseFrame[]>> {
+    return this.streamed(
+      Opcode.RecallReq,
+      Opcode.RecallResp,
+      "RECALL_RESP",
+      encodeRecall(request),
+      decodeRecallResponse,
+      options,
+    );
   }
 
   /**
@@ -628,22 +642,30 @@ export class BrainClient {
    * `(namespace, agent)` memories — no query, no ranking. For the raw streamed
    * frames (cursors, cumulative counts, `isFinal`), use {@link memoryListFrames}.
    */
-  async memoryList(request: MemoryListRequest): Promise<MemoryListItem[]> {
-    const frames = await this.memoryListFrames(request);
-    return frames.flatMap((f) => f.items);
+  async memoryList(
+    request: MemoryListRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<MemoryListItem[]>> {
+    const answer = await this.memoryListFrames(request, options);
+    const frames = answer.value;
+    return { ...answer, value: frames.flatMap((f) => f.items) };
   }
 
   /**
    * List memories, returning each decoded MEMORY_LIST_RESP frame as streamed
    * (preserving `nextCursor` / `cumulativeCount` / `isFinal`).
    */
-  async memoryListFrames(request: MemoryListRequest): Promise<MemoryListResponseFrame[]> {
+  async memoryListFrames(
+    request: MemoryListRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<MemoryListResponseFrame[]>> {
     return this.streamed(
       Opcode.MemoryListReq,
       Opcode.MemoryListResp,
       "MEMORY_LIST_RESP",
       encodeMemoryList(request),
       decodeMemoryListResponse,
+      options,
     );
   }
 
@@ -654,10 +676,16 @@ export class BrainClient {
    * carries the whole bundle. `found = false` (with an empty `artifact`) when no
    * memory / no bundle exists for the id.
    */
-  async memoryInspect(request: MemoryInspectRequest): Promise<MemoryInspectResponse> {
-    const frame = await this.conn.requestOne(Opcode.MemoryInspectReq, encodeMemoryInspect(request));
+  async memoryInspect(
+    request: MemoryInspectRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<MemoryInspectResponse>> {
+    const frame = await this.conn.requestOne(
+      Opcode.MemoryInspectReq,
+      encodeRequest(Opcode.MemoryInspectReq, encodeMemoryInspect(request), options),
+    );
     this.expect(frame.opcode, Opcode.MemoryInspectResp, "MEMORY_INSPECT_RESP");
-    return decodeMemoryInspectResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeMemoryInspectResponse);
   }
 
   /**
@@ -667,10 +695,16 @@ export class BrainClient {
    * see {@link isSpaceNotFound}. Idempotent: a create for an existing space
    * returns the existing row with `created = false`.
    */
-  async createSpace(request: SpaceCreateRequest): Promise<SpaceCreateResponse> {
-    const frame = await this.conn.requestOne(Opcode.SpaceCreateReq, encodeSpaceCreate(request));
+  async createSpace(
+    request: SpaceCreateRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<SpaceCreateResponse>> {
+    const frame = await this.conn.requestOne(
+      Opcode.SpaceCreateReq,
+      encodeRequest(Opcode.SpaceCreateReq, encodeSpaceCreate(request), options),
+    );
     this.expect(frame.opcode, Opcode.SpaceCreateResp, "SPACE_CREATE_RESP");
-    return decodeSpaceCreateResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeSpaceCreateResponse);
   }
 
   /**
@@ -678,20 +712,32 @@ export class BrainClient {
    * `false` while the listing covers only the caller shard — treat it as a
    * partial result.
    */
-  async listSpaces(request: SpaceListRequest): Promise<SpaceListResponse> {
-    const frame = await this.conn.requestOne(Opcode.SpaceListReq, encodeSpaceList(request));
+  async listSpaces(
+    request: SpaceListRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<SpaceListResponse>> {
+    const frame = await this.conn.requestOne(
+      Opcode.SpaceListReq,
+      encodeRequest(Opcode.SpaceListReq, encodeSpaceList(request), options),
+    );
     this.expect(frame.opcode, Opcode.SpaceListResp, "SPACE_LIST_RESP");
-    return decodeSpaceListResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeSpaceListResponse);
   }
 
   /**
    * GDPR-erase the caller's effective space (SPACE_DELETE): remove every row
    * under `(namespace, space)`. Hard and immediate.
    */
-  async deleteSpace(request: SpaceDeleteRequest): Promise<SpaceDeleteResponse> {
-    const frame = await this.conn.requestOne(Opcode.SpaceDeleteReq, encodeSpaceDelete(request));
+  async deleteSpace(
+    request: SpaceDeleteRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<SpaceDeleteResponse>> {
+    const frame = await this.conn.requestOne(
+      Opcode.SpaceDeleteReq,
+      encodeRequest(Opcode.SpaceDeleteReq, encodeSpaceDelete(request), options),
+    );
     this.expect(frame.opcode, Opcode.SpaceDeleteResp, "SPACE_DELETE_RESP");
-    return decodeSpaceDeleteResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeSpaceDeleteResponse);
   }
 
   /**
@@ -699,20 +745,32 @@ export class BrainClient {
    * Idempotent: a create for an existing session returns the existing row with
    * `created = false`.
    */
-  async createSession(request: SessionCreateRequest): Promise<SessionCreateResponse> {
-    const frame = await this.conn.requestOne(Opcode.SessionCreateReq, encodeSessionCreate(request));
+  async createSession(
+    request: SessionCreateRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<SessionCreateResponse>> {
+    const frame = await this.conn.requestOne(
+      Opcode.SessionCreateReq,
+      encodeRequest(Opcode.SessionCreateReq, encodeSessionCreate(request), options),
+    );
     this.expect(frame.opcode, Opcode.SessionCreateResp, "SESSION_CREATE_RESP");
-    return decodeSessionCreateResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeSessionCreateResponse);
   }
 
   /**
    * List one `(namespace, space)`'s sessions newest-first (SESSION_LIST).
    * A first-class end-user feature for enumerating a space's conversations/runs.
    */
-  async listSessions(request: SessionListRequest): Promise<SessionListResponse> {
-    const frame = await this.conn.requestOne(Opcode.SessionListReq, encodeSessionList(request));
+  async listSessions(
+    request: SessionListRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<SessionListResponse>> {
+    const frame = await this.conn.requestOne(
+      Opcode.SessionListReq,
+      encodeRequest(Opcode.SessionListReq, encodeSessionList(request), options),
+    );
     this.expect(frame.opcode, Opcode.SessionListResp, "SESSION_LIST_RESP");
-    return decodeSessionListResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeSessionListResponse);
   }
 
   /**
@@ -720,10 +778,16 @@ export class BrainClient {
    * (7-day grace); set `hard = true` to zero immediately. The default session
    * (`sessionId = 0`) is non-deletable.
    */
-  async deleteSession(request: SessionDeleteRequest): Promise<SessionDeleteResponse> {
-    const frame = await this.conn.requestOne(Opcode.SessionDeleteReq, encodeSessionDelete(request));
+  async deleteSession(
+    request: SessionDeleteRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<SessionDeleteResponse>> {
+    const frame = await this.conn.requestOne(
+      Opcode.SessionDeleteReq,
+      encodeRequest(Opcode.SessionDeleteReq, encodeSessionDelete(request), options),
+    );
     this.expect(frame.opcode, Opcode.SessionDeleteResp, "SESSION_DELETE_RESP");
-    return decodeSessionDeleteResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeSessionDeleteResponse);
   }
 
   /**
@@ -734,11 +798,16 @@ export class BrainClient {
    */
   async graphFetch(
     request: GraphFetchRequest,
-  ): Promise<{ nodes: GraphNode[]; edges: GraphEdge[] }> {
-    const frames = await this.graphFetchFrames(request);
+    options: CallOptions = {},
+  ): Promise<Answered<{ nodes: GraphNode[]; edges: GraphEdge[] }>> {
+    const answer = await this.graphFetchFrames(request, options);
+    const frames = answer.value;
     return {
-      nodes: frames.flatMap((f) => f.nodes),
-      edges: frames.flatMap((f) => f.edges),
+      ...answer,
+      value: {
+        nodes: frames.flatMap((f) => f.nodes),
+        edges: frames.flatMap((f) => f.edges),
+      },
     };
   }
 
@@ -746,26 +815,36 @@ export class BrainClient {
    * Export the typed graph, returning each decoded GRAPH_FETCH_RESP frame as
    * streamed (preserving `nextCursor` / `isFinal`).
    */
-  async graphFetchFrames(request: GraphFetchRequest): Promise<GraphFetchResponseFrame[]> {
+  async graphFetchFrames(
+    request: GraphFetchRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<GraphFetchResponseFrame[]>> {
     return this.streamed(
       Opcode.GraphFetchReq,
       Opcode.GraphFetchResp,
       "GRAPH_FETCH_RESP",
       encodeGraphFetch(request),
       decodeGraphFetchResponse,
+      options,
     );
   }
 
   /** Forget a memory (soft tombstone or hard zeroing, per the request). */
-  async forget(request: ForgetRequest): Promise<ForgetResponse> {
-    const frame = await this.conn.requestOne(Opcode.ForgetReq, encodeForget(request));
+  async forget(
+    request: ForgetRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<ForgetResponse>> {
+    const frame = await this.conn.requestOne(
+      Opcode.ForgetReq,
+      encodeRequest(Opcode.ForgetReq, encodeForget(request), options),
+    );
     if (frame.opcode !== Opcode.ForgetResp) {
       throw new ProtocolError(
         `expected FORGET_RESP (0x${Opcode.ForgetResp.toString(16)}), got ` +
           `0x${frame.opcode.toString(16)}`,
       );
     }
-    return decodeForgetResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeForgetResponse);
   }
 
   /**
@@ -773,23 +852,32 @@ export class BrainClient {
    * space already holds an entity with this name, the response carries that
    * entity's existing id rather than a conflict.
    */
-  async createEntity(request: EntityCreateRequest): Promise<EntityCreateResponse> {
-    const frame = await this.conn.requestOne(Opcode.EntityCreateReq, encodeEntityCreate(request));
+  async createEntity(
+    request: EntityCreateRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<EntityCreateResponse>> {
+    const frame = await this.conn.requestOne(
+      Opcode.EntityCreateReq,
+      encodeRequest(Opcode.EntityCreateReq, encodeEntityCreate(request), options),
+    );
     this.expect(frame.opcode, Opcode.EntityCreateResp, "ENTITY_CREATE_RESP");
-    return decodeEntityCreateResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeEntityCreateResponse);
   }
 
   /**
    * Create a statement (STATEMENT_CREATE). The response reports any
    * auto-superseded prior statement and the supersession chain root.
    */
-  async createStatement(request: StatementCreateRequest): Promise<StatementCreateResponse> {
+  async createStatement(
+    request: StatementCreateRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<StatementCreateResponse>> {
     const frame = await this.conn.requestOne(
       Opcode.StatementCreateReq,
-      encodeStatementCreate(request),
+      encodeRequest(Opcode.StatementCreateReq, encodeStatementCreate(request), options),
     );
     this.expect(frame.opcode, Opcode.StatementCreateResp, "STATEMENT_CREATE_RESP");
-    return decodeStatementCreateResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeStatementCreateResponse);
   }
 
   /**
@@ -798,10 +886,16 @@ export class BrainClient {
    * Refused on a created space with wire code `ExactSpaceUnsupported` (`0x004E`).
    * See {@link isUnsupportedOnExactSpace}.
    */
-  async updateEntity(request: EntityUpdateRequest): Promise<EntityViewResponse> {
-    const frame = await this.conn.requestOne(Opcode.EntityUpdateReq, encodeEntityUpdate(request));
+  async updateEntity(
+    request: EntityUpdateRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<EntityViewResponse>> {
+    const frame = await this.conn.requestOne(
+      Opcode.EntityUpdateReq,
+      encodeRequest(Opcode.EntityUpdateReq, encodeEntityUpdate(request), options),
+    );
     this.expect(frame.opcode, Opcode.EntityUpdateResp, "ENTITY_UPDATE_RESP");
-    return decodeEntityViewResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeEntityViewResponse);
   }
 
   /**
@@ -810,10 +904,16 @@ export class BrainClient {
    * Refused on a created space with wire code `ExactSpaceUnsupported` (`0x004E`).
    * See {@link isUnsupportedOnExactSpace}.
    */
-  async renameEntity(request: EntityRenameRequest): Promise<EntityViewResponse> {
-    const frame = await this.conn.requestOne(Opcode.EntityRenameReq, encodeEntityRename(request));
+  async renameEntity(
+    request: EntityRenameRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<EntityViewResponse>> {
+    const frame = await this.conn.requestOne(
+      Opcode.EntityRenameReq,
+      encodeRequest(Opcode.EntityRenameReq, encodeEntityRename(request), options),
+    );
     this.expect(frame.opcode, Opcode.EntityRenameResp, "ENTITY_RENAME_RESP");
-    return decodeEntityViewResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeEntityViewResponse);
   }
 
   /**
@@ -823,10 +923,16 @@ export class BrainClient {
    * Refused on a created space with wire code `ExactSpaceUnsupported` (`0x004E`).
    * See {@link isUnsupportedOnExactSpace}.
    */
-  async mergeEntities(request: EntityMergeRequest): Promise<EntityMergeResponse> {
-    const frame = await this.conn.requestOne(Opcode.EntityMergeReq, encodeEntityMerge(request));
+  async mergeEntities(
+    request: EntityMergeRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<EntityMergeResponse>> {
+    const frame = await this.conn.requestOne(
+      Opcode.EntityMergeReq,
+      encodeRequest(Opcode.EntityMergeReq, encodeEntityMerge(request), options),
+    );
     this.expect(frame.opcode, Opcode.EntityMergeResp, "ENTITY_MERGE_RESP");
-    return decodeEntityMergeResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeEntityMergeResponse);
   }
 
   /**
@@ -835,10 +941,16 @@ export class BrainClient {
    * Refused on a created space with wire code `ExactSpaceUnsupported` (`0x004E`).
    * See {@link isUnsupportedOnExactSpace}.
    */
-  async unmergeEntity(request: EntityUnmergeRequest): Promise<EntityUnmergeResponse> {
-    const frame = await this.conn.requestOne(Opcode.EntityUnmergeReq, encodeEntityUnmerge(request));
+  async unmergeEntity(
+    request: EntityUnmergeRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<EntityUnmergeResponse>> {
+    const frame = await this.conn.requestOne(
+      Opcode.EntityUnmergeReq,
+      encodeRequest(Opcode.EntityUnmergeReq, encodeEntityUnmerge(request), options),
+    );
     this.expect(frame.opcode, Opcode.EntityUnmergeResp, "ENTITY_UNMERGE_RESP");
-    return decodeEntityUnmergeResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeEntityUnmergeResponse);
   }
 
   /**
@@ -848,13 +960,16 @@ export class BrainClient {
    * Refused on a created space with wire code `ExactSpaceUnsupported` (`0x004E`).
    * See {@link isUnsupportedOnExactSpace}.
    */
-  async tombstoneEntity(request: EntityTombstoneRequest): Promise<EntityTombstoneResponse> {
+  async tombstoneEntity(
+    request: EntityTombstoneRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<EntityTombstoneResponse>> {
     const frame = await this.conn.requestOne(
       Opcode.EntityTombstoneReq,
-      encodeEntityTombstone(request),
+      encodeRequest(Opcode.EntityTombstoneReq, encodeEntityTombstone(request), options),
     );
     this.expect(frame.opcode, Opcode.EntityTombstoneResp, "ENTITY_TOMBSTONE_RESP");
-    return decodeEntityTombstoneResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeEntityTombstoneResponse);
   }
 
   /**
@@ -866,13 +981,14 @@ export class BrainClient {
    */
   async supersedeStatement(
     request: StatementSupersedeRequest,
-  ): Promise<StatementSupersedeResponse> {
+    options: CallOptions = {},
+  ): Promise<Answered<StatementSupersedeResponse>> {
     const frame = await this.conn.requestOne(
       Opcode.StatementSupersedeReq,
-      encodeStatementSupersede(request),
+      encodeRequest(Opcode.StatementSupersedeReq, encodeStatementSupersede(request), options),
     );
     this.expect(frame.opcode, Opcode.StatementSupersedeResp, "STATEMENT_SUPERSEDE_RESP");
-    return decodeStatementSupersedeResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeStatementSupersedeResponse);
   }
 
   /**
@@ -881,13 +997,16 @@ export class BrainClient {
    * Refused on a created space with wire code `ExactSpaceUnsupported` (`0x004E`).
    * See {@link isUnsupportedOnExactSpace}.
    */
-  async tombstoneStatement(request: StatementReasonRequest): Promise<StatementTombstoneResponse> {
+  async tombstoneStatement(
+    request: StatementReasonRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<StatementTombstoneResponse>> {
     const frame = await this.conn.requestOne(
       Opcode.StatementTombstoneReq,
-      encodeStatementReason(request),
+      encodeRequest(Opcode.StatementTombstoneReq, encodeStatementReason(request), options),
     );
     this.expect(frame.opcode, Opcode.StatementTombstoneResp, "STATEMENT_TOMBSTONE_RESP");
-    return decodeStatementTombstoneResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeStatementTombstoneResponse);
   }
 
   /**
@@ -899,13 +1018,16 @@ export class BrainClient {
    * There a claim is corrected by writing a new memory or creating a new
    * statement.
    */
-  async retractStatement(request: StatementReasonRequest): Promise<StatementRetractResponse> {
+  async retractStatement(
+    request: StatementReasonRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<StatementRetractResponse>> {
     const frame = await this.conn.requestOne(
       Opcode.StatementRetractReq,
-      encodeStatementReason(request),
+      encodeRequest(Opcode.StatementRetractReq, encodeStatementReason(request), options),
     );
     this.expect(frame.opcode, Opcode.StatementRetractResp, "STATEMENT_RETRACT_RESP");
-    return decodeStatementRetractResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeStatementRetractResponse);
   }
 
   /**
@@ -928,17 +1050,22 @@ export class BrainClient {
    */
   async resolveStatementConflict(
     request: StatementResolveConflictRequest,
-  ): Promise<StatementResolveConflictResponse> {
+    options: CallOptions = {},
+  ): Promise<Answered<StatementResolveConflictResponse>> {
     const frame = await this.conn.requestOne(
       Opcode.StatementResolveConflictReq,
-      encodeStatementResolveConflict(request),
+      encodeRequest(
+        Opcode.StatementResolveConflictReq,
+        encodeStatementResolveConflict(request),
+        options,
+      ),
     );
     this.expect(
       frame.opcode,
       Opcode.StatementResolveConflictResp,
       "STATEMENT_RESOLVE_CONFLICT_RESP",
     );
-    return decodeStatementResolveConflictResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeStatementResolveConflictResponse);
   }
 
   /**
@@ -959,10 +1086,16 @@ export class BrainClient {
    * There a claim is corrected by writing a new memory or creating a new
    * statement.
    */
-  async voidStatement(request: StatementVoidRequest): Promise<StatementVoidResponse> {
-    const frame = await this.conn.requestOne(Opcode.StatementVoidReq, encodeStatementVoid(request));
+  async voidStatement(
+    request: StatementVoidRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<StatementVoidResponse>> {
+    const frame = await this.conn.requestOne(
+      Opcode.StatementVoidReq,
+      encodeRequest(Opcode.StatementVoidReq, encodeStatementVoid(request), options),
+    );
     this.expect(frame.opcode, Opcode.StatementVoidResp, "STATEMENT_VOID_RESP");
-    return decodeStatementVoidResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeStatementVoidResponse);
   }
 
   /**
@@ -979,34 +1112,43 @@ export class BrainClient {
    * There a claim is corrected by writing a new memory or creating a new
    * statement.
    */
-  async retierStatement(request: StatementRetierRequest): Promise<StatementRetierResponse> {
+  async retierStatement(
+    request: StatementRetierRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<StatementRetierResponse>> {
     const frame = await this.conn.requestOne(
       Opcode.StatementRetierReq,
-      encodeStatementRetier(request),
+      encodeRequest(Opcode.StatementRetierReq, encodeStatementRetier(request), options),
     );
     this.expect(frame.opcode, Opcode.StatementRetierResp, "STATEMENT_RETIER_RESP");
-    return decodeStatementRetierResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeStatementRetierResponse);
   }
 
   /**
    * Walk a claim's full version chain (STATEMENT_HISTORY), flattening every
    * streamed frame's `items`. For the raw frames, use {@link statementHistoryFrames}.
    */
-  async statementHistory(request: StatementHistoryRequest): Promise<StatementView[]> {
-    const frames = await this.statementHistoryFrames(request);
-    return frames.flatMap((f) => f.items);
+  async statementHistory(
+    request: StatementHistoryRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<StatementView[]>> {
+    const answer = await this.statementHistoryFrames(request, options);
+    const frames = answer.value;
+    return { ...answer, value: frames.flatMap((f) => f.items) };
   }
 
   /** Walk a claim's version chain, returning each decoded STATEMENT_HISTORY frame. */
   async statementHistoryFrames(
     request: StatementHistoryRequest,
-  ): Promise<StatementHistoryResponseFrame[]> {
+    options: CallOptions = {},
+  ): Promise<Answered<StatementHistoryResponseFrame[]>> {
     return this.streamed(
       Opcode.StatementHistoryReq,
       Opcode.StatementHistoryResp,
       "STATEMENT_HISTORY_RESP",
       encodeStatementHistory(request),
       decodeStatementHistoryResponseFrame,
+      options,
     );
   }
 
@@ -1018,23 +1160,32 @@ export class BrainClient {
    * non-empty `propertiesBlob` is refused with wire code `ExactSpaceUnsupported`
    * (`0x004E`). See {@link isUnsupportedOnExactSpace}.
    */
-  async createRelation(request: RelationCreateRequest): Promise<RelationCreateResponse> {
+  async createRelation(
+    request: RelationCreateRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<RelationCreateResponse>> {
     const frame = await this.conn.requestOne(
       Opcode.RelationCreateReq,
-      encodeRelationCreate(request),
+      encodeRequest(Opcode.RelationCreateReq, encodeRelationCreate(request), options),
     );
     this.expect(frame.opcode, Opcode.RelationCreateResp, "RELATION_CREATE_RESP");
-    return decodeRelationCreateResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeRelationCreateResponse);
   }
 
   /**
    * Fetch one relation by id (RELATION_GET). With `followSupersession` set, the
    * server returns the current chain head when the id has been superseded.
    */
-  async getRelation(request: RelationGetRequest): Promise<RelationGetResponse> {
-    const frame = await this.conn.requestOne(Opcode.RelationGetReq, encodeRelationGet(request));
+  async getRelation(
+    request: RelationGetRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<RelationGetResponse>> {
+    const frame = await this.conn.requestOne(
+      Opcode.RelationGetReq,
+      encodeRequest(Opcode.RelationGetReq, encodeRelationGet(request), options),
+    );
     this.expect(frame.opcode, Opcode.RelationGetResp, "RELATION_GET_RESP");
-    return decodeRelationGetResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeRelationGetResponse);
   }
 
   /**
@@ -1044,13 +1195,16 @@ export class BrainClient {
    * Refused on a created space with wire code `ExactSpaceUnsupported` (`0x004E`).
    * See {@link isUnsupportedOnExactSpace}.
    */
-  async supersedeRelation(request: RelationSupersedeRequest): Promise<RelationSupersedeResponse> {
+  async supersedeRelation(
+    request: RelationSupersedeRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<RelationSupersedeResponse>> {
     const frame = await this.conn.requestOne(
       Opcode.RelationSupersedeReq,
-      encodeRelationSupersede(request),
+      encodeRequest(Opcode.RelationSupersedeReq, encodeRelationSupersede(request), options),
     );
     this.expect(frame.opcode, Opcode.RelationSupersedeResp, "RELATION_SUPERSEDE_RESP");
-    return decodeRelationSupersedeResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeRelationSupersedeResponse);
   }
 
   /**
@@ -1060,13 +1214,16 @@ export class BrainClient {
    * Refused on a created space with wire code `ExactSpaceUnsupported` (`0x004E`).
    * See {@link isUnsupportedOnExactSpace}.
    */
-  async tombstoneRelation(request: RelationTombstoneRequest): Promise<RelationTombstoneResponse> {
+  async tombstoneRelation(
+    request: RelationTombstoneRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<RelationTombstoneResponse>> {
     const frame = await this.conn.requestOne(
       Opcode.RelationTombstoneReq,
-      encodeRelationTombstone(request),
+      encodeRequest(Opcode.RelationTombstoneReq, encodeRelationTombstone(request), options),
     );
     this.expect(frame.opcode, Opcode.RelationTombstoneResp, "RELATION_TOMBSTONE_RESP");
-    return decodeRelationTombstoneResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeRelationTombstoneResponse);
   }
 
   /**
@@ -1074,21 +1231,27 @@ export class BrainClient {
    * flattening every streamed frame's `paths`. For the raw frames (with
    * `truncated` / `totalPaths`), use {@link traverseRelationsFrames}.
    */
-  async traverseRelations(request: RelationTraverseRequest): Promise<TraversalPathWire[]> {
-    const frames = await this.traverseRelationsFrames(request);
-    return frames.flatMap((f) => f.paths);
+  async traverseRelations(
+    request: RelationTraverseRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<TraversalPathWire[]>> {
+    const answer = await this.traverseRelationsFrames(request, options);
+    const frames = answer.value;
+    return { ...answer, value: frames.flatMap((f) => f.paths) };
   }
 
   /** Traverse the relation graph, returning each decoded RELATION_TRAVERSE frame. */
   async traverseRelationsFrames(
     request: RelationTraverseRequest,
-  ): Promise<RelationTraverseResponseFrame[]> {
+    options: CallOptions = {},
+  ): Promise<Answered<RelationTraverseResponseFrame[]>> {
     return this.streamed(
       Opcode.RelationTraverseReq,
       Opcode.RelationTraverseResp,
       "RELATION_TRAVERSE_RESP",
       encodeRelationTraverse(request),
       decodeRelationTraverseResponse,
+      options,
     );
   }
 
@@ -1097,50 +1260,78 @@ export class BrainClient {
    * validates without applying; the response carries any validation errors and
    * a backward-compatibility verdict.
    */
-  async uploadSchema(request: SchemaUploadRequest): Promise<SchemaUploadResponse> {
-    const frame = await this.conn.requestOne(Opcode.SchemaUploadReq, encodeSchemaUpload(request));
+  async uploadSchema(
+    request: SchemaUploadRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<SchemaUploadResponse>> {
+    const frame = await this.conn.requestOne(
+      Opcode.SchemaUploadReq,
+      encodeRequest(Opcode.SchemaUploadReq, encodeSchemaUpload(request), options),
+    );
     this.expect(frame.opcode, Opcode.SchemaUploadResp, "SCHEMA_UPLOAD_RESP");
-    return decodeSchemaUploadResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeSchemaUploadResponse);
   }
 
   /** Return a query's plan without running it (QUERY_EXPLAIN). */
-  async queryExplain(request: QueryExplainRequest): Promise<QueryExplainResponse> {
-    const frame = await this.conn.requestOne(Opcode.QueryExplainReq, encodeQueryExplain(request));
+  async queryExplain(
+    request: QueryExplainRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<QueryExplainResponse>> {
+    const frame = await this.conn.requestOne(
+      Opcode.QueryExplainReq,
+      encodeRequest(Opcode.QueryExplainReq, encodeQueryExplain(request), options),
+    );
     this.expect(frame.opcode, Opcode.QueryExplainResp, "QUERY_EXPLAIN_RESP");
-    return decodeQueryExplainResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeQueryExplainResponse);
   }
 
   /** Run a query and return its per-stage execution trace (QUERY_TRACE). */
-  async queryTrace(request: QueryTraceRequest): Promise<QueryTraceResponse> {
-    const frame = await this.conn.requestOne(Opcode.QueryTraceReq, encodeQueryTrace(request));
+  async queryTrace(
+    request: QueryTraceRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<QueryTraceResponse>> {
+    const frame = await this.conn.requestOne(
+      Opcode.QueryTraceReq,
+      encodeRequest(Opcode.QueryTraceReq, encodeQueryTrace(request), options),
+    );
     this.expect(frame.opcode, Opcode.QueryTraceResp, "QUERY_TRACE_RESP");
-    return decodeQueryTraceResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeQueryTraceResponse);
   }
 
   /** Materialize a procedural-memory system block (MATERIALIZE_PROCEDURAL). */
   async materializeProcedural(
     request: MaterializeProceduralRequest,
-  ): Promise<MaterializeProceduralResponse> {
+    options: CallOptions = {},
+  ): Promise<Answered<MaterializeProceduralResponse>> {
     const frame = await this.conn.requestOne(
       Opcode.MaterializeProceduralReq,
-      encodeMaterializeProcedural(request),
+      encodeRequest(Opcode.MaterializeProceduralReq, encodeMaterializeProcedural(request), options),
     );
     this.expect(frame.opcode, Opcode.MaterializeProceduralResp, "MATERIALIZE_PROCEDURAL_RESP");
-    return decodeMaterializeProceduralResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeMaterializeProceduralResponse);
   }
 
   /** Create or reweight an edge between two memories (LINK). */
-  async link(request: LinkRequest): Promise<LinkResponse> {
-    const frame = await this.conn.requestOne(Opcode.LinkReq, encodeLink(request));
+  async link(request: LinkRequest, options: CallOptions = {}): Promise<Answered<LinkResponse>> {
+    const frame = await this.conn.requestOne(
+      Opcode.LinkReq,
+      encodeRequest(Opcode.LinkReq, encodeLink(request), options),
+    );
     this.expect(frame.opcode, Opcode.LinkResp, "LINK_RESP");
-    return decodeLinkResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeLinkResponse);
   }
 
   /** Remove an edge identified by `(source, kind, target)` (UNLINK). Idempotent. */
-  async unlink(request: UnlinkRequest): Promise<UnlinkResponse> {
-    const frame = await this.conn.requestOne(Opcode.UnlinkReq, encodeUnlink(request));
+  async unlink(
+    request: UnlinkRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<UnlinkResponse>> {
+    const frame = await this.conn.requestOne(
+      Opcode.UnlinkReq,
+      encodeRequest(Opcode.UnlinkReq, encodeUnlink(request), options),
+    );
     this.expect(frame.opcode, Opcode.UnlinkResp, "UNLINK_RESP");
-    return decodeUnlinkResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeUnlinkResponse);
   }
 
   /**
@@ -1151,13 +1342,16 @@ export class BrainClient {
    * tenant's effective namespace, which a shared-pool caller needs when acting
    * for a tenant.
    */
-  async capabilities(request: GetCapabilitiesRequest = {}): Promise<GetCapabilitiesResponse> {
+  async capabilities(
+    request: GetCapabilitiesRequest = {},
+    options: CallOptions = {},
+  ): Promise<Answered<GetCapabilitiesResponse>> {
     const frame = await this.conn.requestOne(
       Opcode.GetCapabilitiesReq,
-      encodeGetCapabilities(request),
+      encodeRequest(Opcode.GetCapabilitiesReq, encodeGetCapabilities(request), options),
     );
     this.expect(frame.opcode, Opcode.GetCapabilitiesResp, "GET_CAPABILITIES_RESP");
-    return decodeGetCapabilitiesResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeGetCapabilitiesResponse);
   }
 
   /**
@@ -1165,13 +1359,16 @@ export class BrainClient {
    * built-ins, the tenant's declared types, and any the extractor coined —
    * each with the `entityTypeId` that ENTITY_CREATE and ENTITY_LIST take.
    */
-  async entityTypeList(request: EntityTypeListRequest = {}): Promise<EntityTypeListResponseFrame> {
+  async entityTypeList(
+    request: EntityTypeListRequest = {},
+    options: CallOptions = {},
+  ): Promise<Answered<EntityTypeListResponseFrame>> {
     const frame = await this.conn.requestOne(
       Opcode.EntityTypeListReq,
-      encodeEntityTypeList(request),
+      encodeRequest(Opcode.EntityTypeListReq, encodeEntityTypeList(request), options),
     );
     this.expect(frame.opcode, Opcode.EntityTypeListResp, "ENTITY_TYPE_LIST_RESP");
-    return decodeEntityTypeListResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeEntityTypeListResponse);
   }
 
   /**
@@ -1181,10 +1378,16 @@ export class BrainClient {
    * identity field for scoping. Each row carries the extractor's id, namespace,
    * name, tier kind, schema version, and creation timestamp.
    */
-  async extractorList(request: ExtractorListRequest = {}): Promise<ExtractorListResponseFrame> {
-    const frame = await this.conn.requestOne(Opcode.ExtractorListReq, encodeExtractorList(request));
+  async extractorList(
+    request: ExtractorListRequest = {},
+    options: CallOptions = {},
+  ): Promise<Answered<ExtractorListResponseFrame>> {
+    const frame = await this.conn.requestOne(
+      Opcode.ExtractorListReq,
+      encodeRequest(Opcode.ExtractorListReq, encodeExtractorList(request), options),
+    );
     this.expect(frame.opcode, Opcode.ExtractorListResp, "EXTRACTOR_LIST_RESP");
-    return decodeExtractorListResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeExtractorListResponse);
   }
 
   /**
@@ -1215,10 +1418,16 @@ export class BrainClient {
   }
 
   /** Fetch one entity by id (ENTITY_GET). */
-  async getEntity(request: EntityGetRequest): Promise<EntityGetResponse> {
-    const frame = await this.conn.requestOne(Opcode.EntityGetReq, encodeEntityGet(request));
+  async getEntity(
+    request: EntityGetRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<EntityGetResponse>> {
+    const frame = await this.conn.requestOne(
+      Opcode.EntityGetReq,
+      encodeRequest(Opcode.EntityGetReq, encodeEntityGet(request), options),
+    );
     this.expect(frame.opcode, Opcode.EntityGetResp, "ENTITY_GET_RESP");
-    return decodeEntityGetResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeEntityGetResponse);
   }
 
   /**
@@ -1226,37 +1435,58 @@ export class BrainClient {
    * currently requires `entityTypeHint !== 0` and resolves by exact canonical
    * name; `allowCreate` lets it mint a new entity on a miss.
    */
-  async resolveEntity(request: EntityResolveRequest): Promise<EntityResolveResponse> {
-    const frame = await this.conn.requestOne(Opcode.EntityResolveReq, encodeEntityResolve(request));
+  async resolveEntity(
+    request: EntityResolveRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<EntityResolveResponse>> {
+    const frame = await this.conn.requestOne(
+      Opcode.EntityResolveReq,
+      encodeRequest(Opcode.EntityResolveReq, encodeEntityResolve(request), options),
+    );
     this.expect(frame.opcode, Opcode.EntityResolveResp, "ENTITY_RESOLVE_RESP");
-    return decodeEntityResolveResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeEntityResolveResponse);
   }
 
   /**
    * Fetch one statement by id (STATEMENT_GET). With `followSupersession` set,
    * the server may redirect to the current entry in the chain.
    */
-  async getStatement(request: StatementGetRequest): Promise<StatementGetResponse> {
-    const frame = await this.conn.requestOne(Opcode.StatementGetReq, encodeStatementGet(request));
+  async getStatement(
+    request: StatementGetRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<StatementGetResponse>> {
+    const frame = await this.conn.requestOne(
+      Opcode.StatementGetReq,
+      encodeRequest(Opcode.StatementGetReq, encodeStatementGet(request), options),
+    );
     this.expect(frame.opcode, Opcode.StatementGetResp, "STATEMENT_GET_RESP");
-    return decodeStatementGetResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeStatementGetResponse);
   }
 
   /** Fetch one schema version (SCHEMA_GET). `version === 0` selects the active. */
-  async getSchema(request: SchemaGetRequest): Promise<SchemaGetResponse> {
-    const frame = await this.conn.requestOne(Opcode.SchemaGetReq, encodeSchemaGet(request));
+  async getSchema(
+    request: SchemaGetRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<SchemaGetResponse>> {
+    const frame = await this.conn.requestOne(
+      Opcode.SchemaGetReq,
+      encodeRequest(Opcode.SchemaGetReq, encodeSchemaGet(request), options),
+    );
     this.expect(frame.opcode, Opcode.SchemaGetResp, "SCHEMA_GET_RESP");
-    return decodeSchemaGetResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeSchemaGetResponse);
   }
 
   /** Validate a schema document without persisting it (SCHEMA_VALIDATE). */
-  async validateSchema(request: SchemaValidateRequest): Promise<SchemaValidateResponse> {
+  async validateSchema(
+    request: SchemaValidateRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<SchemaValidateResponse>> {
     const frame = await this.conn.requestOne(
       Opcode.SchemaValidateReq,
-      encodeSchemaValidate(request),
+      encodeRequest(Opcode.SchemaValidateReq, encodeSchemaValidate(request), options),
     );
     this.expect(frame.opcode, Opcode.SchemaValidateResp, "SCHEMA_VALIDATE_RESP");
-    return decodeSchemaValidateResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeSchemaValidateResponse);
   }
 
   /**
@@ -1271,10 +1501,16 @@ export class BrainClient {
    * `forceDropExisting` must be `true`; the server rejects `false` with
    * `InvalidRequest`.
    */
-  async replaceSchema(request: SchemaReplaceRequest): Promise<SchemaReplaceResponse> {
-    const frame = await this.conn.requestOne(Opcode.SchemaReplaceReq, encodeSchemaReplace(request));
+  async replaceSchema(
+    request: SchemaReplaceRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<SchemaReplaceResponse>> {
+    const frame = await this.conn.requestOne(
+      Opcode.SchemaReplaceReq,
+      encodeRequest(Opcode.SchemaReplaceReq, encodeSchemaReplace(request), options),
+    );
     this.expect(frame.opcode, Opcode.SchemaReplaceResp, "SCHEMA_REPLACE_RESP");
-    return decodeSchemaReplaceResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeSchemaReplaceResponse);
   }
 
   /**
@@ -1288,10 +1524,16 @@ export class BrainClient {
    * `force` is required only when the target still has live rows; the server
    * rejects `false` in that case with `Conflict` and mutates nothing.
    */
-  async dropSchema(request: SchemaDropRequest): Promise<SchemaDropResponse> {
-    const frame = await this.conn.requestOne(Opcode.SchemaDropReq, encodeSchemaDrop(request));
+  async dropSchema(
+    request: SchemaDropRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<SchemaDropResponse>> {
+    const frame = await this.conn.requestOne(
+      Opcode.SchemaDropReq,
+      encodeRequest(Opcode.SchemaDropReq, encodeSchemaDrop(request), options),
+    );
     this.expect(frame.opcode, Opcode.SchemaDropResp, "SCHEMA_DROP_RESP");
-    return decodeSchemaDropResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeSchemaDropResponse);
   }
 
   /**
@@ -1309,14 +1551,17 @@ export class BrainClient {
    * last-four display suffix instead. That suffix is a small amount of key
    * material and must be treated as sensitive, not as an opaque identifier.
    */
-  async putLlmCredential(request: LlmCredentialPutRequest): Promise<LlmCredentialPutResponse> {
+  async putLlmCredential(
+    request: LlmCredentialPutRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<LlmCredentialPutResponse>> {
     if (!this.conn.canSendProviderKeys) throw new InsecureTransport();
     const frame = await this.conn.requestOne(
       Opcode.LlmCredentialPutReq,
-      encodeLlmCredentialPut(request),
+      encodeRequest(Opcode.LlmCredentialPutReq, encodeLlmCredentialPut(request), options),
     );
     this.expect(frame.opcode, Opcode.LlmCredentialPutResp, "LLM_CREDENTIAL_PUT_RESP");
-    return decodeLlmCredentialPutResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeLlmCredentialPutResponse);
   }
 
   /**
@@ -1326,13 +1571,16 @@ export class BrainClient {
    * suffix. The suffix is a small amount of sensitive key material, not an
    * opaque identifier. `credential` is `null` until the namespace registers one.
    */
-  async getLlmCredential(request: LlmCredentialGetRequest): Promise<LlmCredentialGetResponse> {
+  async getLlmCredential(
+    request: LlmCredentialGetRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<LlmCredentialGetResponse>> {
     const frame = await this.conn.requestOne(
       Opcode.LlmCredentialGetReq,
-      encodeLlmCredentialGet(request),
+      encodeRequest(Opcode.LlmCredentialGetReq, encodeLlmCredentialGet(request), options),
     );
     this.expect(frame.opcode, Opcode.LlmCredentialGetResp, "LLM_CREDENTIAL_GET_RESP");
-    return decodeLlmCredentialGetResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeLlmCredentialGetResponse);
   }
 
   /**
@@ -1344,13 +1592,14 @@ export class BrainClient {
    */
   async deleteLlmCredential(
     request: LlmCredentialDeleteRequest,
-  ): Promise<LlmCredentialDeleteResponse> {
+    options: CallOptions = {},
+  ): Promise<Answered<LlmCredentialDeleteResponse>> {
     const frame = await this.conn.requestOne(
       Opcode.LlmCredentialDeleteReq,
-      encodeLlmCredentialDelete(request),
+      encodeRequest(Opcode.LlmCredentialDeleteReq, encodeLlmCredentialDelete(request), options),
     );
     this.expect(frame.opcode, Opcode.LlmCredentialDeleteResp, "LLM_CREDENTIAL_DELETE_RESP");
-    return decodeLlmCredentialDeleteResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeLlmCredentialDeleteResponse);
   }
 
   /**
@@ -1363,13 +1612,14 @@ export class BrainClient {
    */
   async verifyLlmCredential(
     request: LlmCredentialVerifyRequest,
-  ): Promise<LlmCredentialVerifyResponse> {
+    options: CallOptions = {},
+  ): Promise<Answered<LlmCredentialVerifyResponse>> {
     const frame = await this.conn.requestOne(
       Opcode.LlmCredentialVerifyReq,
-      encodeLlmCredentialVerify(request),
+      encodeRequest(Opcode.LlmCredentialVerifyReq, encodeLlmCredentialVerify(request), options),
     );
     this.expect(frame.opcode, Opcode.LlmCredentialVerifyResp, "LLM_CREDENTIAL_VERIFY_RESP");
-    return decodeLlmCredentialVerifyResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeLlmCredentialVerifyResponse);
   }
 
   /**
@@ -1394,14 +1644,15 @@ export class BrainClient {
    */
   async putEmbedCredential(
     request: EmbedCredentialPutRequest,
-  ): Promise<EmbedCredentialPutResponse> {
+    options: CallOptions = {},
+  ): Promise<Answered<EmbedCredentialPutResponse>> {
     if (!this.conn.canSendProviderKeys) throw new InsecureTransport();
     const frame = await this.conn.requestOne(
       Opcode.EmbedCredentialPutReq,
-      encodeEmbedCredentialPut(request),
+      encodeRequest(Opcode.EmbedCredentialPutReq, encodeEmbedCredentialPut(request), options),
     );
     this.expect(frame.opcode, Opcode.EmbedCredentialPutResp, "EMBED_CREDENTIAL_PUT_RESP");
-    return decodeEmbedCredentialPutResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeEmbedCredentialPutResponse);
   }
 
   /**
@@ -1413,13 +1664,14 @@ export class BrainClient {
    */
   async getEmbedCredential(
     request: EmbedCredentialGetRequest,
-  ): Promise<EmbedCredentialGetResponse> {
+    options: CallOptions = {},
+  ): Promise<Answered<EmbedCredentialGetResponse>> {
     const frame = await this.conn.requestOne(
       Opcode.EmbedCredentialGetReq,
-      encodeEmbedCredentialGet(request),
+      encodeRequest(Opcode.EmbedCredentialGetReq, encodeEmbedCredentialGet(request), options),
     );
     this.expect(frame.opcode, Opcode.EmbedCredentialGetResp, "EMBED_CREDENTIAL_GET_RESP");
-    return decodeEmbedCredentialGetResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeEmbedCredentialGetResponse);
   }
 
   /**
@@ -1432,13 +1684,14 @@ export class BrainClient {
    */
   async deleteEmbedCredential(
     request: EmbedCredentialDeleteRequest,
-  ): Promise<EmbedCredentialDeleteResponse> {
+    options: CallOptions = {},
+  ): Promise<Answered<EmbedCredentialDeleteResponse>> {
     const frame = await this.conn.requestOne(
       Opcode.EmbedCredentialDeleteReq,
-      encodeEmbedCredentialDelete(request),
+      encodeRequest(Opcode.EmbedCredentialDeleteReq, encodeEmbedCredentialDelete(request), options),
     );
     this.expect(frame.opcode, Opcode.EmbedCredentialDeleteResp, "EMBED_CREDENTIAL_DELETE_RESP");
-    return decodeEmbedCredentialDeleteResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeEmbedCredentialDeleteResponse);
   }
 
   /**
@@ -1469,24 +1722,42 @@ export class BrainClient {
   }
 
   /** Begin a transaction (TXN_BEGIN). The client mints `txnId`. */
-  async txnBegin(request: TxnBeginRequest): Promise<TxnBeginResponse> {
-    const frame = await this.conn.requestOne(Opcode.TxnBegin, encodeTxnBegin(request));
+  async txnBegin(
+    request: TxnBeginRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<TxnBeginResponse>> {
+    const frame = await this.conn.requestOne(
+      Opcode.TxnBegin,
+      encodeRequest(Opcode.TxnBegin, encodeTxnBegin(request), options),
+    );
     this.expect(frame.opcode, Opcode.TxnBeginResp, "TXN_BEGIN_RESP");
-    return decodeTxnBeginResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeTxnBeginResponse);
   }
 
   /** Commit a transaction (TXN_COMMIT). */
-  async txnCommit(request: TxnCommitRequest): Promise<TxnCommitResponse> {
-    const frame = await this.conn.requestOne(Opcode.TxnCommit, encodeTxnCommit(request));
+  async txnCommit(
+    request: TxnCommitRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<TxnCommitResponse>> {
+    const frame = await this.conn.requestOne(
+      Opcode.TxnCommit,
+      encodeRequest(Opcode.TxnCommit, encodeTxnCommit(request), options),
+    );
     this.expect(frame.opcode, Opcode.TxnCommitResp, "TXN_COMMIT_RESP");
-    return decodeTxnCommitResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeTxnCommitResponse);
   }
 
   /** Abort a transaction (TXN_ABORT), discarding its buffered operations. */
-  async txnAbort(request: TxnAbortRequest): Promise<TxnAbortResponse> {
-    const frame = await this.conn.requestOne(Opcode.TxnAbort, encodeTxnAbort(request));
+  async txnAbort(
+    request: TxnAbortRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<TxnAbortResponse>> {
+    const frame = await this.conn.requestOne(
+      Opcode.TxnAbort,
+      encodeRequest(Opcode.TxnAbort, encodeTxnAbort(request), options),
+    );
     this.expect(frame.opcode, Opcode.TxnAbortResp, "TXN_ABORT_RESP");
-    return decodeTxnAbortResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeTxnAbortResponse);
   }
 
   /**
@@ -1494,19 +1765,24 @@ export class BrainClient {
    * frame's `steps` into one ordered list. For the raw frames (`isFinal`,
    * terminal `planStatus`), use {@link planFrames}.
    */
-  async plan(request: PlanRequest): Promise<PlanStep[]> {
-    const frames = await this.planFrames(request);
-    return frames.flatMap((f) => f.steps);
+  async plan(request: PlanRequest, options: CallOptions = {}): Promise<Answered<PlanStep[]>> {
+    const answer = await this.planFrames(request, options);
+    const frames = answer.value;
+    return { ...answer, value: frames.flatMap((f) => f.steps) };
   }
 
   /** Plan a path, returning each decoded PLAN_RESP frame. */
-  async planFrames(request: PlanRequest): Promise<PlanResponseFrame[]> {
+  async planFrames(
+    request: PlanRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<PlanResponseFrame[]>> {
     return this.streamed(
       Opcode.PlanReq,
       Opcode.PlanResp,
       "PLAN_RESP",
       encodePlan(request),
       decodePlanResponse,
+      options,
     );
   }
 
@@ -1514,19 +1790,27 @@ export class BrainClient {
    * Reason about an observation (REASON), flattening every streamed frame's
    * `inferences`. For the raw frames, use {@link reasonFrames}.
    */
-  async reason(request: ReasonRequest): Promise<InferenceStep[]> {
-    const frames = await this.reasonFrames(request);
-    return frames.flatMap((f) => f.inferences);
+  async reason(
+    request: ReasonRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<InferenceStep[]>> {
+    const answer = await this.reasonFrames(request, options);
+    const frames = answer.value;
+    return { ...answer, value: frames.flatMap((f) => f.inferences) };
   }
 
   /** Reason about an observation, returning each decoded REASON_RESP frame. */
-  async reasonFrames(request: ReasonRequest): Promise<ReasonResponseFrame[]> {
+  async reasonFrames(
+    request: ReasonRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<ReasonResponseFrame[]>> {
     return this.streamed(
       Opcode.ReasonReq,
       Opcode.ReasonResp,
       "REASON_RESP",
       encodeReason(request),
       decodeReasonResponse,
+      options,
     );
   }
 
@@ -1534,91 +1818,127 @@ export class BrainClient {
    * List entities (ENTITY_LIST), flattening every streamed frame's `items`.
    * For the raw frames (cursors, cumulative counts), use {@link listEntitiesFrames}.
    */
-  async listEntities(request: EntityListRequest): Promise<EntityListItem[]> {
-    const frames = await this.listEntitiesFrames(request);
-    return frames.flatMap((f) => f.items);
+  async listEntities(
+    request: EntityListRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<EntityListItem[]>> {
+    const answer = await this.listEntitiesFrames(request, options);
+    const frames = answer.value;
+    return { ...answer, value: frames.flatMap((f) => f.items) };
   }
 
   /** List entities, returning each decoded ENTITY_LIST_RESP frame. */
-  async listEntitiesFrames(request: EntityListRequest): Promise<EntityListResponseFrame[]> {
+  async listEntitiesFrames(
+    request: EntityListRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<EntityListResponseFrame[]>> {
     return this.streamed(
       Opcode.EntityListReq,
       Opcode.EntityListResp,
       "ENTITY_LIST_RESP",
       encodeEntityList(request),
       decodeEntityListResponse,
+      options,
     );
   }
 
   /** List statements (STATEMENT_LIST), flattening every frame's `items`. */
-  async listStatements(request: StatementListRequest): Promise<StatementView[]> {
-    const frames = await this.listStatementsFrames(request);
-    return frames.flatMap((f) => f.items);
+  async listStatements(
+    request: StatementListRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<StatementView[]>> {
+    const answer = await this.listStatementsFrames(request, options);
+    const frames = answer.value;
+    return { ...answer, value: frames.flatMap((f) => f.items) };
   }
 
   /** List statements, returning each decoded STATEMENT_LIST_RESP frame. */
-  async listStatementsFrames(request: StatementListRequest): Promise<StatementListResponseFrame[]> {
+  async listStatementsFrames(
+    request: StatementListRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<StatementListResponseFrame[]>> {
     return this.streamed(
       Opcode.StatementListReq,
       Opcode.StatementListResp,
       "STATEMENT_LIST_RESP",
       encodeStatementList(request),
       decodeStatementListResponse,
+      options,
     );
   }
 
   /** List relations from an entity (RELATION_LIST_FROM), flattening `items`. */
-  async listRelationsFrom(request: RelationListFromRequest): Promise<RelationView[]> {
-    const frames = await this.listRelationsFromFrames(request);
-    return frames.flatMap((f) => f.items);
+  async listRelationsFrom(
+    request: RelationListFromRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<RelationView[]>> {
+    const answer = await this.listRelationsFromFrames(request, options);
+    const frames = answer.value;
+    return { ...answer, value: frames.flatMap((f) => f.items) };
   }
 
   /** List relations from an entity, returning each decoded frame. */
   async listRelationsFromFrames(
     request: RelationListFromRequest,
-  ): Promise<RelationListFromResponseFrame[]> {
+    options: CallOptions = {},
+  ): Promise<Answered<RelationListFromResponseFrame[]>> {
     return this.streamed(
       Opcode.RelationListFromReq,
       Opcode.RelationListFromResp,
       "RELATION_LIST_FROM_RESP",
       encodeRelationListFrom(request),
       decodeRelationListFromResponse,
+      options,
     );
   }
 
   /** List relations to an entity (RELATION_LIST_TO), flattening `items`. */
-  async listRelationsTo(request: RelationListToRequest): Promise<RelationView[]> {
-    const frames = await this.listRelationsToFrames(request);
-    return frames.flatMap((f) => f.items);
+  async listRelationsTo(
+    request: RelationListToRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<RelationView[]>> {
+    const answer = await this.listRelationsToFrames(request, options);
+    const frames = answer.value;
+    return { ...answer, value: frames.flatMap((f) => f.items) };
   }
 
   /** List relations to an entity, returning each decoded frame. */
   async listRelationsToFrames(
     request: RelationListToRequest,
-  ): Promise<RelationListToResponseFrame[]> {
+    options: CallOptions = {},
+  ): Promise<Answered<RelationListToResponseFrame[]>> {
     return this.streamed(
       Opcode.RelationListToReq,
       Opcode.RelationListToResp,
       "RELATION_LIST_TO_RESP",
       encodeRelationListTo(request),
       decodeRelationListToResponse,
+      options,
     );
   }
 
   /** List schema versions in a namespace (SCHEMA_LIST), flattening `items`. */
-  async listSchemas(request: SchemaListRequest): Promise<SchemaListItemWire[]> {
-    const frames = await this.listSchemasFrames(request);
-    return frames.flatMap((f) => f.items);
+  async listSchemas(
+    request: SchemaListRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<SchemaListItemWire[]>> {
+    const answer = await this.listSchemasFrames(request, options);
+    const frames = answer.value;
+    return { ...answer, value: frames.flatMap((f) => f.items) };
   }
 
   /** List schema versions, returning each decoded SCHEMA_LIST_RESP frame. */
-  async listSchemasFrames(request: SchemaListRequest): Promise<SchemaListResponseFrame[]> {
+  async listSchemasFrames(
+    request: SchemaListRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<SchemaListResponseFrame[]>> {
     return this.streamed(
       Opcode.SchemaListReq,
       Opcode.SchemaListResp,
       "SCHEMA_LIST_RESP",
       encodeSchemaList(request),
       decodeSchemaListResponse,
+      options,
     );
   }
 
@@ -1627,8 +1947,11 @@ export class BrainClient {
    * {@link Subscription} the caller drains with `nextEvent()` (or `for await`);
    * call `unsubscribe()` for a clean teardown.
    */
-  async subscribe(request: SubscribeRequest): Promise<Subscription> {
-    return this.conn.subscribe(request);
+  async subscribe(
+    request: SubscribeRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<Subscription>> {
+    return this.conn.subscribe(request, options);
   }
 
   /**
@@ -1642,12 +1965,19 @@ export class BrainClient {
     respName: string,
     payload: Uint8Array,
     decode: (b: Uint8Array) => T,
-  ): Promise<T[]> {
-    const frames = await this.conn.request(reqOpcode, payload);
-    return frames.map((frame: Frame) => {
+    options: CallOptions,
+  ): Promise<Answered<T[]>> {
+    const frames = await this.conn.request(reqOpcode, encodeRequest(reqOpcode, payload, options));
+    const first = frames[0];
+    if (!first) throw new ProtocolError("missing opening response");
+    this.expect(first.opcode, respOpcode, respName);
+    const { envelope, body } = decodeResponse(first.payload);
+    const values = [decode(body)];
+    for (const frame of frames.slice(1)) {
       this.expect(frame.opcode, respOpcode, respName);
-      return decode(frame.payload);
-    });
+      values.push(decode(decodeResponse(frame.payload).body));
+    }
+    return { ...envelope, value: values };
   }
 
   /**
@@ -1744,64 +2074,76 @@ export class OperatorClient {
   /** List pending merge proposals. Zero limit requests the server default. Requires `can_admin`. */
   async listMergeProposals(
     request: admin.AdminListMergeProposalsRequest,
-  ): Promise<admin.AdminListMergeProposalsResponse> {
+    options: CallOptions = {},
+  ): Promise<Answered<admin.AdminListMergeProposalsResponse>> {
     const frame = await this.#conn.requestOne(
       Opcode.AdminListMergeProposalsReq,
-      admin.encodeAdminListMergeProposals(request),
+      encodeRequest(
+        Opcode.AdminListMergeProposalsReq,
+        admin.encodeAdminListMergeProposals(request),
+        options,
+      ),
     );
     if (frame.opcode !== Opcode.AdminListMergeProposalsResp) {
       throw new ProtocolError(
         `expected AdminListMergeProposalsResp, got 0x${frame.opcode.toString(16)}`,
       );
     }
-    return admin.decodeAdminListMergeProposalsResponse(frame.payload);
+    return decodeAnswered(frame.payload, admin.decodeAdminListMergeProposalsResponse);
   }
 
   /** Approve a pending proposal and merge its entities. Requires `can_admin`.
-   * Unknown, out-of-scope, or terminal proposals are refused. Reuse `requestId` on retry. */
+   * Unknown, out-of-scope, or terminal proposals are refused. Reuse the same call option key on retry. */
   async approveMerge(
     request: admin.AdminApproveMergeRequest,
-  ): Promise<admin.AdminApproveMergeResponse> {
+    options: CallOptions = {},
+  ): Promise<Answered<admin.AdminApproveMergeResponse>> {
     const frame = await this.#conn.requestOne(
       Opcode.AdminApproveMergeReq,
-      admin.encodeAdminApproveMerge(request),
+      encodeRequest(Opcode.AdminApproveMergeReq, admin.encodeAdminApproveMerge(request), options),
     );
     if (frame.opcode !== Opcode.AdminApproveMergeResp) {
       throw new ProtocolError(`expected AdminApproveMergeResp, got 0x${frame.opcode.toString(16)}`);
     }
-    return admin.decodeAdminApproveMergeResponse(frame.payload);
+    return decodeAnswered(frame.payload, admin.decodeAdminApproveMergeResponse);
   }
 
   /** Reject a pending proposal, leaving its entities untouched. Requires `can_admin`.
-   * Unknown, out-of-scope, or terminal proposals are refused. Reuse `requestId` on retry. */
+   * Unknown, out-of-scope, or terminal proposals are refused. Reuse the same call option key on retry. */
   async rejectMerge(
     request: admin.AdminRejectMergeRequest,
-  ): Promise<admin.AdminRejectMergeResponse> {
+    options: CallOptions = {},
+  ): Promise<Answered<admin.AdminRejectMergeResponse>> {
     const frame = await this.#conn.requestOne(
       Opcode.AdminRejectMergeReq,
-      admin.encodeAdminRejectMerge(request),
+      encodeRequest(Opcode.AdminRejectMergeReq, admin.encodeAdminRejectMerge(request), options),
     );
     if (frame.opcode !== Opcode.AdminRejectMergeResp) {
       throw new ProtocolError(`expected AdminRejectMergeResp, got 0x${frame.opcode.toString(16)}`);
     }
-    return admin.decodeAdminRejectMergeResponse(frame.payload);
+    return decodeAnswered(frame.payload, admin.decodeAdminRejectMergeResponse);
   }
 
   /** List open Fact-vs-Fact contradictions. Requires `can_admin`.
    * Zero limit requests the server default. */
   async listPendingContradictions(
     request: admin.AdminListPendingContradictionsRequest,
-  ): Promise<admin.AdminListPendingContradictionsResponse> {
+    options: CallOptions = {},
+  ): Promise<Answered<admin.AdminListPendingContradictionsResponse>> {
     const frame = await this.#conn.requestOne(
       Opcode.AdminListPendingContradictionsReq,
-      admin.encodeAdminListPendingContradictions(request),
+      encodeRequest(
+        Opcode.AdminListPendingContradictionsReq,
+        admin.encodeAdminListPendingContradictions(request),
+        options,
+      ),
     );
     if (frame.opcode !== Opcode.AdminListPendingContradictionsResp) {
       throw new ProtocolError(
         `expected AdminListPendingContradictionsResp, got 0x${frame.opcode.toString(16)}`,
       );
     }
-    return admin.decodeAdminListPendingContradictionsResponse(frame.payload);
+    return decodeAnswered(frame.payload, admin.decodeAdminListPendingContradictionsResponse);
   }
 
   /** Send BYE and close the operator connection. */

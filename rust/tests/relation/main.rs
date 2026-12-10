@@ -12,23 +12,29 @@ use brain_db_sdk::wire::types::{
     EntityCreateRequest, EvidenceRefWire, RelationCreateRequest, RelationGetRequest,
     RelationSupersedeRequest, RelationTombstoneRequest, RelationTraverseRequest, WireUuid,
 };
-use brain_db_sdk::{memory_id_bytes, new_id, BrainClient, EncodeBuilder};
+use brain_db_sdk::{memory_id_bytes, BrainClient, EncodeBuilder};
 
 const RELATION_TYPE: &str = "org:collaborated_with";
 
 async fn entity(client: &BrainClient, stem: &str) -> WireUuid {
     client
-        .create_entity(&EntityCreateRequest {
-            act_as: None,
-            entity_type_id: 1,
-            canonical_name: common::unique_name(stem),
-            aliases: vec![],
-            attributes_blob: vec![],
-            session_id: 0,
-            request_id: new_id(),
-        })
+        .create_entity(
+            &EntityCreateRequest {
+                act_as: None,
+                entity_type_id: 1,
+                canonical_name: common::unique_name(stem),
+                aliases: vec![],
+                attributes_blob: vec![],
+                session_id: 0,
+            },
+            &brain_db_sdk::CallOptions {
+                idempotency_key: Some(*uuid::Uuid::now_v7().as_bytes()),
+                ..Default::default()
+            },
+        )
         .await
         .expect("create entity")
+        .value
         .entity_id
 }
 
@@ -45,7 +51,6 @@ fn relation(from: WireUuid, to: WireUuid, evidence: Vec<[u8; 16]>) -> RelationCr
         confidence: 0.8,
         valid_from_unix_nanos: 0,
         valid_to_unix_nanos: u64::MAX,
-        request_id: new_id(),
     }
 }
 
@@ -60,50 +65,69 @@ async fn create_get_then_supersede_and_tombstone_are_refused() {
     let evidence = common::evidence_memories(&client, 2).await;
 
     let rel = client
-        .create_relation(&relation(a, b, evidence.clone()))
+        .create_relation(
+            &relation(a, b, evidence.clone()),
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("create relation");
 
     let got = client
-        .get_relation(&RelationGetRequest {
-            relation_id: rel.relation_id,
-            follow_supersession: false,
-            act_as: None,
-        })
+        .get_relation(
+            &RelationGetRequest {
+                relation_id: rel.value.relation_id,
+                follow_supersession: false,
+                act_as: None,
+            },
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("get relation");
-    assert_eq!(got.relation.relation_type, RELATION_TYPE);
+    assert_eq!(got.value.relation.relation_type, RELATION_TYPE);
 
     let err = client
-        .supersede_relation(&RelationSupersedeRequest {
-            old_relation_id: rel.relation_id,
-            new_relation: relation(a, b, evidence),
-            request_id: new_id(),
-            act_as: None,
-        })
+        .supersede_relation(
+            &RelationSupersedeRequest {
+                old_relation_id: rel.value.relation_id,
+                new_relation: relation(a, b, evidence),
+                act_as: None,
+            },
+            &brain_db_sdk::CallOptions {
+                idempotency_key: Some(*uuid::Uuid::now_v7().as_bytes()),
+                ..Default::default()
+            },
+        )
         .await
         .expect_err("RELATION_SUPERSEDE is refused");
     assert!(err.is_unsupported_on_exact_space(), "got {err:?}");
 
     let err = client
-        .tombstone_relation(&RelationTombstoneRequest {
-            relation_id: rel.relation_id,
-            reason: 2,
-            reason_message: "test cleanup".to_string(),
-            request_id: new_id(),
-            act_as: None,
-        })
+        .tombstone_relation(
+            &RelationTombstoneRequest {
+                relation_id: rel.value.relation_id,
+                reason: 2,
+                reason_message: "test cleanup".to_string(),
+                act_as: None,
+            },
+            &brain_db_sdk::CallOptions {
+                idempotency_key: Some(*uuid::Uuid::now_v7().as_bytes()),
+                ..Default::default()
+            },
+        )
         .await
         .expect_err("RELATION_TOMBSTONE is refused");
     assert!(err.is_unsupported_on_exact_space(), "got {err:?}");
 
     // The refusals changed nothing: the relation is still readable.
     client
-        .get_relation(&RelationGetRequest {
-            relation_id: rel.relation_id,
-            follow_supersession: true,
-            act_as: None,
-        })
+        .get_relation(
+            &RelationGetRequest {
+                relation_id: rel.value.relation_id,
+                follow_supersession: true,
+                act_as: None,
+            },
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("get after refusals");
     client.close().await.expect("close");
@@ -120,26 +144,32 @@ async fn create_needs_one_to_eight_evidence_memories_and_no_properties() {
     let evidence = common::evidence_memories(&client, 8).await;
 
     client
-        .create_relation(&relation(a, b, evidence.clone()))
+        .create_relation(
+            &relation(a, b, evidence.clone()),
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("eight evidence memories are accepted");
 
     client
-        .create_relation(&relation(a, b, vec![]))
+        .create_relation(
+            &relation(a, b, vec![]),
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect_err("a relation without evidence is refused");
 
     let mut nine = evidence.clone();
-    nine.push(new_id());
+    nine.push(*uuid::Uuid::now_v7().as_bytes());
     client
-        .create_relation(&relation(a, b, nine))
+        .create_relation(&relation(a, b, nine), &brain_db_sdk::CallOptions::default())
         .await
         .expect_err("a relation with nine evidence ids is refused");
 
     let mut with_properties = relation(a, b, vec![evidence[0]]);
     with_properties.properties_blob = b"since=1833".to_vec();
     let err = client
-        .create_relation(&with_properties)
+        .create_relation(&with_properties, &brain_db_sdk::CallOptions::default())
         .await
         .expect_err("RELATION_CREATE with properties is refused");
     assert!(err.is_unsupported_on_exact_space(), "got {err:?}");
@@ -155,34 +185,45 @@ async fn traverse_from_entity() {
     let a = entity(&client, "ada").await;
     let b = entity(&client, "babbage").await;
     let encoded = client
-        .encode(&EncodeBuilder::new(common::unique_name("ada worked with babbage")).build())
+        .encode(
+            &EncodeBuilder::new(common::unique_name("ada worked with babbage")).build(),
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("encode evidence");
     let rel = client
-        .create_relation(&relation(a, b, vec![memory_id_bytes(encoded.memory_id)]))
+        .create_relation(
+            &relation(a, b, vec![memory_id_bytes(encoded.value.memory_id)]),
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("create relation");
 
     // Walk outgoing edges from `a`; the one edge a→b is the whole graph.
     let paths = client
-        .traverse_relations(&RelationTraverseRequest {
-            start_entity: a,
-            relation_types: vec![RELATION_TYPE.to_string()],
-            direction: 0,
-            max_depth: 3,
-            max_nodes: 100,
-            time_at_unix_nanos: 0,
-            include_superseded: false,
-            request_id: new_id(),
-            act_as: None,
-        })
+        .traverse_relations(
+            &RelationTraverseRequest {
+                start_entity: a,
+                relation_types: vec![RELATION_TYPE.to_string()],
+                direction: 0,
+                max_depth: 3,
+                max_nodes: 100,
+                time_at_unix_nanos: 0,
+                include_superseded: false,
+                act_as: None,
+            },
+            &brain_db_sdk::CallOptions {
+                idempotency_key: Some(*uuid::Uuid::now_v7().as_bytes()),
+                ..Default::default()
+            },
+        )
         .await
         .expect("traverse");
     assert!(
-        paths.iter().any(|p| p
+        paths.value.iter().any(|p| p
             .steps
             .iter()
-            .any(|s| s.relation_id == rel.relation_id && s.from == a && s.to == b)),
+            .any(|s| s.relation_id == rel.value.relation_id && s.from == a && s.to == b)),
         "traversal reaches the neighbor across the created edge, got {paths:?}"
     );
     client.close().await.expect("close");

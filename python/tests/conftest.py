@@ -24,13 +24,14 @@ import http.client
 import json
 import os
 import time
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Optional
 
 import pytest
 
-from brain_db_sdk import Auth, BrainClient, RecallAnswer, new_id
+from brain_db_sdk import Auth, BrainClient, RecallAnswer
 from brain_db_sdk.aio import AsyncBrainClient
 from brain_db_sdk.wire.types import RecallRequest, SpaceCreateRequest
 
@@ -113,7 +114,7 @@ class It:
         client = BrainClient.connect(self.data_host, self.data_port, Auth.token(token.encode()))
         if create:
             try:
-                client.create_space(SpaceCreateRequest(request_id=new_id()))
+                client.create_space(SpaceCreateRequest())
             except BaseException:
                 client.close()
                 raise
@@ -122,7 +123,7 @@ class It:
     def connect_fresh(self, *, create: bool = True) -> tuple[BrainClient, bytes]:
         """Mint + connect as a brand-new random agent; returns ``(client, space_id)``.
         The agent's space is created once unless ``create`` is False."""
-        agent = new_id()
+        agent = uuid.uuid4().bytes
         return self.connect_as(agent, create=create), agent
 
     async def connect_as_async(
@@ -141,7 +142,7 @@ class It:
         )
         if create:
             try:
-                await client.create_space(SpaceCreateRequest(request_id=new_id()))
+                await client.create_space(SpaceCreateRequest())
             except BaseException:
                 await client.aclose()
                 raise
@@ -150,7 +151,7 @@ class It:
     async def connect_fresh_async(self, *, create: bool = True) -> tuple[AsyncBrainClient, bytes]:
         """Mint + connect as a brand-new random agent, asynchronously. The
         agent's space is created once unless ``create`` is False."""
-        agent = new_id()
+        agent = uuid.uuid4().bytes
         return await self.connect_as_async(agent, create=create), agent
 
 
@@ -175,7 +176,7 @@ def _poll_recall(
     """
     deadline = time.monotonic() + timeout_s
     while True:
-        answer = client.recall(req)
+        answer = client.recall(req).value
         if pred(answer) or time.monotonic() >= deadline:
             return answer
         time.sleep(0.15)

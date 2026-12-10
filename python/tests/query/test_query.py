@@ -16,7 +16,7 @@ Integration only; gated on ``BRAIN_SDK_IT_DATA`` via the ``it`` fixture.
 
 from __future__ import annotations
 
-from brain_db_sdk import EncodeBuilder, new_id
+from brain_db_sdk import EncodeBuilder
 from brain_db_sdk.wire.types import (
     QueryExplainRequest,
     QueryRequest,
@@ -41,7 +41,6 @@ def _query(text: str, *, retrievers: RetrieverSelection) -> QueryRequest:
         limit=10,
         retrievers=retrievers,
         fusion_config=None,
-        request_id=new_id(),
     )
 
 
@@ -55,7 +54,7 @@ def test_explain_returns_a_plan_with_explicit_retrievers(it):
                     retrievers=RetrieverSelection.explicit([Retriever.SEMANTIC, Retriever.GRAPH]),
                 )
             )
-        )
+        ).value
         assert resp.plan_text, "explain returns a non-empty plan"
         assert resp.estimated_cost_ms >= 0.0
     finally:
@@ -74,7 +73,7 @@ def test_trace_returns_an_execution_trace_with_explicit_retrievers(it):
                     retrievers=RetrieverSelection.explicit([Retriever.LEXICAL]),
                 )
             )
-        )
+        ).value
         assert resp.trace_text, "trace returns a non-empty execution trace"
         assert resp.total_latency_ms >= 0.0
     finally:
@@ -94,7 +93,7 @@ def test_every_retriever_name_is_accepted_by_the_server(it):
                 QueryExplainRequest(
                     _query("anything", retrievers=RetrieverSelection.explicit([name]))
                 )
-            )
+            ).value
             assert resp.plan_text, f"server rejected retriever {name!r}"
     finally:
         client.close()

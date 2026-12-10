@@ -181,9 +181,8 @@ async fn serve(mut sock: TcpStream) {
     // EMBED_CREDENTIAL_DELETE: nothing was installed at this scope.
     let f = read_frame(&mut sock, &mut buf).await.expect("embed delete");
     assert_eq!(f.opcode, Opcode::EmbedCredentialDeleteReq as u16);
-    let req: EmbedCredentialDeleteRequest =
+    let _req: EmbedCredentialDeleteRequest =
         from_cbor_bytes(&f.payload).expect("decode embed delete");
-    assert_eq!(req.request_id, REQUEST_ID);
     write_one(
         &mut sock,
         Opcode::EmbedCredentialDeleteResp,
@@ -215,66 +214,92 @@ async fn currency_and_embedding_verbs_over_connection() {
     );
 
     let resolved = client
-        .resolve_statement_conflict(&StatementResolveConflictRequest {
-            survivor_statement_id: SURVIVOR_ID,
-            reason_message: "the lease was renewed".to_string(),
-            request_id: REQUEST_ID,
-            act_as: None,
-        })
+        .resolve_statement_conflict(
+            &StatementResolveConflictRequest {
+                survivor_statement_id: SURVIVOR_ID,
+                reason_message: "the lease was renewed".to_string(),
+                act_as: None,
+            },
+            &brain_db_sdk::CallOptions {
+                idempotency_key: Some(REQUEST_ID),
+                ..Default::default()
+            },
+        )
         .await
         .expect("resolve_statement_conflict");
     assert_eq!(
-        resolved.superseded_count, 2,
+        resolved.value.superseded_count, 2,
         "the survivor displaced the other two claims in the cell"
     );
 
     let voided = client
-        .void_statement(&StatementVoidRequest {
-            statement_id: VOIDED_ID,
-            reason_message: "the contract was never signed".to_string(),
-            request_id: REQUEST_ID,
-            act_as: None,
-        })
+        .void_statement(
+            &StatementVoidRequest {
+                statement_id: VOIDED_ID,
+                reason_message: "the contract was never signed".to_string(),
+                act_as: None,
+            },
+            &brain_db_sdk::CallOptions {
+                idempotency_key: Some(REQUEST_ID),
+                ..Default::default()
+            },
+        )
         .await
         .expect("void_statement");
     assert_eq!(
-        voided.reverted_valid_to_count, 1,
+        voided.value.reverted_valid_to_count, 1,
         "the claim the voided one beat got its interval back"
     );
 
     let retiered = client
-        .retier_statement(&StatementRetierRequest {
-            statement_id: RETIERED_ID,
-            new_tier: 1,
-            reason_message: "downgraded: the source was a draft".to_string(),
-            request_id: REQUEST_ID,
-            act_as: None,
-        })
+        .retier_statement(
+            &StatementRetierRequest {
+                statement_id: RETIERED_ID,
+                new_tier: 1,
+                reason_message: "downgraded: the source was a draft".to_string(),
+                act_as: None,
+            },
+            &brain_db_sdk::CallOptions {
+                idempotency_key: Some(REQUEST_ID),
+                ..Default::default()
+            },
+        )
         .await
         .expect("retier_statement");
     assert_eq!(
-        retiered.previous_tier, 2,
+        retiered.value.previous_tier, 2,
         "the reply names the tier the row carried before the change"
     );
 
     let put = client
-        .put_embed_credential(&EmbedCredentialPutRequest {
-            provider: "house-openai".to_string(),
-            api_key: "sk-tenant-key-0000".to_string(),
-            request_id: REQUEST_ID,
-            act_as: None,
-        })
+        .put_embed_credential(
+            &EmbedCredentialPutRequest {
+                provider: "house-openai".to_string(),
+                api_key: "sk-tenant-key-0000".to_string(),
+                act_as: None,
+            },
+            &brain_db_sdk::CallOptions {
+                idempotency_key: Some(REQUEST_ID),
+                ..Default::default()
+            },
+        )
         .await
         .expect("put_embed_credential");
-    assert!(!put.replaced, "a first registration is not a rotation");
-    assert_eq!(put.probe, VerifyOutcome::Ok);
-    assert_eq!(put.vector_space, "oai-3-small-1536");
+    assert!(
+        !put.value.replaced,
+        "a first registration is not a rotation"
+    );
+    assert_eq!(put.value.probe, VerifyOutcome::Ok);
+    assert_eq!(put.value.vector_space, "oai-3-small-1536");
 
     let got = client
-        .get_embed_credential(&EmbedCredentialGetRequest { act_as: None })
+        .get_embed_credential(
+            &EmbedCredentialGetRequest { act_as: None },
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("get_embed_credential");
-    let view = got.credential.expect("a credential resolves");
+    let view = got.value.credential.expect("a credential resolves");
     assert!(
         view.inherited,
         "this one came from the namespace base, not the caller's own space"
@@ -282,14 +307,17 @@ async fn currency_and_embedding_verbs_over_connection() {
     assert_eq!(view.fingerprint, "…0000");
 
     let deleted = client
-        .delete_embed_credential(&EmbedCredentialDeleteRequest {
-            request_id: REQUEST_ID,
-            act_as: None,
-        })
+        .delete_embed_credential(
+            &EmbedCredentialDeleteRequest { act_as: None },
+            &brain_db_sdk::CallOptions {
+                idempotency_key: Some(REQUEST_ID),
+                ..Default::default()
+            },
+        )
         .await
         .expect("delete_embed_credential");
     assert!(
-        !deleted.existed,
+        !deleted.value.existed,
         "revoking nothing reports it rather than reporting success"
     );
 
@@ -305,7 +333,6 @@ fn an_embed_put_requests_debug_redacts_the_key() {
     let req = EmbedCredentialPutRequest {
         provider: "house-openai".to_string(),
         api_key: "sk-must-not-appear".to_string(),
-        request_id: REQUEST_ID,
         act_as: None,
     };
     let rendered = format!("{req:?}");

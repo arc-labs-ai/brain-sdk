@@ -1,3 +1,5 @@
+import { currentContext } from "./otel.js";
+import type { CallOptions } from "./wire/envelope.js";
 /**
  * Retry policy and a helper that applies it to any async client operation.
  *
@@ -9,9 +11,7 @@
  * then gets full jitter (a random point in `[floor, delay]`, with the server
  * hint as the floor) so clients that failed together don't retry in lockstep.
  *
- * Because every request builder mints a stable `requestId`, re-sending the
- *same* request is idempotent on the server (24h idempotency window), so a
- * retried verb does not double-apply. A server `ResourceExhausted` /
+ * Each attempt receives the same metadata for one logical call. A server `ResourceExhausted` /
  * `Unavailable` verdict arrives as a normal ERROR frame, leaving the connection
  * usable — so those retry in place. A transport drop is reported retryable too,
  * but this SDK does not transparently reconnect a dropped socket: a retry over
@@ -88,18 +88,21 @@ function sleep(ms: number): Promise<void> {
 
 /**
  * Run `op`, retrying per `policy` while the error is retryable and attempts
- * remain. `op` is re-invoked from scratch each try, so pass a thunk that
- * rebuilds the call (e.g. `() => client.forget(req)`); reusing the same `req`
- * keeps a stable `requestId`, making the retry idempotent server-side.
+ * remain. Forward the supplied options to the same verb on each attempt.
  */
 export async function withRetry<T>(
-  op: () => Promise<T>,
+  op: (options: CallOptions) => Promise<T>,
   policy: RetryPolicy = DEFAULT_RETRY_POLICY,
 ): Promise<T> {
+  const traceContext = currentContext();
+  const options: CallOptions = {
+    idempotencyKey: crypto.getRandomValues(new Uint8Array(16)),
+    ...(traceContext === undefined ? {} : { traceContext }),
+  };
   let attempt = 1;
   for (;;) {
     try {
-      return await op();
+      return await op(options);
     } catch (err) {
       if (attempt < policy.maxAttempts && isRetryable(err)) {
         const serverFloor = serverRetryAfterMs(err);

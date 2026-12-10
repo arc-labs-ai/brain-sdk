@@ -63,7 +63,6 @@ fn wire_put_request_debug_redacts_the_provider_key() {
         base_url: "https://api.openai.com/v1".into(),
         model: "gpt-4o".into(),
         api_key: key.into(),
-        request_id: [0; 16],
         act_as: None,
     };
 

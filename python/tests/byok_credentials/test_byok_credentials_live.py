@@ -9,9 +9,9 @@ shared integration namespace cannot be undone.
 
 from __future__ import annotations
 
+import uuid
 from uuid import uuid4
 
-from brain_db_sdk import new_id
 from brain_db_sdk.wire.types import (
     LlmCredentialDeleteRequest,
     LlmCredentialGetRequest,
@@ -40,15 +40,15 @@ def _namespace() -> str:
 def test_sync_llm_credential_round_trip(byok_it) -> None:
     # PUT carries plaintext, so this integration target must remain loopback:
     # the server permits that path only over TLS, mTLS, or loopback.
-    client = byok_it.connect_as(new_id(), namespace=_namespace())
+    client = byok_it.connect_as(uuid.uuid4().bytes, namespace=_namespace())
     try:
-        absent = client.get_llm_credential(LlmCredentialGetRequest())
+        absent = client.get_llm_credential(LlmCredentialGetRequest()).value
         _assert_response_does_not_contain_key(absent)
         assert absent.credential is None
 
         put = client.put_llm_credential(
-            LlmCredentialPutRequest(KIND, PROVIDER, BASE_URL, MODEL, FAKE_KEY, new_id())
-        )
+            LlmCredentialPutRequest(KIND, PROVIDER, BASE_URL, MODEL, FAKE_KEY, uuid.uuid4().bytes)
+        ).value
         _assert_response_does_not_contain_key(put)
         assert put.kind == KIND
         assert put.provider == PROVIDER
@@ -58,7 +58,7 @@ def test_sync_llm_credential_round_trip(byok_it) -> None:
         assert put.fingerprint != FAKE_KEY
         assert len(put.fingerprint) < len(FAKE_KEY)
 
-        installed = client.get_llm_credential(LlmCredentialGetRequest())
+        installed = client.get_llm_credential(LlmCredentialGetRequest()).value
         _assert_response_does_not_contain_key(installed)
         assert installed.credential is not None
         assert installed.credential.kind == KIND
@@ -70,20 +70,24 @@ def test_sync_llm_credential_round_trip(byok_it) -> None:
         assert installed.credential.fingerprint != FAKE_KEY
         assert len(installed.credential.fingerprint) < len(FAKE_KEY)
 
-        verified = client.verify_llm_credential(LlmCredentialVerifyRequest(new_id()))
+        verified = client.verify_llm_credential(
+            LlmCredentialVerifyRequest(uuid.uuid4().bytes)
+        ).value
         _assert_response_does_not_contain_key(verified)
         assert verified.outcome
         assert verified.outcome != VerifyOutcome.OK
 
-        deleted = client.delete_llm_credential(LlmCredentialDeleteRequest(new_id()))
+        deleted = client.delete_llm_credential(LlmCredentialDeleteRequest(uuid.uuid4().bytes)).value
         _assert_response_does_not_contain_key(deleted)
         assert deleted.existed is True
 
-        deleted_again = client.delete_llm_credential(LlmCredentialDeleteRequest(new_id()))
+        deleted_again = client.delete_llm_credential(
+            LlmCredentialDeleteRequest(uuid.uuid4().bytes)
+        ).value
         _assert_response_does_not_contain_key(deleted_again)
         assert deleted_again.existed is False
 
-        absent_again = client.get_llm_credential(LlmCredentialGetRequest())
+        absent_again = client.get_llm_credential(LlmCredentialGetRequest()).value
         _assert_response_does_not_contain_key(absent_again)
         assert absent_again.credential is None
     finally:
@@ -93,15 +97,19 @@ def test_sync_llm_credential_round_trip(byok_it) -> None:
 async def test_async_llm_credential_round_trip(byok_it) -> None:
     # PUT carries plaintext, so this integration target must remain loopback:
     # the server permits that path only over TLS, mTLS, or loopback.
-    client = await byok_it.connect_as_async(new_id(), namespace=_namespace())
+    client = await byok_it.connect_as_async(uuid.uuid4().bytes, namespace=_namespace())
     async with client:
-        absent = await client.get_llm_credential(LlmCredentialGetRequest())
+        absent = (await client.get_llm_credential(LlmCredentialGetRequest())).value
         _assert_response_does_not_contain_key(absent)
         assert absent.credential is None
 
-        put = await client.put_llm_credential(
-            LlmCredentialPutRequest(KIND, PROVIDER, BASE_URL, MODEL, FAKE_KEY, new_id())
-        )
+        put = (
+            await client.put_llm_credential(
+                LlmCredentialPutRequest(
+                    KIND, PROVIDER, BASE_URL, MODEL, FAKE_KEY, uuid.uuid4().bytes
+                )
+            )
+        ).value
         _assert_response_does_not_contain_key(put)
         assert put.kind == KIND
         assert put.provider == PROVIDER
@@ -111,7 +119,7 @@ async def test_async_llm_credential_round_trip(byok_it) -> None:
         assert put.fingerprint != FAKE_KEY
         assert len(put.fingerprint) < len(FAKE_KEY)
 
-        installed = await client.get_llm_credential(LlmCredentialGetRequest())
+        installed = (await client.get_llm_credential(LlmCredentialGetRequest())).value
         _assert_response_does_not_contain_key(installed)
         assert installed.credential is not None
         assert installed.credential.kind == KIND
@@ -123,19 +131,25 @@ async def test_async_llm_credential_round_trip(byok_it) -> None:
         assert installed.credential.fingerprint != FAKE_KEY
         assert len(installed.credential.fingerprint) < len(FAKE_KEY)
 
-        verified = await client.verify_llm_credential(LlmCredentialVerifyRequest(new_id()))
+        verified = (
+            await client.verify_llm_credential(LlmCredentialVerifyRequest(uuid.uuid4().bytes))
+        ).value
         _assert_response_does_not_contain_key(verified)
         assert verified.outcome
         assert verified.outcome != VerifyOutcome.OK
 
-        deleted = await client.delete_llm_credential(LlmCredentialDeleteRequest(new_id()))
+        deleted = (
+            await client.delete_llm_credential(LlmCredentialDeleteRequest(uuid.uuid4().bytes))
+        ).value
         _assert_response_does_not_contain_key(deleted)
         assert deleted.existed is True
 
-        deleted_again = await client.delete_llm_credential(LlmCredentialDeleteRequest(new_id()))
+        deleted_again = (
+            await client.delete_llm_credential(LlmCredentialDeleteRequest(uuid.uuid4().bytes))
+        ).value
         _assert_response_does_not_contain_key(deleted_again)
         assert deleted_again.existed is False
 
-        absent_again = await client.get_llm_credential(LlmCredentialGetRequest())
+        absent_again = (await client.get_llm_credential(LlmCredentialGetRequest())).value
         _assert_response_does_not_contain_key(absent_again)
         assert absent_again.credential is None

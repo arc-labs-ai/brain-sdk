@@ -12,6 +12,7 @@ policy can branch on it.
 
 from __future__ import annotations
 
+from .wire.envelope import Receipt, ResponseEnvelope
 from .wire.types import ErrorCode, ErrorResponse
 
 # Error categories that a retry could plausibly clear (mirrors the wire
@@ -99,13 +100,21 @@ class ServerError(BrainError):
         self.message = response.message
         self.retry_after_ms = response.retry_after_ms
         self.response = response
+        self.server_request_id: int | None = None
+        self.receipt: Receipt | None = None
 
     @staticmethod
-    def from_response(response: ErrorResponse) -> ServerError:
+    def from_response(
+        response: ErrorResponse, envelope: ResponseEnvelope | None = None
+    ) -> ServerError:
         """Build the most specific :class:`ServerError` subclass for the wire
         ``code``, falling back to the base class for unmapped codes."""
         subclass = _CODE_TO_ERROR.get(response.code, ServerError)
-        return subclass(response)
+        error = subclass(response)
+        if envelope is not None:
+            error.server_request_id = envelope.server_request_id
+            error.receipt = envelope.receipt
+        return error
 
 
 class AdminPermissionRequired(ServerError):

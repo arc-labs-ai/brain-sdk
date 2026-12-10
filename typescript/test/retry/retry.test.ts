@@ -2,7 +2,7 @@
  * Retry helper tests: backoff schedule (unit) and an integration round-trip
  * where a server returns a retryable `ResourceExhausted` ERROR once, then
  * succeeds — recovered transparently by `withRetry` wrapping a verb call, with
- * the *same* `requestId` resent both times (idempotent retry).
+ * the *same* `idempotency key` resent both times (idempotent retry).
  */
 
 import { describe, expect, it } from "vitest";
@@ -13,7 +13,7 @@ import { SERVER_AGENT_ID, TEST_AUTH } from "../common/_auth.js";
 import { ServerError } from "../../src/errors.js";
 import { ForgetBuilder } from "../../src/verbs.js";
 import { backoffMs, NO_RETRY, withRetry, type RetryPolicy } from "../../src/retry.js";
-import { FrameChannel } from "../../src/transport.js";
+import { MockFrames as FrameChannel } from "../common/mock-frames.js";
 import { FLAG_EOS, type Frame } from "../../src/wire/frame.js";
 import { Opcode } from "../../src/wire/opcode.js";
 import {
@@ -114,7 +114,7 @@ describe("retry policy", () => {
 });
 
 describe("withRetry integration", () => {
-  it("recovers a ResourceExhausted forget and resends the same requestId", async () => {
+  it("recovers a ResourceExhausted forget and resends the same idempotency key", async () => {
     let firstRequestId: Uint8Array | undefined;
     const { server, port } = await startServer(async (sock) => {
       const chan = new FrameChannel(sock);
@@ -122,7 +122,7 @@ describe("withRetry integration", () => {
 
       const first = await chan.read();
       expect(first.opcode).toBe(Opcode.ForgetReq);
-      firstRequestId = decodeForget(first.payload).requestId;
+      firstRequestId = first.options?.idempotencyKey;
       const err: ErrorResponse = {
         code: 0x0073,
         category: ErrorCategoryWire.ResourceExhausted,
@@ -140,8 +140,8 @@ describe("withRetry integration", () => {
       const second = await chan.read();
       expect(second.opcode).toBe(Opcode.ForgetReq);
       const secondReq = decodeForget(second.payload);
-      // Same request_id proves the retry is idempotent.
-      expect([...secondReq.requestId]).toEqual([...firstRequestId]);
+      expect(firstRequestId).toHaveLength(16);
+      expect(second.options?.idempotencyKey).toEqual(firstRequestId);
       const resp: ForgetResponse = {
         memoryId: secondReq.memoryId,
         wasAlreadyForgotten: false,
@@ -163,7 +163,7 @@ describe("withRetry integration", () => {
       const client = await BrainClient.connect("127.0.0.1", port, { auth: TEST_AUTH });
       const req = new ForgetBuilder(0xbeefn).build();
       const policy: RetryPolicy = { maxAttempts: 3, baseDelayMs: 0, maxDelayMs: 0 };
-      const resp = await withRetry(() => client.forget(req), policy);
+      const resp = (await withRetry((options) => client.forget(req, options), policy)).value;
       expect(resp.memoryId).toBe(0xbeefn);
       expect(resp.edgesRemoved).toBe(1);
       await client.close();
@@ -206,7 +206,7 @@ describe("withRetry integration", () => {
       const policy: RetryPolicy = { maxAttempts: 2, baseDelayMs: 0, maxDelayMs: 0 };
       let caught: unknown;
       try {
-        await withRetry(() => client.forget(req), policy);
+        (await withRetry((options) => client.forget(req, options), policy)).value;
       } catch (e) {
         caught = e;
       }

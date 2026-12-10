@@ -12,11 +12,11 @@ Gated on ``BRAIN_SDK_IT_DATA`` via the ``it`` fixture; skips offline.
 
 from __future__ import annotations
 
+import uuid
 from uuid import uuid4
 
 import pytest
 
-from brain_db_sdk import new_id
 from brain_db_sdk.errors import ServerError, is_unsupported_on_exact_space
 from brain_db_sdk.wire.types import (
     EntityCreateRequest,
@@ -46,9 +46,8 @@ def _create(client, name: str) -> bytes:
             aliases=[],
             attributes_blob=[],
             session_id=0,
-            request_id=new_id(),
         )
-    ).entity_id
+    ).value.entity_id
 
 
 def _refused(call) -> None:
@@ -63,7 +62,7 @@ def test_create_get_list_and_resolve(it):
         name = _name("Ada")
         entity_id = _create(client, name)
 
-        got = client.get_entity(EntityGetRequest(entity_id=entity_id))
+        got = client.get_entity(EntityGetRequest(entity_id=entity_id)).value
         assert got.entity.entity_id == entity_id
         assert got.entity.canonical_name == name
 
@@ -77,7 +76,7 @@ def test_create_get_list_and_resolve(it):
                 limit=100,
                 cursor=[],
             )
-        )
+        ).value
         assert entity_id in [item.entity.entity_id for item in listed]
 
         resolved = client.resolve_entity(
@@ -86,9 +85,8 @@ def test_create_get_list_and_resolve(it):
                 resolution_context="",
                 entity_type_hint=PERSON,
                 allow_create=False,
-                request_id=new_id(),
             )
-        )
+        ).value
         assert resolved.outcome == ResolutionOutcome.RESOLVED
         assert resolved.resolved_entity == entity_id
     finally:
@@ -117,7 +115,6 @@ def test_update_rename_and_tombstone_are_refused(it):
                     canonical_name=_name("Ada Lovelace"),
                     aliases=[],
                     attributes_blob=list(b"role=mathematician"),
-                    request_id=new_id(),
                 )
             )
         )
@@ -127,15 +124,12 @@ def test_update_rename_and_tombstone_are_refused(it):
                     entity_id=entity_id,
                     new_canonical_name=_name("Countess Lovelace"),
                     move_to_alias=True,
-                    request_id=new_id(),
                 )
             )
         )
         _refused(
             lambda: client.tombstone_entity(
-                EntityTombstoneRequest(
-                    entity_id=entity_id, reason="test cleanup", request_id=new_id()
-                )
+                EntityTombstoneRequest(entity_id=entity_id, reason="test cleanup")
             )
         )
     finally:
@@ -155,14 +149,9 @@ def test_merge_and_unmerge_are_refused(it):
                     merged=merged,
                     confidence=0.95,
                     reason="same city",
-                    request_id=new_id(),
                 )
             )
         )
-        _refused(
-            lambda: client.unmerge_entity(
-                EntityUnmergeRequest(merged_entity=merged, request_id=new_id())
-            )
-        )
+        _refused(lambda: client.unmerge_entity(EntityUnmergeRequest(merged_entity=merged)))
     finally:
         client.close()

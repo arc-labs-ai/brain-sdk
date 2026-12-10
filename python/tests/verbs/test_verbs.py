@@ -12,7 +12,7 @@ import socket
 import threading
 
 from brain_db_sdk import Auth, BrainClient, ForgetBuilder, RecallBuilder
-from brain_db_sdk.transport import read_frame, write_frame
+from mock_frames import read_frame, write_frame
 from brain_db_sdk.wire.frame import FLAG_EOS, Frame
 from brain_db_sdk.wire.opcode import Opcode
 from brain_db_sdk.wire.types import (
@@ -173,13 +173,13 @@ def test_recall_streams_and_flattens_then_forget() -> None:
     try:
         client = BrainClient.connect(host, port, Auth.token(b"opaque-token"))
 
-        answer = client.recall(RecallBuilder("dark mode").limit(5).build())
+        answer = client.recall(RecallBuilder("dark mode").limit(5).build()).value
         assert answer.shape == AnswerShapeWire.PASSAGES
         assert len(answer.memories) == 2
         assert answer.memories[0].text == "first hit"
         assert answer.memories[1].text == "second hit"
 
-        resp = client.forget(ForgetBuilder(0xAA).build())
+        resp = client.forget(ForgetBuilder(0xAA).build()).value
         assert resp.memory_id == 0xAA
         assert resp.edges_removed == 3
 
@@ -196,7 +196,6 @@ def test_builder_defaults_are_sane() -> None:
     assert recall.subject_name == ""
     assert recall.include_text
     assert recall.include_edges
-    assert recall.request_id is not None
     # No shape declared and no cell: the answer is PASSAGES by the omission
     # rule, which the response reports as not-declared.
     assert recall.want is None

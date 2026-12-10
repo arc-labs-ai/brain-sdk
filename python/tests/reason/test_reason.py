@@ -29,7 +29,6 @@ def _request(observation: ObservationInput) -> ReasonRequest:
         session_filter=None,
         max_inferences=MAX_INFERENCES,
         budget_wall_time_ms=2_000,
-        request_id=None,
         txn_id=None,
         trace=False,
     )
@@ -38,7 +37,7 @@ def _request(observation: ObservationInput) -> ReasonRequest:
 def test_reason_from_a_text_observation_round_trips(it):
     client, _space = it.connect_fresh()
     try:
-        inferences = client.reason(_request(ObservationInput.by_text("the lights are off")))
+        inferences = client.reason(_request(ObservationInput.by_text("the lights are off"))).value
         assert len(inferences) <= MAX_INFERENCES, (
             f"server must honor the max_inferences cap: got {len(inferences)}"
         )
@@ -51,9 +50,9 @@ def test_reason_from_a_memory_observation_round_trips(it):
     try:
         memory_id = client.encode(
             EncodeBuilder("The server room lost power at 3am.").build()
-        ).memory_id
+        ).value.memory_id
 
-        inferences = client.reason(_request(ObservationInput.by_memory_id(memory_id)))
+        inferences = client.reason(_request(ObservationInput.by_memory_id(memory_id))).value
         assert len(inferences) <= MAX_INFERENCES, (
             f"server must honor the max_inferences cap: got {len(inferences)}"
         )

@@ -195,7 +195,6 @@ describe("LINK / UNLINK round-trip", () => {
       target: 2n,
       kind: EdgeKindWire.Caused,
       weight: 0.5,
-      requestId: ID16(0xaa),
       txnId: null,
       actAs: null,
     });
@@ -214,7 +213,6 @@ describe("LINK / UNLINK round-trip", () => {
       source: 3n,
       target: 4n,
       kind: EdgeKindWire.Contradicts,
-      requestId: ID16(0xbb),
       txnId: ID16(0xcc),
       actAs: null,
     });
@@ -235,7 +233,6 @@ describe("PLAN round-trip", () => {
       budget: { maxSteps: 8, maxWallTimeMs: 1000, maxBranchesExplored: 64 },
       strategyHint: PlanStrategy.AStar,
       sessionFilter: [1n, 2n],
-      requestId: ID16(0x01),
       txnId: null,
       trace: false,
       actAs: null,
@@ -246,7 +243,6 @@ describe("PLAN round-trip", () => {
       budget: { maxSteps: 4, maxWallTimeMs: 500, maxBranchesExplored: 16 },
       strategyHint: null,
       sessionFilter: null,
-      requestId: null,
       txnId: null,
       trace: true,
       actAs: null,
@@ -288,7 +284,6 @@ describe("REASON round-trip", () => {
       sessionFilter: [9n],
       maxInferences: 10,
       budgetWallTimeMs: 2000,
-      requestId: ID16(0x02),
       txnId: null,
       trace: false,
       actAs: null,
@@ -386,7 +381,6 @@ describe("ENTITY read-side round-trip", () => {
       resolutionContext: "she joined in 2020",
       entityTypeHint: 1,
       allowCreate: true,
-      requestId: ID16(0x30),
       actAs: null,
     });
     rt(encodeEntityResolveResponse, decodeEntityResolveResponse, {
@@ -680,13 +674,11 @@ describe("EMBED_CREDENTIAL round-trip", () => {
     rt(encodeEmbedCredentialPut, decodeEmbedCredentialPut, {
       provider: "openai-small",
       apiKey: "sk-not-a-real-key",
-      requestId: ID16(0x11),
       actAs: null,
     });
     rt(encodeEmbedCredentialPut, decodeEmbedCredentialPut, {
       provider: "openai-small",
       apiKey: "sk-not-a-real-key",
-      requestId: ID16(0x11),
       actAs: { namespace: "tenant-acme", space: "support-bot:user123" },
     });
     rt(encodeEmbedCredentialPutResponse, decodeEmbedCredentialPutResponse, {
@@ -719,7 +711,6 @@ describe("EMBED_CREDENTIAL round-trip", () => {
 
   it("delete request + response", () => {
     rt(encodeEmbedCredentialDelete, decodeEmbedCredentialDelete, {
-      requestId: ID16(0x22),
       actAs: null,
     });
     rt(encodeEmbedCredentialDeleteResponse, decodeEmbedCredentialDeleteResponse, {

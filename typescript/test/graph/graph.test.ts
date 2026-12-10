@@ -9,9 +9,8 @@ import { describe, expect, it } from "vitest";
 import * as net from "node:net";
 
 import { BrainClient } from "../../src/client.js";
-import { newId } from "../../src/client.js";
 import { SERVER_AGENT_ID, TEST_AUTH } from "../common/_auth.js";
-import { FrameChannel } from "../../src/transport.js";
+import { MockFrames as FrameChannel } from "../common/mock-frames.js";
 import { FLAG_EOS } from "../../src/wire/frame.js";
 import { Opcode } from "../../src/wire/opcode.js";
 import {
@@ -190,70 +189,75 @@ describe("typed-graph verbs", () => {
     try {
       const client = await BrainClient.connect("127.0.0.1", port, { auth: TEST_AUTH });
 
-      const entity = await client.createEntity({
-        entityTypeId: 1,
-        canonicalName: "Ada Lovelace",
-        aliases: ["Ada"],
-        attributesBlob: new Uint8Array(0),
-        sessionId: 0n,
-        requestId: newId(),
-        actAs: null,
-      });
+      const entity = (
+        await client.createEntity({
+          entityTypeId: 1,
+          canonicalName: "Ada Lovelace",
+          aliases: ["Ada"],
+          attributesBlob: new Uint8Array(0),
+          sessionId: 0n,
+          actAs: null,
+        })
+      ).value;
       expect([...entity.entityId]).toEqual([...ENTITY_ID]);
 
-      const statement = await client.createStatement({
-        kind: "Fact",
-        subject: entity.entityId,
-        predicate: "born_in",
-        object: { kind: "Value", value: { kind: "Integer", value: 1815n } },
-        confidence: 0.99,
-        evidence: { kind: "Inline", ids: [] },
-        extractorId: 0,
-        validFromUnixNanos: 0n,
-        validToUnixNanos: 0xffffffffffffffffn,
-        eventAtUnixNanos: 0n,
-        schemaVersion: 1,
-        sessionId: 0n,
-        requestId: newId(),
-        actAs: null,
-      });
+      const statement = (
+        await client.createStatement({
+          kind: "Fact",
+          subject: entity.entityId,
+          predicate: "born_in",
+          object: { kind: "Value", value: { kind: "Integer", value: 1815n } },
+          confidence: 0.99,
+          evidence: { kind: "Inline", ids: [] },
+          extractorId: 0,
+          validFromUnixNanos: 0n,
+          validToUnixNanos: 0xffffffffffffffffn,
+          eventAtUnixNanos: 0n,
+          schemaVersion: 1,
+          sessionId: 0n,
+          actAs: null,
+        })
+      ).value;
       expect([...statement.statementId]).toEqual([...STATEMENT_ID]);
       expect([...statement.chainRoot]).toEqual([...STATEMENT_ID]);
 
-      const relation = await client.createRelation({
-        relationType: "collaborated_with",
-        fromEntity: entity.entityId,
-        toEntity: ENTITY_ID,
-        propertiesBlob: new Uint8Array(0),
-        evidence: { kind: "Inline", ids: [] },
-        extractorId: 0,
-        confidence: 0.8,
-        validFromUnixNanos: 0n,
-        validToUnixNanos: 0xffffffffffffffffn,
-        sessionId: 0n,
-        requestId: newId(),
-        actAs: null,
-      });
+      const relation = (
+        await client.createRelation({
+          relationType: "collaborated_with",
+          fromEntity: entity.entityId,
+          toEntity: ENTITY_ID,
+          propertiesBlob: new Uint8Array(0),
+          evidence: { kind: "Inline", ids: [] },
+          extractorId: 0,
+          confidence: 0.8,
+          validFromUnixNanos: 0n,
+          validToUnixNanos: 0xffffffffffffffffn,
+          sessionId: 0n,
+          actAs: null,
+        })
+      ).value;
       expect([...relation.relationId]).toEqual([...RELATION_ID]);
 
-      const schema = await client.uploadSchema({
-        schemaDocument: "entity Person {}",
-        dryRun: true,
-        allowBreaking: false,
-        scope: SchemaScope.Namespace,
-        requestId: newId(),
-      });
+      const schema = (
+        await client.uploadSchema({
+          schemaDocument: "entity Person {}",
+          dryRun: true,
+          allowBreaking: false,
+          scope: SchemaScope.Namespace,
+        })
+      ).value;
       expect(schema.namespace).toBe("people");
       expect(schema.backwardCompatible).toBe(true);
 
-      const proc = await client.materializeProcedural({
-        spaceId: client.spaceId,
-        sessionFilter: null,
-        topK: 3,
-        minConfidence: 0.5,
-        categories: ["style"],
-        requestId: newId(),
-      });
+      const proc = (
+        await client.materializeProcedural({
+          spaceId: client.spaceId,
+          sessionFilter: null,
+          topK: 3,
+          minConfidence: 0.5,
+          categories: ["style"],
+        })
+      ).value;
       expect([...proc.statementIds[0]!]).toEqual([...STATEMENT_ID]);
       expect(proc.trimmedByBudget).toBe(false);
 

@@ -21,7 +21,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use brain_db_sdk::wire::types::{RecallRequest, SpaceCreateRequest, SpaceCreateResponse};
-use brain_db_sdk::{memory_id_bytes, new_id, Auth, BrainClient, EncodeBuilder, RecallAnswer};
+use brain_db_sdk::{memory_id_bytes, Auth, BrainClient, EncodeBuilder, RecallAnswer};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -162,14 +162,14 @@ impl It {
     /// Mint + connect as a brand-new random space, created; returns
     /// `(client, space_id)`.
     pub async fn connect_fresh(&self) -> (BrainClient, [u8; 16]) {
-        let space = new_id();
+        let space = *uuid::Uuid::now_v7().as_bytes();
         (self.connect_as(space).await, space)
     }
 
     /// Mint + connect as a brand-new random space that is never created;
     /// returns `(client, space_id)`.
     pub async fn connect_fresh_uncreated(&self) -> (BrainClient, [u8; 16]) {
-        let space = new_id();
+        let space = *uuid::Uuid::now_v7().as_bytes();
         (self.connect_uncreated(space).await, space)
     }
 }
@@ -177,13 +177,19 @@ impl It {
 /// Create the connection's effective space (SPACE_CREATE). Idempotent.
 pub async fn create_space(client: &BrainClient) -> SpaceCreateResponse {
     client
-        .create_space(&SpaceCreateRequest {
-            metadata: None,
-            request_id: new_id(),
-            act_as: None,
-        })
+        .create_space(
+            &SpaceCreateRequest {
+                metadata: None,
+                act_as: None,
+            },
+            &brain_db_sdk::CallOptions {
+                idempotency_key: Some(*uuid::Uuid::now_v7().as_bytes()),
+                ..Default::default()
+            },
+        )
         .await
         .expect("create_space")
+        .value
 }
 
 /// Encode `count` distinct memories and return their ids in the form
@@ -192,12 +198,18 @@ pub async fn create_space(client: &BrainClient) -> SpaceCreateResponse {
 pub async fn evidence_memories(client: &BrainClient, count: usize) -> Vec<[u8; 16]> {
     let mut ids = Vec::with_capacity(count);
     for i in 0..count {
-        let text = format!("Evidence memory {i} for {}.", hex16(&new_id()));
+        let text = format!(
+            "Evidence memory {i} for {}.",
+            hex16(uuid::Uuid::now_v7().as_bytes())
+        );
         let resp = client
-            .encode(&EncodeBuilder::new(text).build())
+            .encode(
+                &EncodeBuilder::new(text).build(),
+                &brain_db_sdk::CallOptions::default(),
+            )
             .await
             .expect("encode evidence memory");
-        ids.push(memory_id_bytes(resp.memory_id));
+        ids.push(memory_id_bytes(resp.value.memory_id));
     }
     ids
 }
@@ -205,7 +217,7 @@ pub async fn evidence_memories(client: &BrainClient, count: usize) -> Vec<[u8; 1
 /// An entity name unique to this run, so a same-name create in a shared
 /// space never resolves to another test's entity.
 pub fn unique_name(stem: &str) -> String {
-    format!("{stem}-{}", hex16(&new_id()))
+    format!("{stem}-{}", hex16(uuid::Uuid::now_v7().as_bytes()))
 }
 
 /// Poll RECALL until `pred` holds on the answer or [`VISIBILITY_TIMEOUT`]
@@ -225,9 +237,12 @@ where
 {
     let deadline = tokio::time::Instant::now() + VISIBILITY_TIMEOUT;
     loop {
-        let answer = client.recall(req).await.expect("recall");
-        if pred(&answer) || tokio::time::Instant::now() >= deadline {
-            return answer;
+        let answer = client
+            .recall(req, &brain_db_sdk::CallOptions::default())
+            .await
+            .expect("recall");
+        if pred(&answer.value) || tokio::time::Instant::now() >= deadline {
+            return answer.value;
         }
         tokio::time::sleep(Duration::from_millis(150)).await;
     }

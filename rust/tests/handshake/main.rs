@@ -9,7 +9,7 @@
 mod common;
 mod wire;
 
-use brain_db_sdk::{new_id, Auth, BrainClient};
+use brain_db_sdk::{Auth, BrainClient};
 
 #[tokio::test]
 async fn live_minted_token_resolves_session() {
@@ -17,7 +17,7 @@ async fn live_minted_token_resolves_session() {
         return common::skip("live_minted_token_resolves_session");
     };
 
-    let agent = new_id();
+    let agent = *uuid::Uuid::now_v7().as_bytes();
     let client = it.connect_as(agent).await;
     let session = client.connection();
 

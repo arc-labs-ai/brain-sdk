@@ -20,6 +20,8 @@ from brain_db_sdk.wire.types import (
     HelloPayload,
 )
 
+from .wire.envelope import DEFAULT_CALL_OPTIONS, Answered, CallOptions
+
 
 @dataclass(frozen=True)
 class OperatorCredentials:
@@ -105,8 +107,8 @@ class OperatorClient:
         return self._connection
 
     def list_merge_proposals(
-        self, request: AdminListMergeProposalsRequest
-    ) -> AdminListMergeProposalsResponse:
+        self, request: AdminListMergeProposalsRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[AdminListMergeProposalsResponse]:
         """List pending merge proposals.
 
         Requires can_admin; zero limit uses the server default.
@@ -116,33 +118,42 @@ class OperatorClient:
             Opcode.ADMIN_LIST_MERGE_PROPOSALS_RESP,
             AdminListMergeProposalsResponse,
             request,
+            options,
         )
 
-    def approve_merge(self, request: AdminApproveMergeRequest) -> AdminApproveMergeResponse:
+    def approve_merge(
+        self, request: AdminApproveMergeRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[AdminApproveMergeResponse]:
         """Approve a pending proposal and merge its entities. Requires can_admin.
         Unknown, out-of-scope, or terminal proposals are refused.
-        Reuse request.request_id when retrying the same approval."""
+        Reuse the call option key when retrying the same approval."""
         return self._conn.request_unary(
             Opcode.ADMIN_APPROVE_MERGE_REQ,
             Opcode.ADMIN_APPROVE_MERGE_RESP,
             AdminApproveMergeResponse,
             request,
+            options,
         )
 
-    def reject_merge(self, request: AdminRejectMergeRequest) -> AdminRejectMergeResponse:
+    def reject_merge(
+        self, request: AdminRejectMergeRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[AdminRejectMergeResponse]:
         """Reject a pending proposal, leaving its entities untouched. Requires can_admin.
         Unknown, out-of-scope, or terminal proposals are refused.
-        Reuse request.request_id when retrying the same rejection."""
+        Reuse the call option key when retrying the same rejection."""
         return self._conn.request_unary(
             Opcode.ADMIN_REJECT_MERGE_REQ,
             Opcode.ADMIN_REJECT_MERGE_RESP,
             AdminRejectMergeResponse,
             request,
+            options,
         )
 
     def list_pending_contradictions(
-        self, request: AdminListPendingContradictionsRequest
-    ) -> AdminListPendingContradictionsResponse:
+        self,
+        request: AdminListPendingContradictionsRequest,
+        options: CallOptions = DEFAULT_CALL_OPTIONS,
+    ) -> Answered[AdminListPendingContradictionsResponse]:
         """List open Fact-vs-Fact contradictions awaiting reconciliation.
         Requires can_admin; zero limit uses the server default."""
         return self._conn.request_unary(
@@ -150,6 +161,7 @@ class OperatorClient:
             Opcode.ADMIN_LIST_PENDING_CONTRADICTIONS_RESP,
             AdminListPendingContradictionsResponse,
             request,
+            options,
         )
 
     def close(self) -> None:

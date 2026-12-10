@@ -876,7 +876,6 @@ class EncodeRequest:
 
     text: str
     session_id: int  # u64
-    request_id: bytes  # 16-byte byte string
     txn_id: Optional[bytes]  # 16-byte byte string or None
     occurred_at_unix_nanos: Optional[int]  # event time, or None
     # Effective identity this encode runs as. Omitted from the CBOR map when
@@ -901,7 +900,6 @@ class EncodeRequest:
         m: dict[str, Any] = {
             "text": self.text,
             "session_id": self.session_id,
-            "request_id": self.request_id,
             "txn_id": self.txn_id,
             "occurred_at_unix_nanos": self.occurred_at_unix_nanos,
         }
@@ -919,7 +917,6 @@ class EncodeRequest:
         return cls(
             m["text"],
             m["session_id"],
-            m["request_id"],
             m["txn_id"],
             m["occurred_at_unix_nanos"],
             None if act_as is None else ActAs.from_map(act_as),
@@ -941,7 +938,6 @@ class EncodeVectorDirectRequest:
     kind: int
     salience_hint: float  # f32
     edges: list[EdgeRequest]
-    request_id: bytes
     txn_id: Optional[bytes]
     deduplicate: bool
     vector: list[float] = field(default_factory=list)
@@ -958,7 +954,6 @@ class EncodeVectorDirectRequest:
             "kind": self.kind,
             "salience_hint": round_f32(self.salience_hint),
             "edges": [e.to_map() for e in self.edges],
-            "request_id": self.request_id,
             "txn_id": self.txn_id,
             "deduplicate": self.deduplicate,
         }
@@ -976,7 +971,6 @@ class EncodeVectorDirectRequest:
             m["kind"],
             m["salience_hint"],
             [EdgeRequest.from_map(e) for e in m["edges"]],
-            m["request_id"],
             m["txn_id"],
             m["deduplicate"],
             # Keyword, not positional. `vector` sits between `deduplicate` and
@@ -1895,7 +1889,6 @@ class RecallRequest:
     include_edges: bool
     include_graph: bool
     include_text: bool
-    request_id: Optional[bytes]
     txn_id: Optional[bytes]
     # Opt-in per-stage read-pipeline trace. Always present on the wire
     # (defaults to False); when True the final RECALL_RESP frame carries a
@@ -1951,7 +1944,6 @@ class RecallRequest:
             "include_edges": self.include_edges,
             "include_graph": self.include_graph,
             "include_text": self.include_text,
-            "request_id": self.request_id,
             "txn_id": self.txn_id,
             "trace": self.trace,
         }
@@ -1982,7 +1974,6 @@ class RecallRequest:
             m["include_edges"],
             m["include_graph"],
             m["include_text"],
-            m["request_id"],
             m["txn_id"],
             bool(m.get("trace", False)),
             None if act_as is None else ActAs.from_map(act_as),
@@ -2983,7 +2974,6 @@ class ForgetRequest:
 
     memory_id: int  # u128
     mode: int
-    request_id: bytes
     txn_id: Optional[bytes]
     # Effective identity this forget runs as. Omitted from the CBOR map when
     # None so the common single-tenant path stays byte-identical.
@@ -2993,7 +2983,6 @@ class ForgetRequest:
         m: dict[str, Any] = {
             "memory_id": self.memory_id,
             "mode": self.mode,
-            "request_id": self.request_id,
             "txn_id": self.txn_id,
         }
         if self.act_as is not None:
@@ -3006,7 +2995,6 @@ class ForgetRequest:
         return cls(
             m["memory_id"],
             m["mode"],
-            m["request_id"],
             m["txn_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
@@ -3565,7 +3553,6 @@ class EntityCreateRequest:
     aliases: list[str]
     attributes_blob: list[int]  # Vec<u8> -> CBOR array of ints
     session_id: int  # u64
-    request_id: bytes
     # Effective identity this entity-create runs as. Omitted from the CBOR map
     # when None so the common single-tenant path stays byte-identical.
     act_as: Optional[ActAs] = None
@@ -3577,7 +3564,6 @@ class EntityCreateRequest:
             "aliases": list(self.aliases),
             "attributes_blob": list(self.attributes_blob),
             "session_id": self.session_id,
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -3592,7 +3578,6 @@ class EntityCreateRequest:
             list(m["aliases"]),
             list(m["attributes_blob"]),
             m["session_id"],
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -3628,7 +3613,6 @@ class StatementCreateRequest:
     event_at_unix_nanos: int
     schema_version: int
     session_id: int  # u64
-    request_id: bytes
     # Effective identity this statement-create runs as. Omitted from the CBOR
     # map when None so the common single-tenant path stays byte-identical.
     act_as: Optional[ActAs] = None
@@ -3647,7 +3631,6 @@ class StatementCreateRequest:
             "event_at_unix_nanos": self.event_at_unix_nanos,
             "schema_version": self.schema_version,
             "session_id": self.session_id,
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -3669,7 +3652,6 @@ class StatementCreateRequest:
             m["event_at_unix_nanos"],
             m["schema_version"],
             m["session_id"],
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -3708,7 +3690,6 @@ class RelationCreateRequest:
     valid_from_unix_nanos: int
     valid_to_unix_nanos: int
     session_id: int  # u64
-    request_id: bytes
     # Effective identity this relation-create runs as. Omitted from the CBOR
     # map when None so the common single-tenant path stays byte-identical.
     act_as: Optional[ActAs] = None
@@ -3725,7 +3706,6 @@ class RelationCreateRequest:
             "valid_from_unix_nanos": self.valid_from_unix_nanos,
             "valid_to_unix_nanos": self.valid_to_unix_nanos,
             "session_id": self.session_id,
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -3745,7 +3725,6 @@ class RelationCreateRequest:
             m["valid_from_unix_nanos"],
             m["valid_to_unix_nanos"],
             m["session_id"],
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -3791,7 +3770,6 @@ class SchemaUploadRequest:
     schema_document: str
     dry_run: bool
     allow_breaking: bool
-    request_id: bytes
     act_as: Optional[ActAs] = None
     #: Where this document declares: the namespace base, or an overlay at the
     #: caller's effective space. See :class:`SchemaScope`.
@@ -3805,7 +3783,6 @@ class SchemaUploadRequest:
             "schema_document": self.schema_document,
             "dry_run": self.dry_run,
             "allow_breaking": self.allow_breaking,
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -3820,7 +3797,6 @@ class SchemaUploadRequest:
             m["schema_document"],
             m["dry_run"],
             m["allow_breaking"],
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
             m["scope"],
         )
@@ -3880,7 +3856,6 @@ class SchemaDropRequest:
     target_kind: int
     target_name: str
     force: bool
-    request_id: bytes
     act_as: Optional[ActAs] = None
     #: Which scope this operation narrows: the namespace base, or an overlay
     #: at the caller's effective space. See :class:`SchemaScope`.
@@ -3900,7 +3875,6 @@ class SchemaDropRequest:
             "target_kind": self.target_kind,
             "target_name": self.target_name,
             "force": self.force,
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -3916,7 +3890,6 @@ class SchemaDropRequest:
             m["target_kind"],
             m["target_name"],
             m["force"],
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
             m["scope"],
         )
@@ -3981,7 +3954,6 @@ class SchemaReplaceRequest:
 
     schema_document: str
     force_drop_existing: bool
-    request_id: bytes
     act_as: Optional[ActAs] = None
     #: Which scope this operation narrows: the namespace base, or an overlay
     #: at the caller's effective space. See :class:`SchemaScope`.
@@ -3999,7 +3971,6 @@ class SchemaReplaceRequest:
         m = {
             "schema_document": self.schema_document,
             "force_drop_existing": self.force_drop_existing,
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -4013,7 +3984,6 @@ class SchemaReplaceRequest:
         return cls(
             m["schema_document"],
             m["force_drop_existing"],
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
             m["scope"],
         )
@@ -4224,7 +4194,6 @@ class QueryRequest:
     limit: int
     retrievers: RetrieverSelection
     fusion_config: Optional[FusionConfig]
-    request_id: bytes
 
     def to_map(self) -> dict[str, Any]:
         return {
@@ -4243,7 +4212,6 @@ class QueryRequest:
             "limit": self.limit,
             "retrievers": self.retrievers.to_cbor_value(),
             "fusion_config": None if self.fusion_config is None else self.fusion_config.to_map(),
-            "request_id": self.request_id,
         }
 
     @classmethod
@@ -4262,7 +4230,6 @@ class QueryRequest:
             m["limit"],
             RetrieverSelection.from_cbor_value(m["retrievers"]),
             None if m["fusion_config"] is None else FusionConfig.from_map(m["fusion_config"]),
-            m["request_id"],
         )
 
 
@@ -4275,7 +4242,6 @@ class MaterializeProceduralRequest:
     top_k: int
     min_confidence: float  # f32
     categories: list[str]
-    request_id: bytes
 
     # Effective identity this materialization runs as. Omitted from the CBOR map
     # when None so the common single-tenant path stays byte-identical.
@@ -4288,7 +4254,6 @@ class MaterializeProceduralRequest:
             "top_k": self.top_k,
             "min_confidence": round_f32(self.min_confidence),
             "categories": list(self.categories),
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -4303,7 +4268,6 @@ class MaterializeProceduralRequest:
             m["top_k"],
             m["min_confidence"],
             list(m["categories"]),
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -4348,7 +4312,6 @@ class LinkRequest:
     target: int  # u128 MemoryId
     kind: int
     weight: float  # f32
-    request_id: bytes
     txn_id: Optional[bytes]
     # Effective identity this link runs as. Omitted from the CBOR map when
     # None so the common single-tenant path stays byte-identical.
@@ -4360,7 +4323,6 @@ class LinkRequest:
             "target": self.target,
             "kind": self.kind,
             "weight": round_f32(self.weight),
-            "request_id": self.request_id,
             "txn_id": self.txn_id,
         }
         if self.act_as is not None:
@@ -4375,7 +4337,6 @@ class LinkRequest:
             m["target"],
             m["kind"],
             m["weight"],
-            m["request_id"],
             m["txn_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
@@ -4421,7 +4382,6 @@ class UnlinkRequest:
     source: int
     target: int
     kind: int
-    request_id: bytes
     txn_id: Optional[bytes]
     # Effective identity this unlink runs as. Omitted from the CBOR map when
     # None so the common single-tenant path stays byte-identical.
@@ -4432,7 +4392,6 @@ class UnlinkRequest:
             "source": self.source,
             "target": self.target,
             "kind": self.kind,
-            "request_id": self.request_id,
             "txn_id": self.txn_id,
         }
         if self.act_as is not None:
@@ -4446,7 +4405,6 @@ class UnlinkRequest:
             m["source"],
             m["target"],
             m["kind"],
-            m["request_id"],
             m["txn_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
@@ -4588,7 +4546,6 @@ class PlanRequest:
     budget: PlanBudget
     strategy_hint: Optional[int]
     session_filter: Optional[list[int]]
-    request_id: Optional[bytes]
     txn_id: Optional[bytes]
     # Opt-in per-stage observability. Always present on the wire (defaults to
     # False); when True the final PLAN_RESP frame carries a populated
@@ -4607,7 +4564,6 @@ class PlanRequest:
             "budget": self.budget.to_map(),
             "strategy_hint": self.strategy_hint,
             "session_filter": (None if self.session_filter is None else list(self.session_filter)),
-            "request_id": self.request_id,
             "txn_id": self.txn_id,
             "trace": self.trace,
         }
@@ -4624,7 +4580,6 @@ class PlanRequest:
             PlanBudget.from_map(m["budget"]),
             m["strategy_hint"],
             None if m["session_filter"] is None else list(m["session_filter"]),
-            m["request_id"],
             m["txn_id"],
             bool(m.get("trace", False)),
             None if act_as is None else ActAs.from_map(act_as),
@@ -4871,7 +4826,6 @@ class ReasonRequest:
     session_filter: Optional[list[int]]
     max_inferences: int
     budget_wall_time_ms: int
-    request_id: Optional[bytes]
     txn_id: Optional[bytes]
     # Opt-in per-stage observability. Always present on the wire (defaults to
     # False); when True the final REASON_RESP frame carries a populated
@@ -4892,7 +4846,6 @@ class ReasonRequest:
             "session_filter": (None if self.session_filter is None else list(self.session_filter)),
             "max_inferences": self.max_inferences,
             "budget_wall_time_ms": self.budget_wall_time_ms,
-            "request_id": self.request_id,
             "txn_id": self.txn_id,
             "trace": self.trace,
         }
@@ -4910,7 +4863,6 @@ class ReasonRequest:
             None if m["session_filter"] is None else list(m["session_filter"]),
             m["max_inferences"],
             m["budget_wall_time_ms"],
-            m["request_id"],
             m["txn_id"],
             bool(m.get("trace", False)),
             None if act_as is None else ActAs.from_map(act_as),
@@ -6485,7 +6437,6 @@ class EntityResolveRequest:
     resolution_context: str
     entity_type_hint: int  # 0 = no hint
     allow_create: bool
-    request_id: bytes
     # Effective identity this resolve runs as. Omitted from the CBOR map when
     # None so the common single-tenant path stays byte-identical.
     act_as: Optional[ActAs] = None
@@ -6496,7 +6447,6 @@ class EntityResolveRequest:
             "resolution_context": self.resolution_context,
             "entity_type_hint": self.entity_type_hint,
             "allow_create": self.allow_create,
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -6510,7 +6460,6 @@ class EntityResolveRequest:
             m["resolution_context"],
             m["entity_type_hint"],
             m["allow_create"],
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -7290,7 +7239,6 @@ class EntityUpdateRequest:
     canonical_name: str
     aliases: list[str]
     attributes_blob: list[int]
-    request_id: bytes
 
     # Effective identity this update runs as. Omitted from the CBOR map
     # when None so the common single-tenant path stays byte-identical.
@@ -7302,7 +7250,6 @@ class EntityUpdateRequest:
             "canonical_name": self.canonical_name,
             "aliases": list(self.aliases),
             "attributes_blob": list(self.attributes_blob),
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -7316,7 +7263,6 @@ class EntityUpdateRequest:
             m["canonical_name"],
             list(m["aliases"]),
             list(m["attributes_blob"]),
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -7342,7 +7288,6 @@ class EntityRenameRequest:
     entity_id: bytes
     new_canonical_name: str
     move_to_alias: bool
-    request_id: bytes
 
     # Effective identity this rename runs as. Omitted from the CBOR map
     # when None so the common single-tenant path stays byte-identical.
@@ -7353,7 +7298,6 @@ class EntityRenameRequest:
             "entity_id": self.entity_id,
             "new_canonical_name": self.new_canonical_name,
             "move_to_alias": self.move_to_alias,
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -7366,7 +7310,6 @@ class EntityRenameRequest:
             m["entity_id"],
             m["new_canonical_name"],
             m["move_to_alias"],
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -7393,7 +7336,6 @@ class EntityMergeRequest:
     merged: bytes
     confidence: float
     reason: str
-    request_id: bytes
 
     # Effective identity this merge runs as. Omitted from the CBOR map
     # when None so the common single-tenant path stays byte-identical.
@@ -7405,7 +7347,6 @@ class EntityMergeRequest:
             "merged": self.merged,
             "confidence": round_f32(self.confidence),
             "reason": self.reason,
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -7419,7 +7360,6 @@ class EntityMergeRequest:
             m["merged"],
             m["confidence"],
             m["reason"],
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -7444,14 +7384,13 @@ class EntityUnmergeRequest:
     """ENTITY_UNMERGE (``0x0135``). Undo a merge within its grace window."""
 
     merged_entity: bytes
-    request_id: bytes
 
     # Effective identity this unmerge runs as. Omitted from the CBOR map
     # when None so the common single-tenant path stays byte-identical.
     act_as: Optional[ActAs] = None
 
     def to_map(self) -> dict[str, Any]:
-        m: dict[str, Any] = {"merged_entity": self.merged_entity, "request_id": self.request_id}
+        m: dict[str, Any] = {"merged_entity": self.merged_entity}
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
         return m
@@ -7459,9 +7398,7 @@ class EntityUnmergeRequest:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> EntityUnmergeRequest:
         act_as = m.get("act_as")
-        return cls(
-            m["merged_entity"], m["request_id"], None if act_as is None else ActAs.from_map(act_as)
-        )
+        return cls(m["merged_entity"], None if act_as is None else ActAs.from_map(act_as))
 
 
 @dataclass
@@ -7484,7 +7421,6 @@ class EntityTombstoneRequest:
 
     entity_id: bytes
     reason: str
-    request_id: bytes
 
     # Effective identity this tombstone runs as. Omitted from the CBOR map
     # when None so the common single-tenant path stays byte-identical.
@@ -7494,7 +7430,6 @@ class EntityTombstoneRequest:
         m: dict[str, Any] = {
             "entity_id": self.entity_id,
             "reason": self.reason,
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -7506,7 +7441,6 @@ class EntityTombstoneRequest:
         return cls(
             m["entity_id"],
             m["reason"],
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -7537,7 +7471,6 @@ class StatementSupersedeRequest:
 
     old_statement_id: bytes
     new_statement: StatementCreateRequest
-    request_id: bytes
 
     # Effective identity this supersede runs as. Omitted from the CBOR map
     # when None so the common single-tenant path stays byte-identical.
@@ -7547,7 +7480,6 @@ class StatementSupersedeRequest:
         m: dict[str, Any] = {
             "old_statement_id": self.old_statement_id,
             "new_statement": self.new_statement.to_map(),
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -7559,7 +7491,6 @@ class StatementSupersedeRequest:
         return cls(
             m["old_statement_id"],
             StatementCreateRequest.from_map(m["new_statement"]),
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -7591,7 +7522,6 @@ class StatementTombstoneRequest:
     statement_id: bytes
     reason: int
     reason_message: str
-    request_id: bytes
 
     # Effective identity this tombstone runs as. Omitted from the CBOR map
     # when None so the common single-tenant path stays byte-identical.
@@ -7602,7 +7532,6 @@ class StatementTombstoneRequest:
             "statement_id": self.statement_id,
             "reason": self.reason,
             "reason_message": self.reason_message,
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -7615,7 +7544,6 @@ class StatementTombstoneRequest:
             m["statement_id"],
             m["reason"],
             m["reason_message"],
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -7641,7 +7569,6 @@ class StatementRetractRequest:
     statement_id: bytes
     reason: int
     reason_message: str
-    request_id: bytes
 
     # Effective identity this retraction runs as. Omitted from the CBOR map
     # when None so the common single-tenant path stays byte-identical.
@@ -7652,7 +7579,6 @@ class StatementRetractRequest:
             "statement_id": self.statement_id,
             "reason": self.reason,
             "reason_message": self.reason_message,
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -7665,7 +7591,6 @@ class StatementRetractRequest:
             m["statement_id"],
             m["reason"],
             m["reason_message"],
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -7690,7 +7615,7 @@ class StatementRetractResponse:
 
 @dataclass
 class StatementHistoryRequest:
-    """STATEMENT_HISTORY (``0x0145``). A read — no ``request_id``."""
+    """STATEMENT_HISTORY (``0x0145``)."""
 
     anchor_id: bytes
     include_tombstoned: bool
@@ -7797,7 +7722,6 @@ class StatementResolveConflictRequest:
     survivor_statement_id: bytes
     # Audit note recorded with the resolution. Capped at 4 KiB.
     reason_message: str
-    request_id: bytes
 
     # Effective identity this resolution runs as. Omitted from the CBOR map
     # when None so the common single-tenant path stays byte-identical.
@@ -7807,7 +7731,6 @@ class StatementResolveConflictRequest:
         m: dict[str, Any] = {
             "survivor_statement_id": self.survivor_statement_id,
             "reason_message": self.reason_message,
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -7819,7 +7742,6 @@ class StatementResolveConflictRequest:
         return cls(
             m["survivor_statement_id"],
             m["reason_message"],
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -7869,7 +7791,6 @@ class StatementVoidRequest:
     statement_id: bytes
     # Why the interval was never valid. Audit-only; capped at 4 KiB.
     reason_message: str
-    request_id: bytes
 
     # Effective identity this void runs as. Omitted from the CBOR map when
     # None so the common single-tenant path stays byte-identical.
@@ -7879,7 +7800,6 @@ class StatementVoidRequest:
         m: dict[str, Any] = {
             "statement_id": self.statement_id,
             "reason_message": self.reason_message,
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -7891,7 +7811,6 @@ class StatementVoidRequest:
         return cls(
             m["statement_id"],
             m["reason_message"],
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -7942,7 +7861,6 @@ class StatementRetierRequest:
     new_tier: int
     # Audit note recorded with the change. Capped at 4 KiB.
     reason_message: str
-    request_id: bytes
 
     # Effective identity this re-tier runs as. Omitted from the CBOR map when
     # None so the common single-tenant path stays byte-identical.
@@ -7953,7 +7871,6 @@ class StatementRetierRequest:
             "statement_id": self.statement_id,
             "new_tier": self.new_tier,
             "reason_message": self.reason_message,
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -7966,7 +7883,6 @@ class StatementRetierRequest:
             m["statement_id"],
             m["new_tier"],
             m["reason_message"],
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -8054,7 +7970,6 @@ class RelationSupersedeRequest:
 
     old_relation_id: bytes
     new_relation: RelationCreateRequest
-    request_id: bytes
 
     # Effective identity this supersede runs as. Omitted from the CBOR map
     # when None so the common single-tenant path stays byte-identical.
@@ -8064,7 +7979,6 @@ class RelationSupersedeRequest:
         m: dict[str, Any] = {
             "old_relation_id": self.old_relation_id,
             "new_relation": self.new_relation.to_map(),
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -8076,7 +7990,6 @@ class RelationSupersedeRequest:
         return cls(
             m["old_relation_id"],
             RelationCreateRequest.from_map(m["new_relation"]),
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -8109,7 +8022,6 @@ class RelationTombstoneRequest:
     relation_id: bytes
     reason: int  # u8, one of 1..=4
     reason_message: str
-    request_id: bytes
 
     # Effective identity this tombstone runs as. Omitted from the CBOR map
     # when None so the common single-tenant path stays byte-identical.
@@ -8120,7 +8032,6 @@ class RelationTombstoneRequest:
             "relation_id": self.relation_id,
             "reason": self.reason,
             "reason_message": self.reason_message,
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -8133,7 +8044,6 @@ class RelationTombstoneRequest:
             m["relation_id"],
             m["reason"],
             m["reason_message"],
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -8206,7 +8116,6 @@ class RelationTraverseRequest:
     max_nodes: int
     time_at_unix_nanos: int
     include_superseded: bool
-    request_id: bytes
     # Effective identity this traversal runs as. Omitted from the CBOR map when
     # None so the common single-tenant path stays byte-identical.
     act_as: Optional[ActAs] = None
@@ -8220,7 +8129,6 @@ class RelationTraverseRequest:
             "max_nodes": self.max_nodes,
             "time_at_unix_nanos": self.time_at_unix_nanos,
             "include_superseded": self.include_superseded,
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -8237,7 +8145,6 @@ class RelationTraverseRequest:
             m["max_nodes"],
             m["time_at_unix_nanos"],
             m["include_superseded"],
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -8409,7 +8316,6 @@ class SpaceCreateRequest:
     explicitly; idempotent. ``metadata`` is an opaque blob (CBOR array of
     ints), omitted from the map when None."""
 
-    request_id: bytes  # 16-byte byte string
     metadata: Optional[list[int]] = None  # Vec<u8> -> CBOR array of ints
     act_as: Optional[ActAs] = None
 
@@ -8417,7 +8323,6 @@ class SpaceCreateRequest:
         m: dict[str, Any] = {}
         if self.metadata is not None:
             m["metadata"] = list(self.metadata)
-        m["request_id"] = self.request_id
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
         return m
@@ -8427,7 +8332,6 @@ class SpaceCreateRequest:
         metadata = m.get("metadata")
         act_as = m.get("act_as")
         return cls(
-            m["request_id"],
             None if metadata is None else list(metadata),
             None if act_as is None else ActAs.from_map(act_as),
         )
@@ -8523,11 +8427,10 @@ class SpaceDeleteRequest:
     """SPACE_DELETE (``0x0072``). GDPR erasure of the caller's effective space —
     hard/immediate."""
 
-    request_id: bytes  # 16-byte byte string
     act_as: Optional[ActAs] = None
 
     def to_map(self) -> dict[str, Any]:
-        m: dict[str, Any] = {"request_id": self.request_id}
+        m: dict[str, Any] = {}
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
         return m
@@ -8536,7 +8439,6 @@ class SpaceDeleteRequest:
     def from_map(cls, m: dict[str, Any]) -> SpaceDeleteRequest:
         act_as = m.get("act_as")
         return cls(
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -8613,7 +8515,6 @@ class SessionCreateRequest:
     effective space; idempotent. ``title`` is omitted from the map when None."""
 
     session_id: int  # u64
-    request_id: bytes  # 16-byte byte string
     title: Optional[str] = None
     act_as: Optional[ActAs] = None
 
@@ -8621,7 +8522,6 @@ class SessionCreateRequest:
         m: dict[str, Any] = {"session_id": self.session_id}
         if self.title is not None:
             m["title"] = self.title
-        m["request_id"] = self.request_id
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
         return m
@@ -8631,7 +8531,6 @@ class SessionCreateRequest:
         act_as = m.get("act_as")
         return cls(
             m["session_id"],
-            m["request_id"],
             m.get("title"),
             None if act_as is None else ActAs.from_map(act_as),
         )
@@ -8723,7 +8622,6 @@ class SessionDeleteRequest:
     (``session_id = 0``) is non-deletable."""
 
     session_id: int  # u64
-    request_id: bytes  # 16-byte byte string
     hard: bool = False
     act_as: Optional[ActAs] = None
 
@@ -8731,7 +8629,6 @@ class SessionDeleteRequest:
         m: dict[str, Any] = {
             "session_id": self.session_id,
             "hard": self.hard,
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -8742,7 +8639,6 @@ class SessionDeleteRequest:
         act_as = m.get("act_as")
         return cls(
             m["session_id"],
-            m["request_id"],
             bool(m.get("hard", False)),
             None if act_as is None else ActAs.from_map(act_as),
         )
@@ -8861,7 +8757,6 @@ class LlmCredentialPutRequest:
     base_url: str
     model: str
     api_key: str
-    request_id: bytes  # 16-byte byte string
     act_as: Optional[ActAs] = None
 
     def __repr__(self) -> str:
@@ -8879,7 +8774,6 @@ class LlmCredentialPutRequest:
             "base_url": self.base_url,
             "model": self.model,
             "api_key": self.api_key,
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -8894,7 +8788,6 @@ class LlmCredentialPutRequest:
             m["base_url"],
             m["model"],
             m["api_key"],
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -8979,11 +8872,10 @@ class LlmCredentialGetResponse:
 class LlmCredentialDeleteRequest:
     """LLM_CREDENTIAL_DELETE (``0x0078``). Revoke the authenticated namespace's key."""
 
-    request_id: bytes  # 16-byte byte string
     act_as: Optional[ActAs] = None
 
     def to_map(self) -> dict[str, Any]:
-        m: dict[str, Any] = {"request_id": self.request_id}
+        m: dict[str, Any] = {}
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
         return m
@@ -8992,7 +8884,6 @@ class LlmCredentialDeleteRequest:
     def from_map(cls, m: dict[str, Any]) -> LlmCredentialDeleteRequest:
         act_as = m.get("act_as")
         return cls(
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -9023,11 +8914,10 @@ class LlmCredentialVerifyRequest:
     several derivation stages downstream, where nobody is looking.
     """
 
-    request_id: bytes  # 16-byte byte string
     act_as: Optional[ActAs] = None
 
     def to_map(self) -> dict[str, Any]:
-        m: dict[str, Any] = {"request_id": self.request_id}
+        m: dict[str, Any] = {}
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
         return m
@@ -9036,7 +8926,6 @@ class LlmCredentialVerifyRequest:
     def from_map(cls, m: dict[str, Any]) -> LlmCredentialVerifyRequest:
         act_as = m.get("act_as")
         return cls(
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -9168,7 +9057,6 @@ class EmbedCredentialPutRequest:
     provider: str
     #: The provider key. Sealed on arrival and never returned.
     api_key: str
-    request_id: bytes  # 16-byte byte string
     act_as: Optional[ActAs] = None
 
     def __repr__(self) -> str:
@@ -9179,7 +9067,6 @@ class EmbedCredentialPutRequest:
         m: dict[str, Any] = {
             "provider": self.provider,
             "api_key": self.api_key,
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -9191,7 +9078,6 @@ class EmbedCredentialPutRequest:
         return cls(
             m["provider"],
             m["api_key"],
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -9295,11 +9181,10 @@ class EmbedCredentialDeleteRequest:
     ever revoke its own tenant's credential.
     """
 
-    request_id: bytes  # 16-byte byte string
     act_as: Optional[ActAs] = None
 
     def to_map(self) -> dict[str, Any]:
-        m: dict[str, Any] = {"request_id": self.request_id}
+        m: dict[str, Any] = {}
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
         return m
@@ -9308,7 +9193,6 @@ class EmbedCredentialDeleteRequest:
     def from_map(cls, m: dict[str, Any]) -> EmbedCredentialDeleteRequest:
         act_as = m.get("act_as")
         return cls(
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -9483,22 +9367,19 @@ class AdminListMergeProposalsResponse:
 
 @dataclass
 class AdminApproveMergeRequest:
-    """Approve a pending proposal; reuse request_id when retrying."""
+    """Approve a pending proposal."""
 
     proposal_id: bytes
-    request_id: bytes
 
     def to_map(self) -> dict[str, Any]:
         return {
             "proposal_id": self.proposal_id,
-            "request_id": self.request_id,
         }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> AdminApproveMergeRequest:
         return cls(
             m["proposal_id"],
-            m["request_id"],
         )
 
 
@@ -9525,22 +9406,19 @@ class AdminApproveMergeResponse:
 
 @dataclass
 class AdminRejectMergeRequest:
-    """Reject a pending proposal; reuse request_id when retrying."""
+    """Reject a pending proposal."""
 
     proposal_id: bytes
-    request_id: bytes
 
     def to_map(self) -> dict[str, Any]:
         return {
             "proposal_id": self.proposal_id,
-            "request_id": self.request_id,
         }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> AdminRejectMergeRequest:
         return cls(
             m["proposal_id"],
-            m["request_id"],
         )
 
 

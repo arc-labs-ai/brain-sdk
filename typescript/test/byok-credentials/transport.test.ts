@@ -3,6 +3,7 @@ import { connect as connectTls, TLSSocket } from "node:tls";
 import { describe, expect, it, vi } from "vitest";
 
 import { BrainClient, BrainError, InsecureTransport, Opcode, withRetry } from "../../src/index.js";
+import { decodeRequest, encodeResponse } from "../../src/wire/envelope.js";
 import { decodeFrame, encodeFrame, FLAG_EOS } from "../../src/wire/frame.js";
 import { decodeEmbedCredentialPut, decodeLlmCredentialPut } from "../../src/wire/types.js";
 import { TEST_AUTH } from "../common/_auth.js";
@@ -34,15 +35,13 @@ const wireCalls = [
         baseUrl: "https://provider.example",
         model: "model",
         apiKey,
-        requestId: new Uint8Array(16),
       }),
   },
   {
     name: "putEmbedCredential",
     opcode: Opcode.EmbedCredentialPutReq,
     decode: decodeEmbedCredentialPut,
-    call: (client: BrainClient) =>
-      client.putEmbedCredential({ provider: "openai", apiKey, requestId: new Uint8Array(16) }),
+    call: (client: BrainClient) => client.putEmbedCredential({ provider: "openai", apiKey }),
   },
 ];
 
@@ -70,7 +69,25 @@ async function connectWire(host: string, peer: string, tls: boolean) {
       frames.push(frame);
       const reply = wireReplies.get(frame.opcode);
       if (reply) {
-        const bytes = encodeFrame(reply.opcode, frame.streamId, FLAG_EOS, readBin(reply.fixture));
+        let payload = readBin(reply.fixture);
+        if (frame.streamId !== 0) {
+          const serverRequestId = BigInt(frame.streamId);
+          payload = encodeResponse(
+            {
+              serverRequestId,
+              receipt: {
+                op: frame.opcode,
+                serverRequestId,
+                replayed: false,
+                stagesUs: new Map(),
+                totalUs: 1n,
+                outcome: { kind: "ok" },
+              },
+            },
+            payload,
+          );
+        }
+        const bytes = encodeFrame(reply.opcode, frame.streamId, FLAG_EOS, payload);
         socket.emit("data", Buffer.from(bytes));
       }
       const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
@@ -130,7 +147,9 @@ describe.each(wireCalls)("wire $name", ({ call, opcode, decode }) => {
       await call(client);
       expect(write).toHaveBeenCalledTimes(1);
       expect(frames[0]?.opcode).toBe(opcode);
-      expect(decode(frames[0]!.payload).apiKey).toBe(apiKey);
+      const { options, body } = decodeRequest(frames[0]!.payload);
+      expect(options.idempotencyKey).toHaveLength(16);
+      expect(decode(body).apiKey).toBe(apiKey);
     } finally {
       await client.close();
     }

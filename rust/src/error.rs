@@ -10,6 +10,7 @@
 //! back off retryable failures. A missing `can_admin` permission surfaces as
 //! [`BrainError::AdminPermissionRequired`] with the full server response.
 
+use crate::{Receipt, ResponseEnvelope, ServerRequestId};
 use std::time::Duration;
 
 use crate::wire::cbor::CborError;
@@ -68,6 +69,8 @@ pub enum BrainError {
         message: String,
         /// The full decoded ERROR payload.
         response: Box<ErrorResponse>,
+        /// Metadata for errors on operation streams.
+        envelope: Option<Box<ResponseEnvelope>>,
     },
 
     /// The server returned a structured ERROR frame in response to a
@@ -85,6 +88,8 @@ pub enum BrainError {
         /// The full decoded ERROR payload, kept so no field is lost to this
         /// projection.
         response: Box<ErrorResponse>,
+        /// Metadata for errors on operation streams.
+        envelope: Option<Box<ResponseEnvelope>>,
     },
 
     /// The server chose a wire version the client does not support. Versions
@@ -120,10 +125,42 @@ impl BrainError {
     /// Build a typed permission refusal or server error from an ERROR payload.
     #[must_use]
     pub fn from_server(response: ErrorResponse) -> Self {
+        Self::from_response(response, None)
+    }
+
+    /// Build an error carrying the operation response metadata.
+    #[must_use]
+    pub fn from_operation(response: ErrorResponse, envelope: ResponseEnvelope) -> Self {
+        Self::from_response(response, Some(Box::new(envelope)))
+    }
+
+    /// Brain-assigned ID for an operation error.
+    #[must_use]
+    pub fn server_request_id(&self) -> Option<ServerRequestId> {
+        self.envelope().map(|envelope| envelope.server_request_id)
+    }
+
+    /// Brain receipt for an operation error.
+    #[must_use]
+    pub fn receipt(&self) -> Option<&Receipt> {
+        self.envelope().map(|envelope| &envelope.receipt)
+    }
+
+    fn envelope(&self) -> Option<&ResponseEnvelope> {
+        match self {
+            Self::Server { envelope, .. } | Self::AdminPermissionRequired { envelope, .. } => {
+                envelope.as_deref()
+            }
+            _ => None,
+        }
+    }
+
+    fn from_response(response: ErrorResponse, envelope: Option<Box<ResponseEnvelope>>) -> Self {
         if response.code == ErrorCodeWire::AdminPermissionRequired {
             return Self::AdminPermissionRequired {
                 message: response.message.clone(),
                 response: Box::new(response),
+                envelope,
             };
         }
         BrainError::Server {
@@ -132,6 +169,7 @@ impl BrainError {
             message: response.message.clone(),
             retry_after_ms: response.retry_after_ms,
             response: Box::new(response),
+            envelope,
         }
     }
 

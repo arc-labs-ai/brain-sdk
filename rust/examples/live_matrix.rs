@@ -7,21 +7,11 @@ use brain_db_sdk::wire::types::{
 };
 use brain_db_sdk::{Auth, BrainClient};
 
-fn rid() -> [u8; 16] {
-    let n = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let mut b = [0u8; 16];
-    b.copy_from_slice(&n.to_be_bytes());
-    b
-}
-
 fn enc_req(text: String) -> EncodeRequest {
     EncodeRequest {
         text,
         session_id: 1,
-        request_id: rid(),
+
         txn_id: None,
         occurred_at_unix_nanos: None,
         act_as: None,
@@ -44,7 +34,7 @@ fn recall_req(cue: &str, threshold: f32) -> RecallRequest {
         include_edges: false,
         include_graph: false,
         include_text: true,
-        request_id: Some(rid()),
+
         txn_id: None,
         trace: false,
         act_as: None,
@@ -67,11 +57,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let c = BrainClient::connect("127.0.0.1:18092".parse()?, Auth::Token(key.into_bytes())).await?;
     println!("connected: namespace={}", c.connection().namespace);
     // A space refuses every read and write until SPACE_CREATE has run for it.
-    c.create_space(&SpaceCreateRequest {
-        metadata: None,
-        request_id: rid(),
-        act_as: None,
-    })
+    c.create_space(
+        &SpaceCreateRequest {
+            metadata: None,
+
+            act_as: None,
+        },
+        &brain_db_sdk::CallOptions::default(),
+    )
     .await?;
     let n = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
@@ -84,8 +77,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("medium 4KB", format!("Rust medium {n}. ").repeat(230)),
         ("large 200KB", format!("Rust large {n}. ").repeat(13000)),
     ] {
-        match c.encode(&enc_req(text)).await {
+        match c
+            .encode(&enc_req(text), &brain_db_sdk::CallOptions::default())
+            .await
+        {
             Ok(r) => {
+                let r = r.value;
                 println!(
                     "{:<22} ok        id={} dedup={}",
                     label, r.memory_id, r.was_deduplicated
@@ -96,7 +93,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     for (label, text) in [("empty", String::new()), ("2MB", "x".repeat(2_000_000))] {
-        match c.encode(&enc_req(text)).await {
+        match c
+            .encode(&enc_req(text), &brain_db_sdk::CallOptions::default())
+            .await
+        {
             Ok(_) => println!("{label:<22} UNEXPECTED ok"),
             Err(e) => println!(
                 "{:<22} rejected  {}",
@@ -107,14 +107,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // ---- context recall across thresholds --------------------------------
-    c.encode(&enc_req(format!(
-        "Rafael brews kombucha in a Porto garage. {n}"
-    )))
+    c.encode(
+        &enc_req(format!("Rafael brews kombucha in a Porto garage. {n}")),
+        &brain_db_sdk::CallOptions::default(),
+    )
     .await?;
     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     for cue in ["What does Rafael brew?", "How deep is the Mariana Trench?"] {
         for thr in [0.0f32, 0.7] {
-            let a = c.recall(&recall_req(cue, thr)).await?;
+            let a = c
+                .recall(&recall_req(cue, thr), &brain_db_sdk::CallOptions::default())
+                .await?
+                .value;
             println!(
                 "recall thr={thr:<4} {:<34} {:?} n={}",
                 &cue[..cue.len().min(34)],
@@ -129,27 +133,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let (a, b) = (ids[0], ids[1]);
         for kind in [EdgeKindWire::Caused, EdgeKindWire::DerivedFrom] {
             let r = c
-                .link(&LinkRequest {
-                    source: a,
-                    target: b,
-                    kind,
-                    weight: 1.0,
-                    request_id: rid(),
-                    txn_id: None,
-                    act_as: None,
-                })
-                .await?;
+                .link(
+                    &LinkRequest {
+                        source: a,
+                        target: b,
+                        kind,
+                        weight: 1.0,
+
+                        txn_id: None,
+                        act_as: None,
+                    },
+                    &brain_db_sdk::CallOptions::default(),
+                )
+                .await?
+                .value;
             println!(
                 "link {:<17?} ok        already_existed={}",
                 kind, r.already_existed
             );
         }
         let insp = c
-            .memory_inspect(&MemoryInspectRequest {
-                memory_id: a,
-                act_as: None,
-            })
-            .await?;
+            .memory_inspect(
+                &MemoryInspectRequest {
+                    memory_id: a,
+                    act_as: None,
+                },
+                &brain_db_sdk::CallOptions::default(),
+            )
+            .await?
+            .value;
         println!(
             "edges read back        n={} kinds={:?}",
             insp.edges.len(),
@@ -158,21 +170,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let peer_ok = insp.edges.iter().any(|e| e.peer == b);
         println!("peer matches target    {peer_ok}");
 
-        c.unlink(&UnlinkRequest {
-            source: a,
-            target: b,
-            kind: EdgeKindWire::Caused,
-            request_id: rid(),
-            txn_id: None,
-            act_as: None,
-        })
+        c.unlink(
+            &UnlinkRequest {
+                source: a,
+                target: b,
+                kind: EdgeKindWire::Caused,
+
+                txn_id: None,
+                act_as: None,
+            },
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await?;
         let after = c
-            .memory_inspect(&MemoryInspectRequest {
-                memory_id: a,
-                act_as: None,
-            })
-            .await?;
+            .memory_inspect(
+                &MemoryInspectRequest {
+                    memory_id: a,
+                    act_as: None,
+                },
+                &brain_db_sdk::CallOptions::default(),
+            )
+            .await?
+            .value;
         let gone = !after
             .edges
             .iter()
@@ -183,15 +202,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
 
         match c
-            .link(&LinkRequest {
-                source: a,
-                target: 99_999_999_999,
-                kind: EdgeKindWire::Caused,
-                weight: 1.0,
-                request_id: rid(),
-                txn_id: None,
-                act_as: None,
-            })
+            .link(
+                &LinkRequest {
+                    source: a,
+                    target: 99_999_999_999,
+                    kind: EdgeKindWire::Caused,
+                    weight: 1.0,
+
+                    txn_id: None,
+                    act_as: None,
+                },
+                &brain_db_sdk::CallOptions::default(),
+            )
             .await
         {
             Ok(_) => println!("link unknown target    UNEXPECTED ok"),
@@ -204,10 +226,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // An unknown id is a `MemoryNotFound` error now, not a success carrying a
     // flag — the same answer every sibling read gives.
     let miss = c
-        .memory_inspect(&MemoryInspectRequest {
-            memory_id: 12345,
-            act_as: None,
-        })
+        .memory_inspect(
+            &MemoryInspectRequest {
+                memory_id: 12345,
+                act_as: None,
+            },
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await;
     match miss {
         Ok(_) => println!("inspect unknown id     UNEXPECTED ok"),

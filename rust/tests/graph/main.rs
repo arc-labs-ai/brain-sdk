@@ -160,7 +160,7 @@ async fn serve_graph(mut sock: TcpStream) {
 }
 
 fn rid() -> [u8; 16] {
-    brain_db_sdk::new_id()
+    *uuid::Uuid::now_v7().as_bytes()
 }
 
 #[tokio::test]
@@ -177,88 +177,113 @@ async fn typed_graph_verbs_round_trip() {
         .expect("connect");
 
     let entity = client
-        .create_entity(&EntityCreateRequest {
-            act_as: None,
-            entity_type_id: 1,
-            canonical_name: "Ada Lovelace".to_string(),
-            aliases: vec!["Ada".to_string()],
-            attributes_blob: vec![],
-            session_id: 0,
-            request_id: rid(),
-        })
+        .create_entity(
+            &EntityCreateRequest {
+                act_as: None,
+                entity_type_id: 1,
+                canonical_name: "Ada Lovelace".to_string(),
+                aliases: vec!["Ada".to_string()],
+                attributes_blob: vec![],
+                session_id: 0,
+            },
+            &brain_db_sdk::CallOptions {
+                idempotency_key: Some(rid()),
+                ..Default::default()
+            },
+        )
         .await
         .expect("create_entity");
-    assert_eq!(entity.entity_id, ENTITY_ID);
+    assert_eq!(entity.value.entity_id, ENTITY_ID);
 
     let statement = client
-        .create_statement(&StatementCreateRequest {
-            act_as: None,
-            kind: StatementKindWire::Fact,
-            subject: entity.entity_id,
-            predicate: "born_in".to_string(),
-            object: StatementObjectWire::Value(StatementValueWire::Integer(1815)),
-            confidence: 0.99,
-            evidence: EvidenceRefWire::Inline(vec![]),
-            extractor_id: 0,
-            valid_from_unix_nanos: 0,
-            valid_to_unix_nanos: u64::MAX,
-            event_at_unix_nanos: 0,
-            schema_version: 1,
-            session_id: 0,
-            request_id: rid(),
-        })
+        .create_statement(
+            &StatementCreateRequest {
+                act_as: None,
+                kind: StatementKindWire::Fact,
+                subject: entity.value.entity_id,
+                predicate: "born_in".to_string(),
+                object: StatementObjectWire::Value(StatementValueWire::Integer(1815)),
+                confidence: 0.99,
+                evidence: EvidenceRefWire::Inline(vec![]),
+                extractor_id: 0,
+                valid_from_unix_nanos: 0,
+                valid_to_unix_nanos: u64::MAX,
+                event_at_unix_nanos: 0,
+                schema_version: 1,
+                session_id: 0,
+            },
+            &brain_db_sdk::CallOptions {
+                idempotency_key: Some(rid()),
+                ..Default::default()
+            },
+        )
         .await
         .expect("create_statement");
-    assert_eq!(statement.statement_id, STATEMENT_ID);
-    assert_eq!(statement.chain_root, STATEMENT_ID);
+    assert_eq!(statement.value.statement_id, STATEMENT_ID);
+    assert_eq!(statement.value.chain_root, STATEMENT_ID);
 
     let relation = client
-        .create_relation(&RelationCreateRequest {
-            act_as: None,
-            relation_type: "collaborated_with".to_string(),
-            from_entity: entity.entity_id,
-            to_entity: ENTITY_ID,
-            properties_blob: vec![],
-            session_id: 0,
-            evidence: EvidenceRefWire::Inline(vec![]),
-            extractor_id: 0,
-            confidence: 0.8,
-            valid_from_unix_nanos: 0,
-            valid_to_unix_nanos: u64::MAX,
-            request_id: rid(),
-        })
+        .create_relation(
+            &RelationCreateRequest {
+                act_as: None,
+                relation_type: "collaborated_with".to_string(),
+                from_entity: entity.value.entity_id,
+                to_entity: ENTITY_ID,
+                properties_blob: vec![],
+                session_id: 0,
+                evidence: EvidenceRefWire::Inline(vec![]),
+                extractor_id: 0,
+                confidence: 0.8,
+                valid_from_unix_nanos: 0,
+                valid_to_unix_nanos: u64::MAX,
+            },
+            &brain_db_sdk::CallOptions {
+                idempotency_key: Some(rid()),
+                ..Default::default()
+            },
+        )
         .await
         .expect("create_relation");
-    assert_eq!(relation.relation_id, RELATION_ID);
+    assert_eq!(relation.value.relation_id, RELATION_ID);
 
     let schema = client
-        .upload_schema(&SchemaUploadRequest {
-            schema_document: "entity Person {}".to_string(),
-            dry_run: true,
-            allow_breaking: false,
-            request_id: rid(),
-            act_as: None,
-            scope: SchemaScope::Namespace,
-        })
+        .upload_schema(
+            &SchemaUploadRequest {
+                schema_document: "entity Person {}".to_string(),
+                dry_run: true,
+                allow_breaking: false,
+                act_as: None,
+                scope: SchemaScope::Namespace,
+            },
+            &brain_db_sdk::CallOptions {
+                idempotency_key: Some(rid()),
+                ..Default::default()
+            },
+        )
         .await
         .expect("upload_schema");
-    assert_eq!(schema.namespace, "people");
-    assert!(schema.backward_compatible);
+    assert_eq!(schema.value.namespace, "people");
+    assert!(schema.value.backward_compatible);
 
     let proc = client
-        .materialize_procedural(&MaterializeProceduralRequest {
-            space_id: client.space_id(),
-            session_filter: None,
-            top_k: 3,
-            min_confidence: 0.5,
-            categories: vec!["style".to_string()],
-            request_id: rid(),
-            act_as: None,
-        })
+        .materialize_procedural(
+            &MaterializeProceduralRequest {
+                space_id: client.space_id(),
+                session_filter: None,
+                top_k: 3,
+                min_confidence: 0.5,
+                categories: vec!["style".to_string()],
+                act_as: None,
+            },
+            &brain_db_sdk::CallOptions {
+                idempotency_key: Some(rid()),
+                ..Default::default()
+            },
+        )
         .await
         .expect("materialize_procedural");
-    assert_eq!(proc.statement_ids, vec![STATEMENT_ID]);
-    assert!(!proc.trimmed_by_budget);
+    assert_eq!(proc.value.statement_ids, vec![STATEMENT_ID]);
+    assert!(!proc.value.trimmed_by_budget);
 
     client.close().await.expect("bye");
     server.await.expect("server task");
@@ -455,7 +480,6 @@ fn read_side_types_round_trip() {
         resolution_context: "she joined in 2020".to_string(),
         entity_type_hint: 1,
         allow_create: true,
-        request_id: id(30),
         act_as: None,
     });
     round_trip(&EntityResolveResponse {
@@ -855,142 +879,177 @@ async fn read_side_verbs_over_connection() {
         .expect("connect");
 
     let caps = client
-        .capabilities(&GetCapabilitiesRequest::default())
+        .capabilities(
+            &GetCapabilitiesRequest::default(),
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("capabilities");
-    assert_eq!(caps.capabilities.vector_dim, 384);
-    assert!(caps.capabilities.rerank);
+    assert_eq!(caps.value.capabilities.vector_dim, 384);
+    assert!(caps.value.capabilities.rerank);
 
     let entity = client
-        .get_entity(&EntityGetRequest {
-            entity_id: id(7),
-            act_as: None,
-        })
+        .get_entity(
+            &EntityGetRequest {
+                entity_id: id(7),
+                act_as: None,
+            },
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("get_entity");
-    assert_eq!(entity.entity.canonical_name.as_deref(), Some("Alice"));
+    assert_eq!(entity.value.entity.canonical_name.as_deref(), Some("Alice"));
 
     let resolved = client
-        .resolve_entity(&EntityResolveRequest {
-            candidate_name: "Alice".to_string(),
-            resolution_context: String::new(),
-            entity_type_hint: 1,
-            allow_create: false,
-            request_id: id(30),
-            act_as: None,
-        })
+        .resolve_entity(
+            &EntityResolveRequest {
+                candidate_name: "Alice".to_string(),
+                resolution_context: String::new(),
+                entity_type_hint: 1,
+                allow_create: false,
+                act_as: None,
+            },
+            &brain_db_sdk::CallOptions {
+                idempotency_key: Some(id(30)),
+                ..Default::default()
+            },
+        )
         .await
         .expect("resolve_entity");
-    assert_eq!(resolved.outcome, ResolutionOutcomeWire::Resolved);
-    assert_eq!(resolved.resolved_entity, id(7));
+    assert_eq!(resolved.value.outcome, ResolutionOutcomeWire::Resolved);
+    assert_eq!(resolved.value.resolved_entity, id(7));
 
     let statement = client
-        .get_statement(&StatementGetRequest {
-            statement_id: id(3),
-            follow_supersession: false,
-            act_as: None,
-        })
+        .get_statement(
+            &StatementGetRequest {
+                statement_id: id(3),
+                follow_supersession: false,
+                act_as: None,
+            },
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("get_statement");
-    assert_eq!(statement.statement.predicate, "test:role");
+    assert_eq!(statement.value.statement.predicate, "test:role");
 
     let schema = client
-        .get_schema(&SchemaGetRequest {
-            namespace: "people".to_string(),
-            version: 0,
-            act_as: None,
-        })
+        .get_schema(
+            &SchemaGetRequest {
+                namespace: "people".to_string(),
+                version: 0,
+                act_as: None,
+            },
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("get_schema");
-    assert_eq!(schema.schema_version, 2);
+    assert_eq!(schema.value.schema_version, 2);
 
     let validated = client
-        .validate_schema(&SchemaValidateRequest {
-            schema_document: "entity Person {}".to_string(),
-            act_as: None,
-            scope: SchemaScope::Namespace,
-        })
+        .validate_schema(
+            &SchemaValidateRequest {
+                schema_document: "entity Person {}".to_string(),
+                act_as: None,
+                scope: SchemaScope::Namespace,
+            },
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("validate_schema");
-    assert_eq!(validated.would_be_version, 3);
+    assert_eq!(validated.value.would_be_version, 3);
 
     // Streamed: flatten + frames pair.
     let entities = client
-        .list_entities(&EntityListRequest {
-            entity_type_id: 0,
-            name_prefix: String::new(),
-            mention_count_min: 0,
-            include_tombstoned: false,
-            include_merged: false,
-            limit: 100,
-            cursor: Vec::new(),
-            act_as: None,
-        })
+        .list_entities(
+            &EntityListRequest {
+                entity_type_id: 0,
+                name_prefix: String::new(),
+                mention_count_min: 0,
+                include_tombstoned: false,
+                include_merged: false,
+                limit: 100,
+                cursor: Vec::new(),
+                act_as: None,
+            },
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("list_entities");
-    assert_eq!(entities.len(), 2);
+    assert_eq!(entities.value.len(), 2);
 
     let statements = client
-        .list_statements(&StatementListRequest {
-            subject: [0; 16],
-            predicate: String::new(),
-            kind: 0,
-            min_confidence: 0.0,
-            time_range_start_unix_nanos: 0,
-            time_range_end_unix_nanos: 0,
-            only_current: false,
-            include_tombstoned: false,
-            limit: 100,
-            cursor: Vec::new(),
-            act_as: None,
-        })
+        .list_statements(
+            &StatementListRequest {
+                subject: [0; 16],
+                predicate: String::new(),
+                kind: 0,
+                min_confidence: 0.0,
+                time_range_start_unix_nanos: 0,
+                time_range_end_unix_nanos: 0,
+                only_current: false,
+                include_tombstoned: false,
+                limit: 100,
+                cursor: Vec::new(),
+                act_as: None,
+            },
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("list_statements");
-    assert_eq!(statements.len(), 1);
+    assert_eq!(statements.value.len(), 1);
 
     let from = client
-        .list_relations_from(&RelationListFromRequest {
-            from_entity: id(11),
-            relation_type_filter: String::new(),
-            time_range_start_unix_nanos: 0,
-            time_range_end_unix_nanos: 0,
-            include_superseded: false,
-            include_tombstoned: false,
-            limit: 100,
-            cursor: Vec::new(),
-            act_as: None,
-        })
+        .list_relations_from(
+            &RelationListFromRequest {
+                from_entity: id(11),
+                relation_type_filter: String::new(),
+                time_range_start_unix_nanos: 0,
+                time_range_end_unix_nanos: 0,
+                include_superseded: false,
+                include_tombstoned: false,
+                limit: 100,
+                cursor: Vec::new(),
+                act_as: None,
+            },
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("list_relations_from");
-    assert_eq!(from.len(), 1);
+    assert_eq!(from.value.len(), 1);
 
     let to = client
-        .list_relations_to(&RelationListToRequest {
-            to_entity: id(12),
-            relation_type_filter: String::new(),
-            time_range_start_unix_nanos: 0,
-            time_range_end_unix_nanos: 0,
-            include_superseded: false,
-            include_tombstoned: false,
-            limit: 100,
-            cursor: Vec::new(),
-            act_as: None,
-        })
+        .list_relations_to(
+            &RelationListToRequest {
+                to_entity: id(12),
+                relation_type_filter: String::new(),
+                time_range_start_unix_nanos: 0,
+                time_range_end_unix_nanos: 0,
+                include_superseded: false,
+                include_tombstoned: false,
+                limit: 100,
+                cursor: Vec::new(),
+                act_as: None,
+            },
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("list_relations_to");
-    assert_eq!(to.len(), 1);
+    assert_eq!(to.value.len(), 1);
 
     let schemas = client
-        .list_schemas(&SchemaListRequest {
-            namespace: "people".to_string(),
-            limit: 0,
-            cursor: Vec::new(),
-            act_as: None,
-        })
+        .list_schemas(
+            &SchemaListRequest {
+                namespace: "people".to_string(),
+                limit: 0,
+                cursor: Vec::new(),
+                act_as: None,
+            },
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("list_schemas");
-    assert_eq!(schemas.len(), 1);
-    assert_eq!(schemas[0].schema_version, 2);
+    assert_eq!(schemas.value.len(), 1);
+    assert_eq!(schemas.value[0].schema_version, 2);
 
     client.close().await.expect("bye");
     server.await.expect("server task");
@@ -1022,7 +1081,6 @@ fn edge_cognitive_types_round_trip() {
         target: TARGET_MEMORY,
         kind: EdgeKindWire::Supports,
         weight: 0.75,
-        request_id: id(1),
         txn_id: Some(id(2)),
     });
     round_trip(&LinkResponse {
@@ -1038,7 +1096,6 @@ fn edge_cognitive_types_round_trip() {
         source: SOURCE_MEMORY,
         target: TARGET_MEMORY,
         kind: EdgeKindWire::Contradicts,
-        request_id: id(3),
         txn_id: None,
     });
     round_trip(&UnlinkResponse {
@@ -1059,7 +1116,6 @@ fn edge_cognitive_types_round_trip() {
         },
         strategy_hint: Some(PlanStrategy::AStar),
         session_filter: Some(vec![1, 2, 3]),
-        request_id: Some(id(4)),
         txn_id: None,
         trace: false,
     });
@@ -1077,7 +1133,6 @@ fn edge_cognitive_types_round_trip() {
         },
         strategy_hint: None,
         session_filter: None,
-        request_id: None,
         txn_id: Some(id(5)),
         trace: false,
     });
@@ -1111,7 +1166,6 @@ fn edge_cognitive_types_round_trip() {
         session_filter: Some(vec![7]),
         max_inferences: 32,
         budget_wall_time_ms: 2_000,
-        request_id: Some(id(6)),
         txn_id: None,
         trace: false,
     });
@@ -1123,7 +1177,6 @@ fn edge_cognitive_types_round_trip() {
         session_filter: None,
         max_inferences: 1,
         budget_wall_time_ms: 1,
-        request_id: None,
         txn_id: Some(id(7)),
         trace: false,
     });
@@ -1325,32 +1378,42 @@ async fn edge_cognitive_verbs_over_connection() {
         .expect("connect");
 
     let linked = client
-        .link(&LinkRequest {
-            act_as: None,
-            source: SOURCE_MEMORY,
-            target: TARGET_MEMORY,
-            kind: EdgeKindWire::Supports,
-            weight: 0.75,
-            request_id: rid(),
-            txn_id: None,
-        })
+        .link(
+            &LinkRequest {
+                act_as: None,
+                source: SOURCE_MEMORY,
+                target: TARGET_MEMORY,
+                kind: EdgeKindWire::Supports,
+                weight: 0.75,
+                txn_id: None,
+            },
+            &brain_db_sdk::CallOptions {
+                idempotency_key: Some(rid()),
+                ..Default::default()
+            },
+        )
         .await
         .expect("link");
-    assert_eq!(linked.created_at_unix_nanos, 42);
-    assert!(!linked.already_existed);
+    assert_eq!(linked.value.created_at_unix_nanos, 42);
+    assert!(!linked.value.already_existed);
 
     let unlinked = client
-        .unlink(&UnlinkRequest {
-            act_as: None,
-            source: SOURCE_MEMORY,
-            target: TARGET_MEMORY,
-            kind: EdgeKindWire::Contradicts,
-            request_id: rid(),
-            txn_id: None,
-        })
+        .unlink(
+            &UnlinkRequest {
+                act_as: None,
+                source: SOURCE_MEMORY,
+                target: TARGET_MEMORY,
+                kind: EdgeKindWire::Contradicts,
+                txn_id: None,
+            },
+            &brain_db_sdk::CallOptions {
+                idempotency_key: Some(rid()),
+                ..Default::default()
+            },
+        )
         .await
         .expect("unlink");
-    assert!(unlinked.removed);
+    assert!(unlinked.value.removed);
 
     // PLAN: flattened (steps across both frames) + frames pair.
     let plan_req = PlanRequest {
@@ -1364,34 +1427,41 @@ async fn edge_cognitive_verbs_over_connection() {
         },
         strategy_hint: Some(PlanStrategy::Auto),
         session_filter: None,
-        request_id: Some(rid()),
         txn_id: None,
         trace: false,
     };
-    let steps = client.plan(&plan_req).await.expect("plan");
-    assert_eq!(steps.len(), 2);
-    assert_eq!(steps[0].step_index, 0);
-    assert_eq!(steps[1].step_index, 1);
+    let steps = client
+        .plan(&plan_req, &brain_db_sdk::CallOptions::default())
+        .await
+        .expect("plan");
+    assert_eq!(steps.value.len(), 2);
+    assert_eq!(steps.value[0].step_index, 0);
+    assert_eq!(steps.value[1].step_index, 1);
 
     // REASON: flattened (inferences in the single frame).
     let inferences = client
-        .reason(&ReasonRequest {
-            act_as: None,
-            observation: ObservationInput::ByText("the lights are off".to_string()),
-            depth: 4,
-            confidence_threshold: 0.6,
-            session_filter: None,
-            max_inferences: 32,
-            budget_wall_time_ms: 2_000,
-            request_id: Some(rid()),
-            txn_id: None,
-            trace: false,
-        })
+        .reason(
+            &ReasonRequest {
+                act_as: None,
+                observation: ObservationInput::ByText("the lights are off".to_string()),
+                depth: 4,
+                confidence_threshold: 0.6,
+                session_filter: None,
+                max_inferences: 32,
+                budget_wall_time_ms: 2_000,
+                txn_id: None,
+                trace: false,
+            },
+            &brain_db_sdk::CallOptions {
+                idempotency_key: Some(rid()),
+                ..Default::default()
+            },
+        )
         .await
         .expect("reason");
-    assert_eq!(inferences.len(), 2);
-    assert_eq!(inferences[0].claim, "claim a");
-    assert_eq!(inferences[1].claim, "claim b");
+    assert_eq!(inferences.value.len(), 2);
+    assert_eq!(inferences.value[0].claim, "claim a");
+    assert_eq!(inferences.value[1].claim, "claim b");
 
     client.close().await.expect("bye");
     server.await.expect("server task");
@@ -1543,27 +1613,36 @@ async fn txn_verbs_over_connection() {
         .expect("connect");
 
     let begun = client
-        .txn_begin(&TxnBeginRequest {
-            txn_id: TXN_ID,
-            timeout_seconds: 30,
-            act_as: None,
-        })
+        .txn_begin(
+            &TxnBeginRequest {
+                txn_id: TXN_ID,
+                timeout_seconds: 30,
+                act_as: None,
+            },
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("txn_begin");
-    assert_eq!(begun.txn_id, TXN_ID);
-    assert_eq!(begun.started_at_unix_nanos, 99);
+    assert_eq!(begun.value.txn_id, TXN_ID);
+    assert_eq!(begun.value.started_at_unix_nanos, 99);
 
     let committed = client
-        .txn_commit(&TxnCommitRequest { txn_id: TXN_ID })
+        .txn_commit(
+            &TxnCommitRequest { txn_id: TXN_ID },
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("txn_commit");
-    assert_eq!(committed.operations_applied, 5);
+    assert_eq!(committed.value.operations_applied, 5);
 
     let aborted = client
-        .txn_abort(&TxnAbortRequest { txn_id: TXN_ID })
+        .txn_abort(
+            &TxnAbortRequest { txn_id: TXN_ID },
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("txn_abort");
-    assert_eq!(aborted.operations_discarded, 7);
+    assert_eq!(aborted.value.operations_discarded, 7);
 
     client.close().await.expect("bye");
     server.await.expect("server task");

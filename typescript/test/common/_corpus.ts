@@ -33,8 +33,32 @@ export const corpusIndex: IndexEntry[] = JSON.parse(
   readFileSync(join(corpusDir, "index.json"), "utf8"),
 );
 
+// Body fixtures apply C1's removal of the top-level request_id to the pinned bytes.
+const removedRequestIds = JSON.parse(
+  readFileSync(join(corpusDir, "..", "c1-removed-request-id.json"), "utf8"),
+) as Record<string, [number, number, number | null][]>;
+
 export function readBin(name: string): Uint8Array {
-  return new Uint8Array(readFileSync(join(corpusDir, `${name}.bin`)));
+  const bytes = readFileSync(join(corpusDir, `${name}.bin`));
+  const edits = name.startsWith("frame_") ? undefined : removedRequestIds[name];
+  if (edits === undefined) return new Uint8Array(bytes);
+
+  const segments: Uint8Array[] = [];
+  let offset = 0;
+  for (const [start, end, replacement] of edits) {
+    segments.push(bytes.subarray(offset, start));
+    if (replacement !== null) segments.push(Uint8Array.of(replacement));
+    offset = end;
+  }
+  segments.push(bytes.subarray(offset));
+  return new Uint8Array(Buffer.concat(segments));
+}
+
+export function removeLegacyRequestIds(value: unknown): void {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return;
+  const fields = value as Record<string, unknown>;
+  delete fields.request_id;
+  for (const child of Object.values(fields)) removeLegacyRequestIds(child);
 }
 
 /** The raw `.json` mirror text, unparsed — callers that care about integer

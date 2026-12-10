@@ -19,11 +19,9 @@ it.each([
     fetch: async () =>
       Response.json(
         {
-          error: {
-            code: "bad_request",
-            engine_code: fixture.engineCode,
-            message: fixture.message,
-          },
+          type: "https://brain.test/problems/bad_request",
+          engine_code: fixture.engineCode,
+          detail: fixture.message,
         },
         { status: 400 },
       ),

@@ -22,7 +22,7 @@ import uuid
 
 import pytest
 
-from brain_db_sdk import EncodeBuilder, new_id
+from brain_db_sdk import EncodeBuilder
 from brain_db_sdk.errors import ServerError
 from brain_db_sdk.wire.types import EncodeVectorDirectRequest, MemoryKind
 
@@ -40,7 +40,6 @@ def _request(fingerprint: bytes, *, vector: list[float], label: str) -> EncodeVe
         kind=MemoryKind.EPISODIC,
         salience_hint=0.5,
         edges=[],
-        request_id=new_id(),
         txn_id=None,
         deduplicate=False,
         vector=vector,
@@ -58,7 +57,7 @@ def fingerprint(it):
     """
     client, _space = it.connect_fresh()
     try:
-        return client.encode(EncodeBuilder("fingerprint probe").build()).embedding_model_fp
+        return client.encode(EncodeBuilder("fingerprint probe").build()).value.embedding_model_fp
     finally:
         client.close()
 
@@ -68,7 +67,7 @@ def vector_dim(it) -> int:
     """The vector width advertised by the server."""
     client, _space = it.connect_fresh()
     try:
-        return client.capabilities().capabilities.vector_dim
+        return client.capabilities().value.capabilities.vector_dim
     finally:
         client.close()
 
@@ -78,7 +77,7 @@ def test_encode_vector_direct_round_trips(it, fingerprint, vector_dim) -> None:
     try:
         resp = client.encode_vector_direct(
             _request(fingerprint, vector=_unit_vector(vector_dim), label="client-supplied vector")
-        )
+        ).value
         # Same durability contract as ENCODE: a returned response is WAL-durable.
         assert resp.lsn > 0, "a direct-vector encode assigns a durable LSN"
         assert resp.memory_id, "the write must come back with a memory id"
