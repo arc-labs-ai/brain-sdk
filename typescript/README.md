@@ -232,9 +232,10 @@ Every verb that streams has a `*Frames()` sibling handing back raw frames instea
 | **Spaces & sessions** | `createSpace` / `listSpaces` / `deleteSpace` · `createSession` / `listSessions` / `deleteSession` |
 | **Provider keys** | `putLlmCredential` / `getLlmCredential` / `deleteLlmCredential` / `verifyLlmCredential` · `putEmbedCredential` / `getEmbedCredential` / `deleteEmbedCredential` — two separate keys: extraction bills to the first, every write and every semantic read to the second |
 
-† Refused on a created space with `InvalidArgument` (`0x0040`) and a message
-containing `is not supported on an exact space`; `isUnsupportedOnExactSpace(err)`
-is the check, and no retry changes the answer. A space's graph is written by
+† Refused on a created space with wire code `ExactSpaceUnsupported` (`0x004E`).
+On HTTP, the refusal uses status 400 and `engine_code: exact_space_unsupported`.
+Use `isUnsupportedOnExactSpace(err)` from the corresponding client tier to
+recognize the refusal. Retrying gives the same answer. A space's graph is written by
 extraction, `createEntity` and `createRelation`, and a claim there is corrected
 by writing a new memory or creating a new statement. `createRelation` refuses a non-empty `propertiesBlob` there, and its
 `evidence` must name 1 to 8 active memories in the caller's space — each id the
