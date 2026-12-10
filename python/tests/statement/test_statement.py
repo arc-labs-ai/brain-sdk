@@ -1,7 +1,5 @@
 """Feature: typed-graph STATEMENT verbs on a created space — create with
-evidence is served; supersede, tombstone and retract are refused
-(integration, real server). A claim on a space is corrected by writing a new
-memory or creating a new statement.
+evidence and supersede an existing claim (integration, real server).
 
 A space statement is a claim citing 1-8 memory ids active in the caller's
 space, each ``memory_id_bytes`` of the ``memory_id`` ENCODE returned.
@@ -74,21 +72,33 @@ def _refused(call) -> None:
     assert is_unsupported_on_exact_space(caught.value), caught.value
 
 
-def test_supersede_tombstone_and_retract_are_refused(it):
+def test_supersede_creates_a_new_statement_version(it):
     client, _agent = it.connect_fresh()
     try:
         subject = _subject(client)
         evidence = _evidence(client)
         first = client.create_statement(_fact(subject, "brain", evidence)).value
 
-        _refused(
-            lambda: client.supersede_statement(
-                StatementSupersedeRequest(
-                    old_statement_id=first.statement_id,
-                    new_statement=_fact(subject, "brain-db", evidence),
-                )
+        superseded = client.supersede_statement(
+            StatementSupersedeRequest(
+                old_statement_id=first.statement_id,
+                new_statement=_fact(subject, "brain-db", evidence),
             )
-        )
+        ).value
+        assert len(superseded.new_statement_id) == 16 and any(superseded.new_statement_id)
+        assert superseded.new_statement_id != first.statement_id
+        assert superseded.version == 2
+        assert superseded.chain_root == first.chain_root
+    finally:
+        client.close()
+
+
+def test_tombstone_and_retract_are_refused(it):
+    client, _agent = it.connect_fresh()
+    try:
+        subject = _subject(client)
+        evidence = _evidence(client)
+        first = client.create_statement(_fact(subject, "brain", evidence)).value
         _refused(
             lambda: client.tombstone_statement(
                 StatementTombstoneRequest(

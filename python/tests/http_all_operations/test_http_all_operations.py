@@ -439,10 +439,8 @@ def test_validate_schema_rejects_a_malformed_document(client: BrainHttpClient) -
     """`validate` is the one schema verb that is safe to exercise for real:
     `upload` merges and `replace` DROPS every declaration the document omits,
     so neither is run against a live namespace from a test suite."""
-    # The verb takes a schema DOCUMENT as text, and reports problems in the
-    # body rather than as an HTTP error — a dry run that parsed nothing is
-    # still a successful validation run with findings.
     result = client.validate_schema("this is not a schema")
+    assert result.would_be_version == 0
     assert result.validation_errors, "an unparseable document must report errors"
 
 

@@ -1,11 +1,6 @@
 """Feature: typed-graph ENTITY verbs on a created space — create, get, list
-and resolve are served; update, rename, merge, unmerge and tombstone are
-refused (integration, real server).
-
-A space's graph is written by extraction, ENTITY_CREATE and RELATION_CREATE
-only, so every edit verb answers InvalidArgument (``0x0040``) with a message
-containing "not supported on an exact space". Each test uses its own entity
-names, so a same-name create from another test cannot answer for it.
+and resolve entities, update their attributes and merge duplicates
+(integration, real server). Each test uses unique entity names.
 
 Gated on ``BRAIN_SDK_IT_DATA`` via the ``it`` fixture; skips offline.
 """
@@ -103,21 +98,34 @@ def test_a_same_name_create_returns_the_existing_entity(it):
         client.close()
 
 
-def test_update_rename_and_tombstone_are_refused(it):
+def test_update_adds_an_alias_and_replaces_attributes(it):
+    client, _agent = it.connect_fresh()
+    try:
+        canonical = _name("Lovelace")
+        entity_id = _create(client, canonical)
+
+        name = _name("Ada Lovelace")
+        attributes = list(b"role=mathematician")
+        updated = client.update_entity(
+            EntityUpdateRequest(
+                entity_id=entity_id,
+                canonical_name=name,
+                aliases=[],
+                attributes_blob=attributes,
+            )
+        ).value.entity
+        assert updated.entity_id == entity_id
+        assert updated.canonical_name == canonical
+        assert name in updated.aliases
+        assert updated.attributes_blob == attributes
+    finally:
+        client.close()
+
+
+def test_rename_and_tombstone_are_refused(it):
     client, _agent = it.connect_fresh()
     try:
         entity_id = _create(client, _name("Lovelace"))
-
-        _refused(
-            lambda: client.update_entity(
-                EntityUpdateRequest(
-                    entity_id=entity_id,
-                    canonical_name=_name("Ada Lovelace"),
-                    aliases=[],
-                    attributes_blob=list(b"role=mathematician"),
-                )
-            )
-        )
         _refused(
             lambda: client.rename_entity(
                 EntityRenameRequest(
@@ -136,20 +144,38 @@ def test_update_rename_and_tombstone_are_refused(it):
         client.close()
 
 
-def test_merge_and_unmerge_are_refused(it):
+def test_merge_returns_an_audit_id(it):
     client, _agent = it.connect_fresh()
     try:
         survivor = _create(client, _name("NYC"))
         merged = _create(client, _name("New York City"))
 
-        _refused(
-            lambda: client.merge_entities(
-                EntityMergeRequest(
-                    survivor=survivor,
-                    merged=merged,
-                    confidence=0.95,
-                    reason="same city",
-                )
+        result = client.merge_entities(
+            EntityMergeRequest(
+                survivor=survivor,
+                merged=merged,
+                confidence=0.95,
+                reason="same city",
+            )
+        ).value
+        assert len(result.audit_id) == 16 and any(result.audit_id)
+        assert result.grace_period_seconds > 0
+    finally:
+        client.close()
+
+
+def test_unmerge_is_refused(it):
+    client, _agent = it.connect_fresh()
+    try:
+        survivor = _create(client, _name("NYC"))
+        merged = _create(client, _name("New York City"))
+
+        client.merge_entities(
+            EntityMergeRequest(
+                survivor=survivor,
+                merged=merged,
+                confidence=0.95,
+                reason="same city",
             )
         )
         _refused(lambda: client.unmerge_entity(EntityUnmergeRequest(merged_entity=merged)))

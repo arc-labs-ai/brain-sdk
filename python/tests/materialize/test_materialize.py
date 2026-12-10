@@ -65,11 +65,10 @@ def test_materialize_procedural_round_trip(it):
 def test_materialize_procedural_on_empty_space(it):
     client, _agent = it.connect_fresh()
     try:
-        # A fresh space with nothing written still materializes a well-formed
-        # (empty) block rather than erroring.
         proc = _materialize(client, categories=[])
         _assert_shape(proc)
         assert proc.total_candidates == 0
         assert proc.statement_ids == []
+        assert not proc.trimmed_by_budget
     finally:
         client.close()

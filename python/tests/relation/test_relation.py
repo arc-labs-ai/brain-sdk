@@ -1,6 +1,5 @@
 """Feature: typed-graph RELATION verbs on a created space — create with
-evidence, get and traverse are served; supersede, tombstone and a create
-carrying properties are refused (integration, real server).
+evidence, get, traverse and supersede (integration, real server).
 
 A space relation cites 1-8 memory ids active in the caller's space as its
 evidence, each ``memory_id_bytes`` of the ``memory_id`` ENCODE returned. Each test uses its own entity names.
@@ -110,7 +109,7 @@ def test_a_create_without_evidence_is_refused(it):
         client.close()
 
 
-def test_supersede_tombstone_and_properties_are_refused(it):
+def test_supersede_creates_a_new_relation_version(it):
     client, _space = it.connect_fresh()
     try:
         a = _entity(client, "Ada")
@@ -118,14 +117,26 @@ def test_supersede_tombstone_and_properties_are_refused(it):
         evidence = _evidence(client)
         created = client.create_relation(_relation(a, b, evidence)).value
 
-        _refused(
-            lambda: client.supersede_relation(
-                RelationSupersedeRequest(
-                    old_relation_id=created.relation_id,
-                    new_relation=_relation(a, b, evidence),
-                )
+        superseded = client.supersede_relation(
+            RelationSupersedeRequest(
+                old_relation_id=created.relation_id,
+                new_relation=_relation(a, b, evidence),
             )
-        )
+        ).value
+        assert len(superseded.new_relation_id) == 16 and any(superseded.new_relation_id)
+        assert superseded.new_relation_id != created.relation_id
+        assert superseded.version == 2
+    finally:
+        client.close()
+
+
+def test_tombstone_and_properties_are_refused(it):
+    client, _space = it.connect_fresh()
+    try:
+        a = _entity(client, "Ada")
+        b = _entity(client, "Babbage")
+        evidence = _evidence(client)
+        created = client.create_relation(_relation(a, b, evidence)).value
         _refused(
             lambda: client.tombstone_relation(
                 RelationTombstoneRequest(

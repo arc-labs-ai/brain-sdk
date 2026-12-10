@@ -351,14 +351,12 @@ describe.skipIf(!configured)("every HTTP operation, live", () => {
     }
   });
 
-  it("refuses a malformed schema document", async () => {
+  it("reports validation errors for a malformed schema document", async () => {
     // `validate` is the one schema verb safe to exercise for real: `upload`
     // merges and `replace` DROPS every declaration the document omits, so
     // neither is run against a live namespace from a test suite.
-    // The verb takes a schema DOCUMENT as text, and reports problems in the
-    // body rather than as an HTTP error — a dry run that parsed nothing is
-    // still a successful validation run with findings.
     const result = await client().validateSchema({ schemaDocument: "this is not a schema" });
+    expect(result.wouldBeVersion).toBe(0);
     expect(result.validationErrors.length).toBeGreaterThan(0);
   });
 

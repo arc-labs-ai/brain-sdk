@@ -678,7 +678,8 @@ async fn validate_schema_rejects_a_malformed_document() {
             scope: None,
         })
         .await
-        .expect("validate reports problems in the body, not as an HTTP error");
+        .expect("schema validation result");
+    assert_eq!(result.would_be_version, 0);
     assert!(
         !result.validation_errors.is_empty(),
         "a document that cannot be parsed must come back with validation errors"
