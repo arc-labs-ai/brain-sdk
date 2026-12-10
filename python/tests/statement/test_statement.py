@@ -13,15 +13,14 @@ from __future__ import annotations
 import uuid
 from uuid import uuid4
 
-import pytest
-
 from brain_db_sdk import memory_id_bytes
-from brain_db_sdk.errors import ServerError, is_unsupported_on_exact_space
 from brain_db_sdk.verbs import EncodeBuilder
 from brain_db_sdk.wire.types import (
+    ClaimStateWire,
     EntityCreateRequest,
     EvidenceRef,
     StatementCreateRequest,
+    StatementGetRequest,
     StatementKind,
     StatementObject,
     StatementRetractRequest,
@@ -66,12 +65,6 @@ def _fact(subject: bytes, obj: str, evidence: bytes) -> StatementCreateRequest:
     )
 
 
-def _refused(call) -> None:
-    with pytest.raises(ServerError) as caught:
-        call()
-    assert is_unsupported_on_exact_space(caught.value), caught.value
-
-
 def test_supersede_creates_a_new_statement_version(it):
     client, _agent = it.connect_fresh()
     try:
@@ -93,30 +86,35 @@ def test_supersede_creates_a_new_statement_version(it):
         client.close()
 
 
-def test_tombstone_and_retract_are_refused(it):
-    client, _agent = it.connect_fresh()
+def test_tombstone_and_retract_persist_on_exact_space(it):
+    client = it.connect_as(uuid4().bytes, permissions=("FULL", "RESOLVE"))
     try:
         subject = _subject(client)
         evidence = _evidence(client)
         first = client.create_statement(_fact(subject, "brain", evidence)).value
-        _refused(
-            lambda: client.tombstone_statement(
-                StatementTombstoneRequest(
-                    statement_id=first.statement_id,
-                    reason=1,
-                    reason_message="superseded by hand",
-                )
+        tombstoned = client.tombstone_statement(
+            StatementTombstoneRequest(
+                statement_id=first.statement_id,
+                reason=1,
+                reason_message="superseded by hand",
             )
-        )
-        _refused(
-            lambda: client.retract_statement(
-                StatementRetractRequest(
-                    statement_id=first.statement_id,
-                    reason=1,
-                    reason_message="was wrong",
-                )
+        ).value
+        assert tombstoned.tombstoned_at_unix_nanos > 0
+        withdrawn = client.get_statement(StatementGetRequest(first.statement_id, False)).value
+        assert withdrawn.statement.tombstoned
+        assert withdrawn.statement.tombstone_reason == 1
+
+        second = client.create_statement(_fact(subject, "brain-db", evidence)).value
+        retracted = client.retract_statement(
+            StatementRetractRequest(
+                statement_id=second.statement_id,
+                reason=1,
+                reason_message="was wrong",
             )
-        )
+        ).value
+        assert 0 < retracted.retracted_at_unix_nanos < retracted.will_zero_at_unix_nanos
+        withdrawn = client.get_statement(StatementGetRequest(second.statement_id, False)).value
+        assert withdrawn.statement.state == ClaimStateWire.RETRACTED
     finally:
         client.close()
 

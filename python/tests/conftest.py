@@ -70,8 +70,14 @@ class It:
             namespace=os.environ.get("BRAIN_SDK_IT_NAMESPACE", "sdk-it"),
         )
 
-    def mint(self, space_id: bytes, namespace: Optional[str] = None) -> str:
-        """Mint a FULL data-plane token bound to ``(namespace, space_id)`` and
+    def mint(
+        self,
+        space_id: bytes,
+        namespace: Optional[str] = None,
+        *,
+        permissions: tuple[str, ...] = ("FULL",),
+    ) -> str:
+        """Mint a data-plane token bound to ``(namespace, space_id)`` and
         return its secret string.
 
         ``namespace`` is optional so existing integration tests keep using the
@@ -82,7 +88,7 @@ class It:
             {
                 "space_id_hex": space_id.hex(),
                 "namespace": self.namespace if namespace is None else namespace,
-                "permissions": ["FULL"],
+                "permissions": permissions,
             }
         )
         conn = http.client.HTTPConnection(self.admin_host, self.admin_port, timeout=10)
@@ -106,11 +112,16 @@ class It:
             conn.close()
 
     def connect_as(
-        self, space_id: bytes, namespace: Optional[str] = None, *, create: bool = True
+        self,
+        space_id: bytes,
+        namespace: Optional[str] = None,
+        *,
+        create: bool = True,
+        permissions: tuple[str, ...] = ("FULL",),
     ) -> BrainClient:
         """Mint + connect as ``space_id``; with ``create`` the space is created
         (SPACE_CREATE, idempotent) before the client is returned."""
-        token = self.mint(space_id, namespace)
+        token = self.mint(space_id, namespace, permissions=permissions)
         client = BrainClient.connect(self.data_host, self.data_port, Auth.token(token.encode()))
         if create:
             try:
