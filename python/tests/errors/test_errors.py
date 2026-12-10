@@ -1,10 +1,8 @@
 """The space refusal predicates, on both tiers (offline).
 
-Brain refuses a read or write in a space that was never created, and a verb a
-created space does not serve, with the same code -- ``InvalidArgument``
-(``0x0040``) -- and no ``details``. The message is the only thing that tells
-them apart from each other and from every other validation refusal, so these
-pin which messages each predicate accepts and which it does not.
+A never-created space uses the InvalidArgument code and the space-not-found
+message prefix. Exact-space refusals use the native code or HTTP engine code
+regardless of message text.
 """
 
 from __future__ import annotations
@@ -30,6 +28,7 @@ UNSUPPORTED = [
     "STATEMENT_TOMBSTONE is not supported on an exact space: its claims are read through "
     + "STATEMENT_GET, STATEMENT_LIST, STATEMENT_HISTORY and RECALL",
     "RELATION_CREATE properties are not supported on an exact space",
+    "Operation refused.",
 ]
 
 
@@ -39,8 +38,10 @@ def _server(message: str, code: int = ErrorCode.INVALID_ARGUMENT) -> ServerError
     )
 
 
-def _http(message: str, engine_code: str | None = "invalid_argument") -> BrainHttpError:
-    return BrainHttpError(400, "bad_request", message, (), engine_code)
+def _http(
+    message: str, engine_code: str | None = "invalid_argument", *, status: int = 400
+) -> BrainHttpError:
+    return BrainHttpError(status, "bad_request", message, (), engine_code)
 
 
 def test_a_never_created_space_is_recognised() -> None:
@@ -52,8 +53,8 @@ def test_a_never_created_space_is_recognised() -> None:
 
 
 @pytest.mark.parametrize("message", UNSUPPORTED)
-def test_a_verb_a_created_space_does_not_serve_is_recognised(message: str) -> None:
-    err = _server(message)
+def test_an_exact_space_refusal_is_recognised(message: str) -> None:
+    err = _server(message, code=ErrorCode.EXACT_SPACE_UNSUPPORTED)
     assert is_unsupported_on_exact_space(err)
     assert not is_space_not_found(err)
     assert not is_retryable(err)
@@ -65,6 +66,7 @@ def test_a_verb_a_created_space_does_not_serve_is_recognised(message: str) -> No
         "evidence decode: bad id",
         "the space not found was a typo",  # substring, not the prefix
         "RELATION_CREATE properties are not supported",
+        *UNSUPPORTED[:-1],
     ],
 )
 def test_other_invalid_argument_messages_match_neither(message: str) -> None:
@@ -73,10 +75,10 @@ def test_other_invalid_argument_messages_match_neither(message: str) -> None:
     assert not is_unsupported_on_exact_space(err)
 
 
-def test_the_code_must_be_invalid_argument() -> None:
-    # Same text under another code is some other refusal.
+@pytest.mark.parametrize("code", [ErrorCode.PERMISSION_DENIED, ErrorCode.SPACE_REQUIRED])
+def test_other_native_codes_match_neither(code: int) -> None:
     for message in [NOT_CREATED, UNSUPPORTED[0]]:
-        err = _server(message, code=ErrorCode.PERMISSION_DENIED)
+        err = _server(message, code=code)
         assert not is_space_not_found(err)
         assert not is_unsupported_on_exact_space(err)
 
@@ -91,14 +93,18 @@ def test_the_http_tier_recognises_both_from_the_engine_code() -> None:
     assert http_entry.is_space_not_found(_http(NOT_CREATED))
     assert not http_entry.is_unsupported_on_exact_space(_http(NOT_CREATED))
     for message in UNSUPPORTED:
-        assert http_entry.is_unsupported_on_exact_space(_http(message))
-        assert not http_entry.is_space_not_found(_http(message))
+        err = _http(message, engine_code="exact_space_unsupported")
+        assert http_entry.is_unsupported_on_exact_space(err)
+        assert not http_entry.is_space_not_found(err)
 
 
-def test_the_http_tier_requires_the_invalid_argument_engine_code() -> None:
-    for engine_code in [None, "not_found", "conflict"]:
+def test_http_other_engine_codes_and_status_alone_do_not_classify() -> None:
+    for engine_code in [None, "not_found", "conflict", "space_required"]:
         assert not http_entry.is_space_not_found(_http(NOT_CREATED, engine_code))
         assert not http_entry.is_unsupported_on_exact_space(_http(UNSUPPORTED[0], engine_code))
+    for message in UNSUPPORTED[:-1]:
+        assert not http_entry.is_unsupported_on_exact_space(_http(message))
+    assert not http_entry.is_unsupported_on_exact_space(_http(UNSUPPORTED[0], None, status=404))
     assert not http_entry.is_space_not_found(_server(NOT_CREATED))
 
 

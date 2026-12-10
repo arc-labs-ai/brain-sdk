@@ -175,9 +175,8 @@ impl BrainHttpError {
         self.status == status && self.code == code
     }
 
-    /// Whether the operation is refused on an exact space: a 400 whose engine
-    /// code is `invalid_argument` and whose message contains
-    /// `"not supported on an exact space"`.
+    /// Whether the operation is refused on an exact space: HTTP 400 with
+    /// engine code `exact_space_unsupported`.
     ///
     /// A created space refuses entity update, rename, merge, unmerge and
     /// tombstone; relation supersede and tombstone; statement supersede,
@@ -187,8 +186,7 @@ impl BrainHttpError {
     /// different argument makes the operation succeed on that space.
     #[must_use]
     pub fn is_unsupported_on_exact_space(&self) -> bool {
-        self.invalid_argument_message()
-            .is_some_and(|message| message.contains("not supported on an exact space"))
+        self.status == 400 && self.engine_code.as_deref() == Some("exact_space_unsupported")
     }
 
     /// The message of a 400 the engine answered with `invalid_argument`.
@@ -297,26 +295,52 @@ mod tests {
 
     #[test]
     fn error_exact_space_refusal_is_recognised() {
-        let e = BrainHttpError::from_body(
-            400,
-            r#"{"error":{"code":"bad_request","engine_code":"invalid_argument","message":"RELATION_TOMBSTONE is not supported on an exact space: its graph is written by extraction, ENTITY_CREATE and RELATION_CREATE"}}"#,
+        let typed_body = r#"{"error":{"code":"bad_request","engine_code":"exact_space_unsupported","message":"Cannot execute this command here."}}"#;
+        let typed = BrainHttpError::from_body(400, typed_body);
+        assert!(typed.is_unsupported_on_exact_space());
+        assert!(!typed.is_space_not_found());
+
+        let wrong_status = BrainHttpError::from_body(404, typed_body);
+        assert!(
+            !wrong_status.is_unsupported_on_exact_space(),
+            "wrong HTTP status"
         );
-        assert!(e.is_unsupported_on_exact_space());
-        assert!(!e.is_space_not_found());
+
+        let legacy = BrainHttpError::from_body(
+            400,
+            r#"{"error":{"code":"bad_request","engine_code":"invalid_argument","message":"ENTITY_MERGE is not supported on an exact space"}}"#,
+        );
+        assert!(
+            !legacy.is_unsupported_on_exact_space(),
+            "generic engine code"
+        );
+
+        let missing = BrainHttpError::from_body(
+            400,
+            r#"{"error":{"code":"bad_request","message":"ENTITY_MERGE is not supported on an exact space"}}"#,
+        );
+        assert!(
+            !missing.is_unsupported_on_exact_space(),
+            "missing engine code"
+        );
+
+        let space_required = BrainHttpError::from_body(
+            400,
+            r#"{"error":{"code":"bad_request","engine_code":"space_required","message":"ENTITY_MERGE is not supported on an exact space"}}"#,
+        );
+        assert!(
+            !space_required.is_unsupported_on_exact_space(),
+            "space required"
+        );
     }
 
     #[test]
-    fn error_space_predicates_need_the_invalid_argument_engine_code() {
+    fn error_engine_space_not_found_needs_the_invalid_argument_engine_code() {
         let no_engine_code = BrainHttpError::from_body(
             400,
             r#"{"error":{"code":"bad_request","message":"space not found: x"}}"#,
         );
         assert!(!no_engine_code.is_space_not_found());
-        let other_status = BrainHttpError::from_body(
-            404,
-            r#"{"error":{"code":"not_found","engine_code":"invalid_argument","message":"ENTITY_MERGE is not supported on an exact space"}}"#,
-        );
-        assert!(!other_status.is_unsupported_on_exact_space());
         assert!(!BrainHttpError::transport("space not found").is_space_not_found());
     }
 

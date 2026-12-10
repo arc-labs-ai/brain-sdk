@@ -396,6 +396,14 @@
      "name": "RelationTypeNotInSchema"
     },
     {
+     "discriminant": 77,
+     "name": "SpaceRequired"
+    },
+    {
+     "discriminant": 78,
+     "name": "ExactSpaceUnsupported"
+    },
+    {
      "discriminant": 80,
      "name": "MemoryNotFound"
     },

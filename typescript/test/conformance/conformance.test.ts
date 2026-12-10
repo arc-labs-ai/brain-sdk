@@ -42,6 +42,7 @@ import {
   encodeAdminRejectMergeResponse,
   encodeError,
   encodeMemoryInspectResponse,
+  WireErrorCode,
 } from "../../src/wire/types.js";
 import { codecs, corpusIndex, readBin, reencode } from "../common/_corpus.js";
 
@@ -101,6 +102,13 @@ it("crc32c check vector pins the polynomial choice", () => {
 it("every corpus case has a TS handler", () => {
   const missing = corpusIndex.map((e) => e.name).filter((n) => !(n in codecs));
   expect(missing, `corpus cases without a handler: ${missing.join(", ")}`).toEqual([]);
+});
+
+it.each([
+  ["resp_error_space_required", WireErrorCode.SpaceRequired],
+  ["resp_error_exact_space_unsupported", WireErrorCode.ExactSpaceUnsupported],
+] as const)("%s decodes to its wire error code", (name, code) => {
+  expect(decodeError(readBin(name)).code).toBe(code);
 });
 
 describe("re-encode == golden bytes (all corpus cases)", () => {

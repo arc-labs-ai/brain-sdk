@@ -25,9 +25,6 @@ pub(crate) const INSECURE_TRANSPORT_MESSAGE: &str =
 /// Message prefix of the refusal for a space that was never created.
 const SPACE_NOT_FOUND_PREFIX: &str = "space not found";
 
-/// Message fragment of the refusal for a verb an exact space does not allow.
-const UNSUPPORTED_ON_EXACT_SPACE: &str = "not supported on an exact space";
-
 /// A failure from any client operation.
 #[derive(Debug, thiserror::Error)]
 pub enum BrainError {
@@ -244,8 +241,7 @@ impl BrainError {
     /// | a planner parameter out of range | `"text"`, `"kind"`, `"salience_hint"`, `"edges"`, `"edges[].weight"`, `"request_id"`, `"depth"`, `"confidence_threshold"`, `"max_inferences"`, `"k"`, `"budget.max_steps"`, `"budget.max_branches_explored"` | both `None` |
     ///
     /// Every other refusal carries no `ErrorDetails` at all, so this returns
-    /// `None` and the `message` is the only description of what was wrong. A
-    /// wrong vector dimension, a non-finite vector element, a vector outside
+    /// `None`. A wrong vector dimension, a non-finite vector element, a vector outside
     /// the unit-norm tolerance and a `model_fingerprint` mismatch all arrive
     /// that way, and so do the two space refusals, which have their own
     /// predicates: [`Self::is_space_not_found`] and
@@ -278,8 +274,7 @@ impl BrainError {
             .is_some_and(|message| message.starts_with(SPACE_NOT_FOUND_PREFIX))
     }
 
-    /// Whether the verb is refused on an exact space: an `InvalidArgument`
-    /// (`0x0040`) whose message contains `"not supported on an exact space"`.
+    /// Whether the server returned `ExactSpaceUnsupported` (`0x004E`).
     ///
     /// A created space refuses ENTITY_UPDATE, ENTITY_RENAME, ENTITY_MERGE,
     /// ENTITY_UNMERGE, ENTITY_TOMBSTONE, RELATION_SUPERSEDE,
@@ -292,8 +287,13 @@ impl BrainError {
     /// verb succeed on that space.
     #[must_use]
     pub fn is_unsupported_on_exact_space(&self) -> bool {
-        self.invalid_argument_message()
-            .is_some_and(|message| message.contains(UNSUPPORTED_ON_EXACT_SPACE))
+        matches!(
+            self,
+            Self::Server {
+                code: ErrorCodeWire::ExactSpaceUnsupported,
+                ..
+            }
+        )
     }
 
     /// The server message of an `InvalidArgument` refusal.
@@ -357,19 +357,27 @@ mod tests {
 
     #[test]
     fn error_exact_space_refusals_are_recognised() {
-        for message in [
-            "ENTITY_MERGE is not supported on an exact space: its graph is written by extraction, ENTITY_CREATE and RELATION_CREATE",
-            "STATEMENT_SUPERSEDE is not supported on an exact space: its claims are read through STATEMENT_GET, STATEMENT_LIST, STATEMENT_HISTORY and RECALL",
-            "RELATION_CREATE properties are not supported on an exact space",
-        ] {
-            let e = server(ErrorCodeWire::InvalidArgument, message);
-            assert!(e.is_unsupported_on_exact_space(), "{message}");
-            assert!(!e.is_space_not_found(), "{message}");
-        }
+        let exact_space_unsupported = ErrorCodeWire::from_raw(0x004E);
+        assert_eq!(
+            exact_space_unsupported,
+            ErrorCodeWire::ExactSpaceUnsupported
+        );
+        let refusal = server(exact_space_unsupported, "command refused");
+        assert!(refusal.is_unsupported_on_exact_space());
+        assert!(!refusal.is_space_not_found());
+
+        let former_message = "ENTITY_MERGE is not supported on an exact space";
+        assert!(
+            !server(ErrorCodeWire::InvalidArgument, former_message).is_unsupported_on_exact_space()
+        );
+
+        let space_required = ErrorCodeWire::from_raw(0x004D);
+        assert_eq!(space_required, ErrorCodeWire::SpaceRequired);
+        assert!(!server(space_required, former_message).is_unsupported_on_exact_space());
     }
 
     #[test]
-    fn error_space_predicates_need_invalid_argument_and_the_message() {
+    fn error_space_predicates_reject_unrelated_errors() {
         assert!(!server(ErrorCodeWire::PermissionDenied, "space not found").is_space_not_found());
         assert!(!server(
             ErrorCodeWire::PermissionDenied,

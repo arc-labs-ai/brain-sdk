@@ -465,8 +465,8 @@ class AsyncBrainClient:
     async def update_entity(self, request: EntityUpdateRequest) -> EntityUpdateResponse:
         """Replace an entity's name, aliases, and attributes (ENTITY_UPDATE).
 
-        Refused on a created space: InvalidArgument (``0x0040``) with a message
-        containing "not supported on an exact space"; see
+        A created space refuses this operation with ``EXACT_SPACE_UNSUPPORTED``
+        (``0x004E``). See
         :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`."""
         return await self._unary(
             Opcode.ENTITY_UPDATE_REQ, Opcode.ENTITY_UPDATE_RESP, EntityUpdateResponse, request
@@ -476,8 +476,8 @@ class AsyncBrainClient:
         """Rename an entity, optionally keeping the old name as an alias
         (ENTITY_RENAME).
 
-        Refused on a created space: InvalidArgument (``0x0040``) with a message
-        containing "not supported on an exact space"; see
+        A created space refuses this operation with ``EXACT_SPACE_UNSUPPORTED``
+        (``0x004E``). See
         :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`."""
         return await self._unary(
             Opcode.ENTITY_RENAME_REQ, Opcode.ENTITY_RENAME_RESP, EntityRenameResponse, request
@@ -487,8 +487,8 @@ class AsyncBrainClient:
         """Merge two entities that are the same real-world thing (ENTITY_MERGE).
         Reversible within the returned grace window via :meth:`unmerge_entity`.
 
-        Refused on a created space: InvalidArgument (``0x0040``) with a message
-        containing "not supported on an exact space"; see
+        A created space refuses this operation with ``EXACT_SPACE_UNSUPPORTED``
+        (``0x004E``). See
         :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`."""
         return await self._unary(
             Opcode.ENTITY_MERGE_REQ, Opcode.ENTITY_MERGE_RESP, EntityMergeResponse, request
@@ -497,8 +497,8 @@ class AsyncBrainClient:
     async def unmerge_entity(self, request: EntityUnmergeRequest) -> EntityUnmergeResponse:
         """Undo a merge within its grace window (ENTITY_UNMERGE).
 
-        Refused on a created space: InvalidArgument (``0x0040``) with a message
-        containing "not supported on an exact space"; see
+        A created space refuses this operation with ``EXACT_SPACE_UNSUPPORTED``
+        (``0x004E``). See
         :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`."""
         return await self._unary(
             Opcode.ENTITY_UNMERGE_REQ, Opcode.ENTITY_UNMERGE_RESP, EntityUnmergeResponse, request
@@ -508,8 +508,8 @@ class AsyncBrainClient:
         """Retire an entity with an audit reason (ENTITY_TOMBSTONE). Soft: the
         row survives but drops out of resolution and traversal.
 
-        Refused on a created space: InvalidArgument (``0x0040``) with a message
-        containing "not supported on an exact space"; see
+        A created space refuses this operation with ``EXACT_SPACE_UNSUPPORTED``
+        (``0x004E``). See
         :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`."""
         return await self._unary(
             Opcode.ENTITY_TOMBSTONE_REQ,
@@ -524,8 +524,8 @@ class AsyncBrainClient:
         """Replace a statement with a revised one (STATEMENT_SUPERSEDE), keeping
         both on the same chain so history is preserved.
 
-        Refused on a created space: InvalidArgument (``0x0040``) with a message
-        containing "not supported on an exact space"; see
+        A created space refuses this operation with ``EXACT_SPACE_UNSUPPORTED``
+        (``0x004E``). See
         :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`."""
         return await self._unary(
             Opcode.STATEMENT_SUPERSEDE_REQ,
@@ -540,8 +540,8 @@ class AsyncBrainClient:
         """Retire a statement with a coded reason (STATEMENT_TOMBSTONE). Soft and
         recoverable.
 
-        Refused on a created space: InvalidArgument (``0x0040``) with a message
-        containing "not supported on an exact space"; see
+        A created space refuses this operation with ``EXACT_SPACE_UNSUPPORTED``
+        (``0x004E``). See
         :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`."""
         return await self._unary(
             Opcode.STATEMENT_TOMBSTONE_REQ,
@@ -554,8 +554,8 @@ class AsyncBrainClient:
         """Assert a statement was wrong (STATEMENT_RETRACT). Unlike a tombstone,
         retraction schedules a hard-zero so a genuine mistake gets scrubbed.
 
-        Refused on a created space: InvalidArgument (``0x0040``) with a message
-        containing "not supported on an exact space"; see
+        A created space refuses this operation with ``EXACT_SPACE_UNSUPPORTED``
+        (``0x004E``). See
         :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`. To correct a
         claim on a space, write a new memory or create a new statement."""
         return await self._unary(
@@ -576,8 +576,8 @@ class AsyncBrainClient:
         least the highest present in the contest — defeating a Curated claim
         needs Curated, whichever side of the contest it sits on.
 
-        Refused on a created space: InvalidArgument (``0x0040``) with a message
-        containing "not supported on an exact space"; see
+        A created space refuses this operation with ``EXACT_SPACE_UNSUPPORTED``
+        (``0x004E``). See
         :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`. To correct a
         claim on a space, write a new memory or create a new statement."""
         return await self._unary(
@@ -596,8 +596,8 @@ class AsyncBrainClient:
         ``RESOLVE`` plus the highest tier in the cell, the displaced claims
         included.
 
-        Refused on a created space: InvalidArgument (``0x0040``) with a message
-        containing "not supported on an exact space"; see
+        A created space refuses this operation with ``EXACT_SPACE_UNSUPPORTED``
+        (``0x004E``). See
         :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`. To correct a
         claim on a space, write a new memory or create a new statement."""
         return await self._unary(
@@ -615,8 +615,8 @@ class AsyncBrainClient:
         rather than ``ADMIN``: a key that mints keys is not the same authority
         as one that may defeat a curated claim.
 
-        Refused on a created space: InvalidArgument (``0x0040``) with a message
-        containing "not supported on an exact space"; see
+        A created space refuses this operation with ``EXACT_SPACE_UNSUPPORTED``
+        (``0x004E``). See
         :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`. To correct a
         claim on a space, write a new memory or create a new statement."""
         return await self._unary(
@@ -652,8 +652,8 @@ class AsyncBrainClient:
 
         ``evidence`` must name 1-8 memory ids active in the caller's space
         (``EvidenceRef.inline`` of :func:`~brain_db_sdk.memory_id_bytes` ids).
-        A request carrying ``properties_blob`` is refused on a created space
-        with a message containing "not supported on an exact space"."""
+        A non-empty ``properties_blob`` on a created space returns
+        ``EXACT_SPACE_UNSUPPORTED`` (``0x004E``)."""
         return await self._unary(
             Opcode.RELATION_CREATE_REQ,
             Opcode.RELATION_CREATE_RESP,
@@ -673,8 +673,8 @@ class AsyncBrainClient:
     ) -> RelationSupersedeResponse:
         """Revise a relation, keeping both on one chain (RELATION_SUPERSEDE).
 
-        Refused on a created space: InvalidArgument (``0x0040``) with a message
-        containing "not supported on an exact space"; see
+        A created space refuses this operation with ``EXACT_SPACE_UNSUPPORTED``
+        (``0x004E``). See
         :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`."""
         return await self._unary(
             Opcode.RELATION_SUPERSEDE_REQ,
@@ -688,8 +688,8 @@ class AsyncBrainClient:
     ) -> RelationTombstoneResponse:
         """Soft-retire a relation with a reason (RELATION_TOMBSTONE).
 
-        Refused on a created space: InvalidArgument (``0x0040``) with a message
-        containing "not supported on an exact space"; see
+        A created space refuses this operation with ``EXACT_SPACE_UNSUPPORTED``
+        (``0x004E``). See
         :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`."""
         return await self._unary(
             Opcode.RELATION_TOMBSTONE_REQ,

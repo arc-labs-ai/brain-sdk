@@ -1,10 +1,7 @@
 /**
- * The two space refusals — a never-created space and a verb an exact space
- * does not allow — arrive as `InvalidArgument` (`0x0040`) with no `details`,
- * so the message is the only thing that tells them apart. These pin the
- * predicates that read it, on the native tier and on the HTTP tier, where
- * brain-edge relays the refusal as a `400` with `engine_code`
- * `invalid_argument` and Brain's message (offline).
+ * Offline fixtures for the native and HTTP space refusal predicates.
+ * Never-created space uses the space-not-found message with a validation code.
+ * An unsupported operation on exact space has its own discriminator on each tier.
  */
 
 import { describe, expect, it } from "vitest";
@@ -41,6 +38,7 @@ const EXACT_SPACE_REFUSALS = [
   "ENTITY_MERGE is not supported on an exact space: its graph is written by extraction, ENTITY_CREATE and RELATION_CREATE",
   "STATEMENT_SUPERSEDE is not supported on an exact space: its claims are read through STATEMENT_GET, STATEMENT_LIST, STATEMENT_HISTORY and RECALL",
   "RELATION_CREATE properties are not supported on an exact space",
+  "Choose a different operation",
 ];
 
 describe("space refusal predicates", () => {
@@ -53,10 +51,11 @@ describe("space refusal predicates", () => {
   });
 
   it.each(EXACT_SPACE_REFUSALS)("recognises the exact-space refusal %#", (message) => {
-    const err = server(WireErrorCode.InvalidArgument, message);
+    const err = server(WireErrorCode.ExactSpaceUnsupported, message);
     expect(isUnsupportedOnExactSpace(err)).toBe(true);
     expect(isSpaceNotFound(err)).toBe(false);
     expect(isRetryable(err)).toBe(false);
+    expect(isUnsupportedOnExactSpace(server(WireErrorCode.InvalidArgument, message))).toBe(false);
   });
 
   it("needs InvalidArgument, not just the message", () => {
@@ -93,9 +92,10 @@ describe("space refusal predicates (HTTP tier)", () => {
   });
 
   it.each(EXACT_SPACE_REFUSALS)("recognises the exact-space refusal %#", (message) => {
-    const err = edge(400, "invalid_argument", message);
+    const err = edge(400, "exact_space_unsupported", message);
     expect(isHttpUnsupportedOnExactSpace(err)).toBe(true);
     expect(isHttpSpaceNotFound(err)).toBe(false);
+    expect(isHttpUnsupportedOnExactSpace(edge(400, "invalid_argument", message))).toBe(false);
   });
 
   it("needs a 400 carrying invalid_argument, not just the message", () => {

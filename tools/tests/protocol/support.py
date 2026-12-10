@@ -11,7 +11,7 @@ from pathlib import Path
 from sdk_tools.shared import SDK_ROOT as SDK
 
 FIXTURES = SDK / "tools/protocol-manifest/tests/fixtures"
-PIN = "1fcd9d611632623b817b864d40f5f926f47c5de8"
+PIN = "c4f7a23cb52fff222cf32bef7befa2042def3673"
 BASELINE_MEDIAN_SECONDS = 1.196
 BASELINE_MAX_RSS_MB = 22.0
 MAPS = ("structs", "enums", "opcodes")

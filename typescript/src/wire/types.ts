@@ -280,13 +280,14 @@ export enum WireErrorCode {
    * a `model_fingerprint` mismatch among them. `invalidField` in `errors.ts`
    * lists the field names.
    *
-   * Two space refusals also arrive here, told apart only by the message:
-   * a space that was never created (`"space not found: …"`, until
-   * SPACE_CREATE runs) and a verb an exact space does not allow (`"… is not
-   * supported on an exact space"`). `isSpaceNotFound` and
-   * `isUnsupportedOnExactSpace` in `errors.ts` match them.
+   * A request naming a space that was never created arrives here with
+   * the message prefix `"space not found"`.
    */
   InvalidArgument = 0x0040,
+  /** The request requires a space and did not specify one. */
+  SpaceRequired = 0x004d,
+  /** The requested operation is unavailable on an exact space. */
+  ExactSpaceUnsupported = 0x004e,
   PermissionDenied = 0x0030,
   AdminPermissionRequired = 0x0031,
   WrongShard = 0x0032,

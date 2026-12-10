@@ -256,13 +256,13 @@ class ErrorCode:
     # parameter out of range (``field`` only). Any other refusal here names
     # no field and the message is the only description -- a wrong vector
     # dimension, a non-finite vector element, a vector outside the unit-norm
-    # tolerance and a ``model_fingerprint`` mismatch among them. Two of those
-    # are recognised by message: a space that was never created ("space not
-    # found", ``errors.is_space_not_found``) and a verb a created space does
-    # not serve ("not supported on an exact space",
-    # ``errors.is_unsupported_on_exact_space``).
+    # tolerance and a ``model_fingerprint`` mismatch among them. A space that
+    # was never created is recognised by message ("space not found",
+    # ``errors.is_space_not_found``).
     # ``brain_db_sdk.errors.invalid_field`` lists the field names.
     INVALID_ARGUMENT = 0x0040
+    SPACE_REQUIRED = 0x004D
+    EXACT_SPACE_UNSUPPORTED = 0x004E
 
 
 # ===========================================================================
