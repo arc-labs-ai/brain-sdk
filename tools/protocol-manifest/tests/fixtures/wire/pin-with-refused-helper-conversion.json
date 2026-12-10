@@ -558,6 +558,12 @@
      "name": "RelationTypeNotInSchema"
     },
     {
+     "name": "SpaceRequired"
+    },
+    {
+     "name": "ExactSpaceUnsupported"
+    },
+    {
      "name": "MemoryNotFound"
     },
     {
@@ -793,6 +799,14 @@
     {
      "discriminant": 76,
      "name": "RelationTypeNotInSchema"
+    },
+    {
+     "discriminant": 77,
+     "name": "SpaceRequired"
+    },
+    {
+     "discriminant": 78,
+     "name": "ExactSpaceUnsupported"
     },
     {
      "discriminant": 80,
