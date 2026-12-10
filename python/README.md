@@ -86,7 +86,9 @@ A space never appears in a URL. A space is created only by `create_space`
 and write in a space that was never created is refused with `InvalidArgument`
 (`0x0040`) "space not found" — test for it with `is_space_not_found`. Spaces
 are named per request. The URL path can assert only the namespace; it cannot
-grant access or select a space.
+grant access or select a space. A memory operation without a resolved space
+returns native `SPACE_REQUIRED` (`0x004D`) or HTTP 400 with problem code
+`scope.space_required`.
 
 The programmatic constructors are the right choice for tests and embedded use.
 Use `BrainClient.connect` or `connect_with` when the application already has
@@ -113,12 +115,14 @@ A **space** is the per-request isolation unit and a **session** groups a convers
 
 ### On a created space
 
-A space's graph is written by extraction, `create_entity`, `create_relation` and `create_statement`. The edit verbs are refused with `InvalidArgument` (`0x0040`) and a message containing "not supported on an exact space" — `is_unsupported_on_exact_space(err)` recognises it, and so does `brain_db_sdk.http.is_unsupported_on_exact_space` on the HTTP tier:
+A space's graph is written by extraction, `create_entity`, `create_relation` and `create_statement`. Unsupported edit operations return native `EXACT_SPACE_UNSUPPORTED` (`0x004E`). HTTP exposes this refusal as status 400 with engine code `exact_space_unsupported`. Use `is_unsupported_on_exact_space(err)` for native errors and `brain_db_sdk.http.is_unsupported_on_exact_space(err)` for HTTP errors.
+
+`create_relation` is supported with valid evidence and an empty `properties_blob`. A non-empty `properties_blob` returns the same typed refusal for the unsupported argument.
 
 | Refused | Served |
 |---|---|
 | `update_entity` · `rename_entity` · `merge_entities` · `unmerge_entity` · `tombstone_entity` | `create_entity` — a same-name create returns the existing `entity_id`, never a conflict. It needs no subject (the entity is then the tenant's) and takes up to 8 `aliases`, each non-blank and at most 256 bytes; a breach is refused naming `aliases` |
-| `supersede_relation` · `tombstone_relation` · `create_relation` with `properties_blob` | `create_relation` — `evidence` must name 1-8 memory ids active in the caller's space (`EvidenceRef.inline([memory_id_bytes(m) for m in ids])`) |
+| `supersede_relation` · `tombstone_relation` | `create_relation` — `evidence` must name 1-8 memory ids active in the caller's space (`EvidenceRef.inline([memory_id_bytes(m) for m in ids])`) |
 | `supersede_statement` · `tombstone_statement` · `retract_statement` · `void_statement` · `resolve_statement_conflict` · `retier_statement` | `create_statement` — its `evidence` names 1-8 active memory ids |
 
 To correct a claim on a space, write a new memory or create a new statement; there is no in-place edit, retraction or tombstone.
