@@ -1,21 +1,11 @@
-"""Feature: REASON — inference over stored memory (integration, real server).
-
-REASON is a streamed verb; the client flattens the frames. What is asserted is
-the contract a caller depends on: the server accepts every parameter and honors
-the ``max_inferences`` cap.
-
-Deliberately no floor on ``step.confidence``. ``confidence_threshold`` gates
-*traversal* — which premises reasoning will follow — not the *output*, so a
-returned inference can legitimately carry a computed confidence below it.
-Asserting otherwise would be a test that fails for a correct server.
-
-Ported from the Rust suite, which had it while the other two SDKs did not.
-Gated on ``BRAIN_SDK_IT_DATA`` via the ``it`` fixture.
-"""
+"""Live REASON refusals on exact spaces."""
 
 from __future__ import annotations
 
+import pytest
+
 from brain_db_sdk import EncodeBuilder
+from brain_db_sdk.errors import ServerError
 from brain_db_sdk.wire.types import ObservationInput, ReasonRequest
 
 MAX_INFERENCES = 32
@@ -34,29 +24,25 @@ def _request(observation: ObservationInput) -> ReasonRequest:
     )
 
 
-def test_reason_from_a_text_observation_round_trips(it):
+def test_reason_from_a_text_observation_is_refused(it):
     client, _space = it.connect_fresh()
     try:
-        inferences = client.reason(_request(ObservationInput.by_text("the lights are off"))).value
-        assert len(inferences) <= MAX_INFERENCES, (
-            f"server must honor the max_inferences cap: got {len(inferences)}"
-        )
+        with pytest.raises(ServerError, match="REASON") as excinfo:
+            client.reason(_request(ObservationInput.by_text("the lights are off")))
+        assert excinfo.value.code == 0x004E
     finally:
         client.close()
 
 
-def test_reason_from_a_memory_observation_round_trips(it):
+def test_reason_from_a_memory_observation_is_refused(it):
     client, _space = it.connect_fresh()
     try:
         memory_id = client.encode(
             EncodeBuilder("The server room lost power at 3am.").build()
         ).value.memory_id
 
-        inferences = client.reason(_request(ObservationInput.by_memory_id(memory_id))).value
-        assert len(inferences) <= MAX_INFERENCES, (
-            f"server must honor the max_inferences cap: got {len(inferences)}"
-        )
-        for i, step in enumerate(inferences):
-            assert step.step_index == i, "inferences must be contiguously indexed"
+        with pytest.raises(ServerError, match="REASON") as excinfo:
+            client.reason(_request(ObservationInput.by_memory_id(memory_id)))
+        assert excinfo.value.code == 0x004E
     finally:
         client.close()

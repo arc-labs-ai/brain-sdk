@@ -617,31 +617,38 @@ async fn a_duplicate_entity_name_returns_the_existing_entity() {
 // ── reasoning ───────────────────────────────────────────────────────────────
 
 #[tokio::test]
-async fn plan_and_reason() {
+async fn plan_and_reason_are_refused() {
     let _serial = serial().await;
     let Some(client) = client() else { return };
-    let c = &client;
-    with_memory(c, |_id, text| async move {
-        let plan = c
-            .plan(&PlanInput {
-                start: Endpoint::text(text.clone()),
-                goal: Endpoint::text("editor preference"),
-                ..Default::default()
-            })
-            .await
-            .expect("plan");
-        let _ = plan.steps.len();
+    let text = "The editor prefers concise headings.";
+    let plan_error = client
+        .plan(&PlanInput {
+            start: Endpoint::text(text),
+            goal: Endpoint::text("editor preference"),
+            ..Default::default()
+        })
+        .await
+        .expect_err("PLAN must be refused on an exact space");
+    assert_eq!(plan_error.status, 400);
+    assert_eq!(
+        plan_error.engine_code.as_deref(),
+        Some("exact_space_unsupported")
+    );
+    assert!(plan_error.message.contains("PLAN"));
 
-        let reasoned = c
-            .reason(&ReasonInput {
-                observation: Endpoint::text(text),
-                ..Default::default()
-            })
-            .await
-            .expect("reason");
-        let _ = reasoned.inferences.len();
-    })
-    .await;
+    let reason_error = client
+        .reason(&ReasonInput {
+            observation: Endpoint::text(text),
+            ..Default::default()
+        })
+        .await
+        .expect_err("REASON must be refused on an exact space");
+    assert_eq!(reason_error.status, 400);
+    assert_eq!(
+        reason_error.engine_code.as_deref(),
+        Some("exact_space_unsupported")
+    );
+    assert!(reason_error.message.contains("REASON"));
 }
 
 // ── schema ──────────────────────────────────────────────────────────────────

@@ -395,13 +395,25 @@ def test_a_duplicate_entity_name_returns_the_existing_entity(
 # ── reasoning ───────────────────────────────────────────────────────────────
 
 
-def test_plan_and_reason(client: BrainHttpClient, stored) -> None:
-    _, text = stored
-    plan = client.plan(start={"text": text}, goal={"text": "editor preference"})
-    assert isinstance(plan.steps, list)
+def test_plan_is_refused(client: BrainHttpClient) -> None:
+    with pytest.raises(BrainHttpError) as excinfo:
+        client.plan(
+            start={"text": "The editor prefers concise headings."},
+            goal={"text": "editor preference"},
+        )
 
-    reasoned = client.reason(observation={"text": text})
-    assert isinstance(reasoned.inferences, list)
+    assert excinfo.value.status == 400
+    assert excinfo.value.engine_code == "exact_space_unsupported"
+    assert "PLAN" in excinfo.value.message
+
+
+def test_reason_is_refused(client: BrainHttpClient) -> None:
+    with pytest.raises(BrainHttpError) as excinfo:
+        client.reason(observation={"text": "The editor prefers concise headings."})
+
+    assert excinfo.value.status == 400
+    assert excinfo.value.engine_code == "exact_space_unsupported"
+    assert "REASON" in excinfo.value.message
 
 
 # ── schema ──────────────────────────────────────────────────────────────────

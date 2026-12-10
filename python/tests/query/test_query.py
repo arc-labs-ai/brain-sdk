@@ -16,7 +16,10 @@ Integration only; gated on ``BRAIN_SDK_IT_DATA`` via the ``it`` fixture.
 
 from __future__ import annotations
 
+import pytest
+
 from brain_db_sdk import EncodeBuilder
+from brain_db_sdk.errors import ServerError
 from brain_db_sdk.wire.types import (
     QueryExplainRequest,
     QueryRequest,
@@ -61,21 +64,21 @@ def test_explain_returns_a_plan_with_explicit_retrievers(it):
         client.close()
 
 
-def test_trace_returns_an_execution_trace_with_explicit_retrievers(it):
+def test_query_trace_with_explicit_retrievers_is_refused(it):
     client, _space = it.connect_fresh()
     try:
         client.encode(EncodeBuilder("Espresso is a concentrated coffee.").build())
 
-        resp = client.query_trace(
-            QueryTraceRequest(
-                _query(
-                    "coffee",
-                    retrievers=RetrieverSelection.explicit([Retriever.LEXICAL]),
+        with pytest.raises(ServerError, match="QUERY_TRACE") as excinfo:
+            client.query_trace(
+                QueryTraceRequest(
+                    _query(
+                        "coffee",
+                        retrievers=RetrieverSelection.explicit([Retriever.LEXICAL]),
+                    )
                 )
             )
-        ).value
-        assert resp.trace_text, "trace returns a non-empty execution trace"
-        assert resp.total_latency_ms >= 0.0
+        assert excinfo.value.code == 0x004E
     finally:
         client.close()
 
