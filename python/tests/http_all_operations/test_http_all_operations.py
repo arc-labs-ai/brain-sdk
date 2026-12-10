@@ -353,7 +353,10 @@ def test_nine_aliases_are_a_400_naming_the_field(client: BrainHttpClient) -> Non
             aliases=[f"Alias {i} {tag}" for i in range(9)],
         )
     assert refused.value.status == 400
-    assert "aliases" in [f.field for f in refused.value.field_errors]
+    assert refused.value.code == "bad_request"
+    assert refused.value.message == (
+        "invalid request: aliases: at most 8, each non-blank and at most 256 bytes"
+    )
 
 
 def test_create_statement_about_an_entity_resting_on_a_memory(

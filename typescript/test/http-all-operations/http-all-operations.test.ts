@@ -284,7 +284,10 @@ describe.skipIf(!configured)("every HTTP operation, live", () => {
       }),
     );
     expect(err?.status).toBe(400);
-    expect(err?.fieldErrors.map((f) => f.field)).toContain("aliases");
+    expect(err?.code).toBe("bad_request");
+    expect(err?.message).toBe(
+      "invalid request: aliases: at most 8, each non-blank and at most 256 bytes",
+    );
   });
 
   it("creates a statement about an entity, resting on a memory", async () => {

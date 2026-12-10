@@ -544,9 +544,10 @@ async fn nine_aliases_are_a_400_naming_the_field() {
         .await
         .expect_err("nine aliases are refused");
     assert_eq!(err.status, 400, "{err}");
-    assert!(
-        err.field_errors.iter().any(|f| f.field == "aliases"),
-        "the refusal names aliases: {err:?}"
+    assert_eq!(err.code, "bad_request");
+    assert_eq!(
+        err.message,
+        "invalid request: aliases: at most 8, each non-blank and at most 256 bytes"
     );
 }
 
