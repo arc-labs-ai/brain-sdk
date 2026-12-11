@@ -624,6 +624,28 @@ describe("supersession, provenance and merge redirects", () => {
     expect(out.canonicalName, "the rest of the row still arrives").toBe("Ada Lovelace");
   });
 
+  it("decodes a structured recall trace with exact IDs and camelCase fields", async () => {
+    replies = [[200, `{
+                "shape":"passages","evidence_complete":true,"memories":[],
+                "trace":{
+                    "retrievers": [],
+                    "space_reads": [],
+                    "filter_chain": {"before":1,"after_type":1,"after_temporal":1,"after_confidence":1,"after_tombstone":1,"after_supersession":1,"after_as_of":1,"after_limit":1,"dropped_by_type":[],"dropped_by_temporal":[],"dropped_by_confidence":[],"dropped_by_tombstone":[],"dropped_by_supersession":[],"dropped_by_as_of":[],"dropped_by_limit":[]},
+                    "rerank": null,
+                    "total_latency_ms": 1.5,
+                    "fusion": {"items":[{"memory_id":340282366920938463463374607431768211455,"rrf_score":0.5,"lane_scores":[]}]},
+                    "assembly": {"graph_only_demoted":[],"statement_sourced":[],"projector_dropped":[],"order_into_resolution":[]},
+                    "resolution": {"outcome":0,"gaps":[]},
+                    "embed": {"cue_latency_ms":1.25,"query_latency_ms":0,"query_reused_cue":true},
+                    "future_stage": {}
+                }
+            }`]];
+    const out = await client.recall({ query: "kettle", includeTrace: true });
+    expect(seen[0]!.body).toEqual({ query: "kettle", include_trace: true });
+    expect(out.trace?.filterChain.afterLimit).toBe(1);
+    expect(out.trace?.fusion?.items[0]?.memoryId).toBe((1n << 128n) - 1n);
+  });
+
   it("sends a recall scope only when one is asked for", async () => {
     // An omitted `scope` is what asks for the edge's own default (the
     // caller's own space); sending "space" anyway would be the SDK deciding.

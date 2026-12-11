@@ -1117,11 +1117,6 @@ def test_recall_omits_include_trace_unless_asked(edge) -> None:
 
 
 def test_recall_sends_include_trace_and_reads_the_trace_back(edge) -> None:
-    """Parity with the TypeScript client, which had `includeTrace` while this
-    one did not: the field existed on the gateway and two of the three SDKs
-    could not ask for it. The trace comes back as a JSON STRING — its ids are
-    128-bit and a JSON number would round them — so it is handed over
-    unparsed."""
     client, rec = edge
     rec.responses = [
         (
@@ -1130,14 +1125,41 @@ def test_recall_sends_include_trace_and_reads_the_trace_back(edge) -> None:
                 "shape": "passages",
                 "evidence_complete": True,
                 "memories": [],
-                "trace": '{"stages":[]}',
+                "trace": {
+                    "retrievers": [],
+                    "filter_chain": {
+                        "before": 1, "after_type": 1, "after_temporal": 1,
+                        "after_confidence": 1, "after_tombstone": 1,
+                        "after_supersession": 1, "after_as_of": 1, "after_limit": 1,
+                    },
+                    "rerank": None,
+                    "total_latency_ms": 1.5,
+                    "fusion": {
+                        "items": [{"memory_id": 2**128 - 1, "rrf_score": 0.5, "lane_scores": []}],
+                    },
+                    "assembly": {
+                        "graph_only_demoted": [],
+                        "statement_sourced": [{
+                            "memory_id": 2**128 - 1, "statement_id": [42] * 16,
+                            "fused_rank": 0, "fused_score": 0.5,
+                        }],
+                        "projector_dropped": [], "order_into_resolution": [],
+                    },
+                    "resolution": {"outcome": 0, "gaps": []},
+                    "embed": {"cue_latency_ms": 1.25, "query_latency_ms": 0, "query_reused_cue": True},
+                    "future_stage": {},
+                },
             },
             {},
         )
     ]
     out = client.recall("what colour", include_trace=True)
     assert rec.requests[0]["body"]["include_trace"] is True
-    assert out.trace == '{"stages":[]}'
+    assert out.trace is not None
+    assert out.trace.filter_chain.after_limit == 1
+    assert out.trace.fusion is not None
+    assert out.trace.fusion.items[0].memory_id == 2**128 - 1
+    assert out.trace.assembly.statement_sourced[0].statement_id == bytes([42] * 16)
 
 
 def test_recall_trace_is_none_when_the_server_omits_it(edge) -> None:

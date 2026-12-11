@@ -11,6 +11,7 @@ pub mod retry;
 pub mod sse;
 pub mod types;
 
+pub use crate::wire::types::RecallTrace;
 pub use client::{BrainHttpClient, BrainHttpClientConfig, DEFAULT_BASE_URL, DEFAULT_TIMEOUT};
 pub use error::{BrainHttpError, FieldError};
 pub use retry::HttpRetryPolicy;

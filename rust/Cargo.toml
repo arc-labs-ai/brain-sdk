@@ -65,12 +65,10 @@ reqwest = { version = "0.12", default-features = false, features = [
 # stream in a field and a field needs a nameable type.
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 bytes = "1"
-serde_json = "1"
+# HTTP recall traces carry u128 IDs through the response metadata JSON value.
+serde_json = { version = "1", features = ["arbitrary_precision"] }
 
 [dev-dependencies]
-# `arbitrary_precision` lets serde_json's Value hold the packed u128
-# MemoryId without overflow, so the corpus .json mirrors compare cleanly.
-serde_json = { version = "1", features = ["arbitrary_precision"] }
 # Multi-threaded runtime + in-process duplex pipe drive the handshake /
 # round-trip tests against a mock server, no real socket required.
 tokio = { version = "1", features = [

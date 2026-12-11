@@ -1,5 +1,6 @@
 import type { HttpMetadata } from "./metadata.js";
 import type { Receipt } from "../wire/envelope.js";
+import type { RecallTrace as WireRecallTrace } from "../wire/types.js";
 /**
  * The Brain HTTP contract — request/response shapes for {@link BrainHttpClient}.
  *
@@ -127,6 +128,19 @@ export interface MemoryHit {
   /** What this memory is connected to, when `includeGraph` was set. */
   graph?: RecallGraph;
 }
+// The HTTP decoder keeps safe integer literals as numbers and preserves
+// wider integers as bigints. JSON byte arrays decode as ordinary arrays.
+type TraceJson<T> = T extends bigint
+  ? number | bigint
+  : T extends Uint8Array
+    ? number[]
+    : T extends object
+      ? { [K in keyof T]: TraceJson<T[K]> }
+      : T;
+
+/** The structured read-pipeline trace returned by RECALL. */
+export type RecallTrace = TraceJson<WireRecallTrace>;
+
 export interface RecallResult extends HttpMetadata {
   /**
    * The shape of the answer.
@@ -152,11 +166,8 @@ export interface RecallResult extends HttpMetadata {
    */
   evidenceComplete: boolean;
   memories: MemoryHit[];
-  /** The read-pipeline trace as a JSON STRING (retrievers, fusion, filter
-   * chain, rerank), when `includeTrace` was set.
-   * A string because its ids are 128-bit integers a JSON number would round;
-   * parse with a big-integer-safe reader. */
-  trace?: string;
+  /** The read-pipeline trace, present when `includeTrace` was requested. */
+  trace?: RecallTrace;
 }
 
 // --- forget ---------------------------------------------------------------

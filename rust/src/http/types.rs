@@ -187,12 +187,9 @@ pub struct RecallResult {
     /// `max_results` cut a longer list. It never changes the shape.
     pub evidence_complete: bool,
     pub memories: Vec<MemoryHit>,
-    /// The read-pipeline trace as a JSON **string**, present only when
-    /// `include_trace` was asked for. A string
-    /// rather than a parsed value because its ids are 128-bit integers that a
-    /// JSON number would round; parse it with a big-integer-safe reader.
+    /// The read-pipeline trace, present when `include_trace` was requested.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trace: Option<String>,
+    pub trace: Option<Box<crate::wire::types::RecallTrace>>,
 }
 
 // --- forget ----------------------------------------------------------------
@@ -1396,17 +1393,29 @@ mod recall_trace_tests {
         assert!(body.contains(r#""include_trace":true"#), "{body}");
     }
 
-    /// Parity with the TypeScript client, which carried `includeTrace` while
-    /// this one did not. The trace arrives as a JSON STRING — its ids are
-    /// 128-bit and a JSON number would round them — so it is handed over
-    /// unparsed.
     #[test]
-    fn trace_round_trips_as_an_opaque_string() {
-        let r: RecallResult = serde_json::from_str(
-            r#"{"shape":"passages","evidence_complete":true,"memories":[],"trace":"{\"stages\":[]}"}"#,
-        )
-        .expect("deserialize");
-        assert_eq!(r.trace.as_deref(), Some(r#"{"stages":[]}"#));
+    fn trace_decodes_as_an_object_and_preserves_wide_ids() {
+        let raw = r#"{
+                "shape":"passages","evidence_complete":true,"memories":[],
+                "trace":{
+                    "retrievers": [],
+                    "space_reads": [],
+                    "filter_chain": {"before":1,"after_type":1,"after_temporal":1,"after_confidence":1,"after_tombstone":1,"after_supersession":1,"after_as_of":1,"after_limit":1,"dropped_by_type":[],"dropped_by_temporal":[],"dropped_by_confidence":[],"dropped_by_tombstone":[],"dropped_by_supersession":[],"dropped_by_as_of":[],"dropped_by_limit":[]},
+                    "rerank": null,
+                    "total_latency_ms": 1.5,
+                    "fusion": {"items":[{"memory_id":340282366920938463463374607431768211455,"rrf_score":0.5,"lane_scores":[]}]},
+                    "assembly": {"graph_only_demoted":[],"statement_sourced":[],"projector_dropped":[],"order_into_resolution":[]},
+                    "resolution": {"outcome":0,"gaps":[]},
+                    "embed": {"cue_latency_ms":1.25,"query_latency_ms":0,"query_reused_cue":true},
+                    "future_stage": {}
+                }
+            }"#;
+        let mut value: serde_json::Value = serde_json::from_str(raw).expect("parse JSON");
+        value["server_request_id"] = serde_json::json!("00000000000000000000000000000001");
+        let result: RecallResult = serde_json::from_value(value).expect("decode recall");
+        let trace = result.trace.expect("trace");
+        assert_eq!(trace.filter_chain.after_limit, 1);
+        assert_eq!(trace.fusion.expect("fusion").items[0].memory_id, u128::MAX);
     }
 
     /// A server without the flag returns no trace at all. That is not an

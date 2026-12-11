@@ -131,10 +131,8 @@ describe.skipIf(!configured)("every HTTP operation, live", () => {
     await withMemory(async (_id, text) => {
       const answer = await client().recall({ query: text, maxResults: 5, includeTrace: true });
       expect(answer.trace, "includeTrace was requested but no trace came back").toBeDefined();
-      // A JSON STRING, not an object: the ids inside are 128-bit and a JSON
-      // number would round them.
-      expect(typeof answer.trace).toBe("string");
-      JSON.parse(answer.trace!);
+      expect(answer.trace?.totalLatencyMs).toBeGreaterThanOrEqual(0);
+      expect(answer.trace?.filterChain.afterLimit).toBe(answer.memories.length);
     });
   });
 

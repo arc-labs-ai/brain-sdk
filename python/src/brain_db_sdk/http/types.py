@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from ..wire.types import RecallTrace
 from .metadata import HttpMetadata, result_metadata
 
 
@@ -107,22 +108,18 @@ class RecallResult(HttpMetadata):
     #: ``max_results`` cut a longer list. It never changes :attr:`shape`.
     evidence_complete: bool
     memories: list[MemoryHit]
-    #: Brain's read-pipeline trace — which retrievers ran, how they were
-    #: fused, what the filter chain dropped, what the reranker moved — as a
-    #: JSON **string**, present only when ``include_trace`` was asked for.
-    #: A string rather than a parsed object because
-    #: its ids are 128-bit integers that a JSON number would round; parse it
-    #: with a big-integer-safe reader.
-    trace: Optional[str] = None
+    #: The read-pipeline trace, present when ``include_trace`` was requested.
+    trace: Optional[RecallTrace] = None
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> RecallResult:
+        trace = d.get("trace")
         return cls(
             **result_metadata(d),
             shape=d["shape"],
             evidence_complete=d["evidence_complete"],
             memories=[MemoryHit.from_dict(m) for m in d.get("memories", [])],
-            trace=d.get("trace"),
+            trace=None if trace is None else RecallTrace.from_map(trace),
         )
 
 

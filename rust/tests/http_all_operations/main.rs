@@ -190,9 +190,12 @@ async fn recall_returns_the_pipeline_trace_when_asked() {
         let trace = answer
             .trace
             .expect("include_trace was requested but no trace came back");
-        // A JSON STRING, not a parsed value: the ids inside are 128-bit and a
-        // JSON number would round them.
-        serde_json::from_str::<serde_json::Value>(&trace).expect("trace is JSON");
+        assert!(trace.total_latency_ms.is_finite());
+        assert!(trace.total_latency_ms >= 0.0);
+        assert_eq!(
+            trace.filter_chain.after_limit as usize,
+            answer.memories.len()
+        );
     })
     .await;
 }

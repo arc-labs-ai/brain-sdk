@@ -2759,7 +2759,7 @@ class RecallTraceStatementSource:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> RecallTraceStatementSource:
-        return cls(m["memory_id"], m["statement_id"], m["fused_rank"], m["fused_score"])
+        return cls(m["memory_id"], bytes(m["statement_id"]), m["fused_rank"], m["fused_score"])
 
 
 class RecallTraceProjectorDropCause:

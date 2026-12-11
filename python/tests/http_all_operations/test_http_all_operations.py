@@ -20,7 +20,7 @@ fails here rather than in somebody's agent.
 
 from __future__ import annotations
 
-import json
+import math
 import os
 import time
 from uuid import uuid4
@@ -201,10 +201,9 @@ def test_recall_returns_the_pipeline_trace_when_asked(client: BrainHttpClient, s
     answer = client.recall(query=text, max_results=5, include_trace=True)
 
     assert answer.trace is not None, "include_trace was requested but no trace came back"
-    # A JSON STRING, not a parsed object: the ids inside are 128-bit and a
-    # JSON number would round them.
-    assert isinstance(answer.trace, str)
-    json.loads(answer.trace)
+    assert math.isfinite(answer.trace.total_latency_ms)
+    assert answer.trace.total_latency_ms >= 0
+    assert answer.trace.filter_chain.after_limit == len(answer.memories)
 
 
 def test_recall_omits_the_trace_by_default(client: BrainHttpClient, stored) -> None:
