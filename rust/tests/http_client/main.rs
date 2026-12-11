@@ -144,10 +144,13 @@ async fn mock_edge_with(replies: Vec<(u16, &str)>, dedup: bool) -> MockEdge {
                     }
                 };
 
-                // A 429 whose body names a throttle carries a cool-off hint;
-                // a 429 that names a refusal carries none, so scripted bodies
-                // let tests choose between the two.
-                let retry_header = if status == 429 && body.contains("rate_limited") {
+                // A 429 whose body names a throttle, or a monthly quota with
+                // its reset time, carries a cool-off hint; a 429 that names a
+                // bare refusal carries none, so scripted bodies let tests
+                // choose between the two.
+                let retry_header = if status == 429
+                    && (body.contains("rate_limited") || body.contains("resets_at"))
+                {
                     "retry-after: 0\r\n"
                 } else {
                     ""
@@ -1021,6 +1024,19 @@ async fn an_idempotent_verb_retries_a_429_with_retry_after_and_succeeds() {
 
     client(&edge).whoami().await.expect("hinted 429 must retry");
     assert_eq!(edge.seen().len(), 2, "waiting can clear a hinted throttle");
+}
+
+#[tokio::test]
+async fn a_429_quota_with_retry_after_can_retry() {
+    let edge = mock_edge(vec![
+        (429, r#"{"type":"https://errors.arc-labs.ai/quota/exceeded","title":"Quota exceeded","status":429,"code":"quota.exceeded","detail":"monthly quota exceeded","instance":"/v1/whoami","trace_id":"quota-test","resets_at":"2027-01-01T00:00:00Z"}"#),
+        (200, WHOAMI),
+    ]).await;
+    client(&edge)
+        .whoami()
+        .await
+        .expect("hinted monthly quota can retry");
+    assert_eq!(edge.seen().len(), 2);
 }
 
 #[tokio::test]

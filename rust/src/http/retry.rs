@@ -313,5 +313,9 @@ mod tests {
         assert!(p.should_retry(1, &rate_limit, None));
         assert!(!p.should_retry(p.max_attempts, &rate_limit, None));
         assert!(!p.should_retry(1, &quota, None));
+        assert!(p.should_retry(1, &quota, Some(Duration::from_secs(1))));
+        assert!(!p.should_retry(p.max_attempts, &quota, Some(Duration::from_secs(1))));
+        let cap = BrainHttpError::from_body(402, r#"{"code":"plan.limit_reached"}"#);
+        assert!(!p.should_retry(1, &cap, Some(Duration::from_secs(1))));
     }
 }
