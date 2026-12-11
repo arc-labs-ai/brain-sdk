@@ -62,22 +62,48 @@ impl Serialize for ServerRequestId {
 
 impl<'de> Deserialize<'de> for ServerRequestId {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        if deserializer.is_human_readable() {
-            let id = String::deserialize(deserializer)?;
-            if id.len() != 32
-                || !id
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            {
-                return Err(serde::de::Error::custom(
-                    "expected a 32-character lowercase request id",
-                ));
+        struct RequestIdVisitor {
+            human_readable: bool,
+        }
+
+        impl serde::de::Visitor<'_> for RequestIdVisitor {
+            type Value = ServerRequestId;
+
+            fn expecting(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                if self.human_readable {
+                    fmt.write_str("a string")
+                } else {
+                    fmt.write_str("a 16-byte string")
+                }
             }
-            u128::from_str_radix(&id, 16)
-                .map(Self)
-                .map_err(serde::de::Error::custom)
+
+            fn visit_str<E: serde::de::Error>(self, id: &str) -> Result<Self::Value, E> {
+                if id.len() != 32
+                    || !id
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                {
+                    return Err(E::custom("expected a 32-character lowercase request id"));
+                }
+                u128::from_str_radix(id, 16)
+                    .map(ServerRequestId)
+                    .map_err(E::custom)
+            }
+
+            fn visit_bytes<E: serde::de::Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
+                <[u8; 16]>::try_from(bytes)
+                    .map(IdBytes)
+                    .map(ServerRequestId::from)
+                    .map_err(|_| E::invalid_length(bytes.len(), &"a 16-byte string"))
+            }
+        }
+
+        let human_readable = deserializer.is_human_readable();
+        let visitor = RequestIdVisitor { human_readable };
+        if human_readable {
+            deserializer.deserialize_any(visitor)
         } else {
-            IdBytes::deserialize(deserializer).map(Self::from)
+            deserializer.deserialize_bytes(visitor)
         }
     }
 }
@@ -146,18 +172,36 @@ fn serialize_optional_uuid<S: Serializer>(
 fn deserialize_optional_uuid<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<[u8; 16]>, D::Error> {
-    if deserializer.is_human_readable() {
-        let value = String::deserialize(deserializer)?;
-        let id = uuid::Uuid::parse_str(&value).map_err(serde::de::Error::custom)?;
-        if id.hyphenated().to_string() != value {
-            return Err(serde::de::Error::custom(
-                "expected a lowercase hyphenated UUID",
-            ));
+    struct UuidVisitor;
+
+    impl serde::de::Visitor<'_> for UuidVisitor {
+        type Value = [u8; 16];
+
+        fn expecting(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            fmt.write_str("a lowercase hyphenated UUID or a 16-byte string")
         }
-        Ok(Some(*id.as_bytes()))
-    } else {
-        optional_id::deserialize(deserializer)
+
+        fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+            let id = uuid::Uuid::parse_str(value).map_err(E::custom)?;
+            if id.hyphenated().to_string() != value {
+                return Err(E::custom("expected a lowercase hyphenated UUID"));
+            }
+            Ok(*id.as_bytes())
+        }
+
+        fn visit_bytes<E: serde::de::Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
+            bytes
+                .try_into()
+                .map_err(|_| E::invalid_length(bytes.len(), &"a 16-byte string"))
+        }
     }
+
+    let id = if deserializer.is_human_readable() {
+        deserializer.deserialize_any(UuidVisitor)?
+    } else {
+        deserializer.deserialize_bytes(UuidVisitor)?
+    };
+    Ok(Some(id))
 }
 
 const NAMES: [&str; 12] = [
@@ -185,21 +229,64 @@ fn serialize_stages<S: Serializer>(
 fn deserialize_stages<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<BTreeMap<u8, u64>, D::Error> {
-    if deserializer.is_human_readable() {
-        BTreeMap::<String, u64>::deserialize(deserializer)?
-            .into_iter()
-            .map(|(name, micros)| {
-                NAMES
-                    .iter()
-                    .zip(0u8..)
-                    .find(|(stage, _)| **stage == name)
-                    .map(|(_, code)| (code, micros))
-                    .ok_or_else(|| serde::de::Error::custom("unknown receipt stage"))
-            })
-            .collect()
-    } else {
-        BTreeMap::deserialize(deserializer)
+    struct StageKey(u8);
+    struct StageKeyVisitor;
+
+    impl serde::de::Visitor<'_> for StageKeyVisitor {
+        type Value = StageKey;
+
+        fn expecting(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            fmt.write_str("a receipt stage name or an unsigned 8-bit stage code")
+        }
+
+        fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<Self::Value, E> {
+            NAMES
+                .iter()
+                .zip(0u8..)
+                .find(|(stage, _)| **stage == name)
+                .map(|(_, code)| StageKey(code))
+                .ok_or_else(|| E::custom("unknown receipt stage"))
+        }
+
+        fn visit_u64<E: serde::de::Error>(self, code: u64) -> Result<Self::Value, E> {
+            u8::try_from(code)
+                .map(StageKey)
+                .map_err(|_| E::invalid_value(serde::de::Unexpected::Unsigned(code), &self))
+        }
     }
+
+    impl<'de> Deserialize<'de> for StageKey {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            if deserializer.is_human_readable() {
+                deserializer.deserialize_any(StageKeyVisitor)
+            } else {
+                deserializer.deserialize_u8(StageKeyVisitor)
+            }
+        }
+    }
+
+    struct StagesVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for StagesVisitor {
+        type Value = BTreeMap<u8, u64>;
+
+        fn expecting(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            fmt.write_str("a map of receipt stages to microseconds")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut stages = BTreeMap::new();
+            while let Some((StageKey(code), micros)) = map.next_entry()? {
+                stages.insert(code, micros);
+            }
+            Ok(stages)
+        }
+    }
+
+    deserializer.deserialize_map(StagesVisitor)
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
