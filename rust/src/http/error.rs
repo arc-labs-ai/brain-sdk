@@ -286,11 +286,11 @@ mod tests {
     fn the_edge_problem_is_read() {
         let e = BrainHttpError::from_body(
             404,
-            r#"{"type":"https://brain.test/problems/not_found","detail":"no"}"#,
+            r#"{"type":"https://errors.arc-labs.ai/resource/not-found","code":"resource.not_found","detail":"no"}"#,
         );
         assert_eq!(
             (e.status, e.code.as_str(), e.message.as_str()),
-            (404, "not_found", "no")
+            (404, "resource.not_found", "no")
         );
         assert_eq!(e.field_errors, [] as [FieldError; 0]);
         assert_eq!(e.engine_code, None);
@@ -300,7 +300,7 @@ mod tests {
     fn edge_field_errors_and_engine_code_keep_the_engine_message() {
         let e = BrainHttpError::from_body(
             400,
-            r#"{"type":"https://brain.test/problems/bad_request","engine_code":"invalid_argument","detail":"text must not be empty","errors":[{"field":"text","code":"invalid_argument","message":"text must not be empty"}]}"#,
+            r#"{"type":"https://errors.arc-labs.ai/request/invalid","code":"request.invalid","engine_code":"invalid_argument","detail":"text must not be empty","errors":[{"field":"text","code":"invalid_argument","message":"text must not be empty"}]}"#,
         );
         assert_eq!(e.field_errors[0].field, "text");
         assert_eq!(e.engine_code.as_deref(), Some("invalid_argument"));
@@ -313,13 +313,13 @@ mod tests {
         // caller nothing; the per-field entries are the whole point of it.
         let e = BrainHttpError::from_body(
             422,
-            r#"{"code":"validation_failed","title":"Unprocessable",
+            r#"{"code":"validation.failed","title":"Unprocessable",
                 "detail":"one or more fields are invalid",
                 "errors":[{"field":"email","code":"format","message":"must be valid"},
                           {"field":"name","message":"required"},
                           {"code":"orphan"}]}"#,
         );
-        assert_eq!(e.code, "validation_failed");
+        assert_eq!(e.code, "validation.failed");
         assert_eq!(e.message, "email: must be valid; name: required");
         assert_eq!(
             e.field_errors.len(),
@@ -332,12 +332,14 @@ mod tests {
 
     #[test]
     fn problem_json_without_field_errors_falls_back_to_detail_then_title() {
-        let detail =
-            BrainHttpError::from_body(409, r#"{"code":"conflict","title":"T","detail":"D"}"#);
+        let detail = BrainHttpError::from_body(
+            409,
+            r#"{"code":"resource.conflict","title":"T","detail":"D"}"#,
+        );
         assert_eq!(detail.message, "D");
-        let title = BrainHttpError::from_body(409, r#"{"code":"conflict","title":"T"}"#);
+        let title = BrainHttpError::from_body(409, r#"{"code":"resource.conflict","title":"T"}"#);
         assert_eq!(title.message, "T");
-        let neither = BrainHttpError::from_body(409, r#"{"code":"conflict"}"#);
+        let neither = BrainHttpError::from_body(409, r#"{"code":"resource.conflict"}"#);
         assert_eq!(neither.message, "HTTP 409");
     }
 
@@ -345,7 +347,7 @@ mod tests {
     fn error_never_created_space_is_space_not_found() {
         let e = BrainHttpError::from_body(
             400,
-            r#"{"type":"https://brain.test/problems/bad_request","engine_code":"invalid_argument","detail":"space not found: this space was never created; create it with SPACE_CREATE first"}"#,
+            r#"{"type":"https://errors.arc-labs.ai/request/invalid","code":"request.invalid","engine_code":"invalid_argument","detail":"space not found: this space was never created; create it with SPACE_CREATE first"}"#,
         );
         assert!(e.is_space_not_found());
         assert!(!e.is_unsupported_on_exact_space());
@@ -353,7 +355,7 @@ mod tests {
 
     #[test]
     fn error_exact_space_refusal_is_recognised() {
-        let typed_body = r#"{"type":"https://brain.test/problems/bad_request","engine_code":"exact_space_unsupported","detail":"Cannot execute this command here."}"#;
+        let typed_body = r#"{"type":"https://errors.arc-labs.ai/request/invalid","code":"request.invalid","engine_code":"exact_space_unsupported","detail":"Cannot execute this command here."}"#;
         let typed = BrainHttpError::from_body(400, typed_body);
         assert!(typed.is_unsupported_on_exact_space());
         assert!(!typed.is_space_not_found());
@@ -366,7 +368,7 @@ mod tests {
 
         let legacy = BrainHttpError::from_body(
             400,
-            r#"{"type":"https://brain.test/problems/bad_request","engine_code":"invalid_argument","detail":"ENTITY_MERGE is not supported on an exact space"}"#,
+            r#"{"type":"https://errors.arc-labs.ai/request/invalid","code":"request.invalid","engine_code":"invalid_argument","detail":"ENTITY_MERGE is not supported on an exact space"}"#,
         );
         assert!(
             !legacy.is_unsupported_on_exact_space(),
@@ -375,7 +377,7 @@ mod tests {
 
         let missing = BrainHttpError::from_body(
             400,
-            r#"{"type":"https://brain.test/problems/bad_request","detail":"ENTITY_MERGE is not supported on an exact space"}"#,
+            r#"{"type":"https://errors.arc-labs.ai/request/invalid","code":"request.invalid","detail":"ENTITY_MERGE is not supported on an exact space"}"#,
         );
         assert!(
             !missing.is_unsupported_on_exact_space(),
@@ -384,7 +386,7 @@ mod tests {
 
         let space_required = BrainHttpError::from_body(
             400,
-            r#"{"type":"https://brain.test/problems/bad_request","engine_code":"space_required","detail":"ENTITY_MERGE is not supported on an exact space"}"#,
+            r#"{"type":"https://errors.arc-labs.ai/request/invalid","code":"request.invalid","engine_code":"space_required","detail":"ENTITY_MERGE is not supported on an exact space"}"#,
         );
         assert!(
             !space_required.is_unsupported_on_exact_space(),
@@ -396,7 +398,7 @@ mod tests {
     fn error_engine_space_not_found_needs_the_invalid_argument_engine_code() {
         let no_engine_code = BrainHttpError::from_body(
             400,
-            r#"{"type":"https://brain.test/problems/bad_request","detail":"space not found: x"}"#,
+            r#"{"type":"https://errors.arc-labs.ai/request/invalid","code":"request.invalid","detail":"space not found: x"}"#,
         );
         assert!(!no_engine_code.is_space_not_found());
         assert!(!BrainHttpError::transport("space not found").is_space_not_found());

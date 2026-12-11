@@ -352,7 +352,7 @@ def test_nine_aliases_are_a_400_naming_the_field(client: BrainHttpClient) -> Non
             aliases=[f"Alias {i} {tag}" for i in range(9)],
         )
     assert refused.value.status == 400
-    assert refused.value.code == "bad_request"
+    assert refused.value.code == "request.invalid"
     assert refused.value.message == (
         "invalid request: aliases: at most 8, each non-blank and at most 256 bytes"
     )
@@ -488,7 +488,7 @@ def test_forgetting_an_unknown_memory_refuses_with_not_found(client: BrainHttpCl
     with pytest.raises(BrainHttpError) as excinfo:
         client.forget("1")
     assert excinfo.value.status == 404
-    assert excinfo.value.code == "not_found"
+    assert excinfo.value.code == "resource.not_found"
     assert excinfo.value.engine_code == "memory_not_found"
 
 

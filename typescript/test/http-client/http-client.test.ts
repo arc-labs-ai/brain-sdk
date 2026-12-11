@@ -681,7 +681,14 @@ describe("idempotency of the new routes", () => {
   for (const [name, call] of retried) {
     it(`${name} retries a 503`, async () => {
       replies = [
-        [503, { type: "https://brain.test/problems/unavailable", detail: "shard restarting" }],
+        [
+          503,
+          {
+            type: "https://errors.arc-labs.ai/engine/unavailable",
+            code: "engine.unavailable",
+            detail: "shard restarting",
+          },
+        ],
         [200, {}],
       ];
       await call().catch(() => {
@@ -707,7 +714,14 @@ describe("idempotency of the new routes", () => {
   for (const [name, call] of notRetried) {
     it(`${name} never retries a 503`, async () => {
       replies = [
-        [503, { type: "https://brain.test/problems/unavailable", detail: "shard restarting" }],
+        [
+          503,
+          {
+            type: "https://errors.arc-labs.ai/engine/unavailable",
+            code: "engine.unavailable",
+            detail: "shard restarting",
+          },
+        ],
         [200, {}],
       ];
       await expect(call()).rejects.toBeInstanceOf(BrainHttpError);
@@ -720,11 +734,20 @@ describe("idempotency of the new routes", () => {
 
 describe("error mapping", () => {
   it("turns an error body into a structured error", async () => {
-    replies = [[404, { type: "https://brain.test/problems/not_found", detail: "no such memory" }]];
+    replies = [
+      [
+        404,
+        {
+          type: "https://errors.arc-labs.ai/resource/not-found",
+          code: "resource.not_found",
+          detail: "no such memory",
+        },
+      ],
+    ];
     const err = await client.forget({ memoryId: "999" }).catch((e) => e);
     expect(err).toBeInstanceOf(BrainHttpError);
     expect(err.status).toBe(404);
-    expect(err.code).toBe("not_found");
+    expect(err.code).toBe("resource.not_found");
     expect(err.message).toBe("no such memory");
   });
 
@@ -801,7 +824,14 @@ describe("retry", () => {
 
   it("retries a 503 on an idempotent verb and succeeds", async () => {
     replies = [
-      [503, { type: "https://brain.test/problems/unavailable", detail: "shard restarting" }],
+      [
+        503,
+        {
+          type: "https://errors.arc-labs.ai/engine/unavailable",
+          code: "engine.unavailable",
+          detail: "shard restarting",
+        },
+      ],
       [200, WHOAMI],
     ];
     await client.whoami();
@@ -814,7 +844,14 @@ describe("retry", () => {
     // is whether the call CREATES something: `link` mints an edge and has no
     // request id to collapse a repeat, so it runs exactly once.
     replies = [
-      [503, { type: "https://brain.test/problems/unavailable", detail: "shard restarting" }],
+      [
+        503,
+        {
+          type: "https://errors.arc-labs.ai/engine/unavailable",
+          code: "engine.unavailable",
+          detail: "shard restarting",
+        },
+      ],
       [200, {}],
     ];
     await expect(client.link({ source: "1", target: "2", kind: "caused" })).rejects.toBeInstanceOf(
@@ -825,7 +862,14 @@ describe("retry", () => {
 
   it("retries a pure read even though it is a POST", async () => {
     replies = [
-      [503, { type: "https://brain.test/problems/unavailable", detail: "shard restarting" }],
+      [
+        503,
+        {
+          type: "https://errors.arc-labs.ai/engine/unavailable",
+          code: "engine.unavailable",
+          detail: "shard restarting",
+        },
+      ],
       [200, { answer_kind: "none", memories: [] }],
     ];
     await client.recall({ query: "anything" });
@@ -836,10 +880,14 @@ describe("retry", () => {
     replies = Array.from(
       { length: 5 },
       () =>
-        [503, { type: "https://brain.test/problems/unavailable", detail: "no" }] as [
-          number,
-          unknown,
-        ],
+        [
+          503,
+          {
+            type: "https://errors.arc-labs.ai/engine/unavailable",
+            code: "engine.unavailable",
+            detail: "no",
+          },
+        ] as [number, unknown],
     );
     const err = await client.whoami().catch((e) => e);
     expect(err.status).toBe(503);
@@ -849,7 +897,16 @@ describe("retry", () => {
   it("does not retry a 4xx", async () => {
     // Retrying a client error just multiplies it — the request will not become
     // valid on a second attempt.
-    replies = [[401, { type: "https://brain.test/problems/unauthorized", detail: "bad key" }]];
+    replies = [
+      [
+        401,
+        {
+          type: "https://errors.arc-labs.ai/auth/invalid-key",
+          code: "auth.invalid_key",
+          detail: "bad key",
+        },
+      ],
+    ];
     const err = await client.whoami().catch((e) => e);
     expect(err.status).toBe(401);
     expect(seen).toHaveLength(1);
@@ -884,9 +941,12 @@ describe("cloud gateway wire shapes", () => {
   });
 
   it("reads brain-edge's problem detail", async () => {
-    replies.push([400, { type: "https://brain.test/problems/bad_request", detail: "no" }]);
+    replies.push([
+      400,
+      { type: "https://errors.arc-labs.ai/request/invalid", code: "request.invalid", detail: "no" },
+    ]);
     const err = (await client.recall({ query: "x" }).catch((e) => e)) as BrainHttpError;
-    expect([err.code, err.message]).toEqual(["bad_request", "no"]);
+    expect([err.code, err.message]).toEqual(["request.invalid", "no"]);
     expect(err.fieldErrors).toEqual([]);
   });
 
@@ -901,7 +961,8 @@ describe("cloud gateway wire shapes", () => {
     replies.push([
       400,
       {
-        type: "https://brain.test/problems/bad_request",
+        type: "https://errors.arc-labs.ai/request/invalid",
+        code: "request.invalid",
         engine_code: "invalid_argument",
         detail: "text is invalid",
         errors: [{ field: "text", code: "invalid_argument", message: "text is invalid" }],
@@ -929,7 +990,14 @@ describe("cloud gateway wire shapes", () => {
   });
 
   it("sends one Idempotency-Key per encode, reused across its retries", async () => {
-    replies.push([503, { type: "https://brain.test/problems/unavailable", detail: "x" }]);
+    replies.push([
+      503,
+      {
+        type: "https://errors.arc-labs.ai/engine/unavailable",
+        code: "engine.unavailable",
+        detail: "x",
+      },
+    ]);
     replies.push([200, { memory_id: "1" }]);
     await client.encode({ text: "a" });
     replies.push([200, { memory_id: "2" }]);
@@ -1000,7 +1068,7 @@ describe("encodeVector dedup", () => {
     // answers 503, which sends the client back around. The retry must name the
     // memory already stored rather than add a second one.
     deduped = new Map();
-    replies.push([503, { code: "unavailable", title: "upstream is away" }]);
+    replies.push([503, { code: "engine.unavailable", title: "upstream is away" }]);
 
     const out = await client.encodeVector(vectorInput());
 

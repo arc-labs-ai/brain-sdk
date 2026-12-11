@@ -484,7 +484,11 @@ def test_schema_validate_is_retried_despite_being_a_post(edge) -> None:
     rec.responses = [
         (
             503,
-            {"type": "https://brain.test/problems/unavailable", "detail": "shard restarting"},
+            {
+                "type": "https://errors.arc-labs.ai/engine/unavailable",
+                "code": "engine.unavailable",
+                "detail": "shard restarting",
+            },
             {},
         ),
         (200, {"namespace": "app", "would_be_version": 4, "validation_errors": []}, {}),
@@ -502,7 +506,11 @@ def test_replace_schema_is_never_retried(edge) -> None:
     rec.responses = [
         (
             503,
-            {"type": "https://brain.test/problems/unavailable", "detail": "shard restarting"},
+            {
+                "type": "https://errors.arc-labs.ai/engine/unavailable",
+                "code": "engine.unavailable",
+                "detail": "shard restarting",
+            },
             {},
         ),
         (200, {}, {}),
@@ -518,7 +526,11 @@ def test_schema_upload_is_never_retried(edge) -> None:
     rec.responses = [
         (
             503,
-            {"type": "https://brain.test/problems/unavailable", "detail": "shard restarting"},
+            {
+                "type": "https://errors.arc-labs.ai/engine/unavailable",
+                "code": "engine.unavailable",
+                "detail": "shard restarting",
+            },
             {},
         ),
         (200, {}, {}),
@@ -533,7 +545,11 @@ def test_a_read_side_get_is_retried(edge) -> None:
     rec.responses = [
         (
             503,
-            {"type": "https://brain.test/problems/unavailable", "detail": "shard restarting"},
+            {
+                "type": "https://errors.arc-labs.ai/engine/unavailable",
+                "code": "engine.unavailable",
+                "detail": "shard restarting",
+            },
             {},
         ),
         (200, {"entities": [], "count": 0}, {}),
@@ -877,14 +893,22 @@ def _minimal_body_for(path: str) -> dict:
 def test_error_body_becomes_a_structured_error(edge) -> None:
     client, rec = edge
     rec.responses = [
-        (404, {"type": "https://brain.test/problems/not_found", "detail": "no such memory"}, {})
+        (
+            404,
+            {
+                "type": "https://errors.arc-labs.ai/resource/not-found",
+                "code": "resource.not_found",
+                "detail": "no such memory",
+            },
+            {},
+        )
     ]
     with pytest.raises(BrainHttpError) as excinfo:
         client.forget("999")
 
     err = excinfo.value
     assert err.status == 404
-    assert err.code == "not_found"
+    assert err.code == "resource.not_found"
     assert err.message == "no such memory"
 
 
@@ -910,7 +934,7 @@ def test_problem_json_field_errors_name_the_fields(edge) -> None:
         (
             422,
             {
-                "code": "validation_failed",
+                "code": "validation.failed",
                 "title": "Unprocessable Entity",
                 "detail": "one or more fields are invalid",
                 "errors": [
@@ -927,7 +951,7 @@ def test_problem_json_field_errors_name_the_fields(edge) -> None:
 
     err = excinfo.value
     assert err.status == 422
-    assert err.code == "validation_failed"
+    assert err.code == "validation.failed"
     assert err.message == "email: must be valid; name: required"
     assert [f.field for f in err.field_errors] == ["email", "name"]
     assert err.field_errors[0].code == "format"
@@ -936,13 +960,15 @@ def test_problem_json_field_errors_name_the_fields(edge) -> None:
 
 def test_problem_json_without_field_errors_uses_detail_then_title(edge) -> None:
     client, rec = edge
-    rec.responses = [(409, {"code": "conflict", "title": "Conflict", "detail": "already"}, {})]
+    rec.responses = [
+        (409, {"code": "resource.conflict", "title": "Conflict", "detail": "already"}, {})
+    ]
     with pytest.raises(BrainHttpError) as excinfo:
         client.whoami()
     assert excinfo.value.message == "already"
     assert excinfo.value.field_errors == ()
 
-    rec.responses = [(409, {"code": "conflict", "title": "Conflict"}, {})]
+    rec.responses = [(409, {"code": "resource.conflict", "title": "Conflict"}, {})]
     with pytest.raises(BrainHttpError) as excinfo:
         client.whoami()
     assert excinfo.value.message == "Conflict"
@@ -954,7 +980,8 @@ def test_the_edge_problem_carries_field_errors_and_engine_code(edge) -> None:
         (
             400,
             {
-                "type": "https://brain.test/problems/bad_request",
+                "type": "https://errors.arc-labs.ai/request/invalid",
+                "code": "request.invalid",
                 "engine_code": "invalid_argument",
                 "detail": "text is invalid",
                 "errors": [
@@ -993,7 +1020,11 @@ def test_an_idempotent_verb_retries_a_503_and_succeeds(edge) -> None:
     rec.responses = [
         (
             503,
-            {"type": "https://brain.test/problems/unavailable", "detail": "shard restarting"},
+            {
+                "type": "https://errors.arc-labs.ai/engine/unavailable",
+                "code": "engine.unavailable",
+                "detail": "shard restarting",
+            },
             {},
         ),
         (
@@ -1033,7 +1064,11 @@ def test_a_state_creating_verb_is_never_retried(edge) -> None:
     rec.responses = [
         (
             503,
-            {"type": "https://brain.test/problems/unavailable", "detail": "shard restarting"},
+            {
+                "type": "https://errors.arc-labs.ai/engine/unavailable",
+                "code": "engine.unavailable",
+                "detail": "shard restarting",
+            },
             {},
         ),
         (200, _minimal_body_for("/v1/links"), {}),
@@ -1050,7 +1085,11 @@ def test_a_pure_read_is_retried_even_though_it_is_a_post(edge) -> None:
     rec.responses = [
         (
             503,
-            {"type": "https://brain.test/problems/unavailable", "detail": "shard restarting"},
+            {
+                "type": "https://errors.arc-labs.ai/engine/unavailable",
+                "code": "engine.unavailable",
+                "detail": "shard restarting",
+            },
             {},
         ),
         (200, {"shape": "passages", "evidence_complete": True, "memories": []}, {}),
@@ -1062,7 +1101,15 @@ def test_a_pure_read_is_retried_even_though_it_is_a_post(edge) -> None:
 def test_retry_gives_up_after_max_attempts(edge) -> None:
     client, rec = edge
     rec.responses = [
-        (503, {"type": "https://brain.test/problems/unavailable", "detail": "no"}, {})
+        (
+            503,
+            {
+                "type": "https://errors.arc-labs.ai/engine/unavailable",
+                "code": "engine.unavailable",
+                "detail": "no",
+            },
+            {},
+        )
     ] * 5
     with pytest.raises(BrainHttpError) as excinfo:
         client.whoami()
@@ -1075,7 +1122,15 @@ def test_a_4xx_is_not_retried(edge) -> None:
     valid on a second attempt."""
     client, rec = edge
     rec.responses = [
-        (401, {"type": "https://brain.test/problems/unauthorized", "detail": "bad key"}, {})
+        (
+            401,
+            {
+                "type": "https://errors.arc-labs.ai/auth/invalid-key",
+                "code": "auth.invalid_key",
+                "detail": "bad key",
+            },
+            {},
+        )
     ] * 3
     with pytest.raises(BrainHttpError) as excinfo:
         client.whoami()
@@ -1274,7 +1329,15 @@ def test_a_client_error_is_never_retried(edge) -> None:
     the caller's latency budget discovering that three times."""
     client, rec = edge
     rec.responses = [
-        (409, {"type": "https://brain.test/problems/conflict", "detail": "duplicate"}, {})
+        (
+            409,
+            {
+                "type": "https://errors.arc-labs.ai/resource/conflict",
+                "code": "resource.conflict",
+                "detail": "duplicate",
+            },
+            {},
+        )
     ]
     with pytest.raises(BrainHttpError):
         client.whoami()
@@ -1373,7 +1436,7 @@ def test_a_retried_encode_vector_stores_one_memory(edge) -> None:
     # memory already stored rather than add a second one.
     client, rec = edge
     rec.deduped = {}
-    rec.responses = [(503, {"code": "unavailable", "title": "upstream is away"}, {})]
+    rec.responses = [(503, {"code": "engine.unavailable", "title": "upstream is away"}, {})]
 
     out = _vector_write(client)
 

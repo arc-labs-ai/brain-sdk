@@ -282,7 +282,7 @@ describe.skipIf(!configured)("every HTTP operation, live", () => {
       }),
     );
     expect(err?.status).toBe(400);
-    expect(err?.code).toBe("bad_request");
+    expect(err?.code).toBe("request.invalid");
     expect(err?.message).toBe(
       "invalid request: aliases: at most 8, each non-blank and at most 256 bytes",
     );
@@ -391,7 +391,7 @@ describe.skipIf(!configured)("every HTTP operation, live", () => {
   it("refuses to forget an unknown memory with not found", async () => {
     const err = await errorFrom(() => client().forget({ memoryId: "1" }));
     expect(err?.status).toBe(404);
-    expect(err?.code).toBe("not_found");
+    expect(err?.code).toBe("resource.not_found");
     expect(err?.engineCode).toBe("memory_not_found");
   });
 

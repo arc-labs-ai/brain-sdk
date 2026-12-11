@@ -959,13 +959,13 @@ async fn schema_routes_are_three_verbs_on_one_path() {
 async fn an_error_body_becomes_a_structured_error() {
     let edge = mock_edge(vec![(
         404,
-        r#"{"error":{"code":"not_found","message":"no such memory"}}"#,
+        r#"{"code":"resource.not_found","detail":"no such memory"}"#,
     )])
     .await;
 
     let err = client(&edge).whoami().await.expect_err("must fail");
     assert_eq!(err.status, 404);
-    assert_eq!(err.code, "not_found");
+    assert_eq!(err.code, "resource.not_found");
     assert_eq!(err.message, "no such memory");
 }
 
@@ -997,7 +997,7 @@ async fn an_idempotent_verb_retries_a_503_and_succeeds() {
     let edge = mock_edge(vec![
         (
             503,
-            r#"{"error":{"code":"unavailable","message":"shard restarting"}}"#,
+            r#"{"code":"engine.unavailable","detail":"shard restarting"}"#,
         ),
         (200, WHOAMI),
     ])
@@ -1069,7 +1069,7 @@ async fn a_429_without_retry_after_is_a_single_request_verdict() {
 async fn an_edge_field_refusal_reaches_the_caller_with_its_field() {
     let edge = mock_edge(vec![(
         400,
-        r#"{"error":{"code":"bad_request","engine_code":"invalid_argument","message":"text is invalid","errors":[{"field":"text","code":"invalid_argument","message":"text is invalid"}]}}"#,
+        r#"{"code":"request.invalid","engine_code":"invalid_argument","detail":"text is invalid","errors":[{"field":"text","code":"invalid_argument","message":"text is invalid"}]}"#,
     )])
     .await;
 
@@ -1082,7 +1082,7 @@ async fn an_edge_field_refusal_reaches_the_caller_with_its_field() {
 
 #[tokio::test]
 async fn retry_gives_up_after_max_attempts() {
-    let body = r#"{"error":{"code":"unavailable","message":"no"}}"#;
+    let body = r#"{"code":"engine.unavailable","detail":"no"}"#;
     let edge = mock_edge(vec![(503, body); 5]).await;
 
     let err = client(&edge).whoami().await.expect_err("must fail");
@@ -1096,7 +1096,7 @@ async fn retry_gives_up_after_max_attempts() {
 
 #[tokio::test]
 async fn the_new_routes_retry_by_idempotence_not_by_verb() {
-    let unavailable = r#"{"error":{"code":"unavailable","message":"shard restarting"}}"#;
+    let unavailable = r#"{"code":"engine.unavailable","detail":"shard restarting"}"#;
 
     // A read: retried like the other GETs.
     let edge = mock_edge(vec![(503, unavailable), (200, ENTITIES)]).await;
@@ -1156,7 +1156,7 @@ async fn the_new_routes_retry_by_idempotence_not_by_verb() {
 async fn a_4xx_is_not_retried() {
     // Retrying a client error just multiplies it — the request will not become
     // valid on a second attempt.
-    let body = r#"{"error":{"code":"unauthorized","message":"bad key"}}"#;
+    let body = r#"{"code":"auth.invalid_key","detail":"bad key"}"#;
     let edge = mock_edge(vec![(401, body); 3]).await;
 
     let err = client(&edge).whoami().await.expect_err("must fail");

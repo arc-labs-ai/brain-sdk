@@ -19,7 +19,8 @@ it.each([
     fetch: async () =>
       Response.json(
         {
-          type: "https://brain.test/problems/bad_request",
+          type: "https://errors.arc-labs.ai/request/invalid",
+          code: "request.invalid",
           engine_code: fixture.engineCode,
           detail: fixture.message,
         },

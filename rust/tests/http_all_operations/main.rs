@@ -539,7 +539,7 @@ async fn nine_aliases_are_a_400_naming_the_field() {
         .await
         .expect_err("nine aliases are refused");
     assert_eq!(err.status, 400, "{err}");
-    assert_eq!(err.code, "bad_request");
+    assert_eq!(err.code, "request.invalid");
     assert_eq!(
         err.message,
         "invalid request: aliases: at most 8, each non-blank and at most 256 bytes"
@@ -760,6 +760,6 @@ async fn forgetting_an_unknown_memory_refuses_with_not_found() {
         .await
         .expect_err("forgetting an unknown memory must be refused");
     assert_eq!(err.status, 404, "{err}");
-    assert_eq!(err.code, "not_found");
+    assert_eq!(err.code, "resource.not_found");
     assert_eq!(err.engine_code.as_deref(), Some("memory_not_found"));
 }

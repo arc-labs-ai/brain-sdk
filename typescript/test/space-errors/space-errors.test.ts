@@ -81,7 +81,7 @@ describe("space refusal predicates", () => {
 });
 
 function edge(status: number, engineCode: string | undefined, message: string): BrainHttpError {
-  return new BrainHttpError(status, "bad_request", message, { engineCode });
+  return new BrainHttpError(status, "request.invalid", message, { engineCode });
 }
 
 describe("space refusal predicates (HTTP tier)", () => {

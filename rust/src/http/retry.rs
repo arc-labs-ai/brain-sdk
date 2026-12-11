@@ -284,7 +284,7 @@ mod tests {
         let transient = BrainHttpError {
             metadata: None,
             status: 503,
-            code: "unavailable".into(),
+            code: "engine.unavailable".into(),
             message: String::new(),
             field_errors: Vec::new(),
             engine_code: None,
@@ -292,7 +292,7 @@ mod tests {
         let client_err = BrainHttpError {
             metadata: None,
             status: 401,
-            code: "unauthorized".into(),
+            code: "auth.invalid_key".into(),
             message: String::new(),
             field_errors: Vec::new(),
             engine_code: None,

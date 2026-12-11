@@ -31,7 +31,8 @@ def test_exact_space_refusal_uses_engine_code(
     base_url = "https://brain.example"
     client = BrainHttpClient("brain_test", base_url, space="test-space")
     body = {
-        "type": "https://brain.test/problems/bad_request",
+        "type": "https://errors.arc-labs.ai/request/invalid",
+        "code": "request.invalid",
         "engine_code": engine_code,
         "detail": message,
     }
@@ -48,5 +49,5 @@ def test_exact_space_refusal_uses_engine_code(
         client.plan({"text": "start"}, {"text": "goal"})
 
     assert excinfo.value.status == 400
-    assert excinfo.value.code == "bad_request"
+    assert excinfo.value.code == "request.invalid"
     assert is_unsupported_on_exact_space(excinfo.value) is expected

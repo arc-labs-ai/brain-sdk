@@ -41,7 +41,7 @@ def _server(message: str, code: int = ErrorCode.INVALID_ARGUMENT) -> ServerError
 def _http(
     message: str, engine_code: str | None = "invalid_argument", *, status: int = 400
 ) -> BrainHttpError:
-    return BrainHttpError(status, "bad_request", message, (), engine_code)
+    return BrainHttpError(status, "request.invalid", message, (), engine_code)
 
 
 def test_a_never_created_space_is_recognised() -> None:
