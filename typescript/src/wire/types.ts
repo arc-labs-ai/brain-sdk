@@ -26,6 +26,13 @@ import {
   leBytesToF32,
   CborError,
 } from "./cbor.js";
+import {
+  decodeReceipt,
+  encodeReceipt,
+  packedRequestId,
+  requestId,
+  type Receipt,
+} from "./envelope.js";
 
 // ---------------------------------------------------------------------------
 // Wire id helpers.
@@ -536,6 +543,10 @@ export interface SpacePermissions {
 /** AUTH_OK (`0x0082`): the server's post-auth grant — assigned space id, bound shard, permissions, resolved namespace, and server clock. */
 export interface AuthOkPayload {
   spaceId: WireUuid;
+  /** The name the key binds its space by: the string `spaceId` derives from
+   * in `namespace`, and the same string a delegated request names as
+   * `act_as.space`. `null` for a key minted by storage id. */
+  spaceName: string | null;
   boundShardId: number;
   permissions: SpacePermissions;
   /** Owning tenant the connection resolved to (server-derived from auth).
@@ -551,6 +562,7 @@ export function encodeAuthOk(p: AuthOkPayload): Uint8Array {
   return toCbor(
     new Map<string, unknown>([
       ["space_id", p.spaceId],
+      ["space_name", p.spaceName],
       ["bound_shard_id", p.boundShardId],
       [
         "permissions",
@@ -577,6 +589,7 @@ export function decodeAuthOk(bytes: Uint8Array): AuthOkPayload {
   const perm = asMap(field(m, "permissions"));
   return {
     spaceId: asBytes(field(m, "space_id")),
+    spaceName: asOpt(field(m, "space_name"), asStr),
     boundShardId: asNum(field(m, "bound_shard_id")),
     permissions: {
       canEncode: asBool(field(perm, "can_encode")),
@@ -1162,6 +1175,204 @@ export function decodeSpaceDeleteResponse(bytes: Uint8Array): SpaceDeleteRespons
     existed: asBool(field(m, "existed")),
     memoriesForgotten: asBig(field(m, "memories_forgotten")),
   };
+}
+
+// ---------------------------------------------------------------------------
+// SPACE_STATE. Each statistic is exact or unknown with a reason; an unknown
+// statistic is never reported as zero.
+// ---------------------------------------------------------------------------
+
+/** SPACE_STATE (`0x007D`): exact statistics of the caller's effective space. */
+export interface SpaceStateRequest {
+  /** Effective identity this read runs as. `null` (CBOR-omitted) runs as the
+   * connection's own key-bound identity. */
+  actAs?: ActAs | null;
+}
+
+/** Encode a SPACE_STATE (`0x007D`) request. */
+export function encodeSpaceState(p: SpaceStateRequest): Uint8Array {
+  return toCbor(requestMapWithActAs([], p.actAs));
+}
+
+/** Decode a SPACE_STATE (`0x007D`) request payload. */
+export function decodeSpaceState(bytes: Uint8Array): SpaceStateRequest {
+  return { actAs: decodeOptActAs(asMap(fromCbor(bytes))) };
+}
+
+/** Why a space statistic is unknown. */
+export type UnknownReason = "rebuilding" | "unavailable";
+
+/** A statistic that is exact, or unknown for a reason. */
+export type Known<T> = { state: "exact"; value: T } | { state: "unknown"; reason: UnknownReason };
+
+/** Live rows of each kind in a space. */
+export interface SpaceCounts {
+  memories: bigint;
+  entities: bigint;
+  relations: bigint;
+  sessions: bigint;
+}
+
+/** Logical bytes a space stores in each store class. */
+export interface StoreClassBytes {
+  records: bigint;
+  vectors: bigint;
+  lexical: bigint;
+  graph: bigint;
+}
+
+/** SPACE_STATE_RESP (`0x00FD`). `statsEpoch` advances whenever a statistic
+ * changes. */
+export interface SpaceStateResponse {
+  counts: Known<SpaceCounts>;
+  storedBytes: Known<StoreClassBytes>;
+  statsEpoch: bigint;
+}
+
+function encodeKnown<T>(known: Known<T>, value: (v: T) => Map<string, unknown>): unknown {
+  return known.state === "exact"
+    ? new Map<string, unknown>([
+        ["state", "exact"],
+        ["value", value(known.value)],
+      ])
+    : new Map<string, unknown>([
+        ["state", "unknown"],
+        ["reason", known.reason],
+      ]);
+}
+
+function decodeKnown<T>(raw: unknown, value: (m: Map<string, unknown>) => T): Known<T> {
+  const m = asMap(raw);
+  const state = asStr(field(m, "state"));
+  if (state === "exact") return { state, value: value(asMap(field(m, "value"))) };
+  if (state === "unknown") {
+    const reason = asStr(field(m, "reason"));
+    if (reason !== "rebuilding" && reason !== "unavailable") {
+      throw new CborError(`unknown statistic reason: ${reason}`);
+    }
+    return { state, reason };
+  }
+  throw new CborError(`unknown statistic state: ${state}`);
+}
+
+/** Encode a SPACE_STATE_RESP (`0x00FD`) payload. */
+export function encodeSpaceStateResponse(p: SpaceStateResponse): Uint8Array {
+  return toCbor(
+    new Map<string, unknown>([
+      [
+        "counts",
+        encodeKnown(
+          p.counts,
+          (c) =>
+            new Map<string, unknown>([
+              ["memories", c.memories],
+              ["entities", c.entities],
+              ["relations", c.relations],
+              ["sessions", c.sessions],
+            ]),
+        ),
+      ],
+      [
+        "stored_bytes",
+        encodeKnown(
+          p.storedBytes,
+          (b) =>
+            new Map<string, unknown>([
+              ["records", b.records],
+              ["vectors", b.vectors],
+              ["lexical", b.lexical],
+              ["graph", b.graph],
+            ]),
+        ),
+      ],
+      ["stats_epoch", p.statsEpoch],
+    ]),
+  );
+}
+
+/** Decode a SPACE_STATE_RESP (`0x00FD`) payload. */
+export function decodeSpaceStateResponse(bytes: Uint8Array): SpaceStateResponse {
+  const m = asMap(fromCbor(bytes));
+  return {
+    counts: decodeKnown(field(m, "counts"), (c) => ({
+      memories: asBig(field(c, "memories")),
+      entities: asBig(field(c, "entities")),
+      relations: asBig(field(c, "relations")),
+      sessions: asBig(field(c, "sessions")),
+    })),
+    storedBytes: decodeKnown(field(m, "stored_bytes"), (b) => ({
+      records: asBig(field(b, "records")),
+      vectors: asBig(field(b, "vectors")),
+      lexical: asBig(field(b, "lexical")),
+      graph: asBig(field(b, "graph")),
+    })),
+    statsEpoch: asBig(field(m, "stats_epoch")),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// RECEIPT_LOOKUP. Recovers the receipt of an operation the caller may not
+// have seen answered.
+// ---------------------------------------------------------------------------
+
+/** Exactly one selector: the 16-byte idempotency key the operation was sent
+ * with, or the server request id its response carried. */
+export type ReceiptLookupBy = { idempotencyKey: Uint8Array } | { serverRequestId: bigint };
+
+/** RECEIPT_LOOKUP (`0x007E`). */
+export interface ReceiptLookupRequest {
+  by: ReceiptLookupBy;
+  /** Effective identity this lookup runs as. `null` (CBOR-omitted) runs as
+   * the connection's own key-bound identity. */
+  actAs?: ActAs | null;
+}
+
+/** RECEIPT_LOOKUP_RESP (`0x00FE`): `found` carries the operation's receipt,
+ * `in_flight` means it has not finished, `not_found` means no operation is
+ * known by that selector. */
+export type ReceiptLookupResponse =
+  | { state: "found"; receipt: Receipt }
+  | { state: "in_flight" }
+  | { state: "not_found" };
+
+/** Encode a RECEIPT_LOOKUP (`0x007E`) request. */
+export function encodeReceiptLookup(p: ReceiptLookupRequest): Uint8Array {
+  const by =
+    "idempotencyKey" in p.by
+      ? new Map<string, unknown>([["idempotency_key", p.by.idempotencyKey]])
+      : new Map<string, unknown>([["server_request_id", packedRequestId(p.by.serverRequestId)]]);
+  return toCbor(requestMapWithActAs([["by", by]], p.actAs));
+}
+
+/** Decode a RECEIPT_LOOKUP (`0x007E`) request payload. */
+export function decodeReceiptLookup(bytes: Uint8Array): ReceiptLookupRequest {
+  const m = asMap(fromCbor(bytes));
+  const by = asMap(field(m, "by"));
+  if (by.size !== 1) throw new CborError("receipt lookup requires exactly one selector");
+  const selector: ReceiptLookupBy = by.has("idempotency_key")
+    ? { idempotencyKey: asBytes(field(by, "idempotency_key")) }
+    : { serverRequestId: requestId(field(by, "server_request_id")) };
+  if ("idempotencyKey" in selector && selector.idempotencyKey.length !== 16) {
+    throw new CborError("an idempotency key is 16 bytes");
+  }
+  return { by: selector, actAs: decodeOptActAs(m) };
+}
+
+/** Encode a RECEIPT_LOOKUP_RESP (`0x00FE`) payload. */
+export function encodeReceiptLookupResponse(p: ReceiptLookupResponse): Uint8Array {
+  const m = new Map<string, unknown>([["state", p.state]]);
+  if (p.state === "found") m.set("receipt", encodeReceipt(p.receipt));
+  return toCbor(m);
+}
+
+/** Decode a RECEIPT_LOOKUP_RESP (`0x00FE`) payload. */
+export function decodeReceiptLookupResponse(bytes: Uint8Array): ReceiptLookupResponse {
+  // A receipt keys its stage timings by integer, which only a Map can hold.
+  const m = asMap(fromCbor(bytes, true));
+  const state = asStr(field(m, "state"));
+  if (state === "found") return { state, receipt: decodeReceipt(field(m, "receipt")) };
+  if (state === "in_flight" || state === "not_found") return { state };
+  throw new CborError(`unknown receipt lookup state: ${state}`);
 }
 
 // ---------------------------------------------------------------------------

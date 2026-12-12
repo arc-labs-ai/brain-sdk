@@ -33,59 +33,96 @@ fn corpus_dir() -> PathBuf {
         .join("corpus")
 }
 
-fn edits(name: &str) -> &'static [(usize, usize, Option<u8>)] {
-    type Edits = std::collections::HashMap<String, Vec<(usize, usize, Option<u8>)>>;
-    static EDITS: std::sync::OnceLock<Edits> = std::sync::OnceLock::new();
-    EDITS
-        .get_or_init(|| {
-            serde_json::from_str(include_str!(
-                "../../../conformance/c1-removed-request-id.json"
-            ))
-            .expect("C1 body projection")
-        })
-        .get(name)
-        .map_or(&[], Vec::as_slice)
+fn read_mirror(name: &str) -> serde_json::Value {
+    let text = std::fs::read_to_string(corpus_dir().join(format!("{name}.json")))
+        .unwrap_or_else(|e| panic!("read {name}.json: {e}"));
+    serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse {name}.json: {e}"))
 }
 
-fn project_body(name: &str, raw: &[u8]) -> Vec<u8> {
-    let mut projected = Vec::with_capacity(raw.len());
-    let mut offset = 0;
-    for &(start, end, replacement) in edits(name) {
-        projected.extend_from_slice(&raw[offset..start]);
-        projected.extend(replacement);
-        offset = end;
-    }
-    projected.extend_from_slice(&raw[offset..]);
-    projected
+/// Whether a corpus mirror is `{envelope, body}`: the case's payload carries
+/// an operation envelope ahead of its body.
+fn carries_envelope(mirror: &serde_json::Value) -> bool {
+    mirror
+        .as_object()
+        .is_some_and(|fields| fields.len() == 2 && fields.contains_key("envelope"))
+        && mirror.get("body").is_some()
 }
 
+/// The body of an operation payload: the envelope ahead of it — a request's
+/// call options or a response's receipt — decodes with the SDK's own envelope
+/// codec and re-encodes to the same bytes.
+fn strip_envelope<'a>(name: &str, payload: &'a [u8], response: bool) -> &'a [u8] {
+    use brain_db_sdk::wire::envelope::{RequestEnvelope, ResponseEnvelope};
+
+    let consumed = if response {
+        let (envelope, body) = ResponseEnvelope::decode_prefix(payload)
+            .unwrap_or_else(|e| panic!("decode response envelope {name}: {e}"));
+        let consumed = payload.len() - body.len();
+        assert_eq!(
+            to_cbor_bytes(&envelope),
+            payload[..consumed],
+            "{name}: re-encoded response envelope != .bin"
+        );
+        consumed
+    } else {
+        let (options, consumed): (RequestEnvelope, usize) = from_cbor_prefix(payload)
+            .unwrap_or_else(|e| panic!("decode request envelope {name}: {e}"));
+        assert_eq!(
+            to_cbor_bytes(&options),
+            payload[..consumed],
+            "{name}: re-encoded request envelope != .bin"
+        );
+        consumed
+    };
+    &payload[consumed..]
+}
+
+/// A case's `.bin`: a whole frame for `frame_*`, otherwise the payload body
+/// with its envelope, if any, checked and removed.
 fn read_bin(name: &str) -> Vec<u8> {
     let raw = std::fs::read(corpus_dir().join(format!("{name}.bin")))
         .unwrap_or_else(|e| panic!("read {name}.bin: {e}"));
-    if name.starts_with("frame_") {
+    if name.starts_with("frame_") || !carries_envelope(&read_mirror(name)) {
         raw
     } else {
-        project_body(name, &raw)
+        strip_envelope(name, &raw, name.starts_with("resp_")).to_vec()
     }
 }
 
-fn remove_request_ids(value: &mut serde_json::Value) {
-    if let Some(fields) = value.as_object_mut() {
-        fields.remove("request_id");
-        for child in fields.values_mut() {
-            remove_request_ids(child);
+/// Rewrites every `server_request_id` the server's mirror spells as its 16
+/// bytes into the SDK's JSON spelling, 32 lowercase hex digits.
+fn spell_request_ids(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(fields) => {
+            for (key, child) in fields.iter_mut() {
+                let bytes: Option<Vec<u8>> = child.as_array().and_then(|items| {
+                    items
+                        .iter()
+                        .map(|b| b.as_u64().and_then(|b| u8::try_from(b).ok()))
+                        .collect()
+                });
+                match bytes {
+                    Some(bytes) if key == "server_request_id" && bytes.len() == 16 => {
+                        *child = serde_json::Value::String(hex(&bytes));
+                    }
+                    _ => spell_request_ids(child),
+                }
+            }
         }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(spell_request_ids),
+        _ => {}
     }
 }
 
+/// A case's `.json` mirror of what [`read_bin`] returns.
 fn read_json(name: &str) -> serde_json::Value {
-    let text = std::fs::read_to_string(corpus_dir().join(format!("{name}.json")))
-        .unwrap_or_else(|e| panic!("read {name}.json: {e}"));
-    let mut mirror =
-        serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse {name}.json: {e}"));
-    if !name.starts_with("frame_") && !edits(name).is_empty() {
-        remove_request_ids(&mut mirror);
-    }
+    let mirror = read_mirror(name);
+    let mut mirror = if !name.starts_with("frame_") && carries_envelope(&mirror) {
+        mirror["body"].clone()
+    } else {
+        mirror
+    };
+    spell_request_ids(&mut mirror);
     mirror
 }
 
@@ -210,9 +247,9 @@ fn check_vector_frame(name: &str) {
     let (frame, rest) = Frame::decode(&bin).expect("decode frame");
     assert_eq!(rest, &[] as &[u8]);
 
-    let body = project_body(name, &frame.payload);
+    let body = strip_envelope(name, &frame.payload, false);
     let (mut req, consumed): (EncodeVectorDirectRequest, usize) =
-        from_cbor_prefix(&body).expect("cbor prefix");
+        from_cbor_prefix(body).expect("cbor prefix");
     req.vector = le_bytes_to_f32_vec(&body[consumed..]).expect("trailing f32");
     // LE trailer: 0000803f 0000003f 000080be 0000003e.
     assert_eq!(req.vector, vec![1.0_f32, 0.5, -0.25, 0.125]);
@@ -220,7 +257,7 @@ fn check_vector_frame(name: &str) {
     let mut payload = to_cbor_bytes(&req);
     assert_eq!(payload.len(), consumed, "CBOR prefix invariant to vector");
     payload.extend_from_slice(&f32_slice_to_le_bytes(&req.vector));
-    assert_eq!(payload, body, "re-encoded payload != projected body");
+    assert_eq!(payload, body, "re-encoded payload != frame body");
 
     let rebuilt = frame
         .encode()
@@ -322,6 +359,14 @@ fn registry() -> BTreeMap<&'static str, Checker> {
     payload!("resp_space_create", SpaceCreateResponse);
     payload!("resp_space_list", SpaceListResponse);
     payload!("resp_space_delete", SpaceDeleteResponse);
+    payload!("req_space_state", SpaceStateRequest);
+    payload!("resp_space_state", SpaceStateResponse);
+    payload!("resp_space_state_bytes", SpaceStateResponse);
+    payload!("req_receipt_lookup", ReceiptLookupRequest);
+    payload!("req_receipt_lookup_by_request_id", ReceiptLookupRequest);
+    payload!("resp_receipt_lookup_found", ReceiptLookupResponse);
+    payload!("resp_receipt_lookup_in_flight", ReceiptLookupResponse);
+    payload!("resp_receipt_lookup_not_found", ReceiptLookupResponse);
     payload!("req_session_create", SessionCreateRequest);
     payload!("req_session_list", SessionListRequest);
     payload!("req_session_delete", SessionDeleteRequest);

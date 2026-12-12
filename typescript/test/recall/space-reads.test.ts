@@ -1,6 +1,6 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
+import { readBin } from "../common/_corpus.js";
 import { fromCbor, toCbor } from "../../src/wire/cbor.js";
 import {
   decodeRecallResponse,
@@ -11,9 +11,7 @@ import {
   type RecallTraceSpaceRead,
 } from "../../src/wire/types.js";
 
-const corpus = readFileSync(
-  new URL("../../../conformance/corpus/resp_recall_trace.bin", import.meta.url),
-);
+const corpus = readBin("resp_recall_trace");
 
 function spaceReads(): RecallTraceSpaceRead[] {
   return [

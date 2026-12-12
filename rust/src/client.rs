@@ -272,6 +272,11 @@ pub struct ConnectionInfo {
     /// Identity the server resolved from the credential. The client never
     /// claims one; this is who the connection turned out to be.
     pub space_id: [u8; 16],
+    /// The name the key binds its space by — the string `space_id` derives
+    /// from in `namespace`, which a delegated request names as
+    /// `act_as.space` for the same space. `None` for a key minted by storage
+    /// id, whose space has no name.
+    pub space_name: Option<Arc<str>>,
     /// Free-form server build identifier from WELCOME, for diagnostics.
     pub server_id: String,
     /// Wire version both sides settled on. Always `1` today; a value the
@@ -608,6 +613,7 @@ impl BrainClient {
 
         let connection = ConnectionInfo {
             space_id: auth_ok.space_id,
+            space_name: auth_ok.space_name.map(Arc::from),
             server_id: welcome.server_id,
             chosen_version: welcome.chosen_version,
             connection_id: welcome.connection_id,

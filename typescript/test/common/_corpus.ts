@@ -14,6 +14,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
+import { decodeRequest, decodeResponse } from "../../src/wire/envelope.js";
 import { decodeFrame, encodeFrame } from "../../src/wire/frame.js";
 import * as t from "../../src/wire/types.js";
 
@@ -33,32 +34,24 @@ export const corpusIndex: IndexEntry[] = JSON.parse(
   readFileSync(join(corpusDir, "index.json"), "utf8"),
 );
 
-// Body fixtures apply C1's removal of the top-level request_id to the pinned bytes.
-const removedRequestIds = JSON.parse(
-  readFileSync(join(corpusDir, "..", "c1-removed-request-id.json"), "utf8"),
-) as Record<string, [number, number, number | null][]>;
-
-export function readBin(name: string): Uint8Array {
-  const bytes = readFileSync(join(corpusDir, `${name}.bin`));
-  const edits = name.startsWith("frame_") ? undefined : removedRequestIds[name];
-  if (edits === undefined) return new Uint8Array(bytes);
-
-  const segments: Uint8Array[] = [];
-  let offset = 0;
-  for (const [start, end, replacement] of edits) {
-    segments.push(bytes.subarray(offset, start));
-    if (replacement !== null) segments.push(Uint8Array.of(replacement));
-    offset = end;
-  }
-  segments.push(bytes.subarray(offset));
-  return new Uint8Array(Buffer.concat(segments));
+/**
+ * An operation payload is an envelope followed by the operation's body: a
+ * request's call options or a response's receipt. Its corpus mirror is
+ * `{envelope, body}`; handshake, keepalive and stream-control cases carry no
+ * envelope and mirror the payload itself.
+ */
+export function isEnvelopeMirror(mirror: unknown): mirror is { envelope: unknown; body: unknown } {
+  if (mirror === null || typeof mirror !== "object" || Array.isArray(mirror)) return false;
+  const keys = Object.keys(mirror).sort();
+  return keys.length === 2 && keys[0] === "body" && keys[1] === "envelope";
 }
 
-export function removeLegacyRequestIds(value: unknown): void {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return;
-  const fields = value as Record<string, unknown>;
-  delete fields.request_id;
-  for (const child of Object.values(fields)) removeLegacyRequestIds(child);
+/** A case's bytes: a whole frame for `frame_*`, otherwise the operation body
+ *  with its envelope, if any, decoded and removed. */
+export function readBin(name: string): Uint8Array {
+  const bytes = new Uint8Array(readFileSync(join(corpusDir, `${name}.bin`)));
+  if (name.startsWith("frame_") || !isEnvelopeMirror(JSON.parse(readJsonText(name)))) return bytes;
+  return name.startsWith("resp_") ? decodeResponse(bytes).body : decodeRequest(bytes).body;
 }
 
 /** The raw `.json` mirror text, unparsed — callers that care about integer
@@ -180,6 +173,23 @@ export const codecs: Record<string, Codec> = {
   resp_space_list: payloadRoundTrip(t.decodeSpaceListResponse, t.encodeSpaceListResponse),
   req_space_delete: payloadRoundTrip(t.decodeSpaceDelete, t.encodeSpaceDelete),
   resp_space_delete: payloadRoundTrip(t.decodeSpaceDeleteResponse, t.encodeSpaceDeleteResponse),
+  req_space_state: payloadRoundTrip(t.decodeSpaceState, t.encodeSpaceState),
+  resp_space_state: payloadRoundTrip(t.decodeSpaceStateResponse, t.encodeSpaceStateResponse),
+  resp_space_state_bytes: payloadRoundTrip(t.decodeSpaceStateResponse, t.encodeSpaceStateResponse),
+  req_receipt_lookup: payloadRoundTrip(t.decodeReceiptLookup, t.encodeReceiptLookup),
+  req_receipt_lookup_by_request_id: payloadRoundTrip(t.decodeReceiptLookup, t.encodeReceiptLookup),
+  resp_receipt_lookup_found: payloadRoundTrip(
+    t.decodeReceiptLookupResponse,
+    t.encodeReceiptLookupResponse,
+  ),
+  resp_receipt_lookup_in_flight: payloadRoundTrip(
+    t.decodeReceiptLookupResponse,
+    t.encodeReceiptLookupResponse,
+  ),
+  resp_receipt_lookup_not_found: payloadRoundTrip(
+    t.decodeReceiptLookupResponse,
+    t.encodeReceiptLookupResponse,
+  ),
 
   req_session_create: payloadRoundTrip(t.decodeSessionCreate, t.encodeSessionCreate),
   resp_session_create: payloadRoundTrip(

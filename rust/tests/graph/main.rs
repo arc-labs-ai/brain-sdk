@@ -54,6 +54,7 @@ async fn serve_graph(mut sock: TcpStream) {
     let _auth: AuthPayload = from_cbor_bytes(&auth_frame.payload).expect("decode auth");
     let auth_ok = AuthOkPayload {
         space_id: SERVER_AGENT,
+        space_name: None,
         bound_shard_id: 0,
         permissions: SpacePermissions {
             can_act_as: false,
@@ -636,6 +637,7 @@ async fn serve_read(mut sock: TcpStream) {
     let _auth: AuthPayload = from_cbor_bytes(&auth_frame.payload).expect("decode auth");
     let auth_ok = AuthOkPayload {
         space_id: SERVER_AGENT,
+        space_name: None,
         bound_shard_id: 0,
         permissions: SpacePermissions {
             can_act_as: false,
@@ -1227,6 +1229,7 @@ async fn serve_edge_cognitive(mut sock: TcpStream) {
     let _auth: AuthPayload = from_cbor_bytes(&auth_frame.payload).expect("decode auth");
     let auth_ok = AuthOkPayload {
         space_id: SERVER_AGENT,
+        space_name: None,
         bound_shard_id: 0,
         permissions: SpacePermissions {
             can_act_as: false,
@@ -1531,6 +1534,7 @@ async fn serve_txn(mut sock: TcpStream) {
     let _auth: AuthPayload = from_cbor_bytes(&auth_frame.payload).expect("decode auth");
     let auth_ok = AuthOkPayload {
         space_id: SERVER_AGENT,
+        space_name: None,
         bound_shard_id: 0,
         permissions: SpacePermissions {
             can_act_as: false,

@@ -1,6 +1,5 @@
 {
   "_README": [
-    "SPACE_STATE and RECEIPT_LOOKUP await server-pinned golden vectors.",
     "Every declared opcode must have a golden vector or appear below.",
     "",
     "To cover a new opcode: add the case upstream in brain",
@@ -10,10 +9,5 @@
     ""
   ],
   "uncovered": [],
-  "opcode_values": {
-    "SpaceStateReq": "0x007D",
-    "SpaceStateResp": "0x00FD",
-    "ReceiptLookupReq": "0x007E",
-    "ReceiptLookupResp": "0x00FE"
-  }
+  "opcode_values": {}
 }

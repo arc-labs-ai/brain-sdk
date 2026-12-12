@@ -485,6 +485,10 @@ pub struct AuthPayload {
 pub struct AuthOkPayload {
     #[serde(with = "serde_bytes")]
     pub space_id: WireUuid,
+    /// The name the key binds its space by: the string `space_id` derives
+    /// from in `namespace`, and the same string a delegated request names as
+    /// `act_as.space`. `None` for a key minted by storage id.
+    pub space_name: Option<String>,
     pub bound_shard_id: u16,
     pub permissions: SpacePermissions,
     /// Owning tenant the connection resolved to (server-derived from auth).
@@ -6291,7 +6295,7 @@ pub struct ReceiptLookupRequest {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", try_from = "LookupKeys")]
 pub enum ReceiptLookupBy {
-    IdempotencyKey(#[serde(with = "serde_bytes")] [u8; 16]),
+    IdempotencyKey(#[serde(with = "super::cbor::byte_array16")] [u8; 16]),
     ServerRequestId(ServerRequestId),
 }
 
@@ -6299,14 +6303,8 @@ pub enum ReceiptLookupBy {
 struct LookupKeys {
     #[serde(default, with = "super::envelope::optional_id")]
     idempotency_key: Option<[u8; 16]>,
-    #[serde(default, deserialize_with = "decode_id")]
+    #[serde(default)]
     server_request_id: Option<ServerRequestId>,
-}
-
-fn decode_id<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<ServerRequestId>, D::Error> {
-    ServerRequestId::deserialize(deserializer).map(Some)
 }
 
 impl TryFrom<LookupKeys> for ReceiptLookupBy {

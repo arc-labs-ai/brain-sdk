@@ -212,6 +212,7 @@ async function serve(socket: net.Socket): Promise<void> {
     streamId: 0,
     payload: wire.encodeAuthOk({
       spaceId: id(0),
+      spaceName: null,
       boundShardId: 0,
       namespace: "",
       serverTimeUnixNanos: 1n,

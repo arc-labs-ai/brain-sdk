@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pytest
+from corpus_fixtures import read_body_fixture
 
 from brain_db_sdk.wire.cbor import from_cbor, to_cbor
 from brain_db_sdk.wire.types import (
@@ -67,7 +68,7 @@ def test_space_read_types_round_trip() -> None:
 
 
 def test_trace_keeps_two_spaces() -> None:
-    frame = decode_payload(RecallResponseFrame, (CORPUS / "resp_recall_trace.bin").read_bytes())
+    frame = decode_payload(RecallResponseFrame, read_body_fixture(CORPUS, "resp_recall_trace"))
     assert frame.trace is not None
     frame.trace.space_reads = space_reads()
     wire = encode_payload(frame)
@@ -81,7 +82,7 @@ def test_trace_keeps_two_spaces() -> None:
 
 @pytest.mark.parametrize("present", [False, True])
 def test_trace_absent_or_empty_space_reads(present: bool) -> None:
-    raw = from_cbor((CORPUS / "resp_recall_trace.bin").read_bytes())
+    raw = from_cbor(read_body_fixture(CORPUS, "resp_recall_trace"))
     if present:
         raw["trace"]["space_reads"] = []
     else:
@@ -93,7 +94,7 @@ def test_trace_absent_or_empty_space_reads(present: bool) -> None:
 
 @pytest.mark.parametrize("field", ["coverage", "strategy"])
 def test_space_read_preserves_unknown_enum(field: str) -> None:
-    raw = from_cbor((CORPUS / "resp_recall_trace.bin").read_bytes())
+    raw = from_cbor(read_body_fixture(CORPUS, "resp_recall_trace"))
     read = space_reads()[0].to_map()
     read[field] = 42
     raw["trace"]["space_reads"] = [read]

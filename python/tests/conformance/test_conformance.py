@@ -30,8 +30,7 @@ import struct
 from pathlib import Path
 
 import pytest
-
-from corpus_fixtures import project_body, read_body_fixture, read_mirror
+from corpus_fixtures import frame_body, read_body_fixture, read_mirror
 
 from brain_db_sdk.wire import types as t
 from brain_db_sdk.wire.cbor import _FloatField
@@ -205,6 +204,14 @@ PAYLOAD_TYPES = {
     "resp_space_list": t.SpaceListResponse,
     "req_space_delete": t.SpaceDeleteRequest,
     "resp_space_delete": t.SpaceDeleteResponse,
+    "req_space_state": t.SpaceStateRequest,
+    "resp_space_state": t.SpaceStateResponse,
+    "resp_space_state_bytes": t.SpaceStateResponse,
+    "req_receipt_lookup": t.ReceiptLookupRequest,
+    "req_receipt_lookup_by_request_id": t.ReceiptLookupRequest,
+    "resp_receipt_lookup_found": t.ReceiptLookupResponse,
+    "resp_receipt_lookup_in_flight": t.ReceiptLookupResponse,
+    "resp_receipt_lookup_not_found": t.ReceiptLookupResponse,
     # Session registry.
     "req_session_create": t.SessionCreateRequest,
     "resp_session_create": t.SessionCreateResponse,
@@ -382,10 +389,10 @@ def test_frame_round_trip(name):
     # The decoded payload must itself round-trip to the same payload bytes,
     # then the whole frame must re-encode byte-exact.
     payload_type = FRAME_PAYLOAD_TYPES[name]
-    body = project_body(CORPUS, name, frame.payload)
+    body = frame_body(frame.opcode, frame.payload)
     value = decode_payload(payload_type, body)
     payload = encode_payload(value)
-    assert payload == body, f"{name}: re-encoded payload != projected body"
+    assert payload == body, f"{name}: re-encoded payload != frame body"
 
     rebuilt = encode_frame(frame.opcode, frame.stream_id, frame.flags, frame.payload)
     assert rebuilt == bin_, f"{name}: re-encoded frame != .bin"

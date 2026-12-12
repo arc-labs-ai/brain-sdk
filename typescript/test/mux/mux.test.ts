@@ -119,6 +119,7 @@ async function serveTwoConcurrent(sock: net.Socket): Promise<void> {
   decodeAuth(authFrame.payload);
   const authOk: AuthOkPayload = {
     spaceId: SERVER_AGENT_ID,
+    spaceName: null,
     boundShardId: 0,
     permissions: {
       canEncode: true,
@@ -256,6 +257,7 @@ async function serveKeepalive(sock: net.Socket, resolvePong: (f: Frame) => void)
   decodeAuth(authFrame.payload);
   const authOk: AuthOkPayload = {
     spaceId: SERVER_AGENT_ID,
+    spaceName: null,
     boundShardId: 0,
     permissions: {
       canEncode: true,
@@ -427,6 +429,7 @@ async function serveHandshakeOnly(sock: net.Socket, idleTimeoutSeconds = 300): P
     streamId: 0,
     payload: encodeAuthOk({
       spaceId: SERVER_AGENT_ID,
+      spaceName: null,
       boundShardId: 0,
       permissions: {
         canEncode: true,
@@ -528,6 +531,7 @@ async function serveSubscription(
     streamId: 0,
     payload: encodeAuthOk({
       spaceId: SERVER_AGENT_ID,
+      spaceName: null,
       boundShardId: 0,
       permissions: {
         canEncode: true,

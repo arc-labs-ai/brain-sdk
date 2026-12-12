@@ -29,8 +29,9 @@ trailing-vector section that only ``EncodeVectorDirectRequest`` carries.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Optional, Protocol, TypeVar, Union, cast
+from typing import Any, Generic, Literal, Optional, Protocol, TypeVar, Union, cast
 
 from .cbor import (
     f32_list_to_le_bytes,
@@ -41,6 +42,7 @@ from .cbor import (
     round_f32,
     to_cbor,
 )
+from .envelope import Receipt, decode_receipt, encode_receipt
 
 # ===========================================================================
 # Shared enum discriminants (integer on the wire).
@@ -663,10 +665,16 @@ class AuthOkPayload:
     # namespace. Read-only — the client never sends a namespace.
     namespace: str
     server_time_unix_nanos: int
+    # The name the key binds its space by: the string `space_id` derives from
+    # in `namespace`, and the same string a delegated request names as
+    # `act_as.space`. None for a key minted by storage id, whose space has no
+    # name.
+    space_name: Optional[str] = None
 
     def to_map(self) -> dict[str, Any]:
         return {
             "space_id": self.space_id,
+            "space_name": self.space_name,
             "bound_shard_id": self.bound_shard_id,
             "permissions": self.permissions.to_map(),
             "namespace": self.namespace,
@@ -685,6 +693,7 @@ class AuthOkPayload:
             # failure.
             m["namespace"],
             m["server_time_unix_nanos"],
+            m.get("space_name"),
         )
 
 
@@ -8475,6 +8484,240 @@ class SpaceDeleteResponse:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> SpaceDeleteResponse:
         return cls(m["space"], m["existed"], m["memories_forgotten"])
+
+
+# ---------------------------------------------------------------------------
+# Space state — SPACE_STATE. Each statistic is either exact or unknown with a
+# reason; an unknown statistic is never reported as zero.
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class SpaceStateRequest:
+    """SPACE_STATE (``0x007D``). Exact statistics of the caller's effective space."""
+
+    act_as: Optional[ActAs] = None
+
+    def to_map(self) -> dict[str, Any]:
+        m: dict[str, Any] = {}
+        if self.act_as is not None:
+            m["act_as"] = self.act_as.to_map()
+        return m
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> SpaceStateRequest:
+        act_as = m.get("act_as")
+        return cls(None if act_as is None else ActAs.from_map(act_as))
+
+
+class UnknownReason:
+    """Why a space statistic is unknown, as its on-wire string."""
+
+    REBUILDING = "rebuilding"
+    UNAVAILABLE = "unavailable"
+
+
+_UNKNOWN_REASONS = frozenset({UnknownReason.REBUILDING, UnknownReason.UNAVAILABLE})
+
+_K = TypeVar("_K")
+
+
+@dataclass(frozen=True)
+class Known(Generic[_K]):
+    """A statistic that is ``exact`` and carries ``value``, or ``unknown`` and
+    carries ``reason`` (an :class:`UnknownReason`)."""
+
+    state: Literal["exact", "unknown"]
+    value: Optional[_K] = None
+    reason: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        if self.state == "exact" and (self.value is None or self.reason is not None):
+            raise ValueError("an exact statistic carries a value and no reason")
+        if self.state == "unknown" and (
+            self.value is not None or self.reason not in _UNKNOWN_REASONS
+        ):
+            raise ValueError("an unknown statistic carries a known reason and no value")
+
+    @classmethod
+    def exact(cls, value: _K) -> Known[_K]:
+        return cls("exact", value=value)
+
+    @classmethod
+    def unknown(cls, reason: str) -> Known[_K]:
+        return cls("unknown", reason=reason)
+
+    def to_map(self) -> dict[str, Any]:
+        if self.state == "exact":
+            return {"state": "exact", "value": cast("Any", self.value).to_map()}
+        return {"state": "unknown", "reason": self.reason}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any], value: Callable[[dict[str, Any]], _K]) -> Known[_K]:
+        state = m["state"]
+        if state == "exact":
+            return cls.exact(value(m["value"]))
+        if state == "unknown":
+            return cls.unknown(m["reason"])
+        raise ValueError(f"unknown statistic state {state!r}")
+
+
+@dataclass
+class SpaceCounts:
+    """Live rows of each kind in a space."""
+
+    memories: int
+    entities: int
+    relations: int
+    sessions: int
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "memories": self.memories,
+            "entities": self.entities,
+            "relations": self.relations,
+            "sessions": self.sessions,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> SpaceCounts:
+        return cls(m["memories"], m["entities"], m["relations"], m["sessions"])
+
+
+@dataclass
+class StoreClassBytes:
+    """Logical bytes a space stores in each store class."""
+
+    records: int
+    vectors: int
+    lexical: int
+    graph: int
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "records": self.records,
+            "vectors": self.vectors,
+            "lexical": self.lexical,
+            "graph": self.graph,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> StoreClassBytes:
+        return cls(m["records"], m["vectors"], m["lexical"], m["graph"])
+
+
+@dataclass
+class SpaceStateResponse:
+    """SPACE_STATE_RESP (``0x00FD``). ``stats_epoch`` advances whenever a
+    statistic changes."""
+
+    counts: Known[SpaceCounts]
+    stored_bytes: Known[StoreClassBytes]
+    stats_epoch: int
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "counts": self.counts.to_map(),
+            "stored_bytes": self.stored_bytes.to_map(),
+            "stats_epoch": self.stats_epoch,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> SpaceStateResponse:
+        return cls(
+            Known.from_map(m["counts"], SpaceCounts.from_map),
+            Known.from_map(m["stored_bytes"], StoreClassBytes.from_map),
+            m["stats_epoch"],
+        )
+
+
+# ---------------------------------------------------------------------------
+# Receipt lookup — RECEIPT_LOOKUP. Recovers the receipt of an operation the
+# caller may not have seen answered.
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ReceiptLookupBy:
+    """Exactly one selector: the 16-byte ``idempotency_key`` the operation was
+    sent with, or the ``server_request_id`` its response carried."""
+
+    idempotency_key: Optional[bytes] = None
+    server_request_id: Optional[int] = None
+
+    def __post_init__(self) -> None:
+        if (self.idempotency_key is None) == (self.server_request_id is None):
+            raise ValueError("receipt lookup requires exactly one selector")
+        if self.idempotency_key is not None and len(self.idempotency_key) != 16:
+            raise ValueError("an idempotency key is 16 bytes")
+        if self.server_request_id is not None and not 0 <= self.server_request_id < 1 << 128:
+            raise ValueError("a server request id is an unsigned 128-bit integer")
+
+    def to_map(self) -> dict[str, Any]:
+        if self.idempotency_key is not None:
+            return {"idempotency_key": self.idempotency_key}
+        return {"server_request_id": cast("int", self.server_request_id).to_bytes(16, "big")}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> ReceiptLookupBy:
+        if set(m) == {"idempotency_key"}:
+            return cls(idempotency_key=m["idempotency_key"])
+        if set(m) == {"server_request_id"}:
+            raw = m["server_request_id"]
+            if not isinstance(raw, bytes) or len(raw) != 16:
+                raise ValueError("a server request id is 16 bytes")
+            return cls(server_request_id=int.from_bytes(raw, "big"))
+        raise ValueError("receipt lookup requires exactly one selector")
+
+
+@dataclass
+class ReceiptLookupRequest:
+    """RECEIPT_LOOKUP (``0x007E``)."""
+
+    by: ReceiptLookupBy
+    act_as: Optional[ActAs] = None
+
+    def to_map(self) -> dict[str, Any]:
+        m: dict[str, Any] = {"by": self.by.to_map()}
+        if self.act_as is not None:
+            m["act_as"] = self.act_as.to_map()
+        return m
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> ReceiptLookupRequest:
+        act_as = m.get("act_as")
+        return cls(
+            ReceiptLookupBy.from_map(m["by"]),
+            None if act_as is None else ActAs.from_map(act_as),
+        )
+
+
+@dataclass(frozen=True)
+class ReceiptLookupResponse:
+    """RECEIPT_LOOKUP_RESP (``0x00FE``). ``found`` carries the operation's
+    receipt; ``in_flight`` means the operation has not finished; ``not_found``
+    means no operation is known by that selector."""
+
+    state: Literal["found", "in_flight", "not_found"]
+    receipt: Optional[Receipt] = None
+
+    def __post_init__(self) -> None:
+        if (self.state == "found") != (self.receipt is not None):
+            raise ValueError("a receipt is present exactly when the lookup found one")
+
+    def to_map(self) -> dict[str, Any]:
+        if self.receipt is not None:
+            return {"state": "found", "receipt": encode_receipt(self.receipt)}
+        return {"state": self.state}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> ReceiptLookupResponse:
+        state = m["state"]
+        if state == "found":
+            return cls("found", decode_receipt(m["receipt"]))
+        if state in ("in_flight", "not_found"):
+            return cls(state)
+        raise ValueError(f"unknown receipt lookup state {state!r}")
 
 
 # ---------------------------------------------------------------------------

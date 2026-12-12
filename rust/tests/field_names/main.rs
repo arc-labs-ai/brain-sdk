@@ -26,6 +26,23 @@
 /// is asserting about.
 const WIRE_TYPES: &str = include_str!("../../src/wire/types.rs");
 
+/// Serde attributes allowed on an enum declaration. They spell the enum's
+/// variants, never a struct field: `tag` and `rename_all` name an internally
+/// tagged enum's variants (`{"state": "exact", ...}`), and `try_from` decodes
+/// a selector enum through its helper map so exactly one selector is accepted.
+/// The space_state and receipt_lookup corpus cases pin every such enum's bytes.
+const ENUM_ATTRIBUTES: &[&str] = &["tag", "rename_all", "try_from"];
+
+/// Whether the attribute on `line` (0-based) annotates an enum declaration.
+fn annotates_enum(line: usize) -> bool {
+    WIRE_TYPES
+        .lines()
+        .skip(line + 1)
+        .map(str::trim)
+        .find(|next| !next.starts_with("#[") && !next.starts_with("//"))
+        .is_some_and(|next| next.starts_with("pub enum "))
+}
+
 #[test]
 fn wire_types_never_rename_a_field() {
     let offenders: Vec<(usize, &str)> = WIRE_TYPES
@@ -36,6 +53,7 @@ fn wire_types_never_rename_a_field() {
         // made the guard fire on its own rationale.
         .filter(|(_, line)| !line.trim_start().starts_with("//"))
         .filter(|(_, line)| line.contains("serde(rename"))
+        .filter(|(i, line)| !(line.contains("serde(rename_all") && annotates_enum(*i)))
         .map(|(i, line)| (i + 1, line.trim()))
         .collect();
 
@@ -82,7 +100,10 @@ fn wire_types_use_only_reviewed_serde_attributes() {
         };
         for attr in rest.trim_end_matches(")]").split(',') {
             let name = attr.trim().split(['=', '(']).next().unwrap_or("").trim();
-            if name.is_empty() || ALLOWED.contains(&name) {
+            if name.is_empty()
+                || ALLOWED.contains(&name)
+                || (ENUM_ATTRIBUTES.contains(&name) && annotates_enum(i))
+            {
                 continue;
             }
             unexpected.push((i + 1, name.to_string()));

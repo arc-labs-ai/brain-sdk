@@ -1,5 +1,5 @@
 use super::attributes::{SerdeAttributes, SerdeProjection};
-use super::conversions::has_conversion;
+use super::conversions::{has_conversion, StructIndex};
 use super::opcodes::{discriminant, record_discriminant};
 use super::types::{project_field, render_payload, render_type};
 use super::{FileProjection, Object};
@@ -42,9 +42,42 @@ fn enum_metadata(attrs: &[Attribute]) -> syn::Result<(&'static str, Option<Strin
     Ok((encoding, repr))
 }
 
-pub fn project_enum(
-    item: &ItemEnum,
-    attributes: &SerdeAttributes<'_>,
+/// Why an enum's serde conversion cannot be projected, if it has one.
+///
+/// An enum may decode through a local helper struct (`try_from`) and still
+/// encode as its own variants, which the projection records with the
+/// `try_from` metadata. `from` and `into` replace the encoded shape itself.
+fn conversion_refusal<'a>(
+    metadata: &Object,
+    index: &StructIndex<'a>,
+    serde: &mut SerdeProjection<'a>,
+) -> Option<String> {
+    if !has_conversion(metadata) {
+        return None;
+    }
+    if metadata.contains_key("from") || metadata.contains_key("into") {
+        return Some("unsupported serde conversion on public enum".to_owned());
+    }
+    let target = metadata.get("try_from").and_then(Value::as_str)?;
+    let helper = index.get(target).copied().flatten().filter(|helper| {
+        helper.generics.params.is_empty() && matches!(helper.fields, Fields::Named(_))
+    });
+    let Some(helper) = helper else {
+        return Some(format!("cannot resolve serde conversion struct {target}"));
+    };
+    if has_conversion(&serde.metadata(&helper.attrs)) {
+        return Some(format!(
+            "serde conversion struct {target} has its own conversion"
+        ));
+    }
+    serde.fields(&helper.fields);
+    None
+}
+
+pub fn project_enum<'a>(
+    item: &'a ItemEnum,
+    index: &StructIndex<'a>,
+    attributes: &'a SerdeAttributes<'a>,
     result: &mut FileProjection,
 ) -> syn::Result<()> {
     let name = item.ident.to_string();
@@ -52,8 +85,7 @@ pub fn project_enum(
     let mut serde = SerdeProjection::new(attributes);
     let metadata = serde.metadata(&item.attrs);
     let (encoding, repr) = enum_metadata(&item.attrs)?;
-    let mut refusal =
-        has_conversion(&metadata).then(|| "unsupported serde conversion on public enum".to_owned());
+    let mut refusal = conversion_refusal(&metadata, index, &mut serde);
     let mut variants = Vec::new();
     let mut opcodes = Object::new();
     for variant in &item.variants {

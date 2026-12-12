@@ -33,7 +33,6 @@ import struct
 from pathlib import Path
 
 import pytest
-
 from corpus_fixtures import read_body_fixture, read_mirror
 
 from brain_db_sdk.wire.cbor import _FloatField
@@ -132,6 +131,12 @@ def _compare(got, exp, path: str, errors: list[str]) -> None:
         )
         for k in got.keys() & exp.keys():
             _compare(got[k], exp[k], f"{path}.{k}", errors)
+        return
+    if path.endswith(".server_request_id") and type(got) is int and isinstance(exp, list):
+        # The SDK surfaces a server request id as the u128 its 16 big-endian
+        # wire bytes spell.
+        if got != int.from_bytes(bytes(exp), "big"):
+            errors.append(f"{path}: {got!r} != {exp!r}")
         return
     if isinstance(got, list) and isinstance(exp, list):
         if len(got) != len(exp):

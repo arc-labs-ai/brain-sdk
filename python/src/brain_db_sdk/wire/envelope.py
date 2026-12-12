@@ -155,8 +155,7 @@ _MUTATING = frozenset(
 
 def _is_mutating(opcode: Opcode, body: bytes) -> bool:
     return opcode.name.removesuffix("_REQ") in _MUTATING or (
-        opcode == Opcode.ENTITY_RESOLVE_REQ
-        and _map(from_cbor(body)).get("allow_create") is True
+        opcode == Opcode.ENTITY_RESOLVE_REQ and _map(from_cbor(body)).get("allow_create") is True
     )
 
 
@@ -317,9 +316,8 @@ def decode_request(payload: bytes) -> tuple[CallOptions, bytes]:
     return CallOptions(key, trace), payload[consumed:]
 
 
-def encode_response(envelope: ResponseEnvelope, body: bytes = b"") -> bytes:
-    """Serialize response metadata in wire field order."""
-    receipt = envelope.receipt
+def encode_receipt(receipt: Receipt) -> dict[str, object]:
+    """A receipt's wire map, in wire field order."""
     fields: dict[str, object] = {"op": receipt.op}
     if receipt.namespace is not None:
         fields["namespace"] = _id(receipt.namespace)
@@ -367,9 +365,14 @@ def encode_response(envelope: ResponseEnvelope, body: bytes = b"") -> bytes:
     if receipt.outcome.code is not None:
         outcome["code"] = receipt.outcome.code
     fields["outcome"] = outcome
+    return fields
+
+
+def encode_response(envelope: ResponseEnvelope, body: bytes = b"") -> bytes:
+    """Serialize response metadata in wire field order."""
     response = {
         "server_request_id": envelope.server_request_id.to_bytes(16, "big"),
-        "receipt": fields,
+        "receipt": encode_receipt(envelope.receipt),
     }
     if envelope.trace_id is not None:
         response["trace_id"] = _id(envelope.trace_id)

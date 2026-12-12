@@ -54,6 +54,26 @@
     },
     {
      "name": "Timestamp"
+    },
+    {
+     "name": "Enum",
+     "struct": [
+      {
+       "name": "variants",
+       "serde": {},
+       "type": "Vec<String>"
+      }
+     ]
+    },
+    {
+     "name": "Ref",
+     "struct": [
+      {
+       "name": "target",
+       "serde": {},
+       "type": "String"
+      }
+     ]
     }
    ]
   },
@@ -203,7 +223,51 @@
    "encoding": "tagged",
    "repr": null,
    "serde": {},
-   "variants": []
+   "variants": [
+    {
+     "name": "Atom",
+     "struct": [
+      {
+       "name": "field",
+       "serde": {},
+       "type": "Vec<String>"
+      },
+      {
+       "name": "op",
+       "serde": {},
+       "type": "ConditionOp"
+      },
+      {
+       "name": "value",
+       "serde": {},
+       "type": "ConditionValue"
+      }
+     ]
+    },
+    {
+     "name": "Matches",
+     "struct": [
+      {
+       "name": "field",
+       "serde": {},
+       "type": "Vec<String>"
+      },
+      {
+       "name": "regex",
+       "serde": {},
+       "type": "String"
+      }
+     ]
+    },
+    {
+     "name": "And",
+     "payload": "Box<ConditionExpr>, Box<ConditionExpr>"
+    },
+    {
+     "name": "Or",
+     "payload": "Box<ConditionExpr>, Box<ConditionExpr>"
+    }
+   ]
   },
   "ConditionOp": {
    "encoding": "tagged",
@@ -1474,6 +1538,35 @@
     }
    ]
   },
+  "Known": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Exact",
+     "struct": [
+      {
+       "name": "value",
+       "serde": {},
+       "type": "T"
+      }
+     ]
+    },
+    {
+     "name": "Unknown",
+     "struct": [
+      {
+       "name": "reason",
+       "serde": {},
+       "type": "UnknownReason"
+      }
+     ]
+    }
+   ]
+  },
   "LiteralValue": {
    "encoding": "tagged",
    "repr": null,
@@ -1509,9 +1602,6 @@
    "repr": null,
    "serde": {},
    "variants": [
-    {
-     "name": "NilRequestId"
-    },
     {
      "name": "NoItems"
     },
@@ -1655,7 +1745,37 @@
    "encoding": "tagged",
    "repr": null,
    "serde": {},
-   "variants": []
+   "variants": [
+    {
+     "name": "Value",
+     "struct": [
+      {
+       "name": "value_type",
+       "serde": {},
+       "type": "AttrType"
+      }
+     ]
+    },
+    {
+     "name": "Entity",
+     "struct": [
+      {
+       "name": "entity_type",
+       "serde": {},
+       "type": "String"
+      }
+     ]
+    },
+    {
+     "name": "Memory"
+    },
+    {
+     "name": "Statement"
+    },
+    {
+     "name": "Any"
+    }
+   ]
   },
   "ObservationInput": {
    "encoding": "tagged",
@@ -1960,6 +2080,22 @@
     {
      "discriminant": 252,
      "name": "EmbedCredentialDeleteResp"
+    },
+    {
+     "discriminant": 125,
+     "name": "SpaceStateReq"
+    },
+    {
+     "discriminant": 253,
+     "name": "SpaceStateResp"
+    },
+    {
+     "discriminant": 126,
+     "name": "ReceiptLookupReq"
+    },
+    {
+     "discriminant": 254,
+     "name": "ReceiptLookupResp"
     },
     {
      "discriminant": 255,
@@ -2307,7 +2443,128 @@
    "encoding": "tagged",
    "repr": null,
    "serde": {},
-   "variants": []
+   "variants": [
+    {
+     "name": "Syntax",
+     "struct": [
+      {
+       "name": "line",
+       "serde": {},
+       "type": "usize"
+      },
+      {
+       "name": "col",
+       "serde": {},
+       "type": "usize"
+      },
+      {
+       "name": "message",
+       "serde": {},
+       "type": "String"
+      }
+     ]
+    },
+    {
+     "name": "InvalidNumber",
+     "struct": [
+      {
+       "name": "line",
+       "serde": {},
+       "type": "usize"
+      },
+      {
+       "name": "col",
+       "serde": {},
+       "type": "usize"
+      },
+      {
+       "name": "value",
+       "serde": {},
+       "type": "String"
+      }
+     ]
+    },
+    {
+     "name": "InvalidJson",
+     "struct": [
+      {
+       "name": "line",
+       "serde": {},
+       "type": "usize"
+      },
+      {
+       "name": "col",
+       "serde": {},
+       "type": "usize"
+      },
+      {
+       "name": "message",
+       "serde": {},
+       "type": "String"
+      }
+     ]
+    },
+    {
+     "name": "InvalidDuration",
+     "struct": [
+      {
+       "name": "line",
+       "serde": {},
+       "type": "usize"
+      },
+      {
+       "name": "col",
+       "serde": {},
+       "type": "usize"
+      },
+      {
+       "name": "value",
+       "serde": {},
+       "type": "String"
+      }
+     ]
+    },
+    {
+     "name": "InvalidCost",
+     "struct": [
+      {
+       "name": "line",
+       "serde": {},
+       "type": "usize"
+      },
+      {
+       "name": "col",
+       "serde": {},
+       "type": "usize"
+      },
+      {
+       "name": "message",
+       "serde": {},
+       "type": "String"
+      }
+     ]
+    },
+    {
+     "name": "MissingField",
+     "struct": [
+      {
+       "name": "line",
+       "serde": {},
+       "type": "usize"
+      },
+      {
+       "name": "col",
+       "serde": {},
+       "type": "usize"
+      },
+      {
+       "name": "field",
+       "serde": {},
+       "type": "String"
+      }
+     ]
+    }
+   ]
   },
   "PlanState": {
    "encoding": "tagged",
@@ -2772,6 +3029,81 @@
     }
    ]
   },
+  "ReceiptLookupBy": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case",
+    "try_from": "LookupKeys"
+   },
+   "variants": [
+    {
+     "name": "IdempotencyKey",
+     "payload": "#[serde(with = \"byte_array16\")] [u8; 16]"
+    },
+    {
+     "name": "ServerRequestId",
+     "payload": "ServerRequestId"
+    }
+   ]
+  },
+  "ReceiptLookupResponse": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Found",
+     "struct": [
+      {
+       "name": "receipt",
+       "serde": {},
+       "type": "Box<Receipt>"
+      }
+     ]
+    },
+    {
+     "name": "InFlight"
+    },
+    {
+     "name": "NotFound"
+    }
+   ]
+  },
+  "ReceiptOutcome": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Ok"
+    },
+    {
+     "name": "Refused",
+     "struct": [
+      {
+       "name": "code",
+       "serde": {},
+       "type": "u16"
+      }
+     ]
+    },
+    {
+     "name": "Failed",
+     "struct": [
+      {
+       "name": "code",
+       "serde": {},
+       "type": "u16"
+      }
+     ]
+    }
+   ]
+  },
   "RequestBody": {
    "encoding": "tagged",
    "repr": null,
@@ -3044,6 +3376,14 @@
     {
      "name": "SpaceList",
      "payload": "SpaceListRequest"
+    },
+    {
+     "name": "ReceiptLookup",
+     "payload": "ReceiptLookupRequest"
+    },
+    {
+     "name": "SpaceState",
+     "payload": "SpaceStateRequest"
     },
     {
      "name": "SpaceDelete",
@@ -3388,6 +3728,14 @@
      "payload": "SpaceListResponse"
     },
     {
+     "name": "ReceiptLookup",
+     "payload": "ReceiptLookupResponse"
+    },
+    {
+     "name": "SpaceState",
+     "payload": "SpaceStateResponse"
+    },
+    {
      "name": "SpaceDelete",
      "payload": "SpaceDeleteResponse"
     },
@@ -3493,6 +3841,25 @@
     }
    ]
   },
+  "SchemaDeclKind": {
+   "encoding": "int",
+   "repr": "u8",
+   "serde": {},
+   "variants": [
+    {
+     "discriminant": 1,
+     "name": "EntityType"
+    },
+    {
+     "discriminant": 2,
+     "name": "Predicate"
+    },
+    {
+     "discriminant": 3,
+     "name": "RelationType"
+    }
+   ]
+  },
   "SchemaItem": {
    "encoding": "tagged",
    "repr": null,
@@ -3555,6 +3922,49 @@
     {
      "discriminant": 255,
      "name": "Unknown"
+    }
+   ]
+  },
+  "Stage": {
+   "encoding": "tagged",
+   "repr": "u8",
+   "serde": {},
+   "variants": [
+    {
+     "name": "Queue"
+    },
+    {
+     "name": "Admit"
+    },
+    {
+     "name": "Route"
+    },
+    {
+     "name": "Embed"
+    },
+    {
+     "name": "Plan"
+    },
+    {
+     "name": "Retrieve"
+    },
+    {
+     "name": "Rank"
+    },
+    {
+     "name": "Wal"
+    },
+    {
+     "name": "Apply"
+    },
+    {
+     "name": "Index"
+    },
+    {
+     "name": "Execute"
+    },
+    {
+     "name": "Respond"
     }
    ]
   },
@@ -3842,6 +4252,21 @@
     }
    ]
   },
+  "UnknownReason": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Rebuilding"
+    },
+    {
+     "name": "Unavailable"
+    }
+   ]
+  },
   "ValidationErrorCode": {
    "encoding": "tagged",
    "repr": null,
@@ -4073,6 +4498,8 @@
   "ReasonResp": 163,
   "RecallReq": 33,
   "RecallResp": 161,
+  "ReceiptLookupReq": 126,
+  "ReceiptLookupResp": 254,
   "RelationCreateReq": 336,
   "RelationCreateResp": 464,
   "RelationGetReq": 337,
@@ -4112,6 +4539,8 @@
   "SpaceDeleteResp": 242,
   "SpaceListReq": 113,
   "SpaceListResp": 241,
+  "SpaceStateReq": 125,
+  "SpaceStateResp": 253,
   "StatementCreateReq": 320,
   "StatementCreateResp": 448,
   "StatementGetReq": 321,
@@ -4182,13 +4611,6 @@
    "fields": [
     {
      "name": "proposal_id",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
-    },
-    {
-     "name": "request_id",
      "serde": {
       "with": "serde_bytes"
      },
@@ -4264,13 +4686,6 @@
       "with": "serde_bytes"
      },
      "type": "[u8; 16]"
-    },
-    {
-     "name": "request_id",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
     }
    ],
    "serde": {}
@@ -4339,6 +4754,11 @@
       "with": "serde_bytes"
      },
      "type": "[u8; 16]"
+    },
+    {
+     "name": "space_name",
+     "serde": {},
+     "type": "Option<String>"
     },
     {
      "name": "bound_shard_id",
@@ -4722,13 +5142,6 @@
   "EmbedCredentialDeleteRequest": {
    "fields": [
     {
-     "name": "request_id",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
-    },
-    {
      "name": "act_as",
      "serde": {
       "default": true,
@@ -4783,13 +5196,6 @@
      "name": "api_key",
      "serde": {},
      "type": "String"
-    },
-    {
-     "name": "request_id",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
     },
     {
      "name": "act_as",
@@ -4957,13 +5363,6 @@
      "name": "session_id",
      "serde": {},
      "type": "u64"
-    },
-    {
-     "name": "request_id",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
     },
     {
      "name": "txn_id",
@@ -5436,13 +5835,6 @@
      "type": "Vec<EdgeRequest>"
     },
     {
-     "name": "request_id",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
-    },
-    {
      "name": "txn_id",
      "serde": {
       "with": "opt_byte_array16"
@@ -5583,13 +5975,6 @@
       "default": true
      },
      "type": "u64"
-    },
-    {
-     "name": "request_id",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
     },
     {
      "name": "act_as",
@@ -5786,13 +6171,6 @@
      "type": "String"
     },
     {
-     "name": "request_id",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
-    },
-    {
      "name": "act_as",
      "serde": {
       "default": true,
@@ -5881,13 +6259,6 @@
      "type": "bool"
     },
     {
-     "name": "request_id",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
-    },
-    {
      "name": "act_as",
      "serde": {
       "default": true,
@@ -5958,13 +6329,6 @@
      "type": "bool"
     },
     {
-     "name": "request_id",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
-    },
-    {
      "name": "act_as",
      "serde": {
       "default": true,
@@ -6029,13 +6393,6 @@
      "name": "reason",
      "serde": {},
      "type": "String"
-    },
-    {
-     "name": "request_id",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
     },
     {
      "name": "act_as",
@@ -6155,13 +6512,6 @@
      "type": "[u8; 16]"
     },
     {
-     "name": "request_id",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
-    },
-    {
      "name": "act_as",
      "serde": {
       "default": true,
@@ -6233,13 +6583,6 @@
      "name": "attributes_blob",
      "serde": {},
      "type": "Vec<u8>"
-    },
-    {
-     "name": "request_id",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
     },
     {
      "name": "act_as",
@@ -6539,13 +6882,6 @@
      "name": "mode",
      "serde": {},
      "type": "ForgetMode"
-    },
-    {
-     "name": "request_id",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
     },
     {
      "name": "txn_id",
@@ -6994,13 +7330,6 @@
      "type": "f32"
     },
     {
-     "name": "request_id",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
-    },
-    {
      "name": "txn_id",
      "serde": {
       "with": "opt_byte_array16"
@@ -7055,13 +7384,6 @@
   },
   "LlmCredentialDeleteRequest": {
    "fields": [
-    {
-     "name": "request_id",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
-    },
     {
      "name": "act_as",
      "serde": {
@@ -7134,13 +7456,6 @@
      "type": "String"
     },
     {
-     "name": "request_id",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
-    },
-    {
      "name": "act_as",
      "serde": {
       "default": true,
@@ -7193,13 +7508,6 @@
   },
   "LlmCredentialVerifyRequest": {
    "fields": [
-    {
-     "name": "request_id",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
-    },
     {
      "name": "act_as",
      "serde": {
@@ -7313,13 +7621,6 @@
      "name": "categories",
      "serde": {},
      "type": "Vec<String>"
-    },
-    {
-     "name": "request_id",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
     },
     {
      "name": "act_as",
@@ -7961,13 +8262,6 @@
      "type": "Option<Vec<u64>>"
     },
     {
-     "name": "request_id",
-     "serde": {
-      "with": "opt_byte_array16"
-     },
-     "type": "Option<[u8; 16]>"
-    },
-    {
      "name": "txn_id",
      "serde": {
       "with": "opt_byte_array16"
@@ -8199,6 +8493,37 @@
    ],
    "serde": {}
   },
+  "ProviderUsage": {
+   "fields": [
+    {
+     "name": "model",
+     "serde": {},
+     "type": "ModelName"
+    },
+    {
+     "name": "calls",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "prompt_tokens",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<u64>"
+    },
+    {
+     "name": "completion_tokens",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<u64>"
+    }
+   ],
+   "serde": {}
+  },
   "QueryExplainRequest": {
    "fields": [
     {
@@ -8300,13 +8625,6 @@
      "name": "fusion_config",
      "serde": {},
      "type": "Option<FusionConfigWire>"
-    },
-    {
-     "name": "request_id",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
     }
    ],
    "serde": {}
@@ -8375,13 +8693,6 @@
      "name": "budget_wall_time_ms",
      "serde": {},
      "type": "u32"
-    },
-    {
-     "name": "request_id",
-     "serde": {
-      "with": "opt_byte_array16"
-     },
-     "type": "Option<[u8; 16]>"
     },
     {
      "name": "txn_id",
@@ -8734,13 +9045,6 @@
      "type": "bool"
     },
     {
-     "name": "request_id",
-     "serde": {
-      "with": "opt_byte_array16"
-     },
-     "type": "Option<[u8; 16]>"
-    },
-    {
      "name": "txn_id",
      "serde": {
       "with": "opt_byte_array16"
@@ -9019,6 +9323,22 @@
     {
      "name": "query_reused_cue",
      "serde": {},
+     "type": "bool"
+    },
+    {
+     "name": "query_hedge_fired",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "std::ops::Not::not"
+     },
+     "type": "bool"
+    },
+    {
+     "name": "query_hedge_won",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "std::ops::Not::not"
+     },
      "type": "bool"
     }
    ],
@@ -9336,6 +9656,173 @@
    ],
    "serde": {}
   },
+  "Receipt": {
+   "fields": [
+    {
+     "name": "op",
+     "serde": {},
+     "type": "u16"
+    },
+    {
+     "name": "namespace",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none",
+      "with": "opt_strict_byte_array16"
+     },
+     "type": "Option<[u8; 16]>"
+    },
+    {
+     "name": "space",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none",
+      "with": "opt_strict_byte_array16"
+     },
+     "type": "Option<[u8; 16]>"
+    },
+    {
+     "name": "server_request_id",
+     "serde": {},
+     "type": "ServerRequestId"
+    },
+    {
+     "name": "replayed",
+     "serde": {},
+     "type": "bool"
+    },
+    {
+     "name": "stages_us",
+     "serde": {},
+     "type": "StageTimings"
+    },
+    {
+     "name": "total_us",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "memories_read",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<u64>"
+    },
+    {
+     "name": "memories_written",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<u64>"
+    },
+    {
+     "name": "rows_scanned",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<u64>"
+    },
+    {
+     "name": "bytes_read",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<u64>"
+    },
+    {
+     "name": "bytes_written",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<u64>"
+    },
+    {
+     "name": "provider_calls",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<u64>"
+    },
+    {
+     "name": "embed_tokens",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<u64>"
+    },
+    {
+     "name": "cache_hits",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<u64>"
+    },
+    {
+     "name": "cache_misses",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<u64>"
+    },
+    {
+     "name": "provider_usage",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "ProviderUsages::is_empty"
+     },
+     "type": "ProviderUsages"
+    },
+    {
+     "name": "schema_version",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<u64>"
+    },
+    {
+     "name": "schema_decl",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<SchemaDecl>"
+    },
+    {
+     "name": "outcome",
+     "serde": {},
+     "type": "ReceiptOutcome"
+    }
+   ],
+   "serde": {}
+  },
+  "ReceiptLookupRequest": {
+   "fields": [
+    {
+     "name": "by",
+     "serde": {},
+     "type": "ReceiptLookupBy"
+    },
+    {
+     "name": "act_as",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<ActAs>"
+    }
+   ],
+   "serde": {}
+  },
   "RelationCreateRequest": {
    "fields": [
     {
@@ -9393,13 +9880,6 @@
       "default": true
      },
      "type": "u64"
-    },
-    {
-     "name": "request_id",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
     },
     {
      "name": "act_as",
@@ -9670,13 +10150,6 @@
      "type": "RelationCreateRequest"
     },
     {
-     "name": "request_id",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
-    },
-    {
      "name": "act_as",
      "serde": {
       "default": true,
@@ -9741,13 +10214,6 @@
      "name": "reason_message",
      "serde": {},
      "type": "String"
-    },
-    {
-     "name": "request_id",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
     },
     {
      "name": "act_as",
@@ -9825,13 +10291,6 @@
      "name": "include_superseded",
      "serde": {},
      "type": "bool"
-    },
-    {
-     "name": "request_id",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
     },
     {
      "name": "act_as",
@@ -10031,6 +10490,28 @@
    ],
    "serde": {}
   },
+  "RequestEnvelope": {
+   "fields": [
+    {
+     "name": "trace_context",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<TraceContext>"
+    },
+    {
+     "name": "idempotency_key",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none",
+      "with": "opt_strict_byte_array16"
+     },
+     "type": "Option<[u8; 16]>"
+    }
+   ],
+   "serde": {}
+  },
   "ResolvedCell": {
    "fields": [
     {
@@ -10050,6 +10531,30 @@
   },
   "ResolverConfig": {
    "fields": [],
+   "serde": {}
+  },
+  "ResponseEnvelope": {
+   "fields": [
+    {
+     "name": "server_request_id",
+     "serde": {},
+     "type": "ServerRequestId"
+    },
+    {
+     "name": "receipt",
+     "serde": {},
+     "type": "Receipt"
+    },
+    {
+     "name": "trace_id",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none",
+      "with": "opt_strict_byte_array16"
+     },
+     "type": "Option<[u8; 16]>"
+    }
+   ],
    "serde": {}
   },
   "Schema": {
@@ -10075,6 +10580,21 @@
    ],
    "serde": {}
   },
+  "SchemaDecl": {
+   "fields": [
+    {
+     "name": "kind",
+     "serde": {},
+     "type": "SchemaDeclKind"
+    },
+    {
+     "name": "id",
+     "serde": {},
+     "type": "u64"
+    }
+   ],
+   "serde": {}
+  },
   "SchemaDropRequest": {
    "fields": [
     {
@@ -10096,13 +10616,6 @@
      "name": "force",
      "serde": {},
      "type": "bool"
-    },
-    {
-     "name": "request_id",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
     },
     {
      "name": "act_as",
@@ -10309,13 +10822,6 @@
      "type": "bool"
     },
     {
-     "name": "request_id",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
-    },
-    {
      "name": "act_as",
      "serde": {
       "default": true,
@@ -10399,13 +10905,6 @@
      "type": "bool"
     },
     {
-     "name": "request_id",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
-    },
-    {
      "name": "act_as",
      "serde": {
       "default": true,
@@ -10468,8 +10967,11 @@
     },
     {
      "name": "scope",
-     "serde": {},
-     "type": "SchemaScope"
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<SchemaScope>"
     }
    ],
    "serde": {}
@@ -10605,13 +11107,6 @@
      "type": "Option<String>"
     },
     {
-     "name": "request_id",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
-    },
-    {
      "name": "act_as",
      "serde": {
       "default": true,
@@ -10672,13 +11167,6 @@
       "default": true
      },
      "type": "bool"
-    },
-    {
-     "name": "request_id",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
     },
     {
      "name": "act_as",
@@ -10821,6 +11309,31 @@
    ],
    "serde": {}
   },
+  "SpaceCounts": {
+   "fields": [
+    {
+     "name": "memories",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "entities",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "relations",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "sessions",
+     "serde": {},
+     "type": "u64"
+    }
+   ],
+   "serde": {}
+  },
   "SpaceCreateRequest": {
    "fields": [
     {
@@ -10830,13 +11343,6 @@
       "skip_serializing_if": "Option::is_none"
      },
      "type": "Option<Vec<u8>>"
-    },
-    {
-     "name": "request_id",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
     },
     {
      "name": "act_as",
@@ -10886,13 +11392,6 @@
   },
   "SpaceDeleteRequest": {
    "fields": [
-    {
-     "name": "request_id",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
-    },
     {
      "name": "act_as",
      "serde": {
@@ -10998,6 +11497,39 @@
      "name": "can_resolve",
      "serde": {},
      "type": "bool"
+    }
+   ],
+   "serde": {}
+  },
+  "SpaceStateRequest": {
+   "fields": [
+    {
+     "name": "act_as",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<ActAs>"
+    }
+   ],
+   "serde": {}
+  },
+  "SpaceStateResponse": {
+   "fields": [
+    {
+     "name": "counts",
+     "serde": {},
+     "type": "Known<SpaceCounts>"
+    },
+    {
+     "name": "stored_bytes",
+     "serde": {},
+     "type": "Known<StoreClassBytes>"
+    },
+    {
+     "name": "stats_epoch",
+     "serde": {},
+     "type": "u64"
     }
    ],
    "serde": {}
@@ -11192,13 +11724,6 @@
       "default": true
      },
      "type": "u64"
-    },
-    {
-     "name": "request_id",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
     },
     {
      "name": "act_as",
@@ -11483,13 +12008,6 @@
      "type": "String"
     },
     {
-     "name": "request_id",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
-    },
-    {
      "name": "act_as",
      "serde": {
       "default": true,
@@ -11533,13 +12051,6 @@
      "name": "reason_message",
      "serde": {},
      "type": "String"
-    },
-    {
-     "name": "request_id",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
     },
     {
      "name": "act_as",
@@ -11587,13 +12098,6 @@
      "type": "String"
     },
     {
-     "name": "request_id",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
-    },
-    {
      "name": "act_as",
      "serde": {
       "default": true,
@@ -11632,13 +12136,6 @@
      "name": "new_statement",
      "serde": {},
      "type": "StatementCreateRequest"
-    },
-    {
-     "name": "request_id",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
     },
     {
      "name": "act_as",
@@ -11719,13 +12216,6 @@
      "name": "reason_message",
      "serde": {},
      "type": "String"
-    },
-    {
-     "name": "request_id",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
     },
     {
      "name": "act_as",
@@ -11919,13 +12409,6 @@
      "type": "String"
     },
     {
-     "name": "request_id",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
-    },
-    {
      "name": "act_as",
      "serde": {
       "default": true,
@@ -11947,6 +12430,31 @@
      "name": "reverted_valid_to_count",
      "serde": {},
      "type": "u32"
+    }
+   ],
+   "serde": {}
+  },
+  "StoreClassBytes": {
+   "fields": [
+    {
+     "name": "records",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "vectors",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "lexical",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "graph",
+     "serde": {},
+     "type": "u64"
     }
    ],
    "serde": {}
@@ -12097,6 +12605,26 @@
      "name": "to_unix_ms",
      "serde": {},
      "type": "Option<u64>"
+    }
+   ],
+   "serde": {}
+  },
+  "TraceContext": {
+   "fields": [
+    {
+     "name": "traceparent",
+     "serde": {
+      "with": "traceparent_text"
+     },
+     "type": "[u8; 55]"
+    },
+    {
+     "name": "tracestate",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<String>"
     }
    ],
    "serde": {}
@@ -12273,13 +12801,6 @@
      "name": "kind",
      "serde": {},
      "type": "EdgeKindWire"
-    },
-    {
-     "name": "request_id",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
     },
     {
      "name": "txn_id",

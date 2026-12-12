@@ -38,6 +38,8 @@ import {
 
 const MEMORY_ID = 0x0102030405060708090a0b0c0d0e0f10n;
 const SESSION_ID = new Uint8Array(16).fill(0xab);
+/** The name the mock server says the key binds its space by. */
+const SPACE_NAME = "01a26961-64f5-7c00-bb01-0def32cfc36b";
 
 function startServer(
   handler: (sock: net.Socket) => Promise<void>,
@@ -87,6 +89,7 @@ async function serveOne(sock: net.Socket): Promise<void> {
 
   const authOk: AuthOkPayload = {
     spaceId: SERVER_AGENT_ID,
+    spaceName: SPACE_NAME,
     boundShardId: 3,
     permissions: {
       canEncode: true,
@@ -160,6 +163,7 @@ describe("connection / handshake", () => {
       expect(s.chosenVersion).toBe(1);
       expect(s.serverId).toBe("mock-brain");
       expect(s.boundShardId).toBe(3);
+      expect(s.spaceName).toBe(SPACE_NAME);
       expect([...s.connectionId]).toEqual([...SESSION_ID]);
       expect(s.permissions.canEncode).toBe(true);
       expect(s.permissions.canAdmin).toBe(false);

@@ -58,6 +58,7 @@ async fn handshake(sock: &mut TcpStream, buf: &mut Vec<u8>) {
     let _auth: AuthPayload = from_cbor_bytes(&auth_frame.payload).expect("decode auth");
     let auth_ok = AuthOkPayload {
         space_id: SERVER_AGENT,
+        space_name: None,
         bound_shard_id: 0,
         permissions: SpacePermissions {
             can_encode: true,

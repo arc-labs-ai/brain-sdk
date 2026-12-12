@@ -2,7 +2,7 @@
 
 `pinned-brain-protocol.zip` contains the regular files from
 `crates/brain-protocol/src` in `brain-db` at commit
-`c4f7a23cb52fff222cf32bef7befa2042def3673`. Each member preserves the source
+`85114aebf054befed96adf8d69f7b45edc34086a`. Each member preserves the source
 bytes under `pinned-brain-protocol/`. Members are sorted by name and use the
 fixed timestamp `1980-01-01 00:00:00`.
 
@@ -19,7 +19,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-pin = "c4f7a23cb52fff222cf32bef7befa2042def3673"
+pin = "85114aebf054befed96adf8d69f7b45edc34086a"
 source = "crates/brain-protocol/src"
 destination = Path("brain-sdk/tools/tests/fixtures/pinned-brain-protocol.zip")
 scratch = Path(".work/scratchpad/183-sdk-tools-project-layout")

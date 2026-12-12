@@ -124,6 +124,8 @@ from brain_db_sdk.wire.types import (
     RecallAnswer,
     RecallRequest,
     RecallResponseFrame,
+    ReceiptLookupRequest,
+    ReceiptLookupResponse,
     RelationCreateRequest,
     RelationCreateResponse,
     RelationGetRequest,
@@ -164,6 +166,8 @@ from brain_db_sdk.wire.types import (
     SpaceDeleteResponse,
     SpaceListRequest,
     SpaceListResponse,
+    SpaceStateRequest,
+    SpaceStateResponse,
     StatementCreateRequest,
     StatementCreateResponse,
     StatementGetRequest,
@@ -877,6 +881,29 @@ class AsyncBrainClient:
         under ``(namespace, space)``, hard and immediate."""
         return await self._unary(
             Opcode.SPACE_DELETE_REQ, Opcode.SPACE_DELETE_RESP, SpaceDeleteResponse, request, options
+        )
+
+    async def space_state(
+        self, request: SpaceStateRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[SpaceStateResponse]:
+        """Read the caller's effective space's live counts and stored bytes
+        (SPACE_STATE); a statistic the engine cannot report exactly is unknown
+        with a reason, never zero."""
+        return await self._unary(
+            Opcode.SPACE_STATE_REQ, Opcode.SPACE_STATE_RESP, SpaceStateResponse, request, options
+        )
+
+    async def receipt_lookup(
+        self, request: ReceiptLookupRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[ReceiptLookupResponse]:
+        """Recover an operation's receipt by idempotency key or server request
+        id (RECEIPT_LOOKUP)."""
+        return await self._unary(
+            Opcode.RECEIPT_LOOKUP_REQ,
+            Opcode.RECEIPT_LOOKUP_RESP,
+            ReceiptLookupResponse,
+            request,
+            options,
         )
 
     async def create_session(

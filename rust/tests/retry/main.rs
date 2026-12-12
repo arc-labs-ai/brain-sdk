@@ -45,6 +45,7 @@ async fn serve_forget_then_recover(mut sock: TcpStream) {
     let _auth: AuthPayload = from_cbor_bytes(&auth_frame.payload).expect("decode auth");
     let auth_ok = AuthOkPayload {
         space_id: SERVER_AGENT,
+        space_name: None,
         bound_shard_id: 0,
         permissions: SpacePermissions {
             can_act_as: false,
@@ -173,6 +174,7 @@ async fn with_retry_gives_up_and_surfaces_the_server_error() {
         let _auth: AuthPayload = from_cbor_bytes(&auth_frame.payload).expect("decode auth");
         let auth_ok = AuthOkPayload {
             space_id: SERVER_AGENT,
+            space_name: None,
             bound_shard_id: 0,
             permissions: SpacePermissions {
                 can_act_as: false,

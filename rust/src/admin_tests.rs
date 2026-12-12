@@ -271,6 +271,7 @@ async fn operator_calls_and_permission_refusal_over_wire() {
             0,
             &AuthOkPayload {
                 space_id: [0; 16],
+                space_name: None,
                 bound_shard_id: 0,
                 permissions: SpacePermissions {
                     can_act_as: false,

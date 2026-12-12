@@ -54,6 +54,7 @@ async fn serve_two_concurrent(mut sock: TcpStream) {
     let _auth: AuthPayload = from_cbor_bytes(&auth_frame.payload).expect("decode auth");
     let auth_ok = AuthOkPayload {
         space_id: SERVER_AGENT,
+        space_name: None,
         bound_shard_id: 0,
         permissions: SpacePermissions {
             can_act_as: false,
@@ -127,6 +128,7 @@ async fn serve_silently_after_handshake(mut sock: TcpStream, idle_timeout_second
     let _auth = read_frame(&mut sock, &mut buf).await.expect("auth");
     let auth_ok = AuthOkPayload {
         space_id: SERVER_AGENT,
+        space_name: None,
         bound_shard_id: 0,
         permissions: SpacePermissions {
             can_act_as: false,
@@ -372,6 +374,7 @@ async fn serve_subscription(mut sock: TcpStream) {
     let _auth: AuthPayload = from_cbor_bytes(&auth_frame.payload).expect("decode auth");
     let auth_ok = AuthOkPayload {
         space_id: SERVER_AGENT,
+        space_name: None,
         bound_shard_id: 0,
         permissions: SpacePermissions {
             can_act_as: false,
@@ -468,6 +471,7 @@ async fn serve_subscription_then_drop(mut sock: TcpStream) {
     let _auth: AuthPayload = from_cbor_bytes(&auth_frame.payload).expect("decode auth");
     let auth_ok = AuthOkPayload {
         space_id: SERVER_AGENT,
+        space_name: None,
         bound_shard_id: 0,
         permissions: SpacePermissions {
             can_act_as: false,
@@ -724,6 +728,7 @@ async fn serve_keepalive(mut sock: TcpStream) {
     let _auth: AuthPayload = from_cbor_bytes(&auth_frame.payload).expect("decode auth");
     let auth_ok = AuthOkPayload {
         space_id: SERVER_AGENT,
+        space_name: None,
         bound_shard_id: 0,
         permissions: SpacePermissions {
             can_act_as: false,
@@ -840,6 +845,7 @@ async fn serve_handshake_only(mut sock: TcpStream) {
     let _ = read_frame(&mut sock, &mut buf).await.expect("auth");
     let auth_ok = AuthOkPayload {
         space_id: SERVER_AGENT,
+        space_name: None,
         bound_shard_id: 0,
         permissions: SpacePermissions {
             can_act_as: false,

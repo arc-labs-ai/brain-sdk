@@ -113,6 +113,8 @@ from .wire.types import (
     RecallAnswer,
     RecallRequest,
     RecallResponseFrame,
+    ReceiptLookupRequest,
+    ReceiptLookupResponse,
     RelationCreateRequest,
     RelationCreateResponse,
     RelationGetRequest,
@@ -155,6 +157,8 @@ from .wire.types import (
     SpaceListRequest,
     SpaceListResponse,
     SpacePermissions,
+    SpaceStateRequest,
+    SpaceStateResponse,
     StatementCreateRequest,
     StatementCreateResponse,
     StatementGetRequest,
@@ -366,6 +370,9 @@ class ConnectionInfo:
     # namespace. Read-only — the client never sends a namespace.
     namespace: str
     server_features: ServerFeatures
+    # The name the key binds its space by, the string a delegated request
+    # names as `act_as.space`. None for a key minted by storage id.
+    space_name: str | None = None
 
     @classmethod
     def from_handshake(cls, outcome: HandshakeOutcome) -> ConnectionInfo:
@@ -383,6 +390,7 @@ class ConnectionInfo:
             bound_shard_id=outcome.auth_ok.bound_shard_id,
             permissions=permissions,
             namespace=outcome.auth_ok.namespace,
+            space_name=outcome.auth_ok.space_name,
             server_features=outcome.welcome.server_features,
         )
 
@@ -1054,6 +1062,29 @@ class BrainClient:
         under ``(namespace, space)``, hard and immediate."""
         return self._unary(
             Opcode.SPACE_DELETE_REQ, Opcode.SPACE_DELETE_RESP, SpaceDeleteResponse, request, options
+        )
+
+    def space_state(
+        self, request: SpaceStateRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[SpaceStateResponse]:
+        """Read the caller's effective space's live counts and stored bytes
+        (SPACE_STATE); a statistic the engine cannot report exactly is unknown
+        with a reason, never zero."""
+        return self._unary(
+            Opcode.SPACE_STATE_REQ, Opcode.SPACE_STATE_RESP, SpaceStateResponse, request, options
+        )
+
+    def receipt_lookup(
+        self, request: ReceiptLookupRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[ReceiptLookupResponse]:
+        """Recover an operation's receipt by idempotency key or server request
+        id (RECEIPT_LOOKUP)."""
+        return self._unary(
+            Opcode.RECEIPT_LOOKUP_REQ,
+            Opcode.RECEIPT_LOOKUP_RESP,
+            ReceiptLookupResponse,
+            request,
+            options,
         )
 
     def create_session(

@@ -60,6 +60,7 @@ async fn serve_member_until(mut sock: TcpStream, tag: u128, hang_up: bool, byes:
     let _auth: AuthPayload = from_cbor_bytes(&auth_frame.payload).expect("decode auth");
     let auth_ok = AuthOkPayload {
         space_id: SERVER_AGENT,
+        space_name: None,
         bound_shard_id: 0,
         permissions: SpacePermissions {
             can_act_as: false,

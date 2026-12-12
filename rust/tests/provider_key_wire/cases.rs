@@ -51,6 +51,7 @@ async fn mock_handshake(stream: &mut (impl AsyncRead + AsyncWrite + Unpin), buf:
         0,
         &AuthOkPayload {
             space_id: [0; 16],
+            space_name: None,
             bound_shard_id: 0,
             permissions: SpacePermissions::from_bits(0),
             namespace: "test".into(),
@@ -233,6 +234,9 @@ async fn envelope_receipt() {
             .attach()
     };
 
+    // A corpus response is its own envelope followed by the body this test
+    // re-envelopes.
+    let body_of = |payload: &'static [u8]| ResponseEnvelope::decode_prefix(payload).unwrap().1;
     let (stream, mut peer) = tokio::io::duplex(4096);
     let serve = async {
         let mut buf = Vec::new();
@@ -241,14 +245,17 @@ async fn envelope_receipt() {
             (
                 SUCCESS_ID,
                 Opcode::EncodeResp,
-                include_bytes!("../../../conformance/corpus/resp_encode.bin").as_slice(),
+                body_of(include_bytes!(
+                    "../../../conformance/corpus/resp_encode.bin"
+                )),
                 serde_json::json!({"kind": "ok"}),
             ),
             (
                 ERROR_ID,
                 Opcode::Error,
-                include_bytes!("../../../conformance/corpus/resp_error_act_as_denied.bin")
-                    .as_slice(),
+                body_of(include_bytes!(
+                    "../../../conformance/corpus/resp_error_act_as_denied.bin"
+                )),
                 serde_json::json!({"kind": "refused", "code": 51}),
             ),
         ] {

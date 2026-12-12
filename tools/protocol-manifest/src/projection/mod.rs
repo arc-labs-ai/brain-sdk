@@ -91,7 +91,7 @@ pub fn project_file(source: &str) -> syn::Result<FileProjection> {
                 structs::project_struct(item, &structs, &serde, &mut result)
             }
             Item::Enum(item) if is_public(&item.vis) => {
-                enums::project_enum(item, &serde, &mut result)?
+                enums::project_enum(item, &structs, &serde, &mut result)?
             }
             _ => {}
         }

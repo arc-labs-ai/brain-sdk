@@ -12,6 +12,7 @@ from .binding_sources import (
     rust_shape,
     shapes_compatible,
 )
+from .rust_compare import ENVELOPE_TYPES
 
 # Python renames fields that collide with keywords.
 PY_ALIASES = {"from_": "from"}
@@ -35,8 +36,9 @@ UNNAMED_TYPES: dict[str, dict[str, str]] = {
         "MtlsClaim": "inlined into the AuthCredentials union variant "
         "`{ kind: 'Mtls'; certFingerprint; assertedSubject }` — same wire shape, no separate name",
         "Frame": "SDK-local decoded frame, never CBOR-encoded; the corpus frame_* cases pin the bytes",
+        **ENVELOPE_TYPES,
     },
-    "python": {"Frame": "SDK-local decoded frame, never CBOR-encoded"},
+    "python": {"Frame": "SDK-local decoded frame, never CBOR-encoded", **ENVELOPE_TYPES},
 }
 
 # Enums a binding satisfies with an identical one under another name.

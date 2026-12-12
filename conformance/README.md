@@ -32,9 +32,8 @@ naming the upstream commit.
 telemetry plan's C1 contract. These vectors are SDK fixtures with plan
 provenance. The corpus source pins continue to describe the vendored bytes.
 
-`c1-removed-request-id.json` projects request bodies from that pinned corpus.
-Each entry contains ordered `[start, end, replacement]` edits on the original
-CBOR body. A null replacement removes a `request_id` key and its 16-byte value.
-A numeric replacement updates the enclosing map's single-byte header. Frame
-entries use payload-relative offsets. All surviving byte ranges, including
-vector tails, are copied directly from the original fixtures.
+An operation payload is an envelope followed by the operation's body. Its
+`.json` mirror is `{"envelope": ..., "body": ...}`; each SDK's harness decodes
+the envelope with its own envelope codec and checks the body against `body`.
+Handshake, keepalive and stream-control cases carry no envelope and mirror the
+payload itself.

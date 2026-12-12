@@ -81,6 +81,8 @@ import {
   decodeSessionListResponse,
   decodeSpaceCreateResponse,
   decodeSpaceDeleteResponse,
+  decodeSpaceStateResponse,
+  decodeReceiptLookupResponse,
   decodeSpaceListResponse,
   decodeStatementCreateResponse,
   decodeStatementGetResponse,
@@ -156,6 +158,8 @@ import {
   encodeSessionList,
   encodeSpaceCreate,
   encodeSpaceDelete,
+  encodeSpaceState,
+  encodeReceiptLookup,
   encodeSpaceList,
   encodeStatementCreate,
   encodeStatementGet,
@@ -274,6 +278,10 @@ import {
   type SpaceCreateResponse,
   type SpaceDeleteRequest,
   type SpaceDeleteResponse,
+  type SpaceStateRequest,
+  type SpaceStateResponse,
+  type ReceiptLookupRequest,
+  type ReceiptLookupResponse,
   type SpaceListRequest,
   type SpaceListResponse,
   type SpacePermissions,
@@ -462,6 +470,10 @@ function withDefaults(config: ClientConfig): ResolvedConfig {
 export interface ConnectionInfo {
   /** 16-byte resolved space id the server assigned to this connection. */
   spaceId: Uint8Array;
+  /** The name the key binds its space by — the string `spaceId` derives from
+   * in `namespace`, which a delegated request names as `act_as.space` for the
+   * same space. `null` for a key minted by storage id. */
+  spaceName: string | null;
   serverId: string;
   chosenVersion: number;
   /** 16-byte connection id the server minted for this handshake. */
@@ -495,6 +507,7 @@ async function connectWire(host: string, port: number, config: ClientConfig) {
   const { welcome, authOk } = outcome;
   const connection: ConnectionInfo = {
     spaceId: authOk.spaceId,
+    spaceName: authOk.spaceName,
     serverId: welcome.serverId,
     chosenVersion: welcome.chosenVersion,
     connectionId: welcome.connectionId,
@@ -741,6 +754,37 @@ export class BrainClient {
     );
     this.expect(frame.opcode, Opcode.SpaceDeleteResp, "SPACE_DELETE_RESP");
     return decodeAnswered(frame.payload, decodeSpaceDeleteResponse);
+  }
+
+  /**
+   * Read the caller's effective space's live counts and stored bytes
+   * (SPACE_STATE). A statistic the engine cannot report exactly is unknown
+   * with a reason, never zero.
+   */
+  async spaceState(
+    request: SpaceStateRequest = {},
+    options: CallOptions = {},
+  ): Promise<Answered<SpaceStateResponse>> {
+    const frame = await this.conn.requestOne(
+      Opcode.SpaceStateReq,
+      encodeRequest(Opcode.SpaceStateReq, encodeSpaceState(request), options),
+    );
+    this.expect(frame.opcode, Opcode.SpaceStateResp, "SPACE_STATE_RESP");
+    return decodeAnswered(frame.payload, decodeSpaceStateResponse);
+  }
+
+  /** Recover an operation's receipt by idempotency key or server request id
+   * (RECEIPT_LOOKUP). */
+  async receiptLookup(
+    request: ReceiptLookupRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<ReceiptLookupResponse>> {
+    const frame = await this.conn.requestOne(
+      Opcode.ReceiptLookupReq,
+      encodeRequest(Opcode.ReceiptLookupReq, encodeReceiptLookup(request), options),
+    );
+    this.expect(frame.opcode, Opcode.ReceiptLookupResp, "RECEIPT_LOOKUP_RESP");
+    return decodeAnswered(frame.payload, decodeReceiptLookupResponse);
   }
 
   /**

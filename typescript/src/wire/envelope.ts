@@ -156,7 +156,8 @@ function id(value: unknown): Uint8Array {
   return value;
 }
 
-function requestId(value: unknown): bigint {
+/** A server request id from its 16 big-endian wire bytes. */
+export function requestId(value: unknown): bigint {
   let packed = 0n;
   for (const byte of id(value)) packed = (packed << 8n) | BigInt(byte);
   return packed;
@@ -281,7 +282,8 @@ export function decodeRequest(payload: Uint8Array): { options: CallOptions; body
   return { options, body: payload.subarray(consumed) };
 }
 
-function packedRequestId(value: bigint): Uint8Array {
+/** A server request id's 16 big-endian wire bytes. */
+export function packedRequestId(value: bigint): Uint8Array {
   if (value < 0n || value >= 1n << 128n) throw new CborError("request id outside u128");
   const bytes = new Uint8Array(16);
   for (let index = 15; index >= 0; index -= 1) {
@@ -291,11 +293,8 @@ function packedRequestId(value: bigint): Uint8Array {
   return bytes;
 }
 
-export function encodeResponse(
-  envelope: ResponseEnvelope,
-  body: Uint8Array = new Uint8Array(),
-): Uint8Array {
-  const receipt = envelope.receipt;
+/** A receipt's wire map, in wire field order. */
+export function encodeReceipt(receipt: Receipt): Map<string, unknown> {
   const fields = new Map<string, unknown>([["op", receipt.op]]);
   if (receipt.namespace !== undefined) fields.set("namespace", id(receipt.namespace));
   if (receipt.space !== undefined) fields.set("space", id(receipt.space));
@@ -335,9 +334,16 @@ export function encodeResponse(
   const outcome = new Map<string, unknown>([["kind", receipt.outcome.kind]]);
   if ("code" in receipt.outcome) outcome.set("code", receipt.outcome.code);
   fields.set("outcome", outcome);
+  return fields;
+}
+
+export function encodeResponse(
+  envelope: ResponseEnvelope,
+  body: Uint8Array = new Uint8Array(),
+): Uint8Array {
   const response = new Map<string, unknown>([
     ["server_request_id", packedRequestId(envelope.serverRequestId)],
-    ["receipt", fields],
+    ["receipt", encodeReceipt(envelope.receipt)],
   ]);
   if (envelope.traceId !== undefined) response.set("trace_id", id(envelope.traceId));
   return prefixBody(toCbor(response), body);

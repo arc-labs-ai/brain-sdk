@@ -1,6 +1,6 @@
 Corpus vendored from arc-labs-ai/brain-db
-commit: 1fcd9d611632623b817b864d40f5f926f47c5de8
-date: 2026-12-09
+commit: 85114aebf054befed96adf8d69f7b45edc34086a
+date: 2026-12-12
 
 Every case in this directory is byte-identical to the server corpus at
 crates/brain-protocol/tests/conformance/corpus in the commit named above,
@@ -62,3 +62,12 @@ commit for the embed-credential family (0x007a-0x007c / 0x00fa-0x00fc). The
 get response is pinned twice: the absent arm encodes `credential` as an
 explicit CBOR null rather than omitting the key, which a client that omits it
 would get wrong.
+
+At 85114aeb every operation payload carries its envelope ahead of the body
+(call options on a request, the receipt on a response), and each such
+case's mirror is `{envelope, body}`. resp_auth_ok and resp_auth_ok_act_as
+re-pin AUTH_OK with `space_name`, the name the key binds its space by (null
+for a key minted by storage id). req/resp_space_state (0x007d / 0x00fd) pin
+both arms of a statistic, exact and unknown, and req/resp_receipt_lookup
+(0x007e / 0x00fe) pin both selectors and the found, in_flight and not_found
+answers.

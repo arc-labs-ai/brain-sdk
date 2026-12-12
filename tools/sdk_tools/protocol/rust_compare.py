@@ -39,6 +39,20 @@ SDK_LOCAL_TYPES: dict[str, str] = {
     "CborError": "SDK-local error taxonomy, never serialized",
 }
 
+# The operation envelope each SDK hand-codes: its value types carry SDK-local
+# codecs (a server request id is hex in JSON) and no server newtypes, so their
+# declarations differ while their bytes do not. Every enveloped corpus case
+# pins those bytes, and the Rust harness re-encodes each envelope byte-exact.
+ENVELOPE_TYPES: dict[str, str] = {
+    "Answered": "SDK-local pairing of a decoded body with its envelope, never one CBOR map",
+    "CallOptions": "the request envelope; the server names it RequestEnvelope",
+    "ProviderUsage": "receipt provider usage, pinned by the enveloped corpus cases",
+    "Receipt": "the response receipt, pinned by the enveloped corpus cases",
+    "ResponseEnvelope": "the response envelope, pinned by the enveloped corpus cases",
+    "SchemaDecl": "receipt schema declaration, pinned by the c1 envelope vectors",
+    "TraceContext": "request trace context, pinned by the enveloped corpus cases",
+}
+
 # Opcode families the SDK deliberately does not speak.
 UNIMPLEMENTED_OPCODE_PREFIXES: dict[str, str] = {
     "Admin": "admin plane — reached over the server's separate admin listener, "
@@ -78,7 +92,7 @@ def compare(server: dict, sdk: dict) -> list[str]:
 
     # --- structs ----------------------------------------------------------
     for name, s_def in sorted(sdk["structs"].items()):
-        if name in SDK_LOCAL_TYPES:
+        if name in SDK_LOCAL_TYPES or name in ENVELOPE_TYPES:
             continue
         if name not in server["structs"]:
             problems.append(f"STRUCT {name}: declared by the SDK, absent from the server")

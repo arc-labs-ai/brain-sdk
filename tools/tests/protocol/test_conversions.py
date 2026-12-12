@@ -278,3 +278,42 @@ class ConversionFixtureTests(ProjectionAssertions):
             }),
         )
         self.assert_struct_fixtures(cases)
+
+
+class ConversionEnumTests(unittest.TestCase):
+    ENUM = """
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case", {conversion})]
+pub enum Selector {{
+    Key([u8; 16]),
+    Id(u32),
+}}
+"""
+
+    def test_enum_decoding_through_a_local_helper_keeps_its_variants(self):
+        manifest = parse_source(
+            self.ENUM.format(conversion='try_from = "SelectorFields"')
+            + "\nstruct SelectorFields {\n    key: Option<u32>,\n    id: Option<u32>,\n}\n"
+        )
+        self.assertEqual(manifest["unparsed"], [])
+        selector = manifest["enums"]["Selector"]
+        self.assertEqual([v["name"] for v in selector["variants"]], ["Key", "Id"])
+        self.assertEqual(selector["serde"]["try_from"], "SelectorFields")
+
+    def test_enum_conversions_that_replace_the_encoding_are_refused(self):
+        helper = "\nstruct SelectorFields {\n    key: Option<u32>,\n}\n"
+        cases = (
+            ('try_from = "Missing"', "", "cannot resolve serde conversion struct Missing"),
+            ('from = "SelectorFields"', helper, "unsupported serde conversion on public enum"),
+            ('into = "SelectorFields"', helper, "unsupported serde conversion on public enum"),
+            (
+                'try_from = "SelectorFields"',
+                '\n#[serde(from = "Other")]' + helper,
+                "serde conversion struct SelectorFields has its own conversion",
+            ),
+        )
+        for conversion, tail, error in cases:
+            with self.subTest(conversion=conversion, tail=tail):
+                manifest = parse_source(self.ENUM.format(conversion=conversion) + tail)
+                self.assertNotIn("Selector", manifest["enums"])
+                self.assertEqual(manifest["unparsed"], [f"enum Selector: {error}"])
