@@ -241,7 +241,7 @@ export function toSnakeKeys(value: unknown): unknown {
  * covered the day it ships.
  *
  * What is deliberately NOT here: `memory_count`, `memories_forgotten`,
- * `grace_period_seconds`, `*_unix_ms` and `created_at_unix_secs`. The edge
+ * `grace_period_seconds` and `*_unix_ms`. The edge
  * stores those in 64 bits, but 2^53 of anything countable is not reachable and
  * 2^53 milliseconds is the year 287396 — so they stay `number`, where callers
  * can do arithmetic on them. The line is whether a value can exceed
