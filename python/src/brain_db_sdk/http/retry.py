@@ -13,8 +13,8 @@ caller knows where to resume it.
 
 Everything else is retried: every read whatever its method (``recall``,
 ``plan``, ``reason``, ``traverse_relations``, ``validate_schema``,
-``query_explain``, ``query_trace``, ``test_llm_credential``,
-``verify_llm_credential``, every GET), every delete and tombstone
+``query_explain``, ``query_trace``, ``verify_llm_credential``, every
+GET), every delete and tombstone
 (``forget``, ``unlink``, ``delete_space``, ``delete_session``,
 ``delete_llm_credential``, ``tombstone_entity``, ``tombstone_statement``,
 ``tombstone_relation``, ``retract_statement``), ``update_entity`` and

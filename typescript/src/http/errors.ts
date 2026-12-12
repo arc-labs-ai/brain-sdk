@@ -20,6 +20,12 @@ export class BrainHttpError extends Error {
   readonly receipt: Receipt | undefined;
   readonly expected: unknown;
   readonly actual: unknown;
+  /** How long the server asked the caller to wait before retrying, from the
+   * response's `Retry-After` header, in milliseconds. */
+  readonly retryAfterMs: number | undefined;
+  /** The server's id for the failed request (the problem document's
+   * `trace_id`): quote it to an operator to find the request in the logs. */
+  readonly traceId: string | undefined;
 
   constructor(
     status: number,
@@ -32,6 +38,8 @@ export class BrainHttpError extends Error {
       receipt?: Receipt | undefined;
       expected?: unknown;
       actual?: unknown;
+      retryAfterMs?: number | undefined;
+      traceId?: string | undefined;
     },
   ) {
     super(message, options);
@@ -44,6 +52,8 @@ export class BrainHttpError extends Error {
     this.receipt = options?.receipt;
     this.expected = options?.expected;
     this.actual = options?.actual;
+    this.retryAfterMs = options?.retryAfterMs;
+    this.traceId = options?.traceId;
   }
 }
 

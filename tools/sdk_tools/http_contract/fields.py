@@ -21,6 +21,13 @@ from .routes import CLIENTS, TYPES, normalize
 # Accepted differences are keyed by (route, language, wire name).
 ALLOWED: set[tuple[str, str, str]] = set()
 
+# Response fields every edge JSON response carries outside its DTO: the
+# edge's `ReceiptJson` wraps each body with `receipt` (and `trace_id` when
+# tracing is on), and the server request id travels in the
+# `brain-server-request-id` header, which an SDK may surface as a field. The
+# manifest records the DTO only, so these are not drift on any route.
+RESPONSE_ENVELOPE = frozenset({"receipt", "trace_id", "server_request_id"})
+
 # A field comparison fails if the parser binds too few routes.
 MIN_BOUND_FRACTION = 0.8
 
@@ -217,6 +224,8 @@ def compare_route(rep: Report, route: dict, dtos: dict, sdks: dict) -> None:
         if expected_resp:
             every_spelling = {s for _, sp in expected_resp.values() for s in sp}
             for name in sdk_resp:
+                if name in RESPONSE_ENVELOPE:
+                    continue
                 if name not in every_spelling and (label, lang, name) not in ALLOWED:
                     rep.finding(lang, "sdk-only", label, "response", name)
 

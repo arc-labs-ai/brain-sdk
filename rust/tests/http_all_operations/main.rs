@@ -446,29 +446,6 @@ async fn entity_and_statement_read_verbs() {
     }
 }
 
-/// The gateway resolves `subject_name` / `object_name` so a caller does not
-/// have to. No SDK exposed them, so every consumer re-queried each id just to
-/// print a name — the second call the field exists to remove.
-#[tokio::test]
-async fn statements_carry_the_display_names_the_server_resolved() {
-    let _serial = serial().await;
-    let Some(client) = client() else { return };
-    let page = client
-        .list_statements(&ListStatementsQuery {
-            limit: Some(5),
-            ..Default::default()
-        })
-        .await
-        .expect("list statements");
-    if page.statements.is_empty() {
-        return;
-    }
-    assert!(
-        page.statements.iter().any(|s| s.subject_name.is_some()),
-        "the server sends subject_name for a resolvable subject; the SDK must surface it"
-    );
-}
-
 // ── typed graph: writes ─────────────────────────────────────────────────────
 
 #[tokio::test]

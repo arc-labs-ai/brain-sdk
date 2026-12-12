@@ -155,8 +155,7 @@ async def test_async_wire_credential_transport(monkeypatch, wire_call, wire_tran
 @pytest.mark.parametrize(
     ("method", "args", "http_method", "path"),
     [
-        ("put_llm_credential", ("openai", "gpt-4o"), "PUT", "/v1/llm-credential"),
-        ("test_llm_credential", ("openai",), "POST", "/v1/llm-credential/test"),
+        ("put_llm_credential", ("openai",), "PUT", "/v1/llm-credential"),
     ],
 )
 @pytest.mark.parametrize(
@@ -176,9 +175,7 @@ def test_http_credential_transport(monkeypatch, method, args, http_method, path,
         "model": "gpt-4o",
         "base_url": "https://api.openai.com/v1",
         "fingerprint": "…vate",
-        "created_at_unix_secs": 1,
-        "status": "valid",
-        "valid": True,
+        "created_at": 1,
     }
     monkeypatch.setenv("HTTP_PROXY", "http://proxy.example:3128")
     monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:3128")
@@ -260,8 +257,7 @@ def _serve(reply, location=None):
 @pytest.mark.parametrize(
     ("method", "args"),
     [
-        ("put_llm_credential", ("openai", "gpt-4o")),
-        ("test_llm_credential", ("openai",)),
+        ("put_llm_credential", ("openai",)),
     ],
 )
 def test_http_credential_redirect_is_not_followed(method, args, status):

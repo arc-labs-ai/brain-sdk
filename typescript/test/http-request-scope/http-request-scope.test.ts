@@ -168,16 +168,15 @@ describe("space and subject headers", () => {
     await client.putLlmCredential({ provider: "openai", model: "m", apiKey: "sk-test" });
     await client.getLlmCredential();
     await client.deleteLlmCredential();
-    await client.testLlmCredential({ provider: "openai", apiKey: "sk-test" });
     await client.verifyLlmCredential();
     await client.listEntities({ typeId: 1 });
-    expect(sent).toHaveLength(6);
-    for (const s of sent.slice(0, 5)) {
+    expect(sent).toHaveLength(5);
+    for (const s of sent.slice(0, 4)) {
       expect(s.url).toContain("/v1/llm-credential");
       expect(s.headers, s.url).not.toHaveProperty("x-brain-space");
       expect(s.headers["x-brain-subject"]).toBe("user-42");
     }
-    expect(sent[5]!.headers["x-brain-space"]).toBe("work-notes");
+    expect(sent[4]!.headers["x-brain-space"]).toBe("work-notes");
   });
 
   it("refuses a space outside the UUID and slug grammar", () => {

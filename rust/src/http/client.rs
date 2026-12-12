@@ -30,15 +30,16 @@ use super::types::{
     ListStatementsResult, LlmCredential, LlmCredentialCheck, LlmCredentialDeleted,
     MaterializeProceduralInput, MaterializeProceduralResult, MemoryInspect, MemoryListPage,
     MemoryListQuery, MergeEntitiesInput, MergeEntitiesResult, PlanInput, PlanResult,
-    PutLlmCredentialInput, QueryExplainResult, QueryInput, QueryTraceResult, ReasonInput,
-    ReasonResult, RecallInput, RecallResult, RelationDetail, RenameEntityInput, ResolveEntityInput,
-    ResolveEntityResult, RetireStatementQuery, RetractStatementResult, Schema, SchemaGetQuery,
-    SchemaReplaceInput, SchemaReplaceResult, SchemaUploadInput, SchemaUploadResult,
-    SchemaValidateInput, SchemaValidateResult, SessionErased, SessionProvision, SpaceErased,
-    SpaceProvision, StatementDetail, StatementHistoryQuery, StatementHistoryResult, SubscribeQuery,
-    SupersedeRelationResult, SupersedeStatementResult, TestLlmCredentialInput,
-    TombstoneEntityQuery, TombstoneRelationQuery, TombstoneResult, TraverseInput, TraverseResult,
-    UnlinkInput, UnlinkResult, UnmergeEntityResult, UpdateEntityInput, Whoami,
+    PutLlmCredentialInput, PutLlmCredentialResult, QueryExplainResult, QueryInput,
+    QueryTraceResult, ReasonInput, ReasonResult, RecallInput, RecallResult, RelationDetail,
+    RenameEntityInput, ResolveEntityInput, ResolveEntityResult, RetireStatementQuery,
+    RetractStatementResult, Schema, SchemaGetQuery, SchemaReplaceInput, SchemaReplaceResult,
+    SchemaUploadInput, SchemaUploadResult, SchemaValidateInput, SchemaValidateResult,
+    SessionErased, SessionProvision, SpaceErased, SpaceProvision, SpaceState, StatementDetail,
+    StatementHistoryQuery, StatementHistoryResult, SubscribeQuery, SupersedeRelationResult,
+    SupersedeStatementResult, TombstoneEntityQuery, TombstoneRelationQuery, TombstoneResult,
+    TraverseInput, TraverseResult, UnlinkInput, UnlinkResult, UnmergeEntityResult,
+    UpdateEntityInput, Whoami,
 };
 
 /// The default edge base URL (self-host).
@@ -883,6 +884,20 @@ impl BrainHttpClient {
             .await
     }
 
+    /// A space's current counts, logical stored bytes and statistics epoch.
+    /// `space` is the space's id or its slug; the edge answers `404` for any
+    /// space other than the request's own.
+    pub async fn space_state(&self, space: &str) -> Result<SpaceState, BrainHttpError> {
+        let space = segment(space);
+        self.send::<(), _>(
+            reqwest::Method::GET,
+            &format!("/v1/spaces/{space}/state"),
+            None,
+            true,
+        )
+        .await
+    }
+
     // --- session lifecycle ---------------------------------------------------
 
     /// Provision a session in the caller's space. Idempotent on the
@@ -1297,7 +1312,7 @@ impl BrainHttpClient {
     pub async fn put_llm_credential(
         &self,
         input: &PutLlmCredentialInput,
-    ) -> Result<LlmCredential, BrainHttpError> {
+    ) -> Result<PutLlmCredentialResult, BrainHttpError> {
         self.send_namespace_level(
             self.provider_http.as_ref().map_err(Clone::clone)?,
             reqwest::Method::PUT,
@@ -1331,25 +1346,6 @@ impl BrainHttpClient {
             reqwest::Method::DELETE,
             "/v1/llm-credential",
             None,
-            true,
-        )
-        .await
-    }
-
-    /// Check a key WITHOUT storing it. Nothing is written and nothing
-    /// existing is touched, so this is safe against a namespace that already
-    /// has a working credential.
-    /// The SDK refuses this request before sending unless the base URL uses
-    /// HTTPS or points to a loopback host.
-    pub async fn test_llm_credential(
-        &self,
-        input: &TestLlmCredentialInput,
-    ) -> Result<LlmCredentialCheck, BrainHttpError> {
-        self.send_namespace_level(
-            self.provider_http.as_ref().map_err(Clone::clone)?,
-            reqwest::Method::POST,
-            "/v1/llm-credential/test",
-            Some(input),
             true,
         )
         .await
@@ -1700,7 +1696,6 @@ fn http_write(method: &reqwest::Method, path: &str) -> bool {
                     | "/v1/query/explain"
                     | "/v1/query/trace"
                     | "/v1/llm-credential/verify"
-                    | "/v1/llm-credential/test"
             ) && !path.ends_with("/traverse")
         }
         _ => true,

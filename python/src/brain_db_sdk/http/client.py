@@ -65,9 +65,11 @@ from .types import (
     MemoryListPage,
     MergeEntitiesResult,
     PlanResult,
+    PutLlmCredentialResult,
     QueryExplainResult,
     QueryTraceResult,
     ReasonResult,
+    RecallCell,
     RecallResult,
     RelationDetail,
     ResolveEntityResult,
@@ -80,6 +82,7 @@ from .types import (
     SessionProvision,
     SpaceErased,
     SpaceProvision,
+    SpaceState,
     StatementDetail,
     StatementHistoryResult,
     SupersedeRelationResult,
@@ -302,9 +305,29 @@ class BrainHttpClient:
         text: str,
         session: Optional[int] = None,
         occurred_at: Optional[int] = None,
+        wait: Optional[int] = None,
+        allow_duplicates: Optional[bool] = None,
     ) -> EncodeResult:
-        """Store a memory."""
-        body = _compact({"text": text, "session": session, "occurred_at_unix_nanos": occurred_at})
+        """Store a memory.
+
+        ``wait`` is a :class:`~brain_db_sdk.wire.types.WaitMode` discriminant:
+        ``ACK`` (the edge's default) returns once the write is durable;
+        ``DERIVED`` blocks until derivation completes and returns its
+        :attr:`EncodeResult.trace`.
+
+        ``allow_duplicates=True`` stores the text even when the same text is
+        already stored in the space. Otherwise a repeat returns the stored
+        memory with ``was_deduplicated`` set.
+        """
+        body = _compact(
+            {
+                "text": text,
+                "session": session,
+                "occurred_at_unix_nanos": occurred_at,
+                "wait": wait,
+                "allow_duplicates": allow_duplicates,
+            }
+        )
         return EncodeResult.from_dict(self._request("POST", "/v1/memories", body, idempotent=True))
 
     def recall(
@@ -315,6 +338,18 @@ class BrainHttpClient:
         scope: Optional[str] = None,
         include_trace: Optional[bool] = None,
         include_graph: Optional[bool] = None,
+        *,
+        include_edges: Optional[bool] = None,
+        include_text: Optional[bool] = None,
+        want: Optional[int] = None,
+        resolved_cell: Optional[RecallCell] = None,
+        claims_cursor: Optional[Sequence[int]] = None,
+        confidence_threshold: Optional[float] = None,
+        session_filter: Optional[Sequence[int]] = None,
+        age_bound_unix_nanos: Optional[int] = None,
+        as_of_record_time_unix_nanos: Optional[int] = None,
+        kind_filter: Optional[Sequence[int]] = None,
+        salience_floor: Optional[float] = None,
     ) -> RecallResult:
         """Recall memories for a cue.
 
@@ -334,6 +369,25 @@ class BrainHttpClient:
         every candidate each lane considered, so it grows with the size of the
         space. A three-hit recall over ~700 memories measured 121 KB. Leave it
         off in hot paths; it costs nothing when off.
+
+        ``include_edges`` attaches each hit's memory-to-memory links as
+        :attr:`MemoryHit.edges`; ``include_text=False`` returns ids and scores
+        without the text.
+
+        ``want`` is the answer shape asked for, a
+        :class:`~brain_db_sdk.wire.types.WantWire` discriminant.
+        ``resolved_cell`` declares the ``(subject, predicate)`` cell the
+        question is about; a claim shape is reachable only with one.
+        ``claims_cursor`` is a previous answer's
+        :attr:`RecallResult.claims_next_cursor`.
+
+        Filters: ``confidence_threshold`` is the floor a claim's confidence
+        must clear; ``session_filter`` keeps memories written in those
+        sessions; ``age_bound_unix_nanos`` keeps memories newer than that
+        instant; ``as_of_record_time_unix_nanos`` reads the space as recorded
+        at that instant; ``kind_filter`` keeps those
+        :class:`~brain_db_sdk.wire.types.MemoryKind` discriminants;
+        ``salience_floor`` is the floor a memory's salience must clear.
         """
         body = _compact(
             {
@@ -343,6 +397,17 @@ class BrainHttpClient:
                 "scope": scope,
                 "include_trace": include_trace,
                 "include_graph": include_graph,
+                "include_edges": include_edges,
+                "include_text": include_text,
+                "want": want,
+                "resolved_cell": None if resolved_cell is None else resolved_cell.to_dict(),
+                "claims_cursor": None if claims_cursor is None else list(claims_cursor),
+                "confidence_threshold": confidence_threshold,
+                "session_filter": None if session_filter is None else list(session_filter),
+                "age_bound_unix_nanos": age_bound_unix_nanos,
+                "as_of_record_time_unix_nanos": as_of_record_time_unix_nanos,
+                "kind_filter": None if kind_filter is None else list(kind_filter),
+                "salience_floor": salience_floor,
             }
         )
         return RecallResult.from_dict(self._request("POST", "/v1/recall", body, idempotent=True))
@@ -442,11 +507,31 @@ class BrainHttpClient:
         cursor: Optional[str] = None,
         dir: Optional[str] = None,  # noqa: A002 - the edge's query param is `dir`
         include_tombstoned: Optional[bool] = None,
+        *,
+        sort: Optional[int] = None,
+        kinds: Optional[Sequence[int]] = None,
+        time_axis: Optional[int] = None,
+        from_unix_nanos: Optional[int] = None,
+        to_unix_nanos: Optional[int] = None,
+        salience_min: Optional[float] = None,
+        salience_max: Optional[float] = None,
+        text_contains: Optional[str] = None,
     ) -> MemoryListPage:
         """A page of stored memories, newest first by default.
 
-        ``cursor`` is the previous page's ``next_cursor``; ``dir`` is the scan
-        direction the edge understands.
+        ``cursor`` is the previous page's ``next_cursor``; ``dir`` is ``desc``
+        (the default) or ``asc``.
+
+        ``sort`` is a :class:`~brain_db_sdk.wire.types.MemoryListSort`
+        discriminant (default ``CREATED``). ``kinds`` keeps those
+        :class:`~brain_db_sdk.wire.types.MemoryKind` discriminants; empty keeps
+        every kind. ``from_unix_nanos`` / ``to_unix_nanos`` bound the clock
+        ``time_axis`` names (a
+        :class:`~brain_db_sdk.wire.types.MemoryListTimeAxis` discriminant,
+        default ``CREATED``); ``0`` is unbounded. ``salience_min`` /
+        ``salience_max`` are inclusive. ``text_contains`` keeps memories whose
+        text contains that substring. Brain refuses a filter combination it
+        does not support.
         """
         query = _compact(
             {
@@ -454,6 +539,14 @@ class BrainHttpClient:
                 "cursor": cursor,
                 "dir": dir,
                 "include_tombstoned": include_tombstoned,
+                "sort": sort,
+                "kinds": ",".join(str(k) for k in kinds) if kinds else None,
+                "time_axis": time_axis,
+                "from_unix_nanos": from_unix_nanos,
+                "to_unix_nanos": to_unix_nanos,
+                "salience_min": salience_min,
+                "salience_max": salience_max,
+                "text_contains": text_contains,
             }
         )
         return MemoryListPage.from_dict(
@@ -813,6 +906,17 @@ class BrainHttpClient:
         """
         return ListSpacesResult.from_dict(
             self._request("GET", "/v1/spaces", query=_compact({"limit": limit}), idempotent=True)
+        )
+
+    def space_state(self, space: str) -> SpaceState:
+        """The current counts, logical bytes and statistics epoch of a space.
+
+        ``space`` must name the request's own space — the one ``X-Brain-Space``
+        names, or a space key's own space — by its slug or Brain's storage id.
+        Any other space answers 404.
+        """
+        return SpaceState.from_dict(
+            self._request("GET", f"/v1/spaces/{_seg(space)}/state", idempotent=True)
         )
 
     def delete_space(self) -> SpaceErased:
@@ -1435,21 +1539,24 @@ class BrainHttpClient:
     # The provider credential belongs to the namespace: these calls never send
     # ``X-Brain-Space``, even from a client with a space.
 
-    def put_llm_credential(self, provider: str, model: str, api_key: str) -> LlmCredential:
+    def put_llm_credential(
+        self, provider: str, api_key: str, model: Optional[str] = None
+    ) -> PutLlmCredentialResult:
         """Register (or replace) this tenant's provider key.
 
-        The edge verifies the key with the provider before storing it, and
-        seals it on arrival; it is never returned. The SDK raises
-        ``InsecureTransport`` before sending unless the base URL uses HTTPS or
-        has a loopback host.
+        ``model`` overrides the model writes use; omitted, the deployment's
+        model for the provider applies. The edge verifies the key with the
+        provider before storing it, and seals it on arrival; it is never
+        returned. The SDK raises ``InsecureTransport`` before sending unless
+        the base URL uses HTTPS or has a loopback host.
         """
         if not self._allows_provider_keys:
             raise InsecureTransport
-        return LlmCredential.from_dict(
+        return PutLlmCredentialResult.from_dict(
             self._namespace_request(
                 "PUT",
                 "/v1/llm-credential",
-                {"provider": provider, "model": model, "api_key": api_key},
+                _compact({"provider": provider, "model": model, "api_key": api_key}),
                 carries_key=True,
             )
         )
@@ -1473,26 +1580,6 @@ class BrainHttpClient:
         """
         return LlmCredentialDeleted.from_dict(
             self._namespace_request("DELETE", "/v1/llm-credential", idempotent=True)
-        )
-
-    def test_llm_credential(self, provider: str, api_key: str) -> LlmCredentialCheck:
-        """Check a key WITHOUT storing it.
-
-        Nothing is written and nothing existing is touched, so this is safe
-        against a namespace that already has a working credential. The SDK
-        raises ``InsecureTransport`` before sending unless the base URL uses
-        HTTPS or has a loopback host.
-        """
-        if not self._allows_provider_keys:
-            raise InsecureTransport
-        return LlmCredentialCheck.from_dict(
-            self._namespace_request(
-                "POST",
-                "/v1/llm-credential/test",
-                {"provider": provider, "api_key": api_key},
-                idempotent=True,
-                carries_key=True,
-            )
         )
 
     def verify_llm_credential(self) -> LlmCredentialCheck:
@@ -1875,7 +1962,6 @@ def _http_write(method: str, path: str, body: dict[str, Any] | None) -> bool:
         "/v1/query/explain",
         "/v1/query/trace",
         "/v1/llm-credential/verify",
-        "/v1/llm-credential/test",
     } and not path.endswith("/traverse")
 
 

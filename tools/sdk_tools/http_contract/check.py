@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -11,6 +12,38 @@ from sdk_tools.shared import SDK_ROOT
 
 from .fields import check_fields
 from .routes import CLIENTS, normalize, routes_in
+
+
+# The Rust module the edge imports its borrowed wire types from
+# (`brain_db_sdk::wire::types`). The edge's manifest generator reads only the
+# edge's own `src/dto`, so a DTO field typed with one of these is reported as a
+# reference with no definition.
+WIRE_TYPES = Path("rust/src/wire/types.rs")
+
+DANGLING = re.compile(r"^(\w+)\.(\w+) references `(.+)`, which has no definition in this manifest$")
+
+
+def split_borrowed(unparsed: list[str], root: Path) -> tuple[list[str], list[str]]:
+    """Separate references to brain-db-sdk wire types from real parse failures.
+
+    A dangling reference is accepted only when every type it names is declared
+    `pub struct` or `pub enum` in {WIRE_TYPES}; anything else stays unparsed
+    and fails the gate. Field comparison treats such a field as a nested shape,
+    so accepting the reference does not hide a field from the comparison.
+    """
+    wire = (root / WIRE_TYPES).read_text() if (root / WIRE_TYPES).exists() else ""
+    declared = set(re.findall(r"^pub (?:struct|enum) (\w+)", wire, re.M))
+    failures: list[str] = []
+    borrowed: list[str] = []
+    for item in unparsed:
+        m = DANGLING.match(item)
+        names = re.findall(r"\w+", m.group(3)) if m else []
+        names = [n for n in names if n != "Box"]
+        if m and names and all(n in declared for n in names):
+            borrowed += names
+        else:
+            failures.append(item)
+    return failures, borrowed
 
 
 def main(argv: list[str]) -> int:
@@ -42,11 +75,16 @@ def main(argv: list[str]) -> int:
         return 2
     manifest = json.loads(manifest_path.read_text())
 
-    if manifest.get("unparsed"):
-        print(f"contract manifest has {len(manifest['unparsed'])} unparsed items — not trustworthy:")
-        for u in manifest["unparsed"][:10]:
+    unparsed, borrowed = split_borrowed(manifest.get("unparsed", []), root)
+    if unparsed:
+        print(f"contract manifest has {len(unparsed)} unparsed items — not trustworthy:")
+        for u in unparsed[:10]:
             print(f"  ! {u}")
         return 1
+    if borrowed:
+        names = sorted(set(borrowed))
+        print(f"   {len(names)} brain-db-sdk wire type(s) on edge DTO fields, declared in "
+              f"{WIRE_TYPES}: {', '.join(names)}")
 
     # Every route in the manifest is a tenant route the SDKs must implement.
     expected = {(r["method"], normalize(r["path"])) for r in manifest["routes"]}

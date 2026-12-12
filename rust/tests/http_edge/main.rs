@@ -51,8 +51,7 @@ async fn live_edge_memory_lifecycle() {
     let encoded = client
         .encode(&EncodeInput {
             text: text.clone(),
-            session: None,
-            occurred_at_unix_nanos: None,
+            ..Default::default()
         })
         .await
         .expect("encode");

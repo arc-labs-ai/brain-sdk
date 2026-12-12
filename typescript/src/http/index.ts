@@ -14,4 +14,5 @@ export {
   isSpaceRequired,
   isUnsupportedOnExactSpace,
 } from "./errors.js";
+export { receiptStageName } from "./metadata.js";
 export * from "./types.js";

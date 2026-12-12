@@ -1,7 +1,7 @@
 http-routes.json vendored from arc-labs-ai/brain-edge
-commit: 9ebefac60327437c0cd753998ab45a899e3e19c8
-date: 2026-12-09
-http-routes.json sha256: 2f554aa9a9b506d1330e2c63053ba188fcc078a3a237b6265ab81fa2f734102f
+commit: fb469ee8fc43f2c45c8ff2357cbb4441da8a6571
+date: 2026-12-12
+http-routes.json sha256: 591b92a2f371aaf92ad46e5937b0870acde77a55507cea8d37fac02365a0ee68
 
 Generate the snapshot with brain-edge's tools/http_manifest.py and src/
 from the same commit:
@@ -20,24 +20,53 @@ type of EACH event, the body never completes on its own, and a client needs
 a reader rather than a deserializer. `GET /v1/subscribe` is the only one
 today.
 
-The parser reports anything it cannot read under "unparsed"; a manifest
-with a non-empty unparsed list is not trustworthy. It is currently empty
-across 58 routes, 130 DTOs and 5 enums.
-
 The manifest's 58 routes are all tenant routes the SDKs implement, split
-across a `data` plane (53) and a `credential` plane (5).
+across a `data` plane (53) and a `credential` plane (5), with 134 DTOs.
 
-What this vendor adds over c9e07a7:
-    WhoamiDto                 + space, + brain_space_id
-    SessionProvisionDto       + brain_space_id
-    ListSessionsResponseDto   + brain_space_id
-    SessionErasedDto          + brain_space_id
-    MemoryHit                 + fused_score, + rerank_score
+Its "unparsed" list is not empty. Every entry is a DTO field typed with a
+type the edge imports from brain-db-sdk (`brain_db_sdk::wire::types`:
+WaitMode, StageKind, EncodeTrace, WantWire, MemoryKindWire,
+RetrieverNameWire, EdgeKindWire, ClaimStateWire, ShapeDispositionWire,
+EmptyReasonWire, RecallTrace, MemoryListSortWire, MemoryListTimeAxisWire,
+Known<SpaceCounts>, Known<StoreClassBytes>). The generator reads only the
+edge's own src/dto, so it reports those as references with no definition.
+The contract check accepts such an entry only when every type it names is
+declared in rust/src/wire/types.rs; any other unparsed entry fails it.
 
-On the whoami and session DTOs `space_id` is the id the deployment names the
-space by (the metadata space id under the hosted gateway) and
-`brain_space_id` is Brain's storage id; the two are equal on a self-host edge.
+Every edge JSON response also carries `receipt` (and `trace_id` when
+tracing is on) from the edge's ReceiptJson wrapper, and the server request
+id in the `brain-server-request-id` header. The manifest records DTOs only,
+so the field check does not count those names as drift.
 
-EntityDetailDto carries duplicate_candidates. GET /v1/entities/{id} fills
-it with candidate UUIDs, and list and create responses carry an empty list.
-StageArtifactDto and StageEventDto reflect the supported derivation stages.
+What this vendor changes over 9ebefac:
+    GET  /v1/spaces/{space}/state   + route (SpaceStateDto)
+    POST /v1/llm-credential/test    - route (TestLlmCredentialRequest removed)
+    PUT  /v1/llm-credential         response is PutLlmCredentialDto
+    EncodeBody                      + allow_duplicates, + wait
+    EncodeResponseDto               + lsn, session_id, space_id,
+                                      embedding_model_fp, has_active_schema,
+                                      edges_out_count, pending_stages, trace
+    RecallBody                      + include_text, include_edges, want,
+                                      kind_filter, session_filter,
+                                      salience_floor, confidence_threshold,
+                                      age_bound_unix_nanos,
+                                      as_of_record_time_unix_nanos,
+                                      claims_cursor, resolved_cell
+    RecallResponseDto               + claims, claims_next_cursor, cell,
+                                      shape_disposition, empty_reason,
+                                      emptied_by_state, is_final,
+                                      cumulative_count, estimated_remaining
+    MemoryHit                       + lsn, session_id, space_id, flags,
+                                      salience_initial, access_count,
+                                      occurred_at / last_accessed_at /
+                                      consolidated_at _unix_nanos,
+                                      edges_in_count, edges_out_count,
+                                      contributing_retrievers, edges
+    MemoryListQuery                 + kinds, sort, time_axis,
+                                      from_unix_nanos, to_unix_nanos,
+                                      salience_min, salience_max,
+                                      text_contains
+    MemoryListPageDto               + is_final, cumulative_count
+    MemoryListItemDto               + space_id, session_id, source_request_id
+    RelationDetailDto               - from_name, - to_name
+    StatementDetailDto              - subject_name, - object_name

@@ -10,11 +10,17 @@ from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
+from http_responses import memory_hit, put_llm_credential_response, recall_response
 
 from brain_db_sdk.http import (
     BrainHttpClient,
     BrainHttpError,
+    KnownExact,
+    KnownUnknown,
     MemoryHit,
+    SpaceCounts,
+    SpaceState,
+    StoreClassBytes,
     is_space_forbidden,
     is_space_invalid,
     is_space_limit_reached,
@@ -23,7 +29,7 @@ from brain_db_sdk.http import (
     is_space_required,
 )
 
-EMPTY_RECALL = {"shape": "passages", "evidence_complete": True, "memories": []}
+EMPTY_RECALL = recall_response()
 
 
 class _Recorder:
@@ -113,15 +119,12 @@ def test_create_entity_sends_aliases_and_names_no_subject(
 
 
 def _hit(**scores: object) -> dict:
-    return {
-        "memory_id": "1",
-        "text": "t",
-        "confidence": 0.9,
-        "salience": 0.5,
-        "kind": 0,
-        "created_at_unix_nanos": 7,
-        **scores,
+    unscored = {
+        k: v
+        for k, v in memory_hit().items()
+        if k not in ("similarity_score", "fused_score", "rerank_score")
     }
+    return {**unscored, **scores}
 
 
 def test_a_recall_hit_decodes_fused_and_rerank_scores() -> None:
@@ -190,28 +193,82 @@ def test_provider_credential_calls_never_send_the_space(
 ) -> None:
     rec, base = served
     rec.reply = {
-        "provider": "openai",
-        "model": "m",
-        "base_url": "https://api.openai.com/v1",
-        "fingerprint": "abcd",
+        **put_llm_credential_response(),
         "created_at_unix_secs": 1,
         "deleted": True,
         "status": "ok",
     }
     client = BrainHttpClient("brain_test", base, space="work-notes", subject="user-42")
-    client.put_llm_credential("openai", "m", "sk-test")
+    client.put_llm_credential("openai", "sk-test", model="m")
     client.get_llm_credential()
     client.delete_llm_credential()
-    client.test_llm_credential("openai", "sk-test")
     client.verify_llm_credential()
     rec.reply = {"entities": [], "count": 0}
     client.list_entities(type_id=1)
-    assert len(rec.requests) == 6
-    for request in rec.requests[:5]:
+    assert len(rec.requests) == 5
+    for request in rec.requests[:4]:
         assert request["path"].startswith("/v1/llm-credential")
         assert "x-brain-space" not in request["headers"], request["path"]
         assert request["headers"]["x-brain-subject"] == "user-42"
-    assert rec.requests[5]["headers"]["x-brain-space"] == "work-notes"
+    assert rec.requests[4]["headers"]["x-brain-space"] == "work-notes"
+
+
+# --- space state ----------------------------------------------------------
+
+
+def test_space_state_addresses_the_named_space_and_decodes_exact_figures(
+    served: tuple[_Recorder, str],
+) -> None:
+    rec, base = served
+    rec.reply = {
+        "counts": {
+            "state": "exact",
+            "value": {"memories": 12, "entities": 3, "relations": 2, "sessions": 1},
+        },
+        "stored_bytes": {
+            "state": "exact",
+            "value": {"records": 400, "vectors": 6144, "lexical": 90, "graph": 30},
+        },
+        "stats_epoch": 5,
+    }
+    state = BrainHttpClient("brain_test", base, space="work-notes").space_state("work-notes")
+
+    sent = rec.requests[0]
+    assert sent["path"] == "/v1/spaces/work-notes/state"
+    assert sent["headers"]["x-brain-space"] == "work-notes"
+    assert sent["body"] is None
+    assert state.counts == KnownExact(SpaceCounts(memories=12, entities=3, relations=2, sessions=1))
+    assert state.stored_bytes == KnownExact(
+        StoreClassBytes(records=400, vectors=6144, lexical=90, graph=30)
+    )
+    assert state.stats_epoch == 5
+
+
+def test_space_state_reports_an_unknown_figure_as_unknown_not_zero(
+    served: tuple[_Recorder, str],
+) -> None:
+    rec, base = served
+    rec.reply = {
+        "counts": {"state": "unknown", "reason": "rebuilding"},
+        "stored_bytes": {"state": "unknown", "reason": "unavailable"},
+        "stats_epoch": 0,
+    }
+    state = BrainHttpClient("brain_test", base).space_state("a/b")
+
+    assert rec.requests[0]["path"] == "/v1/spaces/a%2Fb/state"
+    assert state.counts == KnownUnknown("rebuilding")
+    assert state.stored_bytes == KnownUnknown("unavailable")
+
+
+def test_space_state_refuses_a_figure_state_it_cannot_name() -> None:
+    with pytest.raises(ValueError, match="approximate"):
+        SpaceState.from_dict(
+            {
+                "counts": {"state": "approximate", "value": {}},
+                "stored_bytes": {"state": "unknown", "reason": "rebuilding"},
+                "stats_epoch": 0,
+            }
+        )
 
 
 @pytest.mark.parametrize("space", ["a", "0", "my-space", "a.b_c-d", "a" * 63])

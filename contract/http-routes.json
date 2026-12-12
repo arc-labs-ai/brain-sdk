@@ -368,6 +368,20 @@
       "default": true
      },
      "shape": "opt(int)"
+    },
+    {
+     "name": "wait",
+     "serde": {
+      "default": true
+     },
+     "shape": "WaitMode"
+    },
+    {
+     "name": "allow_duplicates",
+     "serde": {
+      "default": true
+     },
+     "shape": "bool"
     }
    ]
   },
@@ -402,6 +416,48 @@
      "name": "auto_edges_added",
      "serde": {},
      "shape": "int"
+    },
+    {
+     "name": "lsn",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "space_id",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "session_id",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "edges_out_count",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "embedding_model_fp",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "pending_stages",
+     "serde": {},
+     "shape": "list(StageKind)"
+    },
+    {
+     "name": "has_active_schema",
+     "serde": {},
+     "shape": "bool"
+    },
+    {
+     "name": "trace",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(EncodeTrace)"
     }
    ]
   },
@@ -1425,6 +1481,71 @@
       "skip_serializing_if": "Option::is_none"
      },
      "shape": "opt(RecallGraphDto)"
+    },
+    {
+     "name": "space_id",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "session_id",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "last_accessed_at_unix_nanos",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "edges",
+     "serde": {},
+     "shape": "opt(list(RecallEdgeDto))"
+    },
+    {
+     "name": "contributing_retrievers",
+     "serde": {},
+     "shape": "list(RetrieverNameWire)"
+    },
+    {
+     "name": "salience_initial",
+     "serde": {},
+     "shape": "float"
+    },
+    {
+     "name": "access_count",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "lsn",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "flags",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "consolidated_at_unix_nanos",
+     "serde": {},
+     "shape": "opt(int)"
+    },
+    {
+     "name": "occurred_at_unix_nanos",
+     "serde": {},
+     "shape": "opt(int)"
+    },
+    {
+     "name": "edges_out_count",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "edges_in_count",
+     "serde": {},
+     "shape": "int"
     }
    ]
   },
@@ -1523,6 +1644,21 @@
      "name": "relation_count",
      "serde": {},
      "shape": "int"
+    },
+    {
+     "name": "space_id",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "session_id",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "source_request_id",
+     "serde": {},
+     "shape": "string"
     }
    ]
   },
@@ -1532,6 +1668,16 @@
      "name": "items",
      "serde": {},
      "shape": "list(MemoryListItemDto)"
+    },
+    {
+     "name": "cumulative_count",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "is_final",
+     "serde": {},
+     "shape": "bool"
     },
     {
      "name": "next_cursor",
@@ -1571,6 +1717,62 @@
       "default": true
      },
      "shape": "opt(bool)"
+    },
+    {
+     "name": "sort",
+     "serde": {
+      "default": true
+     },
+     "shape": "opt(MemoryListSortWire)"
+    },
+    {
+     "name": "kinds",
+     "serde": {
+      "default": true
+     },
+     "shape": "opt(string)"
+    },
+    {
+     "name": "time_axis",
+     "serde": {
+      "default": true
+     },
+     "shape": "opt(MemoryListTimeAxisWire)"
+    },
+    {
+     "name": "from_unix_nanos",
+     "serde": {
+      "default": true
+     },
+     "shape": "int"
+    },
+    {
+     "name": "to_unix_nanos",
+     "serde": {
+      "default": true
+     },
+     "shape": "int"
+    },
+    {
+     "name": "salience_min",
+     "serde": {
+      "default": true
+     },
+     "shape": "opt(float)"
+    },
+    {
+     "name": "salience_max",
+     "serde": {
+      "default": true
+     },
+     "shape": "opt(float)"
+    },
+    {
+     "name": "text_contains",
+     "serde": {
+      "default": true
+     },
+     "shape": "string"
     }
    ]
   },
@@ -1754,7 +1956,7 @@
     }
    ]
   },
-  "PutLlmCredentialRequest": {
+  "PutLlmCredentialDto": {
    "fields": [
     {
      "name": "provider",
@@ -1765,6 +1967,35 @@
      "name": "model",
      "serde": {},
      "shape": "string"
+    },
+    {
+     "name": "base_url",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "fingerprint",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "created_at",
+     "serde": {},
+     "shape": "int"
+    }
+   ]
+  },
+  "PutLlmCredentialRequest": {
+   "fields": [
+    {
+     "name": "provider",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "model",
+     "serde": {},
+     "shape": "opt(string)"
     },
     {
      "name": "api_key",
@@ -2000,6 +2231,167 @@
       "default": true
      },
      "shape": "opt(bool)"
+    },
+    {
+     "name": "include_edges",
+     "serde": {
+      "default": true
+     },
+     "shape": "bool"
+    },
+    {
+     "name": "include_text",
+     "serde": {
+      "default": true
+     },
+     "shape": "opt(bool)"
+    },
+    {
+     "name": "want",
+     "serde": {
+      "default": true
+     },
+     "shape": "opt(WantWire)"
+    },
+    {
+     "name": "resolved_cell",
+     "serde": {
+      "default": true
+     },
+     "shape": "opt(RecallCellDto)"
+    },
+    {
+     "name": "claims_cursor",
+     "serde": {
+      "default": true
+     },
+     "shape": "list(int)"
+    },
+    {
+     "name": "confidence_threshold",
+     "serde": {
+      "default": true
+     },
+     "shape": "opt(float)"
+    },
+    {
+     "name": "session_filter",
+     "serde": {
+      "default": true
+     },
+     "shape": "opt(list(int))"
+    },
+    {
+     "name": "age_bound_unix_nanos",
+     "serde": {
+      "default": true
+     },
+     "shape": "opt(int)"
+    },
+    {
+     "name": "as_of_record_time_unix_nanos",
+     "serde": {
+      "default": true
+     },
+     "shape": "opt(int)"
+    },
+    {
+     "name": "kind_filter",
+     "serde": {
+      "default": true
+     },
+     "shape": "opt(list(MemoryKindWire))"
+    },
+    {
+     "name": "salience_floor",
+     "serde": {
+      "default": true
+     },
+     "shape": "opt(float)"
+    }
+   ]
+  },
+  "RecallCellDto": {
+   "fields": [
+    {
+     "name": "subject",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "predicate",
+     "serde": {},
+     "shape": "string"
+    }
+   ]
+  },
+  "RecallClaimDto": {
+   "fields": [
+    {
+     "name": "statement_id",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "object_label",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "object_entity_id",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(string)"
+    },
+    {
+     "name": "state",
+     "serde": {},
+     "shape": "ClaimStateWire"
+    },
+    {
+     "name": "tier",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "confidence",
+     "serde": {},
+     "shape": "float"
+    },
+    {
+     "name": "valid_from_unix_nanos",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "valid_to_unix_nanos",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "evidence",
+     "serde": {},
+     "shape": "list(string)"
+    }
+   ]
+  },
+  "RecallEdgeDto": {
+   "fields": [
+    {
+     "name": "target",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "kind",
+     "serde": {},
+     "shape": "EdgeKindWire"
+    },
+    {
+     "name": "weight",
+     "serde": {},
+     "shape": "float"
     }
    ]
   },
@@ -2078,11 +2470,64 @@
      "shape": "list(MemoryHit)"
     },
     {
+     "name": "shape_disposition",
+     "serde": {},
+     "shape": "ShapeDispositionWire"
+    },
+    {
+     "name": "empty_reason",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(EmptyReasonWire)"
+    },
+    {
+     "name": "emptied_by_state",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(ClaimStateWire)"
+    },
+    {
+     "name": "cell",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(RecallCellDto)"
+    },
+    {
+     "name": "claims",
+     "serde": {},
+     "shape": "list(RecallClaimDto)"
+    },
+    {
+     "name": "claims_next_cursor",
+     "serde": {},
+     "shape": "list(int)"
+    },
+    {
+     "name": "is_final",
+     "serde": {},
+     "shape": "bool"
+    },
+    {
+     "name": "cumulative_count",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "estimated_remaining",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(int)"
+    },
+    {
      "name": "trace",
      "serde": {
       "skip_serializing_if": "Option::is_none"
      },
-     "shape": "opt(string)"
+     "shape": "opt(Box<RecallTrace>)"
     }
    ]
   },
@@ -2221,20 +2666,6 @@
      "name": "tombstoned",
      "serde": {},
      "shape": "bool"
-    },
-    {
-     "name": "from_name",
-     "serde": {
-      "skip_serializing_if": "Option::is_none"
-     },
-     "shape": "opt(string)"
-    },
-    {
-     "name": "to_name",
-     "serde": {
-      "skip_serializing_if": "Option::is_none"
-     },
-     "shape": "opt(string)"
     }
    ]
   },
@@ -2787,6 +3218,25 @@
     }
    ]
   },
+  "SpaceStateDto": {
+   "fields": [
+    {
+     "name": "counts",
+     "serde": {},
+     "shape": "Known<SpaceCounts>"
+    },
+    {
+     "name": "stored_bytes",
+     "serde": {},
+     "shape": "Known<StoreClassBytes>"
+    },
+    {
+     "name": "stats_epoch",
+     "serde": {},
+     "shape": "int"
+    }
+   ]
+  },
   "SpaceSummaryDto": {
    "fields": [
     {
@@ -3077,20 +3527,6 @@
      "name": "tombstone_reason",
      "serde": {},
      "shape": "int"
-    },
-    {
-     "name": "subject_name",
-     "serde": {
-      "skip_serializing_if": "Option::is_none"
-     },
-     "shape": "opt(string)"
-    },
-    {
-     "name": "object_name",
-     "serde": {
-      "skip_serializing_if": "Option::is_none"
-     },
-     "shape": "opt(string)"
     }
    ]
   },
@@ -3354,20 +3790,6 @@
      "name": "version",
      "serde": {},
      "shape": "int"
-    }
-   ]
-  },
-  "TestLlmCredentialRequest": {
-   "fields": [
-    {
-     "name": "provider",
-     "serde": {},
-     "shape": "string"
-    },
-    {
-     "name": "api_key",
-     "serde": {},
-     "shape": "string"
     }
    ]
   },
@@ -4240,16 +4662,7 @@
    "plane": "credential",
    "query": null,
    "request_body": "PutLlmCredentialRequest",
-   "response": "LlmCredentialDto"
-  },
-  {
-   "handler": "llm_credential::test",
-   "method": "POST",
-   "path": "/v1/llm-credential/test",
-   "plane": "credential",
-   "query": null,
-   "request_body": "TestLlmCredentialRequest",
-   "response": "LlmCredentialCheckDto"
+   "response": "PutLlmCredentialDto"
   },
   {
    "handler": "llm_credential::verify",
@@ -4504,6 +4917,15 @@
    "response": "SpaceProvisionDto"
   },
   {
+   "handler": "space::state",
+   "method": "GET",
+   "path": "/v1/spaces/{space}/state",
+   "plane": "data",
+   "query": null,
+   "request_body": null,
+   "response": "SpaceStateDto"
+  },
+  {
    "handler": "statement::list",
    "method": "GET",
    "path": "/v1/statements",
@@ -4586,5 +5008,22 @@
    "response": "WhoamiDto"
   }
  ],
- "unparsed": []
+ "unparsed": [
+  "EncodeBody.wait references `WaitMode`, which has no definition in this manifest",
+  "EncodeResponseDto.pending_stages references `StageKind`, which has no definition in this manifest",
+  "EncodeResponseDto.trace references `EncodeTrace`, which has no definition in this manifest",
+  "RecallBody.want references `WantWire`, which has no definition in this manifest",
+  "RecallBody.kind_filter references `MemoryKindWire`, which has no definition in this manifest",
+  "MemoryHit.contributing_retrievers references `RetrieverNameWire`, which has no definition in this manifest",
+  "RecallEdgeDto.kind references `EdgeKindWire`, which has no definition in this manifest",
+  "RecallClaimDto.state references `ClaimStateWire`, which has no definition in this manifest",
+  "RecallResponseDto.shape_disposition references `ShapeDispositionWire`, which has no definition in this manifest",
+  "RecallResponseDto.empty_reason references `EmptyReasonWire`, which has no definition in this manifest",
+  "RecallResponseDto.emptied_by_state references `ClaimStateWire`, which has no definition in this manifest",
+  "RecallResponseDto.trace references `Box<RecallTrace>`, which has no definition in this manifest",
+  "MemoryListQuery.sort references `MemoryListSortWire`, which has no definition in this manifest",
+  "MemoryListQuery.time_axis references `MemoryListTimeAxisWire`, which has no definition in this manifest",
+  "SpaceStateDto.counts references `Known<SpaceCounts>`, which has no definition in this manifest",
+  "SpaceStateDto.stored_bytes references `Known<StoreClassBytes>`, which has no definition in this manifest"
+ ]
 }

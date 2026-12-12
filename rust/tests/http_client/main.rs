@@ -21,9 +21,14 @@ use std::time::Duration;
 use brain_db_sdk::http::{
     BrainHttpClient, CreateEntityInput, CreateSessionInput, DeleteSessionQuery, EncodeVectorInput,
     GetRelationQuery, GetStatementQuery, GraphFetchQuery, HttpRetryPolicy, ListEntitiesQuery,
-    ListRelationsQuery, ListSessionsQuery, ListStatementsQuery, MemoryListQuery, RecallInput,
-    ResolveEntityInput, SchemaGetQuery, SchemaReplaceInput, SchemaUploadInput, SchemaValidateInput,
-    StatementObject, StatementValue, TraverseInput,
+    ListRelationsQuery, ListSessionsQuery, ListStatementsQuery, MemoryListQuery, RecallCell,
+    RecallInput, ResolveEntityInput, SchemaGetQuery, SchemaReplaceInput, SchemaUploadInput,
+    SchemaValidateInput, StatementObject, StatementValue, TraverseInput,
+};
+use brain_db_sdk::wire::types::{
+    ClaimStateWire, EdgeKindWire, Known, MemoryKindWire, MemoryListSortWire,
+    MemoryListTimeAxisWire, RetrieverNameWire, ShapeDispositionWire, SpaceCounts, StageKind,
+    UnknownReason, WaitMode, WantWire,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -202,11 +207,22 @@ fn dedup_reply(st: &mut State, sent: &str) -> Option<(u16, String)> {
     Some((200, encode_reply(&id, false)))
 }
 
+/// The `EncodeResponseDto` fields after `auto_edges_added`, for an
+/// acknowledged write with no trace.
+const ENCODE_TAIL: &str = r#""lsn":9,"space_id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b",
+    "session_id":0,"edges_out_count":0,"embedding_model_fp":"00112233445566778899aabbccddeeff",
+    "pending_stages":[0,2],"has_active_schema":false"#;
+
+/// An empty `passages` `RecallResponseDto` body.
+const RECALL_EMPTY: &str = r#"{"shape":"passages","evidence_complete":true,"memories":[],
+    "shape_disposition":0,"claims":[],"claims_next_cursor":[],"is_final":true,
+    "cumulative_count":0}"#;
+
 /// An `EncodeResponseDto` body naming one memory.
 fn encode_reply(memory_id: &str, was_deduplicated: bool) -> String {
     format!(
         r#"{{"memory_id":"{memory_id}","was_deduplicated":{was_deduplicated},"salience":0.5,
-            "kind":0,"created_at_unix_nanos":7,"auto_edges_added":0}}"#
+            "kind":0,"created_at_unix_nanos":7,"auto_edges_added":0,{ENCODE_TAIL}}}"#
     )
 }
 
@@ -334,18 +350,16 @@ fn path_of(edge: &MockEdge) -> String {
 
 #[tokio::test]
 async fn encode_posts_to_the_right_route_carrying_the_key() {
-    let edge = mock_edge(vec![(
-        200,
-        r#"{"memory_id":"42","was_deduplicated":false,"salience":0.5,"kind":0,
-            "created_at_unix_nanos":7,"auto_edges_added":1}"#,
-    )])
-    .await;
+    let reply = format!(
+        r#"{{"memory_id":"42","was_deduplicated":false,"salience":0.5,"kind":0,
+            "created_at_unix_nanos":7,"auto_edges_added":1,{ENCODE_TAIL}}}"#
+    );
+    let edge = mock_edge(vec![(200, &reply)]).await;
 
     let out = client(&edge)
         .encode(&brain_db_sdk::http::EncodeInput {
             text: "the sky is teal".to_string(),
-            session: None,
-            occurred_at_unix_nanos: None,
+            ..Default::default()
         })
         .await
         .expect("encode");
@@ -362,8 +376,43 @@ async fn encode_posts_to_the_right_route_carrying_the_key() {
         "the API key must ride every request"
     );
     assert!(seen[0].body.contains("the sky is teal"));
+    // The defaults ask for the edge's defaults by omission.
+    assert!(!seen[0].body.contains("wait"), "{}", seen[0].body);
+    assert!(
+        !seen[0].body.contains("allow_duplicates"),
+        "{}",
+        seen[0].body
+    );
     assert_eq!(out.memory_id, "42");
     assert_eq!(out.auto_edges_added, 1);
+    assert_eq!(out.lsn, 9);
+    assert_eq!(
+        out.pending_stages,
+        vec![StageKind::AutoEdge, StageKind::Extractor]
+    );
+    assert_eq!(out.embedding_model_fp, "00112233445566778899aabbccddeeff");
+    assert!(out.trace.is_none());
+}
+
+#[tokio::test]
+async fn encode_sends_wait_and_allow_duplicates_when_set() {
+    let reply = format!(
+        r#"{{"memory_id":"42","was_deduplicated":false,"salience":0.5,"kind":0,
+            "created_at_unix_nanos":7,"auto_edges_added":0,{ENCODE_TAIL}}}"#
+    );
+    let edge = mock_edge(vec![(200, &reply)]).await;
+    client(&edge)
+        .encode(&brain_db_sdk::http::EncodeInput {
+            text: "t".to_string(),
+            wait: WaitMode::Derived,
+            allow_duplicates: true,
+            ..Default::default()
+        })
+        .await
+        .expect("encode");
+    let body: serde_json::Value = serde_json::from_str(&edge.seen()[0].body).unwrap();
+    assert_eq!(body["wait"], 1);
+    assert_eq!(body["allow_duplicates"], true);
 }
 
 /// whoami and every session result carry the space's deployment id and
@@ -447,7 +496,11 @@ async fn whoami_and_capabilities_are_gets() {
 
 #[tokio::test]
 async fn memory_reads_hit_their_routes() {
-    let edge = mock_edge(vec![(200, r#"{"items":[],"next_cursor":null}"#)]).await;
+    let edge = mock_edge(vec![(
+        200,
+        r#"{"items":[],"cumulative_count":0,"is_final":true,"next_cursor":null}"#,
+    )])
+    .await;
     client(&edge)
         .memory_list(&MemoryListQuery {
             limit: Some(2),
@@ -457,6 +510,31 @@ async fn memory_reads_hit_their_routes() {
         .await
         .expect("memory_list");
     assert_route(&edge, "GET", "/v1/memories?limit=2&dir=desc");
+
+    // The enum filters travel as the integers the edge decodes.
+    let edge = mock_edge(vec![(
+        200,
+        r#"{"items":[],"cumulative_count":0,"is_final":true}"#,
+    )])
+    .await;
+    let page = client(&edge)
+        .memory_list(&MemoryListQuery {
+            sort: Some(MemoryListSortWire::Salience),
+            time_axis: Some(MemoryListTimeAxisWire::Occurred),
+            kinds: Some("episodic,semantic".to_string()),
+            from_unix_nanos: Some(5),
+            text_contains: Some("kettle".to_string()),
+            ..Default::default()
+        })
+        .await
+        .expect("memory_list");
+    assert_route(
+        &edge,
+        "GET",
+        "/v1/memories?sort=1&kinds=episodic%2Csemantic&time_axis=1&from_unix_nanos=5&text_contains=kettle",
+    );
+    assert!(page.is_final);
+    assert_eq!(page.next_cursor, None);
 
     let edge = mock_edge(vec![(200, INSPECT)]).await;
     let out = client(&edge)
@@ -702,11 +780,7 @@ async fn an_edge_that_omits_the_provenance_fields_still_decodes() {
 async fn recall_sends_its_scope_only_when_one_is_asked_for() {
     // An omitted `scope` is what asks for the edge's own default (the caller's
     // own space); sending "space" explicitly would be the SDK deciding.
-    let edge = mock_edge(vec![(
-        200,
-        r#"{"shape":"passages","evidence_complete":true,"memories":[]}"#,
-    )])
-    .await;
+    let edge = mock_edge(vec![(200, RECALL_EMPTY)]).await;
     client(&edge)
         .recall(&RecallInput {
             query: "kettle".to_string(),
@@ -719,11 +793,7 @@ async fn recall_sends_its_scope_only_when_one_is_asked_for() {
         "scope must be absent"
     );
 
-    let edge = mock_edge(vec![(
-        200,
-        r#"{"shape":"passages","evidence_complete":true,"memories":[]}"#,
-    )])
-    .await;
+    let edge = mock_edge(vec![(200, RECALL_EMPTY)]).await;
     client(&edge)
         .recall(&RecallInput {
             query: "kettle".to_string(),
@@ -733,6 +803,124 @@ async fn recall_sends_its_scope_only_when_one_is_asked_for() {
         .await
         .expect("recall");
     assert!(edge.seen()[0].body.contains(r#""scope":"namespace""#));
+}
+
+/// A shaped recall: the request declares a cell and a shape, and the answer
+/// carries claims, the disposition and per-hit detail in the edge's spelling.
+#[tokio::test]
+async fn a_shaped_recall_round_trips_the_cell_claims_and_hit_detail() {
+    let edge = mock_edge(vec![(
+        200,
+        r#"{"shape":"singular","evidence_complete":true,
+            "memories":[{"memory_id":"340282366920938463463374607431768211455","text":"t",
+              "similarity_score":0.7,"fused_score":0.5,"rerank_score":null,
+              "confidence":0.9,"salience":0.5,"kind":1,"created_at_unix_nanos":7,
+              "space_id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b","session_id":3,
+              "last_accessed_at_unix_nanos":8,
+              "edges":[{"target":"12","kind":2,"weight":0.25}],
+              "contributing_retrievers":[0,2,9],"salience_initial":0.4,
+              "access_count":2,"lsn":11,"flags":1,"consolidated_at_unix_nanos":null,
+              "occurred_at_unix_nanos":6,"edges_out_count":1,"edges_in_count":0}],
+            "shape_disposition":1,
+            "cell":{"subject":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7c","predicate":"app:lives_in"},
+            "claims":[{"statement_id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7d",
+              "object_label":"Lisbon","state":0,"tier":2,"confidence":0.8,
+              "valid_from_unix_nanos":1,"valid_to_unix_nanos":0,
+              "evidence":["340282366920938463463374607431768211455"]}],
+            "claims_next_cursor":[],"is_final":true,"cumulative_count":1,
+            "estimated_remaining":0}"#,
+    )])
+    .await;
+    let cell = RecallCell {
+        subject: "0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7c".to_string(),
+        predicate: "app:lives_in".to_string(),
+    };
+    let out = client(&edge)
+        .recall(&RecallInput {
+            query: "where does Ada live?".to_string(),
+            want: Some(WantWire::Singular),
+            resolved_cell: Some(cell.clone()),
+            include_edges: true,
+            kind_filter: Some(vec![MemoryKindWire::Semantic]),
+            session_filter: Some(vec![3]),
+            claims_cursor: vec![1, 2],
+            ..Default::default()
+        })
+        .await
+        .expect("recall");
+
+    let body: serde_json::Value = serde_json::from_str(&edge.seen()[0].body).unwrap();
+    assert_eq!(body["want"], 0);
+    assert_eq!(body["resolved_cell"]["predicate"], "app:lives_in");
+    assert_eq!(body["include_edges"], true);
+    assert_eq!(body["kind_filter"], serde_json::json!([1]));
+    assert_eq!(body["session_filter"], serde_json::json!([3]));
+    assert_eq!(body["claims_cursor"], serde_json::json!([1, 2]));
+    for unset in ["include_text", "salience_floor", "age_bound_unix_nanos"] {
+        assert!(body.get(unset).is_none(), "{unset} must be absent");
+    }
+
+    assert_eq!(out.shape, "singular");
+    assert_eq!(out.shape_disposition, ShapeDispositionWire::Honoured);
+    assert_eq!(out.cell, Some(cell));
+    assert_eq!(out.claims[0].state, ClaimStateWire::Current);
+    assert_eq!(out.claims[0].object_entity_id, None);
+    assert_eq!(out.claims[0].evidence[0], out.memories[0].memory_id);
+    assert_eq!(out.empty_reason, None);
+    assert_eq!(out.estimated_remaining, Some(0));
+    let hit = &out.memories[0];
+    assert_eq!(
+        hit.contributing_retrievers,
+        vec![
+            RetrieverNameWire::Semantic,
+            RetrieverNameWire::Graph,
+            RetrieverNameWire::Unknown
+        ]
+    );
+    let edges = hit.edges.as_ref().expect("edges were asked for");
+    assert_eq!(
+        (edges[0].target.as_str(), edges[0].kind),
+        ("12", EdgeKindWire::DerivedFrom)
+    );
+    assert_eq!(
+        (hit.session_id, hit.lsn, hit.occurred_at_unix_nanos),
+        (3, 11, Some(6))
+    );
+}
+
+#[tokio::test]
+async fn space_state_reads_its_route_and_decodes_known_figures() {
+    let edge = mock_edge(vec![(
+        200,
+        r#"{"counts":{"state":"exact","value":{"memories":4,"entities":2,"relations":1,"sessions":1}},
+            "stored_bytes":{"state":"unknown","reason":"rebuilding"},
+            "stats_epoch":17}"#,
+    )])
+    .await;
+    let out = client(&edge)
+        .space_state("work/notes")
+        .await
+        .expect("space_state");
+    // The space is one path segment, whatever it contains.
+    assert_route(&edge, "GET", "/v1/spaces/work%2Fnotes/state");
+    assert_eq!(
+        out.counts,
+        Known::Exact {
+            value: SpaceCounts {
+                memories: 4,
+                entities: 2,
+                relations: 1,
+                sessions: 1,
+            }
+        }
+    );
+    assert_eq!(
+        out.stored_bytes,
+        Known::Unknown {
+            reason: UnknownReason::Rebuilding
+        }
+    );
+    assert_eq!(out.stats_epoch, 17);
 }
 
 #[tokio::test]
@@ -1410,7 +1598,7 @@ fn a_wide_memory_id_is_carried_verbatim() {
         let body = format!(
             r#"{{"memory_id":"{wire_id}","was_deduplicated":false,"salience":0.5,
                  "kind":0,"created_at_unix_nanos":1794490715610387801,
-                 "auto_edges_added":0}}"#
+                 "auto_edges_added":0,{ENCODE_TAIL}}}"#
         );
         let r: EncodeResult = serde_json::from_str(&body).expect("decodes");
 

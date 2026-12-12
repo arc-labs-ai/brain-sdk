@@ -24,17 +24,38 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import BytesIO
 
 import pytest
+from http_responses import (
+    encode_response,
+    memory_hit,
+    put_llm_credential_response,
+    recall_response,
+)
 
 from brain_db_sdk.http import (
     BrainHttpClient,
     BrainHttpError,
     EntityDetail,
+    RecallCell,
+    RecallEdge,
     StageGraphNode,
     StatementObject,
     StatementValue,
 )
 from brain_db_sdk.http.client import _SameOriginAuthRedirect
 from brain_db_sdk.http.retry import HttpRetryPolicy
+from brain_db_sdk.wire.types import (
+    ClaimStateWire,
+    EdgeKind,
+    EmptyReasonWire,
+    MemoryKind,
+    MemoryListSort,
+    MemoryListTimeAxis,
+    RetrieverName,
+    ShapeDispositionWire,
+    StageKind,
+    WaitMode,
+    WantWire,
+)
 
 API_KEY = "brain_test-key"
 
@@ -80,14 +101,7 @@ class _Recorder:
 
 def _encode_reply(memory_id: str, was_deduplicated: bool) -> dict:
     """An ``EncodeResponseDto`` body naming one memory."""
-    return {
-        "memory_id": memory_id,
-        "was_deduplicated": was_deduplicated,
-        "salience": 0.5,
-        "kind": 0,
-        "created_at_unix_nanos": 7,
-        "auto_edges_added": 0,
-    }
+    return encode_response(memory_id=memory_id, was_deduplicated=was_deduplicated)
 
 
 def _serve(rec: _Recorder):
@@ -186,20 +200,7 @@ def collector():
 
 def test_encode_posts_to_the_right_route_with_auth(edge) -> None:
     client, rec = edge
-    rec.responses = [
-        (
-            200,
-            {
-                "memory_id": "42",
-                "was_deduplicated": False,
-                "salience": 0.5,
-                "kind": 0,
-                "created_at_unix_nanos": 7,
-                "auto_edges_added": 1,
-            },
-            {},
-        )
-    ]
+    rec.responses = [(200, encode_response(memory_id="42", auto_edges_added=1), {})]
     out = client.encode("the sky is teal")
 
     assert len(rec.requests) == 1
@@ -210,6 +211,195 @@ def test_encode_posts_to_the_right_route_with_auth(edge) -> None:
     assert req["body"] == {"text": "the sky is teal"}
     assert out.memory_id == "42"
     assert out.auto_edges_added == 1
+    assert (out.lsn, out.pending_stages, out.has_active_schema) == (7, [StageKind.EXTRACTOR], False)
+    assert out.trace is None
+
+
+def test_encode_sends_wait_and_allow_duplicates_and_reads_the_trace(edge) -> None:
+    client, rec = edge
+    trace = {
+        "stages": [{"name": "embed", "status": 0, "latency_us": 5, "detail": ""}],
+        "artifacts": {
+            "entities": [],
+            "statements": [],
+            "relations": [],
+            "indexes": [],
+            "dedup": {"was_deduplicated": False, "matched_memory_id": None},
+        },
+        "total_latency_us": 9,
+    }
+    rec.responses = [(200, encode_response(pending_stages=[], trace=trace), {})]
+    out = client.encode("x", wait=WaitMode.DERIVED, allow_duplicates=True)
+
+    assert rec.requests[0]["body"] == {"text": "x", "wait": 1, "allow_duplicates": True}
+    assert out.pending_stages == []
+    assert out.trace is not None
+    assert out.trace.stages[0].name == "embed"
+    assert out.trace.total_latency_us == 9
+
+
+def test_recall_sends_the_declared_cell_and_filters(edge) -> None:
+    client, rec = edge
+    rec.responses = [(200, recall_response(), {})]
+    cell = RecallCell(subject="00000000-0000-0000-0000-00000000000a", predicate="lives_in")
+    client.recall(
+        "where does ada live",
+        include_edges=True,
+        include_text=False,
+        want=WantWire.SINGULAR,
+        resolved_cell=cell,
+        claims_cursor=[1, 2],
+        confidence_threshold=0.5,
+        session_filter=[3],
+        age_bound_unix_nanos=10,
+        as_of_record_time_unix_nanos=20,
+        kind_filter=[MemoryKind.SEMANTIC],
+        salience_floor=0.25,
+    )
+    assert rec.requests[0]["body"] == {
+        "query": "where does ada live",
+        "include_edges": True,
+        "include_text": False,
+        "want": 0,
+        "resolved_cell": {"subject": cell.subject, "predicate": "lives_in"},
+        "claims_cursor": [1, 2],
+        "confidence_threshold": 0.5,
+        "session_filter": [3],
+        "age_bound_unix_nanos": 10,
+        "as_of_record_time_unix_nanos": 20,
+        "kind_filter": [1],
+        "salience_floor": 0.25,
+    }
+
+
+def test_recall_decodes_claims_cell_and_hit_edges(edge) -> None:
+    client, rec = edge
+    claim = {
+        "statement_id": "00000000-0000-0000-0000-0000000000c1",
+        "object_label": "London",
+        "state": ClaimStateWire.CURRENT,
+        "tier": 1,
+        "confidence": 0.9,
+        "valid_from_unix_nanos": 1,
+        "valid_to_unix_nanos": 0,
+        "evidence": ["42"],
+    }
+    hit = memory_hit(
+        memory_id="42",
+        edges=[{"target": "43", "kind": EdgeKind.SUPPORTS, "weight": 0.5}],
+        contributing_retrievers=[RetrieverName.SEMANTIC, RetrieverName.LEXICAL],
+        occurred_at_unix_nanos=5,
+    )
+    rec.responses = [
+        (
+            200,
+            recall_response(
+                shape="singular",
+                memories=[hit],
+                shape_disposition=ShapeDispositionWire.HONOURED,
+                cell={"subject": "00000000-0000-0000-0000-00000000000a", "predicate": "lives_in"},
+                claims=[claim],
+                claims_next_cursor=[9],
+                cumulative_count=1,
+                estimated_remaining=0,
+            ),
+            {},
+        )
+    ]
+    out = client.recall("where does ada live")
+
+    assert out.shape_disposition == ShapeDispositionWire.HONOURED
+    assert out.cell == RecallCell("00000000-0000-0000-0000-00000000000a", "lives_in")
+    assert out.claims[0].object_label == "London"
+    assert out.claims[0].object_entity_id is None
+    assert out.claims[0].evidence == ["42"]
+    assert out.claims_next_cursor == [9]
+    assert (out.is_final, out.cumulative_count, out.estimated_remaining) == (True, 1, 0)
+    assert (out.empty_reason, out.emptied_by_state) == (None, None)
+    memory = out.memories[0]
+    assert memory.edges == [RecallEdge(target="43", kind=EdgeKind.SUPPORTS, weight=0.5)]
+    assert memory.contributing_retrievers == [RetrieverName.SEMANTIC, RetrieverName.LEXICAL]
+    assert (memory.occurred_at_unix_nanos, memory.consolidated_at_unix_nanos) == (5, None)
+
+
+def test_an_empty_cell_names_its_reason_and_state(edge) -> None:
+    client, rec = edge
+    rec.responses = [
+        (
+            200,
+            recall_response(
+                shape="empty",
+                empty_reason=EmptyReasonWire.NO_CURRENT_CLAIM,
+                emptied_by_state=ClaimStateWire.RETRACTED,
+            ),
+            {},
+        )
+    ]
+    out = client.recall("q")
+    assert out.empty_reason == EmptyReasonWire.NO_CURRENT_CLAIM
+    assert out.emptied_by_state == ClaimStateWire.RETRACTED
+    assert out.memories == []
+
+
+def test_memory_list_sends_its_filters_as_query_params(edge) -> None:
+    client, rec = edge
+    item = {
+        "memory_id": "42",
+        "text": "t",
+        "kind": 0,
+        "state": 0,
+        "created_at_unix_nanos": 1,
+        "occurred_at_unix_nanos": 0,
+        "last_accessed_at_unix_nanos": 1,
+        "salience": 0.5,
+        "access_count": 0,
+        "statement_count": 0,
+        "entity_count": 0,
+        "relation_count": 0,
+        "space_id": "00000000-0000-0000-0000-000000000001",
+        "session_id": 3,
+        "source_request_id": "ab" * 16,
+    }
+    rec.responses = [
+        (200, {"items": [item], "cumulative_count": 1, "is_final": True}, {}),
+    ]
+    page = client.memory_list(
+        sort=MemoryListSort.SALIENCE,
+        kinds=[MemoryKind.EPISODIC, MemoryKind.SEMANTIC],
+        time_axis=MemoryListTimeAxis.OCCURRED,
+        from_unix_nanos=10,
+        to_unix_nanos=20,
+        salience_min=0.25,
+        salience_max=0.75,
+        text_contains="sky",
+    )
+    assert rec.requests[0]["path"] == (
+        "/v1/memories?sort=1&kinds=0%2C1&time_axis=1&from_unix_nanos=10&to_unix_nanos=20"
+        "&salience_min=0.25&salience_max=0.75&text_contains=sky"
+    )
+    assert (page.cumulative_count, page.is_final, page.next_cursor) == (1, True, None)
+    assert (page.items[0].session_id, page.items[0].source_request_id) == (3, "ab" * 16)
+
+
+def test_memory_list_omits_an_empty_kinds_filter(edge) -> None:
+    client, rec = edge
+    rec.responses = [(200, {"items": [], "cumulative_count": 0, "is_final": True}, {})]
+    client.memory_list(kinds=[])
+    assert rec.requests[0]["path"] == "/v1/memories"
+
+
+def test_put_llm_credential_omits_a_model_it_was_not_given(edge) -> None:
+    client, rec = edge
+    rec.responses = [(200, put_llm_credential_response(), {})]
+    out = client.put_llm_credential("openai", "sk-test")
+
+    assert (rec.requests[0]["method"], rec.requests[0]["path"]) == ("PUT", "/v1/llm-credential")
+    assert rec.requests[0]["body"] == {"provider": "openai", "api_key": "sk-test"}
+    assert (out.model, out.created_at) == ("gpt-4o-mini", 1)
+
+    rec.responses = [(200, put_llm_credential_response(model="gpt-4o"), {})]
+    assert client.put_llm_credential("openai", "sk-test", model="gpt-4o").model == "gpt-4o"
+    assert rec.requests[1]["body"]["model"] == "gpt-4o"
 
 
 @pytest.mark.parametrize(
@@ -855,7 +1045,7 @@ def test_the_declared_tag_sets_match_the_contract() -> None:
 
 def _minimal_body_for(path: str) -> dict:
     if path == "/v1/recall":
-        return {"shape": "passages", "evidence_complete": True, "memories": []}
+        return recall_response()
     if path == "/v1/memories":
         return {"memory_id": "1", "was_already_forgotten": False, "edges_removed": 0}
     if path == "/v1/links":
@@ -1092,7 +1282,7 @@ def test_a_pure_read_is_retried_even_though_it_is_a_post(edge) -> None:
             },
             {},
         ),
-        (200, {"shape": "passages", "evidence_complete": True, "memories": []}, {}),
+        (200, recall_response(), {}),
     ]
     assert client.recall("anything").shape == "passages"
     assert len(rec.requests) == 2
@@ -1153,11 +1343,11 @@ def test_recall_sends_a_scope_only_when_one_is_asked_for(edge) -> None:
     caller's own space); sending ``"space"`` anyway would be the SDK deciding.
     ``"namespace"`` fans the read out across every space in the namespace."""
     client, rec = edge
-    rec.responses = [(200, {"shape": "passages", "evidence_complete": True, "memories": []}, {})]
+    rec.responses = [(200, recall_response(), {})]
     client.recall("anything")
     assert "scope" not in rec.requests[0]["body"]
 
-    rec.responses = [(200, {"shape": "passages", "evidence_complete": True, "memories": []}, {})]
+    rec.responses = [(200, recall_response(), {})]
     client.recall("anything", scope="namespace")
     assert rec.requests[1]["body"]["scope"] == "namespace"
 
@@ -1166,7 +1356,7 @@ def test_recall_omits_include_trace_unless_asked(edge) -> None:
     """The trace is several KB per call, so it is opt-in and the field is not
     even sent otherwise — the body a hot path puts on the wire is unchanged."""
     client, rec = edge
-    rec.responses = [(200, {"shape": "passages", "evidence_complete": True, "memories": []}, {})]
+    rec.responses = [(200, recall_response(), {})]
     client.recall("anything")
     assert "include_trace" not in rec.requests[0]["body"]
 
@@ -1176,16 +1366,18 @@ def test_recall_sends_include_trace_and_reads_the_trace_back(edge) -> None:
     rec.responses = [
         (
             200,
-            {
-                "shape": "passages",
-                "evidence_complete": True,
-                "memories": [],
-                "trace": {
+            recall_response(
+                trace={
                     "retrievers": [],
                     "filter_chain": {
-                        "before": 1, "after_type": 1, "after_temporal": 1,
-                        "after_confidence": 1, "after_tombstone": 1,
-                        "after_supersession": 1, "after_as_of": 1, "after_limit": 1,
+                        "before": 1,
+                        "after_type": 1,
+                        "after_temporal": 1,
+                        "after_confidence": 1,
+                        "after_tombstone": 1,
+                        "after_supersession": 1,
+                        "after_as_of": 1,
+                        "after_limit": 1,
                     },
                     "rerank": None,
                     "total_latency_ms": 1.5,
@@ -1194,17 +1386,26 @@ def test_recall_sends_include_trace_and_reads_the_trace_back(edge) -> None:
                     },
                     "assembly": {
                         "graph_only_demoted": [],
-                        "statement_sourced": [{
-                            "memory_id": 2**128 - 1, "statement_id": [42] * 16,
-                            "fused_rank": 0, "fused_score": 0.5,
-                        }],
-                        "projector_dropped": [], "order_into_resolution": [],
+                        "statement_sourced": [
+                            {
+                                "memory_id": 2**128 - 1,
+                                "statement_id": [42] * 16,
+                                "fused_rank": 0,
+                                "fused_score": 0.5,
+                            }
+                        ],
+                        "projector_dropped": [],
+                        "order_into_resolution": [],
                     },
                     "resolution": {"outcome": 0, "gaps": []},
-                    "embed": {"cue_latency_ms": 1.25, "query_latency_ms": 0, "query_reused_cue": True},
+                    "embed": {
+                        "cue_latency_ms": 1.25,
+                        "query_latency_ms": 0,
+                        "query_reused_cue": True,
+                    },
                     "future_stage": {},
                 },
-            },
+            ),
             {},
         )
     ]
@@ -1221,7 +1422,7 @@ def test_recall_trace_is_none_when_the_server_omits_it(edge) -> None:
     """A server that does not support the flag simply returns no trace; that
     is not an error and must not raise on the way out."""
     client, rec = edge
-    rec.responses = [(200, {"shape": "passages", "evidence_complete": True, "memories": []}, {})]
+    rec.responses = [(200, recall_response(), {})]
     assert client.recall("x", include_trace=True).trace is None
 
 
@@ -1307,18 +1508,7 @@ def test_a_rate_limited_encode_is_retried_because_it_is_idempotent(edge) -> None
             {"type": "https://brain.test/problems/rate_limited", "detail": "slow down"},
             {"retry-after": "0"},
         ),
-        (
-            200,
-            {
-                "memory_id": "42",
-                "was_deduplicated": False,
-                "salience": 0.5,
-                "kind": 0,
-                "created_at_unix_nanos": 1,
-                "auto_edges_added": 0,
-            },
-            {},
-        ),
+        (200, encode_response(memory_id="42"), {}),
     ]
     client.encode("x")
     assert len(rec.requests) == 2

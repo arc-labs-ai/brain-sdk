@@ -1,7 +1,6 @@
 use super::BrainHttpClient;
 use crate::http::{
     CreateEntityInput, ListEntitiesQuery, MemoryHit, PutLlmCredentialInput, RecallInput,
-    TestLlmCredentialInput,
 };
 use std::sync::{Arc, Mutex};
 
@@ -141,23 +140,17 @@ async fn provider_credential_calls_never_send_the_space() {
     let _ = scoped
         .put_llm_credential(&PutLlmCredentialInput {
             provider: "openai".into(),
-            model: "test".into(),
+            model: Some("test".into()),
             api_key: "sk-test".into(),
         })
         .await;
     let _ = scoped.get_llm_credential().await;
     let _ = scoped.delete_llm_credential().await;
-    let _ = scoped
-        .test_llm_credential(&TestLlmCredentialInput {
-            provider: "openai".into(),
-            api_key: "sk-test".into(),
-        })
-        .await;
     let _ = scoped.verify_llm_credential().await;
     let _ = scoped.list_entities(&ListEntitiesQuery::default()).await;
     let requests = requests.lock().unwrap();
-    assert_eq!(requests.len(), 6);
-    for request in &requests[..5] {
+    assert_eq!(requests.len(), 5);
+    for request in &requests[..4] {
         assert!(
             request.url().path().starts_with("/v1/llm-credential"),
             "{}",
@@ -174,7 +167,7 @@ async fn provider_credential_calls_never_send_the_space() {
         );
     }
     assert_eq!(
-        header(&requests[5], "x-brain-space").as_deref(),
+        header(&requests[4], "x-brain-space").as_deref(),
         Some("work-notes")
     );
 }
@@ -214,7 +207,12 @@ fn a_recall_hit_decodes_its_fused_and_rerank_scores() {
     let hit: MemoryHit = serde_json::from_str(
         r#"{"memory_id":"1","text":"t","similarity_score":0.0,"fused_score":0.031,
             "rerank_score":0.88,"confidence":0.9,"salience":0.5,"kind":0,
-            "created_at_unix_nanos":7}"#,
+            "created_at_unix_nanos":7,
+            "space_id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b","session_id":0,
+            "last_accessed_at_unix_nanos":7,"edges":null,"contributing_retrievers":[0],
+            "salience_initial":0.5,"access_count":0,"lsn":1,"flags":0,
+            "consolidated_at_unix_nanos":null,"occurred_at_unix_nanos":null,
+            "edges_out_count":0,"edges_in_count":0}"#,
     )
     .unwrap();
     assert_eq!(hit.similarity_score, 0.0);
@@ -224,7 +222,12 @@ fn a_recall_hit_decodes_its_fused_and_rerank_scores() {
     let hit: MemoryHit = serde_json::from_str(
         r#"{"memory_id":"1","text":"t","similarity_score":0.7,"fused_score":0.5,
             "rerank_score":null,"confidence":0.9,"salience":0.5,"kind":0,
-            "created_at_unix_nanos":7}"#,
+            "created_at_unix_nanos":7,
+            "space_id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b","session_id":0,
+            "last_accessed_at_unix_nanos":7,"edges":null,"contributing_retrievers":[0],
+            "salience_initial":0.5,"access_count":0,"lsn":1,"flags":0,
+            "consolidated_at_unix_nanos":null,"occurred_at_unix_nanos":null,
+            "edges_out_count":0,"edges_in_count":0}"#,
     )
     .unwrap();
     assert_eq!(hit.rerank_score, None);
@@ -234,7 +237,12 @@ fn a_recall_hit_decodes_its_fused_and_rerank_scores() {
 fn a_recall_hit_without_fused_score_is_refused() {
     let missing = serde_json::from_str::<MemoryHit>(
         r#"{"memory_id":"1","text":"t","similarity_score":0.7,"rerank_score":null,
-            "confidence":0.9,"salience":0.5,"kind":0,"created_at_unix_nanos":7}"#,
+            "confidence":0.9,"salience":0.5,"kind":0,"created_at_unix_nanos":7,
+            "space_id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b","session_id":0,
+            "last_accessed_at_unix_nanos":7,"edges":null,"contributing_retrievers":[0],
+            "salience_initial":0.5,"access_count":0,"lsn":1,"flags":0,
+            "consolidated_at_unix_nanos":null,"occurred_at_unix_nanos":null,
+            "edges_out_count":0,"edges_in_count":0}"#,
     );
     assert!(missing.is_err());
 }

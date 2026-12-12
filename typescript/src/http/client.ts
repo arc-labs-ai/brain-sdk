@@ -72,6 +72,7 @@ import type {
   PlanInput,
   PlanResult,
   PutLlmCredentialInput,
+  PutLlmCredentialResult,
   QueryExplainResult,
   QueryInput,
   QueryTraceResult,
@@ -97,13 +98,13 @@ import type {
   SessionProvision,
   SpaceErased,
   SpaceProvision,
+  SpaceState,
   StatementDetail,
   StatementHistoryQuery,
   StatementHistoryResult,
   SubscribeQuery,
   SupersedeRelationResult,
   SupersedeStatementResult,
-  TestLlmCredentialInput,
   TombstoneEntityQuery,
   TombstoneRelationQuery,
   TombstoneResult,
@@ -126,7 +127,7 @@ import type {
  *
  * Everything else is retried: every read whatever its method (`recall`,
  * `plan`, `reason`, `traverseRelations`, `validateSchema`, `queryExplain`,
- * `queryTrace`, `testLlmCredential`, `verifyLlmCredential`, every `GET`),
+ * `queryTrace`, `verifyLlmCredential`, every `GET`),
  * every delete and tombstone (`forget`, `unlink`, `deleteSpace`,
  * `deleteSession`, `deleteLlmCredential`, `tombstoneEntity`,
  * `tombstoneStatement`, `tombstoneRelation`, `retractStatement`),
@@ -193,6 +194,12 @@ export interface BrainHttpClientOptions {
    */
   space?: string;
   /**
+   * The `User-Agent` every request carries, naming the calling product (for
+   * example `my-agent/1.2.0`). Visible ASCII and spaces only. Runtimes that
+   * own the header (browsers) ignore it.
+   */
+  userAgent?: string;
+  /**
    * The end user every request acts for, sent as `X-Brain-Subject`, so
    * extraction attributes memories to one stable person. Printable ASCII,
    * non-empty, with no surrounding whitespace.
@@ -202,6 +209,12 @@ export interface BrainHttpClientOptions {
 
 type Method = "GET" | "POST" | "PUT" | "DELETE";
 
+/** Options for opening a streaming response. */
+export interface StreamOptions {
+  /** Aborts the open and, once open, the stream's reads. */
+  signal?: AbortSignal;
+}
+
 /**
  * A query object — one of the `*Query` interfaces in `types.ts`: camelCase
  * keys, scalar values. Typed as `object` rather than `Record<string, …>`
@@ -210,16 +223,25 @@ type Method = "GET" | "POST" | "PUT" | "DELETE";
  */
 type Query = object;
 
-/** A {@link BrainHttpError} that may carry a parsed `Retry-After` hint (ms). */
 import { overloadDelayMs } from "../retry-delay.js";
 
-type ErrorWithRetryAfter = BrainHttpError & { retryAfterMs?: number };
-
-/** Parse a `Retry-After` header expressed as integer seconds, into ms. */
-function parseRetryAfter(header: string | null): number | undefined {
+/**
+ * Parse a `Retry-After` header into milliseconds: delta-seconds, or an
+ * HTTP-date measured from now (RFC 9110 §10.2.3). A date in the past is `0`;
+ * anything else unreadable is `undefined`.
+ */
+export function parseRetryAfter(header: string | null, nowMs = Date.now()): number | undefined {
   if (header === null) return undefined;
-  const secs = Number.parseInt(header.trim(), 10);
-  return Number.isFinite(secs) && String(secs) === header.trim() ? secs * 1000 : undefined;
+  const value = header.trim();
+  if (/^\d+$/.test(value)) {
+    const secs = Number.parseInt(value, 10);
+    return Number.isSafeInteger(secs) ? secs * 1000 : undefined;
+  }
+  // An HTTP-date always names a weekday and a GMT zone; requiring both keeps
+  // `Date.parse` from accepting a bare number or a local-time string.
+  if (!/^[A-Za-z]{3},.*GMT$/.test(value)) return undefined;
+  const at = Date.parse(value);
+  return Number.isNaN(at) ? undefined : Math.max(0, at - nowMs);
 }
 
 /**
@@ -362,6 +384,9 @@ export class BrainHttpClient {
       // The message names no part of the key, because it is a credential.
       throw new BrainHttpError(0, "config", "apiKey must not contain control characters");
     }
+    if (opts.userAgent !== undefined && !/^[ -~]{1,256}$/.test(opts.userAgent)) {
+      throw new BrainHttpError(0, "config", "userAgent must be 1–256 printable ASCII characters");
+    }
     if (opts.idempotencyKey !== undefined && !/^[!-~]{1,255}$/.test(opts.idempotencyKey)) {
       throw new BrainHttpError(
         0,
@@ -380,6 +405,7 @@ export class BrainHttpClient {
     }
     this.fetchImpl = f;
     const namespaceScope: Record<string, string> = {};
+    if (opts.userAgent !== undefined) namespaceScope["user-agent"] = opts.userAgent;
     if (opts.subject !== undefined) namespaceScope["x-brain-subject"] = subjectHeader(opts.subject);
     const spaceScope = { ...namespaceScope };
     if (opts.space !== undefined) spaceScope["x-brain-space"] = spaceHeader(opts.space);
@@ -583,7 +609,7 @@ export class BrainHttpClient {
   }
 
   /** Whether to retry after `attempt` (1-based) produced `err`. */
-  private shouldRetry(attempt: number, err: ErrorWithRetryAfter): boolean {
+  private shouldRetry(attempt: number, err: BrainHttpError): boolean {
     return (
       attempt < this.retry.maxAttempts &&
       (isRetryable(err.status, err.retryAfterMs) ||
@@ -621,6 +647,15 @@ export class BrainHttpClient {
     // Retryable: a repeat reaches the same end state and answers
     // `existed: false`, which the result models.
     return this.requestWithRetry("DELETE", "/v1/spaces");
+  }
+
+  /**
+   * Counts and stored bytes for one space, named by UUID or slug. Each figure
+   * is `{ state: "exact", value }`, or `{ state: "unknown", reason }` while
+   * the space's statistics are rebuilding or unavailable.
+   */
+  spaceState(space: string): Promise<SpaceState> {
+    return this.requestWithRetry("GET", `/v1/spaces/${pathId(space)}/state`);
   }
 
   // --- session lifecycle ---------------------------------------------------
@@ -896,7 +931,7 @@ export class BrainHttpClient {
    * The SDK refuses before sending unless the base URL uses HTTPS or HTTP
    * with a loopback host. Redirects are refused to keep the key on that connection.
    */
-  async putLlmCredential(input: PutLlmCredentialInput): Promise<LlmCredential> {
+  async putLlmCredential(input: PutLlmCredentialInput): Promise<PutLlmCredentialResult> {
     if (!this.canSendProviderKeys) throw new InsecureTransport();
     return this.namespaceRequestOverloadOnly("PUT", "/v1/llm-credential", input, "error");
   }
@@ -913,18 +948,6 @@ export class BrainHttpClient {
    */
   deleteLlmCredential(): Promise<LlmCredentialDeleted> {
     return this.namespaceRequest("DELETE", "/v1/llm-credential");
-  }
-
-  /**
-   * Check a key WITHOUT storing it. Nothing is written and nothing existing
-   * is touched, so this is safe against a namespace that already has a
-   * working credential.
-   * The SDK refuses before sending unless the base URL uses HTTPS or HTTP
-   * with a loopback host. Redirects are refused to keep the key on that connection.
-   */
-  async testLlmCredential(input: TestLlmCredentialInput): Promise<LlmCredentialCheck> {
-    if (!this.canSendProviderKeys) throw new InsecureTransport();
-    return this.namespaceRequest("POST", "/v1/llm-credential/test", input, "error");
   }
 
   /**
@@ -961,8 +984,8 @@ export class BrainHttpClient {
    * position and re-deliver everything already seen. Where to resume is the
    * caller's decision, because only the caller knows where it got to.
    */
-  async subscribe(query?: SubscribeQuery): Promise<Subscription> {
-    return this.openStream("GET", "/v1/subscribe", {
+  async subscribe(query?: SubscribeQuery, options?: StreamOptions): Promise<Subscription> {
+    return this.openStream("GET", "/v1/subscribe", options?.signal, {
       // Comma-separated on the wire, so a feed subscription is one readable
       // URL that survives being pasted into a shell.
       sessions: query?.sessions?.join(","),
@@ -982,11 +1005,16 @@ export class BrainHttpClient {
    * subscription is long-lived by definition, and its liveness signal is the
    * edge's keep-alive comment rather than a deadline.
    */
-  private async openStream(method: Method, path: string, query?: Query): Promise<Subscription> {
+  private async openStream(
+    method: Method,
+    path: string,
+    signal: AbortSignal | undefined,
+    query?: Query,
+  ): Promise<Subscription> {
     const url = this.base + path + encodeQuery(query);
     let res: Response;
     try {
-      res = await this.fetchImpl(url, {
+      const init: RequestInit = {
         method,
         headers: {
           ...this.scopeHeaders.space,
@@ -994,7 +1022,9 @@ export class BrainHttpClient {
           authorization: `Bearer ${this.apiKey}`,
           accept: "text/event-stream",
         },
-      });
+      };
+      if (signal !== undefined) init.signal = signal;
+      res = await this.fetchImpl(url, init);
     } catch (e) {
       // biome-ignore lint/style/useErrorCause: cause is passed in the options bag below
       throw new BrainHttpError(0, "transport", `subscribe to ${url} failed: ${describeThrown(e)}`, {
@@ -1006,6 +1036,7 @@ export class BrainHttpClient {
       throw new BrainHttpError(res.status, code, message, {
         ...metadata,
         serverRequestId: parseRequestId(res.headers.get("brain-server-request-id")),
+        retryAfterMs: parseRetryAfter(res.headers.get("retry-after")),
       });
     }
     if (!res.body) {
@@ -1077,7 +1108,7 @@ export class BrainHttpClient {
       try {
         return await this.requestAttempt<T>(method, path, body, query, headers, redirect, level);
       } catch (e) {
-        const err = e as ErrorWithRetryAfter;
+        const err = e as BrainHttpError;
         if (!(err instanceof BrainHttpError)) throw e;
         const refusedBeforeExecution =
           err.status === 429 || (err.status === 503 && err.engineCode === "overloaded");
@@ -1191,15 +1222,11 @@ export class BrainHttpClient {
       const serverRequestId = parseRequestId(res.headers.get("brain-server-request-id"));
       if (!res.ok) {
         const { code, message, ...metadata } = parseErrorBody(res.status, text);
-        const err: ErrorWithRetryAfter = new BrainHttpError(res.status, code, message, {
+        throw new BrainHttpError(res.status, code, message, {
           ...metadata,
           serverRequestId,
+          retryAfterMs: parseRetryAfter(res.headers.get("retry-after")),
         });
-        // Attach a server Retry-After hint for the retry scheduler. Not part of
-        // the public {status, code, message} shape.
-        const retryAfterMs = parseRetryAfter(res.headers.get("retry-after"));
-        if (retryAfterMs !== undefined) err.retryAfterMs = retryAfterMs;
-        throw err;
       }
       const raw = text ? parseJsonWithBigInts(text) : undefined;
       const decoded = toCamelKeys(raw);
@@ -1264,7 +1291,6 @@ function httpWrite(method: Method, path: string, body: unknown): boolean {
       "/v1/query/explain",
       "/v1/query/trace",
       "/v1/llm-credential/verify",
-      "/v1/llm-credential/test",
     ].includes(path) && !path.endsWith("/traverse")
   );
 }
@@ -1297,6 +1323,7 @@ function parseErrorBody(
   receipt?: Receipt | undefined;
   expected?: unknown;
   actual?: unknown;
+  traceId?: string | undefined;
 } {
   let code = "http_error";
   let message = text || `HTTP ${status}`;
@@ -1334,6 +1361,7 @@ function parseErrorBody(
     receipt,
     expected: parsed?.expected,
     actual: parsed?.actual,
+    traceId: typeof parsed?.trace_id === "string" ? parsed.trace_id : undefined,
   };
 }
 

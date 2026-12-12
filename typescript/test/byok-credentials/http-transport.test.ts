@@ -18,12 +18,6 @@ describe.each([
     call: (client: BrainHttpClient) =>
       client.putLlmCredential({ provider: "openai", model: "model", apiKey }),
   },
-  {
-    name: "testLlmCredential",
-    method: "POST",
-    path: "/v1/llm-credential/test",
-    call: (client: BrainHttpClient) => client.testLlmCredential({ provider: "openai", apiKey }),
-  },
 ])("HTTP $name", ({ call, method, path }) => {
   it.each(["http://brain.example", "http://localhost@brain.example"])(
     "refuses %s before calling fetch",

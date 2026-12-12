@@ -241,13 +241,13 @@ answer = brain.recall(query="what whistled?", max_results=3)
 who = brain.whoami()  # namespace + space_id + permissions
 ```
 
-It covers the typed-graph verbs, an SSE `subscribe()` feed, its own `HttpRetryPolicy`, and the LLM credential surface — `put_llm_credential()` / `get_llm_credential()` / `delete_llm_credential()` / `verify_llm_credential()`, plus `test_llm_credential(provider, api_key)`, which checks a key **without storing it** and so is safe to run against a tenant that already has a working one. For either HTTP call that takes a provider key, the SDK raises `brain_db_sdk.http.InsecureTransport` before sending unless the base URL uses HTTPS or has a loopback host.
+It covers the typed-graph verbs, an SSE `subscribe()` feed, its own `HttpRetryPolicy`, and the LLM credential surface — `put_llm_credential()` / `get_llm_credential()` / `delete_llm_credential()` / `verify_llm_credential()`, and `space_state(space)` for a space's current counts and stored bytes. For `put_llm_credential()`, which takes a provider key, the SDK raises `brain_db_sdk.http.InsecureTransport` before sending unless the base URL uses HTTPS or has a loopback host.
 
 Three things the HTTP tier does not reach, and the choice of tier is where you meet them:
 
 - **No claim-currency verbs.** `resolve_statement_conflict`, `void_statement` and `retier_statement` are wire-only. `retract_statement` is available over HTTP (and, like the wire verb, refused on a created space); closing a contest is not.
 - **No embedding credential.** There is no `put_embed_credential` here, so a tenant whose embedding key is unset cannot set it over HTTP.
-- **A narrower LLM credential.** `put_llm_credential(provider, model, api_key)` takes no `base_url` and no `kind`: the edge picks the endpoint. A tenant pointing at their own Azure deployment or VPC proxy needs the wire tier.
+- **A narrower LLM credential.** `put_llm_credential(provider, api_key, model=None)` takes no `base_url` and no `kind`: the edge picks the endpoint. A tenant pointing at their own Azure deployment or VPC proxy needs the wire tier.
 
 #### Spaces and subjects
 

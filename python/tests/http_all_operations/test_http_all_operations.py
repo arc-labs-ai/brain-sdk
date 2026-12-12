@@ -291,20 +291,6 @@ def test_statement_read_verbs(client: BrainHttpClient) -> None:
         assert fetched.statement_id == statement.statement_id
 
 
-def test_statements_carry_the_display_names_the_server_resolved(
-    client: BrainHttpClient,
-) -> None:
-    """The gateway resolves `subject_name` / `object_name` so a caller does
-    not have to. No SDK exposed them, so every consumer re-queried each id
-    just to print a name — the second call the field exists to remove."""
-    page = client.list_statements(limit=5)
-    if not page.statements:
-        pytest.skip("no statements in this namespace")
-    assert any(s.subject_name for s in page.statements), (
-        "the server sends subject_name for a resolvable subject; the SDK must surface it"
-    )
-
-
 def test_resolve_entity_finds_an_existing_name(client: BrainHttpClient) -> None:
     page = client.list_entities(type_id=PERSON_TYPE_ID, limit=1)
     if not page.entities:

@@ -15,6 +15,14 @@ const stages = [
   "respond",
 ];
 
+/**
+ * The name the edge gives a receipt stage in JSON (`stages_us` keys), for the
+ * stage index a decoded {@link Receipt} keys `stagesUs` by.
+ */
+export function receiptStageName(index: number): string | undefined {
+  return stages[index];
+}
+
 export interface HttpMetadata {
   serverRequestId?: bigint;
   receipt?: Receipt;

@@ -1,6 +1,20 @@
 import type { HttpMetadata } from "./metadata.js";
 import type { Receipt } from "../wire/envelope.js";
-import type { RecallTrace as WireRecallTrace } from "../wire/types.js";
+import type {
+  ClaimStateWire,
+  EdgeKindWire,
+  EmptyReasonWire,
+  EncodeTrace as WireEncodeTrace,
+  MemoryKindWire,
+  MemoryListSort,
+  MemoryListTimeAxis,
+  RetrieverNameWire,
+  ShapeDispositionWire,
+  StageKind,
+  WaitMode,
+  WantWire,
+  RecallTrace as WireRecallTrace,
+} from "../wire/types.js";
 /**
  * The Brain HTTP contract — request/response shapes for {@link BrainHttpClient}.
  *
@@ -60,7 +74,16 @@ export interface EncodeInput {
   text: string;
   session?: bigint;
   occurredAtUnixNanos?: bigint;
+  /** `WaitMode.Ack` (default) returns after the durable ack;
+   * `WaitMode.Derived` waits for async derivation and returns its `trace`.
+   * Sent as the integer discriminant. */
+  wait?: WaitMode;
+  /** Store the text even when the same text is already stored in the space.
+   * Default false: a repeat returns the stored memory with `wasDeduplicated`. */
+  allowDuplicates?: boolean;
 }
+/** The encode trace returned when `wait` is `WaitMode.Derived`. */
+export type EncodeTrace = TraceJson<WireEncodeTrace>;
 export interface EncodeResult extends HttpMetadata {
   memoryId: string;
   wasDeduplicated: boolean;
@@ -68,6 +91,19 @@ export interface EncodeResult extends HttpMetadata {
   kind: number;
   createdAtUnixNanos: bigint;
   autoEdgesAdded: number;
+  /** The log position the write committed at. */
+  lsn: bigint;
+  spaceId: string;
+  sessionId: bigint;
+  edgesOutCount: number;
+  /** Fingerprint of the embedding model that embedded the text. */
+  embeddingModelFp: string;
+  /** Derivation stages still to run for this memory. */
+  pendingStages: StageKind[];
+  /** Whether the space had an active schema for extraction at write time. */
+  hasActiveSchema: boolean;
+  /** Present when `wait` was `WaitMode.Derived`. */
+  trace?: EncodeTrace;
 }
 
 // --- recall ---------------------------------------------------------------
@@ -96,6 +132,54 @@ export interface RecallInput {
    * capped per memory, so unlike `includeTrace` it does not grow with the
    * size of the space. */
   includeGraph?: boolean;
+  /** Attach each hit's memory-to-memory links as `MemoryHit.edges`. */
+  includeEdges?: boolean;
+  /** Return each hit's text (default true); `false` returns ids and scores only. */
+  includeText?: boolean;
+  /** The answer shape the caller wants, as the integer discriminant. */
+  want?: WantWire;
+  /** The `(subject, predicate)` cell the question is about. Declaring one is
+   * what makes a claim shape (`singular`, `set`, `scalar`, `empty`) reachable. */
+  resolvedCell?: RecallCell;
+  /** Opaque cursor bytes from a previous answer's `claimsNextCursor`. */
+  claimsCursor?: number[];
+  /** Floor a claim's confidence must clear, `[0, 1]`. */
+  confidenceThreshold?: number;
+  /** Only memories written in these sessions. */
+  sessionFilter?: bigint[];
+  /** Only memories newer than this unix-nanosecond instant. */
+  ageBoundUnixNanos?: bigint;
+  /** Read the space as it was recorded at this unix-nanosecond instant. */
+  asOfRecordTimeUnixNanos?: bigint;
+  /** Only memories of these kinds. */
+  kindFilter?: MemoryKindWire[];
+  /** Floor a memory's salience must clear. */
+  salienceFloor?: number;
+}
+/** A `(subject, predicate)` cell a recall reads claims from. */
+export interface RecallCell {
+  subject: string;
+  predicate: string;
+}
+/** A claim in force (or displaced) for the cell a recall declared. */
+export interface RecallClaim {
+  statementId: string;
+  objectLabel: string;
+  objectEntityId: string | null;
+  state: ClaimStateWire;
+  tier: number;
+  confidence: number;
+  validFromUnixNanos: bigint;
+  validToUnixNanos: bigint;
+  /** Memory ids the claim rests on (128-bit decimal strings). */
+  evidence: string[];
+}
+/** A memory-to-memory link on a recalled hit. */
+export interface RecallEdge {
+  /** The linked memory's id (128-bit decimal string). */
+  target: string;
+  kind: EdgeKindWire;
+  weight: number;
 }
 export interface RecallGraph {
   entities: unknown[];
@@ -127,6 +211,21 @@ export interface MemoryHit {
   createdAtUnixNanos: bigint;
   /** What this memory is connected to, when `includeGraph` was set. */
   graph?: RecallGraph;
+  spaceId: string;
+  sessionId: bigint;
+  lastAccessedAtUnixNanos: bigint;
+  /** Memory-to-memory links, when `includeEdges` was set; otherwise `null`. */
+  edges: RecallEdge[] | null;
+  /** The retriever lanes that found this hit. */
+  contributingRetrievers: RetrieverNameWire[];
+  salienceInitial: number;
+  accessCount: number;
+  lsn: bigint;
+  flags: number;
+  consolidatedAtUnixNanos: bigint | null;
+  occurredAtUnixNanos: bigint | null;
+  edgesOutCount: number;
+  edgesInCount: number;
 }
 // The HTTP decoder keeps safe integer literals as numbers and preserves
 // wider integers as bigints. JSON byte arrays decode as ordinary arrays.
@@ -145,14 +244,11 @@ export interface RecallResult extends HttpMetadata {
   /**
    * The shape of the answer.
    *
-   * **On `/v1/recall` it is always `"passages"`**, and that is a property of
-   * the request rather than of the data. A claim shape is reachable only when
-   * the caller declares the `(subject, predicate)` cell the question is about,
-   * and {@link RecallInput} has no way to declare one, so the engine reports
-   * the only honest shape for a question it could not place. `"empty"` in
-   * particular can never appear here: it means a cell was read and held no
-   * claim in force, which is a different answer from `"passages"` with no
-   * memories.
+   * A claim shape is reachable only when the caller declares the
+   * `(subject, predicate)` cell the question is about
+   * ({@link RecallInput.resolvedCell}); without one the answer is
+   * `"passages"`. `"empty"` means a declared cell held no claim in force,
+   * which is a different answer from `"passages"` with no memories.
    */
   shape: AnswerShape;
   /**
@@ -166,6 +262,21 @@ export interface RecallResult extends HttpMetadata {
    */
   evidenceComplete: boolean;
   memories: MemoryHit[];
+  /** Whether the declared shape was honoured, displaced, or never declared. */
+  shapeDisposition: ShapeDispositionWire;
+  /** Why a declared cell answered `"empty"`. */
+  emptyReason?: EmptyReasonWire;
+  /** The state that removed the last claim in force, on an empty cell. */
+  emptiedByState?: ClaimStateWire;
+  /** The cell the answer was read from. */
+  cell?: RecallCell;
+  /** The claims read from the declared cell. */
+  claims: RecallClaim[];
+  /** Cursor bytes for the next page of claims; empty on the last page. */
+  claimsNextCursor: number[];
+  isFinal: boolean;
+  cumulativeCount: number;
+  estimatedRemaining?: number;
   /** The read-pipeline trace, present when `includeTrace` was requested. */
   trace?: RecallTrace;
 }
@@ -335,6 +446,20 @@ export interface MemoryListQuery {
   dir?: string;
   /** Include tombstoned memories (default false). */
   includeTombstoned?: boolean;
+  /** Order by, as the integer discriminant (default `MemoryListSort.Created`). */
+  sort?: MemoryListSort;
+  /** Comma-separated memory kinds: `episodic`, `semantic`, `consolidated`. */
+  kinds?: string;
+  /** Which clock `fromUnixNanos`/`toUnixNanos` bound (default created). */
+  timeAxis?: MemoryListTimeAxis;
+  /** Inclusive lower bound on the time axis; `0` is unbounded. */
+  fromUnixNanos?: bigint;
+  /** Upper bound on the time axis; `0` is unbounded. */
+  toUnixNanos?: bigint;
+  salienceMin?: number;
+  salienceMax?: number;
+  /** Only memories whose text contains this substring. */
+  textContains?: string;
 }
 export interface MemoryListItem {
   memoryId: string;
@@ -349,9 +474,14 @@ export interface MemoryListItem {
   statementCount: number;
   entityCount: number;
   relationCount: number;
+  spaceId: string;
+  sessionId: bigint;
+  sourceRequestId: string;
 }
 export interface MemoryListPage extends HttpMetadata {
   items: MemoryListItem[];
+  cumulativeCount: number;
+  isFinal: boolean;
   /** Absent on the last page. */
   nextCursor?: string;
 }
@@ -578,12 +708,6 @@ export interface TraversalStep {
   to: string;
   relationType: string;
   depth: number;
-  /** Display name of `from`; absent when it could not be resolved.
-   *
-   * The server resolves these so a caller does not have to; without them every consumer re-queries each id just to print a name. */
-  fromName?: string;
-  /** Display name of `to`; absent when it could not be resolved. */
-  toName?: string;
 }
 export interface TraversalPath {
   steps: TraversalStep[];
@@ -958,6 +1082,30 @@ export interface ListSpacesResult extends HttpMetadata {
    */
   crossShardComplete: boolean;
 }
+/** A figure the engine reports exactly, or says it cannot report now. */
+export type Known<T> =
+  | { state: "exact"; value: T }
+  | { state: "unknown"; reason: "rebuilding" | "unavailable" };
+export interface SpaceCounts {
+  memories: number;
+  entities: number;
+  relations: number;
+  sessions: number;
+}
+/** Bytes stored per store class. */
+export interface StoreClassBytes {
+  records: number;
+  vectors: number;
+  lexical: number;
+  graph: number;
+}
+/** `GET /v1/spaces/{space}/state`. */
+export interface SpaceState extends HttpMetadata {
+  counts: Known<SpaceCounts>;
+  storedBytes: Known<StoreClassBytes>;
+  /** Advances whenever the space's statistics are recomputed. */
+  statsEpoch: number;
+}
 export interface SpaceErased extends HttpMetadata {
   space: string;
   /** `false` when there was no registry row — already erased, or never written to. */
@@ -1321,16 +1469,21 @@ export interface QueryTraceResult extends HttpMetadata {
 export interface PutLlmCredentialInput {
   /** `openai` | `anthropic`. */
   provider: string;
-  model: string;
+  /** Model override; omitted selects the deployment's model for the provider. */
+  model?: string;
   /** Sealed by the edge on arrival; never returned. */
   apiKey: string;
 }
-/** Probe a provider key without storing it; the probe is of the key itself and takes no model. */
-export interface TestLlmCredentialInput {
-  /** `openai` | `anthropic`. */
+/** The credential `PUT /v1/llm-credential` registered. */
+export interface PutLlmCredentialResult extends HttpMetadata {
   provider: string;
-  /** Sealed by the edge on arrival; never returned. */
-  apiKey: string;
+  model: string;
+  /** The endpoint this key is sent to, as registered. */
+  baseUrl: string;
+  /** Last-four display suffix of the provider key; treat it as sensitive. */
+  fingerprint: string;
+  /** Registration time, unix seconds. */
+  createdAt: number;
 }
 export interface LlmCredential extends HttpMetadata {
   provider: string;
