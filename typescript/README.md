@@ -8,7 +8,7 @@ Brain stores what your application learns and hands it back when something is re
 npm install @brain-db/sdk
 ```
 
-**ESM only.** `package.json` sets `"type": "module"`, and its `exports` map declares an `import` condition and no `require` one for both `.` and `./http` — so `require()` of either entry fails with `ERR_PACKAGE_PATH_NOT_EXPORTED`. Use `import`, or `await import()` from CommonJS. `engines` asks for **Node >= 24**. A `Subscription` is disposable, and Node 24 is the first release where `Symbol.asyncDispose` is V8's own spec symbol rather than a symbol Node defines for itself during bootstrap, and the first where `await using` parses natively.
+**ESM only.** `package.json` sets `"type": "module"`, and its `exports` map declares an `import` condition and no `require` one for both `.` and `./http` — so `require()` of either entry fails with `ERR_PACKAGE_PATH_NOT_EXPORTED`. Use `import`, or `await import()` from CommonJS. `engines` asks for **Node >= 20**, and CI runs the suite on 20, 22 and 24. A `Subscription` is disposable; `await using` it parses natively from Node 24, and on 20 and 22 it needs TypeScript or esbuild to downlevel it, or the explicit disposal call shown under the change feed.
 
 ## Quickstart
 
@@ -314,7 +314,7 @@ for await (const event of feed) {
 
 Leaving the scope sends UNSUBSCRIBE and then drops the route. `using feed = …` without the `await` is the synchronous half: it drops the route, but nothing tells the server to stop pushing, so prefer `await using` wherever the caller can await.
 
-`await using` is syntax, not a library feature, and **Node 24 is the first release that parses it** — on anything older it is a `SyntaxError` raised when the module loads, before a line of it runs. At this package's floor no transpiler is involved: TypeScript and esbuild will happily downlevel it, but hand-written JavaScript on a supported Node needs neither.
+`await using` is syntax, not a library feature, and **Node 24 is the first release that parses it** — on 20 and 22, hand-written JavaScript that uses it is a `SyntaxError` raised when the module loads, before a line of it runs. TypeScript and esbuild downlevel it for those releases.
 
 Where the syntax is unavailable anyway — an older compile target, or a toolchain that will not emit it — the disposal method is a plain call:
 
