@@ -35,10 +35,54 @@ let client: BrainHttpClient;
 let seen: Seen[];
 /** Queued replies, consumed in order: [status, body, extraHeaders]. */
 let replies: Array<[number, unknown, Record<string, string>?]>;
+/**
+ * Memory id already stored for a given text, when this edge applies the dedup
+ * rule. `null` leaves replies entirely to the queue.
+ */
+let deduped: Map<string, string> | null;
+/** Memory ids handed out so far, so each fresh write gets its own. */
+let minted: number;
+
+/**
+ * The dedup rule the edge applies to a memory write, used as these tests'
+ * oracle: a body that asks for dedup and repeats text already stored returns
+ * the first memory's id with `was_deduplicated` set and stores nothing new,
+ * while a body that opts out stores a fresh memory every time. A body carrying
+ * no `deduplicate` field is deduped: that is the edge's default. `null` when
+ * this edge does not apply the rule.
+ */
+function dedupReply(body: unknown): [number, unknown] | null {
+  if (deduped === null) return null;
+  const sent = (body ?? {}) as { text?: string; deduplicate?: boolean };
+  const text = sent.text ?? "";
+  const asked = sent.deduplicate !== false;
+  if (asked) {
+    const hit = deduped.get(text);
+    if (hit !== undefined) return [200, encodeReply(hit, true)];
+  }
+  minted += 1;
+  const id = `mem-${minted}`;
+  if (asked) deduped.set(text, id);
+  return [200, encodeReply(id, false)];
+}
+
+/** An `EncodeResponseDto` body naming one memory. */
+function encodeReply(memoryId: string, wasDeduplicated: boolean) {
+  return {
+    memory_id: memoryId,
+    was_deduplicated: wasDeduplicated,
+    salience: 0.5,
+    kind: "episodic",
+    created_at_unix_nanos: 7,
+    auto_edges_added: 0,
+  };
+}
 
 beforeEach(async () => {
   seen = [];
   replies = [];
+  deduped = null;
+  minted = 0;
   server = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on("data", (c: Buffer) => chunks.push(c));
@@ -52,7 +96,10 @@ beforeEach(async () => {
         idempotencyKey: req.headers["idempotency-key"] as string | undefined,
         body: raw ? JSON.parse(raw) : null,
       });
-      const [status, body, extra] = replies.shift() ?? [200, {}, {}];
+      // The write is applied first and the queue second, so a queued failure
+      // loses the reply to a write that landed.
+      const applied = dedupReply(seen[seen.length - 1]!.body);
+      const [status, body, extra] = replies.shift() ?? applied ?? [200, {}, {}];
       const payload = typeof body === "string" ? body : JSON.stringify(body);
       res.writeHead(status, { "content-type": "application/json", ...(extra ?? {}) });
       res.end(payload);
@@ -81,7 +128,13 @@ const PERMISSIONS = {
   can_forget: true,
   can_admin: false,
 };
-const WHOAMI = { namespace: "ns", space_id: "s", permissions: PERMISSIONS };
+const WHOAMI = {
+  namespace: "ns",
+  space_id: "s",
+  space: "notes",
+
+  permissions: PERMISSIONS,
+};
 
 // --- routing and auth ------------------------------------------------------
 
@@ -94,7 +147,7 @@ describe("routing and auth", () => {
           memory_id: "42",
           was_deduplicated: false,
           salience: 0.5,
-          kind: 0,
+          kind: "episodic",
           created_at_unix_nanos: 7,
           auto_edges_added: 1,
         },
@@ -123,7 +176,7 @@ describe("routing and auth", () => {
           memory_id: "7",
           was_deduplicated: true,
           salience: 0.25,
-          kind: 0,
+          kind: "episodic",
           created_at_unix_nanos: 11,
           auto_edges_added: 0,
         },
@@ -465,7 +518,7 @@ describe("supersession, provenance and merge redirects", () => {
           extracted_at_unix_nanos: 77,
           schema_version: 3,
           tombstoned_at_unix_nanos: 0,
-          tombstone_reason: 0,
+          tombstone_reason: "none",
         },
       ],
     ];
@@ -478,7 +531,7 @@ describe("supersession, provenance and merge redirects", () => {
     expect(out.extractedAtUnixNanos).toBe(77n);
     expect(out.schemaVersion).toBe(3);
     expect(out.tombstonedAtUnixNanos).toBe(0n);
-    expect(out.tombstoneReason).toBe(0);
+    expect(out.tombstoneReason).toBe("none");
   });
 
   it("carries a relation's chain, provenance and property blob", async () => {
@@ -535,12 +588,14 @@ describe("supersession, provenance and merge redirects", () => {
           updated_at_unix_nanos: 2,
           merged_into: null,
           resolved_from: ["e1", "e5"],
+          duplicate_candidates: ["e3"],
         },
       ],
     ];
     const out = await client.getEntity("e1");
     expect(out.entityId, "the survivor, not the id requested").toBe("e9");
     expect(out.resolvedFrom).toEqual(["e1", "e5"]);
+    expect(out.duplicateCandidates).toEqual(["e3"]);
     // `updateEntity` replaces this blob, so a caller must be able to read it.
     expect(out.attributes).toBe("0badc0de");
   });
@@ -564,8 +619,38 @@ describe("supersession, provenance and merge redirects", () => {
     ];
     const out = await client.getEntity("e1");
     expect(out.resolvedFrom).toBeUndefined();
+    expect(out.duplicateCandidates).toBeUndefined();
     expect(out.attributes).toBeUndefined();
     expect(out.canonicalName, "the rest of the row still arrives").toBe("Ada Lovelace");
+  });
+
+  it("decodes a structured recall trace with exact IDs and camelCase fields", async () => {
+    replies = [
+      [
+        200,
+        `{
+                "shape":"passages","evidence_complete":true,"memories":[],
+                "trace":{
+                    "retrievers": [],
+                    "space_reads": [],
+                    "filter_chain": {"before":1,"after_type":1,"after_temporal":1,"after_confidence":1,"after_tombstone":1,"after_supersession":1,"after_as_of":1,"after_limit":1,"dropped_by_type":[],"dropped_by_temporal":[],"dropped_by_confidence":[],"dropped_by_tombstone":[],"dropped_by_supersession":[],"dropped_by_as_of":[],"dropped_by_limit":[]},
+                    "rerank": null,
+                    "total_latency_ms": 1.5,
+                    "fusion": {"items":[{"memory_id":"340282366920938463463374607431768211455","rrf_score":0.5,"lane_scores":[{"retriever":"lexical","score":0.5}]}]},
+                    "assembly": {"graph_only_demoted":[],"statement_sourced":[],"projector_dropped":[],"order_into_resolution":[]},
+                    "resolution": {"outcome":"not_declared","gaps":[]},
+                    "embed": {"cue_latency_ms":1.25,"query_latency_ms":0,"query_reused_cue":true,"query_hedge_fired":false,"query_hedge_won":false},
+                    "future_stage": {}
+                }
+            }`,
+      ],
+    ];
+    const out = await client.recall({ query: "kettle", includeTrace: true });
+    expect(seen[0]!.body).toEqual({ query: "kettle", include_trace: true });
+    expect(out.trace?.filterChain.afterLimit).toBe(1);
+    expect(out.trace?.fusion?.items[0]?.memoryId).toBe("340282366920938463463374607431768211455");
+    expect(out.trace?.fusion?.items[0]?.laneScores[0]?.retriever).toBe("lexical");
+    expect(out.trace?.resolution.outcome).toBe("not_declared");
   });
 
   it("sends a recall scope only when one is asked for", async () => {
@@ -603,7 +688,14 @@ describe("idempotency of the new routes", () => {
   for (const [name, call] of retried) {
     it(`${name} retries a 503`, async () => {
       replies = [
-        [503, { error: { code: "unavailable", message: "shard restarting" } }],
+        [
+          503,
+          {
+            type: "https://errors.arc-labs.ai/engine/unavailable",
+            code: "engine.unavailable",
+            detail: "shard restarting",
+          },
+        ],
         [200, {}],
       ];
       await call().catch(() => {
@@ -629,7 +721,14 @@ describe("idempotency of the new routes", () => {
   for (const [name, call] of notRetried) {
     it(`${name} never retries a 503`, async () => {
       replies = [
-        [503, { error: { code: "unavailable", message: "shard restarting" } }],
+        [
+          503,
+          {
+            type: "https://errors.arc-labs.ai/engine/unavailable",
+            code: "engine.unavailable",
+            detail: "shard restarting",
+          },
+        ],
         [200, {}],
       ];
       await expect(call()).rejects.toBeInstanceOf(BrainHttpError);
@@ -642,11 +741,20 @@ describe("idempotency of the new routes", () => {
 
 describe("error mapping", () => {
   it("turns an error body into a structured error", async () => {
-    replies = [[404, { error: { code: "not_found", message: "no such memory" } }]];
+    replies = [
+      [
+        404,
+        {
+          type: "https://errors.arc-labs.ai/resource/not-found",
+          code: "resource.not_found",
+          detail: "no such memory",
+        },
+      ],
+    ];
     const err = await client.forget({ memoryId: "999" }).catch((e) => e);
     expect(err).toBeInstanceOf(BrainHttpError);
     expect(err.status).toBe(404);
-    expect(err.code).toBe("not_found");
+    expect(err.code).toBe("resource.not_found");
     expect(err.message).toBe("no such memory");
   });
 
@@ -723,7 +831,14 @@ describe("retry", () => {
 
   it("retries a 503 on an idempotent verb and succeeds", async () => {
     replies = [
-      [503, { error: { code: "unavailable", message: "shard restarting" } }],
+      [
+        503,
+        {
+          type: "https://errors.arc-labs.ai/engine/unavailable",
+          code: "engine.unavailable",
+          detail: "shard restarting",
+        },
+      ],
       [200, WHOAMI],
     ];
     await client.whoami();
@@ -736,7 +851,14 @@ describe("retry", () => {
     // is whether the call CREATES something: `link` mints an edge and has no
     // request id to collapse a repeat, so it runs exactly once.
     replies = [
-      [503, { error: { code: "unavailable", message: "shard restarting" } }],
+      [
+        503,
+        {
+          type: "https://errors.arc-labs.ai/engine/unavailable",
+          code: "engine.unavailable",
+          detail: "shard restarting",
+        },
+      ],
       [200, {}],
     ];
     await expect(client.link({ source: "1", target: "2", kind: "caused" })).rejects.toBeInstanceOf(
@@ -747,7 +869,14 @@ describe("retry", () => {
 
   it("retries a pure read even though it is a POST", async () => {
     replies = [
-      [503, { error: { code: "unavailable", message: "shard restarting" } }],
+      [
+        503,
+        {
+          type: "https://errors.arc-labs.ai/engine/unavailable",
+          code: "engine.unavailable",
+          detail: "shard restarting",
+        },
+      ],
       [200, { answer_kind: "none", memories: [] }],
     ];
     await client.recall({ query: "anything" });
@@ -757,7 +886,15 @@ describe("retry", () => {
   it("gives up after maxAttempts", async () => {
     replies = Array.from(
       { length: 5 },
-      () => [503, { error: { code: "unavailable", message: "no" } }] as [number, unknown],
+      () =>
+        [
+          503,
+          {
+            type: "https://errors.arc-labs.ai/engine/unavailable",
+            code: "engine.unavailable",
+            detail: "no",
+          },
+        ] as [number, unknown],
     );
     const err = await client.whoami().catch((e) => e);
     expect(err.status).toBe(503);
@@ -767,7 +904,16 @@ describe("retry", () => {
   it("does not retry a 4xx", async () => {
     // Retrying a client error just multiplies it — the request will not become
     // valid on a second attempt.
-    replies = [[401, { error: { code: "unauthorized", message: "bad key" } }]];
+    replies = [
+      [
+        401,
+        {
+          type: "https://errors.arc-labs.ai/auth/invalid-key",
+          code: "auth.invalid_key",
+          detail: "bad key",
+        },
+      ],
+    ];
     const err = await client.whoami().catch((e) => e);
     expect(err.status).toBe(401);
     expect(seen).toHaveLength(1);
@@ -801,15 +947,18 @@ describe("cloud gateway wire shapes", () => {
     ]);
   });
 
-  it("still reads brain-edge's { error: { code, message } }", async () => {
-    replies.push([400, { error: { code: "bad_request", message: "no" } }]);
+  it("reads brain-edge's problem detail", async () => {
+    replies.push([
+      400,
+      { type: "https://errors.arc-labs.ai/request/invalid", code: "request.invalid", detail: "no" },
+    ]);
     const err = (await client.recall({ query: "x" }).catch((e) => e)) as BrainHttpError;
-    expect([err.code, err.message]).toEqual(["bad_request", "no"]);
+    expect([err.code, err.message]).toEqual(["request.invalid", "no"]);
     expect(err.fieldErrors).toEqual([]);
   });
 
-  it("does not retry a 429 without Retry-After", async () => {
-    replies.push([429, { error: { code: "quota.exceeded", message: "quota" } }]);
+  it("does not retry a quota verdict without Retry-After", async () => {
+    replies.push([429, { type: "https://brain.test/problems/quota.exceeded", detail: "quota" }]);
     const err = (await client.recall({ query: "x" }).catch((e) => e)) as BrainHttpError;
     expect(err.status).toBe(429);
     expect(seen).toHaveLength(1);
@@ -819,18 +968,17 @@ describe("cloud gateway wire shapes", () => {
     replies.push([
       400,
       {
-        error: {
-          code: "bad_request",
-          engine_code: "invalid_argument",
-          message: "text is invalid",
-          errors: [{ field: "text", code: "invalid_argument", message: "text is invalid" }],
-        },
+        type: "https://errors.arc-labs.ai/request/invalid",
+        code: "request.invalid",
+        engine_code: "invalid_argument",
+        detail: "text is invalid",
+        errors: [{ field: "text", code: "invalid_argument", message: "text is invalid" }],
       },
     ]);
     const err = (await client.recall({ query: "x" }).catch((e) => e)) as BrainHttpError;
     expect(err.fieldErrors[0]?.field).toBe("text");
     expect(err.engineCode).toBe("invalid_argument");
-    expect(err.message).toBe("text is invalid");
+    expect(err.message).toBe("text: text is invalid");
   });
 
   /*
@@ -845,10 +993,19 @@ describe("cloud gateway wire shapes", () => {
     const me = await client.whoami();
     expect(me.permissions.canEncode).toBe(true);
     expect(me.namespace).toBe("ns");
+    expect([me.spaceId, me.space]).toEqual(["s", "notes"]);
+    expect(me).not.toHaveProperty("brainSpaceId");
   });
 
   it("sends one Idempotency-Key per encode, reused across its retries", async () => {
-    replies.push([503, { error: { code: "unavailable", message: "x" } }]);
+    replies.push([
+      503,
+      {
+        type: "https://errors.arc-labs.ai/engine/unavailable",
+        code: "engine.unavailable",
+        detail: "x",
+      },
+    ]);
     replies.push([200, { memory_id: "1" }]);
     await client.encode({ text: "a" });
     replies.push([200, { memory_id: "2" }]);
@@ -860,16 +1017,80 @@ describe("cloud gateway wire shapes", () => {
     expect(keys[2]).not.toBe(keys[0]);
   });
 
-  it("retries a 429 on an idempotent call", async () => {
-    replies.push([
-      429,
-      { code: "rate_limited", title: "Too many requests" },
-      { "retry-after": "0" },
-    ]);
-    // The body is incidental here — this test is about the retry — but it
-    // still has to be a body a server actually sends.
-    replies.push([200, WHOAMI]);
-    await client.whoami();
+  it.each([{ "retry-after": "0" }, undefined])(
+    "retries rate_limited on a read (%j)",
+    async (headers) => {
+      replies.push([429, { code: "rate_limited", title: "Too many requests" }, headers ?? {}]);
+      replies.push([200, WHOAMI]);
+      await client.whoami();
+      expect(seen).toHaveLength(2);
+    },
+  );
+});
+
+// --- encode_vector dedup ---------------------------------------------------
+
+describe("encodeVector dedup", () => {
+  /** The same vector write twice over, with `deduplicate` left unset. */
+  const vectorInput = () => ({
+    text: "the kettle whistled",
+    vector: [0.5, 0.5],
+    modelFingerprint: "0".repeat(32),
+  });
+
+  it("converges on a repeat by default", async () => {
+    deduped = new Map();
+
+    const first = await client.encodeVector(vectorInput());
+    const second = await client.encodeVector(vectorInput());
+
     expect(seen).toHaveLength(2);
+    expect(
+      (seen[0]!.body as { deduplicate?: boolean }).deduplicate,
+      "the default must ask the edge to dedupe — an absent field is the edge's own no-dedup default, and a repeat then stores twice",
+    ).toBe(true);
+    expect(second.memoryId, "a repeat must collapse onto the first memory").toBe(first.memoryId);
+    expect(first.wasDeduplicated, "the first write is a real write").toBe(false);
+    expect(second.wasDeduplicated, "the repeat writes nothing new").toBe(true);
+  });
+
+  it("stores two when duplicates are asked for", async () => {
+    deduped = new Map();
+    const input = { ...vectorInput(), deduplicate: false };
+
+    const first = await client.encodeVector(input);
+    const second = await client.encodeVector(input);
+
+    expect(
+      (seen[0]!.body as { deduplicate?: boolean }).deduplicate,
+      "an explicit opt-out must reach the edge as false",
+    ).toBe(false);
+    expect(second.memoryId, "the opt-out must store a distinct memory per call").not.toBe(
+      first.memoryId,
+    );
+    expect(second.wasDeduplicated).toBe(false);
+  });
+
+  it("stores one memory across a retry", async () => {
+    // The write lands and its reply is lost: the edge records the memory, then
+    // answers 503, which sends the client back around. The retry must name the
+    // memory already stored rather than add a second one.
+    deduped = new Map();
+    replies.push([503, { code: "engine.unavailable", title: "upstream is away" }]);
+
+    const out = await client.encodeVector(vectorInput());
+
+    expect(seen, "one lost reply, one retry").toHaveLength(2);
+    for (const s of seen) {
+      expect(
+        (s.body as { deduplicate?: boolean }).deduplicate,
+        "every attempt must carry the flag, or the retry adds a memory",
+      ).toBe(true);
+    }
+    expect(out.memoryId, "the retry names the memory the lost attempt stored").toBe("mem-1");
+    expect(
+      out.wasDeduplicated,
+      "a retry must converge on the first attempt's write, not add a second",
+    ).toBe(true);
   });
 });

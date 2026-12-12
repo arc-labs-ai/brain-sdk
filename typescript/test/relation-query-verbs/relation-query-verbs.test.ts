@@ -15,9 +15,9 @@
 import { describe, expect, it } from "vitest";
 import * as net from "node:net";
 
-import { BrainClient, newId } from "../../src/client.js";
+import { BrainClient } from "../../src/client.js";
 import { SERVER_AGENT_ID, TEST_AUTH } from "../common/_auth.js";
-import { FrameChannel } from "../../src/transport.js";
+import { MockFrames as FrameChannel } from "../common/mock-frames.js";
 import { FLAG_EOS } from "../../src/wire/frame.js";
 import { Opcode } from "../../src/wire/opcode.js";
 import { fromCbor } from "../../src/wire/cbor.js";
@@ -117,6 +117,7 @@ async function handshake(chan: FrameChannel): Promise<void> {
   decodeAuth(authFrame.payload);
   const authOk: AuthOkPayload = {
     spaceId: SERVER_AGENT_ID,
+    spaceName: null,
     boundShardId: 0,
     permissions: {
       canEncode: true,
@@ -126,6 +127,7 @@ async function handshake(chan: FrameChannel): Promise<void> {
       canForget: true,
       canAdmin: true,
       canActAs: false,
+      canResolve: false,
     },
     namespace: "",
     serverTimeUnixNanos: 1n,
@@ -320,80 +322,89 @@ describe("relation lifecycle + query variant verbs", () => {
     try {
       const client = await BrainClient.connect("127.0.0.1", port, { auth: TEST_AUTH });
 
-      const enc = await client.encodeVectorDirect({
-        text: "pre-embedded",
-        vector: [0.5, -0.25, 1.0],
-        modelFingerprint: new Uint8Array(16).fill(0x01),
-        sessionId: 0n,
-        kind: MemoryKindWire.Semantic,
-        salienceHint: 0.5,
-        edges: [],
-        requestId: newId(),
-        txnId: null,
-        deduplicate: false,
-      });
+      const enc = (
+        await client.encodeVectorDirect({
+          text: "pre-embedded",
+          vector: [0.5, -0.25, 1.0],
+          modelFingerprint: new Uint8Array(16).fill(0x01),
+          sessionId: 0n,
+          kind: MemoryKindWire.Semantic,
+          salienceHint: 0.5,
+          edges: [],
+          txnId: null,
+          deduplicate: false,
+        })
+      ).value;
       expect(enc.memoryId).toBe(7n);
 
-      const got = await client.getRelation({
-        relationId: RELATION_ID,
-        followSupersession: true,
-        actAs: null,
-      });
+      const got = (
+        await client.getRelation({
+          relationId: RELATION_ID,
+          followSupersession: true,
+          actAs: null,
+        })
+      ).value;
       expect(got.returnedViaSupersession).toBe(true);
       expect([...got.relation.relationId]).toEqual([...RELATION_ID]);
 
-      const sup = await client.supersedeRelation({
-        oldRelationId: RELATION_ID,
-        newRelation: {
-          relationType: "mentored",
-          fromEntity: ENTITY_ID,
-          toEntity: new Uint8Array(16).fill(0x66),
-          propertiesBlob: new Uint8Array(0),
-          evidence: { kind: "Inline", ids: [] },
-          extractorId: 0,
-          confidence: 0.9,
-          validFromUnixNanos: 0n,
-          validToUnixNanos: 0xffffffffffffffffn,
-          sessionId: 0n,
-          requestId: newId(),
-          actAs: null,
-        },
-        requestId: newId(),
-      });
+      const sup = (
+        await client.supersedeRelation({
+          oldRelationId: RELATION_ID,
+          newRelation: {
+            relationType: "mentored",
+            fromEntity: ENTITY_ID,
+            toEntity: new Uint8Array(16).fill(0x66),
+            propertiesBlob: new Uint8Array(0),
+            evidence: { kind: "Inline", ids: [] },
+            extractorId: 0,
+            confidence: 0.9,
+            validFromUnixNanos: 0n,
+            validToUnixNanos: 0xffffffffffffffffn,
+            sessionId: 0n,
+            actAs: null,
+          },
+        })
+      ).value;
       expect([...sup.newRelationId]).toEqual([...NEW_RELATION_ID]);
       expect(sup.version).toBe(3);
 
-      const tomb = await client.tombstoneRelation({
-        relationId: RELATION_ID,
-        reason: 2,
-        reasonMessage: "merged away",
-        requestId: newId(),
-      });
+      const tomb = (
+        await client.tombstoneRelation({
+          relationId: RELATION_ID,
+          reason: 2,
+          reasonMessage: "merged away",
+        })
+      ).value;
       expect(tomb.tombstonedAtUnixNanos).toBe(123n);
 
-      const paths = await client.traverseRelations({
-        startEntity: ENTITY_ID,
-        relationTypes: ["collaborated_with"],
-        direction: 2,
-        maxDepth: 2,
-        maxNodes: 100,
-        timeAtUnixNanos: 0n,
-        includeSuperseded: false,
-        requestId: newId(),
-        actAs: null,
-      });
+      const paths = (
+        await client.traverseRelations({
+          startEntity: ENTITY_ID,
+          relationTypes: ["collaborated_with"],
+          direction: 2,
+          maxDepth: 2,
+          maxNodes: 100,
+          timeAtUnixNanos: 0n,
+          includeSuperseded: false,
+          actAs: null,
+        })
+      ).value;
       expect(paths.length).toBe(1);
       expect(paths[0]!.steps[0]!.relationType).toBe("collaborated_with");
 
-      const explain = await client.queryExplain({
-        query: { text: "who mentored whom", requestId: newId(), ...QUERY_BASE },
-      });
+      const explain = (
+        await client.queryExplain({
+          query: { text: "who mentored whom", ...QUERY_BASE },
+        })
+      ).value;
       expect(explain.planText).toBe("semantic ∪ graph");
       expect(explain.estimatedCostMs).toBeCloseTo(1.25);
 
-      const trace = await client.queryTrace({
-        query: { text: "trace me", requestId: newId(), ...QUERY_BASE },
-      });
+      const trace = (
+        await client.queryTrace({
+          query: { text: "trace me", ...QUERY_BASE },
+        })
+      ).value;
       expect(trace.traceText).toBe("stage: semantic 0.4ms");
       expect(trace.totalLatencyMs).toBeCloseTo(2.5);
 

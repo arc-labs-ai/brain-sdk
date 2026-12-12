@@ -22,24 +22,36 @@ export * from "./wire/types.js";
 // Client + transport layers.
 export {
   BrainClient,
-  newId,
+  OperatorClient,
+  OperatorCredentials,
   deriveSpaceId,
   DEFAULT_DERIVED_WRITE_TIMEOUT_MS,
 } from "./client.js";
 export type { Auth, ClientConfig, ConnectionInfo } from "./client.js";
+export {
+  brainUrlFromEnv,
+  parseBrainUrl,
+  brainHttpClientFromEnv,
+  brainHttpClientFromUrl,
+} from "./url.js";
+export type { BrainUrl, BrainUrlEndpoint, BrainUrlParts, BrainUrlSslMode } from "./url.js";
 export { MuxConnection, Subscription } from "./mux.js";
 export type { HandshakeOutcome } from "./connection.js";
 export { Pool } from "./pool.js";
 export { DEFAULT_RETRY_POLICY, NO_RETRY, backoffMs, withRetry } from "./retry.js";
 export type { RetryPolicy } from "./retry.js";
 export { EncodeBuilder, ForgetBuilder, RecallBuilder } from "./verbs.js";
+export { MEMORY_ID_BYTES, memoryIdBytes, memoryIdFromBytes } from "./memory-id.js";
 export {
   BrainError,
+  BrainUrlError,
   BrainTimeout,
   ConnectionClosed,
+  InsecureTransport,
   TransportError,
   ProtocolError,
   ServerError,
+  AdminPermissionRequired,
   VersionMismatch,
   isRetryable,
   isActAsDenied,
@@ -47,6 +59,8 @@ export {
   isLlmCredentialUnavailable,
   isShardStorageFaulted,
   invalidField,
+  isSpaceNotFound,
+  isUnsupportedOnExactSpace,
 } from "./errors.js";
 
 // HTTP tier — the hosted-edge client (talks to `brain-edge` / the Arc gateway).
@@ -55,10 +69,23 @@ export {
 export {
   BrainHttpClient,
   BrainHttpError,
+  InsecureTransport as HttpInsecureTransport,
+  isSpaceForbidden as isHttpSpaceForbidden,
+  isSpaceInvalid as isHttpSpaceInvalid,
+  isSpaceLimitReached as isHttpSpaceLimitReached,
+  isSpaceNotApplicable as isHttpSpaceNotApplicable,
+  isSpaceNotFound as isHttpSpaceNotFound,
+  isSpaceRequired as isHttpSpaceRequired,
+  isUnsupportedOnExactSpace as isHttpUnsupportedOnExactSpace,
   DEFAULT_HTTP_RETRY,
   NO_HTTP_RETRY,
 } from "./http/index.js";
-export type { BrainHttpClientOptions, HttpRetryPolicy } from "./http/client.js";
+export type {
+  BrainHttpClientOptions,
+  HttpRetryPolicy,
+  RequestOptions,
+  StreamOptions,
+} from "./http/client.js";
 export * as http from "./http/types.js";
 
 /**
@@ -79,3 +106,11 @@ export * as http from "./http/types.js";
  * impossible rather than merely detectable.
  */
 export const SDK_VERSION = "0.4.5"; // x-release-please-version
+
+export type {
+  Answered,
+  CallOptions,
+  Receipt,
+  ResponseEnvelope,
+  TraceContext,
+} from "./wire/envelope.js";

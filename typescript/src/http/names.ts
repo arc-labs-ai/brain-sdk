@@ -1,0 +1,272 @@
+/**
+ * Enumerated response fields: a name this build does not know becomes
+ * `"unknown"`.
+ *
+ * The edge sends every enumeration as a lowercase name, and Brain gains kinds,
+ * stages and states over time, so a response may carry a name this build was
+ * not written with. Each table below lists the names a field's type declares;
+ * {@link decodeNames} rewrites any other string in that field to `"unknown"` so
+ * a caller's `switch` over the declared union stays exhaustive and the
+ * response around the field still decodes.
+ *
+ * A spec is keyed by the camelCase field names the decoded result carries. A
+ * rule applies to the field's value, to every element when the value is an
+ * array, and recursively when the rule is itself a spec.
+ */
+import type {
+  AnswerShape,
+  ClaimState,
+  Coverage,
+  DropReason,
+  EdgeEndKind,
+  EdgeKind,
+  EdgeOrigin,
+  EmptyReason,
+  ExtractorKind,
+  MemoryKind,
+  MemoryState,
+  Named,
+  ProjectorDropCause,
+  ReadStrategy,
+  ResolutionOutcome,
+  ResolutionTier,
+  RetrieverName,
+  RetrieverStatus,
+  SchemaDropTarget,
+  SchemaSeverity,
+  ShapeDisposition,
+  StageKind,
+  TombstoneReason,
+  TraceItemKind,
+  TraceStatus,
+  TrustTier,
+  UnknownReason,
+} from "./types.js";
+
+/** The declared names of one enumeration. */
+class Names {
+  private readonly known: ReadonlySet<string>;
+
+  constructor(declared: readonly string[]) {
+    this.known = new Set(declared);
+  }
+
+  decode(value: unknown): unknown {
+    return typeof value === "string" && !this.known.has(value) ? "unknown" : value;
+  }
+}
+
+/** Every declared name of `T` but `"unknown"`, checked exhaustive by the compiler. */
+function names<T extends string>(table: Record<Named<T>, true>): Names {
+  return new Names(Object.keys(table));
+}
+
+/** Which fields of a decoded object hold names, and the names they may hold. */
+export interface NameSpec {
+  readonly [field: string]: Names | NameSpec;
+}
+
+const MEMORY_KIND = names<MemoryKind>({ episodic: true, semantic: true, consolidated: true });
+const MEMORY_STATE = names<MemoryState>({ active: true, tombstoned: true });
+const STAGE_KIND = names<StageKind>({ auto_edge: true, temporal_edge: true, extractor: true });
+const ANSWER_SHAPE = names<AnswerShape>({
+  singular: true,
+  set: true,
+  contested: true,
+  scalar: true,
+  empty: true,
+  passages: true,
+});
+const CLAIM_STATE = names<ClaimState>({
+  current: true,
+  superseded: true,
+  contested: true,
+  stale: true,
+  unsupported: true,
+  retracted: true,
+  voided: true,
+});
+const TRUST_TIER = names<TrustTier>({
+  reported: true,
+  observed: true,
+  asserted: true,
+  curated: true,
+});
+const EMPTY_REASON = names<EmptyReason>({
+  no_cell: true,
+  no_current_claim: true,
+  not_in_force: true,
+});
+const SHAPE_DISPOSITION = names<ShapeDisposition>({
+  not_declared: true,
+  honoured: true,
+  displaced: true,
+});
+const RETRIEVER_NAME = names<RetrieverName>({
+  semantic: true,
+  lexical: true,
+  graph: true,
+  statement: true,
+});
+const EDGE_KIND = names<EdgeKind | "unknown">({
+  caused: true,
+  followed_by: true,
+  derived_from: true,
+  similar_to: true,
+  contradicts: true,
+  supports: true,
+  references: true,
+  part_of: true,
+});
+const RESOLUTION_TIER = names<ResolutionTier>({
+  none: true,
+  exact: true,
+  fuzzy: true,
+  embedding: true,
+  disambiguated: true,
+  created: true,
+});
+const SCHEMA_SEVERITY = names<SchemaSeverity>({ info: true, warning: true, error: true });
+const EXTRACTOR_KIND = names<ExtractorKind>({ pattern: true, classifier: true, llm: true });
+const SCHEMA_DROP_TARGET = names<SchemaDropTarget>({ predicate: true, relation_type: true });
+const TOMBSTONE_REASON = names<TombstoneReason>({
+  none: true,
+  source_memory_forgotten: true,
+  user_request: true,
+  schema_invalidation: true,
+  extractor_retraction: true,
+  retract: true,
+  retention_expired: true,
+});
+const EDGE_END_KIND = names<EdgeEndKind>({ memory: true, entity: true });
+const EDGE_ORIGIN = names<EdgeOrigin>({ explicit: true, auto_derived: true });
+const UNKNOWN_REASON = names<UnknownReason>({ rebuilding: true, unavailable: true });
+const TRACE_STATUS = names<TraceStatus>({ ok: true, skipped: true, failed: true, timeout: true });
+const TRACE_ITEM_KIND = names<TraceItemKind>({
+  memory: true,
+  statement: true,
+  entity: true,
+  relation: true,
+});
+const RETRIEVER_STATUS = names<RetrieverStatus>({
+  success: true,
+  skipped: true,
+  timeout: true,
+  failure: true,
+});
+const COVERAGE = names<Coverage>({ empty: true, covered: true, behind: true, diverged: true });
+const READ_STRATEGY = names<ReadStrategy>({
+  rescore: true,
+  codes_then_rescore: true,
+  resident_hnsw: true,
+  shared_hnsw: true,
+  mixed: true,
+});
+const PROJECTOR_DROP_CAUSE = names<ProjectorDropCause>({
+  not_memory_backed: true,
+  statement_has_no_evidence_memory: true,
+  duplicate_memory: true,
+  memory_row_missing: true,
+  memory_tombstoned: true,
+  out_of_caller_scope: true,
+});
+const RESOLUTION_OUTCOME = names<ResolutionOutcome>({
+  not_declared: true,
+  honoured: true,
+  displaced_contested: true,
+  displaced_empty_no_cell: true,
+  displaced_empty_no_current_claim: true,
+  displaced_empty_not_in_force: true,
+  displaced_one_current_claim: true,
+  displaced_multi_valued: true,
+});
+const DROP_REASON = names<DropReason>({
+  filter: true,
+  exclude: true,
+  budget: true,
+  diversity: true,
+  lane_declined: true,
+});
+
+const TRACE_ITEM: NameSpec = { kind: TRACE_ITEM_KIND };
+const STAGE_ARTIFACT: NameSpec = { record: { kind: MEMORY_KIND } };
+
+const RECALL_TRACE: NameSpec = {
+  retrievers: {
+    name: RETRIEVER_NAME,
+    status: RETRIEVER_STATUS,
+    candidates: { kind: TRACE_ITEM_KIND },
+  },
+  spaceReads: { coverage: COVERAGE, strategy: READ_STRATEGY },
+  filterChain: {
+    droppedBySupersession: TRACE_ITEM,
+    droppedByAsOf: TRACE_ITEM,
+    droppedByLimit: TRACE_ITEM,
+  },
+  fusion: { items: { laneScores: { retriever: RETRIEVER_NAME } } },
+  assembly: { projectorDropped: { item: TRACE_ITEM, cause: PROJECTOR_DROP_CAUSE } },
+  resolution: { outcome: RESOLUTION_OUTCOME, gaps: { item: TRACE_ITEM, reason: DROP_REASON } },
+};
+
+const STATEMENT: NameSpec = { tombstoneReason: TOMBSTONE_REASON };
+const SCHEMA_ERRORS: NameSpec = { validationErrors: { severity: SCHEMA_SEVERITY } };
+
+/** The named fields of each result that carries any. */
+export const RESULT_NAMES = {
+  encode: {
+    kind: MEMORY_KIND,
+    pendingStages: STAGE_KIND,
+    trace: {
+      stages: { status: TRACE_STATUS, artifact: STAGE_ARTIFACT },
+      artifacts: { indexes: { status: TRACE_STATUS } },
+    },
+  },
+  recall: {
+    shape: ANSWER_SHAPE,
+    memories: {
+      kind: MEMORY_KIND,
+      contributingRetrievers: RETRIEVER_NAME,
+      edges: { kind: EDGE_KIND },
+    },
+    shapeDisposition: SHAPE_DISPOSITION,
+    emptyReason: EMPTY_REASON,
+    emptiedByState: CLAIM_STATE,
+    claims: { state: CLAIM_STATE, tier: TRUST_TIER },
+    trace: RECALL_TRACE,
+  },
+  memoryList: { items: { kind: MEMORY_KIND, state: MEMORY_STATE } },
+  memoryInspect: { artifact: STAGE_ARTIFACT },
+  resolveEntity: { tier: RESOLUTION_TIER },
+  statement: STATEMENT,
+  statements: { statements: STATEMENT },
+  statementHistory: { items: STATEMENT },
+  schemaErrors: SCHEMA_ERRORS,
+  dropSchema: { ...SCHEMA_ERRORS, targetKind: SCHEMA_DROP_TARGET },
+  extractors: { items: { kind: EXTRACTOR_KIND } },
+  spaceState: { counts: { reason: UNKNOWN_REASON }, storedBytes: { reason: UNKNOWN_REASON } },
+  subscriptionEvent: {
+    kind: MEMORY_KIND,
+    edge: {
+      kind: EDGE_KIND,
+      fromKind: EDGE_END_KIND,
+      toKind: EDGE_END_KIND,
+      origin: EDGE_ORIGIN,
+    },
+  },
+} satisfies Record<string, NameSpec>;
+
+function decodeValue(value: unknown, rule: Names | NameSpec): unknown {
+  if (Array.isArray(value)) return value.map((item) => decodeValue(item, rule));
+  if (rule instanceof Names) return rule.decode(value);
+  if (value !== null && typeof value === "object") decodeNames(value, rule);
+  return value;
+}
+
+/** Rewrite, in place, every name in `value` that `spec` does not declare to `"unknown"`. */
+export function decodeNames(value: unknown, spec: NameSpec): void {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return;
+  const fields = value as Record<string, unknown>;
+  for (const [field, rule] of Object.entries(spec)) {
+    if (fields[field] !== undefined) fields[field] = decodeValue(fields[field], rule);
+  }
+}

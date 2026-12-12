@@ -33,6 +33,7 @@ import struct
 from pathlib import Path
 
 import pytest
+from corpus_fixtures import read_body_fixture, read_mirror
 
 from brain_db_sdk.wire.cbor import _FloatField
 from brain_db_sdk.wire.types import decode_payload
@@ -70,11 +71,11 @@ MIRROR_OMITS = {"vector"}
 
 
 def _read_bin(name: str) -> bytes:
-    return (CORPUS / f"{name}.bin").read_bytes()
+    return read_body_fixture(CORPUS, name)
 
 
 def _read_json(name: str):
-    return json.loads((CORPUS / f"{name}.json").read_text())
+    return read_mirror(CORPUS, name)
 
 
 def _project(value):
@@ -130,6 +131,12 @@ def _compare(got, exp, path: str, errors: list[str]) -> None:
         )
         for k in got.keys() & exp.keys():
             _compare(got[k], exp[k], f"{path}.{k}", errors)
+        return
+    if path.endswith(".server_request_id") and type(got) is int and isinstance(exp, list):
+        # The SDK surfaces a server request id as the u128 its 16 big-endian
+        # wire bytes spell.
+        if got != int.from_bytes(bytes(exp), "big"):
+            errors.append(f"{path}: {got!r} != {exp!r}")
         return
     if isinstance(got, list) and isinstance(exp, list):
         if len(got) != len(exp):

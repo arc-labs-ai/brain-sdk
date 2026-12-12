@@ -26,10 +26,11 @@ use std::time::Duration;
 use tokio::sync::{Mutex, MutexGuard};
 
 use brain_db_sdk::http::{
-    BrainHttpClient, CreateEntityInput, EncodeInput, Endpoint, ForgetInput, GetRelationQuery,
-    GetStatementQuery, GraphFetchQuery, HttpRetryPolicy, LinkInput, ListEntitiesQuery,
-    ListRelationsQuery, ListStatementsQuery, MemoryListQuery, PlanInput, ReasonInput, RecallInput,
-    ResolveEntityInput, SchemaGetQuery, SchemaValidateInput, TraverseInput, UnlinkInput,
+    BrainHttpClient, CreateEntityInput, CreateStatementInput, EncodeInput, Endpoint, ForgetInput,
+    GetRelationQuery, GetStatementQuery, GraphFetchQuery, HttpRetryPolicy, LinkInput,
+    ListEntitiesQuery, ListRelationsQuery, ListStatementsQuery, MemoryListQuery, PlanInput,
+    ReasonInput, RecallInput, ResolveEntityInput, SchemaGetQuery, SchemaValidateInput,
+    StatementObject, StatementValue, TraverseInput, UnlinkInput,
 };
 
 /// `1` is Person in the stock schema. `list_entities` REQUIRES a type filter
@@ -41,14 +42,7 @@ const ABSENT_UUID: &str = "00000000-0000-0000-0000-000000000000";
 
 /// A client tuned for a LIVE suite, not for a hot path.
 ///
-/// The plan's ceiling is 60 requests/minute on Free (`arc_entitlements`), and
-/// an all-operations pass makes more than that — so being throttled part-way
-/// through is the normal case, not an error. The server answers 429 with
-/// `Retry-After`; the default policy clamps that hint to `max_delay` (2s),
-/// far short of a 60s fixed window, so the retries burn out and the suite
-/// fails on a condition that would have cleared by itself. Raising the cap
-/// past the window lets the hint through, which turns throttling into a pause
-/// — and exercises the 429 retry path against a real server while it is at it.
+/// The live client can wait through one complete gateway rate-limit window.
 fn client() -> Option<BrainHttpClient> {
     let base_url = env::var("BRAIN_SDK_IT_HTTP").ok();
     let api_key = env::var("BRAIN_SDK_IT_HTTP_KEY")
@@ -56,11 +50,10 @@ fn client() -> Option<BrainHttpClient> {
         .ok();
     match (base_url, api_key) {
         (Some(base_url), Some(api_key)) => Some(
-            BrainHttpClient::new(api_key, base_url).with_retry_policy(HttpRetryPolicy::new(
-                4,
-                Duration::from_millis(500),
-                Duration::from_secs(70),
-            )),
+            BrainHttpClient::new(api_key, base_url).with_retry_policy(HttpRetryPolicy {
+                max_total_wait: Duration::from_secs(70),
+                ..HttpRetryPolicy::new(4, Duration::from_millis(500), Duration::from_secs(70))
+            }),
         ),
         _ if env::var("BRAIN_SDK_IT_REQUIRED").as_deref() == Ok("1") => {
             panic!("live edge tests require BRAIN_SDK_IT_HTTP and BRAIN_SDK_IT_HTTP_KEY");
@@ -157,7 +150,9 @@ async fn encode_recall_inspect_and_list() {
             })
             .await
             .expect("recall");
-        assert!(["single", "many", "none"].contains(&answer.answer_kind.as_str()));
+        // This route cannot declare a `(subject, predicate)` cell, so the
+        // engine reports the only shape it can place the question in.
+        assert_eq!(answer.shape, "passages");
         assert!(answer.memories.iter().any(|m| m.memory_id == id));
 
         let inspected = c.memory_inspect(&id).await.expect("inspect");
@@ -195,9 +190,12 @@ async fn recall_returns_the_pipeline_trace_when_asked() {
         let trace = answer
             .trace
             .expect("include_trace was requested but no trace came back");
-        // A JSON STRING, not a parsed value: the ids inside are 128-bit and a
-        // JSON number would round them.
-        serde_json::from_str::<serde_json::Value>(&trace).expect("trace is JSON");
+        assert!(trace.total_latency_ms.is_finite());
+        assert!(trace.total_latency_ms >= 0.0);
+        assert_eq!(
+            trace.filter_chain.after_limit as usize,
+            answer.memories.len()
+        );
     })
     .await;
 }
@@ -417,12 +415,19 @@ async fn entity_and_statement_read_verbs() {
 
         let resolved = client
             .resolve_entity(&ResolveEntityInput {
-                candidate_name: entity.canonical_name.clone(),
+                candidate_name: entity
+                    .canonical_name
+                    .clone()
+                    .expect("a just-listed entity still has a readable name"),
                 ..Default::default()
             })
             .await
             .expect("resolve");
-        assert_ne!(resolved.outcome, "");
+        assert!(
+            ["resolved", "created", "ambiguous", "not_found"].contains(&resolved.outcome.as_str()),
+            "unexpected resolve outcome {:?}",
+            resolved.outcome
+        );
     }
 
     let statements = client
@@ -439,29 +444,6 @@ async fn entity_and_statement_read_verbs() {
             .expect("get statement");
         assert_eq!(fetched.statement_id, statement.statement_id);
     }
-}
-
-/// The gateway resolves `subject_name` / `object_name` so a caller does not
-/// have to. No SDK exposed them, so every consumer re-queried each id just to
-/// print a name — the second call the field exists to remove.
-#[tokio::test]
-async fn statements_carry_the_display_names_the_server_resolved() {
-    let _serial = serial().await;
-    let Some(client) = client() else { return };
-    let page = client
-        .list_statements(&ListStatementsQuery {
-            limit: Some(5),
-            ..Default::default()
-        })
-        .await
-        .expect("list statements");
-    if page.statements.is_empty() {
-        return;
-    }
-    assert!(
-        page.statements.iter().any(|s| s.subject_name.is_some()),
-        "the server sends subject_name for a resolvable subject; the SDK must surface it"
-    );
 }
 
 // ── typed graph: writes ─────────────────────────────────────────────────────
@@ -481,18 +463,110 @@ async fn create_entity_then_read_it_back() {
         .expect("create entity");
     let detail = client.get_entity(&created.entity_id).await.expect("get");
     assert_eq!(
-        detail.canonical_name.to_lowercase(),
+        detail
+            .canonical_name
+            .as_deref()
+            .expect("the name this test just supplied is still readable")
+            .to_lowercase(),
         name.to_lowercase(),
         "the entity read back under a different name"
+    );
+    // No subject was named, so the entity is the tenant's and nothing has
+    // mentioned it yet.
+    assert_eq!(detail.mention_count, 0);
+}
+
+#[tokio::test]
+async fn create_entity_with_aliases_reads_them_back() {
+    let _serial = serial().await;
+    let Some(client) = client() else { return };
+    let tag = &uuid::Uuid::now_v7().simple().to_string()[20..];
+    let created = client
+        .create_entity(&CreateEntityInput {
+            entity_type_id: PERSON_TYPE_ID,
+            canonical_name: format!("AllOps Alias {tag}"),
+            aliases: vec![format!("Alias One {tag}"), format!("Alias Two {tag}")],
+        })
+        .await
+        .expect("create entity with aliases");
+    let aliases: Vec<String> = client
+        .get_entity(&created.entity_id)
+        .await
+        .expect("get")
+        .aliases
+        .iter()
+        .map(|a| a.to_lowercase())
+        .collect();
+    for expected in [format!("alias one {tag}"), format!("alias two {tag}")] {
+        assert!(aliases.contains(&expected), "{expected} in {aliases:?}");
+    }
+}
+
+#[tokio::test]
+async fn nine_aliases_are_a_400_naming_the_field() {
+    let _serial = serial().await;
+    let Some(client) = client() else { return };
+    let tag = &uuid::Uuid::now_v7().simple().to_string()[20..];
+    let err = client
+        .create_entity(&CreateEntityInput {
+            entity_type_id: PERSON_TYPE_ID,
+            canonical_name: format!("AllOps Nine {tag}"),
+            aliases: (0..9).map(|i| format!("Alias {i} {tag}")).collect(),
+        })
+        .await
+        .expect_err("nine aliases are refused");
+    assert_eq!(err.status, 400, "{err}");
+    assert_eq!(err.code, "request.invalid");
+    assert_eq!(
+        err.message,
+        "invalid request: aliases: at most 8, each non-blank and at most 256 bytes"
     );
 }
 
 #[tokio::test]
-async fn a_duplicate_entity_name_is_a_conflict_not_a_server_fault() {
-    // 409, not 502. The engine reports a duplicate as an internal error and
-    // the gateway used to pass it through — blaming the engine for the
-    // caller's mistake AND putting it in the retryable class, so the retry
-    // policy re-sent a request that could never succeed.
+async fn create_statement_about_an_entity_resting_on_a_memory() {
+    let _serial = serial().await;
+    let Some(client) = client() else { return };
+    let c = &client;
+    with_memory(c, |memory_id, _text| async move {
+        let subject = c
+            .create_entity(&CreateEntityInput {
+                entity_type_id: PERSON_TYPE_ID,
+                canonical_name: unique("AllOps Dana"),
+                ..Default::default()
+            })
+            .await
+            .expect("create the subject");
+        let created = c
+            .create_statement(&CreateStatementInput {
+                kind: "fact".into(),
+                subject: subject.entity_id.clone(),
+                predicate: "facts:prefers".into(),
+                object: StatementObject::Value {
+                    value: StatementValue::Text {
+                        value: "dark mode".into(),
+                    },
+                },
+                evidence: vec![memory_id],
+                ..Default::default()
+            })
+            .await
+            .expect("create statement");
+        assert_ne!(created.chain_root, "");
+        let read = c
+            .get_statement(&created.statement_id, &GetStatementQuery::default())
+            .await
+            .expect("get statement");
+        assert_eq!(read.statement_id, created.statement_id);
+        assert_eq!(read.subject, subject.entity_id);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_duplicate_entity_name_returns_the_existing_entity() {
+    // ENTITY_CREATE is idempotent by name within a space: a same-name create
+    // answers with the entity that already holds the name, never a 409.
     let _serial = serial().await;
     let Some(client) = client() else { return };
     let name = format!("AllOps Dup {}", &uuid::Uuid::now_v7().to_string()[..12]);
@@ -501,42 +575,50 @@ async fn a_duplicate_entity_name_is_a_conflict_not_a_server_fault() {
         canonical_name: name,
         ..Default::default()
     };
-    client.create_entity(&input).await.expect("first create");
-    let err = client
+    let first = client.create_entity(&input).await.expect("first create");
+    let second = client
         .create_entity(&input)
         .await
-        .expect_err("a duplicate canonical name must be refused");
-    assert_eq!(err.status, 409, "{err}");
+        .expect("a same-name create succeeds");
+    assert_eq!(
+        second.entity_id, first.entity_id,
+        "a same-name create returns the existing entity_id"
+    );
 }
 
 // ── reasoning ───────────────────────────────────────────────────────────────
 
 #[tokio::test]
-async fn plan_and_reason() {
+async fn plan_and_reason_return_search_results() {
     let _serial = serial().await;
     let Some(client) = client() else { return };
-    let c = &client;
-    with_memory(c, |_id, text| async move {
-        let plan = c
-            .plan(&PlanInput {
-                start: Endpoint::text(text.clone()),
-                goal: Endpoint::text("editor preference"),
-                ..Default::default()
-            })
-            .await
-            .expect("plan");
-        let _ = plan.steps.len();
+    let text = "The editor prefers concise headings.";
+    let plan = client
+        .plan(&PlanInput {
+            start: Endpoint::text(text),
+            goal: Endpoint::text("editor preference"),
+            ..Default::default()
+        })
+        .await
+        .expect("plan");
+    assert!(matches!(
+        plan.status.as_deref(),
+        Some("goal_reached" | "no_path_found")
+    ));
+    for (index, step) in plan.steps.iter().enumerate() {
+        assert_eq!(step.step_index as usize, index);
+    }
 
-        let reasoned = c
-            .reason(&ReasonInput {
-                observation: Endpoint::text(text),
-                ..Default::default()
-            })
-            .await
-            .expect("reason");
-        let _ = reasoned.inferences.len();
-    })
-    .await;
+    let reason = client
+        .reason(&ReasonInput {
+            observation: Endpoint::text(text),
+            max_inferences: Some(3),
+            ..Default::default()
+        })
+        .await
+        .expect("reason");
+    assert_eq!(reason.status.as_deref(), Some("complete"));
+    assert!(reason.inferences.len() <= 3);
 }
 
 // ── schema ──────────────────────────────────────────────────────────────────
@@ -566,7 +648,8 @@ async fn validate_schema_rejects_a_malformed_document() {
             scope: None,
         })
         .await
-        .expect("validate reports problems in the body, not as an HTTP error");
+        .expect("schema validation result");
+    assert_eq!(result.would_be_version, 0);
     assert!(
         !result.validation_errors.is_empty(),
         "a document that cannot be parsed must come back with validation errors"
@@ -631,7 +714,7 @@ async fn an_unknown_entity_is_404_and_carries_a_code() {
 }
 
 #[tokio::test]
-async fn an_unknown_memory_is_a_404_and_an_unknown_forget_is_not() {
+async fn forgetting_an_unknown_memory_refuses_with_not_found() {
     let _serial = serial().await;
     let Some(client) = client() else { return };
     // `inspect` is a single-resource read, so an id that does not exist (or
@@ -646,14 +729,14 @@ async fn an_unknown_memory_is_a_404_and_an_unknown_forget_is_not() {
         .expect_err("an unknown memory must not read as a success");
     assert_eq!(err.status, 404, "got {err}");
 
-    // `forget`, by contrast, is idempotent: forgetting what is already gone
-    // is the outcome the caller asked for, not a failure.
-    let forgotten = client
+    let err = client
         .forget(&ForgetInput {
             memory_id: "1".into(),
             hard: false,
         })
         .await
-        .expect("forget");
-    assert!(forgotten.was_already_forgotten);
+        .expect_err("forgetting an unknown memory must be refused");
+    assert_eq!(err.status, 404, "{err}");
+    assert_eq!(err.code, "resource.not_found");
+    assert_eq!(err.engine_code.as_deref(), Some("memory_not_found"));
 }

@@ -45,9 +45,11 @@ async fn serve_forget_then_recover(mut sock: TcpStream) {
     let _auth: AuthPayload = from_cbor_bytes(&auth_frame.payload).expect("decode auth");
     let auth_ok = AuthOkPayload {
         space_id: SERVER_AGENT,
+        space_name: None,
         bound_shard_id: 0,
         permissions: SpacePermissions {
             can_act_as: false,
+            can_resolve: false,
             can_encode: true,
             can_recall: true,
             can_plan: true,
@@ -63,7 +65,10 @@ async fn serve_forget_then_recover(mut sock: TcpStream) {
     // First FORGET -> retryable ERROR (with a short server retry_after).
     let first = read_frame(&mut sock, &mut buf).await.expect("forget 1");
     assert_eq!(first.opcode, Opcode::ForgetReq as u16);
-    let first_req: ForgetRequest = from_cbor_bytes(&first.payload).expect("decode forget 1");
+    let (first_options, used) =
+        brain_db_sdk::wire::cbor::from_cbor_prefix::<brain_db_sdk::RequestEnvelope>(&first.payload)
+            .expect("decode options");
+    let _: ForgetRequest = from_cbor_bytes(&first.payload[used..]).expect("decode forget");
     let err = ErrorResponse {
         code: ErrorCodeWire::RateLimited,
         category: ErrorCategoryWire::ResourceExhausted,
@@ -73,13 +78,18 @@ async fn serve_forget_then_recover(mut sock: TcpStream) {
     };
     write_streamed(&mut sock, Opcode::Error, first.stream_id, &err, true).await;
 
-    // Second FORGET (the retry) -> success. Same request_id proves idempotency.
+    // Second FORGET (the retry) -> success. The same idempotency key identifies the retry.
     let second = read_frame(&mut sock, &mut buf).await.expect("forget 2");
     assert_eq!(second.opcode, Opcode::ForgetReq as u16);
-    let second_req: ForgetRequest = from_cbor_bytes(&second.payload).expect("decode forget 2");
+    let (second_options, used) = brain_db_sdk::wire::cbor::from_cbor_prefix::<
+        brain_db_sdk::RequestEnvelope,
+    >(&second.payload)
+    .expect("decode options");
+    let second_req: ForgetRequest =
+        from_cbor_bytes(&second.payload[used..]).expect("decode forget");
     assert_eq!(
-        first_req.request_id, second_req.request_id,
-        "retry must resend the same request_id (idempotent)"
+        first_options.idempotency_key, second_options.idempotency_key,
+        "retry must resend the same idempotency key"
     );
     let resp = ForgetResponse {
         memory_id: second_req.memory_id,
@@ -121,15 +131,17 @@ async fn with_retry_recovers_a_resource_exhausted_forget() {
         .await
         .expect("connect");
 
-    // One stable request so the retry resends the same request_id. Now that the
-    // verbs take `&self`, the free `with_retry` combinator wraps them directly.
     let req = ForgetBuilder::new(0xBEEF).build();
     let policy = RetryPolicy::new(3, std::time::Duration::ZERO, std::time::Duration::ZERO);
-    let resp = with_retry(&policy, || client.forget(&req))
-        .await
-        .expect("forget should recover on retry");
-    assert_eq!(resp.memory_id, 0xBEEF);
-    assert_eq!(resp.edges_removed, 1);
+    let resp = with_retry(&policy, |options| {
+        let client = &client;
+        let req = &req;
+        async move { client.forget(req, &options).await }
+    })
+    .await
+    .expect("forget should recover on retry");
+    assert_eq!(resp.value.memory_id, 0xBEEF);
+    assert_eq!(resp.value.edges_removed, 1);
 
     client.close().await.expect("bye");
     server.await.expect("server task");
@@ -162,9 +174,11 @@ async fn with_retry_gives_up_and_surfaces_the_server_error() {
         let _auth: AuthPayload = from_cbor_bytes(&auth_frame.payload).expect("decode auth");
         let auth_ok = AuthOkPayload {
             space_id: SERVER_AGENT,
+            space_name: None,
             bound_shard_id: 0,
             permissions: SpacePermissions {
                 can_act_as: false,
+                can_resolve: false,
                 can_encode: true,
                 can_recall: true,
                 can_plan: true,
@@ -201,7 +215,12 @@ async fn with_retry_gives_up_and_surfaces_the_server_error() {
         .expect("connect");
     let req = ForgetBuilder::new(1).build();
     let policy = RetryPolicy::new(2, std::time::Duration::ZERO, std::time::Duration::ZERO);
-    let result = with_retry(&policy, || client.forget(&req)).await;
+    let result = with_retry(&policy, |options| {
+        let client = &client;
+        let req = &req;
+        async move { client.forget(req, &options).await }
+    })
+    .await;
     assert!(
         matches!(
             result,

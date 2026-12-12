@@ -1,0 +1,85 @@
+"""Complete edge JSON bodies for the HTTP tier's canned responses.
+
+Each builder returns every field the edge's DTO always serializes, so a test
+overrides only the fields it is about.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+
+def encode_response(**overrides: Any) -> dict[str, Any]:
+    """An `EncodeResponseDto` body."""
+    return {
+        "memory_id": "1",
+        "was_deduplicated": False,
+        "salience": 0.5,
+        "kind": "episodic",
+        "created_at_unix_nanos": 1,
+        "auto_edges_added": 0,
+        "lsn": 7,
+        "space_id": "00000000-0000-0000-0000-000000000001",
+        "session_id": 0,
+        "edges_out_count": 0,
+        "embedding_model_fp": "00" * 16,
+        "pending_stages": ["extractor"],
+        "has_active_schema": False,
+        **overrides,
+    }
+
+
+def memory_hit(**overrides: Any) -> dict[str, Any]:
+    """A `MemoryHit` body."""
+    return {
+        "memory_id": "1",
+        "text": "t",
+        "similarity_score": 0.9,
+        "fused_score": 0.03,
+        "rerank_score": None,
+        "confidence": 1.0,
+        "salience": 0.5,
+        "kind": "episodic",
+        "created_at_unix_nanos": 1,
+        "space_id": "00000000-0000-0000-0000-000000000001",
+        "session_id": 0,
+        "last_accessed_at_unix_nanos": 1,
+        "edges": None,
+        "contributing_retrievers": ["semantic"],
+        "matched_statements": [],
+        "salience_initial": 0.5,
+        "access_count": 0,
+        "lsn": 7,
+        "flags": 0,
+        "consolidated_at_unix_nanos": None,
+        "occurred_at_unix_nanos": None,
+        "edges_out_count": 0,
+        "edges_in_count": 0,
+        **overrides,
+    }
+
+
+def recall_response(**overrides: Any) -> dict[str, Any]:
+    """A `RecallResponseDto` body for a `passages` answer."""
+    return {
+        "shape": "passages",
+        "evidence_complete": True,
+        "memories": [],
+        "shape_disposition": "not_declared",
+        "claims": [],
+        "is_final": True,
+        "cumulative_count": 0,
+        **overrides,
+    }
+
+
+def put_llm_credential_response(**overrides: Any) -> dict[str, Any]:
+    """A `PutLlmCredentialDto` body."""
+    return {
+        "provider": "openai",
+        "model": "gpt-4o-mini",
+        "base_url": "https://api.openai.com/v1",
+        "fingerprint": "…abcd",
+        "created_at_unix_nanos": 1,
+        **overrides,
+    }

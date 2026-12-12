@@ -18,7 +18,8 @@ describe.skipIf(T === null)("encode (integration)", () => {
   it("returns a durable id", async () => {
     const { client } = await connectFresh(t);
     try {
-      const resp = await client.encode(new EncodeBuilder("The Eiffel Tower is in Paris.").build());
+      const resp = (await client.encode(new EncodeBuilder("The Eiffel Tower is in Paris.").build()))
+        .value;
       // WAL-before-ack: a returned response means it was durably logged.
       expect(resp.lsn > 0n).toBe(true);
       expect(resp.salience).toBeGreaterThanOrEqual(0);
@@ -34,7 +35,7 @@ describe.skipIf(T === null)("encode (integration)", () => {
         .session(42n)
         .occurredAt(1_700_000_000_000_000_000n)
         .build();
-      const resp = await client.encode(req);
+      const resp = (await client.encode(req)).value;
       expect(resp.lsn > 0n).toBe(true);
     } finally {
       await client.close();
@@ -45,8 +46,8 @@ describe.skipIf(T === null)("encode (integration)", () => {
     const { client } = await connectFresh(t);
     try {
       const req = new EncodeBuilder("A fact I might repeat verbatim.").build();
-      const first = await client.encode(req);
-      const second = await client.encode(req);
+      const first = (await client.encode(req)).value;
+      const second = (await client.encode(req)).value;
       expect(first.lsn > 0n && second.lsn > 0n).toBe(true);
     } finally {
       await client.close();

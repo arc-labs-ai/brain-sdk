@@ -207,7 +207,7 @@ export function stringifyJsonWithBigInts(value: unknown): string {
  * coincidence rather than by a different rule.
  *
  * Generic rather than a hand-written mapping per field of every DTO across the
- * edge's 25 routes: every HTTP type here is a fixed-shape struct with plain
+ * edge's 58 routes: every HTTP type here is a fixed-shape struct with plain
  * snake_case keys, so the transform is total and mechanical. There are no
  * free-form maps whose keys would be wrongly rewritten, and the tagged unions
  * carry their tag in a value, which the transform does not touch.
@@ -241,7 +241,7 @@ export function toSnakeKeys(value: unknown): unknown {
  * covered the day it ships.
  *
  * What is deliberately NOT here: `memory_count`, `memories_forgotten`,
- * `grace_period_seconds`, `*_unix_ms` and `created_at_unix_secs`. The edge
+ * `grace_period_seconds` and `*_unix_ms`. The edge
  * stores those in 64 bits, but 2^53 of anything countable is not reachable and
  * 2^53 milliseconds is the year 287396 — so they stay `number`, where callers
  * can do arithmetic on them. The line is whether a value can exceed

@@ -9,11 +9,10 @@
 import { describe, expect, it, vi } from "vitest";
 import * as net from "node:net";
 
-import { newId } from "../../src/client.js";
 import { SERVER_AGENT_ID, TEST_AUTH } from "../common/_auth.js";
 import { ProtocolError } from "../../src/errors.js";
 import { Pool } from "../../src/pool.js";
-import { FrameChannel } from "../../src/transport.js";
+import { MockFrames as FrameChannel } from "../common/mock-frames.js";
 import { FLAG_EOS, type Frame } from "../../src/wire/frame.js";
 import { Opcode } from "../../src/wire/opcode.js";
 import {
@@ -60,6 +59,7 @@ async function serveMember(sock: net.Socket, tag: bigint): Promise<void> {
   decodeAuth(authFrame.payload);
   const authOk: AuthOkPayload = {
     spaceId: SERVER_AGENT_ID,
+    spaceName: null,
     boundShardId: 0,
     permissions: {
       canEncode: true,
@@ -69,6 +69,7 @@ async function serveMember(sock: net.Socket, tag: bigint): Promise<void> {
       canForget: true,
       canAdmin: false,
       canActAs: false,
+      canResolve: false,
     },
     namespace: "",
     serverTimeUnixNanos: 1n,
@@ -118,7 +119,6 @@ function request(): EncodeRequest {
   return {
     text: "pooled",
     sessionId: 1n,
-    requestId: newId(),
     txnId: null,
     occurredAtUnixNanos: null,
     actAs: null,
@@ -148,7 +148,7 @@ describe("connection pool", () => {
       const seen = new Set<bigint>();
       for (let i = 0; i < size; i += 1) {
         const client = pool.get();
-        const resp = await client.encode(request());
+        const resp = (await client.encode(request())).value;
         seen.add(resp.memoryId);
       }
       expect([...seen].sort()).toEqual([0n, 1n, 2n]);

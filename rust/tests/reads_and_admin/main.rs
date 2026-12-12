@@ -60,9 +60,11 @@ async fn handshake(sock: &mut TcpStream, buf: &mut Vec<u8>) {
     let _auth: AuthPayload = from_cbor_bytes(&auth_frame.payload).expect("decode auth");
     let auth_ok = AuthOkPayload {
         space_id: SERVER_AGENT,
+        space_name: None,
         bound_shard_id: 0,
         permissions: SpacePermissions {
             can_act_as: false,
+            can_resolve: false,
             can_encode: true,
             can_recall: true,
             can_plan: true,
@@ -323,88 +325,111 @@ async fn reads_and_admin_verbs_over_connection() {
     // SCHEMA_DROP — a real removal, then a lenient re-drop no-op. Both response
     // shapes (dropped flag + schema_version) must decode.
     let dropped = client
-        .drop_schema(&SchemaDropRequest {
-            namespace: "people".to_string(),
-            target_kind: 0,
-            target_name: "born_in".to_string(),
-            force: true,
-            request_id: REQUEST_ID,
-            act_as: None,
-            // A drop narrows exactly the scope it names: at the base it
-            // leaves every space's overlay standing.
-            scope: SchemaScope::Namespace,
-        })
+        .drop_schema(
+            &SchemaDropRequest {
+                namespace: "people".to_string(),
+                target_kind: 0,
+                target_name: "born_in".to_string(),
+                force: true,
+                act_as: None,
+                // A drop narrows exactly the scope it names: at the base it
+                // leaves every space's overlay standing.
+                scope: SchemaScope::Namespace,
+            },
+            &brain_db_sdk::CallOptions {
+                idempotency_key: Some(REQUEST_ID),
+                ..Default::default()
+            },
+        )
         .await
         .expect("drop_schema (first)");
-    assert!(dropped.dropped);
-    assert_eq!(dropped.schema_version, 3);
+    assert!(dropped.value.dropped);
+    assert_eq!(dropped.value.schema_version, 3);
 
     let redropped = client
-        .drop_schema(&SchemaDropRequest {
-            namespace: "people".to_string(),
-            target_kind: 0,
-            target_name: "born_in".to_string(),
-            force: true,
-            request_id: REQUEST_ID,
-            act_as: None,
-            // A drop narrows exactly the scope it names: at the base it
-            // leaves every space's overlay standing.
-            scope: SchemaScope::Namespace,
-        })
+        .drop_schema(
+            &SchemaDropRequest {
+                namespace: "people".to_string(),
+                target_kind: 0,
+                target_name: "born_in".to_string(),
+                force: true,
+                act_as: None,
+                // A drop narrows exactly the scope it names: at the base it
+                // leaves every space's overlay standing.
+                scope: SchemaScope::Namespace,
+            },
+            &brain_db_sdk::CallOptions {
+                idempotency_key: Some(REQUEST_ID),
+                ..Default::default()
+            },
+        )
         .await
         .expect("drop_schema (second)");
     assert!(
-        !redropped.dropped,
+        !redropped.value.dropped,
         "a re-drop of an already-gone type is a no-op, not a removal"
     );
-    assert_eq!(redropped.schema_version, 0);
+    assert_eq!(redropped.value.schema_version, 0);
 
     // EXTRACTOR_LIST — read-only introspection over the always-on extractors.
     let extractors = client
-        .extractor_list(&ExtractorListRequest { act_as: None })
+        .extractor_list(
+            &ExtractorListRequest { act_as: None },
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("extractor_list");
-    assert_eq!(extractors.total, 2);
-    assert_eq!(extractors.items.len(), 2);
-    assert_eq!(extractors.items[0].name, "pattern");
-    assert_eq!(extractors.items[1].kind, 1);
+    assert_eq!(extractors.value.total, 2);
+    assert_eq!(extractors.value.items.len(), 2);
+    assert_eq!(extractors.value.items[0].name, "pattern");
+    assert_eq!(extractors.value.items[1].kind, 1);
 
     // MEMORY_LIST — flattened enumeration of the caller's memories.
     let memories = client
-        .memory_list(&memory_list_request())
+        .memory_list(
+            &memory_list_request(),
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("memory_list");
-    assert_eq!(memories.len(), 1);
-    assert_eq!(memories[0].memory_id, MEMORY_ID);
-    assert_eq!(memories[0].text, "the kettle is on");
+    assert_eq!(memories.value.len(), 1);
+    assert_eq!(memories.value[0].memory_id, MEMORY_ID);
+    assert_eq!(memories.value[0].text, "the kettle is on");
 
     // MEMORY_INSPECT — the durable per-memory write-artifact bundle.
     let inspected = client
-        .memory_inspect(&MemoryInspectRequest {
-            memory_id: MEMORY_ID,
-            act_as: None,
-        })
+        .memory_inspect(
+            &MemoryInspectRequest {
+                memory_id: MEMORY_ID,
+                act_as: None,
+            },
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("memory_inspect");
-    assert_eq!(inspected.memory_id, MEMORY_ID);
-    let record = inspected.artifact.record.expect("record");
+    assert_eq!(inspected.value.memory_id, MEMORY_ID);
+    let record = inspected.value.artifact.record.expect("record");
     assert_eq!(record.vector_dim, 384);
     assert_eq!(record.lsn, 9);
-    assert_eq!(inspected.artifact.keyword_fields[0].terms, ["kettle"]);
+    assert_eq!(inspected.value.artifact.keyword_fields[0].terms, ["kettle"]);
 
     // GRAPH_FETCH — flattened typed-graph export (nodes + edges).
     let (nodes, edges) = client
-        .graph_fetch(&GraphFetchRequest {
-            limit: 100,
-            cursor: Vec::new(),
-            include_statements: false,
-            include_memories: true,
-            include_memory_edges: false,
-            include_tombstoned: false,
-            act_as: None,
-        })
+        .graph_fetch(
+            &GraphFetchRequest {
+                limit: 100,
+                cursor: Vec::new(),
+                include_statements: false,
+                include_memories: true,
+                include_memory_edges: false,
+                include_tombstoned: false,
+                act_as: None,
+            },
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
-        .expect("graph_fetch");
+        .expect("graph_fetch")
+        .value;
     assert_eq!(nodes.len(), 1);
     assert_eq!(nodes[0].id, ENTITY_ID);
     assert_eq!(edges.len(), 1);

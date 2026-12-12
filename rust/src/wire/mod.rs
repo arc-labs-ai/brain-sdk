@@ -9,3 +9,6 @@ pub mod types;
 
 pub use frame::{Frame, FrameError};
 pub use opcode::Opcode;
+
+/// Operation envelope and receipt types.
+pub mod envelope;

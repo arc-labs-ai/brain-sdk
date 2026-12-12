@@ -30,6 +30,7 @@ import struct
 from pathlib import Path
 
 import pytest
+from corpus_fixtures import frame_body, read_body_fixture, read_mirror
 
 from brain_db_sdk.wire import types as t
 from brain_db_sdk.wire.cbor import _FloatField
@@ -55,6 +56,8 @@ PAYLOAD_TYPES = {
     "resp_encode_trace": t.EncodeResponse,
     "resp_recall": t.RecallResponseFrame,
     "resp_recall_trace": t.RecallResponseFrame,
+    "resp_recall_contested": t.RecallResponseFrame,
+    "resp_recall_empty": t.RecallResponseFrame,
     "req_memory_list": t.MemoryListRequest,
     "resp_memory_list": t.MemoryListResponseFrame,
     "req_memory_inspect": t.MemoryInspectRequest,
@@ -81,6 +84,8 @@ PAYLOAD_TYPES = {
     "resp_auth_ok_act_as": t.AuthOkPayload,
     "resp_error_act_as_denied": t.ErrorResponse,
     "resp_error_operator_intervention": t.ErrorResponse,
+    "resp_error_space_required": t.ErrorResponse,
+    "resp_error_exact_space_unsupported": t.ErrorResponse,
     # Typed-graph ops.
     "req_entity_create": t.EntityCreateRequest,
     "resp_entity_create": t.EntityCreateResponse,
@@ -126,6 +131,13 @@ PAYLOAD_TYPES = {
     "resp_statement_tombstone": t.StatementTombstoneResponse,
     "resp_statement_retract": t.StatementRetractResponse,
     "resp_statement_history": t.StatementHistoryResponseFrame,
+    # The currency-moving statement ops.
+    "req_statement_resolve_conflict": t.StatementResolveConflictRequest,
+    "resp_statement_resolve_conflict": t.StatementResolveConflictResponse,
+    "req_statement_void": t.StatementVoidRequest,
+    "resp_statement_void": t.StatementVoidResponse,
+    "req_statement_retier": t.StatementRetierRequest,
+    "resp_statement_retier": t.StatementRetierResponse,
     "req_schema_get": t.SchemaGetRequest,
     "req_schema_list": t.SchemaListRequest,
     "req_schema_validate": t.SchemaValidateRequest,
@@ -192,6 +204,14 @@ PAYLOAD_TYPES = {
     "resp_space_list": t.SpaceListResponse,
     "req_space_delete": t.SpaceDeleteRequest,
     "resp_space_delete": t.SpaceDeleteResponse,
+    "req_space_state": t.SpaceStateRequest,
+    "resp_space_state": t.SpaceStateResponse,
+    "resp_space_state_bytes": t.SpaceStateResponse,
+    "req_receipt_lookup": t.ReceiptLookupRequest,
+    "req_receipt_lookup_by_request_id": t.ReceiptLookupRequest,
+    "resp_receipt_lookup_found": t.ReceiptLookupResponse,
+    "resp_receipt_lookup_in_flight": t.ReceiptLookupResponse,
+    "resp_receipt_lookup_not_found": t.ReceiptLookupResponse,
     # Session registry.
     "req_session_create": t.SessionCreateRequest,
     "resp_session_create": t.SessionCreateResponse,
@@ -210,6 +230,26 @@ PAYLOAD_TYPES = {
     "resp_llm_credential_delete": t.LlmCredentialDeleteResponse,
     "req_llm_credential_verify": t.LlmCredentialVerifyRequest,
     "resp_llm_credential_verify": t.LlmCredentialVerifyResponse,
+    "req_embed_credential_put": t.EmbedCredentialPutRequest,
+    "resp_embed_credential_put": t.EmbedCredentialPutResponse,
+    "req_embed_credential_get": t.EmbedCredentialGetRequest,
+    "resp_embed_credential_get": t.EmbedCredentialGetResponse,
+    # The absent arm is pinned separately, on the same opcode: a namespace
+    # with no embedding key encodes `credential` as an explicit CBOR null, not
+    # as an omitted key, so a client that drops the key puts different bytes
+    # on the wire.
+    "resp_embed_credential_get_absent": t.EmbedCredentialGetResponse,
+    "req_embed_credential_delete": t.EmbedCredentialDeleteRequest,
+    "resp_embed_credential_delete": t.EmbedCredentialDeleteResponse,
+    # Operator review queues.
+    "req_admin_list_merge_proposals": t.AdminListMergeProposalsRequest,
+    "resp_admin_list_merge_proposals": t.AdminListMergeProposalsResponse,
+    "req_admin_approve_merge": t.AdminApproveMergeRequest,
+    "resp_admin_approve_merge": t.AdminApproveMergeResponse,
+    "req_admin_reject_merge": t.AdminRejectMergeRequest,
+    "resp_admin_reject_merge": t.AdminRejectMergeResponse,
+    "req_admin_list_pending_contradictions": t.AdminListPendingContradictionsRequest,
+    "resp_admin_list_pending_contradictions": t.AdminListPendingContradictionsResponse,
     # Keepalive responses.
     "resp_pong": t.PongResponse,
     "resp_server_ping": t.ServerPingResponse,
@@ -239,11 +279,11 @@ FRAME_PAYLOAD_TYPES = {
 
 
 def _read_bin(name: str) -> bytes:
-    return (CORPUS / f"{name}.bin").read_bytes()
+    return read_body_fixture(CORPUS, name)
 
 
 def _read_json(name: str):
-    return json.loads((CORPUS / f"{name}.json").read_text())
+    return read_mirror(CORPUS, name)
 
 
 def _load_index():
@@ -349,11 +389,12 @@ def test_frame_round_trip(name):
     # The decoded payload must itself round-trip to the same payload bytes,
     # then the whole frame must re-encode byte-exact.
     payload_type = FRAME_PAYLOAD_TYPES[name]
-    value = decode_payload(payload_type, frame.payload)
+    body = frame_body(frame.opcode, frame.payload)
+    value = decode_payload(payload_type, body)
     payload = encode_payload(value)
-    assert payload == frame.payload, f"{name}: re-encoded payload != original"
+    assert payload == body, f"{name}: re-encoded payload != frame body"
 
-    rebuilt = encode_frame(frame.opcode, frame.stream_id, frame.flags, payload)
+    rebuilt = encode_frame(frame.opcode, frame.stream_id, frame.flags, frame.payload)
     assert rebuilt == bin_, f"{name}: re-encoded frame != .bin"
 
 
@@ -365,3 +406,38 @@ def test_all_cases_present():
     names = {c["name"] for c in index}
     missing = names - covered
     assert not missing, f"corpus cases not covered by the test: {sorted(missing)}"
+
+
+def test_c1_request_envelope():
+    from brain_db_sdk.wire.envelope import decode_request, encode_request
+    from brain_db_sdk.wire.opcode import Opcode
+
+    vectors = json.loads((CORPUS.parent / "c1-envelope-vectors.json").read_text())
+    golden = bytes.fromhex(vectors["request"])
+    body = b"\xa0"
+    options, decoded = decode_request(golden + body)
+    assert decoded == body
+    assert options.idempotency_key == bytes(range(16))
+    assert options.trace_context is not None
+    assert (
+        options.trace_context.traceparent
+        == "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+    )
+    assert encode_request(Opcode.ENCODE_REQ, body, options) == golden + body
+
+
+@pytest.mark.parametrize(
+    ("name", "op", "outcome"), [("success", 32, "ok"), ("refusal", 33, "refused")]
+)
+def test_c1_response_envelope(name, op, outcome):
+    from brain_db_sdk.wire.envelope import decode_response, encode_response
+
+    vectors = json.loads((CORPUS.parent / "c1-envelope-vectors.json").read_text())
+    golden = bytes.fromhex(vectors[name])
+    envelope, body = decode_response(golden + b"\xa0")
+    assert body == b"\xa0"
+    assert envelope.server_request_id == 0x5EED000100030000000000000000002A
+    assert envelope.receipt.server_request_id == envelope.server_request_id
+    assert envelope.receipt.op == op
+    assert envelope.receipt.outcome.kind == outcome
+    assert encode_response(envelope, body) == golden + body

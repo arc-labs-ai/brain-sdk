@@ -18,7 +18,7 @@ use brain_db_sdk::wire::types::{
     AuthOkPayload, AuthPayload, EncodeRequest, EncodeResponse, HelloPayload, MemoryKindWire,
     ServerFeatures, SpacePermissions, WaitMode, WelcomePayload,
 };
-use brain_db_sdk::{new_id, Auth, Pool};
+use brain_db_sdk::{Auth, Pool};
 
 /// The agent id the mock server assigns from the credential.
 const SERVER_AGENT: [u8; 16] = [0x22; 16];
@@ -60,9 +60,11 @@ async fn serve_member_until(mut sock: TcpStream, tag: u128, hang_up: bool, byes:
     let _auth: AuthPayload = from_cbor_bytes(&auth_frame.payload).expect("decode auth");
     let auth_ok = AuthOkPayload {
         space_id: SERVER_AGENT,
+        space_name: None,
         bound_shard_id: 0,
         permissions: SpacePermissions {
             can_act_as: false,
+            can_resolve: false,
             can_encode: true,
             can_recall: true,
             can_plan: true,
@@ -116,7 +118,6 @@ fn request() -> EncodeRequest {
         act_as: None,
         text: "pooled".to_string(),
         session_id: 1,
-        request_id: new_id(),
         txn_id: None,
         occurred_at_unix_nanos: None,
         wait: WaitMode::Ack,
@@ -148,8 +149,11 @@ async fn pool_spreads_requests_across_all_members() {
     let mut seen = HashSet::new();
     for _ in 0..SIZE {
         let client = pool.get();
-        let resp = client.encode(&request()).await.expect("encode");
-        seen.insert(resp.memory_id);
+        let resp = client
+            .encode(&request(), &brain_db_sdk::CallOptions::default())
+            .await
+            .expect("encode");
+        seen.insert(resp.value.memory_id);
     }
     assert_eq!(
         seen,
@@ -211,10 +215,10 @@ async fn get_healthy_replaces_a_member_the_server_closed() {
     let client = pool.get_healthy().await.expect("reconnect");
     assert!(!client.is_closed());
     let resp = client
-        .encode(&request())
+        .encode(&request(), &brain_db_sdk::CallOptions::default())
         .await
         .expect("encode on fresh socket");
-    assert_eq!(resp.memory_id, 7, "served by the reconnected socket");
+    assert_eq!(resp.value.memory_id, 7, "served by the reconnected socket");
     assert!(
         !pool.get().is_closed(),
         "the slot now holds the fresh connection"

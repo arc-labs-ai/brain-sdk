@@ -33,14 +33,22 @@ async fn plan_between_two_memories_round_trips() {
     let (client, _agent) = it.connect_fresh().await;
 
     let start = client
-        .encode(&EncodeBuilder::new("Start: I am in Paris.").build())
+        .encode(
+            &EncodeBuilder::new("Start: I am in Paris.").build(),
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("encode start")
+        .value
         .memory_id;
     let goal = client
-        .encode(&EncodeBuilder::new("Goal: I want to reach Rome.").build())
+        .encode(
+            &EncodeBuilder::new("Goal: I want to reach Rome.").build(),
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("encode goal")
+        .value
         .memory_id;
 
     let req = PlanRequest {
@@ -50,14 +58,16 @@ async fn plan_between_two_memories_round_trips() {
         budget: budget(),
         strategy_hint: Some(PlanStrategy::Auto),
         session_filter: None,
-        request_id: None,
         txn_id: None,
         trace: false,
     };
     // A path may or may not exist between two unlinked memories; either way the
     // server answers with a well-formed step list rather than erroring.
-    let steps = client.plan(&req).await.expect("plan by memory id");
-    for (i, step) in steps.iter().enumerate() {
+    let steps = client
+        .plan(&req, &brain_db_sdk::CallOptions::default())
+        .await
+        .expect("plan by memory id");
+    for (i, step) in steps.value.iter().enumerate() {
         assert_eq!(
             step.step_index as usize, i,
             "steps are contiguously indexed"
@@ -74,9 +84,13 @@ async fn plan_to_text_goal_with_astar_round_trips() {
     let (client, _agent) = it.connect_fresh().await;
 
     let start = client
-        .encode(&EncodeBuilder::new("The project kicked off in January.").build())
+        .encode(
+            &EncodeBuilder::new("The project kicked off in January.").build(),
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("encode")
+        .value
         .memory_id;
 
     // ByText goal + an explicit A* strategy hint: exercises the alternate
@@ -88,11 +102,13 @@ async fn plan_to_text_goal_with_astar_round_trips() {
         budget: budget(),
         strategy_hint: Some(PlanStrategy::AStar),
         session_filter: Some(vec![1]),
-        request_id: None,
         txn_id: None,
         trace: false,
     };
-    let _steps = client.plan(&req).await.expect("plan to text goal");
+    let _steps = client
+        .plan(&req, &brain_db_sdk::CallOptions::default())
+        .await
+        .expect("plan to text goal");
     client.close().await.expect("close");
 }
 
@@ -104,9 +120,13 @@ async fn plan_rejects_budget_over_max_traversal_depth() {
     let (client, _agent) = it.connect_fresh().await;
 
     let start = client
-        .encode(&EncodeBuilder::new("anywhere").build())
+        .encode(
+            &EncodeBuilder::new("anywhere").build(),
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("encode")
+        .value
         .memory_id;
 
     // A budget above the server's max_traversal_depth (10) is a validation
@@ -122,12 +142,11 @@ async fn plan_rejects_budget_over_max_traversal_depth() {
         },
         strategy_hint: Some(PlanStrategy::Auto),
         session_filter: None,
-        request_id: None,
         txn_id: None,
         trace: false,
     };
     let err = client
-        .plan(&over)
+        .plan(&over, &brain_db_sdk::CallOptions::default())
         .await
         .expect_err("over-depth budget is rejected");
     let msg = err.to_string();

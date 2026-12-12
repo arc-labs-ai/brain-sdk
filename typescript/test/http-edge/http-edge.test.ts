@@ -38,6 +38,8 @@ describe("live Brain HTTP edge", () => {
 
   it("round-trips a memory through encode, recall, list, and forget", async ({ skip }) => {
     const client = clientOrSkip(skip);
+    // A never-created space refuses every write; creating it is idempotent.
+    await client.createSpace();
     const text = `brain-sdk live edge integration ${crypto.randomUUID()}`;
     const encoded = await client.encode({ text });
     expect(encoded.memoryId).not.toBe("");

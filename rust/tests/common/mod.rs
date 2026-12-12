@@ -20,12 +20,14 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use brain_db_sdk::wire::types::RecallRequest;
-use brain_db_sdk::{new_id, Auth, BrainClient, RecallAnswer};
+use brain_db_sdk::wire::types::{RecallRequest, SpaceCreateRequest, SpaceCreateResponse};
+use brain_db_sdk::{memory_id_bytes, Auth, BrainClient, EncodeBuilder, RecallAnswer};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-/// How long [`recall_until`] polls before giving up.
+/// How long [`recall_until`] polls before giving up. ENCODE is durable on ack
+/// and already in the semantic index, but the lexical entry commits later and
+/// until it does RRF fusion can rank the new memory out of the result set.
 pub const VISIBILITY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A configured integration target: the data plane to speak the wire to, plus
@@ -124,50 +126,123 @@ impl It {
             .to_string()
     }
 
-    /// Mint a token for `space_id` and connect a client as that space.
+    /// Mint a token for `space_id`, connect a client as that space, and
+    /// create the space. Every read and write in a space is refused until
+    /// SPACE_CREATE has run for it.
     pub async fn connect_as(&self, space_id: [u8; 16]) -> BrainClient {
+        let client = self.connect_uncreated(space_id).await;
+        create_space(&client).await;
+        client
+    }
+
+    /// Mint a token for `space_id` and connect a client as that space without
+    /// creating it, for tests of the space lifecycle itself.
+    pub async fn connect_uncreated(&self, space_id: [u8; 16]) -> BrainClient {
         let token = self.mint(space_id).await;
         BrainClient::connect(self.data, Auth::Token(token.into_bytes()))
             .await
             .expect("connect + handshake")
     }
 
-    /// Mint + connect as a space in a caller-selected namespace.
+    /// Mint + connect as a space in a caller-selected namespace, and create
+    /// the space (which creates the namespace when it is new).
     pub async fn connect_as_in_namespace(
         &self,
         space_id: [u8; 16],
         namespace: &str,
     ) -> BrainClient {
         let token = self.mint_in_namespace(space_id, namespace).await;
-        BrainClient::connect(self.data, Auth::Token(token.into_bytes()))
+        let client = BrainClient::connect(self.data, Auth::Token(token.into_bytes()))
             .await
-            .expect("connect + handshake")
+            .expect("connect + handshake");
+        create_space(&client).await;
+        client
     }
 
-    /// Mint + connect as a brand-new random space; returns `(client, space_id)`.
+    /// Mint + connect as a brand-new random space, created; returns
+    /// `(client, space_id)`.
     pub async fn connect_fresh(&self) -> (BrainClient, [u8; 16]) {
-        let space = new_id();
+        let space = *uuid::Uuid::now_v7().as_bytes();
         (self.connect_as(space).await, space)
     }
+
+    /// Mint + connect as a brand-new random space that is never created;
+    /// returns `(client, space_id)`.
+    pub async fn connect_fresh_uncreated(&self) -> (BrainClient, [u8; 16]) {
+        let space = *uuid::Uuid::now_v7().as_bytes();
+        (self.connect_uncreated(space).await, space)
+    }
+}
+
+/// Create the connection's effective space (SPACE_CREATE). Idempotent.
+pub async fn create_space(client: &BrainClient) -> SpaceCreateResponse {
+    client
+        .create_space(
+            &SpaceCreateRequest {
+                metadata: None,
+                act_as: None,
+            },
+            &brain_db_sdk::CallOptions {
+                idempotency_key: Some(*uuid::Uuid::now_v7().as_bytes()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("create_space")
+        .value
+}
+
+/// Encode `count` distinct memories and return their ids in the form
+/// RELATION_CREATE and STATEMENT_CREATE take as evidence. Each is active in
+/// the caller's space once its ENCODE acks.
+pub async fn evidence_memories(client: &BrainClient, count: usize) -> Vec<[u8; 16]> {
+    let mut ids = Vec::with_capacity(count);
+    for i in 0..count {
+        let text = format!(
+            "Evidence memory {i} for {}.",
+            hex16(uuid::Uuid::now_v7().as_bytes())
+        );
+        let resp = client
+            .encode(
+                &EncodeBuilder::new(text).build(),
+                &brain_db_sdk::CallOptions::default(),
+            )
+            .await
+            .expect("encode evidence memory");
+        ids.push(memory_id_bytes(resp.value.memory_id));
+    }
+    ids
+}
+
+/// An entity name unique to this run, so a same-name create in a shared
+/// space never resolves to another test's entity.
+pub fn unique_name(stem: &str) -> String {
+    format!("{stem}-{}", hex16(uuid::Uuid::now_v7().as_bytes()))
 }
 
 /// Poll RECALL until `pred` holds on the answer or [`VISIBILITY_TIMEOUT`]
 /// elapses, returning the final answer.
 ///
-/// ENCODE is durable the instant it acks (WAL-before-ack), but the semantic
-/// index becomes *searchable* a beat later — so a recall fired immediately
-/// after an encode can miss it. Real read-your-writes against the retrieval
-/// path therefore needs a short poll; this helper centralizes that so a
-/// visibility lag never shows up as a flaky assertion.
+/// ENCODE is durable the instant it acks (WAL-before-ack) and the memory is
+/// already in the semantic index — the embedding and the HNSW insert both run
+/// before the ack. What lands later is the lexical entry, which the indexer
+/// commits in batches; until it does, RRF fusion can rank the new memory out
+/// of the result set, so a recall fired immediately after an encode can miss
+/// it. Real read-your-writes against the retrieval path therefore needs a
+/// short poll; this helper centralizes that so a visibility lag never shows up
+/// as a flaky assertion.
 pub async fn recall_until<F>(client: &BrainClient, req: &RecallRequest, pred: F) -> RecallAnswer
 where
     F: Fn(&RecallAnswer) -> bool,
 {
     let deadline = tokio::time::Instant::now() + VISIBILITY_TIMEOUT;
     loop {
-        let answer = client.recall(req).await.expect("recall");
-        if pred(&answer) || tokio::time::Instant::now() >= deadline {
-            return answer;
+        let answer = client
+            .recall(req, &brain_db_sdk::CallOptions::default())
+            .await
+            .expect("recall");
+        if pred(&answer.value) || tokio::time::Instant::now() >= deadline {
+            return answer.value;
         }
         tokio::time::sleep(Duration::from_millis(150)).await;
     }

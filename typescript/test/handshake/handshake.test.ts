@@ -6,7 +6,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import { BrainClient, newId } from "../../src/client.js";
+import { BrainClient } from "../../src/client.js";
 import { connectAs, connectFresh, itTarget } from "../common/harness.js";
 
 const T = itTarget();
@@ -15,7 +15,7 @@ describe.skipIf(T === null)("handshake (integration)", () => {
   const t = T!;
 
   it("minted token resolves the session identity", async () => {
-    const agent = newId();
+    const agent = crypto.getRandomValues(new Uint8Array(16));
     const client = await connectAs(t, agent);
     try {
       const s = client.connection;

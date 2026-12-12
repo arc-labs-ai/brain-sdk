@@ -1,7 +1,7 @@
 """Retry helper tests: backoff schedule (unit) and an integration round-trip
 where a server returns a retryable ``ResourceExhausted`` ERROR once, then
 succeeds — recovered transparently by ``with_retry`` wrapping a verb call, with
-the *same* ``request_id`` resent both times (idempotent retry).
+the same idempotency key resent both times (idempotent retry).
 """
 
 from __future__ import annotations
@@ -12,7 +12,8 @@ import threading
 import pytest
 
 from brain_db_sdk import Auth, BrainClient, ForgetBuilder, RetryPolicy, ServerError, with_retry
-from brain_db_sdk.transport import read_frame, write_frame
+from mock_frames import read_frame, write_frame
+from brain_db_sdk.wire.envelope import decode_request
 from brain_db_sdk.wire.frame import FLAG_EOS, Frame
 from brain_db_sdk.wire.opcode import Opcode
 from brain_db_sdk.wire.types import (
@@ -82,9 +83,10 @@ def _serve_forget_then_recover(sock: socket.socket) -> None:
     _handshake(sock, buf)
 
     # First FORGET -> retryable ERROR with a short server retry_after.
-    first = read_frame(sock, buf)
+    first = read_frame(sock, buf, raw=True)
     assert first.opcode == Opcode.FORGET_REQ
-    first_req = decode_payload(ForgetRequest, first.payload)
+    first_options, first_body = decode_request(first.payload)
+    first_req = decode_payload(ForgetRequest, first_body)
     err = ErrorResponse(
         code=0x0073,  # RateLimited
         category=ErrorCategory.RESOURCE_EXHAUSTED,
@@ -94,11 +96,14 @@ def _serve_forget_then_recover(sock: socket.socket) -> None:
     )
     _write(sock, Opcode.ERROR, first.stream_id, encode_payload(err))
 
-    # Second FORGET (the retry) -> success. Same request_id proves idempotency.
-    second = read_frame(sock, buf)
+    # Second FORGET (the retry) -> success. Same idempotency key proves idempotency.
+    second = read_frame(sock, buf, raw=True)
     assert second.opcode == Opcode.FORGET_REQ
-    second_req = decode_payload(ForgetRequest, second.payload)
-    assert first_req.request_id == second_req.request_id
+    second_options, second_body = decode_request(second.payload)
+    second_req = decode_payload(ForgetRequest, second_body)
+    assert first_options.idempotency_key is not None
+    assert first_options.idempotency_key == second_options.idempotency_key
+    assert first_req == second_req
 
     resp = ForgetResponse(
         memory_id=second_req.memory_id, was_already_forgotten=False, edges_removed=1
@@ -173,7 +178,7 @@ def test_with_retry_recovers_a_resource_exhausted_forget() -> None:
         client = BrainClient.connect(host, port, Auth.token(b"opaque-token"))
         req = ForgetBuilder(0xBEEF).build()
         policy = RetryPolicy(max_attempts=3, base_delay=0.0, max_delay=0.0)
-        resp = with_retry(lambda: client.forget(req), policy)
+        resp = with_retry(lambda options: client.forget(req, options), policy).value
         assert resp.memory_id == 0xBEEF
         assert resp.edges_removed == 1
         client.close()
@@ -189,7 +194,7 @@ def test_with_retry_gives_up_and_surfaces_server_error() -> None:
         req = ForgetBuilder(1).build()
         policy = RetryPolicy(max_attempts=2, base_delay=0.0, max_delay=0.0)
         with pytest.raises(ServerError) as excinfo:
-            with_retry(lambda: client.forget(req), policy)
+            with_retry(lambda options: client.forget(req, options), policy)
         assert excinfo.value.category == ErrorCategory.UNAVAILABLE
         client.close()
     finally:

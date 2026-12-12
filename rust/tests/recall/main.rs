@@ -1,14 +1,15 @@
 //! Feature: RECALL — read episodic memory.
 //!
 //! Integration tests against a real server, gated on `BRAIN_SDK_IT_DATA`
-//! (see `scripts/it-server.sh`). ENCODE is durable on ack but the semantic
-//! index becomes searchable a beat later, so these use `common::recall_until`
-//! to poll for read-your-writes visibility rather than racing the index.
+//! (see `scripts/it-server.sh`). ENCODE is durable on ack and already in the
+//! semantic index, but the lexical entry commits later and until it does RRF
+//! fusion can rank the new memory out of the result set, so these use
+//! `common::recall_until` to poll for read-your-writes visibility.
 
 #[path = "../common/mod.rs"]
 mod common;
 
-use brain_db_sdk::wire::types::AnswerKindWire;
+use brain_db_sdk::wire::types::AnswerShapeWire;
 use brain_db_sdk::{EncodeBuilder, RecallBuilder};
 
 #[tokio::test]
@@ -19,7 +20,12 @@ async fn recall_finds_what_was_encoded() {
     let (client, _agent) = it.connect_fresh().await;
 
     let enc = EncodeBuilder::new("My favorite programming language is Rust.").build();
-    let stored = client.encode(&enc).await.expect("encode").memory_id;
+    let stored = client
+        .encode(&enc, &brain_db_sdk::CallOptions::default())
+        .await
+        .expect("encode")
+        .value
+        .memory_id;
 
     // A paraphrased cue: exercises the real embedding + retrieval path.
     let rec = RecallBuilder::new("What language do I like?")
@@ -32,8 +38,8 @@ async fn recall_finds_what_was_encoded() {
     .await;
 
     assert_ne!(
-        answer.answer_kind,
-        AnswerKindWire::None,
+        answer.shape,
+        AnswerShapeWire::Empty,
         "recall found something"
     );
     assert!(
@@ -52,7 +58,10 @@ async fn recall_respects_max_results_cap() {
 
     for i in 0..8 {
         let e = EncodeBuilder::new(format!("Fact number {i} about coffee brewing.")).build();
-        client.encode(&e).await.expect("encode");
+        client
+            .encode(&e, &brain_db_sdk::CallOptions::default())
+            .await
+            .expect("encode");
     }
 
     // Wait until at least one is visible, then assert the cap holds.
@@ -78,7 +87,10 @@ async fn recall_confidence_threshold_is_accepted() {
     let (client, _agent) = it.connect_fresh().await;
 
     let enc = EncodeBuilder::new("The capital of Japan is Tokyo.").build();
-    client.encode(&enc).await.expect("encode");
+    client
+        .encode(&enc, &brain_db_sdk::CallOptions::default())
+        .await
+        .expect("encode");
 
     // A permissive threshold must still surface the memory; the param is a
     // valid RECALL knob and the server applies it without error.

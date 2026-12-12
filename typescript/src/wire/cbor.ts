@@ -235,9 +235,11 @@ function writeValue(w: Writer, value: unknown): void {
   if (value instanceof Map) {
     w.pushHead(MAJOR_MAP, BigInt(value.size));
     for (const [k, v] of value) {
-      const kb = textEncoder.encode(String(k));
-      w.pushHead(MAJOR_TEXT, BigInt(kb.length));
-      w.pushBytes(kb);
+      if (typeof k === "string" || typeof k === "number" || typeof k === "bigint") {
+        writeValue(w, k);
+      } else {
+        throw new CborError("map keys must be text or integers");
+      }
       writeValue(w, v);
     }
     return;
@@ -356,25 +358,25 @@ const TAG_DECODERS: Record<number, (decode: () => unknown) => bigint> = {
 // Build a fresh options object (with a fresh tags table) per decode. cborg's
 // tag-decode path binds a control closure to the active tokenizer; reusing one
 // options/tags instance across calls can leak that binding between frames.
-function makeDecodeOptions() {
+function makeDecodeOptions(useMaps: boolean) {
   return {
     allowBigInt: true,
     tags: { ...TAG_DECODERS },
     // A frame carries exactly one CBOR item; reject duplicate keys the server
     // never emits.
     rejectDuplicateMapKeys: true,
-    useMaps: false,
+    useMaps,
   };
 }
 
 /** Decode a single CBOR item, requiring the whole buffer to be consumed. */
-export function fromCbor(bytes: Uint8Array): unknown {
+export function fromCbor(bytes: Uint8Array, useMaps = false): unknown {
   let decoded: unknown;
   try {
     // Decode against a private copy. The input may be a view into a shared
     // arena (Node's Buffer pool, a socket read buffer), and cborg returns byte
     // strings as views into whatever buffer it reads; copying severs both ties.
-    decoded = cborgDecode(bytes.slice(), makeDecodeOptions());
+    decoded = cborgDecode(bytes.slice(), makeDecodeOptions(useMaps));
   } catch (err) {
     throw new CborError(`CBOR decode failed: ${describeValue(err)}`, { cause: err });
   }
@@ -405,9 +407,12 @@ function detachByteStrings(value: unknown): unknown {
  * Decode a CBOR item from the front of `bytes`, reporting how many bytes it
  * consumed so the caller can read a trailing raw-vector section from the rest.
  */
-export function fromCborPrefix(bytes: Uint8Array): { value: unknown; consumed: number } {
+export function fromCborPrefix(
+  bytes: Uint8Array,
+  useMaps = false,
+): { value: unknown; consumed: number } {
   const consumed = cborItemLength(bytes);
-  const value = fromCbor(bytes.subarray(0, consumed));
+  const value = fromCbor(bytes.subarray(0, consumed), useMaps);
   return { value, consumed };
 }
 

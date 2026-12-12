@@ -15,17 +15,36 @@ from __future__ import annotations
 
 import contextlib
 import json
+import socket
 import threading
+import urllib.request
+from collections.abc import Iterator
+from http.client import HTTPMessage
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from io import BytesIO
 
 import pytest
+from http_responses import (
+    encode_response,
+    memory_hit,
+    put_llm_credential_response,
+    recall_response,
+)
 
 from brain_db_sdk.http import (
     BrainHttpClient,
     BrainHttpError,
+    EntityDetail,
+    KnownUnknown,
+    RecallCell,
+    RecallEdge,
+    RecallTraceEmbed,
+    StageGraphNode,
     StatementObject,
     StatementValue,
 )
+from brain_db_sdk.http.client import _SameOriginAuthRedirect
+from brain_db_sdk.http.metadata import parse_receipt
 from brain_db_sdk.http.retry import HttpRetryPolicy
 
 API_KEY = "brain_test-key"
@@ -38,9 +57,41 @@ class _Recorder:
         self.requests: list[dict] = []
         # Each entry: (status, body_dict_or_text, extra_headers)
         self.responses: list[tuple] = []
+        # Memory id already stored for a given text, when this edge applies the
+        # dedup rule. ``None`` leaves replies entirely to the queue.
+        self.deduped: dict[str, str] | None = None
+        # Memory ids handed out so far, so each fresh write gets its own.
+        self.minted = 0
 
     def next_response(self) -> tuple:
         return self.responses.pop(0) if self.responses else (200, {}, {})
+
+    def dedup_reply(self, body) -> tuple | None:
+        """The dedup rule the edge applies to a memory write, as the oracle.
+
+        A body that asks for dedup and repeats text already stored returns the
+        first memory's id with ``was_deduplicated`` set and stores nothing new,
+        while a body that opts out stores a fresh memory every time. A body
+        carrying no ``deduplicate`` field is deduped: that is the edge's
+        default. ``None`` when this edge does not apply the rule.
+        """
+        if self.deduped is None:
+            return None
+        sent = body or {}
+        text = sent.get("text", "")
+        asked = sent.get("deduplicate") is not False
+        if asked and text in self.deduped:
+            return (200, _encode_reply(self.deduped[text], True), {})
+        self.minted += 1
+        memory_id = f"mem-{self.minted}"
+        if asked:
+            self.deduped[text] = memory_id
+        return (200, _encode_reply(memory_id, False), {})
+
+
+def _encode_reply(memory_id: str, was_deduplicated: bool) -> dict:
+    """An ``EncodeResponseDto`` body naming one memory."""
+    return encode_response(memory_id=memory_id, was_deduplicated=was_deduplicated)
 
 
 def _serve(rec: _Recorder):
@@ -60,9 +111,15 @@ def _serve(rec: _Recorder):
                     "auth": self.headers.get("authorization"),
                     "content_type": self.headers.get("content-type"),
                     "body": json.loads(raw) if raw else None,
+                    "raw": raw.decode() if raw else "",
                 }
             )
-            status, body, extra = rec.next_response()
+            # The write is applied first and the queue second, so a queued
+            # failure loses the reply to a write that landed.
+            applied = rec.dedup_reply(rec.requests[-1]["body"])
+            status, body, extra = (
+                rec.responses.pop(0) if rec.responses else (applied or (200, {}, {}))
+            )
             payload = (body if isinstance(body, str) else json.dumps(body)).encode()
             self.send_response(status)
             self.send_header("content-type", "application/json")
@@ -79,28 +136,53 @@ def _serve(rec: _Recorder):
     return Handler
 
 
-@pytest.fixture
-def edge():
-    """An in-process stand-in for `brain-edge`. Yields (client, recorder)."""
-    rec = _Recorder()
+@pytest.fixture(autouse=True)
+def _no_global_urlopen(monkeypatch) -> None:
+    """Every request goes through the client's own openers, never the process-wide one."""
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("the SDK must not use urllib.request.urlopen")
+
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+
+
+@contextlib.contextmanager
+def _listening(rec: _Recorder) -> Iterator[str]:
+    """Serves ``rec`` on a loopback port; yields its base URL."""
     server = HTTPServer(("127.0.0.1", 0), _serve(rec))
     # poll_interval defaults to 0.5s, which is how long shutdown() blocks --
     # 7s of pure waiting across this suite.
     thread = threading.Thread(target=lambda: server.serve_forever(poll_interval=0.01), daemon=True)
     thread.start()
     host, port = server.server_address
-    client = BrainHttpClient(
-        API_KEY,
-        f"http://{host}:{port}",
-        # No sleeping in tests: the schedule is asserted separately from the
-        # decision to retry.
-        retry=HttpRetryPolicy(max_attempts=3, base_delay=0.0, max_delay=0.0),
-    )
     try:
-        yield client, rec
+        yield f"http://{host}:{port}"
     finally:
         server.shutdown()
         server.server_close()
+
+
+@pytest.fixture
+def edge():
+    """An in-process stand-in for `brain-edge`. Yields (client, recorder)."""
+    rec = _Recorder()
+    with _listening(rec) as base:
+        client = BrainHttpClient(
+            API_KEY,
+            base,
+            # No sleeping in tests: the schedule is asserted separately from the
+            # decision to retry.
+            retry=HttpRetryPolicy(max_attempts=3, base_delay=0.0, max_delay=0.0),
+        )
+        yield client, rec
+
+
+@pytest.fixture
+def collector():
+    """A second origin a redirect can point at. Yields (base_url, recorder)."""
+    rec = _Recorder()
+    with _listening(rec) as base:
+        yield base, rec
 
 
 # --- routing and auth ------------------------------------------------------
@@ -108,20 +190,7 @@ def edge():
 
 def test_encode_posts_to_the_right_route_with_auth(edge) -> None:
     client, rec = edge
-    rec.responses = [
-        (
-            200,
-            {
-                "memory_id": "42",
-                "was_deduplicated": False,
-                "salience": 0.5,
-                "kind": 0,
-                "created_at_unix_nanos": 7,
-                "auto_edges_added": 1,
-            },
-            {},
-        )
-    ]
+    rec.responses = [(200, encode_response(memory_id="42", auto_edges_added=1), {})]
     out = client.encode("the sky is teal")
 
     assert len(rec.requests) == 1
@@ -132,6 +201,200 @@ def test_encode_posts_to_the_right_route_with_auth(edge) -> None:
     assert req["body"] == {"text": "the sky is teal"}
     assert out.memory_id == "42"
     assert out.auto_edges_added == 1
+    assert (out.lsn, out.pending_stages, out.has_active_schema) == (7, ["extractor"], False)
+    assert out.trace is None
+
+
+def test_encode_sends_wait_and_allow_duplicates_and_reads_the_trace(edge) -> None:
+    client, rec = edge
+    trace = {
+        "stages": [{"name": "embed", "status": "ok", "latency_us": 5, "detail": ""}],
+        "artifacts": {
+            "entities": [],
+            "statements": [],
+            "relations": [],
+            "indexes": [],
+            "dedup": {"was_deduplicated": False, "matched_memory_id": None},
+        },
+        "total_latency_us": 9,
+    }
+    rec.responses = [(200, encode_response(pending_stages=[], trace=trace), {})]
+    out = client.encode("x", wait="derived", allow_duplicates=True)
+
+    assert rec.requests[0]["body"] == {"text": "x", "wait": "derived", "allow_duplicates": True}
+    assert out.pending_stages == []
+    assert out.trace is not None
+    assert out.trace.stages[0].name == "embed"
+    assert out.trace.stages[0].status == "ok"
+    assert out.trace.total_latency_us == 9
+
+
+def test_recall_sends_the_declared_cell_and_filters(edge) -> None:
+    client, rec = edge
+    rec.responses = [(200, recall_response(), {})]
+    cell = RecallCell(subject="00000000-0000-0000-0000-00000000000a", predicate="lives_in")
+    client.recall(
+        "where does ada live",
+        include_edges=True,
+        include_text=False,
+        want="singular",
+        resolved_cell=cell,
+        claims_cursor="0102",
+        confidence_threshold=0.5,
+        session_filter=[3],
+        age_bound_unix_nanos=10,
+        as_of_record_time_unix_nanos=20,
+        kind_filter=["semantic"],
+        salience_floor=0.25,
+    )
+    assert rec.requests[0]["body"] == {
+        "query": "where does ada live",
+        "include_edges": True,
+        "include_text": False,
+        "want": "singular",
+        "resolved_cell": {"subject": cell.subject, "predicate": "lives_in"},
+        "claims_cursor": "0102",
+        "confidence_threshold": 0.5,
+        "session_filter": [3],
+        "age_bound_unix_nanos": 10,
+        "as_of_record_time_unix_nanos": 20,
+        "kind_filter": ["semantic"],
+        "salience_floor": 0.25,
+    }
+
+
+def test_recall_decodes_claims_cell_and_hit_edges(edge) -> None:
+    client, rec = edge
+    claim = {
+        "statement_id": "00000000-0000-0000-0000-0000000000c1",
+        "object_label": "London",
+        "state": "current",
+        "tier": "observed",
+        "confidence": 0.9,
+        "valid_from_unix_nanos": 1,
+        "valid_to_unix_nanos": 0,
+        "evidence": ["42"],
+    }
+    hit = memory_hit(
+        memory_id="42",
+        edges=[{"target": "43", "kind": "supports", "weight": 0.5}],
+        contributing_retrievers=["semantic", "lexical"],
+        occurred_at_unix_nanos=5,
+    )
+    rec.responses = [
+        (
+            200,
+            recall_response(
+                shape="singular",
+                memories=[hit],
+                shape_disposition="honoured",
+                cell={"subject": "00000000-0000-0000-0000-00000000000a", "predicate": "lives_in"},
+                claims=[claim],
+                claims_next_cursor="09",
+                cumulative_count=1,
+                estimated_remaining=0,
+            ),
+            {},
+        )
+    ]
+    out = client.recall("where does ada live")
+
+    assert out.shape_disposition == "honoured"
+    assert (out.claims[0].state, out.claims[0].tier) == ("current", "observed")
+    assert out.cell == RecallCell("00000000-0000-0000-0000-00000000000a", "lives_in")
+    assert out.claims[0].object_label == "London"
+    assert out.claims[0].object_entity_id is None
+    assert out.claims[0].evidence == ["42"]
+    assert out.claims_next_cursor == "09"
+    assert (out.is_final, out.cumulative_count, out.estimated_remaining) == (True, 1, 0)
+    assert (out.empty_reason, out.emptied_by_state) == (None, None)
+    memory = out.memories[0]
+    assert memory.edges == [RecallEdge(target="43", kind="supports", weight=0.5)]
+    assert memory.contributing_retrievers == ["semantic", "lexical"]
+    assert memory.kind == "episodic"
+    assert (memory.occurred_at_unix_nanos, memory.consolidated_at_unix_nanos) == (5, None)
+
+
+def test_an_empty_cell_names_its_reason_and_state(edge) -> None:
+    client, rec = edge
+    rec.responses = [
+        (
+            200,
+            recall_response(
+                shape="empty",
+                empty_reason="no_current_claim",
+                emptied_by_state="retracted",
+            ),
+            {},
+        )
+    ]
+    out = client.recall("q")
+    assert out.empty_reason == "no_current_claim"
+    assert out.emptied_by_state == "retracted"
+    assert out.claims_next_cursor is None
+    assert out.memories == []
+
+
+def test_memory_list_sends_its_filters_as_query_params(edge) -> None:
+    client, rec = edge
+    item = {
+        "memory_id": "42",
+        "text": "t",
+        "kind": "episodic",
+        "state": "active",
+        "created_at_unix_nanos": 1,
+        "occurred_at_unix_nanos": 0,
+        "last_accessed_at_unix_nanos": 1,
+        "salience": 0.5,
+        "access_count": 0,
+        "statement_count": 0,
+        "entity_count": 0,
+        "relation_count": 0,
+        "space_id": "00000000-0000-0000-0000-000000000001",
+        "session_id": 3,
+        "source_request_id": "ab" * 16,
+    }
+    rec.responses = [
+        (200, {"items": [item], "cumulative_count": 1, "is_final": True}, {}),
+    ]
+    page = client.memory_list(
+        sort="salience",
+        kinds=["episodic", "semantic"],
+        time_axis="occurred",
+        from_unix_nanos=10,
+        to_unix_nanos=20,
+        salience_min=0.25,
+        salience_max=0.75,
+        text_contains="sky",
+    )
+    assert rec.requests[0]["path"] == (
+        "/v1/memories?sort=salience&kinds=episodic%2Csemantic&time_axis=occurred&from_unix_nanos=10&to_unix_nanos=20"
+        "&salience_min=0.25&salience_max=0.75&text_contains=sky"
+    )
+    assert (page.cumulative_count, page.is_final, page.next_cursor) == (1, True, None)
+    assert (page.items[0].session_id, page.items[0].source_request_id) == (3, "ab" * 16)
+    assert (page.items[0].kind, page.items[0].state) == ("episodic", "active")
+
+
+def test_memory_list_omits_an_empty_kinds_filter(edge) -> None:
+    client, rec = edge
+    rec.responses = [(200, {"items": [], "cumulative_count": 0, "is_final": True}, {})]
+    client.memory_list(kinds=[])
+    assert rec.requests[0]["path"] == "/v1/memories"
+
+
+def test_put_llm_credential_omits_a_model_it_was_not_given(edge) -> None:
+    client, rec = edge
+    rec.responses = [(200, put_llm_credential_response(), {})]
+    out = client.put_llm_credential("openai", "sk-test")
+
+    assert (rec.requests[0]["method"], rec.requests[0]["path"]) == ("PUT", "/v1/llm-credential")
+    assert rec.requests[0]["body"] == {"provider": "openai", "api_key": "sk-test"}
+    assert (out.model, out.created_at_unix_nanos) == ("gpt-4o-mini", 1)
+
+    rec.responses = [(200, put_llm_credential_response(model="gpt-4o"), {})]
+    assert client.put_llm_credential("openai", "sk-test", model="gpt-4o").model == "gpt-4o"
+    assert rec.requests[1]["body"]["model"] == "gpt-4o"
 
 
 @pytest.mark.parametrize(
@@ -158,10 +421,10 @@ def test_every_verb_hits_its_documented_route(edge, call, method, path) -> None:
     assert (rec.requests[0]["method"], rec.requests[0]["path"]) == (method, path)
 
 
-# The 16 routes the client did not reach before: entities, relations,
-# statements, graph, schema, and the paginated memory list. Each entry is the
-# call, the method and path it must produce, and the query string it must build
-# when every optional filter is supplied.
+# The 16 read-side routes: entities, relations, statements, graph, schema, and
+# the paginated memory list. Each entry is the call, the method and path it
+# must produce, and the query string it must build when every optional filter
+# is supplied.
 #
 # The query strings are asserted literally rather than parsed back into a dict,
 # because the two things most likely to be wrong are invisible to a dict
@@ -404,7 +667,15 @@ def test_schema_validate_is_retried_despite_being_a_post(edge) -> None:
     replay. It is the only POST on the surface that is."""
     client, rec = edge
     rec.responses = [
-        (503, {"error": {"code": "unavailable", "message": "shard restarting"}}, {}),
+        (
+            503,
+            {
+                "type": "https://errors.arc-labs.ai/engine/unavailable",
+                "code": "engine.unavailable",
+                "detail": "shard restarting",
+            },
+            {},
+        ),
         (200, {"namespace": "app", "would_be_version": 4, "validation_errors": []}, {}),
     ]
     out = client.validate_schema("entity Person {}")
@@ -418,7 +689,15 @@ def test_replace_schema_is_never_retried(edge) -> None:
     already moved."""
     client, rec = edge
     rec.responses = [
-        (503, {"error": {"code": "unavailable", "message": "shard restarting"}}, {}),
+        (
+            503,
+            {
+                "type": "https://errors.arc-labs.ai/engine/unavailable",
+                "code": "engine.unavailable",
+                "detail": "shard restarting",
+            },
+            {},
+        ),
         (200, {}, {}),
     ]
     with pytest.raises(BrainHttpError):
@@ -430,7 +709,15 @@ def test_schema_upload_is_never_retried(edge) -> None:
     """A retried upload mints a second schema version."""
     client, rec = edge
     rec.responses = [
-        (503, {"error": {"code": "unavailable", "message": "shard restarting"}}, {}),
+        (
+            503,
+            {
+                "type": "https://errors.arc-labs.ai/engine/unavailable",
+                "code": "engine.unavailable",
+                "detail": "shard restarting",
+            },
+            {},
+        ),
         (200, {}, {}),
     ]
     with pytest.raises(BrainHttpError):
@@ -441,7 +728,15 @@ def test_schema_upload_is_never_retried(edge) -> None:
 def test_a_read_side_get_is_retried(edge) -> None:
     client, rec = edge
     rec.responses = [
-        (503, {"error": {"code": "unavailable", "message": "shard restarting"}}, {}),
+        (
+            503,
+            {
+                "type": "https://errors.arc-labs.ai/engine/unavailable",
+                "code": "engine.unavailable",
+                "detail": "shard restarting",
+            },
+            {},
+        ),
         (200, {"entities": [], "count": 0}, {}),
     ]
     client.list_entities()
@@ -506,7 +801,6 @@ def test_memory_inspect_tolerates_a_stage_artifact_with_no_record_or_graph(edge)
                 "artifact": {
                     "vector": [0.5, 0.25],
                     "record": None,
-                    "hype_questions": ["what colour?"],
                     "keyword_fields": [{"field": "body", "terms": ["sky", "teal"]}],
                     "graph": None,
                 },
@@ -529,6 +823,7 @@ def _statement_with(obj: dict) -> dict:
         "predicate": "born_in",
         "object": obj,
         "confidence": 0.9,
+        "state": "current",
         "event_at_unix_nanos": 1,
         "valid_from_unix_nanos": 2,
         "valid_to_unix_nanos": 3,
@@ -622,7 +917,7 @@ def test_a_read_carries_the_supersession_chain_and_its_provenance(edge) -> None:
         "extracted_at_unix_nanos": 77,
         "schema_version": 3,
         "tombstoned_at_unix_nanos": 0,
-        "tombstone_reason": 0,
+        "tombstone_reason": "none",
     }
     rec.responses = [(200, statement, {})]
     out = client.get_statement("stmt-1")
@@ -631,7 +926,7 @@ def test_a_read_carries_the_supersession_chain_and_its_provenance(edge) -> None:
     assert out.chain_root == "stmt-0", "the claim's identity, not this row's"
     assert (out.extractor_id, out.extracted_at_unix_nanos) == (4, 77)
     assert out.schema_version == 3
-    assert (out.tombstoned_at_unix_nanos, out.tombstone_reason) == (0, 0)
+    assert (out.tombstoned_at_unix_nanos, out.tombstone_reason) == (0, "none")
 
     rec.responses = [
         (
@@ -686,6 +981,7 @@ def test_a_merged_away_id_is_disclosed_by_resolved_from(edge) -> None:
                 "updated_at_unix_nanos": 2,
                 "merged_into": None,
                 "resolved_from": ["ent-1", "ent-5"],
+                "duplicate_candidates": ["ent-3"],
             },
             {},
         )
@@ -693,6 +989,7 @@ def test_a_merged_away_id_is_disclosed_by_resolved_from(edge) -> None:
     out = client.get_entity("ent-1")
     assert out.entity_id == "ent-9", "the survivor, not the id requested"
     assert out.resolved_from == ["ent-1", "ent-5"]
+    assert out.duplicate_candidates == ["ent-3"]
     # `update_entity` replaces this blob, so a caller must be able to read it.
     assert out.attributes == "0badc0de"
 
@@ -718,12 +1015,13 @@ def test_an_edge_that_omits_the_provenance_fields_still_decodes(edge) -> None:
     ]
     ent = client.get_entity("ent-1")
     assert ent.resolved_from == [] and ent.attributes is None
+    assert ent.duplicate_candidates == []
 
     rec.responses = [(200, _statement_with({"kind": "entity", "id": "ent-2"}), {})]
     stmt = client.get_statement("stmt-1")
     assert (stmt.version, stmt.chain_root, stmt.schema_version) == (0, "", 0)
     assert (stmt.supersedes, stmt.superseded_by) == (None, None)
-    assert (stmt.tombstoned_at_unix_nanos, stmt.tombstone_reason) == (0, 0)
+    assert (stmt.tombstoned_at_unix_nanos, stmt.tombstone_reason) == (0, "none")
 
 
 def test_the_declared_tag_sets_match_the_contract() -> None:
@@ -742,7 +1040,7 @@ def test_the_declared_tag_sets_match_the_contract() -> None:
 
 def _minimal_body_for(path: str) -> dict:
     if path == "/v1/recall":
-        return {"answer_kind": "none", "memories": []}
+        return recall_response()
     if path == "/v1/memories":
         return {"memory_id": "1", "was_already_forgotten": False, "edges_removed": 0}
     if path == "/v1/links":
@@ -759,6 +1057,7 @@ def _minimal_body_for(path: str) -> dict:
         return {
             "namespace": "ns",
             "space_id": "s",
+            "space": "notes",
             "permissions": {
                 "can_encode": True,
                 "can_recall": True,
@@ -766,6 +1065,7 @@ def _minimal_body_for(path: str) -> dict:
                 "can_reason": True,
                 "can_forget": True,
                 "can_admin": False,
+                "can_resolve": True,
             },
         }
     return {}
@@ -776,13 +1076,23 @@ def _minimal_body_for(path: str) -> dict:
 
 def test_error_body_becomes_a_structured_error(edge) -> None:
     client, rec = edge
-    rec.responses = [(404, {"error": {"code": "not_found", "message": "no such memory"}}, {})]
+    rec.responses = [
+        (
+            404,
+            {
+                "type": "https://errors.arc-labs.ai/resource/not-found",
+                "code": "resource.not_found",
+                "detail": "no such memory",
+            },
+            {},
+        )
+    ]
     with pytest.raises(BrainHttpError) as excinfo:
         client.forget("999")
 
     err = excinfo.value
     assert err.status == 404
-    assert err.code == "not_found"
+    assert err.code == "resource.not_found"
     assert err.message == "no such memory"
 
 
@@ -808,7 +1118,7 @@ def test_problem_json_field_errors_name_the_fields(edge) -> None:
         (
             422,
             {
-                "code": "validation_failed",
+                "code": "validation.failed",
                 "title": "Unprocessable Entity",
                 "detail": "one or more fields are invalid",
                 "errors": [
@@ -825,7 +1135,7 @@ def test_problem_json_field_errors_name_the_fields(edge) -> None:
 
     err = excinfo.value
     assert err.status == 422
-    assert err.code == "validation_failed"
+    assert err.code == "validation.failed"
     assert err.message == "email: must be valid; name: required"
     assert [f.field for f in err.field_errors] == ["email", "name"]
     assert err.field_errors[0].code == "format"
@@ -834,43 +1144,44 @@ def test_problem_json_field_errors_name_the_fields(edge) -> None:
 
 def test_problem_json_without_field_errors_uses_detail_then_title(edge) -> None:
     client, rec = edge
-    rec.responses = [(409, {"code": "conflict", "title": "Conflict", "detail": "already"}, {})]
+    rec.responses = [
+        (409, {"code": "resource.conflict", "title": "Conflict", "detail": "already"}, {})
+    ]
     with pytest.raises(BrainHttpError) as excinfo:
         client.whoami()
     assert excinfo.value.message == "already"
     assert excinfo.value.field_errors == ()
 
-    rec.responses = [(409, {"code": "conflict", "title": "Conflict"}, {})]
+    rec.responses = [(409, {"code": "resource.conflict", "title": "Conflict"}, {})]
     with pytest.raises(BrainHttpError) as excinfo:
         client.whoami()
     assert excinfo.value.message == "Conflict"
 
 
-def test_the_edge_envelope_carries_field_errors_and_engine_code(edge) -> None:
+def test_the_edge_problem_carries_field_errors_and_engine_code(edge) -> None:
     client, rec = edge
     rec.responses = [
         (
             400,
             {
-                "error": {
-                    "code": "bad_request",
-                    "engine_code": "invalid_argument",
-                    "message": "text is invalid",
-                    "errors": [
-                        {
-                            "field": "text",
-                            "code": "invalid_argument",
-                            "message": "text is invalid",
-                        }
-                    ],
-                }
+                "type": "https://errors.arc-labs.ai/request/invalid",
+                "code": "request.invalid",
+                "engine_code": "invalid_argument",
+                "detail": "text is invalid",
+                "errors": [
+                    {
+                        "field": "text",
+                        "code": "invalid_argument",
+                        "message": "text is invalid",
+                    }
+                ],
             },
             {},
         )
     ]
     with pytest.raises(BrainHttpError) as excinfo:
         client.whoami()
-    assert excinfo.value.message == "text is invalid"
+    assert excinfo.value.message == "text: text is invalid"
     assert excinfo.value.field_errors[0].field == "text"
     assert excinfo.value.engine_code == "invalid_argument"
 
@@ -891,12 +1202,21 @@ def test_transport_failure_is_a_brain_error_not_a_raw_socket_error(edge) -> None
 def test_an_idempotent_verb_retries_a_503_and_succeeds(edge) -> None:
     client, rec = edge
     rec.responses = [
-        (503, {"error": {"code": "unavailable", "message": "shard restarting"}}, {}),
+        (
+            503,
+            {
+                "type": "https://errors.arc-labs.ai/engine/unavailable",
+                "code": "engine.unavailable",
+                "detail": "shard restarting",
+            },
+            {},
+        ),
         (
             200,
             {
                 "namespace": "ns",
                 "space_id": "s",
+                "space": "s",
                 "permissions": {
                     "can_encode": True,
                     "can_recall": True,
@@ -904,6 +1224,7 @@ def test_an_idempotent_verb_retries_a_503_and_succeeds(edge) -> None:
                     "can_reason": True,
                     "can_forget": True,
                     "can_admin": False,
+                    "can_resolve": True,
                 },
             },
             {},
@@ -924,7 +1245,15 @@ def test_a_state_creating_verb_is_never_retried(edge) -> None:
     """
     client, rec = edge
     rec.responses = [
-        (503, {"error": {"code": "unavailable", "message": "shard restarting"}}, {}),
+        (
+            503,
+            {
+                "type": "https://errors.arc-labs.ai/engine/unavailable",
+                "code": "engine.unavailable",
+                "detail": "shard restarting",
+            },
+            {},
+        ),
         (200, _minimal_body_for("/v1/links"), {}),
     ]
     with pytest.raises(BrainHttpError):
@@ -937,16 +1266,34 @@ def test_a_pure_read_is_retried_even_though_it_is_a_post(edge) -> None:
     asked again — not something to hand to the caller."""
     client, rec = edge
     rec.responses = [
-        (503, {"error": {"code": "unavailable", "message": "shard restarting"}}, {}),
-        (200, {"answer_kind": "none", "memories": []}, {}),
+        (
+            503,
+            {
+                "type": "https://errors.arc-labs.ai/engine/unavailable",
+                "code": "engine.unavailable",
+                "detail": "shard restarting",
+            },
+            {},
+        ),
+        (200, recall_response(), {}),
     ]
-    assert client.recall("anything").answer_kind == "none"
+    assert client.recall("anything").shape == "passages"
     assert len(rec.requests) == 2
 
 
 def test_retry_gives_up_after_max_attempts(edge) -> None:
     client, rec = edge
-    rec.responses = [(503, {"error": {"code": "unavailable", "message": "no"}}, {})] * 5
+    rec.responses = [
+        (
+            503,
+            {
+                "type": "https://errors.arc-labs.ai/engine/unavailable",
+                "code": "engine.unavailable",
+                "detail": "no",
+            },
+            {},
+        )
+    ] * 5
     with pytest.raises(BrainHttpError) as excinfo:
         client.whoami()
     assert excinfo.value.status == 503
@@ -957,7 +1304,17 @@ def test_a_4xx_is_not_retried(edge) -> None:
     """Retrying a client error just multiplies it — the request will not become
     valid on a second attempt."""
     client, rec = edge
-    rec.responses = [(401, {"error": {"code": "unauthorized", "message": "bad key"}}, {})] * 3
+    rec.responses = [
+        (
+            401,
+            {
+                "type": "https://errors.arc-labs.ai/auth/invalid-key",
+                "code": "auth.invalid_key",
+                "detail": "bad key",
+            },
+            {},
+        )
+    ] * 3
     with pytest.raises(BrainHttpError) as excinfo:
         client.whoami()
     assert excinfo.value.status == 401
@@ -979,11 +1336,11 @@ def test_recall_sends_a_scope_only_when_one_is_asked_for(edge) -> None:
     caller's own space); sending ``"space"`` anyway would be the SDK deciding.
     ``"namespace"`` fans the read out across every space in the namespace."""
     client, rec = edge
-    rec.responses = [(200, {"answer_kind": "none", "memories": []}, {})]
+    rec.responses = [(200, recall_response(), {})]
     client.recall("anything")
     assert "scope" not in rec.requests[0]["body"]
 
-    rec.responses = [(200, {"answer_kind": "none", "memories": []}, {})]
+    rec.responses = [(200, recall_response(), {})]
     client.recall("anything", scope="namespace")
     assert rec.requests[1]["body"]["scope"] == "namespace"
 
@@ -992,47 +1349,213 @@ def test_recall_omits_include_trace_unless_asked(edge) -> None:
     """The trace is several KB per call, so it is opt-in and the field is not
     even sent otherwise — the body a hot path puts on the wire is unchanged."""
     client, rec = edge
-    rec.responses = [(200, {"answer_kind": "none", "memories": []}, {})]
+    rec.responses = [(200, recall_response(), {})]
     client.recall("anything")
     assert "include_trace" not in rec.requests[0]["body"]
 
 
 def test_recall_sends_include_trace_and_reads_the_trace_back(edge) -> None:
-    """Parity with the TypeScript client, which had `includeTrace` while this
-    one did not: the field existed on the gateway and two of the three SDKs
-    could not ask for it. The trace comes back as a JSON STRING — its ids are
-    128-bit and a JSON number would round them — so it is handed over
-    unparsed."""
+    """The trace is a JSON object with names for every enumeration, string ids
+    and no Brain storage id; a name this build lacks decodes to ``unknown``."""
     client, rec = edge
-    rec.responses = [(200, {"answer_kind": "single", "memories": [], "trace": '{"stages":[]}'}, {})]
+    item = {"kind": "statement", "id": "00000000-0000-0000-0000-00000000002a"}
+    rec.responses = [
+        (
+            200,
+            recall_response(
+                trace={
+                    "retrievers": [
+                        {
+                            "name": "semantic",
+                            "status": "success",
+                            "status_detail": "",
+                            "latency_ms": 0.5,
+                            "candidate_count": 1,
+                            "candidates": [
+                                {"kind": "memory", "id": "7", "text": "t", "score": 0.9}
+                            ],
+                        },
+                        {
+                            "name": "telepathy",
+                            "status": "success",
+                            "status_detail": "",
+                            "latency_ms": 0.1,
+                            "candidate_count": 0,
+                            "candidates": [],
+                        },
+                    ],
+                    "space_reads": [
+                        {
+                            "space_id": "notes",
+                            "tip": {"frames": 1, "rows": 2},
+                            "coverage": "covered",
+                            "strategy": "resident_hnsw",
+                            "frames_opened": None,
+                            "rows_scored": 3,
+                            "rows_dropped_dead": None,
+                            "hits": 1,
+                            "latency_micros": 40,
+                        }
+                    ],
+                    "filter_chain": {
+                        "before": 1,
+                        "after_type": 1,
+                        "after_temporal": 1,
+                        "after_confidence": 1,
+                        "after_tombstone": 1,
+                        "after_supersession": 1,
+                        "after_as_of": 1,
+                        "after_limit": 1,
+                        "dropped_by_type": [],
+                        "dropped_by_temporal": [],
+                        "dropped_by_confidence": [],
+                        "dropped_by_tombstone": [],
+                        "dropped_by_supersession": [item],
+                        "dropped_by_as_of": [],
+                        "dropped_by_limit": [],
+                    },
+                    "rerank": None,
+                    "total_latency_ms": 1.5,
+                    "fusion": {
+                        "items": [
+                            {
+                                "memory_id": str(2**128 - 1),
+                                "rrf_score": 0.5,
+                                "lane_scores": [{"retriever": "lexical", "score": 0.25}],
+                            }
+                        ],
+                    },
+                    "assembly": {
+                        "graph_only_demoted": [],
+                        "statement_sourced": [
+                            {
+                                "memory_id": str(2**128 - 1),
+                                "statement_id": item["id"],
+                                "fused_rank": 0,
+                                "fused_score": 0.5,
+                            }
+                        ],
+                        "projector_dropped": [{"item": item, "cause": "duplicate_memory"}],
+                        "order_into_resolution": [],
+                    },
+                    "resolution": {
+                        "outcome": "not_declared",
+                        "gaps": [{"item": item, "reason": None}],
+                    },
+                    "embed": {
+                        "cue_latency_ms": 1.25,
+                        "query_latency_ms": 0,
+                        "query_reused_cue": False,
+                        "query_hedge_fired": True,
+                        "query_hedge_won": True,
+                    },
+                },
+            ),
+            {},
+        )
+    ]
     out = client.recall("what colour", include_trace=True)
     assert rec.requests[0]["body"]["include_trace"] is True
-    assert out.trace == '{"stages":[]}'
+    trace = out.trace
+    assert trace is not None
+    assert [r.name for r in trace.retrievers] == ["semantic", "unknown"]
+    assert trace.retrievers[0].candidates[0].kind == "memory"
+    read = trace.space_reads[0]
+    assert (read.space_id, read.coverage, read.strategy) == ("notes", "covered", "resident_hnsw")
+    assert trace.filter_chain.after_limit == 1
+    assert trace.filter_chain.dropped_by_supersession[0].kind == "statement"
+    assert trace.fusion is not None
+    assert trace.fusion.items[0].memory_id == str(2**128 - 1)
+    assert trace.fusion.items[0].lane_scores[0].retriever == "lexical"
+    assert trace.assembly.statement_sourced[0].statement_id == item["id"]
+    assert trace.assembly.projector_dropped[0].cause == "duplicate_memory"
+    assert trace.resolution.outcome == "not_declared"
+    assert trace.resolution.gaps[0].reason is None
+    assert (trace.embed.query_hedge_fired, trace.embed.query_hedge_won) == (True, True)
+
+
+def test_a_trace_without_hedge_fields_reads_them_as_false() -> None:
+    embed = RecallTraceEmbed.from_dict(
+        {"cue_latency_ms": 1.0, "query_latency_ms": 2.0, "query_reused_cue": False}
+    )
+    assert (embed.query_hedge_fired, embed.query_hedge_won) == (False, False)
+
+
+def test_a_response_enum_name_this_build_lacks_decodes_to_unknown(edge) -> None:
+    client, rec = edge
+    rec.responses = [
+        (
+            200,
+            encode_response(kind="dreamlike", pending_stages=["extractor", "future_stage"]),
+            {},
+        )
+    ]
+    out = client.encode("x")
+    assert out.kind == "unknown"
+    assert out.pending_stages == ["extractor", "unknown"]
 
 
 def test_recall_trace_is_none_when_the_server_omits_it(edge) -> None:
     """A server that does not support the flag simply returns no trace; that
     is not an error and must not raise on the way out."""
     client, rec = edge
-    rec.responses = [(200, {"answer_kind": "none", "memories": []}, {})]
+    rec.responses = [(200, recall_response(), {})]
     assert client.recall("x", include_trace=True).trace is None
 
 
-def test_a_rate_limit_is_retried_on_an_idempotent_verb(edge) -> None:
-    """A hinted 429 is retried because the server says waiting can clear it."""
+def test_whoami_and_session_results_name_the_space_by_the_deployment_id(edge) -> None:
+    """The whoami and session results name the space by the deployment's id;
+    Brain's storage id never appears."""
+    client, rec = edge
+    ids = {"space_id": "s"}
+    rec.responses = [
+        (200, _minimal_body_for("/v1/whoami"), {}),
+        (
+            200,
+            {
+                **ids,
+                "session_id": 7,
+                "created": True,
+                "created_at_unix_nanos": 0,
+                "last_active_unix_nanos": 0,
+                "memory_count": 0,
+            },
+            {},
+        ),
+        (200, {**ids, "sessions": []}, {}),
+        (200, {**ids, "session_id": 7, "existed": True, "memories_forgotten": 0}, {}),
+    ]
+    me = client.whoami()
+    assert (me.space_id, me.space) == ("s", "notes")
+    assert not hasattr(me, "brain_space_id")
+    for result in (
+        client.create_session(7),
+        client.list_sessions(),
+        client.delete_session(7),
+    ):
+        assert result.space_id == "s"
+        assert not hasattr(result, "brain_space_id")
+
+
+@pytest.mark.parametrize("headers", [{"retry-after": "0"}, {}], ids=["hinted", "unhinted"])
+def test_a_rate_limit_is_retried_on_an_idempotent_verb(edge, headers) -> None:
     client, rec = edge
     rec.responses = [
-        (429, {"error": {"code": "rate_limited", "message": "slow down"}}, {"retry-after": "0"}),
+        (
+            429,
+            {"type": "https://brain.test/problems/rate_limited", "detail": "slow down"},
+            headers,
+        ),
         (200, _minimal_body_for("/v1/whoami"), {}),
     ]
     assert client.whoami().namespace == "ns"
     assert len(rec.requests) == 2, "the 429 should have been retried once"
 
 
-def test_a_rate_limit_without_a_hint_is_not_retried(edge) -> None:
+def test_a_quota_verdict_without_a_hint_is_not_retried(edge) -> None:
     client, rec = edge
     rec.responses = [
-        (429, {"error": {"code": "quota.exceeded", "message": "quota"}}, {}),
+        (429, {"type": "https://brain.test/problems/quota.exceeded", "detail": "quota"}, {}),
     ]
     with pytest.raises(BrainHttpError) as excinfo:
         client.whoami()
@@ -1040,22 +1563,18 @@ def test_a_rate_limit_without_a_hint_is_not_retried(edge) -> None:
     assert excinfo.value.status == 429
 
 
-def test_a_rate_limit_is_not_retried_on_a_state_creating_verb(edge) -> None:
-    """`create_entity` runs exactly once whatever the status.
-
-    The retry decision belongs to the policy, but only verbs that are safe to
-    repeat are offered to it. `encode` IS offered — it carries a stable
-    server-side request id, so a repeat cannot double-write — while minting an
-    entity has no such key and a blind repeat is a second entity.
-    """
+def test_a_rate_limit_is_retried_on_a_keyed_state_creating_verb(edge) -> None:
     client, rec = edge
     rec.responses = [
-        (429, {"error": {"code": "rate_limited", "message": "slow down"}}, {"retry-after": "0"}),
+        (
+            429,
+            {"type": "https://brain.test/problems/rate_limited", "detail": "slow down"},
+            {"retry-after": "0"},
+        ),
     ]
-    with pytest.raises(BrainHttpError) as excinfo:
-        client.create_entity(entity_type_id=1, canonical_name="x")
-    assert excinfo.value.status == 429
-    assert len(rec.requests) == 1
+    rec.responses.append((200, {"entity_id": "42"}, {}))
+    assert client.create_entity(entity_type_id=1, canonical_name="x").entity_id == "42"
+    assert len(rec.requests) == 2
 
 
 def test_a_rate_limited_encode_is_retried_because_it_is_idempotent(edge) -> None:
@@ -1063,19 +1582,12 @@ def test_a_rate_limited_encode_is_retried_because_it_is_idempotent(edge) -> None
     — which is what makes retrying it safe."""
     client, rec = edge
     rec.responses = [
-        (429, {"error": {"code": "rate_limited", "message": "slow down"}}, {"retry-after": "0"}),
         (
-            200,
-            {
-                "memory_id": "42",
-                "was_deduplicated": False,
-                "salience": 0.5,
-                "kind": 0,
-                "created_at_unix_nanos": 1,
-                "auto_edges_added": 0,
-            },
-            {},
+            429,
+            {"type": "https://brain.test/problems/rate_limited", "detail": "slow down"},
+            {"retry-after": "0"},
         ),
+        (200, encode_response(memory_id="42"), {}),
     ]
     client.encode("x")
     assert len(rec.requests) == 2
@@ -1085,7 +1597,17 @@ def test_a_client_error_is_never_retried(edge) -> None:
     """Retrying a 400 or a 409 cannot change the answer, so it must not spend
     the caller's latency budget discovering that three times."""
     client, rec = edge
-    rec.responses = [(409, {"error": {"code": "conflict", "message": "duplicate"}}, {})]
+    rec.responses = [
+        (
+            409,
+            {
+                "type": "https://errors.arc-labs.ai/resource/conflict",
+                "code": "resource.conflict",
+                "detail": "duplicate",
+            },
+            {},
+        )
+    ]
     with pytest.raises(BrainHttpError):
         client.whoami()
     assert len(rec.requests) == 1
@@ -1107,3 +1629,397 @@ def test_http_retry_sleep_honors_a_server_hint_as_an_exact_floor() -> None:
     # When the server hint is the scheduled delay, no client can wake before
     # that floor even though the usual schedule is randomized.
     assert {policy.sleep_delay(1, hint) for _ in range(200)} == {hint}
+
+
+# --- encode_vector dedup ---------------------------------------------------
+
+
+def _vector_write(client, **overrides):
+    """The same vector write every time, with ``deduplicate`` left unset."""
+    return client.encode_vector(
+        "the kettle whistled",
+        [0.5, 0.5],
+        "0" * 32,
+        **overrides,
+    )
+
+
+def test_encode_vector_converges_on_a_repeat_by_default(edge) -> None:
+    client, rec = edge
+    rec.deduped = {}
+
+    first = _vector_write(client)
+    second = _vector_write(client)
+
+    assert len(rec.requests) == 2, "both calls reach the edge"
+    assert rec.requests[0]["body"]["deduplicate"] is True, (
+        "the default must ask the edge to dedupe explicitly, so the flag says "
+        "what the caller wants rather than relying on the edge's default"
+    )
+    assert second.memory_id == first.memory_id, (
+        "a repeat must collapse onto the memory the first call stored"
+    )
+    assert first.was_deduplicated is False, "the first write is a real write"
+    assert second.was_deduplicated is True, "the repeat writes nothing new"
+
+
+def test_encode_vector_stores_two_when_duplicates_are_asked_for(edge) -> None:
+    client, rec = edge
+    rec.deduped = {}
+
+    first = _vector_write(client, deduplicate=False)
+    second = _vector_write(client, deduplicate=False)
+
+    assert '"deduplicate": false' in rec.requests[0]["raw"], (
+        "the opt-out must reach the wire as an explicit false — an absent "
+        "field is deduped by the edge"
+    )
+    assert second.memory_id != first.memory_id, "the opt-out must store a distinct memory per call"
+    assert second.was_deduplicated is False
+
+
+def test_deduplicate_is_always_on_the_wire(edge) -> None:
+    # Serialization is where the opt-out is lost or kept, so assert the body
+    # bytes rather than the argument.
+    client, rec = edge
+    rec.deduped = {}
+
+    _vector_write(client, deduplicate=False)
+    _vector_write(client, deduplicate=True)
+    _vector_write(client)
+
+    assert '"deduplicate": false' in rec.requests[0]["raw"], (
+        "an explicit False must reach the edge, or the opt-out cannot be expressed at all"
+    )
+    assert '"deduplicate": true' in rec.requests[1]["raw"], (
+        "an explicit True must reach the edge as a boolean"
+    )
+    assert '"deduplicate": true' in rec.requests[2]["raw"], (
+        "the default must ask for dedup explicitly"
+    )
+
+
+def test_a_retried_encode_vector_stores_one_memory(edge) -> None:
+    # The write lands and its reply is lost: the edge records the memory, then
+    # answers 503, which sends the client back around. The retry must name the
+    # memory already stored rather than add a second one.
+    client, rec = edge
+    rec.deduped = {}
+    rec.responses = [(503, {"code": "engine.unavailable", "title": "upstream is away"}, {})]
+
+    out = _vector_write(client)
+
+    assert len(rec.requests) == 2, "one lost reply, one retry"
+    assert all(r["body"]["deduplicate"] is True for r in rec.requests), (
+        "every attempt must carry the flag, or the retry adds a memory"
+    )
+    assert out.memory_id == "mem-1", "the retry names the memory the lost attempt stored"
+    assert out.was_deduplicated is True, (
+        "a retry must converge on the first attempt's write, not add a second"
+    )
+
+
+# --- erased names ----------------------------------------------------------
+#
+# An unnamed entity is absent in its type, and erased names stay erased. An
+# entity row holds no spelling of its own: it lives on the mentions sealed
+# under each contributing subject's key, so when every one of those subjects
+# has been erased there is no readable name left and the type says so instead
+# of returning an empty string.
+#
+# brain-edge adds no `skip_serializing_if` to any of these, so the absence
+# always arrives as an explicit JSON `null` and never as a missing key. That
+# is why they decode through `d["..."]` rather than `d.get(...)`: a key the
+# server did not send is a contract break, and must fail the decode rather
+# than be read as "the name was erased".
+
+
+def test_an_erased_entity_name_decodes_to_none() -> None:
+    e = EntityDetail.from_dict(
+        {
+            "entity_id": "1",
+            "entity_type_id": 1,
+            "canonical_name": None,
+            "aliases": ["Lovelace"],
+            "mention_count": 3,
+            "created_at_unix_nanos": None,
+            "updated_at_unix_nanos": None,
+            "merged_into": None,
+        }
+    )
+    assert e.canonical_name is None, "an erased name, never the empty string"
+    assert e.created_at_unix_nanos is None, "not the epoch"
+    assert e.updated_at_unix_nanos is None
+    assert e.aliases == ["Lovelace"], "the entity survives its name"
+
+
+def test_an_erased_stage_node_name_decodes_to_none() -> None:
+    n = StageGraphNode.from_dict(
+        {"id": "11", "name": None, "kind": "entity", "type_qname": "brain:Person"}
+    )
+    assert n.name is None
+
+
+@pytest.mark.parametrize(
+    "missing",
+    ["canonical_name", "created_at_unix_nanos", "updated_at_unix_nanos"],
+)
+def test_an_omitted_entity_key_is_an_error_not_an_erased_name(missing: str) -> None:
+    """Optional is not defaulted.
+
+    The edge sends every one of these as an explicit null, so a key that is
+    absent means the response is not the contract — a different fault from a
+    name that was erased, and one a silent ``None`` would hide.
+    """
+    body = {
+        "entity_id": "1",
+        "entity_type_id": 1,
+        "canonical_name": "Ada Lovelace",
+        "aliases": [],
+        "mention_count": 1,
+        "created_at_unix_nanos": 1,
+        "updated_at_unix_nanos": 2,
+        "merged_into": None,
+    }
+    del body[missing]
+    with pytest.raises(KeyError, match=missing):
+        EntityDetail.from_dict(body)
+
+
+def test_an_omitted_stage_node_name_is_an_error_not_an_erased_name() -> None:
+    with pytest.raises(KeyError, match="name"):
+        StageGraphNode.from_dict({"id": "11", "kind": "entity", "type_qname": "brain:Person"})
+
+
+# --- redirects -------------------------------------------------------------
+
+_CREDENTIAL = {
+    "provider": "openai",
+    "model": "gpt-4o",
+    "base_url": "https://api.openai.com/v1",
+    "fingerprint": "abcd",
+    "created_at_unix_nanos": 1,
+}
+
+
+@pytest.mark.parametrize("status", [302, 307])
+@pytest.mark.parametrize(
+    ("call", "method"),
+    [
+        pytest.param(lambda c: c.get_llm_credential(), "GET", id="get_llm_credential"),
+        pytest.param(lambda c: c.whoami(), "GET", id="whoami"),
+        pytest.param(lambda c: c.subscribe().close(), "GET", id="subscribe"),
+        pytest.param(lambda c: c.encode("the sky is teal"), "POST", id="encode"),
+        pytest.param(lambda c: c.delete_llm_credential(), "DELETE", id="delete_llm_credential"),
+    ],
+)
+def test_a_cross_origin_redirect_never_carries_the_api_key(
+    edge, collector, call, method, status
+) -> None:
+    client, rec = edge
+    elsewhere, seen = collector
+    rec.responses = [(status, {}, {"location": f"{elsewhere}/stolen"})]
+    seen.responses = [(404, {}, {})]
+
+    with pytest.raises(BrainHttpError):
+        call(client)
+
+    assert len(rec.requests) == 1
+    assert rec.requests[0]["auth"] == f"Bearer {API_KEY}"
+    # urllib follows a 3xx on GET, and a 302 on POST as a GET; anything else
+    # surfaces the 3xx itself.
+    followed = method == "GET" or (method == "POST" and status == 302)
+    assert len(seen.requests) == (1 if followed else 0)
+    assert all(r["auth"] is None for r in seen.requests)
+
+
+@pytest.mark.parametrize("status", [302, 307])
+def test_a_same_origin_redirect_keeps_the_api_key(edge, status) -> None:
+    client, rec = edge
+    rec.responses = [
+        (status, {}, {"location": "/v1/llm-credential?moved=1"}),
+        (200, _CREDENTIAL, {}),
+    ]
+
+    out = client.get_llm_credential()
+
+    assert out.fingerprint == "abcd"
+    assert [r["path"] for r in rec.requests] == ["/v1/llm-credential", "/v1/llm-credential?moved=1"]
+    assert [r["auth"] for r in rec.requests] == [f"Bearer {API_KEY}"] * 2
+
+
+@pytest.mark.parametrize(
+    ("origin", "target", "kept"),
+    [
+        ("https://edge.example/a", "https://edge.example/b", True),
+        ("https://edge.example/a", "https://EDGE.example:443/b", True),
+        ("http://edge.example/a", "http://edge.example:80/b", True),
+        ("https://edge.example/a", "http://edge.example/b", False),
+        ("https://edge.example/a", "https://edge.example:8443/b", False),
+        ("https://edge.example/a", "https://attacker.example/b", False),
+        ("http://127.0.0.1:8080/a", "http://localhost:8080/b", False),
+    ],
+)
+def test_authorization_survives_a_redirect_only_within_one_origin(origin, target, kept) -> None:
+    req = urllib.request.Request(origin, headers={"authorization": f"Bearer {API_KEY}"})  # noqa: S310
+    new = _SameOriginAuthRedirect().redirect_request(
+        req, BytesIO(), 302, "Found", HTTPMessage(), target
+    )
+    assert new is not None
+    assert new.full_url == target
+    assert new.get_header("Authorization") == (f"Bearer {API_KEY}" if kept else None)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(lambda c: c.whoami(), id="whoami"),
+        pytest.param(lambda c: c.subscribe().close(), id="subscribe"),
+    ],
+)
+def test_a_redirect_off_http_is_refused_with_its_status(edge, call) -> None:
+    client, rec = edge
+    # A listener that never answers: a followed ftp:// redirect would wait on it forever.
+    silent = socket.create_server(("127.0.0.1", 0))
+    rec.responses = [(302, {}, {"location": f"ftp://127.0.0.1:{silent.getsockname()[1]}/x"})]
+    outcome: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            call(client)
+        except BaseException as e:  # noqa: BLE001 - handed to the asserting thread
+            outcome.append(e)
+
+    worker = threading.Thread(target=run, daemon=True)
+    try:
+        worker.start()
+        worker.join(timeout=5)
+        assert not worker.is_alive(), "the ftp:// redirect was followed"
+    finally:
+        silent.close()
+    assert len(outcome) == 1
+    assert isinstance(outcome[0], BrainHttpError)
+    assert outcome[0].status == 302
+
+
+# --- the JSON contract's value conventions ---------------------------------
+
+
+def test_space_results_name_the_space_by_space_id(edge) -> None:
+    client, rec = edge
+    summary = {
+        "space_id": "s",
+        "created_at_unix_nanos": 1,
+        "last_active_unix_nanos": 2,
+        "memory_count": 3,
+        "session_count": 4,
+    }
+    rec.responses = [
+        (200, {**summary, "created": True}, {}),
+        (200, {"spaces": [summary], "cross_shard_complete": True}, {}),
+        (200, {"space_id": "s", "existed": True, "memories_forgotten": 3}, {}),
+        (
+            200,
+            {
+                "counts": {"state": "unknown", "reason": "rebuilding"},
+                "stored_bytes": {"state": "unknown", "reason": "compacting"},
+                "stats_epoch": 9,
+            },
+            {},
+        ),
+    ]
+    assert client.create_space().space_id == "s"
+    assert client.list_spaces().spaces[0].space_id == "s"
+    assert client.delete_space().space_id == "s"
+    state = client.space_state("s")
+    assert state.counts == KnownUnknown("rebuilding")
+    assert state.stored_bytes == KnownUnknown("unknown")
+
+
+def test_a_whoami_without_a_slug_names_the_space_by_its_id(edge) -> None:
+    client, rec = edge
+    body = _minimal_body_for("/v1/whoami") | {"space": "s"}
+    rec.responses = [(200, body, {})]
+    me = client.whoami()
+    assert me.space == me.space_id == "s"
+
+
+def test_the_credential_timestamp_is_unix_nanos(edge) -> None:
+    client, rec = edge
+    rec.responses = [(200, _CREDENTIAL | {"created_at_unix_nanos": 1_765_000_000_000_000_000}, {})]
+    assert client.get_llm_credential().created_at_unix_nanos == 1_765_000_000_000_000_000
+
+
+def test_retire_reasons_are_sent_as_names_and_omitted_by_default(edge) -> None:
+    client, rec = edge
+    rec.responses = [(200, {"tombstoned_at_unix_nanos": 1}, {})] * 3
+    client.tombstone_statement("st", reason="schema_invalidation", message="wrong")
+    client.tombstone_relation("rel")
+    client.tombstone_relation("rel", reason="extractor_retraction")
+    assert [r["path"] for r in rec.requests] == [
+        "/v1/statements/st?reason=schema_invalidation&message=wrong",
+        "/v1/relations/rel",
+        "/v1/relations/rel?reason=extractor_retraction",
+    ]
+
+
+def test_statement_enums_decode_by_name(edge) -> None:
+    client, rec = edge
+    statement = _statement_with({"kind": "value", "value": {"type": "blob", "value": "01ab"}}) | {
+        "tombstoned": True,
+        "tombstone_reason": "retention_expired",
+    }
+    rec.responses = [
+        (200, statement, {}),
+        (200, statement | {"tombstone_reason": "solar_flare"}, {}),
+    ]
+    out = client.get_statement("st")
+    assert out.object.value is not None
+    assert (out.object.value.type, out.object.value.value) == ("blob", "01ab")
+    assert out.tombstone_reason == "retention_expired"
+    assert client.get_statement("st").tombstone_reason == "unknown"
+
+
+def test_a_receipt_reads_by_name() -> None:
+    receipt = parse_receipt(
+        {
+            "op": "schema_upload",
+            "server_request_id": "ab" * 16,
+            "replayed": True,
+            "stages_us": {"wal": 4, "apply": 6},
+            "total_us": 12,
+            "rows_scanned": 3,
+            "provider_usage": [{"model": "m", "calls": 1, "prompt_tokens": 9}],
+            "schema_version": 2,
+            "schema_decl": {"kind": "relation_type", "id": 5},
+            "outcome": {"kind": "failed", "code": "internal"},
+        }
+    )
+    assert (receipt.op, receipt.server_request_id, receipt.replayed) == (
+        "schema_upload",
+        "ab" * 16,
+        True,
+    )
+    assert receipt.stages_us == {"wal": 4, "apply": 6}
+    assert (receipt.rows_scanned, receipt.memories_read) == (3, None)
+    assert receipt.provider_usage[0].prompt_tokens == 9
+    assert receipt.schema_decl is not None
+    assert (receipt.schema_decl.kind, receipt.schema_decl.id) == ("relation_type", 5)
+    assert (receipt.outcome.kind, receipt.outcome.code) == ("failed", "internal")
+    later = parse_receipt(
+        {
+            "op": "teleport",
+            "server_request_id": "00" * 16,
+            "replayed": False,
+            "stages_us": {"warp": 1},
+            "total_us": 1,
+            "schema_decl": {"kind": "shape", "id": 1},
+            "outcome": {"kind": "deferred"},
+        }
+    )
+    assert later.op == "teleport"
+    assert later.stages_us == {"warp": 1}
+    assert later.schema_decl is not None
+    assert later.schema_decl.kind == "unknown"
+    assert later.outcome.kind == "unknown"
+    assert later.provider_usage == []

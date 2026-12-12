@@ -13,6 +13,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  ClaimStateWire,
   EdgeKindWire,
   EventType,
   MemoryKindWire,
@@ -23,6 +24,12 @@ import {
   StageAuditStatus,
   StageKind,
   StageOutcome,
+  decodeEmbedCredentialDelete,
+  decodeEmbedCredentialDeleteResponse,
+  decodeEmbedCredentialGet,
+  decodeEmbedCredentialGetResponse,
+  decodeEmbedCredentialPut,
+  decodeEmbedCredentialPutResponse,
   decodeEntityGetResponse,
   decodeEntityList,
   decodeEntityListResponse,
@@ -60,6 +67,12 @@ import {
   decodeUnlinkResponse,
   decodeUnsubscribe,
   decodeUnsubscribeResponse,
+  encodeEmbedCredentialDelete,
+  encodeEmbedCredentialDeleteResponse,
+  encodeEmbedCredentialGet,
+  encodeEmbedCredentialGetResponse,
+  encodeEmbedCredentialPut,
+  encodeEmbedCredentialPutResponse,
   encodeEntityGetResponse,
   encodeEntityList,
   encodeEntityListResponse,
@@ -151,6 +164,7 @@ const STATEMENT_VIEW: StatementView = {
   tombstoneReason: 0,
   flags: 0,
   isStateful: true,
+  state: ClaimStateWire.Current,
 };
 
 const RELATION_VIEW: RelationView = {
@@ -181,7 +195,6 @@ describe("LINK / UNLINK round-trip", () => {
       target: 2n,
       kind: EdgeKindWire.Caused,
       weight: 0.5,
-      requestId: ID16(0xaa),
       txnId: null,
       actAs: null,
     });
@@ -200,7 +213,6 @@ describe("LINK / UNLINK round-trip", () => {
       source: 3n,
       target: 4n,
       kind: EdgeKindWire.Contradicts,
-      requestId: ID16(0xbb),
       txnId: ID16(0xcc),
       actAs: null,
     });
@@ -221,7 +233,6 @@ describe("PLAN round-trip", () => {
       budget: { maxSteps: 8, maxWallTimeMs: 1000, maxBranchesExplored: 64 },
       strategyHint: PlanStrategy.AStar,
       sessionFilter: [1n, 2n],
-      requestId: ID16(0x01),
       txnId: null,
       trace: false,
       actAs: null,
@@ -232,7 +243,6 @@ describe("PLAN round-trip", () => {
       budget: { maxSteps: 4, maxWallTimeMs: 500, maxBranchesExplored: 16 },
       strategyHint: null,
       sessionFilter: null,
-      requestId: null,
       txnId: null,
       trace: true,
       actAs: null,
@@ -274,7 +284,6 @@ describe("REASON round-trip", () => {
       sessionFilter: [9n],
       maxInferences: 10,
       budgetWallTimeMs: 2000,
-      requestId: ID16(0x02),
       txnId: null,
       trace: false,
       actAs: null,
@@ -346,6 +355,7 @@ describe("ENTITY read-side round-trip", () => {
     rt(encodeEntityGetResponse, decodeEntityGetResponse, {
       entity: ENTITY_VIEW,
       resolvedFrom: [new Uint8Array(16).fill(7), new Uint8Array(16).fill(8)],
+      duplicateCandidates: [new Uint8Array(16).fill(9)],
     });
     rt(encodeEntityList, decodeEntityList, {
       entityTypeId: 7,
@@ -371,7 +381,6 @@ describe("ENTITY read-side round-trip", () => {
       resolutionContext: "she joined in 2020",
       entityTypeHint: 1,
       allowCreate: true,
-      requestId: ID16(0x30),
       actAs: null,
     });
     rt(encodeEntityResolveResponse, decodeEntityResolveResponse, {
@@ -647,30 +656,65 @@ describe("SUBSCRIBE round-trip", () => {
     };
     rt(encodeSubscriptionEvent, decodeSubscriptionEvent, ev);
   });
+});
 
-  it("stage-completed event (hype stage)", () => {
-    const ev: SubscriptionEvent = {
-      eventType: EventType.StageCompleted,
-      memoryId: 42n,
-      sessionId: 1n,
-      text: "",
-      kind: MemoryKindWire.Episodic,
-      salience: 0.0,
-      timestampUnixNanos: 1n,
-      lsn: 2n,
-      graphPayload: null,
-      edgePayload: null,
-      stageKind: StageKind.Hype,
-      stageOutcome: StageOutcome.Ok,
-      stagePayload: {
-        kind: "Hype",
-        value: {
-          questionsWritten: 4,
-          costMicroUsd: 1200n,
-          errorMessage: "",
-        },
+/**
+ * The embedding-credential family has no conformance corpus — brain blesses no
+ * vectors for 0x007A..0x007C — so the round-trip below plus the corpus-pinned
+ * CBOR codec is the only drift guard these three ops have. It is weaker than a
+ * golden vector and does not substitute for one.
+ *
+ * `credential: null` is covered because the server's `Option` carries no
+ * `skip_serializing_if`: absence is an explicit CBOR null, not a missing key,
+ * and an encoder that omitted it would still decode back to `null` here —
+ * which is exactly the hole a golden vector closes.
+ */
+describe("EMBED_CREDENTIAL round-trip", () => {
+  it("put request + response", () => {
+    rt(encodeEmbedCredentialPut, decodeEmbedCredentialPut, {
+      provider: "openai-small",
+      apiKey: "sk-not-a-real-key",
+      actAs: null,
+    });
+    rt(encodeEmbedCredentialPut, decodeEmbedCredentialPut, {
+      provider: "openai-small",
+      apiKey: "sk-not-a-real-key",
+      actAs: { namespace: "tenant-acme", space: "support-bot:user123" },
+    });
+    rt(encodeEmbedCredentialPutResponse, decodeEmbedCredentialPutResponse, {
+      provider: "openai-small",
+      model: "text-embedding-3-small",
+      vectorSpace: "openai/text-embedding-3-small@1536",
+      fingerprint: "…4f2a",
+      createdAtUnixNanos: 1_767_225_600_000_000_000n,
+      replaced: true,
+      probe: "ok",
+    });
+  });
+
+  it("get request + response, installed and absent", () => {
+    rt(encodeEmbedCredentialGet, decodeEmbedCredentialGet, { actAs: null });
+    rt(encodeEmbedCredentialGetResponse, decodeEmbedCredentialGetResponse, {
+      credential: {
+        provider: "openai-small",
+        model: "text-embedding-3-small",
+        vectorSpace: "openai/text-embedding-3-small@1536",
+        fingerprint: "…4f2a",
+        createdAtUnixNanos: 1_767_225_600_000_000_000n,
+        inherited: true,
       },
-    };
-    rt(encodeSubscriptionEvent, decodeSubscriptionEvent, ev);
+    });
+    rt(encodeEmbedCredentialGetResponse, decodeEmbedCredentialGetResponse, {
+      credential: null,
+    });
+  });
+
+  it("delete request + response", () => {
+    rt(encodeEmbedCredentialDelete, decodeEmbedCredentialDelete, {
+      actAs: null,
+    });
+    rt(encodeEmbedCredentialDeleteResponse, decodeEmbedCredentialDeleteResponse, {
+      existed: false,
+    });
   });
 });

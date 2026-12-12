@@ -25,3 +25,15 @@ in CI, because cross-repo CI/coupling into the Brain repo is disallowed. The cop
 records the Brain commit it came from; a refresh is a deliberate, reviewed step.
 Target: `conformance/corpus/` here mirrors the Brain corpus, with `SOURCE.txt`
 naming the upstream commit.
+
+## C1 telemetry fixtures
+
+`c1-envelope-vectors.json` records the three golden CBOR envelopes from the
+telemetry plan's C1 contract. These vectors are SDK fixtures with plan
+provenance. The corpus source pins continue to describe the vendored bytes.
+
+An operation payload is an envelope followed by the operation's body. Its
+`.json` mirror is `{"envelope": ..., "body": ...}`; each SDK's harness decodes
+the envelope with its own envelope codec and checks the body against `body`.
+Handshake, keepalive and stream-control cases carry no envelope and mirror the
+payload itself.

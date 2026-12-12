@@ -105,8 +105,20 @@ pub enum Opcode {
     LlmCredentialDeleteResp = 0x00F8,
     LlmCredentialVerifyReq = 0x0079,
     LlmCredentialVerifyResp = 0x00F9,
+    // Tenant embedding credentials — a separate key from the LLM one, billed
+    // by every write and every semantic read rather than only by extraction.
+    EmbedCredentialPutReq = 0x007A,
+    EmbedCredentialPutResp = 0x00FA,
+    EmbedCredentialGetReq = 0x007B,
+    EmbedCredentialGetResp = 0x00FB,
+    EmbedCredentialDeleteReq = 0x007C,
+    EmbedCredentialDeleteResp = 0x00FC,
 
     // Error.
+    SpaceStateReq = 0x007D,
+    SpaceStateResp = 0x00FD,
+    ReceiptLookupReq = 0x007E,
+    ReceiptLookupResp = 0x00FE,
     Error = 0x00FF,
 
     // Capability introspection.
@@ -173,6 +185,16 @@ pub enum Opcode {
     StatementRetractResp = 0x01C4,
     StatementHistoryReq = 0x0145,
     StatementHistoryResp = 0x01C5,
+    // Currency-moving operations: which claim in a contested cell stands
+    // (resolve-conflict), that a claim's interval was never valid (void), and
+    // what provenance tier a claim carries (retier). All three need RESOLVE
+    // plus the highest trust tier present in the contest.
+    StatementResolveConflictReq = 0x0147,
+    StatementResolveConflictResp = 0x01C7,
+    StatementVoidReq = 0x0148,
+    StatementVoidResp = 0x01C8,
+    StatementRetierReq = 0x0149,
+    StatementRetierResp = 0x01C9,
     RelationCreateReq = 0x0150,
     RelationCreateResp = 0x01D0,
     RelationListFromReq = 0x0154,
@@ -198,6 +220,15 @@ pub enum Opcode {
     GraphFetchResp = 0x01E3,
     MaterializeProceduralReq = 0x0164,
     MaterializeProceduralResp = 0x01E4,
+    // Operator review queues. These wire operations require `can_admin`.
+    AdminListMergeProposalsReq = 0x0170,
+    AdminListMergeProposalsResp = 0x01F0,
+    AdminApproveMergeReq = 0x0171,
+    AdminApproveMergeResp = 0x01F1,
+    AdminRejectMergeReq = 0x0172,
+    AdminRejectMergeResp = 0x01F2,
+    AdminListPendingContradictionsReq = 0x0178,
+    AdminListPendingContradictionsResp = 0x01F8,
 }
 
 impl Opcode {
@@ -243,6 +274,8 @@ mod tests {
         assert_eq!(Opcode::EncodeVectorDirectReq.as_u16(), 0x002A);
         assert_eq!(Opcode::Error.as_u16(), 0x00FF);
         assert_eq!(Opcode::MaterializeProceduralReq.as_u16(), 0x0164);
+        assert_eq!(Opcode::AdminListPendingContradictionsReq.as_u16(), 0x0178);
+        assert_eq!(Opcode::AdminListPendingContradictionsResp.as_u16(), 0x01F8);
 
         // Space + session registry.
         assert_eq!(Opcode::SpaceCreateReq.as_u16(), 0x0070);
@@ -257,6 +290,14 @@ mod tests {
         assert_eq!(Opcode::SessionListResp.as_u16(), 0x00F4);
         assert_eq!(Opcode::SessionDeleteReq.as_u16(), 0x0075);
         assert_eq!(Opcode::SessionDeleteResp.as_u16(), 0x00F5);
+
+        // Tenant provider credentials.
+        assert_eq!(Opcode::EmbedCredentialPutReq.as_u16(), 0x007A);
+        assert_eq!(Opcode::EmbedCredentialPutResp.as_u16(), 0x00FA);
+        assert_eq!(Opcode::EmbedCredentialGetReq.as_u16(), 0x007B);
+        assert_eq!(Opcode::EmbedCredentialGetResp.as_u16(), 0x00FB);
+        assert_eq!(Opcode::EmbedCredentialDeleteReq.as_u16(), 0x007C);
+        assert_eq!(Opcode::EmbedCredentialDeleteResp.as_u16(), 0x00FC);
 
         // Subscriptions.
         assert_eq!(Opcode::SubscribeReq.as_u16(), 0x0030);
@@ -293,6 +334,12 @@ mod tests {
         assert_eq!(Opcode::StatementGetResp.as_u16(), 0x01C1);
         assert_eq!(Opcode::StatementListReq.as_u16(), 0x0146);
         assert_eq!(Opcode::StatementListResp.as_u16(), 0x01C6);
+        assert_eq!(Opcode::StatementResolveConflictReq.as_u16(), 0x0147);
+        assert_eq!(Opcode::StatementResolveConflictResp.as_u16(), 0x01C7);
+        assert_eq!(Opcode::StatementVoidReq.as_u16(), 0x0148);
+        assert_eq!(Opcode::StatementVoidResp.as_u16(), 0x01C8);
+        assert_eq!(Opcode::StatementRetierReq.as_u16(), 0x0149);
+        assert_eq!(Opcode::StatementRetierResp.as_u16(), 0x01C9);
         assert_eq!(Opcode::RelationListFromReq.as_u16(), 0x0154);
         assert_eq!(Opcode::RelationListFromResp.as_u16(), 0x01D4);
         assert_eq!(Opcode::RelationListToReq.as_u16(), 0x0155);

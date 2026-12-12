@@ -13,19 +13,22 @@
 use tokio::net::{TcpListener, TcpStream};
 
 use brain_db_sdk::transport::{read_frame, write_frame};
-use brain_db_sdk::wire::cbor::{from_cbor_bytes, to_cbor_bytes};
+use brain_db_sdk::wire::cbor::{from_cbor_bytes, from_cbor_prefix, to_cbor_bytes};
+use brain_db_sdk::wire::envelope::ResponseEnvelope;
 use brain_db_sdk::wire::frame::{Frame, FLAG_EOS};
 use brain_db_sdk::wire::opcode::Opcode;
 use brain_db_sdk::wire::types::{
     AuthOkPayload, AuthPayload, EncodeRequest, EncodeResponse, HelloPayload, MemoryKindWire,
     ServerFeatures, SpacePermissions, StageKind, WaitMode, WelcomePayload,
 };
-use brain_db_sdk::{new_id, Auth, BrainClient, BrainError};
+use brain_db_sdk::{Auth, BrainClient, BrainError, CallOptions};
 
 const SESSION_ID: [u8; 16] = [0xAB; 16];
 /// The agent id the mock server assigns from the credential. The client never
 /// claims an identity any more.
 const SERVER_AGENT: [u8; 16] = [0x22; 16];
+/// The name the mock server says the key binds its space by.
+const SPACE_NAME: &str = "01a26961-64f5-7c00-bb01-0def32cfc36b";
 const MEMORY_ID: u128 = 0x0102_0304_0506_0708_090A_0B0C_0D0E_0F10;
 
 /// The server side of the protocol for one connection, as a test double.
@@ -59,9 +62,11 @@ async fn serve_one(mut sock: TcpStream) {
 
     let auth_ok = AuthOkPayload {
         space_id: SERVER_AGENT,
+        space_name: Some(SPACE_NAME.to_string()),
         bound_shard_id: 3,
         permissions: SpacePermissions {
             can_act_as: false,
+            can_resolve: false,
             can_encode: true,
             can_recall: true,
             can_plan: true,
@@ -77,7 +82,11 @@ async fn serve_one(mut sock: TcpStream) {
     // ENCODE -> ENCODE_RESP on the request's stream id.
     let enc_frame = read_frame(&mut sock, &mut buf).await.expect("read encode");
     assert_eq!(enc_frame.opcode, Opcode::EncodeReq as u16);
-    let enc: EncodeRequest = from_cbor_bytes(&enc_frame.payload).expect("decode encode");
+    // A write carries its envelope (an idempotency key) ahead of the body.
+    let (_, envelope_len) =
+        from_cbor_prefix::<CallOptions>(&enc_frame.payload).expect("decode envelope");
+    let enc: EncodeRequest =
+        from_cbor_bytes(&enc_frame.payload[envelope_len..]).expect("decode encode");
 
     let resp = EncodeResponse {
         memory_id: MEMORY_ID,
@@ -95,7 +104,28 @@ async fn serve_one(mut sock: TcpStream) {
         has_active_schema: true,
         trace: None,
     };
-    write_payload_stream(&mut sock, Opcode::EncodeResp, enc_frame.stream_id, &resp).await;
+    // A write's answer leads with the envelope naming its receipt.
+    let envelope: ResponseEnvelope = serde_json::from_value(serde_json::json!({
+        "server_request_id": "09090909090909090909090909090909",
+        "receipt": {
+            "op": Opcode::EncodeReq.as_u16(),
+            "server_request_id": "09090909090909090909090909090909",
+            "replayed": false,
+            "stages_us": {},
+            "total_us": 1,
+            "outcome": {"kind": "ok"}
+        }
+    }))
+    .expect("response envelope");
+    let mut payload = to_cbor_bytes(&envelope);
+    payload.extend(to_cbor_bytes(&resp));
+    let frame = Frame::new(
+        Opcode::EncodeResp.as_u16(),
+        FLAG_EOS,
+        enc_frame.stream_id,
+        payload,
+    );
+    write_frame(&mut sock, &frame).await.expect("write frame");
 
     // BYE ends the session.
     let bye = read_frame(&mut sock, &mut buf).await.expect("read bye");
@@ -126,7 +156,6 @@ fn sample_encode_request() -> EncodeRequest {
         act_as: None,
         text: "the user prefers dark mode".to_string(),
         session_id: 9,
-        request_id: new_id(),
         txn_id: None,
         occurred_at_unix_nanos: None,
         wait: WaitMode::Ack,
@@ -153,18 +182,22 @@ async fn connect_handshake_encode_round_trip_against_mock_server() {
     assert_eq!(session.server_id, "mock-brain");
     assert_eq!(session.bound_shard_id, 3);
     assert_eq!(session.connection_id, SESSION_ID);
+    assert_eq!(session.space_name.as_deref(), Some(SPACE_NAME));
     assert!(session.permissions.can_encode);
     assert!(!session.permissions.can_admin);
     assert_eq!(session.server_features.max_concurrent_streams, 256);
 
     let req = sample_encode_request();
-    let resp = client.encode(&req).await.expect("encode");
-    assert_eq!(resp.memory_id, MEMORY_ID);
-    assert_eq!(resp.lsn, 42);
-    assert_eq!(resp.session_id, req.session_id);
-    assert_eq!(resp.space_id, client.space_id());
+    let resp = client
+        .encode(&req, &brain_db_sdk::CallOptions::default())
+        .await
+        .expect("encode");
+    assert_eq!(resp.value.memory_id, MEMORY_ID);
+    assert_eq!(resp.value.lsn, 42);
+    assert_eq!(resp.value.session_id, req.session_id);
+    assert_eq!(resp.value.space_id, client.space_id());
     assert_eq!(
-        resp.pending_stages,
+        resp.value.pending_stages,
         vec![StageKind::AutoEdge, StageKind::Extractor]
     );
 

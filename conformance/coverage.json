@@ -1,24 +1,12 @@
 {
   "_README": [
-    "The tracked gap is EMPTY: every opcode the SDKs declare has a golden",
-    "vector in conformance/corpus.",
-    "",
-    "This file used to list 62 uncovered opcodes. For those, nothing verified",
-    "the wire shape -- round-trip tests are self-consistent by construction,",
-    "and mock-server tests are built from the same SDK types they check, so",
-    "all three agreed with each other and none agreed with anything external.",
-    "Both bugs found in the July audit lived in that gap.",
-    "",
-    "Keep this file. It is not a to-do list any more, it is the mechanism:",
-    "each SDK asserts that every opcode it declares is either corpus-pinned",
-    "or named here. With the list empty, adding an opcode without a vector",
-    "fails immediately in all three languages. Adding a name back is a",
-    "deliberate act that has to be justified in review.",
+    "Every declared opcode must have a golden vector or appear below.",
     "",
     "To cover a new opcode: add the case upstream in brain",
     "(crates/brain-protocol/tests/conformance.rs), re-bless with",
     "BRAIN_CONFORMANCE_BLESS=1, re-vendor the corpus, register a handler in",
-    "each SDK's conformance case table."
+    "each SDK's conformance case table.",
+    ""
   ],
   "uncovered": [],
   "opcode_values": {}

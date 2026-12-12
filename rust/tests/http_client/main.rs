@@ -14,14 +14,19 @@
 //! carry for a handful of canned replies. It speaks exactly enough HTTP/1.1 for
 //! reqwest: request line, headers, `Content-Length` body, `Connection: close`.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use brain_db_sdk::http::{
-    BrainHttpClient, CreateEntityInput, GetRelationQuery, GetStatementQuery, GraphFetchQuery,
-    HttpRetryPolicy, ListEntitiesQuery, ListRelationsQuery, ListStatementsQuery, MemoryListQuery,
-    RecallInput, ResolveEntityInput, SchemaGetQuery, SchemaReplaceInput, SchemaUploadInput,
-    SchemaValidateInput, StatementObject, StatementValue, TraverseInput,
+    BrainHttpClient, ClaimState, CreateEntityInput, CreateSessionInput, DeleteSessionQuery,
+    EdgeKind, EncodeVectorInput, GetRelationQuery, GetStatementQuery, GraphFetchQuery,
+    HttpRetryPolicy, Known, ListEntitiesQuery, ListRelationsQuery, ListSessionsQuery,
+    ListStatementsQuery, MatchedStatement, MemoryKind, MemoryListQuery, MemoryListSort,
+    MemoryListTimeAxis, RecallCell, RecallInput, RecallScope, ResolveEntityInput, RetrieverName,
+    SchemaGetQuery, SchemaReplaceInput, SchemaUploadInput, SchemaValidateInput, ShapeDisposition,
+    SpaceCounts, StageKind, StatementObject, StatementValue, TombstoneReason, TraverseInput,
+    TrustTier, UnknownReason, WaitMode, Want,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -40,6 +45,11 @@ struct State {
     seen: Vec<Seen>,
     /// Queued replies, consumed in order: `(status, body)`.
     replies: Vec<(u16, String)>,
+    /// Memory id already stored for a given text, when this edge applies the
+    /// dedup rule. `None` leaves replies entirely to the queue.
+    deduped: Option<HashMap<String, String>>,
+    /// Memory ids handed out so far, so each fresh write gets its own.
+    minted: u32,
 }
 
 struct MockEdge {
@@ -56,10 +66,23 @@ impl MockEdge {
 /// Boot the mock edge with a queue of canned replies. Requests past the end of
 /// the queue get `200 {}`.
 async fn mock_edge(replies: Vec<(u16, &str)>) -> MockEdge {
+    mock_edge_with(replies, false).await
+}
+
+/// Boot a mock edge that applies this route's dedup rule as well as serving
+/// the queue: see [`dedup_reply`]. The write is recorded before the queue is
+/// consulted, so a queued failure models a reply lost after the write landed.
+async fn dedup_edge(replies: Vec<(u16, &str)>) -> MockEdge {
+    mock_edge_with(replies, true).await
+}
+
+async fn mock_edge_with(replies: Vec<(u16, &str)>, dedup: bool) -> MockEdge {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("local_addr");
     let state = Arc::new(Mutex::new(State {
         seen: Vec::new(),
+        deduped: dedup.then(HashMap::new),
+        minted: 0,
         replies: replies
             .into_iter()
             .map(|(s, b)| (s, b.to_string()))
@@ -112,18 +135,25 @@ async fn mock_edge(replies: Vec<(u16, &str)>) -> MockEdge {
 
                 let (status, body) = {
                     let mut st = state.lock().expect("state lock");
+                    let sent = seen.body.clone();
                     st.seen.push(seen);
+                    // The write is applied first and the queue second, so a
+                    // queued failure loses the reply to a write that landed.
+                    let applied = dedup_reply(&mut st, &sent);
                     if st.replies.is_empty() {
-                        (200, "{}".to_string())
+                        applied.unwrap_or_else(|| (200, "{}".to_string()))
                     } else {
                         st.replies.remove(0)
                     }
                 };
 
-                // A 429 whose body names a throttle carries a cool-off hint;
-                // a 429 that names a refusal carries none, so scripted bodies
-                // let tests choose between the two.
-                let retry_header = if status == 429 && body.contains("rate_limited") {
+                // A 429 whose body names a throttle, or a monthly quota with
+                // its reset time, carries a cool-off hint; a 429 that names a
+                // bare refusal carries none, so scripted bodies let tests
+                // choose between the two.
+                let retry_header = if status == 429
+                    && (body.contains("rate_limited") || body.contains("resets_at"))
+                {
                     "retry-after: 0\r\n"
                 } else {
                     ""
@@ -149,6 +179,59 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
+/// The dedup rule the edge applies to a memory write, used as these tests'
+/// oracle: a body that asks for dedup and repeats text already stored returns
+/// the first memory's id with `was_deduplicated` set and stores nothing new,
+/// while a body that opts out stores a fresh memory every time. A body that
+/// carries no `deduplicate` field is deduped: that is the edge's default.
+/// `None` when this edge does not apply the rule.
+fn dedup_reply(st: &mut State, sent: &str) -> Option<(u16, String)> {
+    st.deduped.as_ref()?;
+    let text = json_string_field(sent, "text").unwrap_or_default();
+    let asked = !sent.contains(r#""deduplicate":false"#);
+    if asked {
+        if let Some(id) = st.deduped.as_ref().and_then(|d| d.get(&text)) {
+            return Some((200, encode_reply(&id.clone(), true)));
+        }
+    }
+    st.minted += 1;
+    let id = format!("mem-{}", st.minted);
+    if asked {
+        st.deduped
+            .as_mut()
+            .expect("dedup store")
+            .insert(text, id.clone());
+    }
+    Some((200, encode_reply(&id, false)))
+}
+
+/// The `EncodeResponseDto` fields after `auto_edges_added`, for an
+/// acknowledged write with no trace.
+const ENCODE_TAIL: &str = r#""lsn":9,"space_id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b",
+    "session_id":0,"edges_out_count":0,"embedding_model_fp":"00112233445566778899aabbccddeeff",
+    "pending_stages":["auto_edge","extractor"],"has_active_schema":false"#;
+
+/// An empty `passages` `RecallResponseDto` body.
+const RECALL_EMPTY: &str = r#"{"shape":"passages","evidence_complete":true,"memories":[],
+    "shape_disposition":"not_declared","claims":[],"is_final":true,
+    "cumulative_count":0}"#;
+
+/// An `EncodeResponseDto` body naming one memory.
+fn encode_reply(memory_id: &str, was_deduplicated: bool) -> String {
+    format!(
+        r#"{{"memory_id":"{memory_id}","was_deduplicated":{was_deduplicated},"salience":0.5,
+            "kind":"episodic","created_at_unix_nanos":7,"auto_edges_added":0,{ENCODE_TAIL}}}"#
+    )
+}
+
+/// One top-level JSON string field, read without a parser. The test bodies
+/// carry no escapes.
+fn json_string_field(body: &str, name: &str) -> Option<String> {
+    let needle = format!("\"{name}\":\"");
+    let rest = &body[body.find(&needle)? + needle.len()..];
+    Some(rest[..rest.find('"')?].to_string())
+}
+
 fn header(head: &str, name: &str) -> Option<String> {
     head.lines()
         .skip(1)
@@ -172,8 +255,9 @@ fn client(edge: &MockEdge) -> BrainHttpClient {
 }
 
 const WHOAMI: &str = r#"{"namespace":"ns","space_id":"00000000-0000-0000-0000-000000000000",
+  "space":"notes",
   "permissions":{"can_encode":true,"can_recall":true,"can_plan":true,
-  "can_reason":true,"can_forget":true,"can_admin":false}}"#;
+  "can_reason":true,"can_forget":true,"can_admin":false,"can_resolve":true}}"#;
 
 /// A `MemoryInspectDto` shaped as the manifest declares it, including a
 /// `StageGraphEdgeDto` with its optional `event_at_unix_nanos` absent.
@@ -181,9 +265,8 @@ const INSPECT: &str = r#"{"memory_id":"m1","text":"the kettle whistled",
   "edges":[{"kind":"caused","direction":"outgoing","peer":"m2","weight":0.8,
     "created_at_unix_nanos":3}],
   "artifact":{"vector":[0.25,0.5],
-    "record":{"memory_id":"m1","kind":0,"salience":0.5,"created_at_unix_nanos":1,
+    "record":{"memory_id":"m1","kind":"semantic","salience":0.5,"created_at_unix_nanos":1,
       "occurred_at_unix_nanos":2,"vector_dim":768,"text_len":19,"lsn":9},
-    "hype_questions":["what whistled?"],
     "keyword_fields":[{"field":"text","terms":["kettle"]}],
     "graph":{"nodes":[{"id":"n1","name":"kettle","kind":"entity","type_qname":"brain:Thing"}],
       "edges":[{"source":"n1","target":"n2","predicate":"whistled",
@@ -203,16 +286,17 @@ const RELATION: &str = r#"{"relation_id":"r1","relation_type":"works_at",
 
 const STATEMENT: &str = r#"{"statement_id":"s1","kind":"Fact","subject":"e1",
   "predicate":"knows","object":{"kind":"entity","id":"e2"},"confidence":0.9,
-  "event_at_unix_nanos":1,"valid_from_unix_nanos":2,"valid_to_unix_nanos":0,
+  "state":"current","event_at_unix_nanos":1,"valid_from_unix_nanos":2,"valid_to_unix_nanos":0,
   "tombstoned":false}"#;
 
 const STATEMENTS: &str = r#"{"statements":[
   {"statement_id":"s1","kind":"Fact","subject":"e1","predicate":"knows",
-   "object":{"kind":"entity","id":"e2"},"confidence":0.9,"event_at_unix_nanos":1,
+   "object":{"kind":"entity","id":"e2"},"confidence":0.9,"state":"current",
+   "event_at_unix_nanos":1,
    "valid_from_unix_nanos":2,"valid_to_unix_nanos":0,"tombstoned":false},
   {"statement_id":"s2","kind":"Preference","subject":"e1","predicate":"drinks",
    "object":{"kind":"value","value":{"type":"text","value":"tea"}},"confidence":0.8,
-   "event_at_unix_nanos":1,"valid_from_unix_nanos":2,"valid_to_unix_nanos":0,
+   "state":"superseded","event_at_unix_nanos":1,"valid_from_unix_nanos":2,"valid_to_unix_nanos":0,
    "tombstoned":false}],"count":2}"#;
 
 // `ENTITY`, `RELATION` and `STATEMENT` above are what an edge predating the
@@ -222,7 +306,7 @@ const STATEMENTS: &str = r#"{"statements":[
 const ENTITY_REDIRECTED: &str = r#"{"entity_id":"e9","entity_type_id":7,
   "canonical_name":"Ada Lovelace","aliases":["Ada"],"attributes":"0badc0de",
   "mention_count":3,"created_at_unix_nanos":1,"updated_at_unix_nanos":2,
-  "merged_into":null,"resolved_from":["e1","e5"]}"#;
+  "merged_into":null,"resolved_from":["e1","e5"],"duplicate_candidates":["e3"]}"#;
 
 const RELATION_V2: &str = r#"{"relation_id":"r2","relation_type":"works_at",
   "from_entity":"e1","to_entity":"e2","confidence":0.9,"valid_from_unix_nanos":1,
@@ -233,10 +317,10 @@ const RELATION_V2: &str = r#"{"relation_id":"r2","relation_type":"works_at",
 
 const STATEMENT_V2: &str = r#"{"statement_id":"s2","kind":"Fact","subject":"e1",
   "predicate":"knows","object":{"kind":"entity","id":"e2"},"confidence":0.9,
-  "event_at_unix_nanos":1,"valid_from_unix_nanos":2,"valid_to_unix_nanos":0,
+  "state":"current","event_at_unix_nanos":1,"valid_from_unix_nanos":2,"valid_to_unix_nanos":0,
   "tombstoned":false,"version":2,"superseded_by":null,"supersedes":"s1",
   "chain_root":"s1","extractor_id":4,"extracted_at_unix_nanos":77,
-  "schema_version":3,"tombstoned_at_unix_nanos":0,"tombstone_reason":0}"#;
+  "schema_version":3,"tombstoned_at_unix_nanos":0,"tombstone_reason":"none"}"#;
 
 /// Assert the edge saw exactly one request, and that it was `method path`.
 /// `path` includes the query string, which is the point for the read routes:
@@ -264,18 +348,16 @@ fn path_of(edge: &MockEdge) -> String {
 
 #[tokio::test]
 async fn encode_posts_to_the_right_route_carrying_the_key() {
-    let edge = mock_edge(vec![(
-        200,
-        r#"{"memory_id":"42","was_deduplicated":false,"salience":0.5,"kind":0,
-            "created_at_unix_nanos":7,"auto_edges_added":1}"#,
-    )])
-    .await;
+    let reply = format!(
+        r#"{{"memory_id":"42","was_deduplicated":false,"salience":0.5,"kind":"episodic",
+            "created_at_unix_nanos":7,"auto_edges_added":1,{ENCODE_TAIL}}}"#
+    );
+    let edge = mock_edge(vec![(200, &reply)]).await;
 
     let out = client(&edge)
         .encode(&brain_db_sdk::http::EncodeInput {
             text: "the sky is teal".to_string(),
-            session: None,
-            occurred_at_unix_nanos: None,
+            ..Default::default()
         })
         .await
         .expect("encode");
@@ -292,8 +374,84 @@ async fn encode_posts_to_the_right_route_carrying_the_key() {
         "the API key must ride every request"
     );
     assert!(seen[0].body.contains("the sky is teal"));
+    // The defaults ask for the edge's defaults by omission.
+    assert!(!seen[0].body.contains("wait"), "{}", seen[0].body);
+    assert!(
+        !seen[0].body.contains("allow_duplicates"),
+        "{}",
+        seen[0].body
+    );
     assert_eq!(out.memory_id, "42");
     assert_eq!(out.auto_edges_added, 1);
+    assert_eq!(out.lsn, 9);
+    assert_eq!(
+        out.pending_stages,
+        vec![StageKind::AutoEdge, StageKind::Extractor]
+    );
+    assert_eq!(out.embedding_model_fp, "00112233445566778899aabbccddeeff");
+    assert_eq!(out.kind, MemoryKind::Episodic);
+    assert!(out.trace.is_none());
+}
+
+#[tokio::test]
+async fn encode_sends_wait_and_allow_duplicates_when_set() {
+    let reply = format!(
+        r#"{{"memory_id":"42","was_deduplicated":false,"salience":0.5,"kind":"episodic",
+            "created_at_unix_nanos":7,"auto_edges_added":0,{ENCODE_TAIL}}}"#
+    );
+    let edge = mock_edge(vec![(200, &reply)]).await;
+    client(&edge)
+        .encode(&brain_db_sdk::http::EncodeInput {
+            text: "t".to_string(),
+            wait: WaitMode::Derived,
+            allow_duplicates: true,
+            ..Default::default()
+        })
+        .await
+        .expect("encode");
+    let body: serde_json::Value = serde_json::from_str(&edge.seen()[0].body).unwrap();
+    assert_eq!(body["wait"], "derived");
+    assert_eq!(body["allow_duplicates"], true);
+}
+
+/// whoami names the space by the deployment's id and its human-readable name;
+/// session results carry the deployment's id only. Brain's storage id never
+/// appears.
+#[tokio::test]
+async fn whoami_and_session_results_name_the_space_by_its_deployment_id() {
+    const ID: &str = "00000000-0000-0000-0000-000000000000";
+    let edge = mock_edge(vec![(200, WHOAMI)]).await;
+    let me = client(&edge).whoami().await.expect("whoami");
+    assert_eq!(me.space_id, ID);
+    assert_eq!(me.space, "notes");
+
+    let ids = format!(r#""space_id":"{ID}""#);
+    let provisioned = format!(
+        r#"{{{ids},"session_id":7,"created":true,"created_at_unix_nanos":0,
+        "last_active_unix_nanos":0,"memory_count":0}}"#
+    );
+    let listed = format!(r#"{{{ids},"sessions":[]}}"#);
+    let erased = format!(r#"{{{ids},"session_id":7,"existed":true,"memories_forgotten":0}}"#);
+    let edge = mock_edge(vec![(200, &provisioned), (200, &listed), (200, &erased)]).await;
+    let c = client(&edge);
+    let p = c
+        .create_session(&CreateSessionInput {
+            session_id: 7,
+            title: None,
+        })
+        .await
+        .expect("create");
+    assert_eq!(p.space_id, ID);
+    let l = c
+        .list_sessions(&ListSessionsQuery::default())
+        .await
+        .expect("list");
+    assert_eq!(l.space_id, ID);
+    let e = c
+        .delete_session(7, &DeleteSessionQuery::default())
+        .await
+        .expect("delete");
+    assert_eq!(e.space_id, ID);
 }
 
 #[tokio::test]
@@ -327,7 +485,11 @@ async fn whoami_and_capabilities_are_gets() {
 
 #[tokio::test]
 async fn memory_reads_hit_their_routes() {
-    let edge = mock_edge(vec![(200, r#"{"items":[],"next_cursor":null}"#)]).await;
+    let edge = mock_edge(vec![(
+        200,
+        r#"{"items":[],"cumulative_count":0,"is_final":true,"next_cursor":null}"#,
+    )])
+    .await;
     client(&edge)
         .memory_list(&MemoryListQuery {
             limit: Some(2),
@@ -337,6 +499,31 @@ async fn memory_reads_hit_their_routes() {
         .await
         .expect("memory_list");
     assert_route(&edge, "GET", "/v1/memories?limit=2&dir=desc");
+
+    // The enum filters travel as their names.
+    let edge = mock_edge(vec![(
+        200,
+        r#"{"items":[],"cumulative_count":0,"is_final":true}"#,
+    )])
+    .await;
+    let page = client(&edge)
+        .memory_list(&MemoryListQuery {
+            sort: Some(MemoryListSort::Salience),
+            time_axis: Some(MemoryListTimeAxis::Occurred),
+            kinds: Some("episodic,semantic".to_string()),
+            from_unix_nanos: Some(5),
+            text_contains: Some("kettle".to_string()),
+            ..Default::default()
+        })
+        .await
+        .expect("memory_list");
+    assert_route(
+        &edge,
+        "GET",
+        "/v1/memories?sort=salience&kinds=episodic%2Csemantic&time_axis=occurred&from_unix_nanos=5&text_contains=kettle",
+    );
+    assert!(page.is_final);
+    assert_eq!(page.next_cursor, None);
 
     let edge = mock_edge(vec![(200, INSPECT)]).await;
     let out = client(&edge)
@@ -356,6 +543,7 @@ async fn memory_reads_hit_their_routes() {
     // None rather than fail the whole inspect.
     assert!(out.edges[0].annotation.is_none());
     let record = out.artifact.record.expect("record");
+    assert_eq!(record.kind, MemoryKind::Semantic);
     assert_eq!(record.vector_dim, 768);
     assert_eq!(record.lsn, 9);
     let graph = out.artifact.graph.expect("graph");
@@ -383,7 +571,10 @@ async fn entity_reads_hit_their_routes() {
         "/v1/entities?prefix=Ada+L&include_merged=false&limit=5",
     );
     assert_eq!(out.count, 1);
-    assert_eq!(out.entities[0].canonical_name, "Ada Lovelace");
+    assert_eq!(
+        out.entities[0].canonical_name.as_deref(),
+        Some("Ada Lovelace")
+    );
     assert_eq!(out.entities[0].aliases, ["Ada"]);
     assert_eq!(out.entities[0].merged_into, None);
 
@@ -398,7 +589,7 @@ async fn entity_reads_hit_their_routes() {
         .list_relations(
             "e1",
             &ListRelationsQuery {
-                direction: Some("outgoing".to_string()),
+                direction: Some("from".to_string()),
                 relation_type: Some("works_at".to_string()),
                 ..Default::default()
             },
@@ -514,7 +705,10 @@ async fn a_read_carries_the_supersession_chain_and_its_provenance() {
     assert_eq!(out.extractor_id, 4);
     assert_eq!(out.extracted_at_unix_nanos, 77);
     assert_eq!(out.schema_version, 3);
-    assert_eq!((out.tombstoned_at_unix_nanos, out.tombstone_reason), (0, 0));
+    assert_eq!(
+        (out.tombstoned_at_unix_nanos, out.tombstone_reason),
+        (0, TombstoneReason::None)
+    );
 
     let edge = mock_edge(vec![(200, RELATION_V2)]).await;
     let out = client(&edge)
@@ -541,6 +735,7 @@ async fn a_merged_away_id_is_disclosed_by_resolved_from() {
     let out = client(&edge).get_entity("e1").await.expect("get_entity");
     assert_eq!(out.entity_id, "e9", "the survivor, not the id requested");
     assert_eq!(out.resolved_from, ["e1", "e5"]);
+    assert_eq!(out.duplicate_candidates, ["e3"]);
     // `update_entity` replaces this blob, so a caller must be able to read it.
     assert_eq!(out.attributes.as_deref(), Some("0badc0de"));
 }
@@ -551,6 +746,7 @@ async fn an_edge_that_omits_the_provenance_fields_still_decodes() {
     let edge = mock_edge(vec![(200, ENTITY)]).await;
     let out = client(&edge).get_entity("e1").await.expect("get_entity");
     assert_eq!(out.resolved_from, Vec::<String>::new());
+    assert_eq!(out.duplicate_candidates, Vec::<String>::new());
     assert_eq!(out.attributes, None);
 
     let edge = mock_edge(vec![(200, RELATION)]).await;
@@ -568,7 +764,7 @@ async fn an_edge_that_omits_the_provenance_fields_still_decodes() {
         .expect("get_statement");
     assert_eq!(
         (out.version, out.schema_version, out.tombstone_reason),
-        (0, 0, 0)
+        (0, 0, TombstoneReason::None)
     );
     assert_eq!((out.supersedes, out.superseded_by), (None, None));
 }
@@ -577,7 +773,7 @@ async fn an_edge_that_omits_the_provenance_fields_still_decodes() {
 async fn recall_sends_its_scope_only_when_one_is_asked_for() {
     // An omitted `scope` is what asks for the edge's own default (the caller's
     // own space); sending "space" explicitly would be the SDK deciding.
-    let edge = mock_edge(vec![(200, r#"{"answer_kind":"none","memories":[]}"#)]).await;
+    let edge = mock_edge(vec![(200, RECALL_EMPTY)]).await;
     client(&edge)
         .recall(&RecallInput {
             query: "kettle".to_string(),
@@ -590,16 +786,161 @@ async fn recall_sends_its_scope_only_when_one_is_asked_for() {
         "scope must be absent"
     );
 
-    let edge = mock_edge(vec![(200, r#"{"answer_kind":"none","memories":[]}"#)]).await;
+    let edge = mock_edge(vec![(200, RECALL_EMPTY)]).await;
     client(&edge)
         .recall(&RecallInput {
             query: "kettle".to_string(),
-            scope: Some("namespace".to_string()),
+            scope: Some(RecallScope::Namespace),
             ..Default::default()
         })
         .await
         .expect("recall");
     assert!(edge.seen()[0].body.contains(r#""scope":"namespace""#));
+}
+
+/// A shaped recall: the request declares a cell and a shape, and the answer
+/// carries claims, the disposition and per-hit detail in the edge's spelling.
+#[tokio::test]
+async fn a_shaped_recall_round_trips_the_cell_claims_and_hit_detail() {
+    let edge = mock_edge(vec![(
+        200,
+        r#"{"shape":"singular","evidence_complete":true,
+            "memories":[{"memory_id":"340282366920938463463374607431768211455","text":"t",
+              "similarity_score":0.7,"fused_score":0.5,"rerank_score":null,
+              "confidence":0.9,"salience":0.5,"kind":"semantic","created_at_unix_nanos":7,
+              "space_id":null,"session_id":3,
+              "last_accessed_at_unix_nanos":8,
+              "edges":[{"target":"12","kind":"derived_from","weight":0.25}],
+              "contributing_retrievers":["semantic","graph","statement","a_future_lane"],
+              "matched_statements":[
+                {"text":"Ada lives in Lisbon","subject":"Ada","event_at_unix_nanos":1700000000000000000},
+                {"text":"Ada likes tea","subject":"Ada","event_at_unix_nanos":null}],
+              "salience_initial":0.4,
+              "access_count":2,"lsn":11,"flags":1,"consolidated_at_unix_nanos":null,
+              "occurred_at_unix_nanos":6,"edges_out_count":1,"edges_in_count":0}],
+            "shape_disposition":"honoured",
+            "cell":{"subject":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7c","predicate":"app:lives_in"},
+            "claims":[{"statement_id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7d",
+              "object_label":"Lisbon","state":"current","tier":"asserted","confidence":0.8,
+              "valid_from_unix_nanos":1,"valid_to_unix_nanos":0,
+              "evidence":["340282366920938463463374607431768211455"]}],
+            "claims_next_cursor":"0aff","is_final":true,"cumulative_count":1,
+            "estimated_remaining":0}"#,
+    )])
+    .await;
+    let cell = RecallCell {
+        subject: "0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7c".to_string(),
+        predicate: "app:lives_in".to_string(),
+    };
+    let out = client(&edge)
+        .recall(&RecallInput {
+            query: "where does Ada live?".to_string(),
+            want: Some(Want::Singular),
+            resolved_cell: Some(cell.clone()),
+            include_edges: true,
+            kind_filter: Some(vec![MemoryKind::Semantic]),
+            session_filter: Some(vec![3]),
+            claims_cursor: Some("01ab".to_string()),
+            ..Default::default()
+        })
+        .await
+        .expect("recall");
+
+    let body: serde_json::Value = serde_json::from_str(&edge.seen()[0].body).unwrap();
+    assert_eq!(body["want"], "singular");
+    assert_eq!(body["resolved_cell"]["predicate"], "app:lives_in");
+    assert_eq!(body["include_edges"], true);
+    assert_eq!(body["kind_filter"], serde_json::json!(["semantic"]));
+    assert_eq!(body["session_filter"], serde_json::json!([3]));
+    assert_eq!(body["claims_cursor"], "01ab");
+    for unset in ["include_text", "salience_floor", "age_bound_unix_nanos"] {
+        assert!(body.get(unset).is_none(), "{unset} must be absent");
+    }
+
+    assert_eq!(out.shape, "singular");
+    assert_eq!(out.shape_disposition, ShapeDisposition::Honoured);
+    assert_eq!(out.cell, Some(cell));
+    assert_eq!(out.claims[0].state, ClaimState::Current);
+    assert_eq!(out.claims[0].tier, TrustTier::Asserted);
+    assert_eq!(out.claims_next_cursor.as_deref(), Some("0aff"));
+    assert_eq!(out.claims[0].object_entity_id, None);
+    assert_eq!(out.claims[0].evidence[0], out.memories[0].memory_id);
+    assert_eq!(out.empty_reason, None);
+    assert_eq!(out.estimated_remaining, Some(0));
+    let hit = &out.memories[0];
+    assert_eq!(
+        hit.contributing_retrievers,
+        vec![
+            RetrieverName::Semantic,
+            RetrieverName::Graph,
+            RetrieverName::Statement,
+            RetrieverName::Unknown
+        ]
+    );
+    assert_eq!(
+        hit.matched_statements,
+        vec![
+            MatchedStatement {
+                text: "Ada lives in Lisbon".to_string(),
+                subject: "Ada".to_string(),
+                event_at_unix_nanos: Some(1_700_000_000_000_000_000),
+            },
+            MatchedStatement {
+                text: "Ada likes tea".to_string(),
+                subject: "Ada".to_string(),
+                event_at_unix_nanos: None,
+            },
+        ]
+    );
+    let edges = hit.edges.as_ref().expect("edges were asked for");
+    assert_eq!(
+        (edges[0].target.as_str(), edges[0].kind),
+        ("12", EdgeKind::DerivedFrom)
+    );
+    assert_eq!(
+        (hit.session_id, hit.lsn, hit.occurred_at_unix_nanos),
+        (3, 11, Some(6))
+    );
+    assert_eq!(hit.kind, MemoryKind::Semantic);
+    assert_eq!(
+        hit.space_id, None,
+        "a namespace-scoped hit with no nameable space"
+    );
+}
+
+#[tokio::test]
+async fn space_state_reads_its_route_and_decodes_known_figures() {
+    let edge = mock_edge(vec![(
+        200,
+        r#"{"counts":{"state":"exact","value":{"memories":4,"entities":2,"relations":1,"sessions":1}},
+            "stored_bytes":{"state":"unknown","reason":"rebuilding"},
+            "stats_epoch":17}"#,
+    )])
+    .await;
+    let out = client(&edge)
+        .space_state("work/notes")
+        .await
+        .expect("space_state");
+    // The space is one path segment, whatever it contains.
+    assert_route(&edge, "GET", "/v1/spaces/work%2Fnotes/state");
+    assert_eq!(
+        out.counts,
+        Known::Exact {
+            value: SpaceCounts {
+                memories: 4,
+                entities: 2,
+                relations: 1,
+                sessions: 1,
+            }
+        }
+    );
+    assert_eq!(
+        out.stored_bytes,
+        Known::Unknown {
+            reason: UnknownReason::Rebuilding
+        }
+    );
+    assert_eq!(out.stats_epoch, 17);
 }
 
 #[tokio::test]
@@ -634,8 +975,8 @@ async fn a_statement_object_is_internally_tagged() {
             "unix_nanos 42",
         ),
         (
-            r#"{"kind":"value","value":{"type":"blob","value":[1,2,3]}}"#,
-            "blob 3",
+            r#"{"kind":"value","value":{"type":"blob","value":"0102ff"}}"#,
+            "blob 0102ff",
         ),
     ] {
         let body = STATEMENT.replace(r#"{"kind":"entity","id":"e2"}"#, object);
@@ -654,7 +995,7 @@ async fn a_statement_object_is_internally_tagged() {
                 StatementValue::Float { value } => format!("float {value}"),
                 StatementValue::Bool { value } => format!("bool {value}"),
                 StatementValue::UnixNanos { value } => format!("unix_nanos {value}"),
-                StatementValue::Blob { value } => format!("blob {}", value.len()),
+                StatementValue::Blob { value } => format!("blob {value}"),
             },
         };
         assert_eq!(got, expect);
@@ -701,7 +1042,7 @@ async fn entity_writes_hit_their_routes() {
 
     let edge = mock_edge(vec![(
         200,
-        r#"{"outcome":"created","tier":1,"confidence":1.0,"entity_id":"e9","candidate_ids":[]}"#,
+        r#"{"outcome":"created","tier":"created","confidence":1.0,"entity_id":"e9","candidate_ids":[]}"#,
     )])
     .await;
     let out = client(&edge)
@@ -719,6 +1060,7 @@ async fn entity_writes_hit_their_routes() {
     assert!(!body.contains("type_hint"), "{body}");
     assert!(!body.contains("resolution_context"), "{body}");
     assert_eq!(out.entity_id.as_deref(), Some("e9"));
+    assert_eq!(out.tier, brain_db_sdk::http::ResolutionTier::Created);
 
     let edge = mock_edge(vec![(
         200,
@@ -786,7 +1128,7 @@ async fn schema_routes_are_three_verbs_on_one_path() {
     let edge = mock_edge(vec![(
         200,
         r#"{"namespace":"ns","would_be_version":4,"validation_errors":[
-            {"code":"E1","message":"bad","line":2,"column":3,"length":4,"severity":1}]}"#,
+            {"code":"E1","message":"bad","line":2,"column":3,"length":4,"severity":"warning"}]}"#,
     )])
     .await;
     let out = client(&edge)
@@ -798,7 +1140,10 @@ async fn schema_routes_are_three_verbs_on_one_path() {
         .expect("validate_schema");
     assert_route(&edge, "POST", "/v1/schema/validate");
     assert_eq!(out.validation_errors[0].line, 2);
-    assert_eq!(out.validation_errors[0].severity, 1);
+    assert_eq!(
+        out.validation_errors[0].severity,
+        brain_db_sdk::http::SchemaSeverity::Warning
+    );
 
     let edge = mock_edge(vec![(
         200,
@@ -826,13 +1171,13 @@ async fn schema_routes_are_three_verbs_on_one_path() {
 async fn an_error_body_becomes_a_structured_error() {
     let edge = mock_edge(vec![(
         404,
-        r#"{"error":{"code":"not_found","message":"no such memory"}}"#,
+        r#"{"code":"resource.not_found","detail":"no such memory"}"#,
     )])
     .await;
 
     let err = client(&edge).whoami().await.expect_err("must fail");
     assert_eq!(err.status, 404);
-    assert_eq!(err.code, "not_found");
+    assert_eq!(err.code, "resource.not_found");
     assert_eq!(err.message, "no such memory");
 }
 
@@ -864,7 +1209,7 @@ async fn an_idempotent_verb_retries_a_503_and_succeeds() {
     let edge = mock_edge(vec![
         (
             503,
-            r#"{"error":{"code":"unavailable","message":"shard restarting"}}"#,
+            r#"{"code":"engine.unavailable","detail":"shard restarting"}"#,
         ),
         (200, WHOAMI),
     ])
@@ -891,6 +1236,19 @@ async fn an_idempotent_verb_retries_a_429_with_retry_after_and_succeeds() {
 
     client(&edge).whoami().await.expect("hinted 429 must retry");
     assert_eq!(edge.seen().len(), 2, "waiting can clear a hinted throttle");
+}
+
+#[tokio::test]
+async fn a_429_quota_with_retry_after_can_retry() {
+    let edge = mock_edge(vec![
+        (429, r#"{"type":"https://errors.arc-labs.ai/quota/exceeded","title":"Quota exceeded","status":429,"code":"quota.exceeded","detail":"monthly quota exceeded","instance":"/v1/whoami","trace_id":"quota-test","resets_at":"2027-01-01T00:00:00Z"}"#),
+        (200, WHOAMI),
+    ]).await;
+    client(&edge)
+        .whoami()
+        .await
+        .expect("hinted monthly quota can retry");
+    assert_eq!(edge.seen().len(), 2);
 }
 
 #[tokio::test]
@@ -923,7 +1281,7 @@ async fn a_429_without_retry_after_is_a_single_request_verdict() {
 async fn an_edge_field_refusal_reaches_the_caller_with_its_field() {
     let edge = mock_edge(vec![(
         400,
-        r#"{"error":{"code":"bad_request","engine_code":"invalid_argument","message":"text is invalid","errors":[{"field":"text","code":"invalid_argument","message":"text is invalid"}]}}"#,
+        r#"{"code":"request.invalid","engine_code":"invalid_argument","detail":"text is invalid","errors":[{"field":"text","code":"invalid_argument","message":"text is invalid"}]}"#,
     )])
     .await;
 
@@ -936,7 +1294,7 @@ async fn an_edge_field_refusal_reaches_the_caller_with_its_field() {
 
 #[tokio::test]
 async fn retry_gives_up_after_max_attempts() {
-    let body = r#"{"error":{"code":"unavailable","message":"no"}}"#;
+    let body = r#"{"code":"engine.unavailable","detail":"no"}"#;
     let edge = mock_edge(vec![(503, body); 5]).await;
 
     let err = client(&edge).whoami().await.expect_err("must fail");
@@ -950,7 +1308,7 @@ async fn retry_gives_up_after_max_attempts() {
 
 #[tokio::test]
 async fn the_new_routes_retry_by_idempotence_not_by_verb() {
-    let unavailable = r#"{"error":{"code":"unavailable","message":"shard restarting"}}"#;
+    let unavailable = r#"{"code":"engine.unavailable","detail":"shard restarting"}"#;
 
     // A read: retried like the other GETs.
     let edge = mock_edge(vec![(503, unavailable), (200, ENTITIES)]).await;
@@ -1010,7 +1368,7 @@ async fn the_new_routes_retry_by_idempotence_not_by_verb() {
 async fn a_4xx_is_not_retried() {
     // Retrying a client error just multiplies it — the request will not become
     // valid on a second attempt.
-    let body = r#"{"error":{"code":"unauthorized","message":"bad key"}}"#;
+    let body = r#"{"code":"auth.invalid_key","detail":"bad key"}"#;
     let edge = mock_edge(vec![(401, body); 3]).await;
 
     let err = client(&edge).whoami().await.expect_err("must fail");
@@ -1263,8 +1621,8 @@ fn a_wide_memory_id_is_carried_verbatim() {
     ] {
         let body = format!(
             r#"{{"memory_id":"{wire_id}","was_deduplicated":false,"salience":0.5,
-                 "kind":0,"created_at_unix_nanos":1794490715610387801,
-                 "auto_edges_added":0}}"#
+                 "kind":"episodic","created_at_unix_nanos":1794490715610387801,
+                 "auto_edges_added":0,{ENCODE_TAIL}}}"#
         );
         let r: EncodeResult = serde_json::from_str(&body).expect("decodes");
 
@@ -1293,5 +1651,224 @@ fn a_wide_id_would_not_survive_a_64_bit_field() {
         observed & u128::from(u64::MAX),
         observed,
         "truncation would change the id"
+    );
+}
+
+// --- encode_vector dedup ---------------------------------------------------
+
+/// The same vector write twice over, with `deduplicate` left at its default.
+fn vector_input() -> EncodeVectorInput {
+    EncodeVectorInput {
+        text: "the kettle whistled".to_string(),
+        vector: vec![0.5, 0.5],
+        model_fingerprint: "0".repeat(32),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn encode_vector_converges_on_a_repeat_by_default() {
+    let edge = dedup_edge(vec![]).await;
+    let client = client(&edge);
+
+    let first = client.encode_vector(&vector_input()).await.expect("first");
+    let second = client.encode_vector(&vector_input()).await.expect("second");
+
+    let seen = edge.seen();
+    assert_eq!(seen.len(), 2, "both calls reach the edge");
+    assert!(
+        seen[0].body.contains(r#""deduplicate":true"#),
+        "the default must ask the edge to dedupe explicitly, so the flag says \
+         what the caller wants rather than relying on the edge's default: {}",
+        seen[0].body
+    );
+    assert_eq!(
+        first.memory_id, second.memory_id,
+        "a repeat must collapse onto the memory the first call stored"
+    );
+    assert!(!first.was_deduplicated, "the first write is a real write");
+    assert!(second.was_deduplicated, "the repeat writes nothing new");
+}
+
+#[tokio::test]
+async fn encode_vector_stores_two_when_duplicates_are_asked_for() {
+    let edge = dedup_edge(vec![]).await;
+    let client = client(&edge);
+    let input = EncodeVectorInput {
+        deduplicate: false,
+        ..vector_input()
+    };
+
+    let first = client.encode_vector(&input).await.expect("first");
+    let second = client.encode_vector(&input).await.expect("second");
+
+    assert!(
+        edge.seen()[0].body.contains(r#""deduplicate":false"#),
+        "the opt-out must reach the wire as an explicit false — an absent \
+         field is deduped by the edge: {}",
+        edge.seen()[0].body
+    );
+    assert_ne!(
+        first.memory_id, second.memory_id,
+        "the opt-out must store a distinct memory per call"
+    );
+    assert!(
+        !second.was_deduplicated,
+        "nothing was collapsed, so nothing is reported as deduplicated"
+    );
+}
+
+#[test]
+fn deduplicate_is_always_on_the_wire() {
+    // Serialization is where the opt-out is lost or kept, so assert the body
+    // bytes rather than the struct field.
+    let explicit_false = serde_json::to_string(&EncodeVectorInput {
+        deduplicate: false,
+        ..vector_input()
+    })
+    .expect("serialize the opt-out");
+    assert!(
+        explicit_false.contains(r#""deduplicate":false"#),
+        "an explicit false must reach the edge, or the opt-out cannot be \
+         expressed at all: {explicit_false}"
+    );
+
+    let defaulted = serde_json::to_string(&vector_input()).expect("serialize the default");
+    assert!(
+        defaulted.contains(r#""deduplicate":true"#),
+        "the default must ask for dedup explicitly: {defaulted}"
+    );
+}
+
+#[tokio::test]
+async fn a_retried_encode_vector_stores_one_memory() {
+    // The write lands and its reply is lost: the edge records the memory, then
+    // answers 503, which sends the client back around. The retry must name the
+    // memory already stored rather than add a second one.
+    let edge = dedup_edge(vec![(503, "upstream is away")]).await;
+
+    let out = client(&edge)
+        .encode_vector(&vector_input())
+        .await
+        .expect("the retry succeeds");
+
+    let seen = edge.seen();
+    assert_eq!(seen.len(), 2, "one lost reply, one retry");
+    assert!(
+        seen.iter()
+            .all(|s| s.body.contains(r#""deduplicate":true"#)),
+        "every attempt must carry the flag, or the retry adds a memory"
+    );
+    assert_eq!(
+        out.memory_id, "mem-1",
+        "the retry names the memory the lost attempt stored"
+    );
+    assert!(
+        out.was_deduplicated,
+        "a retry must converge on the first attempt's write, not add a second"
+    );
+}
+
+// --- the one JSON contract: names, hex, space ids ---------------------------
+
+/// Space results name the space `space_id`, the id the deployment addresses
+/// it by.
+#[tokio::test]
+async fn space_results_carry_space_id() {
+    const ID: &str = "0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b";
+    let provisioned = format!(
+        r#"{{"space_id":"{ID}","created":true,"created_at_unix_nanos":1,
+        "last_active_unix_nanos":2,"memory_count":0,"session_count":0}}"#
+    );
+    let listed = format!(
+        r#"{{"spaces":[{{"space_id":"{ID}","created_at_unix_nanos":1,
+        "last_active_unix_nanos":2,"memory_count":3,"session_count":1}}],
+        "cross_shard_complete":true}}"#
+    );
+    let erased = format!(r#"{{"space_id":"{ID}","existed":true,"memories_forgotten":3}}"#);
+    let edge = mock_edge(vec![(200, &provisioned), (200, &listed), (200, &erased)]).await;
+    let c = client(&edge);
+    let p = c
+        .create_space(&brain_db_sdk::http::CreateSpaceInput::default())
+        .await
+        .expect("create_space");
+    assert_eq!(p.space_id, ID);
+    let l = c
+        .list_spaces(&brain_db_sdk::http::ListSpacesQuery::default())
+        .await
+        .expect("list_spaces");
+    assert_eq!(l.spaces[0].space_id, ID);
+    let e = c.delete_space().await.expect("delete_space");
+    assert_eq!((e.space_id.as_str(), e.memories_forgotten), (ID, 3));
+}
+
+/// A provider credential's timestamp is unix nanoseconds on both GET and PUT.
+#[tokio::test]
+async fn credential_timestamps_are_unix_nanos() {
+    let stored = r#"{"provider":"openai","model":"gpt-4o","base_url":"https://api.openai.com",
+        "fingerprint":"abcd","created_at_unix_nanos":1794490715610387801}"#;
+    let edge = mock_edge(vec![(200, stored), (200, stored)]).await;
+    let c = client(&edge);
+    let got = c.get_llm_credential().await.expect("get_llm_credential");
+    assert_eq!(got.created_at_unix_nanos, 1_794_490_715_610_387_801);
+    let put = c
+        .put_llm_credential(&brain_db_sdk::http::PutLlmCredentialInput {
+            provider: "openai".into(),
+            model: None,
+            api_key: "sk-test".into(),
+        })
+        .await
+        .expect("put_llm_credential");
+    assert_eq!(put.created_at_unix_nanos, 1_794_490_715_610_387_801);
+}
+
+/// A retirement reason travels as its name, and an omitted one is absent so
+/// the edge records `user_request`.
+#[tokio::test]
+async fn a_retirement_reason_is_sent_by_name() {
+    use brain_db_sdk::http::{RetireReason, RetireStatementQuery, TombstoneRelationQuery};
+    let edge = mock_edge(vec![
+        (200, r#"{"tombstoned_at_unix_nanos":1}"#),
+        (200, r#"{"tombstoned_at_unix_nanos":1}"#),
+    ])
+    .await;
+    let c = client(&edge);
+    c.tombstone_statement(
+        "s1",
+        &RetireStatementQuery {
+            reason: Some(RetireReason::SchemaInvalidation),
+            message: None,
+        },
+    )
+    .await
+    .expect("tombstone_statement");
+    c.tombstone_relation("r1", &TombstoneRelationQuery::default())
+        .await
+        .expect("tombstone_relation");
+    let seen = edge.seen();
+    assert_eq!(seen[0].path, "/v1/statements/s1?reason=schema_invalidation");
+    assert_eq!(seen[1].path, "/v1/relations/r1");
+}
+
+/// A change-feed edge event names its kinds; the edge-kind byte and tag are
+/// gone.
+#[test]
+fn an_edge_event_decodes_its_names() {
+    use brain_db_sdk::http::{EdgeEndKind, EdgeEvent, EdgeOrigin};
+    let event: EdgeEvent = serde_json::from_str(
+        r#"{"from_kind":"memory","from_id":"5","to_kind":"entity",
+            "to_id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b","kind":"supports",
+            "relation_type_id":null,"weight":0.5,"relation_id":null,
+            "superseded_relation_id":null,"origin":"auto_derived"}"#,
+    )
+    .expect("decode edge event");
+    assert_eq!(
+        (event.from_kind, event.to_kind, event.kind, event.origin),
+        (
+            EdgeEndKind::Memory,
+            EdgeEndKind::Entity,
+            EdgeKind::Supports,
+            EdgeOrigin::AutoDerived
+        )
     );
 }

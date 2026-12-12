@@ -9,11 +9,12 @@ import { describe, expect, it } from "vitest";
 import * as net from "node:net";
 
 import { MuxConnection } from "../../src/mux.js";
-import { BrainClient, newId } from "../../src/client.js";
+import { BrainClient } from "../../src/client.js";
 import { BrainTimeout, TransportError } from "../../src/errors.js";
 import { EncodeBuilder, RecallBuilder } from "../../src/verbs.js";
 import { SERVER_AGENT_ID, TEST_AUTH } from "../common/_auth.js";
-import { FrameChannel } from "../../src/transport.js";
+import { decodeResponse, encodeRequest as wrapRequest } from "../../src/wire/envelope.js";
+import { MockFrames as FrameChannel } from "../common/mock-frames.js";
 import { FLAG_EOS, type Frame } from "../../src/wire/frame.js";
 import { Opcode } from "../../src/wire/opcode.js";
 import {
@@ -78,7 +79,6 @@ function encodeRequest(sessionId: bigint): EncodeRequest {
   return {
     text: `memory ${sessionId}`,
     sessionId,
-    requestId: newId(),
     txnId: null,
     occurredAtUnixNanos: null,
     actAs: null,
@@ -119,6 +119,7 @@ async function serveTwoConcurrent(sock: net.Socket): Promise<void> {
   decodeAuth(authFrame.payload);
   const authOk: AuthOkPayload = {
     spaceId: SERVER_AGENT_ID,
+    spaceName: null,
     boundShardId: 0,
     permissions: {
       canEncode: true,
@@ -128,6 +129,7 @@ async function serveTwoConcurrent(sock: net.Socket): Promise<void> {
       canForget: true,
       canAdmin: false,
       canActAs: false,
+      canResolve: false,
     },
     namespace: "",
     serverTimeUnixNanos: 1n,
@@ -184,12 +186,18 @@ describe("mux connection", () => {
 
       // Fire both concurrently on the shared connection.
       const [fa, fb] = await Promise.all([
-        conn.requestOne(Opcode.EncodeReq, encodeEncode(encodeRequest(100n))),
-        conn.requestOne(Opcode.EncodeReq, encodeEncode(encodeRequest(200n))),
+        conn.requestOne(
+          Opcode.EncodeReq,
+          wrapRequest(Opcode.EncodeReq, encodeEncode(encodeRequest(100n)), {}),
+        ),
+        conn.requestOne(
+          Opcode.EncodeReq,
+          wrapRequest(Opcode.EncodeReq, encodeEncode(encodeRequest(200n)), {}),
+        ),
       ]);
 
-      const ra = decodeEncodeResponse(fa.payload);
-      const rb = decodeEncodeResponse(fb.payload);
+      const ra = decodeEncodeResponse(decodeResponse(fa.payload).body);
+      const rb = decodeEncodeResponse(decodeResponse(fb.payload).body);
       // Despite reverse-order replies, each response routed to its request.
       expect(ra.memoryId).toBe(100n);
       expect(ra.sessionId).toBe(100n);
@@ -249,6 +257,7 @@ async function serveKeepalive(sock: net.Socket, resolvePong: (f: Frame) => void)
   decodeAuth(authFrame.payload);
   const authOk: AuthOkPayload = {
     spaceId: SERVER_AGENT_ID,
+    spaceName: null,
     boundShardId: 0,
     permissions: {
       canEncode: true,
@@ -258,6 +267,7 @@ async function serveKeepalive(sock: net.Socket, resolvePong: (f: Frame) => void)
       canForget: true,
       canAdmin: false,
       canActAs: false,
+      canResolve: false,
     },
     namespace: "",
     serverTimeUnixNanos: 1n,
@@ -419,6 +429,7 @@ async function serveHandshakeOnly(sock: net.Socket, idleTimeoutSeconds = 300): P
     streamId: 0,
     payload: encodeAuthOk({
       spaceId: SERVER_AGENT_ID,
+      spaceName: null,
       boundShardId: 0,
       permissions: {
         canEncode: true,
@@ -428,6 +439,7 @@ async function serveHandshakeOnly(sock: net.Socket, idleTimeoutSeconds = 300): P
         canForget: true,
         canAdmin: false,
         canActAs: false,
+        canResolve: false,
       },
       namespace: "",
       serverTimeUnixNanos: 1n,
@@ -519,6 +531,7 @@ async function serveSubscription(
     streamId: 0,
     payload: encodeAuthOk({
       spaceId: SERVER_AGENT_ID,
+      spaceName: null,
       boundShardId: 0,
       permissions: {
         canEncode: true,
@@ -528,6 +541,7 @@ async function serveSubscription(
         canForget: true,
         canAdmin: false,
         canActAs: false,
+        canResolve: false,
       },
       namespace: "",
       serverTimeUnixNanos: 1n,
@@ -584,7 +598,7 @@ describe("subscriptions", () => {
         subscriptionHello("subscription-test"),
         MUX_AUTH,
       );
-      const sub = await conn.subscribe(subscriptionRequest());
+      const sub = (await conn.subscribe(subscriptionRequest())).value;
       const seen: bigint[] = [];
       for await (const event of sub) seen.push(event.lsn);
       expect(seen).toEqual([1n, 2n, 3n]);
@@ -612,7 +626,7 @@ describe("subscriptions", () => {
         MUX_AUTH,
         { requestTimeoutMs: FLAT_MS },
       );
-      const sub = await conn.subscribe(subscriptionRequest());
+      const sub = (await conn.subscribe(subscriptionRequest())).value;
       await expect(sub.nextEvent()).resolves.toMatchObject({ lsn: 1n });
       await expect(sub.nextEvent()).resolves.toBeNull();
       conn.close();
@@ -636,7 +650,7 @@ describe("subscriptions", () => {
         subscriptionHello("cut-subscription-test"),
         MUX_AUTH,
       );
-      const sub = await conn.subscribe(subscriptionRequest());
+      const sub = (await conn.subscribe(subscriptionRequest())).value;
       await expect(sub.nextEvent()).resolves.toMatchObject({ lsn: 1n });
       // A consumer that reads a broken feed as finished stops consuming a feed
       // the server is still producing, and nothing anywhere reports that loss.
@@ -671,7 +685,7 @@ describe("subscriptions", () => {
         subscriptionHello("unsubscribe-test"),
         MUX_AUTH,
       );
-      const sub = await conn.subscribe(subscriptionRequest());
+      const sub = (await conn.subscribe(subscriptionRequest())).value;
       await expect(sub.nextEvent()).resolves.toMatchObject({ lsn: 1n });
       await sub.unsubscribe();
       await expect(sub.nextEvent()).resolves.toBeNull();
@@ -697,7 +711,7 @@ describe("subscriptions", () => {
         subscriptionHello("concurrent-subscription-test"),
         MUX_AUTH,
       );
-      const sub = await conn.subscribe(subscriptionRequest());
+      const sub = (await conn.subscribe(subscriptionRequest())).value;
       // A single waiter slot drops the second frame silently, the worst possible failure for a change feed.
       const [first, second] = await Promise.all([sub.nextEvent(), sub.nextEvent()]);
       expect(first?.lsn).toBe(1n);
@@ -732,7 +746,7 @@ describe("subscriptions", () => {
       );
       {
         // biome-ignore lint/correctness/noUnusedVariables: binding exists for its disposal at the end of the block, which the following route-count assertion verifies.
-        await using sub = await conn.subscribe(subscriptionRequest());
+        await using sub = (await conn.subscribe(subscriptionRequest())).value;
         expect(conn.routeCount()).toBe(1);
       }
       expect(conn.routeCount()).toBe(0);

@@ -248,7 +248,7 @@ describe("through BrainHttpClient", () => {
 
   it("hands the caller the timestamp the edge sent, digit for digit", async () => {
     const { out } = await withEdge(
-      `{"memory_id":"42","was_deduplicated":false,"salience":0.5,"kind":0,` +
+      `{"memory_id":"42","was_deduplicated":false,"salience":0.5,"kind":"episodic",` +
         `"created_at_unix_nanos":${NANOS},"auto_edges_added":1}`,
       (c) => c.encode({ text: "the sky is teal" }),
     );
@@ -352,7 +352,7 @@ describe("through the SSE feed", () => {
   it("decodes an event's lsn and timestamp exactly", async () => {
     const feed = feedOf(
       `event: message\ndata: {"event_type":"encoded","memory_id":"7","session_id":${NANOS},` +
-        `"text":"x","kind":0,"salience":0.5,"timestamp_unix_nanos":${NANOS},"lsn":9007199254740993}\n\n` +
+        `"text":"x","kind":"episodic","salience":0.5,"timestamp_unix_nanos":${NANOS},"lsn":9007199254740993}\n\n` +
         `event: closed\ndata: {"final_lsn":9007199254740993,"reason":"ended"}\n\n`,
     );
     const items = [];

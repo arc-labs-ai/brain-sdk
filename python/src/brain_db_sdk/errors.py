@@ -12,6 +12,7 @@ policy can branch on it.
 
 from __future__ import annotations
 
+from .wire.envelope import Receipt, ResponseEnvelope
 from .wire.types import ErrorCode, ErrorResponse
 
 # Error categories that a retry could plausibly clear (mirrors the wire
@@ -28,8 +29,29 @@ _CATEGORY_RESOURCE_EXHAUSTED = 6
 _CATEGORY_UNAVAILABLE = 8
 
 
+INSECURE_TRANSPORT_MESSAGE = (
+    "refusing to send a provider key over a plaintext connection to a non-loopback host; "
+    "connect with TLS"
+)
+
+
 class BrainError(Exception):
     """Base class for every client-side failure."""
+
+
+class InsecureTransport(BrainError):
+    """The client refused to send a provider key over an insecure transport."""
+
+    def __init__(self) -> None:
+        super().__init__(INSECURE_TRANSPORT_MESSAGE)
+
+
+class ConnectionUrlError(BrainError):
+    """A Brain connection URL failed client-side validation."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class ProtocolError(BrainError):
@@ -78,13 +100,31 @@ class ServerError(BrainError):
         self.message = response.message
         self.retry_after_ms = response.retry_after_ms
         self.response = response
+        self.server_request_id: int | None = None
+        self.receipt: Receipt | None = None
 
     @staticmethod
-    def from_response(response: ErrorResponse) -> ServerError:
+    def from_response(
+        response: ErrorResponse, envelope: ResponseEnvelope | None = None
+    ) -> ServerError:
         """Build the most specific :class:`ServerError` subclass for the wire
         ``code``, falling back to the base class for unmapped codes."""
         subclass = _CODE_TO_ERROR.get(response.code, ServerError)
-        return subclass(response)
+        error = subclass(response)
+        if envelope is not None:
+            error.server_request_id = envelope.server_request_id
+            error.receipt = envelope.receipt
+        return error
+
+
+class AdminPermissionRequired(ServerError):
+    """The operator token lacks ``can_admin`` (wire code ``0x0031``)."""
+
+    permission = "can_admin"
+
+    def __init__(self, response: ErrorResponse) -> None:
+        super().__init__(response)
+        self.args = (f"requires can_admin: {self.args[0]}",)
 
 
 class ActAsDenied(ServerError):
@@ -99,8 +139,8 @@ class LlmCredentialMissing(ServerError):
 
     **Terminal.** Retrying cannot create a key; the fix is to register one.
     Brain refuses the write rather than storing a memory it cannot ground:
-    HyPE and extraction are mandatory, so an admitted write would land as text
-    with no questions, entities or statements and recall would quietly degrade.
+    extraction is mandatory, so an admitted write would land as text with no
+    entities or statements and recall would quietly degrade.
 
     Carries category ``Conflict``, so :func:`is_retryable` returns ``False``.
     """
@@ -124,18 +164,20 @@ class ShardStorageFaulted(ServerError):
 
 class LlmCredentialUnavailable(ServerError):
     """The namespace's LLM credential could not be resolved right now — the
-    credential broker is unreachable, timed out, or returned a transient error
-    (wire code ``0x0095``).
+    sealed credential store could not be read, or opening the sealed secret
+    failed transiently (wire code ``0x0095``).
 
     **Retryable**, and deliberately distinct from :class:`LlmCredentialMissing`:
-    collapsing the two would make a broker blip look like a permanently
-    unconfigured tenant and fail writes that should have succeeded on retry.
+    collapsing the two would make a transient store read look like a
+    permanently unconfigured tenant and fail writes that should have succeeded
+    on retry.
     """
 
 
 # Wire error code -> ServerError subclass. Codes not listed here surface as the
 # base ``ServerError``.
 _CODE_TO_ERROR: dict[int, type[ServerError]] = {
+    ErrorCode.ADMIN_PERMISSION_REQUIRED: AdminPermissionRequired,
     ErrorCode.ACT_AS_DENIED: ActAsDenied,
     ErrorCode.LLM_CREDENTIAL_MISSING: LlmCredentialMissing,
     ErrorCode.LLM_CREDENTIAL_UNAVAILABLE: LlmCredentialUnavailable,
@@ -145,28 +187,34 @@ _CODE_TO_ERROR: dict[int, type[ServerError]] = {
 
 def invalid_field(exc: BaseException) -> str | None:
     """For a validation refusal, the name of the request field the server
-    rejected -- ``"text"``, ``"vector"``, and so on -- or ``None`` when this is
+    rejected -- ``"text"``, ``"title"``, and so on -- or ``None`` when this is
     not an ``InvalidArgument`` or the server named no field.
 
-    ``InvalidArgument`` (``0x0040``) is now the *only* code for a field-level
-    refusal. Nine narrower codes used to carry that information in the code
-    itself and were removed; the conditions they named now arrive as
-    ``InvalidArgument`` with the field in ``ErrorDetails.field``:
+    ``InvalidArgument`` (``0x0040``) is the only code for a field-level
+    refusal, so branch on the ``(code, field)`` pair rather than on a
+    dedicated code. Two kinds of refusal name a field in ``ErrorDetails``:
 
-    ==========================================================  ===================
-    condition                                                   field
-    ==========================================================  ===================
-    ``text`` empty or over the size cap                         ``"text"``
-    a client tried to set a memory ``kind``                     ``"kind"``
-    vector wrong dimension, non-finite, or wrong L2 norm        ``"vector"``
-    ``model_fingerprint`` mismatch                              ``"model_fingerprint"``
-    plan or reason budget out of range                          that budget's name
-    ==========================================================  ===================
+    * a client-supplied input over its byte cap -- the input's own name
+      (``"title"``, ``"alias"``, ``"reason"``, ``"query text"``,
+      ``"predicate qname"``, ``"relation_type qname"``, ``"schema_document"``,
+      ...), with ``expected`` and ``actual`` also set as human strings
+      (``"at most 256 bytes"`` / ``"300 bytes"``);
+    * a planner parameter out of range -- ``"text"``, ``"kind"``,
+      ``"salience_hint"``, ``"edges"``, ``"edges[].weight"``,
+      ``"request_id"``, ``"depth"``, ``"confidence_threshold"``,
+      ``"max_inferences"``, ``"k"``, ``"budget.max_steps"``,
+      ``"budget.max_branches_explored"`` -- with ``expected`` and ``actual``
+      ``None``.
 
-    So code that read ``if exc.code == TEXT_TOO_LARGE`` becomes
-    ``if invalid_field(exc) == "text"``. Treat the set of field names as open:
-    match the ones you handle and fall back to ``exc.message`` for the rest,
-    rather than assuming the table above is exhaustive forever.
+    Any other ``InvalidArgument`` refusal names no field, so this returns
+    ``None`` and ``exc.message`` is the only description of what was wrong. A
+    wrong vector dimension, a non-finite vector element, a vector outside the
+    unit-norm tolerance and a ``model_fingerprint`` mismatch arrive that way,
+    as does a refusal for a space that was never created
+    (:func:`is_space_not_found`).
+
+    Treat the set of field names as open: match the ones you handle and fall
+    back to ``exc.message`` for the rest.
     """
     if not isinstance(exc, ServerError):
         return None
@@ -174,6 +222,33 @@ def invalid_field(exc: BaseException) -> str | None:
         return None
     details = exc.response.details
     return None if details is None else details.field
+
+
+SPACE_NOT_FOUND_PREFIX = "space not found"
+
+
+def is_space_not_found(exc: BaseException) -> bool:
+    """Whether the server refused a read or write because the caller's space
+    was never created (``InvalidArgument`` ``0x0040``, message starting
+    ``"space not found"``).
+
+    **Terminal until the caller acts.** Brain serves no read or write in a
+    space before ``SPACE_CREATE`` creates it; call
+    :meth:`~brain_db_sdk.BrainClient.create_space` and retry. A retry without
+    it fails the same way, so :func:`is_retryable` returns ``False``.
+    """
+    return (
+        isinstance(exc, ServerError)
+        and exc.code == ErrorCode.INVALID_ARGUMENT
+        and exc.message.startswith(SPACE_NOT_FOUND_PREFIX)
+    )
+
+
+def is_unsupported_on_exact_space(exc: BaseException) -> bool:
+    """Whether a native server error carries ``EXACT_SPACE_UNSUPPORTED``
+    (``0x004E``). This refusal is terminal for the requested operation.
+    """
+    return isinstance(exc, ServerError) and exc.code == ErrorCode.EXACT_SPACE_UNSUPPORTED
 
 
 def is_retryable(exc: BaseException) -> bool:
@@ -191,9 +266,12 @@ def is_retryable(exc: BaseException) -> bool:
 
 __all__ = [
     "ActAsDenied",
+    "AdminPermissionRequired",
     "BrainError",
     "BrainTimeout",
     "ConnectionClosed",
+    "ConnectionUrlError",
+    "InsecureTransport",
     "LlmCredentialMissing",
     "LlmCredentialUnavailable",
     "ProtocolError",
@@ -202,4 +280,6 @@ __all__ = [
     "VersionMismatch",
     "invalid_field",
     "is_retryable",
+    "is_space_not_found",
+    "is_unsupported_on_exact_space",
 ]

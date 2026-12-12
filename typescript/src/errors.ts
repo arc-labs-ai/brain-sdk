@@ -1,3 +1,4 @@
+import type { Receipt, ResponseEnvelope } from "./wire/envelope.js";
 /**
  * Client error taxonomy.
  *
@@ -10,6 +11,7 @@
  * future retry policy can branch on it.
  */
 
+import { INSECURE_TRANSPORT_MESSAGE } from "./credential-transport.js";
 import { ErrorCategoryWire, WireErrorCode, type ErrorResponse } from "./wire/types.js";
 
 /** Base class for every client-side failure. */
@@ -17,6 +19,25 @@ export class BrainError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "BrainError";
+  }
+}
+
+/** A provider key was refused before sending because the transport is insecure. */
+export class InsecureTransport extends BrainError {
+  constructor() {
+    super(INSECURE_TRANSPORT_MESSAGE);
+    this.name = "InsecureTransport";
+  }
+}
+
+/** A connection URL was rejected before any network operation was attempted. */
+export class BrainUrlError extends BrainError {
+  constructor(
+    public readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = "BrainUrlError";
   }
 }
 
@@ -84,8 +105,10 @@ export class ServerError extends BrainError {
   readonly category: ErrorCategoryWire;
   readonly retryAfterMs: number | null;
   readonly response: ErrorResponse;
+  readonly serverRequestId: bigint | undefined;
+  readonly receipt: Receipt | undefined;
 
-  constructor(response: ErrorResponse) {
+  constructor(response: ErrorResponse, envelope?: ResponseEnvelope) {
     super(
       `server error [code=0x${response.code.toString(16).padStart(4, "0")} ` +
         `category=${response.category}]: ${response.message}`,
@@ -95,7 +118,27 @@ export class ServerError extends BrainError {
     this.category = response.category;
     this.retryAfterMs = response.retryAfterMs;
     this.response = response;
+    this.serverRequestId = envelope?.serverRequestId;
+    this.receipt = envelope?.receipt;
   }
+}
+
+/** The credential lacks the `can_admin` permission required by the call. */
+export class AdminPermissionRequired extends ServerError {
+  readonly permission = "can_admin";
+
+  constructor(response: ErrorResponse, envelope?: ResponseEnvelope) {
+    super(response, envelope);
+    this.name = "AdminPermissionRequired";
+    this.message = `admin permission required: credential lacks can_admin: ${response.message}`;
+  }
+}
+
+/** Preserve the server payload and classify admin permission refusals. */
+export function serverError(response: ErrorResponse, envelope?: ResponseEnvelope): ServerError {
+  return response.code === Number(WireErrorCode.AdminPermissionRequired)
+    ? new AdminPermissionRequired(response, envelope)
+    : new ServerError(response, envelope);
 }
 
 /**
@@ -105,6 +148,7 @@ export class ServerError extends BrainError {
  * category signal the `withRetry` combinator consults.
  */
 export function isRetryable(err: unknown): boolean {
+  if (err instanceof AdminPermissionRequired) return false;
   if (
     err instanceof ConnectionClosed ||
     err instanceof BrainTimeout ||
@@ -123,21 +167,14 @@ export function isRetryable(err: unknown): boolean {
 }
 
 /**
- * Whether the failure is an `act_as` authorization denial (`ActAsDenied`,
- * `0x0033`): the connection principal lacks the `canActAs` grant, or the
- * requested `act_as` namespace is outside its allowlist. Never retryable —
- * the fix is a differently-scoped credential, not a repeat. Lets a pooled
- * multi-tenant caller distinguish this from an ordinary permission denial.
- */
-/**
  * Whether the failure is a missing BYOK provider credential
  * (`LlmCredentialMissing`, `0x0066`): the write's namespace has no LLM
  * provider key registered.
  *
  * **Never retryable** — retrying cannot create a key. Brain refuses the write
- * rather than storing a memory it cannot ground, because HyPE and extraction
- * are mandatory; an admitted write would land as text with no questions,
- * entities or statements and recall would quietly degrade. Surface this to the
+ * rather than storing a memory it cannot ground, because extraction is
+ * mandatory; an admitted write would land as text with no entities or
+ * statements and recall would quietly degrade. Surface this to the
  * operator as "register a provider key", not as a transient failure.
  */
 export function isLlmCredentialMissing(err: unknown): boolean {
@@ -148,8 +185,8 @@ export function isLlmCredentialMissing(err: unknown): boolean {
 
 /**
  * Whether the failure is a transient BYOK credential-resolution failure
- * (`LlmCredentialUnavailable`, `0x0095`): the credential broker was
- * unreachable or timed out.
+ * (`LlmCredentialUnavailable`, `0x0095`): the sealed credential store could
+ * not be read, or opening the sealed secret failed transiently.
  *
  * **Retryable**, unlike {@link isLlmCredentialMissing}. Treating the two the
  * same would either hammer an endpoint that can never succeed, or permanently
@@ -182,22 +219,31 @@ export function isShardStorageFaulted(err: unknown): boolean {
 
 /**
  * For a validation refusal, the name of the request field the server rejected
- * — `"text"`, `"vector"`, and so on — or `null` when this is not an
+ * — `"text"`, `"title"`, and so on — or `null` when this is not an
  * `InvalidArgument` or the server named no field.
  *
- * `InvalidArgument` (`0x0040`) is now the *only* code for a field-level
- * refusal. Nine narrower codes used to carry that information in the code
- * itself and were removed; the conditions they named now arrive as
- * `InvalidArgument` with `ErrorDetails.field`: `"text"` for an empty or
- * oversize text, `"kind"` for a client-supplied memory kind,
- * `"vector"` for a wrong dimension, non-finite value or wrong L2 norm,
- * `"model_fingerprint"` for a mismatch, and the budget's own field name for
- * an out-of-range plan or reason budget.
+ * `InvalidArgument` (`0x0040`) is the only code for a field-level refusal, so
+ * branch on the `(code, field)` pair rather than on a dedicated code. Two
+ * kinds of refusal name a field in `ErrorDetails`:
  *
- * So code that read `if (err.code === WireErrorCode.TextTooLarge)` becomes
- * `if (invalidField(err) === "text")`. Treat the set of field names as open:
- * match the ones you handle and fall back to the message for the rest, rather
- * than assuming that list is exhaustive forever.
+ * - a client-supplied input over its byte cap — the input's own name
+ *   (`"title"`, `"alias"`, `"reason"`, `"query text"`, `"predicate qname"`,
+ *   `"relation_type qname"`, `"schema_document"`, …), with `expected` and
+ *   `actual` also set as human strings (`"at most 256 bytes"` / `"300 bytes"`);
+ * - a planner parameter out of range — `"text"`, `"kind"`, `"salience_hint"`,
+ *   `"edges"`, `"edges[].weight"`, `"request_id"`, `"depth"`,
+ *   `"confidence_threshold"`, `"max_inferences"`, `"k"`, `"budget.max_steps"`,
+ *   `"budget.max_branches_explored"` — with `expected` and `actual` null.
+ *
+ * Every other refusal carries no `details` at all, so this returns `null` and
+ * the message describes what was refused. A wrong vector
+ * dimension, a non-finite vector element, a vector outside the unit-norm
+ * tolerance and a `model_fingerprint` mismatch all arrive that way, and so do
+ * space lookup and exact-space operation refusals, which have their own predicates:
+ * {@link isSpaceNotFound} and {@link isUnsupportedOnExactSpace}.
+ *
+ * Treat the set of field names as open: match the ones you handle and fall
+ * back to the message for the rest.
  */
 export function invalidField(err: unknown): string | null {
   if (!(err instanceof ServerError)) return null;
@@ -206,10 +252,49 @@ export function invalidField(err: unknown): string | null {
   return err.response.details?.field ?? null;
 }
 
+/**
+ * Whether the failure is an `act_as` authorization denial (`ActAsDenied`,
+ * `0x0033`): the connection principal lacks the `canActAs` grant, or the
+ * requested `act_as` namespace is outside its allowlist. Never retryable —
+ * the fix is a differently-scoped credential, not a repeat. Lets a pooled
+ * multi-tenant caller distinguish this from an ordinary permission denial.
+ */
 export function isActAsDenied(err: unknown): boolean {
   // `code` is deliberately `number`, not `WireErrorCode`: a newer server may
   // send a code this SDK does not declare, and typing the field as the enum
   // would assert otherwise. Comparing the two is the intended use.
   // eslint-disable-next-line @typescript-eslint/no-unsafe-enum-comparison
   return err instanceof ServerError && err.code === WireErrorCode.ActAsDenied;
+}
+
+/** Message prefix of the refusal for a space that was never created. */
+const SPACE_NOT_FOUND_PREFIX = "space not found";
+
+/** The server message of an `InvalidArgument` refusal, or `null` for any other failure. */
+function invalidArgumentMessage(err: unknown): string | null {
+  if (!(err instanceof ServerError)) return null;
+  // eslint-disable-next-line @typescript-eslint/no-unsafe-enum-comparison
+  if (err.code !== WireErrorCode.InvalidArgument) return null;
+  return err.response.message;
+}
+
+/**
+ * Whether the request named a space that was never created: an
+ * `InvalidArgument` (`0x0040`) whose message starts with `"space not found"`.
+ *
+ * Every read and write in a space is refused this way until the space exists.
+ * **Terminal** for the request as sent — call `createSpace` (SPACE_CREATE)
+ * once, then repeat it.
+ */
+export function isSpaceNotFound(err: unknown): boolean {
+  return invalidArgumentMessage(err)?.startsWith(SPACE_NOT_FOUND_PREFIX) ?? false;
+}
+
+/**
+ * Whether the server refused the operation with `ExactSpaceUnsupported`
+ * (`0x004E`). The code identifies the refusal regardless of the message.
+ */
+export function isUnsupportedOnExactSpace(err: unknown): boolean {
+  // eslint-disable-next-line @typescript-eslint/no-unsafe-enum-comparison
+  return err instanceof ServerError && err.code === WireErrorCode.ExactSpaceUnsupported;
 }

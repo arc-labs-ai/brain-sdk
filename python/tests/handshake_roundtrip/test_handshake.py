@@ -18,8 +18,8 @@ import threading
 
 import pytest
 
-from brain_db_sdk import Auth, BrainClient, VersionMismatch, new_id
-from brain_db_sdk.transport import read_frame, write_frame
+from brain_db_sdk import Auth, BrainClient, VersionMismatch
+from mock_frames import read_frame, write_frame
 from brain_db_sdk.wire.frame import FLAG_EOS, Frame
 from brain_db_sdk.wire.opcode import Opcode
 from brain_db_sdk.wire.types import (
@@ -141,7 +141,6 @@ def _sample_encode_request() -> EncodeRequest:
     return EncodeRequest(
         text="the user prefers dark mode",
         session_id=9,
-        request_id=new_id(),
         txn_id=None,
         occurred_at_unix_nanos=None,
     )
@@ -165,7 +164,7 @@ def test_connect_handshake_encode_round_trip_against_mock_server() -> None:
         assert client.namespace == ""
 
         req = _sample_encode_request()
-        resp = client.encode(req)
+        resp = client.encode(req).value
         assert resp.memory_id == MEMORY_ID
         assert resp.lsn == 42
         assert resp.session_id == req.session_id

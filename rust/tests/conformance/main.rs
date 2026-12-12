@@ -33,15 +33,97 @@ fn corpus_dir() -> PathBuf {
         .join("corpus")
 }
 
-fn read_bin(name: &str) -> Vec<u8> {
-    std::fs::read(corpus_dir().join(format!("{name}.bin")))
-        .unwrap_or_else(|e| panic!("read {name}.bin: {e}"))
-}
-
-fn read_json(name: &str) -> serde_json::Value {
+fn read_mirror(name: &str) -> serde_json::Value {
     let text = std::fs::read_to_string(corpus_dir().join(format!("{name}.json")))
         .unwrap_or_else(|e| panic!("read {name}.json: {e}"));
     serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse {name}.json: {e}"))
+}
+
+/// Whether a corpus mirror is `{envelope, body}`: the case's payload carries
+/// an operation envelope ahead of its body.
+fn carries_envelope(mirror: &serde_json::Value) -> bool {
+    mirror
+        .as_object()
+        .is_some_and(|fields| fields.len() == 2 && fields.contains_key("envelope"))
+        && mirror.get("body").is_some()
+}
+
+/// The body of an operation payload: the envelope ahead of it — a request's
+/// call options or a response's receipt — decodes with the SDK's own envelope
+/// codec and re-encodes to the same bytes.
+fn strip_envelope<'a>(name: &str, payload: &'a [u8], response: bool) -> &'a [u8] {
+    use brain_db_sdk::wire::envelope::{RequestEnvelope, ResponseEnvelope};
+
+    let consumed = if response {
+        let (envelope, body) = ResponseEnvelope::decode_prefix(payload)
+            .unwrap_or_else(|e| panic!("decode response envelope {name}: {e}"));
+        let consumed = payload.len() - body.len();
+        assert_eq!(
+            to_cbor_bytes(&envelope),
+            payload[..consumed],
+            "{name}: re-encoded response envelope != .bin"
+        );
+        consumed
+    } else {
+        let (options, consumed): (RequestEnvelope, usize) = from_cbor_prefix(payload)
+            .unwrap_or_else(|e| panic!("decode request envelope {name}: {e}"));
+        assert_eq!(
+            to_cbor_bytes(&options),
+            payload[..consumed],
+            "{name}: re-encoded request envelope != .bin"
+        );
+        consumed
+    };
+    &payload[consumed..]
+}
+
+/// A case's `.bin`: a whole frame for `frame_*`, otherwise the payload body
+/// with its envelope, if any, checked and removed.
+fn read_bin(name: &str) -> Vec<u8> {
+    let raw = std::fs::read(corpus_dir().join(format!("{name}.bin")))
+        .unwrap_or_else(|e| panic!("read {name}.bin: {e}"));
+    if name.starts_with("frame_") || !carries_envelope(&read_mirror(name)) {
+        raw
+    } else {
+        strip_envelope(name, &raw, name.starts_with("resp_")).to_vec()
+    }
+}
+
+/// Rewrites every `server_request_id` the server's mirror spells as its 16
+/// bytes into the SDK's JSON spelling, 32 lowercase hex digits.
+fn spell_request_ids(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(fields) => {
+            for (key, child) in fields.iter_mut() {
+                let bytes: Option<Vec<u8>> = child.as_array().and_then(|items| {
+                    items
+                        .iter()
+                        .map(|b| b.as_u64().and_then(|b| u8::try_from(b).ok()))
+                        .collect()
+                });
+                match bytes {
+                    Some(bytes) if key == "server_request_id" && bytes.len() == 16 => {
+                        *child = serde_json::Value::String(hex(&bytes));
+                    }
+                    _ => spell_request_ids(child),
+                }
+            }
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(spell_request_ids),
+        _ => {}
+    }
+}
+
+/// A case's `.json` mirror of what [`read_bin`] returns.
+fn read_json(name: &str) -> serde_json::Value {
+    let mirror = read_mirror(name);
+    let mut mirror = if !name.starts_with("frame_") && carries_envelope(&mirror) {
+        mirror["body"].clone()
+    } else {
+        mirror
+    };
+    spell_request_ids(&mut mirror);
+    mirror
 }
 
 fn hex(b: &[u8]) -> String {
@@ -165,18 +247,19 @@ fn check_vector_frame(name: &str) {
     let (frame, rest) = Frame::decode(&bin).expect("decode frame");
     assert_eq!(rest, &[] as &[u8]);
 
+    let body = strip_envelope(name, &frame.payload, false);
     let (mut req, consumed): (EncodeVectorDirectRequest, usize) =
-        from_cbor_prefix(&frame.payload).expect("cbor prefix");
-    req.vector = le_bytes_to_f32_vec(&frame.payload[consumed..]).expect("trailing f32");
+        from_cbor_prefix(body).expect("cbor prefix");
+    req.vector = le_bytes_to_f32_vec(&body[consumed..]).expect("trailing f32");
     // LE trailer: 0000803f 0000003f 000080be 0000003e.
     assert_eq!(req.vector, vec![1.0_f32, 0.5, -0.25, 0.125]);
 
     let mut payload = to_cbor_bytes(&req);
     assert_eq!(payload.len(), consumed, "CBOR prefix invariant to vector");
     payload.extend_from_slice(&f32_slice_to_le_bytes(&req.vector));
-    assert_eq!(payload, frame.payload, "re-encoded payload != original");
+    assert_eq!(payload, body, "re-encoded payload != frame body");
 
-    let rebuilt = Frame::new(frame.opcode, frame.flags, frame.stream_id, payload)
+    let rebuilt = frame
         .encode()
         .expect("corpus frames fit the 24-bit length field");
     assert_eq!(rebuilt, bin, "re-encoded frame != .bin");
@@ -228,6 +311,10 @@ fn registry() -> BTreeMap<&'static str, Checker> {
     payload!("resp_encode_trace", EncodeResponse);
     payload!("resp_recall", RecallResponseFrame);
     payload!("resp_recall_trace", RecallResponseFrame);
+    // The two shapes a top-K response structurally cannot carry: a cell whose
+    // value is disputed, and the explicit "there is no such fact".
+    payload!("resp_recall_contested", RecallResponseFrame);
+    payload!("resp_recall_empty", RecallResponseFrame);
     payload!("req_memory_list", MemoryListRequest);
     payload!("resp_memory_list", MemoryListResponseFrame);
     payload!("req_memory_inspect", MemoryInspectRequest);
@@ -272,6 +359,14 @@ fn registry() -> BTreeMap<&'static str, Checker> {
     payload!("resp_space_create", SpaceCreateResponse);
     payload!("resp_space_list", SpaceListResponse);
     payload!("resp_space_delete", SpaceDeleteResponse);
+    payload!("req_space_state", SpaceStateRequest);
+    payload!("resp_space_state", SpaceStateResponse);
+    payload!("resp_space_state_bytes", SpaceStateResponse);
+    payload!("req_receipt_lookup", ReceiptLookupRequest);
+    payload!("req_receipt_lookup_by_request_id", ReceiptLookupRequest);
+    payload!("resp_receipt_lookup_found", ReceiptLookupResponse);
+    payload!("resp_receipt_lookup_in_flight", ReceiptLookupResponse);
+    payload!("resp_receipt_lookup_not_found", ReceiptLookupResponse);
     payload!("req_session_create", SessionCreateRequest);
     payload!("req_session_list", SessionListRequest);
     payload!("req_session_delete", SessionDeleteRequest);
@@ -289,6 +384,24 @@ fn registry() -> BTreeMap<&'static str, Checker> {
     payload!("resp_llm_credential_delete", LlmCredentialDeleteResponse);
     payload!("req_llm_credential_verify", LlmCredentialVerifyRequest);
     payload!("resp_llm_credential_verify", LlmCredentialVerifyResponse);
+
+    payload!("req_embed_credential_put", EmbedCredentialPutRequest);
+    payload!("resp_embed_credential_put", EmbedCredentialPutResponse);
+    payload!("req_embed_credential_get", EmbedCredentialGetRequest);
+    payload!("resp_embed_credential_get", EmbedCredentialGetResponse);
+    // Pinned separately from the present arm: an absent embedding credential
+    // encodes `credential` as an explicit CBOR null rather than omitting the
+    // key, so a client that omits it writes different bytes for the state
+    // every namespace sits in before it registers anything.
+    payload!(
+        "resp_embed_credential_get_absent",
+        EmbedCredentialGetResponse
+    );
+    payload!("req_embed_credential_delete", EmbedCredentialDeleteRequest);
+    payload!(
+        "resp_embed_credential_delete",
+        EmbedCredentialDeleteResponse
+    );
     payload!("req_entity_type_list", EntityTypeListRequest);
     payload!("resp_entity_type_list", EntityTypeListResponseFrame);
     payload!("req_extractor_list", ExtractorListRequest);
@@ -330,11 +443,23 @@ fn registry() -> BTreeMap<&'static str, Checker> {
     payload!("req_statement_supersede", StatementSupersedeRequest);
     payload!("req_statement_tombstone", StatementTombstoneRequest);
     payload!("req_statement_retract", StatementRetractRequest);
+    payload!(
+        "req_statement_resolve_conflict",
+        StatementResolveConflictRequest
+    );
+    payload!("req_statement_void", StatementVoidRequest);
+    payload!("req_statement_retier", StatementRetierRequest);
     payload!("req_statement_history", StatementHistoryRequest);
     payload!("req_statement_list", StatementListRequest);
     payload!("resp_statement_supersede", StatementSupersedeResponse);
     payload!("resp_statement_tombstone", StatementTombstoneResponse);
     payload!("resp_statement_retract", StatementRetractResponse);
+    payload!(
+        "resp_statement_resolve_conflict",
+        StatementResolveConflictResponse
+    );
+    payload!("resp_statement_void", StatementVoidResponse);
+    payload!("resp_statement_retier", StatementRetierResponse);
     payload!("resp_statement_history", StatementHistoryResponseFrame);
     payload!("req_schema_get", SchemaGetRequest);
     payload!("req_schema_list", SchemaListRequest);
@@ -371,6 +496,27 @@ fn registry() -> BTreeMap<&'static str, Checker> {
     payload!("resp_encode_vector_direct", EncodeResponse);
     payload!("resp_cancel_stream_ack", CancelStreamAck);
 
+    payload!(
+        "req_admin_list_merge_proposals",
+        AdminListMergeProposalsRequest
+    );
+    payload!(
+        "resp_admin_list_merge_proposals",
+        AdminListMergeProposalsResponse
+    );
+    payload!("req_admin_approve_merge", AdminApproveMergeRequest);
+    payload!("resp_admin_approve_merge", AdminApproveMergeResponse);
+    payload!("req_admin_reject_merge", AdminRejectMergeRequest);
+    payload!("resp_admin_reject_merge", AdminRejectMergeResponse);
+    payload!(
+        "req_admin_list_pending_contradictions",
+        AdminListPendingContradictionsRequest
+    );
+    payload!(
+        "resp_admin_list_pending_contradictions",
+        AdminListPendingContradictionsResponse
+    );
+
     // One ERROR body per category; all share `ErrorResponse`.
     payload!("resp_error_protocol", ErrorResponse);
     payload!("resp_error_authentication", ErrorResponse);
@@ -382,6 +528,8 @@ fn registry() -> BTreeMap<&'static str, Checker> {
     payload!("resp_error_internal", ErrorResponse);
     payload!("resp_error_unavailable", ErrorResponse);
     payload!("resp_error_operator_intervention", ErrorResponse);
+    payload!("resp_error_space_required", ErrorResponse);
+    payload!("resp_error_exact_space_unsupported", ErrorResponse);
 
     // Full-frame cases: 32-byte header + payload.
     m.insert("frame_hello", Box::new(check_frame) as Checker);
@@ -455,5 +603,243 @@ fn all_corpus_cases_round_trip() {
             panic!("no handler for {name}; every_corpus_case_has_a_handler should have caught this")
         });
         check(&name);
+    }
+}
+
+fn recall_space_reads() -> Vec<RecallTraceSpaceRead> {
+    vec![
+        RecallTraceSpaceRead {
+            space: [7; 16],
+            tip: Some(RecallTraceSpaceTip {
+                frames: u64::MAX,
+                rows: (1_u64 << 53) + 1,
+            }),
+            coverage: RecallTraceCoverage::Behind,
+            strategy: RecallTraceReadStrategy::Rescore,
+            frames_opened: Some(2),
+            rows_scored: Some(298),
+            rows_dropped_dead: Some(2),
+            hits: 3,
+            latency_micros: u64::MAX,
+        },
+        RecallTraceSpaceRead {
+            space: [8; 16],
+            tip: None,
+            coverage: RecallTraceCoverage::Covered,
+            strategy: RecallTraceReadStrategy::SharedHnsw,
+            frames_opened: None,
+            rows_scored: None,
+            rows_dropped_dead: None,
+            hits: 0,
+            latency_micros: 80,
+        },
+    ]
+}
+
+fn cbor_field_mut<'a>(
+    value: &'a mut ciborium::value::Value,
+    key: &str,
+) -> &'a mut ciborium::value::Value {
+    value
+        .as_map_mut()
+        .expect("map")
+        .iter_mut()
+        .find(|(k, _)| k.as_text() == Some(key))
+        .map(|(_, v)| v)
+        .expect("field")
+}
+
+#[test]
+fn recall_space_read_types_round_trip() {
+    for read in recall_space_reads() {
+        let wire = to_cbor_bytes(&read);
+        assert_eq!(
+            from_cbor_bytes::<RecallTraceSpaceRead>(&wire).unwrap(),
+            read
+        );
+        let mut raw: ciborium::value::Value = from_cbor_bytes(&wire).unwrap();
+        assert_eq!(
+            cbor_field_mut(&mut raw, "space").as_array().unwrap().len(),
+            16
+        );
+        let keys: Vec<_> = raw
+            .as_map()
+            .unwrap()
+            .iter()
+            .map(|(k, _)| k.as_text().unwrap())
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "space",
+                "tip",
+                "coverage",
+                "strategy",
+                "frames_opened",
+                "rows_scored",
+                "rows_dropped_dead",
+                "hits",
+                "latency_micros",
+            ]
+        );
+    }
+    let tip = RecallTraceSpaceTip {
+        frames: u64::MAX,
+        rows: (1_u64 << 53) + 1,
+    };
+    assert_eq!(
+        from_cbor_bytes::<RecallTraceSpaceTip>(&to_cbor_bytes(&tip)).unwrap(),
+        tip
+    );
+}
+
+#[test]
+fn recall_trace_keeps_two_spaces() {
+    let mut frame: RecallResponseFrame = from_cbor_bytes(&read_bin("resp_recall_trace")).unwrap();
+    frame.trace.as_mut().unwrap().space_reads = recall_space_reads();
+    let wire = to_cbor_bytes(&frame);
+    let decoded: RecallResponseFrame = from_cbor_bytes(&wire).unwrap();
+    let reads = &decoded.trace.as_ref().unwrap().space_reads;
+    assert_eq!(*reads, recall_space_reads());
+    assert_eq!(
+        reads.iter().map(|r| r.space).collect::<Vec<_>>(),
+        vec![[7; 16], [8; 16]]
+    );
+    assert_eq!(to_cbor_bytes(&decoded), wire);
+    let mut raw: ciborium::value::Value = from_cbor_bytes(&wire).unwrap();
+    let trace = cbor_field_mut(&mut raw, "trace");
+    let keys: Vec<_> = trace
+        .as_map()
+        .unwrap()
+        .iter()
+        .take(3)
+        .map(|(k, _)| k.as_text().unwrap())
+        .collect();
+    assert_eq!(keys, ["retrievers", "space_reads", "filter_chain"]);
+}
+
+#[test]
+fn recall_trace_absent_or_empty_space_reads() {
+    for present in [false, true] {
+        let mut raw: ciborium::value::Value =
+            from_cbor_bytes(&read_bin("resp_recall_trace")).unwrap();
+        let trace = cbor_field_mut(&mut raw, "trace");
+        if present {
+            *cbor_field_mut(trace, "space_reads") = ciborium::value::Value::Array(vec![]);
+        } else {
+            trace
+                .as_map_mut()
+                .unwrap()
+                .retain(|(k, _)| k.as_text() != Some("space_reads"));
+        }
+        let decoded: RecallResponseFrame = from_cbor_bytes(&to_cbor_bytes(&raw)).unwrap();
+        assert_eq!(decoded.trace.unwrap().space_reads, Vec::new());
+    }
+}
+
+#[test]
+fn recall_space_read_unknown_enums_follow_retriever_status() {
+    for field in ["coverage", "strategy"] {
+        let mut frame: RecallResponseFrame =
+            from_cbor_bytes(&read_bin("resp_recall_trace")).unwrap();
+        frame.trace.as_mut().unwrap().space_reads = recall_space_reads();
+        let mut raw: ciborium::value::Value = from_cbor_bytes(&to_cbor_bytes(&frame)).unwrap();
+        let trace = cbor_field_mut(&mut raw, "trace");
+        let read = &mut cbor_field_mut(trace, "space_reads").as_array_mut().unwrap()[0];
+        *cbor_field_mut(read, field) = ciborium::value::Value::Integer(42.into());
+        let retriever = &mut cbor_field_mut(trace, "retrievers").as_array_mut().unwrap()[0];
+        *cbor_field_mut(retriever, "status") = ciborium::value::Value::Integer(42.into());
+        let decoded: RecallResponseFrame = from_cbor_bytes(&to_cbor_bytes(&raw)).unwrap();
+        let trace = decoded.trace.as_ref().unwrap();
+        assert_eq!(
+            trace.retrievers[0].status,
+            RecallTraceRetrieverStatus::Unknown
+        );
+        if field == "coverage" {
+            assert_eq!(trace.space_reads[0].coverage, RecallTraceCoverage::Unknown);
+        } else {
+            assert_eq!(
+                trace.space_reads[0].strategy,
+                RecallTraceReadStrategy::Unknown
+            );
+        }
+        let redecoded: RecallResponseFrame = from_cbor_bytes(&to_cbor_bytes(&decoded)).unwrap();
+        assert_eq!(redecoded, decoded);
+    }
+}
+
+#[test]
+fn recall_space_read_enum_discriminants_round_trip() {
+    for (value, raw) in [
+        (RecallTraceCoverage::Empty, 0),
+        (RecallTraceCoverage::Covered, 1),
+        (RecallTraceCoverage::Behind, 2),
+        (RecallTraceCoverage::Diverged, 3),
+        (RecallTraceCoverage::Unknown, 255),
+    ] {
+        assert_eq!(
+            from_cbor_bytes::<RecallTraceCoverage>(&to_cbor_bytes(&raw)).unwrap(),
+            value
+        );
+        assert_eq!(to_cbor_bytes(&value), to_cbor_bytes(&raw));
+    }
+    for (value, raw) in [
+        (RecallTraceReadStrategy::Rescore, 0),
+        (RecallTraceReadStrategy::CodesThenRescore, 1),
+        (RecallTraceReadStrategy::ResidentHnsw, 2),
+        (RecallTraceReadStrategy::SharedHnsw, 3),
+        (RecallTraceReadStrategy::Mixed, 4),
+        (RecallTraceReadStrategy::Unknown, 255),
+    ] {
+        assert_eq!(
+            from_cbor_bytes::<RecallTraceReadStrategy>(&to_cbor_bytes(&raw)).unwrap(),
+            value
+        );
+        assert_eq!(to_cbor_bytes(&value), to_cbor_bytes(&raw));
+    }
+}
+
+#[test]
+fn c1_envelopes_match_the_plan_vectors() {
+    use brain_db_sdk::wire::envelope::{RequestEnvelope, ResponseEnvelope, ServerRequestId};
+    use brain_db_sdk::wire::opcode::Opcode;
+
+    let vectors: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../conformance/c1-envelope-vectors.json"
+    ))
+    .expect("C1 vectors");
+    let golden = |name| hex_to_bytes(vectors[name].as_str().expect("vector hex"));
+    let body = [0xa0];
+
+    let request = golden("request");
+    let options: RequestEnvelope = from_cbor_bytes(&request).expect("request envelope");
+    assert_eq!(
+        options.idempotency_key,
+        Some(std::array::from_fn(|i| u8::try_from(i).unwrap()))
+    );
+    assert_eq!(
+        options.trace_context.as_ref().unwrap().traceparent,
+        *b"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+    );
+    assert_eq!(
+        options.encode(Opcode::EncodeReq, body.to_vec()).unwrap(),
+        [request.as_slice(), &body].concat()
+    );
+
+    for (name, op) in [("success", 32), ("refusal", 33)] {
+        let expected = golden(name);
+        let payload = [expected.as_slice(), &body].concat();
+        let (envelope, remaining) = ResponseEnvelope::decode_prefix(&payload).unwrap();
+        assert_eq!(remaining, body);
+        assert_eq!(
+            envelope.server_request_id,
+            ServerRequestId(0x5eed_0001_0003_0000_0000_0000_0000_002a)
+        );
+        assert_eq!(
+            envelope.receipt.server_request_id,
+            envelope.server_request_id
+        );
+        assert_eq!(envelope.receipt.op, op);
+        assert_eq!(to_cbor_bytes(&envelope), expected);
     }
 }

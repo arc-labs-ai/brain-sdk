@@ -26,6 +26,13 @@ import {
   leBytesToF32,
   CborError,
 } from "./cbor.js";
+import {
+  decodeReceipt,
+  encodeReceipt,
+  packedRequestId,
+  requestId,
+  type Receipt,
+} from "./envelope.js";
 
 // ---------------------------------------------------------------------------
 // Wire id helpers.
@@ -136,12 +143,50 @@ export enum ForgetMode {
   Hard = 1,
 }
 
-/** A background write-pipeline stage a freshly-encoded memory is still pending (auto-edge, temporal-edge, extractor, or HyPE). */
+/**
+ * A background write-pipeline stage a freshly-encoded memory is still pending
+ * (auto-edge, temporal-edge or extractor). A space write only ever reports the
+ * extractor pending.
+ */
 export enum StageKind {
   AutoEdge = 0,
   TemporalEdge = 1,
   Extractor = 2,
-  Hype = 3,
+}
+
+/**
+ * A claim's stored state — whether the value it carries is believed, and if
+ * not, what took its currency away.
+ *
+ * `Contested` is the marker that makes a disagreement addressable: no claim in
+ * the cell is current, every contesting claim carries it, and a caller closes
+ * the contest by naming one of them as the survivor by its statement id.
+ *
+ * `Unspecified` is what a frame that states no claim state decodes to, and is
+ * also where a state this build cannot name lands so the surrounding frame
+ * still decodes. It is not a state a claim can be in: read it as "this peer
+ * did not say", never as `Current`.
+ */
+export enum ClaimStateWire {
+  /** Believed, and the only state a value is reported from. */
+  Current = 0,
+  /** Another claim in the cell displaced it. Kept, because the record axis
+   * answers what was believed when. */
+  Superseded = 1,
+  /** The cell's value is disputed and no claim in it is current. */
+  Contested = 2,
+  /** A derived claim whose evidence set changed since it was derived, so it is
+   * not current and is pending re-derivation. */
+  Stale = 3,
+  /** A claim whose evidence is all gone: not current, not deleted, revivable. */
+  Unsupported = 4,
+  /** Withdrawn by an explicit operation naming it. */
+  Retracted = 5,
+  /** Declared never to have been true, rather than to have stopped being true.
+   * A world-time read excludes the interval instead of reporting it. */
+  Voided = 6,
+  /** The peer carried no state for this claim, or named one this build cannot. */
+  Unspecified = 255,
 }
 
 /** Authentication method offered in WELCOME and selected in AUTH: a bearer token or an mTLS subject claim. */
@@ -150,11 +195,12 @@ export enum AuthMethod {
   Mtls = 1,
 }
 
-/** Which of the three always-wired retrievers contributed a hit (semantic, lexical, or graph). */
+/** Retriever identity on a per-retriever contribution or outcome. */
 export enum RetrieverNameWire {
   Semantic = 0,
   Lexical = 1,
   Graph = 2,
+  Statement = 3,
   Unknown = 255,
 }
 
@@ -167,9 +213,8 @@ export enum ResolutionOutcomeWire {
   Unknown = 255,
 }
 
-/** Retriever identity tag carried on a QUERY per-retriever contribution or outcome (semantic, lexical, graph). */
 /**
- * Which retriever family, as carried inside `RetrieverSelection::Explicit`.
+ * Selects the semantic, lexical, or graph family in `RetrieverSelection::Explicit`.
  *
  * A **string** on the wire, not an integer. The server declares this with plain
  * `serde::Serialize` plus `#[repr(u8)]`; serde ignores `repr` and emits the
@@ -178,8 +223,8 @@ export enum ResolutionOutcomeWire {
  * layout hint and says nothing about the encoding — reading it as one is how
  * this ended up sending integers.
  *
- * Contrast `RetrieverNameWire`, which carries the same three families but *is*
- * an integer, because that one uses `serde_repr`.
+ * `RetrieverNameWire` also names the statement lane and uses `serde_repr`
+ * to encode the lane as an integer.
  */
 export type RetrieverWire = "Semantic" | "Lexical" | "Graph";
 
@@ -228,20 +273,29 @@ export enum ErrorCategoryWire {
  * sends a request carrying an `act_as` selector.
  */
 export enum WireErrorCode {
+  Overloaded = 0x0091,
   /**
    * A request field was rejected — the **only** code for a field-level
    * refusal. Which field, and why, is carried in {@link ErrorDetails.field}
-   * rather than in the code.
+   * rather than in the code, so branch on the pair and never on a dedicated
+   * code.
    *
-   * Nine narrower validation codes (`0x0041`–`0x004A`) used to exist and were
-   * removed; the conditions they named now all arrive here with
-   * `details.field` set: `"text"` for an empty or oversize text, `"kind"` for
-   * a client-supplied memory kind, `"vector"` for a wrong dimension,
-   * non-finite value or wrong L2 norm, `"model_fingerprint"` for a mismatch,
-   * and the budget's own field name for an out-of-range plan or reason budget.
-   * Branch on the pair, never on a dedicated code.
+   * `details.field` is set when the refusal is an input over its byte cap
+   * (which also fills `expected` and `actual`) or a planner parameter out of
+   * range (`field` only). Every other refusal arrives here with `details`
+   * null and the message as the only description — a wrong vector dimension,
+   * a non-finite vector element, a vector outside the unit-norm tolerance and
+   * a `model_fingerprint` mismatch among them. `invalidField` in `errors.ts`
+   * lists the field names.
+   *
+   * A request naming a space that was never created arrives here with
+   * the message prefix `"space not found"`.
    */
   InvalidArgument = 0x0040,
+  /** The request requires a space and did not specify one. */
+  SpaceRequired = 0x004d,
+  /** The requested operation is unavailable on an exact space. */
+  ExactSpaceUnsupported = 0x004e,
   PermissionDenied = 0x0030,
   AdminPermissionRequired = 0x0031,
   WrongShard = 0x0032,
@@ -253,10 +307,11 @@ export enum WireErrorCode {
    */
   LlmCredentialMissing = 0x0066,
   /**
-   * The namespace's LLM credential could not be resolved right now (broker
-   * unreachable or timing out). Category `Unavailable` — retryable.
-   * Deliberately distinct from {@link WireErrorCode.LlmCredentialMissing}:
-   * collapsing them would make a broker blip look like an unconfigured tenant.
+   * The namespace's LLM credential could not be resolved right now: the
+   * sealed credential store could not be read, or opening the sealed secret
+   * failed transiently. Category `Unavailable` — retryable. Deliberately
+   * distinct from {@link WireErrorCode.LlmCredentialMissing}: collapsing them
+   * would make a transient store read look like an unconfigured tenant.
    */
   LlmCredentialUnavailable = 0x0095,
   /**
@@ -464,7 +519,7 @@ export function decodeAuth(bytes: Uint8Array): AuthPayload {
   };
 }
 
-/** The capability grants the server resolved from the credential (encode/recall/plan/reason/forget/admin/act-as). */
+/** The capability grants the server resolved from the credential (encode/recall/plan/reason/forget/admin/act-as/resolve). */
 export interface SpacePermissions {
   canEncode: boolean;
   canRecall: boolean;
@@ -476,11 +531,22 @@ export interface SpacePermissions {
    * per-request `act_as` field. Held only by a trusted service principal
    * (an edge/gateway); a normal space's key never carries it. */
   canActAs: boolean;
+  /** Authorizes the operations that move a claim's currency —
+   * resolve-conflict, retract, void and re-tier. Insufficient on its own:
+   * each also requires the acting identity's trust tier to be at least the
+   * highest tier present in the contest, which this connection-level boolean
+   * cannot express. A connection holding it can still be refused a particular
+   * contest. */
+  canResolve: boolean;
 }
 
 /** AUTH_OK (`0x0082`): the server's post-auth grant — assigned space id, bound shard, permissions, resolved namespace, and server clock. */
 export interface AuthOkPayload {
   spaceId: WireUuid;
+  /** The name the key binds its space by: the string `spaceId` derives from
+   * in `namespace`, and the same string a delegated request names as
+   * `act_as.space`. `null` for a key minted by storage id. */
+  spaceName: string | null;
   boundShardId: number;
   permissions: SpacePermissions;
   /** Owning tenant the connection resolved to (server-derived from auth).
@@ -496,6 +562,7 @@ export function encodeAuthOk(p: AuthOkPayload): Uint8Array {
   return toCbor(
     new Map<string, unknown>([
       ["space_id", p.spaceId],
+      ["space_name", p.spaceName],
       ["bound_shard_id", p.boundShardId],
       [
         "permissions",
@@ -507,6 +574,7 @@ export function encodeAuthOk(p: AuthOkPayload): Uint8Array {
           ["can_forget", perm.canForget],
           ["can_admin", perm.canAdmin],
           ["can_act_as", perm.canActAs],
+          ["can_resolve", perm.canResolve],
         ]),
       ],
       ["namespace", p.namespace],
@@ -521,6 +589,7 @@ export function decodeAuthOk(bytes: Uint8Array): AuthOkPayload {
   const perm = asMap(field(m, "permissions"));
   return {
     spaceId: asBytes(field(m, "space_id")),
+    spaceName: asOpt(field(m, "space_name"), asStr),
     boundShardId: asNum(field(m, "bound_shard_id")),
     permissions: {
       canEncode: asBool(field(perm, "can_encode")),
@@ -536,6 +605,11 @@ export function decodeAuthOk(bytes: Uint8Array): AuthOkPayload {
       // value, so the SDK would silently decide the connection may not
       // act-as rather than report an unreadable handshake.
       canActAs: asBool(field(perm, "can_act_as")),
+      // REQUIRED, for the same reason as `can_act_as`: `false` is what a
+      // connection that genuinely may not close a contest looks like, so a
+      // silent fallback would turn an unreadable handshake into a plausible
+      // refusal the caller cannot distinguish from a real one.
+      canResolve: asBool(field(perm, "can_resolve")),
     },
     // Tolerate older servers that don't emit the field yet.
     // REQUIRED, same reasoning: an empty string is a plausible-looking
@@ -556,10 +630,9 @@ export function decodeAuthOk(bytes: Uint8Array): AuthOkPayload {
 /**
  * BYE (`0x001F`) — end the session cleanly.
  *
- * A goodbye is a CBOR map, **not** an empty payload. All three SDKs used to
- * send zero bytes here, which the server cannot decode as a `ByeRequest`; it
- * tolerates it today rather than rejecting, but the corpus `req_bye` vector
- * pins the correct form.
+ * A goodbye is a CBOR map, **not** an empty payload: zero bytes does not
+ * decode as a `ByeRequest`. The server tolerates zero bytes rather than
+ * rejecting, and the corpus `req_bye` vector pins the correct form.
  *
  * `reason` is written unconditionally, as `null` when absent, mirroring the
  * server's attribute-free `Option<String>`. The server accepts an omitted
@@ -685,7 +758,7 @@ export function decodeClientPong(bytes: Uint8Array): ClientPongRequest {
  * `namespace` lies within its granted allowlist — otherwise the op is rejected
  * with `ActAsDenied`. This is the wire form only; the trust model is enforced
  * by the server, not by this codec. On the wire the map is
- * `{ namespace: <text>, space_id: <text> }`, where `space_id` is the
+ * `{ namespace: <text>, space: <text> }`, where `space` is the
  * human-readable structured space string (e.g. `"support-bot:user123"`); an
  * empty string selects the key-bound space. The server derives the 16-byte
  * storage id from `(namespace, space_id)` at ingress. The whole field is
@@ -695,29 +768,153 @@ export function decodeClientPong(bytes: Uint8Array): ClientPongRequest {
 export interface ActAs {
   namespace: string;
   /** Effective space, as the human-readable structured space string (CBOR
-   * text string, key `space_id`). Empty selects the key-bound space. */
+   * text string, key `space`). Empty selects the key-bound space. */
   space: string;
-  /** Extra capability bits granted to the effective caller for this op, on
-   * top of the standard space mask — see {@link ActAsGrant}. Only honoured
-   * when the connection principal holds the bits itself. Omitted (or `0`) is
-   * CBOR-omitted, so a grant-less selector encodes byte-identically to the
-   * pre-grant form. */
+  /** The end user whose rows this op writes, within the effective space.
+   * Opaque to Brain and interpreted only inside `(namespace, space)`, so one
+   * tenant's subject string can never name another tenant's. The server
+   * derives a stable 16-byte subject id from it and seals this op's rows
+   * beneath that subject's own data key; erasing the subject destroys that
+   * key and every row under it. A subject widens no capability — `grant`
+   * still bounds what the op may do. Empty (or absent) files the op under the
+   * connection's own credential identity and is CBOR-omitted. */
+  subject?: string;
+  /** The capability bits this op runs with — see {@link Permissions}. The
+   * effective identity receives `grant & principal & Delegable` and nothing
+   * more, so a selector must name every bit its op needs and a grant of `0`
+   * conveys no capability at all. A bit outside {@link Permissions.Delegable},
+   * or one the connection principal does not itself hold, is refused rather
+   * than masked off. Omitted (or `0`) is CBOR-omitted. */
   grant?: number;
 }
 
-/** Grantable {@link ActAs.grant} bits. */
-export const ActAsGrant = {
-  /** Upload / apply schema documents. */
+/**
+ * The permission bitfield, mirroring the server's own table.
+ *
+ * The wire carries a `u32`; {@link SpacePermissions} is its decoded form for
+ * the *connection*. These constants exist for the one case the booleans cannot
+ * answer: computing what an `act_as` identity may do, which is a function of
+ * the delegator's bits and the per-request grant rather than of either alone.
+ */
+const PermissionBits = {
+  /** May ENCODE memories. */
+  Encode: 1 << 0,
+  /** May RECALL / QUERY / PLAN / REASON. */
+  Recall: 1 << 1,
+  /** May FORGET memories. */
+  Forget: 1 << 2,
+  /** May LINK / UNLINK edges. */
+  Link: 1 << 3,
+  /** May upload schemas. */
   SchemaUpload: 1 << 4,
-  /** Destructive admin ops (SCHEMA_REPLACE, SCHEMA_DROP). */
+  /** May call ADMIN_* ops, including key minting and revocation. */
   Admin: 1 << 5,
+  /** May run ops on behalf of another identity via `act_as`. */
+  ActAs: 1 << 6,
+  /**
+   * May register, inspect and remove the namespace's own provider credential.
+   * Separate from {@link Permissions.Admin} because a tenant who runs their own
+   * extraction budget needs it, and separate from the write bundle because
+   * handing it out with ordinary write access would let any key that can store
+   * a memory also replace the key that pays for processing it.
+   */
+  LlmCredential: 1 << 7,
+  /**
+   * May run the operations that move a claim's currency: resolve-conflict,
+   * retract, void and re-tier. Never sufficient on its own — each also requires
+   * the acting identity's trust tier to be at least the highest tier present in
+   * the contest.
+   */
+  Resolve: 1 << 8,
+  /** May read namespace configuration through the extractor list. */
+  Introspect: 1 << 9,
+  /** May replace and drop declared types in the caller's schema scope. */
+  SchemaAdmin: 1 << 10,
+  /** May cancel a backfill in the caller's scope by its id. */
+  Maintenance: 1 << 11,
 } as const;
+
+/**
+ * Every capability bit this protocol defines. A bitfield carrying anything
+ * outside this mask names a capability that does not exist.
+ */
+const ALL = Object.values(PermissionBits).reduce((mask, bit) => mask | bit, 0);
+
+/**
+ * Bits that never survive a delegation hop: each one mints, grants or widens
+ * authority, and authority a delegated principal holds outlives the request it
+ * was delegated for. `Admin` mints and revokes keys, so a delegate holding it
+ * can issue itself a credential its delegator never authorized; `ActAs` is the
+ * right to delegate, so a delegate holding it re-delegates; `LlmCredential`
+ * replaces the credential the namespace pays with.
+ */
+const NON_DELEGABLE = PermissionBits.Admin | PermissionBits.ActAs | PermissionBits.LlmCredential;
+
+export const Permissions = {
+  ...PermissionBits,
+
+  /** Every capability bit this protocol defines. */
+  All: ALL,
+
+  /** Read, write and link: the bundle an ordinary space key carries. */
+  StandardSpace:
+    PermissionBits.Encode | PermissionBits.Recall | PermissionBits.Forget | PermissionBits.Link,
+
+  /** Read-only observer, including namespace configuration reads. */
+  ReadOnly: PermissionBits.Recall | PermissionBits.Introspect,
+
+  /** Ordinary reads, writes, additive schema uploads and configuration reads. */
+  ReadWrite:
+    PermissionBits.Encode |
+    PermissionBits.Recall |
+    PermissionBits.Forget |
+    PermissionBits.Link |
+    PermissionBits.SchemaUpload |
+    PermissionBits.Introspect,
+
+  /** Full powers including admin; excludes act-as and claim resolution. */
+  Full:
+    PermissionBits.Encode |
+    PermissionBits.Recall |
+    PermissionBits.Forget |
+    PermissionBits.Link |
+    PermissionBits.SchemaUpload |
+    PermissionBits.Admin |
+    PermissionBits.LlmCredential |
+    PermissionBits.Introspect |
+    PermissionBits.SchemaAdmin |
+    PermissionBits.Maintenance,
+
+  /** Bits that never survive a delegation hop. */
+  NonDelegable: NON_DELEGABLE,
+
+  /**
+   * Bits that may survive a delegation hop, subject to the delegator holding
+   * them and the delegation naming them.
+   */
+  Delegable: ALL & ~NON_DELEGABLE,
+} as const;
+
+/**
+ * Effective permissions of a delegated (`act_as`) identity:
+ * `grant & delegator & Delegable`.
+ *
+ * Three bounds, all of them hard. The delegation must name a bit (`grant`); the
+ * delegator must hold it; and the bit must be delegable. Nothing is ORed in, so
+ * a delegated identity is never a superset of its delegator and a delegation
+ * that names nothing receives nothing — a caller that wants the standard space
+ * set must name it.
+ */
+export function delegatedPermissions(delegator: number, grant: number): number {
+  return grant & delegator & Permissions.Delegable;
+}
 
 function encodeActAs(a: ActAs): Map<string, unknown> {
   const map = new Map<string, unknown>([
     ["namespace", a.namespace],
     ["space", a.space],
   ]);
+  if (a.subject) map.set("subject", a.subject);
   if (a.grant) map.set("grant", a.grant);
   return map;
 }
@@ -725,9 +922,11 @@ function encodeActAs(a: ActAs): Map<string, unknown> {
 function decodeActAs(value: unknown): ActAs {
   const m = asMap(value);
   const grant = m.has("grant") ? asNum(field(m, "grant")) : 0;
+  const subject = m.has("subject") ? asStr(field(m, "subject")) : "";
   return {
     namespace: asStr(field(m, "namespace")),
     space: asStr(field(m, "space")),
+    ...(subject ? { subject } : {}),
     ...(grant ? { grant } : {}),
   };
 }
@@ -813,7 +1012,6 @@ export interface SpaceCreateRequest {
   /** Opaque caller metadata blob (quota hints, labels). `null` for a bare
    * provision — CBOR-omitted when null. */
   metadata: Uint8Array | null;
-  requestId: WireUuid;
   /** Effective identity this create runs as. `null` (CBOR-omitted) runs as
    * the connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -823,7 +1021,6 @@ export interface SpaceCreateRequest {
 export function encodeSpaceCreate(p: SpaceCreateRequest): Uint8Array {
   const entries: [string, unknown][] = [];
   if (p.metadata !== null) entries.push(["metadata", Array.from(p.metadata)]);
-  entries.push(["request_id", p.requestId]);
   return toCbor(requestMapWithActAs(entries, p.actAs));
 }
 
@@ -832,7 +1029,6 @@ export function decodeSpaceCreate(bytes: Uint8Array): SpaceCreateRequest {
   const m = asMap(fromCbor(bytes));
   return {
     metadata: m.has("metadata") ? Uint8Array.from(asArray(field(m, "metadata")).map(asNum)) : null,
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -905,8 +1101,7 @@ export function decodeSpaceList(bytes: Uint8Array): SpaceListRequest {
  * deployment. A shard only reads its own data, so it is `true` on a
  * single-shard deployment and `false` above one, where the listing really
  * is partial until cross-shard scatter-gather lands. Treat `false` as
- * partial — and note it is now a real signal: it used to be hardcoded
- * `false`, so it said "partial" even when the listing was complete. */
+ * partial. */
 export interface SpaceListResponse {
   spaces: SpaceView[];
   crossShardComplete: boolean;
@@ -934,7 +1129,6 @@ export function decodeSpaceListResponse(bytes: Uint8Array): SpaceListResponse {
 /** SPACE_DELETE (`0x0072`): GDPR erasure of the caller's effective space —
  * removes every row under `(namespace, space)`. Hard/immediate. */
 export interface SpaceDeleteRequest {
-  requestId: WireUuid;
   /** Effective identity this delete runs as. `null` (CBOR-omitted) runs as
    * the connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -942,14 +1136,13 @@ export interface SpaceDeleteRequest {
 
 /** Encode a SPACE_DELETE (`0x0072`) request. */
 export function encodeSpaceDelete(p: SpaceDeleteRequest): Uint8Array {
-  return toCbor(requestMapWithActAs([["request_id", p.requestId]], p.actAs));
+  return toCbor(requestMapWithActAs([], p.actAs));
 }
 
 /** Decode a SPACE_DELETE (`0x0072`) request payload. */
 export function decodeSpaceDelete(bytes: Uint8Array): SpaceDeleteRequest {
   const m = asMap(fromCbor(bytes));
   return {
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -982,6 +1175,204 @@ export function decodeSpaceDeleteResponse(bytes: Uint8Array): SpaceDeleteRespons
     existed: asBool(field(m, "existed")),
     memoriesForgotten: asBig(field(m, "memories_forgotten")),
   };
+}
+
+// ---------------------------------------------------------------------------
+// SPACE_STATE. Each statistic is exact or unknown with a reason; an unknown
+// statistic is never reported as zero.
+// ---------------------------------------------------------------------------
+
+/** SPACE_STATE (`0x007D`): exact statistics of the caller's effective space. */
+export interface SpaceStateRequest {
+  /** Effective identity this read runs as. `null` (CBOR-omitted) runs as the
+   * connection's own key-bound identity. */
+  actAs?: ActAs | null;
+}
+
+/** Encode a SPACE_STATE (`0x007D`) request. */
+export function encodeSpaceState(p: SpaceStateRequest): Uint8Array {
+  return toCbor(requestMapWithActAs([], p.actAs));
+}
+
+/** Decode a SPACE_STATE (`0x007D`) request payload. */
+export function decodeSpaceState(bytes: Uint8Array): SpaceStateRequest {
+  return { actAs: decodeOptActAs(asMap(fromCbor(bytes))) };
+}
+
+/** Why a space statistic is unknown. */
+export type UnknownReason = "rebuilding" | "unavailable";
+
+/** A statistic that is exact, or unknown for a reason. */
+export type Known<T> = { state: "exact"; value: T } | { state: "unknown"; reason: UnknownReason };
+
+/** Live rows of each kind in a space. */
+export interface SpaceCounts {
+  memories: bigint;
+  entities: bigint;
+  relations: bigint;
+  sessions: bigint;
+}
+
+/** Logical bytes a space stores in each store class. */
+export interface StoreClassBytes {
+  records: bigint;
+  vectors: bigint;
+  lexical: bigint;
+  graph: bigint;
+}
+
+/** SPACE_STATE_RESP (`0x00FD`). `statsEpoch` advances whenever a statistic
+ * changes. */
+export interface SpaceStateResponse {
+  counts: Known<SpaceCounts>;
+  storedBytes: Known<StoreClassBytes>;
+  statsEpoch: bigint;
+}
+
+function encodeKnown<T>(known: Known<T>, value: (v: T) => Map<string, unknown>): unknown {
+  return known.state === "exact"
+    ? new Map<string, unknown>([
+        ["state", "exact"],
+        ["value", value(known.value)],
+      ])
+    : new Map<string, unknown>([
+        ["state", "unknown"],
+        ["reason", known.reason],
+      ]);
+}
+
+function decodeKnown<T>(raw: unknown, value: (m: Map<string, unknown>) => T): Known<T> {
+  const m = asMap(raw);
+  const state = asStr(field(m, "state"));
+  if (state === "exact") return { state, value: value(asMap(field(m, "value"))) };
+  if (state === "unknown") {
+    const reason = asStr(field(m, "reason"));
+    if (reason !== "rebuilding" && reason !== "unavailable") {
+      throw new CborError(`unknown statistic reason: ${reason}`);
+    }
+    return { state, reason };
+  }
+  throw new CborError(`unknown statistic state: ${state}`);
+}
+
+/** Encode a SPACE_STATE_RESP (`0x00FD`) payload. */
+export function encodeSpaceStateResponse(p: SpaceStateResponse): Uint8Array {
+  return toCbor(
+    new Map<string, unknown>([
+      [
+        "counts",
+        encodeKnown(
+          p.counts,
+          (c) =>
+            new Map<string, unknown>([
+              ["memories", c.memories],
+              ["entities", c.entities],
+              ["relations", c.relations],
+              ["sessions", c.sessions],
+            ]),
+        ),
+      ],
+      [
+        "stored_bytes",
+        encodeKnown(
+          p.storedBytes,
+          (b) =>
+            new Map<string, unknown>([
+              ["records", b.records],
+              ["vectors", b.vectors],
+              ["lexical", b.lexical],
+              ["graph", b.graph],
+            ]),
+        ),
+      ],
+      ["stats_epoch", p.statsEpoch],
+    ]),
+  );
+}
+
+/** Decode a SPACE_STATE_RESP (`0x00FD`) payload. */
+export function decodeSpaceStateResponse(bytes: Uint8Array): SpaceStateResponse {
+  const m = asMap(fromCbor(bytes));
+  return {
+    counts: decodeKnown(field(m, "counts"), (c) => ({
+      memories: asBig(field(c, "memories")),
+      entities: asBig(field(c, "entities")),
+      relations: asBig(field(c, "relations")),
+      sessions: asBig(field(c, "sessions")),
+    })),
+    storedBytes: decodeKnown(field(m, "stored_bytes"), (b) => ({
+      records: asBig(field(b, "records")),
+      vectors: asBig(field(b, "vectors")),
+      lexical: asBig(field(b, "lexical")),
+      graph: asBig(field(b, "graph")),
+    })),
+    statsEpoch: asBig(field(m, "stats_epoch")),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// RECEIPT_LOOKUP. Recovers the receipt of an operation the caller may not
+// have seen answered.
+// ---------------------------------------------------------------------------
+
+/** Exactly one selector: the 16-byte idempotency key the operation was sent
+ * with, or the server request id its response carried. */
+export type ReceiptLookupBy = { idempotencyKey: Uint8Array } | { serverRequestId: bigint };
+
+/** RECEIPT_LOOKUP (`0x007E`). */
+export interface ReceiptLookupRequest {
+  by: ReceiptLookupBy;
+  /** Effective identity this lookup runs as. `null` (CBOR-omitted) runs as
+   * the connection's own key-bound identity. */
+  actAs?: ActAs | null;
+}
+
+/** RECEIPT_LOOKUP_RESP (`0x00FE`): `found` carries the operation's receipt,
+ * `in_flight` means it has not finished, `not_found` means no operation is
+ * known by that selector. */
+export type ReceiptLookupResponse =
+  | { state: "found"; receipt: Receipt }
+  | { state: "in_flight" }
+  | { state: "not_found" };
+
+/** Encode a RECEIPT_LOOKUP (`0x007E`) request. */
+export function encodeReceiptLookup(p: ReceiptLookupRequest): Uint8Array {
+  const by =
+    "idempotencyKey" in p.by
+      ? new Map<string, unknown>([["idempotency_key", p.by.idempotencyKey]])
+      : new Map<string, unknown>([["server_request_id", packedRequestId(p.by.serverRequestId)]]);
+  return toCbor(requestMapWithActAs([["by", by]], p.actAs));
+}
+
+/** Decode a RECEIPT_LOOKUP (`0x007E`) request payload. */
+export function decodeReceiptLookup(bytes: Uint8Array): ReceiptLookupRequest {
+  const m = asMap(fromCbor(bytes));
+  const by = asMap(field(m, "by"));
+  if (by.size !== 1) throw new CborError("receipt lookup requires exactly one selector");
+  const selector: ReceiptLookupBy = by.has("idempotency_key")
+    ? { idempotencyKey: asBytes(field(by, "idempotency_key")) }
+    : { serverRequestId: requestId(field(by, "server_request_id")) };
+  if ("idempotencyKey" in selector && selector.idempotencyKey.length !== 16) {
+    throw new CborError("an idempotency key is 16 bytes");
+  }
+  return { by: selector, actAs: decodeOptActAs(m) };
+}
+
+/** Encode a RECEIPT_LOOKUP_RESP (`0x00FE`) payload. */
+export function encodeReceiptLookupResponse(p: ReceiptLookupResponse): Uint8Array {
+  const m = new Map<string, unknown>([["state", p.state]]);
+  if (p.state === "found") m.set("receipt", encodeReceipt(p.receipt));
+  return toCbor(m);
+}
+
+/** Decode a RECEIPT_LOOKUP_RESP (`0x00FE`) payload. */
+export function decodeReceiptLookupResponse(bytes: Uint8Array): ReceiptLookupResponse {
+  // A receipt keys its stage timings by integer, which only a Map can hold.
+  const m = asMap(fromCbor(bytes, true));
+  const state = asStr(field(m, "state"));
+  if (state === "found") return { state, receipt: decodeReceipt(field(m, "receipt")) };
+  if (state === "in_flight" || state === "not_found") return { state };
+  throw new CborError(`unknown receipt lookup state: ${state}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -1032,7 +1423,6 @@ export interface SessionCreateRequest {
   sessionId: bigint;
   /** Optional human label; `null` (CBOR-omitted) leaves it unset. */
   title: string | null;
-  requestId: WireUuid;
   /** Effective identity this create runs as. `null` (CBOR-omitted) runs as
    * the connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -1042,7 +1432,6 @@ export interface SessionCreateRequest {
 export function encodeSessionCreate(p: SessionCreateRequest): Uint8Array {
   const entries: [string, unknown][] = [["session_id", p.sessionId]];
   if (p.title !== null) entries.push(["title", p.title]);
-  entries.push(["request_id", p.requestId]);
   return toCbor(requestMapWithActAs(entries, p.actAs));
 }
 
@@ -1052,7 +1441,6 @@ export function decodeSessionCreate(bytes: Uint8Array): SessionCreateRequest {
   return {
     sessionId: asBig(field(m, "session_id")),
     title: m.has("title") ? asStr(field(m, "title")) : null,
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -1153,7 +1541,6 @@ export interface SessionDeleteRequest {
   /** `true` ⇒ hard tombstone (immediate); `false` (default) ⇒ soft. Always
    * present on the wire. */
   hard: boolean;
-  requestId: WireUuid;
   /** Effective identity this delete runs as. `null` (CBOR-omitted) runs as
    * the connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -1166,7 +1553,6 @@ export function encodeSessionDelete(p: SessionDeleteRequest): Uint8Array {
       [
         ["session_id", p.sessionId],
         ["hard", p.hard],
-        ["request_id", p.requestId],
       ],
       p.actAs,
     ),
@@ -1179,7 +1565,6 @@ export function decodeSessionDelete(bytes: Uint8Array): SessionDeleteRequest {
   return {
     sessionId: asBig(field(m, "session_id")),
     hard: m.has("hard") ? asBool(field(m, "hard")) : false,
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -1262,7 +1647,6 @@ export enum WaitMode {
 export interface EncodeRequest {
   text: string;
   sessionId: bigint;
-  requestId: WireUuid;
   txnId: WireUuid | null;
   occurredAtUnixNanos: bigint | null;
   /** Effective identity this encode runs as, on behalf of the connection
@@ -1291,7 +1675,6 @@ export function encodeEncode(p: EncodeRequest): Uint8Array {
     [
       ["text", p.text],
       ["session_id", p.sessionId],
-      ["request_id", p.requestId],
       ["txn_id", p.txnId],
       ["occurred_at_unix_nanos", p.occurredAtUnixNanos],
     ],
@@ -1308,7 +1691,6 @@ export function decodeEncode(bytes: Uint8Array): EncodeRequest {
   return {
     text: asStr(field(m, "text")),
     sessionId: asBig(field(m, "session_id")),
-    requestId: asBytes(field(m, "request_id")),
     txnId: asOptBytes(field(m, "txn_id")),
     occurredAtUnixNanos: asOpt(field(m, "occurred_at_unix_nanos"), asBig),
     actAs: decodeOptActAs(m),
@@ -1327,7 +1709,6 @@ export interface EncodeVectorDirectRequest {
   kind: MemoryKindWire;
   salienceHint: number;
   edges: EdgeRequest[];
-  requestId: WireUuid;
   txnId: WireUuid | null;
   deduplicate: boolean;
   /** Effective identity this direct-vector encode runs as. `null` (CBOR-omitted)
@@ -1346,7 +1727,6 @@ export function encodeEncodeVectorDirect(p: EncodeVectorDirectRequest): Uint8Arr
         ["kind", p.kind],
         ["salience_hint", f32(p.salienceHint)],
         ["edges", p.edges.map(encodeEdge)],
-        ["request_id", p.requestId],
         ["txn_id", p.txnId],
         ["deduplicate", p.deduplicate],
       ],
@@ -1373,7 +1753,6 @@ export function decodeEncodeVectorDirect(bytes: Uint8Array): EncodeVectorDirectR
     kind: asNum(field(m, "kind")),
     salienceHint: asNum(field(m, "salience_hint")),
     edges: asArray(field(m, "edges")).map(decodeEdge),
-    requestId: asBytes(field(m, "request_id")),
     txnId: asOptBytes(field(m, "txn_id")),
     deduplicate: asBool(field(m, "deduplicate")),
     actAs: decodeOptActAs(m),
@@ -1464,7 +1843,7 @@ export interface EncodeTraceStage {
   latencyUs: bigint;
   detail: string;
   /** The concrete data this stage produced (embedding vector, redb record,
-   * HyPE questions, analyzed keyword terms, or the extracted graph). Present
+   * analyzed keyword terms, or the extracted graph). Present
    * only when the caller set `trace = true` and the stage produced inspectable
    * output; absent (CBOR-omitted) otherwise. */
   artifact?: EncodeStageArtifact;
@@ -1473,16 +1852,29 @@ export interface EncodeTraceStage {
 /** One entity artifact produced by a traced ENCODE. */
 export interface EncodeTraceEntity {
   id: Uint8Array;
-  name: string;
+  /** The entity's readable name, or `null` when no readable spelling is left:
+   * a name lives on the mentions that supplied it, sealed under the
+   * contributing subject's data key, and every such subject has been erased.
+   * The entity still exists and is still addressable by `id`; only the name is
+   * unrecoverable. Not an empty name — substituting one erases the
+   * distinction. Always present on the wire, as an explicit CBOR null. */
+  name: string | null;
   typeQname: string;
 }
 
 /** One statement artifact produced by a traced ENCODE. */
 export interface EncodeTraceStatement {
   id: Uint8Array;
-  subjectName: string;
+  /** The subject's readable name, or `null` when every subject who named that
+   * entity has been erased and no readable spelling is left. The statement
+   * still holds; only the name is unrecoverable. Always present on the wire,
+   * as an explicit CBOR null. */
+  subjectName: string | null;
   predicate: string;
-  objectName: string;
+  /** The object's readable name, or `null` when no readable spelling is left
+   * for an entity object. A literal object always carries its text. Always
+   * present on the wire, as an explicit CBOR null. */
+  objectName: string | null;
   confidence: number;
   /** When the statement's EVENT happened, in unix nanos — the reified Time
    * slot of an Event-kind statement. `null` when the statement has no event
@@ -1492,9 +1884,15 @@ export interface EncodeTraceStatement {
 
 /** One relation artifact produced by a traced ENCODE. */
 export interface EncodeTraceRelation {
-  sourceName: string;
+  /** The source endpoint's readable name, or `null` when every subject who
+   * named that entity has been erased. The edge still holds. Always present on
+   * the wire, as an explicit CBOR null. */
+  sourceName: string | null;
   predicate: string;
-  targetName: string;
+  /** The target endpoint's readable name, or `null` when every subject who
+   * named that entity has been erased. The edge still holds. Always present on
+   * the wire, as an explicit CBOR null. */
+  targetName: string | null;
 }
 
 /** One index the write landed in, plus its status. */
@@ -1630,7 +2028,7 @@ function decodeEncodeTraceArtifacts(value: unknown): EncodeTraceArtifacts {
       const e = asMap(v);
       return {
         id: asBytes(field(e, "id")),
-        name: asStr(field(e, "name")),
+        name: asOpt(field(e, "name"), asStr),
         typeQname: asStr(field(e, "type_qname")),
       };
     }),
@@ -1638,9 +2036,9 @@ function decodeEncodeTraceArtifacts(value: unknown): EncodeTraceArtifacts {
       const s = asMap(v);
       return {
         id: asBytes(field(s, "id")),
-        subjectName: asStr(field(s, "subject_name")),
+        subjectName: asOpt(field(s, "subject_name"), asStr),
         predicate: asStr(field(s, "predicate")),
-        objectName: asStr(field(s, "object_name")),
+        objectName: asOpt(field(s, "object_name"), asStr),
         confidence: asNum(field(s, "confidence")),
         eventAtUnixNanos: s.has("event_at_unix_nanos")
           ? asBig(field(s, "event_at_unix_nanos"))
@@ -1650,9 +2048,9 @@ function decodeEncodeTraceArtifacts(value: unknown): EncodeTraceArtifacts {
     relations: asArray(field(m, "relations")).map((v) => {
       const r = asMap(v);
       return {
-        sourceName: asStr(field(r, "source_name")),
+        sourceName: asOpt(field(r, "source_name"), asStr),
         predicate: asStr(field(r, "predicate")),
-        targetName: asStr(field(r, "target_name")),
+        targetName: asOpt(field(r, "target_name"), asStr),
       };
     }),
     indexes: asArray(field(m, "indexes")).map((v) => {
@@ -1677,7 +2075,7 @@ function decodeEncodeTraceArtifacts(value: unknown): EncodeTraceArtifacts {
 //
 // Every field of `EncodeStageArtifact` is optional and OMITTED from the CBOR
 // map when empty/absent — mirroring the server's `skip_serializing_if`. Field
-// order is fixed: vector, record, hype_questions, keyword_fields, graph.
+// order is fixed: vector, record, keyword_fields, graph.
 // ---------------------------------------------------------------------------
 
 /** The redb metadata row a `persist` stage committed — the durable record fields. */
@@ -1753,8 +2151,11 @@ function decodeStageKeywordField(value: unknown): EncodeStageKeywordField {
 export interface EncodeGraphNode {
   /** Stable node id: entity id, memory id, or a synthetic literal-value id. */
   id: Uint8Array;
-  /** Display name / value. */
-  name: string;
+  /** Display name / value, or `null` when every subject who named this node
+   * has been erased and no readable spelling is left. The node is still
+   * addressable by `id` and still carries its edges. Always present on the
+   * wire, as an explicit CBOR null. */
+  name: string | null;
   /** `"entity"`, `"memory"`, or `"literal"`. */
   kind: string;
   /** For entity nodes, the `"namespace:typename"` (empty otherwise). */
@@ -1774,7 +2175,7 @@ function decodeStageGraphNode(value: unknown): EncodeGraphNode {
   const m = asMap(value);
   return {
     id: asBytes(field(m, "id")),
-    name: asStr(field(m, "name")),
+    name: asOpt(field(m, "name"), asStr),
     kind: asStr(field(m, "kind")),
     typeQname: asStr(field(m, "type_qname")),
   };
@@ -1847,9 +2248,9 @@ function decodeStageGraph(value: unknown): EncodeStageGraph {
 /**
  * The concrete output one ENCODE stage produced behind the scenes. A per-stage
  * output bag: every field is optional and each stage populates only the subset
- * it generated (`embed` → `vector`, `persist` → `record`, HyPE →
- * `hypeQuestions`, a text-index stage → `keywordFields`, the extractor →
- * `graph`). Empty/absent fields are omitted from the wire map. Reused as the
+ * it generated (`embed` → `vector`, `persist` → `record`, a text-index stage →
+ * `keywordFields`, the extractor → `graph`). Empty/absent fields are omitted
+ * from the wire map. Reused as the
  * MEMORY_INSPECT bundle shape so the live trace and the stored view are one type.
  */
 export interface EncodeStageArtifact {
@@ -1858,8 +2259,6 @@ export interface EncodeStageArtifact {
   vector: number[];
   /** The metadata row the `persist` stage committed to redb; `null` when absent. */
   record: EncodeStageRecord | null;
-  /** Hypothetical questions the write-time HyPE step generated. */
-  hypeQuestions: string[];
   /** The analyzed keyword terms a text-index stage derived, per index field. */
   keywordFields: EncodeStageKeywordField[];
   /** The knowledge-graph fragment this stage produced; `null` when absent. */
@@ -1870,7 +2269,6 @@ function encodeStageArtifact(a: EncodeStageArtifact): Map<string, unknown> {
   const map = new Map<string, unknown>();
   if (a.vector.length > 0) map.set("vector", a.vector.map(f32));
   if (a.record !== null) map.set("record", encodeStageRecord(a.record));
-  if (a.hypeQuestions.length > 0) map.set("hype_questions", a.hypeQuestions);
   if (a.keywordFields.length > 0) {
     map.set("keyword_fields", a.keywordFields.map(encodeStageKeywordField));
   }
@@ -1883,7 +2281,6 @@ function decodeStageArtifact(value: unknown): EncodeStageArtifact {
   return {
     vector: m.has("vector") ? asArray(field(m, "vector")).map(asNum) : [],
     record: m.has("record") ? decodeStageRecord(field(m, "record")) : null,
-    hypeQuestions: m.has("hype_questions") ? asArray(field(m, "hype_questions")).map(asStr) : [],
     keywordFields: m.has("keyword_fields")
       ? asArray(field(m, "keyword_fields")).map(decodeStageKeywordField)
       : [],
@@ -1920,7 +2317,7 @@ export function decodeMemoryInspect(bytes: Uint8Array): MemoryInspectRequest {
 
 /** MEMORY_INSPECT_RESP (`0x00A8`): the durable per-memory artifact bundle —
  * what each write stage produced (embedding vector, redb record, keyword terms,
- * HyPE questions, extracted graph) plus the memory text.
+ * extracted graph) plus the memory text.
  *
  * There is no `found` flag. An id with no memory behind it — or one owned by
  * another `(namespace, space)`, which is deliberately indistinguishable — is
@@ -2073,11 +2470,244 @@ function decodeMemoryEdge(value: unknown): MemoryEdge {
 // ---------------------------------------------------------------------------
 
 /**
- * What kind of answer RECALL produced. On the wire this is the variant-name
- * text string. `None` is the "don't know" outcome; `Single` resolves to one
- * memory; `Many` carries several ranked memories.
+ * The shape a caller may ask a RECALL answer to take.
+ *
+ * Narrower than {@link AnswerShapeWire} by design: `Empty` and `Contested` are
+ * truth states the engine reports, never shapes a caller can request — asking
+ * for one would be asking the engine to go and find a disagreement rather than
+ * to answer a question.
  */
-export type AnswerKind = "Single" | "Many" | "None";
+export enum WantWire {
+  /** One claim, with its evidence. Requires a declared
+   * {@link RecallRequest.resolvedCell}. */
+  Singular = 0,
+  /** Every current claim in the cell, complete and paged by a cursor. Requires
+   * a declared cell. A cell that turns out to hold one claim is honoured as a
+   * one-element set, which is not an error. */
+  Set = 1,
+  /** A number over the filter set, with the filter stated. Resolves over the
+   * filter set rather than over a cell, so it needs no declaration; it is
+   * refused on a cue that cannot be filtered, with the paged `Set` form named
+   * instead. */
+  Scalar = 2,
+  /** Bounded memories: the honest shape for a cue that is not claim-shaped, and
+   * the only shape with a bound. What an omitted `want` resolves to. */
+  Passages = 3,
+  /** A want this build cannot name. Decoding stays total so a frame from a
+   * newer peer is still readable; the engine refuses a want it does not know
+   * rather than failing the frame. */
+  Unknown = 255,
+}
+
+/**
+ * The shape a RECALL answer came back in.
+ *
+ * An answer's shape comes from the caller's declaration plus the engine's truth
+ * state, and from nothing else. `maxResults` bounds candidate generation and
+ * never appears in a response, and the engine does not infer which cell a cue
+ * is about. Rank decides which candidates are *considered*; the cell index
+ * decides which value is *returned*. A thinned candidate set therefore changes
+ * an answer's evidence, never its shape.
+ */
+export enum AnswerShapeWire {
+  /** One claim with its evidence: the cell holds exactly one claim that is
+   * current and in force. {@link RecallResponseFrame.claims} carries it. */
+  Singular = 0,
+  /** Every current claim in the cell — complete, not sampled, and paged by
+   * {@link RecallResponseFrame.claimsNextCursor} rather than cut by a candidate
+   * bound. */
+  Set = 1,
+  /** The cell's value is disputed and no claim in it is current. Every
+   * contesting claim is in `claims`, each carrying
+   * {@link ClaimStateWire.Contested}, and a caller closes the contest by naming
+   * one of them as the survivor. Never a choice the engine makes: picking one
+   * would be rank deciding truth. */
+  Contested = 2,
+  /** A number over the filter set, with its filter stated. */
+  Scalar = 3,
+  /** Nothing, explicitly — read from the cell index, so never a retrieval
+   * shortfall. {@link RecallResponseFrame.emptyReason} says which of the three
+   * reasons applies. A retrieval shortfall cannot produce this shape: a
+   * declared cell with no candidates answers whatever the index says with
+   * `evidenceComplete` false, and never "there is no such fact". */
+  Empty = 4,
+  /** Bounded memories: the cue is not claim-shaped, or the caller asked for the
+   * corpus. The only shape with a bound, and what an omitted `want` resolves
+   * to. An empty `Passages` is a question the engine could not locate, which is
+   * a different answer from `Empty`. */
+  Passages = 5,
+  /** A shape this build cannot name. The surrounding frame still decodes, so a
+   * peer one version ahead can report a shape this build does not know. */
+  Unknown = 255,
+}
+
+/**
+ * Why an {@link AnswerShapeWire.Empty} answer is empty. Three reasons, because
+ * the engine knows three different things and a caller branches differently on
+ * each.
+ */
+export enum EmptyReasonWire {
+  /** No such cell: the index holds nothing at this `(subject, predicate)`.
+   * Names no state, because no claim was ever there to have one. */
+  NoCell = 0,
+  /** The cell exists and no claim in it is current.
+   * {@link RecallResponseFrame.emptiedByState} names the state that emptied
+   * it. */
+  NoCurrentClaim = 1,
+  /** The cell holds a current claim that is not in force at the read's world
+   * time — a lapsed lease or a future plan. Time eligibility is never a stored
+   * state, so this reason names time rather than a state and `emptiedByState`
+   * is absent. */
+  NotInForce = 2,
+  /** A reason this build cannot name; the surrounding frame still decodes. */
+  Unknown = 255,
+}
+
+/**
+ * How an answer's shape came to be the shape it is.
+ *
+ * A requested shape is honoured, refused, or displaced by the truth state with
+ * that state named — never approximated, and never silently. A refusal is an
+ * error response and so never appears here.
+ */
+export enum ShapeDispositionWire {
+  /** The caller declared no `want`, so the shape is `Passages` by the omission
+   * rule and not by anything the engine worked out about the cue. A declared
+   * cell does not change this: choosing a shape from the cell when the caller
+   * declared none would be the engine deriving a shape. */
+  NotDeclared = 0,
+  /** The caller's `want` was delivered as asked. */
+  Honoured = 1,
+  /** The caller's `want` was displaced by the truth state, and `shape` names
+   * the state that displaced it — asked `Singular`, state `Contested`,
+   * answered `Contested`. */
+  Displaced = 2,
+  /** A disposition this build cannot name; the surrounding frame still
+   * decodes. */
+  Unknown = 255,
+}
+
+/**
+ * The `(subject, predicate)` cell a caller declares a question to be about.
+ *
+ * Both halves or neither: the cell index is keyed on the pair and addressable
+ * by the pair alone, so half a declaration addresses nothing. The caller
+ * decides *which* cell and the engine decides its *value* — a candidate ranked
+ * first does not win on that account.
+ *
+ * A kind is deliberately absent. A kind is a row filter and never a key column,
+ * and one cell may hold rows of several kinds; putting one in the address would
+ * make a declared cell unaddressable.
+ */
+export interface ResolvedCell {
+  /** The subject's resolved entity id. 16 zero bytes declares no subject, which
+   * leaves the cell unaddressed. */
+  subject: WireUuid;
+  /** The canonical `"namespace:name"` predicate qname. Empty declares no
+   * predicate, which leaves the cell unaddressed. */
+  predicate: string;
+}
+
+/**
+ * Whether this declaration addresses a cell at all. A pair missing either half
+ * addresses nothing, and a claim shape asked for against it is refused.
+ */
+export function cellAddressesACell(cell: ResolvedCell): boolean {
+  return cell.predicate.length > 0 && cell.subject.some((b) => b !== 0);
+}
+
+function encodeResolvedCell(c: ResolvedCell): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["subject", c.subject],
+    ["predicate", c.predicate],
+  ]);
+}
+
+function decodeResolvedCell(value: unknown): ResolvedCell {
+  const m = asMap(value);
+  return {
+    subject: asBytes(field(m, "subject")),
+    predicate: asStr(field(m, "predicate")),
+  };
+}
+
+/**
+ * One claim in a shaped answer — the value the cell index returned, not a
+ * memory that mentions it.
+ *
+ * Subject and predicate are not repeated here: every claim in one answer comes
+ * from the one cell the frame echoes in {@link RecallResponseFrame.cell}.
+ */
+export interface ClaimView {
+  /** The claim's statement id — the handle `STATEMENT_SUPERSEDE`,
+   * `STATEMENT_RETRACT`, `STATEMENT_VOID` and `STATEMENT_RESOLVE_CONFLICT`
+   * name, so a contested answer is addressable by the operation that closes
+   * it. */
+  statementId: WireUuid;
+  /** Rendered object: the entity's canonical name for an entity object, the
+   * formatted scalar for a literal. */
+  objectLabel: string;
+  /** The object's entity id when the object **is** an entity; `null` for a
+   * literal. `objectLabel` alone cannot answer "is this an entity?", and
+   * guessing from the label invents links for a literal whose text happens to
+   * equal an entity's name. */
+  objectEntityId: WireUuid | null;
+  /** The claim's stored state. `Contested` on every claim of a contested cell;
+   * `Current` on a `Singular` or `Set` member. */
+  state: ClaimStateWire;
+  /** The claim's trust tier: `0` Reported, `1` Observed, `2` Asserted, `3`
+   * Curated. Every operation that moves a claim's currency requires the highest
+   * tier present in the cell, so a caller reads these to know whether it may
+   * close a contest at all. */
+  tier: number;
+  /** Reported, and it decides nothing. Confidence is not a rung of the
+   * resolution ladder: letting it arbitrate would mean the party that writes
+   * most often wins. */
+  confidence: number;
+  /** Start of the claim's world-time validity window; `0` when unbounded. */
+  validFromUnixNanos: bigint;
+  /** End of the claim's world-time validity window, exclusive. `0` when the
+   * claim has no end. A claim whose end is in the past is still `Current` and
+   * merely not in force, which answers `Empty` with reason `NotInForce` rather
+   * than naming a state. */
+  validToUnixNanos: bigint;
+  /** The memories this claim cites. A caller checks these against
+   * {@link RecallResponseFrame.memories} to see which of them the answer could
+   * not show; `evidenceComplete` is the engine's own verdict on the same
+   * question. */
+  evidence: bigint[];
+}
+
+function encodeClaimView(c: ClaimView): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["statement_id", c.statementId],
+    ["object_label", c.objectLabel],
+    ["object_entity_id", c.objectEntityId],
+    ["state", c.state],
+    ["tier", c.tier],
+    ["confidence", f32(c.confidence)],
+    ["valid_from_unix_nanos", c.validFromUnixNanos],
+    ["valid_to_unix_nanos", c.validToUnixNanos],
+    ["evidence", c.evidence.map((id) => id)],
+  ]);
+}
+
+function decodeClaimView(value: unknown): ClaimView {
+  const m = asMap(value);
+  return {
+    statementId: asBytes(field(m, "statement_id")),
+    objectLabel: asStr(field(m, "object_label")),
+    objectEntityId: asOptBytes(field(m, "object_entity_id")),
+    state: m.has("state")
+      ? (asWireEnum(field(m, "state"), ClaimStateWire) as ClaimStateWire)
+      : ClaimStateWire.Unspecified,
+    tier: asNum(field(m, "tier")),
+    confidence: asNum(field(m, "confidence")),
+    validFromUnixNanos: asBig(field(m, "valid_from_unix_nanos")),
+    validToUnixNanos: asBig(field(m, "valid_to_unix_nanos")),
+    evidence: asArray(field(m, "evidence")).map(asBig),
+  };
+}
 
 /**
  * RECALL scope selector. `Space` (default) serves the caller's single
@@ -2105,7 +2735,6 @@ export interface RecallRequest {
   includeEdges: boolean;
   includeGraph: boolean;
   includeText: boolean;
-  requestId: WireUuid | null;
   txnId: WireUuid | null;
   /** Opt-in per-stage read-pipeline trace. When `true`, the final RECALL_RESP
    * frame carries a populated `trace: RecallTrace`; when `false` (the default)
@@ -2117,12 +2746,47 @@ export interface RecallRequest {
   actAs?: ActAs | null;
   /** Recall scope: the caller's single space (`"Space"`, default) or every
    * space in its namespace (`"Namespace"`). Always serialized, exactly as the
-   * server does — a plain recall carries `"Space"`. Positioned last, after
+   * server does — a plain recall carries `"Space"`. Positioned after
    * `act_as`. */
   scope: RecallScopeWire;
+  /**
+   * The shape the caller asks the answer to take.
+   *
+   * Honoured, refused, or displaced by the truth state with that state named —
+   * never approximated, and never silently. `null` (the common case,
+   * CBOR-omitted) declares no shape and resolves to `Passages`, which the
+   * response reports as not-declared rather than as an inference: the engine
+   * never derives a shape from the cue.
+   *
+   * `Singular` or `Set` asked for with no {@link resolvedCell} is refused
+   * `InvalidArgument`, with `Passages` named as the alternative — answering
+   * `Passages` instead would be an approximation of the shape the caller asked
+   * for.
+   */
+  want?: WantWire | null;
+  /**
+   * The `(subject, predicate)` cell the question is about, declared by the
+   * caller.
+   *
+   * This is the truth-side address: resolution reads the cell index by lookup,
+   * so the pair names the claim whose value is the answer. `null`
+   * (CBOR-omitted) declares no cell, and then no claim shape is reachable — the
+   * answer is `Passages`, the honest shape for a question the engine could not
+   * locate.
+   *
+   * Distinct from {@link subjectName}, which seeds a rank lane and never
+   * addresses a cell.
+   */
+  resolvedCell?: ResolvedCell | null;
+  /** Keyset cursor into a `Set` answer's claims: empty on the first page, then
+   * the `claimsNextCursor` the previous response carried. A `Set` is complete
+   * and paged, never cut by a candidate bound, and {@link maxResults} bounds
+   * the page. */
+  claimsCursor: Uint8Array;
 }
 
-/** Encode a RECALL (`0x0021`) request. `trace` precedes `act_as`; `scope` is last. */
+/** Encode a RECALL (`0x0021`) request. `trace` precedes `act_as`; the shape
+ *  declaration (`scope`, `want`, `resolved_cell`, `claims_cursor`) follows it. */
 export function encodeRecall(p: RecallRequest): Uint8Array {
   const map = requestMapWithActAs(
     [
@@ -2138,7 +2802,6 @@ export function encodeRecall(p: RecallRequest): Uint8Array {
       ["include_edges", p.includeEdges],
       ["include_graph", p.includeGraph],
       ["include_text", p.includeText],
-      ["request_id", p.requestId],
       ["txn_id", p.txnId],
       ["trace", p.trace ?? false],
     ],
@@ -2146,6 +2809,14 @@ export function encodeRecall(p: RecallRequest): Uint8Array {
   );
   // `scope` follows `act_as`, always present (never skipped).
   map.set("scope", p.scope ?? "Space");
+  // `want` and `resolved_cell` are omitted when undeclared — the server reads
+  // absence as "no shape asked for", which is not the same as asking for
+  // `Passages`.
+  if (p.want != null) map.set("want", p.want);
+  if (p.resolvedCell != null) map.set("resolved_cell", encodeResolvedCell(p.resolvedCell));
+  // `claims_cursor` is `Vec<u8>` without serde_bytes server-side → a CBOR array
+  // of ints, not a byte string, and always present.
+  map.set("claims_cursor", Array.from(p.claimsCursor ?? new Uint8Array()));
   return toCbor(map);
 }
 
@@ -2165,11 +2836,19 @@ export function decodeRecall(bytes: Uint8Array): RecallRequest {
     includeEdges: asBool(field(m, "include_edges")),
     includeGraph: asBool(field(m, "include_graph")),
     includeText: asBool(field(m, "include_text")),
-    requestId: asOptBytes(field(m, "request_id")),
     txnId: asOptBytes(field(m, "txn_id")),
     trace: m.has("trace") ? asBool(field(m, "trace")) : false,
     actAs: decodeOptActAs(m),
     scope: m.has("scope") ? (asStr(field(m, "scope")) as RecallScopeWire) : "Space",
+    want: m.has("want")
+      ? (asOpt(field(m, "want"), (v) => asWireEnum(v, WantWire)) as WantWire | null)
+      : null,
+    resolvedCell: m.has("resolved_cell")
+      ? asOpt(field(m, "resolved_cell"), decodeResolvedCell)
+      : null,
+    claimsCursor: m.has("claims_cursor")
+      ? Uint8Array.from(asArray(field(m, "claims_cursor")).map(asNum))
+      : new Uint8Array(),
   };
 }
 
@@ -2183,16 +2862,27 @@ export interface EdgeView {
 /** A graph-enrichment entity node attached to a recall hit: id, display name, and type qname. */
 export interface EnrichedEntity {
   id: Uint8Array;
-  name: string;
+  /** The entity's display name, or `null` when every subject who named it has
+   * been erased and no readable spelling is left. A hit with an unnamed entity
+   * is still a hit: `id` and `typeQname` still identify it. Always present on
+   * the wire, as an explicit CBOR null. */
+  name: string | null;
   typeQname: string;
 }
 
 /** A graph-enrichment statement attached to a recall hit: subject/predicate/object labels and confidence. */
 export interface EnrichedStatement {
   id: Uint8Array;
-  subjectName: string;
+  /** The subject's display name, or `null` when every subject who named that
+   * entity has been erased and no readable spelling is left. Always present on
+   * the wire, as an explicit CBOR null. */
+  subjectName: string | null;
   predicate: string;
-  objectLabel: string;
+  /** The object rendered for display: a literal's text, or an entity object's
+   * name. `null` only for an entity object whose every naming subject has been
+   * erased — a literal always has its text. Always present on the wire, as an
+   * explicit CBOR null. */
+  objectLabel: string | null;
   /** The object's entity id when the object IS an entity; `null` for a
    * literal value. `objectLabel` alone cannot answer "is this an entity?" —
    * it stringifies both cases — so a consumer had to guess by matching the
@@ -2209,9 +2899,15 @@ export interface EnrichedStatement {
 
 /** A graph-enrichment relation attached to a recall hit: from-name, predicate, to-name. */
 export interface EnrichedRelation {
-  fromName: string;
+  /** The source endpoint's display name, or `null` when every subject who
+   * named that entity has been erased. The edge is still real. Always present
+   * on the wire, as an explicit CBOR null. */
+  fromName: string | null;
   predicate: string;
-  toName: string;
+  /** The target endpoint's display name, or `null` when every subject who
+   * named that entity has been erased. The edge is still real. Always present
+   * on the wire, as an explicit CBOR null. */
+  toName: string | null;
 }
 
 /** The typed-graph neighborhood optionally attached to a recall hit (entities, statements, relations). */
@@ -2273,7 +2969,13 @@ function encodeGraph(g: GraphEnrichment): Map<string, unknown> {
   ]);
 }
 
-/** One recalled memory: text, the fused/rerank/similarity scores, provenance, edges, and the retrievers that surfaced it. */
+export interface MatchedStatement {
+  text: string;
+  subject: string;
+  eventAtUnixNanos: bigint | null;
+}
+
+/** One recalled memory: text, scores, provenance, edges, contributing retrievers, and matched statements. */
 export interface MemoryResult {
   memoryId: bigint;
   text: string;
@@ -2288,6 +2990,7 @@ export interface MemoryResult {
   lastAccessedAtUnixNanos: bigint;
   edges: EdgeView[] | null;
   contributingRetrievers: RetrieverNameWire[];
+  matchedStatements: MatchedStatement[];
   fusedScore: number;
   rerankScore: number | null;
   salienceInitial: number;
@@ -2315,6 +3018,17 @@ function encodeMemoryResult(r: MemoryResult): Map<string, unknown> {
     ["last_accessed_at_unix_nanos", r.lastAccessedAtUnixNanos],
     ["edges", r.edges === null ? null : r.edges.map(encodeEdgeView)],
     ["contributing_retrievers", r.contributingRetrievers.map((x) => x)],
+    [
+      "matched_statements",
+      r.matchedStatements.map(
+        (statement) =>
+          new Map<string, unknown>([
+            ["text", statement.text],
+            ["subject", statement.subject],
+            ["event_at_unix_nanos", statement.eventAtUnixNanos],
+          ]),
+      ),
+    ],
     ["fused_score", f32(r.fusedScore)],
     ["rerank_score", r.rerankScore === null ? null : f32(r.rerankScore)],
     ["salience_initial", f32(r.salienceInitial)],
@@ -2345,7 +3059,7 @@ function decodeGraph(value: unknown): GraphEnrichment {
       const e = asMap(v);
       return {
         id: asBytes(field(e, "id")),
-        name: asStr(field(e, "name")),
+        name: asOpt(field(e, "name"), asStr),
         typeQname: asStr(field(e, "type_qname")),
       };
     }),
@@ -2353,9 +3067,9 @@ function decodeGraph(value: unknown): GraphEnrichment {
       const s = asMap(v);
       return {
         id: asBytes(field(s, "id")),
-        subjectName: asStr(field(s, "subject_name")),
+        subjectName: asOpt(field(s, "subject_name"), asStr),
         predicate: asStr(field(s, "predicate")),
-        objectLabel: asStr(field(s, "object_label")),
+        objectLabel: asOpt(field(s, "object_label"), asStr),
         confidence: asNum(field(s, "confidence")),
         eventAtUnixNanos: s.has("event_at_unix_nanos")
           ? asBig(field(s, "event_at_unix_nanos"))
@@ -2368,9 +3082,9 @@ function decodeGraph(value: unknown): GraphEnrichment {
     relations: asArray(field(m, "relations")).map((v) => {
       const r = asMap(v);
       return {
-        fromName: asStr(field(r, "from_name")),
+        fromName: asOpt(field(r, "from_name"), asStr),
         predicate: asStr(field(r, "predicate")),
-        toName: asStr(field(r, "to_name")),
+        toName: asOpt(field(r, "to_name"), asStr),
       };
     }),
   };
@@ -2390,7 +3104,17 @@ function decodeMemoryResult(value: unknown): MemoryResult {
     createdAtUnixNanos: asBig(field(m, "created_at_unix_nanos")),
     lastAccessedAtUnixNanos: asBig(field(m, "last_accessed_at_unix_nanos")),
     edges: asOpt(field(m, "edges"), (v) => asArray(v).map(decodeEdgeView)),
-    contributingRetrievers: asArray(field(m, "contributing_retrievers")).map((x) => asNum(x)),
+    contributingRetrievers: asArray(field(m, "contributing_retrievers")).map(
+      (x) => asWireEnum(x, RetrieverNameWire) as RetrieverNameWire,
+    ),
+    matchedStatements: asArray(field(m, "matched_statements")).map((item) => {
+      const statement = asMap(item);
+      return {
+        text: asStr(field(statement, "text")),
+        subject: asStr(field(statement, "subject")),
+        eventAtUnixNanos: asOpt(field(statement, "event_at_unix_nanos"), asBig),
+      };
+    }),
     fusedScore: asNum(field(m, "fused_score")),
     rerankScore: asOpt(field(m, "rerank_score"), asNum),
     salienceInitial: asNum(field(m, "salience_initial")),
@@ -2406,18 +3130,94 @@ function decodeMemoryResult(value: unknown): MemoryResult {
 }
 
 /**
- * The drained result of a RECALL: the final frame's `answerKind` with every
- * frame's `memories` concatenated. `answerKind` says how to read them — `Single`
- * resolves to one memory, `Many` to several, `None` to a "don't know".
+ * The drained result of a RECALL. Brain recall is not always top-k: it answers
+ * "remember this" the way a real memory does.
+ *
+ * Two channels, and the difference between them is the answer model. `claims`
+ * is the **answer** — the value the cell index returned — and `memories` is the
+ * **evidence** for it. A `Passages` answer has no claim and its memories are
+ * the answer; a `Singular` answer is one claim plus however many memories
+ * evidence it.
  */
 export interface RecallAnswer {
-  answerKind: AnswerKind;
+  /** The shape the answer came back in. */
+  shape: AnswerShapeWire;
+  /** The claims the resolution returned: one for `Singular`, a page of the
+   * complete current set for `Set`, every contesting claim for `Contested`, and
+   * none for any other shape. */
+  claims: ClaimView[];
+  /** The recalled memories, in the order the server streamed them. */
   memories: MemoryResult[];
 }
 
-/** RECALL_RESP (`0x00A1`), one streamed frame: a batch of memory hits plus the running answer verdict and remaining-count estimate. */
+/**
+ * RECALL_RESP (`0x00A1`), one streamed frame.
+ *
+ * The frame carries two channels, and the difference between them is the whole
+ * of the answer model: {@link claims} is the **answer** — the value the cell
+ * index returned — and {@link memories} is the **evidence** for it. A
+ * `Passages` answer has no claim and the memories are the answer; a `Singular`
+ * answer is one claim plus the memories that evidence it, which may be several.
+ *
+ * `shape`, `shapeDisposition`, `emptyReason`, `emptiedByState` and `cell` are
+ * decided by a cell-index lookup before retrieval runs, so every frame of one
+ * RECALL carries them identically.
+ */
 export interface RecallResponseFrame {
-  answerKind: AnswerKind;
+  /** The shape of this answer. `Passages` when absent from the wire. */
+  shape: AnswerShapeWire;
+  /** Whether the shape was asked for, and whether the truth state displaced
+   * what was asked for. */
+  shapeDisposition: ShapeDispositionWire;
+  /** Which of `Empty`'s three reasons applies. Non-null iff `shape` is
+   * {@link AnswerShapeWire.Empty}. */
+  emptyReason: EmptyReasonWire | null;
+  /**
+   * The state that emptied the cell. Non-null iff `emptyReason` is
+   * {@link EmptyReasonWire.NoCurrentClaim}: the other two name no state,
+   * because no claim was ever there and because time eligibility is not a
+   * state.
+   *
+   * Never `Contested`. A contested cell presents to the cell index as exactly
+   * "the cell exists and nothing is current", which is `Empty`'s own condition;
+   * the contest index is what separates them, and when the two disagree the
+   * contest index wins — so a contested cell answers `Contested` and never
+   * `Empty`.
+   */
+  emptiedByState: ClaimStateWire | null;
+  /** The cell this answer was resolved over, echoed as the engine resolved it.
+   * `null` when the caller declared no cell, which is also the only case in
+   * which no claim shape was reachable. */
+  cell: ResolvedCell | null;
+  /**
+   * The claims the resolution returned: exactly one for `Singular`, one page of
+   * the complete current set for `Set`, every contesting claim for `Contested`,
+   * and empty for every other shape.
+   *
+   * Read from the cell index, so this list is **not** subject to the per-memory
+   * graph-enrichment caps and **not** filtered to current rows: a `Contested`
+   * cell has no current row and every claim in it must still be reported.
+   */
+  claims: ClaimView[];
+  /** Keyset cursor for the next page of a `Set`'s claims. Empty when this page
+   * is the last — and a `Set` is complete, so an empty cursor means the caller
+   * has the whole cell. */
+  claimsNextCursor: Uint8Array;
+  /**
+   * Whether every memory the answer's claims cite is present in
+   * {@link memories}.
+   *
+   * False when a filter, the token budget, the diversity penalty or a declining
+   * lane removed a row the cell cites — *"this is true and I could not show you
+   * why"*. The shape never moves because of it. For `Passages` the candidate
+   * set is itself the evidence, so any drop makes it false; for `Scalar` the
+   * count runs over the complete filter set, so it is true; for `Empty` there
+   * is no claim and so nothing that could be missing. A frame that does not
+   * carry it asserts nothing, which reads as false.
+   */
+  evidenceComplete: boolean;
+  /** The memories that evidence the answer. For `Passages` these are the
+   * answer; for every claim shape they are its provenance. */
   memories: MemoryResult[];
   isFinal: boolean;
   cumulativeCount: number;
@@ -2430,12 +3230,22 @@ export interface RecallResponseFrame {
 /** Encode one RECALL_RESP (`0x00A1`) streamed frame. */
 export function encodeRecallResponse(p: RecallResponseFrame): Uint8Array {
   const map = new Map<string, unknown>([
-    ["answer_kind", p.answerKind],
-    ["memories", p.memories.map(encodeMemoryResult)],
-    ["is_final", p.isFinal],
-    ["cumulative_count", p.cumulativeCount],
-    ["estimated_remaining", p.estimatedRemaining],
+    ["shape", p.shape],
+    ["shape_disposition", p.shapeDisposition],
   ]);
+  // Omitted rather than null when they say nothing: only an `Empty` answer
+  // names a reason, and only `NoCurrentClaim` names the state behind it.
+  if (p.emptyReason != null) map.set("empty_reason", p.emptyReason);
+  if (p.emptiedByState != null) map.set("emptied_by_state", p.emptiedByState);
+  if (p.cell != null) map.set("cell", encodeResolvedCell(p.cell));
+  map.set("claims", p.claims.map(encodeClaimView));
+  // `claims_next_cursor` is `Vec<u8>` without serde_bytes → CBOR array of ints.
+  map.set("claims_next_cursor", Array.from(p.claimsNextCursor));
+  map.set("evidence_complete", p.evidenceComplete);
+  map.set("memories", p.memories.map(encodeMemoryResult));
+  map.set("is_final", p.isFinal);
+  map.set("cumulative_count", p.cumulativeCount);
+  map.set("estimated_remaining", p.estimatedRemaining);
   if (p.trace != null) map.set("trace", encodeRecallTrace(p.trace));
   return toCbor(map);
 }
@@ -2444,7 +3254,33 @@ export function encodeRecallResponse(p: RecallResponseFrame): Uint8Array {
 export function decodeRecallResponse(bytes: Uint8Array): RecallResponseFrame {
   const m = asMap(fromCbor(bytes));
   const out: RecallResponseFrame = {
-    answerKind: asStr(field(m, "answer_kind")) as AnswerKind,
+    // A frame carrying no shape can only have been `Passages`, which is what an
+    // omitted `want` resolves to.
+    shape: m.has("shape")
+      ? (asWireEnum(field(m, "shape"), AnswerShapeWire) as AnswerShapeWire)
+      : AnswerShapeWire.Passages,
+    // A frame that says nothing about how its shape was reached declared
+    // nothing — the only reading that does not credit the engine with an
+    // inference it is forbidden to make.
+    shapeDisposition: m.has("shape_disposition")
+      ? (asWireEnum(field(m, "shape_disposition"), ShapeDispositionWire) as ShapeDispositionWire)
+      : ShapeDispositionWire.NotDeclared,
+    emptyReason: m.has("empty_reason")
+      ? (asOpt(field(m, "empty_reason"), (v) =>
+          asWireEnum(v, EmptyReasonWire),
+        ) as EmptyReasonWire | null)
+      : null,
+    emptiedByState: m.has("emptied_by_state")
+      ? (asOpt(field(m, "emptied_by_state"), (v) =>
+          asWireEnum(v, ClaimStateWire),
+        ) as ClaimStateWire | null)
+      : null,
+    cell: m.has("cell") ? asOpt(field(m, "cell"), decodeResolvedCell) : null,
+    claims: m.has("claims") ? asArray(field(m, "claims")).map(decodeClaimView) : [],
+    claimsNextCursor: m.has("claims_next_cursor")
+      ? Uint8Array.from(asArray(field(m, "claims_next_cursor")).map(asNum))
+      : new Uint8Array(),
+    evidenceComplete: m.has("evidence_complete") ? asBool(field(m, "evidence_complete")) : false,
     memories: asArray(field(m, "memories")).map(decodeMemoryResult),
     isFinal: asBool(field(m, "is_final")),
     cumulativeCount: asNum(field(m, "cumulative_count")),
@@ -2454,9 +3290,76 @@ export function decodeRecallResponse(bytes: Uint8Array): RecallResponseFrame {
   return out;
 }
 
+/**
+ * Whether this answer is the explicit "nothing" a cell-index read produces, as
+ * opposed to a `Passages` answer that happens to carry no memories. The two are
+ * different answers: only the first says the engine looked at a cell and found
+ * no current claim, a distinction a top-K response structurally cannot carry.
+ */
+export function isExplicitlyEmpty(answer: { shape: AnswerShapeWire }): boolean {
+  return answer.shape === AnswerShapeWire.Empty;
+}
+
+/**
+ * The claims disputing a contested cell, each addressable by
+ * `STATEMENT_RESOLVE_CONFLICT`. Empty for every other shape, including a `Set`
+ * that happens to carry several claims.
+ */
+export function contestingClaims(answer: {
+  shape: AnswerShapeWire;
+  claims: ClaimView[];
+}): ClaimView[] {
+  return answer.shape === AnswerShapeWire.Contested ? answer.claims : [];
+}
+
 // ---------------------------------------------------------------------------
 // RECALL trace.
 // ---------------------------------------------------------------------------
+
+/** Resident coverage proved for a space read. Integer discriminant. */
+export enum RecallTraceCoverage {
+  Empty = 0,
+  Covered = 1,
+  Behind = 2,
+  Diverged = 3,
+  /** No coverage proof was available, or the peer reports an unfamiliar value. */
+  Unknown = 255,
+}
+
+/** The search used to read a space. Integer discriminant. */
+export enum RecallTraceReadStrategy {
+  Rescore = 0,
+  CodesThenRescore = 1,
+  ResidentHnsw = 2,
+  SharedHnsw = 3,
+  /** Repeated reads of this space used different strategies. */
+  Mixed = 4,
+  Unknown = 255,
+}
+
+/** Published counts in the space's active vector segment. */
+export interface RecallTraceSpaceTip {
+  frames: bigint;
+  rows: bigint;
+}
+
+/** What one space's semantic read did during RECALL. */
+export interface RecallTraceSpaceRead {
+  /** Plain `[u8; 16]` on the engine: a CBOR array, not a byte string. */
+  space: Uint8Array;
+  /** Published counts when the space read began; null if unavailable. */
+  tip: RecallTraceSpaceTip | null;
+  coverage: RecallTraceCoverage;
+  strategy: RecallTraceReadStrategy;
+  /** Frame-scan counters are absent for graph walks without a scan report. */
+  framesOpened: bigint | null;
+  rowsScored: bigint | null;
+  rowsDroppedDead: bigint | null;
+  /** Hits across this space's reads, including repeated retrieval passes. */
+  hits: bigint;
+  /** Shared graph walks charge every participating space; do not sum them. */
+  latencyMicros: bigint;
+}
 
 /** Terminal status of a retriever lane in a RECALL trace. Integer discriminant. */
 export enum RecallTraceRetrieverStatus {
@@ -2556,15 +3459,26 @@ export interface RecallTraceFilterChain {
   droppedByLimit: RecallTraceDroppedId[];
 }
 
-/** Outcome of the cross-encoder rerank stage in a RECALL trace. */
+/** Reordering outcome for one RECALL trace, covering the whole post-fusion
+ * region: recency boost, then cross-encoder rerank, then diversity/MMR.
+ * Carried on every traced recall, so its presence is not evidence that the
+ * cross-encoder ran. `applied`, `candidates` and `latencyMs` describe the
+ * cross-encoder stage alone. */
 export interface RecallTraceRerank {
+  /** The cross-encoder's own verdict, and nothing wider. `false` does not
+   * distinguish a cross-encoder that is not loaded from one that scored the
+   * candidates and reordered nothing; `GET /v1/capabilities` reports
+   * `rerank: bool` for that. */
   applied: boolean;
   candidates: number;
   latencyMs: number;
-  /** Full-detail mode only: the fused (pre-rerank) order, so the client can
-   * show exactly what the cross-encoder moved. */
+  /** Full-detail mode only: the item order entering the post-fusion region.
+   * Empty unless the request asked for full trace detail. */
   beforeOrder: bigint[];
-  /** Full-detail mode only: the post-rerank order. */
+  /** Full-detail mode only: the item order leaving the post-fusion region.
+   * Its difference from `beforeOrder` is the combined effect of recency
+   * boost, cross-encoder rerank and diversity/MMR, not the cross-encoder's
+   * alone. Empty unless the request asked for full trace detail. */
   afterOrder: bigint[];
 }
 
@@ -2582,17 +3496,138 @@ export interface RecallTraceFusionItem {
   laneScores: [RetrieverNameWire, number][];
 }
 
+/** Query-embedding cost for one traced RECALL. Neither figure states whether
+ * the embedding was served from a cache. */
+export interface RecallTraceEmbed {
+  cueLatencyMs: number;
+  queryLatencyMs: number;
+  /** The query vector is the cue vector, so the query side embedded nothing
+   * and `queryLatencyMs` is `0.0`. */
+  queryReusedCue: boolean;
+  /** The query-side embed was still open at the deployment's hedge delay and
+   * sent its one duplicate request; `queryLatencyMs` covers both. Absent from
+   * the wire when false. */
+  queryHedgeFired: boolean;
+  /** The query vector came from the hedge rather than the first request.
+   * Never true unless `queryHedgeFired` is. Absent from the wire when false. */
+  queryHedgeWon: boolean;
+}
+
+/** What happened between the post-fusion order and the rows handed to
+ * resolution: the graph-only demotion, the statement projection, and the
+ * candidates the projector removed. */
+export interface RecallTraceAssembly {
+  /** Candidates the cue-relevance guard moved behind every surviving row. */
+  graphOnlyDemoted: bigint[];
+  /** Rows reached through a statement hit rather than a memory lane. The
+   * memory takes the statement's fused rank, so it can be returned ahead of
+   * memories the lanes ranked higher, or returned without appearing in
+   * `RecallTraceRerank.afterOrder` at all. */
+  statementSourced: RecallTraceStatementSource[];
+  /** Candidates the projector removed, and what removed each one. Removals
+   * the filter chain made are reported in `RecallTraceResolution.gaps`
+   * instead. */
+  projectorDropped: RecallTraceProjectorDrop[];
+  /** The order resolution received. */
+  orderIntoResolution: bigint[];
+}
+
+/** One row a statement hit surfaced, and the statement that surfaced it. */
+export interface RecallTraceStatementSource {
+  memoryId: bigint;
+  statementId: WireUuid;
+  /** Zero-based position in the fused order the projector walked. */
+  fusedRank: number;
+  fusedScore: number;
+}
+
+/** Why the projector removed a candidate. Integer discriminant on the wire. */
+export enum RecallTraceProjectorDropCause {
+  /** An entity or relation hit, which carries no memory to answer with. */
+  NotMemoryBacked = 0,
+  /** A statement hit whose evidence chain names no memory. */
+  StatementHasNoEvidenceMemory = 1,
+  /** The memory was already reached at a higher rank. */
+  DuplicateMemory = 2,
+  MemoryRowMissing = 3,
+  MemoryTombstoned = 4,
+  /** The row's owner scope is outside the caller's namespace or space. */
+  OutOfCallerScope = 5,
+  Unknown = 255,
+}
+
+/** One candidate the projector removed. */
+export interface RecallTraceProjectorDrop {
+  item: RecallTraceDroppedId;
+  cause: RecallTraceProjectorDropCause;
+}
+
+/** The shape the resolution delivered, and the truth state that displaced the
+ * requested one. Integer discriminant on the wire. */
+export enum RecallTraceResolutionOutcome {
+  /** No `want` was declared, which is not the same as nothing matching. */
+  NotDeclared = 0,
+  Honoured = 1,
+  DisplacedContested = 2,
+  DisplacedEmptyNoCell = 3,
+  DisplacedEmptyNoCurrentClaim = 4,
+  DisplacedEmptyNotInForce = 5,
+  DisplacedOneCurrentClaim = 6,
+  DisplacedMultiValued = 7,
+  Unknown = 255,
+}
+
+/** Which stage removed a row the answer cites. Integer discriminant on the
+ * wire. */
+export enum RecallTraceDropReason {
+  Filter = 0,
+  Exclude = 1,
+  Budget = 2,
+  Diversity = 3,
+  /** A lane declined, timed out or failed, so the row never entered the
+   * candidate set. */
+  LaneDeclined = 4,
+  Unknown = 255,
+}
+
+/** One row the answer cites that the caller did not receive. */
+export interface RecallTraceGap {
+  item: RecallTraceDroppedId;
+  /** `null` when no stage recorded the removal: the lanes never surfaced the
+   * row, which the per-stage counts say and the ledger cannot attribute. */
+  reason: RecallTraceDropReason | null;
+}
+
+/** Which stage removed each row the answer cites but the caller did not
+ * receive. */
+export interface RecallTraceResolution {
+  outcome: RecallTraceResolutionOutcome;
+  gaps: RecallTraceGap[];
+}
+
 /** Per-stage observability for one traced RECALL. */
 export interface RecallTrace {
   retrievers: RecallTraceRetriever[];
+  /** Semantic read work, one entry per space in first-read order. */
+  spaceReads: RecallTraceSpaceRead[];
   filterChain: RecallTraceFilterChain;
-  /** Rerank outcome, or `null` when the rerank stage did not run. */
+  /** Post-fusion reordering outcome, carried on every traced recall. A
+   * present block does not mean the cross-encoder ran; see
+   * `RecallTraceRerank.applied`. */
   rerank: RecallTraceRerank | null;
   totalLatencyMs: number;
   /** Full-detail mode only: per-fused-item score breakdown by contributing
    * lane. `null` when trace detail wasn't requested or fusion produced
    * nothing. */
   fusion: RecallTraceFusion | null;
+  /** What happened between the post-fusion order and the rows handed to
+   * resolution. Empty lists mean the stage moved and removed nothing. */
+  assembly: RecallTraceAssembly;
+  /** Which stage removed each row the answer cites but the caller did not
+   * receive. This is what accounts for `evidenceComplete = false`. */
+  resolution: RecallTraceResolution;
+  /** Query-embedding cost for this recall. */
+  embed: RecallTraceEmbed;
 }
 
 function encodeRecallTraceCandidate(c: RecallTraceCandidate): Map<string, unknown> {
@@ -2629,6 +3664,164 @@ function decodeRecallTraceDroppedId(value: unknown): RecallTraceDroppedId {
   };
 }
 
+function encodeRecallTraceStatementSource(s: RecallTraceStatementSource): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["memory_id", s.memoryId],
+    ["statement_id", s.statementId],
+    ["fused_rank", s.fusedRank],
+    ["fused_score", f32(s.fusedScore)],
+  ]);
+}
+
+function decodeRecallTraceStatementSource(value: unknown): RecallTraceStatementSource {
+  const s = asMap(value);
+  return {
+    memoryId: asBig(field(s, "memory_id")),
+    statementId: asBytes(field(s, "statement_id")),
+    fusedRank: asNum(field(s, "fused_rank")),
+    fusedScore: asNum(field(s, "fused_score")),
+  };
+}
+
+function encodeRecallTraceProjectorDrop(d: RecallTraceProjectorDrop): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["item", encodeRecallTraceDroppedId(d.item)],
+    ["cause", d.cause],
+  ]);
+}
+
+function decodeRecallTraceProjectorDrop(value: unknown): RecallTraceProjectorDrop {
+  const d = asMap(value);
+  return {
+    item: decodeRecallTraceDroppedId(field(d, "item")),
+    cause: asWireEnum(
+      field(d, "cause"),
+      RecallTraceProjectorDropCause,
+    ) as RecallTraceProjectorDropCause,
+  };
+}
+
+function encodeRecallTraceGap(g: RecallTraceGap): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["item", encodeRecallTraceDroppedId(g.item)],
+    // An explicit null, never omitted: "no stage recorded the removal" is an
+    // answer, not an absent field.
+    ["reason", g.reason],
+  ]);
+}
+
+function decodeRecallTraceGap(value: unknown): RecallTraceGap {
+  const g = asMap(value);
+  return {
+    item: decodeRecallTraceDroppedId(field(g, "item")),
+    reason: asOpt(
+      field(g, "reason"),
+      (v) => asWireEnum(v, RecallTraceDropReason) as RecallTraceDropReason,
+    ),
+  };
+}
+
+function encodeRecallTraceAssembly(a: RecallTraceAssembly): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["graph_only_demoted", a.graphOnlyDemoted],
+    ["statement_sourced", a.statementSourced.map(encodeRecallTraceStatementSource)],
+    ["projector_dropped", a.projectorDropped.map(encodeRecallTraceProjectorDrop)],
+    ["order_into_resolution", a.orderIntoResolution],
+  ]);
+}
+
+function decodeRecallTraceAssembly(value: unknown): RecallTraceAssembly {
+  const a = asMap(value);
+  return {
+    graphOnlyDemoted: asArray(field(a, "graph_only_demoted")).map(asBig),
+    statementSourced: asArray(field(a, "statement_sourced")).map(decodeRecallTraceStatementSource),
+    projectorDropped: asArray(field(a, "projector_dropped")).map(decodeRecallTraceProjectorDrop),
+    orderIntoResolution: asArray(field(a, "order_into_resolution")).map(asBig),
+  };
+}
+
+function encodeRecallTraceResolution(r: RecallTraceResolution): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["outcome", r.outcome],
+    ["gaps", r.gaps.map(encodeRecallTraceGap)],
+  ]);
+}
+
+function decodeRecallTraceResolution(value: unknown): RecallTraceResolution {
+  const r = asMap(value);
+  return {
+    outcome: asWireEnum(
+      field(r, "outcome"),
+      RecallTraceResolutionOutcome,
+    ) as RecallTraceResolutionOutcome,
+    gaps: asArray(field(r, "gaps")).map(decodeRecallTraceGap),
+  };
+}
+
+function encodeRecallTraceEmbed(e: RecallTraceEmbed): Map<string, unknown> {
+  const m = new Map<string, unknown>([
+    ["cue_latency_ms", f64(e.cueLatencyMs)],
+    ["query_latency_ms", f64(e.queryLatencyMs)],
+    ["query_reused_cue", e.queryReusedCue],
+  ]);
+  if (e.queryHedgeFired) m.set("query_hedge_fired", true);
+  if (e.queryHedgeWon) m.set("query_hedge_won", true);
+  return m;
+}
+
+function decodeRecallTraceEmbed(value: unknown): RecallTraceEmbed {
+  const e = asMap(value);
+  return {
+    cueLatencyMs: asNum(field(e, "cue_latency_ms")),
+    queryLatencyMs: asNum(field(e, "query_latency_ms")),
+    queryReusedCue: asBool(field(e, "query_reused_cue")),
+    queryHedgeFired: e.has("query_hedge_fired") ? asBool(e.get("query_hedge_fired")) : false,
+    queryHedgeWon: e.has("query_hedge_won") ? asBool(e.get("query_hedge_won")) : false,
+  };
+}
+
+function encodeRecallTraceSpaceTip(t: RecallTraceSpaceTip): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["frames", t.frames],
+    ["rows", t.rows],
+  ]);
+}
+
+function decodeRecallTraceSpaceTip(value: unknown): RecallTraceSpaceTip {
+  const t = asMap(value);
+  return { frames: asBig(field(t, "frames")), rows: asBig(field(t, "rows")) };
+}
+
+function encodeRecallTraceSpaceRead(r: RecallTraceSpaceRead): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["space", Array.from(r.space)],
+    ["tip", r.tip === null ? null : encodeRecallTraceSpaceTip(r.tip)],
+    ["coverage", r.coverage],
+    ["strategy", r.strategy],
+    ["frames_opened", r.framesOpened],
+    ["rows_scored", r.rowsScored],
+    ["rows_dropped_dead", r.rowsDroppedDead],
+    ["hits", r.hits],
+    ["latency_micros", r.latencyMicros],
+  ]);
+}
+
+function decodeRecallTraceSpaceRead(value: unknown): RecallTraceSpaceRead {
+  const r = asMap(value);
+  const tip = r.get("tip");
+  return {
+    space: Uint8Array.from(asArray(field(r, "space")).map(asNum)),
+    tip: tip == null ? null : decodeRecallTraceSpaceTip(tip),
+    coverage: asWireEnum(field(r, "coverage"), RecallTraceCoverage) as RecallTraceCoverage,
+    strategy: asWireEnum(field(r, "strategy"), RecallTraceReadStrategy) as RecallTraceReadStrategy,
+    framesOpened: asOptBig(r.get("frames_opened")),
+    rowsScored: asOptBig(r.get("rows_scored")),
+    rowsDroppedDead: asOptBig(r.get("rows_dropped_dead")),
+    hits: asBig(field(r, "hits")),
+    latencyMicros: asBig(field(r, "latency_micros")),
+  };
+}
+
 function encodeRecallTrace(t: RecallTrace): Map<string, unknown> {
   return new Map<string, unknown>([
     [
@@ -2645,6 +3838,7 @@ function encodeRecallTrace(t: RecallTrace): Map<string, unknown> {
           ]),
       ),
     ],
+    ["space_reads", t.spaceReads.map(encodeRecallTraceSpaceRead)],
     [
       "filter_chain",
       new Map<string, unknown>([
@@ -2699,6 +3893,9 @@ function encodeRecallTrace(t: RecallTrace): Map<string, unknown> {
             ],
           ]),
     ],
+    ["assembly", encodeRecallTraceAssembly(t.assembly)],
+    ["resolution", encodeRecallTraceResolution(t.resolution)],
+    ["embed", encodeRecallTraceEmbed(t.embed)],
   ]);
 }
 
@@ -2720,6 +3917,9 @@ function decodeRecallTrace(value: unknown): RecallTrace {
         candidates: asArray(field(r, "candidates")).map(decodeRecallTraceCandidate),
       };
     }),
+    spaceReads: m.has("space_reads")
+      ? asArray(field(m, "space_reads")).map(decodeRecallTraceSpaceRead)
+      : [],
     filterChain: {
       before: asNum(field(fc, "before")),
       afterType: asNum(field(fc, "after_type")),
@@ -2769,6 +3969,9 @@ function decodeRecallTrace(value: unknown): RecallTrace {
         }),
       };
     }),
+    assembly: decodeRecallTraceAssembly(field(m, "assembly")),
+    resolution: decodeRecallTraceResolution(field(m, "resolution")),
+    embed: decodeRecallTraceEmbed(field(m, "embed")),
   };
 }
 
@@ -2780,7 +3983,6 @@ function decodeRecallTrace(value: unknown): RecallTrace {
 export interface ForgetRequest {
   memoryId: bigint;
   mode: ForgetMode;
-  requestId: WireUuid;
   txnId: WireUuid | null;
   /** Effective identity this forget runs as. `null` (CBOR-omitted) runs as
    * the connection's own key-bound identity. */
@@ -2794,7 +3996,6 @@ export function encodeForget(p: ForgetRequest): Uint8Array {
       [
         ["memory_id", p.memoryId],
         ["mode", p.mode],
-        ["request_id", p.requestId],
         ["txn_id", p.txnId],
       ],
       p.actAs,
@@ -2808,7 +4009,6 @@ export function decodeForget(bytes: Uint8Array): ForgetRequest {
   return {
     memoryId: asBig(field(m, "memory_id")),
     mode: asNum(field(m, "mode")),
-    requestId: asBytes(field(m, "request_id")),
     txnId: asOptBytes(field(m, "txn_id")),
     actAs: decodeOptActAs(m),
   };
@@ -2846,7 +4046,9 @@ export function decodeForgetResponse(bytes: Uint8Array): ForgetResponse {
 // ERROR.
 // ---------------------------------------------------------------------------
 
-/** Structured detail sidecar on an ERROR frame (field-level cause, retry hint). */
+/** Structured detail sidecar on an ERROR frame: which input was rejected, and
+ * the expected and actual values when the refusal knows them. Every member is
+ * nullable; the retry hint is `retryAfterMs` on the frame itself. */
 export interface ErrorDetails {
   field: string | null;
   expected: string | null;
@@ -3043,7 +4245,6 @@ export interface EntityCreateRequest {
   aliases: string[];
   attributesBlob: Uint8Array;
   sessionId: bigint;
-  requestId: WireUuid;
   /** Effective identity this entity create runs as. `null` (CBOR-omitted)
    * runs as the connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -3059,7 +4260,6 @@ export function encodeEntityCreate(p: EntityCreateRequest): Uint8Array {
         ["aliases", p.aliases],
         ["attributes_blob", Array.from(p.attributesBlob)],
         ["session_id", p.sessionId],
-        ["request_id", p.requestId],
       ],
       p.actAs,
     ),
@@ -3075,12 +4275,12 @@ export function decodeEntityCreate(bytes: Uint8Array): EntityCreateRequest {
     aliases: asArray(field(m, "aliases")).map(asStr),
     attributesBlob: Uint8Array.from(asArray(field(m, "attributes_blob")).map(asNum)),
     sessionId: asBig(field(m, "session_id")),
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
 
-/** ENTITY_CREATE_RESP (`0x01B0`): the id minted for the new entity. */
+/** ENTITY_CREATE_RESP (`0x01B0`): the id of the entity — minted for a new
+ * name, or the existing id when the space already holds a same-name entity. */
 export interface EntityCreateResponse {
   entityId: WireUuid;
 }
@@ -3110,7 +4310,6 @@ export interface StatementCreateRequest {
   eventAtUnixNanos: bigint;
   schemaVersion: number;
   sessionId: bigint;
-  requestId: WireUuid;
   /** Effective identity this statement create runs as. `null` (CBOR-omitted)
    * runs as the connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -3134,7 +4333,6 @@ function statementCreateMap(p: StatementCreateRequest): Map<string, unknown> {
       ["event_at_unix_nanos", p.eventAtUnixNanos],
       ["schema_version", p.schemaVersion],
       ["session_id", p.sessionId],
-      ["request_id", p.requestId],
     ],
     p.actAs,
   );
@@ -3156,7 +4354,6 @@ function statementCreateFromMap(m: Map<string, unknown>): StatementCreateRequest
     eventAtUnixNanos: asBig(field(m, "event_at_unix_nanos")),
     schemaVersion: asNum(field(m, "schema_version")),
     sessionId: asBig(field(m, "session_id")),
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -3204,14 +4401,18 @@ export interface RelationCreateRequest {
   relationType: string;
   fromEntity: WireUuid;
   toEntity: WireUuid;
+  /** Must be empty on a space: a relation with properties is refused there
+   * as not supported on an exact space. */
   propertiesBlob: Uint8Array;
+  /** The memories that evidence the relation: 1 to 8 active memory ids in the
+   * caller's space, each the 16-byte big-endian form of an ENCODE `memoryId`
+   * (`memoryIdBytes` converts one). */
   evidence: EvidenceRefWire;
   extractorId: number;
   confidence: number;
   validFromUnixNanos: bigint;
   validToUnixNanos: bigint;
   sessionId: bigint;
-  requestId: WireUuid;
   /** Effective identity this relation create runs as. `null` (CBOR-omitted)
    * runs as the connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -3233,7 +4434,6 @@ function relationCreateMap(p: RelationCreateRequest): Map<string, unknown> {
       ["valid_from_unix_nanos", p.validFromUnixNanos],
       ["valid_to_unix_nanos", p.validToUnixNanos],
       ["session_id", p.sessionId],
-      ["request_id", p.requestId],
     ],
     p.actAs,
   );
@@ -3253,7 +4453,6 @@ function relationCreateFromMap(m: Map<string, unknown>): RelationCreateRequest {
     validFromUnixNanos: asBig(field(m, "valid_from_unix_nanos")),
     validToUnixNanos: asBig(field(m, "valid_to_unix_nanos")),
     sessionId: asBig(field(m, "session_id")),
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -3308,7 +4507,6 @@ export interface SchemaUploadRequest {
   schemaDocument: string;
   dryRun: boolean;
   allowBreaking: boolean;
-  requestId: WireUuid;
   /** Run as a tenant on a shared-pool connection (see {@link ActAs}).
    * Absent / `null` is CBOR-omitted. */
   actAs?: ActAs | null;
@@ -3327,7 +4525,6 @@ export function encodeSchemaUpload(p: SchemaUploadRequest): Uint8Array {
       ["schema_document", p.schemaDocument],
       ["dry_run", p.dryRun],
       ["allow_breaking", p.allowBreaking],
-      ["request_id", p.requestId],
     ],
     p.actAs ?? null,
   );
@@ -3343,7 +4540,6 @@ export function decodeSchemaUpload(bytes: Uint8Array): SchemaUploadRequest {
     schemaDocument: asStr(field(m, "schema_document")),
     dryRun: asBool(field(m, "dry_run")),
     allowBreaking: asBool(field(m, "allow_breaking")),
-    requestId: asBytes(field(m, "request_id")),
     ...spreadOptActAs(m),
     scope: asNum(field(m, "scope")),
   };
@@ -3373,7 +4569,6 @@ export interface SchemaDropRequest {
   targetKind: number;
   targetName: string;
   force: boolean;
-  requestId: Uint8Array;
   /** Run as a tenant on a shared-pool connection (see {@link ActAs}).
    * Absent / `null` is CBOR-omitted. */
   actAs?: ActAs | null;
@@ -3399,7 +4594,6 @@ export function encodeSchemaDrop(p: SchemaDropRequest): Uint8Array {
       ["target_kind", p.targetKind],
       ["target_name", p.targetName],
       ["force", p.force],
-      ["request_id", p.requestId],
     ],
     p.actAs ?? null,
   );
@@ -3416,7 +4610,6 @@ export function decodeSchemaDrop(bytes: Uint8Array): SchemaDropRequest {
     targetKind: asNum(field(m, "target_kind")),
     targetName: asStr(field(m, "target_name")),
     force: asBool(field(m, "force")),
-    requestId: asBytes(field(m, "request_id")),
     ...spreadOptActAs(m),
     scope: asNum(field(m, "scope")),
   };
@@ -3508,7 +4701,6 @@ export function decodeSchemaDropResponse(bytes: Uint8Array): SchemaDropResponse 
 export interface SchemaReplaceRequest {
   schemaDocument: string;
   forceDropExisting: boolean;
-  requestId: Uint8Array;
   /** Run as a tenant on a shared-pool connection (see {@link ActAs}).
    * Absent / `null` is CBOR-omitted. */
   actAs?: ActAs | null;
@@ -3532,7 +4724,6 @@ export function encodeSchemaReplace(p: SchemaReplaceRequest): Uint8Array {
     [
       ["schema_document", p.schemaDocument],
       ["force_drop_existing", p.forceDropExisting],
-      ["request_id", p.requestId],
     ],
     p.actAs ?? null,
   );
@@ -3547,7 +4738,6 @@ export function decodeSchemaReplace(bytes: Uint8Array): SchemaReplaceRequest {
   return {
     schemaDocument: asStr(field(m, "schema_document")),
     forceDropExisting: asBool(field(m, "force_drop_existing")),
-    requestId: asBytes(field(m, "request_id")),
     ...spreadOptActAs(m),
     scope: asNum(field(m, "scope")),
   };
@@ -3807,7 +4997,6 @@ export interface QueryRequest {
   limit: number;
   retrievers: RetrieverSelectionWire;
   fusionConfig: FusionConfigWire | null;
-  requestId: WireUuid;
 }
 
 /** The CBOR map for a QUERY payload — shared so QUERY_EXPLAIN / QUERY_TRACE can
@@ -3845,7 +5034,6 @@ function queryMap(p: QueryRequest): Map<string, unknown> {
             ["graph_weight", f32(p.fusionConfig.graphWeight)],
           ]),
     ],
-    ["request_id", p.requestId],
   ]);
 }
 
@@ -3880,7 +5068,6 @@ function queryFromMap(m: Map<string, unknown>): QueryRequest {
         graphWeight: asNum(field(fc, "graph_weight")),
       };
     }),
-    requestId: asBytes(field(m, "request_id")),
   };
 }
 
@@ -3892,7 +5079,6 @@ export interface MaterializeProceduralRequest {
   topK: number;
   minConfidence: number;
   categories: string[];
-  requestId: WireUuid;
   /** Effective identity this materialization runs as. `null` (CBOR-omitted)
    * runs as the connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -3908,7 +5094,6 @@ export function encodeMaterializeProcedural(p: MaterializeProceduralRequest): Ui
         ["top_k", p.topK],
         ["min_confidence", f32(p.minConfidence)],
         ["categories", p.categories],
-        ["request_id", p.requestId],
       ],
       p.actAs,
     ),
@@ -3924,7 +5109,6 @@ export function decodeMaterializeProcedural(bytes: Uint8Array): MaterializeProce
     topK: asNum(field(m, "top_k")),
     minConfidence: asNum(field(m, "min_confidence")),
     categories: asArray(field(m, "categories")).map(asStr),
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -3975,7 +5159,6 @@ export interface LinkRequest {
   kind: EdgeKindWire;
   /** `[0, 1]` for most kinds; `[-1, 1]` for Contradicts. */
   weight: number;
-  requestId: WireUuid;
   txnId: WireUuid | null;
   /** Effective identity this link runs as. `null` (CBOR-omitted) runs as the
    * connection's own key-bound identity. */
@@ -3991,7 +5174,6 @@ export function encodeLink(p: LinkRequest): Uint8Array {
         ["target", p.target],
         ["kind", p.kind],
         ["weight", f32(p.weight)],
-        ["request_id", p.requestId],
         ["txn_id", p.txnId],
       ],
       p.actAs,
@@ -4007,7 +5189,6 @@ export function decodeLink(bytes: Uint8Array): LinkRequest {
     target: asBig(field(m, "target")),
     kind: asNum(field(m, "kind")),
     weight: asNum(field(m, "weight")),
-    requestId: asBytes(field(m, "request_id")),
     txnId: asOptBytes(field(m, "txn_id")),
     actAs: decodeOptActAs(m),
   };
@@ -4056,7 +5237,6 @@ export interface UnlinkRequest {
   source: bigint;
   target: bigint;
   kind: EdgeKindWire;
-  requestId: WireUuid;
   txnId: WireUuid | null;
   /** Effective identity this unlink runs as. `null` (CBOR-omitted) runs as the
    * connection's own key-bound identity. */
@@ -4071,7 +5251,6 @@ export function encodeUnlink(p: UnlinkRequest): Uint8Array {
         ["source", p.source],
         ["target", p.target],
         ["kind", p.kind],
-        ["request_id", p.requestId],
         ["txn_id", p.txnId],
       ],
       p.actAs,
@@ -4086,7 +5265,6 @@ export function decodeUnlink(bytes: Uint8Array): UnlinkRequest {
     source: asBig(field(m, "source")),
     target: asBig(field(m, "target")),
     kind: asNum(field(m, "kind")),
-    requestId: asBytes(field(m, "request_id")),
     txnId: asOptBytes(field(m, "txn_id")),
     actAs: decodeOptActAs(m),
   };
@@ -4579,7 +5757,6 @@ export interface PlanRequest {
   budget: PlanBudget;
   strategyHint: PlanStrategy | null;
   sessionFilter: bigint[] | null;
-  requestId: WireUuid | null;
   txnId: WireUuid | null;
   /** Opt-in per-stage observability. When `true`, the final PLAN_RESP frame
    * carries a populated `trace: PlanTrace` describing every node the
@@ -4603,7 +5780,6 @@ export function encodePlan(p: PlanRequest): Uint8Array {
         ["budget", encodePlanBudget(p.budget)],
         ["strategy_hint", p.strategyHint === null ? null : p.strategyHint],
         ["session_filter", p.sessionFilter === null ? null : p.sessionFilter],
-        ["request_id", p.requestId],
         ["txn_id", p.txnId],
         ["trace", p.trace ?? false],
       ],
@@ -4621,7 +5797,6 @@ export function decodePlan(bytes: Uint8Array): PlanRequest {
     budget: decodePlanBudget(field(m, "budget")),
     strategyHint: asOpt(field(m, "strategy_hint"), (v) => asNum(v)),
     sessionFilter: asOpt(field(m, "session_filter"), (v) => asArray(v).map(asBig)),
-    requestId: asOptBytes(field(m, "request_id")),
     txnId: asOptBytes(field(m, "txn_id")),
     trace: m.has("trace") ? asBool(field(m, "trace")) : false,
     actAs: decodeOptActAs(m),
@@ -4859,7 +6034,6 @@ export interface ReasonRequest {
   sessionFilter: bigint[] | null;
   maxInferences: number;
   budgetWallTimeMs: number;
-  requestId: WireUuid | null;
   txnId: WireUuid | null;
   /** Opt-in per-stage observability. When `true`, the final REASON_RESP frame
    * carries a populated `trace: ReasonTrace` describing the full
@@ -4885,7 +6059,6 @@ export function encodeReason(p: ReasonRequest): Uint8Array {
         ["session_filter", p.sessionFilter === null ? null : p.sessionFilter],
         ["max_inferences", p.maxInferences],
         ["budget_wall_time_ms", p.budgetWallTimeMs],
-        ["request_id", p.requestId],
         ["txn_id", p.txnId],
         ["trace", p.trace ?? false],
       ],
@@ -4904,7 +6077,6 @@ export function decodeReason(bytes: Uint8Array): ReasonRequest {
     sessionFilter: asOpt(field(m, "session_filter"), (v) => asArray(v).map(asBig)),
     maxInferences: asNum(field(m, "max_inferences")),
     budgetWallTimeMs: asNum(field(m, "budget_wall_time_ms")),
-    requestId: asOptBytes(field(m, "request_id")),
     txnId: asOptBytes(field(m, "txn_id")),
     trace: m.has("trace") ? asBool(field(m, "trace")) : false,
     actAs: decodeOptActAs(m),
@@ -5022,9 +6194,32 @@ export interface ReasonTraceCandidate {
   score: number;
 }
 
-/** The base observation's resolved candidate set, before any evidence walk. */
+/** The base observation's resolved candidate set, before any evidence walk,
+ * together with the hits the stance pass found could not count towards either
+ * side of the aggregate.
+ *
+ * `undetermined` and `unrelated` are what distinguish the two ways a REASON
+ * reaches confidence `0.0` with no evidence listed: the topic is covered but
+ * no agreement could be read, or the space holds nothing on the topic at
+ * all. */
 export interface ReasonTraceBase {
   candidates: ReasonTraceCandidate[];
+  /** Base hits on the observation's topic whose agreement with it could not
+   * be established, because one of the two texts asserts no state the other
+   * can agree or disagree with. A caller may conclude that the topic is
+   * covered here and nothing more — never agreement, and never that the topic
+   * is unknown.
+   *
+   * Ids only: every one appears in `candidates`, which carries its text and
+   * score. Empty for a `ByMemoryId` observation, whose resolved seed IS the
+   * observation and so is never classified against it. */
+  undetermined: bigint[];
+  /** Base hits that are not about the observation's topic. They bear on
+   * nothing the observation claims, so a base set that is entirely unrelated
+   * means the space holds no evidence on the topic either way.
+   *
+   * Shares `undetermined`'s id and `ByMemoryId` rules. */
+  unrelated: bigint[];
 }
 
 /** One edge the outward walk visited, considered or dropped. */
@@ -5215,7 +6410,11 @@ function encodeReasonTrace(t: ReasonTrace): Map<string, unknown> {
   return new Map<string, unknown>([
     [
       "base",
-      new Map<string, unknown>([["candidates", t.base.candidates.map(encodeReasonTraceCandidate)]]),
+      new Map<string, unknown>([
+        ["candidates", t.base.candidates.map(encodeReasonTraceCandidate)],
+        ["undetermined", t.base.undetermined],
+        ["unrelated", t.base.unrelated],
+      ]),
     ],
     [
       "walk",
@@ -5254,6 +6453,8 @@ function decodeReasonTrace(value: unknown): ReasonTrace {
   return {
     base: {
       candidates: asArray(field(base, "candidates")).map(decodeReasonTraceCandidate),
+      undetermined: asArray(field(base, "undetermined")).map(asBig),
+      unrelated: asArray(field(base, "unrelated")).map(asBig),
     },
     walk: {
       considered: asArray(field(walk, "considered")).map(decodeReasonTraceEdgeCandidate),
@@ -5612,13 +6813,26 @@ export function decodeExtractorListResponse(bytes: Uint8Array): ExtractorListRes
 export interface EntityView {
   entityId: WireUuid;
   entityTypeId: number;
-  canonicalName: string;
-  normalizedName: string;
+  /** The entity's canonical name, or `null` when no readable spelling is left:
+   * the name lives on the mentions that supplied it, and every contributing
+   * subject has been erased. The row still exists, still has its type, its
+   * aliases and its edges; only the name is unrecoverable. Always present on
+   * the wire, as an explicit CBOR null. */
+  canonicalName: string | null;
+  /** The folded form of `canonicalName` used for name lookup. `null` for the
+   * same reason `canonicalName` is: there is no readable name to fold. */
+  normalizedName: string | null;
   aliases: string[];
   attributesBlob: Uint8Array;
   mentionCount: number;
-  createdAtUnixNanos: bigint;
-  updatedAtUnixNanos: bigint;
+  /** When the entity was first mentioned. An entity row carries no time of its
+   * own; this is read from a readable mention, so it is `null` for the same
+   * reason the name is — every contributing subject was erased. Never render
+   * `null` as the epoch: the entity was not created in 1970. */
+  createdAtUnixNanos: bigint | null;
+  /** When the entity was last mentioned, read from a readable mention and
+   * `null` when none is readable. */
+  updatedAtUnixNanos: bigint | null;
   /** All-zero (16 bytes) means "not merged". */
   mergedInto: WireUuid;
   embeddingVersion: number;
@@ -5647,13 +6861,13 @@ function decodeEntityView(value: unknown): EntityView {
   return {
     entityId: asBytes(field(m, "entity_id")),
     entityTypeId: asNum(field(m, "entity_type_id")),
-    canonicalName: asStr(field(m, "canonical_name")),
-    normalizedName: asStr(field(m, "normalized_name")),
+    canonicalName: asOpt(field(m, "canonical_name"), asStr),
+    normalizedName: asOpt(field(m, "normalized_name"), asStr),
     aliases: asArray(field(m, "aliases")).map(asStr),
     attributesBlob: Uint8Array.from(asArray(field(m, "attributes_blob")).map(asNum)),
     mentionCount: asNum(field(m, "mention_count")),
-    createdAtUnixNanos: asBig(field(m, "created_at_unix_nanos")),
-    updatedAtUnixNanos: asBig(field(m, "updated_at_unix_nanos")),
+    createdAtUnixNanos: asOptBig(field(m, "created_at_unix_nanos")),
+    updatedAtUnixNanos: asOptBig(field(m, "updated_at_unix_nanos")),
     mergedInto: asBytes(field(m, "merged_into")),
     embeddingVersion: asNum(field(m, "embedding_version")),
     flags: asNum(field(m, "flags")),
@@ -5692,6 +6906,12 @@ export interface EntityGetResponse {
    *  of 16 ints (major type 4), not a byte string — encoded here the same way
    *  as `attributesBlob`. */
   resolvedFrom: WireUuid[];
+  /** Live entities of the caller's `(namespace, space)` that a merge proposal
+   *  pairs with `entity`, on either side: at most 8, distinct, never `entity`
+   *  itself. A non-empty list invites `ENTITY_MERGE`; a merge or tombstone of
+   *  either side removes the pair. Empty when no proposal names the entity.
+   *  Each id encodes as a CBOR array of 16 ints, like `resolvedFrom`. */
+  duplicateCandidates: WireUuid[];
 }
 
 /** Encode an ENTITY_GET_RESP (`0x01B1`) payload. */
@@ -5700,6 +6920,7 @@ export function encodeEntityGetResponse(p: EntityGetResponse): Uint8Array {
     new Map<string, unknown>([
       ["entity", encodeEntityView(p.entity)],
       ["resolved_from", p.resolvedFrom.map((u) => Array.from(u))],
+      ["duplicate_candidates", p.duplicateCandidates.map((u) => Array.from(u))],
     ]),
   );
 }
@@ -5710,6 +6931,9 @@ export function decodeEntityGetResponse(bytes: Uint8Array): EntityGetResponse {
   return {
     entity: decodeEntityView(field(m, "entity")),
     resolvedFrom: asArray(field(m, "resolved_from")).map((u) =>
+      Uint8Array.from(asArray(u).map(asNum)),
+    ),
+    duplicateCandidates: asArray(field(m, "duplicate_candidates")).map((u) =>
       Uint8Array.from(asArray(u).map(asNum)),
     ),
   };
@@ -5827,7 +7051,6 @@ export interface EntityResolveRequest {
   /** `0` = no hint; otherwise an entity type id. */
   entityTypeHint: number;
   allowCreate: boolean;
-  requestId: WireUuid;
   /** Effective identity this resolve runs as, on behalf of the connection
    * principal. `null` (the common case, CBOR-omitted) runs as the
    * connection's own key-bound identity. Resolution is scoped to the
@@ -5844,7 +7067,6 @@ export function encodeEntityResolve(p: EntityResolveRequest): Uint8Array {
         ["resolution_context", p.resolutionContext],
         ["entity_type_hint", p.entityTypeHint],
         ["allow_create", p.allowCreate],
-        ["request_id", p.requestId],
       ],
       p.actAs,
     ),
@@ -5859,7 +7081,6 @@ export function decodeEntityResolve(bytes: Uint8Array): EntityResolveRequest {
     resolutionContext: asStr(field(m, "resolution_context")),
     entityTypeHint: asNum(field(m, "entity_type_hint")),
     allowCreate: asBool(field(m, "allow_create")),
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -5934,6 +7155,19 @@ export interface StatementView {
   tombstoneReason: number;
   flags: number;
   isStateful: boolean;
+  /**
+   * The claim's stored state.
+   *
+   * `Contested` is the marker that makes a disagreement addressable: no claim
+   * in the cell is current, every contesting claim carries it, and
+   * `STATEMENT_RESOLVE_CONFLICT` names the survivor by the `statementId` of one
+   * of them. A caller must not read `Unspecified` — what a peer that carries no
+   * state decodes to — as `Current`.
+   *
+   * Distinct from {@link flags}, which discriminates the subject's kind and
+   * carries no currency.
+   */
+  state: ClaimStateWire;
 }
 
 function encodeStatementView(s: StatementView): Map<string, unknown> {
@@ -5961,6 +7195,7 @@ function encodeStatementView(s: StatementView): Map<string, unknown> {
     ["tombstone_reason", s.tombstoneReason],
     ["flags", s.flags],
     ["is_stateful", s.isStateful],
+    ["state", s.state],
   ]);
 }
 
@@ -5990,6 +7225,9 @@ function decodeStatementView(value: unknown): StatementView {
     tombstoneReason: asNum(field(m, "tombstone_reason")),
     flags: asNum(field(m, "flags")),
     isStateful: asBool(field(m, "is_stateful")),
+    state: m.has("state")
+      ? (asWireEnum(field(m, "state"), ClaimStateWire) as ClaimStateWire)
+      : ClaimStateWire.Unspecified,
   };
 }
 
@@ -6451,7 +7689,6 @@ export function decodeRelationGetResponse(bytes: Uint8Array): RelationGetRespons
 export interface RelationSupersedeRequest {
   oldRelationId: WireUuid;
   newRelation: RelationCreateRequest;
-  requestId: WireUuid;
   /** Effective identity this relation supersede runs as. `null` (CBOR-omitted)
    * runs as the connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -6465,7 +7702,6 @@ export function encodeRelationSupersede(p: RelationSupersedeRequest): Uint8Array
         ["old_relation_id", p.oldRelationId],
         // Nest the relation map directly — no re-encode round-trip.
         ["new_relation", relationCreateMap(p.newRelation)],
-        ["request_id", p.requestId],
       ],
       p.actAs,
     ),
@@ -6478,7 +7714,6 @@ export function decodeRelationSupersede(bytes: Uint8Array): RelationSupersedeReq
   return {
     oldRelationId: asBytes(field(m, "old_relation_id")),
     newRelation: relationCreateFromMap(asMap(field(m, "new_relation"))),
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -6519,7 +7754,6 @@ export interface RelationTombstoneRequest {
   relationId: WireUuid;
   reason: number;
   reasonMessage: string;
-  requestId: WireUuid;
   /** Effective identity this relation tombstone runs as. `null` (CBOR-omitted)
    * runs as the connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -6533,7 +7767,6 @@ export function encodeRelationTombstone(p: RelationTombstoneRequest): Uint8Array
         ["relation_id", p.relationId],
         ["reason", p.reason],
         ["reason_message", p.reasonMessage],
-        ["request_id", p.requestId],
       ],
       p.actAs,
     ),
@@ -6547,7 +7780,6 @@ export function decodeRelationTombstone(bytes: Uint8Array): RelationTombstoneReq
     relationId: asBytes(field(m, "relation_id")),
     reason: asNum(field(m, "reason")),
     reasonMessage: asStr(field(m, "reason_message")),
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -6628,7 +7860,6 @@ export interface RelationTraverseRequest {
   maxNodes: number;
   timeAtUnixNanos: bigint;
   includeSuperseded: boolean;
-  requestId: WireUuid;
   /** Effective identity this traversal runs as, on behalf of the connection
    * principal. `null` (the common case, CBOR-omitted) runs as the connection's
    * own key-bound identity. The walk is scoped to the effective
@@ -6648,7 +7879,6 @@ export function encodeRelationTraverse(p: RelationTraverseRequest): Uint8Array {
         ["max_nodes", p.maxNodes],
         ["time_at_unix_nanos", p.timeAtUnixNanos],
         ["include_superseded", p.includeSuperseded],
-        ["request_id", p.requestId],
       ],
       p.actAs,
     ),
@@ -6666,7 +7896,6 @@ export function decodeRelationTraverse(bytes: Uint8Array): RelationTraverseReque
     maxNodes: asNum(field(m, "max_nodes")),
     timeAtUnixNanos: asBig(field(m, "time_at_unix_nanos")),
     includeSuperseded: asBool(field(m, "include_superseded")),
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -6839,11 +8068,9 @@ export function decodeSchemaGet(bytes: Uint8Array): SchemaGetRequest {
 /**
  * SCHEMA_GET_RESP (`0x01A1`): the schema document and its version metadata.
  *
- * `schemaDocument` is now the only carrier of the schema: the merged schema
+ * `schemaDocument` is the only carrier of the schema: the merged schema
  * rendered back to DSL from the stored AST so the output is re-uploadable,
- * falling back to the stored upload text when the AST cannot be rendered. A
- * `sourceBlob` field used to sit beside it holding the same parsed AST as
- * JSON — the same schema twice, in two formats. The server removed it.
+ * falling back to the stored upload text when the AST cannot be rendered.
  */
 export interface SchemaGetResponse {
   namespace: string;
@@ -6981,33 +8208,25 @@ export interface SchemaValidateRequest {
   /** Run as a tenant on a shared-pool connection (see {@link ActAs}).
    * Absent / `null` is CBOR-omitted. */
   actAs?: ActAs | null;
-  /** Which scope the document is validated against: the namespace base, or an
-   * overlay at the caller's effective space. See {@link SchemaScope}.
-   *
-   * VALIDATE predicts UPLOAD, so it takes the same selector — validating a
-   * space's document against the namespace base reports references to that
-   * space's own types as undeclared.
-   *
-   * ALWAYS ON THE WIRE — never skipped. The server declares it the same way,
-   * so a client that omits it sends a map the server cannot decode. */
-  scope: SchemaScope;
+  /** Explicit validation scope. Brain resolves omissions. */
+  scope?: SchemaScope;
 }
 
 /** Encode a SCHEMA_VALIDATE (`0x0123`) request. `scope` is last, after `act_as`. */
 export function encodeSchemaValidate(p: SchemaValidateRequest): Uint8Array {
   const map = requestMapWithActAs([["schema_document", p.schemaDocument]], p.actAs ?? null);
-  // `scope` follows `act_as`, always present (never skipped).
-  map.set("scope", p.scope ?? SchemaScope.Namespace);
+  if (p.scope !== undefined) map.set("scope", p.scope);
   return toCbor(map);
 }
 
 /** Decode a SCHEMA_VALIDATE (`0x0123`) request payload. */
 export function decodeSchemaValidate(bytes: Uint8Array): SchemaValidateRequest {
   const m = asMap(fromCbor(bytes));
+  const scope = m.get("scope");
   return {
     schemaDocument: asStr(field(m, "schema_document")),
     ...spreadOptActAs(m),
-    scope: asNum(field(m, "scope")),
+    ...(scope == null ? {} : { scope: asNum(scope) }),
   };
 }
 
@@ -7142,19 +8361,11 @@ export interface StageExtractorPayload {
   errorMessage: string;
 }
 
-/** StageCompleted detail for the HyPE stage: how many hypothetical questions were embedded/persisted/indexed, LLM spend (0 on a cache hit), and any error. */
-export interface StageHypePayload {
-  questionsWritten: number;
-  costMicroUsd: bigint;
-  errorMessage: string;
-}
-
 /** Per-stage detail sidecar on StageCompleted events. Externally tagged. */
 export type StagePayload =
   | { kind: "AutoEdge"; value: StageAutoEdgePayload }
   | { kind: "TemporalEdge"; value: StageTemporalEdgePayload }
-  | { kind: "Extractor"; value: StageExtractorPayload }
-  | { kind: "Hype"; value: StageHypePayload };
+  | { kind: "Extractor"; value: StageExtractorPayload };
 
 function encodeStagePayload(s: StagePayload): unknown {
   switch (s.kind) {
@@ -7179,17 +8390,6 @@ function encodeStagePayload(s: StagePayload): unknown {
             ["undeclared_entity_count", s.value.undeclaredEntityCount],
             ["has_active_schema", s.value.hasActiveSchema],
             ["audit_status", s.value.auditStatus],
-            ["error_message", s.value.errorMessage],
-          ]),
-        ],
-      ]);
-    case "Hype":
-      return new Map<string, unknown>([
-        [
-          "Hype",
-          new Map<string, unknown>([
-            ["questions_written", s.value.questionsWritten],
-            ["cost_micro_usd", s.value.costMicroUsd],
             ["error_message", s.value.errorMessage],
           ]),
         ],
@@ -7223,17 +8423,6 @@ function decodeStagePayload(value: unknown): StagePayload {
         undeclaredEntityCount: asNum(field(inner, "undeclared_entity_count")),
         hasActiveSchema: asBool(field(inner, "has_active_schema")),
         auditStatus: asNum(field(inner, "audit_status")),
-        errorMessage: asStr(field(inner, "error_message")),
-      },
-    };
-  }
-  if (m.has("Hype")) {
-    const inner = asMap(m.get("Hype"));
-    return {
-      kind: "Hype",
-      value: {
-        questionsWritten: asNum(field(inner, "questions_written")),
-        costMicroUsd: asBig(field(inner, "cost_micro_usd")),
         errorMessage: asStr(field(inner, "error_message")),
       },
     };
@@ -7395,15 +8584,25 @@ export interface EntityCreatedEvent {
 export interface EntityUpdatedEvent {
   entityId: WireUuid;
   entityTypeId: number;
-  canonicalName: string;
+  /** The entity's canonical name, or `null` when every subject who named it
+   * has been erased. A subscriber keying a display cache on this must key on
+   * `entityId` and treat `null` as "the name is gone", not as a rename to the
+   * empty string. Always present on the wire, as an explicit CBOR null. */
+  canonicalName: string | null;
   embeddingVersionChanged: boolean;
 }
 
 /** SUBSCRIBE_EVENT detail: an entity was renamed. */
 export interface EntityRenamedEvent {
   entityId: WireUuid;
-  oldCanonicalName: string;
-  newCanonicalName: string;
+  /** The name the entity carried before the rename, or `null` when that
+   * spelling is no longer readable because every subject who supplied it has
+   * been erased. */
+  oldCanonicalName: string | null;
+  /** The name the entity carries after the rename, or `null` when no readable
+   * spelling is left. A subscriber must not fall back to the old name on
+   * `null`: the entity is unnamed, not unchanged. */
+  newCanonicalName: string | null;
   oldMovedToAlias: boolean;
 }
 
@@ -7620,7 +8819,7 @@ function decodeGraphEventPayload(value: unknown): GraphEventPayload {
       value: {
         entityId: asBytes(field(e, "entity_id")),
         entityTypeId: asNum(field(e, "entity_type_id")),
-        canonicalName: asStr(field(e, "canonical_name")),
+        canonicalName: asOpt(field(e, "canonical_name"), asStr),
         embeddingVersionChanged: asBool(field(e, "embedding_version_changed")),
       },
     };
@@ -7631,8 +8830,8 @@ function decodeGraphEventPayload(value: unknown): GraphEventPayload {
       kind: "EntityRenamed",
       value: {
         entityId: asBytes(field(e, "entity_id")),
-        oldCanonicalName: asStr(field(e, "old_canonical_name")),
-        newCanonicalName: asStr(field(e, "new_canonical_name")),
+        oldCanonicalName: asOpt(field(e, "old_canonical_name"), asStr),
+        newCanonicalName: asOpt(field(e, "new_canonical_name"), asStr),
         oldMovedToAlias: asBool(field(e, "old_moved_to_alias")),
       },
     };
@@ -7857,7 +9056,6 @@ export interface EntityUpdateRequest {
   canonicalName: string;
   aliases: string[];
   attributesBlob: Uint8Array;
-  requestId: WireUuid;
   /** Effective identity this entity update runs as. `null` (CBOR-omitted)
    * runs as the connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -7872,7 +9070,6 @@ export function encodeEntityUpdate(p: EntityUpdateRequest): Uint8Array {
         ["canonical_name", p.canonicalName],
         ["aliases", p.aliases],
         ["attributes_blob", Array.from(p.attributesBlob)],
-        ["request_id", p.requestId],
       ],
       p.actAs,
     ),
@@ -7887,7 +9084,6 @@ export function decodeEntityUpdate(bytes: Uint8Array): EntityUpdateRequest {
     canonicalName: asStr(field(m, "canonical_name")),
     aliases: asArray(field(m, "aliases")).map(asStr),
     attributesBlob: Uint8Array.from(asArray(field(m, "attributes_blob")).map(asNum)),
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -7926,7 +9122,6 @@ export interface EntityRenameRequest {
   entityId: WireUuid;
   newCanonicalName: string;
   moveToAlias: boolean;
-  requestId: WireUuid;
   /** Effective identity this entity rename runs as. `null` (CBOR-omitted)
    * runs as the connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -7940,7 +9135,6 @@ export function encodeEntityRename(p: EntityRenameRequest): Uint8Array {
         ["entity_id", p.entityId],
         ["new_canonical_name", p.newCanonicalName],
         ["move_to_alias", p.moveToAlias],
-        ["request_id", p.requestId],
       ],
       p.actAs,
     ),
@@ -7954,7 +9148,6 @@ export function decodeEntityRename(bytes: Uint8Array): EntityRenameRequest {
     entityId: asBytes(field(m, "entity_id")),
     newCanonicalName: asStr(field(m, "new_canonical_name")),
     moveToAlias: asBool(field(m, "move_to_alias")),
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -7965,7 +9158,6 @@ export interface EntityMergeRequest {
   merged: WireUuid;
   confidence: number;
   reason: string;
-  requestId: WireUuid;
   /** Effective identity this entity merge runs as. `null` (CBOR-omitted)
    * runs as the connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -7980,7 +9172,6 @@ export function encodeEntityMerge(p: EntityMergeRequest): Uint8Array {
         ["merged", p.merged],
         ["confidence", f32(p.confidence)],
         ["reason", p.reason],
-        ["request_id", p.requestId],
       ],
       p.actAs,
     ),
@@ -7995,7 +9186,6 @@ export function decodeEntityMerge(bytes: Uint8Array): EntityMergeRequest {
     merged: asBytes(field(m, "merged")),
     confidence: asNum(field(m, "confidence")),
     reason: asStr(field(m, "reason")),
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -8028,7 +9218,6 @@ export function decodeEntityMergeResponse(bytes: Uint8Array): EntityMergeRespons
 /** ENTITY_UNMERGE (`0x0135`). Undo a merge within its grace window. */
 export interface EntityUnmergeRequest {
   mergedEntity: WireUuid;
-  requestId: WireUuid;
   /** Effective identity this entity unmerge runs as. `null` (CBOR-omitted)
    * runs as the connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -8036,15 +9225,7 @@ export interface EntityUnmergeRequest {
 
 /** Encode an ENTITY_UNMERGE (`0x0135`) request. */
 export function encodeEntityUnmerge(p: EntityUnmergeRequest): Uint8Array {
-  return toCbor(
-    requestMapWithActAs(
-      [
-        ["merged_entity", p.mergedEntity],
-        ["request_id", p.requestId],
-      ],
-      p.actAs,
-    ),
-  );
+  return toCbor(requestMapWithActAs([["merged_entity", p.mergedEntity]], p.actAs));
 }
 
 /** Decode an ENTITY_UNMERGE (`0x0135`) request payload. */
@@ -8052,7 +9233,6 @@ export function decodeEntityUnmerge(bytes: Uint8Array): EntityUnmergeRequest {
   const m = asMap(fromCbor(bytes));
   return {
     mergedEntity: asBytes(field(m, "merged_entity")),
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -8077,7 +9257,6 @@ export function decodeEntityUnmergeResponse(bytes: Uint8Array): EntityUnmergeRes
 export interface EntityTombstoneRequest {
   entityId: WireUuid;
   reason: string;
-  requestId: WireUuid;
   /** Effective identity this entity tombstone runs as. `null` (CBOR-omitted)
    * runs as the connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -8090,7 +9269,6 @@ export function encodeEntityTombstone(p: EntityTombstoneRequest): Uint8Array {
       [
         ["entity_id", p.entityId],
         ["reason", p.reason],
-        ["request_id", p.requestId],
       ],
       p.actAs,
     ),
@@ -8103,7 +9281,6 @@ export function decodeEntityTombstone(bytes: Uint8Array): EntityTombstoneRequest
   return {
     entityId: asBytes(field(m, "entity_id")),
     reason: asStr(field(m, "reason")),
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -8133,7 +9310,6 @@ export function decodeEntityTombstoneResponse(bytes: Uint8Array): EntityTombston
 export interface StatementSupersedeRequest {
   oldStatementId: WireUuid;
   newStatement: StatementCreateRequest;
-  requestId: WireUuid;
   /** Effective identity this statement supersede runs as. `null` (CBOR-omitted)
    * runs as the connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -8147,7 +9323,6 @@ export function encodeStatementSupersede(p: StatementSupersedeRequest): Uint8Arr
         ["old_statement_id", p.oldStatementId],
         // Nest the statement map directly — no re-encode round-trip.
         ["new_statement", statementCreateMap(p.newStatement)],
-        ["request_id", p.requestId],
       ],
       p.actAs,
     ),
@@ -8160,7 +9335,6 @@ export function decodeStatementSupersede(bytes: Uint8Array): StatementSupersedeR
   return {
     oldStatementId: asBytes(field(m, "old_statement_id")),
     newStatement: statementCreateFromMap(asMap(field(m, "new_statement"))),
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -8198,7 +9372,6 @@ export interface StatementReasonRequest {
   statementId: WireUuid;
   reason: number;
   reasonMessage: string;
-  requestId: WireUuid;
   /** Effective identity this tombstone/retraction runs as. `null`
    * (CBOR-omitted) runs as the connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -8212,7 +9385,6 @@ export function encodeStatementReason(p: StatementReasonRequest): Uint8Array {
         ["statement_id", p.statementId],
         ["reason", p.reason],
         ["reason_message", p.reasonMessage],
-        ["request_id", p.requestId],
       ],
       p.actAs,
     ),
@@ -8226,7 +9398,6 @@ export function decodeStatementReason(bytes: Uint8Array): StatementReasonRequest
     statementId: asBytes(field(m, "statement_id")),
     reason: asNum(field(m, "reason")),
     reasonMessage: asStr(field(m, "reason_message")),
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -8281,6 +9452,252 @@ export function decodeStatementRetractResponse(bytes: Uint8Array): StatementRetr
   return {
     retractedAtUnixNanos: asBig(field(m, "retracted_at_unix_nanos")),
     willZeroAtUnixNanos: asBig(field(m, "will_zero_at_unix_nanos")),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Moving a claim's currency — the three operations an ordinary write cannot
+// perform.
+//
+// Each needs the RESOLVE capability AND an acting trust tier at least the
+// highest tier present in the affected cell, so defeating a curated claim
+// takes a curated identity whichever side of the contest that claim sits on.
+// The cell is read from the named claim's own row, never from the request. A
+// claim outside the caller's effective `(namespace, space)` reads as absent,
+// so a caller never learns that another tenant holds the id.
+// ---------------------------------------------------------------------------
+
+/**
+ * STATEMENT_RESOLVE_CONFLICT (`0x0147`). Name the surviving claim in a
+ * contested cell.
+ *
+ * Every other contesting claim is superseded by the survivor, the survivor
+ * returns to current, and the conflict row records that it was closed and
+ * when. Leaving a contested cell is an operation and never an inference: the
+ * server will not pick a winner on its own.
+ *
+ * The survivor's id identifies the contest — the cell is that claim's own
+ * `(subject, predicate)` — so one cell cannot be closed by naming a claim from
+ * another. Refused when the named claim is not one of the contesting claims,
+ * when the caller lacks RESOLVE or ranks below the contest's highest tier, and
+ * when the id is unknown to the caller's scope.
+ */
+export interface StatementResolveConflictRequest {
+  survivorStatementId: WireUuid;
+  /** Audit note recorded with the resolution. At most 4 KiB. */
+  reasonMessage: string;
+  /** Effective identity this resolution runs as. `null` (CBOR-omitted) runs as
+   * the connection's own key-bound identity. */
+  actAs?: ActAs | null;
+}
+
+/** Encode a STATEMENT_RESOLVE_CONFLICT (`0x0147`) request. */
+export function encodeStatementResolveConflict(p: StatementResolveConflictRequest): Uint8Array {
+  return toCbor(
+    requestMapWithActAs(
+      [
+        ["survivor_statement_id", p.survivorStatementId],
+        ["reason_message", p.reasonMessage],
+      ],
+      p.actAs,
+    ),
+  );
+}
+
+/** Decode a STATEMENT_RESOLVE_CONFLICT (`0x0147`) request payload. */
+export function decodeStatementResolveConflict(bytes: Uint8Array): StatementResolveConflictRequest {
+  const m = asMap(fromCbor(bytes));
+  return {
+    survivorStatementId: asBytes(field(m, "survivor_statement_id")),
+    reasonMessage: asStr(field(m, "reason_message")),
+    actAs: decodeOptActAs(m),
+  };
+}
+
+/**
+ * STATEMENT_RESOLVE_CONFLICT_RESP (`0x01C7`). When the contest closed, and how
+ * many contesting claims the survivor displaced.
+ */
+export interface StatementResolveConflictResponse {
+  resolvedAtUnixNanos: bigint;
+  supersededCount: number;
+}
+
+/** Encode a STATEMENT_RESOLVE_CONFLICT_RESP (`0x01C7`) payload. */
+export function encodeStatementResolveConflictResponse(
+  p: StatementResolveConflictResponse,
+): Uint8Array {
+  return toCbor(
+    new Map<string, unknown>([
+      ["resolved_at_unix_nanos", p.resolvedAtUnixNanos],
+      ["superseded_count", p.supersededCount],
+    ]),
+  );
+}
+
+/** Decode a STATEMENT_RESOLVE_CONFLICT_RESP (`0x01C7`) payload. */
+export function decodeStatementResolveConflictResponse(
+  bytes: Uint8Array,
+): StatementResolveConflictResponse {
+  const m = asMap(fromCbor(bytes));
+  return {
+    resolvedAtUnixNanos: asBig(field(m, "resolved_at_unix_nanos")),
+    supersededCount: asNum(field(m, "superseded_count")),
+  };
+}
+
+/**
+ * STATEMENT_VOID (`0x0148`). Record that a claim's interval was never valid.
+ *
+ * "Was never true" is a different end from "stopped being true": the interval
+ * is excluded from world-time reads rather than superseded, and the row
+ * carries its own reason saying the interval was never valid.
+ *
+ * A void also gives back every `validTo` the voided claim caused. A winning
+ * claim ends the rows it beat at its own `validFrom`; without that revert
+ * those rows stay truncated by an interval that never existed, and both ends
+ * of the cell read as not current — which is why the claims the target
+ * displaced count towards the contest's highest tier.
+ *
+ * Refused when the claim is already voided — the reverts have run once and a
+ * second void is a conflict the caller must see, not a silent no-op — and when
+ * the id is unknown to the caller's scope.
+ */
+export interface StatementVoidRequest {
+  statementId: WireUuid;
+  /** Why the interval was never valid. Audit-only; at most 4 KiB. */
+  reasonMessage: string;
+  /** Effective identity this void runs as. `null` (CBOR-omitted) runs as the
+   * connection's own key-bound identity. */
+  actAs?: ActAs | null;
+}
+
+/** Encode a STATEMENT_VOID (`0x0148`) request. */
+export function encodeStatementVoid(p: StatementVoidRequest): Uint8Array {
+  return toCbor(
+    requestMapWithActAs(
+      [
+        ["statement_id", p.statementId],
+        ["reason_message", p.reasonMessage],
+      ],
+      p.actAs,
+    ),
+  );
+}
+
+/** Decode a STATEMENT_VOID (`0x0148`) request payload. */
+export function decodeStatementVoid(bytes: Uint8Array): StatementVoidRequest {
+  const m = asMap(fromCbor(bytes));
+  return {
+    statementId: asBytes(field(m, "statement_id")),
+    reasonMessage: asStr(field(m, "reason_message")),
+    actAs: decodeOptActAs(m),
+  };
+}
+
+/**
+ * STATEMENT_VOID_RESP (`0x01C8`). When the void landed, and how many rows got
+ * back a `validTo` the voided claim had set. Zero is the normal case for a
+ * claim that beat nobody.
+ */
+export interface StatementVoidResponse {
+  voidedAtUnixNanos: bigint;
+  revertedValidToCount: number;
+}
+
+/** Encode a STATEMENT_VOID_RESP (`0x01C8`) payload. */
+export function encodeStatementVoidResponse(p: StatementVoidResponse): Uint8Array {
+  return toCbor(
+    new Map<string, unknown>([
+      ["voided_at_unix_nanos", p.voidedAtUnixNanos],
+      ["reverted_valid_to_count", p.revertedValidToCount],
+    ]),
+  );
+}
+
+/** Decode a STATEMENT_VOID_RESP (`0x01C8`) payload. */
+export function decodeStatementVoidResponse(bytes: Uint8Array): StatementVoidResponse {
+  const m = asMap(fromCbor(bytes));
+  return {
+    voidedAtUnixNanos: asBig(field(m, "voided_at_unix_nanos")),
+    revertedValidToCount: asNum(field(m, "reverted_valid_to_count")),
+  };
+}
+
+/**
+ * STATEMENT_RETIER (`0x0149`). Change a claim's provenance tier.
+ *
+ * A tier is immutable once written, so moving one is an explicit audited
+ * operation rather than a later write — otherwise re-stating a claim becomes
+ * the upgrade path that the tier gate exists to close.
+ *
+ * Two bounds, not one. The caller passes the currency-moving gate, and the
+ * target tier may not exceed the acting identity's own: a writer may lower a
+ * tier and never raise one above its own ceiling. Refused when `newTier` names
+ * no tier, when the claim already carries that tier, and when the id is
+ * unknown to the caller's scope.
+ */
+export interface StatementRetierRequest {
+  statementId: WireUuid;
+  /** Target trust tier: `0` Reported, `1` Observed, `2` Asserted, `3` Curated. */
+  newTier: number;
+  /** Audit note recorded with the change. At most 4 KiB. */
+  reasonMessage: string;
+  /** Effective identity this re-tier runs as. `null` (CBOR-omitted) runs as the
+   * connection's own key-bound identity. */
+  actAs?: ActAs | null;
+}
+
+/** Encode a STATEMENT_RETIER (`0x0149`) request. */
+export function encodeStatementRetier(p: StatementRetierRequest): Uint8Array {
+  return toCbor(
+    requestMapWithActAs(
+      [
+        ["statement_id", p.statementId],
+        ["new_tier", p.newTier],
+        ["reason_message", p.reasonMessage],
+      ],
+      p.actAs,
+    ),
+  );
+}
+
+/** Decode a STATEMENT_RETIER (`0x0149`) request payload. */
+export function decodeStatementRetier(bytes: Uint8Array): StatementRetierRequest {
+  const m = asMap(fromCbor(bytes));
+  return {
+    statementId: asBytes(field(m, "statement_id")),
+    newTier: asNum(field(m, "new_tier")),
+    reasonMessage: asStr(field(m, "reason_message")),
+    actAs: decodeOptActAs(m),
+  };
+}
+
+/**
+ * STATEMENT_RETIER_RESP (`0x01C9`). When the change landed, and the tier the
+ * row carried before it, on the same `0..=3` scale as the request.
+ */
+export interface StatementRetierResponse {
+  retieredAtUnixNanos: bigint;
+  previousTier: number;
+}
+
+/** Encode a STATEMENT_RETIER_RESP (`0x01C9`) payload. */
+export function encodeStatementRetierResponse(p: StatementRetierResponse): Uint8Array {
+  return toCbor(
+    new Map<string, unknown>([
+      ["retiered_at_unix_nanos", p.retieredAtUnixNanos],
+      ["previous_tier", p.previousTier],
+    ]),
+  );
+}
+
+/** Decode a STATEMENT_RETIER_RESP (`0x01C9`) payload. */
+export function decodeStatementRetierResponse(bytes: Uint8Array): StatementRetierResponse {
+  const m = asMap(fromCbor(bytes));
+  return {
+    retieredAtUnixNanos: asBig(field(m, "retiered_at_unix_nanos")),
+    previousTier: asNum(field(m, "previous_tier")),
   };
 }
 
@@ -8405,7 +9822,12 @@ export type VerifyOutcome =
  * last four characters of the provider key, verbatim: it is a small amount of
  * key material and must be treated as sensitive, not as an opaque identifier. */
 export interface LlmCredentialView {
+  /** The wire dialect: `"openai"` or `"anthropic"`. */
+  kind: string;
+  /** The tenant's own label for this credential, shown back to them. */
   provider: string;
+  /** The endpoint requests are sent to. */
+  baseUrl: string;
   model: string;
   /** Last-four display suffix of the key (e.g. `…4f2a`); sensitive key material. */
   fingerprint: string;
@@ -8421,12 +9843,21 @@ export interface LlmCredentialView {
  * The server refuses it unless the connection is TLS, mTLS or loopback, seals
  * it on arrival bound to the namespace and provider, and never returns it. */
 export interface LlmCredentialPutRequest {
-  /** `"openai"` or `"anthropic"`. */
+  /** The wire dialect this endpoint speaks: `"openai"` or `"anthropic"`. It
+   * decides how the request is framed and how the key is presented, and
+   * nothing else. */
+  kind: string;
+  /** The tenant's own label for this credential, free text, shown back to
+   * them. */
   provider: string;
+  /** Everything a request path is appended to, e.g.
+   * `https://acme-eu.openai.azure.example/openai/v1`. Required: there is no
+   * default host, so a tenant names their own endpoint — their Azure
+   * deployment, a VPC proxy, or a public endpoint. */
+  baseUrl: string;
   model: string;
   /** The provider key. Sealed on arrival and never returned. */
   apiKey: string;
-  requestId: WireUuid;
   actAs?: ActAs | null;
 }
 
@@ -8434,10 +9865,11 @@ export interface LlmCredentialPutRequest {
 export function encodeLlmCredentialPut(p: LlmCredentialPutRequest): Uint8Array {
   const map = requestMapWithActAs(
     [
+      ["kind", p.kind],
       ["provider", p.provider],
+      ["base_url", p.baseUrl],
       ["model", p.model],
       ["api_key", p.apiKey],
-      ["request_id", p.requestId],
     ],
     p.actAs ?? null,
   );
@@ -8448,17 +9880,23 @@ export function encodeLlmCredentialPut(p: LlmCredentialPutRequest): Uint8Array {
 export function decodeLlmCredentialPut(bytes: Uint8Array): LlmCredentialPutRequest {
   const m = asMap(fromCbor(bytes));
   return {
+    kind: asStr(field(m, "kind")),
     provider: asStr(field(m, "provider")),
+    baseUrl: asStr(field(m, "base_url")),
     model: asStr(field(m, "model")),
     apiKey: asStr(field(m, "api_key")),
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
 
 /** LLM_CREDENTIAL_PUT_RESP (`0x00F6`). */
 export interface LlmCredentialPutResponse {
+  /** The wire dialect used by the credential. */
+  kind: string;
+  /** The tenant's own label for this credential. */
   provider: string;
+  /** The endpoint requests are sent to. */
+  baseUrl: string;
   model: string;
   /** Last-four display suffix of the key; sensitive key material, not an opaque identifier. */
   fingerprint: string;
@@ -8471,7 +9909,9 @@ export interface LlmCredentialPutResponse {
 /** Encode an LLM_CREDENTIAL_PUT_RESP (`0x00F6`) payload. */
 export function encodeLlmCredentialPutResponse(p: LlmCredentialPutResponse): Uint8Array {
   const map = new Map<string, unknown>();
+  map.set("kind", p.kind);
   map.set("provider", p.provider);
+  map.set("base_url", p.baseUrl);
   map.set("model", p.model);
   map.set("fingerprint", p.fingerprint);
   map.set("created_at_unix_nanos", p.createdAtUnixNanos);
@@ -8483,7 +9923,9 @@ export function encodeLlmCredentialPutResponse(p: LlmCredentialPutResponse): Uin
 export function decodeLlmCredentialPutResponse(bytes: Uint8Array): LlmCredentialPutResponse {
   const m = asMap(fromCbor(bytes));
   return {
+    kind: asStr(field(m, "kind")),
     provider: asStr(field(m, "provider")),
+    baseUrl: asStr(field(m, "base_url")),
     model: asStr(field(m, "model")),
     fingerprint: asStr(field(m, "fingerprint")),
     createdAtUnixNanos: asBig(field(m, "created_at_unix_nanos")),
@@ -8523,7 +9965,9 @@ export function encodeLlmCredentialGetResponse(p: LlmCredentialGetResponse): Uin
     map.set("credential", null);
   } else {
     const c = new Map<string, unknown>();
+    c.set("kind", p.credential.kind);
     c.set("provider", p.credential.provider);
+    c.set("base_url", p.credential.baseUrl);
     c.set("model", p.credential.model);
     c.set("fingerprint", p.credential.fingerprint);
     c.set("created_at_unix_nanos", p.credential.createdAtUnixNanos);
@@ -8543,7 +9987,9 @@ export function decodeLlmCredentialGetResponse(bytes: Uint8Array): LlmCredential
   const c = asMap(raw);
   return {
     credential: {
+      kind: asStr(field(c, "kind")),
       provider: asStr(field(c, "provider")),
+      baseUrl: asStr(field(c, "base_url")),
       model: asStr(field(c, "model")),
       fingerprint: asStr(field(c, "fingerprint")),
       createdAtUnixNanos: asBig(field(c, "created_at_unix_nanos")),
@@ -8554,21 +10000,18 @@ export function decodeLlmCredentialGetResponse(bytes: Uint8Array): LlmCredential
 
 /** LLM_CREDENTIAL_DELETE (`0x0078`): revoke the authenticated namespace's key. */
 export interface LlmCredentialDeleteRequest {
-  requestId: WireUuid;
   actAs?: ActAs | null;
 }
 
 /** Encode an LLM_CREDENTIAL_DELETE (`0x0078`) request. */
 export function encodeLlmCredentialDelete(p: LlmCredentialDeleteRequest): Uint8Array {
-  const map = requestMapWithActAs([["request_id", p.requestId]], p.actAs ?? null);
-  return toCbor(map);
+  return toCbor(requestMapWithActAs([], p.actAs));
 }
 
 /** Decode an LLM_CREDENTIAL_DELETE (`0x0078`) request payload. */
 export function decodeLlmCredentialDelete(bytes: Uint8Array): LlmCredentialDeleteRequest {
   const m = asMap(fromCbor(bytes));
   return {
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -8597,21 +10040,18 @@ export function decodeLlmCredentialDeleteResponse(bytes: Uint8Array): LlmCredent
 /** LLM_CREDENTIAL_VERIFY (`0x0079`): exercise the registered key against its
  * provider with the cheapest call that proves it works. */
 export interface LlmCredentialVerifyRequest {
-  requestId: WireUuid;
   actAs?: ActAs | null;
 }
 
 /** Encode an LLM_CREDENTIAL_VERIFY (`0x0079`) request. */
 export function encodeLlmCredentialVerify(p: LlmCredentialVerifyRequest): Uint8Array {
-  const map = requestMapWithActAs([["request_id", p.requestId]], p.actAs ?? null);
-  return toCbor(map);
+  return toCbor(requestMapWithActAs([], p.actAs));
 }
 
 /** Decode an LLM_CREDENTIAL_VERIFY (`0x0079`) request payload. */
 export function decodeLlmCredentialVerify(bytes: Uint8Array): LlmCredentialVerifyRequest {
   const m = asMap(fromCbor(bytes));
   return {
-    requestId: asBytes(field(m, "request_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -8647,6 +10087,259 @@ export function decodeLlmCredentialVerifyResponse(bytes: Uint8Array): LlmCredent
     model: m.has("model") ? asStr(field(m, "model")) : null,
     detail: m.has("detail") ? asStr(field(m, "detail")) : null,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Tenant embedding credentials (0x007A-0x007C)
+//
+// Every write Brain accepts and every semantic read it serves costs one
+// embedding call, and under bring-your-own-key that call bills to the key
+// registered here.
+//
+// A tenant brings a key, never a model. These shapes carry no model and no
+// dimension field: `provider` names an entry in the operator's embedding
+// registry, and the model, its width and its vector space come from that
+// entry. One shard's index holds every co-tenant's vectors, and vectors from
+// two models are not comparable, so registration is refused unless the named
+// provider measures into the vector space this shard is bound to — and
+// refused, rather than assumed, when that space could not be measured at all.
+//
+// The asymmetry is the contract: plaintext goes in exactly once, on the PUT.
+// Nothing that comes back out can reconstruct it — a read answers with the
+// provider, the model, the vector space and a display fingerprint.
+// ---------------------------------------------------------------------------
+
+/** What a read reports about an installed embedding credential. Carries no key
+ * material. */
+export interface EmbedCredentialView {
+  /** The embedding registry entry this key authenticates against. */
+  provider: string;
+  /** The model that entry fixes. Reported so a tenant can see what their key
+   * pays for; never chosen by the tenant. */
+  model: string;
+  /** The vector space the provider produces, which is the one this shard's
+   * index is bound to. Reported because it is the thing a tenant's key may not
+   * change. */
+  vectorSpace: string;
+  /** Display-safe tail of the key (e.g. `…4f2a`). */
+  fingerprint: string;
+  createdAtUnixNanos: bigint;
+  /** `true` when the answer came from the namespace base rather than the
+   * caller's own space, so a caller can tell an owned credential from an
+   * inherited one before deciding whether removing it affects other spaces. */
+  inherited: boolean;
+}
+
+function encodeEmbedCredentialView(v: EmbedCredentialView): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["provider", v.provider],
+    ["model", v.model],
+    ["vector_space", v.vectorSpace],
+    ["fingerprint", v.fingerprint],
+    ["created_at_unix_nanos", v.createdAtUnixNanos],
+    ["inherited", v.inherited],
+  ]);
+}
+
+function decodeEmbedCredentialView(value: unknown): EmbedCredentialView {
+  const c = asMap(value);
+  return {
+    provider: asStr(field(c, "provider")),
+    model: asStr(field(c, "model")),
+    vectorSpace: asStr(field(c, "vector_space")),
+    fingerprint: asStr(field(c, "fingerprint")),
+    createdAtUnixNanos: asBig(field(c, "created_at_unix_nanos")),
+    inherited: asBool(field(c, "inherited")),
+  };
+}
+
+/**
+ * EMBED_CREDENTIAL_PUT (`0x007A`): register or replace the namespace's
+ * embedding key. The key is sealed on arrival, bound to the namespace, the
+ * provider and the embedding purpose; the plaintext is not retained.
+ *
+ * Refused over a connection the server does not judge confidential — TLS,
+ * mTLS or a loopback peer — because the key would otherwise cross the network
+ * in cleartext. Also refused for a provider the deployment has not configured,
+ * a key under eight characters, a key carrying leading or trailing
+ * whitespace, a key the provider itself rejects, and a provider whose measured
+ * vector space is not this shard's.
+ */
+export interface EmbedCredentialPutRequest {
+  /** The name of an entry in the operator's embedding registry. That entry
+   * fixes the endpoint, the model, the width and the vector space; this
+   * request chooses none of them. */
+  provider: string;
+  /** The provider key. Sealed on arrival and never returned. */
+  apiKey: string;
+  /** Effective identity this registration runs as. `null` (CBOR-omitted) runs
+   * as the connection's own key-bound identity. */
+  actAs?: ActAs | null;
+}
+
+/** Encode an EMBED_CREDENTIAL_PUT (`0x007A`) request. */
+export function encodeEmbedCredentialPut(p: EmbedCredentialPutRequest): Uint8Array {
+  return toCbor(
+    requestMapWithActAs(
+      [
+        ["provider", p.provider],
+        ["api_key", p.apiKey],
+      ],
+      p.actAs,
+    ),
+  );
+}
+
+/** Decode an EMBED_CREDENTIAL_PUT (`0x007A`) request payload. */
+export function decodeEmbedCredentialPut(bytes: Uint8Array): EmbedCredentialPutRequest {
+  const m = asMap(fromCbor(bytes));
+  return {
+    provider: asStr(field(m, "provider")),
+    apiKey: asStr(field(m, "api_key")),
+    actAs: decodeOptActAs(m),
+  };
+}
+
+/** EMBED_CREDENTIAL_PUT_RESP (`0x00FA`). */
+export interface EmbedCredentialPutResponse {
+  provider: string;
+  /** The model the registry entry fixes, so a tenant sees what their key will
+   * be billed for. */
+  model: string;
+  /** The vector space the key was accepted against. */
+  vectorSpace: string;
+  fingerprint: string;
+  createdAtUnixNanos: bigint;
+  /** `true` when this displaced an embedding key already registered for this
+   * namespace, so a caller can tell a first registration from a rotation. */
+  replaced: boolean;
+  /** How the key fared against the provider at registration. Always `"ok"`:
+   * registration measures the provider's vector space with the key, and a
+   * provider that could not be reached measures nothing, so the request is
+   * refused before a response exists. A tenant holding this response holds a
+   * key the provider has proven. */
+  probe: VerifyOutcome;
+}
+
+/** Encode an EMBED_CREDENTIAL_PUT_RESP (`0x00FA`) payload. */
+export function encodeEmbedCredentialPutResponse(p: EmbedCredentialPutResponse): Uint8Array {
+  return toCbor(
+    new Map<string, unknown>([
+      ["provider", p.provider],
+      ["model", p.model],
+      ["vector_space", p.vectorSpace],
+      ["fingerprint", p.fingerprint],
+      ["created_at_unix_nanos", p.createdAtUnixNanos],
+      ["replaced", p.replaced],
+      ["probe", p.probe],
+    ]),
+  );
+}
+
+/** Decode an EMBED_CREDENTIAL_PUT_RESP (`0x00FA`) payload. */
+export function decodeEmbedCredentialPutResponse(bytes: Uint8Array): EmbedCredentialPutResponse {
+  const m = asMap(fromCbor(bytes));
+  return {
+    provider: asStr(field(m, "provider")),
+    model: asStr(field(m, "model")),
+    vectorSpace: asStr(field(m, "vector_space")),
+    fingerprint: asStr(field(m, "fingerprint")),
+    createdAtUnixNanos: asBig(field(m, "created_at_unix_nanos")),
+    replaced: asBool(field(m, "replaced")),
+    probe: asStr(field(m, "probe")) as VerifyOutcome,
+  };
+}
+
+/** EMBED_CREDENTIAL_GET (`0x007B`): the embedding credential this namespace
+ * resolves, own or inherited. */
+export interface EmbedCredentialGetRequest {
+  /** Effective identity this read runs as. `null` (CBOR-omitted) runs as the
+   * connection's own key-bound identity. */
+  actAs?: ActAs | null;
+}
+
+/** Encode an EMBED_CREDENTIAL_GET (`0x007B`) request. */
+export function encodeEmbedCredentialGet(p: EmbedCredentialGetRequest): Uint8Array {
+  return toCbor(requestMapWithActAs([], p.actAs));
+}
+
+/** Decode an EMBED_CREDENTIAL_GET (`0x007B`) request payload. */
+export function decodeEmbedCredentialGet(bytes: Uint8Array): EmbedCredentialGetRequest {
+  const m = asMap(fromCbor(bytes));
+  return { actAs: decodeOptActAs(m) };
+}
+
+/** EMBED_CREDENTIAL_GET_RESP (`0x00FB`). `credential` is `null` until the
+ * namespace registers one — the state every namespace starts in. Whether
+ * writes still land in that state is the operator's no-credential policy, not
+ * a property of this response. */
+export interface EmbedCredentialGetResponse {
+  credential: EmbedCredentialView | null;
+}
+
+/** Encode an EMBED_CREDENTIAL_GET_RESP (`0x00FB`) payload. */
+export function encodeEmbedCredentialGetResponse(p: EmbedCredentialGetResponse): Uint8Array {
+  const map = new Map<string, unknown>();
+  // The server's `Option` carries no `skip_serializing_if`, so the absent case
+  // is an explicit CBOR null and not a missing key.
+  map.set(
+    "credential",
+    p.credential === null || p.credential === undefined
+      ? null
+      : encodeEmbedCredentialView(p.credential),
+  );
+  return toCbor(map);
+}
+
+/** Decode an EMBED_CREDENTIAL_GET_RESP (`0x00FB`) payload. */
+export function decodeEmbedCredentialGetResponse(bytes: Uint8Array): EmbedCredentialGetResponse {
+  const m = asMap(fromCbor(bytes));
+  const raw = field(m, "credential");
+  if (raw === null || raw === undefined) return { credential: null };
+  return { credential: decodeEmbedCredentialView(raw) };
+}
+
+/** EMBED_CREDENTIAL_DELETE (`0x007C`): revoke the namespace's embedding key.
+ * The key is removed at the namespace base, so a space that was inheriting it
+ * loses it too. */
+export interface EmbedCredentialDeleteRequest {
+  /** Effective identity this revocation runs as. `null` (CBOR-omitted) runs as
+   * the connection's own key-bound identity. */
+  actAs?: ActAs | null;
+}
+
+/** Encode an EMBED_CREDENTIAL_DELETE (`0x007C`) request. */
+export function encodeEmbedCredentialDelete(p: EmbedCredentialDeleteRequest): Uint8Array {
+  return toCbor(requestMapWithActAs([], p.actAs));
+}
+
+/** Decode an EMBED_CREDENTIAL_DELETE (`0x007C`) request payload. */
+export function decodeEmbedCredentialDelete(bytes: Uint8Array): EmbedCredentialDeleteRequest {
+  const m = asMap(fromCbor(bytes));
+  return {
+    actAs: decodeOptActAs(m),
+  };
+}
+
+/** EMBED_CREDENTIAL_DELETE_RESP (`0x00FC`). */
+export interface EmbedCredentialDeleteResponse {
+  /** `false` when the namespace had no embedding key installed. Reported
+   * rather than always succeeding, because a caller revoking during an
+   * incident needs to tell "revoked" from "there was nothing there". */
+  existed: boolean;
+}
+
+/** Encode an EMBED_CREDENTIAL_DELETE_RESP (`0x00FC`) payload. */
+export function encodeEmbedCredentialDeleteResponse(p: EmbedCredentialDeleteResponse): Uint8Array {
+  return toCbor(new Map<string, unknown>([["existed", p.existed]]));
+}
+
+/** Decode an EMBED_CREDENTIAL_DELETE_RESP (`0x00FC`) payload. */
+export function decodeEmbedCredentialDeleteResponse(
+  bytes: Uint8Array,
+): EmbedCredentialDeleteResponse {
+  const m = asMap(fromCbor(bytes));
+  return { existed: asBool(field(m, "existed")) };
 }
 
 // ---------------------------------------------------------------------------
@@ -8726,5 +10419,228 @@ export function decodeEntityTypeListResponse(bytes: Uint8Array): EntityTypeListR
       };
     }),
     total: asNum(field(m, "total")),
+  };
+}
+
+// Operator review queues. All calls require `can_admin`.
+
+export interface AdminListMergeProposalsRequest {
+  limit: number;
+}
+
+export function encodeAdminListMergeProposals(p: AdminListMergeProposalsRequest): Uint8Array {
+  return toCbor(new Map<string, unknown>([["limit", p.limit]]));
+}
+
+export function decodeAdminListMergeProposals(bytes: Uint8Array): AdminListMergeProposalsRequest {
+  const m = asMap(fromCbor(bytes));
+  return {
+    limit: asNum(field(m, "limit")),
+  };
+}
+
+/** A pending candidate pair; source and candidate do not determine the merge survivor. */
+export interface MergeProposalView {
+  proposalId: WireUuid;
+  sourceEntity: WireUuid;
+  candidateEntity: WireUuid;
+  confidence: number;
+  tierThatProposed: number;
+  /** The proposal status byte; the listing returns Pending rows only. */
+  status: number;
+  proposedAtUnixNanos: bigint;
+  /** Zero with `lastRecheckUnixNanos` until the first resolver recheck. */
+  lastRecheckConfidence: number;
+  lastRecheckUnixNanos: bigint;
+  /** Zero while pending. */
+  resolvedAtUnixNanos: bigint;
+}
+function mergeProposalViewToMap(p: MergeProposalView): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["proposal_id", p.proposalId],
+    ["source_entity", p.sourceEntity],
+    ["candidate_entity", p.candidateEntity],
+    ["confidence", f32(p.confidence)],
+    ["tier_that_proposed", p.tierThatProposed],
+    ["status", p.status],
+    ["proposed_at_unix_nanos", p.proposedAtUnixNanos],
+    ["last_recheck_confidence", f32(p.lastRecheckConfidence)],
+    ["last_recheck_unix_nanos", p.lastRecheckUnixNanos],
+    ["resolved_at_unix_nanos", p.resolvedAtUnixNanos],
+  ]);
+}
+function mergeProposalViewFromValue(value: unknown): MergeProposalView {
+  const m = asMap(value);
+  return {
+    proposalId: asBytes(field(m, "proposal_id")),
+    sourceEntity: asBytes(field(m, "source_entity")),
+    candidateEntity: asBytes(field(m, "candidate_entity")),
+    confidence: asNum(field(m, "confidence")),
+    tierThatProposed: asNum(field(m, "tier_that_proposed")),
+    status: asNum(field(m, "status")),
+    proposedAtUnixNanos: asBig(field(m, "proposed_at_unix_nanos")),
+    lastRecheckConfidence: asNum(field(m, "last_recheck_confidence")),
+    lastRecheckUnixNanos: asBig(field(m, "last_recheck_unix_nanos")),
+    resolvedAtUnixNanos: asBig(field(m, "resolved_at_unix_nanos")),
+  };
+}
+
+export interface AdminListMergeProposalsResponse {
+  proposals: MergeProposalView[];
+}
+
+export function encodeAdminListMergeProposalsResponse(
+  p: AdminListMergeProposalsResponse,
+): Uint8Array {
+  return toCbor(new Map<string, unknown>([["proposals", p.proposals.map(mergeProposalViewToMap)]]));
+}
+
+export function decodeAdminListMergeProposalsResponse(
+  bytes: Uint8Array,
+): AdminListMergeProposalsResponse {
+  const m = asMap(fromCbor(bytes));
+  return {
+    proposals: asArray(field(m, "proposals")).map(mergeProposalViewFromValue),
+  };
+}
+
+export interface AdminApproveMergeRequest {
+  proposalId: WireUuid;
+}
+
+export function encodeAdminApproveMerge(p: AdminApproveMergeRequest): Uint8Array {
+  return toCbor(new Map<string, unknown>([["proposal_id", p.proposalId]]));
+}
+
+export function decodeAdminApproveMerge(bytes: Uint8Array): AdminApproveMergeRequest {
+  const m = asMap(fromCbor(bytes));
+  return {
+    proposalId: asBytes(field(m, "proposal_id")),
+  };
+}
+
+export interface AdminApproveMergeResponse {
+  proposalId: WireUuid;
+  auditId: WireUuid;
+}
+
+export function encodeAdminApproveMergeResponse(p: AdminApproveMergeResponse): Uint8Array {
+  return toCbor(
+    new Map<string, unknown>([
+      ["proposal_id", p.proposalId],
+      ["audit_id", p.auditId],
+    ]),
+  );
+}
+
+export function decodeAdminApproveMergeResponse(bytes: Uint8Array): AdminApproveMergeResponse {
+  const m = asMap(fromCbor(bytes));
+  return {
+    proposalId: asBytes(field(m, "proposal_id")),
+    auditId: asBytes(field(m, "audit_id")),
+  };
+}
+
+export interface AdminRejectMergeRequest {
+  proposalId: WireUuid;
+}
+
+export function encodeAdminRejectMerge(p: AdminRejectMergeRequest): Uint8Array {
+  return toCbor(new Map<string, unknown>([["proposal_id", p.proposalId]]));
+}
+
+export function decodeAdminRejectMerge(bytes: Uint8Array): AdminRejectMergeRequest {
+  const m = asMap(fromCbor(bytes));
+  return {
+    proposalId: asBytes(field(m, "proposal_id")),
+  };
+}
+
+export interface AdminRejectMergeResponse {
+  proposalId: WireUuid;
+}
+
+export function encodeAdminRejectMergeResponse(p: AdminRejectMergeResponse): Uint8Array {
+  return toCbor(new Map<string, unknown>([["proposal_id", p.proposalId]]));
+}
+
+export function decodeAdminRejectMergeResponse(bytes: Uint8Array): AdminRejectMergeResponse {
+  const m = asMap(fromCbor(bytes));
+  return {
+    proposalId: asBytes(field(m, "proposal_id")),
+  };
+}
+
+export interface AdminListPendingContradictionsRequest {
+  limit: number;
+}
+
+export function encodeAdminListPendingContradictions(
+  p: AdminListPendingContradictionsRequest,
+): Uint8Array {
+  return toCbor(new Map<string, unknown>([["limit", p.limit]]));
+}
+
+export function decodeAdminListPendingContradictions(
+  bytes: Uint8Array,
+): AdminListPendingContradictionsRequest {
+  const m = asMap(fromCbor(bytes));
+  return {
+    limit: asNum(field(m, "limit")),
+  };
+}
+
+/** Current Facts with distinct objects for one subject and predicate. */
+export interface ContradictionAuditView {
+  auditId: WireUuid;
+  subjectId: WireUuid;
+  predicateId: number;
+  contradictingStatementIds: WireUuid[];
+  detectedAtUnixNanos: bigint;
+  /** Zero means Pending; this listing returns only Pending rows. */
+  outcome: number;
+}
+function contradictionAuditViewToMap(p: ContradictionAuditView): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["audit_id", p.auditId],
+    ["subject_id", p.subjectId],
+    ["predicate_id", p.predicateId],
+    ["contradicting_statement_ids", p.contradictingStatementIds],
+    ["detected_at_unix_nanos", p.detectedAtUnixNanos],
+    ["outcome", p.outcome],
+  ]);
+}
+function contradictionAuditViewFromValue(value: unknown): ContradictionAuditView {
+  const m = asMap(value);
+  return {
+    auditId: asBytes(field(m, "audit_id")),
+    subjectId: asBytes(field(m, "subject_id")),
+    predicateId: asNum(field(m, "predicate_id")),
+    contradictingStatementIds: asArray(field(m, "contradicting_statement_ids")).map(asBytes),
+    detectedAtUnixNanos: asBig(field(m, "detected_at_unix_nanos")),
+    outcome: asNum(field(m, "outcome")),
+  };
+}
+
+export interface AdminListPendingContradictionsResponse {
+  contradictions: ContradictionAuditView[];
+}
+
+export function encodeAdminListPendingContradictionsResponse(
+  p: AdminListPendingContradictionsResponse,
+): Uint8Array {
+  return toCbor(
+    new Map<string, unknown>([
+      ["contradictions", p.contradictions.map(contradictionAuditViewToMap)],
+    ]),
+  );
+}
+
+export function decodeAdminListPendingContradictionsResponse(
+  bytes: Uint8Array,
+): AdminListPendingContradictionsResponse {
+  const m = asMap(fromCbor(bytes));
+  return {
+    contradictions: asArray(field(m, "contradictions")).map(contradictionAuditViewFromValue),
   };
 }

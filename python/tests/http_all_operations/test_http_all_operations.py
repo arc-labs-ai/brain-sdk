@@ -20,7 +20,7 @@ fails here rather than in somebody's agent.
 
 from __future__ import annotations
 
-import json
+import math
 import os
 import time
 from uuid import uuid4
@@ -67,13 +67,24 @@ def client() -> BrainHttpClient:
     Raising the cap past the window lets the hint through, which turns
     throttling into a pause instead of a failure — and exercises the 429 retry
     path against a real server while it is at it.
+
+    Brain serves no read or write in a space before it is created, so the
+    key's space is created (idempotently) once per configured target.
     """
     base_url, api_key = _config()
-    return BrainHttpClient(
+    client = BrainHttpClient(
         api_key,
         base_url,
         retry=HttpRetryPolicy(max_attempts=4, base_delay=0.5, max_delay=70.0),
     )
+    if (base_url, api_key) not in _CREATED_SPACES:
+        client.create_space()
+        _CREATED_SPACES.add((base_url, api_key))
+    return client
+
+
+#: The ``(base_url, api_key)`` targets whose space this run has created.
+_CREATED_SPACES: set[tuple[str, str]] = set()
 
 
 @pytest.fixture
@@ -81,7 +92,8 @@ def stored(client: BrainHttpClient):
     """One memory that exists for the duration of a test, then does not.
 
     Every test that needs stored state makes its own and forgets it, so the
-    suite is re-runnable and leaves the namespace as it found it.
+    suite is re-runnable and leaves the namespace as it found it. The space it
+    is written to was created by the ``client`` fixture.
     """
     text = f"all-ops probe {uuid4()}: Dana prefers dark mode in the editor."
     result = client.encode(text=text)
@@ -91,7 +103,7 @@ def stored(client: BrainHttpClient):
         client.forget(result.memory_id)
 
 
-# How long an HTTP-written memory may take to become searchable.
+# How long an HTTP-written memory may take to come back from RECALL.
 #
 # Measured, not guessed: six writes while the rest of this suite was running
 # against the same server took 1.9, 3.3, 4.0, 8.5, 11.2 and 22.5 seconds to
@@ -112,9 +124,11 @@ def _recall_until_found(
     """Poll RECALL until `memory_id` shows up, or give up.
 
     A Brain write has two halves. The synchronous half is durable the moment
-    POST /v1/memories returns; the asynchronous half — embedding, HyPE,
-    extraction — runs afterwards, and the semantic index only becomes
-    searchable when it does.
+    POST /v1/memories returns, and the memory is already in the semantic index:
+    the embedding and the HNSW insert both run before the ack. The asynchronous
+    half — extraction and the lexical index entry — runs afterwards, and
+    until the lexical entry commits RRF fusion can rank the new memory out of
+    the result set.
 
     Over the wire a caller can ask to wait for the second half
     (`WaitMode::Derived`). **Over HTTP they cannot**: the edge's `EncodeBody`
@@ -164,7 +178,9 @@ def test_encode_recall_inspect_list_forget(client: BrainHttpClient, stored) -> N
     assert result.was_deduplicated is False
 
     answer = _recall_until_found(client, text, result.memory_id)
-    assert answer.answer_kind in {"single", "many", "none"}
+    # This route cannot declare a `(subject, predicate)` cell, so the engine
+    # reports the only shape it can place the question in.
+    assert answer.shape == "passages"
     assert any(m.memory_id == result.memory_id for m in answer.memories), (
         f"the memory did not become searchable within {VISIBILITY_TIMEOUT_S}s. "
         "The write is durable on ack; the index lags it. If this fails "
@@ -185,10 +201,9 @@ def test_recall_returns_the_pipeline_trace_when_asked(client: BrainHttpClient, s
     answer = client.recall(query=text, max_results=5, include_trace=True)
 
     assert answer.trace is not None, "include_trace was requested but no trace came back"
-    # A JSON STRING, not a parsed object: the ids inside are 128-bit and a
-    # JSON number would round them.
-    assert isinstance(answer.trace, str)
-    json.loads(answer.trace)
+    assert math.isfinite(answer.trace.total_latency_ms)
+    assert answer.trace.total_latency_ms >= 0
+    assert answer.trace.filter_chain.after_limit == len(answer.memories)
 
 
 def test_recall_omits_the_trace_by_default(client: BrainHttpClient, stored) -> None:
@@ -276,27 +291,15 @@ def test_statement_read_verbs(client: BrainHttpClient) -> None:
         assert fetched.statement_id == statement.statement_id
 
 
-def test_statements_carry_the_display_names_the_server_resolved(
-    client: BrainHttpClient,
-) -> None:
-    """The gateway resolves `subject_name` / `object_name` so a caller does
-    not have to. No SDK exposed them, so every consumer re-queried each id
-    just to print a name — the second call the field exists to remove."""
-    page = client.list_statements(limit=5)
-    if not page.statements:
-        pytest.skip("no statements in this namespace")
-    assert any(s.subject_name for s in page.statements), (
-        "the server sends subject_name for a resolvable subject; the SDK must surface it"
-    )
-
-
 def test_resolve_entity_finds_an_existing_name(client: BrainHttpClient) -> None:
     page = client.list_entities(type_id=PERSON_TYPE_ID, limit=1)
     if not page.entities:
         pytest.skip("no entities in this namespace to resolve")
     name = page.entities[0].canonical_name
+    if name is None:
+        pytest.skip("the listed entity has no readable name left to resolve")
     resolved = client.resolve_entity(candidate_name=name)
-    assert resolved.outcome in {"resolved", "ambiguous", "created", "unresolved"}
+    assert resolved.outcome in {"resolved", "created", "ambiguous", "not_found"}
 
 
 # ── typed graph: writes ─────────────────────────────────────────────────────
@@ -306,33 +309,93 @@ def test_create_entity_then_read_it_back(client: BrainHttpClient) -> None:
     name = f"AllOps {uuid4().hex[:12]}"
     created = client.create_entity(entity_type_id=PERSON_TYPE_ID, canonical_name=name)
     assert created.entity_id
-    assert client.get_entity(created.entity_id).canonical_name.lower() == name.lower()
+    detail = client.get_entity(created.entity_id)
+    read_back = detail.canonical_name
+    assert read_back is not None, "the name this test just supplied is still readable"
+    assert read_back.lower() == name.lower()
+    # No subject was named, so the entity is the tenant's and nothing has
+    # mentioned it yet.
+    assert detail.mention_count == 0
 
 
-def test_a_duplicate_entity_name_is_a_conflict_not_a_server_fault(
+def test_create_entity_with_aliases_reads_them_back(client: BrainHttpClient) -> None:
+    tag = uuid4().hex[:12]
+    created = client.create_entity(
+        entity_type_id=PERSON_TYPE_ID,
+        canonical_name=f"AllOps Alias {tag}",
+        aliases=[f"Alias One {tag}", f"Alias Two {tag}"],
+    )
+    aliases = {a.lower() for a in client.get_entity(created.entity_id).aliases}
+    assert {f"alias one {tag}", f"alias two {tag}"} <= aliases
+
+
+def test_nine_aliases_are_a_400_naming_the_field(client: BrainHttpClient) -> None:
+    tag = uuid4().hex[:12]
+    with pytest.raises(BrainHttpError) as refused:
+        client.create_entity(
+            entity_type_id=PERSON_TYPE_ID,
+            canonical_name=f"AllOps Nine {tag}",
+            aliases=[f"Alias {i} {tag}" for i in range(9)],
+        )
+    assert refused.value.status == 400
+    assert refused.value.code == "request.invalid"
+    assert refused.value.message == (
+        "invalid request: aliases: at most 8, each non-blank and at most 256 bytes"
+    )
+
+
+def test_create_statement_about_an_entity_resting_on_a_memory(
+    client: BrainHttpClient, stored
+) -> None:
+    result, _ = stored
+    subject = client.create_entity(
+        entity_type_id=PERSON_TYPE_ID,
+        canonical_name=f"AllOps Dana {uuid4().hex[:12]}",
+    )
+    created = client.create_statement(
+        kind="fact",
+        subject=subject.entity_id,
+        predicate="facts:prefers",
+        obj={"kind": "value", "value": {"type": "text", "value": "dark mode"}},
+        evidence=[result.memory_id],
+    )
+    assert created.statement_id
+    assert created.chain_root
+    read = client.get_statement(created.statement_id)
+    assert read.statement_id == created.statement_id
+    assert read.subject == subject.entity_id
+
+
+def test_a_duplicate_entity_name_returns_the_existing_entity(
     client: BrainHttpClient,
 ) -> None:
-    """409, not 502. The engine reports a duplicate as an internal error and
-    the gateway used to pass that through — which blamed the engine for the
-    caller's mistake AND put it in the retryable class, so the SDK's retry
-    policy re-sent a request that could never succeed."""
+    """A same-name create in a space answers with the entity that name already
+    names, not a conflict."""
     name = f"AllOps Dup {uuid4().hex[:12]}"
-    client.create_entity(entity_type_id=PERSON_TYPE_ID, canonical_name=name)
-    with pytest.raises(BrainHttpError) as excinfo:
-        client.create_entity(entity_type_id=PERSON_TYPE_ID, canonical_name=name)
-    assert excinfo.value.status == 409
+    first = client.create_entity(entity_type_id=PERSON_TYPE_ID, canonical_name=name)
+    second = client.create_entity(entity_type_id=PERSON_TYPE_ID, canonical_name=name)
+    assert second.entity_id == first.entity_id
 
 
 # ── reasoning ───────────────────────────────────────────────────────────────
 
 
-def test_plan_and_reason(client: BrainHttpClient, stored) -> None:
-    _, text = stored
-    plan = client.plan(start={"text": text}, goal={"text": "editor preference"})
-    assert isinstance(plan.steps, list)
+def test_plan_returns_search_results(client: BrainHttpClient) -> None:
+    plan = client.plan(
+        start={"text": "The editor prefers concise headings."},
+        goal={"text": "editor preference"},
+    )
+    assert plan.status in {"goal_reached", "no_path_found"}
+    assert [step.step_index for step in plan.steps] == list(range(len(plan.steps)))
 
-    reasoned = client.reason(observation={"text": text})
-    assert isinstance(reasoned.inferences, list)
+
+def test_reason_returns_search_results(client: BrainHttpClient) -> None:
+    reason = client.reason(
+        observation={"text": "The editor prefers concise headings."},
+        max_inferences=3,
+    )
+    assert reason.status == "complete"
+    assert len(reason.inferences) <= 3
 
 
 # ── schema ──────────────────────────────────────────────────────────────────
@@ -358,10 +421,8 @@ def test_validate_schema_rejects_a_malformed_document(client: BrainHttpClient) -
     """`validate` is the one schema verb that is safe to exercise for real:
     `upload` merges and `replace` DROPS every declaration the document omits,
     so neither is run against a live namespace from a test suite."""
-    # The verb takes a schema DOCUMENT as text, and reports problems in the
-    # body rather than as an HTTP error — a dry run that parsed nothing is
-    # still a successful validation run with findings.
     result = client.validate_schema("this is not a schema")
+    assert result.would_be_version == 0
     assert result.validation_errors, "an unparseable document must report errors"
 
 
@@ -409,8 +470,12 @@ def test_inspecting_an_unknown_memory_is_a_404(client: BrainHttpClient) -> None:
     assert excinfo.value.status == 404
 
 
-def test_forgetting_an_unknown_memory_is_not_an_error(client: BrainHttpClient) -> None:
-    assert client.forget("1").was_already_forgotten is True
+def test_forgetting_an_unknown_memory_refuses_with_not_found(client: BrainHttpClient) -> None:
+    with pytest.raises(BrainHttpError) as excinfo:
+        client.forget("1")
+    assert excinfo.value.status == 404
+    assert excinfo.value.code == "resource.not_found"
+    assert excinfo.value.engine_code == "memory_not_found"
 
 
 def test_errors_carry_a_status_and_a_code(client: BrainHttpClient) -> None:

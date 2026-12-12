@@ -7,9 +7,11 @@
  * client-bound responses. The full set covers connection management and
  * keepalive, the v1 cognitive verbs (encode / recall / plan / reason / forget /
  * link / unlink, plus direct-vector encode), subscriptions, capability
- * introspection, transactions, the error frame, and every typed-graph op the
- * client speaks: schema, entity, statement, and relation lifecycle; the query
- * explain / trace debug surface; and procedural materialization.
+ * introspection, transactions, tenant LLM and embedding provider credentials,
+ * the error frame, and every typed-graph op the
+ * client speaks: schema, entity, statement, and relation lifecycle; the
+ * currency-moving statement ops (resolve-conflict / void / re-tier); the
+ * query explain / trace debug surface; and procedural materialization.
  */
 
 export const Opcode = {
@@ -58,6 +60,10 @@ export const Opcode = {
   SpaceCreateResp: 0x00f0,
   SpaceListReq: 0x0071,
   SpaceListResp: 0x00f1,
+  SpaceStateReq: 0x007d,
+  SpaceStateResp: 0x00fd,
+  ReceiptLookupReq: 0x007e,
+  ReceiptLookupResp: 0x00fe,
   SpaceDeleteReq: 0x0072,
   SpaceDeleteResp: 0x00f2,
   SessionCreateReq: 0x0073,
@@ -78,6 +84,17 @@ export const Opcode = {
   LlmCredentialDeleteResp: 0x00f8,
   LlmCredentialVerifyReq: 0x0079,
   LlmCredentialVerifyResp: 0x00f9,
+
+  // Tenant embedding provider credentials. A separate family from the LLM
+  // ones above: a tenant's embedding key pays for every write and every
+  // semantic read, and it is registered against a provider the operator has
+  // already bound to this shard's vector space.
+  EmbedCredentialPutReq: 0x007a,
+  EmbedCredentialPutResp: 0x00fa,
+  EmbedCredentialGetReq: 0x007b,
+  EmbedCredentialGetResp: 0x00fb,
+  EmbedCredentialDeleteReq: 0x007c,
+  EmbedCredentialDeleteResp: 0x00fc,
 
   // Subscriptions (server push).
   SubscribeReq: 0x0030,
@@ -156,6 +173,14 @@ export const Opcode = {
   StatementGetResp: 0x01c1,
   StatementListReq: 0x0146,
   StatementListResp: 0x01c6,
+  // Currency-moving statement ops. Each closes or rewrites a cell an ordinary
+  // write cannot touch, and each is gated on RESOLVE rather than ENCODE.
+  StatementResolveConflictReq: 0x0147,
+  StatementResolveConflictResp: 0x01c7,
+  StatementVoidReq: 0x0148,
+  StatementVoidResp: 0x01c8,
+  StatementRetierReq: 0x0149,
+  StatementRetierResp: 0x01c9,
   RelationCreateReq: 0x0150,
   RelationCreateResp: 0x01d0,
   RelationGetReq: 0x0151,
@@ -178,6 +203,16 @@ export const Opcode = {
   GraphFetchResp: 0x01e3,
   MaterializeProceduralReq: 0x0164,
   MaterializeProceduralResp: 0x01e4,
+
+  // Operator review queues. Requires `can_admin`.
+  AdminListMergeProposalsReq: 0x0170,
+  AdminListMergeProposalsResp: 0x01f0,
+  AdminApproveMergeReq: 0x0171,
+  AdminApproveMergeResp: 0x01f1,
+  AdminRejectMergeReq: 0x0172,
+  AdminRejectMergeResp: 0x01f2,
+  AdminListPendingContradictionsReq: 0x0178,
+  AdminListPendingContradictionsResp: 0x01f8,
 } as const;
 
 export type Opcode = (typeof Opcode)[keyof typeof Opcode];

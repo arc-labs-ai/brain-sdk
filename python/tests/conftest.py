@@ -11,6 +11,10 @@ Auth is mandatory and the credential is the whole identity: every test mints a
 fresh ``brain_`` token bound to ``(namespace, space_id)`` via the admin plane
 (``POST /v1/api-keys``) and connects with it, so isolation is real — two tests
 never share an agent unless they mint the same id on purpose.
+
+Brain serves no read or write in a space before SPACE_CREATE, so connecting
+creates the space unless the caller passes ``create=False`` to test the space
+lifecycle or the never-created refusal itself.
 """
 
 from __future__ import annotations
@@ -20,18 +24,20 @@ import http.client
 import json
 import os
 import time
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Optional
 
 import pytest
 
-from brain_db_sdk import Auth, BrainClient, RecallAnswer, new_id
+from brain_db_sdk import Auth, BrainClient, RecallAnswer
 from brain_db_sdk.aio import AsyncBrainClient
-from brain_db_sdk.wire.types import RecallRequest
+from brain_db_sdk.wire.types import RecallRequest, SpaceCreateRequest
 
-# How long ``recall_until`` polls before giving up. ENCODE is durable on ack,
-# but the semantic index becomes searchable a beat later.
+# How long ``recall_until`` polls before giving up. ENCODE is durable on ack
+# and already in the semantic index, but the lexical entry commits later and
+# until it does RRF fusion can rank the new memory out of the result set.
 VISIBILITY_TIMEOUT_S = 5.0
 
 
@@ -64,8 +70,14 @@ class It:
             namespace=os.environ.get("BRAIN_SDK_IT_NAMESPACE", "sdk-it"),
         )
 
-    def mint(self, space_id: bytes, namespace: Optional[str] = None) -> str:
-        """Mint a FULL data-plane token bound to ``(namespace, space_id)`` and
+    def mint(
+        self,
+        space_id: bytes,
+        namespace: Optional[str] = None,
+        *,
+        permissions: tuple[str, ...] = ("FULL",),
+    ) -> str:
+        """Mint a data-plane token bound to ``(namespace, space_id)`` and
         return its secret string.
 
         ``namespace`` is optional so existing integration tests keep using the
@@ -76,7 +88,7 @@ class It:
             {
                 "space_id_hex": space_id.hex(),
                 "namespace": self.namespace if namespace is None else namespace,
-                "permissions": ["FULL"],
+                "permissions": permissions,
             }
         )
         conn = http.client.HTTPConnection(self.admin_host, self.admin_port, timeout=10)
@@ -99,17 +111,34 @@ class It:
         finally:
             conn.close()
 
-    def connect_as(self, space_id: bytes, namespace: Optional[str] = None) -> BrainClient:
-        token = self.mint(space_id, namespace)
-        return BrainClient.connect(self.data_host, self.data_port, Auth.token(token.encode()))
+    def connect_as(
+        self,
+        space_id: bytes,
+        namespace: Optional[str] = None,
+        *,
+        create: bool = True,
+        permissions: tuple[str, ...] = ("FULL",),
+    ) -> BrainClient:
+        """Mint + connect as ``space_id``; with ``create`` the space is created
+        (SPACE_CREATE, idempotent) before the client is returned."""
+        token = self.mint(space_id, namespace, permissions=permissions)
+        client = BrainClient.connect(self.data_host, self.data_port, Auth.token(token.encode()))
+        if create:
+            try:
+                client.create_space(SpaceCreateRequest())
+            except BaseException:
+                client.close()
+                raise
+        return client
 
-    def connect_fresh(self) -> tuple[BrainClient, bytes]:
-        """Mint + connect as a brand-new random agent; returns ``(client, space_id)``."""
-        agent = new_id()
-        return self.connect_as(agent), agent
+    def connect_fresh(self, *, create: bool = True) -> tuple[BrainClient, bytes]:
+        """Mint + connect as a brand-new random agent; returns ``(client, space_id)``.
+        The agent's space is created once unless ``create`` is False."""
+        agent = uuid.uuid4().bytes
+        return self.connect_as(agent, create=create), agent
 
     async def connect_as_async(
-        self, space_id: bytes, namespace: Optional[str] = None
+        self, space_id: bytes, namespace: Optional[str] = None, *, create: bool = True
     ) -> AsyncBrainClient:
         """The asyncio twin of :meth:`connect_as`.
 
@@ -119,14 +148,22 @@ class It:
         provisioning step.
         """
         token = await asyncio.to_thread(self.mint, space_id, namespace)
-        return await AsyncBrainClient.connect(
+        client = await AsyncBrainClient.connect(
             self.data_host, self.data_port, Auth.token(token.encode())
         )
+        if create:
+            try:
+                await client.create_space(SpaceCreateRequest())
+            except BaseException:
+                await client.aclose()
+                raise
+        return client
 
-    async def connect_fresh_async(self) -> tuple[AsyncBrainClient, bytes]:
-        """Mint + connect as a brand-new random agent, asynchronously."""
-        agent = new_id()
-        return await self.connect_as_async(agent), agent
+    async def connect_fresh_async(self, *, create: bool = True) -> tuple[AsyncBrainClient, bytes]:
+        """Mint + connect as a brand-new random agent, asynchronously. The
+        agent's space is created once unless ``create`` is False."""
+        agent = uuid.uuid4().bytes
+        return await self.connect_as_async(agent, create=create), agent
 
 
 def _split_hostport(s: str) -> tuple[str, int]:
@@ -142,14 +179,15 @@ def _poll_recall(
 ) -> RecallAnswer:
     """Poll RECALL until ``pred`` holds or ``timeout_s`` elapses.
 
-    ENCODE is durable the instant it acks, but the semantic index becomes
-    *searchable* a beat later, so read-your-writes against the retrieval path
-    needs a short poll — this centralizes it so a visibility lag never shows up
-    as a flaky assertion.
+    ENCODE is durable the instant it acks and the memory is already in the
+    semantic index, but the lexical entry commits later and until it does RRF
+    fusion can rank the new memory out of the result set. Read-your-writes
+    against the retrieval path therefore needs a short poll — this centralizes
+    it so a visibility lag never shows up as a flaky assertion.
     """
     deadline = time.monotonic() + timeout_s
     while True:
-        answer = client.recall(req)
+        answer = client.recall(req).value
         if pred(answer) or time.monotonic() >= deadline:
             return answer
         time.sleep(0.15)

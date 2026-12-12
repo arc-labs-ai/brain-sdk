@@ -19,6 +19,7 @@ Mirrors `typescript/test/http-bigint` and `rust/tests/http_client`.
 from __future__ import annotations
 
 import pytest
+from http_responses import encode_response
 
 from brain_db_sdk.http.types import EncodeResult
 
@@ -34,14 +35,7 @@ WIDE_IDS = [
 @pytest.mark.parametrize("wire_id", WIDE_IDS)
 def test_a_wide_memory_id_is_carried_verbatim(wire_id: str) -> None:
     r = EncodeResult.from_dict(
-        {
-            "memory_id": wire_id,
-            "was_deduplicated": False,
-            "salience": 0.5,
-            "kind": 0,
-            "created_at_unix_nanos": 1794490715610387801,
-            "auto_edges_added": 0,
-        }
+        encode_response(memory_id=wire_id, created_at_unix_nanos=1794490715610387801)
     )
     # Carried as the exact decimal string the server sent: no parse, no
     # reformat, no loss.

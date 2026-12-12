@@ -29,8 +29,9 @@ trailing-vector section that only ``EncodeVectorDirectRequest`` carries.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Optional, Protocol, TypeVar, Union, cast
+from typing import Any, Generic, Literal, Optional, Protocol, TypeVar, Union, cast
 
 from .cbor import (
     f32_list_to_le_bytes,
@@ -41,6 +42,7 @@ from .cbor import (
     round_f32,
     to_cbor,
 )
+from .envelope import Receipt, decode_receipt, encode_receipt
 
 # ===========================================================================
 # Shared enum discriminants (integer on the wire).
@@ -76,12 +78,58 @@ class ForgetMode:
 
 
 class StageKind:
-    """The write-pipeline background stage a subscription event reports, as its on-wire integer discriminant."""
+    """The write-pipeline background stage a subscription event reports, as its on-wire integer discriminant.
+
+    A space write lists only ``EXTRACTOR`` as pending.
+    """
 
     AUTO_EDGE = 0
     TEMPORAL_EDGE = 1
     EXTRACTOR = 2
-    HYPE = 3
+
+
+class ClaimStateWire:
+    """The one stored state a claim is in, as a read reports it.
+
+    A read reports a *value* only from ``CURRENT``, and a caller must still
+    check the validity window: time eligibility is not a state and is never
+    stored, so a lapsed lease and a future plan are both ``CURRENT`` claims a
+    read declines to report.
+
+    ``CONTESTED`` means no claim in the cell is current — the predicate's value
+    is disputed and every contesting claim comes back carrying this state. It
+    is the marker a caller needs in order to reach
+    :class:`StatementResolveConflictRequest`, which names the survivor by its
+    own statement id.
+
+    ``UNSPECIFIED`` is what a frame that does not state a claim's state decodes
+    to. It is not a state a claim can be in, and a reader must take it as
+    "this peer did not say" rather than as ``CURRENT``. A discriminant this
+    build cannot name reads as ``UNSPECIFIED`` too, so one unknown value costs
+    the caller that field rather than the whole frame.
+    """
+
+    # Believed, and the only state a value is reported from.
+    CURRENT = 0
+    # Another claim in the cell displaced it. Kept, because the record axis
+    # answers what was believed when.
+    SUPERSEDED = 1
+    # The cell's value is disputed and no claim in it is current.
+    CONTESTED = 2
+    # A derived claim whose evidence set changed since it was derived, so it
+    # is not current and is pending re-derivation.
+    STALE = 3
+    # A claim whose evidence is all gone: not current, not deleted, revivable.
+    UNSUPPORTED = 4
+    # Withdrawn by an explicit operation naming it.
+    RETRACTED = 5
+    # Declared never to have been true, rather than to have stopped being
+    # true. A world-time read excludes the interval instead of reporting it.
+    VOIDED = 6
+    # The peer carried no state for this claim, or named one this build
+    # cannot. Decoding stays total either way, so an unrecognised
+    # discriminant costs the caller this one field and never the frame.
+    UNSPECIFIED = 255
 
 
 class WaitMode:
@@ -109,18 +157,24 @@ class AuthMethod:
 
 
 class RetrieverName:
-    """Which of the three fused retrievers a result came from, as its on-wire integer discriminant.
+    """Which fused retriever contributed to a result, as its on-wire integer discriminant.
 
     This is the *response*-side value (``MemoryResult.contributing_retrievers``),
     which the server declares with ``serde_repr`` and so encodes as an integer.
-    The *request*-side selector is :class:`Retriever` and encodes as a string —
-    same three families, two encodings.
+    The *request*-side selector :class:`Retriever` encodes as a string.
     """
 
     SEMANTIC = 0
     LEXICAL = 1
     GRAPH = 2
+    STATEMENT = 3
     UNKNOWN = 255
+
+    @classmethod
+    def decode(cls, value: int) -> int:
+        if value in (cls.SEMANTIC, cls.LEXICAL, cls.GRAPH, cls.STATEMENT):
+            return value
+        return cls.UNKNOWN
 
 
 class Retriever:
@@ -188,8 +242,9 @@ class ErrorCode:
     # The write's namespace has no usable LLM provider credential. Terminal:
     # retrying cannot create a key, the tenant must register one.
     LLM_CREDENTIAL_MISSING = 0x0066
-    # The namespace's credential could not be resolved right now (broker
-    # unreachable or timing out). Retryable.
+    # The namespace's credential could not be resolved right now: the sealed
+    # credential store could not be read, or opening the sealed secret failed
+    # transiently. Retryable.
     LLM_CREDENTIAL_UNAVAILABLE = 0x0095
 
     # The shard's write-ahead log latched into a terminal faulted state
@@ -202,15 +257,21 @@ class ErrorCode:
     UNRECOVERABLE_INTERNAL = 0x00A1
 
     # Validation. The ONLY code for a field-level refusal: which field, and
-    # why, is carried in ``ErrorDetails.field`` rather than in the code. Nine
-    # narrower validation codes (0x0041-0x004A) were removed; the conditions
-    # they named now all arrive here with ``details.field`` set -- "text" for
-    # an empty or oversize text, "kind" for a client-supplied memory kind,
-    # "vector" for a wrong dimension / non-finite / wrong L2 norm,
-    # "model_fingerprint" for a mismatch, and the budget's own field name for
-    # an out-of-range plan or reason budget. Branch on
-    # ``(INVALID_ARGUMENT, details.field)``, never on a dedicated code.
+    # why, is carried in ``ErrorDetails.field`` rather than in the code, so
+    # branch on ``(INVALID_ARGUMENT, details.field)`` and never on a dedicated
+    # code. ``details.field`` is set when the refusal is an input over its
+    # byte cap (which also fills ``expected`` and ``actual``) or a planner
+    # parameter out of range (``field`` only). Any other refusal here names
+    # no field and the message is the only description -- a wrong vector
+    # dimension, a non-finite vector element, a vector outside the unit-norm
+    # tolerance and a ``model_fingerprint`` mismatch among them. A space that
+    # was never created is recognised by message ("space not found",
+    # ``errors.is_space_not_found``).
+    # ``brain_db_sdk.errors.invalid_field`` lists the field names.
     INVALID_ARGUMENT = 0x0040
+    OVERLOADED = 0x0091
+    SPACE_REQUIRED = 0x004D
+    EXACT_SPACE_UNSUPPORTED = 0x004E
 
 
 # ===========================================================================
@@ -377,6 +438,111 @@ class AuthPayload:
         )
 
 
+class Permissions:
+    """The permission bitfield, mirroring the server's own table.
+
+    The wire carries a ``u32``; :class:`SpacePermissions` is its decoded form for
+    the *connection*. These constants exist for the one case the booleans cannot
+    answer: computing what an ``act_as`` identity may do, which is a function of
+    the delegator's bits and the per-request grant rather than of either alone.
+    """
+
+    #: May ENCODE memories.
+    ENCODE = 1 << 0
+    #: May RECALL / QUERY / PLAN / REASON.
+    RECALL = 1 << 1
+    #: May FORGET memories.
+    FORGET = 1 << 2
+    #: May LINK / UNLINK edges.
+    LINK = 1 << 3
+    #: May upload schemas.
+    SCHEMA_UPLOAD = 1 << 4
+    #: May call ADMIN_* ops, including key minting and revocation.
+    ADMIN = 1 << 5
+    #: May run ops on behalf of another identity via ``act_as``.
+    ACT_AS = 1 << 6
+    #: May register, inspect and remove the namespace's own provider credential.
+    #: Separate from :attr:`ADMIN` because a tenant who runs their own extraction
+    #: budget needs it, and separate from the write bundle because handing it out
+    #: with ordinary write access would let any key that can store a memory also
+    #: replace the key that pays for processing it.
+    LLM_CREDENTIAL = 1 << 7
+    #: May run the operations that move a claim's currency: resolve-conflict,
+    #: retract, void and re-tier. Never sufficient on its own — each also
+    #: requires the acting identity's trust tier to be at least the highest tier
+    #: present in the contest.
+    RESOLVE = 1 << 8
+    #: May read namespace configuration through the extractor list.
+    INTROSPECT = 1 << 9
+    #: May replace and drop declared types in the caller's schema scope.
+    SCHEMA_ADMIN = 1 << 10
+    #: May cancel a backfill in the caller's scope by its id.
+    MAINTENANCE = 1 << 11
+
+    #: Every capability bit this protocol defines. A bitfield carrying anything
+    #: outside this mask names a capability that does not exist.
+    ALL = (
+        ENCODE
+        | RECALL
+        | FORGET
+        | LINK
+        | SCHEMA_UPLOAD
+        | ADMIN
+        | ACT_AS
+        | LLM_CREDENTIAL
+        | RESOLVE
+        | INTROSPECT
+        | SCHEMA_ADMIN
+        | MAINTENANCE
+    )
+
+    #: Read, write and link: the bundle an ordinary space key carries.
+    STANDARD_SPACE = ENCODE | RECALL | FORGET | LINK
+    #: Read-only observer, including namespace configuration reads.
+    READ_ONLY = RECALL | INTROSPECT
+    #: Ordinary reads, writes, additive schema uploads and configuration reads.
+    READ_WRITE = ENCODE | RECALL | FORGET | LINK | SCHEMA_UPLOAD | INTROSPECT
+    #: Full powers including admin; excludes act-as and claim resolution.
+    FULL = (
+        ENCODE
+        | RECALL
+        | FORGET
+        | LINK
+        | SCHEMA_UPLOAD
+        | ADMIN
+        | LLM_CREDENTIAL
+        | INTROSPECT
+        | SCHEMA_ADMIN
+        | MAINTENANCE
+    )
+
+    #: Bits that never survive a delegation hop: each one mints, grants or widens
+    #: authority, and authority a delegated principal holds outlives the request
+    #: it was delegated for. :attr:`ADMIN` mints and revokes keys, so a delegate
+    #: holding it can issue itself a credential its delegator never authorized;
+    #: :attr:`ACT_AS` is the right to delegate, so a delegate holding it
+    #: re-delegates; :attr:`LLM_CREDENTIAL` replaces the credential the namespace
+    #: pays with.
+    NON_DELEGABLE = ADMIN | ACT_AS | LLM_CREDENTIAL
+
+    #: Bits that may survive a delegation hop, subject to the delegator holding
+    #: them and the delegation naming them.
+    DELEGABLE = ALL & ~NON_DELEGABLE
+
+    @staticmethod
+    def delegated(delegator: int, grant: int) -> int:
+        """Effective permissions of a delegated (``act_as``) identity:
+        ``grant & delegator & DELEGABLE``.
+
+        Three bounds, all of them hard. The delegation must name a bit
+        (``grant``); the delegator must hold it; and the bit must be delegable.
+        Nothing is ORed in, so a delegated identity is never a superset of its
+        delegator and a delegation that names nothing receives nothing — a caller
+        that wants the standard space set must name it.
+        """
+        return grant & delegator & Permissions.DELEGABLE
+
+
 @dataclass
 class SpacePermissions:
     """The per-verb capability grants the server resolved for the authenticated agent."""
@@ -392,6 +558,13 @@ class SpacePermissions:
     # principal (an edge / gateway); a normal agent's key never carries it, and
     # it does not widen what the connection's own agent may do.
     can_act_as: bool = False
+    # Authorizes the operations that move a claim's currency —
+    # resolve-conflict, retract, void and re-tier. Insufficient on its own:
+    # each also requires the acting identity's trust tier to be at least the
+    # highest tier present in the contest, which this connection-level boolean
+    # cannot express. A connection holding it can still be refused a
+    # particular contest.
+    can_resolve: bool = False
 
     def to_map(self) -> dict[str, Any]:
         return {
@@ -402,6 +575,7 @@ class SpacePermissions:
             "can_forget": self.can_forget,
             "can_admin": self.can_admin,
             "can_act_as": self.can_act_as,
+            "can_resolve": self.can_resolve,
         }
 
     @classmethod
@@ -421,6 +595,10 @@ class SpacePermissions:
             # silently decide the connection may not act-as instead of saying
             # the handshake was unreadable. Rust has always read it strictly.
             m["can_act_as"],
+            # Required for the same reason: the server declares it with no
+            # default, so an absent key is a malformed handshake and not a
+            # connection that may not resolve contests.
+            m["can_resolve"],
         )
 
 
@@ -493,10 +671,16 @@ class AuthOkPayload:
     # namespace. Read-only — the client never sends a namespace.
     namespace: str
     server_time_unix_nanos: int
+    # The name the key binds its space by: the string `space_id` derives from
+    # in `namespace`, and the same string a delegated request names as
+    # `act_as.space`. None for a key minted by storage id, whose space has no
+    # name.
+    space_name: Optional[str] = None
 
     def to_map(self) -> dict[str, Any]:
         return {
             "space_id": self.space_id,
+            "space_name": self.space_name,
             "bound_shard_id": self.bound_shard_id,
             "permissions": self.permissions.to_map(),
             "namespace": self.namespace,
@@ -515,6 +699,7 @@ class AuthOkPayload:
             # failure.
             m["namespace"],
             m["server_time_unix_nanos"],
+            m.get("space_name"),
         )
 
 
@@ -531,10 +716,9 @@ class AuthOkPayload:
 class ByeRequest:
     """BYE (``0x001F``) — end the session cleanly.
 
-    A goodbye is a CBOR map, **not** an empty payload. All three SDKs used to
-    send zero bytes here, which the server cannot decode as a ByeRequest; it
-    tolerates it today rather than rejecting, but the corpus ``req_bye`` vector
-    pins the correct form.
+    A goodbye is a CBOR map, **not** an empty payload: zero bytes does not
+    decode as a ``ByeRequest``. The server tolerates zero bytes rather than
+    rejecting, and the corpus ``req_bye`` vector pins the correct form.
 
     ``reason`` is written unconditionally, as ``null`` when absent, mirroring
     the server's attribute-free ``Option<String>``. The server accepts an
@@ -641,8 +825,12 @@ class ActAs:
     called ``space_id``: that name means the derived 16-byte id everywhere
     else in this protocol, and using it for the input string too meant one
     sentence had to carry both. An empty
-    string selects the key-bound space. ``grant`` carries optional delegated
-    schema/admin capability bits and is omitted when zero.
+    string selects the key-bound space. ``grant`` names the capability bits the
+    op runs with: the effective identity receives ``grant & principal &
+    DELEGABLE`` and nothing more, so a selector must name every bit its op needs
+    and a grant of zero conveys no capability at all. A bit outside
+    :attr:`Permissions.DELEGABLE`, or one the connection principal does not
+    itself hold, is refused rather than masked off. Zero is omitted on the wire.
 
     Honored server-side only when the connection principal holds
     ``can_act_as`` and ``namespace`` lies within its granted allowlist —
@@ -653,16 +841,24 @@ class ActAs:
     namespace: str
     space: str
     grant: int = 0
+    subject: str = ""
 
     def to_map(self) -> dict[str, Any]:
         m: dict[str, Any] = {"namespace": self.namespace, "space": self.space}
+        if self.subject:
+            m["subject"] = self.subject
         if self.grant:
             m["grant"] = self.grant
         return m
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> ActAs:
-        return cls(m["namespace"], m["space"], int(m.get("grant", 0)))
+        return cls(
+            m["namespace"],
+            m["space"],
+            int(m.get("grant", 0)),
+            str(m.get("subject", "")),
+        )
 
 
 # ===========================================================================
@@ -696,7 +892,6 @@ class EncodeRequest:
 
     text: str
     session_id: int  # u64
-    request_id: bytes  # 16-byte byte string
     txn_id: Optional[bytes]  # 16-byte byte string or None
     occurred_at_unix_nanos: Optional[int]  # event time, or None
     # Effective identity this encode runs as. Omitted from the CBOR map when
@@ -721,7 +916,6 @@ class EncodeRequest:
         m: dict[str, Any] = {
             "text": self.text,
             "session_id": self.session_id,
-            "request_id": self.request_id,
             "txn_id": self.txn_id,
             "occurred_at_unix_nanos": self.occurred_at_unix_nanos,
         }
@@ -739,7 +933,6 @@ class EncodeRequest:
         return cls(
             m["text"],
             m["session_id"],
-            m["request_id"],
             m["txn_id"],
             m["occurred_at_unix_nanos"],
             None if act_as is None else ActAs.from_map(act_as),
@@ -761,7 +954,6 @@ class EncodeVectorDirectRequest:
     kind: int
     salience_hint: float  # f32
     edges: list[EdgeRequest]
-    request_id: bytes
     txn_id: Optional[bytes]
     deduplicate: bool
     vector: list[float] = field(default_factory=list)
@@ -778,7 +970,6 @@ class EncodeVectorDirectRequest:
             "kind": self.kind,
             "salience_hint": round_f32(self.salience_hint),
             "edges": [e.to_map() for e in self.edges],
-            "request_id": self.request_id,
             "txn_id": self.txn_id,
             "deduplicate": self.deduplicate,
         }
@@ -796,7 +987,6 @@ class EncodeVectorDirectRequest:
             m["kind"],
             m["salience_hint"],
             [EdgeRequest.from_map(e) for e in m["edges"]],
-            m["request_id"],
             m["txn_id"],
             m["deduplicate"],
             # Keyword, not positional. `vector` sits between `deduplicate` and
@@ -928,7 +1118,13 @@ class EncodeTraceEntity:
     """One entity artifact an ENCODE produced: its id, name, and schema type qname."""
 
     id: bytes  # 16-byte byte string
-    name: str
+    # The entity's readable name, or None when no readable spelling is left: a
+    # name lives on the mentions that supplied it, sealed under the
+    # contributing subject's data key, and every such subject has been erased.
+    # The entity still exists and is still addressable by `id`; only the name
+    # is unrecoverable. Not an empty name — substituting one erases the
+    # distinction.
+    name: Optional[str]
     type_qname: str
 
     def to_map(self) -> dict[str, Any]:
@@ -936,7 +1132,7 @@ class EncodeTraceEntity:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> EncodeTraceEntity:
-        return cls(m["id"], m["name"], m["type_qname"])
+        return cls(m["id"], m.get("name"), m["type_qname"])
 
 
 @dataclass
@@ -944,9 +1140,14 @@ class EncodeTraceStatement:
     """One statement artifact an ENCODE produced, flattened to display strings plus its confidence."""
 
     id: bytes  # 16-byte byte string
-    subject_name: str
+    # The subject's readable name, or None when every subject who named that
+    # entity has been erased and no readable spelling is left. The statement
+    # still holds; only the name is unrecoverable.
+    subject_name: Optional[str]
     predicate: str
-    object_name: str
+    # The object's readable name, or None when no readable spelling is left
+    # for an entity object. A literal object always carries its text.
+    object_name: Optional[str]
     confidence: float  # f32
     # When the statement's EVENT happened, in unix nanos. Omitted from the
     # wire map for a statement with no event time.
@@ -968,9 +1169,9 @@ class EncodeTraceStatement:
     def from_map(cls, m: dict[str, Any]) -> EncodeTraceStatement:
         return cls(
             m["id"],
-            m["subject_name"],
+            m.get("subject_name"),
             m["predicate"],
-            m["object_name"],
+            m.get("object_name"),
             m["confidence"],
             m.get("event_at_unix_nanos"),
         )
@@ -980,9 +1181,13 @@ class EncodeTraceStatement:
 class EncodeTraceRelation:
     """One relation artifact an ENCODE produced: the two endpoint names and the connecting predicate."""
 
-    source_name: str
+    # The source endpoint's readable name, or None when every subject who
+    # named that entity has been erased. The edge still holds.
+    source_name: Optional[str]
     predicate: str
-    target_name: str
+    # The target endpoint's readable name, or None when every subject who
+    # named that entity has been erased. The edge still holds.
+    target_name: Optional[str]
 
     def to_map(self) -> dict[str, Any]:
         return {
@@ -993,7 +1198,7 @@ class EncodeTraceRelation:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> EncodeTraceRelation:
-        return cls(m["source_name"], m["predicate"], m["target_name"])
+        return cls(m.get("source_name"), m["predicate"], m.get("target_name"))
 
 
 @dataclass
@@ -1090,9 +1295,8 @@ class EncodeTrace:
 # durable MEMORY_INSPECT bundle. Every ``EncodeStageArtifact`` field is
 # optional and omitted from the CBOR map when empty/absent, matching the
 # server's ``skip_serializing_if``: ``vector`` when empty, ``record`` when
-# None, ``hype_questions`` when empty, ``keyword_fields`` when empty,
-# ``graph`` when None. Field order: vector, record, hype_questions,
-# keyword_fields, graph.
+# None, ``keyword_fields`` when empty, ``graph`` when None. Field order:
+# vector, record, keyword_fields, graph.
 # ===========================================================================
 
 
@@ -1155,7 +1359,10 @@ class EncodeGraphNode:
     """A node in the knowledge graph an ENCODE produced."""
 
     id: bytes  # 16-byte byte string
-    name: str
+    # The node's readable name, or None when every subject who named it has
+    # been erased and no readable spelling is left. The node is still
+    # addressable by `id` and still carries its edges.
+    name: Optional[str]
     kind: str
     type_qname: str
 
@@ -1169,7 +1376,7 @@ class EncodeGraphNode:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> EncodeGraphNode:
-        return cls(m["id"], m["name"], m["kind"], m["type_qname"])
+        return cls(m["id"], m.get("name"), m["kind"], m["type_qname"])
 
 
 @dataclass
@@ -1233,14 +1440,13 @@ class EncodeStageGraph:
 @dataclass
 class EncodeStageArtifact:
     """The concrete output one ENCODE stage produced (embed -> vector, persist
-    -> record, HyPE -> questions, text-index -> keyword terms, extractor ->
-    graph). Every field is optional and omitted from the CBOR map when
-    empty/absent (matching the server's ``skip_serializing_if``). Field order:
-    vector, record, hype_questions, keyword_fields, graph."""
+    -> record, text-index -> keyword terms, extractor -> graph).
+    Every field is optional and omitted from the CBOR map when empty/absent
+    (matching the server's ``skip_serializing_if``). Field order: vector,
+    record, keyword_fields, graph."""
 
     vector: list[float] = field(default_factory=list)  # f32 elements
     record: Optional[EncodeStageRecord] = None
-    hype_questions: list[str] = field(default_factory=list)
     keyword_fields: list[EncodeStageKeywordField] = field(default_factory=list)
     graph: Optional[EncodeStageGraph] = None
 
@@ -1250,8 +1456,6 @@ class EncodeStageArtifact:
             m["vector"] = [round_f32(x) for x in self.vector]
         if self.record is not None:
             m["record"] = self.record.to_map()
-        if self.hype_questions:
-            m["hype_questions"] = list(self.hype_questions)
         if self.keyword_fields:
             m["keyword_fields"] = [k.to_map() for k in self.keyword_fields]
         if self.graph is not None:
@@ -1265,7 +1469,6 @@ class EncodeStageArtifact:
         return cls(
             [float(x) for x in m.get("vector", [])],
             None if record is None else EncodeStageRecord.from_map(record),
-            list(m.get("hype_questions", [])),
             [EncodeStageKeywordField.from_map(k) for k in m.get("keyword_fields", [])],
             None if graph is None else EncodeStageGraph.from_map(graph),
         )
@@ -1438,18 +1641,239 @@ class MemoryInspectResponse:
 # ===========================================================================
 
 
-class AnswerKind:
-    """The shape of a recall answer. Encoded as the variant-name string on
-    the wire.
+class WantWire:
+    """The shape a caller may ask a RECALL answer to take, as its on-wire
+    integer discriminant.
 
-      * ``Single`` — exactly one memory answers the cue.
-      * ``Many``   — several memories answer the cue.
-      * ``None``   — nothing is stored that answers the cue.
+    Narrower than :class:`AnswerShapeWire` by design: ``EMPTY`` and
+    ``CONTESTED`` are truth states the engine reports, never shapes a caller
+    can request — asking for one would be asking the engine to go and find a
+    disagreement rather than to answer a question.
     """
 
-    SINGLE = "Single"
-    MANY = "Many"
-    NONE = "None"
+    # One claim, with its evidence. Requires a declared
+    # ``RecallRequest.resolved_cell``.
+    SINGULAR = 0
+    # Every current claim in the cell, complete and paged by a cursor.
+    # Requires a declared cell. A cell that turns out to hold one claim is
+    # honoured as a one-element set, which is not an error.
+    SET = 1
+    # A number over the filter set, with the filter stated. Resolves over the
+    # filter set rather than over a cell, so it needs no declaration; it is
+    # refused on a cue that cannot be filtered, with the paged ``SET`` form
+    # named instead.
+    SCALAR = 2
+    # Bounded memories: the honest shape for a cue that is not claim-shaped,
+    # and the only shape with a bound. What an omitted ``want`` resolves to.
+    PASSAGES = 3
+    # A want this build cannot name. Decoding stays total so a frame from a
+    # newer peer is still readable; the engine refuses a want it does not know
+    # rather than failing the frame.
+    UNKNOWN = 255
+
+
+class AnswerShapeWire:
+    """The shape a RECALL answer came back in, as its on-wire integer
+    discriminant.
+
+    An answer's shape comes from the caller's declaration plus the engine's
+    truth state, and from nothing else. ``max_results`` bounds candidate
+    generation and never appears in a response, and the engine does not infer
+    which cell a cue is about. Rank decides which candidates are *considered*;
+    the cell index decides which value is *returned*. A thinned candidate set
+    therefore changes an answer's evidence, never its shape.
+
+    ``PASSAGES`` is what a frame carrying no shape at all decodes to, because
+    that is what an omitted ``want`` resolves to.
+    """
+
+    # One claim with its evidence: the cell holds exactly one claim that is
+    # current and in force. ``RecallResponseFrame.claims`` carries it.
+    SINGULAR = 0
+    # Every current claim in the cell — complete, not sampled, and paged by
+    # ``RecallResponseFrame.claims_next_cursor`` rather than cut by a
+    # candidate bound.
+    SET = 1
+    # The cell's value is disputed and no claim in it is current. Every
+    # contesting claim is in ``claims``, each carrying
+    # ``ClaimStateWire.CONTESTED``, and a caller closes the contest by naming
+    # one of them as the survivor. Never a choice the engine makes: picking
+    # one would be rank deciding truth.
+    CONTESTED = 2
+    # A number over the filter set, with its filter stated.
+    SCALAR = 3
+    # Nothing, explicitly — read from the cell index, so never a retrieval
+    # shortfall. ``RecallResponseFrame.empty_reason`` says which of the three
+    # reasons applies. A retrieval shortfall cannot produce this shape: a
+    # declared cell with no candidates answers whatever the index says with
+    # ``evidence_complete`` False, and never "there is no such fact".
+    EMPTY = 4
+    # Bounded memories: the cue is not claim-shaped, or the caller asked for
+    # the corpus. The only shape with a bound, and what an omitted ``want``
+    # resolves to. An empty ``PASSAGES`` is a question the engine could not
+    # locate, which is a different answer from ``EMPTY``.
+    PASSAGES = 5
+    # A shape this build cannot name. The surrounding frame still decodes, so
+    # a peer one version ahead can report a shape this build does not know.
+    UNKNOWN = 255
+
+
+class EmptyReasonWire:
+    """Why an ``AnswerShapeWire.EMPTY`` answer is empty, as its on-wire
+    integer discriminant. Three reasons, because the engine knows three
+    different things and a caller branches differently on each."""
+
+    # No such cell: the index holds nothing at this ``(subject, predicate)``.
+    # Names no state, because no claim was ever there to have one.
+    NO_CELL = 0
+    # The cell exists and no claim in it is current.
+    # ``RecallResponseFrame.emptied_by_state`` names the state that emptied
+    # it.
+    NO_CURRENT_CLAIM = 1
+    # The cell holds a current claim that is not in force at the read's world
+    # time — a lapsed lease or a future plan. Time eligibility is never a
+    # stored state, so this reason names time rather than a state and
+    # ``emptied_by_state`` is absent.
+    NOT_IN_FORCE = 2
+    # A reason this build cannot name; the surrounding frame still decodes.
+    UNKNOWN = 255
+
+
+class ShapeDispositionWire:
+    """How an answer's shape came to be the shape it is, as its on-wire
+    integer discriminant.
+
+    A requested shape is honoured, refused, or displaced by the truth state
+    with that state named — never approximated, and never silently. A refusal
+    is an error response and so never appears here.
+    """
+
+    # The caller declared no ``want``, so the shape is ``PASSAGES`` by the
+    # omission rule and not by anything the engine worked out about the cue.
+    # A declared cell does not change this: choosing a shape from the cell
+    # when the caller declared none would be the engine deriving a shape. It
+    # is also what a frame that says nothing about its disposition decodes to.
+    NOT_DECLARED = 0
+    # The caller's ``want`` was delivered as asked.
+    HONOURED = 1
+    # The caller's ``want`` was displaced by the truth state, and ``shape``
+    # names the state that displaced it — asked ``SINGULAR``, state
+    # ``CONTESTED``, answered ``CONTESTED``.
+    DISPLACED = 2
+    # A disposition this build cannot name; the surrounding frame still
+    # decodes.
+    UNKNOWN = 255
+
+
+@dataclass
+class ResolvedCell:
+    """The ``(subject, predicate)`` cell a caller declares a question to be
+    about.
+
+    Both halves or neither: the cell index is keyed on the pair and
+    addressable by the pair alone, so half a declaration addresses nothing.
+    The caller decides *which* cell and the engine decides its *value* — a
+    candidate ranked first does not win on that account.
+
+    A kind is deliberately absent. A kind is a row filter and never a key
+    column, and one cell may hold rows of several kinds; putting one in the
+    address would make a declared cell unaddressable.
+    """
+
+    # The subject's resolved entity id. Sixteen zero bytes declare no subject,
+    # which leaves the cell unaddressed.
+    subject: bytes
+    # The canonical ``"namespace:name"`` predicate qname. Empty declares no
+    # predicate, which leaves the cell unaddressed.
+    predicate: str
+
+    def addresses_a_cell(self) -> bool:
+        """Whether this declaration addresses a cell at all. A pair missing
+        either half addresses nothing, and a claim shape asked for against it
+        is refused."""
+        return self.subject != b"\x00" * 16 and bool(self.predicate)
+
+    def to_map(self) -> dict[str, Any]:
+        return {"subject": self.subject, "predicate": self.predicate}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> ResolvedCell:
+        return cls(m["subject"], m["predicate"])
+
+
+@dataclass
+class ClaimView:
+    """One claim in a shaped answer — the value the cell index returned, not a
+    memory that mentions it.
+
+    Subject and predicate are not repeated here: every claim in one answer
+    comes from the one cell the frame echoes in ``RecallResponseFrame.cell``.
+    """
+
+    # The claim's statement id — the handle STATEMENT_SUPERSEDE,
+    # STATEMENT_RETRACT, STATEMENT_VOID and STATEMENT_RESOLVE_CONFLICT name,
+    # so a contested answer is addressable by the operation that closes it.
+    statement_id: bytes
+    # Rendered object: the entity's canonical name for an entity object, the
+    # formatted scalar for a literal.
+    object_label: str
+    # The object's entity id when the object IS an entity; None for a literal.
+    # ``object_label`` alone cannot answer "is this an entity?", and guessing
+    # from the label invents links for a literal whose text happens to equal
+    # an entity's name.
+    object_entity_id: Optional[bytes]
+    # The claim's stored state (a ``ClaimStateWire`` discriminant).
+    # ``CONTESTED`` on every claim of a contested cell; ``CURRENT`` on a
+    # ``SINGULAR`` or ``SET`` member.
+    state: int
+    # The claim's trust tier: 0 Reported, 1 Observed, 2 Asserted, 3 Curated.
+    # Every operation that moves a claim's currency requires the highest tier
+    # present in the cell, so a caller reads these to know whether it may
+    # close a contest at all.
+    tier: int
+    # Reported, and it decides nothing. Confidence is not a rung of the
+    # resolution ladder: letting it arbitrate would mean the party that writes
+    # most often wins.
+    confidence: float  # f32
+    # Start of the claim's world-time validity window. 0 when unbounded.
+    valid_from_unix_nanos: int
+    # End of the claim's world-time validity window, exclusive. 0 when the
+    # claim has no end. A claim whose end is in the past is still ``CURRENT``
+    # and merely not in force, which answers ``EMPTY`` with reason
+    # ``NOT_IN_FORCE`` rather than naming a state.
+    valid_to_unix_nanos: int
+    # The memories this claim cites. A caller checks these against
+    # ``RecallResponseFrame.memories`` to see which of them the answer could
+    # not show; ``evidence_complete`` is the engine's own verdict on the same
+    # question.
+    evidence: list[int]  # list of u128
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "statement_id": self.statement_id,
+            "object_label": self.object_label,
+            "object_entity_id": self.object_entity_id,
+            "state": self.state,
+            "tier": self.tier,
+            "confidence": round_f32(self.confidence),
+            "valid_from_unix_nanos": self.valid_from_unix_nanos,
+            "valid_to_unix_nanos": self.valid_to_unix_nanos,
+            "evidence": list(self.evidence),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> ClaimView:
+        return cls(
+            m["statement_id"],
+            m["object_label"],
+            m.get("object_entity_id"),
+            m.get("state", ClaimStateWire.UNSPECIFIED),
+            m["tier"],
+            m["confidence"],
+            m["valid_from_unix_nanos"],
+            m["valid_to_unix_nanos"],
+            list(m["evidence"]),
+        )
 
 
 class RecallScope:
@@ -1481,7 +1905,6 @@ class RecallRequest:
     include_edges: bool
     include_graph: bool
     include_text: bool
-    request_id: Optional[bytes]
     txn_id: Optional[bytes]
     # Opt-in per-stage read-pipeline trace. Always present on the wire
     # (defaults to False); when True the final RECALL_RESP frame carries a
@@ -1494,6 +1917,34 @@ class RecallRequest:
     # namespace. Always present on the wire (a ``RecallScope`` variant-name
     # string); a plain recall carries ``"Space"``.
     scope: str = RecallScope.SPACE
+    # The shape the caller asks the answer to take (a ``WantWire``
+    # discriminant). Honoured, refused, or displaced by the truth state with
+    # that state named — never approximated, and never silently. None (the
+    # common case, omitted from the CBOR map) declares no shape and resolves
+    # to ``PASSAGES``, which the response reports as not-declared rather than
+    # as an inference: the engine never derives a shape from the cue.
+    #
+    # ``SINGULAR`` or ``SET`` asked for with no ``resolved_cell`` is refused
+    # INVALID_ARGUMENT, with ``PASSAGES`` named as the alternative —
+    # answering ``PASSAGES`` instead would be an approximation of the shape
+    # the caller asked for.
+    want: Optional[int] = None
+    # The ``(subject, predicate)`` cell the question is about, declared by the
+    # caller. This is the truth-side address: resolution reads the cell index
+    # by lookup, so the pair names the claim whose value is the answer. None
+    # (omitted from the CBOR map) declares no cell, and then no claim shape is
+    # reachable — the answer is ``PASSAGES``, the honest shape for a question
+    # the engine could not locate.
+    #
+    # Distinct from ``subject_name``, which seeds a rank lane and never
+    # addresses a cell.
+    resolved_cell: Optional[ResolvedCell] = None
+    # Keyset cursor into a ``SET`` answer's claims: empty on the first page,
+    # then the ``claims_next_cursor`` the previous response carried. A ``SET``
+    # is complete and paged, never cut by a candidate bound, and
+    # ``max_results`` bounds the page. An opaque byte sequence, carried as a
+    # CBOR array of integers exactly as the server encodes it.
+    claims_cursor: list[int] = field(default_factory=list)
 
     def to_map(self) -> dict[str, Any]:
         m: dict[str, Any] = {
@@ -1509,18 +1960,23 @@ class RecallRequest:
             "include_edges": self.include_edges,
             "include_graph": self.include_graph,
             "include_text": self.include_text,
-            "request_id": self.request_id,
             "txn_id": self.txn_id,
             "trace": self.trace,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
         m["scope"] = self.scope
+        if self.want is not None:
+            m["want"] = self.want
+        if self.resolved_cell is not None:
+            m["resolved_cell"] = self.resolved_cell.to_map()
+        m["claims_cursor"] = list(self.claims_cursor)
         return m
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> RecallRequest:
         act_as = m.get("act_as")
+        resolved_cell = m.get("resolved_cell")
         return cls(
             m["cue_text"],
             m["subject_name"],
@@ -1534,11 +1990,13 @@ class RecallRequest:
             m["include_edges"],
             m["include_graph"],
             m["include_text"],
-            m["request_id"],
             m["txn_id"],
             bool(m.get("trace", False)),
             None if act_as is None else ActAs.from_map(act_as),
             m.get("scope", RecallScope.SPACE),
+            m.get("want"),
+            None if resolved_cell is None else ResolvedCell.from_map(resolved_cell),
+            list(m.get("claims_cursor", [])),
         )
 
 
@@ -1563,7 +2021,10 @@ class EnrichedEntity:
     """A graph entity attached to a recall result: its id, name, and type qname."""
 
     id: bytes
-    name: str
+    # The entity's display name, or None when every subject who named it has
+    # been erased and no readable spelling is left. A hit with an unnamed
+    # entity is still a hit: `id` and `type_qname` still identify it.
+    name: Optional[str]
     type_qname: str
 
     def to_map(self) -> dict[str, Any]:
@@ -1571,7 +2032,7 @@ class EnrichedEntity:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> EnrichedEntity:
-        return cls(m["id"], m["name"], m["type_qname"])
+        return cls(m["id"], m.get("name"), m["type_qname"])
 
 
 @dataclass
@@ -1579,9 +2040,14 @@ class EnrichedStatement:
     """A graph statement attached to a recall result: subject, predicate, object label, and confidence."""
 
     id: bytes
-    subject_name: str
+    # The subject's display name, or None when every subject who named that
+    # entity has been erased and no readable spelling is left.
+    subject_name: Optional[str]
     predicate: str
-    object_label: str
+    # The object rendered for display: a literal's text, or an entity object's
+    # name. None only for an entity object whose every naming subject has been
+    # erased — a literal always has its text.
+    object_label: Optional[str]
     confidence: float  # f32
     # When the statement's EVENT happened, in unix nanos. Omitted from the
     # wire map for a statement with no event time.
@@ -1611,9 +2077,9 @@ class EnrichedStatement:
     def from_map(cls, m: dict[str, Any]) -> EnrichedStatement:
         return cls(
             m["id"],
-            m["subject_name"],
+            m.get("subject_name"),
             m["predicate"],
-            m["object_label"],
+            m.get("object_label"),
             m["confidence"],
             m.get("event_at_unix_nanos"),
             m.get("object_entity_id"),
@@ -1624,16 +2090,20 @@ class EnrichedStatement:
 class EnrichedRelation:
     """A graph relation attached to a recall result: the from-name, predicate, and to-name."""
 
-    from_name: str
+    # The source endpoint's display name, or None when every subject who named
+    # that entity has been erased. The edge is still real.
+    from_name: Optional[str]
     predicate: str
-    to_name: str
+    # The target endpoint's display name, or None when every subject who named
+    # that entity has been erased. The edge is still real.
+    to_name: Optional[str]
 
     def to_map(self) -> dict[str, Any]:
         return {"from_name": self.from_name, "predicate": self.predicate, "to_name": self.to_name}
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> EnrichedRelation:
-        return cls(m["from_name"], m["predicate"], m["to_name"])
+        return cls(m.get("from_name"), m["predicate"], m.get("to_name"))
 
 
 @dataclass
@@ -1661,11 +2131,32 @@ class GraphEnrichment:
 
 
 @dataclass
+class MatchedStatement:
+    """A rendered statement that matched a recalled memory."""
+
+    text: str
+    subject: str
+    event_at_unix_nanos: Optional[int]
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "text": self.text,
+            "subject": self.subject,
+            "event_at_unix_nanos": self.event_at_unix_nanos,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> MatchedStatement:
+        return cls(m["text"], m["subject"], m.get("event_at_unix_nanos"))
+
+
+@dataclass
 class MemoryResult:
     """One memory in a recall answer: its text and ids plus the full scoring/provenance surface — similarity, confidence, salience, fused/rerank scores, edges, and optional graph enrichment."""
 
     memory_id: int  # u128
     text: str
+    matched_statements: list[MatchedStatement]
     similarity_score: float  # f32
     confidence: float  # f32
     salience: float  # f32
@@ -1692,6 +2183,7 @@ class MemoryResult:
         return {
             "memory_id": self.memory_id,
             "text": self.text,
+            "matched_statements": [statement.to_map() for statement in self.matched_statements],
             "similarity_score": round_f32(self.similarity_score),
             "confidence": round_f32(self.confidence),
             "salience": round_f32(self.salience),
@@ -1720,6 +2212,7 @@ class MemoryResult:
         return cls(
             m["memory_id"],
             m["text"],
+            [MatchedStatement.from_map(statement) for statement in m["matched_statements"]],
             m["similarity_score"],
             m["confidence"],
             m["salience"],
@@ -1729,7 +2222,7 @@ class MemoryResult:
             m["created_at_unix_nanos"],
             m["last_accessed_at_unix_nanos"],
             None if m["edges"] is None else [EdgeView.from_map(e) for e in m["edges"]],
-            list(m["contributing_retrievers"]),
+            [RetrieverName.decode(r) for r in m["contributing_retrievers"]],
             m["fused_score"],
             m["rerank_score"],
             m["salience_initial"],
@@ -1746,34 +2239,130 @@ class MemoryResult:
 
 @dataclass
 class RecallResponseFrame:
-    """RECALL_RESP (``0x00A1``), one streamed frame. Carries the answer shape, this frame's memories, and streaming progress (final flag, cumulative and estimated-remaining counts)."""
+    """RECALL_RESP (``0x00A1``), one streamed frame.
 
-    answer_kind: str  # AnswerKind variant-name string
-    memories: list[MemoryResult]
-    is_final: bool
-    cumulative_count: int
-    estimated_remaining: Optional[int]
+    The frame carries two channels, and the difference between them is the
+    whole of the answer model: ``claims`` is the **answer** — the value the
+    cell index returned — and ``memories`` is the **evidence** for it. A
+    ``PASSAGES`` answer has no claim and the memories are the answer; a
+    ``SINGULAR`` answer is one claim plus the memories that evidence it, which
+    may be several.
+
+    ``shape``, ``shape_disposition``, ``empty_reason``, ``emptied_by_state``
+    and ``cell`` are decided by a cell-index lookup before retrieval runs, so
+    every frame of one RECALL carries them identically.
+    """
+
+    # The shape of this answer (an ``AnswerShapeWire`` discriminant).
+    # ``PASSAGES`` when absent from the wire.
+    shape: int = AnswerShapeWire.PASSAGES
+    # Whether the shape was asked for, and whether the truth state displaced
+    # what was asked for (a ``ShapeDispositionWire`` discriminant). A frame
+    # that says nothing about how its shape was reached declared nothing,
+    # which is the only reading that does not credit the engine with an
+    # inference it is forbidden to make.
+    shape_disposition: int = ShapeDispositionWire.NOT_DECLARED
+    # Which of ``EMPTY``'s three reasons applies (an ``EmptyReasonWire``
+    # discriminant). Present iff ``shape`` is ``AnswerShapeWire.EMPTY``.
+    empty_reason: Optional[int] = None
+    # The state that emptied the cell (a ``ClaimStateWire`` discriminant).
+    # Present iff ``empty_reason`` is ``EmptyReasonWire.NO_CURRENT_CLAIM``:
+    # the other two name no state, because no claim was ever there and because
+    # time eligibility is not a state.
+    #
+    # Never ``CONTESTED``. A contested cell presents to the cell index as
+    # exactly "the cell exists and nothing is current", which is ``EMPTY``'s
+    # own condition; the contest index is what separates them, and when the
+    # two disagree the contest index wins — so a contested cell answers
+    # ``CONTESTED`` and never ``EMPTY``.
+    emptied_by_state: Optional[int] = None
+    # The cell this answer was resolved over, echoed as the engine resolved
+    # it. None when the caller declared no cell, which is also the only case
+    # in which no claim shape was reachable.
+    cell: Optional[ResolvedCell] = None
+    # The claims the resolution returned: exactly one for ``SINGULAR``, one
+    # page of the complete current set for ``SET``, every contesting claim for
+    # ``CONTESTED``, and empty for every other shape.
+    #
+    # Read from the cell index, so this list is NOT subject to the per-memory
+    # graph-enrichment caps and NOT filtered to current rows: a ``CONTESTED``
+    # cell has no current row and every claim in it must still be reported.
+    claims: list[ClaimView] = field(default_factory=list)
+    # Keyset cursor for the next page of a ``SET``'s claims. Empty when this
+    # page is the last — and a ``SET`` is complete, so an empty cursor means
+    # the caller has the whole cell. An opaque byte sequence, carried as a
+    # CBOR array of integers exactly as the server encodes it.
+    claims_next_cursor: list[int] = field(default_factory=list)
+    # Whether every memory the answer's claims cite is present in
+    # ``memories``.
+    #
+    # False when a filter, the token budget, the diversity penalty or a
+    # declining lane removed a row the cell cites — "this is true and I could
+    # not show you why". The shape never moves because of it. For ``PASSAGES``
+    # the candidate set is itself the evidence, so any drop makes it false;
+    # for ``SCALAR`` the count runs over the complete filter set, so it is
+    # true; for ``EMPTY`` there is no claim and so nothing that could be
+    # missing. A frame that does not carry it asserts nothing, which reads as
+    # False.
+    evidence_complete: bool = False
+    # The memories that evidence the answer. For ``PASSAGES`` these are the
+    # answer; for every claim shape they are its provenance.
+    memories: list[MemoryResult] = field(default_factory=list)
+    is_final: bool = False
+    cumulative_count: int = 0
+    estimated_remaining: Optional[int] = None
     # Per-stage read-pipeline trace, present only on the final frame and only
     # when the request set ``trace = True``; omitted from the CBOR map otherwise.
     trace: Optional[RecallTrace] = None
 
+    def is_explicitly_empty(self) -> bool:
+        """Whether this answer is the explicit "nothing" a cell-index read
+        produces, as opposed to a ``PASSAGES`` answer that happens to carry no
+        memories. The two are different answers: only the first says the
+        engine looked at a cell and found no current claim, a distinction a
+        top-K response structurally cannot carry."""
+        return self.shape == AnswerShapeWire.EMPTY
+
+    def contesting_claims(self) -> list[ClaimView]:
+        """The claims disputing a contested cell. Empty for every other shape,
+        including a ``SET`` that happens to carry several claims."""
+        return self.claims if self.shape == AnswerShapeWire.CONTESTED else []
+
     def to_map(self) -> dict[str, Any]:
         m: dict[str, Any] = {
-            "answer_kind": self.answer_kind,
-            "memories": [r.to_map() for r in self.memories],
-            "is_final": self.is_final,
-            "cumulative_count": self.cumulative_count,
-            "estimated_remaining": self.estimated_remaining,
+            "shape": self.shape,
+            "shape_disposition": self.shape_disposition,
         }
+        if self.empty_reason is not None:
+            m["empty_reason"] = self.empty_reason
+        if self.emptied_by_state is not None:
+            m["emptied_by_state"] = self.emptied_by_state
+        if self.cell is not None:
+            m["cell"] = self.cell.to_map()
+        m["claims"] = [c.to_map() for c in self.claims]
+        m["claims_next_cursor"] = list(self.claims_next_cursor)
+        m["evidence_complete"] = self.evidence_complete
+        m["memories"] = [r.to_map() for r in self.memories]
+        m["is_final"] = self.is_final
+        m["cumulative_count"] = self.cumulative_count
+        m["estimated_remaining"] = self.estimated_remaining
         if self.trace is not None:
             m["trace"] = self.trace.to_map()
         return m
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> RecallResponseFrame:
+        cell = m.get("cell")
         trace = m.get("trace")
         return cls(
-            m["answer_kind"],
+            m.get("shape", AnswerShapeWire.PASSAGES),
+            m.get("shape_disposition", ShapeDispositionWire.NOT_DECLARED),
+            m.get("empty_reason"),
+            m.get("emptied_by_state"),
+            None if cell is None else ResolvedCell.from_map(cell),
+            [ClaimView.from_map(c) for c in m.get("claims", [])],
+            list(m.get("claims_next_cursor", [])),
+            bool(m.get("evidence_complete", False)),
             [MemoryResult.from_map(r) for r in m["memories"]],
             m["is_final"],
             m["cumulative_count"],
@@ -1785,6 +2374,94 @@ class RecallResponseFrame:
 # ===========================================================================
 # RECALL trace (opt-in per-stage read-pipeline observability).
 # ===========================================================================
+
+
+class RecallTraceCoverage:
+    """Resident coverage proved for a space read, as its wire integer.
+
+    Unrecognised values are preserved, like other wire enum discriminants.
+    """
+
+    EMPTY = 0
+    COVERED = 1
+    BEHIND = 2
+    DIVERGED = 3
+    UNKNOWN = 255
+
+
+class RecallTraceReadStrategy:
+    """The search used to read a space, as its wire integer.
+
+    Unrecognised values are preserved, like other wire enum discriminants.
+    """
+
+    RESCORE = 0
+    CODES_THEN_RESCORE = 1
+    RESIDENT_HNSW = 2
+    SHARED_HNSW = 3
+    MIXED = 4
+    UNKNOWN = 255
+
+
+@dataclass
+class RecallTraceSpaceTip:
+    """Published counts in the space's active vector segment."""
+
+    frames: int  # u64
+    rows: int  # u64
+
+    def to_map(self) -> dict[str, Any]:
+        return {"frames": self.frames, "rows": self.rows}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RecallTraceSpaceTip:
+        return cls(m["frames"], m["rows"])
+
+
+@dataclass
+class RecallTraceSpaceRead:
+    """What one space's semantic read did during RECALL."""
+
+    space: bytes  # [u8; 16] without serde_bytes -> CBOR array of ints
+    # Published counts when the space read began; absent if unavailable.
+    tip: Optional[RecallTraceSpaceTip]
+    coverage: int  # RecallTraceCoverage discriminant
+    strategy: int  # RecallTraceReadStrategy discriminant
+    # Frame-scan counters are absent for graph walks without a scan report.
+    frames_opened: Optional[int]  # u64
+    rows_scored: Optional[int]  # u64
+    rows_dropped_dead: Optional[int]  # u64
+    hits: int  # u64; includes repeated retrieval passes
+    # Shared graph walks charge every participating space; do not sum them.
+    latency_micros: int  # u64
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "space": list(self.space),
+            "tip": None if self.tip is None else self.tip.to_map(),
+            "coverage": self.coverage,
+            "strategy": self.strategy,
+            "frames_opened": self.frames_opened,
+            "rows_scored": self.rows_scored,
+            "rows_dropped_dead": self.rows_dropped_dead,
+            "hits": self.hits,
+            "latency_micros": self.latency_micros,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RecallTraceSpaceRead:
+        tip = m.get("tip")
+        return cls(
+            bytes(m["space"]),
+            None if tip is None else RecallTraceSpaceTip.from_map(tip),
+            m["coverage"],
+            m["strategy"],
+            m.get("frames_opened"),
+            m.get("rows_scored"),
+            m.get("rows_dropped_dead"),
+            m["hits"],
+            m["latency_micros"],
+        )
 
 
 class RecallTraceRetrieverStatus:
@@ -1963,14 +2640,20 @@ class RecallTraceFilterChain:
 
 @dataclass
 class RecallTraceRerank:
-    """Outcome of the cross-encoder rerank stage in a RECALL trace: whether it applied, how many candidates it scored, and its latency (ms)."""
+    """Reordering outcome for one RECALL trace, covering the whole post-fusion region: recency boost, then cross-encoder rerank, then diversity/MMR. Carried on every traced recall, so its presence is not evidence that the cross-encoder ran. ``applied``, ``candidates`` and ``latency_ms`` describe the cross-encoder stage alone."""
 
+    # The cross-encoder's own verdict, and nothing wider. ``False`` does not
+    # distinguish a cross-encoder that is not loaded from one that scored the
+    # candidates and reordered nothing; ``GET /v1/capabilities`` reports
+    # ``rerank: bool`` for that.
     applied: bool
     candidates: int
     latency_ms: float  # f64
-    # Full-detail mode only: the fused (pre-rerank) and post-rerank orders,
-    # so the client can show exactly what the cross-encoder moved. Empty
-    # when trace detail wasn't requested or the server predates this field.
+    # Full-detail mode only: the item order entering the post-fusion region,
+    # and the order leaving it. Their difference is the combined effect of
+    # recency boost, cross-encoder rerank and diversity/MMR, not the
+    # cross-encoder's alone. Both empty unless the request asked for full
+    # trace detail.
     before_order: list[int] = field(default_factory=list)
     after_order: list[int] = field(default_factory=list)
 
@@ -2033,25 +2716,250 @@ class RecallTraceFusion:
 
 
 @dataclass
+class RecallTraceEmbed:
+    """Query-embedding cost for one traced RECALL. Neither figure states
+    whether the embedding was served from a cache."""
+
+    cue_latency_ms: float  # f64
+    query_latency_ms: float  # f64
+    # The query vector is the cue vector, so the query side embedded nothing
+    # and ``query_latency_ms`` is 0.0.
+    query_reused_cue: bool
+    # The query embed was still open at the deployment's hedge delay and sent
+    # its one duplicate request; ``query_latency_ms`` covers both. Absent from
+    # the wire when false.
+    query_hedge_fired: bool = False
+    # The query vector came from the hedge rather than the first request.
+    # Never true unless ``query_hedge_fired`` is. Absent from the wire when
+    # false.
+    query_hedge_won: bool = False
+
+    def to_map(self) -> dict[str, Any]:
+        m: dict[str, Any] = {
+            "cue_latency_ms": mark_f64(self.cue_latency_ms),
+            "query_latency_ms": mark_f64(self.query_latency_ms),
+            "query_reused_cue": self.query_reused_cue,
+        }
+        if self.query_hedge_fired:
+            m["query_hedge_fired"] = True
+        if self.query_hedge_won:
+            m["query_hedge_won"] = True
+        return m
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RecallTraceEmbed:
+        return cls(
+            m["cue_latency_ms"],
+            m["query_latency_ms"],
+            m["query_reused_cue"],
+            m.get("query_hedge_fired", False),
+            m.get("query_hedge_won", False),
+        )
+
+
+@dataclass
+class RecallTraceAssembly:
+    """What happened between the post-fusion order and the rows handed to
+    resolution: the graph-only demotion, the statement projection, and the
+    candidates the projector removed. An empty list means the stage moved and
+    removed nothing."""
+
+    # Candidates the cue-relevance guard moved behind every surviving row.
+    graph_only_demoted: list[int]  # list of u128
+    # Rows reached through a statement hit rather than a memory lane. The
+    # memory takes the statement's fused rank, so it can be returned ahead of
+    # memories the lanes ranked higher, or returned without appearing in
+    # ``RecallTraceRerank.after_order`` at all.
+    statement_sourced: list[RecallTraceStatementSource]
+    # Candidates the projector removed, and what removed each one. Removals
+    # the filter chain made are reported in ``RecallTraceResolution.gaps``
+    # instead, so the two never double-report a row.
+    projector_dropped: list[RecallTraceProjectorDrop]
+    # The order resolution received.
+    order_into_resolution: list[int]  # list of u128
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "graph_only_demoted": list(self.graph_only_demoted),
+            "statement_sourced": [s.to_map() for s in self.statement_sourced],
+            "projector_dropped": [d.to_map() for d in self.projector_dropped],
+            "order_into_resolution": list(self.order_into_resolution),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RecallTraceAssembly:
+        return cls(
+            list(m["graph_only_demoted"]),
+            [RecallTraceStatementSource.from_map(s) for s in m["statement_sourced"]],
+            [RecallTraceProjectorDrop.from_map(d) for d in m["projector_dropped"]],
+            list(m["order_into_resolution"]),
+        )
+
+
+@dataclass
+class RecallTraceStatementSource:
+    """One row a statement hit surfaced, and the statement that surfaced it."""
+
+    memory_id: int  # u128
+    statement_id: bytes  # 16-byte byte string
+    # Zero-based position in the fused order the projector walked.
+    fused_rank: int
+    fused_score: float  # f32
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "memory_id": self.memory_id,
+            "statement_id": self.statement_id,
+            "fused_rank": self.fused_rank,
+            "fused_score": round_f32(self.fused_score),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RecallTraceStatementSource:
+        return cls(m["memory_id"], bytes(m["statement_id"]), m["fused_rank"], m["fused_score"])
+
+
+class RecallTraceProjectorDropCause:
+    """Why the projector removed a candidate, as its on-wire integer
+    discriminant."""
+
+    # An entity or relation hit, which carries no memory to answer with.
+    NOT_MEMORY_BACKED = 0
+    # A statement hit whose evidence chain names no memory.
+    STATEMENT_HAS_NO_EVIDENCE_MEMORY = 1
+    # The memory was already reached at a higher rank.
+    DUPLICATE_MEMORY = 2
+    MEMORY_ROW_MISSING = 3
+    MEMORY_TOMBSTONED = 4
+    # The row's owner scope is outside the caller's namespace or space.
+    OUT_OF_CALLER_SCOPE = 5
+    # A cause this build cannot name; the surrounding frame still decodes.
+    UNKNOWN = 255
+
+
+@dataclass
+class RecallTraceProjectorDrop:
+    """One candidate the projector removed."""
+
+    item: RecallTraceDroppedId
+    # A ``RecallTraceProjectorDropCause`` discriminant.
+    cause: int
+
+    def to_map(self) -> dict[str, Any]:
+        return {"item": self.item.to_map(), "cause": self.cause}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RecallTraceProjectorDrop:
+        return cls(RecallTraceDroppedId.from_map(m["item"]), m["cause"])
+
+
+class RecallTraceResolutionOutcome:
+    """The shape the resolution delivered, and the truth state that displaced
+    the requested one, as its on-wire integer discriminant."""
+
+    # No ``want`` was declared, which is not the same as nothing matching.
+    NOT_DECLARED = 0
+    HONOURED = 1
+    DISPLACED_CONTESTED = 2
+    DISPLACED_EMPTY_NO_CELL = 3
+    DISPLACED_EMPTY_NO_CURRENT_CLAIM = 4
+    DISPLACED_EMPTY_NOT_IN_FORCE = 5
+    DISPLACED_ONE_CURRENT_CLAIM = 6
+    DISPLACED_MULTI_VALUED = 7
+    # An outcome this build cannot name; the surrounding frame still decodes.
+    UNKNOWN = 255
+
+
+class RecallTraceDropReason:
+    """Which stage removed a row the answer cites, as its on-wire integer
+    discriminant."""
+
+    FILTER = 0
+    EXCLUDE = 1
+    BUDGET = 2
+    DIVERSITY = 3
+    # A lane declined, timed out or failed, so the row never entered the
+    # candidate set.
+    LANE_DECLINED = 4
+    # A reason this build cannot name; the surrounding frame still decodes.
+    UNKNOWN = 255
+
+
+@dataclass
+class RecallTraceGap:
+    """One row the answer cites that the caller did not receive."""
+
+    item: RecallTraceDroppedId
+    # A ``RecallTraceDropReason`` discriminant, and None when no stage
+    # recorded the removal: the lanes never surfaced the row, which the
+    # per-stage counts say and the ledger cannot attribute.
+    reason: Optional[int]
+
+    def to_map(self) -> dict[str, Any]:
+        return {"item": self.item.to_map(), "reason": self.reason}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RecallTraceGap:
+        return cls(RecallTraceDroppedId.from_map(m["item"]), m["reason"])
+
+
+@dataclass
+class RecallTraceResolution:
+    """Which stage removed each row the answer cites but the caller did not
+    receive."""
+
+    # A ``RecallTraceResolutionOutcome`` discriminant.
+    outcome: int
+    # The rows the answer cites and the caller did not get. This is what
+    # accounts for ``RecallResponseFrame.evidence_complete`` being False.
+    gaps: list[RecallTraceGap]
+
+    def to_map(self) -> dict[str, Any]:
+        return {"outcome": self.outcome, "gaps": [g.to_map() for g in self.gaps]}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RecallTraceResolution:
+        return cls(m["outcome"], [RecallTraceGap.from_map(g) for g in m["gaps"]])
+
+
+@dataclass
 class RecallTrace:
-    """Per-stage observability for one RECALL (surfaced on the final frame when the request set ``trace = True``): the retriever lanes, the filter chain, the rerank outcome, and total latency (ms)."""
+    """Per-stage observability for one RECALL (surfaced on the final frame when the request set ``trace = True``): the retriever lanes, the filter chain, the rerank outcome, total latency (ms), the assembly stage, the resolution gaps, and the query-embedding cost."""
 
     retrievers: list[RecallTraceRetriever]
     filter_chain: RecallTraceFilterChain
+    # Post-fusion reordering outcome, carried on every traced recall. A
+    # present block does not mean the cross-encoder ran; see
+    # ``RecallTraceRerank.applied``.
     rerank: Optional[RecallTraceRerank]
     total_latency_ms: float  # f64
+    # What happened between the post-fusion order and the rows handed to
+    # resolution. Empty lists mean the stage moved and removed nothing.
+    assembly: RecallTraceAssembly
+    # Which stage removed each row the answer cites but the caller did not
+    # receive. This is what accounts for
+    # ``RecallResponseFrame.evidence_complete`` being False.
+    resolution: RecallTraceResolution
+    # Query-embedding cost for this recall.
+    embed: RecallTraceEmbed
     # Full-detail mode only: per-fused-item score breakdown by contributing
     # lane. None when trace detail wasn't requested, fusion produced
     # nothing, or the connected server predates this field.
     fusion: Optional[RecallTraceFusion] = None
+    # Semantic read work, one entry per space in first-read order.
+    space_reads: list[RecallTraceSpaceRead] = field(default_factory=list)
 
     def to_map(self) -> dict[str, Any]:
         return {
             "retrievers": [r.to_map() for r in self.retrievers],
+            "space_reads": [r.to_map() for r in self.space_reads],
             "filter_chain": self.filter_chain.to_map(),
             "rerank": None if self.rerank is None else self.rerank.to_map(),
             "total_latency_ms": mark_f64(self.total_latency_ms),
             "fusion": None if self.fusion is None else self.fusion.to_map(),
+            "assembly": self.assembly.to_map(),
+            "resolution": self.resolution.to_map(),
+            "embed": self.embed.to_map(),
         }
 
     @classmethod
@@ -2063,27 +2971,54 @@ class RecallTrace:
             RecallTraceFilterChain.from_map(m["filter_chain"]),
             None if rerank is None else RecallTraceRerank.from_map(rerank),
             m["total_latency_ms"],
+            RecallTraceAssembly.from_map(m["assembly"]),
+            RecallTraceResolution.from_map(m["resolution"]),
+            RecallTraceEmbed.from_map(m["embed"]),
             None if fusion is None else RecallTraceFusion.from_map(fusion),
+            [RecallTraceSpaceRead.from_map(r) for r in m.get("space_reads", [])],
         )
 
 
 @dataclass
 class RecallAnswer:
-    """A drained recall answer: the terminal frame's ``answer_kind`` plus the
-    ``memories`` concatenated across every streamed frame.
+    """The drained result of a RECALL. Brain recall is not always top-k: it
+    answers "remember this" the way a real memory does.
 
-    ``answer_kind`` says how to read it: ``Single`` / ``Many`` carry the
-    answering ``memories``; ``None`` carries an empty list (nothing stored
-    answers the cue).
+    Two channels, and the difference between them is the answer model.
+    ``claims`` is the **answer** — the value the cell index returned — and
+    ``memories`` is the **evidence** for it. A ``PASSAGES`` answer has no
+    claim and its memories are the answer; a ``SINGULAR`` answer is one claim
+    plus however many memories evidence it.
     """
 
-    answer_kind: str  # AnswerKind variant-name string
+    # The shape the answer came back in (an ``AnswerShapeWire`` discriminant).
+    shape: int
+    # The claims the resolution returned: one for ``SINGULAR``, a page of the
+    # complete current set for ``SET``, every contesting claim for
+    # ``CONTESTED``, and none for any other shape.
+    claims: list[ClaimView]
+    # The recalled memories, in the order the server streamed them.
     memories: list[MemoryResult]
 
     @property
     def is_empty(self) -> bool:
-        """True when nothing stored answers the cue."""
-        return self.answer_kind == AnswerKind.NONE or not self.memories
+        """True when the answer carried neither a claim nor a memory.
+
+        Not the same question as :meth:`is_explicitly_empty`: this one asks
+        whether anything came back, that one asks whether the engine looked at
+        a cell and found no current claim."""
+        return not self.claims and not self.memories
+
+    def is_explicitly_empty(self) -> bool:
+        """Whether this is the explicit "nothing" a cell-index read produces,
+        as opposed to a ``PASSAGES`` answer that happens to carry no
+        memories."""
+        return self.shape == AnswerShapeWire.EMPTY
+
+    def contesting_claims(self) -> list[ClaimView]:
+        """The claims disputing a contested cell, each addressable by
+        STATEMENT_RESOLVE_CONFLICT. Empty for every other shape."""
+        return self.claims if self.shape == AnswerShapeWire.CONTESTED else []
 
 
 # ===========================================================================
@@ -2097,7 +3032,6 @@ class ForgetRequest:
 
     memory_id: int  # u128
     mode: int
-    request_id: bytes
     txn_id: Optional[bytes]
     # Effective identity this forget runs as. Omitted from the CBOR map when
     # None so the common single-tenant path stays byte-identical.
@@ -2107,7 +3041,6 @@ class ForgetRequest:
         m: dict[str, Any] = {
             "memory_id": self.memory_id,
             "mode": self.mode,
-            "request_id": self.request_id,
             "txn_id": self.txn_id,
         }
         if self.act_as is not None:
@@ -2120,7 +3053,6 @@ class ForgetRequest:
         return cls(
             m["memory_id"],
             m["mode"],
-            m["request_id"],
             m["txn_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
@@ -2679,7 +3611,6 @@ class EntityCreateRequest:
     aliases: list[str]
     attributes_blob: list[int]  # Vec<u8> -> CBOR array of ints
     session_id: int  # u64
-    request_id: bytes
     # Effective identity this entity-create runs as. Omitted from the CBOR map
     # when None so the common single-tenant path stays byte-identical.
     act_as: Optional[ActAs] = None
@@ -2691,7 +3622,6 @@ class EntityCreateRequest:
             "aliases": list(self.aliases),
             "attributes_blob": list(self.attributes_blob),
             "session_id": self.session_id,
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -2706,7 +3636,6 @@ class EntityCreateRequest:
             list(m["aliases"]),
             list(m["attributes_blob"]),
             m["session_id"],
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -2742,7 +3671,6 @@ class StatementCreateRequest:
     event_at_unix_nanos: int
     schema_version: int
     session_id: int  # u64
-    request_id: bytes
     # Effective identity this statement-create runs as. Omitted from the CBOR
     # map when None so the common single-tenant path stays byte-identical.
     act_as: Optional[ActAs] = None
@@ -2761,7 +3689,6 @@ class StatementCreateRequest:
             "event_at_unix_nanos": self.event_at_unix_nanos,
             "schema_version": self.schema_version,
             "session_id": self.session_id,
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -2783,7 +3710,6 @@ class StatementCreateRequest:
             m["event_at_unix_nanos"],
             m["schema_version"],
             m["session_id"],
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -2822,7 +3748,6 @@ class RelationCreateRequest:
     valid_from_unix_nanos: int
     valid_to_unix_nanos: int
     session_id: int  # u64
-    request_id: bytes
     # Effective identity this relation-create runs as. Omitted from the CBOR
     # map when None so the common single-tenant path stays byte-identical.
     act_as: Optional[ActAs] = None
@@ -2839,7 +3764,6 @@ class RelationCreateRequest:
             "valid_from_unix_nanos": self.valid_from_unix_nanos,
             "valid_to_unix_nanos": self.valid_to_unix_nanos,
             "session_id": self.session_id,
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -2859,7 +3783,6 @@ class RelationCreateRequest:
             m["valid_from_unix_nanos"],
             m["valid_to_unix_nanos"],
             m["session_id"],
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -2905,7 +3828,6 @@ class SchemaUploadRequest:
     schema_document: str
     dry_run: bool
     allow_breaking: bool
-    request_id: bytes
     act_as: Optional[ActAs] = None
     #: Where this document declares: the namespace base, or an overlay at the
     #: caller's effective space. See :class:`SchemaScope`.
@@ -2919,7 +3841,6 @@ class SchemaUploadRequest:
             "schema_document": self.schema_document,
             "dry_run": self.dry_run,
             "allow_breaking": self.allow_breaking,
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -2934,7 +3855,6 @@ class SchemaUploadRequest:
             m["schema_document"],
             m["dry_run"],
             m["allow_breaking"],
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
             m["scope"],
         )
@@ -2994,7 +3914,6 @@ class SchemaDropRequest:
     target_kind: int
     target_name: str
     force: bool
-    request_id: bytes
     act_as: Optional[ActAs] = None
     #: Which scope this operation narrows: the namespace base, or an overlay
     #: at the caller's effective space. See :class:`SchemaScope`.
@@ -3014,7 +3933,6 @@ class SchemaDropRequest:
             "target_kind": self.target_kind,
             "target_name": self.target_name,
             "force": self.force,
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -3030,7 +3948,6 @@ class SchemaDropRequest:
             m["target_kind"],
             m["target_name"],
             m["force"],
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
             m["scope"],
         )
@@ -3095,7 +4012,6 @@ class SchemaReplaceRequest:
 
     schema_document: str
     force_drop_existing: bool
-    request_id: bytes
     act_as: Optional[ActAs] = None
     #: Which scope this operation narrows: the namespace base, or an overlay
     #: at the caller's effective space. See :class:`SchemaScope`.
@@ -3113,7 +4029,6 @@ class SchemaReplaceRequest:
         m = {
             "schema_document": self.schema_document,
             "force_drop_existing": self.force_drop_existing,
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -3127,7 +4042,6 @@ class SchemaReplaceRequest:
         return cls(
             m["schema_document"],
             m["force_drop_existing"],
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
             m["scope"],
         )
@@ -3285,8 +4199,8 @@ class RetrieverSelection:
     encoding — reading it as one is how this previously sent integers, which the
     server cannot deserialize.
 
-    Contrast :class:`RetrieverName`, which carries the same three families as
-    integers, because that one uses ``serde_repr``.
+    Response-side :class:`RetrieverName` values are integers encoded with
+    ``serde_repr``.
     """
 
     variant: str
@@ -3338,7 +4252,6 @@ class QueryRequest:
     limit: int
     retrievers: RetrieverSelection
     fusion_config: Optional[FusionConfig]
-    request_id: bytes
 
     def to_map(self) -> dict[str, Any]:
         return {
@@ -3357,7 +4270,6 @@ class QueryRequest:
             "limit": self.limit,
             "retrievers": self.retrievers.to_cbor_value(),
             "fusion_config": None if self.fusion_config is None else self.fusion_config.to_map(),
-            "request_id": self.request_id,
         }
 
     @classmethod
@@ -3376,7 +4288,6 @@ class QueryRequest:
             m["limit"],
             RetrieverSelection.from_cbor_value(m["retrievers"]),
             None if m["fusion_config"] is None else FusionConfig.from_map(m["fusion_config"]),
-            m["request_id"],
         )
 
 
@@ -3389,7 +4300,6 @@ class MaterializeProceduralRequest:
     top_k: int
     min_confidence: float  # f32
     categories: list[str]
-    request_id: bytes
 
     # Effective identity this materialization runs as. Omitted from the CBOR map
     # when None so the common single-tenant path stays byte-identical.
@@ -3402,7 +4312,6 @@ class MaterializeProceduralRequest:
             "top_k": self.top_k,
             "min_confidence": round_f32(self.min_confidence),
             "categories": list(self.categories),
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -3417,7 +4326,6 @@ class MaterializeProceduralRequest:
             m["top_k"],
             m["min_confidence"],
             list(m["categories"]),
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -3462,7 +4370,6 @@ class LinkRequest:
     target: int  # u128 MemoryId
     kind: int
     weight: float  # f32
-    request_id: bytes
     txn_id: Optional[bytes]
     # Effective identity this link runs as. Omitted from the CBOR map when
     # None so the common single-tenant path stays byte-identical.
@@ -3474,7 +4381,6 @@ class LinkRequest:
             "target": self.target,
             "kind": self.kind,
             "weight": round_f32(self.weight),
-            "request_id": self.request_id,
             "txn_id": self.txn_id,
         }
         if self.act_as is not None:
@@ -3489,7 +4395,6 @@ class LinkRequest:
             m["target"],
             m["kind"],
             m["weight"],
-            m["request_id"],
             m["txn_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
@@ -3535,7 +4440,6 @@ class UnlinkRequest:
     source: int
     target: int
     kind: int
-    request_id: bytes
     txn_id: Optional[bytes]
     # Effective identity this unlink runs as. Omitted from the CBOR map when
     # None so the common single-tenant path stays byte-identical.
@@ -3546,7 +4450,6 @@ class UnlinkRequest:
             "source": self.source,
             "target": self.target,
             "kind": self.kind,
-            "request_id": self.request_id,
             "txn_id": self.txn_id,
         }
         if self.act_as is not None:
@@ -3560,7 +4463,6 @@ class UnlinkRequest:
             m["source"],
             m["target"],
             m["kind"],
-            m["request_id"],
             m["txn_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
@@ -3702,7 +4604,6 @@ class PlanRequest:
     budget: PlanBudget
     strategy_hint: Optional[int]
     session_filter: Optional[list[int]]
-    request_id: Optional[bytes]
     txn_id: Optional[bytes]
     # Opt-in per-stage observability. Always present on the wire (defaults to
     # False); when True the final PLAN_RESP frame carries a populated
@@ -3721,7 +4622,6 @@ class PlanRequest:
             "budget": self.budget.to_map(),
             "strategy_hint": self.strategy_hint,
             "session_filter": (None if self.session_filter is None else list(self.session_filter)),
-            "request_id": self.request_id,
             "txn_id": self.txn_id,
             "trace": self.trace,
         }
@@ -3738,7 +4638,6 @@ class PlanRequest:
             PlanBudget.from_map(m["budget"]),
             m["strategy_hint"],
             None if m["session_filter"] is None else list(m["session_filter"]),
-            m["request_id"],
             m["txn_id"],
             bool(m.get("trace", False)),
             None if act_as is None else ActAs.from_map(act_as),
@@ -3985,7 +4884,6 @@ class ReasonRequest:
     session_filter: Optional[list[int]]
     max_inferences: int
     budget_wall_time_ms: int
-    request_id: Optional[bytes]
     txn_id: Optional[bytes]
     # Opt-in per-stage observability. Always present on the wire (defaults to
     # False); when True the final REASON_RESP frame carries a populated
@@ -4006,7 +4904,6 @@ class ReasonRequest:
             "session_filter": (None if self.session_filter is None else list(self.session_filter)),
             "max_inferences": self.max_inferences,
             "budget_wall_time_ms": self.budget_wall_time_ms,
-            "request_id": self.request_id,
             "txn_id": self.txn_id,
             "trace": self.trace,
         }
@@ -4024,7 +4921,6 @@ class ReasonRequest:
             None if m["session_filter"] is None else list(m["session_filter"]),
             m["max_inferences"],
             m["budget_wall_time_ms"],
-            m["request_id"],
             m["txn_id"],
             bool(m.get("trace", False)),
             None if act_as is None else ActAs.from_map(act_as),
@@ -4124,16 +5020,46 @@ class ReasonTraceCandidate:
 
 @dataclass
 class ReasonTraceBase:
-    """The base observation's resolved candidate set, before any evidence walk — the full HNSW hit set, not just the subset that seeded the walk."""
+    """The base observation's resolved candidate set, before any evidence walk
+    — the full HNSW hit set, not just the subset that seeded the walk —
+    together with the hits the stance pass found could not count towards
+    either side of the aggregate.
+
+    ``undetermined`` and ``unrelated`` are what distinguish the two ways a
+    REASON reaches confidence ``0.0`` with no evidence listed: the topic is
+    covered but no agreement could be read, or the space holds nothing on the
+    topic at all.
+    """
 
     candidates: list[ReasonTraceCandidate]
+    #: Base hits on the observation's topic whose agreement with it could not
+    #: be established, because one of the two texts asserts no state the other
+    #: can agree or disagree with. A caller may conclude that the topic is
+    #: covered here and nothing more — never agreement, and never that the
+    #: topic is unknown. Ids only: every one appears in ``candidates``, which
+    #: carries its text and score. Empty for a ByMemoryId observation, whose
+    #: resolved seed IS the observation and so is never classified against it.
+    undetermined: list[int]  # list of u128
+    #: Base hits that are not about the observation's topic. They bear on
+    #: nothing the observation claims, so a base set that is entirely
+    #: unrelated means the space holds no evidence on the topic either way.
+    #: Shares ``undetermined``'s id and ByMemoryId rules.
+    unrelated: list[int]  # list of u128
 
     def to_map(self) -> dict[str, Any]:
-        return {"candidates": [c.to_map() for c in self.candidates]}
+        return {
+            "candidates": [c.to_map() for c in self.candidates],
+            "undetermined": list(self.undetermined),
+            "unrelated": list(self.unrelated),
+        }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> ReasonTraceBase:
-        return cls([ReasonTraceCandidate.from_map(c) for c in m["candidates"]])
+        return cls(
+            [ReasonTraceCandidate.from_map(c) for c in m["candidates"]],
+            list(m["undetermined"]),
+            list(m["unrelated"]),
+        )
 
 
 @dataclass
@@ -4537,32 +5463,6 @@ class StageTemporalEdgePayload:
 
 
 @dataclass
-class StageHypePayload:
-    """HyPE stage detail: how many hypothetical questions were embedded and
-    persisted, the LLM micro-USD spent generating them (``0`` on a cache
-    hit), and why the stage failed when it did."""
-
-    questions_written: int
-    cost_micro_usd: int
-    error_message: str
-
-    def to_map(self) -> dict[str, Any]:
-        return {
-            "questions_written": self.questions_written,
-            "cost_micro_usd": self.cost_micro_usd,
-            "error_message": self.error_message,
-        }
-
-    @classmethod
-    def from_map(cls, m: dict[str, Any]) -> StageHypePayload:
-        return cls(
-            m["questions_written"],
-            m["cost_micro_usd"],
-            m["error_message"],
-        )
-
-
-@dataclass
 class StageExtractorPayload:
     """Extractor stage detail: what the extraction yielded, what it threw away,
     the audit status, and any error message.
@@ -4616,7 +5516,7 @@ class StageExtractorPayload:
 @dataclass
 class StagePayload:
     """Externally-tagged per-stage detail: ``{"AutoEdge": {...}}`` /
-    ``{"TemporalEdge": {...}}`` / ``{"Extractor": {...}}`` / ``{"Hype": {...}}``.
+    ``{"TemporalEdge": {...}}`` / ``{"Extractor": {...}}``.
     """
 
     variant: str
@@ -4635,8 +5535,6 @@ class StagePayload:
             return cls("TemporalEdge", StageTemporalEdgePayload.from_map(value))
         if variant == "Extractor":
             return cls("Extractor", StageExtractorPayload.from_map(value))
-        if variant == "Hype":
-            return cls("Hype", StageHypePayload.from_map(value))
         raise ValueError(f"unknown stage payload variant {variant!r}")
 
 
@@ -4805,7 +5703,11 @@ class EntityUpdatedEvent:
 
     entity_id: bytes
     entity_type_id: int
-    canonical_name: str
+    # The entity's canonical name, or None when every subject who named it has
+    # been erased. A subscriber keying a display cache on this must key on
+    # `entity_id` and treat None as "the name is gone", not as a rename to the
+    # empty string.
+    canonical_name: Optional[str]
     embedding_version_changed: bool
 
     def to_map(self) -> dict[str, Any]:
@@ -4821,7 +5723,7 @@ class EntityUpdatedEvent:
         return cls(
             m["entity_id"],
             m["entity_type_id"],
-            m["canonical_name"],
+            m.get("canonical_name"),
             m["embedding_version_changed"],
         )
 
@@ -4831,8 +5733,14 @@ class EntityRenamedEvent:
     """Graph event body for an entity rename: the id, old and new canonical names, and whether the old name became an alias."""
 
     entity_id: bytes
-    old_canonical_name: str
-    new_canonical_name: str
+    # The name the entity carried before the rename, or None when that
+    # spelling is no longer readable because every subject who supplied it has
+    # been erased.
+    old_canonical_name: Optional[str]
+    # The name the entity carries after the rename, or None when no readable
+    # spelling is left. A subscriber must not fall back to the old name on
+    # None: the entity is unnamed, not unchanged.
+    new_canonical_name: Optional[str]
     old_moved_to_alias: bool
 
     def to_map(self) -> dict[str, Any]:
@@ -4847,8 +5755,8 @@ class EntityRenamedEvent:
     def from_map(cls, m: dict[str, Any]) -> EntityRenamedEvent:
         return cls(
             m["entity_id"],
-            m["old_canonical_name"],
-            m["new_canonical_name"],
+            m.get("old_canonical_name"),
+            m.get("new_canonical_name"),
             m["old_moved_to_alias"],
         )
 
@@ -5356,13 +6264,25 @@ class EntityView:
 
     entity_id: bytes
     entity_type_id: int
-    canonical_name: str
-    normalized_name: str
+    # The entity's canonical name, or None when no readable spelling is left:
+    # the name lives on the mentions that supplied it, and every contributing
+    # subject has been erased. The row still exists, still has its type, its
+    # aliases and its edges; only the name is unrecoverable.
+    canonical_name: Optional[str]
+    # The folded form of `canonical_name` used for name lookup. None for the
+    # same reason `canonical_name` is: there is no readable name to fold.
+    normalized_name: Optional[str]
     aliases: list[str]
     attributes_blob: list[int]  # Vec<u8> -> array of ints
     mention_count: int
-    created_at_unix_nanos: int
-    updated_at_unix_nanos: int
+    # When the entity was first mentioned. An entity row carries no time of
+    # its own; this is read from a readable mention, so it is None for the
+    # same reason the name is — every contributing subject was erased. Never
+    # render None as the epoch: the entity was not created in 1970.
+    created_at_unix_nanos: Optional[int]
+    # When the entity was last mentioned, read from a readable mention and
+    # None when none is readable.
+    updated_at_unix_nanos: Optional[int]
     merged_into: bytes  # all-zero when not merged
     embedding_version: int
     flags: int
@@ -5388,13 +6308,13 @@ class EntityView:
         return cls(
             m["entity_id"],
             m["entity_type_id"],
-            m["canonical_name"],
-            m["normalized_name"],
+            m.get("canonical_name"),
+            m.get("normalized_name"),
             list(m["aliases"]),
             list(m["attributes_blob"]),
             m["mention_count"],
-            m["created_at_unix_nanos"],
-            m["updated_at_unix_nanos"],
+            m.get("created_at_unix_nanos"),
+            m.get("updated_at_unix_nanos"),
             m["merged_into"],
             m["embedding_version"],
             m["flags"],
@@ -5441,11 +6361,19 @@ class EntityGetResponse:
     # ``attributes_blob``, ``to_map`` spreads each id to a ``list[int]`` and
     # ``from_map`` reassembles the bytes.
     resolved_from: list[bytes]
+    # Live entities of the caller's ``(namespace, space)`` that a merge
+    # proposal pairs with ``entity``, on either side: at most 8, distinct, never
+    # ``entity`` itself. A non-empty list invites ``ENTITY_MERGE``; a merge or
+    # tombstone of either side removes the pair. Empty when no proposal names
+    # the entity. Encoded like ``resolved_from``: each id a CBOR array of 16
+    # ints.
+    duplicate_candidates: list[bytes]
 
     def to_map(self) -> dict[str, Any]:
         return {
             "entity": self.entity.to_map(),
             "resolved_from": [list(x) for x in self.resolved_from],
+            "duplicate_candidates": [list(x) for x in self.duplicate_candidates],
         }
 
     @classmethod
@@ -5453,6 +6381,7 @@ class EntityGetResponse:
         return cls(
             EntityView.from_map(m["entity"]),
             [bytes(x) for x in m["resolved_from"]],
+            [bytes(x) for x in m["duplicate_candidates"]],
         )
 
 
@@ -5566,7 +6495,6 @@ class EntityResolveRequest:
     resolution_context: str
     entity_type_hint: int  # 0 = no hint
     allow_create: bool
-    request_id: bytes
     # Effective identity this resolve runs as. Omitted from the CBOR map when
     # None so the common single-tenant path stays byte-identical.
     act_as: Optional[ActAs] = None
@@ -5577,7 +6505,6 @@ class EntityResolveRequest:
             "resolution_context": self.resolution_context,
             "entity_type_hint": self.entity_type_hint,
             "allow_create": self.allow_create,
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -5591,7 +6518,6 @@ class EntityResolveRequest:
             m["resolution_context"],
             m["entity_type_hint"],
             m["allow_create"],
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -5662,6 +6588,17 @@ class StatementView:
     tombstone_reason: int
     flags: int
     is_stateful: bool
+    # The claim's stored state (a ``ClaimStateWire`` discriminant).
+    #
+    # ``CONTESTED`` is the marker that makes a disagreement addressable: no
+    # claim in the cell is current, every contesting claim carries it, and
+    # ``StatementResolveConflictRequest`` names the survivor by the
+    # ``statement_id`` of one of them. A caller must not read ``UNSPECIFIED``
+    # — what a peer that carries no state decodes to — as ``CURRENT``.
+    #
+    # Distinct from ``flags``, which discriminates the subject's kind and
+    # carries no currency.
+    state: int = ClaimStateWire.UNSPECIFIED
 
     def to_map(self) -> dict[str, Any]:
         return {
@@ -5688,6 +6625,7 @@ class StatementView:
             "tombstone_reason": self.tombstone_reason,
             "flags": self.flags,
             "is_stateful": self.is_stateful,
+            "state": self.state,
         }
 
     @classmethod
@@ -5716,6 +6654,7 @@ class StatementView:
             m["tombstone_reason"],
             m["flags"],
             m["is_stateful"],
+            m.get("state", ClaimStateWire.UNSPECIFIED),
         )
 
 
@@ -6224,23 +7163,15 @@ class SchemaValidateRequest:
 
     schema_document: str
     act_as: Optional[ActAs] = None
-    #: Which scope the document is validated against: the namespace base, or
-    #: an overlay at the caller's effective space. See :class:`SchemaScope`.
-    #:
-    #: VALIDATE predicts UPLOAD, so it takes the same selector -- validating
-    #: a space's document against the namespace base reports references to
-    #: that space's own types as undeclared.
-    #:
-    #: ALWAYS ON THE WIRE -- never skipped. The server declares it the same
-    #: way, so a client that omits it sends a map the server cannot decode.
-    scope: int = SchemaScope.NAMESPACE
+    #: Explicit validation scope. Brain resolves omissions.
+    scope: Optional[int] = None
 
     def to_map(self) -> dict[str, Any]:
         m: dict[str, Any] = {"schema_document": self.schema_document}
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
-        # ``scope`` follows ``act_as``, always present (never skipped).
-        m["scope"] = self.scope
+        if self.scope is not None:
+            m["scope"] = self.scope
         return m
 
     @classmethod
@@ -6249,7 +7180,7 @@ class SchemaValidateRequest:
         return cls(
             m["schema_document"],
             None if act_as is None else ActAs.from_map(act_as),
-            m["scope"],
+            m.get("scope"),
         )
 
 
@@ -6358,7 +7289,6 @@ class EntityUpdateRequest:
     canonical_name: str
     aliases: list[str]
     attributes_blob: list[int]
-    request_id: bytes
 
     # Effective identity this update runs as. Omitted from the CBOR map
     # when None so the common single-tenant path stays byte-identical.
@@ -6370,7 +7300,6 @@ class EntityUpdateRequest:
             "canonical_name": self.canonical_name,
             "aliases": list(self.aliases),
             "attributes_blob": list(self.attributes_blob),
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -6384,7 +7313,6 @@ class EntityUpdateRequest:
             m["canonical_name"],
             list(m["aliases"]),
             list(m["attributes_blob"]),
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -6410,7 +7338,6 @@ class EntityRenameRequest:
     entity_id: bytes
     new_canonical_name: str
     move_to_alias: bool
-    request_id: bytes
 
     # Effective identity this rename runs as. Omitted from the CBOR map
     # when None so the common single-tenant path stays byte-identical.
@@ -6421,7 +7348,6 @@ class EntityRenameRequest:
             "entity_id": self.entity_id,
             "new_canonical_name": self.new_canonical_name,
             "move_to_alias": self.move_to_alias,
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -6434,7 +7360,6 @@ class EntityRenameRequest:
             m["entity_id"],
             m["new_canonical_name"],
             m["move_to_alias"],
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -6461,7 +7386,6 @@ class EntityMergeRequest:
     merged: bytes
     confidence: float
     reason: str
-    request_id: bytes
 
     # Effective identity this merge runs as. Omitted from the CBOR map
     # when None so the common single-tenant path stays byte-identical.
@@ -6473,7 +7397,6 @@ class EntityMergeRequest:
             "merged": self.merged,
             "confidence": round_f32(self.confidence),
             "reason": self.reason,
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -6487,7 +7410,6 @@ class EntityMergeRequest:
             m["merged"],
             m["confidence"],
             m["reason"],
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -6512,14 +7434,13 @@ class EntityUnmergeRequest:
     """ENTITY_UNMERGE (``0x0135``). Undo a merge within its grace window."""
 
     merged_entity: bytes
-    request_id: bytes
 
     # Effective identity this unmerge runs as. Omitted from the CBOR map
     # when None so the common single-tenant path stays byte-identical.
     act_as: Optional[ActAs] = None
 
     def to_map(self) -> dict[str, Any]:
-        m: dict[str, Any] = {"merged_entity": self.merged_entity, "request_id": self.request_id}
+        m: dict[str, Any] = {"merged_entity": self.merged_entity}
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
         return m
@@ -6527,9 +7448,7 @@ class EntityUnmergeRequest:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> EntityUnmergeRequest:
         act_as = m.get("act_as")
-        return cls(
-            m["merged_entity"], m["request_id"], None if act_as is None else ActAs.from_map(act_as)
-        )
+        return cls(m["merged_entity"], None if act_as is None else ActAs.from_map(act_as))
 
 
 @dataclass
@@ -6552,7 +7471,6 @@ class EntityTombstoneRequest:
 
     entity_id: bytes
     reason: str
-    request_id: bytes
 
     # Effective identity this tombstone runs as. Omitted from the CBOR map
     # when None so the common single-tenant path stays byte-identical.
@@ -6562,7 +7480,6 @@ class EntityTombstoneRequest:
         m: dict[str, Any] = {
             "entity_id": self.entity_id,
             "reason": self.reason,
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -6574,7 +7491,6 @@ class EntityTombstoneRequest:
         return cls(
             m["entity_id"],
             m["reason"],
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -6605,7 +7521,6 @@ class StatementSupersedeRequest:
 
     old_statement_id: bytes
     new_statement: StatementCreateRequest
-    request_id: bytes
 
     # Effective identity this supersede runs as. Omitted from the CBOR map
     # when None so the common single-tenant path stays byte-identical.
@@ -6615,7 +7530,6 @@ class StatementSupersedeRequest:
         m: dict[str, Any] = {
             "old_statement_id": self.old_statement_id,
             "new_statement": self.new_statement.to_map(),
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -6627,7 +7541,6 @@ class StatementSupersedeRequest:
         return cls(
             m["old_statement_id"],
             StatementCreateRequest.from_map(m["new_statement"]),
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -6659,7 +7572,6 @@ class StatementTombstoneRequest:
     statement_id: bytes
     reason: int
     reason_message: str
-    request_id: bytes
 
     # Effective identity this tombstone runs as. Omitted from the CBOR map
     # when None so the common single-tenant path stays byte-identical.
@@ -6670,7 +7582,6 @@ class StatementTombstoneRequest:
             "statement_id": self.statement_id,
             "reason": self.reason,
             "reason_message": self.reason_message,
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -6683,7 +7594,6 @@ class StatementTombstoneRequest:
             m["statement_id"],
             m["reason"],
             m["reason_message"],
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -6709,7 +7619,6 @@ class StatementRetractRequest:
     statement_id: bytes
     reason: int
     reason_message: str
-    request_id: bytes
 
     # Effective identity this retraction runs as. Omitted from the CBOR map
     # when None so the common single-tenant path stays byte-identical.
@@ -6720,7 +7629,6 @@ class StatementRetractRequest:
             "statement_id": self.statement_id,
             "reason": self.reason,
             "reason_message": self.reason_message,
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -6733,7 +7641,6 @@ class StatementRetractRequest:
             m["statement_id"],
             m["reason"],
             m["reason_message"],
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -6758,7 +7665,7 @@ class StatementRetractResponse:
 
 @dataclass
 class StatementHistoryRequest:
-    """STATEMENT_HISTORY (``0x0145``). A read — no ``request_id``."""
+    """STATEMENT_HISTORY (``0x0145``)."""
 
     anchor_id: bytes
     include_tombstoned: bool
@@ -6830,6 +7737,226 @@ class StatementHistoryResponseFrame:
 
 
 # ---------------------------------------------------------------------------
+# The currency-moving statement operations — close a contest (resolve
+# conflict), exclude an interval that was never valid (void), or change a
+# claim's provenance tier (retier).
+#
+# All three decide which claim a cell reads as current, so all three carry the
+# same gate: the key must hold RESOLVE, and the acting identity's trust tier
+# must be at least the highest tier present in the contest. RESOLVE is in no
+# permission bundle, so an ENCODE key reaches none of them.
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class StatementResolveConflictRequest:
+    """STATEMENT_RESOLVE_CONFLICT (``0x0147``). Name the surviving claim in a
+    contested cell.
+
+    Every other claim contesting the cell is superseded by the survivor, the
+    survivor returns to current, and the conflict row records who closed it
+    and when. Leaving a contested cell is an operation, never an inference.
+
+    The contest is identified by the survivor's own ``(subject, predicate)``
+    cell, read from its row rather than taken from the request — so a caller
+    cannot name a claim in one cell and close another.
+
+    Refused when: the survivor is not itself one of the contesting claims;
+    the statement is unknown to the caller's ``(namespace, space)``, which
+    reads as not found rather than forbidden; the key lacks ``RESOLVE``; the
+    acting identity's tier is below the highest tier in the contest, so
+    defeating a Curated claim needs Curated whichever side of the contest it
+    sits on; or ``reason_message`` exceeds 4 KiB.
+    """
+
+    survivor_statement_id: bytes
+    # Audit note recorded with the resolution. Capped at 4 KiB.
+    reason_message: str
+
+    # Effective identity this resolution runs as. Omitted from the CBOR map
+    # when None so the common single-tenant path stays byte-identical.
+    act_as: Optional[ActAs] = None
+
+    def to_map(self) -> dict[str, Any]:
+        m: dict[str, Any] = {
+            "survivor_statement_id": self.survivor_statement_id,
+            "reason_message": self.reason_message,
+        }
+        if self.act_as is not None:
+            m["act_as"] = self.act_as.to_map()
+        return m
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> StatementResolveConflictRequest:
+        act_as = m.get("act_as")
+        return cls(
+            m["survivor_statement_id"],
+            m["reason_message"],
+            None if act_as is None else ActAs.from_map(act_as),
+        )
+
+
+@dataclass
+class StatementResolveConflictResponse:
+    """STATEMENT_RESOLVE_CONFLICT_RESP (``0x01C7``). When the contest closed,
+    and how many contesting claims the survivor displaced."""
+
+    resolved_at_unix_nanos: int
+    superseded_count: int
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "resolved_at_unix_nanos": self.resolved_at_unix_nanos,
+            "superseded_count": self.superseded_count,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> StatementResolveConflictResponse:
+        return cls(m["resolved_at_unix_nanos"], m["superseded_count"])
+
+
+@dataclass
+class StatementVoidRequest:
+    """STATEMENT_VOID (``0x0148``). Record that a claim's interval was never
+    valid — "was never true", not "stopped being true".
+
+    Distinct from supersession: the interval is **excluded** from every
+    world-time read rather than ended, and the row carries its own reason code
+    saying the interval was never valid. The void also reverts every
+    ``valid_to`` the voided claim caused, so the rows it displaced read as
+    current again; without that, voiding a winner would leave the loser
+    truncated by an interval that never existed and both ends of the cell
+    would read as not current.
+
+    Excluding a claim is strictly more destructive than superseding one, so it
+    carries the full currency-moving gate.
+
+    Refused when: the statement is unknown to the caller's
+    ``(namespace, space)``, which reads as not found; the key lacks
+    ``RESOLVE``; the acting identity's tier is below the highest tier in the
+    cell — which includes every claim the target displaced, because the void
+    hands each of them its interval back; or ``reason_message`` exceeds 4 KiB.
+    """
+
+    statement_id: bytes
+    # Why the interval was never valid. Audit-only; capped at 4 KiB.
+    reason_message: str
+
+    # Effective identity this void runs as. Omitted from the CBOR map when
+    # None so the common single-tenant path stays byte-identical.
+    act_as: Optional[ActAs] = None
+
+    def to_map(self) -> dict[str, Any]:
+        m: dict[str, Any] = {
+            "statement_id": self.statement_id,
+            "reason_message": self.reason_message,
+        }
+        if self.act_as is not None:
+            m["act_as"] = self.act_as.to_map()
+        return m
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> StatementVoidRequest:
+        act_as = m.get("act_as")
+        return cls(
+            m["statement_id"],
+            m["reason_message"],
+            None if act_as is None else ActAs.from_map(act_as),
+        )
+
+
+@dataclass
+class StatementVoidResponse:
+    """STATEMENT_VOID_RESP (``0x01C8``). When the interval was excluded, and
+    how many rows got back a ``valid_to`` the voided claim had set. Zero is
+    the normal case for a claim that beat nobody."""
+
+    voided_at_unix_nanos: int
+    reverted_valid_to_count: int
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "voided_at_unix_nanos": self.voided_at_unix_nanos,
+            "reverted_valid_to_count": self.reverted_valid_to_count,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> StatementVoidResponse:
+        return cls(m["voided_at_unix_nanos"], m["reverted_valid_to_count"])
+
+
+@dataclass
+class StatementRetierRequest:
+    """STATEMENT_RETIER (``0x0149``). Change a claim's provenance tier.
+
+    A tier is immutable after write, so changing one is an explicit, audited
+    operation rather than a later write — otherwise a later write becomes an
+    upgrade path. ``new_tier`` is a trust-tier discriminant: ``0`` Reported,
+    ``1`` Observed, ``2`` Asserted, ``3`` Curated.
+
+    Two bounds apply, not one. The caller passes the currency-moving gate,
+    *and* the target tier may not exceed the acting identity's own: a writer
+    may lower a tier and never raise one above its own ceiling. The gate is
+    ``RESOLVE`` rather than ``ADMIN`` on purpose — a key that mints keys is
+    not the same authority as one that may defeat a curated claim.
+
+    Refused when: ``new_tier`` names no tier; the statement is unknown to the
+    caller's ``(namespace, space)``, which reads as not found; the key lacks
+    ``RESOLVE``; the acting identity's tier is below the highest tier in the
+    contest, or below ``new_tier``; or ``reason_message`` exceeds 4 KiB.
+    """
+
+    statement_id: bytes
+    # Target tier as a trust-tier discriminant (0..=3).
+    new_tier: int
+    # Audit note recorded with the change. Capped at 4 KiB.
+    reason_message: str
+
+    # Effective identity this re-tier runs as. Omitted from the CBOR map when
+    # None so the common single-tenant path stays byte-identical.
+    act_as: Optional[ActAs] = None
+
+    def to_map(self) -> dict[str, Any]:
+        m: dict[str, Any] = {
+            "statement_id": self.statement_id,
+            "new_tier": self.new_tier,
+            "reason_message": self.reason_message,
+        }
+        if self.act_as is not None:
+            m["act_as"] = self.act_as.to_map()
+        return m
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> StatementRetierRequest:
+        act_as = m.get("act_as")
+        return cls(
+            m["statement_id"],
+            m["new_tier"],
+            m["reason_message"],
+            None if act_as is None else ActAs.from_map(act_as),
+        )
+
+
+@dataclass
+class StatementRetierResponse:
+    """STATEMENT_RETIER_RESP (``0x01C9``). When the tier changed, and the tier
+    the row carried before, as a trust-tier discriminant."""
+
+    retiered_at_unix_nanos: int
+    previous_tier: int
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "retiered_at_unix_nanos": self.retiered_at_unix_nanos,
+            "previous_tier": self.previous_tier,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> StatementRetierResponse:
+        return cls(m["retiered_at_unix_nanos"], m["previous_tier"])
+
+
+# ---------------------------------------------------------------------------
 # Relation lifecycle + traversal — fetch one (get), revise (supersede), retire
 # (tombstone), or walk the graph from an entity (traverse).
 # ---------------------------------------------------------------------------
@@ -6893,7 +8020,6 @@ class RelationSupersedeRequest:
 
     old_relation_id: bytes
     new_relation: RelationCreateRequest
-    request_id: bytes
 
     # Effective identity this supersede runs as. Omitted from the CBOR map
     # when None so the common single-tenant path stays byte-identical.
@@ -6903,7 +8029,6 @@ class RelationSupersedeRequest:
         m: dict[str, Any] = {
             "old_relation_id": self.old_relation_id,
             "new_relation": self.new_relation.to_map(),
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -6915,7 +8040,6 @@ class RelationSupersedeRequest:
         return cls(
             m["old_relation_id"],
             RelationCreateRequest.from_map(m["new_relation"]),
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -6948,7 +8072,6 @@ class RelationTombstoneRequest:
     relation_id: bytes
     reason: int  # u8, one of 1..=4
     reason_message: str
-    request_id: bytes
 
     # Effective identity this tombstone runs as. Omitted from the CBOR map
     # when None so the common single-tenant path stays byte-identical.
@@ -6959,7 +8082,6 @@ class RelationTombstoneRequest:
             "relation_id": self.relation_id,
             "reason": self.reason,
             "reason_message": self.reason_message,
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -6972,7 +8094,6 @@ class RelationTombstoneRequest:
             m["relation_id"],
             m["reason"],
             m["reason_message"],
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -7045,7 +8166,6 @@ class RelationTraverseRequest:
     max_nodes: int
     time_at_unix_nanos: int
     include_superseded: bool
-    request_id: bytes
     # Effective identity this traversal runs as. Omitted from the CBOR map when
     # None so the common single-tenant path stays byte-identical.
     act_as: Optional[ActAs] = None
@@ -7059,7 +8179,6 @@ class RelationTraverseRequest:
             "max_nodes": self.max_nodes,
             "time_at_unix_nanos": self.time_at_unix_nanos,
             "include_superseded": self.include_superseded,
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -7076,7 +8195,6 @@ class RelationTraverseRequest:
             m["max_nodes"],
             m["time_at_unix_nanos"],
             m["include_superseded"],
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -7248,7 +8366,6 @@ class SpaceCreateRequest:
     explicitly; idempotent. ``metadata`` is an opaque blob (CBOR array of
     ints), omitted from the map when None."""
 
-    request_id: bytes  # 16-byte byte string
     metadata: Optional[list[int]] = None  # Vec<u8> -> CBOR array of ints
     act_as: Optional[ActAs] = None
 
@@ -7256,7 +8373,6 @@ class SpaceCreateRequest:
         m: dict[str, Any] = {}
         if self.metadata is not None:
             m["metadata"] = list(self.metadata)
-        m["request_id"] = self.request_id
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
         return m
@@ -7266,7 +8382,6 @@ class SpaceCreateRequest:
         metadata = m.get("metadata")
         act_as = m.get("act_as")
         return cls(
-            m["request_id"],
             None if metadata is None else list(metadata),
             None if act_as is None else ActAs.from_map(act_as),
         )
@@ -7362,11 +8477,10 @@ class SpaceDeleteRequest:
     """SPACE_DELETE (``0x0072``). GDPR erasure of the caller's effective space —
     hard/immediate."""
 
-    request_id: bytes  # 16-byte byte string
     act_as: Optional[ActAs] = None
 
     def to_map(self) -> dict[str, Any]:
-        m: dict[str, Any] = {"request_id": self.request_id}
+        m: dict[str, Any] = {}
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
         return m
@@ -7375,7 +8489,6 @@ class SpaceDeleteRequest:
     def from_map(cls, m: dict[str, Any]) -> SpaceDeleteRequest:
         act_as = m.get("act_as")
         return cls(
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -7400,6 +8513,240 @@ class SpaceDeleteResponse:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> SpaceDeleteResponse:
         return cls(m["space"], m["existed"], m["memories_forgotten"])
+
+
+# ---------------------------------------------------------------------------
+# Space state — SPACE_STATE. Each statistic is either exact or unknown with a
+# reason; an unknown statistic is never reported as zero.
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class SpaceStateRequest:
+    """SPACE_STATE (``0x007D``). Exact statistics of the caller's effective space."""
+
+    act_as: Optional[ActAs] = None
+
+    def to_map(self) -> dict[str, Any]:
+        m: dict[str, Any] = {}
+        if self.act_as is not None:
+            m["act_as"] = self.act_as.to_map()
+        return m
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> SpaceStateRequest:
+        act_as = m.get("act_as")
+        return cls(None if act_as is None else ActAs.from_map(act_as))
+
+
+class UnknownReason:
+    """Why a space statistic is unknown, as its on-wire string."""
+
+    REBUILDING = "rebuilding"
+    UNAVAILABLE = "unavailable"
+
+
+_UNKNOWN_REASONS = frozenset({UnknownReason.REBUILDING, UnknownReason.UNAVAILABLE})
+
+_K = TypeVar("_K")
+
+
+@dataclass(frozen=True)
+class Known(Generic[_K]):
+    """A statistic that is ``exact`` and carries ``value``, or ``unknown`` and
+    carries ``reason`` (an :class:`UnknownReason`)."""
+
+    state: Literal["exact", "unknown"]
+    value: Optional[_K] = None
+    reason: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        if self.state == "exact" and (self.value is None or self.reason is not None):
+            raise ValueError("an exact statistic carries a value and no reason")
+        if self.state == "unknown" and (
+            self.value is not None or self.reason not in _UNKNOWN_REASONS
+        ):
+            raise ValueError("an unknown statistic carries a known reason and no value")
+
+    @classmethod
+    def exact(cls, value: _K) -> Known[_K]:
+        return cls("exact", value=value)
+
+    @classmethod
+    def unknown(cls, reason: str) -> Known[_K]:
+        return cls("unknown", reason=reason)
+
+    def to_map(self) -> dict[str, Any]:
+        if self.state == "exact":
+            return {"state": "exact", "value": cast("Any", self.value).to_map()}
+        return {"state": "unknown", "reason": self.reason}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any], value: Callable[[dict[str, Any]], _K]) -> Known[_K]:
+        state = m["state"]
+        if state == "exact":
+            return cls.exact(value(m["value"]))
+        if state == "unknown":
+            return cls.unknown(m["reason"])
+        raise ValueError(f"unknown statistic state {state!r}")
+
+
+@dataclass
+class SpaceCounts:
+    """Live rows of each kind in a space."""
+
+    memories: int
+    entities: int
+    relations: int
+    sessions: int
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "memories": self.memories,
+            "entities": self.entities,
+            "relations": self.relations,
+            "sessions": self.sessions,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> SpaceCounts:
+        return cls(m["memories"], m["entities"], m["relations"], m["sessions"])
+
+
+@dataclass
+class StoreClassBytes:
+    """Logical bytes a space stores in each store class."""
+
+    records: int
+    vectors: int
+    lexical: int
+    graph: int
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "records": self.records,
+            "vectors": self.vectors,
+            "lexical": self.lexical,
+            "graph": self.graph,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> StoreClassBytes:
+        return cls(m["records"], m["vectors"], m["lexical"], m["graph"])
+
+
+@dataclass
+class SpaceStateResponse:
+    """SPACE_STATE_RESP (``0x00FD``). ``stats_epoch`` advances whenever a
+    statistic changes."""
+
+    counts: Known[SpaceCounts]
+    stored_bytes: Known[StoreClassBytes]
+    stats_epoch: int
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "counts": self.counts.to_map(),
+            "stored_bytes": self.stored_bytes.to_map(),
+            "stats_epoch": self.stats_epoch,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> SpaceStateResponse:
+        return cls(
+            Known.from_map(m["counts"], SpaceCounts.from_map),
+            Known.from_map(m["stored_bytes"], StoreClassBytes.from_map),
+            m["stats_epoch"],
+        )
+
+
+# ---------------------------------------------------------------------------
+# Receipt lookup — RECEIPT_LOOKUP. Recovers the receipt of an operation the
+# caller may not have seen answered.
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ReceiptLookupBy:
+    """Exactly one selector: the 16-byte ``idempotency_key`` the operation was
+    sent with, or the ``server_request_id`` its response carried."""
+
+    idempotency_key: Optional[bytes] = None
+    server_request_id: Optional[int] = None
+
+    def __post_init__(self) -> None:
+        if (self.idempotency_key is None) == (self.server_request_id is None):
+            raise ValueError("receipt lookup requires exactly one selector")
+        if self.idempotency_key is not None and len(self.idempotency_key) != 16:
+            raise ValueError("an idempotency key is 16 bytes")
+        if self.server_request_id is not None and not 0 <= self.server_request_id < 1 << 128:
+            raise ValueError("a server request id is an unsigned 128-bit integer")
+
+    def to_map(self) -> dict[str, Any]:
+        if self.idempotency_key is not None:
+            return {"idempotency_key": self.idempotency_key}
+        return {"server_request_id": cast("int", self.server_request_id).to_bytes(16, "big")}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> ReceiptLookupBy:
+        if set(m) == {"idempotency_key"}:
+            return cls(idempotency_key=m["idempotency_key"])
+        if set(m) == {"server_request_id"}:
+            raw = m["server_request_id"]
+            if not isinstance(raw, bytes) or len(raw) != 16:
+                raise ValueError("a server request id is 16 bytes")
+            return cls(server_request_id=int.from_bytes(raw, "big"))
+        raise ValueError("receipt lookup requires exactly one selector")
+
+
+@dataclass
+class ReceiptLookupRequest:
+    """RECEIPT_LOOKUP (``0x007E``)."""
+
+    by: ReceiptLookupBy
+    act_as: Optional[ActAs] = None
+
+    def to_map(self) -> dict[str, Any]:
+        m: dict[str, Any] = {"by": self.by.to_map()}
+        if self.act_as is not None:
+            m["act_as"] = self.act_as.to_map()
+        return m
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> ReceiptLookupRequest:
+        act_as = m.get("act_as")
+        return cls(
+            ReceiptLookupBy.from_map(m["by"]),
+            None if act_as is None else ActAs.from_map(act_as),
+        )
+
+
+@dataclass(frozen=True)
+class ReceiptLookupResponse:
+    """RECEIPT_LOOKUP_RESP (``0x00FE``). ``found`` carries the operation's
+    receipt; ``in_flight`` means the operation has not finished; ``not_found``
+    means no operation is known by that selector."""
+
+    state: Literal["found", "in_flight", "not_found"]
+    receipt: Optional[Receipt] = None
+
+    def __post_init__(self) -> None:
+        if (self.state == "found") != (self.receipt is not None):
+            raise ValueError("a receipt is present exactly when the lookup found one")
+
+    def to_map(self) -> dict[str, Any]:
+        if self.receipt is not None:
+            return {"state": "found", "receipt": encode_receipt(self.receipt)}
+        return {"state": self.state}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> ReceiptLookupResponse:
+        state = m["state"]
+        if state == "found":
+            return cls("found", decode_receipt(m["receipt"]))
+        if state in ("in_flight", "not_found"):
+            return cls(state)
+        raise ValueError(f"unknown receipt lookup state {state!r}")
 
 
 # ---------------------------------------------------------------------------
@@ -7452,7 +8799,6 @@ class SessionCreateRequest:
     effective space; idempotent. ``title`` is omitted from the map when None."""
 
     session_id: int  # u64
-    request_id: bytes  # 16-byte byte string
     title: Optional[str] = None
     act_as: Optional[ActAs] = None
 
@@ -7460,7 +8806,6 @@ class SessionCreateRequest:
         m: dict[str, Any] = {"session_id": self.session_id}
         if self.title is not None:
             m["title"] = self.title
-        m["request_id"] = self.request_id
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
         return m
@@ -7470,7 +8815,6 @@ class SessionCreateRequest:
         act_as = m.get("act_as")
         return cls(
             m["session_id"],
-            m["request_id"],
             m.get("title"),
             None if act_as is None else ActAs.from_map(act_as),
         )
@@ -7562,7 +8906,6 @@ class SessionDeleteRequest:
     (``session_id = 0``) is non-deletable."""
 
     session_id: int  # u64
-    request_id: bytes  # 16-byte byte string
     hard: bool = False
     act_as: Optional[ActAs] = None
 
@@ -7570,7 +8913,6 @@ class SessionDeleteRequest:
         m: dict[str, Any] = {
             "session_id": self.session_id,
             "hard": self.hard,
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -7581,7 +8923,6 @@ class SessionDeleteRequest:
         act_as = m.get("act_as")
         return cls(
             m["session_id"],
-            m["request_id"],
             bool(m.get("hard", False)),
             None if act_as is None else ActAs.from_map(act_as),
         )
@@ -7625,7 +8966,12 @@ class LlmCredentialView:
     key material, not an opaque identifier, and must be treated as sensitive.
     """
 
+    #: The wire dialect: "openai" or "anthropic".
+    kind: str
+    #: The tenant's own label for this credential, shown back to them.
     provider: str
+    #: The endpoint requests are sent to.
+    base_url: str
     model: str
     fingerprint: str
     created_at_unix_nanos: int
@@ -7635,7 +8981,9 @@ class LlmCredentialView:
 
     def to_map(self) -> dict[str, Any]:
         return {
+            "kind": self.kind,
             "provider": self.provider,
+            "base_url": self.base_url,
             "model": self.model,
             "fingerprint": self.fingerprint,
             "created_at_unix_nanos": self.created_at_unix_nanos,
@@ -7645,7 +8993,9 @@ class LlmCredentialView:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> LlmCredentialView:
         return cls(
+            m["kind"],
             m["provider"],
+            m["base_url"],
             m["model"],
             m["fingerprint"],
             m["created_at_unix_nanos"],
@@ -7677,25 +9027,37 @@ class LlmCredentialPutRequest:
     it on arrival bound to the namespace and provider, and never returns it.
     """
 
-    provider: str  # "openai" | "anthropic"
+    #: The wire dialect this endpoint speaks: "openai" or "anthropic". It
+    #: decides how the request is framed and how the key is presented, and
+    #: nothing else.
+    kind: str
+    #: The tenant's own label for this credential, free text, shown back to
+    #: them.
+    provider: str
+    #: Everything a request path is appended to, e.g.
+    #: "https://acme-eu.openai.azure.example/openai/v1". Required: there is no
+    #: default host, so a tenant names their own endpoint — their Azure
+    #: deployment, a VPC proxy, or a public endpoint.
+    base_url: str
     model: str
     api_key: str
-    request_id: bytes  # 16-byte byte string
     act_as: Optional[ActAs] = None
 
     def __repr__(self) -> str:
         # Hand-written so a logged request cannot carry a live provider key.
         return (
-            f"LlmCredentialPutRequest(provider={self.provider!r}, "
+            f"LlmCredentialPutRequest(kind={self.kind!r}, "
+            f"provider={self.provider!r}, base_url={self.base_url!r}, "
             f"model={self.model!r}, api_key='[redacted]')"
         )
 
     def to_map(self) -> dict[str, Any]:
         m: dict[str, Any] = {
+            "kind": self.kind,
             "provider": self.provider,
+            "base_url": self.base_url,
             "model": self.model,
             "api_key": self.api_key,
-            "request_id": self.request_id,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -7705,10 +9067,11 @@ class LlmCredentialPutRequest:
     def from_map(cls, m: dict[str, Any]) -> LlmCredentialPutRequest:
         act_as = m.get("act_as")
         return cls(
+            m["kind"],
             m["provider"],
+            m["base_url"],
             m["model"],
             m["api_key"],
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -7718,7 +9081,12 @@ class LlmCredentialPutResponse:
     """LLM_CREDENTIAL_PUT_RESP (``0x00F6``). ``replaced`` distinguishes a first
     registration from a rotation."""
 
+    #: The wire dialect used by the credential.
+    kind: str
+    #: The tenant's own label for this credential.
     provider: str
+    #: The endpoint requests are sent to.
+    base_url: str
     model: str
     fingerprint: str
     created_at_unix_nanos: int
@@ -7726,7 +9094,9 @@ class LlmCredentialPutResponse:
 
     def to_map(self) -> dict[str, Any]:
         return {
+            "kind": self.kind,
             "provider": self.provider,
+            "base_url": self.base_url,
             "model": self.model,
             "fingerprint": self.fingerprint,
             "created_at_unix_nanos": self.created_at_unix_nanos,
@@ -7736,7 +9106,9 @@ class LlmCredentialPutResponse:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> LlmCredentialPutResponse:
         return cls(
+            m["kind"],
             m["provider"],
+            m["base_url"],
             m["model"],
             m["fingerprint"],
             m["created_at_unix_nanos"],
@@ -7784,11 +9156,10 @@ class LlmCredentialGetResponse:
 class LlmCredentialDeleteRequest:
     """LLM_CREDENTIAL_DELETE (``0x0078``). Revoke the authenticated namespace's key."""
 
-    request_id: bytes  # 16-byte byte string
     act_as: Optional[ActAs] = None
 
     def to_map(self) -> dict[str, Any]:
-        m: dict[str, Any] = {"request_id": self.request_id}
+        m: dict[str, Any] = {}
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
         return m
@@ -7797,7 +9168,6 @@ class LlmCredentialDeleteRequest:
     def from_map(cls, m: dict[str, Any]) -> LlmCredentialDeleteRequest:
         act_as = m.get("act_as")
         return cls(
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -7828,11 +9198,10 @@ class LlmCredentialVerifyRequest:
     several derivation stages downstream, where nobody is looking.
     """
 
-    request_id: bytes  # 16-byte byte string
     act_as: Optional[ActAs] = None
 
     def to_map(self) -> dict[str, Any]:
-        m: dict[str, Any] = {"request_id": self.request_id}
+        m: dict[str, Any] = {}
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
         return m
@@ -7841,7 +9210,6 @@ class LlmCredentialVerifyRequest:
     def from_map(cls, m: dict[str, Any]) -> LlmCredentialVerifyRequest:
         act_as = m.get("act_as")
         return cls(
-            m["request_id"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -7875,6 +9243,259 @@ class LlmCredentialVerifyResponse:
             m.get("model"),
             m.get("detail"),
         )
+
+
+# ---------------------------------------------------------------------------
+# Tenant embedding credentials — EMBED_CREDENTIAL_PUT / GET / DELETE.
+#
+# Every write Brain accepts and every semantic read it serves costs one
+# embedding call, and under bring-your-own-key that call bills to the key
+# registered here.
+#
+# A tenant brings a key, never a model. These shapes carry no model and no
+# dimension field, and that is the contract rather than an omission: a shard's
+# HNSW indexes hold vectors from exactly one embedding model, and a shard
+# hosts many tenants. Two tenants on one shard embedding with different models
+# would build index edges out of cross-model distances, degrading recall for
+# every co-tenant and repairable only by a rebuild. So ``provider`` names an
+# entry in the operator's registry, and the model, its width and its vector
+# space come from that entry.
+#
+# The asymmetry is the contract: a plaintext key goes IN exactly once, on the
+# put. Nothing that comes back out can reconstruct it.
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class EmbedCredentialView:
+    """What a read reports about an installed embedding credential.
+
+    Carries no key material. ``fingerprint`` is a display-safe tail — enough
+    to tell which key is installed, too little to narrow a search for the
+    rest.
+
+    ``model`` and ``vector_space`` are reported, never chosen: they come from
+    the operator's registry entry that ``provider`` names. ``vector_space`` is
+    reported precisely because it is the thing a tenant's key may not change.
+
+    ``inherited`` is True when the answer came from the namespace base rather
+    than the caller's own space, so a caller can tell an owned credential from
+    an inherited one before deciding whether removing it affects other spaces.
+    """
+
+    provider: str
+    model: str
+    vector_space: str
+    fingerprint: str
+    created_at_unix_nanos: int
+    inherited: bool
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "provider": self.provider,
+            "model": self.model,
+            "vector_space": self.vector_space,
+            "fingerprint": self.fingerprint,
+            "created_at_unix_nanos": self.created_at_unix_nanos,
+            "inherited": self.inherited,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> EmbedCredentialView:
+        return cls(
+            m["provider"],
+            m["model"],
+            m["vector_space"],
+            m["fingerprint"],
+            m["created_at_unix_nanos"],
+            bool(m["inherited"]),
+        )
+
+
+@dataclass
+class EmbedCredentialPutRequest:
+    """EMBED_CREDENTIAL_PUT (``0x007A``). Register or replace the
+    authenticated namespace's embedding key.
+
+    ``provider`` names an entry in the operator's embedding-provider registry.
+    That entry fixes the endpoint, the model, the width and the vector space;
+    this request chooses none of them. The key is sealed on arrival, bound to
+    the namespace, the provider and the embedding purpose, and the plaintext
+    is not retained.
+
+    Refused when: the connection is not TLS, mTLS or loopback, because the key
+    would otherwise cross the network in cleartext; ``provider`` names no
+    configured registry entry, and the refusal lists the ones that exist;
+    ``api_key`` is shorter than 8 characters, which would let a four-character
+    fingerprint reveal most of it; ``api_key`` has leading or trailing
+    whitespace, almost always a copy-paste artifact that would otherwise seal
+    verbatim and fail upstream as an opaque 401; the provider rejects the key
+    or cannot reach the model; or the vector space measured from that
+    endpoint's rows is not the one this shard's index is bound to — including
+    the case where it could not be measured at all, which is refused rather
+    than assumed, because accepting it would cost every co-tenant on the shard
+    an index rebuild.
+    """
+
+    #: An entry in the operator's embedding-provider registry.
+    provider: str
+    #: The provider key. Sealed on arrival and never returned.
+    api_key: str
+    act_as: Optional[ActAs] = None
+
+    def __repr__(self) -> str:
+        # Hand-written so a logged request cannot carry a live provider key.
+        return f"EmbedCredentialPutRequest(provider={self.provider!r}, api_key='[redacted]')"
+
+    def to_map(self) -> dict[str, Any]:
+        m: dict[str, Any] = {
+            "provider": self.provider,
+            "api_key": self.api_key,
+        }
+        if self.act_as is not None:
+            m["act_as"] = self.act_as.to_map()
+        return m
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> EmbedCredentialPutRequest:
+        act_as = m.get("act_as")
+        return cls(
+            m["provider"],
+            m["api_key"],
+            None if act_as is None else ActAs.from_map(act_as),
+        )
+
+
+@dataclass
+class EmbedCredentialPutResponse:
+    """EMBED_CREDENTIAL_PUT_RESP (``0x00FA``).
+
+    ``model`` and ``vector_space`` report what the registry entry fixed and
+    what the key was accepted against — a tenant sees what their key will be
+    billed for. ``replaced`` distinguishes a first registration from a
+    rotation.
+
+    ``probe`` is one of :class:`VerifyOutcome` and says how the key fared
+    against the provider at registration. Always ``OK``: registration measures
+    the provider's vector space with the key, and a provider that could not be
+    reached measures nothing, so the request is refused before a response
+    exists. A tenant holding this response holds a key the provider has
+    proven.
+    """
+
+    provider: str
+    model: str
+    vector_space: str
+    fingerprint: str
+    created_at_unix_nanos: int
+    replaced: bool
+    probe: str
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "provider": self.provider,
+            "model": self.model,
+            "vector_space": self.vector_space,
+            "fingerprint": self.fingerprint,
+            "created_at_unix_nanos": self.created_at_unix_nanos,
+            "replaced": self.replaced,
+            "probe": self.probe,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> EmbedCredentialPutResponse:
+        return cls(
+            m["provider"],
+            m["model"],
+            m["vector_space"],
+            m["fingerprint"],
+            m["created_at_unix_nanos"],
+            bool(m["replaced"]),
+            m["probe"],
+        )
+
+
+@dataclass
+class EmbedCredentialGetRequest:
+    """EMBED_CREDENTIAL_GET (``0x007B``). The embedding credential the
+    authenticated namespace resolves.
+
+    The namespace is the one the caller's key is bound to, never anything in
+    the body, so a key can only ever read its own tenant's credential.
+    """
+
+    act_as: Optional[ActAs] = None
+
+    def to_map(self) -> dict[str, Any]:
+        m: dict[str, Any] = {}
+        if self.act_as is not None:
+            m["act_as"] = self.act_as.to_map()
+        return m
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> EmbedCredentialGetRequest:
+        act_as = m.get("act_as")
+        return cls(None if act_as is None else ActAs.from_map(act_as))
+
+
+@dataclass
+class EmbedCredentialGetResponse:
+    """EMBED_CREDENTIAL_GET_RESP (``0x00FB``). ``credential`` is None when the
+    namespace has registered no embedding key — the state every namespace
+    starts in. Whether writes still land in that state is the operator's
+    no-credential policy, not a property of this response."""
+
+    credential: Optional[EmbedCredentialView] = None
+
+    def to_map(self) -> dict[str, Any]:
+        return {"credential": None if self.credential is None else self.credential.to_map()}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> EmbedCredentialGetResponse:
+        c = m.get("credential")
+        return cls(None if c is None else EmbedCredentialView.from_map(c))
+
+
+@dataclass
+class EmbedCredentialDeleteRequest:
+    """EMBED_CREDENTIAL_DELETE (``0x007C``). Revoke the authenticated
+    namespace's embedding key.
+
+    The namespace is the one the caller's key is bound to, so a key can only
+    ever revoke its own tenant's credential.
+    """
+
+    act_as: Optional[ActAs] = None
+
+    def to_map(self) -> dict[str, Any]:
+        m: dict[str, Any] = {}
+        if self.act_as is not None:
+            m["act_as"] = self.act_as.to_map()
+        return m
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> EmbedCredentialDeleteRequest:
+        act_as = m.get("act_as")
+        return cls(
+            None if act_as is None else ActAs.from_map(act_as),
+        )
+
+
+@dataclass
+class EmbedCredentialDeleteResponse:
+    """EMBED_CREDENTIAL_DELETE_RESP (``0x00FC``). ``existed`` is False when the
+    namespace had no embedding key installed — reported rather than always
+    succeeding, because a caller revoking during an incident needs to tell
+    "revoked" from "there was nothing there"."""
+
+    existed: bool
+
+    def to_map(self) -> dict[str, Any]:
+        return {"existed": self.existed}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> EmbedCredentialDeleteResponse:
+        return cls(bool(m["existed"]))
 
 
 @dataclass
@@ -7944,4 +9565,229 @@ class EntityTypeListResponseFrame:
         return cls(
             [EntityTypeListItem.from_map(i) for i in m["items"]],
             m["total"],
+        )
+
+
+@dataclass
+class AdminListMergeProposalsRequest:
+    """List pending merge proposals; zero limit requests the server default."""
+
+    limit: int
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "limit": self.limit,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> AdminListMergeProposalsRequest:
+        return cls(
+            m["limit"],
+        )
+
+
+@dataclass
+class MergeProposalView:
+    """A pending candidate pair; approval decides which entity survives."""
+
+    proposal_id: bytes
+    source_entity: bytes
+    candidate_entity: bytes
+    confidence: float
+    tier_that_proposed: int
+    status: int
+    proposed_at_unix_nanos: int
+    last_recheck_confidence: float
+    last_recheck_unix_nanos: int
+    resolved_at_unix_nanos: int
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "proposal_id": self.proposal_id,
+            "source_entity": self.source_entity,
+            "candidate_entity": self.candidate_entity,
+            "confidence": round_f32(self.confidence),
+            "tier_that_proposed": self.tier_that_proposed,
+            "status": self.status,
+            "proposed_at_unix_nanos": self.proposed_at_unix_nanos,
+            "last_recheck_confidence": round_f32(self.last_recheck_confidence),
+            "last_recheck_unix_nanos": self.last_recheck_unix_nanos,
+            "resolved_at_unix_nanos": self.resolved_at_unix_nanos,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> MergeProposalView:
+        return cls(
+            m["proposal_id"],
+            m["source_entity"],
+            m["candidate_entity"],
+            m["confidence"],
+            m["tier_that_proposed"],
+            m["status"],
+            m["proposed_at_unix_nanos"],
+            m["last_recheck_confidence"],
+            m["last_recheck_unix_nanos"],
+            m["resolved_at_unix_nanos"],
+        )
+
+
+@dataclass
+class AdminListMergeProposalsResponse:
+    """Pending merge proposals returned in one frame."""
+
+    proposals: list[MergeProposalView]
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "proposals": [item.to_map() for item in self.proposals],
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> AdminListMergeProposalsResponse:
+        return cls(
+            [MergeProposalView.from_map(item) for item in m["proposals"]],
+        )
+
+
+@dataclass
+class AdminApproveMergeRequest:
+    """Approve a pending proposal."""
+
+    proposal_id: bytes
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "proposal_id": self.proposal_id,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> AdminApproveMergeRequest:
+        return cls(
+            m["proposal_id"],
+        )
+
+
+@dataclass
+class AdminApproveMergeResponse:
+    """The decided proposal and the merge audit row."""
+
+    proposal_id: bytes
+    audit_id: bytes
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "proposal_id": self.proposal_id,
+            "audit_id": self.audit_id,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> AdminApproveMergeResponse:
+        return cls(
+            m["proposal_id"],
+            m["audit_id"],
+        )
+
+
+@dataclass
+class AdminRejectMergeRequest:
+    """Reject a pending proposal."""
+
+    proposal_id: bytes
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "proposal_id": self.proposal_id,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> AdminRejectMergeRequest:
+        return cls(
+            m["proposal_id"],
+        )
+
+
+@dataclass
+class AdminRejectMergeResponse:
+    """The rejected proposal; its entities remain untouched."""
+
+    proposal_id: bytes
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "proposal_id": self.proposal_id,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> AdminRejectMergeResponse:
+        return cls(
+            m["proposal_id"],
+        )
+
+
+@dataclass
+class AdminListPendingContradictionsRequest:
+    """List open Fact-vs-Fact contradictions; zero limit requests the server default."""
+
+    limit: int
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "limit": self.limit,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> AdminListPendingContradictionsRequest:
+        return cls(
+            m["limit"],
+        )
+
+
+@dataclass
+class ContradictionAuditView:
+    """Conflicting Facts for one subject and predicate; outcome zero means Pending."""
+
+    audit_id: bytes
+    subject_id: bytes
+    predicate_id: int
+    contradicting_statement_ids: list[bytes]
+    detected_at_unix_nanos: int
+    outcome: int
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "audit_id": self.audit_id,
+            "subject_id": self.subject_id,
+            "predicate_id": self.predicate_id,
+            "contradicting_statement_ids": self.contradicting_statement_ids,
+            "detected_at_unix_nanos": self.detected_at_unix_nanos,
+            "outcome": self.outcome,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> ContradictionAuditView:
+        return cls(
+            m["audit_id"],
+            m["subject_id"],
+            m["predicate_id"],
+            list(m["contradicting_statement_ids"]),
+            m["detected_at_unix_nanos"],
+            m["outcome"],
+        )
+
+
+@dataclass
+class AdminListPendingContradictionsResponse:
+    """Pending contradictions returned in one frame."""
+
+    contradictions: list[ContradictionAuditView]
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "contradictions": [item.to_map() for item in self.contradictions],
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> AdminListPendingContradictionsResponse:
+        return cls(
+            [ContradictionAuditView.from_map(item) for item in m["contradictions"]],
         )

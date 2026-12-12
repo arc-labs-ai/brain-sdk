@@ -12,11 +12,11 @@ import socket
 import threading
 
 from brain_db_sdk import Auth, BrainClient, ForgetBuilder, RecallBuilder
-from brain_db_sdk.transport import read_frame, write_frame
+from mock_frames import read_frame, write_frame
 from brain_db_sdk.wire.frame import FLAG_EOS, Frame
 from brain_db_sdk.wire.opcode import Opcode
 from brain_db_sdk.wire.types import (
-    AnswerKind,
+    AnswerShapeWire,
     AuthOkPayload,
     AuthPayload,
     ForgetMode,
@@ -27,8 +27,10 @@ from brain_db_sdk.wire.types import (
     MemoryResult,
     RecallRequest,
     RecallResponseFrame,
+    ResolvedCell,
     ServerFeatures,
     SpacePermissions,
+    WantWire,
     WelcomePayload,
     decode_payload,
     encode_payload,
@@ -60,6 +62,7 @@ def _sample_result(tag: int, text: str) -> MemoryResult:
         last_accessed_at_unix_nanos=1,
         edges=None,
         contributing_retrievers=[],
+        matched_statements=[],
         fused_score=0.7,
         rerank_score=None,
         salience_initial=0.5,
@@ -120,7 +123,7 @@ def _serve_recall_forget(sock: socket.socket) -> None:
     sid = recall_frame.stream_id
 
     first = RecallResponseFrame(
-        answer_kind=AnswerKind.MANY,
+        shape=AnswerShapeWire.PASSAGES,
         memories=[_sample_result(0xAA, "first hit")],
         is_final=False,
         cumulative_count=1,
@@ -129,7 +132,7 @@ def _serve_recall_forget(sock: socket.socket) -> None:
     _write(sock, Opcode.RECALL_RESP, sid, encode_payload(first), eos=False)
 
     second = RecallResponseFrame(
-        answer_kind=AnswerKind.MANY,
+        shape=AnswerShapeWire.PASSAGES,
         memories=[_sample_result(0xBB, "second hit")],
         is_final=True,
         cumulative_count=2,
@@ -171,13 +174,13 @@ def test_recall_streams_and_flattens_then_forget() -> None:
     try:
         client = BrainClient.connect(host, port, Auth.token(b"opaque-token"))
 
-        answer = client.recall(RecallBuilder("dark mode").limit(5).build())
-        assert answer.answer_kind == AnswerKind.MANY
+        answer = client.recall(RecallBuilder("dark mode").limit(5).build()).value
+        assert answer.shape == AnswerShapeWire.PASSAGES
         assert len(answer.memories) == 2
         assert answer.memories[0].text == "first hit"
         assert answer.memories[1].text == "second hit"
 
-        resp = client.forget(ForgetBuilder(0xAA).build())
+        resp = client.forget(ForgetBuilder(0xAA).build()).value
         assert resp.memory_id == 0xAA
         assert resp.edges_removed == 3
 
@@ -194,9 +197,105 @@ def test_builder_defaults_are_sane() -> None:
     assert recall.subject_name == ""
     assert recall.include_text
     assert recall.include_edges
-    assert recall.request_id is not None
+    # No shape declared and no cell: the answer is PASSAGES by the omission
+    # rule, which the response reports as not-declared.
+    assert recall.want is None
+    assert recall.resolved_cell is None
+    assert recall.claims_cursor == []
+
+
+def test_recall_builder_declares_a_shape_and_the_cell_it_is_about() -> None:
+    """``want`` and ``cell`` are the truth-side half of a recall: the cell
+    names the claim whose value is the answer, and ``subject`` does not —
+    it only seeds a rank lane. A typo in either wire key is silent, so the
+    built request is checked field by field."""
+    subject = bytes([0x44]) * 16
+    request = (
+        RecallBuilder("what colour is the sky")
+        .subject("sky")
+        .want(WantWire.SET)
+        .cell(subject, "acme:sky_color")
+        .claims_page([1, 2, 3])
+        .build()
+    )
+    assert request.want == WantWire.SET
+    assert request.resolved_cell == ResolvedCell(subject=subject, predicate="acme:sky_color")
+    assert request.resolved_cell.addresses_a_cell()
+    assert request.claims_cursor == [1, 2, 3]
+    assert request.subject_name == "sky"
+
+    # The declaration survives the codec under the server's own keys.
+    decoded = decode_payload(RecallRequest, encode_payload(request))
+    assert decoded.want == WantWire.SET
+    assert decoded.resolved_cell == request.resolved_cell
+    assert decoded.claims_cursor == [1, 2, 3]
+
+
+def test_a_half_declared_cell_addresses_nothing() -> None:
+    """Both halves or neither: the cell index is keyed on the pair, so a
+    missing subject or predicate names no cell and a claim shape asked for
+    against it is refused."""
+    assert not ResolvedCell(subject=bytes(16), predicate="acme:sky_color").addresses_a_cell()
+    assert not ResolvedCell(subject=bytes([0x44]) * 16, predicate="").addresses_a_cell()
 
     forget = ForgetBuilder(7).build()
     assert forget.memory_id == 7
     assert forget.mode == ForgetMode.SOFT
     assert ForgetBuilder(7).hard().build().mode == ForgetMode.HARD
+
+
+def test_a_delegated_builder_names_the_bit_its_verb_needs() -> None:
+    """A delegated op is granted exactly ``grant & delegator & DELEGABLE``, with
+    no floor, so a builder that left the grant empty produced a request the
+    server refused every capability — including the one the verb itself needs.
+    Each builder therefore names its own bit, and names nothing else."""
+    from brain_db_sdk import EncodeBuilder
+    from brain_db_sdk.wire.types import Permissions
+
+    encode = EncodeBuilder("x").act_as("acme", "bot:u1").build()
+    recall = RecallBuilder("q").act_as("acme", "bot:u1").build()
+    forget = ForgetBuilder(7).act_as("acme", "bot:u1").build()
+
+    assert encode.act_as is not None
+    assert encode.act_as.grant == Permissions.ENCODE
+    assert recall.act_as is not None
+    assert recall.act_as.grant == Permissions.RECALL
+    assert forget.act_as is not None
+    assert forget.act_as.grant == Permissions.FORGET
+
+    # The bit is delegable and survives a principal that holds it, which is
+    # what makes the request permitted rather than merely well-formed.
+    for req, bit in (
+        (encode, Permissions.ENCODE),
+        (recall, Permissions.RECALL),
+        (forget, Permissions.FORGET),
+    ):
+        assert req.act_as is not None
+        delegator = Permissions.STANDARD_SPACE | Permissions.ACT_AS
+        assert Permissions.delegated(delegator, req.act_as.grant) == bit
+
+    # Naming the bit can never widen what the connection itself may do.
+    assert Permissions.delegated(Permissions.RECALL, encode.act_as.grant) == 0
+
+
+def test_a_delegated_builder_can_name_the_end_user() -> None:
+    """Rows are sealed beneath the named subject's own data key, so a delegated
+    write that names none leaves nothing that erasure can reach by end user.
+    ``act_as`` names no subject; ``act_as_for_subject`` does, and carries the
+    same grant."""
+    from brain_db_sdk import EncodeBuilder
+    from brain_db_sdk.wire.types import Permissions
+
+    plain = EncodeBuilder("x").act_as("acme", "bot:u1").build()
+    assert plain.act_as is not None
+    assert plain.act_as.subject == ""
+
+    named = EncodeBuilder("x").act_as_for_subject("acme", "bot:u1", "end-user-42").build()
+    assert named.act_as is not None
+    assert named.act_as.subject == "end-user-42"
+    assert named.act_as.grant == Permissions.ENCODE
+    assert named.act_as.namespace == "acme"
+    assert named.act_as.space == "bot:u1"
+
+    assert RecallBuilder("q").act_as_for_subject("acme", "s", "u").build().act_as.subject == "u"
+    assert ForgetBuilder(7).act_as_for_subject("acme", "s", "u").build().act_as.subject == "u"

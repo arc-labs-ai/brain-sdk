@@ -19,7 +19,6 @@
 
 import { describe, expect, it } from "vitest";
 
-import { newId } from "../../src/client.js";
 import { EncodeBuilder } from "../../src/verbs.js";
 import type { QueryRequest, RetrieverWire } from "../../src/wire/types.js";
 import { connectFresh, itTarget } from "../common/harness.js";
@@ -41,7 +40,6 @@ function query(text: string, retrievers: RetrieverWire[]): QueryRequest {
     limit: 10,
     retrievers: { kind: "Explicit", retrievers },
     fusionConfig: null,
-    requestId: newId(),
   };
 }
 
@@ -51,7 +49,8 @@ describe.skipIf(T === null)("query introspection (integration)", () => {
   it("explain returns a plan with explicit retrievers", async () => {
     const { client } = await connectFresh(t);
     try {
-      const resp = await client.queryExplain({ query: query("coffee", ["Semantic", "Graph"]) });
+      const resp = (await client.queryExplain({ query: query("coffee", ["Semantic", "Graph"]) }))
+        .value;
       expect(resp.planText.length, "explain returns a non-empty plan").toBeGreaterThan(0);
       expect(resp.estimatedCostMs).toBeGreaterThanOrEqual(0);
     } finally {
@@ -62,8 +61,8 @@ describe.skipIf(T === null)("query introspection (integration)", () => {
   it("trace returns an execution trace with explicit retrievers", async () => {
     const { client } = await connectFresh(t);
     try {
-      await client.encode(new EncodeBuilder("Espresso is a concentrated coffee.").build());
-      const resp = await client.queryTrace({ query: query("coffee", ["Lexical"]) });
+      (await client.encode(new EncodeBuilder("Espresso is a concentrated coffee.").build())).value;
+      const resp = (await client.queryTrace({ query: query("coffee", ["Lexical"]) })).value;
       expect(resp.traceText.length, "trace returns a non-empty trace").toBeGreaterThan(0);
       expect(resp.totalLatencyMs).toBeGreaterThanOrEqual(0);
     } finally {
@@ -78,7 +77,7 @@ describe.skipIf(T === null)("query introspection (integration)", () => {
     async (name) => {
       const { client } = await connectFresh(t);
       try {
-        const resp = await client.queryExplain({ query: query("anything", [name]) });
+        const resp = (await client.queryExplain({ query: query("anything", [name]) })).value;
         expect(resp.planText.length, `server rejected retriever ${name}`).toBeGreaterThan(0);
       } finally {
         await client.close();

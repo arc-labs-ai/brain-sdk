@@ -13,11 +13,13 @@ from __future__ import annotations
 import socket
 import threading
 
+from mock_frames import read_frame, write_frame
+
 from brain_db_sdk import Auth, BrainClient, EncodeBuilder, RecallBuilder
-from brain_db_sdk.transport import read_frame, write_frame
 from brain_db_sdk.wire.frame import FLAG_EOS, Frame
 from brain_db_sdk.wire.opcode import Opcode
 from brain_db_sdk.wire.types import (
+    AnswerShapeWire,
     AuthOkPayload,
     AuthPayload,
     EncodeTrace,
@@ -38,8 +40,15 @@ from brain_db_sdk.wire.types import (
     MemoryListTimeAxis,
     RecallResponseFrame,
     RecallTrace,
+    RecallTraceAssembly,
+    RecallTraceDroppedId,
+    RecallTraceDropReason,
+    RecallTraceEmbed,
     RecallTraceFilterChain,
+    RecallTraceGap,
     RecallTraceRerank,
+    RecallTraceResolution,
+    RecallTraceResolutionOutcome,
     RecallTraceRetriever,
     RecallTraceRetrieverStatus,
     ServerFeatures,
@@ -213,9 +222,9 @@ def test_memory_list_streams_and_flattens() -> None:
     thread.start()
     try:
         client = BrainClient.connect(host, port, Auth.token(b"tok"))
-        items = client.memory_list(_sample_request())
+        items = client.memory_list(_sample_request()).value
         assert [i.text for i in items] == ["one", "two"]
-        frames = client.memory_list_frames(_sample_request())
+        frames = client.memory_list_frames(_sample_request()).value
         assert frames[-1].is_final
         assert frames[-1].next_cursor == b""
         client.close()
@@ -291,9 +300,23 @@ def test_recall_trace_round_trips_via_frame() -> None:
         filter_chain=RecallTraceFilterChain(12, 12, 10, 8, 8, 7, 7, 5),
         rerank=RecallTraceRerank(True, 5, 2.25),
         total_latency_ms=4.75,
+        assembly=RecallTraceAssembly(
+            graph_only_demoted=[7],
+            statement_sourced=[],
+            projector_dropped=[],
+            order_into_resolution=[7, 9],
+        ),
+        resolution=RecallTraceResolution(
+            outcome=RecallTraceResolutionOutcome.NOT_DECLARED,
+            gaps=[
+                RecallTraceGap(RecallTraceDroppedId(0, 9), RecallTraceDropReason.BUDGET),
+                RecallTraceGap(RecallTraceDroppedId(0, 11), None),
+            ],
+        ),
+        embed=RecallTraceEmbed(1.25, 0.0, True),
     )
     frame = RecallResponseFrame(
-        answer_kind="None",
+        shape=AnswerShapeWire.PASSAGES,
         memories=[],
         is_final=True,
         cumulative_count=0,
@@ -306,6 +329,26 @@ def test_recall_trace_round_trips_via_frame() -> None:
     assert decoded.trace is not None
     assert decoded.trace.filter_chain.after_limit == 5
     assert len(decoded.trace.retrievers) == 2
+    assert decoded.trace.assembly.order_into_resolution == [7, 9]
+    assert decoded.trace.embed.query_reused_cue is True
+    # A gap with no reason means no stage recorded the removal: the lanes never
+    # surfaced that row. It must survive the round trip as null, not collapse
+    # to a reason the engine did not report.
+    assert decoded.trace.resolution.gaps[0].reason == RecallTraceDropReason.BUDGET
+    assert decoded.trace.resolution.gaps[1].reason is None
     # rerank is Optional and encodes as null when absent.
     frame.trace.rerank = None
     assert decode_payload(RecallResponseFrame, encode_payload(frame)).trace.rerank is None
+
+
+def test_trace_embed_hedge_flags_are_absent_when_false_and_round_trip_when_set() -> None:
+    quiet = RecallTraceEmbed(1.25, 0.0, True)
+    assert "query_hedge_fired" not in quiet.to_map()
+    assert "query_hedge_won" not in quiet.to_map()
+    decoded = RecallTraceEmbed.from_map(quiet.to_map())
+    assert (decoded.query_hedge_fired, decoded.query_hedge_won) == (False, False)
+
+    hedged = RecallTraceEmbed(1.25, 3.5, False, query_hedge_fired=True, query_hedge_won=True)
+    m = hedged.to_map()
+    assert (m["query_hedge_fired"], m["query_hedge_won"]) == (True, True)
+    assert RecallTraceEmbed.from_map(m) == hedged

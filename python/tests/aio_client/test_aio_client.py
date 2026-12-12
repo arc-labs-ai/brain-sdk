@@ -26,7 +26,7 @@ from brain_db_sdk.verbs import EncodeBuilder, ForgetBuilder, RecallBuilder
 from brain_db_sdk.wire.frame import FLAG_EOS
 from brain_db_sdk.wire.opcode import Opcode
 from brain_db_sdk.wire.types import (
-    AnswerKind,
+    AnswerShapeWire,
     EncodeRequest,
     ErrorCategory,
     ForgetResponse,
@@ -67,6 +67,7 @@ def _memory(memory_id: int, text: str) -> MemoryResult:
         last_accessed_at_unix_nanos=1,
         edges=None,
         contributing_retrievers=[],
+        matched_statements=[],
         fused_score=0.9,
         rerank_score=None,
         salience_initial=0.5,
@@ -120,9 +121,11 @@ def _list_request() -> MemoryListRequest:
 
 
 def _recall_frame(memories: list[MemoryResult], *, final: bool) -> bytes:
+    # Memories with no declared cell: the honest shape is PASSAGES, whether or
+    # not any came back. EMPTY is a cell-index verdict and this mock makes none.
     return encode_payload(
         RecallResponseFrame(
-            answer_kind=AnswerKind.MANY if memories else AnswerKind.NONE,
+            shape=AnswerShapeWire.PASSAGES,
             memories=memories,
             is_final=final,
             cumulative_count=len(memories),
@@ -150,7 +153,7 @@ async def test_encode_sends_the_request_and_decodes_the_response() -> None:
     async with MockBrain(handler) as server:
         client = await _client(server)
         try:
-            response = await client.encode(EncodeBuilder("Ada works at Arc Labs").build())
+            response = (await client.encode(EncodeBuilder("Ada works at Arc Labs").build())).value
             assert response.memory_id == 77
             assert response.space_id == MOCK_SPACE_ID
         finally:
@@ -217,7 +220,7 @@ async def test_forget_round_trips() -> None:
     async with MockBrain(handler) as server:
         client = await _client(server)
         try:
-            response = await client.forget(ForgetBuilder(5).hard().build())
+            response = (await client.forget(ForgetBuilder(5).hard().build())).value
             assert response.memory_id == 5
             assert response.was_already_forgotten is False
             assert response.edges_removed == 3
@@ -232,7 +235,7 @@ async def test_forget_round_trips() -> None:
 
 async def test_recall_concatenates_memories_across_frames() -> None:
     """RECALL streams; ``recall`` is the flattened view and the terminal
-    frame's ``answer_kind`` is the one that counts."""
+    frame's shape is the one that counts."""
 
     async def handler(session: MockSession) -> None:
         await session.handshake()
@@ -253,9 +256,9 @@ async def test_recall_concatenates_memories_across_frames() -> None:
     async with MockBrain(handler) as server:
         client = await _client(server)
         try:
-            answer = await client.recall(RecallBuilder("who is Ada?").build())
+            answer = (await client.recall(RecallBuilder("who is Ada?").build())).value
             assert [m.memory_id for m in answer.memories] == [1, 2, 3]
-            assert answer.answer_kind == AnswerKind.MANY
+            assert answer.shape == AnswerShapeWire.PASSAGES
         finally:
             await client.aclose()
 
@@ -272,9 +275,13 @@ async def test_recall_with_nothing_to_say_is_an_empty_answer_not_an_error() -> N
     async with MockBrain(handler) as server:
         client = await _client(server)
         try:
-            answer = await client.recall(RecallBuilder("nothing").build())
+            answer = (await client.recall(RecallBuilder("nothing").build())).value
             assert answer.memories == []
-            assert answer.answer_kind == AnswerKind.NONE
+            assert answer.claims == []
+            assert answer.is_empty
+            # A PASSAGES answer that found nothing is not the cell-index
+            # "there is no such fact".
+            assert not answer.is_explicitly_empty()
         finally:
             await client.aclose()
 
@@ -300,7 +307,7 @@ async def test_recall_frames_preserves_the_streaming_detail() -> None:
     async with MockBrain(handler) as server:
         client = await _client(server)
         try:
-            frames = await client.recall_frames(RecallBuilder("cue").build())
+            frames = (await client.recall_frames(RecallBuilder("cue").build())).value
             assert [f.is_final for f in frames] == [False, True]
         finally:
             await client.aclose()
@@ -329,7 +336,7 @@ async def test_memory_list_flattens_pages() -> None:
     async with MockBrain(handler) as server:
         client = await _client(server)
         try:
-            items = await client.memory_list(_list_request())
+            items = (await client.memory_list(_list_request())).value
             assert [i.memory_id for i in items] == [1, 2, 3]
         finally:
             await client.aclose()
@@ -395,7 +402,7 @@ async def test_verbs_run_concurrently_over_one_connection() -> None:
             responses = await asyncio.gather(
                 *(client.encode(EncodeBuilder(f"memory {i}").build()) for i in range(count))
             )
-            assert len({r.memory_id for r in responses}) == count
+            assert len({r.value.memory_id for r in responses}) == count
         finally:
             await client.aclose()
 
@@ -537,6 +544,6 @@ async def test_the_eos_flag_terminates_a_single_frame_answer() -> None:
     async with MockBrain(handler) as server:
         client = await _client(server, request_timeout=1.0)
         try:
-            assert (await client.encode(EncodeBuilder("x").build())).memory_id == 1
+            assert ((await client.encode(EncodeBuilder("x").build())).value).memory_id == 1
         finally:
             await client.aclose()

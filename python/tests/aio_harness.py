@@ -39,6 +39,8 @@ from brain_db_sdk.wire.types import (
     encode_payload,
 )
 
+from mock_frames import OperationFrames
+
 MOCK_SPACE_ID = b"\x22" * 16
 MOCK_CONNECTION_ID = b"\xab" * 16
 # Small enough that a test can exceed it without allocating anything large.
@@ -58,12 +60,17 @@ class MockSession:
         self._reader = reader
         self._writer = writer
         self._buf = bytearray()
+        self.frames = OperationFrames()
         self.hello: Optional[HelloPayload] = None
         self.auth: Optional[AuthPayload] = None
 
-    async def read(self) -> Frame:
+    async def read(self, *, raw: bool = False) -> Frame:
         """Read one whole frame the client sent."""
-        return await aio_read_frame(self._reader, self._buf)
+        frame = await aio_read_frame(self._reader, self._buf)
+        request = self.frames.request(frame, raw=raw)
+        if frame.opcode == Opcode.SUBSCRIBE_REQ:
+            await self.write(Opcode.SUBSCRIBE_EVENT, frame.stream_id, flags=0)
+        return request
 
     async def write(
         self,
@@ -75,7 +82,9 @@ class MockSession:
         """Write one frame back."""
         await aio_write_frame(
             self._writer,
-            Frame(opcode=int(opcode), flags=flags, stream_id=stream_id, payload=payload),
+            self.frames.response(
+                Frame(opcode=int(opcode), flags=flags, stream_id=stream_id, payload=payload)
+            ),
         )
 
     async def write_raw(self, data: bytes) -> None:

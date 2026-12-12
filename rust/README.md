@@ -14,10 +14,16 @@ MSRV 1.75, edition 2021, no cargo features — everything below builds unconditi
 ## Quickstart
 
 ```rust
-use brain_db_sdk::{Auth, BrainClient, EncodeBuilder, RecallBuilder, ForgetBuilder};
+use brain_db_sdk::{new_id, Auth, BrainClient, EncodeBuilder, RecallBuilder, ForgetBuilder};
+use brain_db_sdk::wire::types::SpaceCreateRequest;
 
 // Auth is mandatory — there is no anonymous mode.
 let client = BrainClient::connect(addr, Auth::Token(b"brain_...".to_vec())).await?;
+
+// A space refuses every read and write until it is created. Idempotent.
+client
+    .create_space(&SpaceCreateRequest { metadata: None, request_id: new_id(), act_as: None })
+    .await?;
 
 let stored = client.encode(&EncodeBuilder::new("the user prefers dark mode").build()).await?;
 
@@ -30,7 +36,113 @@ client.forget(&ForgetBuilder::new(stored.memory_id).build()).await?;
 client.close().await?;
 ```
 
-`answer_kind` is `Single`, `Many`, or `None`. **`None` is an explicit "nothing I hold answers this"** — not an error, and not a nearest match returned out of politeness.
+## The shape of an answer
+
+A recall comes back on two channels, and the difference between them is the
+whole model: **`claims` is the answer** — the value Brain's cell index returned
+— and **`memories` is the evidence** for it. The recall above declares no
+shape, so it answers `Passages`: no claim, and the memories *are* the answer.
+
+Declare the `(subject, predicate)` cell the question is about and the claim
+channel fills in:
+
+```rust
+use brain_db_sdk::wire::types::WantWire;
+
+let answer = client
+    .recall(
+        &RecallBuilder::new("what plan is acme on?")
+            .want(WantWire::Singular)
+            .cell(acme_id, "billing:plan")
+            .build(),
+    )
+    .await?;
+
+for claim in &answer.claims {
+    println!("{} (tier {})", claim.object_label, claim.tier);
+}
+```
+
+`answer.shape` says what kind of answer this is:
+
+| | |
+|---|---|
+| `Singular` | one claim, current and in force, with its evidence |
+| `Set` | every current claim in the cell — complete, not sampled, paged by `claims_next_cursor` |
+| `Contested` | the cell is disputed and nothing in it is current; every contesting claim is in `claims`, and you close the contest by naming a survivor to `resolve_statement_conflict` |
+| `Scalar` | a number over the filter set, with the filter stated |
+| `Empty` | nothing, explicitly |
+| `Passages` | bounded memories — what an omitted `want` resolves to |
+
+**`Empty` is an explicit "nothing I hold answers this"** — not an error, and not
+a nearest match returned out of politeness. It is read from the cell index, so
+it can never be retrieval coming up short. `is_explicitly_empty()` tests for
+it, and `empty_reason` says which kind of nothing: `NoCell` (nothing was ever
+recorded at that subject and predicate), `NoCurrentClaim` (something was, and
+`emptied_by_state` names the state that ended it), or `NotInForce` (a current
+claim exists but is outside the read's world time — a lapsed lease, a future
+plan). A `Passages` answer carrying no memories is a different answer: a
+question Brain could not locate.
+
+`shape_disposition` says how the shape was reached — `Honoured` if the `want`
+was delivered as asked, `Displaced` if the truth state overrode it (asked
+`Singular`, cell contested, answered `Contested`), `NotDeclared` if no `want`
+was set. A shape is never approximated: `Singular` or `Set` asked for without a
+`.cell()` is refused `InvalidArgument` rather than quietly answered with
+`Passages`.
+
+`recall()` drains the stream into a `RecallAnswer`, which carries `shape`,
+`claims` and `memories`. The rest — `shape_disposition`, `empty_reason`,
+`emptied_by_state`, `cell`, `claims_next_cursor`, and `evidence_complete`
+(false when a filter or budget dropped a memory the answer cites: *this is true
+and I could not show you why*) — is on the streamed frames, so reach for
+`recall_frames()` when you need them.
+
+## Connecting
+
+The URL is the configuration form for a Brain connection. There are two forms:
+
+```text
+brain://brain_REPLACE_WITH_YOUR_KEY@host:18080/acme  # Form A
+brain://brain_REPLACE_WITH_YOUR_KEY@host:18080       # Form B
+```
+
+Form A is a namespace-bound key. The `/acme` path is an assertion checked
+against the key, never a grant. Form B is a service principal: it names its
+target namespace and space with `act_as` on each request. A missing target is
+refused; it is never defaulted.
+
+Use `brain+https://` for the HTTP edge. The defaults are port `18080` for
+`brain://` and `443` for `brain+https://`; `brain+https://` with
+`sslmode=disable` defaults to port `80`. `sslmode=verify-full` is the default;
+the only accepted values are `verify-full`, `require`, and `disable`.
+`disable` is accepted only for `localhost`, `127.0.0.0/8`, or `::1`.
+
+Keep the URL in `BRAIN_URL`, rather than putting a credential on a command
+line where it lands in shell history and the process title. An explicit URL
+argument wins; `BRAIN_URL` is the fallback. The parser is already exposed for
+both cases:
+
+```rust
+use brain_db_sdk::{BrainUrl, BRAIN_URL_ENV};
+
+let url = BrainUrl::parse("brain://brain_REPLACE_WITH_YOUR_KEY@host:18080/acme")?;
+let from_env = BrainUrl::from_env()?; // reads BRAIN_URL_ENV ("BRAIN_URL")
+let (host, port, config) = url.into_parts();
+// Resolve host:port as needed, then pass `config` to BrainClient::connect_with.
+```
+
+A space never appears in a URL. A space exists only once `create_space`
+(SPACE_CREATE) has run for it — which also creates its namespace when that is
+new — and every read or write before then is refused with `InvalidArgument`
+(`is_space_not_found()`). Reads answer from the caller's space only. Spaces
+are named per request. The URL path can assert only the
+namespace; it cannot grant access or select a space.
+
+The existing programmatic constructors still work and are the right choice for
+tests and embedded use. Use `BrainClient::connect` or `connect_with` when the
+application already has its host, port, and `ClientConfig`; use `BrainUrl` for
+configuration.
 
 ## What you can do
 
@@ -38,14 +150,19 @@ client.close().await?;
 |---|---|
 | **Memories** | `encode` · `recall` · `forget` · `link` / `unlink` · `encode_vector_direct` |
 | **Ask** | `plan` · `reason` · `query_explain` / `query_trace` |
-| **Entities** | `create_entity` · `get_entity` · `resolve_entity` · `list_entities` · `update_entity` · `rename_entity` · `merge_entities` / `unmerge_entity` · `tombstone_entity` |
-| **Statements** | `create_statement` · `get_statement` · `list_statements` · `statement_history` · `supersede_statement` · `retract_statement` · `tombstone_statement` |
-| **Relations** | `create_relation` · `get_relation` · `list_relations_from` / `list_relations_to` · `traverse_relations` · `supersede_relation` · `tombstone_relation` |
+| **Entities** | `create_entity` · `get_entity` · `resolve_entity` · `list_entities` · `entity_type_list` · `update_entity`¹ · `rename_entity`¹ · `merge_entities`¹ / `unmerge_entity`¹ · `tombstone_entity`¹ |
+| **Statements** | `create_statement` · `get_statement` · `list_statements` · `statement_history` · `supersede_statement`¹ · `retract_statement`¹ · `tombstone_statement`¹ |
+| **Claim currency** | `resolve_statement_conflict`¹ · `void_statement`¹ · `retier_statement`¹ — each needs the `RESOLVE` capability *and* a trust tier at least the highest in the contest |
+| **Relations** | `create_relation`² · `get_relation` · `list_relations_from` / `list_relations_to` · `traverse_relations` · `supersede_relation`¹ · `tombstone_relation`¹ |
 | **Schema** | `upload_schema` · `get_schema` · `list_schemas` · `validate_schema` · `replace_schema` · `drop_schema` · `materialize_procedural` |
 | **Transactions** | `txn_begin` · `txn_commit` · `txn_abort` |
 | **Change feed** | `subscribe` → [`Subscription`] |
 | **Inspect** | `memory_list` · `memory_inspect` · `graph_fetch` · `capabilities` · `extractor_list` · `ping` |
 | **Spaces & sessions** | `create_space` / `list_spaces` / `delete_space` · `create_session` / `list_sessions` / `delete_session` |
+| **Provider keys** | `put_llm_credential` / `get_llm_credential` / `delete_llm_credential` / `verify_llm_credential` · `put_embed_credential` / `get_embed_credential` / `delete_embed_credential` — two separate keys: extraction bills to the first, every write and every semantic read to the second |
+
+¹ Refused on an exact space with `ExactSpaceUnsupported`; `is_unsupported_on_exact_space()` tests for it. An exact space's graph is written by extraction, `create_entity` and `create_relation`; to correct a claim there, write a new memory or create a new statement.
+² Needs 1–8 active evidence memories from the caller's space, as 16-byte ids: `memory_id_bytes(encoded.memory_id)` converts an ENCODE or MEMORY_LIST memory id to those big-endian bytes, and `memory_id_from_bytes` converts back; a request with a non-empty `properties_blob` is refused on an exact space. `create_entity` returns the existing id for a name the space already holds, never a conflict. It needs no subject (the entity is then the tenant's) and takes up to 8 `aliases`, each non-blank and at most 256 bytes; a breach is refused naming `aliases`.
 
 `encode`, `recall` and `forget` get ergonomic builders ([`EncodeBuilder`] / [`RecallBuilder`] / [`ForgetBuilder`] — the only three in [`verbs`]); every other verb takes a struct from [`wire::types`]. Every streaming verb has a `*_frames()` sibling that hands back raw frames instead of the drained projection.
 
@@ -57,13 +174,17 @@ Every verb takes `&self`, so **one connection serves many requests at once**. [`
 
 ## Retry
 
-`with_retry` wraps a verb directly. The stable `request_id` each builder mints makes the resend idempotent, and the backoff honors a server-sent `retry_after_ms` as a floor:
+Native requests automatically retry engine overload (0x0091), and HTTP requests retry 503 with engine code `overloaded` and 429 with `Retry-After` or code `rate_limited`. Each write attempt sends the same idempotency key. The client waits for the server hint or exponential backoff with up to 20% additional jitter, defaults to five total attempts and ten seconds of cumulative backoff, and returns the last refusal if the next retry cannot fit. Configure these limits through `ClientConfig::retry` or `with_retry_policy` for HTTP. Use `with_retry` to opt into retries for other native transient failures.
 
 ```rust
 use brain_db_sdk::{with_retry, RetryPolicy};
 
 let req = ForgetBuilder::new(stored.memory_id).build();
-let resp = with_retry(&RetryPolicy::default(), || client.forget(&req)).await?;
+let resp = with_retry(&RetryPolicy::default(), |options| {
+    let client = &client;
+    let req = &req;
+    async move { client.forget(req, &options).await }
+}).await?;
 ```
 
 ## Configuration
@@ -77,28 +198,46 @@ The client above speaks Brain's **BRN0 wire protocol** straight to a socket, wit
 When Brain sits behind an HTTP edge — the Arc cloud gateway, or a self-hosted `brain-edge` — use [`BrainHttpClient`] instead. Same verb names, field names and error shape as the Python and TypeScript SDKs; the canonical contract is [`contract/http-routes.json`](https://github.com/arc-labs-ai/brain-sdk/blob/main/contract/http-routes.json).
 
 ```rust
-use brain_db_sdk::http::{BrainHttpClient, EncodeInput, RecallInput};
+use brain_db_sdk::{BrainHttpClient, BrainUrl};
+use brain_db_sdk::http::{EncodeInput, RecallInput};
 
-// Key first, URL second.
-let brain = BrainHttpClient::new(api_key, base_url);
+let brain = BrainHttpClient::from_env()?;
 let stored = brain.encode(&EncodeInput { text: "the kettle whistled".into(), ..Default::default() }).await?;
 let answer = brain.recall(&RecallInput { query: "what whistled?".into(), max_results: Some(3), ..Default::default() }).await?;
 ```
 
-> **`new` takes the API key first, the base URL second.** Both parameters are `impl Into<String>`, so a swapped call still compiles — and silently sends your URL as the bearer token. `BrainHttpClient::try_new(api_key, base_url)` is the checked form: it rejects an empty key and a `base_url` without an `http`/`https` scheme, which is what catches that swap, since an API key in the URL position has no scheme. `BrainHttpClient::localhost(api_key)` is the one-argument form against `DEFAULT_BASE_URL` (`http://127.0.0.1:8080`).
+`BrainHttpClient::from_env()` consumes the parsed `BRAIN_URL` into the HTTP client; a
+`brain://` wire URL is rejected because it addresses the native data plane.
 
-The HTTP tier also carries the edge-only surface the wire client has no opcode for: the SSE change feed (`subscribe()` → `http::Subscription`) and the BYOK LLM-credential verbs (`put_llm_credential()` and friends). Failures surface as [`BrainHttpError`] (`status` + `code`); idempotent verbs retry under [`HttpRetryPolicy`], overridable with `.with_retry_policy(…)`, and the 30s `DEFAULT_TIMEOUT` with `.with_timeout(…)`.
+The HTTP tier also carries the edge-only surface the wire client has no opcode for: the SSE change feed (`subscribe()` → `http::Subscription`) and the BYOK LLM-credential verbs (`put_llm_credential()` and friends). Failures surface as [`BrainHttpError`] (`status` + `code`); idempotent verbs retry under [`HttpRetryPolicy`], overridable with `.with_retry_policy(…)`, and the 30s `DEFAULT_TIMEOUT` with `.with_timeout(…)`. A call is cancelled by dropping its future, so a deadline shared by several calls is `tokio::time::timeout_at` around each one; the TypeScript client's per-call `signal` has no other Rust counterpart.
 
-Wire failures surface as [`BrainError`], whose `is_retryable()` drives the retry combinator. Three server codes get their own predicates, because a caller has to treat them differently and the category alone does not say which: `is_act_as_denied()`, `is_llm_credential_missing()` (terminal — no key is registered, so retrying cannot help) and `is_llm_credential_unavailable()` (retryable — the broker blipped). Python spells these as `ServerError` subclasses and TypeScript as `isActAsDenied`-style functions.
+### Spaces and subjects
+
+A key has one scope. A **space key** is bound to one space: it may name nothing or its own space, and naming another is `403 scope.space_forbidden`. A **namespace key** addresses any space in its namespace and must name one on every memory request (`400 scope.space_required` otherwise). With the `space:create` capability, naming an unknown slug creates that space on first use; without it the answer is `404 space.not_found`, and past the plan's space limit `403 space.limit_reached`.
+
+```rust
+// Client-wide: every request names this space and acts for this user.
+let brain = BrainHttpClient::from_env()?.with_space("work-notes")?.with_subject("user-42")?;
+// Per request: a scoped copy; `brain` is unchanged.
+let hits = brain.with_space("journal")?.recall(&RecallInput { query: "q".into(), ..Default::default() }).await?;
+```
+
+`with_space` sends `X-Brain-Space`: a space UUID or a slug (lowercase `a-z0-9`, `-`, `.`, `_`, 1–63 characters, starting with a letter or digit); anything else is refused before sending with `status: 0`, `code: "config"`. `with_subject` sends `X-Brain-Subject`, one stable id per end user, so extraction attributes memories to one person. The provider-credential calls belong to the namespace and never send `X-Brain-Space`, even from a scoped client. Each refusal has a predicate on `BrainHttpError`: `is_space_required()`, `is_space_invalid()`, `is_space_forbidden()`, `is_space_not_found()`, `is_space_limit_reached()` and `is_space_not_applicable()` (`400 scope.space_not_applicable`: a space header on a namespace-level route).
+
+Wire failures surface as [`BrainError`], whose `is_retryable()` drives the retry combinator. Both [`BrainError`] and [`BrainHttpError`] expose `is_unsupported_on_exact_space()` for operations refused on that space. The native predicate matches `ErrorCodeWire::ExactSpaceUnsupported` (`0x004E`). The HTTP predicate matches HTTP 400 with `engine_code: "exact_space_unsupported"`.
+
+Use `is_space_not_found()` to identify a missing space, create it and repeat the request. This predicate matches native `InvalidArgument` or HTTP 400 with `engine_code: "invalid_argument"` when the error message starts with `space not found`. It also matches the gateway's `404 space.not_found` on HTTP.
+
+Four server codes get their own predicates, because a caller has to treat them differently and the category alone does not say which: `is_act_as_denied()`, `is_llm_credential_missing()` (terminal — no key is registered, so retrying cannot help), `is_llm_credential_unavailable()` (retryable — the sealed credential store could not be read) and `is_shard_storage_faulted()` (terminal until an operator restarts the shard, so surface it as an outage and not as a blip). Python spells these as `ServerError` subclasses and TypeScript as `isActAsDenied`-style functions.
 
 ## Tests
 
 ```bash
-cargo test            # 180 tests across 32 suites, green with no server running
+cargo test            # 239 tests across 40 suites, with no server running
 cargo clippy --all-targets
 ```
 
-The wire codec is checked byte-for-byte against the shared conformance corpus: all 158 `.bin`/`.json` cases decode and re-encode to identical bytes, so this SDK and Brain cannot drift on the wire. The rest is mock-server round-trips — handshake, streaming recall, retry recovery, concurrent multiplexing, typed-graph verbs.
+The wire codec is checked byte-for-byte against the shared conformance corpus: all 181 `.bin`/`.json` cases decode and re-encode to identical bytes, so this SDK and Brain cannot drift on the wire. The rest is mock-server round-trips — handshake, streaming recall, retry recovery, concurrent multiplexing, typed-graph verbs.
 
 Integration suites run against a real server when `BRAIN_SDK_IT_DATA` is set and skip otherwise (`scripts/it-server.sh up` boots one and exports the vars; `BRAIN_SDK_IT_ADMIN`, `BRAIN_SDK_IT_ADMIN_SECRET` and `BRAIN_SDK_IT_NAMESPACE` all have defaults). Set `BRAIN_SDK_IT_REQUIRED=1` wherever a server is meant to be reachable, so a misconfigured one fails instead of reading as green.
 

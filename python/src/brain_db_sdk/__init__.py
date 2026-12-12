@@ -52,7 +52,13 @@ from . import (
     http,
     wire,
 )
-from .aio import AsyncBrainClient, AsyncMuxConnection, AsyncPool, AsyncSubscription
+from .aio import (
+    AsyncBrainClient,
+    AsyncMuxConnection,
+    AsyncOperatorClient,
+    AsyncPool,
+    AsyncSubscription,
+)
 from .client import (
     DEFAULT_DERIVED_WRITE_TIMEOUT,
     Auth,
@@ -60,13 +66,15 @@ from .client import (
     ClientConfig,
     ConnectionInfo,
     derive_space_id,
-    new_id,
 )
 from .errors import (
     ActAsDenied,
+    AdminPermissionRequired,
     BrainError,
     BrainTimeout,
     ConnectionClosed,
+    ConnectionUrlError,
+    InsecureTransport,
     LlmCredentialMissing,
     LlmCredentialUnavailable,
     ProtocolError,
@@ -75,13 +83,29 @@ from .errors import (
     VersionMismatch,
     invalid_field,
     is_retryable,
+    is_space_not_found,
+    is_unsupported_on_exact_space,
 )
 from .http import BrainHttpClient, BrainHttpError
+from .memory_id import memory_id_bytes, memory_id_from_bytes
 from .mux import HandshakeOutcome, MuxConnection, Subscription
+from .operator import OperatorClient, OperatorCredentials
 from .pool import Pool
 from .retry import RetryPolicy, with_retry
+from .url import BrainUrl
 from .verbs import EncodeBuilder, ForgetBuilder, RecallBuilder
-from .wire.types import AnswerKind, RecallAnswer, RecallScope, WaitMode
+from .wire.types import (
+    AnswerShapeWire,
+    ClaimStateWire,
+    ClaimView,
+    EmptyReasonWire,
+    RecallAnswer,
+    RecallScope,
+    ResolvedCell,
+    ShapeDispositionWire,
+    WaitMode,
+    WantWire,
+)
 
 __all__ = [
     "wire",
@@ -90,6 +114,7 @@ __all__ = [
     # so the retry helpers stay reachable only through their own module.
     "aio",
     "AsyncBrainClient",
+    "AsyncOperatorClient",
     "AsyncMuxConnection",
     "AsyncSubscription",
     "AsyncPool",
@@ -100,12 +125,15 @@ __all__ = [
     "BrainHttpClient",
     "BrainHttpError",
     "BrainClient",
+    "OperatorClient",
+    "OperatorCredentials",
     "ClientConfig",
     "ConnectionInfo",
     "DEFAULT_DERIVED_WRITE_TIMEOUT",
     "Auth",
-    "new_id",
     "derive_space_id",
+    "memory_id_bytes",
+    "memory_id_from_bytes",
     "HandshakeOutcome",
     "MuxConnection",
     "Subscription",
@@ -114,7 +142,13 @@ __all__ = [
     "RecallBuilder",
     "ForgetBuilder",
     "RecallAnswer",
-    "AnswerKind",
+    "ClaimView",
+    "ResolvedCell",
+    "WantWire",
+    "AnswerShapeWire",
+    "ShapeDispositionWire",
+    "EmptyReasonWire",
+    "ClaimStateWire",
     "RecallScope",
     "WaitMode",
     "RetryPolicy",
@@ -122,13 +156,23 @@ __all__ = [
     "BrainError",
     "ProtocolError",
     "ConnectionClosed",
+    "ConnectionUrlError",
+    "InsecureTransport",
+    "BrainUrl",
     "BrainTimeout",
     "VersionMismatch",
     "ServerError",
     "ActAsDenied",
+    "AdminPermissionRequired",
     "LlmCredentialMissing",
     "LlmCredentialUnavailable",
     "ShardStorageFaulted",
     "invalid_field",
     "is_retryable",
+    "is_space_not_found",
+    "is_unsupported_on_exact_space",
 ]
+
+from .wire.envelope import Answered, CallOptions, Receipt, ResponseEnvelope, TraceContext
+
+__all__ += ["Answered", "CallOptions", "Receipt", "ResponseEnvelope", "TraceContext"]

@@ -11,7 +11,6 @@
 
 import { describe, expect, it } from "vitest";
 
-import { newId } from "../../src/client.js";
 import type { BrainClient } from "../../src/client.js";
 import { EncodeBuilder } from "../../src/verbs.js";
 import type { MaterializeProceduralResponse } from "../../src/wire/types.js";
@@ -24,14 +23,15 @@ function materialize(
   categories: string[],
   minConfidence = 0,
 ): Promise<MaterializeProceduralResponse> {
-  return client.materializeProcedural({
-    spaceId: client.spaceId,
-    sessionFilter: null,
-    topK: 10,
-    minConfidence,
-    categories,
-    requestId: newId(),
-  });
+  return client
+    .materializeProcedural({
+      spaceId: client.spaceId,
+      sessionFilter: null,
+      topK: 10,
+      minConfidence,
+      categories,
+    })
+    .then((answer) => answer.value);
 }
 
 function assertShape(resp: MaterializeProceduralResponse): void {
@@ -63,7 +63,7 @@ describe.skipIf(T === null)("materialize (integration)", () => {
         "When writing code, I like thorough comments and small functions.",
         "I dislike being interrupted with clarifying questions mid-task.",
       ]) {
-        const resp = await client.encode(new EncodeBuilder(text).wait().build());
+        const resp = (await client.encode(new EncodeBuilder(text).wait().build())).value;
         expect(resp.lsn > 0n).toBe(true);
       }
 

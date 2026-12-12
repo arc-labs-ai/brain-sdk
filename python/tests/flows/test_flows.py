@@ -27,12 +27,12 @@ client sent, which is precisely the agreement that was wrong.
 from __future__ import annotations
 
 import asyncio
+import uuid
 
 import pytest
 
 from brain_db_sdk.aio import AsyncBrainClient
-from brain_db_sdk.client import new_id
-from brain_db_sdk.errors import ServerError
+from brain_db_sdk.errors import ServerError, is_space_not_found
 from brain_db_sdk.verbs import EncodeBuilder, ForgetBuilder, RecallBuilder
 from brain_db_sdk.wire.types import (
     EdgeDirectionWire,
@@ -44,6 +44,7 @@ from brain_db_sdk.wire.types import (
     SessionCreateRequest,
     SessionDeleteRequest,
     SessionListRequest,
+    SpaceCreateRequest,
     SubscribeRequest,
     SubscriptionFilter,
     TxnAbortRequest,
@@ -100,15 +101,16 @@ async def _recall_until(
 ) -> list[str]:
     """Poll RECALL until `want` appears, or give up.
 
-    ENCODE is durable the instant it acks, but the semantic index becomes
-    *searchable* a beat later. Without the poll a read-your-writes assertion is
-    a race dressed up as a test.
+    ENCODE is durable the instant it acks and the memory is already in the
+    semantic index, but the lexical entry commits later; until it does, RRF
+    fusion can rank the new memory out of the result set. Without the poll a
+    read-your-writes assertion is a race dressed up as a test.
     """
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
     texts: list[str] = []
     while True:
-        answer = await client.recall(RecallBuilder(cue).limit(25).build())
+        answer = (await client.recall(RecallBuilder(cue).limit(25).build())).value
         texts = [m.text for m in answer.memories]
         if any(want in t for t in texts) or loop.time() >= deadline:
             return texts
@@ -129,22 +131,24 @@ async def test_a_memory_can_be_written_found_inspected_and_forgotten(it) -> None
     """
     client, _ = await it.connect_fresh_async()
     async with client:
-        written = await client.encode(EncodeBuilder("the kettle whistled at dawn").build())
+        written = (await client.encode(EncodeBuilder("the kettle whistled at dawn").build())).value
         assert written.memory_id
 
         texts = await _recall_until(client, "what whistled?", "kettle")
         assert any("kettle" in t for t in texts), texts
 
-        listed = await client.memory_list(_list_request())
+        listed = (await client.memory_list(_list_request())).value
         assert written.memory_id in [i.memory_id for i in listed], (
             "the id MEMORY_LIST reports must be the id ENCODE returned"
         )
 
-        inspected = await client.memory_inspect(MemoryInspectRequest(memory_id=written.memory_id))
+        inspected = (
+            await client.memory_inspect(MemoryInspectRequest(memory_id=written.memory_id))
+        ).value
         assert inspected.memory_id == written.memory_id
         assert inspected.text == "the kettle whistled at dawn"
 
-        forgotten = await client.forget(ForgetBuilder(written.memory_id).hard().build())
+        forgotten = (await client.forget(ForgetBuilder(written.memory_id).hard().build())).value
         assert forgotten.memory_id == written.memory_id
 
         # The half that rots silently: confirm it is actually gone.
@@ -152,7 +156,7 @@ async def test_a_memory_can_be_written_found_inspected_and_forgotten(it) -> None
             await client.memory_inspect(MemoryInspectRequest(memory_id=written.memory_id))
         assert caught.value.category == ErrorCategory.NOT_FOUND
 
-        after = await client.memory_list(_list_request())
+        after = (await client.memory_list(_list_request())).value
         assert written.memory_id not in [i.memory_id for i in after]
 
 
@@ -162,9 +166,9 @@ async def test_a_second_forget_is_idempotent(it) -> None:
     around it."""
     client, _ = await it.connect_fresh_async()
     async with client:
-        written = await client.encode(EncodeBuilder("ephemeral note").build())
-        first = await client.forget(ForgetBuilder(written.memory_id).hard().build())
-        second = await client.forget(ForgetBuilder(written.memory_id).hard().build())
+        written = (await client.encode(EncodeBuilder("ephemeral note").build())).value
+        first = (await client.forget(ForgetBuilder(written.memory_id).hard().build())).value
+        second = (await client.forget(ForgetBuilder(written.memory_id).hard().build())).value
         assert first.was_already_forgotten is False
         assert second.was_already_forgotten is True
 
@@ -183,43 +187,45 @@ async def test_an_edge_between_two_memories_is_readable_and_removable(it) -> Non
     """
     client, _ = await it.connect_fresh_async()
     async with client:
-        a = await client.encode(EncodeBuilder("the power cut out").build())
-        b = await client.encode(EncodeBuilder("the lights went off").build())
+        a = (await client.encode(EncodeBuilder("the power cut out").build())).value
+        b = (await client.encode(EncodeBuilder("the lights went off").build())).value
 
-        linked = await client.link(
-            LinkRequest(
-                source=a.memory_id,
-                target=b.memory_id,
-                kind=EdgeKind.CAUSED,
-                weight=0.9,
-                request_id=new_id(),
-                txn_id=None,
+        linked = (
+            await client.link(
+                LinkRequest(
+                    source=a.memory_id,
+                    target=b.memory_id,
+                    kind=EdgeKind.CAUSED,
+                    weight=0.9,
+                    txn_id=None,
+                )
             )
-        )
+        ).value
         assert linked.already_existed is False
         assert (linked.source, linked.target) == (a.memory_id, b.memory_id)
 
-        src = await client.memory_inspect(MemoryInspectRequest(memory_id=a.memory_id))
+        src = (await client.memory_inspect(MemoryInspectRequest(memory_id=a.memory_id))).value
         assert _edges_to(src, b.memory_id, EdgeKind.CAUSED), (
             f"the edge LINK created is not in the source's outgoing edges: {src.edges}"
         )
 
         # The other end sees it too, as an incoming edge.
-        dst = await client.memory_inspect(MemoryInspectRequest(memory_id=b.memory_id))
+        dst = (await client.memory_inspect(MemoryInspectRequest(memory_id=b.memory_id))).value
         assert _edges_to(dst, a.memory_id, EdgeKind.CAUSED, EdgeDirectionWire.INCOMING), dst.edges
 
-        removed = await client.unlink(
-            UnlinkRequest(
-                source=a.memory_id,
-                target=b.memory_id,
-                kind=EdgeKind.CAUSED,
-                request_id=new_id(),
-                txn_id=None,
+        removed = (
+            await client.unlink(
+                UnlinkRequest(
+                    source=a.memory_id,
+                    target=b.memory_id,
+                    kind=EdgeKind.CAUSED,
+                    txn_id=None,
+                )
             )
-        )
+        ).value
         assert removed.removed is True
 
-        after = await client.memory_inspect(MemoryInspectRequest(memory_id=a.memory_id))
+        after = (await client.memory_inspect(MemoryInspectRequest(memory_id=a.memory_id))).value
         assert not _edges_to(after, b.memory_id, EdgeKind.CAUSED), "the edge survived UNLINK"
 
 
@@ -228,8 +234,8 @@ async def test_relinking_the_same_pair_reweights_rather_than_duplicates(it) -> N
     the edge already existed, not quietly produce a parallel one."""
     client, _ = await it.connect_fresh_async()
     async with client:
-        a = await client.encode(EncodeBuilder("first observation").build())
-        b = await client.encode(EncodeBuilder("second observation").build())
+        a = (await client.encode(EncodeBuilder("first observation").build())).value
+        b = (await client.encode(EncodeBuilder("second observation").build())).value
 
         def link(weight: float) -> LinkRequest:
             return LinkRequest(
@@ -237,14 +243,13 @@ async def test_relinking_the_same_pair_reweights_rather_than_duplicates(it) -> N
                 target=b.memory_id,
                 kind=EdgeKind.SUPPORTS,
                 weight=weight,
-                request_id=new_id(),
                 txn_id=None,
             )
 
-        assert (await client.link(link(0.2))).already_existed is False
-        assert (await client.link(link(0.8))).already_existed is True
+        assert ((await client.link(link(0.2))).value).already_existed is False
+        assert ((await client.link(link(0.8))).value).already_existed is True
 
-        src = await client.memory_inspect(MemoryInspectRequest(memory_id=a.memory_id))
+        src = (await client.memory_inspect(MemoryInspectRequest(memory_id=a.memory_id))).value
         matching = _edges_to(src, b.memory_id, EdgeKind.SUPPORTS)
         assert len(matching) == 1, f"re-linking duplicated the edge: {matching}"
         assert matching[0].weight == pytest.approx(0.8), (
@@ -264,26 +269,30 @@ async def test_a_session_scopes_its_memories_and_deleting_it_takes_them(it) -> N
     client, _ = await it.connect_fresh_async()
     async with client:
         session_id = 4242
-        created = await client.create_session(
-            SessionCreateRequest(session_id=session_id, request_id=new_id(), title="a flow")
-        )
+        created = (
+            await client.create_session(SessionCreateRequest(session_id=session_id, title="a flow"))
+        ).value
         assert created.session_id == session_id
 
-        written = await client.encode(
-            EncodeBuilder("a note inside the session").session(session_id).build()
-        )
+        written = (
+            await client.encode(
+                EncodeBuilder("a note inside the session").session(session_id).build()
+            )
+        ).value
 
-        inspected = await client.memory_inspect(MemoryInspectRequest(memory_id=written.memory_id))
+        inspected = (
+            await client.memory_inspect(MemoryInspectRequest(memory_id=written.memory_id))
+        ).value
         assert inspected.memory_id == written.memory_id
 
-        sessions = await client.list_sessions(SessionListRequest(limit=50))
+        sessions = (await client.list_sessions(SessionListRequest(limit=50))).value
         assert session_id in [s.session_id for s in sessions.sessions], (
             "SESSION_LIST must report the session SESSION_CREATE just made"
         )
 
-        deleted = await client.delete_session(
-            SessionDeleteRequest(session_id=session_id, request_id=new_id(), hard=True)
-        )
+        deleted = (
+            await client.delete_session(SessionDeleteRequest(session_id=session_id, hard=True))
+        ).value
         assert deleted.session_id == session_id
 
         with pytest.raises(ServerError) as caught:
@@ -301,21 +310,23 @@ async def test_a_committed_transaction_is_visible_and_an_aborted_one_is_not(it) 
     that lands proves nothing if an abort also lands."""
     client, _ = await it.connect_fresh_async()
     async with client:
-        committed_txn = new_id()
+        committed_txn = uuid.uuid4().bytes
         await client.txn_begin(TxnBeginRequest(txn_id=committed_txn, timeout_seconds=30))
         kept = EncodeBuilder("this one is committed").build()
         kept.txn_id = committed_txn
-        kept_resp = await client.encode(kept)
+        kept_resp = (await client.encode(kept)).value
         await client.txn_commit(TxnCommitRequest(txn_id=committed_txn))
 
-        aborted_txn = new_id()
+        aborted_txn = uuid.uuid4().bytes
         await client.txn_begin(TxnBeginRequest(txn_id=aborted_txn, timeout_seconds=30))
         dropped = EncodeBuilder("this one is abandoned").build()
         dropped.txn_id = aborted_txn
-        dropped_resp = await client.encode(dropped)
+        dropped_resp = (await client.encode(dropped)).value
         await client.txn_abort(TxnAbortRequest(txn_id=aborted_txn))
 
-        inspected = await client.memory_inspect(MemoryInspectRequest(memory_id=kept_resp.memory_id))
+        inspected = (
+            await client.memory_inspect(MemoryInspectRequest(memory_id=kept_resp.memory_id))
+        ).value
         assert inspected.memory_id == kept_resp.memory_id
 
         with pytest.raises(ServerError) as caught:
@@ -335,26 +346,28 @@ async def test_a_write_reaches_an_open_subscription(it) -> None:
     so it is the one place a write can be lost without any read failing."""
     client, _ = await it.connect_fresh_async()
     async with client:
-        sub = await client.subscribe(
-            SubscribeRequest(
-                # `spaces` must name the connection's own effective space — the
-                # server refuses a subscription that reaches wider, which is
-                # what makes the feed safe to expose per-tenant. `space_id` on
-                # the client is the resolved id the handshake handed back, so
-                # there is nothing to derive here.
-                filter=SubscriptionFilter(
-                    session_filter=None,
-                    kinds=None,
-                    similar_to=None,
-                    spaces=[client.space_id],
-                ),
-                include_history=False,
-                from_lsn=None,
-                max_inflight=16,
+        sub = (
+            await client.subscribe(
+                SubscribeRequest(
+                    # `spaces` must name the connection's own effective space — the
+                    # server refuses a subscription that reaches wider, which is
+                    # what makes the feed safe to expose per-tenant. `space_id` on
+                    # the client is the resolved id the handshake handed back, so
+                    # there is nothing to derive here.
+                    filter=SubscriptionFilter(
+                        session_filter=None,
+                        kinds=None,
+                        similar_to=None,
+                        spaces=[client.space_id],
+                    ),
+                    include_history=False,
+                    from_lsn=None,
+                    max_inflight=16,
+                )
             )
-        )
+        ).value
         try:
-            written = await client.encode(EncodeBuilder("an event worth hearing").build())
+            written = (await client.encode(EncodeBuilder("an event worth hearing").build())).value
 
             async def first_matching() -> int | None:
                 async for event in sub:
@@ -375,15 +388,16 @@ async def test_a_write_reaches_an_open_subscription(it) -> None:
 
 async def test_one_space_cannot_see_another_space_s_memory(it) -> None:
     """Isolation is a property of a *pair* of connections, so it cannot be
-    tested from one. The absent-id answer is deliberately the same as a
+    tested from one. Both spaces are created, so the refusal is about the
+    memory, not the space. The absent-id answer is deliberately the same as a
     not-yours answer, so the verb is not an existence oracle."""
     first, _ = await it.connect_fresh_async()
     second, _ = await it.connect_fresh_async()
     async with first, second:
-        written = await first.encode(EncodeBuilder("a private matter").build())
+        written = (await first.encode(EncodeBuilder("a private matter").build())).value
 
         assert (
-            await first.memory_inspect(MemoryInspectRequest(memory_id=written.memory_id))
+            (await first.memory_inspect(MemoryInspectRequest(memory_id=written.memory_id))).value
         ).memory_id == written.memory_id
 
         with pytest.raises(ServerError) as caught:
@@ -392,8 +406,28 @@ async def test_one_space_cannot_see_another_space_s_memory(it) -> None:
             "another space's memory must read as absent, not as forbidden"
         )
 
-        listed = await second.memory_list(_list_request())
+        listed = (await second.memory_list(_list_request())).value
         assert written.memory_id not in [i.memory_id for i in listed]
+
+
+async def test_a_space_that_was_never_created_refuses_reads_and_writes(it) -> None:
+    """Brain serves nothing in a space before SPACE_CREATE: the write and the
+    list are both refused with the never-created refusal, and creating the
+    space is what lets the same write through."""
+    client, _ = await it.connect_fresh_async(create=False)
+    async with client:
+        with pytest.raises(ServerError) as caught:
+            await client.encode(EncodeBuilder("written too early").build())
+        assert is_space_not_found(caught.value), caught.value
+
+        with pytest.raises(ServerError) as caught:
+            await client.memory_list(_list_request())
+        assert is_space_not_found(caught.value), caught.value
+
+        await client.create_space(SpaceCreateRequest())
+        written = (await client.encode(EncodeBuilder("written after create").build())).value
+        listed = (await client.memory_list(_list_request())).value
+        assert written.memory_id in [i.memory_id for i in listed]
 
 
 # ---------------------------------------------------------------------------
@@ -407,17 +441,17 @@ async def test_a_list_cursor_carries_from_one_page_to_the_next(it) -> None:
     client, _ = await it.connect_fresh_async()
     async with client:
         written = [
-            (await client.encode(EncodeBuilder(f"page item {i}").build())).memory_id
+            ((await client.encode(EncodeBuilder(f"page item {i}").build())).value).memory_id
             for i in range(5)
         ]
 
-        first = (await client.memory_list_frames(_list_request(limit=2)))[-1]
+        first = ((await client.memory_list_frames(_list_request(limit=2))).value)[-1]
         assert len(first.items) <= 2
         assert first.next_cursor, "a truncated listing must hand back a cursor"
 
         follow = _list_request(limit=2)
         follow.cursor = first.next_cursor
-        second = (await client.memory_list_frames(follow))[-1]
+        second = ((await client.memory_list_frames(follow)).value)[-1]
 
         page_one = [i.memory_id for i in first.items]
         page_two = [i.memory_id for i in second.items]

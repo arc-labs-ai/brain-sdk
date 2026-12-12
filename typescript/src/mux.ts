@@ -1,3 +1,11 @@
+import {
+  type Answered,
+  type CallOptions,
+  canRetryOverload,
+  decodeAnswered,
+  decodeResponse,
+  encodeRequest,
+} from "./wire/envelope.js";
 /**
  * Multiplexed connection: many requests in flight at once over one socket.
  *
@@ -13,14 +21,16 @@
  * streams (numbered from 1) are issued.
  */
 
-import { createConnection, type Socket } from "node:net";
-import { connect as connectTls, rootCertificates } from "node:tls";
+import { createConnection, isIP, type Socket } from "node:net";
+import { connect as connectTls, rootCertificates, TLSSocket } from "node:tls";
 
+import { DEFAULT_RETRY_POLICY, overloadRetryDelay, type RetryPolicy, runRetry } from "./retry.js";
+import { isLoopback } from "./credential-transport.js";
 import {
   BrainTimeout,
   ConnectionClosed,
   ProtocolError,
-  ServerError,
+  serverError,
   TransportError,
   VersionMismatch,
 } from "./errors.js";
@@ -113,6 +123,8 @@ class StreamSink {
 
 /** A connection that serves many concurrent requests over one socket. */
 export class MuxConnection {
+  /** Whether the established connection can carry plaintext provider keys. */
+  readonly canSendProviderKeys: boolean;
   private buf: Uint8Array = new Uint8Array(0);
   private readonly routes = new Map<number, StreamSink>();
   private nextStreamId = 1;
@@ -137,7 +149,9 @@ export class MuxConnection {
   private constructor(
     private readonly socket: Socket,
     private readonly requestTimeoutMs: number | undefined,
+    private readonly retry: RetryPolicy = DEFAULT_RETRY_POLICY,
   ) {
+    this.canSendProviderKeys = socket instanceof TLSSocket || isLoopbackPeer(socket.remoteAddress);
     socket.on("data", (chunk: Buffer) => this.onData(chunk));
     socket.on("error", (err: Error) => this.failAll(new TransportError(err.message)));
     socket.on("close", () => this.failAll(new ConnectionClosed()));
@@ -156,6 +170,7 @@ export class MuxConnection {
     options: {
       connectTimeoutMs?: number | undefined;
       requestTimeoutMs?: number | undefined;
+      retry?: Partial<RetryPolicy> | undefined;
       tls?:
         | {
             ca?: string | undefined;
@@ -169,7 +184,10 @@ export class MuxConnection {
         ? await connectTcp(host, port, options.connectTimeoutMs)
         : await connectTlsSocket(host, port, options.tls, options.connectTimeoutMs);
     socket.setNoDelay(true);
-    const conn = new MuxConnection(socket, options.requestTimeoutMs);
+    const conn = new MuxConnection(socket, options.requestTimeoutMs, {
+      ...DEFAULT_RETRY_POLICY,
+      ...options.retry,
+    });
     const outcome = await conn.handshake(hello, auth);
     return { conn, outcome };
   }
@@ -222,6 +240,21 @@ export class MuxConnection {
    * mechanism lives here.
    */
   async request(opcode: number, payload: Uint8Array, timeoutMs?: number): Promise<Frame[]> {
+    return runRetry(
+      () => this.requestAttempt(opcode, payload, timeoutMs),
+      this.retry,
+      overloadRetryDelay(
+        this.retry,
+        () => opcode !== Opcode.CancelStream && canRetryOverload(opcode, payload),
+      ),
+    );
+  }
+
+  private async requestAttempt(
+    opcode: number,
+    payload: Uint8Array,
+    timeoutMs?: number,
+  ): Promise<Frame[]> {
     if (this.closedError) throw this.closedError;
     const streamId = this.takeStreamId();
     const sink = new StreamSink();
@@ -232,7 +265,9 @@ export class MuxConnection {
       for (;;) {
         const frame = await this.nextFrame(sink, timeoutMs);
         if (frame.opcode === Opcode.Error) {
-          throw new ServerError(decodeError(frame.payload));
+          throw opcode === Opcode.CancelStream
+            ? serverError(decodeError(frame.payload))
+            : operationError(frame.payload);
         }
         frames.push(frame);
         if ((frame.flags & FLAG_EOS) !== 0) return frames;
@@ -266,7 +301,7 @@ export class MuxConnection {
       for (;;) {
         const frame = await this.nextFrame(sink);
         if (frame.opcode === Opcode.Error) {
-          throw new ServerError(decodeError(frame.payload));
+          throw serverError(decodeError(frame.payload));
         }
         frames.push(frame);
         if ((frame.flags & FLAG_EOS) !== 0) return frames;
@@ -293,18 +328,31 @@ export class MuxConnection {
    * `for await`). Unlike {@link request}, this does NOT collect to EOS — the
    * server pushes events until the client unsubscribes.
    */
-  async subscribe(request: SubscribeRequest): Promise<Subscription> {
+  async subscribe(
+    request: SubscribeRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<Subscription>> {
     if (this.closedError) throw this.closedError;
     const streamId = this.takeStreamId();
     const sink = new StreamSink();
     this.routes.set(streamId, sink);
     try {
-      await this.writeFrame(Opcode.SubscribeReq, streamId, encodeSubscribe(request));
+      await this.writeFrame(
+        Opcode.SubscribeReq,
+        streamId,
+        encodeRequest(Opcode.SubscribeReq, encodeSubscribe(request), options),
+      );
+      const opening = await this.nextFrame(sink);
+      if (opening.opcode === Opcode.Error) throw operationError(opening.payload);
+      if (opening.opcode !== Opcode.SubscribeEvent)
+        throw new ProtocolError("expected SUBSCRIBE_EVENT opening frame");
+      const { envelope, body } = decodeResponse(opening.payload);
+      if (body.length !== 0) throw new ProtocolError("unexpected subscription opening body");
+      return { ...envelope, value: new Subscription(this, streamId, sink) };
     } catch (err) {
       this.routes.delete(streamId);
       throw err;
     }
-    return new Subscription(this, streamId, sink);
   }
 
   /**
@@ -386,7 +434,7 @@ export class MuxConnection {
   private async expectReply(sink: StreamSink, expected: number): Promise<Frame> {
     const frame = await this.nextFrame(sink);
     if (frame.opcode === Opcode.Error) {
-      throw new ServerError(decodeError(frame.payload));
+      throw serverError(decodeError(frame.payload));
     }
     if (frame.opcode !== expected) {
       throw new ProtocolError(
@@ -581,7 +629,7 @@ export class Subscription implements AsyncIterableIterator<SubscriptionEvent> {
     }
     if (frame.opcode === Opcode.Error) {
       this.close();
-      throw new ServerError(decodeError(frame.payload));
+      throw serverError(decodeError(frame.payload));
     }
     if ((frame.flags & FLAG_EOS) !== 0) {
       // Last frame on the stream; mark ended and drop the route.
@@ -607,10 +655,14 @@ export class Subscription implements AsyncIterableIterator<SubscriptionEvent> {
    * await its UNSUBSCRIBE_RESP. The server then EOS-closes the event stream,
    * which a subsequent {@link nextEvent} observes as `null`.
    */
-  async unsubscribe(): Promise<UnsubscribeResponse> {
+  async unsubscribe(options: CallOptions = {}): Promise<Answered<UnsubscribeResponse>> {
     const frame = await this.conn.requestOne(
       Opcode.UnsubscribeReq,
-      encodeUnsubscribe({ targetStreamId: this.streamIdValue }),
+      encodeRequest(
+        Opcode.UnsubscribeReq,
+        encodeUnsubscribe({ targetStreamId: this.streamIdValue }),
+        options,
+      ),
     );
     if (frame.opcode !== Opcode.UnsubscribeResp) {
       throw new ProtocolError(
@@ -618,7 +670,7 @@ export class Subscription implements AsyncIterableIterator<SubscriptionEvent> {
           `0x${frame.opcode.toString(16)}`,
       );
     }
-    return decodeUnsubscribeResponse(frame.payload);
+    return decodeAnswered(frame.payload, decodeUnsubscribeResponse);
   }
 
   /**
@@ -679,6 +731,21 @@ export class Subscription implements AsyncIterableIterator<SubscriptionEvent> {
 /** Wall-clock nanoseconds since the Unix epoch (ms precision). Stamps CLIENT_PONG. */
 function nowUnixNanos(): bigint {
   return BigInt(Date.now()) * 1_000_000n;
+}
+
+function isLoopbackPeer(address: string | undefined): boolean {
+  const ip = address?.split("%", 1)[0] ?? "";
+  switch (isIP(ip)) {
+    case 4:
+      return isLoopback(ip);
+    case 6: {
+      // Normalize expanded IPv6 and both spellings of IPv4-mapped addresses.
+      const host = new URL(`http://[${ip}]`).hostname;
+      return host === "[::1]" || /^\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]$/.test(host);
+    }
+    default:
+      return false;
+  }
 }
 
 function connectTcp(host: string, port: number, timeoutMs: number | undefined): Promise<Socket> {
@@ -747,4 +814,9 @@ function connectTlsSocket(
       reject(new TransportError(err.message));
     });
   });
+}
+
+function operationError(payload: Uint8Array) {
+  const { envelope, body } = decodeResponse(payload);
+  return serverError(decodeError(body), envelope);
 }

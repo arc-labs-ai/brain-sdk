@@ -29,14 +29,15 @@ VISIBILITY_TIMEOUT_S = 5.0
 async def _recall_until(client: AsyncBrainClient, cue: str, want: str) -> list[str]:
     """Poll RECALL until ``want`` shows up or the budget runs out.
 
-    ENCODE is durable the instant it acks, but the semantic index becomes
-    *searchable* a beat later; without this a read-your-writes assertion is a
-    race rather than a test.
+    ENCODE is durable the instant it acks and the memory is already in the
+    semantic index, but the lexical entry commits later; until it does, RRF
+    fusion can rank the new memory out of the result set. Without this a
+    read-your-writes assertion is a race rather than a test.
     """
     deadline = asyncio.get_running_loop().time() + VISIBILITY_TIMEOUT_S
     texts: list[str] = []
     while True:
-        answer = await client.recall(RecallBuilder(cue).limit(20).build())
+        answer = (await client.recall(RecallBuilder(cue).limit(20).build())).value
         texts = [m.text for m in answer.memories]
         if any(want in t for t in texts) or asyncio.get_running_loop().time() >= deadline:
             return texts
@@ -46,24 +47,25 @@ async def _recall_until(client: AsyncBrainClient, cue: str, want: str) -> list[s
 async def test_encode_then_recall_round_trips(it) -> None:
     client, _ = await it.connect_fresh_async()
     async with client:
-        response = await client.encode(EncodeBuilder("Ada Lovelace works at Arc Labs").build())
+        response = (
+            await client.encode(EncodeBuilder("Ada Lovelace works at Arc Labs").build())
+        ).value
         assert response.memory_id
         texts = await _recall_until(client, "where does Ada work?", "Ada Lovelace")
         assert any("Ada Lovelace" in t for t in texts), texts
 
 
 async def test_concurrent_encodes_over_one_connection(it) -> None:
-    """The claim that justifies the tier: one socket, many writes at once,
-    against a real server rather than a mock that answers instantly."""
+    """Multiplex two writes within the minimum per-space write-lane capacity."""
     client, _ = await it.connect_fresh_async()
     async with client:
         responses = await asyncio.gather(
             *(
                 client.encode(EncodeBuilder(f"concurrent fact number {i}").build())
-                for i in range(10)
+                for i in range(2)
             )
         )
-        assert len({r.memory_id for r in responses}) == 10
+        assert len({r.value.memory_id for r in responses}) == 2
 
 
 async def test_inspecting_an_absent_memory_is_refused(it) -> None:
@@ -88,8 +90,10 @@ async def test_inspect_returns_the_write_artifacts_for_a_real_memory(it) -> None
     """
     client, _ = await it.connect_fresh_async()
     async with client:
-        written = await client.encode(EncodeBuilder("Brain is a memory database").build())
-        inspected = await client.memory_inspect(MemoryInspectRequest(memory_id=written.memory_id))
+        written = (await client.encode(EncodeBuilder("Brain is a memory database").build())).value
+        inspected = (
+            await client.memory_inspect(MemoryInspectRequest(memory_id=written.memory_id))
+        ).value
         assert inspected.memory_id == written.memory_id
         assert inspected.text == "Brain is a memory database"
         # `edges` is the field that replaced the old `found` flag; an absent id
@@ -103,7 +107,7 @@ async def test_capabilities_and_ping_answer(it) -> None:
     async with client:
         pong = await client.ping()
         assert pong.server_timestamp_unix_nanos > 0
-        caps = await client.capabilities()
+        caps = (await client.capabilities()).value
         assert caps.capabilities.vector_dim > 0
 
 
@@ -122,7 +126,7 @@ async def test_a_pool_spreads_work_over_real_sockets(it) -> None:
         responses = await asyncio.gather(
             *(pool.get().encode(EncodeBuilder(f"pooled fact {i}").build()) for i in range(6))
         )
-        assert len({r.memory_id for r in responses}) == 6
+        assert len({r.value.memory_id for r in responses}) == 6
 
 
 async def test_retry_passes_a_successful_call_straight_through(it) -> None:
@@ -133,6 +137,7 @@ async def test_retry_passes_a_successful_call_straight_through(it) -> None:
     async with client:
         request = EncodeBuilder("retried fact").build()
         response = await with_retry(
-            lambda: client.encode(request), RetryPolicy(max_attempts=3, base_delay=0.05)
+            lambda options: client.encode(request, options),
+            RetryPolicy(max_attempts=3, base_delay=0.05),
         )
-        assert response.memory_id
+        assert response.value.memory_id

@@ -5,10 +5,13 @@
 //! returns a client bound to the session the server granted. The client sits on
 //! a [`MuxConnection`], so every verb takes `&self` and many requests run in
 //! flight at once over the one connection — share a `BrainClient` across tasks
-//! (e.g. behind an `Arc`) and call freely. To add retry, wrap a verb call in
-//! [`crate::retry::with_retry`]; the stable `request_id` each builder mints
-//! makes the resend idempotent server-side.
+//! Each call returns its value and receipt. Use [`crate::retry::with_retry`]
+//! with one logical call to reuse its idempotency key.
 
+use crate::wire::types::{
+    ReceiptLookupRequest, ReceiptLookupResponse, SpaceStateRequest, SpaceStateResponse,
+};
+use crate::{Answered, CallOptions, ResponseEnvelope};
 use std::io::Cursor;
 use std::net::SocketAddr;
 use std::sync::{Arc, Once};
@@ -26,40 +29,47 @@ use crate::transport::BrainStream;
 use crate::wire::cbor::{f32_slice_to_le_bytes, from_cbor_bytes, to_cbor_bytes};
 use crate::wire::opcode::Opcode;
 use crate::wire::types::{
-    AnswerKindWire, AuthCredentials, AuthMethod, AuthPayload, CancelStreamAck, CancelStreamRequest,
-    CancellationReason, EncodeRequest, EncodeResponse, EncodeVectorDirectRequest,
-    EntityCreateRequest, EntityCreateResponse, EntityGetRequest, EntityGetResponse, EntityListItem,
-    EntityListRequest, EntityListResponseFrame, EntityMergeRequest, EntityMergeResponse,
-    EntityRenameRequest, EntityRenameResponse, EntityResolveRequest, EntityResolveResponse,
-    EntityTombstoneRequest, EntityTombstoneResponse, EntityTypeListRequest,
-    EntityTypeListResponseFrame, EntityUnmergeRequest, EntityUnmergeResponse, EntityUpdateRequest,
-    EntityUpdateResponse, ExtractorListRequest, ExtractorListResponseFrame, ForgetRequest,
-    ForgetResponse, GetCapabilitiesRequest, GetCapabilitiesResponse, GraphEdge, GraphFetchRequest,
-    GraphFetchResponseFrame, GraphNode, HelloCapabilities, HelloPayload, InferenceStep,
-    LinkRequest, LinkResponse, LlmCredentialDeleteRequest, LlmCredentialDeleteResponse,
-    LlmCredentialGetRequest, LlmCredentialGetResponse, LlmCredentialPutRequest,
-    LlmCredentialPutResponse, LlmCredentialVerifyRequest, LlmCredentialVerifyResponse,
-    MaterializeProceduralRequest, MaterializeProceduralResponse, MemoryInspectRequest,
-    MemoryInspectResponse, MemoryListItem, MemoryListRequest, MemoryListResponseFrame,
-    MemoryResult, MtlsClaim, PingRequest, PlanRequest, PlanResponseFrame, PlanStep, PongResponse,
-    QueryExplainRequest, QueryExplainResponse, QueryTraceRequest, QueryTraceResponse,
-    ReasonRequest, ReasonResponseFrame, RecallRequest, RecallResponseFrame, RelationCreateRequest,
-    RelationCreateResponse, RelationGetRequest, RelationGetResponse, RelationListFromRequest,
-    RelationListFromResponseFrame, RelationListToRequest, RelationListToResponseFrame,
-    RelationSupersedeRequest, RelationSupersedeResponse, RelationTombstoneRequest,
-    RelationTombstoneResponse, RelationTraverseRequest, RelationTraverseResponseFrame,
-    RelationView, SchemaDropRequest, SchemaDropResponse, SchemaGetRequest, SchemaGetResponse,
-    SchemaListItemWire, SchemaListRequest, SchemaListResponseFrame, SchemaReplaceRequest,
-    SchemaReplaceResponse, SchemaUploadRequest, SchemaUploadResponse, SchemaValidateRequest,
-    SchemaValidateResponse, ServerFeatures, SessionCreateRequest, SessionCreateResponse,
-    SessionDeleteRequest, SessionDeleteResponse, SessionListRequest, SessionListResponse,
-    SpaceCreateRequest, SpaceCreateResponse, SpaceDeleteRequest, SpaceDeleteResponse,
-    SpaceListRequest, SpaceListResponse, SpacePermissions, StatementCreateRequest,
-    StatementCreateResponse, StatementGetRequest, StatementGetResponse, StatementHistoryRequest,
-    StatementHistoryResponseFrame, StatementListRequest, StatementListResponseFrame,
-    StatementRetractRequest, StatementRetractResponse, StatementSupersedeRequest,
-    StatementSupersedeResponse, StatementTombstoneRequest, StatementTombstoneResponse,
-    StatementView, SubscribeRequest, TraversalPathWire, TxnAbortRequest, TxnAbortResponse,
+    AdminApproveMergeRequest, AdminApproveMergeResponse, AdminListMergeProposalsRequest,
+    AdminListMergeProposalsResponse, AdminListPendingContradictionsRequest,
+    AdminListPendingContradictionsResponse, AdminRejectMergeRequest, AdminRejectMergeResponse,
+    AnswerShapeWire, AuthCredentials, AuthMethod, AuthPayload, CancelStreamAck,
+    CancelStreamRequest, CancellationReason, ClaimView, EmbedCredentialDeleteRequest,
+    EmbedCredentialDeleteResponse, EmbedCredentialGetRequest, EmbedCredentialGetResponse,
+    EmbedCredentialPutRequest, EmbedCredentialPutResponse, EncodeRequest, EncodeResponse,
+    EncodeVectorDirectRequest, EntityCreateRequest, EntityCreateResponse, EntityGetRequest,
+    EntityGetResponse, EntityListItem, EntityListRequest, EntityListResponseFrame,
+    EntityMergeRequest, EntityMergeResponse, EntityRenameRequest, EntityRenameResponse,
+    EntityResolveRequest, EntityResolveResponse, EntityTombstoneRequest, EntityTombstoneResponse,
+    EntityTypeListRequest, EntityTypeListResponseFrame, EntityUnmergeRequest,
+    EntityUnmergeResponse, EntityUpdateRequest, EntityUpdateResponse, ExtractorListRequest,
+    ExtractorListResponseFrame, ForgetRequest, ForgetResponse, GetCapabilitiesRequest,
+    GetCapabilitiesResponse, GraphEdge, GraphFetchRequest, GraphFetchResponseFrame, GraphNode,
+    HelloCapabilities, HelloPayload, InferenceStep, LinkRequest, LinkResponse,
+    LlmCredentialDeleteRequest, LlmCredentialDeleteResponse, LlmCredentialGetRequest,
+    LlmCredentialGetResponse, LlmCredentialPutRequest, LlmCredentialPutResponse,
+    LlmCredentialVerifyRequest, LlmCredentialVerifyResponse, MaterializeProceduralRequest,
+    MaterializeProceduralResponse, MemoryInspectRequest, MemoryInspectResponse, MemoryListItem,
+    MemoryListRequest, MemoryListResponseFrame, MemoryResult, MtlsClaim, PingRequest, PlanRequest,
+    PlanResponseFrame, PlanStep, PongResponse, QueryExplainRequest, QueryExplainResponse,
+    QueryTraceRequest, QueryTraceResponse, ReasonRequest, ReasonResponseFrame, RecallRequest,
+    RecallResponseFrame, RelationCreateRequest, RelationCreateResponse, RelationGetRequest,
+    RelationGetResponse, RelationListFromRequest, RelationListFromResponseFrame,
+    RelationListToRequest, RelationListToResponseFrame, RelationSupersedeRequest,
+    RelationSupersedeResponse, RelationTombstoneRequest, RelationTombstoneResponse,
+    RelationTraverseRequest, RelationTraverseResponseFrame, RelationView, SchemaDropRequest,
+    SchemaDropResponse, SchemaGetRequest, SchemaGetResponse, SchemaListItemWire, SchemaListRequest,
+    SchemaListResponseFrame, SchemaReplaceRequest, SchemaReplaceResponse, SchemaUploadRequest,
+    SchemaUploadResponse, SchemaValidateRequest, SchemaValidateResponse, ServerFeatures,
+    SessionCreateRequest, SessionCreateResponse, SessionDeleteRequest, SessionDeleteResponse,
+    SessionListRequest, SessionListResponse, SpaceCreateRequest, SpaceCreateResponse,
+    SpaceDeleteRequest, SpaceDeleteResponse, SpaceListRequest, SpaceListResponse, SpacePermissions,
+    StatementCreateRequest, StatementCreateResponse, StatementGetRequest, StatementGetResponse,
+    StatementHistoryRequest, StatementHistoryResponseFrame, StatementListRequest,
+    StatementListResponseFrame, StatementResolveConflictRequest, StatementResolveConflictResponse,
+    StatementRetierRequest, StatementRetierResponse, StatementRetractRequest,
+    StatementRetractResponse, StatementSupersedeRequest, StatementSupersedeResponse,
+    StatementTombstoneRequest, StatementTombstoneResponse, StatementView, StatementVoidRequest,
+    StatementVoidResponse, SubscribeRequest, TraversalPathWire, TxnAbortRequest, TxnAbortResponse,
     TxnBeginRequest, TxnBeginResponse, TxnCommitRequest, TxnCommitResponse, UnlinkRequest,
     UnlinkResponse, WaitMode,
 };
@@ -72,9 +82,9 @@ const DEFAULT_CLIENT_ID: &str = "brain-db-sdk-rust";
 /// other verb runs under.
 ///
 /// A write has two halves. The synchronous half is durable the instant it
-/// acks. The asynchronous half — embedding, HyPE question generation,
-/// knowledge-graph extraction — runs afterwards and makes LLM provider round
-/// trips, and a derived write is the caller blocking on *that*. Measured
+/// acks. The asynchronous half — knowledge-graph extraction, the one stage
+/// a space write leaves pending — runs afterwards
+/// and makes LLM provider round trips, and a derived write is the caller blocking on *that*. Measured
 /// against a live server: three derived encodes in isolation took 26.9s end to
 /// end (~9s each); under concurrent load a single write's visibility latency
 /// ranged 1.9s to 22.5s; and a ten-way concurrent burst put three of the ten
@@ -162,6 +172,8 @@ pub struct ClientConfig {
     /// asynchronous half of a write. Everything else keeps `request_timeout`;
     /// see [`DEFAULT_DERIVED_WRITE_TIMEOUT`] for the measurements behind it.
     pub derived_write_timeout: Option<Duration>,
+    /// Retry policy for native overload refusals.
+    pub retry: crate::RetryPolicy,
     /// Optional TLS transport settings. `None` keeps plaintext TCP as the
     /// default for compatibility with existing deployments.
     pub tls: Option<TlsConfig>,
@@ -248,6 +260,7 @@ impl ClientConfig {
             connect_timeout: Some(Duration::from_secs(10)),
             request_timeout: Some(Duration::from_secs(30)),
             derived_write_timeout: Some(DEFAULT_DERIVED_WRITE_TIMEOUT),
+            retry: crate::RetryPolicy::default(),
             tls: None,
         }
     }
@@ -259,6 +272,11 @@ pub struct ConnectionInfo {
     /// Identity the server resolved from the credential. The client never
     /// claims one; this is who the connection turned out to be.
     pub space_id: [u8; 16],
+    /// The name the key binds its space by — the string `space_id` derives
+    /// from in `namespace`, which a delegated request names as
+    /// `act_as.space` for the same space. `None` for a key minted by storage
+    /// id, whose space has no name.
+    pub space_name: Option<Arc<str>>,
     /// Free-form server build identifier from WELCOME, for diagnostics.
     pub server_id: String,
     /// Wire version both sides settled on. Always `1` today; a value the
@@ -282,22 +300,52 @@ pub struct ConnectionInfo {
 }
 
 /// The drained result of a RECALL. Brain recall is not always top-k: it
-/// answers "remember this" the way a real memory does. `answer_kind` reports
-/// what shape the answer took (a single memory, many memories, or none);
-/// `memories` carries the recalled memory hits.
+/// answers "remember this" the way a real memory does.
+///
+/// Two channels, and the difference between them is the answer model.
+/// `claims` is the **answer** — the value the cell index returned — and
+/// `memories` is the **evidence** for it. A `Passages` answer has no claim and
+/// its memories are the answer; a `Singular` answer is one claim plus however
+/// many memories evidence it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RecallAnswer {
-    /// What shape the answer took: one memory, many, or none.
-    pub answer_kind: AnswerKindWire,
+    /// The shape the answer came back in.
+    pub shape: AnswerShapeWire,
+    /// The claims the resolution returned: one for `Singular`, a page of the
+    /// complete current set for `Set`, every contesting claim for
+    /// `Contested`, and none for any other shape.
+    pub claims: Vec<ClaimView>,
     /// The recalled memories, in the order the server streamed them.
     pub memories: Vec<MemoryResult>,
 }
 
 impl RecallAnswer {
-    /// True when recall produced no memories.
+    /// True when the answer carried neither a claim nor a memory.
+    ///
+    /// Not the same question as [`Self::is_explicitly_empty`]: this one asks
+    /// whether anything came back, that one asks whether the engine looked at
+    /// a cell and found no current claim.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.memories.is_empty()
+        self.claims.is_empty() && self.memories.is_empty()
+    }
+
+    /// Whether this is the explicit "nothing" a cell-index read produces, as
+    /// opposed to a `Passages` answer that happens to carry no memories.
+    #[must_use]
+    pub fn is_explicitly_empty(&self) -> bool {
+        self.shape == AnswerShapeWire::Empty
+    }
+
+    /// The claims disputing a contested cell, each addressable by
+    /// `STATEMENT_RESOLVE_CONFLICT`. Empty for every other shape.
+    #[must_use]
+    pub fn contesting_claims(&self) -> &[ClaimView] {
+        if self.shape == AnswerShapeWire::Contested {
+            &self.claims
+        } else {
+            &[]
+        }
     }
 
     /// The recalled memory hits.
@@ -312,6 +360,7 @@ impl RecallAnswer {
 pub struct BrainClient {
     conn: MuxConnection<BrainStream>,
     connection: ConnectionInfo,
+    allows_provider_keys: bool,
     /// Deadline a [`WaitMode::Derived`] ENCODE runs under, carried from the
     /// config so [`Self::encode`] can apply it per request.
     derived_write_timeout: Option<Duration>,
@@ -335,6 +384,184 @@ fn hex16(id: &[u8; 16]) -> String {
         let _ = write!(s, "{b:02x}");
         s
     })
+}
+
+/// An admin bearer token. Its value is redacted from debug output.
+#[derive(Clone)]
+pub struct OperatorCredentials(Vec<u8>);
+
+impl OperatorCredentials {
+    /// Supply a token with the server's `can_admin` permission.
+    /// The server validates the permission when an admin call is made.
+    #[must_use]
+    pub fn token(token: Vec<u8>) -> Self {
+        Self(token)
+    }
+}
+
+impl std::fmt::Debug for OperatorCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("OperatorCredentials")
+            .field(&"[redacted]")
+            .finish()
+    }
+}
+
+/// A connection for admin operations, authenticated with operator credentials.
+///
+/// Ordinary clients do not expose operator methods:
+/// ```compile_fail
+/// use brain_db_sdk::{BrainClient, wire::types::AdminListMergeProposalsRequest};
+/// async fn list(client: &BrainClient) {
+///     client.list_merge_proposals(&AdminListMergeProposalsRequest { limit: 10 }).await;
+/// }
+/// ```
+/// ```compile_fail
+/// use brain_db_sdk::{BrainClient, wire::types::AdminApproveMergeRequest};
+/// async fn approve(client: &BrainClient, request: &AdminApproveMergeRequest) {
+///     client.approve_merge(request).await;
+/// }
+/// ```
+/// ```compile_fail
+/// use brain_db_sdk::{BrainClient, wire::types::AdminRejectMergeRequest};
+/// async fn reject(client: &BrainClient, request: &AdminRejectMergeRequest) {
+///     client.reject_merge(request).await;
+/// }
+/// ```
+/// ```compile_fail
+/// use brain_db_sdk::{BrainClient, wire::types::AdminListPendingContradictionsRequest};
+/// async fn list(client: &BrainClient) {
+///     client.list_pending_contradictions(&AdminListPendingContradictionsRequest { limit: 10 }).await;
+/// }
+/// ```
+/// Opening an operator connection requires an explicit operator credential:
+/// ```compile_fail
+/// use brain_db_sdk::{Auth, OperatorClient};
+/// async fn connect(addr: std::net::SocketAddr, ordinary_auth: Auth) {
+///     OperatorClient::connect(addr, ordinary_auth).await;
+/// }
+/// ```
+/// ```no_run
+/// use brain_db_sdk::{OperatorClient, OperatorCredentials};
+/// use brain_db_sdk::wire::types::{AdminListMergeProposalsRequest, AdminListPendingContradictionsRequest};
+/// # async fn example() -> brain_db_sdk::Result<()> {
+/// let credentials = OperatorCredentials::token(b"admin-token".to_vec());
+/// let client = OperatorClient::connect("127.0.0.1:9000".parse().unwrap(), credentials).await?;
+/// client.list_merge_proposals(&AdminListMergeProposalsRequest { limit: 10 }).await?;
+/// client.list_pending_contradictions(&AdminListPendingContradictionsRequest { limit: 10 }).await?;
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug)]
+pub struct OperatorClient {
+    client: BrainClient,
+}
+
+impl OperatorClient {
+    /// Connect and authenticate with an operator token using default settings.
+    pub async fn connect(addr: SocketAddr, credentials: OperatorCredentials) -> Result<Self> {
+        let config = ClientConfig::new(Auth::Token(credentials.0.clone()));
+        Self::connect_with(addr, config, credentials).await
+    }
+
+    /// Connect with explicit transport settings and operator credentials.
+    /// `credentials` supplies AUTH; `config.auth` is replaced before connecting.
+    pub async fn connect_with(
+        addr: SocketAddr,
+        mut config: ClientConfig,
+        credentials: OperatorCredentials,
+    ) -> Result<Self> {
+        config.auth = Auth::Token(credentials.0);
+        Ok(Self {
+            client: BrainClient::connect_with(addr, config).await?,
+        })
+    }
+
+    /// List pending entity-merge proposals. Requires `can_admin`.
+    /// A limit of zero requests the server default.
+    pub async fn list_merge_proposals(
+        &self,
+        request: &AdminListMergeProposalsRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<AdminListMergeProposalsResponse>> {
+        self.client
+            .unary(
+                Opcode::AdminListMergeProposalsReq,
+                Opcode::AdminListMergeProposalsResp,
+                "ADMIN_LIST_MERGE_PROPOSALS_RESP",
+                request,
+                options,
+            )
+            .await
+    }
+
+    /// Approve a pending proposal and merge its entities. Requires `can_admin`.
+    /// Unknown, out-of-scope, or terminal proposals are refused.
+    /// Reuse the same call option key when retrying.
+    pub async fn approve_merge(
+        &self,
+        request: &AdminApproveMergeRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<AdminApproveMergeResponse>> {
+        self.client
+            .unary(
+                Opcode::AdminApproveMergeReq,
+                Opcode::AdminApproveMergeResp,
+                "ADMIN_APPROVE_MERGE_RESP",
+                request,
+                options,
+            )
+            .await
+    }
+
+    /// Reject a pending proposal, leaving its entities untouched. Requires `can_admin`.
+    /// Unknown, out-of-scope, or terminal proposals are refused.
+    /// Reuse the same call option key when retrying.
+    pub async fn reject_merge(
+        &self,
+        request: &AdminRejectMergeRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<AdminRejectMergeResponse>> {
+        self.client
+            .unary(
+                Opcode::AdminRejectMergeReq,
+                Opcode::AdminRejectMergeResp,
+                "ADMIN_REJECT_MERGE_RESP",
+                request,
+                options,
+            )
+            .await
+    }
+
+    /// List open Fact-vs-Fact contradictions awaiting reconciliation.
+    /// Requires an operator token with `can_admin`; permission refusals return
+    /// [`BrainError::AdminPermissionRequired`]. A zero limit requests the server default.
+    pub async fn list_pending_contradictions(
+        &self,
+        request: &AdminListPendingContradictionsRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<AdminListPendingContradictionsResponse>> {
+        self.client
+            .unary(
+                Opcode::AdminListPendingContradictionsReq,
+                Opcode::AdminListPendingContradictionsResp,
+                "ADMIN_LIST_PENDING_CONTRADICTIONS_RESP",
+                request,
+                options,
+            )
+            .await
+    }
+
+    /// Read the server-granted connection identity and permissions.
+    #[must_use]
+    pub fn connection_info(&self) -> &ConnectionInfo {
+        &self.client.connection
+    }
+
+    /// Send BYE and close the operator connection.
+    pub async fn close(self) -> Result<()> {
+        self.client.close().await
+    }
 }
 
 impl BrainClient {
@@ -369,6 +596,7 @@ impl BrainClient {
     /// multiplexed client. Factored out so the path is exercised by in-process
     /// tests over a loopback socket.
     async fn handshake_over(stream: BrainStream, config: ClientConfig) -> Result<Self> {
+        let allows_provider_keys = stream.allows_provider_keys();
         let hello = HelloPayload {
             client_id: config.client_id,
             supported_versions: config.supported_versions,
@@ -385,6 +613,7 @@ impl BrainClient {
 
         let connection = ConnectionInfo {
             space_id: auth_ok.space_id,
+            space_name: auth_ok.space_name.map(Arc::from),
             server_id: welcome.server_id,
             chosen_version: welcome.chosen_version,
             connection_id: welcome.connection_id,
@@ -394,8 +623,9 @@ impl BrainClient {
             server_features: welcome.server_features,
         };
         Ok(Self {
-            conn,
+            conn: conn.with_retry_policy(config.retry),
             connection,
+            allows_provider_keys,
             derived_write_timeout: config.derived_write_timeout,
         })
     }
@@ -432,12 +662,17 @@ impl BrainClient {
     /// A request built with [`WaitMode::Derived`] blocks on the asynchronous
     /// half of the write and runs under `derived_write_timeout` instead of the
     /// flat `request_timeout`; see [`ClientConfig::derived_write_timeout`].
-    pub async fn encode(&self, request: &EncodeRequest) -> Result<EncodeResponse> {
+    pub async fn encode(
+        &self,
+        request: &EncodeRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<EncodeResponse>> {
         self.unary_with_timeout(
             Opcode::EncodeReq,
             Opcode::EncodeResp,
             "ENCODE_RESP",
             request,
+            options,
             self.encode_timeout(request),
         )
         .await
@@ -447,7 +682,7 @@ impl BrainClient {
     ///
     /// [`WaitMode::Ack`] returns on durability — milliseconds — and keeps the
     /// connection default (`None` defers to it). [`WaitMode::Derived`] waits
-    /// out embedding, HyPE and graph extraction, so it gets
+    /// out graph extraction, so it gets
     /// `derived_write_timeout`. Reading it off the request is what lets the two
     /// populations differ without a second argument on every verb.
     fn encode_timeout(&self, request: &EncodeRequest) -> Option<Duration> {
@@ -459,75 +694,103 @@ impl BrainClient {
 
     /// Retrieve a memory by cue. RECALL streams one or more `RECALL_RESP`
     /// frames terminated by EOS; this drains them into one [`RecallAnswer`].
-    /// `answer_kind` is the final frame's verdict; `memories` is concatenated
-    /// across every frame in order. Recall is not always top-k: the answer may
-    /// be a single memory, many memories, or none. For the raw streamed frames
-    /// (cumulative counts, `estimated_remaining`), use [`Self::recall_frames`].
-    pub async fn recall(&self, request: &RecallRequest) -> Result<RecallAnswer> {
-        let frames = self.recall_frames(request).await?;
-        let mut memories = Vec::new();
-        // The answer_kind on the final (EOS) frame is the authoritative
-        // verdict; default to None if the server sent nothing.
-        let mut answer_kind = AnswerKindWire::None;
-        for frame in frames {
-            answer_kind = frame.answer_kind;
-            memories.extend(frame.memories);
-        }
-        Ok(RecallAnswer {
-            answer_kind,
-            memories,
-        })
+    ///
+    /// The shape and the claims are decided by a cell-index lookup before
+    /// retrieval runs, so every frame of one recall carries them identically
+    /// and taking the last frame's is taking them all. `memories` is
+    /// concatenated across every frame in order. For the raw streamed frames
+    /// (cumulative counts, `estimated_remaining`, the empty reason), use
+    /// [`Self::recall_frames`].
+    pub async fn recall(
+        &self,
+        request: &RecallRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<RecallAnswer>> {
+        let frames = self.recall_frames(request, options).await?;
+        Ok(frames.map(|frames| {
+            let mut memories = Vec::new();
+            // A server that sent nothing said nothing about the shape, and
+            // `Passages` is what an undeclared want resolves to.
+            let mut shape = AnswerShapeWire::Passages;
+            let mut claims = Vec::new();
+            for frame in frames {
+                shape = frame.shape;
+                claims = frame.claims;
+                memories.extend(frame.memories);
+            }
+            RecallAnswer {
+                shape,
+                claims,
+                memories,
+            }
+        }))
     }
 
     /// Retrieve memories by cue, returning each decoded `RECALL_RESP` frame as
     /// streamed (preserving `is_final`, `cumulative_count`,
     /// `estimated_remaining`). The last frame carries the EOS flag.
-    pub async fn recall_frames(&self, request: &RecallRequest) -> Result<Vec<RecallResponseFrame>> {
-        let frames = self
-            .conn
-            .request(Opcode::RecallReq, to_cbor_bytes(request))
-            .await?;
-        let mut out = Vec::with_capacity(frames.len());
-        for frame in frames {
-            if frame.opcode != Opcode::RecallResp as u16 {
-                return Err(BrainError::Protocol(format!(
-                    "expected RECALL_RESP ({:#06x}), got {:#06x}",
-                    Opcode::RecallResp as u16,
-                    frame.opcode
-                )));
-            }
-            out.push(from_cbor_bytes(&frame.payload)?);
-        }
-        Ok(out)
+    pub async fn recall_frames(
+        &self,
+        request: &RecallRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<Vec<RecallResponseFrame>>> {
+        self.streamed(
+            Opcode::RecallReq,
+            Opcode::RecallResp,
+            "RECALL_RESP",
+            request,
+            options,
+        )
+        .await
     }
 
     /// Forget a memory (soft tombstone or hard zeroing, per the request).
-    pub async fn forget(&self, request: &ForgetRequest) -> Result<ForgetResponse> {
+    pub async fn forget(
+        &self,
+        request: &ForgetRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<ForgetResponse>> {
         self.unary(
             Opcode::ForgetReq,
             Opcode::ForgetResp,
             "FORGET_RESP",
             request,
+            options,
         )
         .await
     }
 
     /// Create or reweight an edge between two memories (LINK). Returns
     /// whether the edge already existed (LINK overwrote its weight).
-    pub async fn link(&self, request: &LinkRequest) -> Result<LinkResponse> {
-        self.unary(Opcode::LinkReq, Opcode::LinkResp, "LINK_RESP", request)
-            .await
+    pub async fn link(
+        &self,
+        request: &LinkRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<LinkResponse>> {
+        self.unary(
+            Opcode::LinkReq,
+            Opcode::LinkResp,
+            "LINK_RESP",
+            request,
+            options,
+        )
+        .await
     }
 
     /// Remove an edge identified by `(source, kind, target)` (UNLINK).
     /// Idempotent: removing a non-existent edge succeeds with
     /// `removed = false`.
-    pub async fn unlink(&self, request: &UnlinkRequest) -> Result<UnlinkResponse> {
+    pub async fn unlink(
+        &self,
+        request: &UnlinkRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<UnlinkResponse>> {
         self.unary(
             Opcode::UnlinkReq,
             Opcode::UnlinkResp,
             "UNLINK_RESP",
             request,
+            options,
         )
         .await
     }
@@ -535,130 +798,187 @@ impl BrainClient {
     /// Plan a path from `start` to `goal` (PLAN), flattening every streamed
     /// frame's `steps` into one ordered list. For the raw streamed frames
     /// (`is_final`, terminal `plan_status`), use [`Self::plan_frames`].
-    pub async fn plan(&self, request: &PlanRequest) -> Result<Vec<PlanStep>> {
-        let frames = self.plan_frames(request).await?;
-        let mut steps = Vec::new();
-        for frame in frames {
-            steps.extend(frame.steps);
-        }
-        Ok(steps)
+    pub async fn plan(
+        &self,
+        request: &PlanRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<Vec<PlanStep>>> {
+        let frames = self.plan_frames(request, options).await?;
+        Ok(frames.map(|frames| {
+            let mut steps = Vec::new();
+            for frame in frames {
+                steps.extend(frame.steps);
+            }
+            steps
+        }))
     }
 
     /// Plan a path, returning each decoded PLAN_RESP frame as streamed
     /// (preserving `is_final` and the terminal `plan_status`).
-    pub async fn plan_frames(&self, request: &PlanRequest) -> Result<Vec<PlanResponseFrame>> {
-        self.streamed(Opcode::PlanReq, Opcode::PlanResp, "PLAN_RESP", request)
-            .await
+    pub async fn plan_frames(
+        &self,
+        request: &PlanRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<Vec<PlanResponseFrame>>> {
+        self.streamed(
+            Opcode::PlanReq,
+            Opcode::PlanResp,
+            "PLAN_RESP",
+            request,
+            options,
+        )
+        .await
     }
 
     /// Reason about an observation (REASON), flattening every streamed
     /// frame's `inferences` into one ordered list. For the raw streamed
     /// frames (`is_final`, terminal `reason_status`), use
     /// [`Self::reason_frames`].
-    pub async fn reason(&self, request: &ReasonRequest) -> Result<Vec<InferenceStep>> {
-        let frames = self.reason_frames(request).await?;
-        let mut inferences = Vec::new();
-        for frame in frames {
-            inferences.extend(frame.inferences);
-        }
-        Ok(inferences)
+    pub async fn reason(
+        &self,
+        request: &ReasonRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<Vec<InferenceStep>>> {
+        let frames = self.reason_frames(request, options).await?;
+        Ok(frames.map(|frames| {
+            let mut inferences = Vec::new();
+            for frame in frames {
+                inferences.extend(frame.inferences);
+            }
+            inferences
+        }))
     }
 
     /// Reason about an observation, returning each decoded REASON_RESP frame
     /// as streamed (preserving `is_final` and the terminal `reason_status`).
-    pub async fn reason_frames(&self, request: &ReasonRequest) -> Result<Vec<ReasonResponseFrame>> {
+    pub async fn reason_frames(
+        &self,
+        request: &ReasonRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<Vec<ReasonResponseFrame>>> {
         self.streamed(
             Opcode::ReasonReq,
             Opcode::ReasonResp,
             "REASON_RESP",
             request,
+            options,
         )
         .await
     }
 
     /// Create a typed entity (ENTITY_CREATE).
+    ///
+    /// Idempotent by name: creating an entity whose name already exists in
+    /// the space returns the existing entity's id rather than a conflict.
     pub async fn create_entity(
         &self,
         request: &EntityCreateRequest,
-    ) -> Result<EntityCreateResponse> {
+        options: &CallOptions,
+    ) -> Result<Answered<EntityCreateResponse>> {
         self.unary(
             Opcode::EntityCreateReq,
             Opcode::EntityCreateResp,
             "ENTITY_CREATE_RESP",
             request,
+            options,
         )
         .await
     }
 
     /// Replace an entity's name, aliases, and attributes (ENTITY_UPDATE).
+    ///
+    /// Refused on an exact space with `InvalidArgument` (`0x0040`); see
+    /// [`BrainError::is_unsupported_on_exact_space`].
     pub async fn update_entity(
         &self,
         request: &EntityUpdateRequest,
-    ) -> Result<EntityUpdateResponse> {
+        options: &CallOptions,
+    ) -> Result<Answered<EntityUpdateResponse>> {
         self.unary(
             Opcode::EntityUpdateReq,
             Opcode::EntityUpdateResp,
             "ENTITY_UPDATE_RESP",
             request,
+            options,
         )
         .await
     }
 
     /// Rename an entity, optionally keeping the old name as an alias
     /// (ENTITY_RENAME).
+    ///
+    /// Refused on an exact space with `InvalidArgument` (`0x0040`); see
+    /// [`BrainError::is_unsupported_on_exact_space`].
     pub async fn rename_entity(
         &self,
         request: &EntityRenameRequest,
-    ) -> Result<EntityRenameResponse> {
+        options: &CallOptions,
+    ) -> Result<Answered<EntityRenameResponse>> {
         self.unary(
             Opcode::EntityRenameReq,
             Opcode::EntityRenameResp,
             "ENTITY_RENAME_RESP",
             request,
+            options,
         )
         .await
     }
 
     /// Merge two entities that are the same real-world thing (ENTITY_MERGE).
     /// Reversible within the returned grace window via [`Self::unmerge_entity`].
+    ///
+    /// Refused on an exact space with `InvalidArgument` (`0x0040`); see
+    /// [`BrainError::is_unsupported_on_exact_space`].
     pub async fn merge_entities(
         &self,
         request: &EntityMergeRequest,
-    ) -> Result<EntityMergeResponse> {
+        options: &CallOptions,
+    ) -> Result<Answered<EntityMergeResponse>> {
         self.unary(
             Opcode::EntityMergeReq,
             Opcode::EntityMergeResp,
             "ENTITY_MERGE_RESP",
             request,
+            options,
         )
         .await
     }
 
     /// Undo a merge within its grace window (ENTITY_UNMERGE).
+    ///
+    /// Refused on an exact space with `InvalidArgument` (`0x0040`); see
+    /// [`BrainError::is_unsupported_on_exact_space`].
     pub async fn unmerge_entity(
         &self,
         request: &EntityUnmergeRequest,
-    ) -> Result<EntityUnmergeResponse> {
+        options: &CallOptions,
+    ) -> Result<Answered<EntityUnmergeResponse>> {
         self.unary(
             Opcode::EntityUnmergeReq,
             Opcode::EntityUnmergeResp,
             "ENTITY_UNMERGE_RESP",
             request,
+            options,
         )
         .await
     }
 
     /// Retire an entity with an audit reason (ENTITY_TOMBSTONE). Soft: the row
     /// survives but drops out of resolution and traversal.
+    ///
+    /// Refused on an exact space with `InvalidArgument` (`0x0040`); see
+    /// [`BrainError::is_unsupported_on_exact_space`].
     pub async fn tombstone_entity(
         &self,
         request: &EntityTombstoneRequest,
-    ) -> Result<EntityTombstoneResponse> {
+        options: &CallOptions,
+    ) -> Result<Answered<EntityTombstoneResponse>> {
         self.unary(
             Opcode::EntityTombstoneReq,
             Opcode::EntityTombstoneResp,
             "ENTITY_TOMBSTONE_RESP",
             request,
+            options,
         )
         .await
     }
@@ -668,26 +988,36 @@ impl BrainClient {
     pub async fn create_statement(
         &self,
         request: &StatementCreateRequest,
-    ) -> Result<StatementCreateResponse> {
+        options: &CallOptions,
+    ) -> Result<Answered<StatementCreateResponse>> {
         self.unary(
             Opcode::StatementCreateReq,
             Opcode::StatementCreateResp,
             "STATEMENT_CREATE_RESP",
             request,
+            options,
         )
         .await
     }
 
     /// Create a relation between two entities (RELATION_CREATE).
+    ///
+    /// `evidence` must name 1 to 8 active memories in the caller's space;
+    /// [`memory_id_bytes`] converts a memory id to its evidence bytes. A
+    /// request carrying a non-empty `properties_blob` is refused on an exact
+    /// space with `InvalidArgument` (`0x0040`); see
+    /// [`BrainError::is_unsupported_on_exact_space`].
     pub async fn create_relation(
         &self,
         request: &RelationCreateRequest,
-    ) -> Result<RelationCreateResponse> {
+        options: &CallOptions,
+    ) -> Result<Answered<RelationCreateResponse>> {
         self.unary(
             Opcode::RelationCreateReq,
             Opcode::RelationCreateResp,
             "RELATION_CREATE_RESP",
             request,
+            options,
         )
         .await
     }
@@ -698,52 +1028,69 @@ impl BrainClient {
     pub async fn upload_schema(
         &self,
         request: &SchemaUploadRequest,
-    ) -> Result<SchemaUploadResponse> {
+        options: &CallOptions,
+    ) -> Result<Answered<SchemaUploadResponse>> {
         self.unary(
             Opcode::SchemaUploadReq,
             Opcode::SchemaUploadResp,
             "SCHEMA_UPLOAD_RESP",
             request,
+            options,
         )
         .await
     }
 
     /// Fetch one relation by id (RELATION_GET). `follow_supersession` returns
     /// the current chain head when the id has been superseded.
-    pub async fn get_relation(&self, request: &RelationGetRequest) -> Result<RelationGetResponse> {
+    pub async fn get_relation(
+        &self,
+        request: &RelationGetRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<RelationGetResponse>> {
         self.unary(
             Opcode::RelationGetReq,
             Opcode::RelationGetResp,
             "RELATION_GET_RESP",
             request,
+            options,
         )
         .await
     }
 
     /// Revise a relation, keeping both on one chain (RELATION_SUPERSEDE).
+    ///
+    /// Refused on an exact space with `InvalidArgument` (`0x0040`); see
+    /// [`BrainError::is_unsupported_on_exact_space`].
     pub async fn supersede_relation(
         &self,
         request: &RelationSupersedeRequest,
-    ) -> Result<RelationSupersedeResponse> {
+        options: &CallOptions,
+    ) -> Result<Answered<RelationSupersedeResponse>> {
         self.unary(
             Opcode::RelationSupersedeReq,
             Opcode::RelationSupersedeResp,
             "RELATION_SUPERSEDE_RESP",
             request,
+            options,
         )
         .await
     }
 
     /// Soft-retire a relation with a reason (RELATION_TOMBSTONE).
+    ///
+    /// Refused on an exact space with `InvalidArgument` (`0x0040`); see
+    /// [`BrainError::is_unsupported_on_exact_space`].
     pub async fn tombstone_relation(
         &self,
         request: &RelationTombstoneRequest,
-    ) -> Result<RelationTombstoneResponse> {
+        options: &CallOptions,
+    ) -> Result<Answered<RelationTombstoneResponse>> {
         self.unary(
             Opcode::RelationTombstoneReq,
             Opcode::RelationTombstoneResp,
             "RELATION_TOMBSTONE_RESP",
             request,
+            options,
         )
         .await
     }
@@ -754,13 +1101,16 @@ impl BrainClient {
     pub async fn traverse_relations(
         &self,
         request: &RelationTraverseRequest,
-    ) -> Result<Vec<TraversalPathWire>> {
-        let frames = self.traverse_relations_frames(request).await?;
-        let mut paths = Vec::new();
-        for frame in frames {
-            paths.extend(frame.paths);
-        }
-        Ok(paths)
+        options: &CallOptions,
+    ) -> Result<Answered<Vec<TraversalPathWire>>> {
+        let frames = self.traverse_relations_frames(request, options).await?;
+        Ok(frames.map(|frames| {
+            let mut paths = Vec::new();
+            for frame in frames {
+                paths.extend(frame.paths);
+            }
+            paths
+        }))
     }
 
     /// Traverse the relation graph, returning each decoded RELATION_TRAVERSE
@@ -768,12 +1118,14 @@ impl BrainClient {
     pub async fn traverse_relations_frames(
         &self,
         request: &RelationTraverseRequest,
-    ) -> Result<Vec<RelationTraverseResponseFrame>> {
+        options: &CallOptions,
+    ) -> Result<Answered<Vec<RelationTraverseResponseFrame>>> {
         self.streamed(
             Opcode::RelationTraverseReq,
             Opcode::RelationTraverseResp,
             "RELATION_TRAVERSE_RESP",
             request,
+            options,
         )
         .await
     }
@@ -782,23 +1134,30 @@ impl BrainClient {
     pub async fn query_explain(
         &self,
         request: &QueryExplainRequest,
-    ) -> Result<QueryExplainResponse> {
+        options: &CallOptions,
+    ) -> Result<Answered<QueryExplainResponse>> {
         self.unary(
             Opcode::QueryExplainReq,
             Opcode::QueryExplainResp,
             "QUERY_EXPLAIN_RESP",
             request,
+            options,
         )
         .await
     }
 
     /// Run a query and return its per-stage execution trace (QUERY_TRACE).
-    pub async fn query_trace(&self, request: &QueryTraceRequest) -> Result<QueryTraceResponse> {
+    pub async fn query_trace(
+        &self,
+        request: &QueryTraceRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<QueryTraceResponse>> {
         self.unary(
             Opcode::QueryTraceReq,
             Opcode::QueryTraceResp,
             "QUERY_TRACE_RESP",
             request,
+            options,
         )
         .await
     }
@@ -809,33 +1168,33 @@ impl BrainClient {
     pub async fn encode_vector_direct(
         &self,
         request: &EncodeVectorDirectRequest,
-    ) -> Result<EncodeResponse> {
-        let mut payload = to_cbor_bytes(request);
-        payload.extend_from_slice(&f32_slice_to_le_bytes(&request.vector));
-        let frame = self
-            .conn
-            .request_one(Opcode::EncodeVectorDirectReq, payload)
-            .await?;
-        if frame.opcode != Opcode::EncodeVectorDirectResp as u16 {
-            return Err(BrainError::Protocol(format!(
-                "expected ENCODE_VECTOR_DIRECT_RESP ({:#06x}), got {:#06x}",
-                Opcode::EncodeVectorDirectResp as u16,
-                frame.opcode
-            )));
-        }
-        Ok(from_cbor_bytes(&frame.payload)?)
+        options: &CallOptions,
+    ) -> Result<Answered<EncodeResponse>> {
+        let mut body = to_cbor_bytes(request);
+        body.extend_from_slice(&f32_slice_to_le_bytes(&request.vector));
+        self.unary_payload(
+            Opcode::EncodeVectorDirectReq,
+            Opcode::EncodeVectorDirectResp,
+            "ENCODE_VECTOR_DIRECT_RESP",
+            body,
+            options,
+            None,
+        )
+        .await
     }
 
     /// Materialize a procedural-memory system block (MATERIALIZE_PROCEDURAL).
     pub async fn materialize_procedural(
         &self,
         request: &MaterializeProceduralRequest,
-    ) -> Result<MaterializeProceduralResponse> {
+        options: &CallOptions,
+    ) -> Result<Answered<MaterializeProceduralResponse>> {
         self.unary(
             Opcode::MaterializeProceduralReq,
             Opcode::MaterializeProceduralResp,
             "MATERIALIZE_PROCEDURAL_RESP",
             request,
+            options,
         )
         .await
     }
@@ -846,12 +1205,14 @@ impl BrainClient {
     pub async fn capabilities(
         &self,
         request: &GetCapabilitiesRequest,
-    ) -> Result<GetCapabilitiesResponse> {
+        options: &CallOptions,
+    ) -> Result<Answered<GetCapabilitiesResponse>> {
         self.unary(
             Opcode::GetCapabilitiesReq,
             Opcode::GetCapabilitiesResp,
             "GET_CAPABILITIES_RESP",
             request,
+            options,
         )
         .await
     }
@@ -863,12 +1224,14 @@ impl BrainClient {
     pub async fn extractor_list(
         &self,
         request: &ExtractorListRequest,
-    ) -> Result<ExtractorListResponseFrame> {
+        options: &CallOptions,
+    ) -> Result<Answered<ExtractorListResponseFrame>> {
         self.unary(
             Opcode::ExtractorListReq,
             Opcode::ExtractorListResp,
             "EXTRACTOR_LIST_RESP",
             request,
+            options,
         )
         .await
     }
@@ -880,42 +1243,51 @@ impl BrainClient {
     pub async fn entity_type_list(
         &self,
         request: &EntityTypeListRequest,
-    ) -> Result<EntityTypeListResponseFrame> {
+        options: &CallOptions,
+    ) -> Result<Answered<EntityTypeListResponseFrame>> {
         self.unary(
             Opcode::EntityTypeListReq,
             Opcode::EntityTypeListResp,
             "ENTITY_TYPE_LIST_RESP",
             request,
+            options,
         )
         .await
     }
 
     /// Fetch one entity by id (ENTITY_GET).
-    pub async fn get_entity(&self, request: &EntityGetRequest) -> Result<EntityGetResponse> {
+    pub async fn get_entity(
+        &self,
+        request: &EntityGetRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<EntityGetResponse>> {
         self.unary(
             Opcode::EntityGetReq,
             Opcode::EntityGetResp,
             "ENTITY_GET_RESP",
             request,
+            options,
         )
         .await
     }
 
     /// Inspect one memory's durable write-artifact bundle (MEMORY_INSPECT):
     /// its text plus the per-stage record of what the write built — the
-    /// embedding vector, the stored record, the analyzed keyword terms, the
-    /// write-time HyPE questions, and the extracted knowledge graph. Returns
+    /// embedding vector, the stored record, the analyzed keyword terms and
+    /// the extracted knowledge graph. Returns
     /// `found = false` (with an empty `artifact`) for an id that doesn't exist
     /// under the caller's scope.
     pub async fn memory_inspect(
         &self,
         request: &MemoryInspectRequest,
-    ) -> Result<MemoryInspectResponse> {
+        options: &CallOptions,
+    ) -> Result<Answered<MemoryInspectResponse>> {
         self.unary(
             Opcode::MemoryInspectReq,
             Opcode::MemoryInspectResp,
             "MEMORY_INSPECT_RESP",
             request,
+            options,
         )
         .await
     }
@@ -926,12 +1298,14 @@ impl BrainClient {
     pub async fn resolve_entity(
         &self,
         request: &EntityResolveRequest,
-    ) -> Result<EntityResolveResponse> {
+        options: &CallOptions,
+    ) -> Result<Answered<EntityResolveResponse>> {
         self.unary(
             Opcode::EntityResolveReq,
             Opcode::EntityResolveResp,
             "ENTITY_RESOLVE_RESP",
             request,
+            options,
         )
         .await
     }
@@ -941,24 +1315,31 @@ impl BrainClient {
     pub async fn get_statement(
         &self,
         request: &StatementGetRequest,
-    ) -> Result<StatementGetResponse> {
+        options: &CallOptions,
+    ) -> Result<Answered<StatementGetResponse>> {
         self.unary(
             Opcode::StatementGetReq,
             Opcode::StatementGetResp,
             "STATEMENT_GET_RESP",
             request,
+            options,
         )
         .await
     }
 
     /// Fetch one schema version (SCHEMA_GET). `version == 0` selects the active
     /// version.
-    pub async fn get_schema(&self, request: &SchemaGetRequest) -> Result<SchemaGetResponse> {
+    pub async fn get_schema(
+        &self,
+        request: &SchemaGetRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<SchemaGetResponse>> {
         self.unary(
             Opcode::SchemaGetReq,
             Opcode::SchemaGetResp,
             "SCHEMA_GET_RESP",
             request,
+            options,
         )
         .await
     }
@@ -967,12 +1348,14 @@ impl BrainClient {
     pub async fn validate_schema(
         &self,
         request: &SchemaValidateRequest,
-    ) -> Result<SchemaValidateResponse> {
+        options: &CallOptions,
+    ) -> Result<Answered<SchemaValidateResponse>> {
         self.unary(
             Opcode::SchemaValidateReq,
             Opcode::SchemaValidateResp,
             "SCHEMA_VALIDATE_RESP",
             request,
+            options,
         )
         .await
     }
@@ -991,12 +1374,14 @@ impl BrainClient {
     pub async fn replace_schema(
         &self,
         request: &SchemaReplaceRequest,
-    ) -> Result<SchemaReplaceResponse> {
+        options: &CallOptions,
+    ) -> Result<Answered<SchemaReplaceResponse>> {
         self.unary(
             Opcode::SchemaReplaceReq,
             Opcode::SchemaReplaceResp,
             "SCHEMA_REPLACE_RESP",
             request,
+            options,
         )
         .await
     }
@@ -1012,40 +1397,48 @@ impl BrainClient {
     /// rejects `false` in that case with `Conflict` and mutates nothing. The
     /// SDK does not default it, so the destructive intent is written at the
     /// call site.
-    pub async fn drop_schema(&self, request: &SchemaDropRequest) -> Result<SchemaDropResponse> {
+    pub async fn drop_schema(
+        &self,
+        request: &SchemaDropRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<SchemaDropResponse>> {
         self.unary(
             Opcode::SchemaDropReq,
             Opcode::SchemaDropResp,
             "SCHEMA_DROP_RESP",
             request,
+            options,
         )
         .await
     }
 
     /// Register (or replace) this namespace's own LLM provider key.
     ///
-    /// Brain's extraction and HyPE stages call an LLM, and under
-    /// bring-your-own-key that call bills to the key registered here. A
-    /// deployment holds no provider credential of its own, so this is what
-    /// makes those stages able to run for a namespace — and until one is
+    /// Brain's extraction stage calls an LLM, and under bring-your-own-key
+    /// that call bills to the key registered here. A deployment holds no
+    /// provider credential of its own, so this is what makes extraction able
+    /// to run for a namespace — and until one is
     /// registered, ENCODE is refused with `LlmCredentialMissing`.
     ///
-    /// This is the only request in the protocol that carries a plaintext
-    /// provider key. The server refuses it unless the connection is TLS, mTLS
-    /// or loopback, so an SDK built without TLS can register a credential only
-    /// over loopback. The key is sealed on arrival and never returned: the
-    /// response carries a display fingerprint instead.
+    /// The SDK refuses this request before sending unless the connection uses
+    /// TLS (including mTLS) or the connected peer is loopback. The server seals
+    /// the key on arrival and returns a display fingerprint.
     /// The HTTP credential-test route is an edge convenience; the wire
     /// protocol intentionally has no probe opcode.
     pub async fn put_llm_credential(
         &self,
         request: &LlmCredentialPutRequest,
-    ) -> Result<LlmCredentialPutResponse> {
+        options: &CallOptions,
+    ) -> Result<Answered<LlmCredentialPutResponse>> {
+        if !self.allows_provider_keys {
+            return Err(BrainError::InsecureTransport);
+        }
         self.unary(
             Opcode::LlmCredentialPutReq,
             Opcode::LlmCredentialPutResp,
             "LLM_CREDENTIAL_PUT_RESP",
             request,
+            options,
         )
         .await
     }
@@ -1058,12 +1451,14 @@ impl BrainClient {
     pub async fn get_llm_credential(
         &self,
         request: &LlmCredentialGetRequest,
-    ) -> Result<LlmCredentialGetResponse> {
+        options: &CallOptions,
+    ) -> Result<Answered<LlmCredentialGetResponse>> {
         self.unary(
             Opcode::LlmCredentialGetReq,
             Opcode::LlmCredentialGetResp,
             "LLM_CREDENTIAL_GET_RESP",
             request,
+            options,
         )
         .await
     }
@@ -1076,12 +1471,14 @@ impl BrainClient {
     pub async fn delete_llm_credential(
         &self,
         request: &LlmCredentialDeleteRequest,
-    ) -> Result<LlmCredentialDeleteResponse> {
+        options: &CallOptions,
+    ) -> Result<Answered<LlmCredentialDeleteResponse>> {
         self.unary(
             Opcode::LlmCredentialDeleteReq,
             Opcode::LlmCredentialDeleteResp,
             "LLM_CREDENTIAL_DELETE_RESP",
             request,
+            options,
         )
         .await
     }
@@ -1095,12 +1492,85 @@ impl BrainClient {
     pub async fn verify_llm_credential(
         &self,
         request: &LlmCredentialVerifyRequest,
-    ) -> Result<LlmCredentialVerifyResponse> {
+        options: &CallOptions,
+    ) -> Result<Answered<LlmCredentialVerifyResponse>> {
         self.unary(
             Opcode::LlmCredentialVerifyReq,
             Opcode::LlmCredentialVerifyResp,
             "LLM_CREDENTIAL_VERIFY_RESP",
             request,
+            options,
+        )
+        .await
+    }
+
+    /// Register or replace this namespace's **embedding** key, which is a
+    /// different key from the LLM one and the one every write and every
+    /// semantic read bills to.
+    ///
+    /// The request names a provider and nothing else: the operator's registry
+    /// entry fixes the model, its width and its vector space. A tenant cannot
+    /// bring a model, because a shard's indexes are shared by every tenant on
+    /// it and hold vectors from exactly one. The SDK refuses this request before
+    /// sending unless the connection uses TLS (including mTLS) or the connected
+    /// peer is loopback. The server also checks that the named provider's vector
+    /// space matches the shard's.
+    pub async fn put_embed_credential(
+        &self,
+        request: &EmbedCredentialPutRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<EmbedCredentialPutResponse>> {
+        if !self.allows_provider_keys {
+            return Err(BrainError::InsecureTransport);
+        }
+        self.unary(
+            Opcode::EmbedCredentialPutReq,
+            Opcode::EmbedCredentialPutResp,
+            "EMBED_CREDENTIAL_PUT_RESP",
+            request,
+            options,
+        )
+        .await
+    }
+
+    /// What embedding credential this namespace resolves.
+    ///
+    /// Answers with the provider, the model, the vector space and a display
+    /// fingerprint, and never with anything a key can be rebuilt from.
+    /// `inherited` tells an owned credential from one resolved off the
+    /// namespace base, which is what a caller needs before deciding whether
+    /// removing it affects other spaces.
+    pub async fn get_embed_credential(
+        &self,
+        request: &EmbedCredentialGetRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<EmbedCredentialGetResponse>> {
+        self.unary(
+            Opcode::EmbedCredentialGetReq,
+            Opcode::EmbedCredentialGetResp,
+            "EMBED_CREDENTIAL_GET_RESP",
+            request,
+            options,
+        )
+        .await
+    }
+
+    /// Revoke this namespace's embedding key.
+    ///
+    /// Reports whether anything was removed rather than always succeeding, so
+    /// a caller revoking during an incident can tell "revoked" from "there was
+    /// nothing there".
+    pub async fn delete_embed_credential(
+        &self,
+        request: &EmbedCredentialDeleteRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<EmbedCredentialDeleteResponse>> {
+        self.unary(
+            Opcode::EmbedCredentialDeleteReq,
+            Opcode::EmbedCredentialDeleteResp,
+            "EMBED_CREDENTIAL_DELETE_RESP",
+            request,
+            options,
         )
         .await
     }
@@ -1177,25 +1647,30 @@ impl BrainClient {
             target_stream_id,
             reason,
         };
-        self.unary(
-            Opcode::CancelStream,
-            Opcode::CancelStreamAck,
-            "CANCEL_STREAM_ACK",
-            &request,
-        )
-        .await
+        let frame = self
+            .conn
+            .request_one(Opcode::CancelStream, to_cbor_bytes(&request))
+            .await?;
+        Self::expect_opcode(&frame, Opcode::CancelStreamAck, "CANCEL_STREAM_ACK")?;
+        Ok(from_cbor_bytes(&frame.payload)?)
     }
 
     /// List entities (ENTITY_LIST), flattening every streamed frame's `items`
     /// into one ordered list. For the raw streamed frames (cursors, cumulative
     /// counts, `is_final`), use [`Self::list_entities_frames`].
-    pub async fn list_entities(&self, request: &EntityListRequest) -> Result<Vec<EntityListItem>> {
-        let frames = self.list_entities_frames(request).await?;
-        let mut items = Vec::new();
-        for frame in frames {
-            items.extend(frame.items);
-        }
-        Ok(items)
+    pub async fn list_entities(
+        &self,
+        request: &EntityListRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<Vec<EntityListItem>>> {
+        let frames = self.list_entities_frames(request, options).await?;
+        Ok(frames.map(|frames| {
+            let mut items = Vec::new();
+            for frame in frames {
+                items.extend(frame.items);
+            }
+            items
+        }))
     }
 
     /// List entities, returning each decoded ENTITY_LIST_RESP frame as streamed
@@ -1203,12 +1678,14 @@ impl BrainClient {
     pub async fn list_entities_frames(
         &self,
         request: &EntityListRequest,
-    ) -> Result<Vec<EntityListResponseFrame>> {
+        options: &CallOptions,
+    ) -> Result<Answered<Vec<EntityListResponseFrame>>> {
         self.streamed(
             Opcode::EntityListReq,
             Opcode::EntityListResp,
             "ENTITY_LIST_RESP",
             request,
+            options,
         )
         .await
     }
@@ -1218,13 +1695,19 @@ impl BrainClient {
     /// caller's `(namespace, space)` memories — no query, no ranking. For the
     /// raw streamed frames (cursors, cumulative counts, `is_final`), use
     /// [`Self::memory_list_frames`].
-    pub async fn memory_list(&self, request: &MemoryListRequest) -> Result<Vec<MemoryListItem>> {
-        let frames = self.memory_list_frames(request).await?;
-        let mut items = Vec::new();
-        for frame in frames {
-            items.extend(frame.items);
-        }
-        Ok(items)
+    pub async fn memory_list(
+        &self,
+        request: &MemoryListRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<Vec<MemoryListItem>>> {
+        let frames = self.memory_list_frames(request, options).await?;
+        Ok(frames.map(|frames| {
+            let mut items = Vec::new();
+            for frame in frames {
+                items.extend(frame.items);
+            }
+            items
+        }))
     }
 
     /// List memories, returning each decoded MEMORY_LIST_RESP frame as streamed
@@ -1232,12 +1715,14 @@ impl BrainClient {
     pub async fn memory_list_frames(
         &self,
         request: &MemoryListRequest,
-    ) -> Result<Vec<MemoryListResponseFrame>> {
+        options: &CallOptions,
+    ) -> Result<Answered<Vec<MemoryListResponseFrame>>> {
         self.streamed(
             Opcode::MemoryListReq,
             Opcode::MemoryListResp,
             "MEMORY_LIST_RESP",
             request,
+            options,
         )
         .await
     }
@@ -1250,15 +1735,18 @@ impl BrainClient {
     pub async fn graph_fetch(
         &self,
         request: &GraphFetchRequest,
-    ) -> Result<(Vec<GraphNode>, Vec<GraphEdge>)> {
-        let frames = self.graph_fetch_frames(request).await?;
-        let mut nodes = Vec::new();
-        let mut edges = Vec::new();
-        for frame in frames {
-            nodes.extend(frame.nodes);
-            edges.extend(frame.edges);
-        }
-        Ok((nodes, edges))
+        options: &CallOptions,
+    ) -> Result<Answered<(Vec<GraphNode>, Vec<GraphEdge>)>> {
+        let frames = self.graph_fetch_frames(request, options).await?;
+        Ok(frames.map(|frames| {
+            let mut nodes = Vec::new();
+            let mut edges = Vec::new();
+            for frame in frames {
+                nodes.extend(frame.nodes);
+                edges.extend(frame.edges);
+            }
+            (nodes, edges)
+        }))
     }
 
     /// Export the typed graph, returning each decoded GRAPH_FETCH_RESP frame as
@@ -1266,12 +1754,14 @@ impl BrainClient {
     pub async fn graph_fetch_frames(
         &self,
         request: &GraphFetchRequest,
-    ) -> Result<Vec<GraphFetchResponseFrame>> {
+        options: &CallOptions,
+    ) -> Result<Answered<Vec<GraphFetchResponseFrame>>> {
         self.streamed(
             Opcode::GraphFetchReq,
             Opcode::GraphFetchResp,
             "GRAPH_FETCH_RESP",
             request,
+            options,
         )
         .await
     }
@@ -1281,70 +1771,169 @@ impl BrainClient {
     pub async fn list_statements(
         &self,
         request: &StatementListRequest,
-    ) -> Result<Vec<StatementView>> {
-        let frames = self.list_statements_frames(request).await?;
-        let mut items = Vec::new();
-        for frame in frames {
-            items.extend(frame.items);
-        }
-        Ok(items)
+        options: &CallOptions,
+    ) -> Result<Answered<Vec<StatementView>>> {
+        let frames = self.list_statements_frames(request, options).await?;
+        Ok(frames.map(|frames| {
+            let mut items = Vec::new();
+            for frame in frames {
+                items.extend(frame.items);
+            }
+            items
+        }))
     }
 
     /// List statements, returning each decoded STATEMENT_LIST_RESP frame.
     pub async fn list_statements_frames(
         &self,
         request: &StatementListRequest,
-    ) -> Result<Vec<StatementListResponseFrame>> {
+        options: &CallOptions,
+    ) -> Result<Answered<Vec<StatementListResponseFrame>>> {
         self.streamed(
             Opcode::StatementListReq,
             Opcode::StatementListResp,
             "STATEMENT_LIST_RESP",
             request,
+            options,
         )
         .await
     }
 
     /// Replace a statement with a revised one (STATEMENT_SUPERSEDE), keeping
     /// both on the same chain so history is preserved.
+    ///
+    /// Refused on an exact space with `InvalidArgument` (`0x0040`); see
+    /// [`BrainError::is_unsupported_on_exact_space`].
     pub async fn supersede_statement(
         &self,
         request: &StatementSupersedeRequest,
-    ) -> Result<StatementSupersedeResponse> {
+        options: &CallOptions,
+    ) -> Result<Answered<StatementSupersedeResponse>> {
         self.unary(
             Opcode::StatementSupersedeReq,
             Opcode::StatementSupersedeResp,
             "STATEMENT_SUPERSEDE_RESP",
             request,
+            options,
         )
         .await
     }
 
     /// Retire a statement with a coded reason (STATEMENT_TOMBSTONE). Soft and
     /// recoverable.
+    ///
+    /// Refused on an exact space with `InvalidArgument` (`0x0040`); see
+    /// [`BrainError::is_unsupported_on_exact_space`].
     pub async fn tombstone_statement(
         &self,
         request: &StatementTombstoneRequest,
-    ) -> Result<StatementTombstoneResponse> {
+        options: &CallOptions,
+    ) -> Result<Answered<StatementTombstoneResponse>> {
         self.unary(
             Opcode::StatementTombstoneReq,
             Opcode::StatementTombstoneResp,
             "STATEMENT_TOMBSTONE_RESP",
             request,
+            options,
         )
         .await
     }
 
     /// Assert a statement was wrong (STATEMENT_RETRACT). Unlike a tombstone,
     /// retraction schedules a hard-zero so a genuine mistake gets scrubbed.
+    ///
+    /// Refused on an exact space with `InvalidArgument` (`0x0040`); see
+    /// [`BrainError::is_unsupported_on_exact_space`]. Correct a claim on a
+    /// space by writing a new memory or creating a new statement.
     pub async fn retract_statement(
         &self,
         request: &StatementRetractRequest,
-    ) -> Result<StatementRetractResponse> {
+        options: &CallOptions,
+    ) -> Result<Answered<StatementRetractResponse>> {
         self.unary(
             Opcode::StatementRetractReq,
             Opcode::StatementRetractResp,
             "STATEMENT_RETRACT_RESP",
             request,
+            options,
+        )
+        .await
+    }
+
+    /// Close a contested cell in favour of one claim
+    /// (STATEMENT_RESOLVE_CONFLICT). Every other contesting claim is
+    /// superseded by the survivor and the survivor becomes current again.
+    ///
+    /// The cell is read from the survivor's own row, so a caller cannot name
+    /// a claim in one cell and close another. Needs the `RESOLVE` capability
+    /// **and** a trust tier at least the highest present in the contest, so a
+    /// connection whose `can_resolve` is set can still be refused a
+    /// particular contest.
+    ///
+    /// Refused on an exact space with `InvalidArgument` (`0x0040`); see
+    /// [`BrainError::is_unsupported_on_exact_space`]. Correct a claim on a
+    /// space by writing a new memory or creating a new statement.
+    pub async fn resolve_statement_conflict(
+        &self,
+        request: &StatementResolveConflictRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<StatementResolveConflictResponse>> {
+        self.unary(
+            Opcode::StatementResolveConflictReq,
+            Opcode::StatementResolveConflictResp,
+            "STATEMENT_RESOLVE_CONFLICT_RESP",
+            request,
+            options,
+        )
+        .await
+    }
+
+    /// Declare a claim's interval never to have been valid (STATEMENT_VOID).
+    ///
+    /// "Was never true", which is a different end from "stopped being true":
+    /// the interval is excluded from every world-time read rather than dated,
+    /// and every `valid_to` the voided claim imposed on the claims it beat is
+    /// given back. Same gate as [`Self::resolve_statement_conflict`].
+    ///
+    /// Refused on an exact space with `InvalidArgument` (`0x0040`); see
+    /// [`BrainError::is_unsupported_on_exact_space`]. Correct a claim on a
+    /// space by writing a new memory or creating a new statement.
+    pub async fn void_statement(
+        &self,
+        request: &StatementVoidRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<StatementVoidResponse>> {
+        self.unary(
+            Opcode::StatementVoidReq,
+            Opcode::StatementVoidResp,
+            "STATEMENT_VOID_RESP",
+            request,
+            options,
+        )
+        .await
+    }
+
+    /// Change the provenance tier a claim carries (STATEMENT_RETIER).
+    ///
+    /// A tier is immutable once written, so this is the only way to move one
+    /// — otherwise rewriting a claim would become an upgrade path. Two
+    /// bounds: the currency-moving gate, and a target tier no higher than the
+    /// acting identity's own.
+    ///
+    /// Refused on an exact space with `InvalidArgument` (`0x0040`); see
+    /// [`BrainError::is_unsupported_on_exact_space`]. Correct a claim on a
+    /// space by writing a new memory or creating a new statement.
+    pub async fn retier_statement(
+        &self,
+        request: &StatementRetierRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<StatementRetierResponse>> {
+        self.unary(
+            Opcode::StatementRetierReq,
+            Opcode::StatementRetierResp,
+            "STATEMENT_RETIER_RESP",
+            request,
+            options,
         )
         .await
     }
@@ -1355,13 +1944,16 @@ impl BrainClient {
     pub async fn statement_history(
         &self,
         request: &StatementHistoryRequest,
-    ) -> Result<Vec<StatementView>> {
-        let frames = self.statement_history_frames(request).await?;
-        let mut items = Vec::new();
-        for frame in frames {
-            items.extend(frame.items);
-        }
-        Ok(items)
+        options: &CallOptions,
+    ) -> Result<Answered<Vec<StatementView>>> {
+        let frames = self.statement_history_frames(request, options).await?;
+        Ok(frames.map(|frames| {
+            let mut items = Vec::new();
+            for frame in frames {
+                items.extend(frame.items);
+            }
+            items
+        }))
     }
 
     /// Walk a claim's version chain, returning each decoded STATEMENT_HISTORY
@@ -1369,12 +1961,14 @@ impl BrainClient {
     pub async fn statement_history_frames(
         &self,
         request: &StatementHistoryRequest,
-    ) -> Result<Vec<StatementHistoryResponseFrame>> {
+        options: &CallOptions,
+    ) -> Result<Answered<Vec<StatementHistoryResponseFrame>>> {
         self.streamed(
             Opcode::StatementHistoryReq,
             Opcode::StatementHistoryResp,
             "STATEMENT_HISTORY_RESP",
             request,
+            options,
         )
         .await
     }
@@ -1385,13 +1979,16 @@ impl BrainClient {
     pub async fn list_relations_from(
         &self,
         request: &RelationListFromRequest,
-    ) -> Result<Vec<RelationView>> {
-        let frames = self.list_relations_from_frames(request).await?;
-        let mut items = Vec::new();
-        for frame in frames {
-            items.extend(frame.items);
-        }
-        Ok(items)
+        options: &CallOptions,
+    ) -> Result<Answered<Vec<RelationView>>> {
+        let frames = self.list_relations_from_frames(request, options).await?;
+        Ok(frames.map(|frames| {
+            let mut items = Vec::new();
+            for frame in frames {
+                items.extend(frame.items);
+            }
+            items
+        }))
     }
 
     /// List relations from an entity, returning each decoded
@@ -1399,12 +1996,14 @@ impl BrainClient {
     pub async fn list_relations_from_frames(
         &self,
         request: &RelationListFromRequest,
-    ) -> Result<Vec<RelationListFromResponseFrame>> {
+        options: &CallOptions,
+    ) -> Result<Answered<Vec<RelationListFromResponseFrame>>> {
         self.streamed(
             Opcode::RelationListFromReq,
             Opcode::RelationListFromResp,
             "RELATION_LIST_FROM_RESP",
             request,
+            options,
         )
         .await
     }
@@ -1415,13 +2014,16 @@ impl BrainClient {
     pub async fn list_relations_to(
         &self,
         request: &RelationListToRequest,
-    ) -> Result<Vec<RelationView>> {
-        let frames = self.list_relations_to_frames(request).await?;
-        let mut items = Vec::new();
-        for frame in frames {
-            items.extend(frame.items);
-        }
-        Ok(items)
+        options: &CallOptions,
+    ) -> Result<Answered<Vec<RelationView>>> {
+        let frames = self.list_relations_to_frames(request, options).await?;
+        Ok(frames.map(|frames| {
+            let mut items = Vec::new();
+            for frame in frames {
+                items.extend(frame.items);
+            }
+            items
+        }))
     }
 
     /// List relations to an entity, returning each decoded
@@ -1429,12 +2031,14 @@ impl BrainClient {
     pub async fn list_relations_to_frames(
         &self,
         request: &RelationListToRequest,
-    ) -> Result<Vec<RelationListToResponseFrame>> {
+        options: &CallOptions,
+    ) -> Result<Answered<Vec<RelationListToResponseFrame>>> {
         self.streamed(
             Opcode::RelationListToReq,
             Opcode::RelationListToResp,
             "RELATION_LIST_TO_RESP",
             request,
+            options,
         )
         .await
     }
@@ -1445,97 +2049,136 @@ impl BrainClient {
     pub async fn list_schemas(
         &self,
         request: &SchemaListRequest,
-    ) -> Result<Vec<SchemaListItemWire>> {
-        let frames = self.list_schemas_frames(request).await?;
-        let mut items = Vec::new();
-        for frame in frames {
-            items.extend(frame.items);
-        }
-        Ok(items)
+        options: &CallOptions,
+    ) -> Result<Answered<Vec<SchemaListItemWire>>> {
+        let frames = self.list_schemas_frames(request, options).await?;
+        Ok(frames.map(|frames| {
+            let mut items = Vec::new();
+            for frame in frames {
+                items.extend(frame.items);
+            }
+            items
+        }))
     }
 
     /// List schema versions, returning each decoded SCHEMA_LIST_RESP frame.
     pub async fn list_schemas_frames(
         &self,
         request: &SchemaListRequest,
-    ) -> Result<Vec<SchemaListResponseFrame>> {
+        options: &CallOptions,
+    ) -> Result<Answered<Vec<SchemaListResponseFrame>>> {
         self.streamed(
             Opcode::SchemaListReq,
             Opcode::SchemaListResp,
             "SCHEMA_LIST_RESP",
             request,
+            options,
         )
         .await
     }
 
     /// Begin a transaction (TXN_BEGIN). The client mints `txn_id`; subsequent
     /// writes carry it to enroll in the transaction until commit or abort.
-    pub async fn txn_begin(&self, request: &TxnBeginRequest) -> Result<TxnBeginResponse> {
+    pub async fn txn_begin(
+        &self,
+        request: &TxnBeginRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<TxnBeginResponse>> {
         self.unary(
             Opcode::TxnBegin,
             Opcode::TxnBeginResp,
             "TXN_BEGIN_RESP",
             request,
+            options,
         )
         .await
     }
 
     /// Commit a transaction (TXN_COMMIT). The response reports how many
     /// operations were applied.
-    pub async fn txn_commit(&self, request: &TxnCommitRequest) -> Result<TxnCommitResponse> {
+    pub async fn txn_commit(
+        &self,
+        request: &TxnCommitRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<TxnCommitResponse>> {
         self.unary(
             Opcode::TxnCommit,
             Opcode::TxnCommitResp,
             "TXN_COMMIT_RESP",
             request,
+            options,
         )
         .await
     }
 
     /// Abort a transaction (TXN_ABORT), discarding its buffered operations.
-    pub async fn txn_abort(&self, request: &TxnAbortRequest) -> Result<TxnAbortResponse> {
+    pub async fn txn_abort(
+        &self,
+        request: &TxnAbortRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<TxnAbortResponse>> {
         self.unary(
             Opcode::TxnAbort,
             Opcode::TxnAbortResp,
             "TXN_ABORT_RESP",
             request,
+            options,
         )
         .await
     }
 
-    /// Provision the caller's effective space explicitly (SPACE_CREATE).
-    /// Idempotent: a create for an existing space returns the existing row
-    /// with `created = false`.
-    pub async fn create_space(&self, request: &SpaceCreateRequest) -> Result<SpaceCreateResponse> {
+    /// Provision the caller's effective space (SPACE_CREATE), creating its
+    /// namespace when that is new. Idempotent: a create for an existing space
+    /// returns the existing row with `created = false`.
+    ///
+    /// Required before any read or write in the space: until then every one
+    /// is refused with `InvalidArgument` (`0x0040`); see
+    /// [`BrainError::is_space_not_found`].
+    pub async fn create_space(
+        &self,
+        request: &SpaceCreateRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<SpaceCreateResponse>> {
         self.unary(
             Opcode::SpaceCreateReq,
             Opcode::SpaceCreateResp,
             "SPACE_CREATE_RESP",
             request,
+            options,
         )
         .await
     }
 
     /// List the caller's namespace's spaces (SPACE_LIST). `cross_shard_complete`
     /// is `false` while the listing covers only the caller's shard.
-    pub async fn list_spaces(&self, request: &SpaceListRequest) -> Result<SpaceListResponse> {
+    pub async fn list_spaces(
+        &self,
+        request: &SpaceListRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<SpaceListResponse>> {
         self.unary(
             Opcode::SpaceListReq,
             Opcode::SpaceListResp,
             "SPACE_LIST_RESP",
             request,
+            options,
         )
         .await
     }
 
     /// Erase the caller's effective space and every row under it
     /// (SPACE_DELETE). Hard/immediate GDPR erasure.
-    pub async fn delete_space(&self, request: &SpaceDeleteRequest) -> Result<SpaceDeleteResponse> {
+    pub async fn delete_space(
+        &self,
+        request: &SpaceDeleteRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<SpaceDeleteResponse>> {
         self.unary(
             Opcode::SpaceDeleteReq,
             Opcode::SpaceDeleteResp,
             "SPACE_DELETE_RESP",
             request,
+            options,
         )
         .await
     }
@@ -1545,24 +2188,31 @@ impl BrainClient {
     pub async fn create_session(
         &self,
         request: &SessionCreateRequest,
-    ) -> Result<SessionCreateResponse> {
+        options: &CallOptions,
+    ) -> Result<Answered<SessionCreateResponse>> {
         self.unary(
             Opcode::SessionCreateReq,
             Opcode::SessionCreateResp,
             "SESSION_CREATE_RESP",
             request,
+            options,
         )
         .await
     }
 
     /// List one space's sessions newest-first (SESSION_LIST). A first-class
     /// end-user feature — the client's session picker reads this.
-    pub async fn list_sessions(&self, request: &SessionListRequest) -> Result<SessionListResponse> {
+    pub async fn list_sessions(
+        &self,
+        request: &SessionListRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<SessionListResponse>> {
         self.unary(
             Opcode::SessionListReq,
             Opcode::SessionListResp,
             "SESSION_LIST_RESP",
             request,
+            options,
         )
         .await
     }
@@ -1573,12 +2223,14 @@ impl BrainClient {
     pub async fn delete_session(
         &self,
         request: &SessionDeleteRequest,
-    ) -> Result<SessionDeleteResponse> {
+        options: &CallOptions,
+    ) -> Result<Answered<SessionDeleteResponse>> {
         self.unary(
             Opcode::SessionDeleteReq,
             Opcode::SessionDeleteResp,
             "SESSION_DELETE_RESP",
             request,
+            options,
         )
         .await
     }
@@ -1588,95 +2240,149 @@ impl BrainClient {
     /// `unsubscribe().await` for a clean teardown. The server pushes
     /// `SUBSCRIBE_EVENT` frames until the subscription is torn down, so this
     /// does not block on a single response.
-    pub async fn subscribe(&self, request: &SubscribeRequest) -> Result<Subscription<BrainStream>> {
-        self.conn.subscribe(request).await
+    pub async fn subscribe(
+        &self,
+        request: &SubscribeRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<Subscription<BrainStream>>> {
+        self.conn.subscribe(request, options).await
     }
 
     /// Send a CBOR-encoded request and decode every streamed response frame up
     /// to and including EOS, asserting each frame's opcode. The shape every
     /// LIST verb's `*_frames` method shares (mirrors [`Self::recall_frames`]).
-    async fn streamed<Req, Frame>(
+    async fn streamed<Req: serde::Serialize, T: serde::de::DeserializeOwned>(
         &self,
-        req_opcode: Opcode,
-        resp_opcode: Opcode,
-        resp_name: &str,
+        request_opcode: Opcode,
+        response_opcode: Opcode,
+        name: &str,
         request: &Req,
-    ) -> Result<Vec<Frame>>
-    where
-        Req: serde::Serialize,
-        Frame: serde::de::DeserializeOwned,
-    {
-        let frames = self
-            .conn
-            .request(req_opcode, to_cbor_bytes(request))
-            .await?;
+        options: &CallOptions,
+    ) -> Result<Answered<Vec<T>>> {
+        let payload = options.encode(request_opcode, to_cbor_bytes(request))?;
+        let frames = self.conn.request(request_opcode, payload).await?;
         let mut out = Vec::with_capacity(frames.len());
+        let mut frames = frames.into_iter();
+        let first = frames
+            .next()
+            .ok_or_else(|| BrainError::Protocol("missing opening response".into()))?;
+        Self::expect_opcode(&first, response_opcode, name)?;
+        let (envelope, body) = ResponseEnvelope::decode_prefix(&first.payload)?;
+        out.push(from_cbor_bytes(body)?);
         for frame in frames {
-            if frame.opcode != resp_opcode as u16 {
-                return Err(BrainError::Protocol(format!(
-                    "expected {resp_name} ({:#06x}), got {:#06x}",
-                    resp_opcode as u16, frame.opcode
-                )));
-            }
-            out.push(from_cbor_bytes(&frame.payload)?);
+            Self::expect_opcode(&frame, response_opcode, name)?;
+            let (_, body) = ResponseEnvelope::decode_prefix(&frame.payload)?;
+            out.push(from_cbor_bytes(body)?);
         }
-        Ok(out)
+        Ok(envelope.answer(out))
     }
 
-    /// Send a CBOR-encoded request and decode a single typed response frame,
-    /// asserting the response opcode. The shape every single-shot verb shares.
-    async fn unary<Req, Resp>(
+    async fn unary<Req: serde::Serialize, T: serde::de::DeserializeOwned>(
         &self,
-        req_opcode: Opcode,
-        resp_opcode: Opcode,
-        resp_name: &str,
+        request_opcode: Opcode,
+        response_opcode: Opcode,
+        name: &str,
         request: &Req,
-    ) -> Result<Resp>
-    where
-        Req: serde::Serialize,
-        Resp: serde::de::DeserializeOwned,
-    {
-        self.unary_with_timeout(req_opcode, resp_opcode, resp_name, request, None)
-            .await
+        options: &CallOptions,
+    ) -> Result<Answered<T>> {
+        self.unary_with_timeout(
+            request_opcode,
+            response_opcode,
+            name,
+            request,
+            options,
+            None,
+        )
+        .await
     }
 
-    /// [`Self::unary`] under a deadline of this one request's choosing; `None`
-    /// defers to the connection's configured `request_timeout`.
-    async fn unary_with_timeout<Req, Resp>(
+    async fn unary_with_timeout<Req: serde::Serialize, T: serde::de::DeserializeOwned>(
         &self,
-        req_opcode: Opcode,
-        resp_opcode: Opcode,
-        resp_name: &str,
+        request_opcode: Opcode,
+        response_opcode: Opcode,
+        name: &str,
         request: &Req,
+        options: &CallOptions,
         timeout: Option<Duration>,
-    ) -> Result<Resp>
-    where
-        Req: serde::Serialize,
-        Resp: serde::de::DeserializeOwned,
-    {
+    ) -> Result<Answered<T>> {
+        self.unary_payload(
+            request_opcode,
+            response_opcode,
+            name,
+            to_cbor_bytes(request),
+            options,
+            timeout,
+        )
+        .await
+    }
+
+    async fn unary_payload<T: serde::de::DeserializeOwned>(
+        &self,
+        request_opcode: Opcode,
+        response_opcode: Opcode,
+        name: &str,
+        body: Vec<u8>,
+        options: &CallOptions,
+        timeout: Option<Duration>,
+    ) -> Result<Answered<T>> {
+        let payload = options.encode(request_opcode, body)?;
         let frame = self
             .conn
-            .request_one_with_timeout(req_opcode, to_cbor_bytes(request), timeout)
+            .request_one_with_timeout(request_opcode, payload, timeout)
             .await?;
-        if frame.opcode != resp_opcode as u16 {
-            return Err(BrainError::Protocol(format!(
-                "expected {resp_name} ({:#06x}), got {:#06x}",
-                resp_opcode as u16, frame.opcode
-            )));
+        Self::expect_opcode(&frame, response_opcode, name)?;
+        let (envelope, body) = ResponseEnvelope::decode_prefix(&frame.payload)?;
+        Ok(envelope.answer(from_cbor_bytes(body)?))
+    }
+
+    fn expect_opcode(frame: &crate::wire::frame::Frame, opcode: Opcode, name: &str) -> Result<()> {
+        if frame.opcode == opcode.as_u16() {
+            Ok(())
+        } else {
+            Err(BrainError::Protocol(format!(
+                "expected {name} ({:#06x}), got {:#06x}",
+                opcode.as_u16(),
+                frame.opcode
+            )))
         }
-        Ok(from_cbor_bytes(&frame.payload)?)
+    }
+
+    /// Read exact or unknown space counts and logical storage sizes.
+    pub async fn space_state(
+        &self,
+        request: &SpaceStateRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<SpaceStateResponse>> {
+        self.unary(
+            Opcode::SpaceStateReq,
+            Opcode::SpaceStateResp,
+            "SPACE_STATE_RESP",
+            request,
+            options,
+        )
+        .await
+    }
+
+    /// Recover an operation receipt by idempotency key or server request ID.
+    pub async fn receipt_lookup(
+        &self,
+        request: &ReceiptLookupRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<ReceiptLookupResponse>> {
+        self.unary(
+            Opcode::ReceiptLookupReq,
+            Opcode::ReceiptLookupResp,
+            "RECEIPT_LOOKUP_RESP",
+            request,
+            options,
+        )
+        .await
     }
 
     /// Send BYE and drop the connection.
     pub async fn close(self) -> Result<()> {
         self.conn.send_bye().await
     }
-}
-
-/// Mint a fresh 16-byte identifier from a time-ordered UUIDv7.
-#[must_use]
-pub fn new_id() -> [u8; 16] {
-    *uuid::Uuid::now_v7().as_bytes()
 }
 
 /// Root namespace UUID for space-id derivation: the 16 bytes of the ASCII
@@ -1697,6 +2403,51 @@ const BRAIN_ROOT_NAMESPACE_UUID: uuid::Uuid = uuid::Uuid::from_bytes([
 pub fn derive_space_id(namespace: &str, space: &str) -> [u8; 16] {
     let ns = uuid::Uuid::new_v5(&BRAIN_ROOT_NAMESPACE_UUID, namespace.as_bytes());
     *uuid::Uuid::new_v5(&ns, space.as_bytes()).as_bytes()
+}
+
+/// The 16 bytes RELATION_CREATE and STATEMENT_CREATE take as an evidence
+/// memory id: the memory id from an ENCODE or MEMORY_LIST result, big-endian.
+#[must_use]
+pub fn memory_id_bytes(id: crate::wire::types::WireMemoryId) -> [u8; 16] {
+    id.to_be_bytes()
+}
+
+/// The memory id 16 big-endian evidence bytes name, or `None` when `bytes`
+/// is not exactly 16 bytes long. Inverse of [`memory_id_bytes`].
+#[must_use]
+pub fn memory_id_from_bytes(bytes: &[u8]) -> Option<crate::wire::types::WireMemoryId> {
+    <[u8; 16]>::try_from(bytes).ok().map(u128::from_be_bytes)
+}
+
+#[cfg(test)]
+mod memory_id_tests {
+    use super::{memory_id_bytes, memory_id_from_bytes};
+
+    #[test]
+    fn memory_id_bytes_round_trip() {
+        for id in [0, 1, 42, u128::from(u64::MAX) + 7, u128::MAX] {
+            assert_eq!(memory_id_from_bytes(&memory_id_bytes(id)), Some(id));
+        }
+    }
+
+    #[test]
+    fn memory_id_bytes_are_big_endian() {
+        let id = 0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10_u128;
+        assert_eq!(
+            memory_id_bytes(id),
+            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        );
+        let mut one = [0u8; 16];
+        one[15] = 1;
+        assert_eq!(memory_id_bytes(1), one);
+    }
+
+    #[test]
+    fn memory_id_from_bytes_refuses_a_wrong_length() {
+        assert_eq!(memory_id_from_bytes(&[]), None);
+        assert_eq!(memory_id_from_bytes(&[0; 15]), None);
+        assert_eq!(memory_id_from_bytes(&[0; 17]), None);
+    }
 }
 
 #[cfg(test)]
@@ -1749,3 +2500,11 @@ mod credential_redaction_tests {
         assert!(shown.contains("svc/ingest"), "{shown}");
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/provider_key_wire/cases.rs"]
+mod provider_key_transport_tests;
+
+#[cfg(test)]
+#[path = "admin_tests.rs"]
+mod admin_tests;

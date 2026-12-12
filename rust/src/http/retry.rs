@@ -1,19 +1,35 @@
 //! Retry policy for the HTTP tier.
 //!
-//! Self-contained (it does not reach into the wire [`crate::retry`] module) so
-//! the `http` module stays a standalone client. The policy is applied only to
-//! idempotent verbs — `encode` (stable server-side request id), `whoami`, and
-//! `capabilities` (GET) — while `recall`/`forget`/`link`/`unlink`/`plan`/`reason`
-//! stay single-shot.
+//! HTTP 503 with engine code `overloaded` can be replayed with a stable
+//! write key. The following verbs retry only overload and rate-limit refusals:
 //!
-//! Retryable failures are transport/timeout errors (`status == 0`), HTTP `503`,
-//! and HTTP `429` responses carrying a `Retry-After` hint. A `429` without the
-//! hint is a terminal verdict, as are all other statuses. The backoff grows
-//! exponentially from `base_delay` (100ms, 200ms, …), capped at `max_delay`; a
-//! server hint overrides the computed schedule; the actual sleep is
-//! full-jittered within `[hint, delay]` so a herd of clients does not retry in
-//! lockstep. `max_attempts` bounds total attempts, `backoff` caps the hint at
-//! `max_delay`, and a 429 without a cool-off hint never spends retry budget.
+//! `link`, `create_entity`, `resolve_entity`, `create_statement`,
+//! `create_relation`, `supersede_statement`, `supersede_relation`,
+//! `merge_entities`, `unmerge_entity`, `upload_schema`, `replace_schema`,
+//! `drop_schema`, `put_llm_credential`.
+//!
+//! `subscribe` opens a stream and never enters the retry path at all: only the
+//! caller knows where to resume it.
+//!
+//! Everything else is retried: every read whatever its method (`recall`,
+//! `plan`, `reason`, `traverse_relations`, `validate_schema`, `query_explain`,
+//! `query_trace`, `verify_llm_credential`, every GET),
+//! every delete and tombstone (`forget`, `unlink`, `delete_space`,
+//! `delete_session`, `delete_llm_credential`, `tombstone_entity`,
+//! `tombstone_statement`, `tombstone_relation`, `retract_statement`),
+//! `update_entity` and `rename_entity`, `create_space` and `create_session`,
+//! `materialize_procedural`, and `encode`, which Brain dedupes on
+//! `(space, session, BLAKE3(text))` so a repeat returns the first memory's id
+//! with `was_deduplicated` set. `encode_vector` is retried on the same
+//! grounds: it dedupes on the same key by default, so a repeated attempt
+//! converges on the first memory unless the caller cleared `deduplicate` to
+//! ask for two.
+//!
+//! Idempotent calls also retry transport/timeout errors and other HTTP 503s.
+//! HTTP 429 is retryable with a valid integer-seconds `Retry-After` or the
+//! `rate_limited` code. These 429s and engine overloads use the server hint
+//! as the minimum wait, or exponential backoff when no hint is available.
+//! Retries stop when the next wait or attempt would exceed the budget.
 
 use std::time::Duration;
 
@@ -59,14 +75,17 @@ pub struct HttpRetryPolicy {
     pub base_delay: Duration,
     /// Upper bound on any single backoff (also caps a server `Retry-After`).
     pub max_delay: Duration,
+    /// Maximum cumulative backoff per logical request.
+    pub max_total_wait: Duration,
 }
 
 impl Default for HttpRetryPolicy {
-    /// 3 attempts, 100ms base backoff, 2s cap.
+    /// 5 attempts, 100ms base backoff, 2s cap.
     fn default() -> Self {
         Self {
-            max_attempts: 3,
+            max_attempts: 5,
             base_delay: Duration::from_millis(100),
+            max_total_wait: Duration::from_secs(10),
             max_delay: Duration::from_secs(2),
         }
     }
@@ -80,6 +99,7 @@ impl HttpRetryPolicy {
             max_attempts: 1,
             base_delay: Duration::ZERO,
             max_delay: Duration::ZERO,
+            max_total_wait: Duration::ZERO,
         }
     }
 
@@ -90,14 +110,13 @@ impl HttpRetryPolicy {
             max_attempts: max_attempts.max(1),
             base_delay,
             max_delay,
+            max_total_wait: Duration::from_secs(10),
         }
     }
 
     /// Whether a failure has a server-approved path to recovery.
     #[must_use]
     pub(crate) fn is_retryable(status: u16, retry_after: Option<Duration>) -> bool {
-        // max_attempts bounds total attempts, backoff caps Retry-After at
-        // max_delay, and a 429 without a cool-off hint never spends budget.
         status == 0 || status == 503 || (status == 429 && retry_after.is_some())
     }
 
@@ -109,7 +128,23 @@ impl HttpRetryPolicy {
         err: &BrainHttpError,
         retry_after: Option<Duration>,
     ) -> bool {
-        attempt < self.max_attempts && Self::is_retryable(err.status, retry_after)
+        attempt < self.max_attempts
+            && (Self::is_retryable(err.status, retry_after)
+                || (err.status == 429 && err.code == "rate_limited"))
+    }
+
+    /// Wait for the overload hint or the exponential schedule, within budget.
+    #[must_use]
+    pub fn overload_delay(
+        &self,
+        attempt: u32,
+        hint: Option<Duration>,
+        remaining: Duration,
+    ) -> Option<Duration> {
+        crate::retry::overload_delay(
+            hint.unwrap_or_else(|| self.backoff(attempt, None)),
+            remaining,
+        )
     }
 
     /// The backoff to wait *after* `attempt` (1-based) failed and *before* the
@@ -156,7 +191,8 @@ mod tests {
         // 409. That choice is load-bearing: a tenant without a key cannot
         // acquire one by retrying, so if it were mapped to 503 every client
         // would hammer the endpoint forever. The transient counterpart
-        // (credential broker unreachable) is 503 and SHOULD retry.
+        // (the sealed credential store could not be read) is 503 and SHOULD
+        // retry.
         assert!(
             !HttpRetryPolicy::is_retryable(429, None),
             "a verdict 429 has no server-approved recovery wait"
@@ -244,17 +280,19 @@ mod tests {
 
     #[test]
     fn should_retry_respects_attempts_and_status() {
-        let p = HttpRetryPolicy::default(); // 3 attempts
+        let p = HttpRetryPolicy::default();
         let transient = BrainHttpError {
+            metadata: None,
             status: 503,
-            code: "unavailable".into(),
+            code: "engine.unavailable".into(),
             message: String::new(),
             field_errors: Vec::new(),
             engine_code: None,
         };
         let client_err = BrainHttpError {
+            metadata: None,
             status: 401,
-            code: "unauthorized".into(),
+            code: "auth.invalid_key".into(),
             message: String::new(),
             field_errors: Vec::new(),
             engine_code: None,
@@ -262,9 +300,22 @@ mod tests {
         assert!(p.should_retry(1, &transient, None));
         assert!(p.should_retry(2, &transient, None));
         assert!(
-            !p.should_retry(3, &transient, None),
+            !p.should_retry(5, &transient, None),
             "exhausted at max_attempts"
         );
         assert!(!p.should_retry(1, &client_err, None), "4xx never retries");
+    }
+    #[test]
+    fn rate_limit_without_a_hint_uses_the_retry_policy() {
+        let p = HttpRetryPolicy::default();
+        let rate_limit = BrainHttpError::from_body(429, r#"{"code":"rate_limited"}"#);
+        let quota = BrainHttpError::from_body(429, r#"{"code":"quota.exceeded"}"#);
+        assert!(p.should_retry(1, &rate_limit, None));
+        assert!(!p.should_retry(p.max_attempts, &rate_limit, None));
+        assert!(!p.should_retry(1, &quota, None));
+        assert!(p.should_retry(1, &quota, Some(Duration::from_secs(1))));
+        assert!(!p.should_retry(p.max_attempts, &quota, Some(Duration::from_secs(1))));
+        let cap = BrainHttpError::from_body(402, r#"{"code":"plan.limit_reached"}"#);
+        assert!(!p.should_retry(1, &cap, Some(Duration::from_secs(1))));
     }
 }

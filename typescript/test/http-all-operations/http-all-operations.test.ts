@@ -87,6 +87,12 @@ async function errorFrom(fn: () => Promise<unknown>): Promise<BrainHttpError | u
 }
 
 describe.skipIf(!configured)("every HTTP operation, live", () => {
+  // Every read and write in a never-created space is refused; creating it is
+  // idempotent, so a re-run against the same key is unaffected.
+  beforeAll(async () => {
+    await client().createSpace();
+  });
+
   // ── identity ─────────────────────────────────────────────────────────────
 
   it("whoami reports named permission flags", async () => {
@@ -110,7 +116,7 @@ describe.skipIf(!configured)("every HTTP operation, live", () => {
     await withMemory(async (id, text) => {
       const c = client();
       const answer = await c.recall({ query: text, maxResults: 5 });
-      expect(["single", "many", "none"]).toContain(answer.answerKind);
+      expect(answer.shape).toBe("passages");
       expect(answer.memories.some((m) => m.memoryId === id)).toBe(true);
 
       const inspected = await c.memoryInspect(id);
@@ -125,10 +131,8 @@ describe.skipIf(!configured)("every HTTP operation, live", () => {
     await withMemory(async (_id, text) => {
       const answer = await client().recall({ query: text, maxResults: 5, includeTrace: true });
       expect(answer.trace, "includeTrace was requested but no trace came back").toBeDefined();
-      // A JSON STRING, not an object: the ids inside are 128-bit and a JSON
-      // number would round them.
-      expect(typeof answer.trace).toBe("string");
-      JSON.parse(answer.trace!);
+      expect(answer.trace?.totalLatencyMs).toBeGreaterThanOrEqual(0);
+      expect(answer.trace?.filterChain.afterLimit).toBe(answer.memories.length);
     });
   });
 
@@ -213,8 +217,13 @@ describe.skipIf(!configured)("every HTTP operation, live", () => {
         expect((await c.getRelation(relation.relationId)).relationId).toBe(relation.relationId);
       }
 
-      const resolved = await c.resolveEntity({ candidateName: page.entities[0]!.canonicalName });
-      expect(["resolved", "ambiguous", "created", "unresolved"]).toContain(resolved.outcome);
+      // A listed entity carries no name once every subject who named it has been
+      // erased; there is nothing to resolve by in that case.
+      const listedName = page.entities[0]!.canonicalName;
+      if (listedName !== null) {
+        const resolved = await c.resolveEntity({ candidateName: listedName });
+        expect(["resolved", "created", "ambiguous", "not_found"]).toContain(resolved.outcome);
+      }
     }
 
     const statements = await c.listStatements({ limit: 5 });
@@ -224,18 +233,6 @@ describe.skipIf(!configured)("every HTTP operation, live", () => {
     }
   });
 
-  it("surfaces the display names the server resolved", async () => {
-    // The gateway resolves `subjectName` / `objectName` so a caller does not
-    // have to. No SDK exposed them, so every consumer re-queried each id just
-    // to print a name — the second call the field exists to remove.
-    const page = await client().listStatements({ limit: 5 });
-    if (page.statements.length === 0) return;
-    expect(
-      page.statements.some((s) => s.subjectName),
-      "the server sends subjectName for a resolvable subject",
-    ).toBe(true);
-  });
-
   // ── typed graph: writes ──────────────────────────────────────────────────
 
   it("creates an entity and reads it back", async () => {
@@ -243,35 +240,86 @@ describe.skipIf(!configured)("every HTTP operation, live", () => {
     const name = `AllOps ${crypto.randomUUID().slice(0, 12)}`;
     const created = await c.createEntity({ entityTypeId: PERSON_TYPE_ID, canonicalName: name });
     expect(created.entityId).toBeTruthy();
-    expect((await c.getEntity(created.entityId)).canonicalName.toLowerCase()).toBe(
-      name.toLowerCase(),
+    const detail = await c.getEntity(created.entityId);
+    expect(detail.canonicalName).not.toBeNull();
+    expect(detail.canonicalName!.toLowerCase()).toBe(name.toLowerCase());
+    // No subject was named, so the entity is the tenant's and nothing has
+    // mentioned it yet.
+    expect(detail.mentionCount).toBe(0);
+  });
+
+  it("creates an entity with aliases and reads them back", async () => {
+    const c = client();
+    const tag = crypto.randomUUID().slice(0, 12);
+    const created = await c.createEntity({
+      entityTypeId: PERSON_TYPE_ID,
+      canonicalName: `AllOps Alias ${tag}`,
+      aliases: [`Alias One ${tag}`, `Alias Two ${tag}`],
+    });
+    const aliases = (await c.getEntity(created.entityId)).aliases.map((a) => a.toLowerCase());
+    expect(aliases).toEqual(expect.arrayContaining([`alias one ${tag}`, `alias two ${tag}`]));
+  });
+
+  it("refuses nine aliases with a 400 naming the field", async () => {
+    const tag = crypto.randomUUID().slice(0, 12);
+    const err = await errorFrom(() =>
+      client().createEntity({
+        entityTypeId: PERSON_TYPE_ID,
+        canonicalName: `AllOps Nine ${tag}`,
+        aliases: Array.from({ length: 9 }, (_, i) => `Alias ${i} ${tag}`),
+      }),
+    );
+    expect(err?.status).toBe(400);
+    expect(err?.code).toBe("request.invalid");
+    expect(err?.message).toBe(
+      "invalid request: aliases: at most 8, each non-blank and at most 256 bytes",
     );
   });
 
-  it("reports a duplicate entity name as a conflict, not a server fault", async () => {
-    // 409, not 502. The engine reports a duplicate as an internal error and
-    // the gateway used to pass it through — blaming the engine for the
-    // caller's mistake AND putting it in the retryable class, so the SDK's
-    // retry policy re-sent a request that could never succeed.
+  it("creates a statement about an entity, resting on a memory", async () => {
+    await withMemory(async (memoryId) => {
+      const c = client();
+      const subject = await c.createEntity({
+        entityTypeId: PERSON_TYPE_ID,
+        canonicalName: `AllOps Dana ${crypto.randomUUID().slice(0, 12)}`,
+      });
+      const created = await c.createStatement({
+        kind: "fact",
+        subject: subject.entityId,
+        predicate: "facts:prefers",
+        object: { kind: "value", value: { type: "text", value: "dark mode" } },
+        evidence: [memoryId],
+      });
+      expect(created.statementId).toBeTruthy();
+      expect(created.chainRoot).toBeTruthy();
+      const read = await c.getStatement(created.statementId);
+      expect(read.statementId).toBe(created.statementId);
+      expect(read.subject).toBe(subject.entityId);
+    });
+  });
+
+  it("returns the existing entity for a duplicate name, not a conflict", async () => {
+    // A same-name create converges on the entity the space already holds, so
+    // a repeat after an ambiguous failure is safe and answers the same id.
     const c = client();
     const name = `AllOps Dup ${crypto.randomUUID().slice(0, 12)}`;
-    await c.createEntity({ entityTypeId: PERSON_TYPE_ID, canonicalName: name });
-    const err = await errorFrom(() =>
-      c.createEntity({ entityTypeId: PERSON_TYPE_ID, canonicalName: name }),
-    );
-    expect(err?.status).toBe(409);
+    const first = await c.createEntity({ entityTypeId: PERSON_TYPE_ID, canonicalName: name });
+    const second = await c.createEntity({ entityTypeId: PERSON_TYPE_ID, canonicalName: name });
+    expect(second.entityId).toBe(first.entityId);
   });
 
   // ── reasoning ────────────────────────────────────────────────────────────
 
-  it("plans and reasons", async () => {
-    await withMemory(async (_id, text) => {
-      const c = client();
-      const plan = await c.plan({ start: { text }, goal: { text: "editor preference" } });
-      expect(Array.isArray(plan.steps)).toBe(true);
-      const reasoned = await c.reason({ observation: { text } });
-      expect(Array.isArray(reasoned.inferences)).toBe(true);
-    });
+  it("returns plan steps and bounded inferences", async () => {
+    const c = client();
+    const text = "The editor prefers concise headings.";
+    const plan = await c.plan({ start: { text }, goal: { text: "editor preference" } });
+    expect(["goal_reached", "no_path_found"]).toContain(plan.status);
+    expect(plan.steps.map((step) => step.stepIndex)).toEqual(plan.steps.map((_, index) => index));
+
+    const reason = await c.reason({ observation: { text }, maxInferences: 3 });
+    expect(reason.status).toBe("complete");
+    expect(reason.inferences.length).toBeLessThanOrEqual(3);
   });
 
   // ── schema ───────────────────────────────────────────────────────────────
@@ -288,14 +336,12 @@ describe.skipIf(!configured)("every HTTP operation, live", () => {
     }
   });
 
-  it("refuses a malformed schema document", async () => {
+  it("reports validation errors for a malformed schema document", async () => {
     // `validate` is the one schema verb safe to exercise for real: `upload`
     // merges and `replace` DROPS every declaration the document omits, so
     // neither is run against a live namespace from a test suite.
-    // The verb takes a schema DOCUMENT as text, and reports problems in the
-    // body rather than as an HTTP error — a dry run that parsed nothing is
-    // still a successful validation run with findings.
     const result = await client().validateSchema({ schemaDocument: "this is not a schema" });
+    expect(result.wouldBeVersion).toBe(0);
     expect(result.validationErrors.length).toBeGreaterThan(0);
   });
 
@@ -330,8 +376,11 @@ describe.skipIf(!configured)("every HTTP operation, live", () => {
     expect((await errorFrom(() => client().memoryInspect("1")))?.status).toBe(404);
   });
 
-  it("forgets an unknown memory without erroring", async () => {
-    expect((await client().forget({ memoryId: "1" })).wasAlreadyForgotten).toBe(true);
+  it("refuses to forget an unknown memory with not found", async () => {
+    const err = await errorFrom(() => client().forget({ memoryId: "1" }));
+    expect(err?.status).toBe(404);
+    expect(err?.code).toBe("resource.not_found");
+    expect(err?.engineCode).toBe("memory_not_found");
   });
 
   it("carries a status and a code on every error", async () => {

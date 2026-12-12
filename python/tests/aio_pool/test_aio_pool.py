@@ -153,7 +153,7 @@ async def test_get_healthy_replaces_a_dead_member() -> None:
             replacement = await pool.get_healthy()
             assert replacement is not original
             assert not replacement.is_closed
-            assert (await replacement.encode(EncodeBuilder("after").build())).memory_id == 1
+            assert ((await replacement.encode(EncodeBuilder("after").build())).value).memory_id == 1
         finally:
             await pool.aclose()
 

@@ -1,3 +1,6 @@
+import { currentContext } from "../otel.js";
+import { parseReceipt, parseRequestId } from "./metadata.js";
+import type { HttpReceipt } from "./types.js";
 /**
  * {@link BrainHttpClient} — the HTTP tier of the Brain SDK.
  *
@@ -6,9 +9,17 @@
  * clients. For the native wire protocol (streaming, transactions, typed-graph
  * management), use {@link BrainClient} instead.
  */
-import { BrainHttpError } from "./errors.js";
-import { decodeJsonBody, snakeCase, stringifyJsonWithBigInts, toSnakeKeys } from "./json.js";
+import { BrainHttpError, InsecureTransport } from "./errors.js";
+import {
+  parseJsonWithBigInts,
+  snakeCase,
+  stringifyJsonWithBigInts,
+  toCamelKeys,
+  toSnakeKeys,
+} from "./json.js";
+import { isLoopback } from "../credential-transport.js";
 import { describeThrown } from "../describe.js";
+import { decodeNames, type NameSpec, RESULT_NAMES } from "./names.js";
 import { Subscription } from "./sse.js";
 import type {
   Capabilities,
@@ -62,6 +73,7 @@ import type {
   PlanInput,
   PlanResult,
   PutLlmCredentialInput,
+  PutLlmCredentialResult,
   QueryExplainResult,
   QueryInput,
   QueryTraceResult,
@@ -87,13 +99,13 @@ import type {
   SessionProvision,
   SpaceErased,
   SpaceProvision,
+  SpaceState,
   StatementDetail,
   StatementHistoryQuery,
   StatementHistoryResult,
   SubscribeQuery,
   SupersedeRelationResult,
   SupersedeStatementResult,
-  TestLlmCredentialInput,
   TombstoneEntityQuery,
   TombstoneRelationQuery,
   TombstoneResult,
@@ -107,16 +119,36 @@ import type {
 } from "./types.js";
 
 /**
- * Retry policy for the HTTP tier — applied only to idempotent verbs (`encode`,
- * `whoami`, `capabilities`). Transport/timeout errors (`status === 0`), HTTP
- * `503` and `429` responses carrying `Retry-After` are retried; a `429`
- * without that hint and every other status are terminal. The backoff grows
- * exponentially from `baseDelayMs` (100ms, 200ms, …), capped at `maxDelayMs`;
- * a server hint overrides it. `maxAttempts` bounds total attempts, the
- * backoff caps the hint, and a 429 without a cool-off hint never spends retry
- * budget.
+ * HTTP retry policy. These verbs retry only overload and rate-limit refusals: `link`, `createEntity`, `resolveEntity`,
+ * `createStatement`, `createRelation`, `supersedeStatement`,
+ * `supersedeRelation`, `mergeEntities`, `unmergeEntity`, `uploadSchema`,
+ * `replaceSchema`, `dropSchema`, `putLlmCredential`. `subscribe` opens a
+ * stream and never enters the retry path at all: only the caller knows where
+ * to resume it.
+ *
+ * Everything else is retried: every read whatever its method (`recall`,
+ * `plan`, `reason`, `traverseRelations`, `validateSchema`, `queryExplain`,
+ * `queryTrace`, `verifyLlmCredential`, every `GET`),
+ * every delete and tombstone (`forget`, `unlink`, `deleteSpace`,
+ * `deleteSession`, `deleteLlmCredential`, `tombstoneEntity`,
+ * `tombstoneStatement`, `tombstoneRelation`, `retractStatement`),
+ * `updateEntity` and `renameEntity`, `createSpace` and `createSession`,
+ * `materializeProcedural`, and `encode`, which Brain dedupes on
+ * `(space, session, BLAKE3(text))` so a repeat returns the first memory's id
+ * with `wasDeduplicated` set. `encodeVector` is retried on the same grounds:
+ * it dedupes on the same key by default, so a repeated attempt converges on
+ * the first memory unless the caller set `deduplicate` to `false` to ask for
+ * two.
+ *
+ * Idempotent calls also retry transport/timeout errors and other HTTP 503s.
+ * HTTP 429 is retryable with a valid integer-seconds `Retry-After` or the
+ * `rate_limited` code. These 429s and engine overloads use the server hint
+ * as the minimum wait, or exponential backoff when no hint is available.
+ * Retries stop when the next wait or attempt would exceed the budget.
  */
 export interface HttpRetryPolicy {
+  /** Maximum cumulative backoff per logical request (default 10,000ms). */
+  maxTotalWaitMs?: number;
   /** Total attempts including the first. `1` disables retry. */
   maxAttempts: number;
   /** First backoff; doubles each subsequent attempt (milliseconds). */
@@ -125,9 +157,10 @@ export interface HttpRetryPolicy {
   maxDelayMs: number;
 }
 
-/** The default HTTP retry policy: 3 attempts, 100ms base backoff, 2s cap. */
+/** The default HTTP retry policy: 5 attempts, 100ms base backoff, 2s cap. */
 export const DEFAULT_HTTP_RETRY: HttpRetryPolicy = {
-  maxAttempts: 3,
+  maxAttempts: 5,
+  maxTotalWaitMs: 10_000,
   baseDelayMs: 100,
   maxDelayMs: 2000,
 };
@@ -141,19 +174,70 @@ export const NO_HTTP_RETRY: HttpRetryPolicy = {
 
 /** Options for {@link BrainHttpClient}. */
 export interface BrainHttpClientOptions {
+  /** Key for retries of one logical HTTP write. */
+  idempotencyKey?: string;
   /** The API key, sent as `Authorization: Bearer <apiKey>`. */
   apiKey: string;
   /** Base URL of the edge. Defaults to `http://127.0.0.1:8080` (self-host). */
   baseUrl?: string;
   /** Per-request timeout in milliseconds (default 30_000). */
   timeoutMs?: number;
-  /** Retry policy for idempotent verbs. Defaults to {@link DEFAULT_HTTP_RETRY}. */
+  /** Retry policy for overload and idempotent requests. Defaults to {@link DEFAULT_HTTP_RETRY}. */
   retry?: Partial<HttpRetryPolicy>;
   /** Override the `fetch` implementation (defaults to the global). */
   fetch?: typeof fetch;
+  /**
+   * The space every request addresses, sent as `X-Brain-Space`: a space UUID
+   * or a slug (lowercase `a-z0-9`, `-`, `.`, `_`, 1–63 characters, starting
+   * with a letter or digit). A namespace key must name a space on every memory
+   * route and may address any space in its namespace; a space key accepts
+   * only its own space.
+   */
+  space?: string;
+  /**
+   * The `User-Agent` every request carries, naming the calling product (for
+   * example `my-agent/1.2.0`). Visible ASCII and spaces only. Runtimes that
+   * own the header (browsers) ignore it.
+   */
+  userAgent?: string;
+  /**
+   * The end user every request acts for, sent as `X-Brain-Subject`, so
+   * extraction attributes memories to one stable person. Printable ASCII,
+   * non-empty, with no surrounding whitespace.
+   */
+  subject?: string;
 }
 
 type Method = "GET" | "POST" | "PUT" | "DELETE";
+
+/** Options for one ordinary (non-streaming) request. */
+export interface RequestOptions {
+  /**
+   * Ends the request: the attempt in flight, any retry, and the wait before
+   * one. It composes with the client's `timeoutMs`, which still bounds each
+   * attempt. A request ended this way raises {@link BrainHttpError} with
+   * `status: 0` and `code: "aborted"`, its `cause` the signal's reason, and is
+   * never retried.
+   */
+  signal?: AbortSignal;
+}
+
+/** What one route call sends, besides its method and path. */
+interface RequestShape {
+  body?: unknown;
+  query?: Query | undefined;
+  headers?: Record<string, string>;
+  redirect?: RequestInit["redirect"];
+  level?: RouteLevel;
+  /** The result's enumerated fields; see `names.ts`. */
+  names?: NameSpec;
+}
+
+/** Options for opening a streaming response. */
+export interface StreamOptions {
+  /** Aborts the open and, once open, the stream's reads. */
+  signal?: AbortSignal;
+}
 
 /**
  * A query object — one of the `*Query` interfaces in `types.ts`: camelCase
@@ -163,14 +247,25 @@ type Method = "GET" | "POST" | "PUT" | "DELETE";
  */
 type Query = object;
 
-/** A {@link BrainHttpError} that may carry a parsed `Retry-After` hint (ms). */
-type ErrorWithRetryAfter = BrainHttpError & { retryAfterMs?: number };
+import { overloadDelayMs } from "../retry-delay.js";
 
-/** Parse a `Retry-After` header expressed as integer seconds, into ms. */
-function parseRetryAfter(header: string | null): number | undefined {
+/**
+ * Parse a `Retry-After` header into milliseconds: delta-seconds, or an
+ * HTTP-date measured from now (RFC 9110 §10.2.3). A date in the past is `0`;
+ * anything else unreadable is `undefined`.
+ */
+export function parseRetryAfter(header: string | null, nowMs = Date.now()): number | undefined {
   if (header === null) return undefined;
-  const secs = Number.parseInt(header.trim(), 10);
-  return Number.isFinite(secs) && String(secs) === header.trim() ? secs * 1000 : undefined;
+  const value = header.trim();
+  if (/^\d+$/.test(value)) {
+    const secs = Number.parseInt(value, 10);
+    return Number.isSafeInteger(secs) ? secs * 1000 : undefined;
+  }
+  // An HTTP-date always names a weekday and a GMT zone; requiring both keeps
+  // `Date.parse` from accepting a bare number or a local-time string.
+  if (!/^[A-Za-z]{3},.*GMT$/.test(value)) return undefined;
+  const at = Date.parse(value);
+  return Number.isNaN(at) ? undefined : Math.max(0, at - nowMs);
 }
 
 /**
@@ -230,6 +325,53 @@ function hasControlCharacter(value: string): boolean {
   return false;
 }
 
+/** The most characters a space slug may hold. */
+const SPACE_SLUG_MAX_LEN = 63;
+
+const SPACE_SLUG = /^[a-z0-9][a-z0-9._-]*$/;
+const SPACE_UUID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+
+/** `space` as an `X-Brain-Space` value: a space UUID or a slug. */
+function spaceHeader(space: string): string {
+  const valid =
+    typeof space === "string" &&
+    (SPACE_UUID.test(space) || (space.length <= SPACE_SLUG_MAX_LEN && SPACE_SLUG.test(space)));
+  if (!valid) {
+    throw new BrainHttpError(
+      0,
+      "config",
+      "space must be a space UUID or a slug: lowercase a-z, 0-9, '-', '.', '_', " +
+        "1-63 characters, starting with a letter or digit",
+    );
+  }
+  return space;
+}
+
+/** `subject` as an `X-Brain-Subject` value: printable ASCII, non-empty, unpadded. */
+function subjectHeader(subject: string): string {
+  let printable = typeof subject === "string";
+  for (let i = 0; printable && i < subject.length; i += 1) {
+    const code = subject.charCodeAt(i);
+    printable = code >= 0x20 && code < 0x7f;
+  }
+  if (!printable || subject.length === 0 || subject.trim() !== subject) {
+    throw new BrainHttpError(
+      0,
+      "config",
+      "subject must be non-empty printable ASCII with no surrounding whitespace",
+    );
+  }
+  return subject;
+}
+
+/**
+ * What a route addresses, which decides the scope headers it carries: a
+ * space-level route carries `X-Brain-Space` when the client names a space; a
+ * namespace-level route (the provider credential) never does, and the gateway
+ * refuses it there with `400 scope.space_not_applicable`.
+ */
+type RouteLevel = "space" | "namespace";
+
 /** Interpolate a path id, escaped — an id is caller data, not a path fragment. */
 function pathId(id: string): string {
   return encodeURIComponent(id);
@@ -237,10 +379,13 @@ function pathId(id: string): string {
 
 export class BrainHttpClient {
   private readonly base: string;
+  private readonly canSendProviderKeys: boolean;
   private readonly apiKey: string;
   private readonly timeoutMs: number;
   private readonly retry: HttpRetryPolicy;
   private readonly fetchImpl: typeof fetch;
+  private readonly options: BrainHttpClientOptions;
+  private readonly scopeHeaders: Record<RouteLevel, Record<string, string>>;
 
   constructor(opts: BrainHttpClientOptions) {
     // `opts` is non-optional in the type, but this package ships to JavaScript
@@ -263,7 +408,18 @@ export class BrainHttpClient {
       // The message names no part of the key, because it is a credential.
       throw new BrainHttpError(0, "config", "apiKey must not contain control characters");
     }
+    if (opts.userAgent !== undefined && !/^[ -~]{1,256}$/.test(opts.userAgent)) {
+      throw new BrainHttpError(0, "config", "userAgent must be 1–256 printable ASCII characters");
+    }
+    if (opts.idempotencyKey !== undefined && !/^[!-~]{1,255}$/.test(opts.idempotencyKey)) {
+      throw new BrainHttpError(
+        0,
+        "config",
+        "idempotency key must be 1–255 visible ASCII characters",
+      );
+    }
     this.base = (opts.baseUrl ?? "http://127.0.0.1:8080").replace(/\/+$/, "");
+    this.canSendProviderKeys = hasSecureHttpTransport(this.base);
     this.apiKey = opts.apiKey;
     this.timeoutMs = opts.timeoutMs ?? 30_000;
     this.retry = { ...DEFAULT_HTTP_RETRY, ...(opts.retry ?? {}) };
@@ -272,26 +428,77 @@ export class BrainHttpClient {
       throw new BrainHttpError(0, "config", "no fetch available; pass opts.fetch");
     }
     this.fetchImpl = f;
+    const namespaceScope: Record<string, string> = {};
+    if (opts.userAgent !== undefined) namespaceScope["user-agent"] = opts.userAgent;
+    if (opts.subject !== undefined) namespaceScope["x-brain-subject"] = subjectHeader(opts.subject);
+    const spaceScope = { ...namespaceScope };
+    if (opts.space !== undefined) spaceScope["x-brain-space"] = spaceHeader(opts.space);
+    this.scopeHeaders = { space: spaceScope, namespace: namespaceScope };
+    this.options = { ...opts };
   }
 
   /**
-   * Store a memory. Retried: every attempt carries the same `Idempotency-Key`,
-   * so a retry after an ambiguous failure (the write landed, the response was
-   * lost) replays the original result instead of storing twice.
+   * A client that names `space` in `X-Brain-Space` on every request, with
+   * this client's other options. Use it per request to address one space for
+   * that request only; this client is unchanged.
+   *
+   * @throws {BrainHttpError} `status: 0`, `code: "config"` for a value that is
+   * neither a space UUID nor a slug.
    */
-  encode(input: EncodeInput): Promise<EncodeResult> {
-    return this.requestWithRetry("POST", "/v1/memories", input, undefined, {
-      "idempotency-key": newIdempotencyKey(),
-    });
+  withSpace(space: string): BrainHttpClient {
+    return new BrainHttpClient({ ...this.options, space });
   }
 
-  /* A PURE READ IS RETRYABLE, whatever its method.
-   * `recall`, `plan`, `reason` and `traverse` are POSTs only because their filters need a body; none of them changes anything, so a transient 503/429 should be absorbed rather than raised at the caller.
-   * `validate_schema` already worked this way — it is a dry run — and the other four were left behind.
-   * What stays single-shot is what CREATES state: link, create_entity, resolve_entity (it can create), and the schema upload/replace. */
-  /** Recall memories for a cue. */
-  recall(input: RecallInput): Promise<RecallResult> {
-    return this.requestWithRetry("POST", "/v1/recall", input);
+  /**
+   * A client that names `subject` in `X-Brain-Subject` on every request, with
+   * this client's other options; this client is unchanged.
+   *
+   * @throws {BrainHttpError} `status: 0`, `code: "config"` for an empty value,
+   * one with surrounding whitespace, or one outside printable ASCII.
+   */
+  withSubject(subject: string): BrainHttpClient {
+    return new BrainHttpClient({ ...this.options, subject });
+  }
+
+  /** Return a client scoped to retries of one logical write. */
+  withIdempotencyKey(idempotencyKey: string): BrainHttpClient {
+    return new BrainHttpClient({ ...this.options, idempotencyKey });
+  }
+
+  /**
+   * Store a memory. Retried: Brain dedupes on
+   * `(space, session, BLAKE3(text))`, so a repeat after an ambiguous failure
+   * (the write landed, the response was lost) returns the first attempt's
+   * `memoryId` with `wasDeduplicated` set rather than storing the text twice.
+   * The same idempotency key is sent on every attempt.
+   */
+  encode(input: EncodeInput, options?: RequestOptions): Promise<EncodeResult> {
+    return this.requestWithRetry(
+      "POST",
+      "/v1/memories",
+      { body: input, names: RESULT_NAMES.encode },
+      options,
+    );
+  }
+
+  /** Recall memories for a cue. Idempotent and retried: `recall`, `plan`,
+   * `reason`, `traverseRelations`, `queryExplain`, `queryTrace` and
+   * `validateSchema` are POSTs only because their filters need a body. None of
+   * them changes anything, so a transient 503/429 is absorbed rather than
+   * raised at the caller. */
+  async recall(input: RecallInput, options?: RequestOptions): Promise<RecallResult> {
+    const result = await this.requestWithRetry<RecallResult>(
+      "POST",
+      "/v1/recall",
+      { body: input, names: RESULT_NAMES.recall },
+      options,
+    );
+    for (const hit of result.memories) {
+      if (!Array.isArray(hit.matchedStatements)) {
+        throw new SyntaxError("expected matched_statements to be an array in a recall hit");
+      }
+    }
+    return result;
   }
 
   /** Forget a memory.
@@ -300,167 +507,235 @@ export class BrainHttpClient {
    * `wasAlreadyForgotten` is the documented answer the second time — so
    * repeating reaches the same end state, and a transient 503/429 on a
    * cleanup path should be absorbed rather than raised at the caller. */
-  forget(input: ForgetInput): Promise<ForgetResult> {
-    return this.requestWithRetry("DELETE", "/v1/memories", input);
+  forget(input: ForgetInput, options?: RequestOptions): Promise<ForgetResult> {
+    return this.requestWithRetry("DELETE", "/v1/memories", { body: input }, options);
   }
 
   /** Create/overwrite a directed edge between two memories. */
-  link(input: LinkInput): Promise<LinkResult> {
-    return this.requestOnce("POST", "/v1/links", input);
+  link(input: LinkInput, options?: RequestOptions): Promise<LinkResult> {
+    return this.requestOverloadOnly("POST", "/v1/links", { body: input }, options);
   }
 
   /** Remove a directed edge (idempotent).
    *
    * Retried for the same reason as `forget`: `removed: false` is the
    * documented answer when the edge was not there. */
-  unlink(input: UnlinkInput): Promise<UnlinkResult> {
-    return this.requestWithRetry("DELETE", "/v1/links", input);
+  unlink(input: UnlinkInput, options?: RequestOptions): Promise<UnlinkResult> {
+    return this.requestWithRetry("DELETE", "/v1/links", { body: input }, options);
   }
 
   /** Plan a path from a start state to a goal state. */
-  plan(input: PlanInput): Promise<PlanResult> {
-    return this.requestWithRetry("POST", "/v1/plan", input);
+  plan(input: PlanInput, options?: RequestOptions): Promise<PlanResult> {
+    return this.requestWithRetry("POST", "/v1/plan", { body: input }, options);
   }
 
   /** Infer over the graph from an observation. */
-  reason(input: ReasonInput): Promise<ReasonResult> {
-    return this.requestWithRetry("POST", "/v1/reason", input);
+  reason(input: ReasonInput, options?: RequestOptions): Promise<ReasonResult> {
+    return this.requestWithRetry("POST", "/v1/reason", { body: input }, options);
   }
 
   /** The identity Brain resolves from the credential. Idempotent GET — retried. */
-  whoami(): Promise<Whoami> {
-    return this.requestWithRetry<Whoami>("GET", "/v1/whoami");
+  whoami(options?: RequestOptions): Promise<Whoami> {
+    return this.requestWithRetry<Whoami>("GET", "/v1/whoami", {}, options);
   }
 
   /** What the connected shard supports. Idempotent GET — retried. */
-  capabilities(): Promise<Capabilities> {
-    return this.requestWithRetry("GET", "/v1/capabilities");
+  capabilities(options?: RequestOptions): Promise<Capabilities> {
+    return this.requestWithRetry("GET", "/v1/capabilities", {}, options);
   }
 
   /** A page of memories, newest first. Idempotent GET — retried. */
-  memoryList(query?: MemoryListQuery): Promise<MemoryListPage> {
-    return this.requestWithRetry("GET", "/v1/memories", undefined, query);
+  memoryList(query?: MemoryListQuery, options?: RequestOptions): Promise<MemoryListPage> {
+    return this.requestWithRetry(
+      "GET",
+      "/v1/memories",
+      { query, names: RESULT_NAMES.memoryList },
+      options,
+    );
   }
 
   /** Everything the extraction pipeline produced for one memory. Retried. */
-  memoryInspect(memoryId: string): Promise<MemoryInspect> {
-    return this.requestWithRetry("GET", `/v1/memories/${pathId(memoryId)}/inspect`);
+  memoryInspect(memoryId: string, options?: RequestOptions): Promise<MemoryInspect> {
+    return this.requestWithRetry(
+      "GET",
+      `/v1/memories/${pathId(memoryId)}/inspect`,
+      { names: RESULT_NAMES.memoryInspect },
+      options,
+    );
   }
 
   /**
    * A page of entities matching the filters. Idempotent GET — retried.
    *
-   * `typeId` is **required by Brain v1.0** even though `query` is optional
-   * here: a listing without it is refused with
-   * `400 entity_type_id filter is required in v1.0 ENTITY_LIST`. The
-   * parameter stays optional because the requirement is the engine's current
-   * version rather than the shape of the verb — a later Brain is expected to
-   * allow an unfiltered listing, and tightening the type now would be a
-   * breaking change to undo later.
+   * `typeId` is sent as the `type_id` query parameter. Brain refuses a listing
+   * without it with a `400`.
    */
-  listEntities(query?: ListEntitiesQuery): Promise<ListEntitiesResult> {
-    return this.requestWithRetry("GET", "/v1/entities", undefined, query);
+  listEntities(query?: ListEntitiesQuery, options?: RequestOptions): Promise<ListEntitiesResult> {
+    return this.requestWithRetry("GET", "/v1/entities", { query }, options);
   }
 
   /** One entity by id. Idempotent GET — retried. */
-  getEntity(entityId: string): Promise<EntityDetail> {
-    return this.requestWithRetry("GET", `/v1/entities/${pathId(entityId)}`);
-  }
-
-  /** Mint an entity. Creates state — not retried. */
-  createEntity(input: CreateEntityInput): Promise<CreateEntityResult> {
-    return this.requestOnce("POST", "/v1/entities", input);
+  getEntity(entityId: string, options?: RequestOptions): Promise<EntityDetail> {
+    return this.requestWithRetry("GET", `/v1/entities/${pathId(entityId)}`, {}, options);
   }
 
   /**
-   * Resolve a name to an entity. Not retried: with `allowCreate` it mints one,
-   * and the outcome of a replay is not the outcome of the first attempt.
+   * Mint an entity. Retries only overload and rate-limit refusals. Needs no `subject`: without
+   * one the entity is owned by the tenant and starts with `mentionCount` 0.
    */
-  resolveEntity(input: ResolveEntityInput): Promise<ResolveEntityResult> {
-    return this.requestOnce("POST", "/v1/entities/resolve", input);
+  createEntity(input: CreateEntityInput, options?: RequestOptions): Promise<CreateEntityResult> {
+    return this.requestOverloadOnly("POST", "/v1/entities", { body: input }, options);
   }
 
-  /** Walk the relation graph out from one entity. Not retried. */
-  traverseRelations(entityId: string, input: TraverseInput = {}): Promise<TraverseResult> {
-    return this.requestWithRetry("POST", `/v1/entities/${pathId(entityId)}/traverse`, input);
+  /**
+   * Resolve a name to an entity, optionally creating it on a miss.
+   */
+  resolveEntity(input: ResolveEntityInput, options?: RequestOptions): Promise<ResolveEntityResult> {
+    return this.requestOverloadOnly(
+      "POST",
+      "/v1/entities/resolve",
+      { body: input, names: RESULT_NAMES.resolveEntity },
+      options,
+    );
+  }
+
+  /** Walk the relation graph out from one entity. A read that takes a body —
+   * idempotent, and retried. */
+  traverseRelations(
+    entityId: string,
+    input: TraverseInput = {},
+    options?: RequestOptions,
+  ): Promise<TraverseResult> {
+    return this.requestWithRetry(
+      "POST",
+      `/v1/entities/${pathId(entityId)}/traverse`,
+      { body: input },
+      options,
+    );
   }
 
   /** Relations anchored on one entity. Idempotent GET — retried. */
-  listRelations(entityId: string, query?: ListRelationsQuery): Promise<ListRelationsResult> {
+  listRelations(
+    entityId: string,
+    query?: ListRelationsQuery,
+    options?: RequestOptions,
+  ): Promise<ListRelationsResult> {
     return this.requestWithRetry(
       "GET",
       `/v1/entities/${pathId(entityId)}/relations`,
-      undefined,
-      query,
+      { query },
+      options,
     );
   }
 
   /** One relation by id. Idempotent GET — retried. */
-  getRelation(relationId: string, query?: GetRelationQuery): Promise<RelationDetail> {
-    return this.requestWithRetry("GET", `/v1/relations/${pathId(relationId)}`, undefined, query);
+  getRelation(
+    relationId: string,
+    query?: GetRelationQuery,
+    options?: RequestOptions,
+  ): Promise<RelationDetail> {
+    return this.requestWithRetry("GET", `/v1/relations/${pathId(relationId)}`, { query }, options);
   }
 
   /** A page of statements matching the filters. Idempotent GET — retried. */
-  listStatements(query?: ListStatementsQuery): Promise<ListStatementsResult> {
-    return this.requestWithRetry("GET", "/v1/statements", undefined, query);
+  listStatements(
+    query?: ListStatementsQuery,
+    options?: RequestOptions,
+  ): Promise<ListStatementsResult> {
+    return this.requestWithRetry(
+      "GET",
+      "/v1/statements",
+      { query, names: RESULT_NAMES.statements },
+      options,
+    );
   }
 
   /** One statement by id. Idempotent GET — retried. */
-  getStatement(statementId: string, query?: GetStatementQuery): Promise<StatementDetail> {
-    return this.requestWithRetry("GET", `/v1/statements/${pathId(statementId)}`, undefined, query);
+  getStatement(
+    statementId: string,
+    query?: GetStatementQuery,
+    options?: RequestOptions,
+  ): Promise<StatementDetail> {
+    return this.requestWithRetry(
+      "GET",
+      `/v1/statements/${pathId(statementId)}`,
+      { query, names: RESULT_NAMES.statement },
+      options,
+    );
   }
 
   /** A page of the typed graph (nodes + edges). Idempotent GET — retried. */
-  graphFetch(query?: GraphFetchQuery): Promise<GraphPage> {
-    return this.requestWithRetry("GET", "/v1/graph", undefined, query);
+  graphFetch(query?: GraphFetchQuery, options?: RequestOptions): Promise<GraphPage> {
+    return this.requestWithRetry("GET", "/v1/graph", { query }, options);
   }
 
   /** The active schema document. Idempotent GET — retried. */
-  getSchema(query?: SchemaGetQuery): Promise<Schema> {
-    return this.requestWithRetry("GET", "/v1/schema", undefined, query);
+  getSchema(query?: SchemaGetQuery, options?: RequestOptions): Promise<Schema> {
+    return this.requestWithRetry("GET", "/v1/schema", { query }, options);
   }
 
-  /** Upload a schema version. Mints a new version — not retried. */
-  uploadSchema(input: SchemaUploadInput): Promise<SchemaUploadResult> {
-    return this.requestOnce("POST", "/v1/schema", input);
+  /** Upload a schema version. Retries only overload and rate-limit refusals. */
+  uploadSchema(input: SchemaUploadInput, options?: RequestOptions): Promise<SchemaUploadResult> {
+    return this.requestOverloadOnly(
+      "POST",
+      "/v1/schema",
+      { body: input, names: RESULT_NAMES.schemaErrors },
+      options,
+    );
   }
 
   /**
    * Validate a schema document without storing it. A dry run that writes
    * nothing, so it is idempotent despite being a POST — retried.
    */
-  validateSchema(input: SchemaValidateInput): Promise<SchemaValidateResult> {
-    return this.requestWithRetry("POST", "/v1/schema/validate", input);
+  validateSchema(
+    input: SchemaValidateInput,
+    options?: RequestOptions,
+  ): Promise<SchemaValidateResult> {
+    return this.requestWithRetry(
+      "POST",
+      "/v1/schema/validate",
+      { body: input, names: RESULT_NAMES.schemaErrors },
+      options,
+    );
   }
 
   /**
    * Replace the schema wholesale.
    *
    * Destructive: with `forceDropExisting` it drops the types the new document
-   * omits, along with their data. Never retried — a retry after an ambiguous
-   * failure could drop against a schema that the first attempt already
-   * replaced.
+   * omits, along with their data. Retries only overload and rate-limit refusals.
    */
-  replaceSchema(input: SchemaReplaceInput): Promise<SchemaReplaceResult> {
-    return this.requestOnce("PUT", "/v1/schema", input);
+  replaceSchema(input: SchemaReplaceInput, options?: RequestOptions): Promise<SchemaReplaceResult> {
+    return this.requestOverloadOnly(
+      "PUT",
+      "/v1/schema",
+      { body: input, names: RESULT_NAMES.schemaErrors },
+      options,
+    );
   }
 
   /** Whether to retry after `attempt` (1-based) produced `err`. */
-  private shouldRetry(attempt: number, err: ErrorWithRetryAfter): boolean {
-    return attempt < this.retry.maxAttempts && isRetryable(err.status, err.retryAfterMs);
+  private shouldRetry(attempt: number, err: BrainHttpError): boolean {
+    return (
+      attempt < this.retry.maxAttempts &&
+      (isRetryable(err.status, err.retryAfterMs) ||
+        (err.status === 429 && err.code === "rate_limited"))
+    );
   }
 
   // --- space lifecycle -----------------------------------------------------
   //
-  // All three act on the caller's effective space: Brain resolves it from the
-  // credential and never takes it from the request, so none of them names one.
+  // All three act on the request's space: the one `X-Brain-Space` names (the
+  // `space` option or `withSpace`), or a space key's own space when it names
+  // none.
 
   /**
    * Provision the caller's space. Idempotent — read `created` to tell whether
    * this call made it.
    */
-  createSpace(input?: CreateSpaceInput): Promise<SpaceProvision> {
-    return this.requestWithRetry("POST", "/v1/spaces", input ?? {});
+  createSpace(input?: CreateSpaceInput, options?: RequestOptions): Promise<SpaceProvision> {
+    return this.requestWithRetry("POST", "/v1/spaces", { body: input ?? {} }, options);
   }
 
   /**
@@ -470,36 +745,54 @@ export class BrainHttpClient {
    * and treating a partial listing as complete is how a caller concludes a
    * space is gone.
    */
-  listSpaces(query?: ListSpacesQuery): Promise<ListSpacesResult> {
-    return this.requestWithRetry("GET", "/v1/spaces", undefined, query);
+  listSpaces(query?: ListSpacesQuery, options?: RequestOptions): Promise<ListSpacesResult> {
+    return this.requestWithRetry("GET", "/v1/spaces", { query }, options);
   }
 
   /** Erase the caller's space and everything under it. Hard, immediate. */
-  deleteSpace(): Promise<SpaceErased> {
+  deleteSpace(options?: RequestOptions): Promise<SpaceErased> {
     // Retryable: a repeat reaches the same end state and answers
     // `existed: false`, which the result models.
-    return this.requestWithRetry("DELETE", "/v1/spaces");
+    return this.requestWithRetry("DELETE", "/v1/spaces", {}, options);
+  }
+
+  /**
+   * Counts and stored bytes for one space, named by UUID or slug. Each figure
+   * is `{ state: "exact", value }`, or `{ state: "unknown", reason }` while
+   * the space's statistics are rebuilding or unavailable.
+   */
+  spaceState(space: string, options?: RequestOptions): Promise<SpaceState> {
+    return this.requestWithRetry(
+      "GET",
+      `/v1/spaces/${pathId(space)}/state`,
+      { names: RESULT_NAMES.spaceState },
+      options,
+    );
   }
 
   // --- session lifecycle ---------------------------------------------------
 
   /** Provision a session in the caller's space. Idempotent on the id. */
-  createSession(input: CreateSessionInput): Promise<SessionProvision> {
-    return this.requestWithRetry("POST", "/v1/sessions", input);
+  createSession(input: CreateSessionInput, options?: RequestOptions): Promise<SessionProvision> {
+    return this.requestWithRetry("POST", "/v1/sessions", { body: input }, options);
   }
 
   /** The sessions in the caller's space. */
-  listSessions(query?: ListSessionsQuery): Promise<ListSessionsResult> {
-    return this.requestWithRetry("GET", "/v1/sessions", undefined, query);
+  listSessions(query?: ListSessionsQuery, options?: RequestOptions): Promise<ListSessionsResult> {
+    return this.requestWithRetry("GET", "/v1/sessions", { query }, options);
   }
 
   /** Erase a session. Soft unless `hard` is asked for by name. */
-  deleteSession(sessionId: bigint, query?: DeleteSessionQuery): Promise<SessionErased> {
+  deleteSession(
+    sessionId: bigint,
+    query?: DeleteSessionQuery,
+    options?: RequestOptions,
+  ): Promise<SessionErased> {
     return this.requestWithRetry(
       "DELETE",
       `/v1/sessions/${pathId(String(sessionId))}`,
-      undefined,
-      query,
+      { query },
+      options,
     );
   }
 
@@ -511,9 +804,18 @@ export class BrainHttpClient {
    * A REPLACE, not a patch: an omitted `aliases` or `attributes` CLEARS it.
    * {@link getEntity} returns both, so a read-modify-write round-trips.
    */
-  updateEntity(entityId: string, input: UpdateEntityInput): Promise<EntityDetail> {
+  updateEntity(
+    entityId: string,
+    input: UpdateEntityInput,
+    options?: RequestOptions,
+  ): Promise<EntityDetail> {
     // The same replace applied twice is the same end state.
-    return this.requestWithRetry("PUT", `/v1/entities/${pathId(entityId)}`, input);
+    return this.requestWithRetry(
+      "PUT",
+      `/v1/entities/${pathId(entityId)}`,
+      { body: input },
+      options,
+    );
   }
 
   /**
@@ -521,8 +823,17 @@ export class BrainHttpClient {
    * edge: a name an entity was known by is how a later mention still resolves
    * to it, so dropping it should be asked for.
    */
-  renameEntity(entityId: string, input: RenameEntityInput): Promise<EntityDetail> {
-    return this.requestWithRetry("POST", `/v1/entities/${pathId(entityId)}/rename`, input);
+  renameEntity(
+    entityId: string,
+    input: RenameEntityInput,
+    options?: RequestOptions,
+  ): Promise<EntityDetail> {
+    return this.requestWithRetry(
+      "POST",
+      `/v1/entities/${pathId(entityId)}/rename`,
+      { body: input },
+      options,
+    );
   }
 
   /**
@@ -531,23 +842,41 @@ export class BrainHttpClient {
    * Reversible for `gracePeriodSeconds`, which the result carries so a caller
    * need not know the deployment's configuration.
    */
-  mergeEntities(survivorId: string, input: MergeEntitiesInput): Promise<MergeEntitiesResult> {
+  mergeEntities(
+    survivorId: string,
+    input: MergeEntitiesInput,
+    options?: RequestOptions,
+  ): Promise<MergeEntitiesResult> {
     // Single-shot: a merge writes an audit record, and a retried one writes a
     // second.
-    return this.requestOnce("POST", `/v1/entities/${pathId(survivorId)}/merge`, input);
+    return this.requestOverloadOnly(
+      "POST",
+      `/v1/entities/${pathId(survivorId)}/merge`,
+      { body: input },
+      options,
+    );
   }
 
   /** Undo a merge. The id is the entity that was merged away. */
-  unmergeEntity(mergedEntityId: string): Promise<UnmergeEntityResult> {
-    return this.requestOnce("POST", `/v1/entities/${pathId(mergedEntityId)}/unmerge`);
+  unmergeEntity(mergedEntityId: string, options?: RequestOptions): Promise<UnmergeEntityResult> {
+    return this.requestOverloadOnly(
+      "POST",
+      `/v1/entities/${pathId(mergedEntityId)}/unmerge`,
+      {},
+      options,
+    );
   }
 
   /**
    * Tombstone an entity. The row stays and reads stop resolving to it, which
    * is what keeps statements that referenced it interpretable.
    */
-  tombstoneEntity(entityId: string, query?: TombstoneEntityQuery): Promise<TombstoneResult> {
-    return this.requestWithRetry("DELETE", `/v1/entities/${pathId(entityId)}`, undefined, query);
+  tombstoneEntity(
+    entityId: string,
+    query?: TombstoneEntityQuery,
+    options?: RequestOptions,
+  ): Promise<TombstoneResult> {
+    return this.requestWithRetry("DELETE", `/v1/entities/${pathId(entityId)}`, { query }, options);
   }
 
   // --- statement authoring -------------------------------------------------
@@ -558,8 +887,11 @@ export class BrainHttpClient {
    * Brain may recognise it as a revision of an existing claim and supersede
    * that one; `autoSuperseded` says when it did.
    */
-  createStatement(input: CreateStatementInput): Promise<CreateStatementResult> {
-    return this.requestOnce("POST", "/v1/statements", input);
+  createStatement(
+    input: CreateStatementInput,
+    options?: RequestOptions,
+  ): Promise<CreateStatementResult> {
+    return this.requestOverloadOnly("POST", "/v1/statements", { body: input }, options);
   }
 
   /**
@@ -569,17 +901,27 @@ export class BrainHttpClient {
   supersedeStatement(
     statementId: string,
     input: CreateStatementInput,
+    options?: RequestOptions,
   ): Promise<SupersedeStatementResult> {
-    return this.requestOnce("POST", `/v1/statements/${pathId(statementId)}/supersede`, input);
+    return this.requestOverloadOnly(
+      "POST",
+      `/v1/statements/${pathId(statementId)}/supersede`,
+      { body: input },
+      options,
+    );
   }
 
   /** Retire a claim. The row stays; reads stop returning it. */
-  tombstoneStatement(statementId: string, query?: RetireStatementQuery): Promise<TombstoneResult> {
+  tombstoneStatement(
+    statementId: string,
+    query?: RetireStatementQuery,
+    options?: RequestOptions,
+  ): Promise<TombstoneResult> {
     return this.requestWithRetry(
       "DELETE",
       `/v1/statements/${pathId(statementId)}`,
-      undefined,
-      query,
+      { query },
+      options,
     );
   }
 
@@ -590,12 +932,13 @@ export class BrainHttpClient {
   retractStatement(
     statementId: string,
     query?: RetireStatementQuery,
+    options?: RequestOptions,
   ): Promise<RetractStatementResult> {
     return this.requestWithRetry(
       "POST",
       `/v1/statements/${pathId(statementId)}/retract`,
-      undefined,
-      query,
+      { query },
+      options,
     );
   }
 
@@ -603,20 +946,24 @@ export class BrainHttpClient {
   statementHistory(
     statementId: string,
     query?: StatementHistoryQuery,
+    options?: RequestOptions,
   ): Promise<StatementHistoryResult> {
     return this.requestWithRetry(
       "GET",
       `/v1/statements/${pathId(statementId)}/history`,
-      undefined,
-      query,
+      { query, names: RESULT_NAMES.statementHistory },
+      options,
     );
   }
 
   // --- relation authoring --------------------------------------------------
 
   /** Assert a typed edge between two entities. */
-  createRelation(input: CreateRelationInput): Promise<CreateRelationResult> {
-    return this.requestOnce("POST", "/v1/relations", input);
+  createRelation(
+    input: CreateRelationInput,
+    options?: RequestOptions,
+  ): Promise<CreateRelationResult> {
+    return this.requestOverloadOnly("POST", "/v1/relations", { body: input }, options);
   }
 
   /**
@@ -629,13 +976,28 @@ export class BrainHttpClient {
   supersedeRelation(
     relationId: string,
     input: CreateRelationInput,
+    options?: RequestOptions,
   ): Promise<SupersedeRelationResult> {
-    return this.requestOnce("POST", `/v1/relations/${pathId(relationId)}/supersede`, input);
+    return this.requestOverloadOnly(
+      "POST",
+      `/v1/relations/${pathId(relationId)}/supersede`,
+      { body: input },
+      options,
+    );
   }
 
   /** Retire an edge. */
-  tombstoneRelation(relationId: string, query?: TombstoneRelationQuery): Promise<TombstoneResult> {
-    return this.requestWithRetry("DELETE", `/v1/relations/${pathId(relationId)}`, undefined, query);
+  tombstoneRelation(
+    relationId: string,
+    query?: TombstoneRelationQuery,
+    options?: RequestOptions,
+  ): Promise<TombstoneResult> {
+    return this.requestWithRetry(
+      "DELETE",
+      `/v1/relations/${pathId(relationId)}`,
+      { query },
+      options,
+    );
   }
 
   // --- schema introspection + drop -----------------------------------------
@@ -646,8 +1008,8 @@ export class BrainHttpClient {
    * Distinct from {@link getSchema}, which returns one document: this is what
    * a caller about to upload needs to see what it is adding to.
    */
-  listSchemas(query?: ListSchemasQuery): Promise<ListSchemasResult> {
-    return this.requestWithRetry("GET", "/v1/schemas", undefined, query);
+  listSchemas(query?: ListSchemasQuery, options?: RequestOptions): Promise<ListSchemasResult> {
+    return this.requestWithRetry("GET", "/v1/schemas", { query }, options);
   }
 
   /**
@@ -655,21 +1017,26 @@ export class BrainHttpClient {
    * always-on and cannot be toggled. Here so a caller reading `extractorId`
    * on a statement can find out what produced it.
    */
-  listExtractors(): Promise<ListExtractorsResult> {
-    return this.requestWithRetry("GET", "/v1/extractors");
+  listExtractors(options?: RequestOptions): Promise<ListExtractorsResult> {
+    return this.requestWithRetry(
+      "GET",
+      "/v1/extractors",
+      { names: RESULT_NAMES.extractors },
+      options,
+    );
   }
 
   /**
    * The entity types this caller can use, with their ids.
    *
-   * Every other entity call takes `entityTypeId`, a number the registry
-   * assigns, and nothing else reports it: a schema document names its types
-   * without ids, and a type the extractor coined is in no document at all.
-   * Read this to turn a `typeQname` seen on a recalled memory into the id
-   * `createEntity` and `listEntities` require.
+   * The id is a number the registry assigns, and nothing else reports it: a
+   * schema document names its types without ids, and a type the extractor
+   * coined is in no document at all. Read this to turn a `typeQname` seen on a
+   * recalled memory into the id `createEntity` takes as `entityTypeId` and
+   * `listEntities` takes as `typeId` (`type_id` on the wire).
    */
-  listEntityTypes(): Promise<ListEntityTypesResult> {
-    return this.requestWithRetry("GET", "/v1/entity-types");
+  listEntityTypes(options?: RequestOptions): Promise<ListEntityTypesResult> {
+    return this.requestWithRetry("GET", "/v1/entity-types", {}, options);
   }
 
   /**
@@ -679,12 +1046,17 @@ export class BrainHttpClient {
    * they are global in the v1 storage model, so dropping one would race rows
    * in other namespaces.
    */
-  dropSchema(kind: string, name: string, query?: DropSchemaQuery): Promise<DropSchemaResult> {
-    return this.requestOnce(
+  dropSchema(
+    kind: string,
+    name: string,
+    query?: DropSchemaQuery,
+    options?: RequestOptions,
+  ): Promise<DropSchemaResult> {
+    return this.requestOverloadOnly(
       "DELETE",
       `/v1/schema/${pathId(kind)}/${pathId(name)}`,
-      undefined,
-      query,
+      { query, names: RESULT_NAMES.dropSchema },
+      options,
     );
   }
 
@@ -693,13 +1065,23 @@ export class BrainHttpClient {
   /**
    * Store a memory with a caller-supplied embedding.
    *
+   * Retried under the policy, and safe to retry: Brain dedupes on
+   * `(spaceId, sessionId, BLAKE3(text))`, so a repeat after an ambiguous
+   * failure returns the first attempt's `memoryId` with `wasDeduplicated` set
+   * rather than storing a second memory. Set `deduplicate` to `false` to
+   * store every call.
+   *
    * `modelFingerprint` is required: vectors from different models are not
    * comparable, so a recall that mixed them would rank nonsense confidently.
    */
-  encodeVector(input: EncodeVectorInput): Promise<EncodeResult> {
-    return this.requestWithRetry("POST", "/v1/memories/vector", input, undefined, {
-      "idempotency-key": newIdempotencyKey(),
-    });
+  encodeVector(input: EncodeVectorInput, options?: RequestOptions): Promise<EncodeResult> {
+    const body = { ...input, deduplicate: input.deduplicate ?? true };
+    return this.requestWithRetry(
+      "POST",
+      "/v1/memories/vector",
+      { body, names: RESULT_NAMES.encode },
+      options,
+    );
   }
 
   /**
@@ -708,8 +1090,16 @@ export class BrainHttpClient {
    * Check `trimmedByBudget`: `true` means directives did not make it in, so
    * the block is not the whole set.
    */
-  materializeProcedural(input?: MaterializeProceduralInput): Promise<MaterializeProceduralResult> {
-    return this.requestWithRetry("POST", "/v1/procedural/materialize", input ?? {});
+  materializeProcedural(
+    input?: MaterializeProceduralInput,
+    options?: RequestOptions,
+  ): Promise<MaterializeProceduralResult> {
+    return this.requestWithRetry(
+      "POST",
+      "/v1/procedural/materialize",
+      { body: input ?? {} },
+      options,
+    );
   }
 
   // --- query introspection -------------------------------------------------
@@ -720,51 +1110,56 @@ export class BrainHttpClient {
    * Pin `retrievers` to answer "what would THIS plan cost"; leaving it to
    * `auto` answers "what would the router pick today".
    */
-  queryExplain(input: QueryInput): Promise<QueryExplainResult> {
-    return this.requestWithRetry("POST", "/v1/query/explain", input);
+  queryExplain(input: QueryInput, options?: RequestOptions): Promise<QueryExplainResult> {
+    return this.requestWithRetry("POST", "/v1/query/explain", { body: input }, options);
   }
 
   /**
    * Run the query and report what happened, with the measured latency.
    * Unlike {@link queryExplain}, this costs what the query costs.
    */
-  queryTrace(input: QueryInput): Promise<QueryTraceResult> {
-    return this.requestWithRetry("POST", "/v1/query/trace", input);
+  queryTrace(input: QueryInput, options?: RequestOptions): Promise<QueryTraceResult> {
+    return this.requestWithRetry("POST", "/v1/query/trace", { body: input }, options);
   }
 
   // --- BYOK provider credentials -------------------------------------------
+  //
+  // The provider credential belongs to the namespace: these calls never send
+  // `X-Brain-Space`, even from a client with a `space`.
 
   /**
    * Register (or replace) this tenant's provider key.
    *
    * The edge verifies the key with the provider before storing it, and seals
    * it on arrival; it is never returned.
+   * The SDK refuses before sending unless the base URL uses HTTPS or HTTP
+   * with a loopback host. Redirects are refused to keep the key on that connection.
    */
-  putLlmCredential(input: PutLlmCredentialInput): Promise<LlmCredential> {
-    return this.requestOnce("PUT", "/v1/llm-credential", input);
+  async putLlmCredential(
+    input: PutLlmCredentialInput,
+    options?: RequestOptions,
+  ): Promise<PutLlmCredentialResult> {
+    if (!this.canSendProviderKeys) throw new InsecureTransport();
+    return this.namespaceRequestOverloadOnly(
+      "PUT",
+      "/v1/llm-credential",
+      { body: input, redirect: "error" },
+      options,
+    );
   }
 
   /** What is installed for this tenant. The fingerprint is the provider key's
    * last-four display suffix: sensitive key material, not an opaque identifier. */
-  getLlmCredential(): Promise<LlmCredential> {
-    return this.requestWithRetry("GET", "/v1/llm-credential");
+  getLlmCredential(options?: RequestOptions): Promise<LlmCredential> {
+    return this.namespaceRequest("GET", "/v1/llm-credential", {}, options);
   }
 
   /**
    * Remove this tenant's provider key. `deleted: false` means there was
    * nothing there — which matters during an incident response.
    */
-  deleteLlmCredential(): Promise<LlmCredentialDeleted> {
-    return this.requestWithRetry("DELETE", "/v1/llm-credential");
-  }
-
-  /**
-   * Check a key WITHOUT storing it. Nothing is written and nothing existing
-   * is touched, so this is safe against a namespace that already has a
-   * working credential.
-   */
-  testLlmCredential(input: TestLlmCredentialInput): Promise<LlmCredentialCheck> {
-    return this.requestWithRetry("POST", "/v1/llm-credential/test", input);
+  deleteLlmCredential(options?: RequestOptions): Promise<LlmCredentialDeleted> {
+    return this.namespaceRequest("DELETE", "/v1/llm-credential", {}, options);
   }
 
   /**
@@ -772,8 +1167,8 @@ export class BrainHttpClient {
    * revoked or run out of credit later, where the first sign is otherwise an
    * opaque upstream 401 on a write.
    */
-  verifyLlmCredential(): Promise<LlmCredentialCheck> {
-    return this.requestWithRetry("POST", "/v1/llm-credential/verify");
+  verifyLlmCredential(options?: RequestOptions): Promise<LlmCredentialCheck> {
+    return this.namespaceRequest("POST", "/v1/llm-credential/verify", {}, options);
   }
 
   // --- change feed ---------------------------------------------------------
@@ -801,8 +1196,8 @@ export class BrainHttpClient {
    * position and re-deliver everything already seen. Where to resume is the
    * caller's decision, because only the caller knows where it got to.
    */
-  async subscribe(query?: SubscribeQuery): Promise<Subscription> {
-    return this.openStream("GET", "/v1/subscribe", {
+  async subscribe(query?: SubscribeQuery, options?: StreamOptions): Promise<Subscription> {
+    return this.openStream("GET", "/v1/subscribe", options?.signal, {
       // Comma-separated on the wire, so a feed subscription is one readable
       // URL that survives being pasted into a shell.
       sessions: query?.sessions?.join(","),
@@ -817,22 +1212,31 @@ export class BrainHttpClient {
   /**
    * Open a streaming response rather than reading a body to completion.
    *
-   * Separate from {@link requestOnce} because the two differ in every way
+   * Separate from {@link requestOverloadOnly} because the two differ in every way
    * that matters: no retry, no body read, and no request timeout — a
    * subscription is long-lived by definition, and its liveness signal is the
    * edge's keep-alive comment rather than a deadline.
    */
-  private async openStream(method: Method, path: string, query?: Query): Promise<Subscription> {
+  private async openStream(
+    method: Method,
+    path: string,
+    signal: AbortSignal | undefined,
+    query?: Query,
+  ): Promise<Subscription> {
     const url = this.base + path + encodeQuery(query);
     let res: Response;
     try {
-      res = await this.fetchImpl(url, {
+      const init: RequestInit = {
         method,
         headers: {
+          ...this.scopeHeaders.space,
+          ...traceHeaders(),
           authorization: `Bearer ${this.apiKey}`,
           accept: "text/event-stream",
         },
-      });
+      };
+      if (signal !== undefined) init.signal = signal;
+      res = await this.fetchImpl(url, init);
     } catch (e) {
       // biome-ignore lint/style/useErrorCause: cause is passed in the options bag below
       throw new BrainHttpError(0, "transport", `subscribe to ${url} failed: ${describeThrown(e)}`, {
@@ -840,16 +1244,17 @@ export class BrainHttpClient {
       });
     }
     if (!res.ok) {
-      const { code, message, fieldErrors, engineCode } = parseErrorBody(
-        res.status,
-        await res.text(),
-      );
-      throw new BrainHttpError(res.status, code, message, { fieldErrors, engineCode });
+      const { code, message, ...metadata } = parseErrorBody(res.status, await res.text());
+      throw new BrainHttpError(res.status, code, message, {
+        ...metadata,
+        serverRequestId: parseRequestId(res.headers.get("brain-server-request-id")),
+        retryAfterMs: parseRetryAfter(res.headers.get("retry-after")),
+      });
     }
     if (!res.body) {
       throw new BrainHttpError(0, "transport", `subscribe to ${url} returned no body`);
     }
-    return new Subscription(res.body);
+    return new Subscription(res.body, parseRequestId(res.headers.get("brain-server-request-id")));
   }
 
   /** Milliseconds to wait after `attempt` (1-based) failed; a server hint wins. */
@@ -868,50 +1273,122 @@ export class BrainHttpClient {
     return jitteredDelayMs(delay, floor);
   }
 
-  /** Run an idempotent request, retrying `503`/transport per the policy. */
+  /** {@link requestWithRetry} for a namespace-level route: no `X-Brain-Space`. */
+  private namespaceRequest<T>(
+    method: Method,
+    path: string,
+    request: RequestShape,
+    options: RequestOptions | undefined,
+  ): Promise<T> {
+    return this.requestWithRetry(method, path, { ...request, level: "namespace" }, options);
+  }
+
+  /** {@link requestOverloadOnly} for a namespace-level route: no `X-Brain-Space`. */
+  private namespaceRequestOverloadOnly<T>(
+    method: Method,
+    path: string,
+    request: RequestShape,
+    options: RequestOptions | undefined,
+  ): Promise<T> {
+    return this.requestOverloadOnly(method, path, { ...request, level: "namespace" }, options);
+  }
+
+  /**
+   * Run an idempotent request, retrying `503`/transport per the policy.
+   *
+   * The caller's `signal` ends the request, its retries and the waits between
+   * them; an aborted request is never retried and raises `code: "aborted"`.
+   */
   private async requestWithRetry<T>(
     method: Method,
     path: string,
-    body?: unknown,
-    query?: Query,
-    extraHeaders?: Record<string, string>,
+    request: RequestShape,
+    options: RequestOptions | undefined,
+    idempotent = true,
   ): Promise<T> {
+    const { body, headers: extraHeaders } = request;
+    const signal = options?.signal;
+    const headers = this.callHeaders(method, path, body, extraHeaders);
+    const write = httpWrite(method, path, body);
+    let remaining = this.retry.maxTotalWaitMs ?? 10_000;
     let attempt = 1;
     for (;;) {
+      if (signal?.aborted) throw abortedError(this.base + path, signal);
       try {
-        return await this.requestOnce<T>(method, path, body, query, extraHeaders);
+        return await this.requestAttempt<T>(method, path, request, headers, signal);
       } catch (e) {
-        const err = e as ErrorWithRetryAfter;
-        if (err instanceof BrainHttpError && this.shouldRetry(attempt, err)) {
-          const delay = this.sleepDelayMs(attempt, err.retryAfterMs);
-          await new Promise((resolve) => setTimeout(resolve, delay));
-          attempt += 1;
-          continue;
-        }
-        throw e;
+        const err = e as BrainHttpError;
+        if (!(err instanceof BrainHttpError) || err.code === "aborted") throw e;
+        const refusedBeforeExecution =
+          err.status === 429 || (err.status === 503 && err.engineCode === "overloaded");
+        if (
+          (write && !headers["idempotency-key"]) ||
+          !(idempotent || refusedBeforeExecution) ||
+          !this.shouldRetry(attempt, err)
+        )
+          throw err;
+        const delay = refusedBeforeExecution
+          ? overloadDelayMs(err.retryAfterMs ?? this.backoffMs(attempt, undefined), remaining)
+          : this.sleepDelayMs(attempt, err.retryAfterMs);
+        if (delay === null || delay > remaining) throw err;
+        remaining -= delay;
+        await sleep(delay, signal);
+        attempt += 1;
       }
     }
   }
 
-  private async requestOnce<T>(
+  private callHeaders(
     method: Method,
     path: string,
-    body?: unknown,
-    query?: Query,
-    extraHeaders?: Record<string, string>,
+    body: unknown,
+    headers?: Record<string, string>,
+  ) {
+    const key =
+      headers?.["idempotency-key"] ??
+      this.options.idempotencyKey ??
+      (httpWrite(method, path, body) ? newIdempotencyKey() : undefined);
+    return {
+      ...traceHeaders(),
+      ...headers,
+      ...(key === undefined ? {} : { "idempotency-key": key }),
+    };
+  }
+
+  private async requestOverloadOnly<T>(
+    method: Method,
+    path: string,
+    request: RequestShape,
+    options: RequestOptions | undefined,
   ): Promise<T> {
+    return this.requestWithRetry(method, path, request, options, false);
+  }
+
+  private async requestAttempt<T>(
+    method: Method,
+    path: string,
+    request: RequestShape,
+    callHeaders: Record<string, string>,
+    signal: AbortSignal | undefined,
+  ): Promise<T> {
+    const { body, query, redirect, level = "space", names } = request;
     const url = path + encodeQuery(query);
     const controller = new AbortController();
     // The deadline spans headers and body: a stalled or slow-dripping body is
     // otherwise unbounded, and the abort signal is what makes the body read
     // observe it.
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    // The caller's signal ends the attempt as the timeout does.
+    const onAbort = () => controller.abort(signal?.reason);
+    signal?.addEventListener("abort", onAbort, { once: true });
 
     const headers: Record<string, string> = {
-      ...extraHeaders,
+      ...this.scopeHeaders[level],
+      ...callHeaders,
       authorization: `Bearer ${this.apiKey}`,
     };
     const init: RequestInit = { method, headers, signal: controller.signal };
+    if (redirect !== undefined) init.redirect = redirect;
     if (body !== undefined) {
       headers["content-type"] = "application/json";
       init.body = stringifyJsonWithBigInts(toSnakeKeys(body));
@@ -950,32 +1427,107 @@ export class BrainHttpClient {
         );
       }
 
+      const serverRequestId = parseRequestId(res.headers.get("brain-server-request-id"));
       if (!res.ok) {
-        const { code, message, fieldErrors, engineCode } = parseErrorBody(res.status, text);
-        const err: ErrorWithRetryAfter = new BrainHttpError(res.status, code, message, {
-          fieldErrors,
-          engineCode,
+        const { code, message, ...metadata } = parseErrorBody(res.status, text);
+        throw new BrainHttpError(res.status, code, message, {
+          ...metadata,
+          serverRequestId,
+          retryAfterMs: parseRetryAfter(res.headers.get("retry-after")),
         });
-        // Attach a server Retry-After hint for the retry scheduler. Not part of
-        // the public {status, code, message} shape.
-        const retryAfterMs = parseRetryAfter(res.headers.get("retry-after"));
-        if (retryAfterMs !== undefined) err.retryAfterMs = retryAfterMs;
-        throw err;
       }
-      return (text ? decodeJsonBody(text) : undefined) as T;
+      const raw = text ? parseJsonWithBigInts(text) : undefined;
+      const decoded = toCamelKeys(raw);
+      if (decoded && typeof decoded === "object" && !Array.isArray(decoded)) {
+        const result = decoded as Record<string, unknown>;
+        if (serverRequestId !== undefined) result.serverRequestId = serverRequestId;
+        if ("receipt" in result) {
+          result.receipt = parseReceipt((raw as Record<string, unknown>).receipt);
+        }
+        if (names !== undefined) decodeNames(result, names);
+      }
+      return decoded as T;
+    } catch (e) {
+      if (signal?.aborted) throw abortedError(this.base + url, signal);
+      throw e;
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
     }
   }
 }
 
+function hasSecureHttpTransport(base: string): boolean {
+  try {
+    const { protocol, hostname } = new URL(base);
+    const host = hostname.startsWith("[") ? hostname.slice(1, -1) : hostname;
+    return protocol === "https:" || (protocol === "http:" && isLoopback(host));
+  } catch {
+    return false;
+  }
+}
+
+/** The error a request ended by the caller's signal raises. */
+function abortedError(url: string, signal: AbortSignal): BrainHttpError {
+  const message = `request to ${url} aborted: ${describeThrown(signal.reason)}`;
+  return new BrainHttpError(0, "aborted", message, { cause: signal.reason });
+}
+
+/** Wait `ms`, or less when `signal` aborts first. */
+function sleep(ms: number, signal: AbortSignal | undefined): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve();
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 /** A fresh idempotency key for one logical write (reused across its retries). */
 function newIdempotencyKey(): string {
-  const c = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
-  if (c?.randomUUID) return c.randomUUID();
-  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}${Math.random()
-    .toString(36)
-    .slice(2)}`;
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
+function traceHeaders(): Record<string, string> {
+  const trace = currentContext();
+  if (!trace) return {};
+  return trace.tracestate === undefined
+    ? { traceparent: trace.traceparent }
+    : {
+        traceparent: trace.traceparent,
+        tracestate: trace.tracestate,
+      };
+}
+
+function httpWrite(method: Method, path: string, body: unknown): boolean {
+  if (method === "GET") return false;
+  if (path === "/v1/entities/resolve") {
+    return (
+      typeof body === "object" &&
+      body !== null &&
+      "allowCreate" in body &&
+      body.allowCreate === true
+    );
+  }
+  return (
+    ![
+      "/v1/recall",
+      "/v1/plan",
+      "/v1/reason",
+      "/v1/schema/validate",
+      "/v1/query/explain",
+      "/v1/query/trace",
+      "/v1/llm-credential/verify",
+    ].includes(path) && !path.endsWith("/traverse")
+  );
 }
 
 /** Return a full-jitter delay, never earlier than the server's floor. */
@@ -986,8 +1538,6 @@ export function jitteredDelayMs(delayMs: number, floorMs: number): number {
 }
 
 function isRetryable(status: number, retryAfterMs: number | undefined): boolean {
-  // maxAttempts bounds total attempts, the backoff caps Retry-After, and a
-  // 429 without a cool-off hint never spends retry budget.
   return status === 0 || status === 503 || (status === 429 && retryAfterMs !== undefined);
 }
 
@@ -1005,28 +1555,26 @@ function parseErrorBody(
   message: string;
   fieldErrors: { field: string; code?: string; message: string }[];
   engineCode?: string | undefined;
+  receipt?: HttpReceipt | undefined;
+  expected?: unknown;
+  actual?: unknown;
+  traceId?: string | undefined;
 } {
   let code = "http_error";
   let message = text || `HTTP ${status}`;
   let fieldErrors: { field: string; code?: string; message: string }[] = [];
   let engineCode: string | undefined;
+  let parsed: Record<string, unknown> | null = null;
   try {
-    const parsed = JSON.parse(text) as Record<string, unknown> | null;
-    const nested = parsed?.error as
-      | {
-          code?: string;
-          message?: string;
-          engine_code?: string;
-          errors?: unknown;
-        }
-      | undefined;
-    if (nested && typeof nested === "object") {
-      code = nested.code ?? code;
-      message = nested.message ?? message;
-      engineCode = typeof nested.engine_code === "string" ? nested.engine_code : undefined;
-      fieldErrors = parseFieldErrors(nested.errors);
-    } else if (parsed && typeof parsed.code === "string") {
-      code = parsed.code;
+    parsed = parseJsonWithBigInts(text) as Record<string, unknown> | null;
+    if (parsed) {
+      code =
+        typeof parsed.code === "string"
+          ? parsed.code
+          : typeof parsed.type === "string"
+            ? (parsed.type.split("/").at(-1) ?? code)
+            : code;
+      engineCode = typeof parsed.engine_code === "string" ? parsed.engine_code : undefined;
       const detail = typeof parsed.detail === "string" ? parsed.detail : undefined;
       const title = typeof parsed.title === "string" ? parsed.title : undefined;
       message = detail ?? title ?? message;
@@ -1039,7 +1587,17 @@ function parseErrorBody(
   } catch {
     // not JSON — keep the raw text
   }
-  return { code, message, fieldErrors, engineCode };
+  const receipt = parsed && "receipt" in parsed ? parseReceipt(parsed.receipt) : undefined;
+  return {
+    code,
+    message,
+    fieldErrors,
+    engineCode,
+    receipt,
+    expected: parsed?.expected,
+    actual: parsed?.actual,
+    traceId: typeof parsed?.trace_id === "string" ? parsed.trace_id : undefined,
+  };
 }
 
 function parseFieldErrors(raw: unknown): { field: string; code?: string; message: string }[] {

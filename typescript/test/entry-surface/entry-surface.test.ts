@@ -64,6 +64,9 @@ describe("the package entry", () => {
   // decision, and removing a line from it is a reviewable act.
   const EXPECTED_CALLABLES = [
     "BrainClient",
+    "OperatorClient",
+    "OperatorCredentials",
+    "AdminPermissionRequired",
     "MuxConnection",
     "Pool",
     "Subscription",
@@ -81,9 +84,13 @@ describe("the package entry", () => {
     "isActAsDenied",
     "isLlmCredentialMissing",
     "isLlmCredentialUnavailable",
+    "isSpaceNotFound",
+    "isUnsupportedOnExactSpace",
+    "memoryIdBytes",
+    "memoryIdFromBytes",
     "backoffMs",
     "withRetry",
-    "newId",
+
     "deriveSpaceId",
     "BrainHttpClient",
     "BrainHttpError",
@@ -98,9 +105,10 @@ describe("the package entry", () => {
     // and `withRetry` — the thing that composes them — was not.
     expect(entry.withRetry).toBeTypeOf("function");
     expect(entry.DEFAULT_RETRY_POLICY).toEqual({
-      maxAttempts: 3,
+      maxAttempts: 5,
       baseDelayMs: 100,
       maxDelayMs: 5000,
+      maxTotalWaitMs: 10_000,
     });
     expect(entry.NO_RETRY.maxAttempts).toBe(1);
   });

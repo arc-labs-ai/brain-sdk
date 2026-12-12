@@ -16,6 +16,8 @@ use super::types::{SubscriptionClosed, SubscriptionEvent};
 /// What arrived on the feed.
 #[derive(Clone, Debug)]
 pub enum FeedItem {
+    /// Accounting for opening the subscription.
+    Receipt(Box<super::types::HttpReceipt>),
     /// A change.
     Event(Box<SubscriptionEvent>),
     /// The feed closed. Always the last item, and it carries where the feed
@@ -29,6 +31,8 @@ pub enum FeedItem {
 /// backpressures the edge — which backpressures Brain — rather than letting
 /// events pile up unbounded.
 pub struct Subscription {
+    /// Brain-assigned identity for the subscription opening.
+    pub server_request_id: Option<crate::ServerRequestId>,
     stream: Box<dyn Stream<Item = reqwest::Result<bytes::Bytes>> + Send + Unpin>,
     /// Bytes received but not yet forming a complete frame.
     buf: Vec<u8>,
@@ -52,6 +56,7 @@ impl std::fmt::Debug for Subscription {
 impl Subscription {
     pub(crate) fn new(resp: reqwest::Response) -> Self {
         Self {
+            server_request_id: super::client::response_request_id(resp.headers()),
             stream: Box::new(resp.bytes_stream()),
             buf: Vec::new(),
             event_name: None,
@@ -153,6 +158,17 @@ impl Subscription {
     }
 
     fn decode(name: Option<&str>, data: &str) -> Result<FeedItem, BrainHttpError> {
+        if name == Some("receipt") {
+            #[derive(serde::Deserialize)]
+            struct Opening {
+                receipt: Box<super::types::HttpReceipt>,
+            }
+            return serde_json::from_str::<Opening>(data)
+                .map(|item| FeedItem::Receipt(item.receipt))
+                .map_err(|e| {
+                    BrainHttpError::transport(format!("decode subscription receipt: {e}"))
+                });
+        }
         if name == Some("closed") {
             return serde_json::from_str(data)
                 .map(FeedItem::Closed)
@@ -172,6 +188,7 @@ mod tests {
     /// needs no socket.
     fn feed(chunks: &[&str]) -> Vec<FeedItem> {
         let mut sub = Subscription {
+            server_request_id: None,
             stream: Box::new(futures_util::stream::empty()),
             buf: Vec::new(),
             event_name: None,
@@ -189,7 +206,7 @@ mod tests {
         out
     }
 
-    const EVENT: &str = r#"{"event_type":"encoded","memory_id":"5","session_id":1,"text":"hi","kind":1,"salience":0.5,"timestamp_unix_nanos":7,"lsn":42}"#;
+    const EVENT: &str = r#"{"event_type":"encoded","memory_id":"5","session_id":1,"text":"hi","kind":"semantic","salience":0.5,"timestamp_unix_nanos":7,"lsn":42}"#;
 
     #[test]
     fn a_frame_split_across_chunks_still_arrives() {
@@ -238,6 +255,7 @@ data: {"final_lsn":99,"reason":"unsubscribed"}
     #[test]
     fn the_last_id_is_remembered_for_resumption() {
         let mut sub = Subscription {
+            server_request_id: None,
             stream: Box::new(futures_util::stream::empty()),
             buf: format!("id: 7\ndata: {EVENT}\n\n").into_bytes(),
             event_name: None,

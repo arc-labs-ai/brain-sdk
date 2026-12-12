@@ -1,0 +1,123 @@
+/**
+ * Per-client call options a multi-caller server needs: the product it names
+ * in `User-Agent`, and what a refusal tells it about waiting (`Retry-After`)
+ * and about finding the request in the logs (`trace_id`). Also the
+ * space-state route and an abortable change feed.
+ */
+
+import { describe, expect, it, vi } from "vitest";
+
+import { parseRetryAfter } from "../../src/http/client.js";
+import { BrainHttpClient, BrainHttpError, NO_HTTP_RETRY } from "../../src/http/index.js";
+
+const BASE = "http://127.0.0.1:8080";
+
+function recording(response: () => Response) {
+  const sent: { url: string; headers: Record<string, string> }[] = [];
+  const fetchMock = vi.fn<typeof globalThis.fetch>(async (url, init) => {
+    sent.push({ url: String(url), headers: { ...(init?.headers as Record<string, string>) } });
+    return response();
+  });
+  return { sent, fetchMock };
+}
+
+describe("call options", () => {
+  it("sends userAgent on data and namespace routes, and refuses a control character", async () => {
+    const { sent, fetchMock } = recording(() => new Response("{}"));
+    const client = new BrainHttpClient({
+      apiKey: "brain_a",
+      baseUrl: BASE,
+      fetch: fetchMock,
+      userAgent: "brain-mcp/1.0.0",
+    });
+    await client.whoami();
+    await client.getLlmCredential();
+    expect(sent.map((s) => s.headers["user-agent"])).toEqual([
+      "brain-mcp/1.0.0",
+      "brain-mcp/1.0.0",
+    ]);
+    expect(
+      () => new BrainHttpClient({ apiKey: "brain_a", baseUrl: BASE, userAgent: "x\r\ny" }),
+    ).toThrow(expect.objectContaining({ status: 0, code: "config" }));
+  });
+
+  it("puts Retry-After and trace_id on the error", async () => {
+    const { fetchMock } = recording(
+      () =>
+        new Response(
+          JSON.stringify({
+            type: "https://errors.arc-labs.ai/rate-limited",
+            title: "Too Many Requests",
+            status: 429,
+            code: "rate_limited",
+            detail: "slow down",
+            trace_id: "req-123",
+          }),
+          { status: 429, headers: { "retry-after": "7" } },
+        ),
+    );
+    const client = new BrainHttpClient({
+      apiKey: "brain_a",
+      baseUrl: BASE,
+      fetch: fetchMock,
+      retry: NO_HTTP_RETRY,
+    });
+    const err = await client.whoami().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(BrainHttpError);
+    expect(err).toMatchObject({
+      status: 429,
+      code: "rate_limited",
+      message: "slow down",
+      retryAfterMs: 7000,
+      traceId: "req-123",
+    });
+  });
+
+  it("reads Retry-After as delta-seconds or an HTTP-date", () => {
+    const now = Date.parse("Sun, 06 Nov 1994 08:49:30 GMT");
+    expect(parseRetryAfter("120", now)).toBe(120_000);
+    expect(parseRetryAfter(" 0 ", now)).toBe(0);
+    expect(parseRetryAfter("Sun, 06 Nov 1994 08:49:37 GMT", now)).toBe(7000);
+    expect(parseRetryAfter("Sun, 06 Nov 1994 08:49:00 GMT", now)).toBe(0);
+    for (const bad of ["", "-1", "1.5", "soon", "2024-01-01", null]) {
+      expect(parseRetryAfter(bad, now), String(bad)).toBeUndefined();
+    }
+  });
+
+  it("spaceState reads the named space's state", async () => {
+    const { sent, fetchMock } = recording(
+      () =>
+        new Response(
+          JSON.stringify({
+            counts: {
+              state: "exact",
+              value: { memories: 3, entities: 2, relations: 1, sessions: 0 },
+            },
+            stored_bytes: { state: "unknown", reason: "rebuilding" },
+            stats_epoch: 4,
+          }),
+        ),
+    );
+    const client = new BrainHttpClient({ apiKey: "brain_a", baseUrl: BASE, fetch: fetchMock });
+    const state = await client.spaceState("work-notes");
+    expect(sent[0]?.url).toBe(`${BASE}/v1/spaces/work-notes/state`);
+    expect(state.counts).toEqual({
+      state: "exact",
+      value: { memories: 3, entities: 2, relations: 1, sessions: 0 },
+    });
+    expect(state.storedBytes).toEqual({ state: "unknown", reason: "rebuilding" });
+    expect(state.statsEpoch).toBe(4);
+  });
+
+  it("subscribe passes the abort signal to the request", async () => {
+    const controller = new AbortController();
+    const fetchMock = vi.fn<typeof globalThis.fetch>(async (_url, init) => {
+      expect(init?.signal).toBe(controller.signal);
+      return new Response("", { headers: { "content-type": "text/event-stream" } });
+    });
+    const client = new BrainHttpClient({ apiKey: "brain_a", baseUrl: BASE, fetch: fetchMock });
+    const feed = await client.subscribe({}, { signal: controller.signal });
+    await feed.close();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});

@@ -52,9 +52,11 @@ async fn handshake(sock: &mut TcpStream, buf: &mut Vec<u8>) {
     let _auth: AuthPayload = from_cbor_bytes(&auth_frame.payload).expect("decode auth");
     let auth_ok = AuthOkPayload {
         space_id: SERVER_AGENT,
+        space_name: None,
         bound_shard_id: 0,
         permissions: SpacePermissions {
             can_act_as: false,
+            can_resolve: false,
             can_encode: true,
             can_recall: true,
             can_plan: true,
@@ -136,20 +138,25 @@ async fn schema_replace_and_cancel_stream() {
         .expect("connect");
 
     let replaced = client
-        .replace_schema(&SchemaReplaceRequest {
-            schema_document: "entity Person {}".to_string(),
-            force_drop_existing: true,
-            request_id: REQUEST_ID,
-            act_as: None,
-            // A replace narrows exactly the scope it names; the base is what
-            // this fixture's canned server answers for.
-            scope: SchemaScope::Namespace,
-        })
+        .replace_schema(
+            &SchemaReplaceRequest {
+                schema_document: "entity Person {}".to_string(),
+                force_drop_existing: true,
+                act_as: None,
+                // A replace narrows exactly the scope it names; the base is what
+                // this fixture's canned server answers for.
+                scope: SchemaScope::Namespace,
+            },
+            &brain_db_sdk::CallOptions {
+                idempotency_key: Some(REQUEST_ID),
+                ..Default::default()
+            },
+        )
         .await
         .expect("replace_schema");
-    assert_eq!(replaced.schema_version, 4);
+    assert_eq!(replaced.value.schema_version, 4);
     assert_eq!(
-        replaced.dropped_count, 129,
+        replaced.value.dropped_count, 129,
         "dropped_count is the whole point of the verb — it is how a caller \
          learns how much the swap destroyed"
     );

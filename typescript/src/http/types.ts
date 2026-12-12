@@ -1,3 +1,4 @@
+import type { HttpMetadata } from "./metadata.js";
 /**
  * The Brain HTTP contract — request/response shapes for {@link BrainHttpClient}.
  *
@@ -20,12 +21,22 @@
  *
  * Counts and the coarser clocks the edge also stores in 64 bits
  * (`memoryCount`, `memoriesForgotten`, `gracePeriodSeconds`, `fromUnixMs` /
- * `toUnixMs`, `createdAtUnixSecs`) stay `number`: 2^53 of anything countable
+ * `toUnixMs`) stay `number`: 2^53 of anything countable
  * is unreachable and 2^53 milliseconds is the year 287396, so there is nothing
  * to lose and arithmetic on them stays ordinary.
+ *
+ * Every enumeration is a lowercase snake_case name, never a number. A request
+ * must send one of the documented names. A response may carry a name this
+ * build was not written with — Brain gains kinds, stages and states over time —
+ * so every enumerated response field also admits `"unknown"`, which is what a
+ * name this build does not recognise decodes to; the response around it still
+ * decodes. Opaque bytes (cursors, fingerprints, blobs) are lowercase hex
+ * strings.
  */
 
-/** A directed memory-graph edge kind. */
+// --- enumerations ----------------------------------------------------------
+
+/** A directed memory-graph edge kind, as `link` and `unlink` take it. */
 export type EdgeKind =
   | "caused"
   | "followed_by"
@@ -36,22 +47,283 @@ export type EdgeKind =
   | "references"
   | "part_of";
 
-/** The shape a recall answer took. */
-export type AnswerKind = "single" | "many" | "none";
+/**
+ * The shape of an answer: what kind of thing the engine found, not how much of
+ * it there was.
+ */
+export type AnswerShape =
+  | "singular"
+  | "set"
+  | "contested"
+  | "scalar"
+  | "empty"
+  | "passages"
+  | "unknown";
+
+/** A memory's kind. Requests send one of the three named kinds. */
+export type MemoryKind = "episodic" | "semantic" | "consolidated" | "unknown";
+/** Whether a memory is live or tombstoned. */
+export type MemoryState = "active" | "tombstoned" | "unknown";
+/** A derivation stage still to run for a fresh memory. */
+export type StageKind = "auto_edge" | "temporal_edge" | "extractor" | "unknown";
+/** How long a write waits: the durable ack, or the end of derivation. */
+export type WaitMode = "ack" | "derived";
+/** The answer shape a recall asks for. */
+export type Want = "singular" | "set" | "scalar" | "passages";
+/** How wide a recall reads: the caller's space, or every space in its namespace. */
+export type RecallScope = "space" | "namespace";
+/** The order of a memory listing. */
+export type MemoryListSort = "created" | "salience" | "occurred" | "last_accessed";
+/** Which clock a memory listing's time bounds apply to. */
+export type MemoryListTimeAxis = "created" | "occurred";
+/** The audit reason a caller gives for retiring a statement or relation. */
+export type RetireReason =
+  | "source_memory_forgotten"
+  | "user_request"
+  | "schema_invalidation"
+  | "extractor_retraction";
+/** A claim's currency. */
+export type ClaimState =
+  | "current"
+  | "superseded"
+  | "contested"
+  | "stale"
+  | "unsupported"
+  | "retracted"
+  | "voided"
+  | "unknown";
+/** How strongly a claim's source is trusted, weakest first. */
+export type TrustTier = "reported" | "observed" | "asserted" | "curated" | "unknown";
+/** Why a declared cell answered `"empty"`. */
+export type EmptyReason = "no_cell" | "no_current_claim" | "not_in_force" | "unknown";
+/** Whether a declared answer shape was honoured, displaced, or never declared. */
+export type ShapeDisposition = "not_declared" | "honoured" | "displaced" | "unknown";
+/** A retriever lane. */
+export type RetrieverName = "semantic" | "lexical" | "graph" | "statement" | "unknown";
+/** The resolver tier that decided an entity resolve; `none` when no tier matched. */
+export type ResolutionTier =
+  | "none"
+  | "exact"
+  | "fuzzy"
+  | "embedding"
+  | "disambiguated"
+  | "created"
+  | "unknown";
+/** How serious a schema finding is. */
+export type SchemaSeverity = "info" | "warning" | "error" | "unknown";
+/** How an extractor reads a memory. */
+export type ExtractorKind = "pattern" | "classifier" | "llm" | "unknown";
+/** The kind of declaration a schema drop named. */
+export type SchemaDropTarget = "predicate" | "relation_type" | "unknown";
+/** Why Brain tombstoned a statement or relation; `none` while it is live. */
+export type TombstoneReason =
+  | "none"
+  | "source_memory_forgotten"
+  | "user_request"
+  | "schema_invalidation"
+  | "extractor_retraction"
+  | "retract"
+  | "retention_expired"
+  | "unknown";
+/** What an end of a memory-graph edge is. */
+export type EdgeEndKind = "memory" | "entity" | "unknown";
+/** Whether a memory-graph edge was written by a caller or derived by Brain. */
+export type EdgeOrigin = "explicit" | "auto_derived" | "unknown";
+/** Why a space statistic is not reported right now. */
+export type UnknownReason = "rebuilding" | "unavailable" | "unknown";
+/** How a traced stage ended. */
+export type TraceStatus = "ok" | "skipped" | "failed" | "timeout" | "unknown";
+/** What a trace item id names. */
+export type TraceItemKind = "memory" | "statement" | "entity" | "relation" | "unknown";
+/** How a retriever lane ended. */
+export type RetrieverStatus = "success" | "skipped" | "timeout" | "failure" | "unknown";
+/** How far a space read's index covers its rows. */
+export type Coverage = "empty" | "covered" | "behind" | "diverged" | "unknown";
+/** How a space read scored its rows. */
+export type ReadStrategy =
+  | "rescore"
+  | "codes_then_rescore"
+  | "resident_hnsw"
+  | "shared_hnsw"
+  | "mixed"
+  | "unknown";
+/** Why the statement projector removed a candidate. */
+export type ProjectorDropCause =
+  | "not_memory_backed"
+  | "statement_has_no_evidence_memory"
+  | "duplicate_memory"
+  | "memory_row_missing"
+  | "memory_tombstoned"
+  | "out_of_caller_scope"
+  | "unknown";
+/** How a recall's declared shape was resolved. */
+export type ResolutionOutcome =
+  | "not_declared"
+  | "honoured"
+  | "displaced_contested"
+  | "displaced_empty_no_cell"
+  | "displaced_empty_no_current_claim"
+  | "displaced_empty_not_in_force"
+  | "displaced_one_current_claim"
+  | "displaced_multi_valued"
+  | "unknown";
+/** Why evidence was left out of an answer. */
+export type DropReason =
+  | "filter"
+  | "exclude"
+  | "budget"
+  | "diversity"
+  | "lane_declined"
+  | "unknown";
+/** What kind of schema declaration a receipt names. */
+export type SchemaDeclKind = "entity_type" | "predicate" | "relation_type" | "unknown";
+
+/** A request value: any of an enumeration's names except `"unknown"`. */
+export type Named<T extends string> = Exclude<T, "unknown">;
+
+// --- receipt ---------------------------------------------------------------
+
+/** One model's share of the provider calls an operation made. */
+export interface HttpProviderUsage {
+  model: string;
+  calls: number;
+  promptTokens?: number;
+  completionTokens?: number;
+}
+
+/** The schema declaration an operation touched. */
+export interface HttpSchemaDecl {
+  kind: SchemaDeclKind;
+  id: number;
+}
+
+/**
+ * How an operation ended. A refusal or failure names Brain's error code; a
+ * kind this build does not know decodes as `"unknown"`.
+ */
+export type HttpReceiptOutcome =
+  | { kind: "ok" }
+  | { kind: "refused"; code: string }
+  | { kind: "failed"; code: string }
+  | { kind: "unknown" };
+
+/**
+ * The receipt Brain attaches to an answer, as the HTTP surface reports it.
+ *
+ * Accounting only: which operation ran (`op`, by name), where its time went
+ * (`stagesUs`, keyed by stage name), what it read and wrote, and how it ended.
+ * The identity it ran under is not repeated here — `whoami` reports that.
+ */
+export interface HttpReceipt {
+  /** The operation Brain ran, by name (`encode`, `recall`, ...). */
+  op: string;
+  /** Brain's id for this request, 32 lowercase hex digits. */
+  serverRequestId: string;
+  /** `true` when Brain answered from an earlier request with the same
+   * idempotency key rather than running the operation again. */
+  replayed: boolean;
+  /** Microseconds spent per pipeline stage, keyed by stage name. */
+  stagesUs: Record<string, number>;
+  totalUs: number;
+  memoriesRead?: number;
+  memoriesWritten?: number;
+  rowsScanned?: number;
+  bytesRead?: number;
+  bytesWritten?: number;
+  providerCalls?: number;
+  embedTokens?: number;
+  cacheHits?: number;
+  cacheMisses?: number;
+  providerUsage: HttpProviderUsage[];
+  schemaVersion?: number;
+  schemaDecl?: HttpSchemaDecl;
+  outcome: HttpReceiptOutcome;
+}
 
 // --- encode ---------------------------------------------------------------
 export interface EncodeInput {
   text: string;
   session?: bigint;
   occurredAtUnixNanos?: bigint;
+  /** `"ack"` (default) returns after the durable ack; `"derived"` waits for
+   * async derivation and returns its `trace`. */
+  wait?: WaitMode;
+  /** Store the text even when the same text is already stored in the space.
+   * Default false: a repeat returns the stored memory with `wasDeduplicated`. */
+  allowDuplicates?: boolean;
 }
-export interface EncodeResult {
+export interface EncodeResult extends HttpMetadata {
   memoryId: string;
   wasDeduplicated: boolean;
   salience: number;
-  kind: number;
+  kind: MemoryKind;
   createdAtUnixNanos: bigint;
   autoEdgesAdded: number;
+  /** The log position the write committed at. */
+  lsn: bigint;
+  /** The id the deployment names the memory's space by. */
+  spaceId: string;
+  sessionId: bigint;
+  edgesOutCount: number;
+  /** Fingerprint of the embedding model that embedded the text, lowercase hex. */
+  embeddingModelFp: string;
+  /** Derivation stages still to run for this memory. */
+  pendingStages: StageKind[];
+  /** Whether the space had an active schema for extraction at write time. */
+  hasActiveSchema: boolean;
+  /** Present when `wait` was `"derived"`. */
+  trace?: EncodeTrace;
+}
+
+// --- encode trace ---------------------------------------------------------
+
+/** What derivation did for one write, returned when `wait` is `"derived"`. */
+export interface EncodeTrace {
+  stages: EncodeTraceStage[];
+  artifacts: EncodeTraceArtifacts;
+  totalLatencyUs: number;
+}
+export interface EncodeTraceStage {
+  name: string;
+  status: TraceStatus;
+  latencyUs: number;
+  detail: string;
+  artifact?: StageArtifact;
+}
+export interface EncodeTraceArtifacts {
+  entities: EncodeTraceEntity[];
+  statements: EncodeTraceStatement[];
+  relations: EncodeTraceRelation[];
+  indexes: EncodeTraceIndex[];
+  dedup: EncodeTraceDedup;
+}
+export interface EncodeTraceEntity {
+  id: string;
+  /** `null` when no readable spelling is left. */
+  name: string | null;
+  typeQname: string;
+}
+export interface EncodeTraceStatement {
+  id: string;
+  subjectName: string | null;
+  predicate: string;
+  objectName: string | null;
+  confidence: number;
+  eventAtUnixNanos?: bigint;
+}
+export interface EncodeTraceRelation {
+  sourceName: string | null;
+  predicate: string;
+  targetName: string | null;
+}
+export interface EncodeTraceIndex {
+  name: string;
+  status: TraceStatus;
+}
+export interface EncodeTraceDedup {
+  wasDeduplicated: boolean;
+  /** The memory the write collapsed onto (128-bit decimal string). */
+  matchedMemoryId: string | null;
 }
 
 // --- recall ---------------------------------------------------------------
@@ -62,9 +334,8 @@ export interface RecallInput {
   subject?: string;
   /** How wide to read: `"space"` (the default — the caller's own space) or
    * `"namespace"`, which fans out across every space in the caller's
-   * namespace and merges the hits. Case-insensitive; any other value is
-   * rejected rather than quietly narrowed to the default. */
-  scope?: string;
+   * namespace and merges the hits. */
+  scope?: RecallScope;
   /** Return Brain's read-pipeline trace as `RecallResult.trace`.
    *
    * It is large, and it does NOT scale with `maxResults`: the trace reports
@@ -80,31 +351,272 @@ export interface RecallInput {
    * capped per memory, so unlike `includeTrace` it does not grow with the
    * size of the space. */
   includeGraph?: boolean;
+  /** Attach each hit's memory-to-memory links as `MemoryHit.edges`. */
+  includeEdges?: boolean;
+  /** Return each hit's text (default true); `false` returns ids and scores only. */
+  includeText?: boolean;
+  /** The answer shape the caller wants. */
+  want?: Want;
+  /** The `(subject, predicate)` cell the question is about. Declaring one is
+   * what makes a claim shape (`singular`, `set`, `scalar`, `empty`) reachable. */
+  resolvedCell?: RecallCell;
+  /** The hex cursor from a previous answer's `claimsNextCursor`, sent back exactly. */
+  claimsCursor?: string;
+  /** Floor a claim's confidence must clear, `[0, 1]`. */
+  confidenceThreshold?: number;
+  /** Only memories written in these sessions. */
+  sessionFilter?: bigint[];
+  /** Only memories newer than this unix-nanosecond instant. */
+  ageBoundUnixNanos?: bigint;
+  /** Read the space as it was recorded at this unix-nanosecond instant. */
+  asOfRecordTimeUnixNanos?: bigint;
+  /** Only memories of these kinds. */
+  kindFilter?: Named<MemoryKind>[];
+  /** Floor a memory's salience must clear. */
+  salienceFloor?: number;
+}
+/** A `(subject, predicate)` cell a recall reads claims from. */
+export interface RecallCell {
+  subject: string;
+  predicate: string;
+}
+/** A claim in force (or displaced) for the cell a recall declared. */
+export interface RecallClaim {
+  statementId: string;
+  objectLabel: string;
+  objectEntityId: string | null;
+  state: ClaimState;
+  tier: TrustTier;
+  confidence: number;
+  validFromUnixNanos: bigint;
+  validToUnixNanos: bigint;
+  /** Memory ids the claim rests on (128-bit decimal strings). */
+  evidence: string[];
+}
+/** A memory-to-memory link on a recalled hit. */
+export interface RecallEdge {
+  /** The linked memory's id (128-bit decimal string). */
+  target: string;
+  kind: EdgeKind | "unknown";
+  weight: number;
+}
+export interface MatchedStatement {
+  text: string;
+  subject: string;
+  eventAtUnixNanos: bigint | null;
 }
 export interface RecallGraph {
   entities: unknown[];
   statements: unknown[];
   relations: unknown[];
 }
+/** One recalled memory. `RecallResult.memories` keeps Brain's order:
+ * `fusedScore` descending leads it, but the reranker, a diversity pass for list
+ * questions and off-topic graph-only hits can reorder it, so `fusedScore` is
+ * not monotonic down the list. */
 export interface MemoryHit {
   memoryId: string;
   text: string;
+  /** Cosine similarity between the query and this memory from the semantic
+   * lane. `0` for a hit found without the semantic lane. It never decides
+   * the order. */
   similarityScore: number;
+  /** Reciprocal-rank fusion of every retriever lane that found the hit: the
+   * primary ranking score, higher first. An unbounded sum, not a probability.
+   * Always present. */
+  fusedScore: number;
+  /** The cross-encoder reranker's raw score for this hit; `null` when the
+   * reranker did not score it (it did not run, or the hit was outside its
+   * window). */
+  rerankScore: number | null;
   confidence: number;
   salience: number;
-  kind: number;
+  kind: MemoryKind;
   createdAtUnixNanos: bigint;
   /** What this memory is connected to, when `includeGraph` was set. */
   graph?: RecallGraph;
+  /** The id the deployment names the memory's space by; `null` for a
+   * namespace-wide hit whose space has no name this deployment can report. */
+  spaceId: string | null;
+  sessionId: bigint;
+  lastAccessedAtUnixNanos: bigint;
+  /** Memory-to-memory links, when `includeEdges` was set; otherwise `null`. */
+  edges: RecallEdge[] | null;
+  /** The retriever lanes that found this hit. */
+  contributingRetrievers: RetrieverName[];
+  matchedStatements: MatchedStatement[];
+  salienceInitial: number;
+  accessCount: number;
+  lsn: bigint;
+  flags: number;
+  consolidatedAtUnixNanos: bigint | null;
+  occurredAtUnixNanos: bigint | null;
+  edgesOutCount: number;
+  edgesInCount: number;
 }
-export interface RecallResult {
-  answerKind: AnswerKind;
+
+// --- recall trace ---------------------------------------------------------
+
+/** An item a trace names: its kind, and its id (a decimal string for a
+ * memory, a UUID otherwise). */
+export interface TraceItem {
+  kind: TraceItemKind;
+  id: string;
+}
+/** Brain's read-pipeline trace, returned when `includeTrace` was set. */
+export interface RecallTrace {
+  retrievers: RecallTraceRetriever[];
+  spaceReads: RecallTraceSpaceRead[];
+  filterChain: RecallTraceFilterChain;
+  rerank: RecallTraceRerank | null;
+  totalLatencyMs: number;
+  fusion: RecallTraceFusion | null;
+  assembly: RecallTraceAssembly;
+  resolution: RecallTraceResolution;
+  embed: RecallTraceEmbed;
+}
+export interface RecallTraceRetriever {
+  name: RetrieverName;
+  status: RetrieverStatus;
+  statusDetail: string;
+  latencyMs: number;
+  candidateCount: number;
+  candidates: RecallTraceCandidate[];
+}
+export interface RecallTraceCandidate {
+  kind: TraceItemKind;
+  id: string;
+  text: string;
+  score: number;
+}
+export interface RecallTraceSpaceRead {
+  /** The id the deployment names the space by; `null` when it has no name to report. */
+  spaceId: string | null;
+  tip: RecallTraceSpaceTip | null;
+  coverage: Coverage;
+  strategy: ReadStrategy;
+  framesOpened: number | null;
+  rowsScored: number | null;
+  rowsDroppedDead: number | null;
+  hits: number;
+  latencyMicros: number;
+}
+export interface RecallTraceSpaceTip {
+  frames: number;
+  rows: number;
+}
+export interface RecallTraceFilterChain {
+  before: number;
+  afterType: number;
+  afterTemporal: number;
+  afterConfidence: number;
+  afterTombstone: number;
+  afterSupersession: number;
+  afterAsOf: number;
+  afterLimit: number;
+  droppedByType: string[];
+  droppedByTemporal: string[];
+  droppedByConfidence: string[];
+  droppedByTombstone: string[];
+  droppedBySupersession: TraceItem[];
+  droppedByAsOf: TraceItem[];
+  droppedByLimit: TraceItem[];
+}
+export interface RecallTraceRerank {
+  applied: boolean;
+  candidates: number;
+  latencyMs: number;
+  beforeOrder: string[];
+  afterOrder: string[];
+}
+export interface RecallTraceFusion {
+  items: RecallTraceFusionItem[];
+}
+export interface RecallTraceFusionItem {
+  memoryId: string;
+  rrfScore: number;
+  laneScores: LaneScore[];
+}
+export interface LaneScore {
+  retriever: RetrieverName;
+  score: number;
+}
+export interface RecallTraceAssembly {
+  graphOnlyDemoted: string[];
+  statementSourced: RecallTraceStatementSource[];
+  projectorDropped: RecallTraceProjectorDrop[];
+  orderIntoResolution: string[];
+}
+export interface RecallTraceStatementSource {
+  memoryId: string;
+  statementId: string;
+  fusedRank: number;
+  fusedScore: number;
+}
+export interface RecallTraceProjectorDrop {
+  item: TraceItem;
+  cause: ProjectorDropCause;
+}
+export interface RecallTraceResolution {
+  outcome: ResolutionOutcome;
+  gaps: RecallTraceGap[];
+}
+export interface RecallTraceGap {
+  item: TraceItem;
+  reason: DropReason | null;
+}
+export interface RecallTraceEmbed {
+  cueLatencyMs: number;
+  queryLatencyMs: number;
+  /** The query vector is the cue vector, so the query side embedded nothing. */
+  queryReusedCue: boolean;
+  /** The query-side embed was still open at the deployment's hedge delay and
+   * sent its one duplicate request; `queryLatencyMs` covers both. */
+  queryHedgeFired: boolean;
+  /** The query vector came from the hedge rather than the first request. */
+  queryHedgeWon: boolean;
+}
+
+export interface RecallResult extends HttpMetadata {
+  /**
+   * The shape of the answer.
+   *
+   * A claim shape is reachable only when the caller declares the
+   * `(subject, predicate)` cell the question is about
+   * ({@link RecallInput.resolvedCell}); without one the answer is
+   * `"passages"`. `"empty"` means a declared cell held no claim in force,
+   * which is a different answer from `"passages"` with no memories.
+   */
+  shape: AnswerShape;
+  /**
+   * Whether every memory the answer rests on is in `memories`.
+   *
+   * `false` means *this is the answer and it is not all of the evidence*: a
+   * filter, the result bound, the token budget or a declining retriever lane
+   * removed some. For a `"passages"` answer the returned set IS the evidence,
+   * so any drop makes it false — most often because `maxResults` cut a longer
+   * list. It never changes the shape.
+   */
+  evidenceComplete: boolean;
   memories: MemoryHit[];
-  /** The read-pipeline trace as a JSON STRING (retrievers, fusion, filter
-   * chain, rerank), when `includeTrace` was set.
-   * A string because its ids are 128-bit integers a JSON number would round;
-   * parse with a big-integer-safe reader. */
-  trace?: string;
+  /** Whether the declared shape was honoured, displaced, or never declared. */
+  shapeDisposition: ShapeDisposition;
+  /** Why a declared cell answered `"empty"`. */
+  emptyReason?: EmptyReason;
+  /** The state that removed the last claim in force, on an empty cell. */
+  emptiedByState?: ClaimState;
+  /** The cell the answer was read from. */
+  cell?: RecallCell;
+  /** The claims read from the declared cell. */
+  claims: RecallClaim[];
+  /** The hex cursor for the next page of claims; absent on the last page.
+   * Send it back as `claimsCursor`. */
+  claimsNextCursor?: string;
+  isFinal: boolean;
+  cumulativeCount: number;
+  estimatedRemaining?: number;
+  /** The read-pipeline trace, present when `includeTrace` was requested. */
+  trace?: RecallTrace;
 }
 
 // --- forget ---------------------------------------------------------------
@@ -112,7 +624,7 @@ export interface ForgetInput {
   memoryId: string;
   hard?: boolean;
 }
-export interface ForgetResult {
+export interface ForgetResult extends HttpMetadata {
   memoryId: string;
   wasAlreadyForgotten: boolean;
   edgesRemoved: number;
@@ -125,7 +637,7 @@ export interface LinkInput {
   kind: EdgeKind;
   weight?: number;
 }
-export interface LinkResult {
+export interface LinkResult extends HttpMetadata {
   source: string;
   target: string;
   kind: EdgeKind;
@@ -138,7 +650,7 @@ export interface UnlinkInput {
   target: string;
   kind: EdgeKind;
 }
-export interface UnlinkResult {
+export interface UnlinkResult extends HttpMetadata {
   source: string;
   target: string;
   kind: EdgeKind;
@@ -159,7 +671,7 @@ export interface PlanInput {
   maxWallTimeMs?: number;
   /** Default 32; the cloud gateway accepts 1..=1024. */
   maxBranches?: number;
-  /** `auto` (default), `astar`, `mcts` or `attractor_rollout`. */
+  /** `auto` (default), `a_star`, `mcts` or `attractor_rollout`. */
   strategy?: string;
   /** Return the engine's search trace as `trace` on the result. Off by
    * default and free when off — the engine builds it only when asked.
@@ -175,7 +687,7 @@ export interface PlanStep {
   confidence: number;
   estimatedDistanceToGoal: number;
 }
-export interface PlanResult {
+export interface PlanResult extends HttpMetadata {
   steps: PlanStep[];
   /** How the search ended — goal reached, a budget exhausted, or nothing
    * found. A budget-limited result is a real answer rather than an error, so
@@ -210,7 +722,7 @@ export interface InferenceStep {
   confidence: number;
   inferenceKind: string;
 }
-export interface ReasonResult {
+export interface ReasonResult extends HttpMetadata {
   inferences: InferenceStep[];
   /** How the search ended — goal reached, a budget exhausted, or nothing
    * found. A budget-limited result is a real answer rather than an error, so
@@ -230,13 +742,26 @@ export interface Permissions {
   canReason: boolean;
   canForget: boolean;
   canAdmin: boolean;
+  /**
+   * Authorizes the operations that move a claim's currency — on this surface,
+   * `retractStatement`.
+   *
+   * Necessary and not sufficient: each such operation also requires the acting
+   * identity's trust tier to be at least the highest tier present in the
+   * contest, which a connection-level flag cannot express. A caller holding
+   * this can still be refused a particular statement.
+   */
+  canResolve: boolean;
 }
-export interface Whoami {
+export interface Whoami extends HttpMetadata {
   namespace: string;
+  /** The id the deployment names the space by; a request may send it back to address the same space. */
   spaceId: string;
+  /** The space's human-readable name: its slug where the deployment has slugs, otherwise equal to `spaceId`. */
+  space: string;
   permissions: Permissions;
 }
-export interface Capabilities {
+export interface Capabilities extends HttpMetadata {
   rerank: boolean;
   llmExtractor: boolean;
   classifierExtractor: boolean;
@@ -257,12 +782,26 @@ export interface MemoryListQuery {
   dir?: string;
   /** Include tombstoned memories (default false). */
   includeTombstoned?: boolean;
+  /** Order by (default `"created"`). */
+  sort?: MemoryListSort;
+  /** Comma-separated memory kind names: `episodic`, `semantic`, `consolidated`. */
+  kinds?: string;
+  /** Which clock `fromUnixNanos`/`toUnixNanos` bound (default created). */
+  timeAxis?: MemoryListTimeAxis;
+  /** Inclusive lower bound on the time axis; `0` is unbounded. */
+  fromUnixNanos?: bigint;
+  /** Upper bound on the time axis; `0` is unbounded. */
+  toUnixNanos?: bigint;
+  salienceMin?: number;
+  salienceMax?: number;
+  /** Only memories whose text contains this substring. */
+  textContains?: string;
 }
 export interface MemoryListItem {
   memoryId: string;
   text: string;
-  kind: number;
-  state: number;
+  kind: MemoryKind;
+  state: MemoryState;
   createdAtUnixNanos: bigint;
   occurredAtUnixNanos: bigint;
   lastAccessedAtUnixNanos: bigint;
@@ -271,9 +810,14 @@ export interface MemoryListItem {
   statementCount: number;
   entityCount: number;
   relationCount: number;
+  spaceId: string;
+  sessionId: bigint;
+  sourceRequestId: string;
 }
-export interface MemoryListPage {
+export interface MemoryListPage extends HttpMetadata {
   items: MemoryListItem[];
+  cumulativeCount: number;
+  isFinal: boolean;
   /** Absent on the last page. */
   nextCursor?: string;
 }
@@ -281,7 +825,7 @@ export interface MemoryListPage {
 /** One extraction stage's record for `GET /v1/memories/{id}/inspect`. */
 export interface StageRecord {
   memoryId: string;
-  kind: number;
+  kind: MemoryKind;
   salience: number;
   createdAtUnixNanos: bigint;
   occurredAtUnixNanos: bigint;
@@ -295,7 +839,16 @@ export interface StageKeywordField {
 }
 export interface StageGraphNode {
   id: string;
-  name: string;
+  /**
+   * The node's display name, or `null` when no readable spelling is left.
+   *
+   * A name lives on the mentions that supplied it, sealed under each
+   * contributing subject's key; erase every one of those subjects and the name
+   * is unrecoverable while the node itself remains. `null` is an erased name,
+   * never an empty one — do not render it as `""`, and do not render it as the
+   * id either.
+   */
+  name: string | null;
   kind: string;
   typeQname: string;
 }
@@ -315,7 +868,6 @@ export interface StageGraph {
 export interface StageArtifact {
   vector: number[];
   record: StageRecord | null;
-  hypeQuestions: string[];
   keywordFields: StageKeywordField[];
   graph: StageGraph | null;
 }
@@ -338,7 +890,7 @@ export interface MemoryEdge {
  * There is no `found` flag: the edge answers an unknown (or another tenant's)
  * id with `404`, which surfaces here as a thrown `BrainHttpError`.
  */
-export interface MemoryInspect {
+export interface MemoryInspect extends HttpMetadata {
   memoryId: string;
   text: string;
   artifact: StageArtifact;
@@ -361,9 +913,8 @@ export interface MemoryInspect {
 /** `GET /v1/entities` filters. Omit a field to leave that filter off. */
 export interface ListEntitiesQuery {
   /**
-   * Entity-type filter. Effectively REQUIRED today: the edge and gateway pass
-   * `0`/omitted through as "every type", but Brain v1.0 rejects that with
-   * `400` ("entity_type_id filter is required"). Pass a real type id.
+   * The entity type to list, sent as `type_id`: an `EntityType.entityTypeId`
+   * from `listEntityTypes`. Brain refuses a listing without it with a `400`.
    */
   typeId?: number;
   /** Canonical-name prefix filter. */
@@ -380,10 +931,21 @@ export interface ListEntitiesQuery {
    * filters identical across pages — the cursor is bound to them. */
   cursor?: string;
 }
-export interface EntityDetail {
+export interface EntityDetail extends HttpMetadata {
   entityId: string;
   entityTypeId: number;
-  canonicalName: string;
+  /**
+   * Canonical display name, or `null` when no readable spelling is left.
+   *
+   * An entity row holds no name of its own: the spelling lives on the mentions
+   * that supplied it, sealed under each contributing subject's key. Erase
+   * every one of those subjects and the name is unrecoverable while the entity
+   * itself remains — it keeps its type, its aliases, its edges and this id.
+   *
+   * `null` is an erased name, never an empty one. Do not substitute `""`: the
+   * two are different facts, and only one of them is recoverable by renaming.
+   */
+  canonicalName: string | null;
   aliases: string[];
   /** The opaque attribute blob as lowercase hex; absent when empty.
    *
@@ -392,8 +954,19 @@ export interface EntityDetail {
    * saw. Reading it here is the only way to write it back. */
   attributes?: string;
   mentionCount: number;
-  createdAtUnixNanos: bigint;
-  updatedAtUnixNanos: bigint;
+  /**
+   * First-mention time, or `null` when none is readable.
+   *
+   * An entity row carries no time of its own; this is read from a readable
+   * mention, so it is gone for the same reason the name is. **Never render
+   * `null` as `0n`** — the entity was not first mentioned at the epoch, and a
+   * caller that substitutes one sorts it to the beginning of every list it
+   * appears in.
+   */
+  createdAtUnixNanos: bigint | null;
+  /** Last-mention time, or `null` when none is readable. Same rule as
+   * `createdAtUnixNanos`. */
+  updatedAtUnixNanos: bigint | null;
   /** The entity this one was merged into, or `null`. */
   mergedInto: string | null;
   /** The merge redirects `getEntity` followed to reach this entity, oldest
@@ -405,8 +978,14 @@ export interface EntityDetail {
    * response says the id changed, so a caller that ignores this field
    * silently attributes `C`'s name, aliases and mentions to `A`. */
   resolvedFrom: string[];
+  /** Live entities in the same space that a merge proposal pairs with this
+   * one, on either side: at most 8, distinct, never this entity. A non-empty
+   * list invites `mergeEntities`; merging or deleting either side removes the
+   * pair. Filled only by `getEntity`; always empty on list, update and
+   * rename. */
+  duplicateCandidates: string[];
 }
-export interface ListEntitiesResult {
+export interface ListEntitiesResult extends HttpMetadata {
   entities: EntityDetail[];
   count: number;
   /** Present when more rows follow; pass it back as `cursor`. */
@@ -416,10 +995,14 @@ export interface CreateEntityInput {
   /** `>= 1` — `0` is not a type and is rejected (`422`). */
   entityTypeId: number;
   canonicalName: string;
-  /** At most 64. */
+  /**
+   * Alternate names: at most 8, each non-blank and at most 256 bytes. Brain
+   * deduplicates them after normalising. A breach is a `400` whose
+   * `fieldErrors` name `aliases`.
+   */
   aliases?: string[];
 }
-export interface CreateEntityResult {
+export interface CreateEntityResult extends HttpMetadata {
   entityId: string;
 }
 export interface ResolveEntityInput {
@@ -431,9 +1014,11 @@ export interface ResolveEntityInput {
   /** Mint a new entity on a miss (default false — a pure read). */
   allowCreate?: boolean;
 }
-export interface ResolveEntityResult {
+export interface ResolveEntityResult extends HttpMetadata {
+  /** `"resolved"`, `"created"`, `"ambiguous"` or `"not_found"`. Any other
+   * value comes from a server newer than this build. */
   outcome: string;
-  tier: number;
+  tier: ResolutionTier;
   confidence: number;
   /** The resolved entity, or `null` when nothing matched. */
   entityId: string | null;
@@ -442,8 +1027,8 @@ export interface ResolveEntityResult {
 
 // --- traversal -------------------------------------------------------------
 export interface TraverseInput {
-  /** `outgoing` (default), `incoming`, or `both`. */
-  direction?: string;
+  /** `"outgoing"` (default), `"incoming"`, or `"both"`. */
+  direction?: "outgoing" | "incoming" | "both";
   /** Relation types to follow (empty/omitted = every type). */
   relationTypes?: string[];
   /** Max hop depth; omitted → 3, clamped to `1..=5`. */
@@ -459,12 +1044,6 @@ export interface TraversalStep {
   to: string;
   relationType: string;
   depth: number;
-  /** Display name of `from`; absent when it could not be resolved.
-   *
-   * The server resolves these so a caller does not have to; without them every consumer re-queries each id just to print a name. */
-  fromName?: string;
-  /** Display name of `to`; absent when it could not be resolved. */
-  toName?: string;
 }
 export interface TraversalPath {
   steps: TraversalStep[];
@@ -479,9 +1058,9 @@ export interface TraverseResult {
 
 /** `GET /v1/entities/{id}/relations` filters; the anchor is the path id. */
 export interface ListRelationsQuery {
-  /** `from`/`outgoing`/`out` (default) or `to`/`incoming`/`in`. There is no
-   * `both` (`400`): list each direction and merge. */
-  direction?: string;
+  /** `"from"` (default) or `"to"`. There is no `both` (`400`): list each
+   * direction and merge. */
+  direction?: "from" | "to";
   /**
    * Relation-type filter; omitted = any type. Named `type` because that is the
    * query parameter the edge reads — its Rust field is `relation_type` with
@@ -503,7 +1082,7 @@ export interface GetRelationQuery {
   /** Follow supersession to the current chain head (default true). */
   followSupersession?: boolean;
 }
-export interface RelationDetail {
+export interface RelationDetail extends HttpMetadata {
   relationId: string;
   relationType: string;
   fromEntity: string;
@@ -546,14 +1125,8 @@ export interface RelationDetail {
    * whether; this says when. */
   tombstonedAtUnixNanos: bigint;
   tombstoned: boolean;
-  /** Display name of `fromEntity`; absent when it could not be resolved.
-   *
-   * The server resolves these so a caller does not have to; without them every consumer re-queries each id just to print a name. */
-  fromName?: string;
-  /** Display name of `toEntity`; absent when it could not be resolved. */
-  toName?: string;
 }
-export interface ListRelationsResult {
+export interface ListRelationsResult extends HttpMetadata {
   relations: RelationDetail[];
   count: number;
   /** Present when more rows follow; pass it back as `cursor`. */
@@ -586,7 +1159,8 @@ export type StatementValue =
   | { type: "float"; value: number }
   | { type: "bool"; value: boolean }
   | { type: "unix_nanos"; value: bigint }
-  | { type: "blob"; value: number[] };
+  /** Opaque bytes as a lowercase hex string. */
+  | { type: "blob"; value: string };
 
 /** `GET /v1/statements` filters. */
 export interface ListStatementsQuery {
@@ -613,13 +1187,27 @@ export interface GetStatementQuery {
   /** Follow supersession to the current chain head (default true). */
   followSupersession?: boolean;
 }
-export interface StatementDetail {
+export interface StatementDetail extends HttpMetadata {
   statementId: string;
   kind: string;
   subject: string;
   predicate: string;
   object: StatementObject;
   confidence: number;
+  /**
+   * The claim's stored state: `current`, `superseded`, `contested`, `stale`,
+   * `unsupported`, `retracted`, `voided`, or `unspecified`.
+   *
+   * `contested` is the one that asks something of a caller: the cell's value
+   * is disputed, no claim in it is current, and every contesting claim carries
+   * it. Closing a contest means naming one of them as the survivor — never a
+   * choice the engine makes.
+   *
+   * Distinct from `tombstoned`, which is whether the row is deleted, and from
+   * `supersededBy`, which is one claim's link to its replacement. Read
+   * `unspecified` as "this server said nothing", never as `current`.
+   */
+  state: string;
   /** When the content happened (`0n` = unset). */
   eventAtUnixNanos: bigint;
   validFromUnixNanos: bigint;
@@ -656,17 +1244,11 @@ export interface StatementDetail {
   /** When it was tombstoned (`0n` = not tombstoned). `tombstoned` says
    * whether; this says when. */
   tombstonedAtUnixNanos: bigint;
-  /** Tombstone reason code (`0` = none) — why it was retired, where
-   * `tombstoned` only says that it was. */
-  tombstoneReason: number;
-  /** Display name of `subject`; absent when it could not be resolved.
-   *
-   * The server resolves these so a caller does not have to; without them every consumer re-queries each id just to print a name. */
-  subjectName?: string;
-  /** Display name of an entity object (absent for values); absent when it could not be resolved. */
-  objectName?: string;
+  /** Why it was retired (`"none"` while it is live), where `tombstoned`
+   * only says that it was. */
+  tombstoneReason: TombstoneReason;
 }
-export interface ListStatementsResult {
+export interface ListStatementsResult extends HttpMetadata {
   statements: StatementDetail[];
   count: number;
   /** Present when more rows follow; pass it back as `cursor`. */
@@ -702,7 +1284,7 @@ export interface GraphEdge {
   kind: string;
   label: string;
 }
-export interface GraphPage {
+export interface GraphPage extends HttpMetadata {
   nodes: GraphNode[];
   edges: GraphEdge[];
   /** Absent on the last page. */
@@ -718,7 +1300,7 @@ export interface SchemaGetQuery {
   /** Version; `0`/omitted = the current one. */
   version?: number;
 }
-export interface Schema {
+export interface Schema extends HttpMetadata {
   namespace: string;
   schemaVersion: number;
   schemaDocument: string;
@@ -731,7 +1313,7 @@ export interface SchemaError {
   line: number;
   column: number;
   length: number;
-  severity: number;
+  severity: SchemaSeverity;
 }
 export interface SchemaUploadInput {
   schemaDocument: string;
@@ -741,14 +1323,14 @@ export interface SchemaUploadInput {
   allowBreaking?: boolean;
   /** Where this document declares: `"namespace"` (the default — the tenant's
    * base, which every space resolves) or `"space"` (an overlay at the caller's
-   * effective space, which only that space resolves). Case-insensitive;
-   * anything else the edge refuses rather than narrowing to the base.
+   * effective space, which only that space resolves). Anything else the edge
+   * refuses rather than narrowing to the base.
    *
    * Omitted reads as the namespace base. It is NOT inferred from the
    * effective space, which almost every request names. */
   scope?: "namespace" | "space";
 }
-export interface SchemaUploadResult {
+export interface SchemaUploadResult extends HttpMetadata {
   namespace: string;
   schemaVersion: number;
   backwardCompatible: boolean;
@@ -762,7 +1344,7 @@ export interface SchemaValidateInput {
    * space; anything but those two values is rejected. */
   scope?: string;
 }
-export interface SchemaValidateResult {
+export interface SchemaValidateResult extends HttpMetadata {
   namespace: string;
   wouldBeVersion: number;
   validationErrors: SchemaError[];
@@ -777,7 +1359,7 @@ export interface SchemaReplaceInput {
    * space; anything but those two values is rejected. */
   scope?: string;
 }
-export interface SchemaReplaceResult {
+export interface SchemaReplaceResult extends HttpMetadata {
   namespace: string;
   schemaVersion: number;
   droppedCount: number;
@@ -793,8 +1375,9 @@ export interface CreateSpaceInput {
   /** Opaque caller metadata. Write-only: no op returns it. */
   metadata?: string;
 }
-export interface SpaceProvision {
-  space: string;
+export interface SpaceProvision extends HttpMetadata {
+  /** The id the deployment names the space by. */
+  spaceId: string;
   /**
    * Whether THIS call created it. The op is idempotent, so the rest of the
    * body is identical either way and this is the only thing that tells
@@ -810,13 +1393,14 @@ export interface ListSpacesQuery {
   limit?: number;
 }
 export interface SpaceSummary {
-  space: string;
+  /** The id the deployment names the space by. */
+  spaceId: string;
   createdAtUnixNanos: bigint;
   lastActiveUnixNanos: bigint;
   memoryCount: number;
   sessionCount: number;
 }
-export interface ListSpacesResult {
+export interface ListSpacesResult extends HttpMetadata {
   spaces: SpaceSummary[];
   /**
    * `false` when the listing covered only the caller's shard. Treat a `false`
@@ -825,8 +1409,31 @@ export interface ListSpacesResult {
    */
   crossShardComplete: boolean;
 }
-export interface SpaceErased {
-  space: string;
+/** A figure the engine reports exactly, or says it cannot report now. */
+export type Known<T> = { state: "exact"; value: T } | { state: "unknown"; reason: UnknownReason };
+export interface SpaceCounts {
+  memories: number;
+  entities: number;
+  relations: number;
+  sessions: number;
+}
+/** Bytes stored per store class. */
+export interface StoreClassBytes {
+  records: number;
+  vectors: number;
+  lexical: number;
+  graph: number;
+}
+/** `GET /v1/spaces/{space}/state`. */
+export interface SpaceState extends HttpMetadata {
+  counts: Known<SpaceCounts>;
+  storedBytes: Known<StoreClassBytes>;
+  /** Advances whenever the space's statistics are recomputed. */
+  statsEpoch: number;
+}
+export interface SpaceErased extends HttpMetadata {
+  /** The id the deployment names the space by. */
+  spaceId: string;
   /** `false` when there was no registry row — already erased, or never written to. */
   existed: boolean;
   memoriesForgotten: number;
@@ -842,7 +1449,8 @@ export interface CreateSessionInput {
   sessionId: bigint;
   title?: string;
 }
-export interface SessionProvision {
+export interface SessionProvision extends HttpMetadata {
+  /** The id the deployment names the space by; a request may send it back to address the same space. */
   spaceId: string;
   sessionId: bigint;
   /** Whether THIS call created it; the op is idempotent. */
@@ -861,7 +1469,8 @@ export interface SessionSummary {
   title?: string;
   memoryCount: number;
 }
-export interface ListSessionsResult {
+export interface ListSessionsResult extends HttpMetadata {
+  /** The id the deployment names the space by; a request may send it back to address the same space. */
   spaceId: string;
   sessions: SessionSummary[];
 }
@@ -869,7 +1478,8 @@ export interface DeleteSessionQuery {
   /** The irreversible form, which has to be asked for by name. */
   hard?: boolean;
 }
-export interface SessionErased {
+export interface SessionErased extends HttpMetadata {
+  /** The id the deployment names the space by; a request may send it back to address the same space. */
   spaceId: string;
   sessionId: bigint;
   existed: boolean;
@@ -903,18 +1513,18 @@ export interface MergeEntitiesInput {
   confidence?: number;
   reason?: string;
 }
-export interface MergeEntitiesResult {
+export interface MergeEntitiesResult extends HttpMetadata {
   auditId: string;
   /** How long the merge stays reversible. */
   gracePeriodSeconds: number;
 }
-export interface UnmergeEntityResult {
+export interface UnmergeEntityResult extends HttpMetadata {
   restoredEntityId: string;
 }
 export interface TombstoneEntityQuery {
   reason?: string;
 }
-export interface TombstoneResult {
+export interface TombstoneResult extends HttpMetadata {
   tombstonedAtUnixNanos: bigint;
 }
 
@@ -943,7 +1553,7 @@ export interface CreateStatementInput {
   /** Memory ids this claim rests on — 128-bit decimal strings. */
   evidence?: string[];
 }
-export interface CreateStatementResult {
+export interface CreateStatementResult extends HttpMetadata {
   statementId: string;
   /**
    * A statement this one automatically superseded, when Brain recognised it
@@ -953,16 +1563,17 @@ export interface CreateStatementResult {
   /** The chain this claim belongs to — its identity across revisions. */
   chainRoot: string;
 }
-export interface SupersedeStatementResult {
+export interface SupersedeStatementResult extends HttpMetadata {
   newStatementId: string;
   chainRoot: string;
   version: number;
 }
 export interface RetireStatementQuery {
-  reason?: number;
+  /** Why it is being retired; the edge reads an omitted reason as `"user_request"`. */
+  reason?: RetireReason;
   message?: string;
 }
-export interface RetractStatementResult {
+export interface RetractStatementResult extends HttpMetadata {
   retractedAtUnixNanos: bigint;
   /**
    * When the content itself is scheduled to be zeroed. A retraction is
@@ -975,7 +1586,7 @@ export interface StatementHistoryQuery {
   limit?: number;
   cursor?: string;
 }
-export interface StatementHistoryResult {
+export interface StatementHistoryResult extends HttpMetadata {
   items: StatementDetail[];
   chainRoot: string;
   totalVersions: number;
@@ -1000,18 +1611,17 @@ export interface CreateRelationInput {
    */
   properties?: string;
 }
-export interface CreateRelationResult {
+export interface CreateRelationResult extends HttpMetadata {
   relationId: string;
 }
-export interface SupersedeRelationResult {
+export interface SupersedeRelationResult extends HttpMetadata {
   newRelationId: string;
   version: number;
 }
 export interface TombstoneRelationQuery {
-  /** Why the edge is being retired, from Brain's closed audit set:
-   * `1` SourceMemoryForgotten, `2` UserRequest, `3` SchemaInvalidation,
-   * `4` ExtractorRetraction. Matches {@link RetireStatementQuery}. */
-  reason?: number;
+  /** Why the edge is being retired; the edge reads an omitted reason as
+   * `"user_request"`. Matches {@link RetireStatementQuery}. */
+  reason?: RetireReason;
   /** A human note kept alongside the code. */
   message?: string;
 }
@@ -1032,7 +1642,7 @@ export interface SchemaVersion {
   validatorVersion: number;
   hasSourceText: boolean;
 }
-export interface ListSchemasResult {
+export interface ListSchemasResult extends HttpMetadata {
   namespace: string;
   items: SchemaVersion[];
   total: number;
@@ -1043,12 +1653,11 @@ export interface Extractor {
   extractorId: number;
   namespace: string;
   name: string;
-  /** `0` = pattern, `1` = classifier, `2` = llm. */
-  kind: number;
+  kind: ExtractorKind;
   schemaVersion: number;
   createdAtUnixNanos: bigint;
 }
-export interface ListExtractorsResult {
+export interface ListExtractorsResult extends HttpMetadata {
   items: Extractor[];
   total: number;
 }
@@ -1065,11 +1674,11 @@ export interface DropSchemaQuery {
    * space; anything but those two values is rejected. */
   scope?: string;
 }
-export interface DropSchemaResult {
+export interface DropSchemaResult extends HttpMetadata {
   namespace: string;
   /** The new active version, or `0` when nothing was dropped. */
   schemaVersion: number;
-  targetKind: number;
+  targetKind: SchemaDropTarget;
   targetName: string;
   /**
    * `false` with `liveRows > 0` means the type is still in use and `force`
@@ -1094,8 +1703,16 @@ export interface EncodeVectorInput {
   /** 16 bytes as lowercase hex (32 characters). */
   modelFingerprint: string;
   session?: bigint;
-  kind?: number;
+  kind?: Named<MemoryKind>;
   salienceHint?: number;
+  /**
+   * Collapse a repeat onto the memory it duplicates. `true` when left unset:
+   * Brain dedupes this route on `(spaceId, sessionId, BLAKE3(text))`, so
+   * re-sending the same text returns the existing `memoryId` with
+   * `wasDeduplicated` set and writes nothing new. Set `false` when the same
+   * text is a genuinely distinct observation that must coexist, and two
+   * memories are the intended outcome.
+   */
   deduplicate?: boolean;
 }
 export interface MaterializeProceduralInput {
@@ -1104,7 +1721,7 @@ export interface MaterializeProceduralInput {
   minConfidence?: number;
   categories?: string[];
 }
-export interface MaterializeProceduralResult {
+export interface MaterializeProceduralResult extends HttpMetadata {
   systemBlock: string;
   /** The statements it was rendered from, so a caller can show its work. */
   statementIds: string[];
@@ -1155,12 +1772,12 @@ export interface QueryInput {
   retrievers?: string[];
   fusion?: FusionConfig;
 }
-export interface QueryExplainResult {
+export interface QueryExplainResult extends HttpMetadata {
   planText: string;
   /** An estimate — nothing ran. For the real figure, trace it. */
   estimatedCostMs: number;
 }
-export interface QueryTraceResult {
+export interface QueryTraceResult extends HttpMetadata {
   traceText: string;
   /** A measurement — the query RAN to produce this. */
   totalLatencyMs: number;
@@ -1171,28 +1788,44 @@ export interface QueryTraceResult {
 export interface PutLlmCredentialInput {
   /** `openai` | `anthropic`. */
   provider: string;
-  model: string;
+  /** Model override; omitted selects the deployment's model for the provider. */
+  model?: string;
   /** Sealed by the edge on arrival; never returned. */
   apiKey: string;
 }
-/** Probe a provider key without storing it; the probe is of the key itself and takes no model. */
-export interface TestLlmCredentialInput {
-  /** `openai` | `anthropic`. */
-  provider: string;
-  /** Sealed by the edge on arrival; never returned. */
-  apiKey: string;
-}
-export interface LlmCredential {
+/** The credential `PUT /v1/llm-credential` registered. */
+export interface PutLlmCredentialResult extends HttpMetadata {
   provider: string;
   model: string;
+  /** The endpoint this key is sent to, as registered. */
+  baseUrl: string;
+  /** Last-four display suffix of the provider key; treat it as sensitive. */
+  fingerprint: string;
+  /** Registration time. */
+  createdAtUnixNanos: bigint;
+}
+export interface LlmCredential extends HttpMetadata {
+  provider: string;
+  model: string;
+  /**
+   * The endpoint this key is sent to, as registered — the host root, with
+   * Brain appending the provider's own request path.
+   *
+   * Reported because a credential names its host and this surface does not let
+   * a caller choose one: registration uses the provider's public endpoint,
+   * which is also the one the key was probed against. Reading it back is how a
+   * caller confirms which host a write will bill.
+   */
+  baseUrl: string;
   /**
    * Last-four display suffix of the provider key. This is a small amount of
    * key material, so treat it as sensitive rather than as an opaque identifier.
    */
   fingerprint: string;
-  createdAtUnixSecs: number;
+  /** Registration time. */
+  createdAtUnixNanos: bigint;
 }
-export interface LlmCredentialDeleted {
+export interface LlmCredentialDeleted extends HttpMetadata {
   /**
    * `false` when there was nothing to remove — which matters when the call is
    * part of an incident response.
@@ -1207,7 +1840,7 @@ export interface LlmCredentialDeleted {
  * `valid` is absent — the probe learned nothing about the key, and reporting
  * `false` would read as a rejection.
  */
-export interface LlmCredentialCheck {
+export interface LlmCredentialCheck extends HttpMetadata {
   /** `valid` | `rejected` | `unreachable`. */
   status: string;
   valid?: boolean;
@@ -1219,7 +1852,7 @@ export interface LlmCredentialCheck {
 
 export interface SubscribeQuery {
   sessions?: bigint[];
-  kinds?: string[];
+  kinds?: Named<MemoryKind>[];
   memories?: string[];
   includeHistory?: boolean;
   /** Resume after this feed position. */
@@ -1232,7 +1865,7 @@ export interface SubscriptionEvent {
   memoryId: string;
   sessionId: bigint;
   text: string;
-  kind: number;
+  kind: MemoryKind;
   salience: number;
   timestampUnixNanos: bigint;
   /** The feed position. Pass the last one back as `fromLsn` to resume. */
@@ -1243,10 +1876,24 @@ export interface SubscriptionEvent {
    * on `type` reads the same either way.
    */
   graph?: { type: string } & Record<string, unknown>;
-  edge?: Record<string, unknown>;
+  edge?: EdgeEvent;
   stageKind?: string;
   stageOutcome?: string;
   stage?: { type: string } & Record<string, unknown>;
+}
+/** A memory-graph edge change on the feed. */
+export interface EdgeEvent {
+  fromKind: EdgeEndKind;
+  /** A decimal string for a memory end, a UUID for an entity end. */
+  fromId: string;
+  toKind: EdgeEndKind;
+  toId: string;
+  kind: EdgeKind | "unknown";
+  relationTypeId: number | null;
+  weight: number;
+  relationId: string | null;
+  supersededRelationId: string | null;
+  origin: EdgeOrigin;
 }
 /**
  * The terminal item on a feed. Carries where the feed got to, so the next
@@ -1259,13 +1906,16 @@ export interface SubscriptionClosed {
 }
 /** What arrives on the feed: a change, or the terminal close. */
 export type FeedItem =
+  | { kind: "receipt"; receipt: HttpReceipt; serverRequestId: bigint | undefined }
   | { kind: "event"; event: SubscriptionEvent }
   | { kind: "closed"; closed: SubscriptionClosed };
 
-/** One entity type: the id every other entity call takes, its
- * `<namespace>:<Name>` qname, and whether a schema document declared it
- * (`false` when the extractor coined it from a write). */
+/** One entity type: its id, its `<namespace>:<Name>` qname, and whether a
+ * schema document declared it (`false` when the extractor coined it from a
+ * write). */
 export interface EntityType {
+  /** The type's id: `entityTypeId` on `createEntity`, `typeId` (sent as
+   * `type_id`) on `listEntities`. */
   entityTypeId: number;
   typeQname: string;
   declared: boolean;
@@ -1273,7 +1923,7 @@ export interface EntityType {
 }
 
 /** `listEntityTypes` result. */
-export interface ListEntityTypesResult {
+export interface ListEntityTypesResult extends HttpMetadata {
   items: EntityType[];
   total: number;
 }

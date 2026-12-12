@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""Run the SDK tooling checks."""
+
+import sys
+from pathlib import Path
+
+
+def main(argv: list[str]) -> int:
+    command, *args = argv or ["--help"]
+    usage = "usage: ./tools/check {protocol,http-contract,api-parity,provenance} ..."
+    if command in ("-h", "--help"):
+        print(usage)
+        return 0
+    if command == "protocol":
+        from sdk_tools.protocol.gate import run
+
+        return run(args)
+    if command == "http-contract":
+        from sdk_tools.http_contract.check import main as check_http
+
+        return check_http(args)
+    if command == "api-parity":
+        from sdk_tools.api_parity.check import main as check_api
+
+        return check_api()
+    if command == "provenance":
+        from sdk_tools.protocol.provenance import read_provenance
+
+        if len(args) != 1:
+            print("usage: ./tools/check provenance SOURCE.txt", file=sys.stderr)
+            return 2
+        source = Path(args[0])
+        print(read_provenance(source).summary(source))
+        return 0
+    print(usage, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

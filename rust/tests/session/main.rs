@@ -8,7 +8,6 @@
 #[path = "../common/mod.rs"]
 mod common;
 
-use brain_db_sdk::new_id;
 use brain_db_sdk::wire::types::{SessionCreateRequest, SessionDeleteRequest, SessionListRequest};
 
 #[tokio::test]
@@ -24,56 +23,83 @@ async fn create_list_delete_round_trip() {
 
     // CREATE provisions the session under the caller's effective space.
     let created = client
-        .create_session(&SessionCreateRequest {
-            session_id,
-            title: Some("planning thread".to_string()),
-            request_id: new_id(),
-            act_as: None,
-        })
+        .create_session(
+            &SessionCreateRequest {
+                session_id,
+                title: Some("planning thread".to_string()),
+                act_as: None,
+            },
+            &brain_db_sdk::CallOptions {
+                idempotency_key: Some(*uuid::Uuid::now_v7().as_bytes()),
+                ..Default::default()
+            },
+        )
         .await
         .expect("create_session");
     assert!(
-        created.created,
+        created.value.created,
         "a brand-new session reports created = true"
     );
-    assert_eq!(created.session_id, session_id);
+    assert_eq!(created.value.session_id, session_id);
 
     // LIST the space's sessions — the one we just made must be present.
     let listed = client
-        .list_sessions(&SessionListRequest {
-            limit: 0,
-            act_as: None,
-        })
+        .list_sessions(
+            &SessionListRequest {
+                limit: 0,
+                act_as: None,
+            },
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("list_sessions");
     assert!(
-        listed.sessions.iter().any(|s| s.session_id == session_id),
+        listed
+            .value
+            .sessions
+            .iter()
+            .any(|s| s.session_id == session_id),
         "the created session {session_id} appears in the listing"
     );
 
     // DELETE it (hard so the row is gone immediately rather than soft-grace).
     let deleted = client
-        .delete_session(&SessionDeleteRequest {
-            session_id,
-            hard: true,
-            request_id: new_id(),
-            act_as: None,
-        })
+        .delete_session(
+            &SessionDeleteRequest {
+                session_id,
+                hard: true,
+                act_as: None,
+            },
+            &brain_db_sdk::CallOptions {
+                idempotency_key: Some(*uuid::Uuid::now_v7().as_bytes()),
+                ..Default::default()
+            },
+        )
         .await
         .expect("delete_session");
-    assert!(deleted.existed, "the session had a registry row to delete");
-    assert_eq!(deleted.session_id, session_id);
+    assert!(
+        deleted.value.existed,
+        "the session had a registry row to delete"
+    );
+    assert_eq!(deleted.value.session_id, session_id);
 
     // LIST again — the session must be gone.
     let after = client
-        .list_sessions(&SessionListRequest {
-            limit: 0,
-            act_as: None,
-        })
+        .list_sessions(
+            &SessionListRequest {
+                limit: 0,
+                act_as: None,
+            },
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("list_sessions after delete");
     assert!(
-        !after.sessions.iter().any(|s| s.session_id == session_id),
+        !after
+            .value
+            .sessions
+            .iter()
+            .any(|s| s.session_id == session_id),
         "the deleted session {session_id} is absent from the listing"
     );
 
@@ -91,20 +117,25 @@ async fn create_is_idempotent() {
     let make = || SessionCreateRequest {
         session_id,
         title: Some("repeatable".to_string()),
-        request_id: new_id(),
         act_as: None,
     };
 
-    let first = client.create_session(&make()).await.expect("first create");
-    assert!(first.created, "first create reports created = true");
+    let first = client
+        .create_session(&make(), &brain_db_sdk::CallOptions::default())
+        .await
+        .expect("first create");
+    assert!(first.value.created, "first create reports created = true");
 
     // Re-creating the same session id is a no-op returning the existing row.
-    let second = client.create_session(&make()).await.expect("second create");
+    let second = client
+        .create_session(&make(), &brain_db_sdk::CallOptions::default())
+        .await
+        .expect("second create");
     assert!(
-        !second.created,
+        !second.value.created,
         "an idempotent create of an existing session reports created = false"
     );
-    assert_eq!(second.session_id, session_id);
+    assert_eq!(second.value.session_id, session_id);
 
     client.close().await.expect("close");
 }
@@ -119,16 +150,21 @@ async fn delete_missing_session_reports_absent() {
     // A session id that was never provisioned: deleting it is a clean no-op
     // success with existed = false, not an error.
     let deleted = client
-        .delete_session(&SessionDeleteRequest {
-            session_id: 999,
-            hard: true,
-            request_id: new_id(),
-            act_as: None,
-        })
+        .delete_session(
+            &SessionDeleteRequest {
+                session_id: 999,
+                hard: true,
+                act_as: None,
+            },
+            &brain_db_sdk::CallOptions {
+                idempotency_key: Some(*uuid::Uuid::now_v7().as_bytes()),
+                ..Default::default()
+            },
+        )
         .await
         .expect("delete of a missing session succeeds as a no-op");
     assert!(
-        !deleted.existed,
+        !deleted.value.existed,
         "a session that was never created reports existed = false"
     );
 
