@@ -1210,7 +1210,7 @@ impl BrainHttpClient {
     /// Drop one declared predicate or relation type.
     ///
     /// `kind` is `predicate` or `relation_type`. Entity types are not
-    /// droppable: they are global in the v1 storage model, so dropping one
+    /// droppable: they are global in the storage model, so dropping one
     /// would race rows in other namespaces.
     pub async fn drop_schema(
         &self,

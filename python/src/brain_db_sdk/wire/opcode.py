@@ -3,7 +3,7 @@
 High byte is the namespace (0x00 substrate / connection / admin, 0x01
 typed-graph). Within a namespace the low byte's high bit selects
 direction: < 0x80 server-bound request, >= 0x80 client-bound response.
-Covers the handshake, keepalive, the v1 cognitive verbs, subscriptions,
+Covers the handshake, keepalive, the cognitive verbs, subscriptions,
 transactions, capability introspection, ERROR, and the full typed-graph
 op surface (schema, entity, statement, relation, and query families).
 """
@@ -42,7 +42,7 @@ class Opcode(IntEnum):
     CANCEL_STREAM = 0x0050
     CANCEL_STREAM_ACK = 0x00D0
 
-    # v1 cognitive verbs.
+    # cognitive verbs.
     ENCODE_REQ = 0x0020
     ENCODE_RESP = 0x00A0
     RECALL_REQ = 0x0021

@@ -7,7 +7,6 @@ import {
   encodeRecallResponse,
   RecallTraceCoverage,
   RecallTraceReadStrategy,
-  RecallTraceRetrieverStatus,
   type RecallTraceSpaceRead,
 } from "../../src/wire/types.js";
 
@@ -100,28 +99,24 @@ describe("recall space reads", () => {
     ]);
   });
 
-  it.each([false, true])("decodes absent or empty space_reads (present=%s)", (present) => {
+  it.each([false, true])("requires space_reads (present=%s)", (present) => {
     const raw = rawFrame(corpus);
     if (present) raw.trace.space_reads = [];
     else delete raw.trace.space_reads;
-    expect(decodeRecallResponse(toCbor(toMaps(raw))).trace!.spaceReads).toEqual([]);
+    const bytes = toCbor(toMaps(raw));
+    if (present) expect(decodeRecallResponse(bytes).trace!.spaceReads).toEqual([]);
+    else expect(() => decodeRecallResponse(bytes)).toThrow();
   });
 
-  it.each(["coverage", "strategy"] as const)("maps an unknown %s to Unknown", (field) => {
+  it.each(["coverage", "strategy"] as const)("rejects an unknown %s", (field) => {
     const frame = decodeRecallResponse(corpus);
     frame.trace!.spaceReads = spaceReads();
     const raw = rawFrame(encodeRecallResponse(frame));
     raw.trace.space_reads![0]![field] = 42;
-    raw.trace.retrievers[0]!.status = 42;
-    const decoded = decodeRecallResponse(toCbor(toMaps(raw)));
-    expect(decoded.trace!.retrievers[0]!.status).toBe(RecallTraceRetrieverStatus.Unknown);
-    expect(decoded.trace!.spaceReads[0]![field]).toBe(255);
-    expect(decodeRecallResponse(encodeRecallResponse(decoded)).trace!.spaceReads[0]![field]).toBe(
-      255,
-    );
+    expect(() => decodeRecallResponse(toCbor(toMaps(raw)))).toThrow();
   });
 
-  it.each([0, 1, 2, 3, 255])("round trips coverage discriminant %s", (value) => {
+  it.each([0, 1, 2, 3])("round trips coverage discriminant %s", (value) => {
     const frame = decodeRecallResponse(corpus);
     frame.trace!.spaceReads = spaceReads();
     frame.trace!.spaceReads[0]!.coverage = value;
@@ -130,7 +125,7 @@ describe("recall space reads", () => {
     );
   });
 
-  it.each([0, 1, 2, 3, 4, 255])("round trips strategy discriminant %s", (value) => {
+  it.each([0, 1, 2, 3, 4])("round trips strategy discriminant %s", (value) => {
     const frame = decodeRecallResponse(corpus);
     frame.trace!.spaceReads = spaceReads();
     frame.trace!.spaceReads[0]!.strategy = value;

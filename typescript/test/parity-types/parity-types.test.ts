@@ -476,7 +476,6 @@ describe("SCHEMA read-side round-trip", () => {
       schemaVersion: 3,
       schemaDocument: "entity Person {}",
       uploadedAtUnixNanos: 77n,
-      validatorVersion: 1,
     });
     rt(encodeSchemaList, decodeSchemaList, {
       namespace: "people",
@@ -489,7 +488,6 @@ describe("SCHEMA read-side round-trip", () => {
         {
           schemaVersion: 3,
           uploadedAtUnixNanos: 77n,
-          validatorVersion: 1,
           hasSourceText: true,
         },
       ],

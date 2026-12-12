@@ -5,7 +5,7 @@
  * 0x01 = typed-graph). Within a namespace the low byte's high bit selects
  * direction: values below 0x80 are server-bound requests, 0x80 and above are
  * client-bound responses. The full set covers connection management and
- * keepalive, the v1 cognitive verbs (encode / recall / plan / reason / forget /
+ * keepalive, the cognitive verbs (encode / recall / plan / reason / forget /
  * link / unlink, plus direct-vector encode), subscriptions, capability
  * introspection, transactions, tenant LLM and embedding provider credentials,
  * the error frame, and every typed-graph op the
@@ -33,7 +33,7 @@ export const Opcode = {
   CancelStream: 0x0050,
   CancelStreamAck: 0x00d0,
 
-  // v1 cognitive verbs.
+  // cognitive verbs.
   EncodeReq: 0x0020,
   EncodeResp: 0x00a0,
   RecallReq: 0x0021,

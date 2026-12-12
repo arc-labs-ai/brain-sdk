@@ -1089,7 +1089,7 @@ async fn schema_routes_are_three_verbs_on_one_path() {
     let edge = mock_edge(vec![(
         200,
         r#"{"namespace":"ns","schema_version":3,"schema_document":"entity Person",
-            "uploaded_at_unix_nanos":7,"validator_version":1}"#,
+            "uploaded_at_unix_nanos":7}"#,
     )])
     .await;
     let out = client(&edge)
@@ -1104,7 +1104,7 @@ async fn schema_routes_are_three_verbs_on_one_path() {
 
     let edge = mock_edge(vec![(
         200,
-        r#"{"namespace":"ns","schema_version":4,"backward_compatible":true,
+        r#"{"namespace":"ns","schema_version":4,
             "validation_errors":[]}"#,
     )])
     .await;
@@ -1112,7 +1112,6 @@ async fn schema_routes_are_three_verbs_on_one_path() {
         .upload_schema(&SchemaUploadInput {
             schema_document: "entity Person".to_string(),
             dry_run: true,
-            allow_breaking: false,
             scope: None,
         })
         .await
@@ -1120,7 +1119,6 @@ async fn schema_routes_are_three_verbs_on_one_path() {
     assert_route(&edge, "POST", "/v1/schema");
     let body = &edge.seen()[0].body;
     assert!(body.contains(r#""dry_run":true"#), "{body}");
-    assert!(!body.contains("allow_breaking"), "{body}");
     // `None` omits the field entirely, which the edge reads as the namespace
     // base. Sending `"scope":null` would be a different request.
     assert!(!body.contains("scope"), "{body}");

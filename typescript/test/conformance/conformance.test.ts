@@ -8,7 +8,7 @@
  * so a corpus addition that lacks a TS handler surfaces as a failure rather
  * than being silently skipped.
  *
- * `frame_*` cases carry a full 32-byte BRN0 header + payload; all other cases
+ * `frame_*` cases carry a full 31-byte BRNF header + payload; all other cases
  * are payload-only (CBOR map + any trailing raw-vector section).
  *
  * What this file does NOT prove: that decoded values land in the right

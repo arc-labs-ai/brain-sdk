@@ -97,14 +97,14 @@ fn native_payload(mut fixture: Value) -> Vec<u8> {
 
 #[test]
 fn native_recall_decodes_matched_statements() {
-    let payload = native_payload(recall_fixture(json!([3, 42])));
+    let payload = native_payload(recall_fixture(json!([3])));
     let response: RecallResponseFrame = from_cbor_bytes(&payload).unwrap();
     let [populated, empty] = response.memories.as_slice() else {
         panic!("expected two memory hits");
     };
     assert_eq!(
         populated.contributing_retrievers,
-        [RetrieverNameWire::Statement, RetrieverNameWire::Unknown]
+        [RetrieverNameWire::Statement]
     );
     let [first, second] = populated.matched_statements.as_slice() else {
         panic!("expected two matched statements");
@@ -163,7 +163,7 @@ fn http_recall_decodes_matched_statements() {
 
 #[test]
 fn native_recall_rejects_omitted_matched_statements() {
-    let mut fixture = recall_fixture(json!([3, 42]));
+    let mut fixture = recall_fixture(json!([3]));
     omit_matched_statements(&mut fixture);
     let error = from_cbor_bytes::<RecallResponseFrame>(&native_payload(fixture)).unwrap_err();
     assert!(

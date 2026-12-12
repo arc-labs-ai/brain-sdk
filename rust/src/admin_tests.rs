@@ -246,7 +246,6 @@ async fn operator_calls_and_permission_refusal_over_wire() {
             0,
             &WelcomePayload {
                 server_id: "operator-test".into(),
-                chosen_version: 1,
                 connection_id: [0; 16],
                 capabilities: hello.capabilities,
                 server_features: ServerFeatures {

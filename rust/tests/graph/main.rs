@@ -38,7 +38,6 @@ async fn serve_graph(mut sock: TcpStream) {
     let hello: HelloPayload = from_cbor_bytes(&hello_frame.payload).expect("decode hello");
     let welcome = WelcomePayload {
         server_id: "mock-brain".to_string(),
-        chosen_version: 1,
         connection_id: [0xAB; 16],
         capabilities: hello.capabilities,
         server_features: ServerFeatures {
@@ -131,8 +130,6 @@ async fn serve_graph(mut sock: TcpStream) {
             namespace: "people".to_string(),
             schema_version: 2,
             validation_errors: vec![],
-            backward_compatible: true,
-            migration_summary_blob: vec![],
         },
     )
     .await;
@@ -252,7 +249,6 @@ async fn typed_graph_verbs_round_trip() {
             &SchemaUploadRequest {
                 schema_document: "entity Person {}".to_string(),
                 dry_run: true,
-                allow_breaking: false,
                 act_as: None,
                 scope: SchemaScope::Namespace,
             },
@@ -264,7 +260,6 @@ async fn typed_graph_verbs_round_trip() {
         .await
         .expect("upload_schema");
     assert_eq!(schema.value.namespace, "people");
-    assert!(schema.value.backward_compatible);
 
     let proc = client
         .materialize_procedural(
@@ -574,7 +569,6 @@ fn read_side_types_round_trip() {
         schema_version: 2,
         schema_document: "entity Person {}".to_string(),
         uploaded_at_unix_nanos: 1_700_000_000_000_000_000,
-        validator_version: 1,
     });
     round_trip(&SchemaListRequest {
         namespace: "people".to_string(),
@@ -587,7 +581,6 @@ fn read_side_types_round_trip() {
         items: vec![SchemaListItemWire {
             schema_version: 2,
             uploaded_at_unix_nanos: 1_700_000_000_000_000_000,
-            validator_version: 1,
             has_source_text: true,
         }],
         total: 1,
@@ -621,7 +614,6 @@ async fn serve_read(mut sock: TcpStream) {
     let hello: HelloPayload = from_cbor_bytes(&hello_frame.payload).expect("decode hello");
     let welcome = WelcomePayload {
         server_id: "mock-brain".to_string(),
-        chosen_version: 1,
         connection_id: [0xAB; 16],
         capabilities: hello.capabilities,
         server_features: ServerFeatures {
@@ -737,7 +729,6 @@ async fn serve_read(mut sock: TcpStream) {
             schema_version: 2,
             schema_document: "entity Person {}".to_string(),
             uploaded_at_unix_nanos: 1,
-            validator_version: 1,
         },
     )
     .await;
@@ -853,7 +844,6 @@ async fn serve_read(mut sock: TcpStream) {
             items: vec![SchemaListItemWire {
                 schema_version: 2,
                 uploaded_at_unix_nanos: 1,
-                validator_version: 1,
                 has_source_text: true,
             }],
             total: 1,
@@ -1213,7 +1203,6 @@ async fn serve_edge_cognitive(mut sock: TcpStream) {
     let hello: HelloPayload = from_cbor_bytes(&hello_frame.payload).expect("decode hello");
     let welcome = WelcomePayload {
         server_id: "mock-brain".to_string(),
-        chosen_version: 1,
         connection_id: [0xAB; 16],
         capabilities: hello.capabilities,
         server_features: ServerFeatures {
@@ -1518,7 +1507,6 @@ async fn serve_txn(mut sock: TcpStream) {
     let hello: HelloPayload = from_cbor_bytes(&hello_frame.payload).expect("decode hello");
     let welcome = WelcomePayload {
         server_id: "mock-brain".to_string(),
-        chosen_version: 1,
         connection_id: [0xAB; 16],
         capabilities: hello.capabilities,
         server_features: ServerFeatures {

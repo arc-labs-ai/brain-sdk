@@ -1,5 +1,5 @@
 /**
- * Ergonomic request builders for the v1 verbs.
+ * Ergonomic request builders for Brain verbs.
  *
  * The wire interfaces in `./wire/types` mirror the protocol exactly — every
  * field present, in wire order. That is what the codec needs but a poor calling

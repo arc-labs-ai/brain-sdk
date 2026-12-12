@@ -31,7 +31,6 @@ fn vectors() -> serde_json::Value {
 fn taxonomy(e: &FrameError) -> &'static str {
     match e {
         FrameError::BadMagic => "BadMagic",
-        FrameError::BadVersion { .. } => "BadVersion",
         FrameError::BadHeaderCrc => "BadHeaderCrc",
         FrameError::BadPayloadCrc => "BadPayloadCrc",
         FrameError::OversizePayload { .. } => "OversizePayload",
@@ -66,7 +65,7 @@ fn recompute_header_crc(buf: &mut [u8]) {
     buf[OFF_HEADER_CRC..OFF_HEADER_CRC + 4].fill(0);
     let mut header = [0u8; HEADER_SIZE];
     header.copy_from_slice(&buf[..HEADER_SIZE]);
-    // CRC32C over header bytes 0..8 ++ 12..32 — the field itself is excluded.
+    // CRC32C over header bytes 0..7 ++ 11..31 — the field itself is excluded.
     let mut covered = Vec::with_capacity(HEADER_SIZE - 4);
     covered.extend_from_slice(&header[..OFF_HEADER_CRC]);
     covered.extend_from_slice(&header[OFF_HEADER_CRC + 4..]);

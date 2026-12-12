@@ -22,7 +22,6 @@ def test_minted_token_resolves_session(it):
         # is exactly the one the key was minted for, bound to the tenant.
         assert session.space_id == agent
         assert session.namespace == it.namespace
-        assert session.chosen_version == 1
     finally:
         client.close()
 

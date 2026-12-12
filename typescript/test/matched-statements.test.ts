@@ -109,17 +109,12 @@ it("rejects an omitted native recall fact array", () => {
   expect(() => decodeRecallResponse(toCbor(wire))).toThrow("missing field: matched_statements");
 });
 
-it("maps an unfamiliar native recall retriever to Unknown", () => {
+it("rejects an unfamiliar native recall retriever", () => {
   const wire = fromCbor(encodeRecallResponse(frame), true) as Map<string, unknown>;
   const [wireHit] = wire.get("memories") as [Map<string, unknown>];
   wireHit.set("contributing_retrievers", [0, 42]);
 
-  expect(decodeRecallResponse(toCbor(wire)).memories).toEqual([
-    {
-      ...hit,
-      contributingRetrievers: [RetrieverNameWire.Semantic, RetrieverNameWire.Unknown],
-    },
-  ]);
+  expect(() => decodeRecallResponse(toCbor(wire))).toThrow();
 });
 
 it("reads HTTP recall facts with exact bigint and null timestamps", async () => {

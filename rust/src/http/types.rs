@@ -246,8 +246,6 @@ pub enum SchemaSeverity {
     Info,
     Warning,
     Error,
-    #[serde(other)]
-    Unknown,
 }
 
 /// How an extractor reads a memory.
@@ -257,8 +255,6 @@ pub enum ExtractorKind {
     Pattern,
     Classifier,
     Llm,
-    #[serde(other)]
-    Unknown,
 }
 
 /// The kind of declaration a schema drop named.
@@ -267,8 +263,6 @@ pub enum ExtractorKind {
 pub enum SchemaDropTarget {
     Predicate,
     RelationType,
-    #[serde(other)]
-    Unknown,
 }
 
 /// Why Brain tombstoned a statement; `None` while it is live.
@@ -2125,7 +2119,6 @@ pub struct Schema {
     pub schema_version: u32,
     pub schema_document: String,
     pub uploaded_at_unix_nanos: u64,
-    pub validator_version: u32,
 }
 
 /// One schema validation diagnostic, positioned in the document.
@@ -2145,8 +2138,6 @@ pub struct SchemaUploadInput {
     pub schema_document: String,
     #[serde(skip_serializing_if = "is_false")]
     pub dry_run: bool,
-    #[serde(skip_serializing_if = "is_false")]
-    pub allow_breaking: bool,
     /// Where this document declares: `"namespace"` (the default — the
     /// tenant's base, which every space resolves) or `"space"` (an overlay at
     /// the caller's effective space, which only that space resolves).
@@ -2168,7 +2159,6 @@ pub struct SchemaUploadResult {
     pub receipt: Option<HttpReceipt>,
     pub namespace: String,
     pub schema_version: u32,
-    pub backward_compatible: bool,
     pub validation_errors: Vec<SchemaError>,
 }
 
@@ -2665,21 +2655,9 @@ pub struct UpdateEntityInput {
 }
 
 /// `rename_entity` input.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct RenameEntityInput {
     pub new_canonical_name: String,
-    /// Keep the old canonical name as an alias. Defaults to `true`: a name an
-    /// entity was known by is how a later mention still resolves to it.
-    pub move_to_alias: bool,
-}
-
-impl Default for RenameEntityInput {
-    fn default() -> Self {
-        Self {
-            new_canonical_name: String::new(),
-            move_to_alias: true,
-        }
-    }
 }
 
 /// `merge_entities` input. The entity named in the call is the SURVIVOR.
@@ -2978,9 +2956,6 @@ pub struct ListSchemasQuery {
 pub struct SchemaVersion {
     pub schema_version: u32,
     pub uploaded_at_unix_nanos: u64,
-    /// Which validator accepted it — a document an older validator passed is
-    /// not necessarily one the current validator would.
-    pub validator_version: u32,
     pub has_source_text: bool,
 }
 
@@ -3445,7 +3420,6 @@ pub enum GraphEvent {
         namespace: String,
         from_version: u32,
         to_version: u32,
-        backward_compatible: bool,
     },
 }
 

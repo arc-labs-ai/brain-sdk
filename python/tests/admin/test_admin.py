@@ -1,4 +1,4 @@
-"""Operator payloads, credentials, and review calls over the BRN0 wire."""
+"""Operator payloads, credentials, and review calls over the BRNF wire."""
 
 from __future__ import annotations
 

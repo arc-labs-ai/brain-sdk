@@ -81,40 +81,36 @@ def test_trace_keeps_two_spaces() -> None:
 
 
 @pytest.mark.parametrize("present", [False, True])
-def test_trace_absent_or_empty_space_reads(present: bool) -> None:
+def test_trace_requires_space_reads(present: bool) -> None:
     raw = from_cbor(read_body_fixture(CORPUS, "resp_recall_trace"))
+    trace = raw["trace"]
     if present:
-        raw["trace"]["space_reads"] = []
+        trace["space_reads"] = []
+        assert decode_payload(RecallResponseFrame, to_cbor(raw)).trace.space_reads == []
     else:
-        del raw["trace"]["space_reads"]
-    frame = decode_payload(RecallResponseFrame, to_cbor(raw))
-    assert frame.trace is not None
-    assert frame.trace.space_reads == []
+        del trace["space_reads"]
+        with pytest.raises(KeyError, match="space_reads"):
+            decode_payload(RecallResponseFrame, to_cbor(raw))
 
 
 @pytest.mark.parametrize("field", ["coverage", "strategy"])
-def test_space_read_preserves_unknown_enum(field: str) -> None:
+def test_space_read_rejects_unknown_enum(field: str) -> None:
     raw = from_cbor(read_body_fixture(CORPUS, "resp_recall_trace"))
     read = space_reads()[0].to_map()
     read[field] = 42
     raw["trace"]["space_reads"] = [read]
-    # Retriever status is an existing example of Python's raw-int policy.
-    raw["trace"]["retrievers"][0]["status"] = 42
-    frame = decode_payload(RecallResponseFrame, to_cbor(raw))
-    assert frame.trace is not None
-    assert getattr(frame.trace.space_reads[0], field) == frame.trace.retrievers[0].status == 42
-    redecoded = decode_payload(RecallResponseFrame, encode_payload(frame))
-    assert getattr(redecoded.trace.space_reads[0], field) == 42
+    with pytest.raises(ValueError, match="discriminant"):
+        decode_payload(RecallResponseFrame, to_cbor(raw))
 
 
-@pytest.mark.parametrize("value", [0, 1, 2, 3, 255])
+@pytest.mark.parametrize("value", [0, 1, 2, 3])
 def test_coverage_discriminants_round_trip(value: int) -> None:
     read = space_reads()[0]
     read.coverage = value
     assert decode_payload(RecallTraceSpaceRead, encode_payload(read)).coverage == value
 
 
-@pytest.mark.parametrize("value", [0, 1, 2, 3, 4, 255])
+@pytest.mark.parametrize("value", [0, 1, 2, 3, 4])
 def test_strategy_discriminants_round_trip(value: int) -> None:
     read = space_reads()[0]
     read.strategy = value

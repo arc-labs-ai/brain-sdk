@@ -1,4 +1,4 @@
-//! The high-level client: connect, handshake, and serve the v1 + typed-graph
+//! The high-level client: connect, handshake, and serve the cognitive and typed-graph
 //! verbs over a multiplexed connection.
 //!
 //! [`BrainClient::connect`] opens a TCP connection, runs the handshake, and
@@ -156,9 +156,6 @@ impl Auth {
 pub struct ClientConfig {
     /// Free-form client identifier sent in HELLO.
     pub client_id: String,
-    /// Wire versions the client supports, in preference order. `u8` on the
-    /// wire.
-    pub supported_versions: Vec<u8>,
     /// Capabilities advertised in HELLO.
     pub capabilities: HelloCapabilities,
     /// How to authenticate after WELCOME. Mandatory — the credential is the
@@ -250,7 +247,6 @@ impl ClientConfig {
     pub fn new(auth: Auth) -> Self {
         Self {
             client_id: DEFAULT_CLIENT_ID.to_string(),
-            supported_versions: vec![1],
             capabilities: HelloCapabilities {
                 streaming: true,
                 compression_zstd: false,
@@ -279,9 +275,6 @@ pub struct ConnectionInfo {
     pub space_name: Option<Arc<str>>,
     /// Free-form server build identifier from WELCOME, for diagnostics.
     pub server_id: String,
-    /// Wire version both sides settled on. Always `1` today; a value the
-    /// client did not offer is rejected as [`BrainError::VersionMismatch`].
-    pub chosen_version: u8,
     /// Per-connection identifier the server minted at WELCOME.
     pub connection_id: [u8; 16],
     /// Shard this connection's space lives on. Routing detail, surfaced for
@@ -372,7 +365,6 @@ impl std::fmt::Debug for BrainClient {
         f.debug_struct("BrainClient")
             .field("space_id", &hex16(&self.connection.space_id))
             .field("namespace", &self.connection.namespace)
-            .field("chosen_version", &self.connection.chosen_version)
             .finish_non_exhaustive()
     }
 }
@@ -599,7 +591,7 @@ impl BrainClient {
         let allows_provider_keys = stream.allows_provider_keys();
         let hello = HelloPayload {
             client_id: config.client_id,
-            supported_versions: config.supported_versions,
+            protocol_version: 1,
             capabilities: config.capabilities,
             client_connection_token: None,
         };
@@ -615,7 +607,6 @@ impl BrainClient {
             space_id: auth_ok.space_id,
             space_name: auth_ok.space_name.map(Arc::from),
             server_id: welcome.server_id,
-            chosen_version: welcome.chosen_version,
             connection_id: welcome.connection_id,
             bound_shard_id: auth_ok.bound_shard_id,
             permissions: auth_ok.permissions,
@@ -1024,7 +1015,6 @@ impl BrainClient {
 
     /// Upload a schema document (SCHEMA_UPLOAD). With `dry_run` set the server
     /// validates without applying; the response carries any validation errors
-    /// and a backward-compatibility verdict.
     pub async fn upload_schema(
         &self,
         request: &SchemaUploadRequest,

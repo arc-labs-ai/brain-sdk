@@ -820,7 +820,6 @@ class BrainHttpClient:
         self,
         schema_document: str,
         dry_run: Optional[bool] = None,
-        allow_breaking: Optional[bool] = None,
         scope: Optional[str] = None,
     ) -> SchemaUpload:
         """Register a new schema version.
@@ -840,7 +839,6 @@ class BrainHttpClient:
             {
                 "schema_document": schema_document,
                 "dry_run": dry_run,
-                "allow_breaking": allow_breaking,
                 "scope": scope,
             }
         )
@@ -996,20 +994,13 @@ class BrainHttpClient:
             )
         )
 
-    def rename_entity(
-        self, entity_id: str, new_canonical_name: str, move_to_alias: bool = True
-    ) -> EntityDetail:
-        """Change an entity's canonical name.
-
-        ``move_to_alias`` defaults to ``True``: a name an entity was known by
-        is how a later mention still resolves to it, so dropping it should be
-        asked for.
-        """
+    def rename_entity(self, entity_id: str, new_canonical_name: str) -> EntityDetail:
+        """Change the canonical name and retain the replaced spelling as an alias."""
         return EntityDetail.from_dict(
             self._request(
                 "POST",
                 f"/v1/entities/{_seg(entity_id)}/rename",
-                {"new_canonical_name": new_canonical_name, "move_to_alias": move_to_alias},
+                {"new_canonical_name": new_canonical_name},
                 idempotent=True,
             )
         )
@@ -1358,7 +1349,7 @@ class BrainHttpClient:
         """Drop one declared predicate or relation type.
 
         ``kind`` is ``predicate`` or ``relation_type``. Entity types are not
-        droppable: they are global in the v1 storage model, so dropping one
+        droppable: they are global in the storage model, so dropping one
         would race rows in other namespaces.
 
         ``force`` is consent to orphan live rows — they survive as plain

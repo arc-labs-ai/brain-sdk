@@ -309,7 +309,7 @@ def test_delegated_schema_and_capability_requests_round_trip() -> None:
     delegated = ActAs("acme", "support-bot:user123", 1 << 4)
     _round_trip(GetCapabilitiesRequest(delegated), GetCapabilitiesRequest)
     _round_trip(
-        SchemaUploadRequest("entity Person {}", False, False, delegated),
+        SchemaUploadRequest("entity Person {}", False, delegated),
         SchemaUploadRequest,
     )
     _round_trip(
@@ -346,7 +346,6 @@ def _handshake(sock: socket.socket, buf: bytearray) -> AuthPayload:
     hello = decode_payload(HelloPayload, hello_frame.payload)
     welcome = WelcomePayload(
         server_id="mock-brain",
-        chosen_version=1,
         connection_id=b"\xab" * 16,
         capabilities=hello.capabilities,
         server_features=ServerFeatures(

@@ -1,4 +1,9 @@
 protocol.json vendored from arc-labs-ai/brain-db
+
+Native declarations and corpus include the task 237 cutover edits. Refresh the committed source pin
+from the matching source revision at integration. The pin below records
+the source baseline for this working snapshot.
+
 commit: 85114aebf054befed96adf8d69f7b45edc34086a
 date: 2026-12-12
 protocol.json sha256: ea1bca8627912207c4d055fe7f6a455ae5b5690e421c1fa22d3cea741b64f687

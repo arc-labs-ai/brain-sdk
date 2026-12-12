@@ -79,7 +79,6 @@ describe("the package entry", () => {
     "TransportError",
     "ProtocolError",
     "ServerError",
-    "VersionMismatch",
     "isRetryable",
     "isActAsDenied",
     "isLlmCredentialMissing",

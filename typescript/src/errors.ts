@@ -85,17 +85,6 @@ export class BrainTimeout extends BrainError {
   }
 }
 
-/** The server chose a wire version the client did not offer. */
-export class VersionMismatch extends BrainError {
-  constructor(
-    public readonly chosen: number,
-    public readonly supported: number[],
-  ) {
-    super(`version mismatch: server chose ${chosen}, client supports [${supported.join(", ")}]`);
-    this.name = "VersionMismatch";
-  }
-}
-
 /**
  * The server returned a structured ERROR frame. The full payload is preserved
  * for code/category branching and `retryAfterMs`.

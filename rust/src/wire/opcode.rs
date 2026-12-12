@@ -3,7 +3,7 @@
 //! High byte is the namespace (`0x00` substrate / connection / admin,
 //! `0x01` typed-graph). Within a namespace the low byte's high bit
 //! selects direction: `< 0x80` server-bound request, `>= 0x80`
-//! client-bound response. The table is the full v1 set: the handshake
+//! client-bound response. The table is the full opcode set: the handshake
 //! (HELLO/WELCOME/AUTH/AUTH_OK/BYE), keepalive (PING/PONG + server
 //! heartbeat), the cognitive verbs (ENCODE/RECALL/PLAN/REASON/FORGET/LINK
 //! and friends), server-push subscriptions, transactions, capability
@@ -42,7 +42,7 @@ pub enum Opcode {
     CancelStream = 0x0050,
     CancelStreamAck = 0x00D0,
 
-    // v1 cognitive verbs.
+    // cognitive verbs.
     EncodeReq = 0x0020,
     EncodeResp = 0x00A0,
     RecallReq = 0x0021,

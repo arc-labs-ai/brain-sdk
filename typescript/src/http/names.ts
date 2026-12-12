@@ -47,18 +47,20 @@ import type {
 class Names {
   private readonly known: ReadonlySet<string>;
 
-  constructor(declared: readonly string[]) {
+  constructor(declared: readonly string[], private readonly closed: boolean) {
     this.known = new Set(declared);
   }
 
   decode(value: unknown): unknown {
-    return typeof value === "string" && !this.known.has(value) ? "unknown" : value;
+    if (typeof value === "string" && this.known.has(value)) return value;
+    if (this.closed) throw new TypeError("Invalid enumerated response value");
+    return typeof value === "string" ? "unknown" : value;
   }
 }
 
 /** Every declared name of `T` but `"unknown"`, checked exhaustive by the compiler. */
-function names<T extends string>(table: Record<Named<T>, true>): Names {
-  return new Names(Object.keys(table));
+function names<T extends string>(table: Record<Named<T>, true>, closed = false): Names {
+  return new Names(Object.keys(table), closed);
 }
 
 /** Which fields of a decoded object hold names, and the names they may hold. */
@@ -126,9 +128,9 @@ const RESOLUTION_TIER = names<ResolutionTier>({
   disambiguated: true,
   created: true,
 });
-const SCHEMA_SEVERITY = names<SchemaSeverity>({ info: true, warning: true, error: true });
-const EXTRACTOR_KIND = names<ExtractorKind>({ pattern: true, classifier: true, llm: true });
-const SCHEMA_DROP_TARGET = names<SchemaDropTarget>({ predicate: true, relation_type: true });
+const SCHEMA_SEVERITY = names<SchemaSeverity>({ info: true, warning: true, error: true }, true);
+const EXTRACTOR_KIND = names<ExtractorKind>({ pattern: true, classifier: true, llm: true }, true);
+const SCHEMA_DROP_TARGET = names<SchemaDropTarget>({ predicate: true, relation_type: true }, true);
 const TOMBSTONE_REASON = names<TombstoneReason>({
   none: true,
   source_memory_forgotten: true,
@@ -262,7 +264,7 @@ function decodeValue(value: unknown, rule: Names | NameSpec): unknown {
   return value;
 }
 
-/** Rewrite, in place, every name in `value` that `spec` does not declare to `"unknown"`. */
+/** Decode each enumerated field according to its name table. */
 export function decodeNames(value: unknown, spec: NameSpec): void {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return;
   const fields = value as Record<string, unknown>;

@@ -52,12 +52,12 @@ use crate::wire::types::{
 const HANDSHAKE_STREAM_ID: u32 = 0;
 
 /// What the server told us during the handshake: the negotiated [`WelcomePayload`]
-/// (chosen wire version + server features) and the [`AuthOkPayload`] (the resolved
+/// (connection identifier and server features) and the [`AuthOkPayload`] (the resolved
 /// session — agent id and tenant namespace). Returned by
 /// [`MuxConnection::handshake`] and surfaced to the caller as the initial session.
 #[derive(Clone, Debug)]
 pub struct HandshakeOutcome {
-    /// WELCOME: the negotiated wire version and the server's feature limits.
+    /// WELCOME: the server's feature limits.
     pub welcome: WelcomePayload,
     /// AUTH_OK: the session the credential resolved to — identity, namespace
     /// and permissions.
@@ -293,19 +293,12 @@ where
     ) -> Result<(Self, HandshakeOutcome)> {
         let (mut read_half, mut write_half) = split(stream);
         let mut buf = Vec::new();
-        let offered = hello.supported_versions.clone();
 
         send(&mut write_half, Opcode::Hello, HANDSHAKE_STREAM_ID, &hello).await?;
         let welcome_frame =
             read_handshake_reply(&mut read_half, &mut buf, Opcode::Welcome, request_timeout)
                 .await?;
         let welcome: WelcomePayload = from_cbor_bytes(&welcome_frame.payload)?;
-        if !offered.contains(&welcome.chosen_version) {
-            return Err(BrainError::VersionMismatch {
-                chosen: welcome.chosen_version,
-                supported: offered,
-            });
-        }
 
         send(&mut write_half, Opcode::Auth, HANDSHAKE_STREAM_ID, &auth).await?;
         let auth_ok_frame =

@@ -50,7 +50,6 @@ EXPECTED_CALLABLES = [
     "ConnectionClosed",
     "ProtocolError",
     "ServerError",
-    "VersionMismatch",
     "ActAsDenied",
     "LlmCredentialMissing",
     "LlmCredentialUnavailable",

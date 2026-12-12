@@ -32,7 +32,6 @@ async fn serve_recall_forget(mut sock: TcpStream) {
     let hello: HelloPayload = from_cbor_bytes(&hello_frame.payload).expect("decode hello");
     let welcome = WelcomePayload {
         server_id: "mock-brain".to_string(),
-        chosen_version: 1,
         connection_id: [0xCD; 16],
         capabilities: hello.capabilities,
         server_features: ServerFeatures {

@@ -43,7 +43,6 @@ from brain_db_sdk.errors import (
     ConnectionClosed,
     ProtocolError,
     ServerError,
-    VersionMismatch,
 )
 from brain_db_sdk.mux import HANDSHAKE_STREAM_ID, HandshakeOutcome, subscription_opening
 from brain_db_sdk.retry import RetryPolicy, overload_retry_delay
@@ -154,7 +153,7 @@ class AsyncMuxConnection:
         connection plus the negotiated outcome.
 
         A failure anywhere after the socket opens — a timeout, a rejected
-        credential, a version mismatch, cancellation — closes that socket before
+        credential, cancellation — closes that socket before
         propagating, so a caller that retries in a loop does not accumulate
         half-open connections and reader tasks.
         """
@@ -184,7 +183,6 @@ class AsyncMuxConnection:
 
     async def handshake(self, hello: HelloPayload, auth: AuthPayload) -> HandshakeOutcome:
         """Run the client side of the handshake on stream 0."""
-        offered = list(hello.supported_versions)
         q = self._register(HANDSHAKE_STREAM_ID)
         try:
             await self._write(Opcode.HELLO, HANDSHAKE_STREAM_ID, encode_payload(hello))
@@ -194,8 +192,6 @@ class AsyncMuxConnection:
             if idle_timeout > 0:
                 self._last_received = time.monotonic()
                 self._idle_watchdog_seconds = 2 * idle_timeout
-            if welcome.chosen_version not in offered:
-                raise VersionMismatch(welcome.chosen_version, offered)
 
             await self._write(Opcode.AUTH, HANDSHAKE_STREAM_ID, encode_payload(auth))
             auth_ok_frame = await self._expect(q, Opcode.AUTH_OK)

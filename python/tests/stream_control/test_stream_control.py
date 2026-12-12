@@ -53,7 +53,6 @@ def _handshake(sock: socket.socket, buf: bytearray) -> None:
         encode_payload(
             WelcomePayload(
                 server_id="mock-brain",
-                chosen_version=1,
                 connection_id=b"\xab" * 16,
                 capabilities=hello.capabilities,
                 server_features=ServerFeatures(

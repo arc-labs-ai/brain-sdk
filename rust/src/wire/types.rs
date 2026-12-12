@@ -1,4 +1,4 @@
-//! Wire payload structs for the handshake + the v1 verbs + the
+//! Wire payload structs for the handshake + the cognitive verbs + the
 //! typed-graph ops the conformance corpus exercises.
 //!
 //! Field names, field order, and serde attributes match the server's
@@ -156,9 +156,7 @@ pub enum ClaimStateWire {
     /// Declared never to have been true, rather than to have stopped being
     /// true. A world-time read excludes the interval instead of reporting it.
     Voided = 6,
-    /// The peer carried no state for this claim. A state this build cannot
-    /// name also reads as unspecified, so the surrounding frame still decodes.
-    #[serde(other)]
+    /// No claim state was supplied.
     Unspecified = 255,
 }
 
@@ -177,6 +175,7 @@ impl Default for ClaimStateWire {
 
 /// Feature flags exchanged during the handshake.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HelloCapabilities {
     pub streaming: bool,
     pub compression_zstd: bool,
@@ -217,6 +216,7 @@ impl core::fmt::Debug for AuthCredentials {
 
 /// mTLS claim accompanying an mTLS auth.
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MtlsClaim {
     #[serde(with = "serde_bytes")]
     pub cert_fingerprint: [u8; 32],
@@ -344,6 +344,7 @@ pub mod permissions {
 
 /// Agent permissions confirmed in AUTH_OK.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SpacePermissions {
     pub can_encode: bool,
     pub can_recall: bool,
@@ -420,6 +421,7 @@ impl SpacePermissions {
 
 /// Server-declared parameters carried in WELCOME.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ServerFeatures {
     pub max_payload_size: u32,
     pub max_concurrent_streams: u32,
@@ -429,9 +431,10 @@ pub struct ServerFeatures {
 
 /// HELLO (`0x0001`) — first client frame after connect.
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HelloPayload {
     pub client_id: String,
-    pub supported_versions: Vec<u8>,
+    pub protocol_version: u8,
     pub capabilities: HelloCapabilities,
     /// Reserved for connection resumption; `None` encodes as CBOR null.
     #[serde(with = "serde_bytes")]
@@ -449,7 +452,7 @@ impl core::fmt::Debug for HelloPayload {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("HelloPayload")
             .field("client_id", &self.client_id)
-            .field("supported_versions", &self.supported_versions)
+            .field("protocol_version", &self.protocol_version)
             .field("capabilities", &self.capabilities)
             .field(
                 "client_connection_token",
@@ -461,9 +464,9 @@ impl core::fmt::Debug for HelloPayload {
 
 /// WELCOME (`0x0081`) — server reply to HELLO.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WelcomePayload {
     pub server_id: String,
-    pub chosen_version: u8,
     /// 16 cryptographically-random bytes; per-connection identifier.
     #[serde(with = "serde_bytes")]
     pub connection_id: [u8; 16],
@@ -475,6 +478,7 @@ pub struct WelcomePayload {
 /// the server resolves `(namespace, space, permissions)` from the credential
 /// alone and echoes the assignment in AUTH_OK.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AuthPayload {
     pub method: AuthMethod,
     pub credentials: AuthCredentials,
@@ -482,6 +486,7 @@ pub struct AuthPayload {
 
 /// AUTH_OK (`0x0082`) — server acknowledgment.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AuthOkPayload {
     #[serde(with = "serde_bytes")]
     pub space_id: WireUuid,
@@ -717,35 +722,15 @@ pub struct EncodeTraceStage {
 }
 
 /// Terminal status of an `EncodeTrace` phase.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr)]
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr, serde_repr::Deserialize_repr,
+)]
 #[repr(u8)]
 pub enum EncodeTraceStageStatus {
     Ok = 0,
     Skipped = 1,
     Failed = 2,
     Timeout = 3,
-    /// A value this build does not recognise; the server never sends this
-    /// sentinel. Callers must not read meaning into it beyond "newer than this build".
-    Unknown = 255,
-}
-
-impl EncodeTraceStageStatus {
-    #[must_use]
-    pub fn from_raw(raw: u8) -> Self {
-        match raw {
-            0 => Self::Ok,
-            1 => Self::Skipped,
-            2 => Self::Failed,
-            3 => Self::Timeout,
-            _ => Self::Unknown,
-        }
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for EncodeTraceStageStatus {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Ok(Self::from_raw(u8::deserialize(d)?))
-    }
 }
 
 /// What an ENCODE produced, resolved after the async stages drained.
@@ -919,20 +904,13 @@ pub struct MemoryInspectRequest {
 /// sibling read. A memory that exists but whose bundle has not been written
 /// yet is still a success, with an empty `artifact`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MemoryInspectResponse {
     pub memory_id: WireMemoryId,
     pub text: String,
     pub artifact: EncodeStageArtifact,
     /// Memory↔memory edges anchored at this memory, both directions.
     ///
-    /// Not the same as `artifact.graph`, which is the extractor's write-time
-    /// view and never contains an edge asserted later with `LINK`. Before
-    /// this field existed, `LINK`/`UNLINK` were write-only: a client could
-    /// assert an edge and no operation could read it back.
-    ///
-    /// `#[serde(default)]` so a server that does not send the field decodes
-    /// as "no edges" instead of failing the whole response.
-    #[serde(default)]
     /// **Bounded.** The server returns at most 256 edges *per direction*, so
     /// this vector is not necessarily the whole set. Check
     /// [`Self::edges_are_complete`] before treating it as an enumeration;
@@ -945,10 +923,7 @@ pub struct MemoryInspectResponse {
     /// view was cut. Prefer this over `edges.len()` for anything the user sees
     /// as a count.
     ///
-    /// `#[serde(default)]` for the same forward-compatibility reason as
-    /// `edges`. The server sends `null` when it did not count a total, so
-    /// `None` means the server did not say, which differs from a total of zero.
-    #[serde(default)]
+    /// An absent total represents an uncounted view.
     pub edge_total_count: Option<u32>,
     /// True when `edges` carries only part of the set, because at least one
     /// direction holds more edges than this verb returns.
@@ -958,7 +933,6 @@ pub struct MemoryInspectResponse {
     /// diagnostic and answers with a bounded view plus the count it did not
     /// show. **Code that treated `edges` as complete is silently wrong unless
     /// it reads this flag.**
-    #[serde(default)]
     pub edges_truncated: bool,
 }
 
@@ -967,10 +941,7 @@ impl MemoryInspectResponse {
     /// memory, rather than a capped view.
     ///
     /// Returns `false` when the server set `edges_truncated`, and also when
-    /// `edge_total_count` exceeds the number of edges actually returned —
-    /// which covers the case of a server new enough to send a count but not
-    /// the flag. When the server did not report a total, this falls back to
-    /// `edges_truncated` rather than inventing a truncation.
+    /// the reported total exceeds the number of edges returned.
     ///
     /// Use `GRAPH_FETCH` when this is `false` and the full set is needed.
     #[must_use]
@@ -1009,31 +980,13 @@ pub struct MemoryEdgeWire {
 }
 
 /// Which way an edge points relative to the memory being inspected.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr)]
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr, serde_repr::Deserialize_repr,
+)]
 #[repr(u8)]
 pub enum EdgeDirectionWire {
     Outgoing = 0,
     Incoming = 1,
-    /// A value this build does not recognise; the server never sends this
-    /// sentinel. Callers must not read meaning into it beyond "newer than this build".
-    Unknown = 255,
-}
-
-impl EdgeDirectionWire {
-    #[must_use]
-    pub fn from_raw(raw: u8) -> Self {
-        match raw {
-            0 => Self::Outgoing,
-            1 => Self::Incoming,
-            _ => Self::Unknown,
-        }
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for EdgeDirectionWire {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Ok(Self::from_raw(u8::deserialize(d)?))
-    }
 }
 
 // ===========================================================================
@@ -1073,11 +1026,6 @@ pub enum WantWire {
     /// Bounded memories: the honest shape for a cue that is not claim-shaped,
     /// and the only shape with a bound. What an omitted `want` resolves to.
     Passages = 3,
-    /// A want this build cannot name. Decoding stays total so a frame from a
-    /// newer peer is still readable; the engine refuses a want it does not
-    /// know rather than failing the frame.
-    #[serde(other)]
-    Unknown = 255,
 }
 
 /// The shape a RECALL answer came back in.
@@ -1127,11 +1075,6 @@ pub enum AnswerShapeWire {
     /// resolves to. An empty `Passages` is a question the engine could not
     /// locate, which is a different answer from `Empty`.
     Passages = 5,
-    /// A shape this build cannot name. The surrounding frame still decodes,
-    /// so a peer one version ahead can report a shape this build does not
-    /// know.
-    #[serde(other)]
-    Unknown = 255,
 }
 
 impl Default for AnswerShapeWire {
@@ -1169,9 +1112,6 @@ pub enum EmptyReasonWire {
     /// never a stored state, so this reason names time rather than a state
     /// and `emptied_by_state` is absent.
     NotInForce = 2,
-    /// A reason this build cannot name; the surrounding frame still decodes.
-    #[serde(other)]
-    Unknown = 255,
 }
 
 /// How an answer's shape came to be the shape it is.
@@ -1202,10 +1142,6 @@ pub enum ShapeDispositionWire {
     /// names the state that displaced it — asked `Singular`, state
     /// `Contested`, answered `Contested`.
     Displaced = 2,
-    /// A disposition this build cannot name; the surrounding frame still
-    /// decodes.
-    #[serde(other)]
-    Unknown = 255,
 }
 
 impl Default for ShapeDispositionWire {
@@ -1404,13 +1340,12 @@ pub struct RecallRequest {
 /// `cell` are decided by a cell-index lookup before retrieval runs, so every
 /// frame of one RECALL carries them identically.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RecallResponseFrame {
-    /// The shape of this answer. `Passages` when absent from the wire.
-    #[serde(default)]
+    /// The shape of this answer.
     pub shape: AnswerShapeWire,
     /// Whether the shape was asked for, and whether the truth state displaced
     /// what was asked for.
-    #[serde(default)]
     pub shape_disposition: ShapeDispositionWire,
     /// Which of `Empty`'s three reasons applies. `Some` iff `shape` is
     /// [`AnswerShapeWire::Empty`].
@@ -1441,12 +1376,10 @@ pub struct RecallResponseFrame {
     /// per-memory graph-enrichment caps and **not** filtered to current rows:
     /// a `Contested` cell has no current row and every claim in it must still
     /// be reported.
-    #[serde(default)]
     pub claims: Vec<ClaimView>,
     /// Keyset cursor for the next page of a `Set`'s claims. Empty when this
     /// page is the last — and a `Set` is complete, so an empty cursor means
     /// the caller has the whole cell.
-    #[serde(default)]
     pub claims_next_cursor: Vec<u8>,
     /// Whether every memory the answer's claims cite is present in
     /// [`Self::memories`].
@@ -1457,9 +1390,7 @@ pub struct RecallResponseFrame {
     /// `Passages` the candidate set is itself the evidence, so any drop makes
     /// it false; for `Scalar` the count runs over the complete filter set, so
     /// it is true; for `Empty` there is no claim and so nothing that could be
-    /// missing. A frame that does not carry it asserts nothing, which reads
-    /// as false.
-    #[serde(default)]
+    /// missing.
     pub evidence_complete: bool,
     /// The memories that evidence the answer. For `Passages` these are the
     /// answer; for every claim shape they are its provenance.
@@ -1499,10 +1430,10 @@ impl RecallResponseFrame {
 /// Per-stage observability for one RECALL, surfaced on the final frame when
 /// the request opted in with `trace = true`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RecallTrace {
     pub retrievers: Vec<RecallTraceRetriever>,
     /// Semantic read work, one entry per space in first-read order.
-    #[serde(default)]
     pub space_reads: Vec<RecallTraceSpaceRead>,
     pub filter_chain: RecallTraceFilterChain,
     /// Post-fusion reordering outcome, carried on every traced recall. A
@@ -1551,38 +1482,21 @@ pub struct RecallTraceSpaceTip {
 }
 
 /// Resident coverage proved for a space read.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr)]
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr, serde_repr::Deserialize_repr,
+)]
 #[repr(u8)]
 pub enum RecallTraceCoverage {
     Empty = 0,
     Covered = 1,
     Behind = 2,
     Diverged = 3,
-    /// No coverage proof was available, or the peer reports an unfamiliar value.
-    Unknown = 255,
-}
-
-impl RecallTraceCoverage {
-    #[must_use]
-    pub fn from_raw(raw: u8) -> Self {
-        match raw {
-            0 => Self::Empty,
-            1 => Self::Covered,
-            2 => Self::Behind,
-            3 => Self::Diverged,
-            _ => Self::Unknown,
-        }
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for RecallTraceCoverage {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Ok(Self::from_raw(u8::deserialize(d)?))
-    }
 }
 
 /// The search used to read a space.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr)]
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr, serde_repr::Deserialize_repr,
+)]
 #[repr(u8)]
 pub enum RecallTraceReadStrategy {
     Rescore = 0,
@@ -1591,27 +1505,6 @@ pub enum RecallTraceReadStrategy {
     SharedHnsw = 3,
     /// Repeated reads of this space used different strategies.
     Mixed = 4,
-    Unknown = 255,
-}
-
-impl RecallTraceReadStrategy {
-    #[must_use]
-    pub fn from_raw(raw: u8) -> Self {
-        match raw {
-            0 => Self::Rescore,
-            1 => Self::CodesThenRescore,
-            2 => Self::ResidentHnsw,
-            3 => Self::SharedHnsw,
-            4 => Self::Mixed,
-            _ => Self::Unknown,
-        }
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for RecallTraceReadStrategy {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Ok(Self::from_raw(u8::deserialize(d)?))
-    }
 }
 
 /// What one retriever lane did during a traced RECALL.
@@ -1646,67 +1539,27 @@ pub struct RecallTraceCandidate {
 /// The kind of typed-graph item a retriever lane surfaced. The graph lane emits
 /// entities and relations (not memories), so a candidate is not always a memory
 /// — `kind` tells the client how to interpret `RecallTraceCandidate::item_id`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr)]
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr, serde_repr::Deserialize_repr,
+)]
 #[repr(u8)]
 pub enum RecallCandidateKind {
     Memory = 0,
     Statement = 1,
     Entity = 2,
     Relation = 3,
-    /// A value this build does not recognise; the server never sends this
-    /// sentinel. Callers must not read meaning into it beyond "newer than this build".
-    Unknown = 255,
-}
-
-impl RecallCandidateKind {
-    #[must_use]
-    pub fn from_raw(raw: u8) -> Self {
-        match raw {
-            0 => Self::Memory,
-            1 => Self::Statement,
-            2 => Self::Entity,
-            3 => Self::Relation,
-            _ => Self::Unknown,
-        }
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for RecallCandidateKind {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Ok(Self::from_raw(u8::deserialize(d)?))
-    }
 }
 
 /// Terminal status of a retriever lane in a RECALL trace.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr)]
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr, serde_repr::Deserialize_repr,
+)]
 #[repr(u8)]
 pub enum RecallTraceRetrieverStatus {
     Success = 0,
     Skipped = 1,
     Timeout = 2,
     Failure = 3,
-    /// A value this build does not recognise; the server never sends this
-    /// sentinel. Callers must not read meaning into it beyond "newer than this build".
-    Unknown = 255,
-}
-
-impl RecallTraceRetrieverStatus {
-    #[must_use]
-    pub fn from_raw(raw: u8) -> Self {
-        match raw {
-            0 => Self::Success,
-            1 => Self::Skipped,
-            2 => Self::Timeout,
-            3 => Self::Failure,
-            _ => Self::Unknown,
-        }
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for RecallTraceRetrieverStatus {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Ok(Self::from_raw(u8::deserialize(d)?))
-    }
 }
 
 /// Kind of a [`RecallTraceDroppedId`], disambiguating which id-space the
@@ -1716,35 +1569,15 @@ impl<'de> serde::Deserialize<'de> for RecallTraceRetrieverStatus {
 /// steps, supersession, as-of, and limit can drop `Statement` and
 /// `Relation` items, not just `Memory` ones, so a plain (untagged)
 /// `WireMemoryId` can't represent what those three steps removed.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr)]
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr, serde_repr::Deserialize_repr,
+)]
 #[repr(u8)]
 pub enum RankedItemKindWire {
     Memory = 0,
     Statement = 1,
     Entity = 2,
     Relation = 3,
-    /// A value this build does not recognise; the server never sends this
-    /// sentinel. Callers must not read meaning into it beyond "newer than this build".
-    Unknown = 255,
-}
-
-impl RankedItemKindWire {
-    #[must_use]
-    pub fn from_raw(raw: u8) -> Self {
-        match raw {
-            0 => Self::Memory,
-            1 => Self::Statement,
-            2 => Self::Entity,
-            3 => Self::Relation,
-            _ => Self::Unknown,
-        }
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for RankedItemKindWire {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Ok(Self::from_raw(u8::deserialize(d)?))
-    }
 }
 
 /// One id a filter-chain step dropped, tagged with which id-space it came
@@ -1906,8 +1739,6 @@ pub enum RecallTraceProjectorDropCause {
     MemoryTombstoned = 4,
     /// The row's owner scope is outside the caller's namespace or space.
     OutOfCallerScope = 5,
-    #[serde(other)]
-    Unknown = 255,
 }
 
 /// One candidate the projector removed.
@@ -1933,8 +1764,6 @@ pub enum RecallTraceResolutionOutcome {
     DisplacedEmptyNotInForce = 5,
     DisplacedOneCurrentClaim = 6,
     DisplacedMultiValued = 7,
-    #[serde(other)]
-    Unknown = 255,
 }
 
 /// Which stage removed a row the answer cites. Integer discriminant on the
@@ -1951,8 +1780,6 @@ pub enum RecallTraceDropReason {
     /// A lane declined, timed out or failed, so the row never entered the
     /// candidate set.
     LaneDeclined = 4,
-    #[serde(other)]
-    Unknown = 255,
 }
 
 /// One row the answer cites that the caller did not receive.
@@ -2014,35 +1841,15 @@ pub struct MemoryResult {
 }
 
 /// Retriever family that surfaced a memory. Integer discriminant.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr)]
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr, serde_repr::Deserialize_repr,
+)]
 #[repr(u8)]
 pub enum RetrieverNameWire {
     Semantic = 0,
     Lexical = 1,
     Graph = 2,
     Statement = 3,
-    /// A value this build does not recognise; the server never sends this
-    /// sentinel. Callers must not read meaning into it beyond "newer than this build".
-    Unknown = 255,
-}
-
-impl RetrieverNameWire {
-    #[must_use]
-    pub fn from_raw(raw: u8) -> Self {
-        match raw {
-            0 => Self::Semantic,
-            1 => Self::Lexical,
-            2 => Self::Graph,
-            3 => Self::Statement,
-            _ => Self::Unknown,
-        }
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for RetrieverNameWire {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Ok(Self::from_raw(u8::deserialize(d)?))
-    }
 }
 
 /// Outgoing edge view on a recalled memory.
@@ -2208,7 +2015,7 @@ pub struct UnlinkResponse {
 // MEMORY_LIST.
 // ===========================================================================
 
-/// Sort axis for MEMORY_LIST. Integer discriminant on the wire. v1 supports
+/// Sort axis for MEMORY_LIST. Integer discriminant on the wire. Brain supports
 /// only `Created` end-to-end; the others are reserved wire values.
 #[derive(
     Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr, serde_repr::Deserialize_repr,
@@ -2232,7 +2039,7 @@ pub enum MemoryListDirWire {
 }
 
 /// Which time field a MEMORY_LIST `from`/`to` range filters on. Integer
-/// discriminant on the wire. v1 supports only `Created`.
+/// discriminant on the wire. Brain supports only `Created`.
 #[derive(
     Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr, serde_repr::Deserialize_repr,
 )]
@@ -2250,7 +2057,7 @@ pub enum MemoryListTimeAxisWire {
 /// an unbounded salience window is `0.0..=1.0`, not `0.0..=0.0`. `limit = 0`
 /// is rejected rather than treated as unlimited. `time_axis` is a selector
 /// (`0` means `Created`, while `Occurred` is currently rejected), not an
-/// unset filter. v1 supports `sort = Created` (Asc/Desc); other sorts and a
+/// unset filter. Brain supports `sort = Created` (Asc/Desc); other sorts and a
 /// non-empty text filter are rejected with InvalidRequest.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MemoryListRequest {
@@ -2277,7 +2084,7 @@ pub struct MemoryListRequest {
     /// `1.0` for an unbounded upper end.
     pub salience_max: f32,
     /// Substring/token filter over memory text; empty = no filter.
-    /// Only the empty value is served in v1: a non-empty filter is refused
+    /// Only the empty value is served: a non-empty filter is refused
     /// rather than answered by scanning every text body. RECALL is the
     /// supported way to find memories by their content.
     pub text_contains: String,
@@ -2333,16 +2140,47 @@ pub struct MemoryListResponseFrame {
 // GRAPH_FETCH — full-space typed-graph export.
 // ===========================================================================
 
+/// Classifier returned by GRAPH_FETCH.
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr, serde_repr::Deserialize_repr,
+)]
+#[repr(u8)]
+pub enum GraphNodeKindWire {
+    Entity = 0,
+    Statement = 1,
+    Memory = 2,
+}
+
 /// One graph node. `id` is the 16-byte entity / statement / memory id; `kind`
 /// says which id-space it is (0 = Entity, 1 = Statement, 2 = Memory).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GraphNode {
     #[serde(with = "serde_bytes")]
     pub id: [u8; 16],
-    pub kind: u8,
+    pub kind: GraphNodeKindWire,
     pub label: String,
     /// Entity type qname (e.g. `brain:Person`); empty for non-entity nodes.
     pub type_qname: String,
+}
+
+/// Classifier returned by GRAPH_FETCH.
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr, serde_repr::Deserialize_repr,
+)]
+#[repr(u8)]
+pub enum GraphEdgeKindWire {
+    Relation = 0,
+    Fact = 1,
+    HasStatement = 2,
+    Mentions = 3,
+    Caused = 4,
+    FollowedBy = 5,
+    DerivedFrom = 6,
+    SimilarTo = 7,
+    Contradicts = 8,
+    Supports = 9,
+    References = 10,
+    PartOf = 11,
 }
 
 /// One graph edge. `kind`: 0 = Relation, 1 = Fact, 2 = HasStatement,
@@ -2356,7 +2194,7 @@ pub struct GraphEdge {
     pub from_id: [u8; 16],
     #[serde(with = "serde_bytes")]
     pub to_id: [u8; 16],
-    pub kind: u8,
+    pub kind: GraphEdgeKindWire,
     /// Predicate / relation-type label; empty for `Mentions`.
     pub label: String,
 }
@@ -2460,35 +2298,15 @@ pub struct PlanRequest {
 }
 
 /// Plan terminal status, set on the final frame only. Integer discriminant.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr)]
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr, serde_repr::Deserialize_repr,
+)]
 #[repr(u8)]
 pub enum PlanStatus {
     GoalReached = 0,
     BudgetExhausted = 1,
     NoPathFound = 2,
     Cancelled = 3,
-    /// A value this build does not recognise; the server never sends this
-    /// sentinel. Callers must not read meaning into it beyond "newer than this build".
-    Unknown = 255,
-}
-
-impl PlanStatus {
-    #[must_use]
-    pub fn from_raw(raw: u8) -> Self {
-        match raw {
-            0 => Self::GoalReached,
-            1 => Self::BudgetExhausted,
-            2 => Self::NoPathFound,
-            3 => Self::Cancelled,
-            _ => Self::Unknown,
-        }
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for PlanStatus {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Ok(Self::from_raw(u8::deserialize(d)?))
-    }
 }
 
 /// Transition kind between plan steps. Externally-tagged enum, matching the
@@ -2546,33 +2364,15 @@ pub struct PlanTrace {
 
 /// Which direction of the bidirectional BFS a `PlanTraceNode` was visited
 /// from. Integer discriminant on the wire.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr)]
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr, serde_repr::Deserialize_repr,
+)]
 #[repr(u8)]
 pub enum PlanTraceDirection {
     /// Visited by the forward search, rooted at `start`.
     Forward = 0,
     /// Visited by the backward search, rooted at `goal`.
     Backward = 1,
-    /// A value this build does not recognise; the server never sends this
-    /// sentinel. Callers must not read meaning into it beyond "newer than this build".
-    Unknown = 255,
-}
-
-impl PlanTraceDirection {
-    #[must_use]
-    pub fn from_raw(raw: u8) -> Self {
-        match raw {
-            0 => Self::Forward,
-            1 => Self::Backward,
-            _ => Self::Unknown,
-        }
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for PlanTraceDirection {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Ok(Self::from_raw(u8::deserialize(d)?))
-    }
 }
 
 /// One node the bidirectional BFS visited, from either direction.
@@ -2641,35 +2441,15 @@ pub struct ReasonRequest {
 }
 
 /// Reason terminal status, set on the final frame only. Integer discriminant.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr)]
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr, serde_repr::Deserialize_repr,
+)]
 #[repr(u8)]
 pub enum ReasonStatus {
     Complete = 0,
     BudgetExhausted = 1,
     DepthLimitReached = 2,
     Cancelled = 3,
-    /// A value this build does not recognise; the server never sends this
-    /// sentinel. Callers must not read meaning into it beyond "newer than this build".
-    Unknown = 255,
-}
-
-impl ReasonStatus {
-    #[must_use]
-    pub fn from_raw(raw: u8) -> Self {
-        match raw {
-            0 => Self::Complete,
-            1 => Self::BudgetExhausted,
-            2 => Self::DepthLimitReached,
-            3 => Self::Cancelled,
-            _ => Self::Unknown,
-        }
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for ReasonStatus {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Ok(Self::from_raw(u8::deserialize(d)?))
-    }
 }
 
 /// Inference kind. Externally-tagged enum, matching the server (`Other`
@@ -2848,28 +2628,10 @@ pub struct ReasonTraceCentroid {
 // ERROR.
 // ===========================================================================
 
-/// Error category — the retry axis. Integer discriminant on the wire.
-///
-/// ## Forward compatibility
-///
-/// Decoding is **total**, for the same reason [`ErrorCodeWire`]'s is: a
-/// category this build does not know maps to
-/// [`ErrorCategoryWire::Unknown`] rather than failing the frame.
-///
-/// This matters more here than it does for the code, not less. The category is
-/// a single field, but a decode failure loses the **entire ERROR payload** —
-/// message, code, `retry_after_ms` and all — so the caller is told "malformed
-/// response" instead of being told what actually went wrong. The server adds
-/// categories over time (`OperatorIntervention` was added after this SDK first
-/// shipped), and a client that cannot survive one it has never seen turns a
-/// readable server error into a parse failure at exactly the moment the
-/// operator needs the message.
-///
-/// A caller that wants to react to a category it does not recognise should
-/// treat `Unknown` as **not retryable**:
-/// [`crate::error::BrainError::is_retryable`] is an allowlist over
-/// `ResourceExhausted | Unavailable`, so that is already the behaviour.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr)]
+/// Coarse category carried in an ERROR payload.
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr, serde_repr::Deserialize_repr,
+)]
 #[repr(u8)]
 pub enum ErrorCategoryWire {
     Protocol = 0,
@@ -2892,66 +2654,12 @@ pub enum ErrorCategoryWire {
     /// `ResourceExhausted | Unavailable`, so this category is non-retryable
     /// by construction, not by a rule that has to be remembered.
     OperatorIntervention = 9,
-    /// A category this build does not recognise. See the type docs: decoding
-    /// is total so a newer server cannot make an ERROR frame unreadable.
-    ///
-    /// Not a value the server ever sends — it is this SDK's stand-in for one
-    /// it does not know, so `Unknown` must never be matched as if it carried
-    /// meaning beyond "newer than me". Fall back to
-    /// [`ErrorResponse::message`] and [`ErrorResponse::code`], and do not
-    /// retry.
-    Unknown = 0xFF,
 }
 
-impl ErrorCategoryWire {
-    /// Map a raw wire value to a known category, or [`Self::Unknown`].
-    ///
-    /// Exhaustive over every category this build knows; anything else is
-    /// `Unknown`, which is what makes decoding total.
-    #[must_use]
-    pub fn from_raw(raw: u8) -> Self {
-        match raw {
-            0 => Self::Protocol,
-            1 => Self::Authentication,
-            2 => Self::Authorization,
-            3 => Self::Validation,
-            4 => Self::NotFound,
-            5 => Self::Conflict,
-            6 => Self::ResourceExhausted,
-            7 => Self::Internal,
-            8 => Self::Unavailable,
-            9 => Self::OperatorIntervention,
-            _ => Self::Unknown,
-        }
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for ErrorCategoryWire {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Ok(Self::from_raw(u8::deserialize(d)?))
-    }
-}
-
-/// Wire error code (`u16`). Carried in an ERROR frame; the integer value
-/// is the stable programmatic handle.
-/// Fine-grained wire error code.
-///
-/// ## Forward compatibility
-///
-/// Decoding is **total**: a code this build does not know maps to
-/// [`ErrorCodeWire::Unknown`] rather than failing the frame. That matters
-/// because the server adds codes over time, and the Python and TypeScript
-/// SDKs both model `code` as a plain integer — so a newer server's ERROR
-/// frame is readable there. Before this, Rust derived `Deserialize_repr` with
-/// no catch-all, so a single unrecognised code made the whole ERROR frame
-/// undecodable and the client reported a parse failure instead of the
-/// server's actual error. That is a divergence from the other two SDKs, not a
-/// deliberate choice.
-///
-/// `Unknown` deliberately carries no payload so the enum keeps its `repr(u16)`
-/// and every `as u16` cast still works. Callers that need to distinguish an
-/// unrecognised code use [`ErrorResponse::code_is_unknown`].
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr)]
+/// Stable numeric code carried in an ERROR payload.
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr, serde_repr::Deserialize_repr,
+)]
 #[repr(u16)]
 pub enum ErrorCodeWire {
     // Protocol.
@@ -2959,13 +2667,11 @@ pub enum ErrorCodeWire {
     BadHeaderCrc = 0x0002,
     BadPayloadCrc = 0x0003,
     BadOpcode = 0x0004,
-    BadVersion = 0x0005,
     BadFrame = 0x0006,
     OversizePayload = 0x0007,
     ReservedFieldNonZero = 0x0008,
     MalformedPayload = 0x000A,
     // Connection / handshake.
-    VersionNotSupported = 0x0020,
     NoSuchAuthMethod = 0x0021,
     Unauthenticated = 0x0022,
     NotAuthenticated = 0x0023,
@@ -3069,7 +2775,6 @@ pub enum ErrorCodeWire {
     // per-problem list instead (`validation_errors`, a
     // [`SchemaValidationErrorWire`] each, with code, message and source
     // span), which a single code could not express.
-    SchemaMigrationRequired = 0x0121,
     EntityNotFound = 0x0130,
     EntityTypeMismatch = 0x0131,
     EntityAmbiguous = 0x0132,
@@ -3082,103 +2787,11 @@ pub enum ErrorCodeWire {
     ExtractorDisabled = 0x0170,
     ExtractorBudgetExceeded = 0x0171,
     ExtractionFailed = 0x0172,
-    /// A code this build does not recognise. See the type docs: decoding is
-    /// total so a newer server cannot make an ERROR frame unreadable.
-    Unknown = 0xFFFF,
-}
-
-impl ErrorCodeWire {
-    /// Map a raw wire value to a known code, or [`Self::Unknown`].
-    ///
-    /// Exhaustive over every code this build knows; anything else is
-    /// `Unknown`, which is what makes decoding total.
-    #[must_use]
-    pub fn from_raw(raw: u16) -> Self {
-        match raw {
-            0x0001 => Self::BadMagic,
-            0x0002 => Self::BadHeaderCrc,
-            0x0003 => Self::BadPayloadCrc,
-            0x0004 => Self::BadOpcode,
-            0x0005 => Self::BadVersion,
-            0x0006 => Self::BadFrame,
-            0x0007 => Self::OversizePayload,
-            0x0008 => Self::ReservedFieldNonZero,
-            0x000A => Self::MalformedPayload,
-            0x0020 => Self::VersionNotSupported,
-            0x0021 => Self::NoSuchAuthMethod,
-            0x0022 => Self::Unauthenticated,
-            0x0023 => Self::NotAuthenticated,
-            0x0024 => Self::AuthBackendUnavailable,
-            0x0025 => Self::SessionExpired,
-            0x0030 => Self::PermissionDenied,
-            0x0031 => Self::AdminPermissionRequired,
-            0x0032 => Self::WrongShard,
-            0x0033 => Self::ActAsDenied,
-            0x0040 => Self::InvalidArgument,
-            0x0044 => Self::BadSessionId,
-            0x004B => Self::PredicateNotInSchema,
-            0x004C => Self::RelationTypeNotInSchema,
-            0x004D => Self::SpaceRequired,
-            0x004E => Self::ExactSpaceUnsupported,
-            0x0050 => Self::MemoryNotFound,
-            0x0051 => Self::ContextNotFound,
-            0x0052 => Self::SubscriptionNotFound,
-            0x0053 => Self::SnapshotNotFound,
-            0x0054 => Self::TxnNotFound,
-            0x0060 => Self::IdempotencyConflict,
-            0x0061 => Self::TransactionConflict,
-            0x0062 => Self::TransactionTimeout,
-            0x0063 => Self::StreamIdInUse,
-            0x0064 => Self::SubscriptionLsnTooOld,
-            0x0065 => Self::CardinalityViolation,
-            0x0070 => Self::OutOfSlots,
-            0x0071 => Self::OutOfDisk,
-            0x0072 => Self::OutOfMemory,
-            0x0073 => Self::RateLimited,
-            0x0074 => Self::StreamLimitExceeded,
-            0x0076 => Self::TransactionLimitExceeded,
-            0x0077 => Self::TransactionTooLarge,
-            0x0080 => Self::Internal,
-            0x0081 => Self::StorageError,
-            0x0082 => Self::IndexError,
-            0x0083 => Self::EmbeddingError,
-            0x0084 => Self::MetadataError,
-            0x0085 => Self::Cancelled,
-            0x0090 => Self::ShardUnavailable,
-            0x0091 => Self::Overloaded,
-            0x0092 => Self::Restarting,
-            0x0093 => Self::Maintenance,
-            0x0094 => Self::RetrieverDegraded,
-            0x0121 => Self::SchemaMigrationRequired,
-            0x0130 => Self::EntityNotFound,
-            0x0131 => Self::EntityTypeMismatch,
-            0x0132 => Self::EntityAmbiguous,
-            0x0133 => Self::EntityMergeConflict,
-            0x0140 => Self::StatementNotFound,
-            0x0141 => Self::StatementObjectTypeMismatch,
-            0x0142 => Self::StatementContradictsExisting,
-            0x0160 => Self::QueryTimeout,
-            0x0161 => Self::QueryOverBudget,
-            0x0170 => Self::ExtractorDisabled,
-            0x0171 => Self::ExtractorBudgetExceeded,
-            0x0172 => Self::ExtractionFailed,
-            0x0066 => Self::LlmCredentialMissing,
-            0x0095 => Self::LlmCredentialUnavailable,
-            0x00A0 => Self::ShardStorageFaulted,
-            0x00A1 => Self::UnrecoverableInternal,
-            _ => Self::Unknown,
-        }
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for ErrorCodeWire {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Ok(Self::from_raw(u16::deserialize(d)?))
-    }
 }
 
 /// Structured detail attached to an error.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ErrorDetails {
     pub field: Option<String>,
     pub expected: Option<String>,
@@ -3187,22 +2800,13 @@ pub struct ErrorDetails {
 
 /// ERROR (`0x00FF`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ErrorResponse {
     pub code: ErrorCodeWire,
     pub category: ErrorCategoryWire,
     pub message: String,
     pub details: Option<ErrorDetails>,
     pub retry_after_ms: Option<u32>,
-}
-
-impl ErrorResponse {
-    /// True when the server sent a code this build does not know. Callers
-    /// should fall back to [`Self::category`], which is the field the wire
-    /// contract guarantees is always meaningful.
-    #[must_use]
-    pub fn code_is_unknown(&self) -> bool {
-        self.code == ErrorCodeWire::Unknown
-    }
 }
 
 // ===========================================================================
@@ -3328,15 +2932,13 @@ pub struct EntityUpdateResponse {
     pub entity: EntityView,
 }
 
-/// ENTITY_RENAME (`0x0133`). Change only the canonical name. `move_to_alias`
-/// keeps the old name reachable as an alias instead of dropping it, so a
-/// rename never silently loses a name the graph already links by.
+/// ENTITY_RENAME (`0x0133`). The replaced canonical spelling becomes an alias.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EntityRenameRequest {
     #[serde(with = "serde_bytes")]
     pub entity_id: WireUuid,
     pub new_canonical_name: String,
-    pub move_to_alias: bool,
     /// Effective identity this rename runs as. `None` (omitted on the
     /// wire) means the op runs as the connection's own key-bound identity.
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -3749,10 +3351,10 @@ pub enum SchemaScope {
 
 /// SCHEMA_UPLOAD (`0x0120`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SchemaUploadRequest {
     pub schema_document: String,
     pub dry_run: bool,
-    pub allow_breaking: bool,
     /// Run as a tenant on a shared-pool connection (see [`ActAs`]).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub act_as: Option<ActAs>,
@@ -3778,18 +3380,17 @@ pub struct SchemaValidationErrorWire {
 
 /// SCHEMA_UPLOAD_RESP (`0x01A0`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SchemaUploadResponse {
     pub namespace: String,
     pub schema_version: u32,
     pub validation_errors: Vec<SchemaValidationErrorWire>,
-    pub backward_compatible: bool,
-    pub migration_summary_blob: Vec<u8>,
 }
 
 /// Target kinds for a [`SchemaDropRequest`]. `target_kind` MUST be one of
 /// these; the server rejects any other discriminant with `InvalidRequest`.
 ///
-/// Entity types are deliberately absent: they are global in the v1 storage
+/// Entity types are deliberately absent: they are global in the storage
 /// model, so dropping one would race rows in other namespaces that reference
 /// the same shared type — the same reason `SCHEMA_REPLACE` never drops them.
 pub mod schema_drop_target {
@@ -4094,7 +3695,7 @@ pub struct SpaceListRequest {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpaceListResponse {
     pub spaces: Vec<SpaceView>,
-    /// `true` when the listing covers every shard. v1 lists only the
+    /// `true` when the listing covers every shard. Brain lists only the
     /// caller-shard's spaces, so this is `false` until cross-shard
     /// scatter-gather lands — treat `false` as "partial".
     pub cross_shard_complete: bool,
@@ -4276,7 +3877,9 @@ pub struct TxnAbortResponse {
 /// server's `EventType`). The four cognitive variants populate the
 /// `SubscriptionEvent` cognitive fields; the typed-graph variants zero-fill
 /// them and carry their body in `graph_payload`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr)]
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr, serde_repr::Deserialize_repr,
+)]
 #[repr(u8)]
 pub enum EventType {
     // Cognitive events.
@@ -4305,75 +3908,17 @@ pub enum EventType {
     EdgeAdded = 31,
     EdgeRemoved = 32,
     EdgeSuperseded = 33,
-    /// A value this build does not recognise; the server never sends this
-    /// sentinel. Callers must not read meaning into it beyond "newer than this build".
-    Unknown = 255,
-}
-
-impl EventType {
-    #[must_use]
-    pub fn from_raw(raw: u8) -> Self {
-        match raw {
-            0 => Self::Encoded,
-            1 => Self::Forgotten,
-            2 => Self::Reclaimed,
-            3 => Self::KindChanged,
-            16 => Self::EntityCreated,
-            17 => Self::EntityUpdated,
-            18 => Self::EntityRenamed,
-            19 => Self::EntityMerged,
-            20 => Self::EntityUnmerged,
-            21 => Self::EntityTombstoned,
-            22 => Self::StatementCreated,
-            23 => Self::StatementSuperseded,
-            24 => Self::StatementTombstoned,
-            25 => Self::RelationCreated,
-            26 => Self::RelationSuperseded,
-            27 => Self::StageCompleted,
-            29 => Self::SchemaUpdated,
-            30 => Self::RelationTombstoned,
-            31 => Self::EdgeAdded,
-            32 => Self::EdgeRemoved,
-            33 => Self::EdgeSuperseded,
-            _ => Self::Unknown,
-        }
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for EventType {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Ok(Self::from_raw(u8::deserialize(d)?))
-    }
 }
 
 /// Verdict of a completed background stage. Integer discriminant.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr)]
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr, serde_repr::Deserialize_repr,
+)]
 #[repr(u8)]
 pub enum StageOutcome {
     Ok = 0,
     Empty = 1,
     Failed = 2,
-    /// A value this build does not recognise; the server never sends this
-    /// sentinel. Callers must not read meaning into it beyond "newer than this build".
-    Unknown = 255,
-}
-
-impl StageOutcome {
-    #[must_use]
-    pub fn from_raw(raw: u8) -> Self {
-        match raw {
-            0 => Self::Ok,
-            1 => Self::Empty,
-            2 => Self::Failed,
-            _ => Self::Unknown,
-        }
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for StageOutcome {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Ok(Self::from_raw(u8::deserialize(d)?))
-    }
 }
 
 /// Audit verdict for an extractor stage. Integer discriminant.
@@ -4737,8 +4282,6 @@ pub struct SchemaUpdatedEvent {
     pub namespace: String,
     pub from_version: u32,
     pub to_version: u32,
-    /// Always `true` in v1.
-    pub backward_compatible: bool,
 }
 
 // ===========================================================================
@@ -4897,7 +4440,7 @@ pub struct EntityGetResponse {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EntityListRequest {
     /// The entity type id to enumerate. Required: listing every type at
-    /// once is not offered in v1.0, and `0` is refused as an invalid request.
+    /// once is not offered by Brain, and `0` is refused as an invalid request.
     pub entity_type_id: u32,
     /// Empty = no name filter.
     pub name_prefix: String,
@@ -4959,35 +4502,15 @@ pub struct EntityResolveRequest {
 
 /// Resolution outcome. Integer discriminant on the wire (`1`-based, mirroring
 /// the server's `ResolutionOutcomeWire`).
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr)]
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr, serde_repr::Deserialize_repr,
+)]
 #[repr(u8)]
 pub enum ResolutionOutcomeWire {
     Resolved = 1,
     Created = 2,
     Ambiguous = 3,
     NotFound = 4,
-    /// A value this build does not recognise; the server never sends this
-    /// sentinel. Callers must not read meaning into it beyond "newer than this build".
-    Unknown = 255,
-}
-
-impl ResolutionOutcomeWire {
-    #[must_use]
-    pub fn from_raw(raw: u8) -> Self {
-        match raw {
-            1 => Self::Resolved,
-            2 => Self::Created,
-            3 => Self::Ambiguous,
-            4 => Self::NotFound,
-            _ => Self::Unknown,
-        }
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for ResolutionOutcomeWire {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Ok(Self::from_raw(u8::deserialize(d)?))
-    }
 }
 
 /// ENTITY_RESOLVE_RESP (`0x01B6`).
@@ -5231,6 +4754,7 @@ pub struct SchemaGetRequest {
 
 /// SCHEMA_GET_RESP (`0x01A1`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SchemaGetResponse {
     pub namespace: String,
     pub schema_version: u32,
@@ -5241,7 +4765,6 @@ pub struct SchemaGetResponse {
     /// The only carrier of the schema in this response.
     pub schema_document: String,
     pub uploaded_at_unix_nanos: u64,
-    pub validator_version: u32,
 }
 
 /// SCHEMA_LIST (`0x0122`). `limit == 0` → unlimited (server-capped).
@@ -5257,10 +4780,10 @@ pub struct SchemaListRequest {
 
 /// One entry in a SCHEMA_LIST response.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SchemaListItemWire {
     pub schema_version: u32,
     pub uploaded_at_unix_nanos: u64,
-    pub validator_version: u32,
     pub has_source_text: bool,
 }
 
@@ -5511,54 +5034,14 @@ pub struct QueryTraceResponse {
 }
 
 #[cfg(test)]
-mod error_code_forward_compat_tests {
+mod error_code_tests {
     use super::*;
+    use crate::wire::cbor::{from_cbor_bytes, to_cbor_bytes};
 
     #[test]
-    fn known_codes_round_trip_through_from_raw() {
-        assert_eq!(
-            ErrorCodeWire::from_raw(0x0033),
-            ErrorCodeWire::ActAsDenied,
-            "an existing code must still decode to its own variant"
-        );
-        assert_eq!(
-            ErrorCodeWire::from_raw(0x0066),
-            ErrorCodeWire::LlmCredentialMissing
-        );
-        assert_eq!(
-            ErrorCodeWire::from_raw(0x0095),
-            ErrorCodeWire::LlmCredentialUnavailable
-        );
-    }
-
-    #[test]
-    fn an_unrecognised_code_decodes_to_unknown_instead_of_failing() {
-        // The defect this closes: `Deserialize_repr` with no catch-all made a
-        // single unrecognised code fail the WHOLE ErrorResponse, so a client
-        // talking to a newer server reported a parse error instead of the
-        // server's actual error. Python and TypeScript both model `code` as a
-        // plain integer and never had this problem.
-        assert_eq!(ErrorCodeWire::from_raw(0xDEAD), ErrorCodeWire::Unknown);
-        assert_eq!(ErrorCodeWire::from_raw(0x7FFF), ErrorCodeWire::Unknown);
-    }
-
-    #[test]
-    fn an_error_response_carrying_an_unknown_code_still_decodes() {
-        // End-to-end: the frame must remain readable, and `category` — the
-        // field the wire contract guarantees is always meaningful — must
-        // survive so the client can still decide whether to retry.
-        let json = serde_json::json!({
-            "code": 0xDEAD_u16,
-            "category": 8,
-            "message": "from a newer server",
-            "details": null,
-            "retry_after_ms": null,
-        });
-        let decoded: ErrorResponse =
-            serde_json::from_value(json).expect("an unknown code must not break the frame");
-        assert!(decoded.code_is_unknown());
-        assert_eq!(decoded.category, ErrorCategoryWire::Unavailable);
-        assert_eq!(decoded.message, "from a newer server");
+    fn rejects_foreign_error_discriminants() {
+        assert!(from_cbor_bytes::<ErrorCodeWire>(&to_cbor_bytes(&0xfffe_u16)).is_err());
+        assert!(from_cbor_bytes::<ErrorCategoryWire>(&to_cbor_bytes(&42_u8)).is_err());
     }
 }
 
@@ -5985,7 +5468,7 @@ mod credential_redaction_tests {
     fn debug_hides_the_resumption_token_and_keeps_the_client_id() {
         let hello = HelloPayload {
             client_id: "ingest-worker".to_string(),
-            supported_versions: vec![1],
+            protocol_version: 1,
             capabilities: HelloCapabilities {
                 streaming: true,
                 compression_zstd: false,

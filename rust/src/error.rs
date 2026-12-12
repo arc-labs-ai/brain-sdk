@@ -92,17 +92,6 @@ pub enum BrainError {
         envelope: Option<Box<ResponseEnvelope>>,
     },
 
-    /// The server chose a wire version the client does not support. Versions
-    /// are `u8` on the wire (HELLO `supported_versions` / WELCOME
-    /// `chosen_version`).
-    #[error("version mismatch: server chose {chosen}, client supports {supported:?}")]
-    VersionMismatch {
-        /// The version the server picked in WELCOME.
-        chosen: u8,
-        /// The versions this client offered in HELLO.
-        supported: Vec<u8>,
-    },
-
     /// The peer closed the connection (read returned zero bytes).
     #[error("connection closed by peer")]
     Closed,
@@ -407,7 +396,7 @@ mod tests {
 
     #[test]
     fn error_exact_space_refusals_are_recognised() {
-        let exact_space_unsupported = ErrorCodeWire::from_raw(0x004E);
+        let exact_space_unsupported = ErrorCodeWire::ExactSpaceUnsupported;
         assert_eq!(
             exact_space_unsupported,
             ErrorCodeWire::ExactSpaceUnsupported
@@ -421,7 +410,7 @@ mod tests {
             !server(ErrorCodeWire::InvalidArgument, former_message).is_unsupported_on_exact_space()
         );
 
-        let space_required = ErrorCodeWire::from_raw(0x004D);
+        let space_required = ErrorCodeWire::SpaceRequired;
         assert_eq!(space_required, ErrorCodeWire::SpaceRequired);
         assert!(!server(space_required, former_message).is_unsupported_on_exact_space());
     }

@@ -93,7 +93,6 @@ def _serve_two_concurrent(sock: socket.socket) -> None:
     hello = decode_payload(HelloPayload, hello_frame.payload)
     welcome = WelcomePayload(
         server_id="mock-brain",
-        chosen_version=1,
         connection_id=b"\xab" * 16,
         capabilities=hello.capabilities,
         server_features=ServerFeatures(
@@ -164,7 +163,7 @@ def test_two_requests_in_flight_route_back_correctly() -> None:
     try:
         hello = HelloPayload(
             client_id="mux-test",
-            supported_versions=[1],
+            protocol_version=1,
             capabilities=HelloCapabilities(
                 streaming=True, compression_zstd=False, server_push=False
             ),
@@ -174,7 +173,6 @@ def test_two_requests_in_flight_route_back_correctly() -> None:
             method=AuthMethod.TOKEN, credentials=AuthCredentials.token(b"opaque-token")
         )
         conn, outcome = MuxConnection.connect(host, port, hello, auth)
-        assert outcome.welcome.chosen_version == 1
 
         results: dict[int, EncodeResponse] = {}
 
@@ -217,7 +215,6 @@ def _serve_quiet_request(
     hello = decode_payload(HelloPayload, hello_frame.payload)
     welcome = WelcomePayload(
         server_id="mock-brain",
-        chosen_version=1,
         connection_id=b"\xab" * 16,
         capabilities=hello.capabilities,
         server_features=ServerFeatures(
@@ -262,7 +259,7 @@ def test_idle_watchdog_wakes_waiter_with_idle_timeout_reason() -> None:
     try:
         hello = HelloPayload(
             client_id="idle-watchdog-test",
-            supported_versions=[1],
+            protocol_version=1,
             capabilities=HelloCapabilities(
                 streaming=True, compression_zstd=False, server_push=False
             ),
@@ -296,7 +293,7 @@ def test_idle_watchdog_stays_off_when_server_advertises_zero() -> None:
     try:
         hello = HelloPayload(
             client_id="idle-watchdog-disabled-test",
-            supported_versions=[1],
+            protocol_version=1,
             capabilities=HelloCapabilities(
                 streaming=True, compression_zstd=False, server_push=False
             ),
@@ -376,7 +373,6 @@ def _serve_subscription(sock: socket.socket) -> None:
     hello = decode_payload(HelloPayload, hello_frame.payload)
     welcome = WelcomePayload(
         server_id="mock-brain",
-        chosen_version=1,
         connection_id=b"\xab" * 16,
         capabilities=hello.capabilities,
         server_features=ServerFeatures(
@@ -459,7 +455,7 @@ def test_subscription_drains_events_unsubscribes_and_leaks_no_route() -> None:
     try:
         hello = HelloPayload(
             client_id="sub-test",
-            supported_versions=[1],
+            protocol_version=1,
             capabilities=HelloCapabilities(
                 streaming=True, compression_zstd=False, server_push=True
             ),
@@ -469,7 +465,6 @@ def test_subscription_drains_events_unsubscribes_and_leaks_no_route() -> None:
             method=AuthMethod.TOKEN, credentials=AuthCredentials.token(b"opaque-token")
         )
         conn, outcome = MuxConnection.connect(host, port, hello, auth)
-        assert outcome.welcome.chosen_version == 1
 
         sub = conn.subscribe(
             SubscribeRequest(
@@ -521,7 +516,6 @@ def _serve_quiet_subscription(sock: socket.socket) -> None:
     hello = decode_payload(HelloPayload, hello_frame.payload)
     welcome = WelcomePayload(
         server_id="mock-brain",
-        chosen_version=1,
         connection_id=b"\xab" * 16,
         capabilities=hello.capabilities,
         server_features=ServerFeatures(
@@ -569,7 +563,7 @@ def test_a_quiet_feed_outlives_the_request_deadline() -> None:
     try:
         hello = HelloPayload(
             client_id="sub-test",
-            supported_versions=[1],
+            protocol_version=1,
             capabilities=HelloCapabilities(
                 streaming=True, compression_zstd=False, server_push=True
             ),
@@ -605,7 +599,6 @@ def _serve_cut_subscription(sock: socket.socket) -> None:
     hello = decode_payload(HelloPayload, hello_frame.payload)
     welcome = WelcomePayload(
         server_id="mock-brain",
-        chosen_version=1,
         connection_id=b"\xab" * 16,
         capabilities=hello.capabilities,
         server_features=ServerFeatures(
@@ -650,7 +643,7 @@ def test_a_feed_cut_mid_stream_raises_rather_than_ending() -> None:
     try:
         hello = HelloPayload(
             client_id="sub-test",
-            supported_versions=[1],
+            protocol_version=1,
             capabilities=HelloCapabilities(
                 streaming=True, compression_zstd=False, server_push=True
             ),
@@ -696,7 +689,6 @@ def _serve_keepalive(sock: socket.socket) -> None:
     hello = decode_payload(HelloPayload, hello_frame.payload)
     welcome = WelcomePayload(
         server_id="mock-brain",
-        chosen_version=1,
         connection_id=b"\xab" * 16,
         capabilities=hello.capabilities,
         server_features=ServerFeatures(
@@ -748,7 +740,7 @@ def test_server_ping_is_answered_with_client_pong() -> None:
     try:
         hello = HelloPayload(
             client_id="keepalive-test",
-            supported_versions=[1],
+            protocol_version=1,
             capabilities=HelloCapabilities(
                 streaming=True, compression_zstd=False, server_push=False
             ),
@@ -799,7 +791,6 @@ def _serve_handshake_only(sock: socket.socket) -> None:
         encode_payload(
             WelcomePayload(
                 server_id="mock-brain",
-                chosen_version=1,
                 connection_id=b"\xab" * 16,
                 capabilities=hello.capabilities,
                 server_features=ServerFeatures(
@@ -843,7 +834,7 @@ def test_a_payload_over_the_negotiated_limit_is_refused_locally() -> None:
     try:
         hello = HelloPayload(
             client_id="limit-test",
-            supported_versions=[1],
+            protocol_version=1,
             capabilities=HelloCapabilities(
                 streaming=True, compression_zstd=False, server_push=False
             ),
@@ -918,7 +909,7 @@ def test_a_per_request_deadline_overrides_the_connection_default() -> None:
     try:
         hello = HelloPayload(
             client_id="deadline-test",
-            supported_versions=[1],
+            protocol_version=1,
             capabilities=HelloCapabilities(
                 streaming=True, compression_zstd=False, server_push=False
             ),

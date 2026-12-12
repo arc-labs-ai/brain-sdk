@@ -60,7 +60,6 @@ def _serve_graph(sock: socket.socket) -> None:
     hello = decode_payload(HelloPayload, hello_frame.payload)
     welcome = WelcomePayload(
         server_id="mock-brain",
-        chosen_version=1,
         connection_id=b"\xab" * 16,
         capabilities=hello.capabilities,
         server_features=ServerFeatures(
@@ -135,7 +134,7 @@ def _serve_graph(sock: socket.socket) -> None:
         sock,
         Opcode.SCHEMA_UPLOAD_RESP,
         f.stream_id,
-        encode_payload(SchemaUploadResponse("people", 2, [], True, [])),
+        encode_payload(SchemaUploadResponse("people", 2, [])),
     )
 
     # MATERIALIZE_PROCEDURAL.
@@ -234,11 +233,9 @@ def test_typed_graph_verbs_round_trip() -> None:
             SchemaUploadRequest(
                 schema_document="entity Person {}",
                 dry_run=True,
-                allow_breaking=False,
             )
         ).value
         assert schema.namespace == "people"
-        assert schema.backward_compatible
 
         proc = client.materialize_procedural(
             MaterializeProceduralRequest(

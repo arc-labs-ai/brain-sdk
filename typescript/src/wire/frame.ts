@@ -1,5 +1,5 @@
 /**
- * Wire protocol: BRN0 framing and CBOR payload codec.
+ * Wire protocol: BRNF framing and CBOR payload codec.
  *
  * All multi-byte header fields are **big-endian**. Payloads are CBOR with a
  * fixed per-opcode field order (reproducible-deterministic, not bytewise
@@ -24,25 +24,23 @@ import { crc32c } from "./crc32c.js";
 
 export { crc32c };
 
-// ---- Header layout (32 bytes, fixed, big-endian) ---------------------------
+// ---- Header layout (31 bytes, fixed, big-endian) ---------------------------
 
-export const HEADER_LEN = 32 as const;
-/** Frame magic / start sentinel: ASCII "BRN0". */
-export const MAGIC: Uint8Array = new Uint8Array([0x42, 0x52, 0x4e, 0x30]);
-export const VERSION = 1 as const;
+export const HEADER_LEN = 31 as const;
+/** Frame magic / start sentinel: ASCII "BRNF". */
+export const MAGIC: Uint8Array = new Uint8Array([0x42, 0x52, 0x4e, 0x46]);
 export const MAX_PAYLOAD_LEN = (1 << 24) - 1;
 
-// Field offsets into the 32-byte header.
+// Field offsets into the 31-byte header.
 export const OFF_MAGIC = 0; // bytes 0..4
-export const OFF_VERSION = 4; // byte 4
-export const OFF_OPCODE = 5; // bytes 5..7  (u16 BE)
-export const OFF_FLAGS = 7; // byte 7
-export const OFF_HEADER_CRC = 8; // bytes 8..12 (u32 BE)
-export const OFF_STREAM_ID = 12; // bytes 12..16 (u32 BE)
-export const OFF_PAYLOAD_LEN = 16; // bytes 16..19 (u24 BE)
-export const OFF_RESERVED_A = 19; // byte 19 (MUST be zero)
-export const OFF_PAYLOAD_CRC = 20; // bytes 20..24 (u32 BE)
-export const OFF_RESERVED_B = 24; // bytes 24..32 (MUST be zero)
+export const OFF_OPCODE = 4; // bytes 4..6  (u16 BE)
+export const OFF_FLAGS = 6; // byte 6
+export const OFF_HEADER_CRC = 7; // bytes 7..11 (u32 BE)
+export const OFF_STREAM_ID = 11; // bytes 11..15 (u32 BE)
+export const OFF_PAYLOAD_LEN = 15; // bytes 15..18 (u24 BE)
+export const OFF_RESERVED_A = 18; // byte 18 (MUST be zero)
+export const OFF_PAYLOAD_CRC = 19; // bytes 19..23 (u32 BE)
+export const OFF_RESERVED_B = 23; // bytes 23..31 (MUST be zero)
 
 // ---- Frame flags -----------------------------------------------------------
 
@@ -51,14 +49,14 @@ export const FLAG_MPL = 0x40; // multi-payload: more frames follow in this messa
 export const FLAG_CMP = 0x20; // compressed payload (zstd)
 export const FLAGS_RESERVED_MASK = 0x1f; // low five bits reserved; MUST be zero
 
-// The header CRC is computed over header bytes 0..8 ++ 12..32 (its own four
-// bytes at 8..12 are excluded). The payload CRC is over the payload bytes and
+// The header CRC is computed over header bytes 0..7 ++ 11..31 (its own four
+// bytes at 7..11 are excluded). The payload CRC is over the payload bytes and
 // MUST be zero when the payload is empty. Both are CRC32C (Castagnoli).
 
 /** Flag bits that are defined; any other bit set on the wire is rejected. */
 export const FLAGS_DEFINED_MASK = FLAG_EOS | FLAG_MPL | FLAG_CMP;
 
-/** A decoded BRN0 frame. */
+/** A decoded BRNF frame. */
 export interface Frame {
   opcode: number;
   streamId: number;
@@ -73,7 +71,6 @@ export interface Frame {
  */
 export type FrameErrorKind =
   | "BadMagic"
-  | "BadVersion"
   | "BadHeaderCrc"
   | "BadPayloadCrc"
   | "OversizePayload"
@@ -91,7 +88,7 @@ export class FrameError extends Error {
 }
 
 // The header CRC covers the header bytes that exclude the CRC field itself:
-// bytes 0..8 concatenated with 12..32. Encode and decode agree on the covered
+// bytes 0..7 concatenated with 11..31. Encode and decode agree on the covered
 // range by holding the 4-byte CRC slot at zero while computing it.
 function computeHeaderCrc(header: Uint8Array): number {
   const buf = new Uint8Array(HEADER_LEN - 4);
@@ -118,10 +115,10 @@ function readU32Be(buf: Uint8Array, offset: number): number {
 }
 
 /**
- * Encode a complete BRN0 frame (header ++ payload).
+ * Encode a complete BRNF frame (header ++ payload).
  *
  * Recomputes payloadLen, payloadCrc32c and headerCrc32c, then returns the
- * 32-byte header followed by the payload bytes. An empty payload carries a zero
+ * 31-byte header followed by the payload bytes. An empty payload carries a zero
  * payload CRC, which `crc32c` of an empty slice already produces.
  */
 export function encodeFrame(
@@ -139,17 +136,16 @@ export function encodeFrame(
 
   const out = new Uint8Array(HEADER_LEN + payload.length);
   out.set(MAGIC, OFF_MAGIC);
-  out[OFF_VERSION] = VERSION;
   out[OFF_OPCODE] = (opcode >>> 8) & 0xff;
   out[OFF_OPCODE + 1] = opcode & 0xff;
   out[OFF_FLAGS] = flags & 0xff;
-  // header_crc32c (8..12) stays zero until computed below.
+  // header_crc32c (7..11) stays zero until computed below.
   writeU32Be(out, OFF_STREAM_ID, streamId >>> 0);
   // payload_len is a u24: write the low three bytes of a big-endian u32.
   out[OFF_PAYLOAD_LEN] = (payload.length >>> 16) & 0xff;
   out[OFF_PAYLOAD_LEN + 1] = (payload.length >>> 8) & 0xff;
   out[OFF_PAYLOAD_LEN + 2] = payload.length & 0xff;
-  // reserved_a (19) and reserved_b (24..32) stay zero.
+  // reserved_a (18) and reserved_b (23..31) stay zero.
   writeU32Be(out, OFF_PAYLOAD_CRC, crc32c(payload));
 
   const headerCrc = computeHeaderCrc(out.subarray(0, HEADER_LEN));
@@ -160,10 +156,10 @@ export function encodeFrame(
 }
 
 /**
- * Decode one BRN0 frame from the front of `buf`, returning the frame and the
+ * Decode one BRNF frame from the front of `buf`, returning the frame and the
  * unconsumed tail (so callers can loop over a stream of frames).
  *
- * Verifies magic, version, both CRC32Cs and the reserved bits. The max-payload
+ * Verifies magic, both CRC32Cs and the reserved bits. The max-payload
  * check happens before the payload is read, so a hostile length field cannot
  * drive a large allocation.
  */
@@ -181,12 +177,6 @@ export function decodeFrame(buf: Uint8Array): { frame: Frame; rest: Uint8Array }
     if (header[OFF_MAGIC + i] !== MAGIC[i]) {
       throw new FrameError("BadMagic", "bad frame magic");
     }
-  }
-  if (header[OFF_VERSION] !== VERSION) {
-    throw new FrameError(
-      "BadVersion",
-      `unsupported wire version: got ${header[OFF_VERSION]}, expected ${VERSION}`,
-    );
   }
 
   // reserved_a and the eight reserved_b bytes must all be zero.

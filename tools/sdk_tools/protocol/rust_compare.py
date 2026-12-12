@@ -10,23 +10,8 @@ KNOWN_LOCAL_FIELDS: dict[tuple[str, str], str] = {
     ("EncodeVectorDirectRequest", "vector"): "rides the payload's raw f32 trailer, not the CBOR",
 }
 
-# Enum variants the SDK is allowed to carry that the server's enum does not,
-# because they are decoder-local and never appear on the wire. Same bargain as
-# KNOWN_LOCAL_FIELDS: narrow, and each one carries its reason.
-KNOWN_LOCAL_VARIANTS: dict[tuple[str, str], str] = {
-    ("ErrorCodeWire", "Unknown"): "0xFFFF catch-all so one unrecognised code cannot "
-    "make a whole ERROR frame undecodable; the server never sends it",
-    ("ErrorCategoryWire", "Unknown"): "0xFF catch-all so one unrecognised category cannot "
-    "make a whole ERROR frame undecodable; the server never sends it",
-}
-
-# Field type representations the SDK is allowed to keep distinct from the
-# server's, because both are total over the same integers and the corpus pins
-# the bytes. The recorded server type makes each exemption self-invalidating.
-KNOWN_LOCAL_FIELD_TYPES: dict[tuple[str, str], tuple[str, str]] = {
-    ("ErrorResponse", "code"): ("u16", "the SDK enum and server integer are total over the same integers; the `resp_error*` corpus vectors pin the bytes"),
-    ("ErrorResponse", "category"): ("u8", "the SDK enum and server integer are total over the same integers; the `resp_error*` corpus vectors pin the bytes"),
-}
+KNOWN_LOCAL_VARIANTS: dict[tuple[str, str], str] = {}
+KNOWN_LOCAL_FIELD_TYPES: dict[tuple[str, str], tuple[str, str]] = {}
 
 # SDK-local types that happen to share a name with a server type but are not the
 # same thing. Narrow and reasoned on purpose: a blanket skip list would hide the
@@ -34,7 +19,7 @@ KNOWN_LOCAL_FIELD_TYPES: dict[tuple[str, str], tuple[str, str]] = {
 SDK_LOCAL_TYPES: dict[str, str] = {
     "Frame": "the SDK's decoded frame (opcode/flags/stream_id/payload); the server's "
     "`Frame` wraps a parsed `header` struct. Different representations of the same "
-    "32 bytes — the corpus `frame_*` cases pin the bytes themselves.",
+    "31 bytes — the corpus `frame_*` cases pin the bytes themselves.",
     "FrameError": "SDK-local error taxonomy, never serialized",
     "CborError": "SDK-local error taxonomy, never serialized",
 }

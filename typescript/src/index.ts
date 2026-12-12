@@ -1,7 +1,7 @@
 /**
  * @brain-db/sdk — hand-written TypeScript client for the Brain memory database.
  *
- * Speaks Brain's BRN0 wire protocol (32-byte frame header + CBOR payload +
+ * Speaks Brain's BRNF wire protocol (31-byte frame header + CBOR payload +
  * optional trailing little-endian f32 vector section) directly. No dependency
  * on Brain's internal code; the wire protocol is the only contract.
  *
@@ -52,7 +52,6 @@ export {
   ProtocolError,
   ServerError,
   AdminPermissionRequired,
-  VersionMismatch,
   isRetryable,
   isActAsDenied,
   isLlmCredentialMissing,

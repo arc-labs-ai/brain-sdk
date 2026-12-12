@@ -85,7 +85,6 @@ def _serve_recall_forget(sock: socket.socket) -> None:
     hello = decode_payload(HelloPayload, hello_frame.payload)
     welcome = WelcomePayload(
         server_id="mock-brain",
-        chosen_version=1,
         connection_id=b"\xcd" * 16,
         capabilities=hello.capabilities,
         server_features=ServerFeatures(

@@ -61,7 +61,6 @@ async function serveGraph(sock: net.Socket): Promise<void> {
   const hello = decodeHello(helloFrame.payload);
   const welcome: WelcomePayload = {
     serverId: "mock-brain",
-    chosenVersion: 1,
     connectionId: new Uint8Array(16).fill(0xab),
     capabilities: hello.capabilities,
     serverFeatures: {
@@ -152,8 +151,6 @@ async function serveGraph(sock: net.Socket): Promise<void> {
     namespace: "people",
     schemaVersion: 2,
     validationErrors: [],
-    backwardCompatible: true,
-    migrationSummaryBlob: new Uint8Array(0),
   };
   await chan.write({
     opcode: Opcode.SchemaUploadResp,
@@ -243,12 +240,10 @@ describe("typed-graph verbs", () => {
         await client.uploadSchema({
           schemaDocument: "entity Person {}",
           dryRun: true,
-          allowBreaking: false,
           scope: SchemaScope.Namespace,
         })
       ).value;
       expect(schema.namespace).toBe("people");
-      expect(schema.backwardCompatible).toBe(true);
 
       const proc = (
         await client.materializeProcedural({

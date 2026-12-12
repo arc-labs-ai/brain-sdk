@@ -333,7 +333,7 @@ try {
 
 ## Two transports
 
-The client above speaks Brain's **BRN0 wire protocol** straight to a socket, with no dependency on Brain's internal code. That is the one to use when you can open a TCP connection, and the only one with streaming, transactions and typed-graph management.
+The client above speaks Brain's **BRNF wire protocol** straight to a socket, with no dependency on Brain's internal code. That is the one to use when you can open a TCP connection, and the only one with streaming, transactions and typed-graph management.
 
 When Brain sits behind an HTTP edge — the Arc cloud gateway, or a self-hosted `brain-edge` — use `BrainHttpClient`. Same verb names, field names and error shape as the Rust and Python SDKs; the canonical contract is [`contract/http-routes.json`](https://github.com/arc-labs-ai/brain-sdk/blob/main/contract/http-routes.json). No third-party dependency — native `fetch`.
 

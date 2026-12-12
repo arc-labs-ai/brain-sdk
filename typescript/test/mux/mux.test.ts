@@ -97,7 +97,6 @@ async function serveTwoConcurrent(sock: net.Socket): Promise<void> {
   const hello = decodeHello(helloFrame.payload);
   const welcome: WelcomePayload = {
     serverId: "mock-brain",
-    chosenVersion: 1,
     connectionId: new Uint8Array(16).fill(0xab),
     capabilities: hello.capabilities,
     serverFeatures: {
@@ -173,7 +172,7 @@ describe("mux connection", () => {
     try {
       const hello: HelloPayload = {
         clientId: "mux-test",
-        supportedVersions: [1],
+        protocolVersion: 1,
         capabilities: { streaming: true, compressionZstd: false, serverPush: false },
         clientConnectionToken: null,
       };
@@ -182,7 +181,6 @@ describe("mux connection", () => {
         credentials: { kind: "Token", token: new TextEncoder().encode("opaque-token") },
       };
       const { conn, outcome } = await MuxConnection.connect("127.0.0.1", port, hello, auth);
-      expect(outcome.welcome.chosenVersion).toBe(1);
 
       // Fire both concurrently on the shared connection.
       const [fa, fb] = await Promise.all([
@@ -236,7 +234,6 @@ async function serveKeepalive(sock: net.Socket, resolvePong: (f: Frame) => void)
   const hello = decodeHello(helloFrame.payload);
   const welcome: WelcomePayload = {
     serverId: "mock-brain",
-    chosenVersion: 1,
     connectionId: new Uint8Array(16).fill(0xab),
     capabilities: hello.capabilities,
     serverFeatures: {
@@ -304,7 +301,7 @@ describe("mux keepalive", () => {
     try {
       const hello: HelloPayload = {
         clientId: "keepalive-test",
-        supportedVersions: [1],
+        protocolVersion: 1,
         capabilities: { streaming: true, compressionZstd: false, serverPush: false },
         clientConnectionToken: null,
       };
@@ -331,7 +328,7 @@ describe("the idle watchdog", () => {
     try {
       const hello: HelloPayload = {
         clientId: "idle-watchdog-test",
-        supportedVersions: [1],
+        protocolVersion: 1,
         capabilities: { streaming: true, compressionZstd: false, serverPush: false },
         clientConnectionToken: null,
       };
@@ -358,7 +355,7 @@ describe("the idle watchdog", () => {
     try {
       const hello: HelloPayload = {
         clientId: "idle-watchdog-disabled-test",
-        supportedVersions: [1],
+        protocolVersion: 1,
         capabilities: { streaming: true, compressionZstd: false, serverPush: false },
         clientConnectionToken: null,
       };
@@ -410,7 +407,6 @@ async function serveHandshakeOnly(sock: net.Socket, idleTimeoutSeconds = 300): P
     streamId: 0,
     payload: encodeWelcome({
       serverId: "mock-brain",
-      chosenVersion: 1,
       connectionId: new Uint8Array(16).fill(0xab),
       capabilities: hello.capabilities,
       serverFeatures: {
@@ -493,7 +489,7 @@ const MUX_AUTH: AuthPayload = {
 function subscriptionHello(clientId: string): HelloPayload {
   return {
     clientId,
-    supportedVersions: [1],
+    protocolVersion: 1,
     capabilities: { streaming: true, compressionZstd: false, serverPush: true },
     clientConnectionToken: null,
   };
@@ -512,7 +508,6 @@ async function serveSubscription(
     streamId: 0,
     payload: encodeWelcome({
       serverId: "mock-brain",
-      chosenVersion: 1,
       connectionId: new Uint8Array(16).fill(0xab),
       capabilities: hello.capabilities,
       serverFeatures: {
@@ -763,7 +758,7 @@ describe("the negotiated payload limit", () => {
     try {
       const hello: HelloPayload = {
         clientId: "limit-test",
-        supportedVersions: [1],
+        protocolVersion: 1,
         capabilities: { streaming: true, compressionZstd: false, serverPush: false },
         clientConnectionToken: null,
       };
@@ -821,7 +816,7 @@ describe("the derived-write deadline", () => {
     try {
       const hello: HelloPayload = {
         clientId: "deadline-test",
-        supportedVersions: [1],
+        protocolVersion: 1,
         capabilities: { streaming: true, compressionZstd: false, serverPush: false },
         clientConnectionToken: null,
       };

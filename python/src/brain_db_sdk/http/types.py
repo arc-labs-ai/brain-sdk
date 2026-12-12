@@ -1323,7 +1323,6 @@ class Schema(HttpMetadata):
     schema_version: int
     schema_document: str
     uploaded_at_unix_nanos: int
-    validator_version: int
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Schema:
@@ -1333,7 +1332,6 @@ class Schema(HttpMetadata):
             schema_version=d["schema_version"],
             schema_document=d["schema_document"],
             uploaded_at_unix_nanos=d["uploaded_at_unix_nanos"],
-            validator_version=d["validator_version"],
         )
 
 
@@ -1341,7 +1339,6 @@ class Schema(HttpMetadata):
 class SchemaUpload(HttpMetadata):
     namespace: str
     schema_version: int
-    backward_compatible: bool
     validation_errors: list[SchemaError]
 
     @classmethod
@@ -1350,7 +1347,6 @@ class SchemaUpload(HttpMetadata):
             **result_metadata(d),
             namespace=d["namespace"],
             schema_version=d["schema_version"],
-            backward_compatible=d["backward_compatible"],
             validation_errors=[SchemaError.from_dict(e) for e in d.get("validation_errors", [])],
         )
 
@@ -1782,7 +1778,6 @@ class SchemaVersion:
     uploaded_at_unix_nanos: int
     #: Which validator accepted it — a document an older validator passed is
     #: not necessarily one the current validator would.
-    validator_version: int
     has_source_text: bool
 
     @classmethod
@@ -1790,7 +1785,6 @@ class SchemaVersion:
         return cls(
             schema_version=d["schema_version"],
             uploaded_at_unix_nanos=d["uploaded_at_unix_nanos"],
-            validator_version=d["validator_version"],
             has_source_text=d["has_source_text"],
         )
 

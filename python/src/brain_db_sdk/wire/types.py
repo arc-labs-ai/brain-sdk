@@ -1,4 +1,4 @@
-"""Typed wire payloads: handshake + v1 verbs + the typed-graph ops the
+"""Typed wire payloads: handshake + cognitive verbs + the typed-graph ops the
 conformance corpus exercises.
 
 Each payload is a dataclass with a ``to_map`` that builds an ordered dict
@@ -168,13 +168,12 @@ class RetrieverName:
     LEXICAL = 1
     GRAPH = 2
     STATEMENT = 3
-    UNKNOWN = 255
 
     @classmethod
     def decode(cls, value: int) -> int:
-        if value in (cls.SEMANTIC, cls.LEXICAL, cls.GRAPH, cls.STATEMENT):
+        if type(value) is int and value in (cls.SEMANTIC, cls.LEXICAL, cls.GRAPH, cls.STATEMENT):
             return value
-        return cls.UNKNOWN
+        raise ValueError(f"unknown retriever discriminant: {value!r}")
 
 
 class Retriever:
@@ -192,14 +191,7 @@ class Retriever:
 
 
 class ErrorCategory:
-    """The coarse class of an ERROR frame, as its on-wire integer discriminant.
-
-    ``ErrorResponse.category`` is a plain ``int``, so these are equality
-    constants rather than an enum -- and that is deliberate: an unrecognised
-    category decodes without raising, so a newer server cannot make an ERROR
-    frame unreadable here. Compare against these names, but do not assume the
-    set is closed; the server adds categories over time.
-    """
+    """Coarse category carried in an ERROR payload."""
 
     PROTOCOL = 0
     AUTHENTICATION = 1
@@ -216,9 +208,6 @@ class ErrorCategory:
     # ``is_retryable`` is an allowlist over RESOURCE_EXHAUSTED/UNAVAILABLE, so
     # this is non-retryable by construction.
     OPERATOR_INTERVENTION = 9
-    # SDK-only stand-in for a category this build does not know, mirroring the
-    # Rust SDK's ``ErrorCategoryWire::Unknown``. The server never sends it.
-    UNKNOWN = 0xFF
 
 
 class ErrorCode:
@@ -279,6 +268,27 @@ class ErrorCode:
 # ===========================================================================
 
 
+def _wire_bool(value: Any) -> bool:
+    if type(value) is not bool:
+        raise ValueError("expected a CBOR boolean")
+    return value
+
+
+def _wire_enum(value: Any, members: type) -> int:
+    if type(value) is int and any(
+        name.isupper() and type(member) is int and member == value
+        for name, member in vars(members).items()
+    ):
+        return value
+    raise ValueError(f"unknown {members.__name__} discriminant: {value!r}")
+
+
+def _closed_map(m: dict[str, Any], *keys: str) -> None:
+    for key in m:
+        if key not in keys:
+            raise ValueError(f"unknown field: {key!r}")
+
+
 @dataclass
 class HelloCapabilities:
     """Optional-feature flags a peer advertises in the handshake — streaming, zstd compression, and server push."""
@@ -296,6 +306,7 @@ class HelloCapabilities:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> HelloCapabilities:
+        _closed_map(m, "streaming", "compression_zstd", "server_push")
         return cls(m["streaming"], m["compression_zstd"], m["server_push"])
 
 
@@ -304,7 +315,7 @@ class HelloPayload:
     """HELLO (``0x0001``). The client's opening frame: its id, the protocol versions it speaks, its capability flags, and an optional session-resumption token."""
 
     client_id: str
-    supported_versions: list[int]
+    protocol_version: int
     capabilities: HelloCapabilities
     # Reserved for connection resumption; None encodes as CBOR null.
     client_connection_token: Optional[bytes]
@@ -316,7 +327,7 @@ class HelloPayload:
         token = None if self.client_connection_token is None else "[redacted]"
         return (
             f"HelloPayload(client_id={self.client_id!r}, "
-            f"supported_versions={self.supported_versions!r}, "
+            f"protocol_version={self.protocol_version!r}, "
             f"capabilities={self.capabilities!r}, "
             f"client_connection_token={token!r})"
         )
@@ -324,16 +335,17 @@ class HelloPayload:
     def to_map(self) -> dict[str, Any]:
         return {
             "client_id": self.client_id,
-            "supported_versions": list(self.supported_versions),
+            "protocol_version": self.protocol_version,
             "capabilities": self.capabilities.to_map(),
             "client_connection_token": self.client_connection_token,
         }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> HelloPayload:
+        _closed_map(m, "client_id", "protocol_version", "capabilities", "client_connection_token")
         return cls(
             m["client_id"],
-            list(m["supported_versions"]),
+            m["protocol_version"],
             HelloCapabilities.from_map(m["capabilities"]),
             m["client_connection_token"],
         )
@@ -362,6 +374,7 @@ class MtlsClaim:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> MtlsClaim:
+        _closed_map(m, "cert_fingerprint", "asserted_subject")
         return cls(m["cert_fingerprint"], m["asserted_subject"])
 
 
@@ -432,8 +445,9 @@ class AuthPayload:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> AuthPayload:
+        _closed_map(m, "method", "credentials")
         return cls(
-            m["method"],
+            _wire_enum(m["method"], AuthMethod),
             AuthCredentials.from_cbor_value(m["credentials"]),
         )
 
@@ -580,6 +594,7 @@ class SpacePermissions:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> SpacePermissions:
+        _closed_map(m, "can_encode", "can_recall", "can_plan", "can_reason", "can_forget", "can_admin", "can_act_as", "can_resolve")
         return cls(
             m["can_encode"],
             m["can_recall"],
@@ -621,20 +636,20 @@ class ServerFeatures:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> ServerFeatures:
+        _closed_map(m, "max_payload_size", "max_concurrent_streams", "idle_timeout_seconds", "auth_methods")
         return cls(
             m["max_payload_size"],
             m["max_concurrent_streams"],
             m["idle_timeout_seconds"],
-            list(m["auth_methods"]),
+            [_wire_enum(method, AuthMethod) for method in m["auth_methods"]],
         )
 
 
 @dataclass
 class WelcomePayload:
-    """WELCOME (``0x0081``). The server's handshake reply: its id, the negotiated version, the connection id, shared capabilities, and server limits."""
+    """WELCOME (``0x0081``). The server's handshake reply: its id, the connection id, shared capabilities, and server limits."""
 
     server_id: str
-    chosen_version: int
     connection_id: bytes  # 16-byte byte string
     capabilities: HelloCapabilities
     server_features: ServerFeatures
@@ -642,7 +657,6 @@ class WelcomePayload:
     def to_map(self) -> dict[str, Any]:
         return {
             "server_id": self.server_id,
-            "chosen_version": self.chosen_version,
             "connection_id": self.connection_id,
             "capabilities": self.capabilities.to_map(),
             "server_features": self.server_features.to_map(),
@@ -650,9 +664,9 @@ class WelcomePayload:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> WelcomePayload:
+        _closed_map(m, "server_id", "connection_id", "capabilities", "server_features")
         return cls(
             m["server_id"],
-            m["chosen_version"],
             m["connection_id"],
             HelloCapabilities.from_map(m["capabilities"]),
             ServerFeatures.from_map(m["server_features"]),
@@ -689,6 +703,7 @@ class AuthOkPayload:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> AuthOkPayload:
+        _closed_map(m, "space_id", "space_name", "bound_shard_id", "permissions", "namespace", "server_time_unix_nanos")
         return cls(
             m["space_id"],
             m["bound_shard_id"],
@@ -1073,7 +1088,6 @@ class EncodeTraceStageStatus:
     SKIPPED = 1
     FAILED = 2
     TIMEOUT = 3
-    UNKNOWN = 255
 
 
 @dataclass
@@ -1510,7 +1524,6 @@ class EdgeDirectionWire:
 
     OUTGOING = 0
     INCOMING = 1
-    UNKNOWN = 255
 
 
 @dataclass(frozen=True)
@@ -1626,13 +1639,14 @@ class MemoryInspectResponse:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> MemoryInspectResponse:
+        _closed_map(m, "memory_id", "text", "artifact", "edges", "edge_total_count", "edges_truncated")
         return cls(
             m["memory_id"],
             m["text"],
             EncodeStageArtifact.from_map(m["artifact"]),
-            [MemoryEdge.from_map(e) for e in m.get("edges", [])],
+            [MemoryEdge.from_map(e) for e in m["edges"]],
             m.get("edge_total_count"),
-            m.get("edges_truncated", False),
+            m["edges_truncated"],
         )
 
 
@@ -1666,10 +1680,6 @@ class WantWire:
     # Bounded memories: the honest shape for a cue that is not claim-shaped,
     # and the only shape with a bound. What an omitted ``want`` resolves to.
     PASSAGES = 3
-    # A want this build cannot name. Decoding stays total so a frame from a
-    # newer peer is still readable; the engine refuses a want it does not know
-    # rather than failing the frame.
-    UNKNOWN = 255
 
 
 class AnswerShapeWire:
@@ -1713,9 +1723,6 @@ class AnswerShapeWire:
     # resolves to. An empty ``PASSAGES`` is a question the engine could not
     # locate, which is a different answer from ``EMPTY``.
     PASSAGES = 5
-    # A shape this build cannot name. The surrounding frame still decodes, so
-    # a peer one version ahead can report a shape this build does not know.
-    UNKNOWN = 255
 
 
 class EmptyReasonWire:
@@ -1735,8 +1742,6 @@ class EmptyReasonWire:
     # stored state, so this reason names time rather than a state and
     # ``emptied_by_state`` is absent.
     NOT_IN_FORCE = 2
-    # A reason this build cannot name; the surrounding frame still decodes.
-    UNKNOWN = 255
 
 
 class ShapeDispositionWire:
@@ -1762,7 +1767,6 @@ class ShapeDispositionWire:
     DISPLACED = 2
     # A disposition this build cannot name; the surrounding frame still
     # decodes.
-    UNKNOWN = 255
 
 
 @dataclass
@@ -2216,7 +2220,7 @@ class MemoryResult:
             m["similarity_score"],
             m["confidence"],
             m["salience"],
-            m["kind"],
+            _wire_enum(m["kind"], MemoryKind),
             m["space_id"],
             m["session_id"],
             m["created_at_unix_nanos"],
@@ -2352,17 +2356,18 @@ class RecallResponseFrame:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> RecallResponseFrame:
+        _closed_map(m, "shape", "shape_disposition", "empty_reason", "emptied_by_state", "cell", "claims", "claims_next_cursor", "evidence_complete", "memories", "is_final", "cumulative_count", "estimated_remaining", "trace")
         cell = m.get("cell")
         trace = m.get("trace")
         return cls(
-            m.get("shape", AnswerShapeWire.PASSAGES),
-            m.get("shape_disposition", ShapeDispositionWire.NOT_DECLARED),
+            _wire_enum(m["shape"], AnswerShapeWire),
+            _wire_enum(m["shape_disposition"], ShapeDispositionWire),
             m.get("empty_reason"),
             m.get("emptied_by_state"),
             None if cell is None else ResolvedCell.from_map(cell),
-            [ClaimView.from_map(c) for c in m.get("claims", [])],
-            list(m.get("claims_next_cursor", [])),
-            bool(m.get("evidence_complete", False)),
+            [ClaimView.from_map(c) for c in m["claims"]],
+            list(m["claims_next_cursor"]),
+            _wire_bool(m["evidence_complete"]),
             [MemoryResult.from_map(r) for r in m["memories"]],
             m["is_final"],
             m["cumulative_count"],
@@ -2379,20 +2384,17 @@ class RecallResponseFrame:
 class RecallTraceCoverage:
     """Resident coverage proved for a space read, as its wire integer.
 
-    Unrecognised values are preserved, like other wire enum discriminants.
     """
 
     EMPTY = 0
     COVERED = 1
     BEHIND = 2
     DIVERGED = 3
-    UNKNOWN = 255
 
 
 class RecallTraceReadStrategy:
     """The search used to read a space, as its wire integer.
 
-    Unrecognised values are preserved, like other wire enum discriminants.
     """
 
     RESCORE = 0
@@ -2400,7 +2402,6 @@ class RecallTraceReadStrategy:
     RESIDENT_HNSW = 2
     SHARED_HNSW = 3
     MIXED = 4
-    UNKNOWN = 255
 
 
 @dataclass
@@ -2454,8 +2455,8 @@ class RecallTraceSpaceRead:
         return cls(
             bytes(m["space"]),
             None if tip is None else RecallTraceSpaceTip.from_map(tip),
-            m["coverage"],
-            m["strategy"],
+            _wire_enum(m["coverage"], RecallTraceCoverage),
+            _wire_enum(m["strategy"], RecallTraceReadStrategy),
             m.get("frames_opened"),
             m.get("rows_scored"),
             m.get("rows_dropped_dead"),
@@ -2471,7 +2472,6 @@ class RecallTraceRetrieverStatus:
     SKIPPED = 1
     TIMEOUT = 2
     FAILURE = 3
-    UNKNOWN = 255
 
 
 @dataclass
@@ -2501,8 +2501,8 @@ class RecallTraceRetriever:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> RecallTraceRetriever:
         return cls(
-            m["name"],
-            m["status"],
+            _wire_enum(m["name"], RetrieverName),
+            _wire_enum(m["status"], RecallTraceRetrieverStatus),
             m["status_detail"],
             m["latency_ms"],
             m["candidate_count"],
@@ -2548,7 +2548,6 @@ class RankedItemKindWire:
     STATEMENT = 1
     ENTITY = 2
     RELATION = 3
-    UNKNOWN = 255
 
 
 @dataclass
@@ -2566,7 +2565,7 @@ class RecallTraceDroppedId:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> RecallTraceDroppedId:
-        return cls(m["kind"], m["id"])
+        return cls(_wire_enum(m["kind"], RankedItemKindWire), m["id"])
 
 
 @dataclass
@@ -2834,7 +2833,6 @@ class RecallTraceProjectorDropCause:
     # The row's owner scope is outside the caller's namespace or space.
     OUT_OF_CALLER_SCOPE = 5
     # A cause this build cannot name; the surrounding frame still decodes.
-    UNKNOWN = 255
 
 
 @dataclass
@@ -2867,7 +2865,6 @@ class RecallTraceResolutionOutcome:
     DISPLACED_ONE_CURRENT_CLAIM = 6
     DISPLACED_MULTI_VALUED = 7
     # An outcome this build cannot name; the surrounding frame still decodes.
-    UNKNOWN = 255
 
 
 class RecallTraceDropReason:
@@ -2881,8 +2878,6 @@ class RecallTraceDropReason:
     # A lane declined, timed out or failed, so the row never entered the
     # candidate set.
     LANE_DECLINED = 4
-    # A reason this build cannot name; the surrounding frame still decodes.
-    UNKNOWN = 255
 
 
 @dataclass
@@ -2944,7 +2939,7 @@ class RecallTrace:
     embed: RecallTraceEmbed
     # Full-detail mode only: per-fused-item score breakdown by contributing
     # lane. None when trace detail wasn't requested, fusion produced
-    # nothing, or the connected server predates this field.
+    # nothing.
     fusion: Optional[RecallTraceFusion] = None
     # Semantic read work, one entry per space in first-read order.
     space_reads: list[RecallTraceSpaceRead] = field(default_factory=list)
@@ -2975,7 +2970,7 @@ class RecallTrace:
             RecallTraceResolution.from_map(m["resolution"]),
             RecallTraceEmbed.from_map(m["embed"]),
             None if fusion is None else RecallTraceFusion.from_map(fusion),
-            [RecallTraceSpaceRead.from_map(r) for r in m.get("space_reads", [])],
+            [RecallTraceSpaceRead.from_map(r) for r in m["space_reads"]],
         )
 
 
@@ -3084,7 +3079,7 @@ class ForgetResponse:
 
 
 class MemoryListSort:
-    """Sort axis for MEMORY_LIST, as its on-wire integer discriminant. v1
+    """Sort axis for MEMORY_LIST, as its on-wire integer discriminant. Brain
     supports only ``CREATED`` end-to-end; the others are reserved wire values."""
 
     CREATED = 0
@@ -3102,7 +3097,7 @@ class MemoryListDir:
 
 class MemoryListTimeAxis:
     """Which time field a MEMORY_LIST ``from``/``to`` range filters on, as its
-    on-wire integer discriminant. v1 supports only ``CREATED``."""
+    on-wire integer discriminant. Brain supports only ``CREATED``."""
 
     CREATED = 0
     OCCURRED = 1
@@ -3133,7 +3128,7 @@ class MemoryListRequest:
     salience_min: float  # f32, inclusive bound
     salience_max: float  # f32, inclusive bound; use 1.0 for no upper bound
     # Substring/token filter over memory text; empty = no filter. Only the
-    # empty value is served in v1: a non-empty filter is refused rather than
+    # empty value is served: a non-empty filter is refused rather than
     # answered by scanning every text body. RECALL is the supported way to
     # find memories by their content.
     text_contains: str
@@ -3275,6 +3270,12 @@ class MemoryListResponseFrame:
 # ===========================================================================
 
 
+class GraphNodeKindWire:
+    ENTITY = 0
+    STATEMENT = 1
+    MEMORY = 2
+
+
 @dataclass
 class GraphNode:
     """One graph node in a GRAPH_FETCH export. ``id`` is the 16-byte entity /
@@ -3297,7 +3298,22 @@ class GraphNode:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> GraphNode:
-        return cls(m["id"], m["kind"], m["label"], m["type_qname"])
+        return cls(m["id"], _wire_enum(m["kind"], GraphNodeKindWire), m["label"], m["type_qname"])
+
+
+class GraphEdgeKindWire:
+    RELATION = 0
+    FACT = 1
+    HAS_STATEMENT = 2
+    MENTIONS = 3
+    CAUSED = 4
+    FOLLOWED_BY = 5
+    DERIVED_FROM = 6
+    SIMILAR_TO = 7
+    CONTRADICTS = 8
+    SUPPORTS = 9
+    REFERENCES = 10
+    PART_OF = 11
 
 
 @dataclass
@@ -3322,7 +3338,7 @@ class GraphEdge:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> GraphEdge:
-        return cls(m["from_id"], m["to_id"], m["kind"], m["label"])
+        return cls(m["from_id"], m["to_id"], _wire_enum(m["kind"], GraphEdgeKindWire), m["label"])
 
 
 @dataclass
@@ -3422,7 +3438,13 @@ class ErrorDetails:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> ErrorDetails:
+        _closed_map(m, "field", "expected", "actual")
         return cls(m["field"], m["expected"], m["actual"])
+
+
+_ERROR_CODES = frozenset({
+    0x0001, 0x0002, 0x0003, 0x0004, 0x0006, 0x0007, 0x0008, 0x000A, 0x0021, 0x0022, 0x0023, 0x0024, 0x0025, 0x0030, 0x0031, 0x0032, 0x0033, 0x0040, 0x0044, 0x004B, 0x004C, 0x004D, 0x004E, 0x0050, 0x0051, 0x0052, 0x0053, 0x0054, 0x0060, 0x0061, 0x0062, 0x0063, 0x0064, 0x0065, 0x0066, 0x0070, 0x0071, 0x0072, 0x0073, 0x0074, 0x0076, 0x0077, 0x0080, 0x0081, 0x0082, 0x0083, 0x0084, 0x0085, 0x0090, 0x0091, 0x0092, 0x0093, 0x0094, 0x0095, 0x00A0, 0x00A1, 0x0130, 0x0131, 0x0132, 0x0133, 0x0140, 0x0141, 0x0142, 0x0160, 0x0161, 0x0170, 0x0171, 0x0172,
+})
 
 
 @dataclass
@@ -3446,9 +3468,15 @@ class ErrorResponse:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> ErrorResponse:
+        _closed_map(m, "code", "category", "message", "details", "retry_after_ms")
+        code, category = m["code"], m["category"]
+        if type(code) is not int or code not in _ERROR_CODES:
+            raise ValueError(f"unknown error code: {code!r}")
+        if type(category) is not int or not 0 <= category <= ErrorCategory.OPERATOR_INTERVENTION:
+            raise ValueError(f"unknown error category: {category!r}")
         return cls(
-            m["code"],
-            m["category"],
+            code,
+            category,
             m["message"],
             None if m["details"] is None else ErrorDetails.from_map(m["details"]),
             m["retry_after_ms"],
@@ -3823,11 +3851,10 @@ class SchemaScope:
 
 @dataclass
 class SchemaUploadRequest:
-    """SCHEMA_UPLOAD (``0x0120``). Merge a schema document into the active namespace, with dry-run and allow-breaking flags plus an idempotency id."""
+    """SCHEMA_UPLOAD (``0x0120``). Merge a schema document into the active namespace, with a dry-run option."""
 
     schema_document: str
     dry_run: bool
-    allow_breaking: bool
     act_as: Optional[ActAs] = None
     #: Where this document declares: the namespace base, or an overlay at the
     #: caller's effective space. See :class:`SchemaScope`.
@@ -3840,7 +3867,6 @@ class SchemaUploadRequest:
         m = {
             "schema_document": self.schema_document,
             "dry_run": self.dry_run,
-            "allow_breaking": self.allow_breaking,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -3850,11 +3876,11 @@ class SchemaUploadRequest:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> SchemaUploadRequest:
+        _closed_map(m, "schema_document", "dry_run", "act_as", "scope")
         act_as = m.get("act_as")
         return cls(
             m["schema_document"],
             m["dry_run"],
-            m["allow_breaking"],
             None if act_as is None else ActAs.from_map(act_as),
             m["scope"],
         )
@@ -3888,7 +3914,7 @@ class SchemaValidationError:
 
 # Target kinds for :class:`SchemaDropRequest`. ``target_kind`` MUST be one of
 # these; the server rejects any other discriminant with ``InvalidRequest``.
-# Entity types are deliberately absent: they are global in the v1 storage model,
+# Entity types are deliberately absent: they are global in the storage model,
 # so dropping one would race rows in other namespaces referencing the same shared
 # type — the same reason SCHEMA_REPLACE never drops them.
 SCHEMA_DROP_TARGET_PREDICATE: int = 0
@@ -4122,31 +4148,26 @@ class CancelStreamAck:
 
 @dataclass
 class SchemaUploadResponse:
-    """SCHEMA_UPLOAD_RESP (``0x01A0``). The resolved namespace and new version, any validation errors, whether the change is backward-compatible, and a migration summary."""
+    """SCHEMA_UPLOAD_RESP (``0x01A0``). The resolved namespace, schema revision and validation errors."""
 
     namespace: str
     schema_version: int
     validation_errors: list[SchemaValidationError]
-    backward_compatible: bool
-    migration_summary_blob: list[int]  # Vec<u8> -> CBOR array of ints
 
     def to_map(self) -> dict[str, Any]:
         return {
             "namespace": self.namespace,
             "schema_version": self.schema_version,
             "validation_errors": [e.to_map() for e in self.validation_errors],
-            "backward_compatible": self.backward_compatible,
-            "migration_summary_blob": list(self.migration_summary_blob),
         }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> SchemaUploadResponse:
+        _closed_map(m, "namespace", "schema_version", "validation_errors")
         return cls(
             m["namespace"],
             m["schema_version"],
             [SchemaValidationError.from_map(e) for e in m["validation_errors"]],
-            m["backward_compatible"],
-            list(m["migration_summary_blob"]),
         )
 
 
@@ -4511,7 +4532,6 @@ class PlanStatus:
     BUDGET_EXHAUSTED = 1
     NO_PATH_FOUND = 2
     CANCELLED = 3
-    UNKNOWN = 255
 
 
 @dataclass
@@ -4720,7 +4740,6 @@ class PlanTraceDirection:
 
     FORWARD = 0
     BACKWARD = 1
-    UNKNOWN = 255
 
 
 @dataclass
@@ -4818,7 +4837,6 @@ class ReasonStatus:
     BUDGET_EXHAUSTED = 1
     DEPTH_LIMIT_REACHED = 2
     CANCELLED = 3
-    UNKNOWN = 255
 
 
 @dataclass
@@ -5413,7 +5431,6 @@ class EventType:
     EDGE_ADDED = 31
     EDGE_REMOVED = 32
     EDGE_SUPERSEDED = 33
-    UNKNOWN = 255
 
 
 class StageOutcome:
@@ -5422,7 +5439,6 @@ class StageOutcome:
     OK = 0
     EMPTY = 1
     FAILED = 2
-    UNKNOWN = 255
 
 
 class StageAuditStatus:
@@ -5945,24 +5961,22 @@ class RelationTombstonedEvent:
 
 @dataclass
 class SchemaUpdatedEvent:
-    """Graph event body for a schema change: the namespace, its from/to versions, and whether the change is backward-compatible."""
+    """Graph event body for a schema change: the namespace, its from/to versions, ."""
 
     namespace: str
     from_version: int
     to_version: int
-    backward_compatible: bool
 
     def to_map(self) -> dict[str, Any]:
         return {
             "namespace": self.namespace,
             "from_version": self.from_version,
             "to_version": self.to_version,
-            "backward_compatible": self.backward_compatible,
         }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> SchemaUpdatedEvent:
-        return cls(m["namespace"], m["from_version"], m["to_version"], m["backward_compatible"])
+        return cls(m["namespace"], m["from_version"], m["to_version"])
 
 
 _GRAPH_EVENT_TYPES = {
@@ -6229,9 +6243,9 @@ class ExtractorListItem:
 
 @dataclass
 class ExtractorListResponseFrame:
-    """EXTRACTOR_LIST_RESP (``0x01A4``). A single-frame snapshot in v1 (a
+    """EXTRACTOR_LIST_RESP (``0x01A4``). A single-frame snapshot (a
     later cut may split into streaming), carrying the registered extractors,
-    the total count, and ``is_final`` (always ``True`` in v1)."""
+    the total count, and ``is_final`` (always ``True``)."""
 
     items: list[ExtractorListItem]
     total: int
@@ -6390,7 +6404,7 @@ class EntityListRequest:
     """ENTITY_LIST (``0x0137``). Page through entities under optional name-prefix and mention-count filters, with tombstone and merge inclusion, a limit, and a cursor. An empty ``name_prefix`` and ``mention_count_min = 0`` mean no filter. ``entity_type_id`` is a required selector: ``0`` is invalid, not unset. ``limit = 0`` is rejected rather than treated as unlimited."""
 
     # The entity type id to enumerate. Required: listing every type at once
-    # is not offered in v1.0, and 0 is refused as an invalid request.
+    # is not offered by Brain, and 0 is refused as an invalid request.
     entity_type_id: int
     name_prefix: str  # empty = no name filter
     mention_count_min: int  # 0 = no lower bound
@@ -6484,7 +6498,6 @@ class ResolutionOutcome:
     CREATED = 2
     AMBIGUOUS = 3
     NOT_FOUND = 4
-    UNKNOWN = 255
 
 
 @dataclass
@@ -7034,7 +7047,7 @@ class SchemaGetRequest:
 
 @dataclass
 class SchemaGetResponse:
-    """SCHEMA_GET_RESP (``0x01A1``). The namespace and version, the schema document, upload time, and validator version.
+    """SCHEMA_GET_RESP (``0x01A1``). The namespace and version, the schema document, and upload time.
 
     ``schema_document`` is now the only carrier of the schema: it is the merged
     schema rendered back to DSL from the stored AST so the output is
@@ -7048,7 +7061,6 @@ class SchemaGetResponse:
     schema_version: int
     schema_document: str
     uploaded_at_unix_nanos: int
-    validator_version: int
 
     def to_map(self) -> dict[str, Any]:
         return {
@@ -7056,17 +7068,16 @@ class SchemaGetResponse:
             "schema_version": self.schema_version,
             "schema_document": self.schema_document,
             "uploaded_at_unix_nanos": self.uploaded_at_unix_nanos,
-            "validator_version": self.validator_version,
         }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> SchemaGetResponse:
+        _closed_map(m, "namespace", "schema_version", "schema_document", "uploaded_at_unix_nanos")
         return cls(
             m["namespace"],
             m["schema_version"],
             m["schema_document"],
             m["uploaded_at_unix_nanos"],
-            m["validator_version"],
         )
 
 
@@ -7102,27 +7113,25 @@ class SchemaListRequest:
 
 @dataclass
 class SchemaListItem:
-    """One schema version in a SCHEMA_LIST frame: its version, upload time, validator version, and whether source text is retained."""
+    """One schema version in a SCHEMA_LIST frame: its version, upload time and whether source text is retained."""
 
     schema_version: int
     uploaded_at_unix_nanos: int
-    validator_version: int
     has_source_text: bool
 
     def to_map(self) -> dict[str, Any]:
         return {
             "schema_version": self.schema_version,
             "uploaded_at_unix_nanos": self.uploaded_at_unix_nanos,
-            "validator_version": self.validator_version,
             "has_source_text": self.has_source_text,
         }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> SchemaListItem:
+        _closed_map(m, "schema_version", "uploaded_at_unix_nanos", "has_source_text")
         return cls(
             m["schema_version"],
             m["uploaded_at_unix_nanos"],
-            m["validator_version"],
             m["has_source_text"],
         )
 
@@ -7333,11 +7342,10 @@ class EntityUpdateResponse:
 
 @dataclass
 class EntityRenameRequest:
-    """ENTITY_RENAME (``0x0133``). ``move_to_alias`` keeps the old name."""
+    """ENTITY_RENAME (``0x0133``). The replaced canonical spelling becomes an alias."""
 
     entity_id: bytes
     new_canonical_name: str
-    move_to_alias: bool
 
     # Effective identity this rename runs as. Omitted from the CBOR map
     # when None so the common single-tenant path stays byte-identical.
@@ -7347,7 +7355,6 @@ class EntityRenameRequest:
         m: dict[str, Any] = {
             "entity_id": self.entity_id,
             "new_canonical_name": self.new_canonical_name,
-            "move_to_alias": self.move_to_alias,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -7355,11 +7362,11 @@ class EntityRenameRequest:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> EntityRenameRequest:
+        _closed_map(m, "entity_id", "new_canonical_name", "act_as")
         act_as = m.get("act_as")
         return cls(
             m["entity_id"],
             m["new_canonical_name"],
-            m["move_to_alias"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 

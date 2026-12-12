@@ -85,7 +85,7 @@ impl fmt::Display for UrlErrorCode {
 /// Endpoint selected by the URL scheme.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Endpoint {
-    /// Brain.s native wire: CBOR payloads in `BRN0` frames over TCP.
+    /// Brain.s native wire: CBOR payloads in `BRNF` frames over TCP.
     Wire,
     /// The HTTP edge, which speaks JSON over HTTP.
     Http,

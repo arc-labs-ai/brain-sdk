@@ -81,7 +81,7 @@ class OperatorClient:
         operator_config = replace(config, auth=credentials.authentication())
         hello = HelloPayload(
             client_id=operator_config.client_id,
-            supported_versions=list(operator_config.supported_versions),
+            protocol_version=1,
             capabilities=operator_config.capabilities,
             client_connection_token=None,
         )

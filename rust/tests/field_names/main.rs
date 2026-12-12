@@ -86,7 +86,14 @@ fn wire_types_never_rename_a_field() {
 /// discriminant, and the corpus pins the known ones.
 #[test]
 fn wire_types_use_only_reviewed_serde_attributes() {
-    const ALLOWED: &[&str] = &["with", "skip_serializing_if", "default", "skip", "other"];
+    const ALLOWED: &[&str] = &[
+        "with",
+        "skip_serializing_if",
+        "default",
+        "deny_unknown_fields",
+        "skip",
+        "other",
+    ];
 
     let mut unexpected: Vec<(usize, String)> = Vec::new();
     for (i, line) in WIRE_TYPES.lines().enumerate() {

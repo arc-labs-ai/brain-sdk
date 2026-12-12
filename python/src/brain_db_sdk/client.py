@@ -1,4 +1,4 @@
-"""The high-level client: connect, handshake, and serve the v1 +
+"""The high-level client: connect, handshake, and serve the cognitive and
 typed-graph verbs over a multiplexed connection.
 
 :meth:`BrainClient.connect` opens a TCP connection, runs the handshake,
@@ -315,11 +315,10 @@ class ClientConfig:
     """Connection configuration. ``auth`` is mandatory — the credential is the
     connection's identity and the server assigns the space and namespace; a
     config cannot be built without one. The remaining fields default to a
-    local/dev server: wire version 1, streaming advertised."""
+    local/dev server: streaming advertised."""
 
     auth: Auth
     client_id: str = DEFAULT_CLIENT_ID
-    supported_versions: list[int] = field(default_factory=lambda: [1])
     capabilities: HelloCapabilities = field(
         default_factory=lambda: HelloCapabilities(
             streaming=True, compression_zstd=False, server_push=False
@@ -361,7 +360,6 @@ class ConnectionInfo:
 
     space_id: bytes
     server_id: str
-    chosen_version: int
     connection_id: bytes
     bound_shard_id: int
     permissions: SpacePermissions
@@ -385,7 +383,6 @@ class ConnectionInfo:
         return cls(
             space_id=outcome.auth_ok.space_id,
             server_id=outcome.welcome.server_id,
-            chosen_version=outcome.welcome.chosen_version,
             connection_id=outcome.welcome.connection_id,
             bound_shard_id=outcome.auth_ok.bound_shard_id,
             permissions=permissions,
@@ -445,7 +442,7 @@ class BrainClient:
         handshake, and return the bound client."""
         hello = HelloPayload(
             client_id=config.client_id,
-            supported_versions=list(config.supported_versions),
+            protocol_version=1,
             capabilities=config.capabilities,
             client_connection_token=None,
         )
@@ -990,7 +987,7 @@ class BrainClient:
     ) -> Answered[SchemaUploadResponse]:
         """Upload a schema document (SCHEMA_UPLOAD). With ``dry_run`` set the
         server validates without applying; the response carries any validation
-        errors and a backward-compatibility verdict."""
+        errors."""
         return self._unary(
             Opcode.SCHEMA_UPLOAD_REQ,
             Opcode.SCHEMA_UPLOAD_RESP,

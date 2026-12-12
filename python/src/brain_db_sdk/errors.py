@@ -72,15 +72,6 @@ class BrainTimeout(BrainError):
         self.timeout = timeout
 
 
-class VersionMismatch(BrainError):
-    """The server chose a wire version the client did not offer."""
-
-    def __init__(self, chosen: int, supported: list[int]) -> None:
-        super().__init__(f"version mismatch: server chose {chosen}, client supports {supported}")
-        self.chosen = chosen
-        self.supported = supported
-
-
 class ServerError(BrainError):
     """The server returned a structured ERROR frame. The full payload is
     preserved for code/category branching and ``retry_after_ms``.
@@ -277,7 +268,6 @@ __all__ = [
     "ProtocolError",
     "ServerError",
     "ShardStorageFaulted",
-    "VersionMismatch",
     "invalid_field",
     "is_retryable",
     "is_space_not_found",

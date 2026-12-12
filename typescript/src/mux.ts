@@ -32,7 +32,6 @@ import {
   ProtocolError,
   serverError,
   TransportError,
-  VersionMismatch,
 } from "./errors.js";
 import {
   decodeFrame,
@@ -204,7 +203,6 @@ export class MuxConnection {
 
   /** Run the client side of the handshake on stream 0. */
   async handshake(hello: HelloPayload, auth: AuthPayload): Promise<HandshakeOutcome> {
-    const offered = [...hello.supportedVersions];
     const sink = new StreamSink();
     this.routes.set(HANDSHAKE_STREAM_ID, sink);
     try {
@@ -212,9 +210,6 @@ export class MuxConnection {
       const welcomeFrame = await this.expectReply(sink, Opcode.Welcome);
       const welcome = decodeWelcome(welcomeFrame.payload);
       this.startIdleWatchdog(welcome.serverFeatures.idleTimeoutSeconds);
-      if (!offered.includes(welcome.chosenVersion)) {
-        throw new VersionMismatch(welcome.chosenVersion, offered);
-      }
 
       await this.writeFrame(Opcode.Auth, HANDSHAKE_STREAM_ID, encodeAuth(auth));
       const authOkFrame = await this.expectReply(sink, Opcode.AuthOk);

@@ -47,7 +47,6 @@ def _handshake(sock: socket.socket, buf: bytearray) -> AuthPayload:
     hello = decode_payload(HelloPayload, hello_frame.payload)
     welcome = WelcomePayload(
         server_id="mock-brain",
-        chosen_version=1,
         connection_id=b"\xee" * 16,
         capabilities=hello.capabilities,
         server_features=ServerFeatures(
@@ -269,9 +268,8 @@ def test_server_category_retryability(value: int, name_and_want: tuple[str, bool
 
 
 def test_client_side_faults_are_not_retryable() -> None:
-    from brain_db_sdk.errors import ProtocolError, VersionMismatch, is_retryable
+    from brain_db_sdk.errors import ProtocolError, is_retryable
 
     # A repeat sends the same wrong thing.
     assert not is_retryable(ProtocolError("unexpected opcode"))
-    assert not is_retryable(VersionMismatch(99, [1]))
     assert not is_retryable(ValueError("not one of ours"))

@@ -21,7 +21,7 @@ use brain_db_sdk::wire::types::{
     AuthOkPayload, AuthPayload, EncodeRequest, EncodeResponse, HelloPayload, MemoryKindWire,
     ServerFeatures, SpacePermissions, StageKind, WaitMode, WelcomePayload,
 };
-use brain_db_sdk::{Auth, BrainClient, BrainError, CallOptions};
+use brain_db_sdk::{Auth, BrainClient, CallOptions};
 
 const SESSION_ID: [u8; 16] = [0xAB; 16];
 /// The agent id the mock server assigns from the credential. The client never
@@ -39,11 +39,10 @@ async fn serve_one(mut sock: TcpStream) {
     let hello_frame = read_frame(&mut sock, &mut buf).await.expect("read hello");
     assert_eq!(hello_frame.opcode, Opcode::Hello as u16);
     let hello: HelloPayload = from_cbor_bytes(&hello_frame.payload).expect("decode hello");
-    assert!(hello.supported_versions.contains(&1));
+    assert!(hello.protocol_version == 1);
 
     let welcome = WelcomePayload {
         server_id: "mock-brain".to_string(),
-        chosen_version: 1,
         connection_id: SESSION_ID,
         capabilities: hello.capabilities,
         server_features: ServerFeatures {
@@ -178,7 +177,6 @@ async fn connect_handshake_encode_round_trip_against_mock_server() {
         .expect("connect");
 
     let session = client.connection();
-    assert_eq!(session.chosen_version, 1);
     assert_eq!(session.server_id, "mock-brain");
     assert_eq!(session.bound_shard_id, 3);
     assert_eq!(session.connection_id, SESSION_ID);
@@ -203,44 +201,4 @@ async fn connect_handshake_encode_round_trip_against_mock_server() {
 
     client.close().await.expect("bye");
     server.await.expect("server task");
-}
-
-#[tokio::test]
-async fn rejects_a_server_that_chooses_an_unoffered_version() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("addr");
-
-    tokio::spawn(async move {
-        let (mut sock, _peer) = listener.accept().await.expect("accept");
-        let mut buf = Vec::new();
-        let hello_frame = read_frame(&mut sock, &mut buf).await.expect("read hello");
-        let hello: HelloPayload = from_cbor_bytes(&hello_frame.payload).expect("decode hello");
-        // Choose a version the client never offered.
-        let welcome = WelcomePayload {
-            server_id: "mock-brain".to_string(),
-            chosen_version: 99,
-            connection_id: [0u8; 16],
-            capabilities: hello.capabilities,
-            server_features: ServerFeatures {
-                max_payload_size: 0,
-                max_concurrent_streams: 0,
-                idle_timeout_seconds: 0,
-                auth_methods: vec![],
-            },
-        };
-        let frame = Frame::new(
-            Opcode::Welcome.as_u16(),
-            FLAG_EOS,
-            0,
-            to_cbor_bytes(&welcome),
-        );
-        write_frame(&mut sock, &frame).await.expect("write welcome");
-    });
-
-    // BrainClient has no Debug, so match the error rather than `expect_err`.
-    match BrainClient::connect(addr, Auth::Token(b"test-token".to_vec())).await {
-        Err(BrainError::VersionMismatch { chosen, .. }) => assert_eq!(chosen, 99),
-        Err(other) => panic!("expected VersionMismatch, got {other:?}"),
-        Ok(_) => panic!("expected the handshake to be rejected"),
-    }
 }

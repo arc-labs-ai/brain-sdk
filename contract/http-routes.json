@@ -3457,13 +3457,6 @@
      "name": "new_canonical_name",
      "serde": {},
      "shape": "string"
-    },
-    {
-     "name": "move_to_alias",
-     "serde": {
-      "default": "default_move_to_alias"
-     },
-     "shape": "bool"
     }
    ]
   },
@@ -3646,11 +3639,6 @@
      "name": "uploaded_at_unix_nanos",
      "serde": {},
      "shape": "int"
-    },
-    {
-     "name": "validator_version",
-     "serde": {},
-     "shape": "int"
     }
    ]
   },
@@ -3766,13 +3754,6 @@
      "shape": "bool"
     },
     {
-     "name": "allow_breaking",
-     "serde": {
-      "default": true
-     },
-     "shape": "bool"
-    },
-    {
      "name": "scope",
      "serde": {
       "default": true
@@ -3792,11 +3773,6 @@
      "name": "schema_version",
      "serde": {},
      "shape": "int"
-    },
-    {
-     "name": "backward_compatible",
-     "serde": {},
-     "shape": "bool"
     },
     {
      "name": "validation_errors",
@@ -3849,11 +3825,6 @@
     },
     {
      "name": "uploaded_at_unix_nanos",
-     "serde": {},
-     "shape": "int"
-    },
-    {
-     "name": "validator_version",
      "serde": {},
      "shape": "int"
     },
@@ -5054,9 +5025,6 @@
     },
     {
      "name": "Llm"
-    },
-    {
-     "name": "Unknown"
     }
    ]
   },
@@ -5299,10 +5267,6 @@
       {
        "name": "to_version",
        "shape": "int"
-      },
-      {
-       "name": "backward_compatible",
-       "shape": "bool"
       }
      ],
      "name": "SchemaUpdated"
@@ -5688,9 +5652,6 @@
     },
     {
      "name": "RelationType"
-    },
-    {
-     "name": "Unknown"
     }
    ]
   },
@@ -5707,9 +5668,6 @@
     },
     {
      "name": "Error"
-    },
-    {
-     "name": "Unknown"
     }
    ]
   },

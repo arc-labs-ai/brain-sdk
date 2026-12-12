@@ -22,7 +22,6 @@ describe.skipIf(T === null)("handshake (integration)", () => {
       // The server derives identity from the credential.
       expect([...s.spaceId]).toEqual([...agent]);
       expect(s.namespace).toBe(t.namespace);
-      expect(s.chosenVersion).toBe(1);
     } finally {
       await client.close();
     }

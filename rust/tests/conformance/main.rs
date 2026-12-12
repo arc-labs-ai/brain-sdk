@@ -531,7 +531,7 @@ fn registry() -> BTreeMap<&'static str, Checker> {
     payload!("resp_error_space_required", ErrorResponse);
     payload!("resp_error_exact_space_unsupported", ErrorResponse);
 
-    // Full-frame cases: 32-byte header + payload.
+    // Full-frame cases: 31-byte header + payload.
     m.insert("frame_hello", Box::new(check_frame) as Checker);
     m.insert("frame_welcome", Box::new(check_frame) as Checker);
     m.insert("frame_encode", Box::new(check_frame) as Checker);
@@ -719,7 +719,7 @@ fn recall_trace_keeps_two_spaces() {
 }
 
 #[test]
-fn recall_trace_absent_or_empty_space_reads() {
+fn recall_trace_requires_space_reads() {
     for present in [false, true] {
         let mut raw: ciborium::value::Value =
             from_cbor_bytes(&read_bin("resp_recall_trace")).unwrap();
@@ -732,13 +732,17 @@ fn recall_trace_absent_or_empty_space_reads() {
                 .unwrap()
                 .retain(|(k, _)| k.as_text() != Some("space_reads"));
         }
-        let decoded: RecallResponseFrame = from_cbor_bytes(&to_cbor_bytes(&raw)).unwrap();
-        assert_eq!(decoded.trace.unwrap().space_reads, Vec::new());
+        let decoded = from_cbor_bytes::<RecallResponseFrame>(&to_cbor_bytes(&raw));
+        if present {
+            assert!(decoded.unwrap().trace.unwrap().space_reads.is_empty());
+        } else {
+            assert!(decoded.is_err());
+        }
     }
 }
 
 #[test]
-fn recall_space_read_unknown_enums_follow_retriever_status() {
+fn recall_space_read_rejects_unknown_enums() {
     for field in ["coverage", "strategy"] {
         let mut frame: RecallResponseFrame =
             from_cbor_bytes(&read_bin("resp_recall_trace")).unwrap();
@@ -747,24 +751,7 @@ fn recall_space_read_unknown_enums_follow_retriever_status() {
         let trace = cbor_field_mut(&mut raw, "trace");
         let read = &mut cbor_field_mut(trace, "space_reads").as_array_mut().unwrap()[0];
         *cbor_field_mut(read, field) = ciborium::value::Value::Integer(42.into());
-        let retriever = &mut cbor_field_mut(trace, "retrievers").as_array_mut().unwrap()[0];
-        *cbor_field_mut(retriever, "status") = ciborium::value::Value::Integer(42.into());
-        let decoded: RecallResponseFrame = from_cbor_bytes(&to_cbor_bytes(&raw)).unwrap();
-        let trace = decoded.trace.as_ref().unwrap();
-        assert_eq!(
-            trace.retrievers[0].status,
-            RecallTraceRetrieverStatus::Unknown
-        );
-        if field == "coverage" {
-            assert_eq!(trace.space_reads[0].coverage, RecallTraceCoverage::Unknown);
-        } else {
-            assert_eq!(
-                trace.space_reads[0].strategy,
-                RecallTraceReadStrategy::Unknown
-            );
-        }
-        let redecoded: RecallResponseFrame = from_cbor_bytes(&to_cbor_bytes(&decoded)).unwrap();
-        assert_eq!(redecoded, decoded);
+        assert!(from_cbor_bytes::<RecallResponseFrame>(&to_cbor_bytes(&raw)).is_err());
     }
 }
 
@@ -775,7 +762,6 @@ fn recall_space_read_enum_discriminants_round_trip() {
         (RecallTraceCoverage::Covered, 1),
         (RecallTraceCoverage::Behind, 2),
         (RecallTraceCoverage::Diverged, 3),
-        (RecallTraceCoverage::Unknown, 255),
     ] {
         assert_eq!(
             from_cbor_bytes::<RecallTraceCoverage>(&to_cbor_bytes(&raw)).unwrap(),
@@ -789,7 +775,6 @@ fn recall_space_read_enum_discriminants_round_trip() {
         (RecallTraceReadStrategy::ResidentHnsw, 2),
         (RecallTraceReadStrategy::SharedHnsw, 3),
         (RecallTraceReadStrategy::Mixed, 4),
-        (RecallTraceReadStrategy::Unknown, 255),
     ] {
         assert_eq!(
             from_cbor_bytes::<RecallTraceReadStrategy>(&to_cbor_bytes(&raw)).unwrap(),

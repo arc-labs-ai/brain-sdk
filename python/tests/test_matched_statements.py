@@ -20,8 +20,13 @@ FACTS = [
 def test_wire_recall_matched_statements() -> None:
     hit = memory_hit(memory_id=1, kind=0, space_id=bytes(16), graph=None)
     body = {
+        "shape": 5,
+        "shape_disposition": 0,
+        "claims": [],
+        "claims_next_cursor": [],
+        "evidence_complete": False,
         "memories": [
-            {**hit, "matched_statements": FACTS, "contributing_retrievers": [0, 1, 2, 3, 255, 42]},
+            {**hit, "matched_statements": FACTS, "contributing_retrievers": [0, 1, 2, 3]},
             {**hit, "matched_statements": [], "contributing_retrievers": [0]},
         ],
         "is_final": True,
@@ -36,13 +41,12 @@ def test_wire_recall_matched_statements() -> None:
     ]
     assert type(matched.matched_statements[0].event_at_unix_nanos) is int
     assert RetrieverName.STATEMENT == 3
-    assert RetrieverName.UNKNOWN == 255
-    assert matched.contributing_retrievers == [0, 1, 2, 3, 255, 255]
+    assert matched.contributing_retrievers == [0, 1, 2, 3]
     assert empty.matched_statements == []
 
     encoded = from_cbor(to_cbor(response.to_map()))["memories"]
     assert encoded[0]["matched_statements"] == FACTS
-    assert encoded[0]["contributing_retrievers"] == [0, 1, 2, 3, 255, 255]
+    assert encoded[0]["contributing_retrievers"] == [0, 1, 2, 3]
     assert encoded[1]["matched_statements"] == []
     keys = list(encoded[0])
     assert keys[keys.index("text") + 1] == "matched_statements"
@@ -87,6 +91,11 @@ def test_wire_recall_requires_matched_statements() -> None:
     )
     del hit["matched_statements"]
     body = {
+        "shape": 5,
+        "shape_disposition": 0,
+        "claims": [],
+        "claims_next_cursor": [],
+        "evidence_complete": False,
         "memories": [hit],
         "is_final": True,
         "cumulative_count": 1,

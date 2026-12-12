@@ -34,7 +34,6 @@ from brain_db_sdk.errors import (
     ConnectionClosed,
     ProtocolError,
     ServerError,
-    VersionMismatch,
 )
 from brain_db_sdk.wire.envelope import decode_response
 from brain_db_sdk.wire.frame import FLAG_EOS
@@ -54,7 +53,7 @@ from brain_db_sdk.wire.types import (
 
 HELLO = HelloPayload(
     client_id=DEFAULT_CLIENT_ID,
-    supported_versions=[1],
+    protocol_version=1,
     capabilities=HelloCapabilities(streaming=True, compression_zstd=False, server_push=False),
     client_connection_token=None,
 )
@@ -100,21 +99,6 @@ async def test_the_handshake_returns_what_the_server_granted() -> None:
             await conn.aclose()
 
 
-async def test_a_version_the_client_never_offered_is_refused() -> None:
-    """Negotiation is not advisory: a server picking something outside the
-    offered set would leave both sides decoding to different rules."""
-
-    async def handler(session: MockSession) -> None:
-        await session.handshake(chosen_version=99)
-        await asyncio.sleep(0.5)
-
-    async with MockBrain(handler) as server:
-        with pytest.raises(VersionMismatch) as caught:
-            await AsyncMuxConnection.connect(server.host, server.port, HELLO, AUTH)
-        assert caught.value.chosen == 99
-        assert caught.value.supported == [1]
-
-
 async def test_an_unexpected_opcode_during_the_handshake_is_a_protocol_error() -> None:
     async def handler(session: MockSession) -> None:
         await session.read(raw=True)  # HELLO
@@ -153,12 +137,13 @@ async def test_a_failed_handshake_leaves_no_socket_or_task_behind() -> None:
     before = len(asyncio.all_tasks())
 
     async def handler(session: MockSession) -> None:
-        await session.handshake(chosen_version=99)
+        await session.read()
+        await session.write(Opcode.AUTH_OK, 0, b"")
         await asyncio.sleep(0.5)
 
     async with MockBrain(handler) as server:
         for _ in range(5):
-            with pytest.raises(VersionMismatch):
+            with pytest.raises(ProtocolError):
                 await AsyncMuxConnection.connect(server.host, server.port, HELLO, AUTH)
         # Let any cancelled reader task actually finish unwinding.
         await asyncio.sleep(0.05)
@@ -418,7 +403,7 @@ async def test_an_error_frame_raises_the_mapped_subclass() -> None:
             await conn.aclose()
 
 
-async def test_an_unmapped_error_code_is_the_base_server_error() -> None:
+async def test_a_known_error_code_without_a_subclass_is_the_base_server_error() -> None:
     async def handler(session: MockSession) -> None:
         await session.handshake()
         frame = await session.read(raw=True)

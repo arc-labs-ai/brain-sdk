@@ -6,7 +6,7 @@ import {
   encodeRequest,
 } from "./wire/envelope.js";
 /**
- * The high-level client: connect, handshake, and serve the v1 + typed-graph
+ * The high-level client: connect, handshake, and serve the cognitive and typed-graph
  * verbs over a multiplexed connection.
  *
  * `BrainClient.connect` opens a TCP connection, runs the handshake, and
@@ -425,7 +425,6 @@ export interface ClientConfig {
   /** Enable TLS with system trust verification; `ca` adds a trusted PEM root. */
   tls?: { ca?: string | undefined; servername?: string | undefined } | undefined;
   clientId?: string;
-  supportedVersions?: number[];
   capabilities?: HelloCapabilities;
   /** Deadline for the TCP connect. Omit to wait indefinitely. */
   connectTimeoutMs?: number;
@@ -440,7 +439,6 @@ export interface ClientConfig {
 
 interface ResolvedConfig {
   clientId: string;
-  supportedVersions: number[];
   capabilities: HelloCapabilities;
   auth: Auth;
   tls: ClientConfig["tls"];
@@ -452,7 +450,6 @@ interface ResolvedConfig {
 function withDefaults(config: ClientConfig): ResolvedConfig {
   return {
     clientId: config.clientId ?? DEFAULT_CLIENT_ID,
-    supportedVersions: config.supportedVersions ?? [1],
     capabilities: config.capabilities ?? {
       streaming: true,
       compressionZstd: false,
@@ -475,7 +472,6 @@ export interface ConnectionInfo {
    * same space. `null` for a key minted by storage id. */
   spaceName: string | null;
   serverId: string;
-  chosenVersion: number;
   /** 16-byte connection id the server minted for this handshake. */
   connectionId: Uint8Array;
   boundShardId: number;
@@ -491,7 +487,7 @@ async function connectWire(host: string, port: number, config: ClientConfig) {
   const cfg = withDefaults(config);
   const hello: HelloPayload = {
     clientId: cfg.clientId,
-    supportedVersions: cfg.supportedVersions,
+    protocolVersion: 1,
     capabilities: cfg.capabilities,
     clientConnectionToken: null,
   };
@@ -509,7 +505,6 @@ async function connectWire(host: string, port: number, config: ClientConfig) {
     spaceId: authOk.spaceId,
     spaceName: authOk.spaceName,
     serverId: welcome.serverId,
-    chosenVersion: welcome.chosenVersion,
     connectionId: welcome.connectionId,
     boundShardId: authOk.boundShardId,
     permissions: authOk.permissions,
@@ -1305,7 +1300,6 @@ export class BrainClient {
   /**
    * Upload a schema document (SCHEMA_UPLOAD). With `dryRun` set the server
    * validates without applying; the response carries any validation errors and
-   * a backward-compatibility verdict.
    */
   async uploadSchema(
     request: SchemaUploadRequest,

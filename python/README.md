@@ -190,7 +190,7 @@ Three clients ship here. Pick one per program, not per call.
 | `aio.AsyncBrainClient` | you already run an event loop — FastAPI, asyncio workers |
 | `BrainHttpClient` | Brain is behind an HTTP edge (Arc cloud gateway, or self-hosted `brain-edge`) |
 
-The first two speak Brain's **BRN0 wire protocol** straight to a socket, with no dependency on Brain's internal code, and are the only ones with transactions, frame-level stream control and mTLS.
+The first two speak Brain's **BRNF wire protocol** straight to a socket, with no dependency on Brain's internal code, and are the only ones with transactions, frame-level stream control and mTLS.
 
 ### asyncio
 

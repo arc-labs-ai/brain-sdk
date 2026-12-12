@@ -1,4 +1,4 @@
-//! Wire-protocol layer: the 32-byte BRN0 frame codec (L1), the CBOR
+//! Wire-protocol layer: the 31-byte BRNF frame codec (L1), the CBOR
 //! payload codec + trailing raw-vector section (L2), the opcode table,
 //! and the typed request/response structs the payloads decode to.
 

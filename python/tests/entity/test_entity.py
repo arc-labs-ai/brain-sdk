@@ -119,7 +119,7 @@ def test_rename_and_tombstone_update_the_entity(it):
         entity_id = _create(client, old_name)
         new_name = _name("Countess Lovelace")
         renamed = client.rename_entity(
-            EntityRenameRequest(entity_id=entity_id, new_canonical_name=new_name, move_to_alias=True)
+            EntityRenameRequest(entity_id=entity_id, new_canonical_name=new_name)
         ).value.entity
         assert renamed.entity_id == entity_id
         assert renamed.canonical_name == old_name

@@ -63,7 +63,6 @@ async function handshake(chan: FrameChannel): Promise<void> {
   const hello = decodeHello(helloFrame.payload);
   const welcome: WelcomePayload = {
     serverId: "mock-brain",
-    chosenVersion: 1,
     connectionId: new Uint8Array(16).fill(0xab),
     capabilities: hello.capabilities,
     serverFeatures: {
@@ -177,7 +176,6 @@ async function serveSchemaList(sock: net.Socket): Promise<void> {
         {
           schemaVersion: 1,
           uploadedAtUnixNanos: 100n,
-          validatorVersion: 1,
           hasSourceText: true,
         },
       ],
@@ -196,7 +194,6 @@ async function serveSchemaList(sock: net.Socket): Promise<void> {
         {
           schemaVersion: 2,
           uploadedAtUnixNanos: 200n,
-          validatorVersion: 1,
           hasSourceText: false,
         },
       ],

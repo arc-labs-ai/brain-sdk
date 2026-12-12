@@ -5,7 +5,7 @@ request sends one of the names listed here. A response may carry a name this
 build was not made with — Brain gains kinds, stages and states over time, and
 the edge itself sends ``"unknown"`` for a value it does not recognise — so a
 response field typed with one of these aliases holds ``"unknown"`` for any
-name outside its set rather than failing the decode.
+name outside its set when the alias declares that value.
 """
 
 from __future__ import annotations
@@ -51,9 +51,9 @@ EdgeKind = Literal[
 ResolutionTier = Literal[
     "none", "exact", "fuzzy", "embedding", "disambiguated", "created", "unknown"
 ]
-SchemaSeverity = Literal["info", "warning", "error", "unknown"]
-ExtractorKind = Literal["pattern", "classifier", "llm", "unknown"]
-SchemaDropTarget = Literal["predicate", "relation_type", "unknown"]
+SchemaSeverity = Literal["info", "warning", "error"]
+ExtractorKind = Literal["pattern", "classifier", "llm"]
+SchemaDropTarget = Literal["predicate", "relation_type"]
 TombstoneReason = Literal[
     "none",
     "source_memory_forgotten",
@@ -99,6 +99,10 @@ SchemaDeclKind = Literal["entity_type", "predicate", "relation_type", "unknown"]
 
 
 def decode(alias: object, value: object) -> Any:  # noqa: ANN401 - each caller's field states the alias
-    """A response name decoded against a Literal ``alias``: the name itself
-    when the alias lists it, ``"unknown"`` otherwise."""
-    return value if isinstance(value, str) and value in get_args(alias) else "unknown"
+    """Decode a response name against its declared Literal values."""
+    declared = get_args(alias)
+    if isinstance(value, str) and value in declared:
+        return value
+    if "unknown" in declared:
+        return "unknown"
+    raise ValueError(f"invalid response name: {value!r}")

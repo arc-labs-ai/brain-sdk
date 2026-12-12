@@ -38,7 +38,6 @@ async fn serve_two_concurrent(mut sock: TcpStream) {
     let hello: HelloPayload = from_cbor_bytes(&hello_frame.payload).expect("decode hello");
     let welcome = WelcomePayload {
         server_id: "mock-brain".to_string(),
-        chosen_version: 1,
         connection_id: [0xAB; 16],
         capabilities: hello.capabilities,
         server_features: ServerFeatures {
@@ -113,7 +112,6 @@ async fn serve_silently_after_handshake(mut sock: TcpStream, idle_timeout_second
     let hello: HelloPayload = from_cbor_bytes(&hello_frame.payload).expect("decode hello");
     let welcome = WelcomePayload {
         server_id: "mock-brain".to_string(),
-        chosen_version: 1,
         connection_id: [0xAB; 16],
         capabilities: hello.capabilities,
         server_features: ServerFeatures {
@@ -155,7 +153,7 @@ async fn handshake_with_idle_timeout(addr: std::net::SocketAddr) -> MuxConnectio
     let stream = TcpStream::connect(addr).await.expect("connect");
     let hello = HelloPayload {
         client_id: "idle-watchdog-test".to_string(),
-        supported_versions: vec![1],
+        protocol_version: 1,
         capabilities: HelloCapabilities {
             streaming: true,
             compression_zstd: false,
@@ -265,7 +263,7 @@ async fn two_requests_in_flight_route_back_correctly() {
     let stream = TcpStream::connect(addr).await.expect("connect");
     let hello = HelloPayload {
         client_id: "mux-test".to_string(),
-        supported_versions: vec![1],
+        protocol_version: 1,
         capabilities: HelloCapabilities {
             streaming: true,
             compression_zstd: false,
@@ -280,7 +278,6 @@ async fn two_requests_in_flight_route_back_correctly() {
     let (conn, outcome) = MuxConnection::handshake(stream, hello, auth, None)
         .await
         .expect("handshake");
-    assert_eq!(outcome.welcome.chosen_version, 1);
 
     let conn = Arc::new(conn);
 
@@ -358,7 +355,6 @@ async fn serve_subscription(mut sock: TcpStream) {
     let hello: HelloPayload = from_cbor_bytes(&hello_frame.payload).expect("decode hello");
     let welcome = WelcomePayload {
         server_id: "mock-brain".to_string(),
-        chosen_version: 1,
         connection_id: [0xAB; 16],
         capabilities: hello.capabilities,
         server_features: ServerFeatures {
@@ -455,7 +451,6 @@ async fn serve_subscription_then_drop(mut sock: TcpStream) {
     let hello: HelloPayload = from_cbor_bytes(&hello_frame.payload).expect("decode hello");
     let welcome = WelcomePayload {
         server_id: "mock-brain".to_string(),
-        chosen_version: 1,
         connection_id: [0xAB; 16],
         capabilities: hello.capabilities,
         server_features: ServerFeatures {
@@ -544,7 +539,7 @@ async fn subscription_drains_events_unsubscribes_and_leaks_no_route() {
     let stream = TcpStream::connect(addr).await.expect("connect");
     let hello = HelloPayload {
         client_id: "sub-test".to_string(),
-        supported_versions: vec![1],
+        protocol_version: 1,
         capabilities: HelloCapabilities {
             streaming: true,
             compression_zstd: false,
@@ -648,7 +643,7 @@ async fn a_feed_cut_mid_stream_is_an_error_not_an_ending() {
     let stream = TcpStream::connect(addr).await.expect("connect");
     let hello = HelloPayload {
         client_id: "sub-drop-test".to_string(),
-        supported_versions: vec![1],
+        protocol_version: 1,
         capabilities: HelloCapabilities {
             streaming: true,
             compression_zstd: false,
@@ -712,7 +707,6 @@ async fn serve_keepalive(mut sock: TcpStream) {
     let hello: HelloPayload = from_cbor_bytes(&hello_frame.payload).expect("decode hello");
     let welcome = WelcomePayload {
         server_id: "mock-brain".to_string(),
-        chosen_version: 1,
         connection_id: [0xAB; 16],
         capabilities: hello.capabilities,
         server_features: ServerFeatures {
@@ -784,7 +778,7 @@ async fn server_ping_is_answered_with_client_pong() {
     let stream = TcpStream::connect(addr).await.expect("connect");
     let hello = HelloPayload {
         client_id: "keepalive-test".to_string(),
-        supported_versions: vec![1],
+        protocol_version: 1,
         capabilities: HelloCapabilities {
             streaming: true,
             compression_zstd: false,
@@ -830,7 +824,6 @@ async fn serve_handshake_only(mut sock: TcpStream) {
     let hello: HelloPayload = from_cbor_bytes(&hello_frame.payload).expect("decode hello");
     let welcome = WelcomePayload {
         server_id: "mock-brain".to_string(),
-        chosen_version: 1,
         connection_id: [0xAB; 16],
         capabilities: hello.capabilities,
         server_features: ServerFeatures {
@@ -876,7 +869,7 @@ async fn a_payload_over_the_negotiated_limit_is_refused_locally() {
 
     let hello = HelloPayload {
         client_id: "limit-test".to_string(),
-        supported_versions: vec![1],
+        protocol_version: 1,
         capabilities: HelloCapabilities {
             streaming: true,
             compression_zstd: false,
@@ -956,7 +949,7 @@ async fn a_per_request_deadline_overrides_the_connection_default() {
     let addr = spawn_silent_server().await;
     let hello = HelloPayload {
         client_id: "deadline-test".to_string(),
-        supported_versions: vec![1],
+        protocol_version: 1,
         capabilities: HelloCapabilities {
             streaming: true,
             compression_zstd: false,

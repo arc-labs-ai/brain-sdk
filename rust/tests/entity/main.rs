@@ -112,7 +112,6 @@ async fn update_rename_and_tombstone_are_refused() {
                 &EntityRenameRequest {
                     entity_id: id,
                     new_canonical_name: "Countess Lovelace".to_string(),
-                    move_to_alias: true,
                     act_as: None,
                 },
                 &brain_db_sdk::CallOptions {

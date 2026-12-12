@@ -189,11 +189,11 @@ let resp = with_retry(&RetryPolicy::default(), |options| {
 
 ## Configuration
 
-`connect` uses `ClientConfig::new(auth)`: wire version 1, streaming advertised, a 10s connect timeout and a 30s per-request read timeout — except a `WaitMode::Derived` encode, which waits on the asynchronous half of the write under `derived_write_timeout` (`DEFAULT_DERIVED_WRITE_TIMEOUT`, 120s). Pass a tuned config to `connect_with`. There is deliberately no `Default`: a connection with no credential cannot exist.
+`connect` uses `ClientConfig::new(auth)`: streaming advertised, a 10s connect timeout and a 30s per-request read timeout — except a `WaitMode::Derived` encode, which waits on the asynchronous half of the write under `derived_write_timeout` (`DEFAULT_DERIVED_WRITE_TIMEOUT`, 120s). Pass a tuned config to `connect_with`. There is deliberately no `Default`: a connection with no credential cannot exist.
 
 ## Two transports
 
-The client above speaks Brain's **BRN0 wire protocol** straight to a socket, with no dependency on Brain's internal code. That is the one to use when you can open a TCP connection to Brain, and the only one with streaming, transactions and typed-graph management.
+The client above speaks Brain's **BRNF wire protocol** straight to a socket, with no dependency on Brain's internal code. That is the one to use when you can open a TCP connection to Brain, and the only one with streaming, transactions and typed-graph management.
 
 When Brain sits behind an HTTP edge — the Arc cloud gateway, or a self-hosted `brain-edge` — use [`BrainHttpClient`] instead. Same verb names, field names and error shape as the Python and TypeScript SDKs; the canonical contract is [`contract/http-routes.json`](https://github.com/arc-labs-ai/brain-sdk/blob/main/contract/http-routes.json).
 

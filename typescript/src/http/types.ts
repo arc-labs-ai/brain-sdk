@@ -110,11 +110,11 @@ export type ResolutionTier =
   | "created"
   | "unknown";
 /** How serious a schema finding is. */
-export type SchemaSeverity = "info" | "warning" | "error" | "unknown";
+export type SchemaSeverity = "info" | "warning" | "error";
 /** How an extractor reads a memory. */
-export type ExtractorKind = "pattern" | "classifier" | "llm" | "unknown";
+export type ExtractorKind = "pattern" | "classifier" | "llm";
 /** The kind of declaration a schema drop named. */
-export type SchemaDropTarget = "predicate" | "relation_type" | "unknown";
+export type SchemaDropTarget = "predicate" | "relation_type";
 /** Why Brain tombstoned a statement or relation; `none` while it is live. */
 export type TombstoneReason =
   | "none"
@@ -1304,7 +1304,6 @@ export interface Schema extends HttpMetadata {
   schemaVersion: number;
   schemaDocument: string;
   uploadedAtUnixNanos: bigint;
-  validatorVersion: number;
 }
 export interface SchemaError {
   code: string;
@@ -1319,7 +1318,6 @@ export interface SchemaUploadInput {
   /** Validate without persisting (default false). */
   dryRun?: boolean;
   /** Accept a backward-incompatible change (default false). */
-  allowBreaking?: boolean;
   /** Where this document declares: `"namespace"` (the default — the tenant's
    * base, which every space resolves) or `"space"` (an overlay at the caller's
    * effective space, which only that space resolves). Anything else the edge
@@ -1332,7 +1330,6 @@ export interface SchemaUploadInput {
 export interface SchemaUploadResult extends HttpMetadata {
   namespace: string;
   schemaVersion: number;
-  backwardCompatible: boolean;
   validationErrors: SchemaError[];
 }
 export interface SchemaValidateInput {
@@ -1500,11 +1497,6 @@ export interface UpdateEntityInput {
 }
 export interface RenameEntityInput {
   newCanonicalName: string;
-  /**
-   * Keep the old canonical name as an alias. Defaults to `true`: a name an
-   * entity was known by is how a later mention still resolves to it.
-   */
-  moveToAlias?: boolean;
 }
 export interface MergeEntitiesInput {
   /** The entity to fold into the survivor. */
@@ -1638,7 +1630,6 @@ export interface SchemaVersion {
    * Which validator accepted it — a document an older validator passed is not
    * necessarily one the current validator would.
    */
-  validatorVersion: number;
   hasSourceText: boolean;
 }
 export interface ListSchemasResult extends HttpMetadata {

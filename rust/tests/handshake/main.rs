@@ -28,7 +28,6 @@ async fn live_minted_token_resolves_session() {
         session.namespace, it.namespace,
         "session namespace == tenant"
     );
-    assert_eq!(session.chosen_version, 1, "wire version negotiated to 1");
     client.close().await.expect("clean close");
 }
 

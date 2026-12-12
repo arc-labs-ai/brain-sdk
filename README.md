@@ -22,7 +22,7 @@ Each package has its own README with a quickstart, the full verb surface, and it
 
 Every SDK can reach Brain two ways, and which you want depends on where Brain is.
 
-**The native wire** — Brain's own interface, a binary protocol over TCP: a 32-byte `BRN0` frame header plus CBOR payloads. Each SDK re-implements it by hand, so a Brain server can be driven from any of the three languages with no server-side dependency. Use it when you can open a socket to Brain. It is the only transport with streaming recall, transactions and typed-graph management.
+**The native wire** — Brain's own interface, a binary protocol over TCP: a 31-byte `BRNF` frame header plus CBOR payloads. Each SDK re-implements it by hand, so a Brain server can be driven from any of the three languages with no server-side dependency. Use it when you can open a socket to Brain. It is the only transport with streaming recall, transactions and typed-graph management.
 
 **The HTTP tier** — JSON over HTTP to a Brain HTTP edge: `brain-edge` self-hosted, or the Arc cloud gateway. Server-Sent Events carry the change feed. Same verb names and field names in all three languages, against one contract ([`contract/http-routes.json`](contract/http-routes.json)). Use it when Brain sits behind a gateway rather than on a socket you can open, and you authenticate with an API key.
 
@@ -46,7 +46,7 @@ Each client multiplexes: one connection carries many requests at once, demultipl
 
 The three SDKs share no code, so the thing that keeps them honest is a **conformance corpus** vendored from Brain's reference implementation. Each language decodes all 158 golden `.bin`/`.json` cases and re-encodes them to identical bytes. A change that would drift one SDK off the wire fails its own test suite rather than surfacing as a mystery at runtime.
 
-The wire transport targets Brain wire protocol **version 1** (the `version` byte in the `BRN0` header; clients advertise `supported_versions = [1]` in HELLO). A server negotiating any other version is rejected with a clear `VersionMismatch`. The HTTP tier is versioned by its route prefix and does not negotiate.
+The native transport uses 31-byte BRNF frame headers. HELLO sends `protocol_version = 1`. WELCOME returns the connection ID, shared capabilities and server limits. HTTP routes use the `/v1` prefix.
 
 ## Tests
 

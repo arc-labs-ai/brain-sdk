@@ -1,4 +1,4 @@
-"""The asyncio client: connect, handshake, and serve the v1 +
+"""The asyncio client: connect, handshake, and serve the cognitive and
 typed-graph verbs over a multiplexed asyncio connection.
 
 :meth:`AsyncBrainClient.connect` opens a TCP connection, runs the handshake,
@@ -264,7 +264,7 @@ class AsyncBrainClient:
         handshake, and return the bound client."""
         hello = HelloPayload(
             client_id=config.client_id,
-            supported_versions=list(config.supported_versions),
+            protocol_version=1,
             capabilities=config.capabilities,
             client_connection_token=None,
         )
@@ -809,7 +809,7 @@ class AsyncBrainClient:
     ) -> Answered[SchemaUploadResponse]:
         """Upload a schema document (SCHEMA_UPLOAD). With ``dry_run`` set the
         server validates without applying; the response carries any validation
-        errors and a backward-compatibility verdict."""
+        errors."""
         return await self._unary(
             Opcode.SCHEMA_UPLOAD_REQ,
             Opcode.SCHEMA_UPLOAD_RESP,

@@ -3,7 +3,7 @@
 :class:`~brain_db_sdk.aio.client.AsyncBrainClient` is the asyncio twin of
 :class:`~brain_db_sdk.client.BrainClient` — the same 62 verbs and their 12
 ``_frames()`` streaming variants, with the same signatures, every one a
-coroutine. It speaks the same BRN0 frames over the same multiplexed
+coroutine. It speaks the same BRNF frames over the same multiplexed
 connection; what changes is that a request in flight suspends its
 task rather than blocking a thread, so one connection can carry thousands of
 concurrent requests on a single OS thread.

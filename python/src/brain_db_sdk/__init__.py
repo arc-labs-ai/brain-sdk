@@ -1,7 +1,7 @@
 """brain-db-sdk — Python client for the Brain memory database.
 
 Brain ships no client library; its contract is the wire protocol (a
-32-byte ``BRN0`` frame header + CBOR payloads over TCP). This package
+31-byte ``BRNF`` frame header + CBOR payloads over TCP). This package
 re-implements that protocol independently — the spec, not a shared
 library, is the source of truth — and is verified byte-for-byte against
 Brain's conformance corpus.
@@ -9,7 +9,7 @@ Brain's conformance corpus.
 Status: the wire codec (L1 frame + L2 CBOR payload + typed payloads) is
 corpus-verified, and on top of it a connection layer — transport,
 handshake, a multiplexed :class:`MuxConnection`, a high-level
-:class:`BrainClient` serving the full v1 + typed-graph verb surface
+:class:`BrainClient` serving the full cognitive and typed-graph verb surface
 (encode, recall, forget, link, the entity / statement / relation / schema
 graph ops, transactions, and subscriptions), a connection
 :class:`Pool`, and a retry helper.
@@ -80,7 +80,6 @@ from .errors import (
     ProtocolError,
     ServerError,
     ShardStorageFaulted,
-    VersionMismatch,
     invalid_field,
     is_retryable,
     is_space_not_found,
@@ -160,7 +159,6 @@ __all__ = [
     "InsecureTransport",
     "BrainUrl",
     "BrainTimeout",
-    "VersionMismatch",
     "ServerError",
     "ActAsDenied",
     "AdminPermissionRequired",

@@ -28,10 +28,6 @@
     {
      "discriminant": 5,
      "name": "Passages"
-    },
-    {
-     "discriminant": 255,
-     "name": "Unknown"
     }
    ]
   },
@@ -367,10 +363,6 @@
     {
      "discriminant": 1,
      "name": "Incoming"
-    },
-    {
-     "discriminant": 255,
-     "name": "Unknown"
     }
    ]
   },
@@ -429,10 +421,6 @@
     {
      "discriminant": 2,
      "name": "NotInForce"
-    },
-    {
-     "discriminant": 255,
-     "name": "Unknown"
     }
    ]
   },
@@ -456,10 +444,6 @@
     {
      "discriminant": 3,
      "name": "Timeout"
-    },
-    {
-     "discriminant": 255,
-     "name": "Unknown"
     }
    ]
   },
@@ -563,9 +547,6 @@
     },
     {
      "name": "BadOpcode"
-    },
-    {
-     "name": "BadVersion"
     },
     {
      "name": "BadFrame"
@@ -727,9 +708,6 @@
      "name": "UnrecoverableInternal"
     },
     {
-     "name": "SchemaMigrationRequired"
-    },
-    {
      "name": "EntityNotFound"
     },
     {
@@ -789,10 +767,6 @@
      "name": "BadOpcode"
     },
     {
-     "discriminant": 5,
-     "name": "BadVersion"
-    },
-    {
      "discriminant": 6,
      "name": "BadFrame"
     },
@@ -807,10 +781,6 @@
     {
      "discriminant": 10,
      "name": "MalformedPayload"
-    },
-    {
-     "discriminant": 32,
-     "name": "VersionNotSupported"
     },
     {
      "discriminant": 33,
@@ -1005,10 +975,6 @@
      "name": "UnrecoverableInternal"
     },
     {
-     "discriminant": 289,
-     "name": "SchemaMigrationRequired"
-    },
-    {
      "discriminant": 304,
      "name": "EntityNotFound"
     },
@@ -1146,10 +1112,6 @@
     {
      "discriminant": 33,
      "name": "EdgeSuperseded"
-    },
-    {
-     "discriminant": 255,
-     "name": "Unknown"
     }
    ]
   },
@@ -2616,10 +2578,6 @@
     {
      "discriminant": 3,
      "name": "Cancelled"
-    },
-    {
-     "discriminant": 255,
-     "name": "Unknown"
     }
    ]
   },
@@ -2658,10 +2616,6 @@
     {
      "discriminant": 1,
      "name": "Backward"
-    },
-    {
-     "discriminant": 255,
-     "name": "Unknown"
     }
    ]
   },
@@ -2672,21 +2626,6 @@
    "variants": [
     {
      "name": "BadMagic"
-    },
-    {
-     "name": "BadVersion",
-     "struct": [
-      {
-       "name": "got",
-       "serde": {},
-       "type": "u8"
-      },
-      {
-       "name": "expected",
-       "serde": {},
-       "type": "u8"
-      }
-     ]
     },
     {
      "name": "BadHeaderCrc"
@@ -2761,10 +2700,6 @@
     {
      "discriminant": 3,
      "name": "Relation"
-    },
-    {
-     "discriminant": 255,
-     "name": "Unknown"
     }
    ]
   },
@@ -2788,10 +2723,6 @@
     {
      "discriminant": 3,
      "name": "Cancelled"
-    },
-    {
-     "discriminant": 255,
-     "name": "Unknown"
     }
    ]
   },
@@ -2815,10 +2746,6 @@
     {
      "discriminant": 3,
      "name": "Relation"
-    },
-    {
-     "discriminant": 255,
-     "name": "Unknown"
     }
    ]
   },
@@ -2855,10 +2782,6 @@
     {
      "discriminant": 3,
      "name": "Diverged"
-    },
-    {
-     "discriminant": 255,
-     "name": "Unknown"
     }
    ]
   },
@@ -2921,10 +2844,6 @@
     {
      "discriminant": 5,
      "name": "OutOfCallerScope"
-    },
-    {
-     "discriminant": 255,
-     "name": "Unknown"
     }
    ]
   },
@@ -2952,10 +2871,6 @@
     {
      "discriminant": 4,
      "name": "Mixed"
-    },
-    {
-     "discriminant": 255,
-     "name": "Unknown"
     }
    ]
   },
@@ -2995,10 +2910,6 @@
     {
      "discriminant": 7,
      "name": "DisplacedMultiValued"
-    },
-    {
-     "discriminant": 255,
-     "name": "Unknown"
     }
    ]
   },
@@ -3022,10 +2933,6 @@
     {
      "discriminant": 3,
      "name": "Failure"
-    },
-    {
-     "discriminant": 255,
-     "name": "Unknown"
     }
    ]
   },
@@ -3451,10 +3358,6 @@
     {
      "discriminant": 4,
      "name": "NotFound"
-    },
-    {
-     "discriminant": 255,
-     "name": "Unknown"
     }
    ]
   },
@@ -3801,10 +3704,6 @@
     {
      "discriminant": 2,
      "name": "Graph"
-    },
-    {
-     "discriminant": 255,
-     "name": "Unknown"
     }
    ]
   },
@@ -3918,10 +3817,6 @@
     {
      "discriminant": 2,
      "name": "Displaced"
-    },
-    {
-     "discriminant": 255,
-     "name": "Unknown"
     }
    ]
   },
@@ -4026,10 +3921,6 @@
     {
      "discriminant": 2,
      "name": "Failed"
-    },
-    {
-     "discriminant": 255,
-     "name": "Unknown"
     }
    ]
   },
@@ -4375,10 +4266,6 @@
     {
      "discriminant": 3,
      "name": "Passages"
-    },
-    {
-     "discriminant": 255,
-     "name": "Unknown"
     }
    ]
   },
@@ -4781,7 +4668,9 @@
      "type": "u64"
     }
    ],
-   "serde": {}
+   "serde": {
+    "deny_unknown_fields": true
+   }
   },
   "AuthPayload": {
    "fields": [
@@ -4796,7 +4685,9 @@
      "type": "AuthCredentials"
     }
    ],
-   "serde": {}
+   "serde": {
+    "deny_unknown_fields": true
+   }
   },
   "ByeRequest": {
    "fields": [
@@ -6254,11 +6145,6 @@
      "type": "String"
     },
     {
-     "name": "move_to_alias",
-     "serde": {},
-     "type": "bool"
-    },
-    {
      "name": "act_as",
      "serde": {
       "default": true,
@@ -6267,7 +6153,9 @@
      "type": "Option<ActAs>"
     }
    ],
-   "serde": {}
+   "serde": {
+    "deny_unknown_fields": true
+   }
   },
   "EntityRenameResponse": {
    "fields": [
@@ -6719,19 +6607,21 @@
      "type": "Option<String>"
     }
    ],
-   "serde": {}
+   "serde": {
+    "deny_unknown_fields": true
+   }
   },
   "ErrorResponse": {
    "fields": [
     {
      "name": "code",
      "serde": {},
-     "type": "u16"
+     "type": "ErrorCodeWire"
     },
     {
      "name": "category",
      "serde": {},
-     "type": "u8"
+     "type": "ErrorCategoryWire"
     },
     {
      "name": "message",
@@ -6749,7 +6639,9 @@
      "type": "Option<u32>"
     }
    ],
-   "serde": {}
+   "serde": {
+    "deny_unknown_fields": true
+   }
   },
   "ExtractBackfillRequest": {
    "fields": [
@@ -7201,7 +7093,9 @@
      "type": "bool"
     }
    ],
-   "serde": {}
+   "serde": {
+    "deny_unknown_fields": true
+   }
   },
   "HelloPayload": {
    "fields": [
@@ -7211,9 +7105,9 @@
      "type": "String"
     },
     {
-     "name": "supported_versions",
+     "name": "protocol_version",
      "serde": {},
-     "type": "Vec<u8>"
+     "type": "u8"
     },
     {
      "name": "capabilities",
@@ -7228,7 +7122,9 @@
      "type": "Option<[u8; 32]>"
     }
    ],
-   "serde": {}
+   "serde": {
+    "deny_unknown_fields": true
+   }
   },
   "InferenceStep": {
    "fields": [
@@ -7812,9 +7708,7 @@
     },
     {
      "name": "edges",
-     "serde": {
-      "default": true
-     },
+     "serde": {},
      "type": "Vec<MemoryEdgeWire>"
     },
     {
@@ -7826,13 +7720,13 @@
     },
     {
      "name": "edges_truncated",
-     "serde": {
-      "default": true
-     },
+     "serde": {},
      "type": "bool"
     }
    ],
-   "serde": {}
+   "serde": {
+    "deny_unknown_fields": true
+   }
   },
   "MemoryListItem": {
    "fields": [
@@ -8214,15 +8108,12 @@
      "type": "String"
     }
    ],
-   "serde": {}
+   "serde": {
+    "deny_unknown_fields": true
+   }
   },
   "NegotiatedSession": {
    "fields": [
-    {
-     "name": "chosen_version",
-     "serde": {},
-     "type": "u8"
-    },
     {
      "name": "capabilities",
      "serde": {},
@@ -9130,16 +9021,12 @@
    "fields": [
     {
      "name": "shape",
-     "serde": {
-      "default": true
-     },
+     "serde": {},
      "type": "AnswerShapeWire"
     },
     {
      "name": "shape_disposition",
-     "serde": {
-      "default": true
-     },
+     "serde": {},
      "type": "ShapeDispositionWire"
     },
     {
@@ -9168,23 +9055,17 @@
     },
     {
      "name": "claims",
-     "serde": {
-      "default": true
-     },
+     "serde": {},
      "type": "Vec<ClaimView>"
     },
     {
      "name": "claims_next_cursor",
-     "serde": {
-      "default": true
-     },
+     "serde": {},
      "type": "Vec<u8>"
     },
     {
      "name": "evidence_complete",
-     "serde": {
-      "default": true
-     },
+     "serde": {},
      "type": "bool"
     },
     {
@@ -9216,7 +9097,9 @@
      "type": "Option<Box<RecallTrace>>"
     }
    ],
-   "serde": {}
+   "serde": {
+    "deny_unknown_fields": true
+   }
   },
   "RecallTrace": {
    "fields": [
@@ -9227,9 +9110,7 @@
     },
     {
      "name": "space_reads",
-     "serde": {
-      "default": true
-     },
+     "serde": {},
      "type": "Vec<RecallTraceSpaceRead>"
     },
     {
@@ -9268,7 +9149,9 @@
      "type": "RecallTraceEmbed"
     }
    ],
-   "serde": {}
+   "serde": {
+    "deny_unknown_fields": true
+   }
   },
   "RecallTraceAssembly": {
    "fields": [
@@ -10744,14 +10627,11 @@
      "name": "uploaded_at_unix_nanos",
      "serde": {},
      "type": "u64"
-    },
-    {
-     "name": "validator_version",
-     "serde": {},
-     "type": "u32"
     }
    ],
-   "serde": {}
+   "serde": {
+    "deny_unknown_fields": true
+   }
   },
   "SchemaListItemWire": {
    "fields": [
@@ -10766,17 +10646,14 @@
      "type": "u64"
     },
     {
-     "name": "validator_version",
-     "serde": {},
-     "type": "u32"
-    },
-    {
      "name": "has_source_text",
      "serde": {},
      "type": "bool"
     }
    ],
-   "serde": {}
+   "serde": {
+    "deny_unknown_fields": true
+   }
   },
   "SchemaListRequest": {
    "fields": [
@@ -10905,11 +10782,6 @@
      "name": "to_version",
      "serde": {},
      "type": "u32"
-    },
-    {
-     "name": "backward_compatible",
-     "serde": {},
-     "type": "bool"
     }
    ],
    "serde": {}
@@ -10927,11 +10799,6 @@
      "type": "bool"
     },
     {
-     "name": "allow_breaking",
-     "serde": {},
-     "type": "bool"
-    },
-    {
      "name": "act_as",
      "serde": {
       "default": true,
@@ -10945,7 +10812,9 @@
      "type": "SchemaScope"
     }
    ],
-   "serde": {}
+   "serde": {
+    "deny_unknown_fields": true
+   }
   },
   "SchemaUploadResponse": {
    "fields": [
@@ -10963,19 +10832,11 @@
      "name": "validation_errors",
      "serde": {},
      "type": "Vec<SchemaValidationErrorWire>"
-    },
-    {
-     "name": "backward_compatible",
-     "serde": {},
-     "type": "bool"
-    },
-    {
-     "name": "migration_summary_blob",
-     "serde": {},
-     "type": "Vec<u8>"
     }
    ],
-   "serde": {}
+   "serde": {
+    "deny_unknown_fields": true
+   }
   },
   "SchemaValidateRequest": {
    "fields": [
@@ -11061,11 +10922,6 @@
   "ServerCapabilities": {
    "fields": [
     {
-     "name": "supported_versions",
-     "serde": {},
-     "type": "Vec<u8>"
-    },
-    {
      "name": "capabilities",
      "serde": {},
      "type": "HelloCapabilities"
@@ -11106,7 +10962,9 @@
      "type": "Vec<AuthMethod>"
     }
    ],
-   "serde": {}
+   "serde": {
+    "deny_unknown_fields": true
+   }
   },
   "ServerPingResponse": {
    "fields": [
@@ -11526,7 +11384,9 @@
      "type": "bool"
     }
    ],
-   "serde": {}
+   "serde": {
+    "deny_unknown_fields": true
+   }
   },
   "SpaceStateRequest": {
    "fields": [
@@ -12925,11 +12785,6 @@
      "type": "String"
     },
     {
-     "name": "chosen_version",
-     "serde": {},
-     "type": "u8"
-    },
-    {
      "name": "connection_id",
      "serde": {
       "with": "serde_bytes"
@@ -12947,7 +12802,9 @@
      "type": "ServerFeatures"
     }
    ],
-   "serde": {}
+   "serde": {
+    "deny_unknown_fields": true
+   }
   }
  },
  "unparsed": []

@@ -30,7 +30,6 @@ async fn mock_handshake(stream: &mut (impl AsyncRead + AsyncWrite + Unpin), buf:
         0,
         &WelcomePayload {
             server_id: "mock".into(),
-            chosen_version: 1,
             connection_id: [0; 16],
             capabilities: hello.capabilities,
             server_features: ServerFeatures {

@@ -129,7 +129,6 @@ def _serve_memory_list(sock: socket.socket) -> None:
     h = decode_payload(HelloPayload, hello.payload)
     welcome = WelcomePayload(
         server_id="mock",
-        chosen_version=h.supported_versions[0],
         connection_id=b"\x00" * 16,
         capabilities=h.capabilities,
         server_features=ServerFeatures(

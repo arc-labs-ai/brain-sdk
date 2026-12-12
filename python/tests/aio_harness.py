@@ -1,4 +1,4 @@
-"""A scripted BRN0 server on a real socket, for the offline ``aio`` suites.
+"""A scripted BRNF server on a real socket, for the offline ``aio`` suites.
 
 Needs no server, no network and no environment — unlike the integration
 fixtures in ``conftest.py``, these always run.
@@ -118,7 +118,6 @@ class MockSession:
 
     async def handshake(
         self,
-        chosen_version: int = 1,
         max_payload_size: int = MOCK_MAX_PAYLOAD,
         namespace: str = "",
     ) -> None:
@@ -131,7 +130,6 @@ class MockSession:
             encode_payload(
                 WelcomePayload(
                     server_id="mock-brain",
-                    chosen_version=chosen_version,
                     connection_id=MOCK_CONNECTION_ID,
                     capabilities=self.hello.capabilities,
                     server_features=ServerFeatures(
@@ -195,7 +193,7 @@ def mock_encode_response(memory_id: int = 1) -> bytes:
 
 
 class MockBrain:
-    """A scripted BRN0 server on an ephemeral loopback port.
+    """A scripted BRNF server on an ephemeral loopback port.
 
     Used as an async context manager; ``host`` / ``port`` are the address to
     dial. ``handler`` is run once per accepted connection and owns the whole

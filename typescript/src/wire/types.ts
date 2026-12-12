@@ -1,5 +1,5 @@
 /**
- * Typed wire payloads for the handshake, the v1 verbs, and the typed-graph ops
+ * Typed wire payloads for the handshake, the cognitive verbs, and the typed-graph ops
  * the conformance corpus exercises.
  *
  * Each payload has an explicit encoder that emits CBOR map fields in
@@ -84,9 +84,20 @@ function asNum(value: unknown): number {
   throw new CborError("expected a number");
 }
 
+function closedMap(value: unknown, keys: readonly string[]): Map<string, unknown> {
+  const map = asMap(value);
+  for (const key of map.keys()) {
+    if (!keys.includes(key)) throw new CborError(`unknown field: ${key}`);
+  }
+  return map;
+}
+
 function asWireEnum(value: unknown, members: Record<string, string | number>): number {
   const n = asNum(value);
-  return Object.values(members).includes(n) ? n : 0xff;
+  if (!Number.isInteger(n) || !Object.values(members).includes(n)) {
+    throw new CborError(`unknown enum discriminant: ${n}`);
+  }
+  return n;
 }
 
 function asBig(value: unknown): bigint {
@@ -201,7 +212,6 @@ export enum RetrieverNameWire {
   Lexical = 1,
   Graph = 2,
   Statement = 3,
-  Unknown = 255,
 }
 
 /** Resolution outcome discriminant (integer on the wire, 1-based). */
@@ -210,7 +220,6 @@ export enum ResolutionOutcomeWire {
   Created = 2,
   Ambiguous = 3,
   NotFound = 4,
-  Unknown = 255,
 }
 
 /**
@@ -256,13 +265,6 @@ export enum ErrorCategoryWire {
    * construction rather than by a rule someone has to remember.
    */
   OperatorIntervention = 9,
-  /**
-   * SDK-only stand-in for a category this build does not know, mirroring the
-   * Rust SDK's `ErrorCategoryWire::Unknown`. The server never sends it; treat
-   * it as "newer than me", fall back to the message and code, and do not
-   * retry.
-   */
-  Unknown = 0xff,
 }
 
 /**
@@ -356,12 +358,12 @@ function decodeCapabilities(value: unknown): HelloCapabilities {
   };
 }
 
-/** HELLO (`0x0001`): the client's opening frame — id, supported wire versions, capabilities, and an optional resume token. */
+/** HELLO (`0x0001`): the client's opening frame — id, protocol number, capabilities, and an optional resume token. */
 export interface HelloPayload {
   clientId: string;
-  supportedVersions: number[];
+  protocolVersion: number;
   capabilities: HelloCapabilities;
-  /** Reserved for v2 connection resumption; null encodes as CBOR null. */
+  /** Connection resumption token; null encodes as CBOR null. */
   clientConnectionToken: Uint8Array | null;
 }
 
@@ -370,7 +372,7 @@ export function encodeHello(p: HelloPayload): Uint8Array {
   return toCbor(
     new Map<string, unknown>([
       ["client_id", p.clientId],
-      ["supported_versions", p.supportedVersions],
+      ["protocol_version", p.protocolVersion],
       ["capabilities", encodeCapabilities(p.capabilities)],
       ["client_connection_token", p.clientConnectionToken],
     ]),
@@ -379,10 +381,10 @@ export function encodeHello(p: HelloPayload): Uint8Array {
 
 /** Decode a HELLO (`0x0001`) handshake request payload. */
 export function decodeHello(bytes: Uint8Array): HelloPayload {
-  const m = asMap(fromCbor(bytes));
+  const m = closedMap(fromCbor(bytes), ["client_id", "protocol_version", "capabilities", "client_connection_token"]);
   return {
     clientId: asStr(field(m, "client_id")),
-    supportedVersions: asArray(field(m, "supported_versions")).map(asNum),
+    protocolVersion: asNum(field(m, "protocol_version")),
     capabilities: decodeCapabilities(field(m, "capabilities")),
     clientConnectionToken: asOptBytes(field(m, "client_connection_token")),
   };
@@ -396,10 +398,9 @@ export interface ServerFeatures {
   authMethods: AuthMethod[];
 }
 
-/** WELCOME (`0x0081`): the server's handshake reply — chosen version, connection id, echoed capabilities, and server features. */
+/** WELCOME (`0x0081`): the server's handshake reply — connection id, echoed capabilities, and server features. */
 export interface WelcomePayload {
   serverId: string;
-  chosenVersion: number;
   connectionId: Uint8Array;
   capabilities: HelloCapabilities;
   serverFeatures: ServerFeatures;
@@ -411,7 +412,6 @@ export function encodeWelcome(p: WelcomePayload): Uint8Array {
   return toCbor(
     new Map<string, unknown>([
       ["server_id", p.serverId],
-      ["chosen_version", p.chosenVersion],
       ["connection_id", p.connectionId],
       ["capabilities", encodeCapabilities(p.capabilities)],
       [
@@ -429,20 +429,19 @@ export function encodeWelcome(p: WelcomePayload): Uint8Array {
 
 /** Decode a WELCOME (`0x0081`) handshake response payload. */
 export function decodeWelcome(bytes: Uint8Array): WelcomePayload {
-  const m = asMap(fromCbor(bytes));
-  const sf = asMap(field(m, "server_features"));
+  const m = closedMap(fromCbor(bytes), ["server_id", "connection_id", "capabilities", "server_features"]);
+  const sf = closedMap(field(m, "server_features"), [
+    "max_payload_size", "max_concurrent_streams", "idle_timeout_seconds", "auth_methods",
+  ]);
   return {
     serverId: asStr(field(m, "server_id")),
-    chosenVersion: asNum(field(m, "chosen_version")),
     connectionId: asBytes(field(m, "connection_id")),
     capabilities: decodeCapabilities(field(m, "capabilities")),
     serverFeatures: {
       maxPayloadSize: asNum(field(sf, "max_payload_size")),
       maxConcurrentStreams: asNum(field(sf, "max_concurrent_streams")),
-      idleTimeoutSeconds: sf.has("idle_timeout_seconds")
-        ? asNum(field(sf, "idle_timeout_seconds"))
-        : 0,
-      authMethods: asArray(field(sf, "auth_methods")).map((v) => asNum(v)),
+      idleTimeoutSeconds: asNum(field(sf, "idle_timeout_seconds")),
+      authMethods: asArray(field(sf, "auth_methods")).map((v) => asWireEnum(v, AuthMethod) as AuthMethod),
     },
   };
 }
@@ -512,9 +511,9 @@ export function encodeAuth(p: AuthPayload): Uint8Array {
 
 /** Decode an AUTH (`0x0002`) request payload. */
 export function decodeAuth(bytes: Uint8Array): AuthPayload {
-  const m = asMap(fromCbor(bytes));
+  const m = closedMap(fromCbor(bytes), ["method", "credentials"]);
   return {
-    method: asNum(field(m, "method")),
+    method: asWireEnum(field(m, "method"), AuthMethod) as AuthMethod,
     credentials: decodeCredentials(field(m, "credentials")),
   };
 }
@@ -585,8 +584,10 @@ export function encodeAuthOk(p: AuthOkPayload): Uint8Array {
 
 /** Decode an AUTH_OK (`0x0082`) response payload. */
 export function decodeAuthOk(bytes: Uint8Array): AuthOkPayload {
-  const m = asMap(fromCbor(bytes));
-  const perm = asMap(field(m, "permissions"));
+  const m = closedMap(fromCbor(bytes), ["space_id", "space_name", "bound_shard_id", "permissions", "namespace", "server_time_unix_nanos"]);
+  const perm = closedMap(field(m, "permissions"), [
+    "can_encode", "can_recall", "can_plan", "can_reason", "can_forget", "can_admin", "can_act_as", "can_resolve",
+  ]);
   return {
     spaceId: asBytes(field(m, "space_id")),
     spaceName: asOpt(field(m, "space_name"), asStr),
@@ -598,7 +599,6 @@ export function decodeAuthOk(bytes: Uint8Array): AuthOkPayload {
       canReason: asBool(field(perm, "can_reason")),
       canForget: asBool(field(perm, "can_forget")),
       canAdmin: asBool(field(perm, "can_admin")),
-      // Tolerate older servers that predate the act-as grant bit.
       // REQUIRED, not defaulted. This fell back to `false` for a server that
       // predates the field; every server emits it now, so the fallback only
       // fires on a malformed frame — and `false` is a legitimate-looking
@@ -611,9 +611,6 @@ export function decodeAuthOk(bytes: Uint8Array): AuthOkPayload {
       // refusal the caller cannot distinguish from a real one.
       canResolve: asBool(field(perm, "can_resolve")),
     },
-    // Tolerate older servers that don't emit the field yet.
-    // REQUIRED, same reasoning: an empty string is a plausible-looking
-    // namespace rather than an obvious failure.
     namespace: asStr(field(m, "namespace")),
     serverTimeUnixNanos: asBig(field(m, "server_time_unix_nanos")),
   };
@@ -1833,7 +1830,6 @@ export enum EncodeTraceStageStatus {
   Skipped = 1,
   Failed = 2,
   Timeout = 3,
-  Unknown = 255,
 }
 
 /** One phase in an `EncodeTrace` timeline. */
@@ -2333,8 +2329,6 @@ export interface MemoryInspectResponse {
    *
    * NOT the same as `artifact.graph`, which is the extractor's write-time
    * knowledge graph — an edge asserted later with LINK never appears there.
-   * Empty when the server does not send the field, so an older server decodes
-   * as "no edges" rather than throwing.
    *
    * **Bounded.** The server returns at most 256 edges *per direction*, so this
    * array is not necessarily the whole set. Check
@@ -2389,7 +2383,6 @@ export function memoryInspectEdgesOmitted(r: MemoryInspectResponse): number {
 export enum EdgeDirectionWire {
   Outgoing = 0,
   Incoming = 1,
-  Unknown = 255,
 }
 
 /**
@@ -2438,17 +2431,16 @@ export function encodeMemoryInspectResponse(p: MemoryInspectResponse): Uint8Arra
 
 /** Decode a MEMORY_INSPECT_RESP (`0x00A8`) payload. */
 export function decodeMemoryInspectResponse(bytes: Uint8Array): MemoryInspectResponse {
-  const m = asMap(fromCbor(bytes));
+  const m = closedMap(fromCbor(bytes), ["memory_id", "text", "artifact", "edges", "edge_total_count", "edges_truncated"]);
   return {
     memoryId: asBig(field(m, "memory_id")),
     text: asStr(field(m, "text")),
     artifact: decodeStageArtifact(field(m, "artifact")),
-    // Absent rather than empty on a server that predates the field.
-    edges: m.has("edges") ? asArray(m.get("edges")).map(decodeMemoryEdge) : [],
+    edges: asArray(field(m, "edges")).map(decodeMemoryEdge),
     // Likewise absent on a server that predates the cap. Zero and false mean
     // "assume complete", which is what the old behaviour already was.
     edgeTotalCount: m.has("edge_total_count") ? asOpt(m.get("edge_total_count"), asNum) : undefined,
-    edgesTruncated: m.has("edges_truncated") ? Boolean(m.get("edges_truncated")) : false,
+    edgesTruncated: asBool(field(m, "edges_truncated")),
   };
 }
 
@@ -2496,7 +2488,6 @@ export enum WantWire {
   /** A want this build cannot name. Decoding stays total so a frame from a
    * newer peer is still readable; the engine refuses a want it does not know
    * rather than failing the frame. */
-  Unknown = 255,
 }
 
 /**
@@ -2538,7 +2529,6 @@ export enum AnswerShapeWire {
   Passages = 5,
   /** A shape this build cannot name. The surrounding frame still decodes, so a
    * peer one version ahead can report a shape this build does not know. */
-  Unknown = 255,
 }
 
 /**
@@ -2560,7 +2550,6 @@ export enum EmptyReasonWire {
    * is absent. */
   NotInForce = 2,
   /** A reason this build cannot name; the surrounding frame still decodes. */
-  Unknown = 255,
 }
 
 /**
@@ -2584,7 +2573,6 @@ export enum ShapeDispositionWire {
   Displaced = 2,
   /** A disposition this build cannot name; the surrounding frame still
    * decodes. */
-  Unknown = 255,
 }
 
 /**
@@ -3098,7 +3086,7 @@ function decodeMemoryResult(value: unknown): MemoryResult {
     similarityScore: asNum(field(m, "similarity_score")),
     confidence: asNum(field(m, "confidence")),
     salience: asNum(field(m, "salience")),
-    kind: asNum(field(m, "kind")),
+    kind: asWireEnum(field(m, "kind"), MemoryKindWire) as MemoryKindWire,
     spaceId: asBytes(field(m, "space_id")),
     sessionId: asBig(field(m, "session_id")),
     createdAtUnixNanos: asBig(field(m, "created_at_unix_nanos")),
@@ -3252,19 +3240,12 @@ export function encodeRecallResponse(p: RecallResponseFrame): Uint8Array {
 
 /** Decode one RECALL_RESP (`0x00A1`) streamed frame. */
 export function decodeRecallResponse(bytes: Uint8Array): RecallResponseFrame {
-  const m = asMap(fromCbor(bytes));
+  const m = closedMap(fromCbor(bytes), ["shape", "shape_disposition", "empty_reason", "emptied_by_state", "cell", "claims", "claims_next_cursor", "evidence_complete", "memories", "is_final", "cumulative_count", "estimated_remaining", "trace"]);
   const out: RecallResponseFrame = {
-    // A frame carrying no shape can only have been `Passages`, which is what an
-    // omitted `want` resolves to.
-    shape: m.has("shape")
-      ? (asWireEnum(field(m, "shape"), AnswerShapeWire) as AnswerShapeWire)
-      : AnswerShapeWire.Passages,
-    // A frame that says nothing about how its shape was reached declared
-    // nothing — the only reading that does not credit the engine with an
-    // inference it is forbidden to make.
-    shapeDisposition: m.has("shape_disposition")
-      ? (asWireEnum(field(m, "shape_disposition"), ShapeDispositionWire) as ShapeDispositionWire)
-      : ShapeDispositionWire.NotDeclared,
+    shape: asWireEnum(field(m, "shape"), AnswerShapeWire) as AnswerShapeWire,
+    shapeDisposition: asWireEnum(
+      field(m, "shape_disposition"), ShapeDispositionWire,
+    ) as ShapeDispositionWire,
     emptyReason: m.has("empty_reason")
       ? (asOpt(field(m, "empty_reason"), (v) =>
           asWireEnum(v, EmptyReasonWire),
@@ -3276,11 +3257,9 @@ export function decodeRecallResponse(bytes: Uint8Array): RecallResponseFrame {
         ) as ClaimStateWire | null)
       : null,
     cell: m.has("cell") ? asOpt(field(m, "cell"), decodeResolvedCell) : null,
-    claims: m.has("claims") ? asArray(field(m, "claims")).map(decodeClaimView) : [],
-    claimsNextCursor: m.has("claims_next_cursor")
-      ? Uint8Array.from(asArray(field(m, "claims_next_cursor")).map(asNum))
-      : new Uint8Array(),
-    evidenceComplete: m.has("evidence_complete") ? asBool(field(m, "evidence_complete")) : false,
+    claims: asArray(field(m, "claims")).map(decodeClaimView),
+    claimsNextCursor: Uint8Array.from(asArray(field(m, "claims_next_cursor")).map(asNum)),
+    evidenceComplete: asBool(field(m, "evidence_complete")),
     memories: asArray(field(m, "memories")).map(decodeMemoryResult),
     isFinal: asBool(field(m, "is_final")),
     cumulativeCount: asNum(field(m, "cumulative_count")),
@@ -3323,7 +3302,6 @@ export enum RecallTraceCoverage {
   Behind = 2,
   Diverged = 3,
   /** No coverage proof was available, or the peer reports an unfamiliar value. */
-  Unknown = 255,
 }
 
 /** The search used to read a space. Integer discriminant. */
@@ -3334,7 +3312,6 @@ export enum RecallTraceReadStrategy {
   SharedHnsw = 3,
   /** Repeated reads of this space used different strategies. */
   Mixed = 4,
-  Unknown = 255,
 }
 
 /** Published counts in the space's active vector segment. */
@@ -3367,7 +3344,6 @@ export enum RecallTraceRetrieverStatus {
   Skipped = 1,
   Timeout = 2,
   Failure = 3,
-  Unknown = 255,
 }
 
 /** What one retriever lane did during a traced RECALL. */
@@ -3408,7 +3384,6 @@ export enum RankedItemKindWire {
   Statement = 1,
   Entity = 2,
   Relation = 3,
-  Unknown = 255,
 }
 
 /** Kind of item surfaced as a raw RECALL candidate. Integer discriminant. */
@@ -3417,7 +3392,6 @@ export enum RecallCandidateKind {
   Statement = 1,
   Entity = 2,
   Relation = 3,
-  Unknown = 255,
 }
 
 /** One id a filter-chain step dropped, tagged with which id-space it came
@@ -3553,7 +3527,6 @@ export enum RecallTraceProjectorDropCause {
   MemoryTombstoned = 4,
   /** The row's owner scope is outside the caller's namespace or space. */
   OutOfCallerScope = 5,
-  Unknown = 255,
 }
 
 /** One candidate the projector removed. */
@@ -3574,7 +3547,6 @@ export enum RecallTraceResolutionOutcome {
   DisplacedEmptyNotInForce = 5,
   DisplacedOneCurrentClaim = 6,
   DisplacedMultiValued = 7,
-  Unknown = 255,
 }
 
 /** Which stage removed a row the answer cites. Integer discriminant on the
@@ -3587,7 +3559,6 @@ export enum RecallTraceDropReason {
   /** A lane declined, timed out or failed, so the row never entered the
    * candidate set. */
   LaneDeclined = 4,
-  Unknown = 255,
 }
 
 /** One row the answer cites that the caller did not receive. */
@@ -3917,9 +3888,7 @@ function decodeRecallTrace(value: unknown): RecallTrace {
         candidates: asArray(field(r, "candidates")).map(decodeRecallTraceCandidate),
       };
     }),
-    spaceReads: m.has("space_reads")
-      ? asArray(field(m, "space_reads")).map(decodeRecallTraceSpaceRead)
-      : [],
+    spaceReads: asArray(field(m, "space_reads")).map(decodeRecallTraceSpaceRead),
     filterChain: {
       before: asNum(field(fc, "before")),
       afterType: asNum(field(fc, "after_type")),
@@ -4087,10 +4056,16 @@ export function encodeError(p: ErrorResponse): Uint8Array {
 }
 
 /** Decode an ERROR (`0x00FF`) frame payload. */
+const ERROR_CODES = new Set([
+  0x0001, 0x0002, 0x0003, 0x0004, 0x0006, 0x0007, 0x0008, 0x000A, 0x0021, 0x0022, 0x0023, 0x0024, 0x0025, 0x0030, 0x0031, 0x0032, 0x0033, 0x0040, 0x0044, 0x004B, 0x004C, 0x004D, 0x004E, 0x0050, 0x0051, 0x0052, 0x0053, 0x0054, 0x0060, 0x0061, 0x0062, 0x0063, 0x0064, 0x0065, 0x0066, 0x0070, 0x0071, 0x0072, 0x0073, 0x0074, 0x0076, 0x0077, 0x0080, 0x0081, 0x0082, 0x0083, 0x0084, 0x0085, 0x0090, 0x0091, 0x0092, 0x0093, 0x0094, 0x0095, 0x00A0, 0x00A1, 0x0130, 0x0131, 0x0132, 0x0133, 0x0140, 0x0141, 0x0142, 0x0160, 0x0161, 0x0170, 0x0171, 0x0172,
+]);
+
 export function decodeError(bytes: Uint8Array): ErrorResponse {
-  const m = asMap(fromCbor(bytes));
+  const m = closedMap(fromCbor(bytes), ["code", "category", "message", "details", "retry_after_ms"]);
+  const code = asNum(field(m, "code"));
+  if (!ERROR_CODES.has(code)) throw new CborError(`unknown error code: ${code}`);
   return {
-    code: asNum(field(m, "code")),
+    code,
     category: asWireEnum(field(m, "category"), ErrorCategoryWire) as ErrorCategoryWire,
     message: asStr(field(m, "message")),
     details: asOpt(field(m, "details"), (v) => {
@@ -4506,7 +4481,6 @@ export enum SchemaScope {
 export interface SchemaUploadRequest {
   schemaDocument: string;
   dryRun: boolean;
-  allowBreaking: boolean;
   /** Run as a tenant on a shared-pool connection (see {@link ActAs}).
    * Absent / `null` is CBOR-omitted. */
   actAs?: ActAs | null;
@@ -4524,7 +4498,6 @@ export function encodeSchemaUpload(p: SchemaUploadRequest): Uint8Array {
     [
       ["schema_document", p.schemaDocument],
       ["dry_run", p.dryRun],
-      ["allow_breaking", p.allowBreaking],
     ],
     p.actAs ?? null,
   );
@@ -4535,11 +4508,10 @@ export function encodeSchemaUpload(p: SchemaUploadRequest): Uint8Array {
 
 /** Decode a SCHEMA_UPLOAD (`0x0120`) request payload. */
 export function decodeSchemaUpload(bytes: Uint8Array): SchemaUploadRequest {
-  const m = asMap(fromCbor(bytes));
+  const m = closedMap(fromCbor(bytes), ["schema_document", "dry_run", "act_as", "scope"]);
   return {
     schemaDocument: asStr(field(m, "schema_document")),
     dryRun: asBool(field(m, "dry_run")),
-    allowBreaking: asBool(field(m, "allow_breaking")),
     ...spreadOptActAs(m),
     scope: asNum(field(m, "scope")),
   };
@@ -4884,13 +4856,11 @@ export interface SchemaValidationErrorWire {
   severity: number;
 }
 
-/** SCHEMA_UPLOAD_RESP (`0x01A0`): the resulting namespace/version, any validation errors, and a backward-compat verdict. */
+/** SCHEMA_UPLOAD_RESP (`0x01A0`): the resulting namespace/version, any validation errors, . */
 export interface SchemaUploadResponse {
   namespace: string;
   schemaVersion: number;
   validationErrors: SchemaValidationErrorWire[];
-  backwardCompatible: boolean;
-  migrationSummaryBlob: Uint8Array;
 }
 
 /** Encode a SCHEMA_UPLOAD_RESP (`0x01A0`) payload. */
@@ -4913,15 +4883,13 @@ export function encodeSchemaUploadResponse(p: SchemaUploadResponse): Uint8Array 
             ]),
         ),
       ],
-      ["backward_compatible", p.backwardCompatible],
-      ["migration_summary_blob", Array.from(p.migrationSummaryBlob)],
     ]),
   );
 }
 
 /** Decode a SCHEMA_UPLOAD_RESP (`0x01A0`) payload. */
 export function decodeSchemaUploadResponse(bytes: Uint8Array): SchemaUploadResponse {
-  const m = asMap(fromCbor(bytes));
+  const m = closedMap(fromCbor(bytes), ["namespace", "schema_version", "validation_errors"]);
   return {
     namespace: asStr(field(m, "namespace")),
     schemaVersion: asNum(field(m, "schema_version")),
@@ -4936,8 +4904,6 @@ export function decodeSchemaUploadResponse(bytes: Uint8Array): SchemaUploadRespo
         severity: asNum(field(e, "severity")),
       };
     }),
-    backwardCompatible: asBool(field(m, "backward_compatible")),
-    migrationSummaryBlob: Uint8Array.from(asArray(field(m, "migration_summary_blob")).map(asNum)),
   };
 }
 
@@ -5306,7 +5272,7 @@ export function decodeUnlinkResponse(bytes: Uint8Array): UnlinkResponse {
 // MEMORY_LIST.
 // ---------------------------------------------------------------------------
 
-/** Sort axis for MEMORY_LIST. Integer discriminant on the wire. v1 supports
+/** Sort axis for MEMORY_LIST. Integer discriminant on the wire. Brain supports
  * only `Created` end-to-end; the others are reserved wire values. */
 export enum MemoryListSort {
   Created = 0,
@@ -5322,7 +5288,7 @@ export enum MemoryListDir {
 }
 
 /** Which time field a MEMORY_LIST `from`/`to` range filters on. Integer
- * discriminant on the wire. v1 supports only `Created`. */
+ * discriminant on the wire. Brain supports only `Created`. */
 export enum MemoryListTimeAxis {
   Created = 0,
   Occurred = 1,
@@ -5332,7 +5298,7 @@ export enum MemoryListTimeAxis {
  * MEMORY_LIST (`0x0027`): a paginated keyset enumeration of the caller's
  * `(namespace, space)` memories. Not RECALL — no query, no ranking. It walks
  * the tenant timeline in a stable order and returns a page plus an opaque
- * keyset cursor. v1 supports only `sort = Created` with either direction;
+ * keyset cursor. Brain supports only `sort = Created` with either direction;
  * other sort axes are reserved wire values and are rejected. Empty `kinds`
  * and `textContains` mean no filter, and a zero
  * time bound means no bound. Salience bounds are always inclusive, so an
@@ -5364,7 +5330,7 @@ export interface MemoryListRequest {
   salienceMax: number;
   /**
    * Substring/token filter over memory text; empty = no filter.
-   * Only the empty value is served in v1: a non-empty filter is refused
+   * Only the empty value is served: a non-empty filter is refused
    * rather than answered by scanning every text body. RECALL is the
    * supported way to find memories by their content.
    */
@@ -5524,6 +5490,12 @@ export function decodeMemoryListResponse(bytes: Uint8Array): MemoryListResponseF
 
 /** One graph node. `id` is the 16-byte entity / statement / memory id; `kind`
  * says which id-space it is (0 = Entity, 1 = Statement, 2 = Memory). */
+export enum GraphNodeKindWire {
+  Entity = 0,
+  Statement = 1,
+  Memory = 2,
+}
+
 export interface GraphNode {
   id: Uint8Array;
   kind: number;
@@ -5545,13 +5517,28 @@ function decodeGraphNode(value: unknown): GraphNode {
   const m = asMap(value);
   return {
     id: asBytes(field(m, "id")),
-    kind: asNum(field(m, "kind")),
+    kind: asWireEnum(field(m, "kind"), GraphNodeKindWire),
     label: asStr(field(m, "label")),
     typeQname: asStr(field(m, "type_qname")),
   };
 }
 
 /** One graph edge. `kind`: 0 = Relation, 1 = Fact, 2 = HasStatement, 3 = Mentions. */
+export enum GraphEdgeKindWire {
+  Relation = 0,
+  Fact = 1,
+  HasStatement = 2,
+  Mentions = 3,
+  Caused = 4,
+  FollowedBy = 5,
+  DerivedFrom = 6,
+  SimilarTo = 7,
+  Contradicts = 8,
+  Supports = 9,
+  References = 10,
+  PartOf = 11,
+}
+
 export interface GraphEdge {
   fromId: Uint8Array;
   toId: Uint8Array;
@@ -5574,7 +5561,7 @@ function decodeGraphEdge(value: unknown): GraphEdge {
   return {
     fromId: asBytes(field(m, "from_id")),
     toId: asBytes(field(m, "to_id")),
-    kind: asNum(field(m, "kind")),
+    kind: asWireEnum(field(m, "kind"), GraphEdgeKindWire),
     label: asStr(field(m, "label")),
   };
 }
@@ -5809,7 +5796,6 @@ export enum PlanStatus {
   BudgetExhausted = 1,
   NoPathFound = 2,
   Cancelled = 3,
-  Unknown = 255,
 }
 
 /** Transition kind between plan steps. Externally tagged; `Other` carries text. */
@@ -5912,7 +5898,6 @@ export enum PlanTraceDirection {
   Forward = 0,
   /** Visited by the backward search, rooted at `goal`. */
   Backward = 1,
-  Unknown = 255,
 }
 
 /** One node the bidirectional BFS visited, from either direction. */
@@ -6089,7 +6074,6 @@ export enum ReasonStatus {
   BudgetExhausted = 1,
   DepthLimitReached = 2,
   Cancelled = 3,
-  Unknown = 255,
 }
 
 /** Inference kind. Externally tagged; `Other` carries text. */
@@ -6947,7 +6931,7 @@ export function decodeEntityGetResponse(bytes: Uint8Array): EntityGetResponse {
 export interface EntityListRequest {
   /**
    * The entity type id to enumerate. Required: listing every type at once
-   * is not offered in v1.0, and `0` is refused as an invalid request.
+   * is not offered by Brain, and `0` is refused as an invalid request.
    */
   entityTypeId: number;
   /** Empty = no name filter. */
@@ -8077,7 +8061,6 @@ export interface SchemaGetResponse {
   schemaVersion: number;
   schemaDocument: string;
   uploadedAtUnixNanos: bigint;
-  validatorVersion: number;
 }
 
 /** Encode a SCHEMA_GET_RESP (`0x01A1`) payload. */
@@ -8088,20 +8071,18 @@ export function encodeSchemaGetResponse(p: SchemaGetResponse): Uint8Array {
       ["schema_version", p.schemaVersion],
       ["schema_document", p.schemaDocument],
       ["uploaded_at_unix_nanos", p.uploadedAtUnixNanos],
-      ["validator_version", p.validatorVersion],
     ]),
   );
 }
 
 /** Decode a SCHEMA_GET_RESP (`0x01A1`) payload. */
 export function decodeSchemaGetResponse(bytes: Uint8Array): SchemaGetResponse {
-  const m = asMap(fromCbor(bytes));
+  const m = closedMap(fromCbor(bytes), ["namespace", "schema_version", "schema_document", "uploaded_at_unix_nanos"]);
   return {
     namespace: asStr(field(m, "namespace")),
     schemaVersion: asNum(field(m, "schema_version")),
     schemaDocument: asStr(field(m, "schema_document")),
     uploadedAtUnixNanos: asBig(field(m, "uploaded_at_unix_nanos")),
-    validatorVersion: asNum(field(m, "validator_version")),
   };
 }
 
@@ -8145,7 +8126,6 @@ export function decodeSchemaList(bytes: Uint8Array): SchemaListRequest {
 export interface SchemaListItemWire {
   schemaVersion: number;
   uploadedAtUnixNanos: bigint;
-  validatorVersion: number;
   hasSourceText: boolean;
 }
 
@@ -8153,7 +8133,6 @@ function encodeSchemaListItem(s: SchemaListItemWire): Map<string, unknown> {
   return new Map<string, unknown>([
     ["schema_version", s.schemaVersion],
     ["uploaded_at_unix_nanos", s.uploadedAtUnixNanos],
-    ["validator_version", s.validatorVersion],
     ["has_source_text", s.hasSourceText],
   ]);
 }
@@ -8163,7 +8142,6 @@ function decodeSchemaListItem(value: unknown): SchemaListItemWire {
   return {
     schemaVersion: asNum(field(m, "schema_version")),
     uploadedAtUnixNanos: asBig(field(m, "uploaded_at_unix_nanos")),
-    validatorVersion: asNum(field(m, "validator_version")),
     hasSourceText: asBool(field(m, "has_source_text")),
   };
 }
@@ -8309,7 +8287,6 @@ export enum EventType {
   EdgeAdded = 31,
   EdgeRemoved = 32,
   EdgeSuperseded = 33,
-  Unknown = 255,
 }
 
 /** Outcome of a completed write-pipeline stage carried on a StageCompleted event (ok, empty, failed). */
@@ -8317,7 +8294,6 @@ export enum StageOutcome {
   Ok = 0,
   Empty = 1,
   Failed = 2,
-  Unknown = 255,
 }
 
 /** How far an extractor stage's audited writes were applied (succeeded, partial, failed, skipped). */
@@ -8677,7 +8653,6 @@ export interface SchemaUpdatedEvent {
   namespace: string;
   fromVersion: number;
   toVersion: number;
-  backwardCompatible: boolean;
 }
 
 /** Typed-graph event body. Externally tagged (one-entry map keyed by variant). */
@@ -8792,7 +8767,6 @@ function encodeGraphEventPayload(g: GraphEventPayload): unknown {
         ["namespace", g.value.namespace],
         ["from_version", g.value.fromVersion],
         ["to_version", g.value.toVersion],
-        ["backward_compatible", g.value.backwardCompatible],
       ]);
       break;
   }
@@ -8936,7 +8910,6 @@ function decodeGraphEventPayload(value: unknown): GraphEventPayload {
         namespace: asStr(field(e, "namespace")),
         fromVersion: asNum(field(e, "from_version")),
         toVersion: asNum(field(e, "to_version")),
-        backwardCompatible: asBool(field(e, "backward_compatible")),
       },
     };
   }
@@ -9117,11 +9090,10 @@ export const encodeEntityRenameResponse = encodeEntityViewResponse;
 /** Decode an ENTITY_RENAME_RESP (`0x01B3`) payload. */
 export const decodeEntityRenameResponse = decodeEntityViewResponse;
 
-/** ENTITY_RENAME (`0x0133`). `moveToAlias` keeps the old name reachable. */
+/** ENTITY_RENAME (`0x0133`). The replaced canonical spelling becomes an alias. */
 export interface EntityRenameRequest {
   entityId: WireUuid;
   newCanonicalName: string;
-  moveToAlias: boolean;
   /** Effective identity this entity rename runs as. `null` (CBOR-omitted)
    * runs as the connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -9134,7 +9106,6 @@ export function encodeEntityRename(p: EntityRenameRequest): Uint8Array {
       [
         ["entity_id", p.entityId],
         ["new_canonical_name", p.newCanonicalName],
-        ["move_to_alias", p.moveToAlias],
       ],
       p.actAs,
     ),
@@ -9143,11 +9114,10 @@ export function encodeEntityRename(p: EntityRenameRequest): Uint8Array {
 
 /** Decode an ENTITY_RENAME (`0x0133`) request payload. */
 export function decodeEntityRename(bytes: Uint8Array): EntityRenameRequest {
-  const m = asMap(fromCbor(bytes));
+  const m = closedMap(fromCbor(bytes), ["entity_id", "new_canonical_name", "act_as"]);
   return {
     entityId: asBytes(field(m, "entity_id")),
     newCanonicalName: asStr(field(m, "new_canonical_name")),
-    moveToAlias: asBool(field(m, "move_to_alias")),
     actAs: decodeOptActAs(m),
   };
 }

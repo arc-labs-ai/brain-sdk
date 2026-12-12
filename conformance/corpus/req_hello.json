@@ -1,8 +1,6 @@
 {
   "client_id": "brain-conformance/1",
-  "supported_versions": [
-    1
-  ],
+  "protocol_version": 1,
   "capabilities": {
     "streaming": true,
     "compression_zstd": false,

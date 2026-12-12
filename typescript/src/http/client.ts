@@ -818,11 +818,7 @@ export class BrainHttpClient {
     );
   }
 
-  /**
-   * Change an entity's canonical name. `moveToAlias` defaults to true on the
-   * edge: a name an entity was known by is how a later mention still resolves
-   * to it, so dropping it should be asked for.
-   */
+  /** Change the canonical name and retain the replaced spelling as an alias. */
   renameEntity(
     entityId: string,
     input: RenameEntityInput,
@@ -1043,7 +1039,7 @@ export class BrainHttpClient {
    * Drop one declared predicate or relation type.
    *
    * `kind` is `predicate` or `relation_type`. Entity types are not droppable:
-   * they are global in the v1 storage model, so dropping one would race rows
+   * they are global in the storage model, so dropping one would race rows
    * in other namespaces.
    */
   dropSchema(

@@ -189,7 +189,6 @@ async function serve(socket: net.Socket): Promise<void> {
     streamId: 0,
     payload: wire.encodeWelcome({
       serverId: "operator-test",
-      chosenVersion: 1,
       connectionId: id(0),
       capabilities,
       serverFeatures: {

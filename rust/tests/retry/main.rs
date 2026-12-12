@@ -29,7 +29,6 @@ async fn serve_forget_then_recover(mut sock: TcpStream) {
     let hello: HelloPayload = from_cbor_bytes(&hello_frame.payload).expect("decode hello");
     let welcome = WelcomePayload {
         server_id: "mock-brain".to_string(),
-        chosen_version: 1,
         connection_id: [0xEE; 16],
         capabilities: hello.capabilities,
         server_features: ServerFeatures {
@@ -159,7 +158,6 @@ async fn with_retry_gives_up_and_surfaces_the_server_error() {
         let hello: HelloPayload = from_cbor_bytes(&hello_frame.payload).expect("decode hello");
         let welcome = WelcomePayload {
             server_id: "mock-brain".to_string(),
-            chosen_version: 1,
             connection_id: [0u8; 16],
             capabilities: hello.capabilities,
             server_features: ServerFeatures {
@@ -290,7 +288,6 @@ fn only_resource_exhausted_and_unavailable_retry_among_server_verdicts() {
         // A category newer than this build. Must default to not retrying: the
         // allowlist in `is_retryable` makes that automatic, and this row pins
         // it so a future denylist rewrite fails here.
-        (ErrorCategoryWire::Unknown, false),
     ];
     for (category, want) in expected {
         assert_eq!(
@@ -305,9 +302,4 @@ fn only_resource_exhausted_and_unavailable_retry_among_server_verdicts() {
 fn client_side_faults_are_not_retryable() {
     // A repeat sends the same wrong thing.
     assert!(!BrainError::Protocol("unexpected opcode".into()).is_retryable());
-    assert!(!BrainError::VersionMismatch {
-        chosen: 99,
-        supported: vec![1],
-    }
-    .is_retryable());
 }

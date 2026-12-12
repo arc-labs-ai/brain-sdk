@@ -1,4 +1,4 @@
-"""Synchronous frame transport: read and write whole BRN0 frames over a
+"""Synchronous frame transport: read and write whole BRNF frames over a
 socket.
 
 This is the seam between the byte stream and the frame codec in

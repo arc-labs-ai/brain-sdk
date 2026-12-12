@@ -16,7 +16,6 @@ import * as net from "node:net";
 
 import { BrainClient } from "../../src/client.js";
 import { SERVER_AGENT_ID, TEST_AUTH } from "../common/_auth.js";
-import { VersionMismatch } from "../../src/errors.js";
 import { MockFrames as FrameChannel } from "../common/mock-frames.js";
 import { FLAG_EOS } from "../../src/wire/frame.js";
 import { Opcode } from "../../src/wire/opcode.js";
@@ -61,11 +60,10 @@ async function serveOne(sock: net.Socket): Promise<void> {
   const helloFrame = await chan.read();
   expect(helloFrame.opcode).toBe(Opcode.Hello);
   const hello = decodeHello(helloFrame.payload);
-  expect(hello.supportedVersions).toContain(1);
+  expect(hello.protocolVersion).toBe(1);
 
   const welcome: WelcomePayload = {
     serverId: "mock-brain",
-    chosenVersion: 1,
     connectionId: SESSION_ID,
     capabilities: hello.capabilities,
     serverFeatures: {
@@ -160,7 +158,6 @@ describe("connection / handshake", () => {
       const client = await BrainClient.connect("127.0.0.1", port, { auth: TEST_AUTH });
 
       const s = client.connection;
-      expect(s.chosenVersion).toBe(1);
       expect(s.serverId).toBe("mock-brain");
       expect(s.boundShardId).toBe(3);
       expect(s.spaceName).toBe(SPACE_NAME);
@@ -184,45 +181,6 @@ describe("connection / handshake", () => {
       expect(resp.pendingStages).toEqual([StageKind.AutoEdge, StageKind.Extractor]);
 
       await client.close();
-    } finally {
-      server.close();
-    }
-  });
-
-  it("rejects a server that chooses an unoffered version", async () => {
-    const { server, port } = await startServer(async (sock) => {
-      const chan = new FrameChannel(sock);
-      const helloFrame = await chan.read();
-      const hello = decodeHello(helloFrame.payload);
-      const welcome: WelcomePayload = {
-        serverId: "mock-brain",
-        chosenVersion: 99, // never offered by the client
-        connectionId: new Uint8Array(16),
-        capabilities: hello.capabilities,
-        serverFeatures: {
-          maxPayloadSize: 0,
-          maxConcurrentStreams: 0,
-          idleTimeoutSeconds: 0,
-          authMethods: [],
-        },
-      };
-      await chan.write({
-        opcode: Opcode.Welcome,
-        flags: FLAG_EOS,
-        streamId: 0,
-        payload: encodeWelcome(welcome),
-      });
-    });
-
-    try {
-      let caught: unknown;
-      try {
-        await BrainClient.connect("127.0.0.1", port, { auth: TEST_AUTH });
-      } catch (err) {
-        caught = err;
-      }
-      expect(caught).toBeInstanceOf(VersionMismatch);
-      expect((caught as VersionMismatch).chosen).toBe(99);
     } finally {
       server.close();
     }

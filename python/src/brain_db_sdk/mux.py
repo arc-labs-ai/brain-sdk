@@ -26,7 +26,7 @@ import weakref
 from dataclasses import dataclass
 from typing import TypeVar, Union
 
-from .errors import BrainTimeout, ConnectionClosed, ProtocolError, ServerError, VersionMismatch
+from .errors import BrainTimeout, ConnectionClosed, ProtocolError, ServerError
 from .retry import RetryPolicy, overload_retry_delay, run_retry
 from .transport import check_provider_key_transport, is_loopback_peer, read_frame, write_frame
 from .wire.envelope import (
@@ -150,7 +150,7 @@ class MuxConnection:
         connection plus the negotiated outcome.
 
         A failure anywhere after the socket opens — a timeout, a rejected
-        credential, a version mismatch — closes that socket before propagating,
+        credential — closes that socket before propagating,
         so a caller that retries in a loop does not accumulate half-open
         connections and reader threads.
         """
@@ -169,7 +169,6 @@ class MuxConnection:
 
     def handshake(self, hello: HelloPayload, auth: AuthPayload) -> HandshakeOutcome:
         """Run the client side of the handshake on stream 0."""
-        offered = list(hello.supported_versions)
         q = self._register(HANDSHAKE_STREAM_ID)
         try:
             self._write(Opcode.HELLO, HANDSHAKE_STREAM_ID, encode_payload(hello))
@@ -179,8 +178,6 @@ class MuxConnection:
             if idle_timeout > 0:
                 self._last_received = time.monotonic()
                 self._idle_watchdog_seconds = 2 * idle_timeout
-            if welcome.chosen_version not in offered:
-                raise VersionMismatch(welcome.chosen_version, offered)
 
             self._write(Opcode.AUTH, HANDSHAKE_STREAM_ID, encode_payload(auth))
             auth_ok_frame = self._expect(q, Opcode.AUTH_OK)

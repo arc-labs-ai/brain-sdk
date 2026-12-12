@@ -18,7 +18,7 @@ import threading
 
 import pytest
 
-from brain_db_sdk import Auth, BrainClient, VersionMismatch
+from brain_db_sdk import Auth, BrainClient
 from mock_frames import read_frame, write_frame
 from brain_db_sdk.wire.frame import FLAG_EOS, Frame
 from brain_db_sdk.wire.opcode import Opcode
@@ -59,11 +59,10 @@ def _serve_one(sock: socket.socket) -> None:
     hello_frame = read_frame(sock, buf)
     assert hello_frame.opcode == Opcode.HELLO
     hello = decode_payload(HelloPayload, hello_frame.payload)
-    assert 1 in hello.supported_versions
+    assert hello.protocol_version == 1
 
     welcome = WelcomePayload(
         server_id="mock-brain",
-        chosen_version=1,
         connection_id=b"\xab" * 16,
         capabilities=hello.capabilities,
         server_features=ServerFeatures(
@@ -152,7 +151,6 @@ def test_connect_handshake_encode_round_trip_against_mock_server() -> None:
         client = BrainClient.connect(host, port, Auth.token(b"opaque-token"))
 
         session = client.connection
-        assert session.chosen_version == 1
         assert session.server_id == "mock-brain"
         assert session.bound_shard_id == 3
         assert session.connection_id == b"\xab" * 16
@@ -188,7 +186,6 @@ def test_client_exposes_server_assigned_namespace() -> None:
         hello = decode_payload(HelloPayload, hello_frame.payload)
         welcome = WelcomePayload(
             server_id="mock-brain",
-            chosen_version=1,
             connection_id=b"\xab" * 16,
             capabilities=hello.capabilities,
             server_features=ServerFeatures(
@@ -231,32 +228,3 @@ def test_client_exposes_server_assigned_namespace() -> None:
         thread.join(timeout=5)
     finally:
         listener.close()
-
-
-def test_rejects_a_server_that_chooses_an_unoffered_version() -> None:
-    def handler(sock: socket.socket) -> None:
-        buf = bytearray()
-        hello_frame = read_frame(sock, buf)
-        hello = decode_payload(HelloPayload, hello_frame.payload)
-        welcome = WelcomePayload(
-            server_id="mock-brain",
-            chosen_version=99,  # never offered by the client
-            connection_id=b"\x00" * 16,
-            capabilities=hello.capabilities,
-            server_features=ServerFeatures(
-                max_payload_size=0,
-                max_concurrent_streams=0,
-                idle_timeout_seconds=0,
-                auth_methods=[],
-            ),
-        )
-        _write(sock, Opcode.WELCOME, 0, encode_payload(welcome))
-
-    host, port, thread, listener = _spawn_server(handler)
-    try:
-        with pytest.raises(VersionMismatch) as excinfo:
-            BrainClient.connect(host, port, Auth.token(b"opaque-token"))
-        assert excinfo.value.chosen == 99
-    finally:
-        listener.close()
-        thread.join(timeout=5)

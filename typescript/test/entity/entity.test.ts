@@ -73,7 +73,6 @@ describe.skipIf(T === null)("entity (integration)", () => {
         client.renameEntity({
           entityId: id,
           newCanonicalName: uniqueName("Countess Lovelace"),
-          moveToAlias: true,
         }),
       );
       await expectRefused(client.tombstoneEntity({ entityId: id, reason: "test cleanup" }));

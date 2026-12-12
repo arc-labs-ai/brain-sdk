@@ -1,4 +1,4 @@
-//! Async frame transport: read and write whole BRN0 frames over a byte
+//! Async frame transport: read and write whole BRNF frames over a byte
 //! stream.
 //!
 //! This is the seam between the byte stream (a TCP socket, or any

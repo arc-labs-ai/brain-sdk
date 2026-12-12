@@ -1,7 +1,7 @@
 //! brain-db-sdk — Rust client for the Brain memory database.
 //!
 //! Brain ships no client library; its contract is the wire protocol — a
-//! 32-byte `BRN0` frame header plus CBOR payloads over TCP. This crate
+//! 31-byte `BRNF` frame header plus CBOR payloads over TCP. This crate
 //! re-implements that protocol independently (the protocol, not a shared
 //! library, is the source of truth) and is verified byte-for-byte
 //! against Brain's vendored conformance corpus.
