@@ -291,63 +291,43 @@ def _closed_map(m: dict[str, Any], *keys: str) -> None:
 
 @dataclass
 class HelloCapabilities:
-    """Optional-feature flags a peer advertises in the handshake — streaming, zstd compression, and server push."""
+    """Streaming capability advertised during the handshake."""
 
     streaming: bool
-    compression_zstd: bool
-    server_push: bool
 
     def to_map(self) -> dict[str, Any]:
         return {
             "streaming": self.streaming,
-            "compression_zstd": self.compression_zstd,
-            "server_push": self.server_push,
         }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> HelloCapabilities:
-        _closed_map(m, "streaming", "compression_zstd", "server_push")
-        return cls(m["streaming"], m["compression_zstd"], m["server_push"])
+        _closed_map(m, "streaming")
+        return cls(m["streaming"])
 
 
 @dataclass
 class HelloPayload:
-    """HELLO (``0x0001``). The client's opening frame: its id, the protocol versions it speaks, its capability flags, and an optional session-resumption token."""
+    """HELLO (``0x0001``). The client's opening frame: its id, protocol number, and streaming capability."""
 
     client_id: str
     protocol_version: int
     capabilities: HelloCapabilities
-    # Reserved for connection resumption; None encodes as CBOR null.
-    client_connection_token: Optional[bytes]
-
-    def __repr__(self) -> str:
-        # Whoever holds the resumption token can claim the connection it
-        # belongs to, and HELLO is the frame most often dumped while bringing
-        # a transport up.
-        token = None if self.client_connection_token is None else "[redacted]"
-        return (
-            f"HelloPayload(client_id={self.client_id!r}, "
-            f"protocol_version={self.protocol_version!r}, "
-            f"capabilities={self.capabilities!r}, "
-            f"client_connection_token={token!r})"
-        )
 
     def to_map(self) -> dict[str, Any]:
         return {
             "client_id": self.client_id,
             "protocol_version": self.protocol_version,
             "capabilities": self.capabilities.to_map(),
-            "client_connection_token": self.client_connection_token,
         }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> HelloPayload:
-        _closed_map(m, "client_id", "protocol_version", "capabilities", "client_connection_token")
+        _closed_map(m, "client_id", "protocol_version", "capabilities")
         return cls(
             m["client_id"],
             m["protocol_version"],
             HelloCapabilities.from_map(m["capabilities"]),
-            m["client_connection_token"],
         )
 
 

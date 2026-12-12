@@ -266,7 +266,6 @@ class AsyncBrainClient:
             client_id=config.client_id,
             protocol_version=1,
             capabilities=config.capabilities,
-            client_connection_token=None,
         )
         auth = AuthPayload(
             method=config.auth.method,

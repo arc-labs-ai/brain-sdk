@@ -3,6 +3,9 @@
 //! MATERIALIZE_PROCEDURAL. Each is a single-shot request/response; the test
 //! drives them in sequence over one connection and checks the decoded replies.
 
+#[path = "../common/operation.rs"]
+pub mod operation;
+
 use tokio::net::{TcpListener, TcpStream};
 
 use brain_db_sdk::transport::{read_frame, write_frame};
@@ -73,12 +76,12 @@ async fn serve_graph(mut sock: TcpStream) {
     // ENTITY_CREATE.
     let f = read_frame(&mut sock, &mut buf).await.expect("entity");
     assert_eq!(f.opcode, Opcode::EntityCreateReq as u16);
-    let req: EntityCreateRequest = from_cbor_bytes(&f.payload).expect("decode entity");
+    let req: EntityCreateRequest = operation::request_body(&f);
     assert_eq!(req.canonical_name, "Ada Lovelace");
-    write_one(
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::EntityCreateResp,
-        f.stream_id,
         &EntityCreateResponse {
             entity_id: ENTITY_ID,
         },
@@ -88,12 +91,12 @@ async fn serve_graph(mut sock: TcpStream) {
     // STATEMENT_CREATE.
     let f = read_frame(&mut sock, &mut buf).await.expect("statement");
     assert_eq!(f.opcode, Opcode::StatementCreateReq as u16);
-    let req: StatementCreateRequest = from_cbor_bytes(&f.payload).expect("decode statement");
+    let req: StatementCreateRequest = operation::request_body(&f);
     assert_eq!(req.predicate, "born_in");
-    write_one(
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::StatementCreateResp,
-        f.stream_id,
         &StatementCreateResponse {
             statement_id: STATEMENT_ID,
             auto_superseded: [0; 16],
@@ -105,12 +108,12 @@ async fn serve_graph(mut sock: TcpStream) {
     // RELATION_CREATE.
     let f = read_frame(&mut sock, &mut buf).await.expect("relation");
     assert_eq!(f.opcode, Opcode::RelationCreateReq as u16);
-    let req: RelationCreateRequest = from_cbor_bytes(&f.payload).expect("decode relation");
+    let req: RelationCreateRequest = operation::request_body(&f);
     assert_eq!(req.relation_type, "collaborated_with");
-    write_one(
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::RelationCreateResp,
-        f.stream_id,
         &RelationCreateResponse {
             relation_id: RELATION_ID,
         },
@@ -120,12 +123,12 @@ async fn serve_graph(mut sock: TcpStream) {
     // SCHEMA_UPLOAD.
     let f = read_frame(&mut sock, &mut buf).await.expect("schema");
     assert_eq!(f.opcode, Opcode::SchemaUploadReq as u16);
-    let req: SchemaUploadRequest = from_cbor_bytes(&f.payload).expect("decode schema");
+    let req: SchemaUploadRequest = operation::request_body(&f);
     assert!(req.dry_run);
-    write_one(
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::SchemaUploadResp,
-        f.stream_id,
         &SchemaUploadResponse {
             namespace: "people".to_string(),
             schema_version: 2,
@@ -137,13 +140,12 @@ async fn serve_graph(mut sock: TcpStream) {
     // MATERIALIZE_PROCEDURAL.
     let f = read_frame(&mut sock, &mut buf).await.expect("materialize");
     assert_eq!(f.opcode, Opcode::MaterializeProceduralReq as u16);
-    let req: MaterializeProceduralRequest =
-        from_cbor_bytes(&f.payload).expect("decode materialize");
+    let req: MaterializeProceduralRequest = operation::request_body(&f);
     assert_eq!(req.top_k, 3);
-    write_one(
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::MaterializeProceduralResp,
-        f.stream_id,
         &MaterializeProceduralResponse {
             system_block: "## Procedures\n- be concise".to_string(),
             statement_ids: vec![STATEMENT_ID],
@@ -649,10 +651,10 @@ async fn serve_read(mut sock: TcpStream) {
     // GET_CAPABILITIES (unary).
     let f = read_frame(&mut sock, &mut buf).await.expect("caps");
     assert_eq!(f.opcode, Opcode::GetCapabilitiesReq as u16);
-    write_one(
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::GetCapabilitiesResp,
-        f.stream_id,
         &GetCapabilitiesResponse {
             capabilities: Capabilities {
                 rerank: true,
@@ -669,10 +671,10 @@ async fn serve_read(mut sock: TcpStream) {
     // ENTITY_GET (unary).
     let f = read_frame(&mut sock, &mut buf).await.expect("entity get");
     assert_eq!(f.opcode, Opcode::EntityGetReq as u16);
-    write_one(
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::EntityGetResp,
-        f.stream_id,
         &EntityGetResponse {
             entity: sample_entity_view(),
             resolved_from: Vec::new(),
@@ -686,10 +688,10 @@ async fn serve_read(mut sock: TcpStream) {
         .await
         .expect("entity resolve");
     assert_eq!(f.opcode, Opcode::EntityResolveReq as u16);
-    write_one(
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::EntityResolveResp,
-        f.stream_id,
         &EntityResolveResponse {
             outcome: ResolutionOutcomeWire::Resolved,
             tier: 1,
@@ -706,10 +708,10 @@ async fn serve_read(mut sock: TcpStream) {
         .await
         .expect("statement get");
     assert_eq!(f.opcode, Opcode::StatementGetReq as u16);
-    write_one(
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::StatementGetResp,
-        f.stream_id,
         &StatementGetResponse {
             statement: sample_statement_view(),
             returned_via_supersession: false,
@@ -720,10 +722,10 @@ async fn serve_read(mut sock: TcpStream) {
     // SCHEMA_GET (unary).
     let f = read_frame(&mut sock, &mut buf).await.expect("schema get");
     assert_eq!(f.opcode, Opcode::SchemaGetReq as u16);
-    write_one(
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::SchemaGetResp,
-        f.stream_id,
         &SchemaGetResponse {
             namespace: "people".to_string(),
             schema_version: 2,
@@ -738,10 +740,10 @@ async fn serve_read(mut sock: TcpStream) {
         .await
         .expect("schema validate");
     assert_eq!(f.opcode, Opcode::SchemaValidateReq as u16);
-    write_one(
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::SchemaValidateResp,
-        f.stream_id,
         &SchemaValidateResponse {
             namespace: "people".to_string(),
             would_be_version: 3,
@@ -753,24 +755,24 @@ async fn serve_read(mut sock: TcpStream) {
     // ENTITY_LIST (streamed: two frames, last is EOS).
     let f = read_frame(&mut sock, &mut buf).await.expect("entity list");
     assert_eq!(f.opcode, Opcode::EntityListReq as u16);
-    let mid = Frame::new(
-        Opcode::EntityListResp.as_u16(),
-        0,
-        f.stream_id,
-        to_cbor_bytes(&EntityListResponseFrame {
+    let mut mid = operation::reply(
+        &f,
+        Opcode::EntityListResp,
+        &EntityListResponseFrame {
             items: vec![EntityListItem {
                 entity: sample_entity_view(),
             }],
             next_cursor: Vec::new(),
             cumulative_count: 1,
             is_final: false,
-        }),
+        },
     );
+    mid.flags = 0;
     write_frame(&mut sock, &mid).await.expect("write mid");
-    write_one(
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::EntityListResp,
-        f.stream_id,
         &EntityListResponseFrame {
             items: vec![EntityListItem {
                 entity: sample_entity_view(),
@@ -787,10 +789,10 @@ async fn serve_read(mut sock: TcpStream) {
         .await
         .expect("statement list");
     assert_eq!(f.opcode, Opcode::StatementListReq as u16);
-    write_one(
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::StatementListResp,
-        f.stream_id,
         &StatementListResponseFrame {
             items: vec![sample_statement_view()],
             next_cursor: Vec::new(),
@@ -803,10 +805,10 @@ async fn serve_read(mut sock: TcpStream) {
     // RELATION_LIST_FROM (streamed).
     let f = read_frame(&mut sock, &mut buf).await.expect("rel from");
     assert_eq!(f.opcode, Opcode::RelationListFromReq as u16);
-    write_one(
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::RelationListFromResp,
-        f.stream_id,
         &RelationListFromResponseFrame {
             items: vec![sample_relation_view()],
             next_cursor: Vec::new(),
@@ -819,10 +821,10 @@ async fn serve_read(mut sock: TcpStream) {
     // RELATION_LIST_TO (streamed).
     let f = read_frame(&mut sock, &mut buf).await.expect("rel to");
     assert_eq!(f.opcode, Opcode::RelationListToReq as u16);
-    write_one(
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::RelationListToResp,
-        f.stream_id,
         &RelationListToResponseFrame {
             items: vec![sample_relation_view()],
             next_cursor: Vec::new(),
@@ -835,10 +837,10 @@ async fn serve_read(mut sock: TcpStream) {
     // SCHEMA_LIST (streamed).
     let f = read_frame(&mut sock, &mut buf).await.expect("schema list");
     assert_eq!(f.opcode, Opcode::SchemaListReq as u16);
-    write_one(
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::SchemaListResp,
-        f.stream_id,
         &SchemaListResponseFrame {
             namespace: "people".to_string(),
             items: vec![SchemaListItemWire {
@@ -1238,12 +1240,12 @@ async fn serve_edge_cognitive(mut sock: TcpStream) {
     // LINK (unary).
     let f = read_frame(&mut sock, &mut buf).await.expect("link");
     assert_eq!(f.opcode, Opcode::LinkReq as u16);
-    let req: LinkRequest = from_cbor_bytes(&f.payload).expect("decode link");
+    let req: LinkRequest = operation::request_body(&f);
     assert_eq!(req.kind, EdgeKindWire::Supports);
-    write_one(
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::LinkResp,
-        f.stream_id,
         &LinkResponse {
             source: req.source,
             target: req.target,
@@ -1258,12 +1260,12 @@ async fn serve_edge_cognitive(mut sock: TcpStream) {
     // UNLINK (unary).
     let f = read_frame(&mut sock, &mut buf).await.expect("unlink");
     assert_eq!(f.opcode, Opcode::UnlinkReq as u16);
-    let req: UnlinkRequest = from_cbor_bytes(&f.payload).expect("decode unlink");
+    let req: UnlinkRequest = operation::request_body(&f);
     assert_eq!(req.kind, EdgeKindWire::Contradicts);
-    write_one(
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::UnlinkResp,
-        f.stream_id,
         &UnlinkResponse {
             source: req.source,
             target: req.target,
@@ -1276,13 +1278,12 @@ async fn serve_edge_cognitive(mut sock: TcpStream) {
     // PLAN (streamed: two frames, last is EOS).
     let f = read_frame(&mut sock, &mut buf).await.expect("plan");
     assert_eq!(f.opcode, Opcode::PlanReq as u16);
-    let req: PlanRequest = from_cbor_bytes(&f.payload).expect("decode plan");
+    let req: PlanRequest = operation::request_body(&f);
     assert_eq!(req.budget.max_steps, 16);
-    let mid = Frame::new(
-        Opcode::PlanResp.as_u16(),
-        0,
-        f.stream_id,
-        to_cbor_bytes(&PlanResponseFrame {
+    let mut mid = operation::reply(
+        &f,
+        Opcode::PlanResp,
+        &PlanResponseFrame {
             steps: vec![PlanStep {
                 step_index: 0,
                 memory_id: SOURCE_MEMORY,
@@ -1294,13 +1295,14 @@ async fn serve_edge_cognitive(mut sock: TcpStream) {
             is_final: false,
             plan_status: None,
             trace: None,
-        }),
+        },
     );
+    mid.flags = 0;
     write_frame(&mut sock, &mid).await.expect("write plan mid");
-    write_one(
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::PlanResp,
-        f.stream_id,
         &PlanResponseFrame {
             steps: vec![PlanStep {
                 step_index: 1,
@@ -1320,12 +1322,12 @@ async fn serve_edge_cognitive(mut sock: TcpStream) {
     // REASON (streamed: single EOS frame).
     let f = read_frame(&mut sock, &mut buf).await.expect("reason");
     assert_eq!(f.opcode, Opcode::ReasonReq as u16);
-    let req: ReasonRequest = from_cbor_bytes(&f.payload).expect("decode reason");
+    let req: ReasonRequest = operation::request_body(&f);
     assert_eq!(req.depth, 4);
-    write_one(
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::ReasonResp,
-        f.stream_id,
         &ReasonResponseFrame {
             inferences: vec![
                 InferenceStep {
@@ -1542,12 +1544,12 @@ async fn serve_txn(mut sock: TcpStream) {
     // TXN_BEGIN.
     let f = read_frame(&mut sock, &mut buf).await.expect("begin");
     assert_eq!(f.opcode, Opcode::TxnBegin as u16);
-    let req: TxnBeginRequest = from_cbor_bytes(&f.payload).expect("decode begin");
+    let req: TxnBeginRequest = operation::request_body(&f);
     assert_eq!(req.timeout_seconds, 30);
-    write_one(
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::TxnBeginResp,
-        f.stream_id,
         &TxnBeginResponse {
             txn_id: req.txn_id,
             timeout_seconds: req.timeout_seconds,
@@ -1559,11 +1561,11 @@ async fn serve_txn(mut sock: TcpStream) {
     // TXN_COMMIT.
     let f = read_frame(&mut sock, &mut buf).await.expect("commit");
     assert_eq!(f.opcode, Opcode::TxnCommit as u16);
-    let req: TxnCommitRequest = from_cbor_bytes(&f.payload).expect("decode commit");
-    write_one(
+    let req: TxnCommitRequest = operation::request_body(&f);
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::TxnCommitResp,
-        f.stream_id,
         &TxnCommitResponse {
             txn_id: req.txn_id,
             committed_at_unix_nanos: 123,
@@ -1575,11 +1577,11 @@ async fn serve_txn(mut sock: TcpStream) {
     // TXN_ABORT.
     let f = read_frame(&mut sock, &mut buf).await.expect("abort");
     assert_eq!(f.opcode, Opcode::TxnAbort as u16);
-    let req: TxnAbortRequest = from_cbor_bytes(&f.payload).expect("decode abort");
-    write_one(
+    let req: TxnAbortRequest = operation::request_body(&f);
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::TxnAbortResp,
-        f.stream_id,
         &TxnAbortResponse {
             txn_id: req.txn_id,
             operations_discarded: 7,

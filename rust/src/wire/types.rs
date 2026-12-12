@@ -178,8 +178,6 @@ impl Default for ClaimStateWire {
 #[serde(deny_unknown_fields)]
 pub struct HelloCapabilities {
     pub streaming: bool,
-    pub compression_zstd: bool,
-    pub server_push: bool,
 }
 
 /// Authentication method. Integer discriminant on the wire.
@@ -430,36 +428,12 @@ pub struct ServerFeatures {
 }
 
 /// HELLO (`0x0001`) — first client frame after connect.
-#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HelloPayload {
     pub client_id: String,
     pub protocol_version: u8,
     pub capabilities: HelloCapabilities,
-    /// Reserved for connection resumption; `None` encodes as CBOR null.
-    #[serde(with = "serde_bytes")]
-    pub client_connection_token: Option<[u8; 32]>,
-}
-
-/// Redacting `Debug`, written by hand rather than derived.
-///
-/// Whoever holds the resumption token can claim the connection it belongs to,
-/// and HELLO is the frame most often traced while bringing a transport up. The
-/// redaction goes in before the field ever carries a value, because the trace
-/// that would leak it is written by someone debugging the transport, not the
-/// credential.
-impl core::fmt::Debug for HelloPayload {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("HelloPayload")
-            .field("client_id", &self.client_id)
-            .field("protocol_version", &self.protocol_version)
-            .field("capabilities", &self.capabilities)
-            .field(
-                "client_connection_token",
-                &self.client_connection_token.map(|_| "[redacted]"),
-            )
-            .finish()
-    }
 }
 
 /// WELCOME (`0x0081`) — server reply to HELLO.
@@ -1208,7 +1182,6 @@ pub struct ClaimView {
     pub object_entity_id: Option<WireUuid>,
     /// The claim's stored state. `Contested` on every claim of a contested
     /// cell; `Current` on a `Singular` or `Set` member.
-    #[serde(default)]
     pub state: ClaimStateWire,
     /// The claim's trust tier: `0` Reported, `1` Observed, `2` Asserted,
     /// `3` Curated. Every operation that moves a claim's currency requires
@@ -1323,7 +1296,6 @@ pub struct RecallRequest {
     /// then the `claims_next_cursor` the previous response carried. A `Set`
     /// is complete and paged, never cut by a candidate bound, and
     /// [`Self::max_results`] bounds the page.
-    #[serde(default)]
     pub claims_cursor: Vec<u8>,
 }
 
@@ -1899,12 +1871,7 @@ pub struct EnrichedStatement {
     /// The object's entity id when the object IS an entity; `None` for a
     /// literal value.
     ///
-    /// `object_label` alone cannot answer "is this an entity?" — it
-    /// stringifies both cases — so a consumer had to guess by matching the
-    /// label against known entity names, and that guess is wrong exactly when
-    /// a literal's text equals an entity's name. Optional on the wire, so a
-    /// peer that omits it still decodes; absent means "no entity object".
-    #[serde(default, with = "crate::wire::cbor::opt_byte_array16")]
+    #[serde(with = "crate::wire::cbor::opt_byte_array16")]
     pub object_entity_id: Option<[u8; 16]>,
     pub confidence: f32,
     /// When the statement's EVENT happened, in unix nanos — the reified
@@ -5440,7 +5407,7 @@ pub struct EntityTypeListResponseFrame {
 
 #[cfg(test)]
 mod credential_redaction_tests {
-    use super::{AuthCredentials, HelloCapabilities, HelloPayload, MtlsClaim};
+    use super::{AuthCredentials, MtlsClaim};
 
     #[test]
     fn debug_hides_the_auth_token() {
@@ -5462,24 +5429,6 @@ mod credential_redaction_tests {
         let shown = format!("{:?}", AuthCredentials::Mtls(claim));
         assert!(!shown.contains(&leaked), "{shown}");
         assert!(shown.contains("svc/ingest"), "{shown}");
-    }
-
-    #[test]
-    fn debug_hides_the_resumption_token_and_keeps_the_client_id() {
-        let hello = HelloPayload {
-            client_id: "ingest-worker".to_string(),
-            protocol_version: 1,
-            capabilities: HelloCapabilities {
-                streaming: true,
-                compression_zstd: false,
-                server_push: false,
-            },
-            client_connection_token: Some([0xCD; 32]),
-        };
-        let leaked = format!("{:?}", [0xCD_u8; 32]);
-        let shown = format!("{hello:?}");
-        assert!(!shown.contains(&leaked), "{shown}");
-        assert!(shown.contains("ingest-worker"), "{shown}");
     }
 }
 

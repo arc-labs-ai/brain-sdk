@@ -247,11 +247,7 @@ impl ClientConfig {
     pub fn new(auth: Auth) -> Self {
         Self {
             client_id: DEFAULT_CLIENT_ID.to_string(),
-            capabilities: HelloCapabilities {
-                streaming: true,
-                compression_zstd: false,
-                server_push: false,
-            },
+            capabilities: HelloCapabilities { streaming: true },
             auth,
             connect_timeout: Some(Duration::from_secs(10)),
             request_timeout: Some(Duration::from_secs(30)),
@@ -434,13 +430,13 @@ impl std::fmt::Debug for OperatorCredentials {
 /// }
 /// ```
 /// ```no_run
-/// use brain_db_sdk::{OperatorClient, OperatorCredentials};
+/// use brain_db_sdk::{CallOptions, OperatorClient, OperatorCredentials};
 /// use brain_db_sdk::wire::types::{AdminListMergeProposalsRequest, AdminListPendingContradictionsRequest};
 /// # async fn example() -> brain_db_sdk::Result<()> {
 /// let credentials = OperatorCredentials::token(b"admin-token".to_vec());
 /// let client = OperatorClient::connect("127.0.0.1:9000".parse().unwrap(), credentials).await?;
-/// client.list_merge_proposals(&AdminListMergeProposalsRequest { limit: 10 }).await?;
-/// client.list_pending_contradictions(&AdminListPendingContradictionsRequest { limit: 10 }).await?;
+/// client.list_merge_proposals(&AdminListMergeProposalsRequest { limit: 10 }, &CallOptions::default()).await?;
+/// client.list_pending_contradictions(&AdminListPendingContradictionsRequest { limit: 10 }, &CallOptions::default()).await?;
 /// # Ok(())
 /// # }
 /// ```
@@ -593,7 +589,6 @@ impl BrainClient {
             client_id: config.client_id,
             protocol_version: 1,
             capabilities: config.capabilities,
-            client_connection_token: None,
         };
         let auth = AuthPayload {
             method: config.auth.method(),

@@ -1,19 +1,10 @@
 Corpus vendored from arc-labs-ai/brain-db
-commit: 85114aebf054befed96adf8d69f7b45edc34086a
-date: 2026-12-12
+commit: b84154a8448da434d3aec9ced2de19b1b9aebf73
+date: 2026-12-13
 
-Every case in this directory is byte-identical to the server corpus at
-crates/brain-protocol/tests/conformance/corpus in the commit named above,
-so the whole corpus is reproducible with a plain copy from that checkout
-and no case here carries working-tree provenance. There is no `--refresh`
-for the corpus — `./tools/check protocol --refresh` re-vendors the type
-manifest only. Refresh the corpus by copying from a clean checkout:
-
-    cd <brain>
-    git archive <commit> crates/brain-protocol/tests/conformance/corpus \
-      | tar -x -C <scratch>
-    cp <scratch>/crates/brain-protocol/tests/conformance/corpus/* \
-       .../brain-sdk/conformance/corpus/
+The .bin and .json case files match crates/brain-protocol/tests/conformance/corpus
+at the commit above. The engine's conformance generator also produced the
+index here. Its framed HELLO and WELCOME lengths include the frame header.
 
 Each case is a `.bin` holding the exact CBOR payload and a `.json` holding
 the value that payload decodes to; index.json names every case with its
@@ -57,13 +48,13 @@ evidence reference in its `Inline` form, EvidenceRefWire having lost
 
 ../SOURCE.txt records the same brain-db commit for the protocol manifest.
 
-req/resp_embed_credential_put, _get, _get_absent and _delete added at this
-commit for the embed-credential family (0x007a-0x007c / 0x00fa-0x00fc). The
+req/resp_embed_credential_put, _get, _get_absent and _delete pin the
+embed-credential family (0x007a-0x007c / 0x00fa-0x00fc). The
 get response is pinned twice: the absent arm encodes `credential` as an
 explicit CBOR null rather than omitting the key, which a client that omits it
 would get wrong.
 
-At 85114aeb every operation payload carries its envelope ahead of the body
+Every operation payload carries its envelope ahead of the body
 (call options on a request, the receipt on a response), and each such
 case's mirror is `{envelope, body}`. resp_auth_ok and resp_auth_ok_act_as
 re-pin AUTH_OK with `space_name`, the name the key binds its space by (null

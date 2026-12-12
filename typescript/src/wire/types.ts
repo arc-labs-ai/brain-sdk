@@ -334,37 +334,29 @@ export enum WireErrorCode {
 // Handshake.
 // ---------------------------------------------------------------------------
 
-/** Optional transport features the client advertises in HELLO (streaming, zstd compression, server push). */
+/** Streaming capability advertised during the handshake. */
 export interface HelloCapabilities {
   streaming: boolean;
-  compressionZstd: boolean;
-  serverPush: boolean;
 }
 
 function encodeCapabilities(c: HelloCapabilities): Map<string, unknown> {
   return new Map<string, unknown>([
     ["streaming", c.streaming],
-    ["compression_zstd", c.compressionZstd],
-    ["server_push", c.serverPush],
   ]);
 }
 
 function decodeCapabilities(value: unknown): HelloCapabilities {
-  const m = asMap(value);
+  const m = closedMap(value, ["streaming"]);
   return {
     streaming: asBool(field(m, "streaming")),
-    compressionZstd: asBool(field(m, "compression_zstd")),
-    serverPush: asBool(field(m, "server_push")),
   };
 }
 
-/** HELLO (`0x0001`): the client's opening frame — id, protocol number, capabilities, and an optional resume token. */
+/** HELLO (`0x0001`): the client's opening frame — id, protocol number, and streaming capability. */
 export interface HelloPayload {
   clientId: string;
   protocolVersion: number;
   capabilities: HelloCapabilities;
-  /** Connection resumption token; null encodes as CBOR null. */
-  clientConnectionToken: Uint8Array | null;
 }
 
 /** Encode a HELLO (`0x0001`) handshake request. */
@@ -374,19 +366,17 @@ export function encodeHello(p: HelloPayload): Uint8Array {
       ["client_id", p.clientId],
       ["protocol_version", p.protocolVersion],
       ["capabilities", encodeCapabilities(p.capabilities)],
-      ["client_connection_token", p.clientConnectionToken],
     ]),
   );
 }
 
 /** Decode a HELLO (`0x0001`) handshake request payload. */
 export function decodeHello(bytes: Uint8Array): HelloPayload {
-  const m = closedMap(fromCbor(bytes), ["client_id", "protocol_version", "capabilities", "client_connection_token"]);
+  const m = closedMap(fromCbor(bytes), ["client_id", "protocol_version", "capabilities"]);
   return {
     clientId: asStr(field(m, "client_id")),
     protocolVersion: asNum(field(m, "protocol_version")),
     capabilities: decodeCapabilities(field(m, "capabilities")),
-    clientConnectionToken: asOptBytes(field(m, "client_connection_token")),
   };
 }
 
@@ -2967,6 +2957,7 @@ export interface MatchedStatement {
 export interface MemoryResult {
   memoryId: bigint;
   text: string;
+  matchedStatements: MatchedStatement[];
   similarityScore: number;
   confidence: number;
   salience: number;
@@ -2978,7 +2969,6 @@ export interface MemoryResult {
   lastAccessedAtUnixNanos: bigint;
   edges: EdgeView[] | null;
   contributingRetrievers: RetrieverNameWire[];
-  matchedStatements: MatchedStatement[];
   fusedScore: number;
   rerankScore: number | null;
   salienceInitial: number;
@@ -3083,6 +3073,14 @@ function decodeMemoryResult(value: unknown): MemoryResult {
   return {
     memoryId: asBig(field(m, "memory_id")),
     text: asStr(field(m, "text")),
+    matchedStatements: asArray(field(m, "matched_statements")).map((item) => {
+      const statement = asMap(item);
+      return {
+        text: asStr(field(statement, "text")),
+        subject: asStr(field(statement, "subject")),
+        eventAtUnixNanos: asOpt(field(statement, "event_at_unix_nanos"), asBig),
+      };
+    }),
     similarityScore: asNum(field(m, "similarity_score")),
     confidence: asNum(field(m, "confidence")),
     salience: asNum(field(m, "salience")),
@@ -3095,14 +3093,6 @@ function decodeMemoryResult(value: unknown): MemoryResult {
     contributingRetrievers: asArray(field(m, "contributing_retrievers")).map(
       (x) => asWireEnum(x, RetrieverNameWire) as RetrieverNameWire,
     ),
-    matchedStatements: asArray(field(m, "matched_statements")).map((item) => {
-      const statement = asMap(item);
-      return {
-        text: asStr(field(statement, "text")),
-        subject: asStr(field(statement, "subject")),
-        eventAtUnixNanos: asOpt(field(statement, "event_at_unix_nanos"), asBig),
-      };
-    }),
     fusedScore: asNum(field(m, "fused_score")),
     rerankScore: asOpt(field(m, "rerank_score"), asNum),
     salienceInitial: asNum(field(m, "salience_initial")),

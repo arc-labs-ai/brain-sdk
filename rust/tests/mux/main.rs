@@ -3,6 +3,9 @@
 //! the right caller by `stream_id`. Proves the reader-task demux, not just that
 //! a single round-trip works.
 
+#[path = "../common/operation.rs"]
+pub mod operation;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -154,12 +157,7 @@ async fn handshake_with_idle_timeout(addr: std::net::SocketAddr) -> MuxConnectio
     let hello = HelloPayload {
         client_id: "idle-watchdog-test".to_string(),
         protocol_version: 1,
-        capabilities: HelloCapabilities {
-            streaming: true,
-            compression_zstd: false,
-            server_push: false,
-        },
-        client_connection_token: None,
+        capabilities: HelloCapabilities { streaming: true },
     };
     let auth = AuthPayload {
         method: brain_db_sdk::wire::types::AuthMethod::Token,
@@ -264,18 +262,13 @@ async fn two_requests_in_flight_route_back_correctly() {
     let hello = HelloPayload {
         client_id: "mux-test".to_string(),
         protocol_version: 1,
-        capabilities: HelloCapabilities {
-            streaming: true,
-            compression_zstd: false,
-            server_push: false,
-        },
-        client_connection_token: None,
+        capabilities: HelloCapabilities { streaming: true },
     };
     let auth = AuthPayload {
         method: brain_db_sdk::wire::types::AuthMethod::Token,
         credentials: brain_db_sdk::wire::types::AuthCredentials::Token(b"test-token".to_vec()),
     };
-    let (conn, outcome) = MuxConnection::handshake(stream, hello, auth, None)
+    let (conn, _outcome) = MuxConnection::handshake(stream, hello, auth, None)
         .await
         .expect("handshake");
 
@@ -391,7 +384,18 @@ async fn serve_subscription(mut sock: TcpStream) {
     let f = read_frame(&mut sock, &mut buf).await.expect("subscribe");
     assert_eq!(f.opcode, Opcode::SubscribeReq as u16);
     assert_ne!(f.flags & FLAG_EOS, 0, "SUBSCRIBE_REQ is a single EOS frame");
+    let _: SubscribeRequest = operation::request_body(&f);
     let sub_stream = f.stream_id;
+
+    let opening = Frame::new(
+        Opcode::SubscribeEvent.as_u16(),
+        0,
+        sub_stream,
+        operation::envelope(Opcode::SubscribeReq.as_u16(), sub_stream, None),
+    );
+    write_frame(&mut sock, &opening)
+        .await
+        .expect("write subscription opening");
 
     // Two events, pushed without EOS (the stream stays open).
     for lsn in 1..=2 {
@@ -407,14 +411,14 @@ async fn serve_subscription(mut sock: TcpStream) {
     // UNSUBSCRIBE_REQ on a fresh stream M.
     let f = read_frame(&mut sock, &mut buf).await.expect("unsubscribe");
     assert_eq!(f.opcode, Opcode::UnsubscribeReq as u16);
-    let unsub: UnsubscribeRequest = from_cbor_bytes(&f.payload).expect("decode unsubscribe");
+    let unsub: UnsubscribeRequest = operation::request_body(&f);
     assert_eq!(unsub.target_stream_id, sub_stream);
 
     // UNSUBSCRIBE_RESP (EOS) on stream M.
-    write_one(
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::UnsubscribeResp,
-        f.stream_id,
         &UnsubscribeResponse {
             target_stream_id: sub_stream,
             final_lsn: 2,
@@ -485,6 +489,17 @@ async fn serve_subscription_then_drop(mut sock: TcpStream) {
 
     let frame = read_frame(&mut sock, &mut buf).await.expect("subscribe");
     assert_eq!(frame.opcode, Opcode::SubscribeReq as u16);
+    let _: SubscribeRequest = operation::request_body(&frame);
+    let opening = Frame::new(
+        Opcode::SubscribeEvent.as_u16(),
+        0,
+        frame.stream_id,
+        operation::envelope(Opcode::SubscribeReq.as_u16(), frame.stream_id, None),
+    );
+    write_frame(&mut sock, &opening)
+        .await
+        .expect("write subscription opening");
+
     let event = Frame::new(
         Opcode::SubscribeEvent.as_u16(),
         0,
@@ -540,12 +555,7 @@ async fn subscription_drains_events_unsubscribes_and_leaks_no_route() {
     let hello = HelloPayload {
         client_id: "sub-test".to_string(),
         protocol_version: 1,
-        capabilities: HelloCapabilities {
-            streaming: true,
-            compression_zstd: false,
-            server_push: true,
-        },
-        client_connection_token: None,
+        capabilities: HelloCapabilities { streaming: true },
     };
     let auth = AuthPayload {
         method: brain_db_sdk::wire::types::AuthMethod::Token,
@@ -644,12 +654,7 @@ async fn a_feed_cut_mid_stream_is_an_error_not_an_ending() {
     let hello = HelloPayload {
         client_id: "sub-drop-test".to_string(),
         protocol_version: 1,
-        capabilities: HelloCapabilities {
-            streaming: true,
-            compression_zstd: false,
-            server_push: true,
-        },
-        client_connection_token: None,
+        capabilities: HelloCapabilities { streaming: true },
     };
     let auth = AuthPayload {
         method: brain_db_sdk::wire::types::AuthMethod::Token,
@@ -779,12 +784,7 @@ async fn server_ping_is_answered_with_client_pong() {
     let hello = HelloPayload {
         client_id: "keepalive-test".to_string(),
         protocol_version: 1,
-        capabilities: HelloCapabilities {
-            streaming: true,
-            compression_zstd: false,
-            server_push: false,
-        },
-        client_connection_token: None,
+        capabilities: HelloCapabilities { streaming: true },
     };
     let auth = AuthPayload {
         method: brain_db_sdk::wire::types::AuthMethod::Token,
@@ -870,12 +870,7 @@ async fn a_payload_over_the_negotiated_limit_is_refused_locally() {
     let hello = HelloPayload {
         client_id: "limit-test".to_string(),
         protocol_version: 1,
-        capabilities: HelloCapabilities {
-            streaming: true,
-            compression_zstd: false,
-            server_push: false,
-        },
-        client_connection_token: None,
+        capabilities: HelloCapabilities { streaming: true },
     };
     let auth = AuthPayload {
         method: brain_db_sdk::wire::types::AuthMethod::Token,
@@ -950,12 +945,7 @@ async fn a_per_request_deadline_overrides_the_connection_default() {
     let hello = HelloPayload {
         client_id: "deadline-test".to_string(),
         protocol_version: 1,
-        capabilities: HelloCapabilities {
-            streaming: true,
-            compression_zstd: false,
-            server_push: false,
-        },
-        client_connection_token: None,
+        capabilities: HelloCapabilities { streaming: true },
     };
     let auth = AuthPayload {
         method: brain_db_sdk::wire::types::AuthMethod::Token,

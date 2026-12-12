@@ -320,9 +320,7 @@ class ClientConfig:
     auth: Auth
     client_id: str = DEFAULT_CLIENT_ID
     capabilities: HelloCapabilities = field(
-        default_factory=lambda: HelloCapabilities(
-            streaming=True, compression_zstd=False, server_push=False
-        )
+        default_factory=lambda: HelloCapabilities(streaming=True)
     )
     connect_timeout: float | None = 10.0
     request_timeout: float | None = 30.0
@@ -444,7 +442,6 @@ class BrainClient:
             client_id=config.client_id,
             protocol_version=1,
             capabilities=config.capabilities,
-            client_connection_token=None,
         )
         auth = AuthPayload(
             method=config.auth.method,

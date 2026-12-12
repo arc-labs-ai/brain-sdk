@@ -11,7 +11,12 @@ KNOWN_LOCAL_FIELDS: dict[tuple[str, str], str] = {
 }
 
 KNOWN_LOCAL_VARIANTS: dict[tuple[str, str], str] = {}
-KNOWN_LOCAL_FIELD_TYPES: dict[tuple[str, str], tuple[str, str]] = {}
+# Graph kinds use the same integer encoding as their server-side u8 fields.
+# The SDK enum discriminants and representation are also compared below.
+KNOWN_LOCAL_FIELD_TYPES: dict[tuple[str, str], tuple[str, str]] = {
+    ("GraphNode", "kind"): ("u8", "GraphNodeKindWire"),
+    ("GraphEdge", "kind"): ("u8", "GraphEdgeKindWire"),
+}
 
 # SDK-local types that happen to share a name with a server type but are not the
 # same thing. Narrow and reasoned on purpose: a blanket skip list would hide the
@@ -116,7 +121,7 @@ def compare(server: dict, sdk: dict) -> list[str]:
                 continue
             if f["type"] != g["type"]:
                 exemption = KNOWN_LOCAL_FIELD_TYPES.get((name, f["name"]))
-                if not exemption or g["type"] != exemption[0]:
+                if (g["type"], f["type"]) != exemption:
                     problems.append(
                         f"STRUCT {name}.{f['name']}: TYPE server={g['type']!r} sdk={f['type']!r}"
                     )

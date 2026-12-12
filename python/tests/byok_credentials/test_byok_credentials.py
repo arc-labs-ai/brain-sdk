@@ -20,8 +20,6 @@ from brain_db_sdk.wire.types import (
     ErrorCategory,
     ErrorCode,
     ErrorResponse,
-    HelloCapabilities,
-    HelloPayload,
     LlmCredentialPutRequest,
     MtlsClaim,
 )
@@ -105,18 +103,6 @@ def test_auth_and_config_repr_redact_through_the_credential() -> None:
     assert "[redacted]" in shown
     assert "client_id" in shown
     assert str(config) == shown
-
-
-def test_hello_payload_repr_hides_the_resumption_token() -> None:
-    hello = HelloPayload(
-        "ingest-worker",
-        [1],
-        HelloCapabilities(streaming=True, compression_zstd=False, server_push=False),
-        b"\xcd" * 32,
-    )
-    shown = repr(hello)
-    assert repr(b"\xcd" * 32) not in shown
-    assert "ingest-worker" in shown
 
 
 def test_put_request_repr_hides_the_provider_key() -> None:

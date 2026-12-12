@@ -39,7 +39,7 @@ async fn serve_one(mut sock: TcpStream) {
     let hello_frame = read_frame(&mut sock, &mut buf).await.expect("read hello");
     assert_eq!(hello_frame.opcode, Opcode::Hello as u16);
     let hello: HelloPayload = from_cbor_bytes(&hello_frame.payload).expect("decode hello");
-    assert!(hello.protocol_version == 1);
+    assert_eq!(hello.protocol_version, 1);
 
     let welcome = WelcomePayload {
         server_id: "mock-brain".to_string(),

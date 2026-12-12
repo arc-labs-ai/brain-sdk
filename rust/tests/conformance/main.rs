@@ -734,7 +734,10 @@ fn recall_trace_requires_space_reads() {
         }
         let decoded = from_cbor_bytes::<RecallResponseFrame>(&to_cbor_bytes(&raw));
         if present {
-            assert!(decoded.unwrap().trace.unwrap().space_reads.is_empty());
+            assert_eq!(
+                decoded.unwrap().trace.unwrap().space_reads,
+                [] as [RecallTraceSpaceRead; 0]
+            );
         } else {
             assert!(decoded.is_err());
         }

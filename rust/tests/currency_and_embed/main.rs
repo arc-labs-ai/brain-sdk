@@ -10,6 +10,9 @@
 //! The embedding-credential trio has no corpus vector upstream yet, which makes
 //! this its only coverage.
 
+#[path = "../common/operation.rs"]
+pub mod operation;
+
 use tokio::net::{TcpListener, TcpStream};
 
 use brain_db_sdk::transport::{read_frame, write_frame};
@@ -87,13 +90,13 @@ async fn serve(mut sock: TcpStream) {
     // STATEMENT_RESOLVE_CONFLICT: the survivor displaces the rest of the cell.
     let f = read_frame(&mut sock, &mut buf).await.expect("resolve");
     assert_eq!(f.opcode, Opcode::StatementResolveConflictReq as u16);
-    let req: StatementResolveConflictRequest = from_cbor_bytes(&f.payload).expect("decode resolve");
+    let req: StatementResolveConflictRequest = operation::request_body(&f);
     assert_eq!(req.survivor_statement_id, SURVIVOR_ID);
     assert_eq!(req.reason_message, "the lease was renewed");
-    write_one(
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::StatementResolveConflictResp,
-        f.stream_id,
         &StatementResolveConflictResponse {
             resolved_at_unix_nanos: 1_700_000_000_000_000_000,
             superseded_count: 2,
@@ -105,12 +108,12 @@ async fn serve(mut sock: TcpStream) {
     // their `valid_to` back.
     let f = read_frame(&mut sock, &mut buf).await.expect("void");
     assert_eq!(f.opcode, Opcode::StatementVoidReq as u16);
-    let req: StatementVoidRequest = from_cbor_bytes(&f.payload).expect("decode void");
+    let req: StatementVoidRequest = operation::request_body(&f);
     assert_eq!(req.statement_id, VOIDED_ID);
-    write_one(
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::StatementVoidResp,
-        f.stream_id,
         &StatementVoidResponse {
             voided_at_unix_nanos: 1_700_000_000_000_000_001,
             reverted_valid_to_count: 1,
@@ -121,13 +124,13 @@ async fn serve(mut sock: TcpStream) {
     // STATEMENT_RETIER: the reply names the tier the row carried before.
     let f = read_frame(&mut sock, &mut buf).await.expect("retier");
     assert_eq!(f.opcode, Opcode::StatementRetierReq as u16);
-    let req: StatementRetierRequest = from_cbor_bytes(&f.payload).expect("decode retier");
+    let req: StatementRetierRequest = operation::request_body(&f);
     assert_eq!(req.statement_id, RETIERED_ID);
     assert_eq!(req.new_tier, 1, "lowering Asserted to Observed");
-    write_one(
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::StatementRetierResp,
-        f.stream_id,
         &StatementRetierResponse {
             retiered_at_unix_nanos: 1_700_000_000_000_000_002,
             previous_tier: 2,
@@ -138,13 +141,13 @@ async fn serve(mut sock: TcpStream) {
     // EMBED_CREDENTIAL_PUT: the request names a provider and nothing else.
     let f = read_frame(&mut sock, &mut buf).await.expect("embed put");
     assert_eq!(f.opcode, Opcode::EmbedCredentialPutReq as u16);
-    let req: EmbedCredentialPutRequest = from_cbor_bytes(&f.payload).expect("decode embed put");
+    let req: EmbedCredentialPutRequest = operation::request_body(&f);
     assert_eq!(req.provider, "house-openai");
     assert_eq!(req.api_key, "sk-tenant-key-0000");
-    write_one(
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::EmbedCredentialPutResp,
-        f.stream_id,
         &EmbedCredentialPutResponse {
             provider: "house-openai".to_string(),
             model: "text-embedding-3-small".to_string(),
@@ -160,11 +163,11 @@ async fn serve(mut sock: TcpStream) {
     // EMBED_CREDENTIAL_GET: a credential resolved off the namespace base.
     let f = read_frame(&mut sock, &mut buf).await.expect("embed get");
     assert_eq!(f.opcode, Opcode::EmbedCredentialGetReq as u16);
-    let _req: EmbedCredentialGetRequest = from_cbor_bytes(&f.payload).expect("decode embed get");
-    write_one(
+    let _req: EmbedCredentialGetRequest = operation::request_body(&f);
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::EmbedCredentialGetResp,
-        f.stream_id,
         &EmbedCredentialGetResponse {
             credential: Some(EmbedCredentialView {
                 provider: "house-openai".to_string(),
@@ -181,12 +184,11 @@ async fn serve(mut sock: TcpStream) {
     // EMBED_CREDENTIAL_DELETE: nothing was installed at this scope.
     let f = read_frame(&mut sock, &mut buf).await.expect("embed delete");
     assert_eq!(f.opcode, Opcode::EmbedCredentialDeleteReq as u16);
-    let _req: EmbedCredentialDeleteRequest =
-        from_cbor_bytes(&f.payload).expect("decode embed delete");
-    write_one(
+    let _req: EmbedCredentialDeleteRequest = operation::request_body(&f);
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::EmbedCredentialDeleteResp,
-        f.stream_id,
         &EmbedCredentialDeleteResponse { existed: false },
     )
     .await;

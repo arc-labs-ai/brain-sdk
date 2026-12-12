@@ -561,9 +561,6 @@
      "name": "MalformedPayload"
     },
     {
-     "name": "VersionNotSupported"
-    },
-    {
      "name": "NoSuchAuthMethod"
     },
     {
@@ -1331,10 +1328,6 @@
     {
      "discriminant": 11,
      "name": "PartOf"
-    },
-    {
-     "discriminant": 255,
-     "name": "Unknown"
     }
    ]
   },
@@ -1413,10 +1406,6 @@
     {
      "discriminant": 2,
      "name": "Memory"
-    },
-    {
-     "discriminant": 255,
-     "name": "Unknown"
     }
    ]
   },
@@ -2809,10 +2798,6 @@
     {
      "discriminant": 4,
      "name": "LaneDeclined"
-    },
-    {
-     "discriminant": 255,
-     "name": "Unknown"
     }
    ]
   },
@@ -3704,6 +3689,10 @@
     {
      "discriminant": 2,
      "name": "Graph"
+    },
+    {
+     "discriminant": 3,
+     "name": "Statement"
     }
    ]
   },
@@ -4668,9 +4657,7 @@
      "type": "u64"
     }
    ],
-   "serde": {
-    "deny_unknown_fields": true
-   }
+   "serde": {}
   },
   "AuthPayload": {
    "fields": [
@@ -4685,9 +4672,7 @@
      "type": "AuthCredentials"
     }
    ],
-   "serde": {
-    "deny_unknown_fields": true
-   }
+   "serde": {}
   },
   "ByeRequest": {
    "fields": [
@@ -4788,9 +4773,7 @@
     },
     {
      "name": "state",
-     "serde": {
-      "default": true
-     },
+     "serde": {},
      "type": "ClaimStateWire"
     },
     {
@@ -5817,7 +5800,6 @@
     {
      "name": "object_entity_id",
      "serde": {
-      "default": true,
       "with": "opt_byte_array16"
      },
      "type": "Option<[u8; 16]>"
@@ -6153,9 +6135,7 @@
      "type": "Option<ActAs>"
     }
    ],
-   "serde": {
-    "deny_unknown_fields": true
-   }
+   "serde": {}
   },
   "EntityRenameResponse": {
    "fields": [
@@ -6607,9 +6587,7 @@
      "type": "Option<String>"
     }
    ],
-   "serde": {
-    "deny_unknown_fields": true
-   }
+   "serde": {}
   },
   "ErrorResponse": {
    "fields": [
@@ -6639,9 +6617,7 @@
      "type": "Option<u32>"
     }
    ],
-   "serde": {
-    "deny_unknown_fields": true
-   }
+   "serde": {}
   },
   "ExtractBackfillRequest": {
    "fields": [
@@ -7028,11 +7004,6 @@
      "type": "[u8; 4]"
     },
     {
-     "name": "version",
-     "serde": {},
-     "type": "u8"
-    },
-    {
      "name": "opcode",
      "serde": {},
      "type": "[u8; 2]"
@@ -7081,21 +7052,9 @@
      "name": "streaming",
      "serde": {},
      "type": "bool"
-    },
-    {
-     "name": "compression_zstd",
-     "serde": {},
-     "type": "bool"
-    },
-    {
-     "name": "server_push",
-     "serde": {},
-     "type": "bool"
     }
    ],
-   "serde": {
-    "deny_unknown_fields": true
-   }
+   "serde": {}
   },
   "HelloPayload": {
    "fields": [
@@ -7113,18 +7072,9 @@
      "name": "capabilities",
      "serde": {},
      "type": "HelloCapabilities"
-    },
-    {
-     "name": "client_connection_token",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "Option<[u8; 32]>"
     }
    ],
-   "serde": {
-    "deny_unknown_fields": true
-   }
+   "serde": {}
   },
   "InferenceStep": {
    "fields": [
@@ -7489,6 +7439,26 @@
    ],
    "serde": {}
   },
+  "MatchedStatement": {
+   "fields": [
+    {
+     "name": "text",
+     "serde": {},
+     "type": "String"
+    },
+    {
+     "name": "subject",
+     "serde": {},
+     "type": "String"
+    },
+    {
+     "name": "event_at_unix_nanos",
+     "serde": {},
+     "type": "Option<u64>"
+    }
+   ],
+   "serde": {}
+  },
   "MaterializeProceduralRequest": {
    "fields": [
     {
@@ -7713,9 +7683,7 @@
     },
     {
      "name": "edge_total_count",
-     "serde": {
-      "default": true
-     },
+     "serde": {},
      "type": "Option<u32>"
     },
     {
@@ -7724,9 +7692,7 @@
      "type": "bool"
     }
    ],
-   "serde": {
-    "deny_unknown_fields": true
-   }
+   "serde": {}
   },
   "MemoryListItem": {
    "fields": [
@@ -7923,6 +7889,11 @@
      "type": "String"
     },
     {
+     "name": "matched_statements",
+     "serde": {},
+     "type": "Vec<MatchedStatement>"
+    },
+    {
      "name": "similarity_score",
      "serde": {},
      "type": "f32"
@@ -8106,18 +8077,6 @@
      "name": "asserted_subject",
      "serde": {},
      "type": "String"
-    }
-   ],
-   "serde": {
-    "deny_unknown_fields": true
-   }
-  },
-  "NegotiatedSession": {
-   "fields": [
-    {
-     "name": "capabilities",
-     "serde": {},
-     "type": "HelloCapabilities"
     }
    ],
    "serde": {}
@@ -9009,9 +8968,7 @@
     },
     {
      "name": "claims_cursor",
-     "serde": {
-      "default": true
-     },
+     "serde": {},
      "type": "Vec<u8>"
     }
    ],
@@ -9097,9 +9054,7 @@
      "type": "Option<Box<RecallTrace>>"
     }
    ],
-   "serde": {
-    "deny_unknown_fields": true
-   }
+   "serde": {}
   },
   "RecallTrace": {
    "fields": [
@@ -9149,9 +9104,7 @@
      "type": "RecallTraceEmbed"
     }
    ],
-   "serde": {
-    "deny_unknown_fields": true
-   }
+   "serde": {}
   },
   "RecallTraceAssembly": {
    "fields": [
@@ -10629,9 +10582,7 @@
      "type": "u64"
     }
    ],
-   "serde": {
-    "deny_unknown_fields": true
-   }
+   "serde": {}
   },
   "SchemaListItemWire": {
    "fields": [
@@ -10651,9 +10602,7 @@
      "type": "bool"
     }
    ],
-   "serde": {
-    "deny_unknown_fields": true
-   }
+   "serde": {}
   },
   "SchemaListRequest": {
    "fields": [
@@ -10812,9 +10761,7 @@
      "type": "SchemaScope"
     }
    ],
-   "serde": {
-    "deny_unknown_fields": true
-   }
+   "serde": {}
   },
   "SchemaUploadResponse": {
    "fields": [
@@ -10834,9 +10781,7 @@
      "type": "Vec<SchemaValidationErrorWire>"
     }
    ],
-   "serde": {
-    "deny_unknown_fields": true
-   }
+   "serde": {}
   },
   "SchemaValidateRequest": {
    "fields": [
@@ -10962,9 +10907,7 @@
      "type": "Vec<AuthMethod>"
     }
    ],
-   "serde": {
-    "deny_unknown_fields": true
-   }
+   "serde": {}
   },
   "ServerPingResponse": {
    "fields": [
@@ -11384,9 +11327,7 @@
      "type": "bool"
     }
    ],
-   "serde": {
-    "deny_unknown_fields": true
-   }
+   "serde": {}
   },
   "SpaceStateRequest": {
    "fields": [
@@ -12802,9 +12743,7 @@
      "type": "ServerFeatures"
     }
    ],
-   "serde": {
-    "deny_unknown_fields": true
-   }
+   "serde": {}
   }
  },
  "unparsed": []

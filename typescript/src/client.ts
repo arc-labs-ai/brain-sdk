@@ -452,8 +452,6 @@ function withDefaults(config: ClientConfig): ResolvedConfig {
     clientId: config.clientId ?? DEFAULT_CLIENT_ID,
     capabilities: config.capabilities ?? {
       streaming: true,
-      compressionZstd: false,
-      serverPush: false,
     },
     auth: config.auth,
     tls: config.tls,
@@ -489,7 +487,6 @@ async function connectWire(host: string, port: number, config: ClientConfig) {
     clientId: cfg.clientId,
     protocolVersion: 1,
     capabilities: cfg.capabilities,
-    clientConnectionToken: null,
   };
   const { method, credentials } = authToWire(cfg.auth);
   const auth: AuthPayload = { method, credentials };

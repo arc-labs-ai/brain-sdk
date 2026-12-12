@@ -2,7 +2,9 @@
 
 use brain_db_sdk::http::types::{RecallResult, RetrieverName};
 use brain_db_sdk::wire::cbor::{from_cbor_bytes, to_cbor_bytes, CborError};
-use brain_db_sdk::wire::types::{RecallResponseFrame, RetrieverNameWire};
+use brain_db_sdk::wire::types::{
+    AnswerShapeWire, RecallResponseFrame, RetrieverNameWire, ShapeDispositionWire,
+};
 use ciborium::Value as CborValue;
 use serde_json::{json, Value};
 
@@ -60,8 +62,12 @@ fn omit_matched_statements(fixture: &mut Value) {
 
 fn native_payload(mut fixture: Value) -> Vec<u8> {
     let frame = fixture.as_object_mut().unwrap();
-    frame.remove("shape");
-    frame.remove("shape_disposition");
+    frame.insert("shape".into(), json!(AnswerShapeWire::Passages));
+    frame.insert(
+        "shape_disposition".into(),
+        json!(ShapeDispositionWire::NotDeclared),
+    );
+    frame.insert("claims_next_cursor".into(), json!([]));
     let memories = frame["memories"].as_array_mut().unwrap();
     for (index, memory) in memories.iter_mut().enumerate() {
         memory["memory_id"] = json!(index + 1);

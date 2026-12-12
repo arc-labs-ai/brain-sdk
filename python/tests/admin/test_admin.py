@@ -279,7 +279,6 @@ async def _operator_handshake(session: MockSession):
         encode_payload(
             WelcomePayload(
                 "operator-test",
-                1,
                 b"\xab" * 16,
                 session.hello.capabilities,
                 ServerFeatures(1 << 20, 16, 300, []),

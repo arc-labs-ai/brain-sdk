@@ -9,6 +9,9 @@
 //! This drives each through the real `BrainClient` codec and asserts the decoded
 //! reply.
 
+#[path = "../common/operation.rs"]
+pub mod operation;
+
 use tokio::net::{TcpListener, TcpStream};
 
 use brain_db_sdk::transport::{read_frame, write_frame};
@@ -86,13 +89,13 @@ async fn serve(mut sock: TcpStream) {
         .await
         .expect("schema drop 1");
     assert_eq!(f.opcode, Opcode::SchemaDropReq as u16);
-    let req: SchemaDropRequest = from_cbor_bytes(&f.payload).expect("decode drop 1");
+    let req: SchemaDropRequest = operation::request_body(&f);
     assert_eq!(req.namespace, "people");
     assert_eq!(req.target_name, "born_in");
-    write_one(
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::SchemaDropResp,
-        f.stream_id,
         &SchemaDropResponse {
             namespace: "people".to_string(),
             schema_version: 3,
@@ -111,11 +114,11 @@ async fn serve(mut sock: TcpStream) {
         .await
         .expect("schema drop 2");
     assert_eq!(f.opcode, Opcode::SchemaDropReq as u16);
-    let req: SchemaDropRequest = from_cbor_bytes(&f.payload).expect("decode drop 2");
-    write_one(
+    let req: SchemaDropRequest = operation::request_body(&f);
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::SchemaDropResp,
-        f.stream_id,
         &SchemaDropResponse {
             namespace: "people".to_string(),
             schema_version: 0,
@@ -133,11 +136,11 @@ async fn serve(mut sock: TcpStream) {
         .await
         .expect("extractor list");
     assert_eq!(f.opcode, Opcode::ExtractorListReq as u16);
-    let _req: ExtractorListRequest = from_cbor_bytes(&f.payload).expect("decode extractor list");
-    write_one(
+    let _req: ExtractorListRequest = operation::request_body(&f);
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::ExtractorListResp,
-        f.stream_id,
         &ExtractorListResponseFrame {
             items: vec![
                 ExtractorListItem {
@@ -166,13 +169,13 @@ async fn serve(mut sock: TcpStream) {
     // MEMORY_LIST (streamed): a single final frame with one item.
     let f = read_frame(&mut sock, &mut buf).await.expect("memory list");
     assert_eq!(f.opcode, Opcode::MemoryListReq as u16);
-    let req: MemoryListRequest = from_cbor_bytes(&f.payload).expect("decode memory list");
+    let req: MemoryListRequest = operation::request_body(&f);
     assert_eq!(req.limit, 50);
     assert_eq!(req.dir, MemoryListDirWire::Desc);
-    write_one(
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::MemoryListResp,
-        f.stream_id,
         &MemoryListResponseFrame {
             items: vec![MemoryListItem {
                 memory_id: MEMORY_ID,
@@ -203,12 +206,12 @@ async fn serve(mut sock: TcpStream) {
         .await
         .expect("memory inspect");
     assert_eq!(f.opcode, Opcode::MemoryInspectReq as u16);
-    let req: MemoryInspectRequest = from_cbor_bytes(&f.payload).expect("decode inspect");
+    let req: MemoryInspectRequest = operation::request_body(&f);
     assert_eq!(req.memory_id, MEMORY_ID);
-    write_one(
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::MemoryInspectResp,
-        f.stream_id,
         &MemoryInspectResponse {
             memory_id: MEMORY_ID,
             text: "the kettle is on".to_string(),
@@ -246,12 +249,12 @@ async fn serve(mut sock: TcpStream) {
     // GRAPH_FETCH (streamed): a single final frame with one node + one edge.
     let f = read_frame(&mut sock, &mut buf).await.expect("graph fetch");
     assert_eq!(f.opcode, Opcode::GraphFetchReq as u16);
-    let req: GraphFetchRequest = from_cbor_bytes(&f.payload).expect("decode graph fetch");
+    let req: GraphFetchRequest = operation::request_body(&f);
     assert_eq!(req.limit, 100);
-    write_one(
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::GraphFetchResp,
-        f.stream_id,
         &GraphFetchResponseFrame {
             nodes: vec![GraphNode {
                 id: ENTITY_ID,

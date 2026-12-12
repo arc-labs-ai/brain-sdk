@@ -3,7 +3,7 @@
     "name": "req_hello",
     "opcode": "0x0001",
     "kind": "request",
-    "payload_len": 130
+    "payload_len": 74
   },
   {
     "name": "req_auth",
@@ -147,7 +147,7 @@
     "name": "resp_welcome",
     "opcode": "0x0081",
     "kind": "response",
-    "payload_len": 229
+    "payload_len": 198
   },
   {
     "name": "resp_auth_ok",
@@ -753,13 +753,13 @@
     "name": "frame_hello",
     "opcode": "0x0001",
     "kind": "frame",
-    "payload_len": 161
+    "payload_len": 105
   },
   {
     "name": "frame_welcome",
     "opcode": "0x0081",
     "kind": "frame",
-    "payload_len": 260
+    "payload_len": 229
   },
   {
     "name": "frame_encode",

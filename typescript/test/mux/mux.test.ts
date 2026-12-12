@@ -173,8 +173,7 @@ describe("mux connection", () => {
       const hello: HelloPayload = {
         clientId: "mux-test",
         protocolVersion: 1,
-        capabilities: { streaming: true, compressionZstd: false, serverPush: false },
-        clientConnectionToken: null,
+        capabilities: { streaming: true },
       };
       const auth: AuthPayload = {
         method: AuthMethod.Token,
@@ -302,8 +301,7 @@ describe("mux keepalive", () => {
       const hello: HelloPayload = {
         clientId: "keepalive-test",
         protocolVersion: 1,
-        capabilities: { streaming: true, compressionZstd: false, serverPush: false },
-        clientConnectionToken: null,
+        capabilities: { streaming: true },
       };
       const auth: AuthPayload = {
         method: AuthMethod.Token,
@@ -329,8 +327,7 @@ describe("the idle watchdog", () => {
       const hello: HelloPayload = {
         clientId: "idle-watchdog-test",
         protocolVersion: 1,
-        capabilities: { streaming: true, compressionZstd: false, serverPush: false },
-        clientConnectionToken: null,
+        capabilities: { streaming: true },
       };
       const { conn } = await MuxConnection.connect("127.0.0.1", port, hello, MUX_AUTH);
       const started = Date.now();
@@ -356,8 +353,7 @@ describe("the idle watchdog", () => {
       const hello: HelloPayload = {
         clientId: "idle-watchdog-disabled-test",
         protocolVersion: 1,
-        capabilities: { streaming: true, compressionZstd: false, serverPush: false },
-        clientConnectionToken: null,
+        capabilities: { streaming: true },
       };
       const { conn } = await MuxConnection.connect("127.0.0.1", port, hello, MUX_AUTH);
       const pending = conn.requestOne(Opcode.EncodeReq, encodeEncode(encodeRequest(2n)));
@@ -490,8 +486,7 @@ function subscriptionHello(clientId: string): HelloPayload {
   return {
     clientId,
     protocolVersion: 1,
-    capabilities: { streaming: true, compressionZstd: false, serverPush: true },
-    clientConnectionToken: null,
+    capabilities: { streaming: true },
   };
 }
 
@@ -759,8 +754,7 @@ describe("the negotiated payload limit", () => {
       const hello: HelloPayload = {
         clientId: "limit-test",
         protocolVersion: 1,
-        capabilities: { streaming: true, compressionZstd: false, serverPush: false },
-        clientConnectionToken: null,
+        capabilities: { streaming: true },
       };
       const auth: AuthPayload = {
         method: AuthMethod.Token,
@@ -817,8 +811,7 @@ describe("the derived-write deadline", () => {
       const hello: HelloPayload = {
         clientId: "deadline-test",
         protocolVersion: 1,
-        capabilities: { streaming: true, compressionZstd: false, serverPush: false },
-        clientConnectionToken: null,
+        capabilities: { streaming: true },
       };
       const auth: AuthPayload = {
         method: AuthMethod.Token,

@@ -1,7 +1,7 @@
 use super::BrainHttpClient;
 use crate::http::{
-    CreateEntityInput, ListEntitiesQuery, MemoryHit, PutLlmCredentialInput, RecallInput,
-    RetrieverName,
+    CreateEntityInput, ListEntitiesQuery, MatchedStatement, MemoryHit, PutLlmCredentialInput,
+    RecallInput, RetrieverName,
 };
 use std::sync::{Arc, Mutex};
 
@@ -255,7 +255,7 @@ fn a_recall_hit_needs_matched_statements_with_unix_nanos_event_times() {
     .is_err());
     let decoded = hit(r#","matched_statements":[]"#).unwrap();
     assert_eq!(decoded.contributing_retrievers, [RetrieverName::Statement]);
-    assert!(decoded.matched_statements.is_empty());
+    assert_eq!(decoded.matched_statements, [] as [MatchedStatement; 0]);
 }
 
 #[test]

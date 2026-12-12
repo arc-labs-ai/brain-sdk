@@ -164,10 +164,7 @@ def test_two_requests_in_flight_route_back_correctly() -> None:
         hello = HelloPayload(
             client_id="mux-test",
             protocol_version=1,
-            capabilities=HelloCapabilities(
-                streaming=True, compression_zstd=False, server_push=False
-            ),
-            client_connection_token=None,
+            capabilities=HelloCapabilities(streaming=True),
         )
         auth = AuthPayload(
             method=AuthMethod.TOKEN, credentials=AuthCredentials.token(b"opaque-token")
@@ -260,10 +257,7 @@ def test_idle_watchdog_wakes_waiter_with_idle_timeout_reason() -> None:
         hello = HelloPayload(
             client_id="idle-watchdog-test",
             protocol_version=1,
-            capabilities=HelloCapabilities(
-                streaming=True, compression_zstd=False, server_push=False
-            ),
-            client_connection_token=None,
+            capabilities=HelloCapabilities(streaming=True),
         )
         auth = AuthPayload(
             method=AuthMethod.TOKEN, credentials=AuthCredentials.token(b"opaque-token")
@@ -294,10 +288,7 @@ def test_idle_watchdog_stays_off_when_server_advertises_zero() -> None:
         hello = HelloPayload(
             client_id="idle-watchdog-disabled-test",
             protocol_version=1,
-            capabilities=HelloCapabilities(
-                streaming=True, compression_zstd=False, server_push=False
-            ),
-            client_connection_token=None,
+            capabilities=HelloCapabilities(streaming=True),
         )
         auth = AuthPayload(
             method=AuthMethod.TOKEN, credentials=AuthCredentials.token(b"opaque-token")
@@ -456,10 +447,7 @@ def test_subscription_drains_events_unsubscribes_and_leaks_no_route() -> None:
         hello = HelloPayload(
             client_id="sub-test",
             protocol_version=1,
-            capabilities=HelloCapabilities(
-                streaming=True, compression_zstd=False, server_push=True
-            ),
-            client_connection_token=None,
+            capabilities=HelloCapabilities(streaming=True),
         )
         auth = AuthPayload(
             method=AuthMethod.TOKEN, credentials=AuthCredentials.token(b"opaque-token")
@@ -564,10 +552,7 @@ def test_a_quiet_feed_outlives_the_request_deadline() -> None:
         hello = HelloPayload(
             client_id="sub-test",
             protocol_version=1,
-            capabilities=HelloCapabilities(
-                streaming=True, compression_zstd=False, server_push=True
-            ),
-            client_connection_token=None,
+            capabilities=HelloCapabilities(streaming=True),
         )
         auth = AuthPayload(
             method=AuthMethod.TOKEN, credentials=AuthCredentials.token(b"opaque-token")
@@ -644,10 +629,7 @@ def test_a_feed_cut_mid_stream_raises_rather_than_ending() -> None:
         hello = HelloPayload(
             client_id="sub-test",
             protocol_version=1,
-            capabilities=HelloCapabilities(
-                streaming=True, compression_zstd=False, server_push=True
-            ),
-            client_connection_token=None,
+            capabilities=HelloCapabilities(streaming=True),
         )
         auth = AuthPayload(
             method=AuthMethod.TOKEN, credentials=AuthCredentials.token(b"opaque-token")
@@ -741,10 +723,7 @@ def test_server_ping_is_answered_with_client_pong() -> None:
         hello = HelloPayload(
             client_id="keepalive-test",
             protocol_version=1,
-            capabilities=HelloCapabilities(
-                streaming=True, compression_zstd=False, server_push=False
-            ),
-            client_connection_token=None,
+            capabilities=HelloCapabilities(streaming=True),
         )
         auth = AuthPayload(
             method=AuthMethod.TOKEN, credentials=AuthCredentials.token(b"opaque-token")
@@ -835,10 +814,7 @@ def test_a_payload_over_the_negotiated_limit_is_refused_locally() -> None:
         hello = HelloPayload(
             client_id="limit-test",
             protocol_version=1,
-            capabilities=HelloCapabilities(
-                streaming=True, compression_zstd=False, server_push=False
-            ),
-            client_connection_token=None,
+            capabilities=HelloCapabilities(streaming=True),
         )
         auth = AuthPayload(
             method=AuthMethod.TOKEN, credentials=AuthCredentials.token(b"opaque-token")
@@ -910,10 +886,7 @@ def test_a_per_request_deadline_overrides_the_connection_default() -> None:
         hello = HelloPayload(
             client_id="deadline-test",
             protocol_version=1,
-            capabilities=HelloCapabilities(
-                streaming=True, compression_zstd=False, server_push=False
-            ),
-            client_connection_token=None,
+            capabilities=HelloCapabilities(streaming=True),
         )
         auth = AuthPayload(
             method=AuthMethod.TOKEN, credentials=AuthCredentials.token(b"opaque-token")

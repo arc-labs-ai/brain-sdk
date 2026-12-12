@@ -1,7 +1,10 @@
 //! Retry combinator integration test: a server that returns a retryable
 //! `ResourceExhausted` ERROR once, then succeeds, is recovered transparently
-//! by `with_retry` wrapping a verb call — and the same `request_id` is resent
+//! by `with_retry` wrapping a verb call — and the same idempotency key is resent
 //! both times (idempotent retry).
+
+#[path = "../common/operation.rs"]
+pub mod operation;
 
 use std::time::Duration;
 
@@ -21,7 +24,7 @@ use brain_db_sdk::{with_retry, Auth, BrainClient, BrainError, ForgetBuilder, Ret
 const SERVER_AGENT: [u8; 16] = [0x22; 16];
 
 /// Handshake, then a FORGET that errors once (ResourceExhausted) and succeeds
-/// on the retry. Asserts both FORGET frames carried the same `request_id`.
+/// on the retry. Asserts both FORGET frames carried the same idempotency key.
 async fn serve_forget_then_recover(mut sock: TcpStream) {
     let mut buf = Vec::new();
 
@@ -75,7 +78,7 @@ async fn serve_forget_then_recover(mut sock: TcpStream) {
         details: None,
         retry_after_ms: Some(5),
     };
-    write_streamed(&mut sock, Opcode::Error, first.stream_id, &err, true).await;
+    write_operation_error(&mut sock, &first, &err).await;
 
     // Second FORGET (the retry) -> success. The same idempotency key identifies the retry.
     let second = read_frame(&mut sock, &mut buf).await.expect("forget 2");
@@ -86,6 +89,10 @@ async fn serve_forget_then_recover(mut sock: TcpStream) {
     .expect("decode options");
     let second_req: ForgetRequest =
         from_cbor_bytes(&second.payload[used..]).expect("decode forget");
+    assert!(
+        first_options.idempotency_key.is_some(),
+        "retry key is present"
+    );
     assert_eq!(
         first_options.idempotency_key, second_options.idempotency_key,
         "retry must resend the same idempotency key"
@@ -95,26 +102,25 @@ async fn serve_forget_then_recover(mut sock: TcpStream) {
         was_already_forgotten: false,
         edges_removed: 1,
     };
-    write_one(&mut sock, Opcode::ForgetResp, second.stream_id, &resp).await;
+    operation::write_reply(&mut sock, &second, Opcode::ForgetResp, &resp).await;
 
     let bye = read_frame(&mut sock, &mut buf).await.expect("bye");
     assert_eq!(bye.opcode, Opcode::Bye as u16);
 }
 
 async fn write_one<T: serde::Serialize>(sock: &mut TcpStream, op: Opcode, sid: u32, p: &T) {
-    write_streamed(sock, op, sid, p, true).await;
+    let frame = Frame::new(op.as_u16(), FLAG_EOS, sid, to_cbor_bytes(p));
+    write_frame(sock, &frame).await.expect("write frame");
 }
 
-async fn write_streamed<T: serde::Serialize>(
-    sock: &mut TcpStream,
-    op: Opcode,
-    sid: u32,
-    p: &T,
-    eos: bool,
-) {
-    let flags = if eos { FLAG_EOS } else { 0 };
-    let frame = Frame::new(op.as_u16(), flags, sid, to_cbor_bytes(p));
-    write_frame(sock, &frame).await.expect("write frame");
+async fn write_operation_error(sock: &mut TcpStream, request: &Frame, error: &ErrorResponse) {
+    let mut payload =
+        operation::envelope(request.opcode, request.stream_id, Some(error.code as u16));
+    payload.extend(to_cbor_bytes(error));
+    let frame = Frame::new(Opcode::Error.as_u16(), FLAG_EOS, request.stream_id, payload);
+    write_frame(sock, &frame)
+        .await
+        .expect("write operation error");
 }
 
 #[tokio::test]
@@ -150,7 +156,7 @@ async fn with_retry_recovers_a_resource_exhausted_forget() {
 async fn with_retry_gives_up_and_surfaces_the_server_error() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
-    tokio::spawn(async move {
+    let server = tokio::spawn(async move {
         let (mut sock, _peer) = listener.accept().await.expect("accept");
         let mut buf = Vec::new();
 
@@ -189,23 +195,25 @@ async fn with_retry_gives_up_and_surfaces_the_server_error() {
         };
         write_one(&mut sock, Opcode::AuthOk, 0, &auth_ok).await;
 
-        // Every FORGET errors (retryable). The client exhausts its attempts.
-        loop {
-            let Ok(frame) = read_frame(&mut sock, &mut buf).await else {
-                return;
-            };
-            if frame.opcode == Opcode::Bye as u16 {
-                return;
-            }
+        for attempt in 1..=2 {
+            let frame = read_frame(&mut sock, &mut buf)
+                .await
+                .expect("forget attempt");
+            assert_eq!(frame.opcode, Opcode::ForgetReq.as_u16());
+            let _: ForgetRequest = operation::request_body(&frame);
             let err = ErrorResponse {
-                code: ErrorCodeWire::Overloaded,
-                category: ErrorCategoryWire::Unavailable,
-                message: "busy".to_string(),
+                code: ErrorCodeWire::RateLimited,
+                category: ErrorCategoryWire::ResourceExhausted,
+                message: format!("rate limited on attempt {attempt}"),
                 details: None,
                 retry_after_ms: None,
             };
-            write_streamed(&mut sock, Opcode::Error, frame.stream_id, &err, true).await;
+            write_operation_error(&mut sock, &frame, &err).await;
         }
+        let bye = read_frame(&mut sock, &mut buf)
+            .await
+            .expect("bye after two attempts");
+        assert_eq!(bye.opcode, Opcode::Bye.as_u16());
     });
 
     let client = BrainClient::connect(addr, Auth::Token(b"test-token".to_vec()))
@@ -223,14 +231,17 @@ async fn with_retry_gives_up_and_surfaces_the_server_error() {
         matches!(
             result,
             Err(brain_db_sdk::BrainError::Server {
-                category: ErrorCategoryWire::Unavailable,
+                code: ErrorCodeWire::RateLimited,
+                category: ErrorCategoryWire::ResourceExhausted,
+                ref message,
                 ..
-            })
+            }) if message == "rate limited on attempt 2"
         ),
         "after exhausting attempts the last server error surfaces"
     );
 
     client.close().await.expect("bye");
+    server.await.expect("server task");
 }
 
 // ---------------------------------------------------------------------------

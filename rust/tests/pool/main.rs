@@ -4,6 +4,9 @@
 //! the ENCODE response's `memory_id`, so the client can prove which socket
 //! served each request — three round-robin encodes must touch all three.
 
+#[path = "../common/operation.rs"]
+pub mod operation;
+
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -91,7 +94,7 @@ async fn serve_member_until(mut sock: TcpStream, tag: u128, hang_up: bool, byes:
         if frame.opcode != Opcode::EncodeReq as u16 {
             continue;
         }
-        let req: EncodeRequest = from_cbor_bytes(&frame.payload).expect("decode encode");
+        let req: EncodeRequest = operation::request_body(&frame);
         let resp = EncodeResponse {
             memory_id: tag,
             was_deduplicated: false,
@@ -108,7 +111,7 @@ async fn serve_member_until(mut sock: TcpStream, tag: u128, hang_up: bool, byes:
             has_active_schema: true,
             trace: None,
         };
-        write_one(&mut sock, Opcode::EncodeResp, frame.stream_id, &resp).await;
+        operation::write_reply(&mut sock, &frame, Opcode::EncodeResp, &resp).await;
     }
 }
 

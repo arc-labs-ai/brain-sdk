@@ -54,8 +54,7 @@ from brain_db_sdk.wire.types import (
 HELLO = HelloPayload(
     client_id=DEFAULT_CLIENT_ID,
     protocol_version=1,
-    capabilities=HelloCapabilities(streaming=True, compression_zstd=False, server_push=False),
-    client_connection_token=None,
+    capabilities=HelloCapabilities(streaming=True),
 )
 AUTH = AuthPayload(method=AuthMethod.TOKEN, credentials=AuthCredentials.token(b"brain_test"))
 
@@ -134,22 +133,23 @@ async def test_a_failed_handshake_leaves_no_socket_or_task_behind() -> None:
     The task count is the observable: each live connection holds one reader
     task, so a leak shows up as a task that outlives the failed connect.
     """
-    before = len(asyncio.all_tasks())
+    before = asyncio.all_tasks()
+    closed = asyncio.Queue[None]()
 
     async def handler(session: MockSession) -> None:
         await session.read()
         await session.write(Opcode.AUTH_OK, 0, b"")
-        await asyncio.sleep(0.5)
+        with pytest.raises(ConnectionClosed):
+            await session.read()
+        closed.put_nowait(None)
 
     async with MockBrain(handler) as server:
         for _ in range(5):
             with pytest.raises(ProtocolError):
                 await AsyncMuxConnection.connect(server.host, server.port, HELLO, AUTH)
-        # Let any cancelled reader task actually finish unwinding.
-        await asyncio.sleep(0.05)
-        assert len(asyncio.all_tasks()) - before <= 1, (
-            "a failed handshake left reader tasks running; five failed connects should leave none"
-        )
+            await asyncio.wait_for(closed.get(), timeout=1)
+
+    assert not (asyncio.all_tasks() - before), "a failed handshake left tasks running"
 
 
 async def test_a_connect_timeout_is_a_timeout_not_a_hang() -> None:

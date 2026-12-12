@@ -66,7 +66,6 @@ class AsyncOperatorClient:
             client_id=operator_config.client_id,
             protocol_version=1,
             capabilities=operator_config.capabilities,
-            client_connection_token=None,
         )
         auth = AuthPayload(
             method=operator_config.auth.method,

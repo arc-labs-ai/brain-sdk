@@ -8,6 +8,9 @@
 //! their opcodes and payload shapes, which is why they assert the numeric
 //! opcode explicitly rather than trusting the enum.
 
+#[path = "../common/operation.rs"]
+pub mod operation;
+
 use tokio::net::{TcpListener, TcpStream};
 
 use brain_db_sdk::transport::{read_frame, write_frame};
@@ -78,16 +81,16 @@ async fn serve(mut sock: TcpStream) {
         .await
         .expect("schema replace");
     assert_eq!(f.opcode, 0x0127, "SCHEMA_REPLACE opcode");
-    let req: SchemaReplaceRequest = from_cbor_bytes(&f.payload).expect("decode replace");
+    let req: SchemaReplaceRequest = operation::request_body(&f);
     assert_eq!(req.schema_document, "entity Person {}");
     assert!(
         req.force_drop_existing,
         "the SDK must not send force_drop_existing=false — the server rejects it"
     );
-    write_one(
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::SchemaReplaceResp,
-        f.stream_id,
         &SchemaReplaceResponse {
             namespace: "app".to_string(),
             schema_version: 4,
