@@ -116,9 +116,6 @@ describe("the HTTP tier is standalone", () => {
       "wire/cbor.ts",
       "wire/envelope.ts",
       "wire/opcode.ts",
-      // Type-only: the HTTP types name the wire enums and traces the edge
-      // serializes as they are. Erased at compile time.
-      "wire/types.ts",
     ]);
   });
 });

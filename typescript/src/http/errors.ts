@@ -1,4 +1,4 @@
-import type { Receipt } from "../wire/envelope.js";
+import type { HttpReceipt } from "./types.js";
 import { INSECURE_TRANSPORT_MESSAGE } from "../credential-transport.js";
 
 /**
@@ -17,7 +17,7 @@ export class BrainHttpError extends Error {
   /** Engine-specific code from the edge envelope, when present. */
   readonly engineCode?: string | undefined;
   readonly serverRequestId: bigint | undefined;
-  readonly receipt: Receipt | undefined;
+  readonly receipt: HttpReceipt | undefined;
   readonly expected: unknown;
   readonly actual: unknown;
   /** How long the server asked the caller to wait before retrying, from the
@@ -35,7 +35,7 @@ export class BrainHttpError extends Error {
       fieldErrors?: ReadonlyArray<{ field: string; code?: string; message: string }>;
       engineCode?: string | undefined;
       serverRequestId?: bigint | undefined;
-      receipt?: Receipt | undefined;
+      receipt?: HttpReceipt | undefined;
       expected?: unknown;
       actual?: unknown;
       retryAfterMs?: number | undefined;

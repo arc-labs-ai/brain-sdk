@@ -35,27 +35,17 @@ from brain_db_sdk.http import (
     BrainHttpClient,
     BrainHttpError,
     EntityDetail,
+    KnownUnknown,
     RecallCell,
     RecallEdge,
+    RecallTraceEmbed,
     StageGraphNode,
     StatementObject,
     StatementValue,
 )
 from brain_db_sdk.http.client import _SameOriginAuthRedirect
+from brain_db_sdk.http.metadata import parse_receipt
 from brain_db_sdk.http.retry import HttpRetryPolicy
-from brain_db_sdk.wire.types import (
-    ClaimStateWire,
-    EdgeKind,
-    EmptyReasonWire,
-    MemoryKind,
-    MemoryListSort,
-    MemoryListTimeAxis,
-    RetrieverName,
-    ShapeDispositionWire,
-    StageKind,
-    WaitMode,
-    WantWire,
-)
 
 API_KEY = "brain_test-key"
 
@@ -211,14 +201,14 @@ def test_encode_posts_to_the_right_route_with_auth(edge) -> None:
     assert req["body"] == {"text": "the sky is teal"}
     assert out.memory_id == "42"
     assert out.auto_edges_added == 1
-    assert (out.lsn, out.pending_stages, out.has_active_schema) == (7, [StageKind.EXTRACTOR], False)
+    assert (out.lsn, out.pending_stages, out.has_active_schema) == (7, ["extractor"], False)
     assert out.trace is None
 
 
 def test_encode_sends_wait_and_allow_duplicates_and_reads_the_trace(edge) -> None:
     client, rec = edge
     trace = {
-        "stages": [{"name": "embed", "status": 0, "latency_us": 5, "detail": ""}],
+        "stages": [{"name": "embed", "status": "ok", "latency_us": 5, "detail": ""}],
         "artifacts": {
             "entities": [],
             "statements": [],
@@ -229,12 +219,13 @@ def test_encode_sends_wait_and_allow_duplicates_and_reads_the_trace(edge) -> Non
         "total_latency_us": 9,
     }
     rec.responses = [(200, encode_response(pending_stages=[], trace=trace), {})]
-    out = client.encode("x", wait=WaitMode.DERIVED, allow_duplicates=True)
+    out = client.encode("x", wait="derived", allow_duplicates=True)
 
-    assert rec.requests[0]["body"] == {"text": "x", "wait": 1, "allow_duplicates": True}
+    assert rec.requests[0]["body"] == {"text": "x", "wait": "derived", "allow_duplicates": True}
     assert out.pending_stages == []
     assert out.trace is not None
     assert out.trace.stages[0].name == "embed"
+    assert out.trace.stages[0].status == "ok"
     assert out.trace.total_latency_us == 9
 
 
@@ -246,28 +237,28 @@ def test_recall_sends_the_declared_cell_and_filters(edge) -> None:
         "where does ada live",
         include_edges=True,
         include_text=False,
-        want=WantWire.SINGULAR,
+        want="singular",
         resolved_cell=cell,
-        claims_cursor=[1, 2],
+        claims_cursor="0102",
         confidence_threshold=0.5,
         session_filter=[3],
         age_bound_unix_nanos=10,
         as_of_record_time_unix_nanos=20,
-        kind_filter=[MemoryKind.SEMANTIC],
+        kind_filter=["semantic"],
         salience_floor=0.25,
     )
     assert rec.requests[0]["body"] == {
         "query": "where does ada live",
         "include_edges": True,
         "include_text": False,
-        "want": 0,
+        "want": "singular",
         "resolved_cell": {"subject": cell.subject, "predicate": "lives_in"},
-        "claims_cursor": [1, 2],
+        "claims_cursor": "0102",
         "confidence_threshold": 0.5,
         "session_filter": [3],
         "age_bound_unix_nanos": 10,
         "as_of_record_time_unix_nanos": 20,
-        "kind_filter": [1],
+        "kind_filter": ["semantic"],
         "salience_floor": 0.25,
     }
 
@@ -277,8 +268,8 @@ def test_recall_decodes_claims_cell_and_hit_edges(edge) -> None:
     claim = {
         "statement_id": "00000000-0000-0000-0000-0000000000c1",
         "object_label": "London",
-        "state": ClaimStateWire.CURRENT,
-        "tier": 1,
+        "state": "current",
+        "tier": "observed",
         "confidence": 0.9,
         "valid_from_unix_nanos": 1,
         "valid_to_unix_nanos": 0,
@@ -286,8 +277,8 @@ def test_recall_decodes_claims_cell_and_hit_edges(edge) -> None:
     }
     hit = memory_hit(
         memory_id="42",
-        edges=[{"target": "43", "kind": EdgeKind.SUPPORTS, "weight": 0.5}],
-        contributing_retrievers=[RetrieverName.SEMANTIC, RetrieverName.LEXICAL],
+        edges=[{"target": "43", "kind": "supports", "weight": 0.5}],
+        contributing_retrievers=["semantic", "lexical"],
         occurred_at_unix_nanos=5,
     )
     rec.responses = [
@@ -296,10 +287,10 @@ def test_recall_decodes_claims_cell_and_hit_edges(edge) -> None:
             recall_response(
                 shape="singular",
                 memories=[hit],
-                shape_disposition=ShapeDispositionWire.HONOURED,
+                shape_disposition="honoured",
                 cell={"subject": "00000000-0000-0000-0000-00000000000a", "predicate": "lives_in"},
                 claims=[claim],
-                claims_next_cursor=[9],
+                claims_next_cursor="09",
                 cumulative_count=1,
                 estimated_remaining=0,
             ),
@@ -308,17 +299,19 @@ def test_recall_decodes_claims_cell_and_hit_edges(edge) -> None:
     ]
     out = client.recall("where does ada live")
 
-    assert out.shape_disposition == ShapeDispositionWire.HONOURED
+    assert out.shape_disposition == "honoured"
+    assert (out.claims[0].state, out.claims[0].tier) == ("current", "observed")
     assert out.cell == RecallCell("00000000-0000-0000-0000-00000000000a", "lives_in")
     assert out.claims[0].object_label == "London"
     assert out.claims[0].object_entity_id is None
     assert out.claims[0].evidence == ["42"]
-    assert out.claims_next_cursor == [9]
+    assert out.claims_next_cursor == "09"
     assert (out.is_final, out.cumulative_count, out.estimated_remaining) == (True, 1, 0)
     assert (out.empty_reason, out.emptied_by_state) == (None, None)
     memory = out.memories[0]
-    assert memory.edges == [RecallEdge(target="43", kind=EdgeKind.SUPPORTS, weight=0.5)]
-    assert memory.contributing_retrievers == [RetrieverName.SEMANTIC, RetrieverName.LEXICAL]
+    assert memory.edges == [RecallEdge(target="43", kind="supports", weight=0.5)]
+    assert memory.contributing_retrievers == ["semantic", "lexical"]
+    assert memory.kind == "episodic"
     assert (memory.occurred_at_unix_nanos, memory.consolidated_at_unix_nanos) == (5, None)
 
 
@@ -329,15 +322,16 @@ def test_an_empty_cell_names_its_reason_and_state(edge) -> None:
             200,
             recall_response(
                 shape="empty",
-                empty_reason=EmptyReasonWire.NO_CURRENT_CLAIM,
-                emptied_by_state=ClaimStateWire.RETRACTED,
+                empty_reason="no_current_claim",
+                emptied_by_state="retracted",
             ),
             {},
         )
     ]
     out = client.recall("q")
-    assert out.empty_reason == EmptyReasonWire.NO_CURRENT_CLAIM
-    assert out.emptied_by_state == ClaimStateWire.RETRACTED
+    assert out.empty_reason == "no_current_claim"
+    assert out.emptied_by_state == "retracted"
+    assert out.claims_next_cursor is None
     assert out.memories == []
 
 
@@ -346,8 +340,8 @@ def test_memory_list_sends_its_filters_as_query_params(edge) -> None:
     item = {
         "memory_id": "42",
         "text": "t",
-        "kind": 0,
-        "state": 0,
+        "kind": "episodic",
+        "state": "active",
         "created_at_unix_nanos": 1,
         "occurred_at_unix_nanos": 0,
         "last_accessed_at_unix_nanos": 1,
@@ -364,9 +358,9 @@ def test_memory_list_sends_its_filters_as_query_params(edge) -> None:
         (200, {"items": [item], "cumulative_count": 1, "is_final": True}, {}),
     ]
     page = client.memory_list(
-        sort=MemoryListSort.SALIENCE,
-        kinds=[MemoryKind.EPISODIC, MemoryKind.SEMANTIC],
-        time_axis=MemoryListTimeAxis.OCCURRED,
+        sort="salience",
+        kinds=["episodic", "semantic"],
+        time_axis="occurred",
         from_unix_nanos=10,
         to_unix_nanos=20,
         salience_min=0.25,
@@ -374,11 +368,12 @@ def test_memory_list_sends_its_filters_as_query_params(edge) -> None:
         text_contains="sky",
     )
     assert rec.requests[0]["path"] == (
-        "/v1/memories?sort=1&kinds=0%2C1&time_axis=1&from_unix_nanos=10&to_unix_nanos=20"
+        "/v1/memories?sort=salience&kinds=episodic%2Csemantic&time_axis=occurred&from_unix_nanos=10&to_unix_nanos=20"
         "&salience_min=0.25&salience_max=0.75&text_contains=sky"
     )
     assert (page.cumulative_count, page.is_final, page.next_cursor) == (1, True, None)
     assert (page.items[0].session_id, page.items[0].source_request_id) == (3, "ab" * 16)
+    assert (page.items[0].kind, page.items[0].state) == ("episodic", "active")
 
 
 def test_memory_list_omits_an_empty_kinds_filter(edge) -> None:
@@ -395,7 +390,7 @@ def test_put_llm_credential_omits_a_model_it_was_not_given(edge) -> None:
 
     assert (rec.requests[0]["method"], rec.requests[0]["path"]) == ("PUT", "/v1/llm-credential")
     assert rec.requests[0]["body"] == {"provider": "openai", "api_key": "sk-test"}
-    assert (out.model, out.created_at) == ("gpt-4o-mini", 1)
+    assert (out.model, out.created_at_unix_nanos) == ("gpt-4o-mini", 1)
 
     rec.responses = [(200, put_llm_credential_response(model="gpt-4o"), {})]
     assert client.put_llm_credential("openai", "sk-test", model="gpt-4o").model == "gpt-4o"
@@ -922,7 +917,7 @@ def test_a_read_carries_the_supersession_chain_and_its_provenance(edge) -> None:
         "extracted_at_unix_nanos": 77,
         "schema_version": 3,
         "tombstoned_at_unix_nanos": 0,
-        "tombstone_reason": 0,
+        "tombstone_reason": "none",
     }
     rec.responses = [(200, statement, {})]
     out = client.get_statement("stmt-1")
@@ -931,7 +926,7 @@ def test_a_read_carries_the_supersession_chain_and_its_provenance(edge) -> None:
     assert out.chain_root == "stmt-0", "the claim's identity, not this row's"
     assert (out.extractor_id, out.extracted_at_unix_nanos) == (4, 77)
     assert out.schema_version == 3
-    assert (out.tombstoned_at_unix_nanos, out.tombstone_reason) == (0, 0)
+    assert (out.tombstoned_at_unix_nanos, out.tombstone_reason) == (0, "none")
 
     rec.responses = [
         (
@@ -1026,7 +1021,7 @@ def test_an_edge_that_omits_the_provenance_fields_still_decodes(edge) -> None:
     stmt = client.get_statement("stmt-1")
     assert (stmt.version, stmt.chain_root, stmt.schema_version) == (0, "", 0)
     assert (stmt.supersedes, stmt.superseded_by) == (None, None)
-    assert (stmt.tombstoned_at_unix_nanos, stmt.tombstone_reason) == (0, 0)
+    assert (stmt.tombstoned_at_unix_nanos, stmt.tombstone_reason) == (0, "none")
 
 
 def test_the_declared_tag_sets_match_the_contract() -> None:
@@ -1063,7 +1058,6 @@ def _minimal_body_for(path: str) -> dict:
             "namespace": "ns",
             "space_id": "s",
             "space": "notes",
-            "brain_space_id": "b",
             "permissions": {
                 "can_encode": True,
                 "can_recall": True,
@@ -1222,8 +1216,7 @@ def test_an_idempotent_verb_retries_a_503_and_succeeds(edge) -> None:
             {
                 "namespace": "ns",
                 "space_id": "s",
-                "space": None,
-                "brain_space_id": "s",
+                "space": "s",
                 "permissions": {
                     "can_encode": True,
                     "can_recall": True,
@@ -1362,13 +1355,48 @@ def test_recall_omits_include_trace_unless_asked(edge) -> None:
 
 
 def test_recall_sends_include_trace_and_reads_the_trace_back(edge) -> None:
+    """The trace is a JSON object with names for every enumeration, string ids
+    and no Brain storage id; a name this build lacks decodes to ``unknown``."""
     client, rec = edge
+    item = {"kind": "statement", "id": "00000000-0000-0000-0000-00000000002a"}
     rec.responses = [
         (
             200,
             recall_response(
                 trace={
-                    "retrievers": [],
+                    "retrievers": [
+                        {
+                            "name": "semantic",
+                            "status": "success",
+                            "status_detail": "",
+                            "latency_ms": 0.5,
+                            "candidate_count": 1,
+                            "candidates": [
+                                {"kind": "memory", "id": "7", "text": "t", "score": 0.9}
+                            ],
+                        },
+                        {
+                            "name": "telepathy",
+                            "status": "success",
+                            "status_detail": "",
+                            "latency_ms": 0.1,
+                            "candidate_count": 0,
+                            "candidates": [],
+                        },
+                    ],
+                    "space_reads": [
+                        {
+                            "space_id": "notes",
+                            "tip": {"frames": 1, "rows": 2},
+                            "coverage": "covered",
+                            "strategy": "resident_hnsw",
+                            "frames_opened": None,
+                            "rows_scored": 3,
+                            "rows_dropped_dead": None,
+                            "hits": 1,
+                            "latency_micros": 40,
+                        }
+                    ],
                     "filter_chain": {
                         "before": 1,
                         "after_type": 1,
@@ -1378,32 +1406,49 @@ def test_recall_sends_include_trace_and_reads_the_trace_back(edge) -> None:
                         "after_supersession": 1,
                         "after_as_of": 1,
                         "after_limit": 1,
+                        "dropped_by_type": [],
+                        "dropped_by_temporal": [],
+                        "dropped_by_confidence": [],
+                        "dropped_by_tombstone": [],
+                        "dropped_by_supersession": [item],
+                        "dropped_by_as_of": [],
+                        "dropped_by_limit": [],
                     },
                     "rerank": None,
                     "total_latency_ms": 1.5,
                     "fusion": {
-                        "items": [{"memory_id": 2**128 - 1, "rrf_score": 0.5, "lane_scores": []}],
+                        "items": [
+                            {
+                                "memory_id": str(2**128 - 1),
+                                "rrf_score": 0.5,
+                                "lane_scores": [{"retriever": "lexical", "score": 0.25}],
+                            }
+                        ],
                     },
                     "assembly": {
                         "graph_only_demoted": [],
                         "statement_sourced": [
                             {
-                                "memory_id": 2**128 - 1,
-                                "statement_id": [42] * 16,
+                                "memory_id": str(2**128 - 1),
+                                "statement_id": item["id"],
                                 "fused_rank": 0,
                                 "fused_score": 0.5,
                             }
                         ],
-                        "projector_dropped": [],
+                        "projector_dropped": [{"item": item, "cause": "duplicate_memory"}],
                         "order_into_resolution": [],
                     },
-                    "resolution": {"outcome": 0, "gaps": []},
+                    "resolution": {
+                        "outcome": "not_declared",
+                        "gaps": [{"item": item, "reason": None}],
+                    },
                     "embed": {
                         "cue_latency_ms": 1.25,
                         "query_latency_ms": 0,
-                        "query_reused_cue": True,
+                        "query_reused_cue": False,
+                        "query_hedge_fired": True,
+                        "query_hedge_won": True,
                     },
-                    "future_stage": {},
                 },
             ),
             {},
@@ -1411,11 +1456,43 @@ def test_recall_sends_include_trace_and_reads_the_trace_back(edge) -> None:
     ]
     out = client.recall("what colour", include_trace=True)
     assert rec.requests[0]["body"]["include_trace"] is True
-    assert out.trace is not None
-    assert out.trace.filter_chain.after_limit == 1
-    assert out.trace.fusion is not None
-    assert out.trace.fusion.items[0].memory_id == 2**128 - 1
-    assert out.trace.assembly.statement_sourced[0].statement_id == bytes([42] * 16)
+    trace = out.trace
+    assert trace is not None
+    assert [r.name for r in trace.retrievers] == ["semantic", "unknown"]
+    assert trace.retrievers[0].candidates[0].kind == "memory"
+    read = trace.space_reads[0]
+    assert (read.space_id, read.coverage, read.strategy) == ("notes", "covered", "resident_hnsw")
+    assert trace.filter_chain.after_limit == 1
+    assert trace.filter_chain.dropped_by_supersession[0].kind == "statement"
+    assert trace.fusion is not None
+    assert trace.fusion.items[0].memory_id == str(2**128 - 1)
+    assert trace.fusion.items[0].lane_scores[0].retriever == "lexical"
+    assert trace.assembly.statement_sourced[0].statement_id == item["id"]
+    assert trace.assembly.projector_dropped[0].cause == "duplicate_memory"
+    assert trace.resolution.outcome == "not_declared"
+    assert trace.resolution.gaps[0].reason is None
+    assert (trace.embed.query_hedge_fired, trace.embed.query_hedge_won) == (True, True)
+
+
+def test_a_trace_without_hedge_fields_reads_them_as_false() -> None:
+    embed = RecallTraceEmbed.from_dict(
+        {"cue_latency_ms": 1.0, "query_latency_ms": 2.0, "query_reused_cue": False}
+    )
+    assert (embed.query_hedge_fired, embed.query_hedge_won) == (False, False)
+
+
+def test_a_response_enum_name_this_build_lacks_decodes_to_unknown(edge) -> None:
+    client, rec = edge
+    rec.responses = [
+        (
+            200,
+            encode_response(kind="dreamlike", pending_stages=["extractor", "future_stage"]),
+            {},
+        )
+    ]
+    out = client.encode("x")
+    assert out.kind == "unknown"
+    assert out.pending_stages == ["extractor", "unknown"]
 
 
 def test_recall_trace_is_none_when_the_server_omits_it(edge) -> None:
@@ -1426,11 +1503,11 @@ def test_recall_trace_is_none_when_the_server_omits_it(edge) -> None:
     assert client.recall("x", include_trace=True).trace is None
 
 
-def test_whoami_and_session_results_carry_both_space_ids(edge) -> None:
-    """The whoami and session results name the space by the deployment's id
-    and carry Brain's storage id beside it."""
+def test_whoami_and_session_results_name_the_space_by_the_deployment_id(edge) -> None:
+    """The whoami and session results name the space by the deployment's id;
+    Brain's storage id never appears."""
     client, rec = edge
-    ids = {"space_id": "s", "brain_space_id": "b"}
+    ids = {"space_id": "s"}
     rec.responses = [
         (200, _minimal_body_for("/v1/whoami"), {}),
         (
@@ -1449,13 +1526,15 @@ def test_whoami_and_session_results_carry_both_space_ids(edge) -> None:
         (200, {**ids, "session_id": 7, "existed": True, "memories_forgotten": 0}, {}),
     ]
     me = client.whoami()
-    assert (me.space_id, me.space, me.brain_space_id) == ("s", "notes", "b")
+    assert (me.space_id, me.space) == ("s", "notes")
+    assert not hasattr(me, "brain_space_id")
     for result in (
         client.create_session(7),
         client.list_sessions(),
         client.delete_session(7),
     ):
-        assert (result.space_id, result.brain_space_id) == ("s", "b")
+        assert result.space_id == "s"
+        assert not hasattr(result, "brain_space_id")
 
 
 @pytest.mark.parametrize("headers", [{"retry-after": "0"}, {}], ids=["hinted", "unhinted"])
@@ -1719,7 +1798,7 @@ _CREDENTIAL = {
     "model": "gpt-4o",
     "base_url": "https://api.openai.com/v1",
     "fingerprint": "abcd",
-    "created_at_unix_secs": 1,
+    "created_at_unix_nanos": 1,
 }
 
 
@@ -1821,3 +1900,126 @@ def test_a_redirect_off_http_is_refused_with_its_status(edge, call) -> None:
     assert len(outcome) == 1
     assert isinstance(outcome[0], BrainHttpError)
     assert outcome[0].status == 302
+
+
+# --- the JSON contract's value conventions ---------------------------------
+
+
+def test_space_results_name_the_space_by_space_id(edge) -> None:
+    client, rec = edge
+    summary = {
+        "space_id": "s",
+        "created_at_unix_nanos": 1,
+        "last_active_unix_nanos": 2,
+        "memory_count": 3,
+        "session_count": 4,
+    }
+    rec.responses = [
+        (200, {**summary, "created": True}, {}),
+        (200, {"spaces": [summary], "cross_shard_complete": True}, {}),
+        (200, {"space_id": "s", "existed": True, "memories_forgotten": 3}, {}),
+        (
+            200,
+            {
+                "counts": {"state": "unknown", "reason": "rebuilding"},
+                "stored_bytes": {"state": "unknown", "reason": "compacting"},
+                "stats_epoch": 9,
+            },
+            {},
+        ),
+    ]
+    assert client.create_space().space_id == "s"
+    assert client.list_spaces().spaces[0].space_id == "s"
+    assert client.delete_space().space_id == "s"
+    state = client.space_state("s")
+    assert state.counts == KnownUnknown("rebuilding")
+    assert state.stored_bytes == KnownUnknown("unknown")
+
+
+def test_a_whoami_without_a_slug_names_the_space_by_its_id(edge) -> None:
+    client, rec = edge
+    body = _minimal_body_for("/v1/whoami") | {"space": "s"}
+    rec.responses = [(200, body, {})]
+    me = client.whoami()
+    assert me.space == me.space_id == "s"
+
+
+def test_the_credential_timestamp_is_unix_nanos(edge) -> None:
+    client, rec = edge
+    rec.responses = [(200, _CREDENTIAL | {"created_at_unix_nanos": 1_765_000_000_000_000_000}, {})]
+    assert client.get_llm_credential().created_at_unix_nanos == 1_765_000_000_000_000_000
+
+
+def test_retire_reasons_are_sent_as_names_and_omitted_by_default(edge) -> None:
+    client, rec = edge
+    rec.responses = [(200, {"tombstoned_at_unix_nanos": 1}, {})] * 3
+    client.tombstone_statement("st", reason="schema_invalidation", message="wrong")
+    client.tombstone_relation("rel")
+    client.tombstone_relation("rel", reason="extractor_retraction")
+    assert [r["path"] for r in rec.requests] == [
+        "/v1/statements/st?reason=schema_invalidation&message=wrong",
+        "/v1/relations/rel",
+        "/v1/relations/rel?reason=extractor_retraction",
+    ]
+
+
+def test_statement_enums_decode_by_name(edge) -> None:
+    client, rec = edge
+    statement = _statement_with({"kind": "value", "value": {"type": "blob", "value": "01ab"}}) | {
+        "tombstoned": True,
+        "tombstone_reason": "retention_expired",
+    }
+    rec.responses = [
+        (200, statement, {}),
+        (200, statement | {"tombstone_reason": "solar_flare"}, {}),
+    ]
+    out = client.get_statement("st")
+    assert out.object.value is not None
+    assert (out.object.value.type, out.object.value.value) == ("blob", "01ab")
+    assert out.tombstone_reason == "retention_expired"
+    assert client.get_statement("st").tombstone_reason == "unknown"
+
+
+def test_a_receipt_reads_by_name() -> None:
+    receipt = parse_receipt(
+        {
+            "op": "schema_upload",
+            "server_request_id": "ab" * 16,
+            "replayed": True,
+            "stages_us": {"wal": 4, "apply": 6},
+            "total_us": 12,
+            "rows_scanned": 3,
+            "provider_usage": [{"model": "m", "calls": 1, "prompt_tokens": 9}],
+            "schema_version": 2,
+            "schema_decl": {"kind": "relation_type", "id": 5},
+            "outcome": {"kind": "failed", "code": "internal"},
+        }
+    )
+    assert (receipt.op, receipt.server_request_id, receipt.replayed) == (
+        "schema_upload",
+        "ab" * 16,
+        True,
+    )
+    assert receipt.stages_us == {"wal": 4, "apply": 6}
+    assert (receipt.rows_scanned, receipt.memories_read) == (3, None)
+    assert receipt.provider_usage[0].prompt_tokens == 9
+    assert receipt.schema_decl is not None
+    assert (receipt.schema_decl.kind, receipt.schema_decl.id) == ("relation_type", 5)
+    assert (receipt.outcome.kind, receipt.outcome.code) == ("failed", "internal")
+    later = parse_receipt(
+        {
+            "op": "teleport",
+            "server_request_id": "00" * 16,
+            "replayed": False,
+            "stages_us": {"warp": 1},
+            "total_us": 1,
+            "schema_decl": {"kind": "shape", "id": 1},
+            "outcome": {"kind": "deferred"},
+        }
+    )
+    assert later.op == "teleport"
+    assert later.stages_us == {"warp": 1}
+    assert later.schema_decl is not None
+    assert later.schema_decl.kind == "unknown"
+    assert later.outcome.kind == "unknown"
+    assert later.provider_usage == []

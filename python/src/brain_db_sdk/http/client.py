@@ -36,6 +36,15 @@ from brain_db_sdk.retry import overload_delay
 
 from .errors import BrainHttpError, FieldError, InsecureTransport
 from .metadata import REQUEST_ID_HEADER, parse_receipt, parse_request_id
+from .names import (
+    MemoryKind,
+    MemoryListSort,
+    MemoryListTimeAxis,
+    RecallScope,
+    RetireReason,
+    WaitMode,
+    Want,
+)
 from .retry import HttpRetryPolicy
 from .sse import Subscription
 from .types import (
@@ -150,13 +159,6 @@ def _subject_header(subject: str) -> str:
     raise BrainHttpError(
         0, "config", "subject must be non-empty printable ASCII with no surrounding whitespace"
     )
-
-
-#: ``TombstoneReason::UserRequest``. Brain's audit set is ``1..=4`` and has no
-#: "unspecified" member, so a retire call has to name one; a caller retiring a
-#: row by hand is what this code describes, which makes it the only sensible
-#: default. ``0`` was the previous default and Brain refuses it.
-TOMBSTONE_USER_REQUEST = 2
 
 
 class BrainHttpClient:
@@ -305,15 +307,14 @@ class BrainHttpClient:
         text: str,
         session: Optional[int] = None,
         occurred_at: Optional[int] = None,
-        wait: Optional[int] = None,
+        wait: Optional[WaitMode] = None,
         allow_duplicates: Optional[bool] = None,
     ) -> EncodeResult:
         """Store a memory.
 
-        ``wait`` is a :class:`~brain_db_sdk.wire.types.WaitMode` discriminant:
-        ``ACK`` (the edge's default) returns once the write is durable;
-        ``DERIVED`` blocks until derivation completes and returns its
-        :attr:`EncodeResult.trace`.
+        ``wait`` is ``"ack"`` (the edge's default), which returns once the write
+        is durable, or ``"derived"``, which blocks until derivation completes
+        and returns its :attr:`EncodeResult.trace`.
 
         ``allow_duplicates=True`` stores the text even when the same text is
         already stored in the space. Otherwise a repeat returns the stored
@@ -335,28 +336,28 @@ class BrainHttpClient:
         query: str,
         max_results: Optional[int] = None,
         subject: Optional[str] = None,
-        scope: Optional[str] = None,
+        scope: Optional[RecallScope] = None,
         include_trace: Optional[bool] = None,
         include_graph: Optional[bool] = None,
         *,
         include_edges: Optional[bool] = None,
         include_text: Optional[bool] = None,
-        want: Optional[int] = None,
+        want: Optional[Want] = None,
         resolved_cell: Optional[RecallCell] = None,
-        claims_cursor: Optional[Sequence[int]] = None,
+        claims_cursor: Optional[str] = None,
         confidence_threshold: Optional[float] = None,
         session_filter: Optional[Sequence[int]] = None,
         age_bound_unix_nanos: Optional[int] = None,
         as_of_record_time_unix_nanos: Optional[int] = None,
-        kind_filter: Optional[Sequence[int]] = None,
+        kind_filter: Optional[Sequence[MemoryKind]] = None,
         salience_floor: Optional[float] = None,
     ) -> RecallResult:
         """Recall memories for a cue.
 
         ``scope`` says how wide to read: ``"space"`` (the default — the
         caller's own space) or ``"namespace"``, which fans out across every
-        space in the caller's namespace and merges the hits. Case-insensitive;
-        any other value is rejected rather than quietly narrowed.
+        space in the caller's namespace and merges the hits. Any other value is
+        rejected rather than quietly narrowed.
 
         ``include_trace`` returns Brain's read pipeline alongside the hits as
         :attr:`RecallResult.trace` — which retrievers ran, how they were
@@ -374,19 +375,18 @@ class BrainHttpClient:
         :attr:`MemoryHit.edges`; ``include_text=False`` returns ids and scores
         without the text.
 
-        ``want`` is the answer shape asked for, a
-        :class:`~brain_db_sdk.wire.types.WantWire` discriminant.
+        ``want`` is the answer shape asked for: ``"singular"``, ``"set"``,
+        ``"scalar"`` or ``"passages"``.
         ``resolved_cell`` declares the ``(subject, predicate)`` cell the
         question is about; a claim shape is reachable only with one.
         ``claims_cursor`` is a previous answer's
-        :attr:`RecallResult.claims_next_cursor`.
+        :attr:`RecallResult.claims_next_cursor`, sent back verbatim.
 
         Filters: ``confidence_threshold`` is the floor a claim's confidence
         must clear; ``session_filter`` keeps memories written in those
         sessions; ``age_bound_unix_nanos`` keeps memories newer than that
         instant; ``as_of_record_time_unix_nanos`` reads the space as recorded
-        at that instant; ``kind_filter`` keeps those
-        :class:`~brain_db_sdk.wire.types.MemoryKind` discriminants;
+        at that instant; ``kind_filter`` keeps those memory kinds;
         ``salience_floor`` is the floor a memory's salience must clear.
         """
         body = _compact(
@@ -401,7 +401,7 @@ class BrainHttpClient:
                 "include_text": include_text,
                 "want": want,
                 "resolved_cell": None if resolved_cell is None else resolved_cell.to_dict(),
-                "claims_cursor": None if claims_cursor is None else list(claims_cursor),
+                "claims_cursor": claims_cursor,
                 "confidence_threshold": confidence_threshold,
                 "session_filter": None if session_filter is None else list(session_filter),
                 "age_bound_unix_nanos": age_bound_unix_nanos,
@@ -452,6 +452,8 @@ class BrainHttpClient:
         """Plan a path from a start state to a goal state.
 
         ``start`` / ``goal`` are ``{"text": ...}`` or ``{"memory_id": ...}``.
+        ``strategy`` is ``"auto"`` (the default), ``"a_star"``, ``"mcts"`` or
+        ``"attractor_rollout"``.
         """
         body = _compact(
             {
@@ -508,9 +510,9 @@ class BrainHttpClient:
         dir: Optional[str] = None,  # noqa: A002 - the edge's query param is `dir`
         include_tombstoned: Optional[bool] = None,
         *,
-        sort: Optional[int] = None,
-        kinds: Optional[Sequence[int]] = None,
-        time_axis: Optional[int] = None,
+        sort: Optional[MemoryListSort] = None,
+        kinds: Optional[Sequence[MemoryKind]] = None,
+        time_axis: Optional[MemoryListTimeAxis] = None,
         from_unix_nanos: Optional[int] = None,
         to_unix_nanos: Optional[int] = None,
         salience_min: Optional[float] = None,
@@ -522,13 +524,11 @@ class BrainHttpClient:
         ``cursor`` is the previous page's ``next_cursor``; ``dir`` is ``desc``
         (the default) or ``asc``.
 
-        ``sort`` is a :class:`~brain_db_sdk.wire.types.MemoryListSort`
-        discriminant (default ``CREATED``). ``kinds`` keeps those
-        :class:`~brain_db_sdk.wire.types.MemoryKind` discriminants; empty keeps
-        every kind. ``from_unix_nanos`` / ``to_unix_nanos`` bound the clock
-        ``time_axis`` names (a
-        :class:`~brain_db_sdk.wire.types.MemoryListTimeAxis` discriminant,
-        default ``CREATED``); ``0`` is unbounded. ``salience_min`` /
+        ``sort`` is ``"created"`` (the default), ``"salience"``,
+        ``"occurred"`` or ``"last_accessed"``. ``kinds`` keeps those memory
+        kinds; empty keeps every kind. ``from_unix_nanos`` / ``to_unix_nanos``
+        bound the clock ``time_axis`` names (``"created"``, the default, or
+        ``"occurred"``); ``0`` is unbounded. ``salience_min`` /
         ``salience_max`` are inclusive. ``text_contains`` keeps memories whose
         text contains that substring. Brain refuses a filter combination it
         does not support.
@@ -540,7 +540,7 @@ class BrainHttpClient:
                 "dir": dir,
                 "include_tombstoned": include_tombstoned,
                 "sort": sort,
-                "kinds": ",".join(str(k) for k in kinds) if kinds else None,
+                "kinds": ",".join(kinds) if kinds else None,
                 "time_axis": time_axis,
                 "from_unix_nanos": from_unix_nanos,
                 "to_unix_nanos": to_unix_nanos,
@@ -653,7 +653,11 @@ class BrainHttpClient:
         max_nodes: Optional[int] = None,
         include_superseded: Optional[bool] = None,
     ) -> TraverseResult:
-        """Walk the relation graph outward from one entity."""
+        """Walk the relation graph outward from one entity.
+
+        ``direction`` is ``"outgoing"`` (the default), ``"incoming"`` or
+        ``"both"``.
+        """
         body = _compact(
             {
                 "direction": direction,
@@ -685,6 +689,9 @@ class BrainHttpClient:
         cursor: Optional[str] = None,
     ) -> ListRelationsResult:
         """Relations touching one entity.
+
+        ``direction`` is ``"from"`` (the default: relations the entity is the
+        source of) or ``"to"``.
 
         ``relation_type`` goes on the wire as ``type`` — the edge's query struct
         renames it, because ``type`` is a Rust keyword there just as it is a
@@ -824,7 +831,7 @@ class BrainHttpClient:
         ``scope`` says where the document declares: ``"namespace"`` (the
         default -- the tenant's base, which every space resolves) or
         ``"space"`` (an overlay at the caller's effective space, which only
-        that space resolves). Case-insensitive; anything else the edge refuses
+        that space resolves). Anything else the edge refuses
         rather than narrowing to the base. ``None`` omits the field, which the
         edge reads as the namespace base -- it is NOT inferred from the
         effective space, which almost every request names.
@@ -1148,10 +1155,14 @@ class BrainHttpClient:
     def tombstone_statement(
         self,
         statement_id: str,
-        reason: int = TOMBSTONE_USER_REQUEST,
+        reason: Optional[RetireReason] = None,
         message: Optional[str] = None,
     ) -> TombstoneResult:
-        """Retire a claim. The row stays; reads stop returning it."""
+        """Retire a claim. The row stays; reads stop returning it.
+
+        ``reason`` is the audit reason; omitted, the edge records
+        ``"user_request"``.
+        """
         return TombstoneResult.from_dict(
             self._request(
                 "DELETE",
@@ -1164,7 +1175,7 @@ class BrainHttpClient:
     def retract_statement(
         self,
         statement_id: str,
-        reason: int = TOMBSTONE_USER_REQUEST,
+        reason: Optional[RetireReason] = None,
         message: Optional[str] = None,
     ) -> RetractStatementResult:
         """Withdraw a claim.
@@ -1281,15 +1292,13 @@ class BrainHttpClient:
     def tombstone_relation(
         self,
         relation_id: str,
-        reason: int = TOMBSTONE_USER_REQUEST,
+        reason: Optional[RetireReason] = None,
         message: Optional[str] = None,
     ) -> TombstoneResult:
         """Retire an edge.
 
-        ``reason`` is a code from Brain's closed audit set, the same one
-        :meth:`tombstone_statement` takes. Both were free text on this route
-        once, while the wire protocol had already made them codes; the edge
-        has since followed, so the two retire verbs now agree.
+        ``reason`` is the same audit reason :meth:`tombstone_statement` takes;
+        omitted, the edge records ``"user_request"``.
         """
         return TombstoneResult.from_dict(
             self._request(
@@ -1372,7 +1381,7 @@ class BrainHttpClient:
         vector: Sequence[float],
         model_fingerprint: str,
         session: Optional[int] = None,
-        kind: Optional[int] = None,
+        kind: Optional[MemoryKind] = None,
         salience_hint: Optional[float] = None,
         deduplicate: bool = True,
     ) -> EncodeResult:
@@ -1598,7 +1607,7 @@ class BrainHttpClient:
     def subscribe(
         self,
         sessions: Optional[Sequence[int]] = None,
-        kinds: Optional[Sequence[str]] = None,
+        kinds: Optional[Sequence[MemoryKind]] = None,
         memories: Optional[Sequence[str]] = None,
         include_history: bool = False,
         from_lsn: Optional[int] = None,

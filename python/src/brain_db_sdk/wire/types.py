@@ -2687,17 +2687,36 @@ class RecallTraceEmbed:
     # The query vector is the cue vector, so the query side embedded nothing
     # and ``query_latency_ms`` is 0.0.
     query_reused_cue: bool
+    # The query embed was still open at the deployment's hedge delay and sent
+    # its one duplicate request; ``query_latency_ms`` covers both. Absent from
+    # the wire when false.
+    query_hedge_fired: bool = False
+    # The query vector came from the hedge rather than the first request.
+    # Never true unless ``query_hedge_fired`` is. Absent from the wire when
+    # false.
+    query_hedge_won: bool = False
 
     def to_map(self) -> dict[str, Any]:
-        return {
+        m: dict[str, Any] = {
             "cue_latency_ms": mark_f64(self.cue_latency_ms),
             "query_latency_ms": mark_f64(self.query_latency_ms),
             "query_reused_cue": self.query_reused_cue,
         }
+        if self.query_hedge_fired:
+            m["query_hedge_fired"] = True
+        if self.query_hedge_won:
+            m["query_hedge_won"] = True
+        return m
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> RecallTraceEmbed:
-        return cls(m["cue_latency_ms"], m["query_latency_ms"], m["query_reused_cue"])
+        return cls(
+            m["cue_latency_ms"],
+            m["query_latency_ms"],
+            m["query_reused_cue"],
+            m.get("query_hedge_fired", False),
+            m.get("query_hedge_won", False),
+        )
 
 
 @dataclass

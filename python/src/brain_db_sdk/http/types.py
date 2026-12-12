@@ -11,9 +11,33 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Generic, Optional, TypeVar, Union
 
-from brain_db_sdk.wire.types import EncodeTrace, RecallTrace
-
 from .metadata import HttpMetadata, result_metadata
+from .names import (
+    ClaimState,
+    Coverage,
+    DropReason,
+    EdgeKind,
+    EmptyReason,
+    ExtractorKind,
+    MemoryKind,
+    MemoryState,
+    ProjectorDropCause,
+    ReadStrategy,
+    ResolutionOutcome,
+    ResolutionTier,
+    RetrieverName,
+    RetrieverStatus,
+    SchemaDropTarget,
+    SchemaSeverity,
+    ShapeDisposition,
+    StageKind,
+    TombstoneReason,
+    TraceItemKind,
+    TraceStatus,
+    TrustTier,
+    UnknownReason,
+    decode,
+)
 
 
 @dataclass
@@ -21,24 +45,24 @@ class EncodeResult(HttpMetadata):
     memory_id: str
     was_deduplicated: bool
     salience: float
-    kind: int
+    kind: MemoryKind
     created_at_unix_nanos: int
     auto_edges_added: int
     #: The log position the write committed at.
     lsn: int
-    #: Brain's storage id for the space the memory landed in.
+    #: The id the deployment names the space the memory landed in by, as
+    #: ``Whoami.space_id``.
     space_id: str
     session_id: int
     edges_out_count: int
     #: Fingerprint of the embedding model that embedded the text, lowercase hex.
     embedding_model_fp: str
-    #: Derivation stages still to run for this memory, as
-    #: :class:`~brain_db_sdk.wire.types.StageKind` discriminants.
-    pending_stages: list[int]
+    #: Derivation stages still to run for this memory.
+    pending_stages: list[StageKind]
     #: Whether the space had an active schema for extraction at write time.
     has_active_schema: bool
     #: The derivation trace; present only when the write was sent with
-    #: ``wait=WaitMode.DERIVED``.
+    #: ``wait="derived"``.
     trace: Optional[EncodeTrace] = None
 
     @classmethod
@@ -49,7 +73,7 @@ class EncodeResult(HttpMetadata):
             memory_id=d["memory_id"],
             was_deduplicated=d["was_deduplicated"],
             salience=d["salience"],
-            kind=d["kind"],
+            kind=decode(MemoryKind, d["kind"]),
             created_at_unix_nanos=d["created_at_unix_nanos"],
             auto_edges_added=d["auto_edges_added"],
             lsn=d["lsn"],
@@ -57,9 +81,9 @@ class EncodeResult(HttpMetadata):
             session_id=d["session_id"],
             edges_out_count=d["edges_out_count"],
             embedding_model_fp=d["embedding_model_fp"],
-            pending_stages=list(d["pending_stages"]),
+            pending_stages=[decode(StageKind, k) for k in d["pending_stages"]],
             has_active_schema=d["has_active_schema"],
-            trace=None if trace is None else EncodeTrace.from_map(trace),
+            trace=None if trace is None else EncodeTrace.from_dict(trace),
         )
 
 
@@ -93,9 +117,8 @@ class RecallClaim:
     #: The object's entity id when the object is an entity; ``None`` for a
     #: literal.
     object_entity_id: Optional[str]
-    #: A :class:`~brain_db_sdk.wire.types.ClaimStateWire` discriminant.
-    state: int
-    tier: int
+    state: ClaimState
+    tier: TrustTier
     confidence: float
     valid_from_unix_nanos: int
     valid_to_unix_nanos: int
@@ -108,8 +131,8 @@ class RecallClaim:
             statement_id=d["statement_id"],
             object_label=d["object_label"],
             object_entity_id=d.get("object_entity_id"),
-            state=d["state"],
-            tier=d["tier"],
+            state=decode(ClaimState, d["state"]),
+            tier=decode(TrustTier, d["tier"]),
             confidence=d["confidence"],
             valid_from_unix_nanos=d["valid_from_unix_nanos"],
             valid_to_unix_nanos=d["valid_to_unix_nanos"],
@@ -123,13 +146,12 @@ class RecallEdge:
 
     #: The linked memory's id, a 128-bit decimal string.
     target: str
-    #: A :class:`~brain_db_sdk.wire.types.EdgeKind` discriminant.
-    kind: int
+    kind: EdgeKind
     weight: float
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> RecallEdge:
-        return cls(target=d["target"], kind=d["kind"], weight=d["weight"])
+        return cls(target=d["target"], kind=decode(EdgeKind, d["kind"]), weight=d["weight"])
 
 
 @dataclass
@@ -155,17 +177,18 @@ class MemoryHit:
     rerank_score: Optional[float]
     confidence: float
     salience: float
-    kind: int
+    kind: MemoryKind
     created_at_unix_nanos: int
-    #: Brain's storage id for the space the memory lives in.
-    space_id: str
+    #: The id the deployment names the memory's space by, as
+    #: ``Whoami.space_id``; ``None`` for a namespace-scoped hit whose space has
+    #: no name the edge can report.
+    space_id: Optional[str]
     session_id: int
     last_accessed_at_unix_nanos: int
     #: Memory-to-memory links; ``None`` unless ``include_edges`` was asked for.
     edges: Optional[list[RecallEdge]]
-    #: The retriever lanes that found this hit, as
-    #: :class:`~brain_db_sdk.wire.types.RetrieverName` discriminants.
-    contributing_retrievers: list[int]
+    #: The retriever lanes that found this hit.
+    contributing_retrievers: list[RetrieverName]
     salience_initial: float
     access_count: int
     lsn: int
@@ -193,13 +216,15 @@ class MemoryHit:
             rerank_score=d["rerank_score"],
             confidence=d["confidence"],
             salience=d["salience"],
-            kind=d["kind"],
+            kind=decode(MemoryKind, d["kind"]),
             created_at_unix_nanos=d["created_at_unix_nanos"],
-            space_id=d["space_id"],
+            space_id=d.get("space_id"),
             session_id=d["session_id"],
             last_accessed_at_unix_nanos=d["last_accessed_at_unix_nanos"],
             edges=None if edges is None else [RecallEdge.from_dict(e) for e in edges],
-            contributing_retrievers=list(d["contributing_retrievers"]),
+            contributing_retrievers=[
+                decode(RetrieverName, r) for r in d["contributing_retrievers"]
+            ],
             salience_initial=d["salience_initial"],
             access_count=d["access_count"],
             lsn=d["lsn"],
@@ -235,22 +260,20 @@ class RecallResult(HttpMetadata):
     evidence_complete: bool
     memories: list[MemoryHit]
     #: Whether a requested shape was honoured, displaced by the truth state,
-    #: or never declared: a
-    #: :class:`~brain_db_sdk.wire.types.ShapeDispositionWire` discriminant.
-    shape_disposition: int
+    #: or never declared.
+    shape_disposition: ShapeDisposition
     #: The claims read from the declared cell.
     claims: list[RecallClaim]
-    #: Cursor bytes for the next page of claims; empty on the last page. Pass
-    #: it back as ``claims_cursor``.
-    claims_next_cursor: list[int]
     is_final: bool
     cumulative_count: int
-    #: Why a declared cell answered ``empty``: an
-    #: :class:`~brain_db_sdk.wire.types.EmptyReasonWire` discriminant.
-    empty_reason: Optional[int] = None
-    #: The :class:`~brain_db_sdk.wire.types.ClaimStateWire` that emptied the
-    #: cell; absent when time, not a state, emptied it.
-    emptied_by_state: Optional[int] = None
+    #: Opaque hex cursor for the next page of claims; ``None`` on the last
+    #: page. Pass it back verbatim as ``claims_cursor``.
+    claims_next_cursor: Optional[str] = None
+    #: Why a declared cell answered ``empty``.
+    empty_reason: Optional[EmptyReason] = None
+    #: The claim state that emptied the cell; absent when time, not a state,
+    #: emptied it.
+    emptied_by_state: Optional[ClaimState] = None
     #: The cell the answer was read from.
     cell: Optional[RecallCell] = None
     estimated_remaining: Optional[int] = None
@@ -261,21 +284,25 @@ class RecallResult(HttpMetadata):
     def from_dict(cls, d: dict[str, Any]) -> RecallResult:
         trace = d.get("trace")
         cell = d.get("cell")
+        empty_reason = d.get("empty_reason")
+        emptied_by_state = d.get("emptied_by_state")
         return cls(
             **result_metadata(d),
             shape=d["shape"],
             evidence_complete=d["evidence_complete"],
             memories=[MemoryHit.from_dict(m) for m in d["memories"]],
-            shape_disposition=d["shape_disposition"],
+            shape_disposition=decode(ShapeDisposition, d["shape_disposition"]),
             claims=[RecallClaim.from_dict(c) for c in d["claims"]],
-            claims_next_cursor=list(d["claims_next_cursor"]),
+            claims_next_cursor=d.get("claims_next_cursor"),
             is_final=d["is_final"],
             cumulative_count=d["cumulative_count"],
-            empty_reason=d.get("empty_reason"),
-            emptied_by_state=d.get("emptied_by_state"),
+            empty_reason=None if empty_reason is None else decode(EmptyReason, empty_reason),
+            emptied_by_state=(
+                None if emptied_by_state is None else decode(ClaimState, emptied_by_state)
+            ),
             cell=None if cell is None else RecallCell.from_dict(cell),
             estimated_remaining=d.get("estimated_remaining"),
-            trace=None if trace is None else RecallTrace.from_map(trace),
+            trace=None if trace is None else RecallTrace.from_dict(trace),
         )
 
 
@@ -457,12 +484,9 @@ class Whoami(HttpMetadata):
     #: The id the deployment names the space by; a request may send it back
     #: to address the same space.
     space_id: str
-    #: The space's slug, which addresses it as well; ``None`` where the
-    #: deployment names spaces by id only.
-    space: Optional[str]
-    #: Brain's storage id for the space. Equal to ``space_id`` on a self-host
-    #: edge; not an address any request accepts.
-    brain_space_id: str
+    #: The space's human-readable name: its slug where the deployment has
+    #: slugs, otherwise equal to ``space_id``. It addresses the space as well.
+    space: str
     permissions: Permissions
 
     @classmethod
@@ -471,8 +495,7 @@ class Whoami(HttpMetadata):
             **result_metadata(d),
             namespace=d["namespace"],
             space_id=d["space_id"],
-            space=d.get("space"),
-            brain_space_id=d["brain_space_id"],
+            space=d["space"],
             permissions=Permissions.from_dict(d["permissions"]),
         )
 
@@ -612,7 +635,8 @@ class ResolveEntityResult(HttpMetadata):
     #: ``"resolved"``, ``"created"``, ``"ambiguous"`` or ``"not_found"``. Any
     #: other value comes from a server newer than this build.
     outcome: str
-    tier: int
+    #: Which resolver tier decided the outcome; ``none`` when no tier matched.
+    tier: ResolutionTier
     confidence: float
     entity_id: Optional[str]
     candidate_ids: list[str]
@@ -622,7 +646,7 @@ class ResolveEntityResult(HttpMetadata):
         return cls(
             **result_metadata(d),
             outcome=d["outcome"],
-            tier=d["tier"],
+            tier=decode(ResolutionTier, d["tier"]),
             confidence=d["confidence"],
             entity_id=d.get("entity_id"),
             candidate_ids=list(d.get("candidate_ids", [])),
@@ -793,7 +817,7 @@ class StatementValue:
 
     ``value``'s Python type follows the tag: ``text`` is ``str``, ``integer``
     and ``unix_nanos`` are ``int``, ``float`` is ``float``, ``bool`` is
-    ``bool``, and ``blob`` is a ``list`` of byte-valued ``int``. Left as
+    ``bool``, and ``blob`` is a lowercase hex ``str``. Left as
     :data:`~typing.Any` because the contract genuinely varies it — ``type`` is
     what tells you which you have.
     """
@@ -903,9 +927,9 @@ class StatementDetail(HttpMetadata):
     #: When it was tombstoned (unix nanos; ``0`` = not tombstoned).
     #: ``tombstoned`` says whether; this says when.
     tombstoned_at_unix_nanos: int = 0
-    #: Tombstone reason code (``0`` = none) — why it was retired, where
-    #: ``tombstoned`` only says that it was.
-    tombstone_reason: int = 0
+    #: Why it was retired, where ``tombstoned`` only says that it was;
+    #: ``none`` while it is live.
+    tombstone_reason: TombstoneReason = "none"
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> StatementDetail:
@@ -930,7 +954,7 @@ class StatementDetail(HttpMetadata):
             extracted_at_unix_nanos=d.get("extracted_at_unix_nanos", 0),
             schema_version=d.get("schema_version", 0),
             tombstoned_at_unix_nanos=d.get("tombstoned_at_unix_nanos", 0),
-            tombstone_reason=d.get("tombstone_reason", 0),
+            tombstone_reason=decode(TombstoneReason, d.get("tombstone_reason", "none")),
         )
 
 
@@ -1016,8 +1040,8 @@ class GraphPage(HttpMetadata):
 class MemoryListItem:
     memory_id: str
     text: str
-    kind: int
-    state: int
+    kind: MemoryKind
+    state: MemoryState
     created_at_unix_nanos: int
     occurred_at_unix_nanos: int
     last_accessed_at_unix_nanos: int
@@ -1026,7 +1050,8 @@ class MemoryListItem:
     statement_count: int
     entity_count: int
     relation_count: int
-    #: Brain's storage id for the space the memory lives in.
+    #: The id the deployment names the memory's space by, as
+    #: ``Whoami.space_id``.
     space_id: str
     session_id: int
     #: The request that wrote the memory, lowercase hex.
@@ -1037,8 +1062,8 @@ class MemoryListItem:
         return cls(
             memory_id=d["memory_id"],
             text=d["text"],
-            kind=d["kind"],
-            state=d["state"],
+            kind=decode(MemoryKind, d["kind"]),
+            state=decode(MemoryState, d["state"]),
             created_at_unix_nanos=d["created_at_unix_nanos"],
             occurred_at_unix_nanos=d["occurred_at_unix_nanos"],
             last_accessed_at_unix_nanos=d["last_accessed_at_unix_nanos"],
@@ -1081,7 +1106,7 @@ class MemoryListPage(HttpMetadata):
 @dataclass
 class StageRecord:
     memory_id: str
-    kind: int
+    kind: MemoryKind
     salience: float
     created_at_unix_nanos: int
     occurred_at_unix_nanos: int
@@ -1093,7 +1118,7 @@ class StageRecord:
     def from_dict(cls, d: dict[str, Any]) -> StageRecord:
         return cls(
             memory_id=d["memory_id"],
-            kind=d["kind"],
+            kind=decode(MemoryKind, d["kind"]),
             salience=d["salience"],
             created_at_unix_nanos=d["created_at_unix_nanos"],
             occurred_at_unix_nanos=d["occurred_at_unix_nanos"],
@@ -1259,7 +1284,7 @@ class SchemaError:
     line: int
     column: int
     length: int
-    severity: int
+    severity: SchemaSeverity
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> SchemaError:
@@ -1269,7 +1294,7 @@ class SchemaError:
             line=d["line"],
             column=d["column"],
             length=d["length"],
-            severity=d["severity"],
+            severity=decode(SchemaSeverity, d["severity"]),
         )
 
 
@@ -1353,7 +1378,8 @@ class SchemaReplace(HttpMetadata):
 
 @dataclass
 class SpaceProvision(HttpMetadata):
-    space: str
+    #: The id the deployment names the space by, as ``Whoami.space_id``.
+    space_id: str
     #: Whether THIS call created it. The op is idempotent, so the rest of the
     #: body is identical either way and this is the only thing that tells
     #: "made it" from "it was already there".
@@ -1367,7 +1393,7 @@ class SpaceProvision(HttpMetadata):
     def from_dict(cls, d: dict[str, Any]) -> SpaceProvision:
         return cls(
             **result_metadata(d),
-            space=d["space"],
+            space_id=d["space_id"],
             created=d["created"],
             created_at_unix_nanos=d["created_at_unix_nanos"],
             last_active_unix_nanos=d["last_active_unix_nanos"],
@@ -1378,7 +1404,8 @@ class SpaceProvision(HttpMetadata):
 
 @dataclass
 class SpaceSummary:
-    space: str
+    #: The id the deployment names the space by, as ``Whoami.space_id``.
+    space_id: str
     created_at_unix_nanos: int
     last_active_unix_nanos: int
     memory_count: int
@@ -1387,7 +1414,7 @@ class SpaceSummary:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> SpaceSummary:
         return cls(
-            space=d["space"],
+            space_id=d["space_id"],
             created_at_unix_nanos=d["created_at_unix_nanos"],
             last_active_unix_nanos=d["last_active_unix_nanos"],
             memory_count=d["memory_count"],
@@ -1431,7 +1458,7 @@ class KnownUnknown:
     is zero: a caller must not read an unknown count as an empty space.
     """
 
-    reason: str
+    reason: UnknownReason
 
 
 #: A figure the engine reports exactly, or says it cannot report now. On the
@@ -1445,7 +1472,7 @@ def _known(d: dict[str, Any], value: Callable[[dict[str, Any]], T]) -> Known[T]:
     if state == "exact":
         return KnownExact(value(d["value"]))
     if state == "unknown":
-        return KnownUnknown(d["reason"])
+        return KnownUnknown(decode(UnknownReason, d["reason"]))
     raise ValueError(f"unknown Known state {state!r}")
 
 
@@ -1506,7 +1533,8 @@ class SpaceState(HttpMetadata):
 
 @dataclass
 class SpaceErased(HttpMetadata):
-    space: str
+    #: The id the deployment names the space by, as ``Whoami.space_id``.
+    space_id: str
     #: ``False`` when there was no registry row — already erased, or never
     #: written to.
     existed: bool
@@ -1516,7 +1544,7 @@ class SpaceErased(HttpMetadata):
     def from_dict(cls, d: dict[str, Any]) -> SpaceErased:
         return cls(
             **result_metadata(d),
-            space=d["space"],
+            space_id=d["space_id"],
             existed=d["existed"],
             memories_forgotten=d["memories_forgotten"],
         )
@@ -1529,8 +1557,6 @@ class SpaceErased(HttpMetadata):
 class SessionProvision(HttpMetadata):
     #: The id the deployment names the space by, as ``Whoami.space_id``.
     space_id: str
-    #: Brain's storage id for the space, as ``Whoami.brain_space_id``.
-    brain_space_id: str
     session_id: int
     #: Whether THIS call created it; the op is idempotent.
     created: bool
@@ -1543,7 +1569,6 @@ class SessionProvision(HttpMetadata):
         return cls(
             **result_metadata(d),
             space_id=d["space_id"],
-            brain_space_id=d["brain_space_id"],
             session_id=d["session_id"],
             created=d["created"],
             created_at_unix_nanos=d["created_at_unix_nanos"],
@@ -1575,8 +1600,6 @@ class SessionSummary:
 class ListSessionsResult(HttpMetadata):
     #: The id the deployment names the space by, as ``Whoami.space_id``.
     space_id: str
-    #: Brain's storage id for the space, as ``Whoami.brain_space_id``.
-    brain_space_id: str
     sessions: list[SessionSummary]
 
     @classmethod
@@ -1584,7 +1607,6 @@ class ListSessionsResult(HttpMetadata):
         return cls(
             **result_metadata(d),
             space_id=d["space_id"],
-            brain_space_id=d["brain_space_id"],
             sessions=[SessionSummary.from_dict(s) for s in d.get("sessions", [])],
         )
 
@@ -1593,8 +1615,6 @@ class ListSessionsResult(HttpMetadata):
 class SessionErased(HttpMetadata):
     #: The id the deployment names the space by, as ``Whoami.space_id``.
     space_id: str
-    #: Brain's storage id for the space, as ``Whoami.brain_space_id``.
-    brain_space_id: str
     session_id: int
     existed: bool
     memories_forgotten: int
@@ -1604,7 +1624,6 @@ class SessionErased(HttpMetadata):
         return cls(
             **result_metadata(d),
             space_id=d["space_id"],
-            brain_space_id=d["brain_space_id"],
             session_id=d["session_id"],
             existed=d["existed"],
             memories_forgotten=d["memories_forgotten"],
@@ -1781,8 +1800,7 @@ class Extractor:
     extractor_id: int
     namespace: str
     name: str
-    #: ``0`` = pattern, ``1`` = classifier, ``2`` = llm.
-    kind: int
+    kind: ExtractorKind
     schema_version: int
     created_at_unix_nanos: int
 
@@ -1792,7 +1810,7 @@ class Extractor:
             extractor_id=d["extractor_id"],
             namespace=d["namespace"],
             name=d["name"],
-            kind=d["kind"],
+            kind=decode(ExtractorKind, d["kind"]),
             schema_version=d["schema_version"],
             created_at_unix_nanos=d["created_at_unix_nanos"],
         )
@@ -1817,7 +1835,7 @@ class DropSchemaResult(HttpMetadata):
     namespace: str
     #: The new active version, or ``0`` when nothing was dropped.
     schema_version: int
-    target_kind: int
+    target_kind: SchemaDropTarget
     target_name: str
     #: ``False`` with ``live_rows > 0`` means the type is still in use and
     #: ``force`` was not set — nothing changed.
@@ -1831,7 +1849,7 @@ class DropSchemaResult(HttpMetadata):
             **result_metadata(d),
             namespace=d["namespace"],
             schema_version=d["schema_version"],
-            target_kind=d["target_kind"],
+            target_kind=decode(SchemaDropTarget, d["target_kind"]),
             target_name=d["target_name"],
             dropped=d["dropped"],
             live_rows=d["live_rows"],
@@ -1908,7 +1926,8 @@ class LlmCredential(HttpMetadata):
     #: amount of key material, not an opaque identifier, and must be treated as
     #: sensitive even though it cannot reconstruct the full key.
     fingerprint: str
-    created_at_unix_secs: int
+    #: Registration time, unix nanoseconds.
+    created_at_unix_nanos: int
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> LlmCredential:
@@ -1918,7 +1937,7 @@ class LlmCredential(HttpMetadata):
             model=d["model"],
             base_url=d["base_url"],
             fingerprint=d["fingerprint"],
-            created_at_unix_secs=d["created_at_unix_secs"],
+            created_at_unix_nanos=d["created_at_unix_nanos"],
         )
 
 
@@ -1935,8 +1954,8 @@ class PutLlmCredentialResult(HttpMetadata):
     #: The ``…`` plus last four characters of the provider key; treat it as
     #: sensitive.
     fingerprint: str
-    #: Registration time, unix seconds.
-    created_at: int
+    #: Registration time, unix nanoseconds.
+    created_at_unix_nanos: int
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> PutLlmCredentialResult:
@@ -1946,7 +1965,7 @@ class PutLlmCredentialResult(HttpMetadata):
             model=d["model"],
             base_url=d["base_url"],
             fingerprint=d["fingerprint"],
-            created_at=d["created_at"],
+            created_at_unix_nanos=d["created_at_unix_nanos"],
         )
 
 
@@ -1998,7 +2017,7 @@ class SubscriptionEvent:
     memory_id: str
     session_id: int
     text: str
-    kind: int
+    kind: MemoryKind
     salience: float
     timestamp_unix_nanos: int
     #: The feed position. Pass the last one back as ``from_lsn`` to resume.
@@ -2019,7 +2038,7 @@ class SubscriptionEvent:
             memory_id=d["memory_id"],
             session_id=d["session_id"],
             text=d["text"],
-            kind=d["kind"],
+            kind=decode(MemoryKind, d["kind"]),
             salience=d["salience"],
             timestamp_unix_nanos=d["timestamp_unix_nanos"],
             lsn=d["lsn"],
@@ -2082,4 +2101,462 @@ class ListEntityTypesResult(HttpMetadata):
             **result_metadata(d),
             items=[EntityType.from_dict(i) for i in d.get("items", [])],
             total=d["total"],
+        )
+
+
+# --- traces ----------------------------------------------------------------
+#
+# The read- and write-pipeline traces as the edge reports them: every
+# enumeration a name, every id a string (decimal memory ids, UUIDs for
+# entities, statements and relations), and no Brain-internal space id.
+
+
+@dataclass
+class TraceItem:
+    """An item a trace names: what it is, and its id."""
+
+    kind: TraceItemKind
+    id: str
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> TraceItem:
+        return cls(kind=decode(TraceItemKind, d["kind"]), id=d["id"])
+
+
+@dataclass
+class RecallTraceCandidate:
+    kind: TraceItemKind
+    id: str
+    text: str
+    score: float
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallTraceCandidate:
+        return cls(
+            kind=decode(TraceItemKind, d["kind"]),
+            id=d["id"],
+            text=d["text"],
+            score=d["score"],
+        )
+
+
+@dataclass
+class RecallTraceRetriever:
+    """One retriever lane: how it ran and every candidate it considered."""
+
+    name: RetrieverName
+    status: RetrieverStatus
+    status_detail: str
+    latency_ms: float
+    candidate_count: int
+    candidates: list[RecallTraceCandidate]
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallTraceRetriever:
+        return cls(
+            name=decode(RetrieverName, d["name"]),
+            status=decode(RetrieverStatus, d["status"]),
+            status_detail=d["status_detail"],
+            latency_ms=d["latency_ms"],
+            candidate_count=d["candidate_count"],
+            candidates=[RecallTraceCandidate.from_dict(c) for c in d.get("candidates", [])],
+        )
+
+
+@dataclass
+class RecallTraceSpaceTip:
+    frames: int
+    rows: int
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallTraceSpaceTip:
+        return cls(frames=d["frames"], rows=d["rows"])
+
+
+@dataclass
+class RecallTraceSpaceRead:
+    """One space the recall read."""
+
+    #: The id the deployment names the space by; ``None`` for a space with no
+    #: name the edge can report.
+    space_id: Optional[str]
+    tip: Optional[RecallTraceSpaceTip]
+    coverage: Coverage
+    strategy: ReadStrategy
+    frames_opened: Optional[int]
+    rows_scored: Optional[int]
+    rows_dropped_dead: Optional[int]
+    hits: int
+    latency_micros: int
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallTraceSpaceRead:
+        tip = d.get("tip")
+        return cls(
+            space_id=d.get("space_id"),
+            tip=None if tip is None else RecallTraceSpaceTip.from_dict(tip),
+            coverage=decode(Coverage, d["coverage"]),
+            strategy=decode(ReadStrategy, d["strategy"]),
+            frames_opened=d.get("frames_opened"),
+            rows_scored=d.get("rows_scored"),
+            rows_dropped_dead=d.get("rows_dropped_dead"),
+            hits=d["hits"],
+            latency_micros=d["latency_micros"],
+        )
+
+
+@dataclass
+class RecallTraceFilterChain:
+    """Candidate counts after each filter, and what each one dropped."""
+
+    before: int
+    after_type: int
+    after_temporal: int
+    after_confidence: int
+    after_tombstone: int
+    after_supersession: int
+    after_as_of: int
+    after_limit: int
+    dropped_by_type: list[str]
+    dropped_by_temporal: list[str]
+    dropped_by_confidence: list[str]
+    dropped_by_tombstone: list[str]
+    dropped_by_supersession: list[TraceItem]
+    dropped_by_as_of: list[TraceItem]
+    dropped_by_limit: list[TraceItem]
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallTraceFilterChain:
+        def items(key: str) -> list[TraceItem]:
+            return [TraceItem.from_dict(i) for i in d.get(key, [])]
+
+        return cls(
+            before=d["before"],
+            after_type=d["after_type"],
+            after_temporal=d["after_temporal"],
+            after_confidence=d["after_confidence"],
+            after_tombstone=d["after_tombstone"],
+            after_supersession=d["after_supersession"],
+            after_as_of=d["after_as_of"],
+            after_limit=d["after_limit"],
+            dropped_by_type=list(d.get("dropped_by_type", [])),
+            dropped_by_temporal=list(d.get("dropped_by_temporal", [])),
+            dropped_by_confidence=list(d.get("dropped_by_confidence", [])),
+            dropped_by_tombstone=list(d.get("dropped_by_tombstone", [])),
+            dropped_by_supersession=items("dropped_by_supersession"),
+            dropped_by_as_of=items("dropped_by_as_of"),
+            dropped_by_limit=items("dropped_by_limit"),
+        )
+
+
+@dataclass
+class RecallTraceRerank:
+    applied: bool
+    candidates: int
+    latency_ms: float
+    before_order: list[str]
+    after_order: list[str]
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallTraceRerank:
+        return cls(
+            applied=d["applied"],
+            candidates=d["candidates"],
+            latency_ms=d["latency_ms"],
+            before_order=list(d.get("before_order", [])),
+            after_order=list(d.get("after_order", [])),
+        )
+
+
+@dataclass
+class LaneScore:
+    retriever: RetrieverName
+    score: float
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> LaneScore:
+        return cls(retriever=decode(RetrieverName, d["retriever"]), score=d["score"])
+
+
+@dataclass
+class RecallTraceFusionItem:
+    memory_id: str
+    rrf_score: float
+    lane_scores: list[LaneScore]
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallTraceFusionItem:
+        return cls(
+            memory_id=d["memory_id"],
+            rrf_score=d["rrf_score"],
+            lane_scores=[LaneScore.from_dict(s) for s in d.get("lane_scores", [])],
+        )
+
+
+@dataclass
+class RecallTraceFusion:
+    items: list[RecallTraceFusionItem]
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallTraceFusion:
+        return cls(items=[RecallTraceFusionItem.from_dict(i) for i in d.get("items", [])])
+
+
+@dataclass
+class RecallTraceStatementSource:
+    memory_id: str
+    statement_id: str
+    fused_rank: int
+    fused_score: float
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallTraceStatementSource:
+        return cls(
+            memory_id=d["memory_id"],
+            statement_id=d["statement_id"],
+            fused_rank=d["fused_rank"],
+            fused_score=d["fused_score"],
+        )
+
+
+@dataclass
+class RecallTraceProjectorDrop:
+    item: TraceItem
+    cause: ProjectorDropCause
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallTraceProjectorDrop:
+        return cls(
+            item=TraceItem.from_dict(d["item"]),
+            cause=decode(ProjectorDropCause, d["cause"]),
+        )
+
+
+@dataclass
+class RecallTraceAssembly:
+    """What happened between the fused order and the rows handed to resolution."""
+
+    graph_only_demoted: list[str]
+    statement_sourced: list[RecallTraceStatementSource]
+    projector_dropped: list[RecallTraceProjectorDrop]
+    order_into_resolution: list[str]
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallTraceAssembly:
+        return cls(
+            graph_only_demoted=list(d.get("graph_only_demoted", [])),
+            statement_sourced=[
+                RecallTraceStatementSource.from_dict(s) for s in d.get("statement_sourced", [])
+            ],
+            projector_dropped=[
+                RecallTraceProjectorDrop.from_dict(p) for p in d.get("projector_dropped", [])
+            ],
+            order_into_resolution=list(d.get("order_into_resolution", [])),
+        )
+
+
+@dataclass
+class RecallTraceGap:
+    item: TraceItem
+    reason: Optional[DropReason]
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallTraceGap:
+        reason = d.get("reason")
+        return cls(
+            item=TraceItem.from_dict(d["item"]),
+            reason=None if reason is None else decode(DropReason, reason),
+        )
+
+
+@dataclass
+class RecallTraceResolution:
+    outcome: ResolutionOutcome
+    gaps: list[RecallTraceGap]
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallTraceResolution:
+        return cls(
+            outcome=decode(ResolutionOutcome, d["outcome"]),
+            gaps=[RecallTraceGap.from_dict(g) for g in d.get("gaps", [])],
+        )
+
+
+@dataclass
+class RecallTraceEmbed:
+    cue_latency_ms: float
+    query_latency_ms: float
+    #: The query vector is the cue vector, so the query side embedded nothing.
+    query_reused_cue: bool
+    #: The query embed was still open at the deployment's hedge delay and sent
+    #: its one duplicate request; ``query_latency_ms`` covers both.
+    query_hedge_fired: bool
+    #: The query vector came from the hedge rather than the first request.
+    query_hedge_won: bool
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallTraceEmbed:
+        return cls(
+            cue_latency_ms=d["cue_latency_ms"],
+            query_latency_ms=d["query_latency_ms"],
+            query_reused_cue=d["query_reused_cue"],
+            query_hedge_fired=d.get("query_hedge_fired", False),
+            query_hedge_won=d.get("query_hedge_won", False),
+        )
+
+
+@dataclass
+class RecallTrace:
+    """Brain's read-pipeline trace for one recall."""
+
+    retrievers: list[RecallTraceRetriever]
+    space_reads: list[RecallTraceSpaceRead]
+    filter_chain: RecallTraceFilterChain
+    rerank: Optional[RecallTraceRerank]
+    total_latency_ms: float
+    fusion: Optional[RecallTraceFusion]
+    assembly: RecallTraceAssembly
+    resolution: RecallTraceResolution
+    embed: RecallTraceEmbed
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallTrace:
+        rerank = d.get("rerank")
+        fusion = d.get("fusion")
+        return cls(
+            retrievers=[RecallTraceRetriever.from_dict(r) for r in d.get("retrievers", [])],
+            space_reads=[RecallTraceSpaceRead.from_dict(r) for r in d.get("space_reads", [])],
+            filter_chain=RecallTraceFilterChain.from_dict(d["filter_chain"]),
+            rerank=None if rerank is None else RecallTraceRerank.from_dict(rerank),
+            total_latency_ms=d["total_latency_ms"],
+            fusion=None if fusion is None else RecallTraceFusion.from_dict(fusion),
+            assembly=RecallTraceAssembly.from_dict(d["assembly"]),
+            resolution=RecallTraceResolution.from_dict(d["resolution"]),
+            embed=RecallTraceEmbed.from_dict(d["embed"]),
+        )
+
+
+@dataclass
+class EncodeTraceStage:
+    name: str
+    status: TraceStatus
+    latency_us: int
+    detail: str
+    artifact: Optional[StageArtifact] = None
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> EncodeTraceStage:
+        artifact = d.get("artifact")
+        return cls(
+            name=d["name"],
+            status=decode(TraceStatus, d["status"]),
+            latency_us=d["latency_us"],
+            detail=d["detail"],
+            artifact=None if artifact is None else StageArtifact.from_dict(artifact),
+        )
+
+
+@dataclass
+class EncodeTraceEntity:
+    id: str
+    name: Optional[str]
+    type_qname: str
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> EncodeTraceEntity:
+        return cls(id=d["id"], name=d.get("name"), type_qname=d["type_qname"])
+
+
+@dataclass
+class EncodeTraceStatement:
+    id: str
+    subject_name: Optional[str]
+    predicate: str
+    object_name: Optional[str]
+    confidence: float
+    event_at_unix_nanos: Optional[int] = None
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> EncodeTraceStatement:
+        return cls(
+            id=d["id"],
+            subject_name=d.get("subject_name"),
+            predicate=d["predicate"],
+            object_name=d.get("object_name"),
+            confidence=d["confidence"],
+            event_at_unix_nanos=d.get("event_at_unix_nanos"),
+        )
+
+
+@dataclass
+class EncodeTraceRelation:
+    source_name: Optional[str]
+    predicate: str
+    target_name: Optional[str]
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> EncodeTraceRelation:
+        return cls(
+            source_name=d.get("source_name"),
+            predicate=d["predicate"],
+            target_name=d.get("target_name"),
+        )
+
+
+@dataclass
+class EncodeTraceIndex:
+    name: str
+    status: TraceStatus
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> EncodeTraceIndex:
+        return cls(name=d["name"], status=decode(TraceStatus, d["status"]))
+
+
+@dataclass
+class EncodeTraceDedup:
+    was_deduplicated: bool
+    matched_memory_id: Optional[str]
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> EncodeTraceDedup:
+        return cls(
+            was_deduplicated=d["was_deduplicated"],
+            matched_memory_id=d.get("matched_memory_id"),
+        )
+
+
+@dataclass
+class EncodeTraceArtifacts:
+    entities: list[EncodeTraceEntity]
+    statements: list[EncodeTraceStatement]
+    relations: list[EncodeTraceRelation]
+    indexes: list[EncodeTraceIndex]
+    dedup: EncodeTraceDedup
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> EncodeTraceArtifacts:
+        return cls(
+            entities=[EncodeTraceEntity.from_dict(e) for e in d.get("entities", [])],
+            statements=[EncodeTraceStatement.from_dict(s) for s in d.get("statements", [])],
+            relations=[EncodeTraceRelation.from_dict(r) for r in d.get("relations", [])],
+            indexes=[EncodeTraceIndex.from_dict(i) for i in d.get("indexes", [])],
+            dedup=EncodeTraceDedup.from_dict(d["dedup"]),
+        )
+
+
+@dataclass
+class EncodeTrace:
+    """Brain's derivation trace for one write, returned when ``wait="derived"``."""
+
+    stages: list[EncodeTraceStage]
+    artifacts: EncodeTraceArtifacts
+    total_latency_us: int
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> EncodeTrace:
+        return cls(
+            stages=[EncodeTraceStage.from_dict(s) for s in d.get("stages", [])],
+            artifacts=EncodeTraceArtifacts.from_dict(d["artifacts"]),
+            total_latency_us=d["total_latency_us"],
         )

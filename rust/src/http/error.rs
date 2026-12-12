@@ -39,7 +39,7 @@ pub struct HttpErrorMetadata {
     /// Brain-assigned request identity.
     pub server_request_id: Option<crate::ServerRequestId>,
     /// Accounting facts, when Brain answered.
-    pub receipt: Option<crate::Receipt>,
+    pub receipt: Option<super::types::HttpReceipt>,
     /// Expected value on a failed precondition.
     pub expected: Option<serde_json::Value>,
     /// Actual value on a failed precondition.
@@ -57,7 +57,7 @@ impl BrainHttpError {
 
     /// Accounting facts attached to this response.
     #[must_use]
-    pub fn receipt(&self) -> Option<&crate::Receipt> {
+    pub fn receipt(&self) -> Option<&super::types::HttpReceipt> {
         self.metadata
             .as_ref()
             .and_then(|metadata| metadata.receipt.as_ref())

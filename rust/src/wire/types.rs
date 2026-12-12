@@ -1843,6 +1843,16 @@ pub struct RecallTraceEmbed {
     /// The query vector is the cue vector, so the query side embedded nothing
     /// and `query_latency_ms` is `0.0`.
     pub query_reused_cue: bool,
+    /// Whether the query embed was still open at the deployment's hedge delay
+    /// and sent its one duplicate request; `query_latency_ms` covers both.
+    /// Absent from the wire when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub query_hedge_fired: bool,
+    /// Whether the query vector came from the hedge rather than the first
+    /// request. Never true unless `query_hedge_fired` is. Absent from the wire
+    /// when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub query_hedge_won: bool,
 }
 
 /// What happened between the post-fusion order and the rows handed to
@@ -6320,3 +6330,33 @@ pub enum ReceiptLookupResponse {
 }
 
 use super::envelope::{Receipt, ServerRequestId};
+
+#[cfg(test)]
+mod query_hedge_tests {
+    use super::RecallTraceEmbed;
+    use crate::wire::cbor::{from_cbor_bytes, to_cbor_bytes};
+
+    /// The hedge flags are absent from the wire when false, so a trace whose
+    /// hedge never fired encodes exactly as before, and present when true.
+    #[test]
+    fn hedge_flags_are_absent_when_false_and_round_trip_when_true() {
+        let quiet = RecallTraceEmbed {
+            cue_latency_ms: 1.0,
+            query_latency_ms: 2.0,
+            query_reused_cue: false,
+            query_hedge_fired: false,
+            query_hedge_won: false,
+        };
+        let bytes = to_cbor_bytes(&quiet);
+        assert!(!bytes.windows(5).any(|w| w == b"hedge"));
+        assert_eq!(from_cbor_bytes::<RecallTraceEmbed>(&bytes).unwrap(), quiet);
+
+        let hedged = RecallTraceEmbed {
+            query_hedge_fired: true,
+            query_hedge_won: true,
+            ..quiet
+        };
+        let decoded: RecallTraceEmbed = from_cbor_bytes(&to_cbor_bytes(&hedged)).unwrap();
+        assert!(decoded.query_hedge_fired && decoded.query_hedge_won);
+    }
+}

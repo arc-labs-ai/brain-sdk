@@ -17,6 +17,7 @@ import { parseJsonWithBigInts } from "./json.js";
  */
 import { BrainHttpError } from "./errors.js";
 import { decodeJsonBody } from "./json.js";
+import { decodeNames, RESULT_NAMES } from "./names.js";
 import type { FeedItem, SubscriptionClosed, SubscriptionEvent } from "./types.js";
 
 /** One dispatched SSE frame, before it is decoded. */
@@ -148,7 +149,7 @@ function decode(frame: Frame, serverRequestId: bigint | undefined): FeedItem {
       cause: e,
     });
   }
-  return frame.event === "closed"
-    ? { kind: "closed", closed: payload as SubscriptionClosed }
-    : { kind: "event", event: payload as SubscriptionEvent };
+  if (frame.event === "closed") return { kind: "closed", closed: payload as SubscriptionClosed };
+  decodeNames(payload, RESULT_NAMES.subscriptionEvent);
+  return { kind: "event", event: payload as SubscriptionEvent };
 }

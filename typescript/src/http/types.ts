@@ -1,20 +1,4 @@
 import type { HttpMetadata } from "./metadata.js";
-import type { Receipt } from "../wire/envelope.js";
-import type {
-  ClaimStateWire,
-  EdgeKindWire,
-  EmptyReasonWire,
-  EncodeTrace as WireEncodeTrace,
-  MemoryKindWire,
-  MemoryListSort,
-  MemoryListTimeAxis,
-  RetrieverNameWire,
-  ShapeDispositionWire,
-  StageKind,
-  WaitMode,
-  WantWire,
-  RecallTrace as WireRecallTrace,
-} from "../wire/types.js";
 /**
  * The Brain HTTP contract — request/response shapes for {@link BrainHttpClient}.
  *
@@ -37,12 +21,22 @@ import type {
  *
  * Counts and the coarser clocks the edge also stores in 64 bits
  * (`memoryCount`, `memoriesForgotten`, `gracePeriodSeconds`, `fromUnixMs` /
- * `toUnixMs`, `createdAtUnixSecs`) stay `number`: 2^53 of anything countable
+ * `toUnixMs`) stay `number`: 2^53 of anything countable
  * is unreachable and 2^53 milliseconds is the year 287396, so there is nothing
  * to lose and arithmetic on them stays ordinary.
+ *
+ * Every enumeration is a lowercase snake_case name, never a number. A request
+ * must send one of the documented names. A response may carry a name this
+ * build was not written with — Brain gains kinds, stages and states over time —
+ * so every enumerated response field also admits `"unknown"`, which is what a
+ * name this build does not recognise decodes to; the response around it still
+ * decodes. Opaque bytes (cursors, fingerprints, blobs) are lowercase hex
+ * strings.
  */
 
-/** A directed memory-graph edge kind. */
+// --- enumerations ----------------------------------------------------------
+
+/** A directed memory-graph edge kind, as `link` and `unlink` take it. */
 export type EdgeKind =
   | "caused"
   | "followed_by"
@@ -56,9 +50,6 @@ export type EdgeKind =
 /**
  * The shape of an answer: what kind of thing the engine found, not how much of
  * it there was.
- *
- * `"unknown"` is what a server one version ahead reports — a shape this build
- * cannot name. The response around it still decodes.
  */
 export type AnswerShape =
   | "singular"
@@ -69,41 +60,270 @@ export type AnswerShape =
   | "passages"
   | "unknown";
 
+/** A memory's kind. Requests send one of the three named kinds. */
+export type MemoryKind = "episodic" | "semantic" | "consolidated" | "unknown";
+/** Whether a memory is live or tombstoned. */
+export type MemoryState = "active" | "tombstoned" | "unknown";
+/** A derivation stage still to run for a fresh memory. */
+export type StageKind = "auto_edge" | "temporal_edge" | "extractor" | "unknown";
+/** How long a write waits: the durable ack, or the end of derivation. */
+export type WaitMode = "ack" | "derived";
+/** The answer shape a recall asks for. */
+export type Want = "singular" | "set" | "scalar" | "passages";
+/** How wide a recall reads: the caller's space, or every space in its namespace. */
+export type RecallScope = "space" | "namespace";
+/** The order of a memory listing. */
+export type MemoryListSort = "created" | "salience" | "occurred" | "last_accessed";
+/** Which clock a memory listing's time bounds apply to. */
+export type MemoryListTimeAxis = "created" | "occurred";
+/** The audit reason a caller gives for retiring a statement or relation. */
+export type RetireReason =
+  | "source_memory_forgotten"
+  | "user_request"
+  | "schema_invalidation"
+  | "extractor_retraction";
+/** A claim's currency. */
+export type ClaimState =
+  | "current"
+  | "superseded"
+  | "contested"
+  | "stale"
+  | "unsupported"
+  | "retracted"
+  | "voided"
+  | "unknown";
+/** How strongly a claim's source is trusted, weakest first. */
+export type TrustTier = "reported" | "observed" | "asserted" | "curated" | "unknown";
+/** Why a declared cell answered `"empty"`. */
+export type EmptyReason = "no_cell" | "no_current_claim" | "not_in_force" | "unknown";
+/** Whether a declared answer shape was honoured, displaced, or never declared. */
+export type ShapeDisposition = "not_declared" | "honoured" | "displaced" | "unknown";
+/** A retriever lane. */
+export type RetrieverName = "semantic" | "lexical" | "graph" | "unknown";
+/** The resolver tier that decided an entity resolve; `none` when no tier matched. */
+export type ResolutionTier =
+  | "none"
+  | "exact"
+  | "fuzzy"
+  | "embedding"
+  | "disambiguated"
+  | "created"
+  | "unknown";
+/** How serious a schema finding is. */
+export type SchemaSeverity = "info" | "warning" | "error" | "unknown";
+/** How an extractor reads a memory. */
+export type ExtractorKind = "pattern" | "classifier" | "llm" | "unknown";
+/** The kind of declaration a schema drop named. */
+export type SchemaDropTarget = "predicate" | "relation_type" | "unknown";
+/** Why Brain tombstoned a statement or relation; `none` while it is live. */
+export type TombstoneReason =
+  | "none"
+  | "source_memory_forgotten"
+  | "user_request"
+  | "schema_invalidation"
+  | "extractor_retraction"
+  | "retract"
+  | "retention_expired"
+  | "unknown";
+/** What an end of a memory-graph edge is. */
+export type EdgeEndKind = "memory" | "entity" | "unknown";
+/** Whether a memory-graph edge was written by a caller or derived by Brain. */
+export type EdgeOrigin = "explicit" | "auto_derived" | "unknown";
+/** Why a space statistic is not reported right now. */
+export type UnknownReason = "rebuilding" | "unavailable" | "unknown";
+/** How a traced stage ended. */
+export type TraceStatus = "ok" | "skipped" | "failed" | "timeout" | "unknown";
+/** What a trace item id names. */
+export type TraceItemKind = "memory" | "statement" | "entity" | "relation" | "unknown";
+/** How a retriever lane ended. */
+export type RetrieverStatus = "success" | "skipped" | "timeout" | "failure" | "unknown";
+/** How far a space read's index covers its rows. */
+export type Coverage = "empty" | "covered" | "behind" | "diverged" | "unknown";
+/** How a space read scored its rows. */
+export type ReadStrategy =
+  | "rescore"
+  | "codes_then_rescore"
+  | "resident_hnsw"
+  | "shared_hnsw"
+  | "mixed"
+  | "unknown";
+/** Why the statement projector removed a candidate. */
+export type ProjectorDropCause =
+  | "not_memory_backed"
+  | "statement_has_no_evidence_memory"
+  | "duplicate_memory"
+  | "memory_row_missing"
+  | "memory_tombstoned"
+  | "out_of_caller_scope"
+  | "unknown";
+/** How a recall's declared shape was resolved. */
+export type ResolutionOutcome =
+  | "not_declared"
+  | "honoured"
+  | "displaced_contested"
+  | "displaced_empty_no_cell"
+  | "displaced_empty_no_current_claim"
+  | "displaced_empty_not_in_force"
+  | "displaced_one_current_claim"
+  | "displaced_multi_valued"
+  | "unknown";
+/** Why evidence was left out of an answer. */
+export type DropReason =
+  | "filter"
+  | "exclude"
+  | "budget"
+  | "diversity"
+  | "lane_declined"
+  | "unknown";
+/** What kind of schema declaration a receipt names. */
+export type SchemaDeclKind = "entity_type" | "predicate" | "relation_type" | "unknown";
+
+/** A request value: any of an enumeration's names except `"unknown"`. */
+export type Named<T extends string> = Exclude<T, "unknown">;
+
+// --- receipt ---------------------------------------------------------------
+
+/** One model's share of the provider calls an operation made. */
+export interface HttpProviderUsage {
+  model: string;
+  calls: number;
+  promptTokens?: number;
+  completionTokens?: number;
+}
+
+/** The schema declaration an operation touched. */
+export interface HttpSchemaDecl {
+  kind: SchemaDeclKind;
+  id: number;
+}
+
+/**
+ * How an operation ended. A refusal or failure names Brain's error code; a
+ * kind this build does not know decodes as `"unknown"`.
+ */
+export type HttpReceiptOutcome =
+  | { kind: "ok" }
+  | { kind: "refused"; code: string }
+  | { kind: "failed"; code: string }
+  | { kind: "unknown" };
+
+/**
+ * The receipt Brain attaches to an answer, as the HTTP surface reports it.
+ *
+ * Accounting only: which operation ran (`op`, by name), where its time went
+ * (`stagesUs`, keyed by stage name), what it read and wrote, and how it ended.
+ * The identity it ran under is not repeated here — `whoami` reports that.
+ */
+export interface HttpReceipt {
+  /** The operation Brain ran, by name (`encode`, `recall`, ...). */
+  op: string;
+  /** Brain's id for this request, 32 lowercase hex digits. */
+  serverRequestId: string;
+  /** `true` when Brain answered from an earlier request with the same
+   * idempotency key rather than running the operation again. */
+  replayed: boolean;
+  /** Microseconds spent per pipeline stage, keyed by stage name. */
+  stagesUs: Record<string, number>;
+  totalUs: number;
+  memoriesRead?: number;
+  memoriesWritten?: number;
+  rowsScanned?: number;
+  bytesRead?: number;
+  bytesWritten?: number;
+  providerCalls?: number;
+  embedTokens?: number;
+  cacheHits?: number;
+  cacheMisses?: number;
+  providerUsage: HttpProviderUsage[];
+  schemaVersion?: number;
+  schemaDecl?: HttpSchemaDecl;
+  outcome: HttpReceiptOutcome;
+}
+
 // --- encode ---------------------------------------------------------------
 export interface EncodeInput {
   text: string;
   session?: bigint;
   occurredAtUnixNanos?: bigint;
-  /** `WaitMode.Ack` (default) returns after the durable ack;
-   * `WaitMode.Derived` waits for async derivation and returns its `trace`.
-   * Sent as the integer discriminant. */
+  /** `"ack"` (default) returns after the durable ack; `"derived"` waits for
+   * async derivation and returns its `trace`. */
   wait?: WaitMode;
   /** Store the text even when the same text is already stored in the space.
    * Default false: a repeat returns the stored memory with `wasDeduplicated`. */
   allowDuplicates?: boolean;
 }
-/** The encode trace returned when `wait` is `WaitMode.Derived`. */
-export type EncodeTrace = TraceJson<WireEncodeTrace>;
 export interface EncodeResult extends HttpMetadata {
   memoryId: string;
   wasDeduplicated: boolean;
   salience: number;
-  kind: number;
+  kind: MemoryKind;
   createdAtUnixNanos: bigint;
   autoEdgesAdded: number;
   /** The log position the write committed at. */
   lsn: bigint;
+  /** The id the deployment names the memory's space by. */
   spaceId: string;
   sessionId: bigint;
   edgesOutCount: number;
-  /** Fingerprint of the embedding model that embedded the text. */
+  /** Fingerprint of the embedding model that embedded the text, lowercase hex. */
   embeddingModelFp: string;
   /** Derivation stages still to run for this memory. */
   pendingStages: StageKind[];
   /** Whether the space had an active schema for extraction at write time. */
   hasActiveSchema: boolean;
-  /** Present when `wait` was `WaitMode.Derived`. */
+  /** Present when `wait` was `"derived"`. */
   trace?: EncodeTrace;
+}
+
+// --- encode trace ---------------------------------------------------------
+
+/** What derivation did for one write, returned when `wait` is `"derived"`. */
+export interface EncodeTrace {
+  stages: EncodeTraceStage[];
+  artifacts: EncodeTraceArtifacts;
+  totalLatencyUs: number;
+}
+export interface EncodeTraceStage {
+  name: string;
+  status: TraceStatus;
+  latencyUs: number;
+  detail: string;
+  artifact?: StageArtifact;
+}
+export interface EncodeTraceArtifacts {
+  entities: EncodeTraceEntity[];
+  statements: EncodeTraceStatement[];
+  relations: EncodeTraceRelation[];
+  indexes: EncodeTraceIndex[];
+  dedup: EncodeTraceDedup;
+}
+export interface EncodeTraceEntity {
+  id: string;
+  /** `null` when no readable spelling is left. */
+  name: string | null;
+  typeQname: string;
+}
+export interface EncodeTraceStatement {
+  id: string;
+  subjectName: string | null;
+  predicate: string;
+  objectName: string | null;
+  confidence: number;
+  eventAtUnixNanos?: bigint;
+}
+export interface EncodeTraceRelation {
+  sourceName: string | null;
+  predicate: string;
+  targetName: string | null;
+}
+export interface EncodeTraceIndex {
+  name: string;
+  status: TraceStatus;
+}
+export interface EncodeTraceDedup {
+  wasDeduplicated: boolean;
+  /** The memory the write collapsed onto (128-bit decimal string). */
+  matchedMemoryId: string | null;
 }
 
 // --- recall ---------------------------------------------------------------
@@ -114,9 +334,8 @@ export interface RecallInput {
   subject?: string;
   /** How wide to read: `"space"` (the default — the caller's own space) or
    * `"namespace"`, which fans out across every space in the caller's
-   * namespace and merges the hits. Case-insensitive; any other value is
-   * rejected rather than quietly narrowed to the default. */
-  scope?: string;
+   * namespace and merges the hits. */
+  scope?: RecallScope;
   /** Return Brain's read-pipeline trace as `RecallResult.trace`.
    *
    * It is large, and it does NOT scale with `maxResults`: the trace reports
@@ -136,13 +355,13 @@ export interface RecallInput {
   includeEdges?: boolean;
   /** Return each hit's text (default true); `false` returns ids and scores only. */
   includeText?: boolean;
-  /** The answer shape the caller wants, as the integer discriminant. */
-  want?: WantWire;
+  /** The answer shape the caller wants. */
+  want?: Want;
   /** The `(subject, predicate)` cell the question is about. Declaring one is
    * what makes a claim shape (`singular`, `set`, `scalar`, `empty`) reachable. */
   resolvedCell?: RecallCell;
-  /** Opaque cursor bytes from a previous answer's `claimsNextCursor`. */
-  claimsCursor?: number[];
+  /** The hex cursor from a previous answer's `claimsNextCursor`, sent back exactly. */
+  claimsCursor?: string;
   /** Floor a claim's confidence must clear, `[0, 1]`. */
   confidenceThreshold?: number;
   /** Only memories written in these sessions. */
@@ -152,7 +371,7 @@ export interface RecallInput {
   /** Read the space as it was recorded at this unix-nanosecond instant. */
   asOfRecordTimeUnixNanos?: bigint;
   /** Only memories of these kinds. */
-  kindFilter?: MemoryKindWire[];
+  kindFilter?: Named<MemoryKind>[];
   /** Floor a memory's salience must clear. */
   salienceFloor?: number;
 }
@@ -166,8 +385,8 @@ export interface RecallClaim {
   statementId: string;
   objectLabel: string;
   objectEntityId: string | null;
-  state: ClaimStateWire;
-  tier: number;
+  state: ClaimState;
+  tier: TrustTier;
   confidence: number;
   validFromUnixNanos: bigint;
   validToUnixNanos: bigint;
@@ -178,7 +397,7 @@ export interface RecallClaim {
 export interface RecallEdge {
   /** The linked memory's id (128-bit decimal string). */
   target: string;
-  kind: EdgeKindWire;
+  kind: EdgeKind | "unknown";
   weight: number;
 }
 export interface RecallGraph {
@@ -207,17 +426,19 @@ export interface MemoryHit {
   rerankScore: number | null;
   confidence: number;
   salience: number;
-  kind: number;
+  kind: MemoryKind;
   createdAtUnixNanos: bigint;
   /** What this memory is connected to, when `includeGraph` was set. */
   graph?: RecallGraph;
-  spaceId: string;
+  /** The id the deployment names the memory's space by; `null` for a
+   * namespace-wide hit whose space has no name this deployment can report. */
+  spaceId: string | null;
   sessionId: bigint;
   lastAccessedAtUnixNanos: bigint;
   /** Memory-to-memory links, when `includeEdges` was set; otherwise `null`. */
   edges: RecallEdge[] | null;
   /** The retriever lanes that found this hit. */
-  contributingRetrievers: RetrieverNameWire[];
+  contributingRetrievers: RetrieverName[];
   salienceInitial: number;
   accessCount: number;
   lsn: bigint;
@@ -227,18 +448,128 @@ export interface MemoryHit {
   edgesOutCount: number;
   edgesInCount: number;
 }
-// The HTTP decoder keeps safe integer literals as numbers and preserves
-// wider integers as bigints. JSON byte arrays decode as ordinary arrays.
-type TraceJson<T> = T extends bigint
-  ? number | bigint
-  : T extends Uint8Array
-    ? number[]
-    : T extends object
-      ? { [K in keyof T]: TraceJson<T[K]> }
-      : T;
 
-/** The structured read-pipeline trace returned by RECALL. */
-export type RecallTrace = TraceJson<WireRecallTrace>;
+// --- recall trace ---------------------------------------------------------
+
+/** An item a trace names: its kind, and its id (a decimal string for a
+ * memory, a UUID otherwise). */
+export interface TraceItem {
+  kind: TraceItemKind;
+  id: string;
+}
+/** Brain's read-pipeline trace, returned when `includeTrace` was set. */
+export interface RecallTrace {
+  retrievers: RecallTraceRetriever[];
+  spaceReads: RecallTraceSpaceRead[];
+  filterChain: RecallTraceFilterChain;
+  rerank: RecallTraceRerank | null;
+  totalLatencyMs: number;
+  fusion: RecallTraceFusion | null;
+  assembly: RecallTraceAssembly;
+  resolution: RecallTraceResolution;
+  embed: RecallTraceEmbed;
+}
+export interface RecallTraceRetriever {
+  name: RetrieverName;
+  status: RetrieverStatus;
+  statusDetail: string;
+  latencyMs: number;
+  candidateCount: number;
+  candidates: RecallTraceCandidate[];
+}
+export interface RecallTraceCandidate {
+  kind: TraceItemKind;
+  id: string;
+  text: string;
+  score: number;
+}
+export interface RecallTraceSpaceRead {
+  /** The id the deployment names the space by; `null` when it has no name to report. */
+  spaceId: string | null;
+  tip: RecallTraceSpaceTip | null;
+  coverage: Coverage;
+  strategy: ReadStrategy;
+  framesOpened: number | null;
+  rowsScored: number | null;
+  rowsDroppedDead: number | null;
+  hits: number;
+  latencyMicros: number;
+}
+export interface RecallTraceSpaceTip {
+  frames: number;
+  rows: number;
+}
+export interface RecallTraceFilterChain {
+  before: number;
+  afterType: number;
+  afterTemporal: number;
+  afterConfidence: number;
+  afterTombstone: number;
+  afterSupersession: number;
+  afterAsOf: number;
+  afterLimit: number;
+  droppedByType: string[];
+  droppedByTemporal: string[];
+  droppedByConfidence: string[];
+  droppedByTombstone: string[];
+  droppedBySupersession: TraceItem[];
+  droppedByAsOf: TraceItem[];
+  droppedByLimit: TraceItem[];
+}
+export interface RecallTraceRerank {
+  applied: boolean;
+  candidates: number;
+  latencyMs: number;
+  beforeOrder: string[];
+  afterOrder: string[];
+}
+export interface RecallTraceFusion {
+  items: RecallTraceFusionItem[];
+}
+export interface RecallTraceFusionItem {
+  memoryId: string;
+  rrfScore: number;
+  laneScores: LaneScore[];
+}
+export interface LaneScore {
+  retriever: RetrieverName;
+  score: number;
+}
+export interface RecallTraceAssembly {
+  graphOnlyDemoted: string[];
+  statementSourced: RecallTraceStatementSource[];
+  projectorDropped: RecallTraceProjectorDrop[];
+  orderIntoResolution: string[];
+}
+export interface RecallTraceStatementSource {
+  memoryId: string;
+  statementId: string;
+  fusedRank: number;
+  fusedScore: number;
+}
+export interface RecallTraceProjectorDrop {
+  item: TraceItem;
+  cause: ProjectorDropCause;
+}
+export interface RecallTraceResolution {
+  outcome: ResolutionOutcome;
+  gaps: RecallTraceGap[];
+}
+export interface RecallTraceGap {
+  item: TraceItem;
+  reason: DropReason | null;
+}
+export interface RecallTraceEmbed {
+  cueLatencyMs: number;
+  queryLatencyMs: number;
+  /** The query vector is the cue vector, so the query side embedded nothing. */
+  queryReusedCue: boolean;
+  /** The query-side embed was still open at the deployment's hedge delay and
+   * sent its one duplicate request; `queryLatencyMs` covers both. */
+  queryHedgeFired: boolean;
+  /** The query vector came from the hedge rather than the first request. */
+  queryHedgeWon: boolean;
+}
 
 export interface RecallResult extends HttpMetadata {
   /**
@@ -263,17 +594,18 @@ export interface RecallResult extends HttpMetadata {
   evidenceComplete: boolean;
   memories: MemoryHit[];
   /** Whether the declared shape was honoured, displaced, or never declared. */
-  shapeDisposition: ShapeDispositionWire;
+  shapeDisposition: ShapeDisposition;
   /** Why a declared cell answered `"empty"`. */
-  emptyReason?: EmptyReasonWire;
+  emptyReason?: EmptyReason;
   /** The state that removed the last claim in force, on an empty cell. */
-  emptiedByState?: ClaimStateWire;
+  emptiedByState?: ClaimState;
   /** The cell the answer was read from. */
   cell?: RecallCell;
   /** The claims read from the declared cell. */
   claims: RecallClaim[];
-  /** Cursor bytes for the next page of claims; empty on the last page. */
-  claimsNextCursor: number[];
+  /** The hex cursor for the next page of claims; absent on the last page.
+   * Send it back as `claimsCursor`. */
+  claimsNextCursor?: string;
   isFinal: boolean;
   cumulativeCount: number;
   estimatedRemaining?: number;
@@ -333,7 +665,7 @@ export interface PlanInput {
   maxWallTimeMs?: number;
   /** Default 32; the cloud gateway accepts 1..=1024. */
   maxBranches?: number;
-  /** `auto` (default), `astar`, `mcts` or `attractor_rollout`. */
+  /** `auto` (default), `a_star`, `mcts` or `attractor_rollout`. */
   strategy?: string;
   /** Return the engine's search trace as `trace` on the result. Off by
    * default and free when off — the engine builds it only when asked.
@@ -419,10 +751,8 @@ export interface Whoami extends HttpMetadata {
   namespace: string;
   /** The id the deployment names the space by; a request may send it back to address the same space. */
   spaceId: string;
-  /** The space's slug, which addresses it as well; `null` where the deployment names spaces by id only. */
-  space: string | null;
-  /** Brain's storage id for the space. Equal to `spaceId` on a self-host edge; not an address any request accepts. */
-  brainSpaceId: string;
+  /** The space's human-readable name: its slug where the deployment has slugs, otherwise equal to `spaceId`. */
+  space: string;
   permissions: Permissions;
 }
 export interface Capabilities extends HttpMetadata {
@@ -446,9 +776,9 @@ export interface MemoryListQuery {
   dir?: string;
   /** Include tombstoned memories (default false). */
   includeTombstoned?: boolean;
-  /** Order by, as the integer discriminant (default `MemoryListSort.Created`). */
+  /** Order by (default `"created"`). */
   sort?: MemoryListSort;
-  /** Comma-separated memory kinds: `episodic`, `semantic`, `consolidated`. */
+  /** Comma-separated memory kind names: `episodic`, `semantic`, `consolidated`. */
   kinds?: string;
   /** Which clock `fromUnixNanos`/`toUnixNanos` bound (default created). */
   timeAxis?: MemoryListTimeAxis;
@@ -464,8 +794,8 @@ export interface MemoryListQuery {
 export interface MemoryListItem {
   memoryId: string;
   text: string;
-  kind: number;
-  state: number;
+  kind: MemoryKind;
+  state: MemoryState;
   createdAtUnixNanos: bigint;
   occurredAtUnixNanos: bigint;
   lastAccessedAtUnixNanos: bigint;
@@ -489,7 +819,7 @@ export interface MemoryListPage extends HttpMetadata {
 /** One extraction stage's record for `GET /v1/memories/{id}/inspect`. */
 export interface StageRecord {
   memoryId: string;
-  kind: number;
+  kind: MemoryKind;
   salience: number;
   createdAtUnixNanos: bigint;
   occurredAtUnixNanos: bigint;
@@ -682,7 +1012,7 @@ export interface ResolveEntityResult extends HttpMetadata {
   /** `"resolved"`, `"created"`, `"ambiguous"` or `"not_found"`. Any other
    * value comes from a server newer than this build. */
   outcome: string;
-  tier: number;
+  tier: ResolutionTier;
   confidence: number;
   /** The resolved entity, or `null` when nothing matched. */
   entityId: string | null;
@@ -691,8 +1021,8 @@ export interface ResolveEntityResult extends HttpMetadata {
 
 // --- traversal -------------------------------------------------------------
 export interface TraverseInput {
-  /** `outgoing` (default), `incoming`, or `both`. */
-  direction?: string;
+  /** `"outgoing"` (default), `"incoming"`, or `"both"`. */
+  direction?: "outgoing" | "incoming" | "both";
   /** Relation types to follow (empty/omitted = every type). */
   relationTypes?: string[];
   /** Max hop depth; omitted → 3, clamped to `1..=5`. */
@@ -722,9 +1052,9 @@ export interface TraverseResult {
 
 /** `GET /v1/entities/{id}/relations` filters; the anchor is the path id. */
 export interface ListRelationsQuery {
-  /** `from`/`outgoing`/`out` (default) or `to`/`incoming`/`in`. There is no
-   * `both` (`400`): list each direction and merge. */
-  direction?: string;
+  /** `"from"` (default) or `"to"`. There is no `both` (`400`): list each
+   * direction and merge. */
+  direction?: "from" | "to";
   /**
    * Relation-type filter; omitted = any type. Named `type` because that is the
    * query parameter the edge reads — its Rust field is `relation_type` with
@@ -789,12 +1119,6 @@ export interface RelationDetail extends HttpMetadata {
    * whether; this says when. */
   tombstonedAtUnixNanos: bigint;
   tombstoned: boolean;
-  /** Display name of `fromEntity`; absent when it could not be resolved.
-   *
-   * The server resolves these so a caller does not have to; without them every consumer re-queries each id just to print a name. */
-  fromName?: string;
-  /** Display name of `toEntity`; absent when it could not be resolved. */
-  toName?: string;
 }
 export interface ListRelationsResult extends HttpMetadata {
   relations: RelationDetail[];
@@ -829,7 +1153,8 @@ export type StatementValue =
   | { type: "float"; value: number }
   | { type: "bool"; value: boolean }
   | { type: "unix_nanos"; value: bigint }
-  | { type: "blob"; value: number[] };
+  /** Opaque bytes as a lowercase hex string. */
+  | { type: "blob"; value: string };
 
 /** `GET /v1/statements` filters. */
 export interface ListStatementsQuery {
@@ -913,15 +1238,9 @@ export interface StatementDetail extends HttpMetadata {
   /** When it was tombstoned (`0n` = not tombstoned). `tombstoned` says
    * whether; this says when. */
   tombstonedAtUnixNanos: bigint;
-  /** Tombstone reason code (`0` = none) — why it was retired, where
-   * `tombstoned` only says that it was. */
-  tombstoneReason: number;
-  /** Display name of `subject`; absent when it could not be resolved.
-   *
-   * The server resolves these so a caller does not have to; without them every consumer re-queries each id just to print a name. */
-  subjectName?: string;
-  /** Display name of an entity object (absent for values); absent when it could not be resolved. */
-  objectName?: string;
+  /** Why it was retired (`"none"` while it is live), where `tombstoned`
+   * only says that it was. */
+  tombstoneReason: TombstoneReason;
 }
 export interface ListStatementsResult extends HttpMetadata {
   statements: StatementDetail[];
@@ -988,7 +1307,7 @@ export interface SchemaError {
   line: number;
   column: number;
   length: number;
-  severity: number;
+  severity: SchemaSeverity;
 }
 export interface SchemaUploadInput {
   schemaDocument: string;
@@ -998,8 +1317,8 @@ export interface SchemaUploadInput {
   allowBreaking?: boolean;
   /** Where this document declares: `"namespace"` (the default — the tenant's
    * base, which every space resolves) or `"space"` (an overlay at the caller's
-   * effective space, which only that space resolves). Case-insensitive;
-   * anything else the edge refuses rather than narrowing to the base.
+   * effective space, which only that space resolves). Anything else the edge
+   * refuses rather than narrowing to the base.
    *
    * Omitted reads as the namespace base. It is NOT inferred from the
    * effective space, which almost every request names. */
@@ -1051,7 +1370,8 @@ export interface CreateSpaceInput {
   metadata?: string;
 }
 export interface SpaceProvision extends HttpMetadata {
-  space: string;
+  /** The id the deployment names the space by. */
+  spaceId: string;
   /**
    * Whether THIS call created it. The op is idempotent, so the rest of the
    * body is identical either way and this is the only thing that tells
@@ -1067,7 +1387,8 @@ export interface ListSpacesQuery {
   limit?: number;
 }
 export interface SpaceSummary {
-  space: string;
+  /** The id the deployment names the space by. */
+  spaceId: string;
   createdAtUnixNanos: bigint;
   lastActiveUnixNanos: bigint;
   memoryCount: number;
@@ -1083,9 +1404,7 @@ export interface ListSpacesResult extends HttpMetadata {
   crossShardComplete: boolean;
 }
 /** A figure the engine reports exactly, or says it cannot report now. */
-export type Known<T> =
-  | { state: "exact"; value: T }
-  | { state: "unknown"; reason: "rebuilding" | "unavailable" };
+export type Known<T> = { state: "exact"; value: T } | { state: "unknown"; reason: UnknownReason };
 export interface SpaceCounts {
   memories: number;
   entities: number;
@@ -1107,7 +1426,8 @@ export interface SpaceState extends HttpMetadata {
   statsEpoch: number;
 }
 export interface SpaceErased extends HttpMetadata {
-  space: string;
+  /** The id the deployment names the space by. */
+  spaceId: string;
   /** `false` when there was no registry row — already erased, or never written to. */
   existed: boolean;
   memoriesForgotten: number;
@@ -1126,8 +1446,6 @@ export interface CreateSessionInput {
 export interface SessionProvision extends HttpMetadata {
   /** The id the deployment names the space by; a request may send it back to address the same space. */
   spaceId: string;
-  /** Brain's storage id for the space. Equal to `spaceId` on a self-host edge; not an address any request accepts. */
-  brainSpaceId: string;
   sessionId: bigint;
   /** Whether THIS call created it; the op is idempotent. */
   created: boolean;
@@ -1148,8 +1466,6 @@ export interface SessionSummary {
 export interface ListSessionsResult extends HttpMetadata {
   /** The id the deployment names the space by; a request may send it back to address the same space. */
   spaceId: string;
-  /** Brain's storage id for the space. Equal to `spaceId` on a self-host edge; not an address any request accepts. */
-  brainSpaceId: string;
   sessions: SessionSummary[];
 }
 export interface DeleteSessionQuery {
@@ -1159,8 +1475,6 @@ export interface DeleteSessionQuery {
 export interface SessionErased extends HttpMetadata {
   /** The id the deployment names the space by; a request may send it back to address the same space. */
   spaceId: string;
-  /** Brain's storage id for the space. Equal to `spaceId` on a self-host edge; not an address any request accepts. */
-  brainSpaceId: string;
   sessionId: bigint;
   existed: boolean;
   memoriesForgotten: number;
@@ -1249,7 +1563,8 @@ export interface SupersedeStatementResult extends HttpMetadata {
   version: number;
 }
 export interface RetireStatementQuery {
-  reason?: number;
+  /** Why it is being retired; the edge reads an omitted reason as `"user_request"`. */
+  reason?: RetireReason;
   message?: string;
 }
 export interface RetractStatementResult extends HttpMetadata {
@@ -1298,10 +1613,9 @@ export interface SupersedeRelationResult extends HttpMetadata {
   version: number;
 }
 export interface TombstoneRelationQuery {
-  /** Why the edge is being retired, from Brain's closed audit set:
-   * `1` SourceMemoryForgotten, `2` UserRequest, `3` SchemaInvalidation,
-   * `4` ExtractorRetraction. Matches {@link RetireStatementQuery}. */
-  reason?: number;
+  /** Why the edge is being retired; the edge reads an omitted reason as
+   * `"user_request"`. Matches {@link RetireStatementQuery}. */
+  reason?: RetireReason;
   /** A human note kept alongside the code. */
   message?: string;
 }
@@ -1333,8 +1647,7 @@ export interface Extractor {
   extractorId: number;
   namespace: string;
   name: string;
-  /** `0` = pattern, `1` = classifier, `2` = llm. */
-  kind: number;
+  kind: ExtractorKind;
   schemaVersion: number;
   createdAtUnixNanos: bigint;
 }
@@ -1359,7 +1672,7 @@ export interface DropSchemaResult extends HttpMetadata {
   namespace: string;
   /** The new active version, or `0` when nothing was dropped. */
   schemaVersion: number;
-  targetKind: number;
+  targetKind: SchemaDropTarget;
   targetName: string;
   /**
    * `false` with `liveRows > 0` means the type is still in use and `force`
@@ -1384,7 +1697,7 @@ export interface EncodeVectorInput {
   /** 16 bytes as lowercase hex (32 characters). */
   modelFingerprint: string;
   session?: bigint;
-  kind?: number;
+  kind?: Named<MemoryKind>;
   salienceHint?: number;
   /**
    * Collapse a repeat onto the memory it duplicates. `true` when left unset:
@@ -1482,8 +1795,8 @@ export interface PutLlmCredentialResult extends HttpMetadata {
   baseUrl: string;
   /** Last-four display suffix of the provider key; treat it as sensitive. */
   fingerprint: string;
-  /** Registration time, unix seconds. */
-  createdAt: number;
+  /** Registration time. */
+  createdAtUnixNanos: bigint;
 }
 export interface LlmCredential extends HttpMetadata {
   provider: string;
@@ -1503,7 +1816,8 @@ export interface LlmCredential extends HttpMetadata {
    * key material, so treat it as sensitive rather than as an opaque identifier.
    */
   fingerprint: string;
-  createdAtUnixSecs: number;
+  /** Registration time. */
+  createdAtUnixNanos: bigint;
 }
 export interface LlmCredentialDeleted extends HttpMetadata {
   /**
@@ -1532,7 +1846,7 @@ export interface LlmCredentialCheck extends HttpMetadata {
 
 export interface SubscribeQuery {
   sessions?: bigint[];
-  kinds?: string[];
+  kinds?: Named<MemoryKind>[];
   memories?: string[];
   includeHistory?: boolean;
   /** Resume after this feed position. */
@@ -1545,7 +1859,7 @@ export interface SubscriptionEvent {
   memoryId: string;
   sessionId: bigint;
   text: string;
-  kind: number;
+  kind: MemoryKind;
   salience: number;
   timestampUnixNanos: bigint;
   /** The feed position. Pass the last one back as `fromLsn` to resume. */
@@ -1556,10 +1870,24 @@ export interface SubscriptionEvent {
    * on `type` reads the same either way.
    */
   graph?: { type: string } & Record<string, unknown>;
-  edge?: Record<string, unknown>;
+  edge?: EdgeEvent;
   stageKind?: string;
   stageOutcome?: string;
   stage?: { type: string } & Record<string, unknown>;
+}
+/** A memory-graph edge change on the feed. */
+export interface EdgeEvent {
+  fromKind: EdgeEndKind;
+  /** A decimal string for a memory end, a UUID for an entity end. */
+  fromId: string;
+  toKind: EdgeEndKind;
+  toId: string;
+  kind: EdgeKind | "unknown";
+  relationTypeId: number | null;
+  weight: number;
+  relationId: string | null;
+  supersededRelationId: string | null;
+  origin: EdgeOrigin;
 }
 /**
  * The terminal item on a feed. Carries where the feed got to, so the next
@@ -1572,7 +1900,7 @@ export interface SubscriptionClosed {
 }
 /** What arrives on the feed: a change, or the terminal close. */
 export type FeedItem =
-  | { kind: "receipt"; receipt: Receipt; serverRequestId: bigint | undefined }
+  | { kind: "receipt"; receipt: HttpReceipt; serverRequestId: bigint | undefined }
   | { kind: "event"; event: SubscriptionEvent }
   | { kind: "closed"; closed: SubscriptionClosed };
 

@@ -8,12 +8,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { parseRetryAfter } from "../../src/http/client.js";
-import {
-  BrainHttpClient,
-  BrainHttpError,
-  NO_HTTP_RETRY,
-  receiptStageName,
-} from "../../src/http/index.js";
+import { BrainHttpClient, BrainHttpError, NO_HTTP_RETRY } from "../../src/http/index.js";
 
 const BASE = "http://127.0.0.1:8080";
 
@@ -124,11 +119,5 @@ describe("call options", () => {
     const feed = await client.subscribe({}, { signal: controller.signal });
     await feed.close();
     expect(fetchMock).toHaveBeenCalledTimes(1);
-  });
-
-  it("names a receipt stage index as the edge's JSON does", () => {
-    expect(receiptStageName(3)).toBe("embed");
-    expect(receiptStageName(5)).toBe("retrieve");
-    expect(receiptStageName(99)).toBeUndefined();
   });
 });

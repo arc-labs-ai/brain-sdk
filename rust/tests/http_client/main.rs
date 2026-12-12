@@ -19,16 +19,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use brain_db_sdk::http::{
-    BrainHttpClient, CreateEntityInput, CreateSessionInput, DeleteSessionQuery, EncodeVectorInput,
-    GetRelationQuery, GetStatementQuery, GraphFetchQuery, HttpRetryPolicy, ListEntitiesQuery,
-    ListRelationsQuery, ListSessionsQuery, ListStatementsQuery, MemoryListQuery, RecallCell,
-    RecallInput, ResolveEntityInput, SchemaGetQuery, SchemaReplaceInput, SchemaUploadInput,
-    SchemaValidateInput, StatementObject, StatementValue, TraverseInput,
-};
-use brain_db_sdk::wire::types::{
-    ClaimStateWire, EdgeKindWire, Known, MemoryKindWire, MemoryListSortWire,
-    MemoryListTimeAxisWire, RetrieverNameWire, ShapeDispositionWire, SpaceCounts, StageKind,
-    UnknownReason, WaitMode, WantWire,
+    BrainHttpClient, ClaimState, CreateEntityInput, CreateSessionInput, DeleteSessionQuery,
+    EdgeKind, EncodeVectorInput, GetRelationQuery, GetStatementQuery, GraphFetchQuery,
+    HttpRetryPolicy, Known, ListEntitiesQuery, ListRelationsQuery, ListSessionsQuery,
+    ListStatementsQuery, MemoryKind, MemoryListQuery, MemoryListSort, MemoryListTimeAxis,
+    RecallCell, RecallInput, RecallScope, ResolveEntityInput, RetrieverName, SchemaGetQuery,
+    SchemaReplaceInput, SchemaUploadInput, SchemaValidateInput, ShapeDisposition, SpaceCounts,
+    StageKind, StatementObject, StatementValue, TombstoneReason, TraverseInput, TrustTier,
+    UnknownReason, WaitMode, Want,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -211,18 +209,18 @@ fn dedup_reply(st: &mut State, sent: &str) -> Option<(u16, String)> {
 /// acknowledged write with no trace.
 const ENCODE_TAIL: &str = r#""lsn":9,"space_id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b",
     "session_id":0,"edges_out_count":0,"embedding_model_fp":"00112233445566778899aabbccddeeff",
-    "pending_stages":[0,2],"has_active_schema":false"#;
+    "pending_stages":["auto_edge","extractor"],"has_active_schema":false"#;
 
 /// An empty `passages` `RecallResponseDto` body.
 const RECALL_EMPTY: &str = r#"{"shape":"passages","evidence_complete":true,"memories":[],
-    "shape_disposition":0,"claims":[],"claims_next_cursor":[],"is_final":true,
+    "shape_disposition":"not_declared","claims":[],"is_final":true,
     "cumulative_count":0}"#;
 
 /// An `EncodeResponseDto` body naming one memory.
 fn encode_reply(memory_id: &str, was_deduplicated: bool) -> String {
     format!(
         r#"{{"memory_id":"{memory_id}","was_deduplicated":{was_deduplicated},"salience":0.5,
-            "kind":0,"created_at_unix_nanos":7,"auto_edges_added":0,{ENCODE_TAIL}}}"#
+            "kind":"episodic","created_at_unix_nanos":7,"auto_edges_added":0,{ENCODE_TAIL}}}"#
     )
 }
 
@@ -257,7 +255,7 @@ fn client(edge: &MockEdge) -> BrainHttpClient {
 }
 
 const WHOAMI: &str = r#"{"namespace":"ns","space_id":"00000000-0000-0000-0000-000000000000",
-  "space":"notes","brain_space_id":"11111111-1111-1111-1111-111111111111",
+  "space":"notes",
   "permissions":{"can_encode":true,"can_recall":true,"can_plan":true,
   "can_reason":true,"can_forget":true,"can_admin":false,"can_resolve":true}}"#;
 
@@ -267,7 +265,7 @@ const INSPECT: &str = r#"{"memory_id":"m1","text":"the kettle whistled",
   "edges":[{"kind":"caused","direction":"outgoing","peer":"m2","weight":0.8,
     "created_at_unix_nanos":3}],
   "artifact":{"vector":[0.25,0.5],
-    "record":{"memory_id":"m1","kind":0,"salience":0.5,"created_at_unix_nanos":1,
+    "record":{"memory_id":"m1","kind":"semantic","salience":0.5,"created_at_unix_nanos":1,
       "occurred_at_unix_nanos":2,"vector_dim":768,"text_len":19,"lsn":9},
     "keyword_fields":[{"field":"text","terms":["kettle"]}],
     "graph":{"nodes":[{"id":"n1","name":"kettle","kind":"entity","type_qname":"brain:Thing"}],
@@ -322,7 +320,7 @@ const STATEMENT_V2: &str = r#"{"statement_id":"s2","kind":"Fact","subject":"e1",
   "state":"current","event_at_unix_nanos":1,"valid_from_unix_nanos":2,"valid_to_unix_nanos":0,
   "tombstoned":false,"version":2,"superseded_by":null,"supersedes":"s1",
   "chain_root":"s1","extractor_id":4,"extracted_at_unix_nanos":77,
-  "schema_version":3,"tombstoned_at_unix_nanos":0,"tombstone_reason":0}"#;
+  "schema_version":3,"tombstoned_at_unix_nanos":0,"tombstone_reason":"none"}"#;
 
 /// Assert the edge saw exactly one request, and that it was `method path`.
 /// `path` includes the query string, which is the point for the read routes:
@@ -351,7 +349,7 @@ fn path_of(edge: &MockEdge) -> String {
 #[tokio::test]
 async fn encode_posts_to_the_right_route_carrying_the_key() {
     let reply = format!(
-        r#"{{"memory_id":"42","was_deduplicated":false,"salience":0.5,"kind":0,
+        r#"{{"memory_id":"42","was_deduplicated":false,"salience":0.5,"kind":"episodic",
             "created_at_unix_nanos":7,"auto_edges_added":1,{ENCODE_TAIL}}}"#
     );
     let edge = mock_edge(vec![(200, &reply)]).await;
@@ -391,13 +389,14 @@ async fn encode_posts_to_the_right_route_carrying_the_key() {
         vec![StageKind::AutoEdge, StageKind::Extractor]
     );
     assert_eq!(out.embedding_model_fp, "00112233445566778899aabbccddeeff");
+    assert_eq!(out.kind, MemoryKind::Episodic);
     assert!(out.trace.is_none());
 }
 
 #[tokio::test]
 async fn encode_sends_wait_and_allow_duplicates_when_set() {
     let reply = format!(
-        r#"{{"memory_id":"42","was_deduplicated":false,"salience":0.5,"kind":0,
+        r#"{{"memory_id":"42","was_deduplicated":false,"salience":0.5,"kind":"episodic",
             "created_at_unix_nanos":7,"auto_edges_added":0,{ENCODE_TAIL}}}"#
     );
     let edge = mock_edge(vec![(200, &reply)]).await;
@@ -411,23 +410,22 @@ async fn encode_sends_wait_and_allow_duplicates_when_set() {
         .await
         .expect("encode");
     let body: serde_json::Value = serde_json::from_str(&edge.seen()[0].body).unwrap();
-    assert_eq!(body["wait"], 1);
+    assert_eq!(body["wait"], "derived");
     assert_eq!(body["allow_duplicates"], true);
 }
 
-/// whoami and every session result carry the space's deployment id and
-/// Brain's storage id under their own names.
+/// whoami names the space by the deployment's id and its human-readable name;
+/// session results carry the deployment's id only. Brain's storage id never
+/// appears.
 #[tokio::test]
-async fn whoami_and_session_results_carry_both_space_ids() {
+async fn whoami_and_session_results_name_the_space_by_its_deployment_id() {
     const ID: &str = "00000000-0000-0000-0000-000000000000";
-    const BRAIN: &str = "11111111-1111-1111-1111-111111111111";
     let edge = mock_edge(vec![(200, WHOAMI)]).await;
     let me = client(&edge).whoami().await.expect("whoami");
     assert_eq!(me.space_id, ID);
-    assert_eq!(me.space.as_deref(), Some("notes"));
-    assert_eq!(me.brain_space_id, BRAIN);
+    assert_eq!(me.space, "notes");
 
-    let ids = format!(r#""space_id":"{ID}","brain_space_id":"{BRAIN}""#);
+    let ids = format!(r#""space_id":"{ID}""#);
     let provisioned = format!(
         r#"{{{ids},"session_id":7,"created":true,"created_at_unix_nanos":0,
         "last_active_unix_nanos":0,"memory_count":0}}"#
@@ -443,26 +441,17 @@ async fn whoami_and_session_results_carry_both_space_ids() {
         })
         .await
         .expect("create");
-    assert_eq!(
-        (p.space_id.as_str(), p.brain_space_id.as_str()),
-        (ID, BRAIN)
-    );
+    assert_eq!(p.space_id, ID);
     let l = c
         .list_sessions(&ListSessionsQuery::default())
         .await
         .expect("list");
-    assert_eq!(
-        (l.space_id.as_str(), l.brain_space_id.as_str()),
-        (ID, BRAIN)
-    );
+    assert_eq!(l.space_id, ID);
     let e = c
         .delete_session(7, &DeleteSessionQuery::default())
         .await
         .expect("delete");
-    assert_eq!(
-        (e.space_id.as_str(), e.brain_space_id.as_str()),
-        (ID, BRAIN)
-    );
+    assert_eq!(e.space_id, ID);
 }
 
 #[tokio::test]
@@ -511,7 +500,7 @@ async fn memory_reads_hit_their_routes() {
         .expect("memory_list");
     assert_route(&edge, "GET", "/v1/memories?limit=2&dir=desc");
 
-    // The enum filters travel as the integers the edge decodes.
+    // The enum filters travel as their names.
     let edge = mock_edge(vec![(
         200,
         r#"{"items":[],"cumulative_count":0,"is_final":true}"#,
@@ -519,8 +508,8 @@ async fn memory_reads_hit_their_routes() {
     .await;
     let page = client(&edge)
         .memory_list(&MemoryListQuery {
-            sort: Some(MemoryListSortWire::Salience),
-            time_axis: Some(MemoryListTimeAxisWire::Occurred),
+            sort: Some(MemoryListSort::Salience),
+            time_axis: Some(MemoryListTimeAxis::Occurred),
             kinds: Some("episodic,semantic".to_string()),
             from_unix_nanos: Some(5),
             text_contains: Some("kettle".to_string()),
@@ -531,7 +520,7 @@ async fn memory_reads_hit_their_routes() {
     assert_route(
         &edge,
         "GET",
-        "/v1/memories?sort=1&kinds=episodic%2Csemantic&time_axis=1&from_unix_nanos=5&text_contains=kettle",
+        "/v1/memories?sort=salience&kinds=episodic%2Csemantic&time_axis=occurred&from_unix_nanos=5&text_contains=kettle",
     );
     assert!(page.is_final);
     assert_eq!(page.next_cursor, None);
@@ -554,6 +543,7 @@ async fn memory_reads_hit_their_routes() {
     // None rather than fail the whole inspect.
     assert!(out.edges[0].annotation.is_none());
     let record = out.artifact.record.expect("record");
+    assert_eq!(record.kind, MemoryKind::Semantic);
     assert_eq!(record.vector_dim, 768);
     assert_eq!(record.lsn, 9);
     let graph = out.artifact.graph.expect("graph");
@@ -599,7 +589,7 @@ async fn entity_reads_hit_their_routes() {
         .list_relations(
             "e1",
             &ListRelationsQuery {
-                direction: Some("outgoing".to_string()),
+                direction: Some("from".to_string()),
                 relation_type: Some("works_at".to_string()),
                 ..Default::default()
             },
@@ -715,7 +705,10 @@ async fn a_read_carries_the_supersession_chain_and_its_provenance() {
     assert_eq!(out.extractor_id, 4);
     assert_eq!(out.extracted_at_unix_nanos, 77);
     assert_eq!(out.schema_version, 3);
-    assert_eq!((out.tombstoned_at_unix_nanos, out.tombstone_reason), (0, 0));
+    assert_eq!(
+        (out.tombstoned_at_unix_nanos, out.tombstone_reason),
+        (0, TombstoneReason::None)
+    );
 
     let edge = mock_edge(vec![(200, RELATION_V2)]).await;
     let out = client(&edge)
@@ -771,7 +764,7 @@ async fn an_edge_that_omits_the_provenance_fields_still_decodes() {
         .expect("get_statement");
     assert_eq!(
         (out.version, out.schema_version, out.tombstone_reason),
-        (0, 0, 0)
+        (0, 0, TombstoneReason::None)
     );
     assert_eq!((out.supersedes, out.superseded_by), (None, None));
 }
@@ -797,7 +790,7 @@ async fn recall_sends_its_scope_only_when_one_is_asked_for() {
     client(&edge)
         .recall(&RecallInput {
             query: "kettle".to_string(),
-            scope: Some("namespace".to_string()),
+            scope: Some(RecallScope::Namespace),
             ..Default::default()
         })
         .await
@@ -814,20 +807,20 @@ async fn a_shaped_recall_round_trips_the_cell_claims_and_hit_detail() {
         r#"{"shape":"singular","evidence_complete":true,
             "memories":[{"memory_id":"340282366920938463463374607431768211455","text":"t",
               "similarity_score":0.7,"fused_score":0.5,"rerank_score":null,
-              "confidence":0.9,"salience":0.5,"kind":1,"created_at_unix_nanos":7,
-              "space_id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b","session_id":3,
+              "confidence":0.9,"salience":0.5,"kind":"semantic","created_at_unix_nanos":7,
+              "space_id":null,"session_id":3,
               "last_accessed_at_unix_nanos":8,
-              "edges":[{"target":"12","kind":2,"weight":0.25}],
-              "contributing_retrievers":[0,2,9],"salience_initial":0.4,
+              "edges":[{"target":"12","kind":"derived_from","weight":0.25}],
+              "contributing_retrievers":["semantic","graph","a_future_lane"],"salience_initial":0.4,
               "access_count":2,"lsn":11,"flags":1,"consolidated_at_unix_nanos":null,
               "occurred_at_unix_nanos":6,"edges_out_count":1,"edges_in_count":0}],
-            "shape_disposition":1,
+            "shape_disposition":"honoured",
             "cell":{"subject":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7c","predicate":"app:lives_in"},
             "claims":[{"statement_id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7d",
-              "object_label":"Lisbon","state":0,"tier":2,"confidence":0.8,
+              "object_label":"Lisbon","state":"current","tier":"asserted","confidence":0.8,
               "valid_from_unix_nanos":1,"valid_to_unix_nanos":0,
               "evidence":["340282366920938463463374607431768211455"]}],
-            "claims_next_cursor":[],"is_final":true,"cumulative_count":1,
+            "claims_next_cursor":"0aff","is_final":true,"cumulative_count":1,
             "estimated_remaining":0}"#,
     )])
     .await;
@@ -838,32 +831,34 @@ async fn a_shaped_recall_round_trips_the_cell_claims_and_hit_detail() {
     let out = client(&edge)
         .recall(&RecallInput {
             query: "where does Ada live?".to_string(),
-            want: Some(WantWire::Singular),
+            want: Some(Want::Singular),
             resolved_cell: Some(cell.clone()),
             include_edges: true,
-            kind_filter: Some(vec![MemoryKindWire::Semantic]),
+            kind_filter: Some(vec![MemoryKind::Semantic]),
             session_filter: Some(vec![3]),
-            claims_cursor: vec![1, 2],
+            claims_cursor: Some("01ab".to_string()),
             ..Default::default()
         })
         .await
         .expect("recall");
 
     let body: serde_json::Value = serde_json::from_str(&edge.seen()[0].body).unwrap();
-    assert_eq!(body["want"], 0);
+    assert_eq!(body["want"], "singular");
     assert_eq!(body["resolved_cell"]["predicate"], "app:lives_in");
     assert_eq!(body["include_edges"], true);
-    assert_eq!(body["kind_filter"], serde_json::json!([1]));
+    assert_eq!(body["kind_filter"], serde_json::json!(["semantic"]));
     assert_eq!(body["session_filter"], serde_json::json!([3]));
-    assert_eq!(body["claims_cursor"], serde_json::json!([1, 2]));
+    assert_eq!(body["claims_cursor"], "01ab");
     for unset in ["include_text", "salience_floor", "age_bound_unix_nanos"] {
         assert!(body.get(unset).is_none(), "{unset} must be absent");
     }
 
     assert_eq!(out.shape, "singular");
-    assert_eq!(out.shape_disposition, ShapeDispositionWire::Honoured);
+    assert_eq!(out.shape_disposition, ShapeDisposition::Honoured);
     assert_eq!(out.cell, Some(cell));
-    assert_eq!(out.claims[0].state, ClaimStateWire::Current);
+    assert_eq!(out.claims[0].state, ClaimState::Current);
+    assert_eq!(out.claims[0].tier, TrustTier::Asserted);
+    assert_eq!(out.claims_next_cursor.as_deref(), Some("0aff"));
     assert_eq!(out.claims[0].object_entity_id, None);
     assert_eq!(out.claims[0].evidence[0], out.memories[0].memory_id);
     assert_eq!(out.empty_reason, None);
@@ -872,19 +867,24 @@ async fn a_shaped_recall_round_trips_the_cell_claims_and_hit_detail() {
     assert_eq!(
         hit.contributing_retrievers,
         vec![
-            RetrieverNameWire::Semantic,
-            RetrieverNameWire::Graph,
-            RetrieverNameWire::Unknown
+            RetrieverName::Semantic,
+            RetrieverName::Graph,
+            RetrieverName::Unknown
         ]
     );
     let edges = hit.edges.as_ref().expect("edges were asked for");
     assert_eq!(
         (edges[0].target.as_str(), edges[0].kind),
-        ("12", EdgeKindWire::DerivedFrom)
+        ("12", EdgeKind::DerivedFrom)
     );
     assert_eq!(
         (hit.session_id, hit.lsn, hit.occurred_at_unix_nanos),
         (3, 11, Some(6))
+    );
+    assert_eq!(hit.kind, MemoryKind::Semantic);
+    assert_eq!(
+        hit.space_id, None,
+        "a namespace-scoped hit with no nameable space"
     );
 }
 
@@ -955,8 +955,8 @@ async fn a_statement_object_is_internally_tagged() {
             "unix_nanos 42",
         ),
         (
-            r#"{"kind":"value","value":{"type":"blob","value":[1,2,3]}}"#,
-            "blob 3",
+            r#"{"kind":"value","value":{"type":"blob","value":"0102ff"}}"#,
+            "blob 0102ff",
         ),
     ] {
         let body = STATEMENT.replace(r#"{"kind":"entity","id":"e2"}"#, object);
@@ -975,7 +975,7 @@ async fn a_statement_object_is_internally_tagged() {
                 StatementValue::Float { value } => format!("float {value}"),
                 StatementValue::Bool { value } => format!("bool {value}"),
                 StatementValue::UnixNanos { value } => format!("unix_nanos {value}"),
-                StatementValue::Blob { value } => format!("blob {}", value.len()),
+                StatementValue::Blob { value } => format!("blob {value}"),
             },
         };
         assert_eq!(got, expect);
@@ -1022,7 +1022,7 @@ async fn entity_writes_hit_their_routes() {
 
     let edge = mock_edge(vec![(
         200,
-        r#"{"outcome":"created","tier":1,"confidence":1.0,"entity_id":"e9","candidate_ids":[]}"#,
+        r#"{"outcome":"created","tier":"created","confidence":1.0,"entity_id":"e9","candidate_ids":[]}"#,
     )])
     .await;
     let out = client(&edge)
@@ -1040,6 +1040,7 @@ async fn entity_writes_hit_their_routes() {
     assert!(!body.contains("type_hint"), "{body}");
     assert!(!body.contains("resolution_context"), "{body}");
     assert_eq!(out.entity_id.as_deref(), Some("e9"));
+    assert_eq!(out.tier, brain_db_sdk::http::ResolutionTier::Created);
 
     let edge = mock_edge(vec![(
         200,
@@ -1107,7 +1108,7 @@ async fn schema_routes_are_three_verbs_on_one_path() {
     let edge = mock_edge(vec![(
         200,
         r#"{"namespace":"ns","would_be_version":4,"validation_errors":[
-            {"code":"E1","message":"bad","line":2,"column":3,"length":4,"severity":1}]}"#,
+            {"code":"E1","message":"bad","line":2,"column":3,"length":4,"severity":"warning"}]}"#,
     )])
     .await;
     let out = client(&edge)
@@ -1119,7 +1120,10 @@ async fn schema_routes_are_three_verbs_on_one_path() {
         .expect("validate_schema");
     assert_route(&edge, "POST", "/v1/schema/validate");
     assert_eq!(out.validation_errors[0].line, 2);
-    assert_eq!(out.validation_errors[0].severity, 1);
+    assert_eq!(
+        out.validation_errors[0].severity,
+        brain_db_sdk::http::SchemaSeverity::Warning
+    );
 
     let edge = mock_edge(vec![(
         200,
@@ -1597,7 +1601,7 @@ fn a_wide_memory_id_is_carried_verbatim() {
     ] {
         let body = format!(
             r#"{{"memory_id":"{wire_id}","was_deduplicated":false,"salience":0.5,
-                 "kind":0,"created_at_unix_nanos":1794490715610387801,
+                 "kind":"episodic","created_at_unix_nanos":1794490715610387801,
                  "auto_edges_added":0,{ENCODE_TAIL}}}"#
         );
         let r: EncodeResult = serde_json::from_str(&body).expect("decodes");
@@ -1742,5 +1746,109 @@ async fn a_retried_encode_vector_stores_one_memory() {
     assert!(
         out.was_deduplicated,
         "a retry must converge on the first attempt's write, not add a second"
+    );
+}
+
+// --- the one JSON contract: names, hex, space ids ---------------------------
+
+/// Space results name the space `space_id`, the id the deployment addresses
+/// it by.
+#[tokio::test]
+async fn space_results_carry_space_id() {
+    const ID: &str = "0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b";
+    let provisioned = format!(
+        r#"{{"space_id":"{ID}","created":true,"created_at_unix_nanos":1,
+        "last_active_unix_nanos":2,"memory_count":0,"session_count":0}}"#
+    );
+    let listed = format!(
+        r#"{{"spaces":[{{"space_id":"{ID}","created_at_unix_nanos":1,
+        "last_active_unix_nanos":2,"memory_count":3,"session_count":1}}],
+        "cross_shard_complete":true}}"#
+    );
+    let erased = format!(r#"{{"space_id":"{ID}","existed":true,"memories_forgotten":3}}"#);
+    let edge = mock_edge(vec![(200, &provisioned), (200, &listed), (200, &erased)]).await;
+    let c = client(&edge);
+    let p = c
+        .create_space(&brain_db_sdk::http::CreateSpaceInput::default())
+        .await
+        .expect("create_space");
+    assert_eq!(p.space_id, ID);
+    let l = c
+        .list_spaces(&brain_db_sdk::http::ListSpacesQuery::default())
+        .await
+        .expect("list_spaces");
+    assert_eq!(l.spaces[0].space_id, ID);
+    let e = c.delete_space().await.expect("delete_space");
+    assert_eq!((e.space_id.as_str(), e.memories_forgotten), (ID, 3));
+}
+
+/// A provider credential's timestamp is unix nanoseconds on both GET and PUT.
+#[tokio::test]
+async fn credential_timestamps_are_unix_nanos() {
+    let stored = r#"{"provider":"openai","model":"gpt-4o","base_url":"https://api.openai.com",
+        "fingerprint":"abcd","created_at_unix_nanos":1794490715610387801}"#;
+    let edge = mock_edge(vec![(200, stored), (200, stored)]).await;
+    let c = client(&edge);
+    let got = c.get_llm_credential().await.expect("get_llm_credential");
+    assert_eq!(got.created_at_unix_nanos, 1_794_490_715_610_387_801);
+    let put = c
+        .put_llm_credential(&brain_db_sdk::http::PutLlmCredentialInput {
+            provider: "openai".into(),
+            model: None,
+            api_key: "sk-test".into(),
+        })
+        .await
+        .expect("put_llm_credential");
+    assert_eq!(put.created_at_unix_nanos, 1_794_490_715_610_387_801);
+}
+
+/// A retirement reason travels as its name, and an omitted one is absent so
+/// the edge records `user_request`.
+#[tokio::test]
+async fn a_retirement_reason_is_sent_by_name() {
+    use brain_db_sdk::http::{RetireReason, RetireStatementQuery, TombstoneRelationQuery};
+    let edge = mock_edge(vec![
+        (200, r#"{"tombstoned_at_unix_nanos":1}"#),
+        (200, r#"{"tombstoned_at_unix_nanos":1}"#),
+    ])
+    .await;
+    let c = client(&edge);
+    c.tombstone_statement(
+        "s1",
+        &RetireStatementQuery {
+            reason: Some(RetireReason::SchemaInvalidation),
+            message: None,
+        },
+    )
+    .await
+    .expect("tombstone_statement");
+    c.tombstone_relation("r1", &TombstoneRelationQuery::default())
+        .await
+        .expect("tombstone_relation");
+    let seen = edge.seen();
+    assert_eq!(seen[0].path, "/v1/statements/s1?reason=schema_invalidation");
+    assert_eq!(seen[1].path, "/v1/relations/r1");
+}
+
+/// A change-feed edge event names its kinds; the edge-kind byte and tag are
+/// gone.
+#[test]
+fn an_edge_event_decodes_its_names() {
+    use brain_db_sdk::http::{EdgeEndKind, EdgeEvent, EdgeOrigin};
+    let event: EdgeEvent = serde_json::from_str(
+        r#"{"from_kind":"memory","from_id":"5","to_kind":"entity",
+            "to_id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b","kind":"supports",
+            "relation_type_id":null,"weight":0.5,"relation_id":null,
+            "superseded_relation_id":null,"origin":"auto_derived"}"#,
+    )
+    .expect("decode edge event");
+    assert_eq!(
+        (event.from_kind, event.to_kind, event.kind, event.origin),
+        (
+            EdgeEndKind::Memory,
+            EdgeEndKind::Entity,
+            EdgeKind::Supports,
+            EdgeOrigin::AutoDerived
+        )
     );
 }

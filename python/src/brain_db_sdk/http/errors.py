@@ -11,7 +11,8 @@ from brain_db_sdk.errors import (
     SPACE_NOT_FOUND_PREFIX,
 )
 from brain_db_sdk.errors import InsecureTransport as _InsecureTransport
-from brain_db_sdk.wire.envelope import Receipt
+
+from .metadata import HttpReceipt
 
 #: The engine-code slug the edge sends for wire ``InvalidArgument`` (``0x0040``).
 ENGINE_INVALID_ARGUMENT = "invalid_argument"
@@ -58,7 +59,7 @@ class BrainHttpError(Exception):
         #: only when the server sent one.
         self.engine_code = engine_code
         self.server_request_id: int | None = None
-        self.receipt: Receipt | None = None
+        self.receipt: HttpReceipt | None = None
         self.expected: object = None
         self.actual: object = None
         # A server `Retry-After` hint in SECONDS, when the response carried one

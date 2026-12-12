@@ -194,7 +194,7 @@ def test_provider_credential_calls_never_send_the_space(
     rec, base = served
     rec.reply = {
         **put_llm_credential_response(),
-        "created_at_unix_secs": 1,
+        "created_at_unix_nanos": 1,
         "deleted": True,
         "status": "ok",
     }

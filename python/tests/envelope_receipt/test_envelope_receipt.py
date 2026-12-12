@@ -12,7 +12,7 @@ from brain_db_sdk import otel
 from brain_db_sdk.aio import AsyncBrainClient
 from brain_db_sdk.client import Auth, BrainClient
 from brain_db_sdk.errors import ServerError
-from brain_db_sdk.http import BrainHttpClient, BrainHttpError
+from brain_db_sdk.http import BrainHttpClient, BrainHttpError, HttpReceipt, HttpReceiptOutcome
 from brain_db_sdk.http.retry import HttpRetryPolicy
 from brain_db_sdk.verbs import EncodeBuilder
 from brain_db_sdk.wire.envelope import CallOptions, Receipt, ReceiptOutcome
@@ -97,7 +97,7 @@ async def test_envelope_receipt(monkeypatch, asynchronous, active_span):
 def test_http_envelope_receipt(monkeypatch):
     request_id = "5eed000100030000000000000000002a"
     receipt = {
-        "op": int(Opcode.ENTITY_CREATE_REQ),
+        "op": "entity_create",
         "server_request_id": request_id,
         "replayed": False,
         "stages_us": {"apply": 3},
@@ -107,7 +107,10 @@ def test_http_envelope_receipt(monkeypatch):
     replies = iter(
         [
             (200, {"entity_id": "42", "receipt": receipt}),
-            (403, {"receipt": {**receipt, "outcome": {"kind": "refused", "code": 51}}}),
+            (
+                403,
+                {"receipt": {**receipt, "outcome": {"kind": "refused", "code": "space_not_found"}}},
+            ),
             (503, {"detail": "gateway unavailable"}),
         ]
     )
@@ -133,15 +136,25 @@ def test_http_envelope_receipt(monkeypatch):
     result = client.create_entity(1, "example")
     expected_id = int(request_id, 16)
     assert result.server_request_id == expected_id
-    assert result.receipt == Receipt(
-        Opcode.ENTITY_CREATE_REQ, expected_id, False, {8: 3}, 7, ReceiptOutcome("ok")
+    assert result.receipt == HttpReceipt(
+        op="entity_create",
+        server_request_id=request_id,
+        replayed=False,
+        stages_us={"apply": 3},
+        total_us=7,
+        outcome=HttpReceiptOutcome("ok"),
     )
     with pytest.raises(BrainHttpError) as refusal:
         client.create_entity(1, "example")
     assert refusal.value.status == 403
     assert refusal.value.server_request_id == expected_id
-    assert refusal.value.receipt == Receipt(
-        Opcode.ENTITY_CREATE_REQ, expected_id, False, {8: 3}, 7, ReceiptOutcome("refused", 51)
+    assert refusal.value.receipt == HttpReceipt(
+        op="entity_create",
+        server_request_id=request_id,
+        replayed=False,
+        stages_us={"apply": 3},
+        total_us=7,
+        outcome=HttpReceiptOutcome("refused", "space_not_found"),
     )
     with pytest.raises(BrainHttpError) as gateway_error:
         client.create_entity(1, "example")

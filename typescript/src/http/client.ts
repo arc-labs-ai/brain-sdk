@@ -1,6 +1,6 @@
 import { currentContext } from "../otel.js";
 import { parseReceipt, parseRequestId } from "./metadata.js";
-import type { Receipt } from "../wire/envelope.js";
+import type { HttpReceipt } from "./types.js";
 /**
  * {@link BrainHttpClient} — the HTTP tier of the Brain SDK.
  *
@@ -19,6 +19,7 @@ import {
 } from "./json.js";
 import { isLoopback } from "../credential-transport.js";
 import { describeThrown } from "../describe.js";
+import { decodeNames, type NameSpec, RESULT_NAMES } from "./names.js";
 import { Subscription } from "./sse.js";
 import type {
   Capabilities,
@@ -228,6 +229,8 @@ interface RequestShape {
   headers?: Record<string, string>;
   redirect?: RequestInit["redirect"];
   level?: RouteLevel;
+  /** The result's enumerated fields; see `names.ts`. */
+  names?: NameSpec;
 }
 
 /** Options for opening a streaming response. */
@@ -470,7 +473,12 @@ export class BrainHttpClient {
    * The same idempotency key is sent on every attempt.
    */
   encode(input: EncodeInput, options?: RequestOptions): Promise<EncodeResult> {
-    return this.requestWithRetry("POST", "/v1/memories", { body: input }, options);
+    return this.requestWithRetry(
+      "POST",
+      "/v1/memories",
+      { body: input, names: RESULT_NAMES.encode },
+      options,
+    );
   }
 
   /** Recall memories for a cue. Idempotent and retried: `recall`, `plan`,
@@ -479,7 +487,12 @@ export class BrainHttpClient {
    * them changes anything, so a transient 503/429 is absorbed rather than
    * raised at the caller. */
   recall(input: RecallInput, options?: RequestOptions): Promise<RecallResult> {
-    return this.requestWithRetry("POST", "/v1/recall", { body: input }, options);
+    return this.requestWithRetry(
+      "POST",
+      "/v1/recall",
+      { body: input, names: RESULT_NAMES.recall },
+      options,
+    );
   }
 
   /** Forget a memory.
@@ -527,12 +540,22 @@ export class BrainHttpClient {
 
   /** A page of memories, newest first. Idempotent GET — retried. */
   memoryList(query?: MemoryListQuery, options?: RequestOptions): Promise<MemoryListPage> {
-    return this.requestWithRetry("GET", "/v1/memories", { query }, options);
+    return this.requestWithRetry(
+      "GET",
+      "/v1/memories",
+      { query, names: RESULT_NAMES.memoryList },
+      options,
+    );
   }
 
   /** Everything the extraction pipeline produced for one memory. Retried. */
   memoryInspect(memoryId: string, options?: RequestOptions): Promise<MemoryInspect> {
-    return this.requestWithRetry("GET", `/v1/memories/${pathId(memoryId)}/inspect`, {}, options);
+    return this.requestWithRetry(
+      "GET",
+      `/v1/memories/${pathId(memoryId)}/inspect`,
+      { names: RESULT_NAMES.memoryInspect },
+      options,
+    );
   }
 
   /**
@@ -562,7 +585,12 @@ export class BrainHttpClient {
    * Resolve a name to an entity, optionally creating it on a miss.
    */
   resolveEntity(input: ResolveEntityInput, options?: RequestOptions): Promise<ResolveEntityResult> {
-    return this.requestOverloadOnly("POST", "/v1/entities/resolve", { body: input }, options);
+    return this.requestOverloadOnly(
+      "POST",
+      "/v1/entities/resolve",
+      { body: input, names: RESULT_NAMES.resolveEntity },
+      options,
+    );
   }
 
   /** Walk the relation graph out from one entity. A read that takes a body —
@@ -608,7 +636,12 @@ export class BrainHttpClient {
     query?: ListStatementsQuery,
     options?: RequestOptions,
   ): Promise<ListStatementsResult> {
-    return this.requestWithRetry("GET", "/v1/statements", { query }, options);
+    return this.requestWithRetry(
+      "GET",
+      "/v1/statements",
+      { query, names: RESULT_NAMES.statements },
+      options,
+    );
   }
 
   /** One statement by id. Idempotent GET — retried. */
@@ -620,7 +653,7 @@ export class BrainHttpClient {
     return this.requestWithRetry(
       "GET",
       `/v1/statements/${pathId(statementId)}`,
-      { query },
+      { query, names: RESULT_NAMES.statement },
       options,
     );
   }
@@ -637,7 +670,12 @@ export class BrainHttpClient {
 
   /** Upload a schema version. Retries only overload and rate-limit refusals. */
   uploadSchema(input: SchemaUploadInput, options?: RequestOptions): Promise<SchemaUploadResult> {
-    return this.requestOverloadOnly("POST", "/v1/schema", { body: input }, options);
+    return this.requestOverloadOnly(
+      "POST",
+      "/v1/schema",
+      { body: input, names: RESULT_NAMES.schemaErrors },
+      options,
+    );
   }
 
   /**
@@ -648,7 +686,12 @@ export class BrainHttpClient {
     input: SchemaValidateInput,
     options?: RequestOptions,
   ): Promise<SchemaValidateResult> {
-    return this.requestWithRetry("POST", "/v1/schema/validate", { body: input }, options);
+    return this.requestWithRetry(
+      "POST",
+      "/v1/schema/validate",
+      { body: input, names: RESULT_NAMES.schemaErrors },
+      options,
+    );
   }
 
   /**
@@ -658,7 +701,12 @@ export class BrainHttpClient {
    * omits, along with their data. Retries only overload and rate-limit refusals.
    */
   replaceSchema(input: SchemaReplaceInput, options?: RequestOptions): Promise<SchemaReplaceResult> {
-    return this.requestOverloadOnly("PUT", "/v1/schema", { body: input }, options);
+    return this.requestOverloadOnly(
+      "PUT",
+      "/v1/schema",
+      { body: input, names: RESULT_NAMES.schemaErrors },
+      options,
+    );
   }
 
   /** Whether to retry after `attempt` (1-based) produced `err`. */
@@ -708,7 +756,12 @@ export class BrainHttpClient {
    * the space's statistics are rebuilding or unavailable.
    */
   spaceState(space: string, options?: RequestOptions): Promise<SpaceState> {
-    return this.requestWithRetry("GET", `/v1/spaces/${pathId(space)}/state`, {}, options);
+    return this.requestWithRetry(
+      "GET",
+      `/v1/spaces/${pathId(space)}/state`,
+      { names: RESULT_NAMES.spaceState },
+      options,
+    );
   }
 
   // --- session lifecycle ---------------------------------------------------
@@ -892,7 +945,7 @@ export class BrainHttpClient {
     return this.requestWithRetry(
       "GET",
       `/v1/statements/${pathId(statementId)}/history`,
-      { query },
+      { query, names: RESULT_NAMES.statementHistory },
       options,
     );
   }
@@ -959,7 +1012,12 @@ export class BrainHttpClient {
    * on a statement can find out what produced it.
    */
   listExtractors(options?: RequestOptions): Promise<ListExtractorsResult> {
-    return this.requestWithRetry("GET", "/v1/extractors", {}, options);
+    return this.requestWithRetry(
+      "GET",
+      "/v1/extractors",
+      { names: RESULT_NAMES.extractors },
+      options,
+    );
   }
 
   /**
@@ -991,7 +1049,7 @@ export class BrainHttpClient {
     return this.requestOverloadOnly(
       "DELETE",
       `/v1/schema/${pathId(kind)}/${pathId(name)}`,
-      { query },
+      { query, names: RESULT_NAMES.dropSchema },
       options,
     );
   }
@@ -1012,7 +1070,12 @@ export class BrainHttpClient {
    */
   encodeVector(input: EncodeVectorInput, options?: RequestOptions): Promise<EncodeResult> {
     const body = { ...input, deduplicate: input.deduplicate ?? true };
-    return this.requestWithRetry("POST", "/v1/memories/vector", { body }, options);
+    return this.requestWithRetry(
+      "POST",
+      "/v1/memories/vector",
+      { body, names: RESULT_NAMES.encode },
+      options,
+    );
   }
 
   /**
@@ -1302,7 +1365,7 @@ export class BrainHttpClient {
     callHeaders: Record<string, string>,
     signal: AbortSignal | undefined,
   ): Promise<T> {
-    const { body, query, redirect, level = "space" } = request;
+    const { body, query, redirect, level = "space", names } = request;
     const url = path + encodeQuery(query);
     const controller = new AbortController();
     // The deadline spans headers and body: a stalled or slow-dripping body is
@@ -1375,6 +1438,7 @@ export class BrainHttpClient {
         if ("receipt" in result) {
           result.receipt = parseReceipt((raw as Record<string, unknown>).receipt);
         }
+        if (names !== undefined) decodeNames(result, names);
       }
       return decoded as T;
     } catch (e) {
@@ -1485,7 +1549,7 @@ function parseErrorBody(
   message: string;
   fieldErrors: { field: string; code?: string; message: string }[];
   engineCode?: string | undefined;
-  receipt?: Receipt | undefined;
+  receipt?: HttpReceipt | undefined;
   expected?: unknown;
   actual?: unknown;
   traceId?: string | undefined;

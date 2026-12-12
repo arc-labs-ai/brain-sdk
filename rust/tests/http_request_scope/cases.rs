@@ -206,10 +206,10 @@ fn the_subject_is_not_printed() {
 fn a_recall_hit_decodes_its_fused_and_rerank_scores() {
     let hit: MemoryHit = serde_json::from_str(
         r#"{"memory_id":"1","text":"t","similarity_score":0.0,"fused_score":0.031,
-            "rerank_score":0.88,"confidence":0.9,"salience":0.5,"kind":0,
+            "rerank_score":0.88,"confidence":0.9,"salience":0.5,"kind":"episodic",
             "created_at_unix_nanos":7,
             "space_id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b","session_id":0,
-            "last_accessed_at_unix_nanos":7,"edges":null,"contributing_retrievers":[0],
+            "last_accessed_at_unix_nanos":7,"edges":null,"contributing_retrievers":["semantic"],
             "salience_initial":0.5,"access_count":0,"lsn":1,"flags":0,
             "consolidated_at_unix_nanos":null,"occurred_at_unix_nanos":null,
             "edges_out_count":0,"edges_in_count":0}"#,
@@ -221,10 +221,10 @@ fn a_recall_hit_decodes_its_fused_and_rerank_scores() {
 
     let hit: MemoryHit = serde_json::from_str(
         r#"{"memory_id":"1","text":"t","similarity_score":0.7,"fused_score":0.5,
-            "rerank_score":null,"confidence":0.9,"salience":0.5,"kind":0,
+            "rerank_score":null,"confidence":0.9,"salience":0.5,"kind":"episodic",
             "created_at_unix_nanos":7,
             "space_id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b","session_id":0,
-            "last_accessed_at_unix_nanos":7,"edges":null,"contributing_retrievers":[0],
+            "last_accessed_at_unix_nanos":7,"edges":null,"contributing_retrievers":["semantic"],
             "salience_initial":0.5,"access_count":0,"lsn":1,"flags":0,
             "consolidated_at_unix_nanos":null,"occurred_at_unix_nanos":null,
             "edges_out_count":0,"edges_in_count":0}"#,
@@ -237,9 +237,9 @@ fn a_recall_hit_decodes_its_fused_and_rerank_scores() {
 fn a_recall_hit_without_fused_score_is_refused() {
     let missing = serde_json::from_str::<MemoryHit>(
         r#"{"memory_id":"1","text":"t","similarity_score":0.7,"rerank_score":null,
-            "confidence":0.9,"salience":0.5,"kind":0,"created_at_unix_nanos":7,
+            "confidence":0.9,"salience":0.5,"kind":"episodic","created_at_unix_nanos":7,
             "space_id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b","session_id":0,
-            "last_accessed_at_unix_nanos":7,"edges":null,"contributing_retrievers":[0],
+            "last_accessed_at_unix_nanos":7,"edges":null,"contributing_retrievers":["semantic"],
             "salience_initial":0.5,"access_count":0,"lsn":1,"flags":0,
             "consolidated_at_unix_nanos":null,"occurred_at_unix_nanos":null,
             "edges_out_count":0,"edges_in_count":0}"#,
@@ -249,7 +249,7 @@ fn a_recall_hit_without_fused_score_is_refused() {
 
 #[tokio::test]
 async fn http_envelope_receipt() {
-    use crate::wire::envelope::ReceiptOutcome;
+    use crate::http::HttpReceiptOutcome;
     use crate::ServerRequestId;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpListener;
@@ -267,7 +267,7 @@ async fn http_envelope_receipt() {
             ("200 OK", serde_json::json!({"kind": "ok"})),
             (
                 "403 Forbidden",
-                serde_json::json!({"kind": "refused", "code": 51}),
+                serde_json::json!({"kind": "refused", "code": "space_not_found"}),
             ),
             ("503 Service Unavailable", serde_json::Value::Null),
         ] {
@@ -292,8 +292,8 @@ async fn http_envelope_receipt() {
                     serde_json::json!({
                         "entity_id": "42",
                         "receipt": {
-                            "op": crate::wire::Opcode::EntityCreateReq.as_u16(),
-                            "server_request_id": ID,
+                            "op": "entity_create",
+                            "server_request_id": ID.to_string(),
                             "replayed": false,
                             "stages_us": {"apply": 3},
                             "total_us": 7,
@@ -320,16 +320,22 @@ async fn http_envelope_receipt() {
         assert_eq!(result.entity_id, "42");
         assert_eq!(result.server_request_id, Some(ID));
         let receipt = result.receipt.unwrap();
-        assert_eq!(receipt.server_request_id, ID);
-        assert_eq!(receipt.outcome, ReceiptOutcome::Ok);
-        assert_eq!(receipt.stages_us.get(&8), Some(&3));
+        assert_eq!(receipt.op, "entity_create");
+        assert_eq!(receipt.server_request_id, ID.to_string());
+        assert_eq!(receipt.outcome, HttpReceiptOutcome::Ok);
+        assert_eq!(receipt.stages_us.get("apply"), Some(&3));
 
         let error = client.create_entity(&input).await.unwrap_err();
         assert_eq!(error.status, 403);
         assert_eq!(error.server_request_id(), Some(ID));
         let receipt = error.receipt().unwrap();
-        assert_eq!(receipt.server_request_id, ID);
-        assert_eq!(receipt.outcome, ReceiptOutcome::Refused { code: 51 });
+        assert_eq!(receipt.server_request_id, ID.to_string());
+        assert_eq!(
+            receipt.outcome,
+            HttpReceiptOutcome::Refused {
+                code: "space_not_found".into()
+            }
+        );
 
         let error = client.create_entity(&input).await.unwrap_err();
         assert_eq!(error.status, 503);

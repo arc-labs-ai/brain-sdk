@@ -106,14 +106,14 @@ it("HTTP envelope_receipt exposes edge metadata and omits it for a gateway error
   const requestId = "5eed000100030000000000000000002a";
   const headers = { "brain-server-request-id": requestId };
   const receipt = {
-    op: Opcode.EntityCreateReq,
+    op: "entity_create",
     server_request_id: requestId,
     replayed: false,
     stages_us: { apply: 3 },
     total_us: 7,
     outcome: { kind: "ok" },
   };
-  const refused = { kind: "refused", code: 51 };
+  const refused = { kind: "refused", code: "permission_denied" };
   vi.spyOn(trace, "getActiveSpan").mockReturnValue(
     trace.wrapSpanContext({
       traceId: "11".repeat(16),
@@ -138,11 +138,12 @@ it("HTTP envelope_receipt exposes edge metadata and omits it for a gateway error
   const request = { entityTypeId: 1, canonicalName: "example" };
   const serverRequestId = BigInt(`0x${requestId}`);
   const expectedReceipt = {
-    op: Opcode.EntityCreateReq,
-    serverRequestId,
+    op: "entity_create",
+    serverRequestId: requestId,
     replayed: false,
-    stagesUs: new Map([[8, 3n]]),
-    totalUs: 7n,
+    stagesUs: { apply: 3 },
+    totalUs: 7,
+    providerUsage: [],
     outcome: { kind: "ok" },
   };
   const result = await client.createEntity(request);

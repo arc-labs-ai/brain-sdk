@@ -175,7 +175,7 @@ def test_http_credential_transport(monkeypatch, method, args, http_method, path,
         "model": "gpt-4o",
         "base_url": "https://api.openai.com/v1",
         "fingerprint": "…vate",
-        "created_at": 1,
+        "created_at_unix_nanos": 1,
     }
     monkeypatch.setenv("HTTP_PROXY", "http://proxy.example:3128")
     monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:3128")

@@ -20,10 +20,8 @@ from dataclasses import dataclass
 from http.client import HTTPResponse
 from typing import Any, Optional, Union
 
-from brain_db_sdk.wire.envelope import Receipt
-
 from .errors import BrainHttpError
-from .metadata import REQUEST_ID_HEADER, parse_receipt, parse_request_id
+from .metadata import REQUEST_ID_HEADER, HttpReceipt, parse_receipt, parse_request_id
 from .types import SubscriptionClosed, SubscriptionEvent
 
 
@@ -32,7 +30,7 @@ class SubscriptionReceipt:
     """Receipt for opening a change feed."""
 
     server_request_id: int | None
-    receipt: Receipt
+    receipt: HttpReceipt
 
 
 #: What arrives on the feed: a change, or the terminal close.

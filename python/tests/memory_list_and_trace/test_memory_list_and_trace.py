@@ -13,8 +13,9 @@ from __future__ import annotations
 import socket
 import threading
 
-from brain_db_sdk import Auth, BrainClient, EncodeBuilder, RecallBuilder
 from mock_frames import read_frame, write_frame
+
+from brain_db_sdk import Auth, BrainClient, EncodeBuilder, RecallBuilder
 from brain_db_sdk.wire.frame import FLAG_EOS, Frame
 from brain_db_sdk.wire.opcode import Opcode
 from brain_db_sdk.wire.types import (
@@ -338,3 +339,16 @@ def test_recall_trace_round_trips_via_frame() -> None:
     # rerank is Optional and encodes as null when absent.
     frame.trace.rerank = None
     assert decode_payload(RecallResponseFrame, encode_payload(frame)).trace.rerank is None
+
+
+def test_trace_embed_hedge_flags_are_absent_when_false_and_round_trip_when_set() -> None:
+    quiet = RecallTraceEmbed(1.25, 0.0, True)
+    assert "query_hedge_fired" not in quiet.to_map()
+    assert "query_hedge_won" not in quiet.to_map()
+    decoded = RecallTraceEmbed.from_map(quiet.to_map())
+    assert (decoded.query_hedge_fired, decoded.query_hedge_won) == (False, False)
+
+    hedged = RecallTraceEmbed(1.25, 3.5, False, query_hedge_fired=True, query_hedge_won=True)
+    m = hedged.to_map()
+    assert (m["query_hedge_fired"], m["query_hedge_won"]) == (True, True)
+    assert RecallTraceEmbed.from_map(m) == hedged

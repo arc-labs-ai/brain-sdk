@@ -3265,6 +3265,13 @@ export interface RecallTraceEmbed {
   /** The query vector is the cue vector, so the query side embedded nothing
    * and `queryLatencyMs` is `0.0`. */
   queryReusedCue: boolean;
+  /** The query-side embed was still open at the deployment's hedge delay and
+   * sent its one duplicate request; `queryLatencyMs` covers both. Absent from
+   * the wire when false. */
+  queryHedgeFired: boolean;
+  /** The query vector came from the hedge rather than the first request.
+   * Never true unless `queryHedgeFired` is. Absent from the wire when false. */
+  queryHedgeWon: boolean;
 }
 
 /** What happened between the post-fusion order and the rows handed to
@@ -3513,11 +3520,14 @@ function decodeRecallTraceResolution(value: unknown): RecallTraceResolution {
 }
 
 function encodeRecallTraceEmbed(e: RecallTraceEmbed): Map<string, unknown> {
-  return new Map<string, unknown>([
+  const m = new Map<string, unknown>([
     ["cue_latency_ms", f64(e.cueLatencyMs)],
     ["query_latency_ms", f64(e.queryLatencyMs)],
     ["query_reused_cue", e.queryReusedCue],
   ]);
+  if (e.queryHedgeFired) m.set("query_hedge_fired", true);
+  if (e.queryHedgeWon) m.set("query_hedge_won", true);
+  return m;
 }
 
 function decodeRecallTraceEmbed(value: unknown): RecallTraceEmbed {
@@ -3526,6 +3536,8 @@ function decodeRecallTraceEmbed(value: unknown): RecallTraceEmbed {
     cueLatencyMs: asNum(field(e, "cue_latency_ms")),
     queryLatencyMs: asNum(field(e, "query_latency_ms")),
     queryReusedCue: asBool(field(e, "query_reused_cue")),
+    queryHedgeFired: e.has("query_hedge_fired") ? asBool(e.get("query_hedge_fired")) : false,
+    queryHedgeWon: e.has("query_hedge_won") ? asBool(e.get("query_hedge_won")) : false,
   };
 }
 

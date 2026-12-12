@@ -17,7 +17,7 @@ use super::types::{SubscriptionClosed, SubscriptionEvent};
 #[derive(Clone, Debug)]
 pub enum FeedItem {
     /// Accounting for opening the subscription.
-    Receipt(Box<crate::Receipt>),
+    Receipt(Box<super::types::HttpReceipt>),
     /// A change.
     Event(Box<SubscriptionEvent>),
     /// The feed closed. Always the last item, and it carries where the feed
@@ -161,7 +161,7 @@ impl Subscription {
         if name == Some("receipt") {
             #[derive(serde::Deserialize)]
             struct Opening {
-                receipt: Box<crate::Receipt>,
+                receipt: Box<super::types::HttpReceipt>,
             }
             return serde_json::from_str::<Opening>(data)
                 .map(|item| FeedItem::Receipt(item.receipt))
@@ -206,7 +206,7 @@ mod tests {
         out
     }
 
-    const EVENT: &str = r#"{"event_type":"encoded","memory_id":"5","session_id":1,"text":"hi","kind":1,"salience":0.5,"timestamp_unix_nanos":7,"lsn":42}"#;
+    const EVENT: &str = r#"{"event_type":"encoded","memory_id":"5","session_id":1,"text":"hi","kind":"semantic","salience":0.5,"timestamp_unix_nanos":7,"lsn":42}"#;
 
     #[test]
     fn a_frame_split_across_chunks_still_arrives() {

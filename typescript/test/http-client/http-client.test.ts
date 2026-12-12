@@ -72,7 +72,7 @@ function encodeReply(memoryId: string, wasDeduplicated: boolean) {
     memory_id: memoryId,
     was_deduplicated: wasDeduplicated,
     salience: 0.5,
-    kind: 0,
+    kind: "episodic",
     created_at_unix_nanos: 7,
     auto_edges_added: 0,
   };
@@ -132,7 +132,7 @@ const WHOAMI = {
   namespace: "ns",
   space_id: "s",
   space: "notes",
-  brain_space_id: "b",
+
   permissions: PERMISSIONS,
 };
 
@@ -147,7 +147,7 @@ describe("routing and auth", () => {
           memory_id: "42",
           was_deduplicated: false,
           salience: 0.5,
-          kind: 0,
+          kind: "episodic",
           created_at_unix_nanos: 7,
           auto_edges_added: 1,
         },
@@ -176,7 +176,7 @@ describe("routing and auth", () => {
           memory_id: "7",
           was_deduplicated: true,
           salience: 0.25,
-          kind: 0,
+          kind: "episodic",
           created_at_unix_nanos: 11,
           auto_edges_added: 0,
         },
@@ -518,7 +518,7 @@ describe("supersession, provenance and merge redirects", () => {
           extracted_at_unix_nanos: 77,
           schema_version: 3,
           tombstoned_at_unix_nanos: 0,
-          tombstone_reason: 0,
+          tombstone_reason: "none",
         },
       ],
     ];
@@ -531,7 +531,7 @@ describe("supersession, provenance and merge redirects", () => {
     expect(out.extractedAtUnixNanos).toBe(77n);
     expect(out.schemaVersion).toBe(3);
     expect(out.tombstonedAtUnixNanos).toBe(0n);
-    expect(out.tombstoneReason).toBe(0);
+    expect(out.tombstoneReason).toBe("none");
   });
 
   it("carries a relation's chain, provenance and property blob", async () => {
@@ -625,7 +625,10 @@ describe("supersession, provenance and merge redirects", () => {
   });
 
   it("decodes a structured recall trace with exact IDs and camelCase fields", async () => {
-    replies = [[200, `{
+    replies = [
+      [
+        200,
+        `{
                 "shape":"passages","evidence_complete":true,"memories":[],
                 "trace":{
                     "retrievers": [],
@@ -633,17 +636,21 @@ describe("supersession, provenance and merge redirects", () => {
                     "filter_chain": {"before":1,"after_type":1,"after_temporal":1,"after_confidence":1,"after_tombstone":1,"after_supersession":1,"after_as_of":1,"after_limit":1,"dropped_by_type":[],"dropped_by_temporal":[],"dropped_by_confidence":[],"dropped_by_tombstone":[],"dropped_by_supersession":[],"dropped_by_as_of":[],"dropped_by_limit":[]},
                     "rerank": null,
                     "total_latency_ms": 1.5,
-                    "fusion": {"items":[{"memory_id":340282366920938463463374607431768211455,"rrf_score":0.5,"lane_scores":[]}]},
+                    "fusion": {"items":[{"memory_id":"340282366920938463463374607431768211455","rrf_score":0.5,"lane_scores":[{"retriever":"lexical","score":0.5}]}]},
                     "assembly": {"graph_only_demoted":[],"statement_sourced":[],"projector_dropped":[],"order_into_resolution":[]},
-                    "resolution": {"outcome":0,"gaps":[]},
-                    "embed": {"cue_latency_ms":1.25,"query_latency_ms":0,"query_reused_cue":true},
+                    "resolution": {"outcome":"not_declared","gaps":[]},
+                    "embed": {"cue_latency_ms":1.25,"query_latency_ms":0,"query_reused_cue":true,"query_hedge_fired":false,"query_hedge_won":false},
                     "future_stage": {}
                 }
-            }`]];
+            }`,
+      ],
+    ];
     const out = await client.recall({ query: "kettle", includeTrace: true });
     expect(seen[0]!.body).toEqual({ query: "kettle", include_trace: true });
     expect(out.trace?.filterChain.afterLimit).toBe(1);
-    expect(out.trace?.fusion?.items[0]?.memoryId).toBe((1n << 128n) - 1n);
+    expect(out.trace?.fusion?.items[0]?.memoryId).toBe("340282366920938463463374607431768211455");
+    expect(out.trace?.fusion?.items[0]?.laneScores[0]?.retriever).toBe("lexical");
+    expect(out.trace?.resolution.outcome).toBe("not_declared");
   });
 
   it("sends a recall scope only when one is asked for", async () => {
@@ -986,7 +993,8 @@ describe("cloud gateway wire shapes", () => {
     const me = await client.whoami();
     expect(me.permissions.canEncode).toBe(true);
     expect(me.namespace).toBe("ns");
-    expect([me.spaceId, me.space, me.brainSpaceId]).toEqual(["s", "notes", "b"]);
+    expect([me.spaceId, me.space]).toEqual(["s", "notes"]);
+    expect(me).not.toHaveProperty("brainSpaceId");
   });
 
   it("sends one Idempotency-Key per encode, reused across its retries", async () => {

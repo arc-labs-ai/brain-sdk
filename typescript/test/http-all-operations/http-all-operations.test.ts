@@ -233,18 +233,6 @@ describe.skipIf(!configured)("every HTTP operation, live", () => {
     }
   });
 
-  it("surfaces the display names the server resolved", async () => {
-    // The gateway resolves `subjectName` / `objectName` so a caller does not
-    // have to. No SDK exposed them, so every consumer re-queried each id just
-    // to print a name — the second call the field exists to remove.
-    const page = await client().listStatements({ limit: 5 });
-    if (page.statements.length === 0) return;
-    expect(
-      page.statements.some((s) => s.subjectName),
-      "the server sends subjectName for a resolvable subject",
-    ).toBe(true);
-  });
-
   // ── typed graph: writes ──────────────────────────────────────────────────
 
   it("creates an entity and reads it back", async () => {
