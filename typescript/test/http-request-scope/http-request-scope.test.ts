@@ -96,6 +96,7 @@ describe("recall scores", () => {
       memories: [
         {
           memory_id: "1",
+          matched_statements: [],
           text: "t",
           similarity_score: 0,
           fused_score: 0.031,
@@ -119,6 +120,7 @@ describe("recall scores", () => {
       memories: [
         {
           memory_id: "1",
+          matched_statements: [],
           text: "t",
           similarity_score: 0.7,
           fused_score: 0.5,

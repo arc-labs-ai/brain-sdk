@@ -34,6 +34,7 @@ function edge(...bodies: unknown[]) {
 }
 
 const HIT = {
+  matched_statements: [],
   memory_id: "340282366920938463463374607431768211455",
   text: "kettle",
   similarity_score: 0.5,
@@ -199,7 +200,7 @@ describe("enumerations", () => {
   });
 
   it("sends request enumerations and cursors as the names and hex the edge takes", async () => {
-    const { client, sent } = edge({}, {}, {}, {});
+    const { client, sent } = edge({}, { memories: [] }, {}, {});
     await client.encode({ text: "a", wait: "derived" });
     await client.recall({
       query: "q",

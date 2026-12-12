@@ -62,6 +62,7 @@ def _sample_result(tag: int, text: str) -> MemoryResult:
         last_accessed_at_unix_nanos=1,
         edges=None,
         contributing_retrievers=[],
+        matched_statements=[],
         fused_score=0.7,
         rerank_score=None,
         salience_initial=0.5,

@@ -67,6 +67,7 @@ def _memory(memory_id: int, text: str) -> MemoryResult:
         last_accessed_at_unix_nanos=1,
         edges=None,
         contributing_retrievers=[],
+        matched_statements=[],
         fused_score=0.9,
         rerank_score=None,
         salience_initial=0.5,

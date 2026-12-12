@@ -52,6 +52,7 @@ function sampleResult(tag: number, text: string): MemoryResult {
     lastAccessedAtUnixNanos: 1n,
     edges: null,
     contributingRetrievers: [],
+    matchedStatements: [],
     fusedScore: 0.7,
     rerankScore: null,
     salienceInitial: 0.5,

@@ -46,6 +46,7 @@ def memory_hit(**overrides: Any) -> dict[str, Any]:
         "last_accessed_at_unix_nanos": 1,
         "edges": None,
         "contributing_retrievers": ["semantic"],
+        "matched_statements": [],
         "salience_initial": 0.5,
         "access_count": 0,
         "lsn": 7,
