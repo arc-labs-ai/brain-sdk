@@ -827,9 +827,8 @@ pub struct RecallInput {
     pub max_results: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
-    /// How wide to read: [`RecallScope::Space`] (the default — the caller's
-    /// own space) or [`RecallScope::Namespace`], which fans out across every
-    /// space in the caller's namespace and merges the hits.
+    /// Recall reads exactly one space. [`RecallScope::Space`] is the default.
+    /// The server rejects [`RecallScope::Namespace`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<RecallScope>,
     /// Return Brain's read-pipeline trace as [`RecallResult::trace`] — which

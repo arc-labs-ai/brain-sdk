@@ -332,9 +332,8 @@ export interface RecallInput {
   /** `1..=1000` (the server rejects anything outside it). */
   maxResults?: number;
   subject?: string;
-  /** How wide to read: `"space"` (the default — the caller's own space) or
-   * `"namespace"`, which fans out across every space in the caller's
-   * namespace and merges the hits. */
+  /** Recall reads exactly one space. The default is `"space"`.
+   * The server rejects `"namespace"`. */
   scope?: RecallScope;
   /** Return Brain's read-pipeline trace as `RecallResult.trace`.
    *

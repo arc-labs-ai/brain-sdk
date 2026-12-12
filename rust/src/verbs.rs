@@ -243,9 +243,8 @@ impl RecallBuilder {
         self
     }
 
-    /// Set the recall scope. [`RecallScopeWire::Space`] (default) searches the
-    /// caller's own space; [`RecallScopeWire::Namespace`] fans out across every
-    /// space in the caller's namespace (never crossing namespaces).
+    /// Recall reads exactly one space. [`RecallScopeWire::Space`] is the default.
+    /// The server rejects [`RecallScopeWire::Namespace`] with `InvalidArgument`.
     #[must_use]
     pub fn scope(mut self, scope: RecallScopeWire) -> Self {
         self.scope = scope;

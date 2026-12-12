@@ -83,6 +83,14 @@ it("round-trips native recall facts with exact bigint and null timestamps", () =
       },
     ],
   });
+  const wire = fromCbor(bytes, true) as Map<string, unknown>;
+  const [wireHit] = wire.get("memories") as [Map<string, unknown>];
+  expect([...wireHit.keys()].slice(0, 4)).toEqual([
+    "memory_id",
+    "text",
+    "matched_statements",
+    "similarity_score",
+  ]);
   expect(decodeRecallResponse(bytes).memories).toEqual([hit]);
 });
 

@@ -248,9 +248,9 @@ class RecallBuilder:
         return self
 
     def scope(self, scope: str) -> RecallBuilder:
-        """Set the recall scope. ``RecallScope.SPACE`` (default) searches the
-        caller's own space; ``RecallScope.NAMESPACE`` fans out across every
-        space in the caller's namespace (never crossing namespaces)."""
+        """Recall reads exactly one space. ``RecallScope.SPACE`` is the
+        default. The server rejects ``RecallScope.NAMESPACE`` with
+        ``InvalidArgument``."""
         self.scope_selector = scope
         return self
 
