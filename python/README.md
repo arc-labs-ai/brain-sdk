@@ -264,6 +264,8 @@ hits = brain.with_space("journal").recall("q")
 
 `space=` / `with_space` send `X-Brain-Space`: a space UUID or a slug (lowercase `a-z0-9`, `-`, `.`, `_`, 1–63 characters, starting with a letter or digit); anything else raises `BrainHttpError` with `status` 0 and `code` `"config"` before sending. `subject=` / `with_subject` send `X-Brain-Subject`, one stable id per end user, so extraction attributes memories to one person. The provider-credential calls belong to the namespace and never send `X-Brain-Space`, even from a scoped client. Each refusal has a predicate in `brain_db_sdk.http`: `is_space_required`, `is_space_invalid`, `is_space_forbidden`, `is_space_not_found`, `is_space_limit_reached` and `is_space_not_applicable` (`400 scope.space_not_applicable`: a space header on a namespace-level route).
 
+`BrainHttpClient` is synchronous (`urllib`): a call cannot be cancelled once sent, and `timeout=` (default 30s) bounds each attempt. It has no counterpart to the TypeScript client's per-call `signal`.
+
 The sync and async tiers are at full parity with each other — same verbs, same signatures, enforced by `tests/aio_parity`. The HTTP tier is deliberately a subset, not a third copy.
 
 ## Concurrency

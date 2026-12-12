@@ -209,7 +209,7 @@ let answer = brain.recall(&RecallInput { query: "what whistled?".into(), max_res
 `BrainHttpClient::from_env()` consumes the parsed `BRAIN_URL` into the HTTP client; a
 `brain://` wire URL is rejected because it addresses the native data plane.
 
-The HTTP tier also carries the edge-only surface the wire client has no opcode for: the SSE change feed (`subscribe()` → `http::Subscription`) and the BYOK LLM-credential verbs (`put_llm_credential()` and friends). Failures surface as [`BrainHttpError`] (`status` + `code`); idempotent verbs retry under [`HttpRetryPolicy`], overridable with `.with_retry_policy(…)`, and the 30s `DEFAULT_TIMEOUT` with `.with_timeout(…)`.
+The HTTP tier also carries the edge-only surface the wire client has no opcode for: the SSE change feed (`subscribe()` → `http::Subscription`) and the BYOK LLM-credential verbs (`put_llm_credential()` and friends). Failures surface as [`BrainHttpError`] (`status` + `code`); idempotent verbs retry under [`HttpRetryPolicy`], overridable with `.with_retry_policy(…)`, and the 30s `DEFAULT_TIMEOUT` with `.with_timeout(…)`. A call is cancelled by dropping its future, so a deadline shared by several calls is `tokio::time::timeout_at` around each one; the TypeScript client's per-call `signal` has no other Rust counterpart.
 
 ### Spaces and subjects
 

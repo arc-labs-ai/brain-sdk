@@ -209,6 +209,27 @@ export interface BrainHttpClientOptions {
 
 type Method = "GET" | "POST" | "PUT" | "DELETE";
 
+/** Options for one ordinary (non-streaming) request. */
+export interface RequestOptions {
+  /**
+   * Ends the request: the attempt in flight, any retry, and the wait before
+   * one. It composes with the client's `timeoutMs`, which still bounds each
+   * attempt. A request ended this way raises {@link BrainHttpError} with
+   * `status: 0` and `code: "aborted"`, its `cause` the signal's reason, and is
+   * never retried.
+   */
+  signal?: AbortSignal;
+}
+
+/** What one route call sends, besides its method and path. */
+interface RequestShape {
+  body?: unknown;
+  query?: Query | undefined;
+  headers?: Record<string, string>;
+  redirect?: RequestInit["redirect"];
+  level?: RouteLevel;
+}
+
 /** Options for opening a streaming response. */
 export interface StreamOptions {
   /** Aborts the open and, once open, the stream's reads. */
@@ -448,8 +469,8 @@ export class BrainHttpClient {
    * `memoryId` with `wasDeduplicated` set rather than storing the text twice.
    * The same idempotency key is sent on every attempt.
    */
-  encode(input: EncodeInput): Promise<EncodeResult> {
-    return this.requestWithRetry("POST", "/v1/memories", input);
+  encode(input: EncodeInput, options?: RequestOptions): Promise<EncodeResult> {
+    return this.requestWithRetry("POST", "/v1/memories", { body: input }, options);
   }
 
   /** Recall memories for a cue. Idempotent and retried: `recall`, `plan`,
@@ -457,8 +478,8 @@ export class BrainHttpClient {
    * `validateSchema` are POSTs only because their filters need a body. None of
    * them changes anything, so a transient 503/429 is absorbed rather than
    * raised at the caller. */
-  recall(input: RecallInput): Promise<RecallResult> {
-    return this.requestWithRetry("POST", "/v1/recall", input);
+  recall(input: RecallInput, options?: RequestOptions): Promise<RecallResult> {
+    return this.requestWithRetry("POST", "/v1/recall", { body: input }, options);
   }
 
   /** Forget a memory.
@@ -467,51 +488,51 @@ export class BrainHttpClient {
    * `wasAlreadyForgotten` is the documented answer the second time — so
    * repeating reaches the same end state, and a transient 503/429 on a
    * cleanup path should be absorbed rather than raised at the caller. */
-  forget(input: ForgetInput): Promise<ForgetResult> {
-    return this.requestWithRetry("DELETE", "/v1/memories", input);
+  forget(input: ForgetInput, options?: RequestOptions): Promise<ForgetResult> {
+    return this.requestWithRetry("DELETE", "/v1/memories", { body: input }, options);
   }
 
   /** Create/overwrite a directed edge between two memories. */
-  link(input: LinkInput): Promise<LinkResult> {
-    return this.requestOverloadOnly("POST", "/v1/links", input);
+  link(input: LinkInput, options?: RequestOptions): Promise<LinkResult> {
+    return this.requestOverloadOnly("POST", "/v1/links", { body: input }, options);
   }
 
   /** Remove a directed edge (idempotent).
    *
    * Retried for the same reason as `forget`: `removed: false` is the
    * documented answer when the edge was not there. */
-  unlink(input: UnlinkInput): Promise<UnlinkResult> {
-    return this.requestWithRetry("DELETE", "/v1/links", input);
+  unlink(input: UnlinkInput, options?: RequestOptions): Promise<UnlinkResult> {
+    return this.requestWithRetry("DELETE", "/v1/links", { body: input }, options);
   }
 
   /** Plan a path from a start state to a goal state. */
-  plan(input: PlanInput): Promise<PlanResult> {
-    return this.requestWithRetry("POST", "/v1/plan", input);
+  plan(input: PlanInput, options?: RequestOptions): Promise<PlanResult> {
+    return this.requestWithRetry("POST", "/v1/plan", { body: input }, options);
   }
 
   /** Infer over the graph from an observation. */
-  reason(input: ReasonInput): Promise<ReasonResult> {
-    return this.requestWithRetry("POST", "/v1/reason", input);
+  reason(input: ReasonInput, options?: RequestOptions): Promise<ReasonResult> {
+    return this.requestWithRetry("POST", "/v1/reason", { body: input }, options);
   }
 
   /** The identity Brain resolves from the credential. Idempotent GET — retried. */
-  whoami(): Promise<Whoami> {
-    return this.requestWithRetry<Whoami>("GET", "/v1/whoami");
+  whoami(options?: RequestOptions): Promise<Whoami> {
+    return this.requestWithRetry<Whoami>("GET", "/v1/whoami", {}, options);
   }
 
   /** What the connected shard supports. Idempotent GET — retried. */
-  capabilities(): Promise<Capabilities> {
-    return this.requestWithRetry("GET", "/v1/capabilities");
+  capabilities(options?: RequestOptions): Promise<Capabilities> {
+    return this.requestWithRetry("GET", "/v1/capabilities", {}, options);
   }
 
   /** A page of memories, newest first. Idempotent GET — retried. */
-  memoryList(query?: MemoryListQuery): Promise<MemoryListPage> {
-    return this.requestWithRetry("GET", "/v1/memories", undefined, query);
+  memoryList(query?: MemoryListQuery, options?: RequestOptions): Promise<MemoryListPage> {
+    return this.requestWithRetry("GET", "/v1/memories", { query }, options);
   }
 
   /** Everything the extraction pipeline produced for one memory. Retried. */
-  memoryInspect(memoryId: string): Promise<MemoryInspect> {
-    return this.requestWithRetry("GET", `/v1/memories/${pathId(memoryId)}/inspect`);
+  memoryInspect(memoryId: string, options?: RequestOptions): Promise<MemoryInspect> {
+    return this.requestWithRetry("GET", `/v1/memories/${pathId(memoryId)}/inspect`, {}, options);
   }
 
   /**
@@ -520,82 +541,114 @@ export class BrainHttpClient {
    * `typeId` is sent as the `type_id` query parameter. Brain refuses a listing
    * without it with a `400`.
    */
-  listEntities(query?: ListEntitiesQuery): Promise<ListEntitiesResult> {
-    return this.requestWithRetry("GET", "/v1/entities", undefined, query);
+  listEntities(query?: ListEntitiesQuery, options?: RequestOptions): Promise<ListEntitiesResult> {
+    return this.requestWithRetry("GET", "/v1/entities", { query }, options);
   }
 
   /** One entity by id. Idempotent GET — retried. */
-  getEntity(entityId: string): Promise<EntityDetail> {
-    return this.requestWithRetry("GET", `/v1/entities/${pathId(entityId)}`);
+  getEntity(entityId: string, options?: RequestOptions): Promise<EntityDetail> {
+    return this.requestWithRetry("GET", `/v1/entities/${pathId(entityId)}`, {}, options);
   }
 
   /**
    * Mint an entity. Retries only overload and rate-limit refusals. Needs no `subject`: without
    * one the entity is owned by the tenant and starts with `mentionCount` 0.
    */
-  createEntity(input: CreateEntityInput): Promise<CreateEntityResult> {
-    return this.requestOverloadOnly("POST", "/v1/entities", input);
+  createEntity(input: CreateEntityInput, options?: RequestOptions): Promise<CreateEntityResult> {
+    return this.requestOverloadOnly("POST", "/v1/entities", { body: input }, options);
   }
 
   /**
    * Resolve a name to an entity, optionally creating it on a miss.
    */
-  resolveEntity(input: ResolveEntityInput): Promise<ResolveEntityResult> {
-    return this.requestOverloadOnly("POST", "/v1/entities/resolve", input);
+  resolveEntity(input: ResolveEntityInput, options?: RequestOptions): Promise<ResolveEntityResult> {
+    return this.requestOverloadOnly("POST", "/v1/entities/resolve", { body: input }, options);
   }
 
   /** Walk the relation graph out from one entity. A read that takes a body —
    * idempotent, and retried. */
-  traverseRelations(entityId: string, input: TraverseInput = {}): Promise<TraverseResult> {
-    return this.requestWithRetry("POST", `/v1/entities/${pathId(entityId)}/traverse`, input);
+  traverseRelations(
+    entityId: string,
+    input: TraverseInput = {},
+    options?: RequestOptions,
+  ): Promise<TraverseResult> {
+    return this.requestWithRetry(
+      "POST",
+      `/v1/entities/${pathId(entityId)}/traverse`,
+      { body: input },
+      options,
+    );
   }
 
   /** Relations anchored on one entity. Idempotent GET — retried. */
-  listRelations(entityId: string, query?: ListRelationsQuery): Promise<ListRelationsResult> {
+  listRelations(
+    entityId: string,
+    query?: ListRelationsQuery,
+    options?: RequestOptions,
+  ): Promise<ListRelationsResult> {
     return this.requestWithRetry(
       "GET",
       `/v1/entities/${pathId(entityId)}/relations`,
-      undefined,
-      query,
+      { query },
+      options,
     );
   }
 
   /** One relation by id. Idempotent GET — retried. */
-  getRelation(relationId: string, query?: GetRelationQuery): Promise<RelationDetail> {
-    return this.requestWithRetry("GET", `/v1/relations/${pathId(relationId)}`, undefined, query);
+  getRelation(
+    relationId: string,
+    query?: GetRelationQuery,
+    options?: RequestOptions,
+  ): Promise<RelationDetail> {
+    return this.requestWithRetry("GET", `/v1/relations/${pathId(relationId)}`, { query }, options);
   }
 
   /** A page of statements matching the filters. Idempotent GET — retried. */
-  listStatements(query?: ListStatementsQuery): Promise<ListStatementsResult> {
-    return this.requestWithRetry("GET", "/v1/statements", undefined, query);
+  listStatements(
+    query?: ListStatementsQuery,
+    options?: RequestOptions,
+  ): Promise<ListStatementsResult> {
+    return this.requestWithRetry("GET", "/v1/statements", { query }, options);
   }
 
   /** One statement by id. Idempotent GET — retried. */
-  getStatement(statementId: string, query?: GetStatementQuery): Promise<StatementDetail> {
-    return this.requestWithRetry("GET", `/v1/statements/${pathId(statementId)}`, undefined, query);
+  getStatement(
+    statementId: string,
+    query?: GetStatementQuery,
+    options?: RequestOptions,
+  ): Promise<StatementDetail> {
+    return this.requestWithRetry(
+      "GET",
+      `/v1/statements/${pathId(statementId)}`,
+      { query },
+      options,
+    );
   }
 
   /** A page of the typed graph (nodes + edges). Idempotent GET — retried. */
-  graphFetch(query?: GraphFetchQuery): Promise<GraphPage> {
-    return this.requestWithRetry("GET", "/v1/graph", undefined, query);
+  graphFetch(query?: GraphFetchQuery, options?: RequestOptions): Promise<GraphPage> {
+    return this.requestWithRetry("GET", "/v1/graph", { query }, options);
   }
 
   /** The active schema document. Idempotent GET — retried. */
-  getSchema(query?: SchemaGetQuery): Promise<Schema> {
-    return this.requestWithRetry("GET", "/v1/schema", undefined, query);
+  getSchema(query?: SchemaGetQuery, options?: RequestOptions): Promise<Schema> {
+    return this.requestWithRetry("GET", "/v1/schema", { query }, options);
   }
 
   /** Upload a schema version. Retries only overload and rate-limit refusals. */
-  uploadSchema(input: SchemaUploadInput): Promise<SchemaUploadResult> {
-    return this.requestOverloadOnly("POST", "/v1/schema", input);
+  uploadSchema(input: SchemaUploadInput, options?: RequestOptions): Promise<SchemaUploadResult> {
+    return this.requestOverloadOnly("POST", "/v1/schema", { body: input }, options);
   }
 
   /**
    * Validate a schema document without storing it. A dry run that writes
    * nothing, so it is idempotent despite being a POST — retried.
    */
-  validateSchema(input: SchemaValidateInput): Promise<SchemaValidateResult> {
-    return this.requestWithRetry("POST", "/v1/schema/validate", input);
+  validateSchema(
+    input: SchemaValidateInput,
+    options?: RequestOptions,
+  ): Promise<SchemaValidateResult> {
+    return this.requestWithRetry("POST", "/v1/schema/validate", { body: input }, options);
   }
 
   /**
@@ -604,8 +657,8 @@ export class BrainHttpClient {
    * Destructive: with `forceDropExisting` it drops the types the new document
    * omits, along with their data. Retries only overload and rate-limit refusals.
    */
-  replaceSchema(input: SchemaReplaceInput): Promise<SchemaReplaceResult> {
-    return this.requestOverloadOnly("PUT", "/v1/schema", input);
+  replaceSchema(input: SchemaReplaceInput, options?: RequestOptions): Promise<SchemaReplaceResult> {
+    return this.requestOverloadOnly("PUT", "/v1/schema", { body: input }, options);
   }
 
   /** Whether to retry after `attempt` (1-based) produced `err`. */
@@ -627,8 +680,8 @@ export class BrainHttpClient {
    * Provision the caller's space. Idempotent — read `created` to tell whether
    * this call made it.
    */
-  createSpace(input?: CreateSpaceInput): Promise<SpaceProvision> {
-    return this.requestWithRetry("POST", "/v1/spaces", input ?? {});
+  createSpace(input?: CreateSpaceInput, options?: RequestOptions): Promise<SpaceProvision> {
+    return this.requestWithRetry("POST", "/v1/spaces", { body: input ?? {} }, options);
   }
 
   /**
@@ -638,15 +691,15 @@ export class BrainHttpClient {
    * and treating a partial listing as complete is how a caller concludes a
    * space is gone.
    */
-  listSpaces(query?: ListSpacesQuery): Promise<ListSpacesResult> {
-    return this.requestWithRetry("GET", "/v1/spaces", undefined, query);
+  listSpaces(query?: ListSpacesQuery, options?: RequestOptions): Promise<ListSpacesResult> {
+    return this.requestWithRetry("GET", "/v1/spaces", { query }, options);
   }
 
   /** Erase the caller's space and everything under it. Hard, immediate. */
-  deleteSpace(): Promise<SpaceErased> {
+  deleteSpace(options?: RequestOptions): Promise<SpaceErased> {
     // Retryable: a repeat reaches the same end state and answers
     // `existed: false`, which the result models.
-    return this.requestWithRetry("DELETE", "/v1/spaces");
+    return this.requestWithRetry("DELETE", "/v1/spaces", {}, options);
   }
 
   /**
@@ -654,29 +707,33 @@ export class BrainHttpClient {
    * is `{ state: "exact", value }`, or `{ state: "unknown", reason }` while
    * the space's statistics are rebuilding or unavailable.
    */
-  spaceState(space: string): Promise<SpaceState> {
-    return this.requestWithRetry("GET", `/v1/spaces/${pathId(space)}/state`);
+  spaceState(space: string, options?: RequestOptions): Promise<SpaceState> {
+    return this.requestWithRetry("GET", `/v1/spaces/${pathId(space)}/state`, {}, options);
   }
 
   // --- session lifecycle ---------------------------------------------------
 
   /** Provision a session in the caller's space. Idempotent on the id. */
-  createSession(input: CreateSessionInput): Promise<SessionProvision> {
-    return this.requestWithRetry("POST", "/v1/sessions", input);
+  createSession(input: CreateSessionInput, options?: RequestOptions): Promise<SessionProvision> {
+    return this.requestWithRetry("POST", "/v1/sessions", { body: input }, options);
   }
 
   /** The sessions in the caller's space. */
-  listSessions(query?: ListSessionsQuery): Promise<ListSessionsResult> {
-    return this.requestWithRetry("GET", "/v1/sessions", undefined, query);
+  listSessions(query?: ListSessionsQuery, options?: RequestOptions): Promise<ListSessionsResult> {
+    return this.requestWithRetry("GET", "/v1/sessions", { query }, options);
   }
 
   /** Erase a session. Soft unless `hard` is asked for by name. */
-  deleteSession(sessionId: bigint, query?: DeleteSessionQuery): Promise<SessionErased> {
+  deleteSession(
+    sessionId: bigint,
+    query?: DeleteSessionQuery,
+    options?: RequestOptions,
+  ): Promise<SessionErased> {
     return this.requestWithRetry(
       "DELETE",
       `/v1/sessions/${pathId(String(sessionId))}`,
-      undefined,
-      query,
+      { query },
+      options,
     );
   }
 
@@ -688,9 +745,18 @@ export class BrainHttpClient {
    * A REPLACE, not a patch: an omitted `aliases` or `attributes` CLEARS it.
    * {@link getEntity} returns both, so a read-modify-write round-trips.
    */
-  updateEntity(entityId: string, input: UpdateEntityInput): Promise<EntityDetail> {
+  updateEntity(
+    entityId: string,
+    input: UpdateEntityInput,
+    options?: RequestOptions,
+  ): Promise<EntityDetail> {
     // The same replace applied twice is the same end state.
-    return this.requestWithRetry("PUT", `/v1/entities/${pathId(entityId)}`, input);
+    return this.requestWithRetry(
+      "PUT",
+      `/v1/entities/${pathId(entityId)}`,
+      { body: input },
+      options,
+    );
   }
 
   /**
@@ -698,8 +764,17 @@ export class BrainHttpClient {
    * edge: a name an entity was known by is how a later mention still resolves
    * to it, so dropping it should be asked for.
    */
-  renameEntity(entityId: string, input: RenameEntityInput): Promise<EntityDetail> {
-    return this.requestWithRetry("POST", `/v1/entities/${pathId(entityId)}/rename`, input);
+  renameEntity(
+    entityId: string,
+    input: RenameEntityInput,
+    options?: RequestOptions,
+  ): Promise<EntityDetail> {
+    return this.requestWithRetry(
+      "POST",
+      `/v1/entities/${pathId(entityId)}/rename`,
+      { body: input },
+      options,
+    );
   }
 
   /**
@@ -708,23 +783,41 @@ export class BrainHttpClient {
    * Reversible for `gracePeriodSeconds`, which the result carries so a caller
    * need not know the deployment's configuration.
    */
-  mergeEntities(survivorId: string, input: MergeEntitiesInput): Promise<MergeEntitiesResult> {
+  mergeEntities(
+    survivorId: string,
+    input: MergeEntitiesInput,
+    options?: RequestOptions,
+  ): Promise<MergeEntitiesResult> {
     // Single-shot: a merge writes an audit record, and a retried one writes a
     // second.
-    return this.requestOverloadOnly("POST", `/v1/entities/${pathId(survivorId)}/merge`, input);
+    return this.requestOverloadOnly(
+      "POST",
+      `/v1/entities/${pathId(survivorId)}/merge`,
+      { body: input },
+      options,
+    );
   }
 
   /** Undo a merge. The id is the entity that was merged away. */
-  unmergeEntity(mergedEntityId: string): Promise<UnmergeEntityResult> {
-    return this.requestOverloadOnly("POST", `/v1/entities/${pathId(mergedEntityId)}/unmerge`);
+  unmergeEntity(mergedEntityId: string, options?: RequestOptions): Promise<UnmergeEntityResult> {
+    return this.requestOverloadOnly(
+      "POST",
+      `/v1/entities/${pathId(mergedEntityId)}/unmerge`,
+      {},
+      options,
+    );
   }
 
   /**
    * Tombstone an entity. The row stays and reads stop resolving to it, which
    * is what keeps statements that referenced it interpretable.
    */
-  tombstoneEntity(entityId: string, query?: TombstoneEntityQuery): Promise<TombstoneResult> {
-    return this.requestWithRetry("DELETE", `/v1/entities/${pathId(entityId)}`, undefined, query);
+  tombstoneEntity(
+    entityId: string,
+    query?: TombstoneEntityQuery,
+    options?: RequestOptions,
+  ): Promise<TombstoneResult> {
+    return this.requestWithRetry("DELETE", `/v1/entities/${pathId(entityId)}`, { query }, options);
   }
 
   // --- statement authoring -------------------------------------------------
@@ -735,8 +828,11 @@ export class BrainHttpClient {
    * Brain may recognise it as a revision of an existing claim and supersede
    * that one; `autoSuperseded` says when it did.
    */
-  createStatement(input: CreateStatementInput): Promise<CreateStatementResult> {
-    return this.requestOverloadOnly("POST", "/v1/statements", input);
+  createStatement(
+    input: CreateStatementInput,
+    options?: RequestOptions,
+  ): Promise<CreateStatementResult> {
+    return this.requestOverloadOnly("POST", "/v1/statements", { body: input }, options);
   }
 
   /**
@@ -746,21 +842,27 @@ export class BrainHttpClient {
   supersedeStatement(
     statementId: string,
     input: CreateStatementInput,
+    options?: RequestOptions,
   ): Promise<SupersedeStatementResult> {
     return this.requestOverloadOnly(
       "POST",
       `/v1/statements/${pathId(statementId)}/supersede`,
-      input,
+      { body: input },
+      options,
     );
   }
 
   /** Retire a claim. The row stays; reads stop returning it. */
-  tombstoneStatement(statementId: string, query?: RetireStatementQuery): Promise<TombstoneResult> {
+  tombstoneStatement(
+    statementId: string,
+    query?: RetireStatementQuery,
+    options?: RequestOptions,
+  ): Promise<TombstoneResult> {
     return this.requestWithRetry(
       "DELETE",
       `/v1/statements/${pathId(statementId)}`,
-      undefined,
-      query,
+      { query },
+      options,
     );
   }
 
@@ -771,12 +873,13 @@ export class BrainHttpClient {
   retractStatement(
     statementId: string,
     query?: RetireStatementQuery,
+    options?: RequestOptions,
   ): Promise<RetractStatementResult> {
     return this.requestWithRetry(
       "POST",
       `/v1/statements/${pathId(statementId)}/retract`,
-      undefined,
-      query,
+      { query },
+      options,
     );
   }
 
@@ -784,20 +887,24 @@ export class BrainHttpClient {
   statementHistory(
     statementId: string,
     query?: StatementHistoryQuery,
+    options?: RequestOptions,
   ): Promise<StatementHistoryResult> {
     return this.requestWithRetry(
       "GET",
       `/v1/statements/${pathId(statementId)}/history`,
-      undefined,
-      query,
+      { query },
+      options,
     );
   }
 
   // --- relation authoring --------------------------------------------------
 
   /** Assert a typed edge between two entities. */
-  createRelation(input: CreateRelationInput): Promise<CreateRelationResult> {
-    return this.requestOverloadOnly("POST", "/v1/relations", input);
+  createRelation(
+    input: CreateRelationInput,
+    options?: RequestOptions,
+  ): Promise<CreateRelationResult> {
+    return this.requestOverloadOnly("POST", "/v1/relations", { body: input }, options);
   }
 
   /**
@@ -810,13 +917,28 @@ export class BrainHttpClient {
   supersedeRelation(
     relationId: string,
     input: CreateRelationInput,
+    options?: RequestOptions,
   ): Promise<SupersedeRelationResult> {
-    return this.requestOverloadOnly("POST", `/v1/relations/${pathId(relationId)}/supersede`, input);
+    return this.requestOverloadOnly(
+      "POST",
+      `/v1/relations/${pathId(relationId)}/supersede`,
+      { body: input },
+      options,
+    );
   }
 
   /** Retire an edge. */
-  tombstoneRelation(relationId: string, query?: TombstoneRelationQuery): Promise<TombstoneResult> {
-    return this.requestWithRetry("DELETE", `/v1/relations/${pathId(relationId)}`, undefined, query);
+  tombstoneRelation(
+    relationId: string,
+    query?: TombstoneRelationQuery,
+    options?: RequestOptions,
+  ): Promise<TombstoneResult> {
+    return this.requestWithRetry(
+      "DELETE",
+      `/v1/relations/${pathId(relationId)}`,
+      { query },
+      options,
+    );
   }
 
   // --- schema introspection + drop -----------------------------------------
@@ -827,8 +949,8 @@ export class BrainHttpClient {
    * Distinct from {@link getSchema}, which returns one document: this is what
    * a caller about to upload needs to see what it is adding to.
    */
-  listSchemas(query?: ListSchemasQuery): Promise<ListSchemasResult> {
-    return this.requestWithRetry("GET", "/v1/schemas", undefined, query);
+  listSchemas(query?: ListSchemasQuery, options?: RequestOptions): Promise<ListSchemasResult> {
+    return this.requestWithRetry("GET", "/v1/schemas", { query }, options);
   }
 
   /**
@@ -836,8 +958,8 @@ export class BrainHttpClient {
    * always-on and cannot be toggled. Here so a caller reading `extractorId`
    * on a statement can find out what produced it.
    */
-  listExtractors(): Promise<ListExtractorsResult> {
-    return this.requestWithRetry("GET", "/v1/extractors");
+  listExtractors(options?: RequestOptions): Promise<ListExtractorsResult> {
+    return this.requestWithRetry("GET", "/v1/extractors", {}, options);
   }
 
   /**
@@ -849,8 +971,8 @@ export class BrainHttpClient {
    * recalled memory into the id `createEntity` takes as `entityTypeId` and
    * `listEntities` takes as `typeId` (`type_id` on the wire).
    */
-  listEntityTypes(): Promise<ListEntityTypesResult> {
-    return this.requestWithRetry("GET", "/v1/entity-types");
+  listEntityTypes(options?: RequestOptions): Promise<ListEntityTypesResult> {
+    return this.requestWithRetry("GET", "/v1/entity-types", {}, options);
   }
 
   /**
@@ -860,12 +982,17 @@ export class BrainHttpClient {
    * they are global in the v1 storage model, so dropping one would race rows
    * in other namespaces.
    */
-  dropSchema(kind: string, name: string, query?: DropSchemaQuery): Promise<DropSchemaResult> {
+  dropSchema(
+    kind: string,
+    name: string,
+    query?: DropSchemaQuery,
+    options?: RequestOptions,
+  ): Promise<DropSchemaResult> {
     return this.requestOverloadOnly(
       "DELETE",
       `/v1/schema/${pathId(kind)}/${pathId(name)}`,
-      undefined,
-      query,
+      { query },
+      options,
     );
   }
 
@@ -883,9 +1010,9 @@ export class BrainHttpClient {
    * `modelFingerprint` is required: vectors from different models are not
    * comparable, so a recall that mixed them would rank nonsense confidently.
    */
-  encodeVector(input: EncodeVectorInput): Promise<EncodeResult> {
+  encodeVector(input: EncodeVectorInput, options?: RequestOptions): Promise<EncodeResult> {
     const body = { ...input, deduplicate: input.deduplicate ?? true };
-    return this.requestWithRetry("POST", "/v1/memories/vector", body);
+    return this.requestWithRetry("POST", "/v1/memories/vector", { body }, options);
   }
 
   /**
@@ -894,8 +1021,16 @@ export class BrainHttpClient {
    * Check `trimmedByBudget`: `true` means directives did not make it in, so
    * the block is not the whole set.
    */
-  materializeProcedural(input?: MaterializeProceduralInput): Promise<MaterializeProceduralResult> {
-    return this.requestWithRetry("POST", "/v1/procedural/materialize", input ?? {});
+  materializeProcedural(
+    input?: MaterializeProceduralInput,
+    options?: RequestOptions,
+  ): Promise<MaterializeProceduralResult> {
+    return this.requestWithRetry(
+      "POST",
+      "/v1/procedural/materialize",
+      { body: input ?? {} },
+      options,
+    );
   }
 
   // --- query introspection -------------------------------------------------
@@ -906,16 +1041,16 @@ export class BrainHttpClient {
    * Pin `retrievers` to answer "what would THIS plan cost"; leaving it to
    * `auto` answers "what would the router pick today".
    */
-  queryExplain(input: QueryInput): Promise<QueryExplainResult> {
-    return this.requestWithRetry("POST", "/v1/query/explain", input);
+  queryExplain(input: QueryInput, options?: RequestOptions): Promise<QueryExplainResult> {
+    return this.requestWithRetry("POST", "/v1/query/explain", { body: input }, options);
   }
 
   /**
    * Run the query and report what happened, with the measured latency.
    * Unlike {@link queryExplain}, this costs what the query costs.
    */
-  queryTrace(input: QueryInput): Promise<QueryTraceResult> {
-    return this.requestWithRetry("POST", "/v1/query/trace", input);
+  queryTrace(input: QueryInput, options?: RequestOptions): Promise<QueryTraceResult> {
+    return this.requestWithRetry("POST", "/v1/query/trace", { body: input }, options);
   }
 
   // --- BYOK provider credentials -------------------------------------------
@@ -931,23 +1066,31 @@ export class BrainHttpClient {
    * The SDK refuses before sending unless the base URL uses HTTPS or HTTP
    * with a loopback host. Redirects are refused to keep the key on that connection.
    */
-  async putLlmCredential(input: PutLlmCredentialInput): Promise<PutLlmCredentialResult> {
+  async putLlmCredential(
+    input: PutLlmCredentialInput,
+    options?: RequestOptions,
+  ): Promise<PutLlmCredentialResult> {
     if (!this.canSendProviderKeys) throw new InsecureTransport();
-    return this.namespaceRequestOverloadOnly("PUT", "/v1/llm-credential", input, "error");
+    return this.namespaceRequestOverloadOnly(
+      "PUT",
+      "/v1/llm-credential",
+      { body: input, redirect: "error" },
+      options,
+    );
   }
 
   /** What is installed for this tenant. The fingerprint is the provider key's
    * last-four display suffix: sensitive key material, not an opaque identifier. */
-  getLlmCredential(): Promise<LlmCredential> {
-    return this.namespaceRequest("GET", "/v1/llm-credential");
+  getLlmCredential(options?: RequestOptions): Promise<LlmCredential> {
+    return this.namespaceRequest("GET", "/v1/llm-credential", {}, options);
   }
 
   /**
    * Remove this tenant's provider key. `deleted: false` means there was
    * nothing there — which matters during an incident response.
    */
-  deleteLlmCredential(): Promise<LlmCredentialDeleted> {
-    return this.namespaceRequest("DELETE", "/v1/llm-credential");
+  deleteLlmCredential(options?: RequestOptions): Promise<LlmCredentialDeleted> {
+    return this.namespaceRequest("DELETE", "/v1/llm-credential", {}, options);
   }
 
   /**
@@ -955,8 +1098,8 @@ export class BrainHttpClient {
    * revoked or run out of credit later, where the first sign is otherwise an
    * opaque upstream 401 on a write.
    */
-  verifyLlmCredential(): Promise<LlmCredentialCheck> {
-    return this.namespaceRequest("POST", "/v1/llm-credential/verify");
+  verifyLlmCredential(options?: RequestOptions): Promise<LlmCredentialCheck> {
+    return this.namespaceRequest("POST", "/v1/llm-credential/verify", {}, options);
   }
 
   // --- change feed ---------------------------------------------------------
@@ -1065,51 +1208,48 @@ export class BrainHttpClient {
   private namespaceRequest<T>(
     method: Method,
     path: string,
-    body?: unknown,
-    redirect?: RequestInit["redirect"],
+    request: RequestShape,
+    options: RequestOptions | undefined,
   ): Promise<T> {
-    return this.requestWithRetry(method, path, body, undefined, undefined, redirect, "namespace");
+    return this.requestWithRetry(method, path, { ...request, level: "namespace" }, options);
   }
 
   /** {@link requestOverloadOnly} for a namespace-level route: no `X-Brain-Space`. */
   private namespaceRequestOverloadOnly<T>(
     method: Method,
     path: string,
-    body?: unknown,
-    redirect?: RequestInit["redirect"],
+    request: RequestShape,
+    options: RequestOptions | undefined,
   ): Promise<T> {
-    return this.requestOverloadOnly(
-      method,
-      path,
-      body,
-      undefined,
-      undefined,
-      redirect,
-      "namespace",
-    );
+    return this.requestOverloadOnly(method, path, { ...request, level: "namespace" }, options);
   }
 
-  /** Run an idempotent request, retrying `503`/transport per the policy. */
+  /**
+   * Run an idempotent request, retrying `503`/transport per the policy.
+   *
+   * The caller's `signal` ends the request, its retries and the waits between
+   * them; an aborted request is never retried and raises `code: "aborted"`.
+   */
   private async requestWithRetry<T>(
     method: Method,
     path: string,
-    body?: unknown,
-    query?: Query,
-    extraHeaders?: Record<string, string>,
-    redirect?: RequestInit["redirect"],
-    level: RouteLevel = "space",
+    request: RequestShape,
+    options: RequestOptions | undefined,
     idempotent = true,
   ): Promise<T> {
+    const { body, headers: extraHeaders } = request;
+    const signal = options?.signal;
     const headers = this.callHeaders(method, path, body, extraHeaders);
     const write = httpWrite(method, path, body);
     let remaining = this.retry.maxTotalWaitMs ?? 10_000;
     let attempt = 1;
     for (;;) {
+      if (signal?.aborted) throw abortedError(this.base + path, signal);
       try {
-        return await this.requestAttempt<T>(method, path, body, query, headers, redirect, level);
+        return await this.requestAttempt<T>(method, path, request, headers, signal);
       } catch (e) {
         const err = e as BrainHttpError;
-        if (!(err instanceof BrainHttpError)) throw e;
+        if (!(err instanceof BrainHttpError) || err.code === "aborted") throw e;
         const refusedBeforeExecution =
           err.status === 429 || (err.status === 503 && err.engineCode === "overloaded");
         if (
@@ -1123,7 +1263,7 @@ export class BrainHttpClient {
           : this.sleepDelayMs(attempt, err.retryAfterMs);
         if (delay === null || delay > remaining) throw err;
         remaining -= delay;
-        await new Promise((resolve) => setTimeout(resolve, delay));
+        await sleep(delay, signal);
         attempt += 1;
       }
     }
@@ -1149,30 +1289,29 @@ export class BrainHttpClient {
   private async requestOverloadOnly<T>(
     method: Method,
     path: string,
-    body?: unknown,
-    query?: Query,
-    extraHeaders?: Record<string, string>,
-    redirect?: RequestInit["redirect"],
-    level: RouteLevel = "space",
+    request: RequestShape,
+    options: RequestOptions | undefined,
   ): Promise<T> {
-    return this.requestWithRetry(method, path, body, query, extraHeaders, redirect, level, false);
+    return this.requestWithRetry(method, path, request, options, false);
   }
 
   private async requestAttempt<T>(
     method: Method,
     path: string,
-    body: unknown,
-    query: Query | undefined,
+    request: RequestShape,
     callHeaders: Record<string, string>,
-    redirect: RequestInit["redirect"] | undefined,
-    level: RouteLevel,
+    signal: AbortSignal | undefined,
   ): Promise<T> {
+    const { body, query, redirect, level = "space" } = request;
     const url = path + encodeQuery(query);
     const controller = new AbortController();
     // The deadline spans headers and body: a stalled or slow-dripping body is
     // otherwise unbounded, and the abort signal is what makes the body read
     // observe it.
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    // The caller's signal ends the attempt as the timeout does.
+    const onAbort = () => controller.abort(signal?.reason);
+    signal?.addEventListener("abort", onAbort, { once: true });
 
     const headers: Record<string, string> = {
       ...this.scopeHeaders[level],
@@ -1238,8 +1377,12 @@ export class BrainHttpClient {
         }
       }
       return decoded as T;
+    } catch (e) {
+      if (signal?.aborted) throw abortedError(this.base + url, signal);
+      throw e;
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
     }
   }
 }
@@ -1252,6 +1395,28 @@ function hasSecureHttpTransport(base: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** The error a request ended by the caller's signal raises. */
+function abortedError(url: string, signal: AbortSignal): BrainHttpError {
+  const message = `request to ${url} aborted: ${describeThrown(signal.reason)}`;
+  return new BrainHttpError(0, "aborted", message, { cause: signal.reason });
+}
+
+/** Wait `ms`, or less when `signal` aborts first. */
+function sleep(ms: number, signal: AbortSignal | undefined): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve();
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 /** A fresh idempotency key for one logical write (reused across its retries). */

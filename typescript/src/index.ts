@@ -80,7 +80,12 @@ export {
   DEFAULT_HTTP_RETRY,
   NO_HTTP_RETRY,
 } from "./http/index.js";
-export type { BrainHttpClientOptions, HttpRetryPolicy } from "./http/client.js";
+export type {
+  BrainHttpClientOptions,
+  HttpRetryPolicy,
+  RequestOptions,
+  StreamOptions,
+} from "./http/client.js";
 export * as http from "./http/types.js";
 
 /**
