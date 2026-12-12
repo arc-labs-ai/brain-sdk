@@ -99,7 +99,7 @@ export type EmptyReason = "no_cell" | "no_current_claim" | "not_in_force" | "unk
 /** Whether a declared answer shape was honoured, displaced, or never declared. */
 export type ShapeDisposition = "not_declared" | "honoured" | "displaced" | "unknown";
 /** A retriever lane. */
-export type RetrieverName = "semantic" | "lexical" | "graph" | "unknown";
+export type RetrieverName = "semantic" | "lexical" | "graph" | "statement" | "unknown";
 /** The resolver tier that decided an entity resolve; `none` when no tier matched. */
 export type ResolutionTier =
   | "none"
@@ -400,6 +400,11 @@ export interface RecallEdge {
   kind: EdgeKind | "unknown";
   weight: number;
 }
+export interface MatchedStatement {
+  text: string;
+  subject: string;
+  eventAtUnixNanos: bigint | null;
+}
 export interface RecallGraph {
   entities: unknown[];
   statements: unknown[];
@@ -413,7 +418,7 @@ export interface MemoryHit {
   memoryId: string;
   text: string;
   /** Cosine similarity between the query and this memory from the semantic
-   * lane. `0` for a hit only the lexical or graph lane found. It never decides
+   * lane. `0` for a hit found without the semantic lane. It never decides
    * the order. */
   similarityScore: number;
   /** Reciprocal-rank fusion of every retriever lane that found the hit: the
@@ -439,6 +444,7 @@ export interface MemoryHit {
   edges: RecallEdge[] | null;
   /** The retriever lanes that found this hit. */
   contributingRetrievers: RetrieverName[];
+  matchedStatements: MatchedStatement[];
   salienceInitial: number;
   accessCount: number;
   lsn: bigint;

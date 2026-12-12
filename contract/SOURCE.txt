@@ -1,7 +1,7 @@
 http-routes.json vendored from arc-labs-ai/brain-edge
-commit: 4831fc100e0a0a83cc95575bab2f6726b72abbcf
+commit: 27949092263fcaada188ed1f23ca0e962ac0cea5
 date: 2026-12-12
-http-routes.json sha256: 3e6b6213df4368bb4fbfcccb8d4cfe6ee70a3b05f90698b81efb3de6b09e2f0d
+http-routes.json sha256: 3f1814d8655fee4493a0a6ab519fbc93a2bbd8bb4e8340d2d6d078ba7a1e2917
 
 Generate the snapshot with brain-edge's tools/http_manifest.py and src/
 from the same commit:
@@ -21,17 +21,9 @@ a reader rather than a deserializer. `GET /v1/subscribe` is the only one
 today.
 
 The manifest's 58 routes are all tenant routes the SDKs implement, split
-across a `data` plane (53) and a `credential` plane (5), with 134 DTOs.
+across a `data` plane (53) and a `credential` plane (5), with 165 DTOs.
 
-Its "unparsed" list is not empty. Every entry is a DTO field typed with a
-type the edge imports from brain-db-sdk (`brain_db_sdk::wire::types`:
-WaitMode, StageKind, EncodeTrace, WantWire, MemoryKindWire,
-RetrieverNameWire, EdgeKindWire, ClaimStateWire, ShapeDispositionWire,
-EmptyReasonWire, RecallTrace, MemoryListSortWire, MemoryListTimeAxisWire,
-Known<SpaceCounts>, Known<StoreClassBytes>). The generator reads only the
-edge's own src/dto, so it reports those as references with no definition.
-The contract check accepts such an entry only when every type it names is
-declared in rust/src/wire/types.rs; any other unparsed entry fails it.
+The manifest has an empty "unparsed" list.
 
 Every edge JSON response also carries `receipt` (and `trace_id` when
 tracing is on) from the edge's ReceiptJson wrapper, and the server request
@@ -58,3 +50,7 @@ What this vendor changes over fb469ee (brain-edge a5782d3 + 4831fc1):
     objects; RecallTraceEmbedDto + query_hedge_fired, query_hedge_won.
     SpaceStateDto counts / stored_bytes are edge-owned Known DTOs.
     EdgeEventDto + kind, - edge_kind_byte, - edge_kind_tag.
+
+Recall hits carry matched_statements, an array of facts with text, subject,
+and a nullable event_at_unix_nanos. The contributing_retrievers array can
+include the statement retriever.

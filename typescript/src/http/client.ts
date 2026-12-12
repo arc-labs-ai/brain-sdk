@@ -486,13 +486,19 @@ export class BrainHttpClient {
    * `validateSchema` are POSTs only because their filters need a body. None of
    * them changes anything, so a transient 503/429 is absorbed rather than
    * raised at the caller. */
-  recall(input: RecallInput, options?: RequestOptions): Promise<RecallResult> {
-    return this.requestWithRetry(
+  async recall(input: RecallInput, options?: RequestOptions): Promise<RecallResult> {
+    const result = await this.requestWithRetry<RecallResult>(
       "POST",
       "/v1/recall",
       { body: input, names: RESULT_NAMES.recall },
       options,
     );
+    for (const hit of result.memories) {
+      if (!Array.isArray(hit.matchedStatements)) {
+        throw new SyntaxError("expected matched_statements to be an array in a recall hit");
+      }
+    }
+    return result;
   }
 
   /** Forget a memory.

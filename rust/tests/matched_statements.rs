@@ -1,0 +1,187 @@
+//! Recall response decoding for matched statements and retriever names.
+
+use brain_db_sdk::http::types::{RecallResult, RetrieverName};
+use brain_db_sdk::wire::cbor::{from_cbor_bytes, to_cbor_bytes, CborError};
+use brain_db_sdk::wire::types::{RecallResponseFrame, RetrieverNameWire};
+use ciborium::Value as CborValue;
+use serde_json::{json, Value};
+
+fn recall_fixture(retrievers: Value) -> Value {
+    let hit = json!({
+        "memory_id": "1",
+        "text": "Memory evidence",
+        "similarity_score": 0.0,
+        "fused_score": 0.5,
+        "confidence": 0.9,
+        "salience": 0.5,
+        "kind": "semantic",
+        "space_id": null,
+        "session_id": 0,
+        "created_at_unix_nanos": 1,
+        "last_accessed_at_unix_nanos": 1,
+        "contributing_retrievers": [],
+        "salience_initial": 0.5,
+        "access_count": 0,
+        "lsn": 1,
+        "flags": 0,
+        "edges_out_count": 0,
+        "edges_in_count": 0
+    });
+    let mut populated = hit.clone();
+    populated["contributing_retrievers"] = retrievers;
+    populated["matched_statements"] = json!([
+        {"text": "Ana likes tea", "subject": "Ana", "event_at_unix_nanos": null},
+        {"text": "Ana visited Pune", "subject": "Ana", "event_at_unix_nanos": 9_007_199_254_740_993_u64}
+    ]);
+    let mut empty = hit;
+    empty["memory_id"] = json!("2");
+    empty["matched_statements"] = json!([]);
+
+    json!({
+        "shape": "passages",
+        "shape_disposition": "not_declared",
+        "evidence_complete": true,
+        "claims": [],
+        "memories": [populated, empty],
+        "is_final": true,
+        "cumulative_count": 2
+    })
+}
+
+fn omit_matched_statements(fixture: &mut Value) {
+    assert_eq!(
+        fixture["memories"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("matched_statements"),
+        Some(json!([]))
+    );
+}
+
+fn native_payload(mut fixture: Value) -> Vec<u8> {
+    let frame = fixture.as_object_mut().unwrap();
+    frame.remove("shape");
+    frame.remove("shape_disposition");
+    let memories = frame["memories"].as_array_mut().unwrap();
+    for (index, memory) in memories.iter_mut().enumerate() {
+        memory["memory_id"] = json!(index + 1);
+        memory["kind"] = json!(1);
+    }
+    let mut payload: CborValue = serde_json::from_str(&fixture.to_string()).unwrap();
+    let (_, memories) = payload
+        .as_map_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|(key, _)| key.as_text() == Some("memories"))
+        .unwrap();
+    for (memory, source) in memories
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .zip(fixture["memories"].as_array().unwrap())
+    {
+        for (key, value) in memory.as_map_mut().unwrap() {
+            match key.as_text().unwrap() {
+                "space_id" => *value = CborValue::Bytes(vec![0; 16]),
+                name @ ("similarity_score" | "fused_score" | "confidence" | "salience"
+                | "salience_initial") => {
+                    *value = CborValue::Float(source[name].as_f64().unwrap());
+                }
+                _ => {}
+            }
+        }
+    }
+
+    to_cbor_bytes(&payload)
+}
+
+#[test]
+fn native_recall_decodes_matched_statements() {
+    let payload = native_payload(recall_fixture(json!([3, 42])));
+    let response: RecallResponseFrame = from_cbor_bytes(&payload).unwrap();
+    let [populated, empty] = response.memories.as_slice() else {
+        panic!("expected two memory hits");
+    };
+    assert_eq!(
+        populated.contributing_retrievers,
+        [RetrieverNameWire::Statement, RetrieverNameWire::Unknown]
+    );
+    let [first, second] = populated.matched_statements.as_slice() else {
+        panic!("expected two matched statements");
+    };
+    assert_eq!(
+        (
+            first.text.as_str(),
+            first.subject.as_str(),
+            first.event_at_unix_nanos
+        ),
+        ("Ana likes tea", "Ana", None)
+    );
+    assert_eq!(
+        (
+            second.text.as_str(),
+            second.subject.as_str(),
+            second.event_at_unix_nanos
+        ),
+        ("Ana visited Pune", "Ana", Some(9_007_199_254_740_993))
+    );
+    assert_eq!(empty.matched_statements.len(), 0);
+}
+
+#[test]
+fn http_recall_decodes_matched_statements() {
+    let body = recall_fixture(json!(["statement", "future_retriever"])).to_string();
+    let response: RecallResult = serde_json::from_str(&body).unwrap();
+    let [populated, empty] = response.memories.as_slice() else {
+        panic!("expected two memory hits");
+    };
+    assert_eq!(
+        populated.contributing_retrievers,
+        [RetrieverName::Statement, RetrieverName::Unknown]
+    );
+    let [first, second] = populated.matched_statements.as_slice() else {
+        panic!("expected two matched statements");
+    };
+    assert_eq!(
+        (
+            first.text.as_str(),
+            first.subject.as_str(),
+            first.event_at_unix_nanos
+        ),
+        ("Ana likes tea", "Ana", None)
+    );
+    assert_eq!(
+        (
+            second.text.as_str(),
+            second.subject.as_str(),
+            second.event_at_unix_nanos
+        ),
+        ("Ana visited Pune", "Ana", Some(9_007_199_254_740_993))
+    );
+    assert_eq!(empty.matched_statements.len(), 0);
+}
+
+#[test]
+fn native_recall_rejects_omitted_matched_statements() {
+    let mut fixture = recall_fixture(json!([3, 42]));
+    omit_matched_statements(&mut fixture);
+    let error = from_cbor_bytes::<RecallResponseFrame>(&native_payload(fixture)).unwrap_err();
+    assert!(
+        matches!(error, CborError::Decode(ref detail) if detail.contains("missing field") && detail.contains("matched_statements")),
+        "{error}"
+    );
+}
+
+#[test]
+fn http_recall_rejects_omitted_matched_statements() {
+    let mut fixture = recall_fixture(json!(["statement", "future_retriever"]));
+    omit_matched_statements(&mut fixture);
+    let error = serde_json::from_str::<RecallResult>(&fixture.to_string()).unwrap_err();
+    assert!(error.is_data());
+    assert!(
+        error
+            .to_string()
+            .contains("missing field `matched_statements`"),
+        "{error}"
+    );
+}

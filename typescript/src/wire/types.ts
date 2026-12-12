@@ -195,11 +195,12 @@ export enum AuthMethod {
   Mtls = 1,
 }
 
-/** Which of the three always-wired retrievers contributed a hit (semantic, lexical, or graph). */
+/** Retriever identity on a per-retriever contribution or outcome. */
 export enum RetrieverNameWire {
   Semantic = 0,
   Lexical = 1,
   Graph = 2,
+  Statement = 3,
   Unknown = 255,
 }
 
@@ -212,9 +213,8 @@ export enum ResolutionOutcomeWire {
   Unknown = 255,
 }
 
-/** Retriever identity tag carried on a QUERY per-retriever contribution or outcome (semantic, lexical, graph). */
 /**
- * Which retriever family, as carried inside `RetrieverSelection::Explicit`.
+ * Selects the semantic, lexical, or graph family in `RetrieverSelection::Explicit`.
  *
  * A **string** on the wire, not an integer. The server declares this with plain
  * `serde::Serialize` plus `#[repr(u8)]`; serde ignores `repr` and emits the
@@ -223,8 +223,8 @@ export enum ResolutionOutcomeWire {
  * layout hint and says nothing about the encoding — reading it as one is how
  * this ended up sending integers.
  *
- * Contrast `RetrieverNameWire`, which carries the same three families but *is*
- * an integer, because that one uses `serde_repr`.
+ * `RetrieverNameWire` also names the statement lane and uses `serde_repr`
+ * to encode the lane as an integer.
  */
 export type RetrieverWire = "Semantic" | "Lexical" | "Graph";
 
@@ -2969,7 +2969,13 @@ function encodeGraph(g: GraphEnrichment): Map<string, unknown> {
   ]);
 }
 
-/** One recalled memory: text, the fused/rerank/similarity scores, provenance, edges, and the retrievers that surfaced it. */
+export interface MatchedStatement {
+  text: string;
+  subject: string;
+  eventAtUnixNanos: bigint | null;
+}
+
+/** One recalled memory: text, scores, provenance, edges, contributing retrievers, and matched statements. */
 export interface MemoryResult {
   memoryId: bigint;
   text: string;
@@ -2984,6 +2990,7 @@ export interface MemoryResult {
   lastAccessedAtUnixNanos: bigint;
   edges: EdgeView[] | null;
   contributingRetrievers: RetrieverNameWire[];
+  matchedStatements: MatchedStatement[];
   fusedScore: number;
   rerankScore: number | null;
   salienceInitial: number;
@@ -3011,6 +3018,17 @@ function encodeMemoryResult(r: MemoryResult): Map<string, unknown> {
     ["last_accessed_at_unix_nanos", r.lastAccessedAtUnixNanos],
     ["edges", r.edges === null ? null : r.edges.map(encodeEdgeView)],
     ["contributing_retrievers", r.contributingRetrievers.map((x) => x)],
+    [
+      "matched_statements",
+      r.matchedStatements.map(
+        (statement) =>
+          new Map<string, unknown>([
+            ["text", statement.text],
+            ["subject", statement.subject],
+            ["event_at_unix_nanos", statement.eventAtUnixNanos],
+          ]),
+      ),
+    ],
     ["fused_score", f32(r.fusedScore)],
     ["rerank_score", r.rerankScore === null ? null : f32(r.rerankScore)],
     ["salience_initial", f32(r.salienceInitial)],
@@ -3086,7 +3104,17 @@ function decodeMemoryResult(value: unknown): MemoryResult {
     createdAtUnixNanos: asBig(field(m, "created_at_unix_nanos")),
     lastAccessedAtUnixNanos: asBig(field(m, "last_accessed_at_unix_nanos")),
     edges: asOpt(field(m, "edges"), (v) => asArray(v).map(decodeEdgeView)),
-    contributingRetrievers: asArray(field(m, "contributing_retrievers")).map((x) => asNum(x)),
+    contributingRetrievers: asArray(field(m, "contributing_retrievers")).map(
+      (x) => asWireEnum(x, RetrieverNameWire) as RetrieverNameWire,
+    ),
+    matchedStatements: asArray(field(m, "matched_statements")).map((item) => {
+      const statement = asMap(item);
+      return {
+        text: asStr(field(statement, "text")),
+        subject: asStr(field(statement, "subject")),
+        eventAtUnixNanos: asOpt(field(statement, "event_at_unix_nanos"), asBig),
+      };
+    }),
     fusedScore: asNum(field(m, "fused_score")),
     rerankScore: asOpt(field(m, "rerank_score"), asNum),
     salienceInitial: asNum(field(m, "salience_initial")),

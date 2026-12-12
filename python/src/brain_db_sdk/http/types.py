@@ -155,6 +155,19 @@ class RecallEdge:
 
 
 @dataclass
+class MatchedStatement:
+    """A rendered statement that matched a recalled memory."""
+
+    text: str
+    subject: str
+    event_at_unix_nanos: Optional[int]
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> MatchedStatement:
+        return cls(d["text"], d["subject"], d.get("event_at_unix_nanos"))
+
+
+@dataclass
 class MemoryHit:
     """One recalled memory. :attr:`RecallResult.memories` keeps Brain's
     order: :attr:`fused_score` descending leads it, but the reranker, a
@@ -164,7 +177,7 @@ class MemoryHit:
     memory_id: str
     text: str
     #: Cosine similarity between the query and this memory from the semantic
-    #: lane. ``0`` for a hit only the lexical or graph lane found. It never
+    #: lane. ``0`` for a hit found without the semantic lane. It never
     #: decides the order.
     similarity_score: float
     #: Reciprocal-rank fusion of every retriever lane that found the hit: the
@@ -200,6 +213,9 @@ class MemoryHit:
     edges_out_count: int
     edges_in_count: int
 
+    #: Rendered statements that matched this memory.
+    matched_statements: list[MatchedStatement]
+
     #: What this memory is connected to — the entities, statements and
     #: relations the extractor tied to it. Present only when
     #: ``include_graph`` was asked for.
@@ -234,6 +250,9 @@ class MemoryHit:
             edges_out_count=d["edges_out_count"],
             edges_in_count=d["edges_in_count"],
             graph=d.get("graph"),
+            matched_statements=[
+                MatchedStatement.from_dict(statement) for statement in d["matched_statements"]
+            ],
         )
 
 

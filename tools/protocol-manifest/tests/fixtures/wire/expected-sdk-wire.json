@@ -2119,6 +2119,10 @@
      "name": "Graph"
     },
     {
+     "discriminant": 3,
+     "name": "Statement"
+    },
+    {
      "discriminant": 255,
      "name": "Unknown"
     }
@@ -5445,6 +5449,26 @@
    ],
    "serde": {}
   },
+  "MatchedStatement": {
+   "fields": [
+    {
+     "name": "text",
+     "serde": {},
+     "type": "String"
+    },
+    {
+     "name": "subject",
+     "serde": {},
+     "type": "String"
+    },
+    {
+     "name": "event_at_unix_nanos",
+     "serde": {},
+     "type": "Option<u64>"
+    }
+   ],
+   "serde": {}
+  },
   "MaterializeProceduralRequest": {
    "fields": [
     {
@@ -5801,6 +5825,11 @@
      "name": "text",
      "serde": {},
      "type": "String"
+    },
+    {
+     "name": "matched_statements",
+     "serde": {},
+     "type": "Vec<MatchedStatement>"
     },
     {
      "name": "similarity_score",

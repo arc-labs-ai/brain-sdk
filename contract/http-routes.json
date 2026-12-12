@@ -1521,6 +1521,25 @@
     }
    ]
   },
+  "MatchedStatementDto": {
+   "fields": [
+    {
+     "name": "text",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "subject",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "event_at_unix_nanos",
+     "serde": {},
+     "shape": "opt(int)"
+    }
+   ]
+  },
   "MaterializeProceduralBody": {
    "fields": [
     {
@@ -1691,6 +1710,11 @@
      "name": "contributing_retrievers",
      "serde": {},
      "shape": "list(RetrieverNameDto)"
+    },
+    {
+     "name": "matched_statements",
+     "serde": {},
+     "shape": "list(MatchedStatementDto)"
     },
     {
      "name": "salience_initial",
@@ -5604,6 +5628,9 @@
     },
     {
      "name": "Graph"
+    },
+    {
+     "name": "Statement"
     },
     {
      "name": "Unknown"

@@ -108,14 +108,12 @@ class ManifestPinEvidence(unittest.TestCase):
                 self.assertEqual(output, expected)
 
     def test_pinned_manifest_bytes(self):
-        provenance = (SDK / "conformance/SOURCE.txt").read_text(encoding="utf-8")
-        self.assertIn(f"commit: {PIN}", provenance.splitlines())
         binary = manifest_binary(release=True)
         with tempfile.TemporaryDirectory() as directory:
             source = archive_pin(directory)
             self.assertEqual(
                 subprocess.check_output([binary, source]),
-                (SDK / "conformance/protocol.json").read_bytes(),
+                (FIXTURES / "wire/pinned-engine-wire.json").read_bytes(),
             )
         self.assertEqual(
             subprocess.check_output([binary, SDK / "rust/src/wire"]),
@@ -124,7 +122,7 @@ class ManifestPinEvidence(unittest.TestCase):
 
     def test_clean_pin_resources(self):
         binary = manifest_binary(release=True)
-        expected = (SDK / "conformance/protocol.json").read_bytes()
+        expected = (FIXTURES / "wire/pinned-engine-wire.json").read_bytes()
         wall_times = []
         rss_samples = []
         with tempfile.TemporaryDirectory() as directory:

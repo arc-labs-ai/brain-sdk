@@ -157,18 +157,24 @@ class AuthMethod:
 
 
 class RetrieverName:
-    """Which of the three fused retrievers a result came from, as its on-wire integer discriminant.
+    """Which fused retriever contributed to a result, as its on-wire integer discriminant.
 
     This is the *response*-side value (``MemoryResult.contributing_retrievers``),
     which the server declares with ``serde_repr`` and so encodes as an integer.
-    The *request*-side selector is :class:`Retriever` and encodes as a string —
-    same three families, two encodings.
+    The *request*-side selector :class:`Retriever` encodes as a string.
     """
 
     SEMANTIC = 0
     LEXICAL = 1
     GRAPH = 2
+    STATEMENT = 3
     UNKNOWN = 255
+
+    @classmethod
+    def decode(cls, value: int) -> int:
+        if value in (cls.SEMANTIC, cls.LEXICAL, cls.GRAPH, cls.STATEMENT):
+            return value
+        return cls.UNKNOWN
 
 
 class Retriever:
@@ -2125,11 +2131,32 @@ class GraphEnrichment:
 
 
 @dataclass
+class MatchedStatement:
+    """A rendered statement that matched a recalled memory."""
+
+    text: str
+    subject: str
+    event_at_unix_nanos: Optional[int]
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "text": self.text,
+            "subject": self.subject,
+            "event_at_unix_nanos": self.event_at_unix_nanos,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> MatchedStatement:
+        return cls(m["text"], m["subject"], m.get("event_at_unix_nanos"))
+
+
+@dataclass
 class MemoryResult:
     """One memory in a recall answer: its text and ids plus the full scoring/provenance surface — similarity, confidence, salience, fused/rerank scores, edges, and optional graph enrichment."""
 
     memory_id: int  # u128
     text: str
+    matched_statements: list[MatchedStatement]
     similarity_score: float  # f32
     confidence: float  # f32
     salience: float  # f32
@@ -2156,6 +2183,7 @@ class MemoryResult:
         return {
             "memory_id": self.memory_id,
             "text": self.text,
+            "matched_statements": [statement.to_map() for statement in self.matched_statements],
             "similarity_score": round_f32(self.similarity_score),
             "confidence": round_f32(self.confidence),
             "salience": round_f32(self.salience),
@@ -2184,6 +2212,7 @@ class MemoryResult:
         return cls(
             m["memory_id"],
             m["text"],
+            [MatchedStatement.from_map(statement) for statement in m["matched_statements"]],
             m["similarity_score"],
             m["confidence"],
             m["salience"],
@@ -2193,7 +2222,7 @@ class MemoryResult:
             m["created_at_unix_nanos"],
             m["last_accessed_at_unix_nanos"],
             None if m["edges"] is None else [EdgeView.from_map(e) for e in m["edges"]],
-            list(m["contributing_retrievers"]),
+            [RetrieverName.decode(r) for r in m["contributing_retrievers"]],
             m["fused_score"],
             m["rerank_score"],
             m["salience_initial"],
@@ -4170,8 +4199,8 @@ class RetrieverSelection:
     encoding — reading it as one is how this previously sent integers, which the
     server cannot deserialize.
 
-    Contrast :class:`RetrieverName`, which carries the same three families as
-    integers, because that one uses ``serde_repr``.
+    Response-side :class:`RetrieverName` values are integers encoded with
+    ``serde_repr``.
     """
 
     variant: str

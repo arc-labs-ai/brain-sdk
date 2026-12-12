@@ -17,10 +17,11 @@ The root `rustfmt.toml` applies the fixture formatting policy to all folders.
 
 ## Provenance
 
-Every fixture below comes from task 176 (`176-sdk-revendor`). The probe column
-identifies the original review or probe collection and its input.
+Every fixture below comes from task 176 (`176-sdk-revendor`) unless its row
+names another task. The probe column identifies the original review or probe
+collection and its input.
 
-| Fixture | Task 176 probe |
+| Fixture | Probe |
 | --- | --- |
 | `attributes/kept-field-rename-with-derive-control.rs` | changu round 4 / lexer-probe / realistic-control.rs |
 | `attributes/kept-separated-rename-metadata.rs` | combined round 4 / scanner-edge-fixtures / separated-metadata.rs |
@@ -122,3 +123,4 @@ identifies the original review or probe collection and its input.
 | `malformed/refused-unterminated-variant-rename.rs` | combined round 4 / scanner-edge-fixtures / inside-enum-variant.rs |
 | `wire/expected-sdk-wire.json` | combined round 1 / sdk-wire.json |
 | `wire/pin-with-refused-helper-conversion.json` | combined round 3 / db-block-comment-balanced-round2.json |
+| `wire/pinned-engine-wire.json` | task 301 (`301-recall-matched-statements`) / frozen byte copy of `conformance/protocol.json` at engine pin `85114aeb`, so the parser oracle test does not move when the vendored manifest is refreshed |

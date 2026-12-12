@@ -102,7 +102,12 @@ const SHAPE_DISPOSITION = names<ShapeDisposition>({
   honoured: true,
   displaced: true,
 });
-const RETRIEVER_NAME = names<RetrieverName>({ semantic: true, lexical: true, graph: true });
+const RETRIEVER_NAME = names<RetrieverName>({
+  semantic: true,
+  lexical: true,
+  graph: true,
+  statement: true,
+});
 const EDGE_KIND = names<EdgeKind | "unknown">({
   caused: true,
   followed_by: true,

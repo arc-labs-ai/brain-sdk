@@ -36,7 +36,7 @@ ClaimState = Literal[
 TrustTier = Literal["reported", "observed", "asserted", "curated", "unknown"]
 EmptyReason = Literal["no_cell", "no_current_claim", "not_in_force", "unknown"]
 ShapeDisposition = Literal["not_declared", "honoured", "displaced", "unknown"]
-RetrieverName = Literal["semantic", "lexical", "graph", "unknown"]
+RetrieverName = Literal["semantic", "lexical", "graph", "statement", "unknown"]
 EdgeKind = Literal[
     "caused",
     "followed_by",
