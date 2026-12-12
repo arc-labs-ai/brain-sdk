@@ -203,6 +203,7 @@ pub enum RetrieverName {
     Semantic,
     Lexical,
     Graph,
+    Statement,
     #[serde(other)]
     Unknown,
 }
@@ -946,6 +947,17 @@ pub struct RecallGraph {
     pub relations: Vec<serde_json::Value>,
 }
 
+/// An extracted statement that helped retrieve a recalled memory.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct MatchedStatement {
+    /// The rendered subject, predicate and object.
+    pub text: String,
+    /// The subject spelling cited by the recalled memory.
+    pub subject: String,
+    /// The statement's event time; `None` when it has none.
+    pub event_at_unix_nanos: Option<u64>,
+}
+
 /// One recalled memory.
 ///
 /// `RecallResult::memories` keeps Brain's order. `fused_score` descending
@@ -957,8 +969,8 @@ pub struct MemoryHit {
     pub memory_id: String,
     pub text: String,
     /// Cosine similarity between the query and this memory from the semantic
-    /// lane. `0` for a hit only the lexical or graph lane found. It never
-    /// decides the order.
+    /// lane. `0` for a hit found outside the semantic lane. It never decides
+    /// the order.
     pub similarity_score: f32,
     /// Reciprocal-rank fusion of every retriever lane that found the hit: the
     /// primary ranking score, higher first. An unbounded sum, not a
@@ -988,6 +1000,9 @@ pub struct MemoryHit {
     pub edges: Option<Vec<RecallEdge>>,
     /// The retriever lanes that found this hit.
     pub contributing_retrievers: Vec<RetrieverName>,
+    /// Extracted statements that helped surface this hit; empty when none
+    /// matched.
+    pub matched_statements: Vec<MatchedStatement>,
     pub salience_initial: f32,
     pub access_count: u32,
     pub lsn: u64,

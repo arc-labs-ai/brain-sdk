@@ -8,14 +8,15 @@
 use tokio::net::{TcpListener, TcpStream};
 
 use brain_db_sdk::transport::{read_frame, write_frame};
-use brain_db_sdk::wire::cbor::{from_cbor_bytes, to_cbor_bytes};
+use brain_db_sdk::wire::cbor::{from_cbor_bytes, from_cbor_prefix, to_cbor_bytes};
+use brain_db_sdk::wire::envelope::{RequestEnvelope, ResponseEnvelope};
 use brain_db_sdk::wire::frame::{Frame, FLAG_EOS};
 use brain_db_sdk::wire::opcode::Opcode;
 use brain_db_sdk::wire::types::permissions;
 use brain_db_sdk::wire::types::{
     AnswerShapeWire, AuthOkPayload, AuthPayload, ForgetRequest, ForgetResponse, HelloPayload,
-    MemoryKindWire, MemoryResult, RecallRequest, RecallResponseFrame, ServerFeatures,
-    ShapeDispositionWire, SpacePermissions, WelcomePayload,
+    MemoryKindWire, MemoryResult, RecallRequest, RecallResponseFrame, RetrieverNameWire,
+    ServerFeatures, ShapeDispositionWire, SpacePermissions, WelcomePayload,
 };
 use brain_db_sdk::{Auth, BrainClient, EncodeBuilder, ForgetBuilder, RecallBuilder};
 
@@ -67,7 +68,10 @@ async fn serve_recall_forget(mut sock: TcpStream) {
     // RECALL: two streamed frames, EOS only on the second.
     let recall_frame = read_frame(&mut sock, &mut buf).await.expect("recall");
     assert_eq!(recall_frame.opcode, Opcode::RecallReq as u16);
-    let recall: RecallRequest = from_cbor_bytes(&recall_frame.payload).expect("decode recall");
+    let (_, prefix) =
+        from_cbor_prefix::<RequestEnvelope>(&recall_frame.payload).expect("recall envelope");
+    let recall: RecallRequest =
+        from_cbor_bytes(&recall_frame.payload[prefix..]).expect("decode recall");
     assert_eq!(recall.cue_text, "dark mode");
     let sid = recall_frame.stream_id;
 
@@ -108,7 +112,10 @@ async fn serve_recall_forget(mut sock: TcpStream) {
     // FORGET: single frame.
     let forget_frame = read_frame(&mut sock, &mut buf).await.expect("forget");
     assert_eq!(forget_frame.opcode, Opcode::ForgetReq as u16);
-    let forget: ForgetRequest = from_cbor_bytes(&forget_frame.payload).expect("decode forget");
+    let (_, prefix) =
+        from_cbor_prefix::<RequestEnvelope>(&forget_frame.payload).expect("forget envelope");
+    let forget: ForgetRequest =
+        from_cbor_bytes(&forget_frame.payload[prefix..]).expect("decode forget");
     let resp = ForgetResponse {
         memory_id: forget.memory_id,
         was_already_forgotten: false,
@@ -123,6 +130,11 @@ async fn serve_recall_forget(mut sock: TcpStream) {
 
 fn sample_result(tag: u8, text: &str) -> MemoryResult {
     MemoryResult {
+        matched_statements: vec![brain_db_sdk::wire::types::MatchedStatement {
+            text: "Alice visited the museum".into(),
+            subject: "Alice".into(),
+            event_at_unix_nanos: Some(1_700_000_000_000_000_000),
+        }],
         memory_id: u128::from(tag),
         text: text.to_string(),
         similarity_score: 0.9,
@@ -134,7 +146,7 @@ fn sample_result(tag: u8, text: &str) -> MemoryResult {
         created_at_unix_nanos: 1,
         last_accessed_at_unix_nanos: 1,
         edges: None,
-        contributing_retrievers: vec![],
+        contributing_retrievers: vec![RetrieverNameWire::Statement],
         fused_score: 0.7,
         rerank_score: None,
         salience_initial: 0.5,
@@ -161,7 +173,30 @@ async fn write_streamed<T: serde::Serialize>(
     eos: bool,
 ) {
     let flags = if eos { FLAG_EOS } else { 0 };
-    let frame = Frame::new(op.as_u16(), flags, sid, to_cbor_bytes(p));
+    let mut payload = Vec::new();
+    let request = match op {
+        Opcode::RecallResp => Some(Opcode::RecallReq),
+        Opcode::ForgetResp => Some(Opcode::ForgetReq),
+        _ => None,
+    };
+    if let Some(request) = request {
+        let id = format!("{sid:032x}");
+        let envelope: ResponseEnvelope = serde_json::from_value(serde_json::json!({
+            "server_request_id": id,
+            "receipt": {
+                "op": request.as_u16(),
+                "server_request_id": id,
+                "replayed": false,
+                "stages_us": {},
+                "total_us": 0,
+                "outcome": {"kind": "ok"}
+            }
+        }))
+        .expect("fixture receipt");
+        payload.extend(to_cbor_bytes(&envelope));
+    }
+    payload.extend(to_cbor_bytes(p));
+    let frame = Frame::new(op.as_u16(), flags, sid, payload);
     write_frame(sock, &frame).await.expect("write frame");
 }
 
@@ -190,6 +225,18 @@ async fn recall_streams_and_flattens_then_forget() {
     assert_eq!(answer.value.memories.len(), 2);
     assert_eq!(answer.value.memories[0].text, "first hit");
     assert_eq!(answer.value.memories[1].text, "second hit");
+    assert_eq!(
+        answer.value.memories[0].contributing_retrievers,
+        [RetrieverNameWire::Statement]
+    );
+    assert_eq!(
+        answer.value.memories[0].matched_statements,
+        [brain_db_sdk::wire::types::MatchedStatement {
+            text: "Alice visited the museum".into(),
+            subject: "Alice".into(),
+            event_at_unix_nanos: Some(1_700_000_000_000_000_000),
+        }]
+    );
 
     // FORGET via the builder.
     let resp = client

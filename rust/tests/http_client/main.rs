@@ -22,11 +22,11 @@ use brain_db_sdk::http::{
     BrainHttpClient, ClaimState, CreateEntityInput, CreateSessionInput, DeleteSessionQuery,
     EdgeKind, EncodeVectorInput, GetRelationQuery, GetStatementQuery, GraphFetchQuery,
     HttpRetryPolicy, Known, ListEntitiesQuery, ListRelationsQuery, ListSessionsQuery,
-    ListStatementsQuery, MemoryKind, MemoryListQuery, MemoryListSort, MemoryListTimeAxis,
-    RecallCell, RecallInput, RecallScope, ResolveEntityInput, RetrieverName, SchemaGetQuery,
-    SchemaReplaceInput, SchemaUploadInput, SchemaValidateInput, ShapeDisposition, SpaceCounts,
-    StageKind, StatementObject, StatementValue, TombstoneReason, TraverseInput, TrustTier,
-    UnknownReason, WaitMode, Want,
+    ListStatementsQuery, MatchedStatement, MemoryKind, MemoryListQuery, MemoryListSort,
+    MemoryListTimeAxis, RecallCell, RecallInput, RecallScope, ResolveEntityInput, RetrieverName,
+    SchemaGetQuery, SchemaReplaceInput, SchemaUploadInput, SchemaValidateInput, ShapeDisposition,
+    SpaceCounts, StageKind, StatementObject, StatementValue, TombstoneReason, TraverseInput,
+    TrustTier, UnknownReason, WaitMode, Want,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -811,7 +811,11 @@ async fn a_shaped_recall_round_trips_the_cell_claims_and_hit_detail() {
               "space_id":null,"session_id":3,
               "last_accessed_at_unix_nanos":8,
               "edges":[{"target":"12","kind":"derived_from","weight":0.25}],
-              "contributing_retrievers":["semantic","graph","a_future_lane"],"salience_initial":0.4,
+              "contributing_retrievers":["semantic","graph","statement","a_future_lane"],
+              "matched_statements":[
+                {"text":"Ada lives in Lisbon","subject":"Ada","event_at_unix_nanos":1700000000000000000},
+                {"text":"Ada likes tea","subject":"Ada","event_at_unix_nanos":null}],
+              "salience_initial":0.4,
               "access_count":2,"lsn":11,"flags":1,"consolidated_at_unix_nanos":null,
               "occurred_at_unix_nanos":6,"edges_out_count":1,"edges_in_count":0}],
             "shape_disposition":"honoured",
@@ -869,7 +873,23 @@ async fn a_shaped_recall_round_trips_the_cell_claims_and_hit_detail() {
         vec![
             RetrieverName::Semantic,
             RetrieverName::Graph,
+            RetrieverName::Statement,
             RetrieverName::Unknown
+        ]
+    );
+    assert_eq!(
+        hit.matched_statements,
+        vec![
+            MatchedStatement {
+                text: "Ada lives in Lisbon".to_string(),
+                subject: "Ada".to_string(),
+                event_at_unix_nanos: Some(1_700_000_000_000_000_000),
+            },
+            MatchedStatement {
+                text: "Ada likes tea".to_string(),
+                subject: "Ada".to_string(),
+                event_at_unix_nanos: None,
+            },
         ]
     );
     let edges = hit.edges.as_ref().expect("edges were asked for");

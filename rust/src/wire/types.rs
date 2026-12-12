@@ -1972,11 +1972,23 @@ pub struct RecallTraceResolution {
     pub gaps: Vec<RecallTraceGap>,
 }
 
-/// A single recalled memory.
+/// An extracted statement that helped retrieve a memory.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MatchedStatement {
+    /// The rendered subject, predicate, and object.
+    pub text: String,
+    /// The subject spelling cited by the recalled memory.
+    pub subject: String,
+    /// Absolute event time when the statement supplies one.
+    pub event_at_unix_nanos: Option<u64>,
+}
+
+/// A single recalled memory.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MemoryResult {
     pub memory_id: WireMemoryId,
     pub text: String,
+    pub matched_statements: Vec<MatchedStatement>,
     pub similarity_score: f32,
     pub confidence: f32,
     pub salience: f32,
@@ -2008,6 +2020,7 @@ pub enum RetrieverNameWire {
     Semantic = 0,
     Lexical = 1,
     Graph = 2,
+    Statement = 3,
     /// A value this build does not recognise; the server never sends this
     /// sentinel. Callers must not read meaning into it beyond "newer than this build".
     Unknown = 255,
@@ -2020,6 +2033,7 @@ impl RetrieverNameWire {
             0 => Self::Semantic,
             1 => Self::Lexical,
             2 => Self::Graph,
+            3 => Self::Statement,
             _ => Self::Unknown,
         }
     }
