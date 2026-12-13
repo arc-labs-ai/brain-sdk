@@ -1,61 +1,14 @@
 http-routes.json vendored from arc-labs-ai/brain-edge
 
-HTTP declarations include the task 237 cutover edits. Refresh the committed source pin
-from the matching source revision at integration. The pin below records
-the source baseline for this working snapshot.
+Extracted from the working tree over 574af02644240cc4364593e308e767998c4419ec.
 
-commit: 27949092263fcaada188ed1f23ca0e962ac0cea5
-date: 2026-12-12
-http-routes.json sha256: 3f1814d8655fee4493a0a6ab519fbc93a2bbd8bb4e8340d2d6d078ba7a1e2917
+commit: uncommitted-574af02644240cc4364593e308e767998c4419ec
+date: 2026-12-13
+http-routes.json sha256: 8489e3dbcbea85249513b37121f5cfc59e2207164e292003e1722b9a303b526d
 
-Generate the snapshot with brain-edge's tools/http_manifest.py and src/
-from the same commit:
+The manifest records 59 tenant routes and 175 DTOs. GET /v1/subscribe
+streams Server-Sent Events. The settlement status DTOs refer to native
+LifecycleStage and LifecycleFailureCause, declared in the SDK wire types.
+For a refresh, run from the SDK root with the intended edge checkout:
 
-    git -C <brain-edge> archive <commit> src tools/http_manifest.py | tar -x -C <scratch>
-    python3 <scratch>/tools/http_manifest.py <scratch>/src > contract/http-routes.json
-
-It records every route (method, path, request body type, query type,
-response type) and every DTO's fields with their JSON shapes and serde
-attributes. The three SDK HTTP clients are checked against it by
-./tools/check http-contract.
-
-A route may also carry `"streaming": "sse"`, which means its response is a
-Server-Sent Events stream rather than a JSON body: `response` is then the
-type of EACH event, the body never completes on its own, and a client needs
-a reader rather than a deserializer. `GET /v1/subscribe` is the only one
-today.
-
-The manifest's 58 routes are all tenant routes the SDKs implement, split
-across a `data` plane (53) and a `credential` plane (5), with 165 DTOs.
-
-The manifest has an empty "unparsed" list.
-
-Every edge JSON response also carries `receipt` (and `trace_id` when
-tracing is on) from the edge's ReceiptJson wrapper, and the server request
-id in the `brain-server-request-id` header. The manifest records DTOs only,
-so the field check does not count those names as drift.
-
-What this vendor changes over fb469ee (brain-edge a5782d3 + 4831fc1):
-    Every enumerated value is a lowercase snake_case name, never a number,
-    in requests and responses (kinds, states, tiers, stages, reasons,
-    severities, retrievers, edge kinds, trace and receipt enums); a client
-    decodes a name it does not know as `unknown`. Request names are exact:
-    no aliases, no case-folding, no numeric spellings.
-    Opaque bytes are hex: claims_cursor / claims_next_cursor (absent on the
-    last page) and statement blob values.
-    Brain's storage space id never leaves the edge: WhoamiDto and the three
-    session DTOs lose brain_space_id; WhoamiDto.space is a non-null string
-    (the slug, or space_id when there is none); MemoryHit.space_id is
-    nullable; SpaceProvisionDto / SpaceErasedDto / SpaceSummaryDto name the
-    space `space_id`.
-    LlmCredentialDto / PutLlmCredentialDto: created_at_unix_nanos.
-    receipt is ReceiptDto: no namespace/space; op and outcome.code are
-    names; server_request_id is hex; stages_us is keyed by stage name.
-    recall/encode `trace` are edge-owned RecallTraceDto / EncodeTraceDto
-    objects; RecallTraceEmbedDto + query_hedge_fired, query_hedge_won.
-    SpaceStateDto counts / stored_bytes are edge-owned Known DTOs.
-    EdgeEventDto + kind, - edge_kind_byte, - edge_kind_tag.
-
-Recall hits carry matched_statements, an array of facts with text, subject,
-and a nullable event_at_unix_nanos. The contributing_retrievers array can
-include the statement retriever.
+    python3 <brain-edge>/tools/http_manifest.py <brain-edge>/src > contract/http-routes.json

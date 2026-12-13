@@ -115,6 +115,8 @@ pub enum Opcode {
     EmbedCredentialDeleteResp = 0x00FC,
 
     // Error.
+    SpaceStatusReq = 0x0060,
+    SpaceStatusResp = 0x00E0,
     SpaceStateReq = 0x007D,
     SpaceStateResp = 0x00FD,
     ReceiptLookupReq = 0x007E,

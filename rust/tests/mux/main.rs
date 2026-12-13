@@ -239,6 +239,7 @@ fn encode_response(req: &EncodeRequest, space_id: [u8; 16]) -> EncodeResponse {
 
 fn encode_request(session_id: u64) -> EncodeRequest {
     EncodeRequest {
+        speaker: None,
         act_as: None,
         text: format!("memory {session_id}"),
         session_id,
@@ -318,25 +319,42 @@ async fn two_requests_in_flight_route_back_correctly() {
 // ===========================================================================
 
 use brain_db_sdk::wire::types::{
-    EventType, SubscribeRequest, SubscriptionEvent, SubscriptionFilter, UnsubscribeRequest,
+    EventType, LifecycleEvent, LifecycleState, SubscribeRequest, SubscriptionCursor,
+    SubscriptionEvent, SubscriptionFilter, SubscriptionJournalEvent, UnsubscribeRequest,
     UnsubscribeResponse,
 };
 
+fn sample_cursor(position: u64) -> SubscriptionCursor {
+    SubscriptionCursor {
+        generation: [7; 16],
+        position,
+    }
+}
+
 fn sample_event(lsn: u64) -> SubscriptionEvent {
     SubscriptionEvent {
-        event_type: EventType::Encoded,
-        memory_id: u128::from(lsn),
-        session_id: 1,
-        text: format!("event {lsn}"),
-        kind: MemoryKindWire::Semantic,
-        salience: 0.5,
-        timestamp_unix_nanos: lsn,
-        lsn,
+        event_type: EventType::Lifecycle,
+        memory_id: 0,
+        session_id: 0,
+        text: String::new(),
+        kind: MemoryKindWire::Episodic,
+        salience: 0.0,
+        timestamp_unix_nanos: 0,
+        lsn: 0,
         graph_payload: None,
         edge_payload: None,
         stage_kind: None,
         stage_outcome: None,
         stage_payload: None,
+        journal: Some(Box::new(SubscriptionJournalEvent::Lifecycle(
+            LifecycleEvent {
+                cursor: sample_cursor(lsn),
+                write_lsn: lsn,
+                member: 0,
+                attempt: 0,
+                state: LifecycleState::Accepted,
+            },
+        ))),
     }
 }
 
@@ -421,7 +439,7 @@ async fn serve_subscription(mut sock: TcpStream) {
         Opcode::UnsubscribeResp,
         &UnsubscribeResponse {
             target_stream_id: sub_stream,
-            final_lsn: 2,
+            final_cursor: Some(sample_cursor(2)),
         },
     )
     .await;
@@ -520,7 +538,7 @@ fn subscribe_types_round_trip() {
             memory_ids: Some(vec![123]),
         },
         include_history: true,
-        from_lsn: Some(42),
+        from_cursor: Some(sample_cursor(42)),
         max_inflight: 16,
         act_as: None,
     };
@@ -535,7 +553,7 @@ fn subscribe_types_round_trip() {
 
     let resp = UnsubscribeResponse {
         target_stream_id: 5,
-        final_lsn: 99,
+        final_cursor: Some(sample_cursor(99)),
     };
     let bytes = to_cbor_bytes(&resp);
     let back: UnsubscribeResponse = from_cbor_bytes(&bytes).expect("decode unsub resp");
@@ -577,7 +595,7 @@ async fn subscription_drains_events_unsubscribes_and_leaks_no_route() {
                     memory_ids: None,
                 },
                 include_history: false,
-                from_lsn: None,
+                from_cursor: None,
                 max_inflight: 8,
                 act_as: None,
             },
@@ -596,17 +614,17 @@ async fn subscription_drains_events_unsubscribes_and_leaks_no_route() {
         .await
         .expect("event 1")
         .expect("event 1 ok");
-    assert_eq!(e1.lsn, 1);
+    assert_eq!(e1, sample_event(1));
     let e2 = sub
         .value
         .next()
         .await
         .expect("event 2")
         .expect("event 2 ok");
-    assert_eq!(e2.lsn, 2);
+    assert_eq!(e2, sample_event(2));
     assert_eq!(
-        sub.value.last_lsn(),
-        Some(2),
+        sub.value.last_cursor(),
+        Some(sample_cursor(2)),
         "the handle carries the resume cursor"
     );
 
@@ -617,7 +635,7 @@ async fn subscription_drains_events_unsubscribes_and_leaks_no_route() {
         .unsubscribe(&brain_db_sdk::CallOptions::default())
         .await
         .expect("unsubscribe");
-    assert_eq!(resp.value.final_lsn, 2);
+    assert_eq!(resp.value.final_cursor, Some(sample_cursor(2)));
 
     // The terminating EOS event ends the stream — no deadlock here proves the
     // subscription path doesn't block forever waiting on EOS like `request()`.
@@ -674,7 +692,7 @@ async fn a_feed_cut_mid_stream_is_an_error_not_an_ending() {
                     memory_ids: None,
                 },
                 include_history: false,
-                from_lsn: None,
+                from_cursor: None,
                 max_inflight: 8,
                 act_as: None,
             },
@@ -684,14 +702,14 @@ async fn a_feed_cut_mid_stream_is_an_error_not_an_ending() {
         .expect("subscribe");
 
     let event = sub.value.next().await.expect("event").expect("event ok");
-    assert_eq!(event.lsn, 1);
+    assert_eq!(event, sample_event(1));
     assert!(
         matches!(sub.value.next().await, Some(Err(_))),
         "a severed feed is an error"
     );
     assert_eq!(
-        sub.value.last_lsn(),
-        Some(1),
+        sub.value.last_cursor(),
+        Some(sample_cursor(1)),
         "the handle carries the resume cursor"
     );
 

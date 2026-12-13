@@ -361,7 +361,7 @@ async def test_a_write_reaches_an_open_subscription(it) -> None:
                         spaces=[client.space_id],
                     ),
                     include_history=False,
-                    from_lsn=None,
+                    from_cursor=None,
                     max_inflight=16,
                 )
             )

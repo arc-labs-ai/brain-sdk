@@ -1388,7 +1388,7 @@ def test_recall_sends_include_trace_and_reads_the_trace_back(edge) -> None:
                         {
                             "space_id": "notes",
                             "tip": {"frames": 1, "rows": 2},
-                            "coverage": "covered",
+                            "coverage": "unavailable",
                             "strategy": "resident_hnsw",
                             "frames_opened": None,
                             "rows_scored": 3,
@@ -1425,8 +1425,30 @@ def test_recall_sends_include_trace_and_reads_the_trace_back(edge) -> None:
                             }
                         ],
                     },
+                    "occurrence": {"seeds": 2, "admissions": 1, "visited": 9, "cap": "peers"},
+                    "diagnostics": {
+                        "lexical_terms": ["kettl"],
+                        "scorer_promotions": [
+                            {
+                                "scorer": "claim:lexical",
+                                "memory_ids": ["340282366920938463463374607431768211455"],
+                            }
+                        ],
+                        "scores": [
+                            {
+                                "memory_id": "340282366920938463463374607431768211455",
+                                "before_weight": 0.5,
+                                "after_weight": 0.25,
+                                "rank_before_diversity": 0,
+                                "rank_after_diversity": 1,
+                            }
+                        ],
+                        "graph_seed_ids": ["340282366920938463463374607431768211455"],
+                        "graph_peer_ids": ["340282366920938463463374607431768211455"],
+                        "graph_truncations": 1,
+                    },
                     "assembly": {
-                        "graph_only_demoted": [],
+                        "graph_only": [],
                         "statement_sourced": [
                             {
                                 "memory_id": str(2**128 - 1),
@@ -1455,13 +1477,20 @@ def test_recall_sends_include_trace_and_reads_the_trace_back(edge) -> None:
         )
     ]
     out = client.recall("what colour", include_trace=True)
+    assert out.trace is not None
+    assert out.trace.diagnostics.graph_seed_ids == ["340282366920938463463374607431768211455"]
+    assert out.trace.diagnostics.scores[0].after_weight == 0.25
     assert rec.requests[0]["body"]["include_trace"] is True
     trace = out.trace
     assert trace is not None
     assert [r.name for r in trace.retrievers] == ["semantic", "unknown"]
     assert trace.retrievers[0].candidates[0].kind == "memory"
     read = trace.space_reads[0]
-    assert (read.space_id, read.coverage, read.strategy) == ("notes", "covered", "resident_hnsw")
+    assert (read.space_id, read.coverage, read.strategy) == (
+        "notes",
+        "unavailable",
+        "resident_hnsw",
+    )
     assert trace.filter_chain.after_limit == 1
     assert trace.filter_chain.dropped_by_supersession[0].kind == "statement"
     assert trace.fusion is not None

@@ -10,9 +10,9 @@ import socket
 import threading
 
 import pytest
+from mock_frames import read_frame, write_frame
 
 from brain_db_sdk import Auth, BrainClient, ForgetBuilder, RetryPolicy, ServerError, with_retry
-from mock_frames import read_frame, write_frame
 from brain_db_sdk.wire.envelope import decode_request
 from brain_db_sdk.wire.frame import FLAG_EOS, Frame
 from brain_db_sdk.wire.opcode import Opcode

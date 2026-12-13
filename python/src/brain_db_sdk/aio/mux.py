@@ -66,6 +66,7 @@ from brain_db_sdk.wire.types import (
     HelloPayload,
     ServerPingResponse,
     SubscribeRequest,
+    SubscriptionCursor,
     SubscriptionEvent,
     UnsubscribeRequest,
     UnsubscribeResponse,
@@ -76,7 +77,6 @@ from brain_db_sdk.wire.types import (
 )
 
 from .retry import run_retry
-
 from .transport import read_frame, write_frame
 
 _T = TypeVar("_T")
@@ -348,7 +348,7 @@ class AsyncMuxConnection:
         except BaseException:
             self._deregister(stream_id)
             raise
-        return envelope.answer(AsyncSubscription(self, stream_id, q))
+        return envelope.answer(AsyncSubscription(self, stream_id, q, request.from_cursor))
 
     def route_count(self) -> int:
         """Number of live routes in the table. Test/diagnostics hook: a clean
@@ -579,16 +579,20 @@ class AsyncSubscription:
     :meth:`unsubscribe` first.
     """
 
-    def __init__(self, conn: AsyncMuxConnection, stream_id: int, q: _RouteQueue) -> None:
+    def __init__(
+        self,
+        conn: AsyncMuxConnection,
+        stream_id: int,
+        q: _RouteQueue,
+        cursor: SubscriptionCursor | None = None,
+    ) -> None:
         self._conn = conn
         self._stream_id = stream_id
         self._q = q
         # Set once an EOS frame has been observed: the next next() returns None
         # without touching the (already-removed) route.
         self._ended = False
-        # LSN of the most recent event handed to the caller: the cursor to
-        # resume a severed feed from, as `SubscribeRequest.from_lsn`.
-        self._last_lsn: int | None = None
+        self._last_cursor = cursor
         # A handle that simply goes out of scope is the common accident. On a
         # connection meant to stay up for days, each leaked route keeps the
         # reader appending frames into a queue nobody drains, so losing the
@@ -601,12 +605,9 @@ class AsyncSubscription:
         return self._stream_id
 
     @property
-    def last_lsn(self) -> int | None:
-        """LSN of the last event this subscription delivered, or ``None`` before
-        the first one. Pass it as ``SubscribeRequest.from_lsn`` to resume a feed
-        that was cut mid-stream without re-reading what the caller already
-        saw."""
-        return self._last_lsn
+    def last_cursor(self) -> SubscriptionCursor | None:
+        """The latest delivered journal cursor, or the request's resume cursor."""
+        return self._last_cursor
 
     async def next(self) -> SubscriptionEvent | None:
         """Return the next subscription event, or ``None`` once the stream has
@@ -629,13 +630,21 @@ class AsyncSubscription:
         if frame.opcode == Opcode.ERROR:
             self._end()
             raise ServerError.from_response(decode_payload(ErrorResponse, frame.payload))
+        if frame.opcode != Opcode.SUBSCRIBE_EVENT:
+            self._end()
+            raise ProtocolError("expected SUBSCRIBE_EVENT frame")
         if frame.flags & FLAG_EOS:
             # Last frame on the stream; mark ended and drop the route.
             self._end()
             if not frame.payload:
                 return None
-        event = decode_payload(SubscriptionEvent, frame.payload)
-        self._last_lsn = event.lsn
+        try:
+            event = decode_payload(SubscriptionEvent, frame.payload)
+        except ProtocolError:
+            self._end()
+            raise
+        if event.journal is not None:
+            self._last_cursor = event.journal.cursor
         return event
 
     def __aiter__(self) -> AsyncSubscription:

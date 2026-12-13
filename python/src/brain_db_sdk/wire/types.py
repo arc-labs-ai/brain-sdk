@@ -30,10 +30,12 @@ trailing-vector section that only ``EncodeVectorDirectRequest`` carries.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
+from enum import IntEnum
 from typing import Any, Generic, Literal, Optional, Protocol, TypeVar, Union, cast
 
 from .cbor import (
+    CborError,
     f32_list_to_le_bytes,
     from_cbor,
     from_cbor_prefix,
@@ -212,9 +214,7 @@ class ErrorCategory:
 
 class ErrorCode:
     """Numeric ``code`` field of an ERROR frame (the fine-grained wire error
-    code). Only the codes the SDK reasons about are named here; the full set
-    lives in the server's ``ErrorCodeWire``. An ``ErrorResponse.code`` is a
-    plain ``int``, so these are equality constants, not an enum.
+    code). ``ErrorResponse.code`` is a plain integer.
     """
 
     # Authorization (category 2).
@@ -261,6 +261,62 @@ class ErrorCode:
     OVERLOADED = 0x0091
     SPACE_REQUIRED = 0x004D
     EXACT_SPACE_UNSUPPORTED = 0x004E
+    BAD_MAGIC = 0x0001
+    BAD_HEADER_CRC = 0x0002
+    BAD_PAYLOAD_CRC = 0x0003
+    BAD_OPCODE = 0x0004
+    BAD_FRAME = 0x0006
+    OVERSIZE_PAYLOAD = 0x0007
+    RESERVED_FIELD_NON_ZERO = 0x0008
+    MALFORMED_PAYLOAD = 0x000A
+    NO_SUCH_AUTH_METHOD = 0x0021
+    UNAUTHENTICATED = 0x0022
+    NOT_AUTHENTICATED = 0x0023
+    AUTH_BACKEND_UNAVAILABLE = 0x0024
+    SESSION_EXPIRED = 0x0025
+    BAD_SESSION_ID = 0x0044
+    PREDICATE_NOT_IN_SCHEMA = 0x004B
+    RELATION_TYPE_NOT_IN_SCHEMA = 0x004C
+    MEMORY_NOT_FOUND = 0x0050
+    CONTEXT_NOT_FOUND = 0x0051
+    SUBSCRIPTION_NOT_FOUND = 0x0052
+    SNAPSHOT_NOT_FOUND = 0x0053
+    TXN_NOT_FOUND = 0x0054
+    IDEMPOTENCY_CONFLICT = 0x0060
+    TRANSACTION_CONFLICT = 0x0061
+    TRANSACTION_TIMEOUT = 0x0062
+    STREAM_ID_IN_USE = 0x0063
+    SUBSCRIPTION_LSN_TOO_OLD = 0x0064
+    CARDINALITY_VIOLATION = 0x0065
+    OUT_OF_SLOTS = 0x0070
+    OUT_OF_DISK = 0x0071
+    OUT_OF_MEMORY = 0x0072
+    RATE_LIMITED = 0x0073
+    STREAM_LIMIT_EXCEEDED = 0x0074
+    TRANSACTION_LIMIT_EXCEEDED = 0x0076
+    TRANSACTION_TOO_LARGE = 0x0077
+    INTERNAL = 0x0080
+    STORAGE_ERROR = 0x0081
+    INDEX_ERROR = 0x0082
+    EMBEDDING_ERROR = 0x0083
+    METADATA_ERROR = 0x0084
+    CANCELLED = 0x0085
+    SHARD_UNAVAILABLE = 0x0090
+    RESTARTING = 0x0092
+    MAINTENANCE = 0x0093
+    RETRIEVER_DEGRADED = 0x0094
+    ENTITY_NOT_FOUND = 0x0130
+    ENTITY_TYPE_MISMATCH = 0x0131
+    ENTITY_AMBIGUOUS = 0x0132
+    ENTITY_MERGE_CONFLICT = 0x0133
+    STATEMENT_NOT_FOUND = 0x0140
+    STATEMENT_OBJECT_TYPE_MISMATCH = 0x0141
+    STATEMENT_CONTRADICTS_EXISTING = 0x0142
+    QUERY_TIMEOUT = 0x0160
+    QUERY_OVER_BUDGET = 0x0161
+    EXTRACTOR_DISABLED = 0x0170
+    EXTRACTOR_BUDGET_EXCEEDED = 0x0171
+    EXTRACTION_FAILED = 0x0172
 
 
 # ===========================================================================
@@ -268,13 +324,13 @@ class ErrorCode:
 # ===========================================================================
 
 
-def _wire_bool(value: Any) -> bool:
+def _wire_bool(value: object) -> bool:
     if type(value) is not bool:
         raise ValueError("expected a CBOR boolean")
     return value
 
 
-def _wire_enum(value: Any, members: type) -> int:
+def _wire_enum(value: object, members: type) -> int:
     if type(value) is int and any(
         name.isupper() and type(member) is int and member == value
         for name, member in vars(members).items()
@@ -574,7 +630,17 @@ class SpacePermissions:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> SpacePermissions:
-        _closed_map(m, "can_encode", "can_recall", "can_plan", "can_reason", "can_forget", "can_admin", "can_act_as", "can_resolve")
+        _closed_map(
+            m,
+            "can_encode",
+            "can_recall",
+            "can_plan",
+            "can_reason",
+            "can_forget",
+            "can_admin",
+            "can_act_as",
+            "can_resolve",
+        )
         return cls(
             m["can_encode"],
             m["can_recall"],
@@ -616,7 +682,9 @@ class ServerFeatures:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> ServerFeatures:
-        _closed_map(m, "max_payload_size", "max_concurrent_streams", "idle_timeout_seconds", "auth_methods")
+        _closed_map(
+            m, "max_payload_size", "max_concurrent_streams", "idle_timeout_seconds", "auth_methods"
+        )
         return cls(
             m["max_payload_size"],
             m["max_concurrent_streams"],
@@ -683,7 +751,15 @@ class AuthOkPayload:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> AuthOkPayload:
-        _closed_map(m, "space_id", "space_name", "bound_shard_id", "permissions", "namespace", "server_time_unix_nanos")
+        _closed_map(
+            m,
+            "space_id",
+            "space_name",
+            "bound_shard_id",
+            "permissions",
+            "namespace",
+            "server_time_unix_nanos",
+        )
         return cls(
             m["space_id"],
             m["bound_shard_id"],
@@ -899,21 +975,25 @@ class EncodeRequest:
     # ``trace`` instead — writes never carry it.
     wait: int = WaitMode.ACK
     # Opt out of content dedup and force a distinct memory. Default False: Brain
-    # dedupes byte-identical text on ``(space_id, session_id, BLAKE3(text))`` and
+    # dedupes by space, session, text and normalized speaker and
     # returns the existing memory (``was_deduplicated = True``) without writing.
     # Set True when the same text is a genuinely distinct observation that must
     # coexist (e.g. the same fact re-stated at a different ``occurred_at``).
     # Omitted from the CBOR map when False so the default path stays
     # byte-identical.
     allow_duplicates: bool = False
+    speaker: Optional[str] = None
 
     def to_map(self) -> dict[str, Any]:
-        m: dict[str, Any] = {
+        m: dict[str, Any] = {}
+        if self.speaker is not None:
+            m["speaker"] = self.speaker
+        m.update({
             "text": self.text,
             "session_id": self.session_id,
             "txn_id": self.txn_id,
             "occurred_at_unix_nanos": self.occurred_at_unix_nanos,
-        }
+        })
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
         if self.wait != WaitMode.ACK:
@@ -933,6 +1013,7 @@ class EncodeRequest:
             None if act_as is None else ActAs.from_map(act_as),
             int(m.get("wait", WaitMode.ACK)),
             bool(m.get("allow_duplicates", False)),
+            m.get("speaker"),
         )
 
 
@@ -1619,7 +1700,9 @@ class MemoryInspectResponse:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> MemoryInspectResponse:
-        _closed_map(m, "memory_id", "text", "artifact", "edges", "edge_total_count", "edges_truncated")
+        _closed_map(
+            m, "memory_id", "text", "artifact", "edges", "edge_total_count", "edges_truncated"
+        )
         return cls(
             m["memory_id"],
             m["text"],
@@ -1972,7 +2055,7 @@ class RecallRequest:
             None if m["kind_filter"] is None else list(m["kind_filter"]),
             m["salience_floor"],
             m["include_edges"],
-            m["include_graph"],
+            m.get("include_graph", True),
             m["include_text"],
             m["txn_id"],
             bool(m.get("trace", False)),
@@ -2135,12 +2218,46 @@ class MatchedStatement:
 
 
 @dataclass
+class ExchangeMember:
+    """One source turn in session apply order."""
+
+    memory_id: int  # u128
+    text: str
+    occurred_at_unix_nanos: Optional[int]
+    created_at_unix_nanos: int
+    speaker: Optional[str]
+    matched: bool
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "memory_id": self.memory_id,
+            "text": self.text,
+            "occurred_at_unix_nanos": self.occurred_at_unix_nanos,
+            "created_at_unix_nanos": self.created_at_unix_nanos,
+            "speaker": self.speaker,
+            "matched": self.matched,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> ExchangeMember:
+        return cls(
+            m["memory_id"],
+            m["text"],
+            m["occurred_at_unix_nanos"],
+            m["created_at_unix_nanos"],
+            m["speaker"],
+            m["matched"],
+        )
+
+
+@dataclass
 class MemoryResult:
     """One memory in a recall answer: its text and ids plus the full scoring/provenance surface — similarity, confidence, salience, fused/rerank scores, edges, and optional graph enrichment."""
 
     memory_id: int  # u128
     text: str
     matched_statements: list[MatchedStatement]
+    exchange: list[ExchangeMember]
     similarity_score: float  # f32
     confidence: float  # f32
     salience: float  # f32
@@ -2162,12 +2279,15 @@ class MemoryResult:
     edges_out_count: int
     edges_in_count: int
     graph: Optional[GraphEnrichment]
+    speaker: Optional[str] = None
 
     def to_map(self) -> dict[str, Any]:
         return {
+            "speaker": self.speaker,
             "memory_id": self.memory_id,
             "text": self.text,
             "matched_statements": [statement.to_map() for statement in self.matched_statements],
+            "exchange": [member.to_map() for member in self.exchange],
             "similarity_score": round_f32(self.similarity_score),
             "confidence": round_f32(self.confidence),
             "salience": round_f32(self.salience),
@@ -2197,6 +2317,7 @@ class MemoryResult:
             m["memory_id"],
             m["text"],
             [MatchedStatement.from_map(statement) for statement in m["matched_statements"]],
+            [ExchangeMember.from_map(member) for member in m["exchange"]],
             m["similarity_score"],
             m["confidence"],
             m["salience"],
@@ -2218,6 +2339,7 @@ class MemoryResult:
             m["edges_out_count"],
             m["edges_in_count"],
             None if m["graph"] is None else GraphEnrichment.from_map(m["graph"]),
+            m["speaker"],
         )
 
 
@@ -2336,7 +2458,22 @@ class RecallResponseFrame:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> RecallResponseFrame:
-        _closed_map(m, "shape", "shape_disposition", "empty_reason", "emptied_by_state", "cell", "claims", "claims_next_cursor", "evidence_complete", "memories", "is_final", "cumulative_count", "estimated_remaining", "trace")
+        _closed_map(
+            m,
+            "shape",
+            "shape_disposition",
+            "empty_reason",
+            "emptied_by_state",
+            "cell",
+            "claims",
+            "claims_next_cursor",
+            "evidence_complete",
+            "memories",
+            "is_final",
+            "cumulative_count",
+            "estimated_remaining",
+            "trace",
+        )
         cell = m.get("cell")
         trace = m.get("trace")
         return cls(
@@ -2362,20 +2499,17 @@ class RecallResponseFrame:
 
 
 class RecallTraceCoverage:
-    """Resident coverage proved for a space read, as its wire integer.
-
-    """
+    """Resident coverage proved for a space read, as its wire integer."""
 
     EMPTY = 0
     COVERED = 1
     BEHIND = 2
     DIVERGED = 3
+    UNAVAILABLE = 255
 
 
 class RecallTraceReadStrategy:
-    """The search used to read a space, as its wire integer.
-
-    """
+    """The search used to read a space, as its wire integer."""
 
     RESCORE = 0
     CODES_THEN_RESCORE = 1
@@ -2739,12 +2873,12 @@ class RecallTraceEmbed:
 @dataclass
 class RecallTraceAssembly:
     """What happened between the post-fusion order and the rows handed to
-    resolution: the graph-only demotion, the statement projection, and the
+    resolution: the graph-only admissions, the statement projection, and the
     candidates the projector removed. An empty list means the stage moved and
     removed nothing."""
 
     # Candidates the cue-relevance guard moved behind every surviving row.
-    graph_only_demoted: list[int]  # list of u128
+    graph_only: list[int]  # list of u128
     # Rows reached through a statement hit rather than a memory lane. The
     # memory takes the statement's fused rank, so it can be returned ahead of
     # memories the lanes ranked higher, or returned without appearing in
@@ -2759,7 +2893,7 @@ class RecallTraceAssembly:
 
     def to_map(self) -> dict[str, Any]:
         return {
-            "graph_only_demoted": list(self.graph_only_demoted),
+            "graph_only": list(self.graph_only),
             "statement_sourced": [s.to_map() for s in self.statement_sourced],
             "projector_dropped": [d.to_map() for d in self.projector_dropped],
             "order_into_resolution": list(self.order_into_resolution),
@@ -2768,7 +2902,7 @@ class RecallTraceAssembly:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> RecallTraceAssembly:
         return cls(
-            list(m["graph_only_demoted"]),
+            list(m["graph_only"]),
             [RecallTraceStatementSource.from_map(s) for s in m["statement_sourced"]],
             [RecallTraceProjectorDrop.from_map(d) for d in m["projector_dropped"]],
             list(m["order_into_resolution"]),
@@ -2898,34 +3032,106 @@ class RecallTraceResolution:
 
 
 @dataclass
-class RecallTrace:
-    """Per-stage observability for one RECALL (surfaced on the final frame when the request set ``trace = True``): the retriever lanes, the filter chain, the rerank outcome, total latency (ms), the assembly stage, the resolution gaps, and the query-embedding cost."""
+class RecallTraceScorerPromotion:
+    scorer: str
+    memory_ids: list[int]
 
-    retrievers: list[RecallTraceRetriever]
-    filter_chain: RecallTraceFilterChain
-    # Post-fusion reordering outcome, carried on every traced recall. A
-    # present block does not mean the cross-encoder ran; see
-    # ``RecallTraceRerank.applied``.
-    rerank: Optional[RecallTraceRerank]
-    total_latency_ms: float  # f64
-    # What happened between the post-fusion order and the rows handed to
-    # resolution. Empty lists mean the stage moved and removed nothing.
-    assembly: RecallTraceAssembly
-    # Which stage removed each row the answer cites but the caller did not
-    # receive. This is what accounts for
-    # ``RecallResponseFrame.evidence_complete`` being False.
-    resolution: RecallTraceResolution
-    # Query-embedding cost for this recall.
-    embed: RecallTraceEmbed
-    # Full-detail mode only: per-fused-item score breakdown by contributing
-    # lane. None when trace detail wasn't requested, fusion produced
-    # nothing.
-    fusion: Optional[RecallTraceFusion] = None
-    # Semantic read work, one entry per space in first-read order.
-    space_reads: list[RecallTraceSpaceRead] = field(default_factory=list)
+
+@dataclass
+class RecallTraceScore:
+    memory_id: int
+    before_weight: float
+    after_weight: Optional[float]
+    rank_before_diversity: Optional[int]
+    rank_after_diversity: Optional[int]
+
+
+@dataclass
+class RecallTraceDiagnostics:
+    lexical_terms: list[str]
+    scorer_promotions: list[RecallTraceScorerPromotion]
+    scores: list[RecallTraceScore]
+    graph_seed_ids: list[int]
+    graph_peer_ids: list[int]
+    graph_truncations: int
+
+    @classmethod
+    def from_map(cls, data: dict[str, Any]) -> RecallTraceDiagnostics:
+        return cls(
+            lexical_terms=list(data["lexical_terms"]),
+            scorer_promotions=[
+                RecallTraceScorerPromotion(**item) for item in data["scorer_promotions"]
+            ],
+            scores=[RecallTraceScore(**item) for item in data["scores"]],
+            graph_seed_ids=list(data["graph_seed_ids"]),
+            graph_peer_ids=list(data["graph_peer_ids"]),
+            graph_truncations=data["graph_truncations"],
+        )
 
     def to_map(self) -> dict[str, Any]:
         return {
+            "lexical_terms": self.lexical_terms,
+            "scorer_promotions": [
+                {"scorer": item.scorer, "memory_ids": item.memory_ids}
+                for item in self.scorer_promotions
+            ],
+            "scores": [
+                {
+                    "memory_id": item.memory_id,
+                    "before_weight": mark_f64(item.before_weight),
+                    "after_weight": None
+                    if item.after_weight is None
+                    else mark_f64(item.after_weight),
+                    "rank_before_diversity": item.rank_before_diversity,
+                    "rank_after_diversity": item.rank_after_diversity,
+                }
+                for item in self.scores
+            ],
+            "graph_seed_ids": self.graph_seed_ids,
+            "graph_peer_ids": self.graph_peer_ids,
+            "graph_truncations": self.graph_truncations,
+        }
+
+
+@dataclass
+class RecallTraceOccurrence:
+    seeds: int
+    admissions: int
+    visited: int
+    cap: Optional[str]
+
+    @classmethod
+    def from_map(cls, data: dict[str, Any]) -> RecallTraceOccurrence:
+        return cls(data["seeds"], data["admissions"], data["visited"], data["cap"])
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "seeds": self.seeds,
+            "admissions": self.admissions,
+            "visited": self.visited,
+            "cap": self.cap,
+        }
+
+
+@dataclass
+class RecallTrace:
+    """Per-stage observability for one RECALL (surfaced on the final frame when the request set ``trace = True``): the retriever lanes, the filter chain, the rerank outcome, total latency (ms), the assembly stage, the resolution gaps, and the query-embedding cost."""
+
+    occurrence: RecallTraceOccurrence
+    retrievers: list[RecallTraceRetriever]
+    space_reads: list[RecallTraceSpaceRead]
+    filter_chain: RecallTraceFilterChain
+    rerank: Optional[RecallTraceRerank]
+    total_latency_ms: float
+    fusion: Optional[RecallTraceFusion]
+    assembly: RecallTraceAssembly
+    resolution: RecallTraceResolution
+    embed: RecallTraceEmbed
+    diagnostics: RecallTraceDiagnostics
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "occurrence": self.occurrence.to_map(),
             "retrievers": [r.to_map() for r in self.retrievers],
             "space_reads": [r.to_map() for r in self.space_reads],
             "filter_chain": self.filter_chain.to_map(),
@@ -2935,6 +3141,7 @@ class RecallTrace:
             "assembly": self.assembly.to_map(),
             "resolution": self.resolution.to_map(),
             "embed": self.embed.to_map(),
+            "diagnostics": self.diagnostics.to_map(),
         }
 
     @classmethod
@@ -2942,15 +3149,17 @@ class RecallTrace:
         rerank = m["rerank"]
         fusion = m.get("fusion")
         return cls(
-            [RecallTraceRetriever.from_map(r) for r in m["retrievers"]],
-            RecallTraceFilterChain.from_map(m["filter_chain"]),
-            None if rerank is None else RecallTraceRerank.from_map(rerank),
-            m["total_latency_ms"],
-            RecallTraceAssembly.from_map(m["assembly"]),
-            RecallTraceResolution.from_map(m["resolution"]),
-            RecallTraceEmbed.from_map(m["embed"]),
-            None if fusion is None else RecallTraceFusion.from_map(fusion),
-            [RecallTraceSpaceRead.from_map(r) for r in m["space_reads"]],
+            occurrence=RecallTraceOccurrence.from_map(m["occurrence"]),
+            retrievers=[RecallTraceRetriever.from_map(r) for r in m["retrievers"]],
+            space_reads=[RecallTraceSpaceRead.from_map(r) for r in m["space_reads"]],
+            filter_chain=RecallTraceFilterChain.from_map(m["filter_chain"]),
+            rerank=None if rerank is None else RecallTraceRerank.from_map(rerank),
+            total_latency_ms=m["total_latency_ms"],
+            fusion=None if fusion is None else RecallTraceFusion.from_map(fusion),
+            assembly=RecallTraceAssembly.from_map(m["assembly"]),
+            resolution=RecallTraceResolution.from_map(m["resolution"]),
+            embed=RecallTraceEmbed.from_map(m["embed"]),
+            diagnostics=RecallTraceDiagnostics.from_map(m["diagnostics"]),
         )
 
 
@@ -3422,9 +3631,78 @@ class ErrorDetails:
         return cls(m["field"], m["expected"], m["actual"])
 
 
-_ERROR_CODES = frozenset({
-    0x0001, 0x0002, 0x0003, 0x0004, 0x0006, 0x0007, 0x0008, 0x000A, 0x0021, 0x0022, 0x0023, 0x0024, 0x0025, 0x0030, 0x0031, 0x0032, 0x0033, 0x0040, 0x0044, 0x004B, 0x004C, 0x004D, 0x004E, 0x0050, 0x0051, 0x0052, 0x0053, 0x0054, 0x0060, 0x0061, 0x0062, 0x0063, 0x0064, 0x0065, 0x0066, 0x0070, 0x0071, 0x0072, 0x0073, 0x0074, 0x0076, 0x0077, 0x0080, 0x0081, 0x0082, 0x0083, 0x0084, 0x0085, 0x0090, 0x0091, 0x0092, 0x0093, 0x0094, 0x0095, 0x00A0, 0x00A1, 0x0130, 0x0131, 0x0132, 0x0133, 0x0140, 0x0141, 0x0142, 0x0160, 0x0161, 0x0170, 0x0171, 0x0172,
-})
+_ERROR_CODES = frozenset(
+    {
+        0x0001,
+        0x0002,
+        0x0003,
+        0x0004,
+        0x0006,
+        0x0007,
+        0x0008,
+        0x000A,
+        0x0021,
+        0x0022,
+        0x0023,
+        0x0024,
+        0x0025,
+        0x0030,
+        0x0031,
+        0x0032,
+        0x0033,
+        0x0040,
+        0x0044,
+        0x004B,
+        0x004C,
+        0x004D,
+        0x004E,
+        0x0050,
+        0x0051,
+        0x0052,
+        0x0053,
+        0x0054,
+        0x0060,
+        0x0061,
+        0x0062,
+        0x0063,
+        0x0064,
+        0x0065,
+        0x0066,
+        0x0070,
+        0x0071,
+        0x0072,
+        0x0073,
+        0x0074,
+        0x0076,
+        0x0077,
+        0x0080,
+        0x0081,
+        0x0082,
+        0x0083,
+        0x0084,
+        0x0085,
+        0x0090,
+        0x0091,
+        0x0092,
+        0x0093,
+        0x0094,
+        0x0095,
+        0x00A0,
+        0x00A1,
+        0x0130,
+        0x0131,
+        0x0132,
+        0x0133,
+        0x0140,
+        0x0141,
+        0x0142,
+        0x0160,
+        0x0161,
+        0x0170,
+        0x0171,
+        0x0172,
+    }
+)
 
 
 @dataclass
@@ -5411,6 +5689,8 @@ class EventType:
     EDGE_ADDED = 31
     EDGE_REMOVED = 32
     EDGE_SUPERSEDED = 33
+    LIFECYCLE = 34
+    LAGGED = 35
 
 
 class StageOutcome:
@@ -5589,14 +5869,200 @@ class SubscriptionFilter:
         )
 
 
+def _wire_uint(value: object, name: str, bits: int = 64) -> int:
+    if type(value) is not int or not 0 <= value < (1 << bits):
+        raise ValueError(f"{name} must be an unsigned {bits}-bit integer")
+    return value
+
+
+def _wire_uuid(value: object, name: str) -> bytes:
+    if not isinstance(value, bytes) or len(value) != 16:
+        raise ValueError(f"{name} must be a 16-byte identifier")
+    return value
+
+
+class LifecycleStage(IntEnum):
+    EXTRACTION = 0
+    ENTITY_RESOLUTION = 1
+    STATEMENT_INDEXING = 2
+    LEXICAL_PUBLICATION = 3
+    STATEMENT_VECTORS = 4
+    AUTO_EDGES = 5
+    TEMPORAL_EDGES = 6
+
+
+class LifecycleFailureCause(IntEnum):
+    PERMANENT_PROVIDER_FAILURE = 0
+    RETRY_EXHAUSTED = 1
+    PUBLICATION_FAILED = 2
+    INVALID_DATA = 3
+
+
+@dataclass(frozen=True)
+class SubscriptionCursor:
+    """Exclusive resume position in an exact space generation."""
+
+    generation: bytes
+    position: int
+
+    def __post_init__(self) -> None:
+        _wire_uuid(self.generation, "generation")
+        _wire_uint(self.position, "position")
+
+    def to_map(self) -> dict[str, Any]:
+        return {"generation": self.generation, "position": self.position}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> SubscriptionCursor:
+        return cls(m["generation"], m["position"])
+
+
+@dataclass(frozen=True)
+class LifecycleObligation:
+    stage: LifecycleStage
+    item: bytes
+    token: int
+
+    def to_map(self) -> dict[str, Any]:
+        return {"stage": int(self.stage), "item": self.item, "token": self.token}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> LifecycleObligation:
+        return cls(
+            LifecycleStage(_wire_uint(m["stage"], "stage", 8)),
+            _wire_uuid(m["item"], "item"),
+            _wire_uint(m["token"], "token"),
+        )
+
+
+@dataclass(frozen=True)
+class LifecycleState:
+    state: Literal[
+        "accepted",
+        "repair_started",
+        "queued",
+        "started",
+        "retrying",
+        "completed",
+        "replaced",
+        "failed",
+        "settled",
+    ]
+    obligation: LifecycleObligation | None = None
+    count: int | None = None
+    replacement: LifecycleObligation | None = None
+    stage: LifecycleStage | None = None
+    cause: LifecycleFailureCause | None = None
+
+    def to_map(self) -> dict[str, Any]:
+        m: dict[str, Any] = {"state": self.state}
+        if self.obligation is not None:
+            m["obligation"] = self.obligation.to_map()
+        if self.count is not None:
+            m["count"] = self.count
+        if self.replacement is not None:
+            m["replacement"] = self.replacement.to_map()
+        if self.stage is not None:
+            m["stage"] = int(self.stage)
+        if self.cause is not None:
+            m["cause"] = int(self.cause)
+        return m
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> LifecycleState:
+        state = m["state"]
+        if state in ("accepted", "repair_started", "settled"):
+            return cls(state)
+        if state == "failed":
+            return cls(
+                state,
+                stage=LifecycleStage(_wire_uint(m["stage"], "stage", 8)),
+                cause=LifecycleFailureCause(_wire_uint(m["cause"], "cause", 8)),
+            )
+        if state in ("queued", "started", "retrying", "completed", "replaced"):
+            obligation = LifecycleObligation.from_map(_as_map(m["obligation"]))
+            if state == "completed":
+                return cls(state, obligation, count=_wire_uint(m["count"], "count"))
+            if state == "replaced":
+                return cls(
+                    state,
+                    obligation,
+                    replacement=LifecycleObligation.from_map(_as_map(m["replacement"])),
+                )
+            return cls(state, obligation)
+        raise ValueError(f"unknown lifecycle state {state!r}")
+
+
+@dataclass(frozen=True)
+class LifecycleEvent:
+    cursor: SubscriptionCursor
+    write_lsn: int
+    member: int
+    attempt: int
+    state: LifecycleState
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "cursor": self.cursor.to_map(),
+            "write_lsn": self.write_lsn,
+            "member": self.member,
+            "attempt": self.attempt,
+            "state": self.state.to_map(),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> LifecycleEvent:
+        return cls(
+            SubscriptionCursor.from_map(_as_map(m["cursor"])),
+            _wire_uint(m["write_lsn"], "write_lsn"),
+            _wire_uint(m["member"], "member", 32),
+            _wire_uint(m["attempt"], "attempt"),
+            LifecycleState.from_map(_as_map(m["state"])),
+        )
+
+
+@dataclass(frozen=True)
+class LaggedEvent:
+    cursor: SubscriptionCursor
+    first_missed: int
+    last_missed: int
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "cursor": self.cursor.to_map(),
+            "first_missed": self.first_missed,
+            "last_missed": self.last_missed,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> LaggedEvent:
+        cursor = SubscriptionCursor.from_map(_as_map(m["cursor"]))
+        first = _wire_uint(m["first_missed"], "first_missed")
+        last = _wire_uint(m["last_missed"], "last_missed")
+        if not 0 < first <= last == cursor.position:
+            raise ValueError("invalid missed subscription positions")
+        return cls(cursor, first, last)
+
+
+def _decode_journal(event_type: int, value: object) -> LifecycleEvent | LaggedEvent | None:
+    if value is None and event_type not in (EventType.LIFECYCLE, EventType.LAGGED):
+        return None
+    journal = _as_map(value)
+    if event_type == EventType.LIFECYCLE and journal["type"] == "lifecycle":
+        return LifecycleEvent.from_map(_as_map(journal["data"]))
+    if event_type == EventType.LAGGED and journal["type"] == "lagged":
+        return LaggedEvent.from_map(_as_map(journal["data"]))
+    raise ValueError("journal type does not match subscription event type")
+
+
 @dataclass
 class SubscribeRequest:
-    """SUBSCRIBE (``0x0030``). Open an event stream under a filter, with history replay, an optional starting LSN, and an in-flight cap."""
+    """Open a filtered event stream with history replay and an optional resume cursor."""
 
     filter: SubscriptionFilter
     include_history: bool
-    from_lsn: Optional[int]
     max_inflight: int
+    from_cursor: Optional[SubscriptionCursor] = None
     # Effective identity this subscription runs as, on behalf of the
     # authenticated connection principal. Omitted from the CBOR map when
     # None so the common single-tenant path stays byte-identical.
@@ -5606,7 +6072,7 @@ class SubscribeRequest:
         m: dict[str, Any] = {
             "filter": self.filter.to_map(),
             "include_history": self.include_history,
-            "from_lsn": self.from_lsn,
+            "from_cursor": None if self.from_cursor is None else self.from_cursor.to_map(),
             "max_inflight": self.max_inflight,
         }
         if self.act_as is not None:
@@ -5616,12 +6082,13 @@ class SubscribeRequest:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> SubscribeRequest:
         act_as = m.get("act_as")
+        cursor = m.get("from_cursor")
         return cls(
-            SubscriptionFilter.from_map(m["filter"]),
-            m["include_history"],
-            m["from_lsn"],
-            m["max_inflight"],
-            None if act_as is None else ActAs.from_map(act_as),
+            filter=SubscriptionFilter.from_map(m["filter"]),
+            include_history=m["include_history"],
+            max_inflight=m["max_inflight"],
+            from_cursor=None if cursor is None else SubscriptionCursor.from_map(_as_map(cursor)),
+            act_as=None if act_as is None else ActAs.from_map(act_as),
         )
 
 
@@ -6017,8 +6484,10 @@ class SubscriptionEvent:
     stage_outcome: Optional[int]
     stage_payload: Optional[StagePayload]
 
+    journal: Optional[LifecycleEvent | LaggedEvent] = None
+
     def to_map(self) -> dict[str, Any]:
-        return {
+        m: dict[str, Any] = {
             "event_type": self.event_type,
             "memory_id": self.memory_id,
             "session_id": self.session_id,
@@ -6038,17 +6507,25 @@ class SubscriptionEvent:
             ),
         }
 
+        if self.journal is not None:
+            kind = "lifecycle" if isinstance(self.journal, LifecycleEvent) else "lagged"
+            m["journal"] = {"type": kind, "data": self.journal.to_map()}
+        return m
+
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> SubscriptionEvent:
+        event_type = _wire_uint(m["event_type"], "event_type", 8)
+        if not isinstance(m["text"], str):
+            raise TypeError("subscription text must be a string")
         return cls(
-            m["event_type"],
-            m["memory_id"],
-            m["session_id"],
+            event_type,
+            _wire_uint(m["memory_id"], "memory_id", 128),
+            _wire_uint(m["session_id"], "session_id"),
             m["text"],
             m["kind"],
             m["salience"],
-            m["timestamp_unix_nanos"],
-            m["lsn"],
+            _wire_uint(m["timestamp_unix_nanos"], "timestamp_unix_nanos"),
+            _wire_uint(m["lsn"], "lsn"),
             None
             if m["graph_payload"] is None
             else GraphEventPayload.from_cbor_value(m["graph_payload"]),
@@ -6058,6 +6535,7 @@ class SubscriptionEvent:
             None
             if m["stage_payload"] is None
             else StagePayload.from_cbor_value(m["stage_payload"]),
+            _decode_journal(event_type, m.get("journal")),
         )
 
 
@@ -6077,17 +6555,24 @@ class UnsubscribeRequest:
 
 @dataclass
 class UnsubscribeResponse:
-    """UNSUBSCRIBE_RESP (``0x00B1``). The closed stream id and the final LSN delivered."""
+    """The closed stream id and the last journal cursor delivered, if any."""
 
     target_stream_id: int
-    final_lsn: int
+    final_cursor: Optional[SubscriptionCursor] = None
 
     def to_map(self) -> dict[str, Any]:
-        return {"target_stream_id": self.target_stream_id, "final_lsn": self.final_lsn}
+        return {
+            "target_stream_id": self.target_stream_id,
+            "final_cursor": None if self.final_cursor is None else self.final_cursor.to_map(),
+        }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> UnsubscribeResponse:
-        return cls(m["target_stream_id"], m["final_lsn"])
+        cursor = m.get("final_cursor")
+        return cls(
+            _wire_uint(m["target_stream_id"], "target_stream_id", 32),
+            None if cursor is None else SubscriptionCursor.from_map(_as_map(cursor)),
+        )
 
 
 # ===========================================================================
@@ -7261,7 +7746,14 @@ def decode_payload(payload_type: type[_P], data: bytes) -> _P:
     # records the contract every call site already relies on -- the type you
     # ask for is the type you get.
     builder = cast("_WirePayloadType", payload_type)
-    return cast("_P", builder.from_map(_as_map(from_cbor(data))))
+    try:
+        return cast("_P", builder.from_map(_as_map(from_cbor(data))))
+    except (CborError, KeyError, TypeError, ValueError) as exc:
+        if payload_type not in (SpaceStatusResponse, SubscriptionEvent, UnsubscribeResponse):
+            raise
+        from brain_db_sdk.errors import ProtocolError  # noqa: PLC0415 — errors imports wire types
+
+        raise ProtocolError(f"invalid {payload_type.__name__} body") from exc
 
 
 # ---------------------------------------------------------------------------
@@ -8524,6 +9016,95 @@ class SpaceStateRequest:
     def from_map(cls, m: dict[str, Any]) -> SpaceStateRequest:
         act_as = m.get("act_as")
         return cls(None if act_as is None else ActAs.from_map(act_as))
+
+
+@dataclass
+class SpaceStatusRequest:
+    """SPACE_STATUS (0x0060). Settlement status of the effective space."""
+
+    act_as: Optional[ActAs] = None
+
+    def to_map(self) -> dict[str, Any]:
+        return {} if self.act_as is None else {"act_as": self.act_as.to_map()}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> SpaceStatusRequest:
+        act_as = m.get("act_as")
+        return cls(None if act_as is None else ActAs.from_map(_as_map(act_as)))
+
+
+@dataclass(frozen=True)
+class SpaceStatusFailure:
+    write_lsn: int
+    member: int
+    stage: LifecycleStage
+    cause: LifecycleFailureCause
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "write_lsn": self.write_lsn,
+            "member": self.member,
+            "stage": int(self.stage),
+            "cause": int(self.cause),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> SpaceStatusFailure:
+        return cls(
+            _wire_uint(m["write_lsn"], "write_lsn"),
+            _wire_uint(m["member"], "member", 32),
+            LifecycleStage(_wire_uint(m["stage"], "stage", 8)),
+            LifecycleFailureCause(_wire_uint(m["cause"], "cause", 8)),
+        )
+
+
+@dataclass(frozen=True)
+class SpaceStatusResponse:
+    accepted_write_lsn: int
+    settled_through_lsn: int
+    settled: bool
+    extraction_pending: int
+    entity_resolution_pending: int
+    statement_indexing_pending: int
+    lexical_publication_pending: int
+    statement_vectors_queued: int
+    statement_vectors_in_flight: int
+    auto_edges_pending: int
+    temporal_edges_pending: int
+    failed_writes: int
+    first_failure: Optional[SpaceStatusFailure] = None
+    latest_failure: Optional[SpaceStatusFailure] = None
+
+    def to_map(self) -> dict[str, Any]:
+        m = {entry.name: getattr(self, entry.name) for entry in fields(self)}
+        m["first_failure"] = None if self.first_failure is None else self.first_failure.to_map()
+        m["latest_failure"] = None if self.latest_failure is None else self.latest_failure.to_map()
+        return m
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> SpaceStatusResponse:
+        values: dict[str, Any] = {}
+        for entry in fields(cls):
+            name = entry.name
+            if name in ("first_failure", "latest_failure"):
+                value = m.get(name)
+                values[name] = (
+                    None if value is None else SpaceStatusFailure.from_map(_as_map(value))
+                )
+            elif name == "settled":
+                value = m[name]
+                if type(value) is not bool:
+                    raise ValueError("settled must be a boolean")
+                values[name] = value
+            else:
+                values[name] = _wire_uint(m[name], name)
+        status = cls(**values)
+        if status.failed_writes == 0:
+            if status.first_failure is not None or status.latest_failure is not None:
+                raise ValueError("unexpected status failure details")
+        elif status.first_failure is None or status.latest_failure is None:
+            raise ValueError("missing status failure details")
+        return status
 
 
 class UnknownReason:

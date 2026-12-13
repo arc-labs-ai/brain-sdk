@@ -1,3 +1,5 @@
+import { LifecycleFailureCause, LifecycleStage } from "../wire/types.js";
+import { BrainHttpError } from "./errors.js";
 import type { HttpMetadata } from "./metadata.js";
 /**
  * The Brain HTTP contract — request/response shapes for {@link BrainHttpClient}.
@@ -91,7 +93,7 @@ export type ClaimState =
   | "unsupported"
   | "retracted"
   | "voided"
-  | "unknown";
+  | "unspecified";
 /** How strongly a claim's source is trusted, weakest first. */
 export type TrustTier = "reported" | "observed" | "asserted" | "curated" | "unknown";
 /** Why a declared cell answered `"empty"`. */
@@ -138,7 +140,7 @@ export type TraceItemKind = "memory" | "statement" | "entity" | "relation" | "un
 /** How a retriever lane ended. */
 export type RetrieverStatus = "success" | "skipped" | "timeout" | "failure" | "unknown";
 /** How far a space read's index covers its rows. */
-export type Coverage = "empty" | "covered" | "behind" | "diverged" | "unknown";
+export type Coverage = "empty" | "covered" | "behind" | "diverged" | "unavailable";
 /** How a space read scored its rows. */
 export type ReadStrategy =
   | "rescore"
@@ -242,6 +244,7 @@ export interface HttpReceipt {
 
 // --- encode ---------------------------------------------------------------
 export interface EncodeInput {
+  speaker?: string;
   text: string;
   session?: bigint;
   occurredAtUnixNanos?: bigint;
@@ -344,11 +347,7 @@ export interface RecallInput {
    * when chasing a bad answer. Free when off — the server only builds the
    * trace when asked. */
   includeTrace?: boolean;
-  /** Attach each hit's typed-graph neighbourhood as `MemoryHit.graph`: the
-   * entities, statements and relations the extractor tied to that memory.
-   * Off by default and free when off. Costs a few point reads per hit and is
-   * capped per memory, so unlike `includeTrace` it does not grow with the
-   * size of the space. */
+  /** Enable one-hop graph scoring. Defaults to true. */
   includeGraph?: boolean;
   /** Attach each hit's memory-to-memory links as `MemoryHit.edges`. */
   includeEdges?: boolean;
@@ -399,6 +398,15 @@ export interface RecallEdge {
   kind: EdgeKind | "unknown";
   weight: number;
 }
+export interface ExchangeMember {
+  memoryId: string;
+  text: string | null;
+  occurredAtUnixNanos: bigint | null;
+  createdAtUnixNanos: bigint;
+  speaker: string | null;
+  matched: boolean;
+}
+
 export interface MatchedStatement {
   text: string;
   subject: string;
@@ -414,6 +422,7 @@ export interface RecallGraph {
  * questions and off-topic graph-only hits can reorder it, so `fusedScore` is
  * not monotonic down the list. */
 export interface MemoryHit {
+  speaker: string | null;
   memoryId: string;
   text: string;
   /** Cosine similarity between the query and this memory from the semantic
@@ -444,6 +453,7 @@ export interface MemoryHit {
   /** The retriever lanes that found this hit. */
   contributingRetrievers: RetrieverName[];
   matchedStatements: MatchedStatement[];
+  exchange: ExchangeMember[];
   salienceInitial: number;
   accessCount: number;
   lsn: bigint;
@@ -462,8 +472,39 @@ export interface TraceItem {
   kind: TraceItemKind;
   id: string;
 }
+export interface RecallTraceScorerPromotion {
+  scorer: string;
+  memoryIds: string[];
+}
+
+export interface RecallTraceScore {
+  memoryId: string;
+  beforeWeight: number;
+  afterWeight: number | null;
+  rankBeforeDiversity: number | null;
+  rankAfterDiversity: number | null;
+}
+
+export interface RecallTraceDiagnostics {
+  lexicalTerms: string[];
+  scorerPromotions: RecallTraceScorerPromotion[];
+  scores: RecallTraceScore[];
+  graphSeedIds: string[];
+  graphPeerIds: string[];
+  graphTruncations: number;
+}
+
+export interface RecallTraceOccurrence {
+  seeds: number;
+  admissions: number;
+  visited: number;
+  cap: "record_seeds" | "peers" | "visited" | "candidates" | "hydration" | "deadline" | null;
+}
+
 /** Brain's read-pipeline trace, returned when `includeTrace` was set. */
 export interface RecallTrace {
+  occurrence: RecallTraceOccurrence;
+  diagnostics: RecallTraceDiagnostics;
   retrievers: RecallTraceRetriever[];
   spaceReads: RecallTraceSpaceRead[];
   filterChain: RecallTraceFilterChain;
@@ -541,7 +582,7 @@ export interface LaneScore {
   score: number;
 }
 export interface RecallTraceAssembly {
-  graphOnlyDemoted: string[];
+  graphOnly: string[];
   statementSourced: RecallTraceStatementSource[];
   projectorDropped: RecallTraceProjectorDrop[];
   orderIntoResolution: string[];
@@ -1427,6 +1468,141 @@ export interface SpaceState extends HttpMetadata {
   /** Advances whenever the space's statistics are recomputed. */
   statsEpoch: number;
 }
+/** Options for waiting on an accepted-write watermark. */
+export interface HttpWaitSettledOptions {
+  timeoutMs: number;
+  acceptedWriteLsn?: bigint;
+  signal?: AbortSignal;
+}
+
+export interface SpaceStatusFailure {
+  writeLsn: bigint;
+  member: number;
+  stage: LifecycleStage;
+  cause: LifecycleFailureCause;
+}
+
+/** Settlement snapshot for the addressed space. */
+export interface SpaceStatus extends HttpMetadata {
+  acceptedWriteLsn: bigint;
+  settledThroughLsn: bigint;
+  settled: boolean;
+  extractionPending: bigint;
+  entityResolutionPending: bigint;
+  statementIndexingPending: bigint;
+  lexicalPublicationPending: bigint;
+  statementVectorsQueued: bigint;
+  statementVectorsInFlight: bigint;
+  autoEdgesPending: bigint;
+  temporalEdgesPending: bigint;
+  failedWrites: bigint;
+  firstFailure: SpaceStatusFailure | null;
+  latestFailure: SpaceStatusFailure | null;
+}
+
+export class HttpSettlementFailed extends BrainHttpError {
+  constructor(
+    public readonly targetLsn: bigint,
+    public readonly failure: SpaceStatusFailure,
+  ) {
+    super(
+      0,
+      "settlement_failed",
+      `write ${failure.writeLsn} member ${failure.member} blocks settlement through ${targetLsn}`,
+    );
+    this.name = "HttpSettlementFailed";
+  }
+}
+
+function invalidField(field: string): never {
+  throw new BrainHttpError(0, "protocol", `invalid settlement field: ${field}`);
+}
+
+function objectField(value: unknown, field: string): Record<string, unknown> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return invalidField(field);
+  }
+  return value as Record<string, unknown>;
+}
+
+function decimalU64(value: unknown, field: string): bigint {
+  if (typeof value !== "string" || !/^(?:0|[1-9][0-9]{0,19})$/.test(value)) {
+    return invalidField(field);
+  }
+  const integer = BigInt(value);
+  if (integer > 0xffff_ffff_ffff_ffffn) return invalidField(field);
+  return integer;
+}
+
+function lifecycleStage(value: unknown): LifecycleStage {
+  if (typeof value === "number" && typeof LifecycleStage[value] === "string") {
+    return value as LifecycleStage;
+  }
+  return invalidField("stage");
+}
+
+function lifecycleFailureCause(value: unknown): LifecycleFailureCause {
+  if (typeof value === "number" && typeof LifecycleFailureCause[value] === "string") {
+    return value as LifecycleFailureCause;
+  }
+  return invalidField("cause");
+}
+
+function memberField(value: unknown): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 0xffff_ffff) {
+    return invalidField("member");
+  }
+  return value;
+}
+
+function failureFields(value: Record<string, unknown>) {
+  return {
+    stage: lifecycleStage(value.stage),
+    cause: lifecycleFailureCause(value.cause),
+  };
+}
+
+function decodeFailure(value: unknown): SpaceStatusFailure | null {
+  if (value === null) return null;
+  const failure = objectField(value, "failure");
+  return {
+    writeLsn: decimalU64(failure.writeLsn, "writeLsn"),
+    member: memberField(failure.member),
+    ...failureFields(failure),
+  };
+}
+
+export function decodeSpaceStatus(value: unknown): SpaceStatus {
+  const status = objectField(value, "spaceStatus");
+  if (typeof status.settled !== "boolean") return invalidField("settled");
+  return {
+    ...status,
+    acceptedWriteLsn: decimalU64(status.acceptedWriteLsn, "acceptedWriteLsn"),
+    settledThroughLsn: decimalU64(status.settledThroughLsn, "settledThroughLsn"),
+    settled: status.settled,
+    extractionPending: decimalU64(status.extractionPending, "extractionPending"),
+    entityResolutionPending: decimalU64(status.entityResolutionPending, "entityResolutionPending"),
+    statementIndexingPending: decimalU64(
+      status.statementIndexingPending,
+      "statementIndexingPending",
+    ),
+    lexicalPublicationPending: decimalU64(
+      status.lexicalPublicationPending,
+      "lexicalPublicationPending",
+    ),
+    statementVectorsQueued: decimalU64(status.statementVectorsQueued, "statementVectorsQueued"),
+    statementVectorsInFlight: decimalU64(
+      status.statementVectorsInFlight,
+      "statementVectorsInFlight",
+    ),
+    autoEdgesPending: decimalU64(status.autoEdgesPending, "autoEdgesPending"),
+    temporalEdgesPending: decimalU64(status.temporalEdgesPending, "temporalEdgesPending"),
+    failedWrites: decimalU64(status.failedWrites, "failedWrites"),
+    firstFailure: decodeFailure(status.firstFailure),
+    latestFailure: decodeFailure(status.latestFailure),
+  };
+}
+
 export interface SpaceErased extends HttpMetadata {
   /** The id the deployment names the space by. */
   spaceId: string;
@@ -1845,8 +2021,8 @@ export interface SubscribeQuery {
   kinds?: Named<MemoryKind>[];
   memories?: string[];
   includeHistory?: boolean;
-  /** Resume after this feed position. */
-  fromLsn?: bigint;
+  /** Resume after this opaque SSE event ID. */
+  fromCursor?: string;
   maxInflight?: number;
 }
 export interface SubscriptionEvent {
@@ -1858,7 +2034,7 @@ export interface SubscriptionEvent {
   kind: MemoryKind;
   salience: number;
   timestampUnixNanos: bigint;
-  /** The feed position. Pass the last one back as `fromLsn` to resume. */
+  /** The business event’s WAL position. */
   lsn: bigint;
   /**
    * Typed-graph detail, tagged by `type`. Left open: the 13 variants are a
@@ -1890,15 +2066,129 @@ export interface EdgeEvent {
  * connection resumes exactly rather than replaying or skipping.
  */
 export interface SubscriptionClosed {
-  finalLsn: bigint;
+  finalCursor: string | null;
   /** `unsubscribed` | `ended` | `error`. */
   reason: string;
 }
-/** What arrives on the feed: a change, or the terminal close. */
+export interface LifecycleObligation {
+  stage: LifecycleStage;
+  item: string;
+  token: bigint;
+}
+
+export type LifecycleState =
+  | { state: "accepted" | "repair_started" | "settled" }
+  | { state: "queued" | "started" | "retrying"; obligation: LifecycleObligation }
+  | { state: "completed"; obligation: LifecycleObligation; count: bigint }
+  | { state: "replaced"; obligation: LifecycleObligation; replacement: LifecycleObligation }
+  | { state: "failed"; stage: LifecycleStage; cause: LifecycleFailureCause };
+
+export interface LifecycleEvent {
+  cursor: string;
+  position: bigint;
+  writeLsn: bigint;
+  member: number;
+  attempt: bigint;
+  state: LifecycleState;
+}
+
+export interface LaggedEvent {
+  cursor: string;
+  firstMissed: bigint;
+  lastMissed: bigint;
+}
+
+/** The receipt, a change, a lifecycle transition, a missed range, or closure. */
 export type FeedItem =
   | { kind: "receipt"; receipt: HttpReceipt; serverRequestId: bigint | undefined }
   | { kind: "event"; event: SubscriptionEvent }
+  | { kind: "lifecycle"; event: LifecycleEvent }
+  | { kind: "lagged"; event: LaggedEvent }
   | { kind: "closed"; closed: SubscriptionClosed };
+
+function eventCursor(cursor: string | undefined): string {
+  if (!cursor) return invalidField("cursor");
+  return cursor;
+}
+
+function decodeObligation(value: unknown): LifecycleObligation {
+  const obligation = objectField(value, "obligation");
+  if (typeof obligation.item !== "string") return invalidField("obligation.item");
+  return {
+    stage: lifecycleStage(obligation.stage),
+    item: obligation.item,
+    token: decimalU64(obligation.token, "obligation.token"),
+  };
+}
+
+function decodeLifecycleState(value: unknown): LifecycleState {
+  const payload = objectField(value, "state");
+  const { state } = payload;
+  switch (state) {
+    case "accepted":
+    case "repair_started":
+    case "settled":
+      return { state };
+    case "queued":
+    case "started":
+    case "retrying":
+      return { state, obligation: decodeObligation(payload.obligation) };
+    case "completed":
+      return {
+        state,
+        obligation: decodeObligation(payload.obligation),
+        count: decimalU64(payload.count, "count"),
+      };
+    case "replaced":
+      return {
+        state,
+        obligation: decodeObligation(payload.obligation),
+        replacement: decodeObligation(payload.replacement),
+      };
+    case "failed":
+      return { state, ...failureFields(payload) };
+    default:
+      return invalidField("state");
+  }
+}
+
+export function decodeSubscriptionItem(
+  event: string | undefined,
+  body: unknown,
+  cursor: string | undefined,
+): FeedItem {
+  if (event === "closed") {
+    const { finalCursor, reason } = objectField(body, "closed");
+    if (finalCursor !== null && typeof finalCursor !== "string") return invalidField("finalCursor");
+    if (typeof reason !== "string") return invalidField("reason");
+    return { kind: "closed", closed: { finalCursor, reason } };
+  }
+  const payload = objectField(body, "subscription event");
+  if (event === "lagged") {
+    const firstMissed = decimalU64(payload.firstMissed, "firstMissed");
+    const lastMissed = decimalU64(payload.lastMissed, "lastMissed");
+    if (firstMissed === 0n || firstMissed > lastMissed) return invalidField("lagged range");
+    return { kind: "lagged", event: { cursor: eventCursor(cursor), firstMissed, lastMissed } };
+  }
+  if (event === "lifecycle") {
+    return {
+      kind: "lifecycle",
+      event: {
+        cursor: eventCursor(cursor),
+        position: decimalU64(payload.position, "position"),
+        writeLsn: decimalU64(payload.writeLsn, "writeLsn"),
+        member: memberField(payload.member),
+        attempt: decimalU64(payload.attempt, "attempt"),
+        state: decodeLifecycleState(payload.state),
+      },
+    };
+  }
+  const { lsn } = payload;
+  if (typeof lsn !== "bigint" || lsn < 0n || lsn > 0xffff_ffff_ffff_ffffn) {
+    return invalidField("lsn");
+  }
+  return { kind: "event", event: payload as unknown as SubscriptionEvent };
+}
 
 /** One entity type: its id, its `<namespace>:<Name>` qname, and whether a
  * schema document declared it (`false` when the extractor coined it from a

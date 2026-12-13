@@ -34,6 +34,7 @@ function edge(...bodies: unknown[]) {
 }
 
 const HIT = {
+  exchange: [],
   matched_statements: [],
   memory_id: "340282366920938463463374607431768211455",
   text: "kettle",
@@ -60,6 +61,24 @@ const HIT = {
 };
 
 const TRACE = {
+  diagnostics: {
+    lexical_terms: ["kettl"],
+    scorer_promotions: [
+      { scorer: "claim", memory_ids: ["340282366920938463463374607431768211455"] },
+    ],
+    scores: [
+      {
+        memory_id: "340282366920938463463374607431768211455",
+        before_weight: 0.5,
+        after_weight: 0.25,
+        rank_before_diversity: 0,
+        rank_after_diversity: 1,
+      },
+    ],
+    graph_seed_ids: ["340282366920938463463374607431768211455"],
+    graph_peer_ids: ["340282366920938463463374607431768211455"],
+    graph_truncations: 1,
+  },
   retrievers: [
     {
       name: "lexical",
@@ -74,7 +93,7 @@ const TRACE = {
     {
       space_id: "notes",
       tip: { frames: 1, rows: 2 },
-      coverage: "covered",
+      coverage: "unavailable",
       strategy: "resident_hnsw",
       frames_opened: null,
       rows_scored: 2,
@@ -104,7 +123,7 @@ const TRACE = {
   total_latency_ms: 1.5,
   fusion: null,
   assembly: {
-    graph_only_demoted: [],
+    graph_only: [],
     statement_sourced: [],
     projector_dropped: [{ item: { kind: "memory", id: "9" }, cause: "a_cause_from_tomorrow" }],
     order_into_resolution: ["7"],
@@ -127,7 +146,7 @@ describe("enumerations", () => {
       memories: [HIT],
       shape_disposition: "displaced",
       empty_reason: "no_cell",
-      emptied_by_state: "a_state_from_tomorrow",
+      emptied_by_state: "unspecified",
       claims: [
         {
           statement_id: "00000000-0000-0000-0000-000000000001",
@@ -148,7 +167,7 @@ describe("enumerations", () => {
     expect(out.shape).toBe("unknown");
     expect(out.shapeDisposition).toBe("displaced");
     expect(out.emptyReason).toBe("no_cell");
-    expect(out.emptiedByState).toBe("unknown");
+    expect(out.emptiedByState).toBe("unspecified");
     expect(out.memories[0]?.kind).toBe("semantic");
     expect(out.memories[0]?.contributingRetrievers).toEqual(["semantic", "unknown"]);
     expect(out.memories[0]?.edges?.[0]?.kind).toBe("caused");
@@ -243,6 +262,8 @@ describe("recall trace", () => {
     expect(out.claimsNextCursor).toBe("0a0b");
     const trace = out.trace;
     if (trace === undefined) throw new Error("expected a trace");
+    expect(trace.diagnostics.graphSeedIds).toEqual(["340282366920938463463374607431768211455"]);
+    expect(trace.diagnostics.scores[0]?.afterWeight).toBe(0.25);
     expect(trace.retrievers[0]?.name).toBe("lexical");
     expect(trace.retrievers[0]?.candidates[0]).toEqual({
       kind: "memory",
@@ -251,6 +272,7 @@ describe("recall trace", () => {
       score: 1,
     });
     expect(trace.spaceReads[0]?.spaceId).toBe("notes");
+    expect(trace.spaceReads[0]?.coverage).toBe("unavailable");
     expect(trace.spaceReads[0]?.strategy).toBe("resident_hnsw");
     expect(trace.filterChain.droppedBySupersession[0]?.kind).toBe("statement");
     expect(trace.assembly.projectorDropped[0]?.cause).toBe("unknown");

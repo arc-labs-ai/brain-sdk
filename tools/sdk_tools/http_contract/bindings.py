@@ -17,7 +17,7 @@ def strip_comments(text: str, backtick: bool = False) -> str:
     """
     out = list(text)
     i, n = 0, len(text)
-    quotes = '"\'' + ("`" if backtick else "")
+    quotes = "\"'" + ("`" if backtick else "")
     while i < n:
         c = text[i]
         if c in quotes:
@@ -93,18 +93,23 @@ def rust_kind(ty: str) -> str:
 def rust_types(text: str) -> dict[str, dict[str, str]]:
     """`{struct: {wire_name: kind}}` from the SDK's own `types.rs`."""
     out: dict[str, dict[str, str]] = {}
-    for m in re.finditer(r"pub struct (\w+)\s*\{(.*?)\n\}", text, re.S):
+    for m in re.finditer(r"pub struct (\w+)\s*\{(.*?)\n\}", text, re.DOTALL):
         fields: dict[str, str] = {}
         for fm in re.finditer(
             r"((?:#\[serde\([^\]]*\)\]\s*)*)pub (\w+):\s*(.+?),?\s*$",
             m.group(2),
-            re.M,
+            re.MULTILINE,
         ):
             attrs, name, ty = fm.group(1), fm.group(2), fm.group(3)
             if re.search(r"\bskip\b(?!_serializing_if)", attrs):
                 continue  # never reaches the wire, so the edge cannot declare it
             rename = re.search(r'rename\s*=\s*"([^"]+)"', attrs)
-            fields[rename.group(1) if rename else name] = rust_kind(ty)
+            kind = (
+                "string"
+                if 'deserialize_with = "decimal_u64"' in attrs
+                else rust_kind(ty)
+            )
+            fields[rename.group(1) if rename else name] = kind
         out[m.group(1)] = fields
     return out
 
@@ -131,17 +136,28 @@ def ts_types(text: str) -> dict[str, dict[str, str]]:
     contributes itself, not its innards.
     """
     out: dict[str, dict[str, str]] = {}
-    for m in re.finditer(r"export interface (\w+)\s*\{", text):
+    decoders = {
+        name: body
+        for name, _, body in _blocks(text, re.compile(r"export function (decode\w+)\("))
+    }
+    for m in re.finditer(r"export interface (\w+)(?: extends [\w, ]+)?\s*\{", text):
         open_brace = text.index("{", m.end() - 1)
         body = text[open_brace + 1 : _match(text, open_brace, "{", "}")]
         fields: dict[str, str] = {}
+        decoder = decoders.get(f"decode{m.group(1)}", "")
+        decimal_fields = set(
+            re.findall(r"\b(\w+):\s*decimalU64\(\s*\w+\.\1\b", decoder)
+        )
         depth = 0
         for line in body.split("\n"):
             fm = re.match(r"\s*(\w+)\??\s*:\s*(.+?);?\s*$", line)
             if fm and depth == 0:
                 # HTTP wire names also separate capitals after capitals or underscores.
                 member = re.sub(r"(?<=[^a-z0-9])(?=[A-Z])", "_", fm.group(1))
-                fields[camel_to_snake(member)] = ts_kind(fm.group(2))
+                kind = (
+                    "string" if fm.group(1) in decimal_fields else ts_kind(fm.group(2))
+                )
+                fields[camel_to_snake(member)] = kind
             depth += line.count("{") + line.count("[") + line.count("(")
             depth -= line.count("}") + line.count("]") + line.count(")")
         out[m.group(1)] = fields
@@ -172,11 +188,31 @@ def py_types(text: str) -> dict[str, dict[str, str]]:
     out: dict[str, dict[str, str]] = {}
     for node in ast.parse(text).body:
         if isinstance(node, ast.ClassDef):
-            out[node.name] = {
+            fields = {
                 py_wire_name(st.target.id): py_kind(ast.unparse(st.annotation))
                 for st in node.body
                 if isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name)
             }
+            for method in node.body:
+                if (
+                    not isinstance(method, ast.FunctionDef)
+                    or method.name != "from_dict"
+                ):
+                    continue
+                for assignment in ast.walk(method):
+                    match assignment:
+                        case ast.keyword(
+                            arg=name,
+                            value=ast.Call(
+                                func=ast.Name(id="_decimal_uint"),
+                                args=[
+                                    ast.Subscript(slice=ast.Constant(value=wire)),
+                                    *_,
+                                ],
+                            ),
+                        ) if name in fields and name == wire:
+                            fields[name] = "string"
+            out[node.name] = fields
     return out
 
 
@@ -188,7 +224,9 @@ def rust_bindings(client: str, declared: dict) -> dict:
         if not call:
             continue
         key = (call.group(1).upper(), normalize(call.group(2)))
-        req = [t for _, t in re.findall(r"(\w+)\s*:\s*&?\s*(\w+)", sig) if t in declared]
+        req = [
+            t for _, t in re.findall(r"(\w+)\s*:\s*&?\s*(\w+)", sig) if t in declared
+        ]
         resp = re.search(r"->\s*Result<\s*(\w+)", sig)
         out.setdefault(key, []).append(
             {"method": name, "req": req, "resp": resp.group(1) if resp else None}

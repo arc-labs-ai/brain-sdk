@@ -27,7 +27,11 @@ fn recall_fixture(retrievers: Value) -> Value {
         "lsn": 1,
         "flags": 0,
         "edges_out_count": 0,
-        "edges_in_count": 0
+        "edges_in_count": 0,
+        "exchange": [
+            {"memory_id":"9","text":"","occurred_at_unix_nanos":null,"created_at_unix_nanos":1,"speaker":null,"matched":false},
+            {"memory_id":"1","text":"Memory evidence","occurred_at_unix_nanos":9_007_199_254_740_993_u64,"created_at_unix_nanos":2,"speaker":null,"matched":true}
+        ]
     });
     let mut populated = hit.clone();
     populated["contributing_retrievers"] = retrievers;
@@ -37,6 +41,8 @@ fn recall_fixture(retrievers: Value) -> Value {
     ]);
     let mut empty = hit;
     empty["memory_id"] = json!("2");
+    empty["exchange"][1]["memory_id"] = json!("2");
+    empty["exchange"][0]["text"] = Value::Null;
     empty["matched_statements"] = json!([]);
 
     json!({
@@ -72,6 +78,15 @@ fn native_payload(mut fixture: Value) -> Vec<u8> {
     for (index, memory) in memories.iter_mut().enumerate() {
         memory["memory_id"] = json!(index + 1);
         memory["kind"] = json!(1);
+        if let Some(exchange) = memory.get_mut("exchange") {
+            for turn in exchange.as_array_mut().unwrap() {
+                turn["memory_id"] =
+                    json!(turn["memory_id"].as_str().unwrap().parse::<u64>().unwrap());
+                if turn["text"].is_null() {
+                    turn["text"] = json!("");
+                }
+            }
+        }
     }
     let mut payload: CborValue = serde_json::from_str(&fixture.to_string()).unwrap();
     let (_, memories) = payload
@@ -112,6 +127,14 @@ fn native_recall_decodes_matched_statements() {
         populated.contributing_retrievers,
         [RetrieverNameWire::Statement]
     );
+    let [before, matched] = populated.exchange.as_slice() else {
+        panic!("expected two exchange turns");
+    };
+    assert_eq!(before.memory_id, 9);
+    assert!(!before.matched);
+    assert!(matched.matched);
+    assert_eq!(matched.memory_id, populated.memory_id);
+    assert_eq!(matched.occurred_at_unix_nanos, Some(9_007_199_254_740_993));
     let [first, second] = populated.matched_statements.as_slice() else {
         panic!("expected two matched statements");
     };
@@ -132,6 +155,17 @@ fn native_recall_decodes_matched_statements() {
         ("Ana visited Pune", "Ana", Some(9_007_199_254_740_993))
     );
     assert_eq!(empty.matched_statements.len(), 0);
+}
+
+#[test]
+fn native_recall_rejects_omitted_exchange() {
+    let mut fixture = recall_fixture(json!([3]));
+    fixture["memories"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("exchange");
+    let error = from_cbor_bytes::<RecallResponseFrame>(&native_payload(fixture)).unwrap_err();
+    assert!(matches!(error, CborError::Decode(detail) if detail.contains("exchange")));
 }
 
 #[test]
@@ -165,6 +199,8 @@ fn http_recall_decodes_matched_statements() {
         ("Ana visited Pune", "Ana", Some(9_007_199_254_740_993))
     );
     assert_eq!(empty.matched_statements.len(), 0);
+    assert_eq!(empty.exchange[0].text, None);
+    assert_eq!(empty.exchange[1].memory_id, "2");
 }
 
 #[test]

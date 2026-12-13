@@ -346,6 +346,11 @@
   "EncodeBody": {
    "fields": [
     {
+     "name": "speaker",
+     "serde": {},
+     "shape": "opt(string)"
+    },
+    {
      "name": "text",
      "serde": {},
      "shape": "string"
@@ -787,6 +792,40 @@
     }
    ]
   },
+  "ExchangeMemberDto": {
+   "fields": [
+    {
+     "name": "memory_id",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "text",
+     "serde": {},
+     "shape": "opt(string)"
+    },
+    {
+     "name": "occurred_at_unix_nanos",
+     "serde": {},
+     "shape": "opt(int)"
+    },
+    {
+     "name": "created_at_unix_nanos",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "speaker",
+     "serde": {},
+     "shape": "opt(string)"
+    },
+    {
+     "name": "matched",
+     "serde": {},
+     "shape": "bool"
+    }
+   ]
+  },
   "ExtractorDto": {
    "fields": [
     {
@@ -1051,6 +1090,20 @@
     }
    ]
   },
+  "LaggedEventDto": {
+   "fields": [
+    {
+     "name": "first_missed",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "last_missed",
+     "serde": {},
+     "shape": "string"
+    }
+   ]
+  },
   "LaneScoreDto": {
    "fields": [
     {
@@ -1062,6 +1115,54 @@
      "name": "score",
      "serde": {},
      "shape": "float"
+    }
+   ]
+  },
+  "LifecycleEventDto": {
+   "fields": [
+    {
+     "name": "position",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "write_lsn",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "member",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "attempt",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "state",
+     "serde": {},
+     "shape": "LifecycleStateDto"
+    }
+   ]
+  },
+  "LifecycleObligationDto": {
+   "fields": [
+    {
+     "name": "stage",
+     "serde": {},
+     "shape": "LifecycleStage"
+    },
+    {
+     "name": "item",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "token",
+     "serde": {},
+     "shape": "string"
     }
    ]
   },
@@ -1635,6 +1736,11 @@
   "MemoryHit": {
    "fields": [
     {
+     "name": "speaker",
+     "serde": {},
+     "shape": "opt(string)"
+    },
+    {
      "name": "memory_id",
      "serde": {},
      "shape": "string"
@@ -1715,6 +1821,11 @@
      "name": "matched_statements",
      "serde": {},
      "shape": "list(MatchedStatementDto)"
+    },
+    {
+     "name": "exchange",
+     "serde": {},
+     "shape": "list(ExchangeMemberDto)"
     },
     {
      "name": "salience_initial",
@@ -2816,7 +2927,7 @@
   "RecallTraceAssemblyDto": {
    "fields": [
     {
-     "name": "graph_only_demoted",
+     "name": "graph_only",
      "serde": {},
      "shape": "list(string)"
     },
@@ -2861,8 +2972,52 @@
     }
    ]
   },
+  "RecallTraceDiagnosticsDto": {
+   "fields": [
+    {
+     "name": "lexical_terms",
+     "serde": {},
+     "shape": "list(string)"
+    },
+    {
+     "name": "scorer_promotions",
+     "serde": {},
+     "shape": "list(RecallTraceScorerPromotionDto)"
+    },
+    {
+     "name": "scores",
+     "serde": {},
+     "shape": "list(RecallTraceScoreDto)"
+    },
+    {
+     "name": "graph_seed_ids",
+     "serde": {},
+     "shape": "list(string)"
+    },
+    {
+     "name": "graph_peer_ids",
+     "serde": {},
+     "shape": "list(string)"
+    },
+    {
+     "name": "graph_truncations",
+     "serde": {},
+     "shape": "int"
+    }
+   ]
+  },
   "RecallTraceDto": {
    "fields": [
+    {
+     "name": "occurrence",
+     "serde": {},
+     "shape": "RecallTraceOccurrenceDto"
+    },
+    {
+     "name": "diagnostics",
+     "serde": {},
+     "shape": "RecallTraceDiagnosticsDto"
+    },
     {
      "name": "retrievers",
      "serde": {},
@@ -3060,6 +3215,30 @@
     }
    ]
   },
+  "RecallTraceOccurrenceDto": {
+   "fields": [
+    {
+     "name": "seeds",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "admissions",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "visited",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "cap",
+     "serde": {},
+     "shape": "opt(RecallTraceOccurrenceCapDto)"
+    }
+   ]
+  },
   "RecallTraceProjectorDropDto": {
    "fields": [
     {
@@ -3148,6 +3327,49 @@
      "name": "candidates",
      "serde": {},
      "shape": "list(RecallTraceCandidateDto)"
+    }
+   ]
+  },
+  "RecallTraceScoreDto": {
+   "fields": [
+    {
+     "name": "memory_id",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "before_weight",
+     "serde": {},
+     "shape": "float"
+    },
+    {
+     "name": "after_weight",
+     "serde": {},
+     "shape": "opt(float)"
+    },
+    {
+     "name": "rank_before_diversity",
+     "serde": {},
+     "shape": "opt(int)"
+    },
+    {
+     "name": "rank_after_diversity",
+     "serde": {},
+     "shape": "opt(int)"
+    }
+   ]
+  },
+  "RecallTraceScorerPromotionDto": {
+   "fields": [
+    {
+     "name": "scorer",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "memory_ids",
+     "serde": {},
+     "shape": "list(string)"
     }
    ]
   },
@@ -4018,6 +4240,104 @@
     }
    ]
   },
+  "SpaceStatusDto": {
+   "fields": [
+    {
+     "name": "accepted_write_lsn",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "settled_through_lsn",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "settled",
+     "serde": {},
+     "shape": "bool"
+    },
+    {
+     "name": "extraction_pending",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "entity_resolution_pending",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "statement_indexing_pending",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "lexical_publication_pending",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "statement_vectors_queued",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "statement_vectors_in_flight",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "auto_edges_pending",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "temporal_edges_pending",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "failed_writes",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "first_failure",
+     "serde": {},
+     "shape": "opt(SpaceStatusFailureDto)"
+    },
+    {
+     "name": "latest_failure",
+     "serde": {},
+     "shape": "opt(SpaceStatusFailureDto)"
+    }
+   ]
+  },
+  "SpaceStatusFailureDto": {
+   "fields": [
+    {
+     "name": "write_lsn",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "member",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "stage",
+     "serde": {},
+     "shape": "LifecycleStage"
+    },
+    {
+     "name": "cause",
+     "serde": {},
+     "shape": "LifecycleFailureCause"
+    }
+   ]
+  },
   "SpaceSummaryDto": {
    "fields": [
     {
@@ -4435,11 +4755,11 @@
      "shape": "bool"
     },
     {
-     "name": "from_lsn",
+     "name": "from_cursor",
      "serde": {
       "default": true
      },
-     "shape": "opt(int)"
+     "shape": "opt(string)"
     },
     {
      "name": "max_inflight",
@@ -4453,9 +4773,9 @@
   "SubscriptionClosedDto": {
    "fields": [
     {
-     "name": "final_lsn",
+     "name": "final_cursor",
      "serde": {},
-     "shape": "int"
+     "shape": "opt(string)"
     },
     {
      "name": "reason",
@@ -4910,7 +5230,7 @@
      "name": "Voided"
     },
     {
-     "name": "Unknown"
+     "name": "Unspecified"
     }
    ]
   },
@@ -4932,7 +5252,7 @@
      "name": "Diverged"
     },
     {
-     "name": "Unknown"
+     "name": "Unavailable"
     }
    ]
   },
@@ -4955,9 +5275,6 @@
     },
     {
      "name": "LaneDeclined"
-    },
-    {
-     "name": "Unknown"
     }
    ]
   },
@@ -5006,9 +5323,6 @@
     },
     {
      "name": "NotInForce"
-    },
-    {
-     "name": "Unknown"
     }
    ]
   },
@@ -5325,6 +5639,89 @@
     }
    ]
   },
+  "LifecycleStateDto": {
+   "serde": {
+    "rename_all": "snake_case",
+    "tag": "state"
+   },
+   "variants": [
+    {
+     "name": "Accepted"
+    },
+    {
+     "name": "RepairStarted"
+    },
+    {
+     "fields": [
+      {
+       "name": "obligation",
+       "shape": "LifecycleObligationDto"
+      }
+     ],
+     "name": "Queued"
+    },
+    {
+     "fields": [
+      {
+       "name": "obligation",
+       "shape": "LifecycleObligationDto"
+      }
+     ],
+     "name": "Started"
+    },
+    {
+     "fields": [
+      {
+       "name": "obligation",
+       "shape": "LifecycleObligationDto"
+      }
+     ],
+     "name": "Retrying"
+    },
+    {
+     "fields": [
+      {
+       "name": "obligation",
+       "shape": "LifecycleObligationDto"
+      },
+      {
+       "name": "count",
+       "shape": "string"
+      }
+     ],
+     "name": "Completed"
+    },
+    {
+     "fields": [
+      {
+       "name": "obligation",
+       "shape": "LifecycleObligationDto"
+      },
+      {
+       "name": "replacement",
+       "shape": "LifecycleObligationDto"
+      }
+     ],
+     "name": "Replaced"
+    },
+    {
+     "fields": [
+      {
+       "name": "stage",
+       "shape": "LifecycleStage"
+      },
+      {
+       "name": "cause",
+       "shape": "LifecycleFailureCause"
+      }
+     ],
+     "name": "Failed"
+    },
+    {
+     "name": "Settled"
+    }
+   ]
+  },
   "MemoryKindDto": {
    "serde": {
     "rename_all": "snake_case"
@@ -5414,9 +5811,6 @@
     },
     {
      "name": "OutOfCallerScope"
-    },
-    {
-     "name": "Unknown"
     }
    ]
   },
@@ -5439,9 +5833,6 @@
     },
     {
      "name": "Mixed"
-    },
-    {
-     "name": "Unknown"
     }
    ]
   },
@@ -5455,6 +5846,31 @@
     },
     {
      "name": "Namespace"
+    }
+   ]
+  },
+  "RecallTraceOccurrenceCapDto": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "RecordSeeds"
+    },
+    {
+     "name": "Peers"
+    },
+    {
+     "name": "Visited"
+    },
+    {
+     "name": "Candidates"
+    },
+    {
+     "name": "Hydration"
+    },
+    {
+     "name": "Deadline"
     }
    ]
   },
@@ -5526,9 +5942,6 @@
     },
     {
      "name": "DisplacedMultiValued"
-    },
-    {
-     "name": "Unknown"
     }
    ]
   },
@@ -5595,9 +6008,6 @@
     },
     {
      "name": "Statement"
-    },
-    {
-     "name": "Unknown"
     }
    ]
   },
@@ -5617,9 +6027,6 @@
     },
     {
      "name": "Failure"
-    },
-    {
-     "name": "Unknown"
     }
    ]
   },
@@ -5684,9 +6091,6 @@
     },
     {
      "name": "Displaced"
-    },
-    {
-     "name": "Unknown"
     }
    ]
   },
@@ -5906,9 +6310,6 @@
     },
     {
      "name": "Relation"
-    },
-    {
-     "name": "Unknown"
     }
    ]
   },
@@ -5928,9 +6329,6 @@
     },
     {
      "name": "Timeout"
-    },
-    {
-     "name": "Unknown"
     }
    ]
   },
@@ -6445,6 +6843,15 @@
    "response": "SpaceStateDto"
   },
   {
+   "handler": "space::status",
+   "method": "GET",
+   "path": "/v1/spaces/{space}/status",
+   "plane": "data",
+   "query": null,
+   "request_body": null,
+   "response": "SpaceStatusDto"
+  },
+  {
    "handler": "statement::list",
    "method": "GET",
    "path": "/v1/statements",
@@ -6527,5 +6934,9 @@
    "response": "WhoamiDto"
   }
  ],
- "unparsed": []
+ "unparsed": [
+  "SpaceStatusFailureDto.stage references `LifecycleStage`, which has no definition in this manifest",
+  "SpaceStatusFailureDto.cause references `LifecycleFailureCause`, which has no definition in this manifest",
+  "LifecycleObligationDto.stage references `LifecycleStage`, which has no definition in this manifest"
+ ]
 }

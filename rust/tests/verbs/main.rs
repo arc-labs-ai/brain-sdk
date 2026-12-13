@@ -129,10 +129,19 @@ async fn serve_recall_forget(mut sock: TcpStream) {
 
 fn sample_result(tag: u8, text: &str) -> MemoryResult {
     MemoryResult {
+        speaker: None,
         matched_statements: vec![brain_db_sdk::wire::types::MatchedStatement {
             text: "Alice visited the museum".into(),
             subject: "Alice".into(),
             event_at_unix_nanos: Some(1_700_000_000_000_000_000),
+        }],
+        exchange: vec![brain_db_sdk::wire::types::ExchangeMember {
+            memory_id: u128::from(tag),
+            text: text.into(),
+            occurred_at_unix_nanos: None,
+            created_at_unix_nanos: 1,
+            speaker: None,
+            matched: true,
         }],
         memory_id: u128::from(tag),
         text: text.to_string(),
@@ -276,9 +285,12 @@ fn builder_defaults_are_sane() {
 /// builder names its own bit, and names nothing else.
 #[test]
 fn a_delegated_builder_names_the_bit_its_verb_needs() {
-    let encode = EncodeBuilder::new("x").act_as("acme", "bot:u1").build();
+    let encode = EncodeBuilder::new("x")
+        .act_as("acme", "bot:u1", "u")
+        .build();
     let recall = RecallBuilder::new("q").act_as("acme", "bot:u1").build();
     let forget = ForgetBuilder::new(7).act_as("acme", "bot:u1").build();
+    assert_eq!(recall.act_as.as_ref().expect("act_as").subject, "");
 
     assert_eq!(
         encode.act_as.as_ref().expect("act_as").grant,
@@ -310,15 +322,10 @@ fn a_delegated_builder_names_the_bit_its_verb_needs() {
     );
 }
 
-/// Rows are sealed beneath the named subject's own data key, so a delegated
-/// write that names none leaves nothing erasure can reach by end user.
 #[test]
-fn a_delegated_builder_can_name_the_end_user() {
-    let plain = EncodeBuilder::new("x").act_as("acme", "bot:u1").build();
-    assert_eq!(plain.act_as.as_ref().expect("act_as").subject, "");
-
+fn a_delegated_encode_names_the_end_user() {
     let named = EncodeBuilder::new("x")
-        .act_as_for_subject("acme", "bot:u1", "end-user-42")
+        .act_as("acme", "bot:u1", "end-user-42")
         .build();
     let act_as = named.act_as.as_ref().expect("act_as");
     assert_eq!(act_as.subject, "end-user-42");

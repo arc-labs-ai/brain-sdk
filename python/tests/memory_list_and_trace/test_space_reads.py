@@ -1,5 +1,7 @@
 """Per-space recall attribution, using the engine corpus as a frame template."""
 
+import json
+import re
 from pathlib import Path
 
 import pytest
@@ -77,7 +79,7 @@ def test_trace_keeps_two_spaces() -> None:
     assert decoded.trace.space_reads == space_reads()
     assert [r.space for r in decoded.trace.space_reads] == [bytes([7] * 16), bytes([8] * 16)]
     assert encode_payload(decoded) == wire
-    assert list(from_cbor(wire)["trace"])[0:3] == ["retrievers", "space_reads", "filter_chain"]
+    assert list(from_cbor(wire)["trace"])[:4] == ["occurrence", "retrievers", "space_reads", "filter_chain"]
 
 
 @pytest.mark.parametrize("present", [False, True])
@@ -103,11 +105,18 @@ def test_space_read_rejects_unknown_enum(field: str) -> None:
         decode_payload(RecallResponseFrame, to_cbor(raw))
 
 
-@pytest.mark.parametrize("value", [0, 1, 2, 3])
-def test_coverage_discriminants_round_trip(value: int) -> None:
-    read = space_reads()[0]
-    read.coverage = value
-    assert decode_payload(RecallTraceSpaceRead, encode_payload(read)).coverage == value
+def test_coverage_discriminants_round_trip() -> None:
+    manifest = json.loads((CORPUS.parent / "protocol.json").read_text())
+    variants = manifest["enums"]["RecallTraceCoverage"]["variants"]
+    for variant in variants:
+        name = re.sub(r"(?<!^)(?=[A-Z])", "_", variant["name"]).upper()
+        value = variant["discriminant"]
+        assert getattr(RecallTraceCoverage, name) == value
+        read = space_reads()[0].to_map()
+        read["coverage"] = value
+        decoded = decode_payload(RecallTraceSpaceRead, to_cbor(read))
+        assert decoded.coverage == value
+        assert from_cbor(encode_payload(decoded))["coverage"] == value
 
 
 @pytest.mark.parametrize("value", [0, 1, 2, 3, 4])

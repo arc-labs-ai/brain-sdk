@@ -3,7 +3,7 @@
 The byte-level oracle every SDK codec is tested against.
 
 Brain's reference implementation ships a golden corpus at
-`brain/crates/brain-protocol/tests/conformance/corpus/` — 38 `(*.bin, *.json)`
+`brain-db/crates/brain-protocol/tests/conformance/corpus/` — `(*.bin, *.json)`
 pairs plus `index.json`, one per opcode family / handshake frame / error
 category / the vector-trailer case. Each pair is `(exact wire bytes, the
 field-map those bytes decode to)`.
@@ -18,13 +18,13 @@ Every SDK's wire codec runs the same two-way check against this corpus:
 If all three languages pass the same corpus, they agree on the wire byte-for-byte
 — which is the whole point of independent re-implementation.
 
-## Vendoring (TODO — build phase)
+## Vendoring
 
 The corpus is **copied in with a version pin**, not git-submoduled and not fetched
 in CI, because cross-repo CI/coupling into the Brain repo is disallowed. The copy
-records the Brain commit it came from; a refresh is a deliberate, reviewed step.
+records the Brain source revision and working-tree status; a refresh is a deliberate, reviewed step.
 Target: `conformance/corpus/` here mirrors the Brain corpus, with `SOURCE.txt`
-naming the upstream commit.
+naming the upstream source.
 
 ## C1 telemetry fixtures
 

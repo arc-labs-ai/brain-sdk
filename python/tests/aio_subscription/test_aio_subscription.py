@@ -22,7 +22,11 @@ from brain_db_sdk.wire.frame import FLAG_EOS
 from brain_db_sdk.wire.opcode import Opcode
 from brain_db_sdk.wire.types import (
     ErrorCategory,
+    EventType,
+    LifecycleEvent,
+    LifecycleState,
     SubscribeRequest,
+    SubscriptionCursor,
     SubscriptionEvent,
     SubscriptionFilter,
     UnsubscribeRequest,
@@ -38,7 +42,7 @@ def _subscribe() -> SubscribeRequest:
     return SubscribeRequest(
         filter=SubscriptionFilter(session_filter=None, kinds=None, similar_to=None, spaces=None),
         include_history=False,
-        from_lsn=None,
+        from_cursor=None,
         max_inflight=16,
     )
 
@@ -46,7 +50,7 @@ def _subscribe() -> SubscribeRequest:
 def _event(lsn: int, text: str) -> bytes:
     return encode_payload(
         SubscriptionEvent(
-            event_type=0,
+            event_type=EventType.LIFECYCLE,
             memory_id=lsn,
             session_id=0,
             text=text,
@@ -59,6 +63,9 @@ def _event(lsn: int, text: str) -> bytes:
             stage_kind=None,
             stage_outcome=None,
             stage_payload=None,
+            journal=LifecycleEvent(
+                SubscriptionCursor(bytes(16), lsn), lsn, 0, 1, LifecycleState("accepted")
+            ),
         )
     )
 
@@ -141,7 +148,12 @@ async def test_unsubscribe_round_trips_on_its_own_stream() -> None:
         await session.write(
             Opcode.UNSUBSCRIBE_RESP,
             unsub_frame.stream_id,
-            encode_payload(UnsubscribeResponse(target_stream_id=sub_frame.stream_id, final_lsn=1)),
+            encode_payload(
+                UnsubscribeResponse(
+                    target_stream_id=sub_frame.stream_id,
+                    final_cursor=SubscriptionCursor(bytes(16), 1),
+                )
+            ),
         )
         await _write_eos(session, sub_frame.stream_id)
         await asyncio.sleep(0.5)
@@ -257,7 +269,7 @@ async def test_a_feed_cut_mid_stream_raises_rather_than_ending() -> None:
             assert first is not None and first.text == "e1"
             with pytest.raises(ConnectionClosed):
                 await sub.next()
-            assert sub.last_lsn == 1
+            assert sub.last_cursor == SubscriptionCursor(bytes(16), 1)
         finally:
             await client.aclose()
 
@@ -302,9 +314,9 @@ async def test_a_subscription_reports_the_last_delivered_cursor() -> None:
             sub = (await client.subscribe(_subscribe())).value
             assert (await sub.next()).lsn == 1
             assert (await sub.next()).lsn == 2
-            assert sub.last_lsn == 2
+            assert sub.last_cursor == SubscriptionCursor(bytes(16), 2)
             assert await sub.next() is None
-            assert sub.last_lsn == 2
+            assert sub.last_cursor == SubscriptionCursor(bytes(16), 2)
         finally:
             await client.aclose()
 

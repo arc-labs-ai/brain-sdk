@@ -118,7 +118,7 @@ export function encodeRequest(opcode: number, body: Uint8Array, options: CallOpt
   const fields = new Map<string, unknown>();
   const trace = options.traceContext ?? currentContext();
   if (trace !== undefined) {
-    if (!/^[\x00-\x7f]{55}$/.test(trace.traceparent)) {
+    if (!isTraceParent(trace.traceparent)) {
       throw new CborError("traceparent must contain 55 ASCII characters");
     }
     const context = new Map([["traceparent", trace.traceparent]]);
@@ -135,6 +135,14 @@ export function encodeRequest(opcode: number, body: Uint8Array, options: CallOpt
     options.idempotencyKey ?? (writes ? crypto.getRandomValues(new Uint8Array(16)) : undefined);
   if (key !== undefined) fields.set("idempotency_key", id(key));
   return prefixBody(toCbor(fields), body);
+}
+
+function isTraceParent(value: string): boolean {
+  if (value.length !== 55) return false;
+  for (let i = 0; i < value.length; i++) {
+    if (value.charCodeAt(i) > 0x7f) return false;
+  }
+  return true;
 }
 
 function prefixBody(prefix: Uint8Array, body: Uint8Array): Uint8Array {
@@ -215,16 +223,16 @@ export function decodeReceipt(value: unknown): Receipt {
   }
   if (fields.has("schema_decl")) {
     const schema = metadataMap(fields.get("schema_decl"));
-    const kind = Number(uint(schema.get("kind"), 3n));
-    if (kind === 0) throw new CborError("invalid schema declaration kind");
-    receipt.schemaDecl = { kind, id: uint(schema.get("id")) };
+    const schemaKind = Number(uint(schema.get("kind"), 3n));
+    if (schemaKind === 0) throw new CborError("invalid schema declaration kind");
+    receipt.schemaDecl = { kind: schemaKind, id: uint(schema.get("id")) };
   }
   if (fields.has("provider_usage")) {
     const usage = fields.get("provider_usage");
     if (!Array.isArray(usage) || usage.length < 1 || usage.length > 4)
       throw new CborError("invalid provider usage");
-    receipt.providerUsage = usage.map((value: unknown) => {
-      const provider = metadataMap(value);
+    receipt.providerUsage = usage.map((entryValue: unknown) => {
+      const provider = metadataMap(entryValue);
       const model = provider.get("model");
       if (typeof model !== "string") throw new CborError("invalid receipt model");
       const entry: ProviderUsage = { model, calls: uint(provider.get("calls")) };
@@ -267,7 +275,7 @@ export function decodeRequest(payload: Uint8Array): { options: CallOptions; body
     const trace = metadataMap(fields.get("trace_context"));
     const parent = trace.get("traceparent");
     const state = trace.get("tracestate");
-    if (typeof parent !== "string" || !/^[\x00-\x7f]{55}$/.test(parent)) {
+    if (typeof parent !== "string" || !isTraceParent(parent)) {
       throw new CborError("traceparent must contain 55 ASCII characters");
     }
     options.traceContext = { traceparent: parent };

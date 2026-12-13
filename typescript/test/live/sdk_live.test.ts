@@ -11,7 +11,6 @@ import { EdgeKindWire } from "../../src/wire/types.js";
 const KEYFILE = process.env.KEYFILE;
 const LIVE = KEYFILE !== undefined && existsSync(KEYFILE);
 const KEY = LIVE ? readFileSync(KEYFILE as string, "utf8").trim() : "";
-const rid = () => crypto.getRandomValues(new Uint8Array(16));
 const results: string[] = [];
 const note = (l: string, r: string, d = "") => results.push(`${l.padEnd(34)} ${r.padEnd(14)} ${d}`);
 

@@ -277,6 +277,10 @@ until an LLM credential is registered, `encode` is refused outright with
 `RecallBuilder`, `ForgetBuilder`, the only three. Every other verb takes a wire
 struct from `@brain-db/sdk`'s wire types.
 
+For delegated encode, call `new EncodeBuilder(text).actAs(namespace, space, subject)`
+with a non-empty subject. Subjectless recall delegation uses
+`new RecallBuilder(query).actAs(namespace, space)`.
+
 ## Concurrency
 
 One connection, many requests. `MuxConnection` owns the socket and runs a single `data` pump that demultiplexes responses by `streamId`, so **every verb is concurrency-safe** and requests run in flight at once over one shared connection.
@@ -294,7 +298,7 @@ import { deriveSpaceId } from "@brain-db/sdk";
 
 // The server refuses an unfiltered feed: a shard is multi-tenant, so a
 // subscription names the caller's own space and nothing else.
-await using feed = await client.subscribe({
+await using feed = (await client.subscribe({
   filter: {
     sessionFilter: null,
     kinds: null,
@@ -303,9 +307,9 @@ await using feed = await client.subscribe({
     memoryIds: null,
   },
   includeHistory: false,
-  fromLsn: null,
+  fromCursor: null,
   maxInflight: 64,
-});
+})).value;
 
 for await (const event of feed) {
   console.log(event.eventType, event.memoryId, event.lsn);

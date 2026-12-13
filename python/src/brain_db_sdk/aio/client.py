@@ -24,6 +24,7 @@ hang rather than an error — see
 
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import TypeVar
 
@@ -32,10 +33,12 @@ from brain_db_sdk.client import (
     Auth,
     ClientConfig,
     ConnectionInfo,
+    _decode_space_status,
+    _SettlementWait,
     decode_pong,
     tls_context,
 )
-from brain_db_sdk.errors import ProtocolError
+from brain_db_sdk.errors import BrainTimeout, ProtocolError
 from brain_db_sdk.wire.envelope import (
     DEFAULT_CALL_OPTIONS,
     Answered,
@@ -168,6 +171,8 @@ from brain_db_sdk.wire.types import (
     SpaceListResponse,
     SpaceStateRequest,
     SpaceStateResponse,
+    SpaceStatusRequest,
+    SpaceStatusResponse,
     StatementCreateRequest,
     StatementCreateResponse,
     StatementGetRequest,
@@ -891,6 +896,44 @@ class AsyncBrainClient:
         return await self._unary(
             Opcode.SPACE_STATE_REQ, Opcode.SPACE_STATE_RESP, SpaceStateResponse, request, options
         )
+
+    async def space_status(
+        self, request: SpaceStatusRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[SpaceStatusResponse]:
+        """Read settlement status for the request's exact space."""
+        payload = encode_request(Opcode.SPACE_STATUS_REQ, encode_payload(request), options)
+        return _decode_space_status(await self._conn.request(Opcode.SPACE_STATUS_REQ, payload))
+
+    async def wait_settled(
+        self,
+        request: SpaceStatusRequest,
+        timeout: float,
+        options: CallOptions = DEFAULT_CALL_OPTIONS,
+        *,
+        target_lsn: int | None = None,
+    ) -> Answered[SpaceStatusResponse]:
+        """Wait for the target LSN, or the accepted watermark of the first successful poll."""
+        wait = _SettlementWait(asyncio.get_running_loop().time, timeout, target_lsn)
+        payload = encode_request(Opcode.SPACE_STATUS_REQ, encode_payload(request), options)
+        while True:
+            remaining = wait.remaining()
+            try:
+                frames = await asyncio.wait_for(
+                    self._conn._request_attempt(  # noqa: SLF001
+                        Opcode.SPACE_STATUS_REQ, payload, remaining
+                    ),
+                    timeout=remaining,
+                )
+                answer = _decode_space_status(frames)
+            except asyncio.TimeoutError as exc:
+                raise BrainTimeout(timeout) from exc
+            except Exception as exc:
+                if not wait.retry(exc):
+                    raise
+            else:
+                if wait.reached(answer.value):
+                    return answer
+            await asyncio.sleep(wait.delay())
 
     async def receipt_lookup(
         self, request: ReceiptLookupRequest, options: CallOptions = DEFAULT_CALL_OPTIONS

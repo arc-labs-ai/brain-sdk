@@ -1,6 +1,11 @@
 import { currentContext } from "../otel.js";
 import { parseReceipt, parseRequestId } from "./metadata.js";
-import type { HttpReceipt } from "./types.js";
+import {
+  decodeSpaceStatus,
+  HttpSettlementFailed,
+  type FeedItem,
+  type HttpReceipt,
+} from "./types.js";
 /**
  * {@link BrainHttpClient} — the HTTP tier of the Brain SDK.
  *
@@ -44,6 +49,7 @@ import type {
   GetStatementQuery,
   GraphFetchQuery,
   GraphPage,
+  HttpWaitSettledOptions,
   LinkInput,
   LinkResult,
   ListEntitiesQuery,
@@ -100,6 +106,7 @@ import type {
   SpaceErased,
   SpaceProvision,
   SpaceState,
+  SpaceStatus,
   StatementDetail,
   StatementHistoryQuery,
   StatementHistoryResult,
@@ -237,6 +244,8 @@ interface RequestShape {
 export interface StreamOptions {
   /** Aborts the open and, once open, the stream's reads. */
   signal?: AbortSignal;
+  /** Opaque ID of the last journal event received. Takes precedence over fromCursor. */
+  lastEventId?: string;
 }
 
 /**
@@ -494,6 +503,9 @@ export class BrainHttpClient {
       options,
     );
     for (const hit of result.memories) {
+      if (!Array.isArray(hit.exchange)) {
+        throw new SyntaxError("expected exchange to be an array in a recall hit");
+      }
       if (!Array.isArray(hit.matchedStatements)) {
         throw new SyntaxError("expected matched_statements to be an array in a recall hit");
       }
@@ -768,6 +780,111 @@ export class BrainHttpClient {
       { names: RESULT_NAMES.spaceState },
       options,
     );
+  }
+
+  /** Read the settlement frontier for the space named by UUID or slug. */
+  async spaceStatus(space: string, options?: RequestOptions): Promise<SpaceStatus> {
+    return this.readSpaceStatus("GET", `/v1/spaces/${pathId(space)}/status`, options);
+  }
+
+  private async readSpaceStatus(
+    method: Method,
+    path: string,
+    options?: RequestOptions,
+  ): Promise<SpaceStatus> {
+    const signal = options?.signal;
+    if (signal?.aborted) throw abortedError(this.base + path, signal);
+    try {
+      const payload = await this.requestAttempt<unknown>(
+        method,
+        path,
+        {},
+        this.callHeaders(method, path, undefined),
+        signal,
+      );
+      if (signal?.aborted) throw abortedError(this.base + path, signal);
+      return decodeSpaceStatus(payload);
+    } catch (error) {
+      if (error instanceof SyntaxError) {
+        // biome-ignore lint/style/useErrorCause: BrainHttpError takes cause in the fourth argument.
+        throw new BrainHttpError(0, "protocol", "invalid space status JSON", { cause: error });
+      }
+      throw error;
+    }
+  }
+
+  /** Wait until the requested accepted-write watermark is searchable. */
+  async waitSettled(space: string, options: HttpWaitSettledOptions): Promise<SpaceStatus> {
+    const { timeoutMs, signal, acceptedWriteLsn } = options;
+    if (!Number.isFinite(timeoutMs) || timeoutMs < 0) {
+      throw new RangeError("timeoutMs must be finite and nonnegative");
+    }
+    if (
+      acceptedWriteLsn !== undefined &&
+      (typeof acceptedWriteLsn !== "bigint" ||
+        acceptedWriteLsn < 0n ||
+        acceptedWriteLsn > 0xffff_ffff_ffff_ffffn)
+    ) {
+      throw new RangeError("acceptedWriteLsn must be a u64");
+    }
+
+    const deadline = performance.now() + timeoutMs;
+    const url = `${this.base}/v1/spaces/${pathId(space)}/status`;
+    const controller = new AbortController();
+    const cancel = () => {
+      if (signal !== undefined) controller.abort(abortedError(url, signal));
+    };
+    const timeout = () =>
+      controller.abort(
+        new BrainHttpError(0, "timeout", `settlement wait exceeded ${timeoutMs} ms`),
+      );
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const remainingTime = () => {
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) timeout();
+      controller.signal.throwIfAborted();
+      return remaining;
+    };
+    const scheduleDeadline = () => {
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) timeout();
+      else timer = setTimeout(scheduleDeadline, Math.min(Math.ceil(remaining), 0x7fff_ffff));
+    };
+
+    signal?.addEventListener("abort", cancel, { once: true });
+    if (signal?.aborted) cancel();
+    scheduleDeadline();
+    try {
+      let target = acceptedWriteLsn;
+      let transientFailures = 0;
+      let backoff = 25;
+      for (;;) {
+        remainingTime();
+        try {
+          const status = await this.spaceStatus(space, { signal: controller.signal });
+          remainingTime();
+          transientFailures = 0;
+          target ??= status.acceptedWriteLsn;
+          if (status.firstFailure !== null && status.firstFailure.writeLsn <= target) {
+            throw new HttpSettlementFailed(target, status.firstFailure);
+          }
+          if (status.settledThroughLsn >= target) return status;
+        } catch (error) {
+          controller.signal.throwIfAborted();
+          if (!(error instanceof BrainHttpError)) throw error;
+          const transient =
+            (error.status === 0 && error.code === "transport") ||
+            (error.status === 503 && error.engineCode === "overloaded");
+          if (!transient || transientFailures === 3) throw error;
+          transientFailures += 1;
+        }
+        await sleep(Math.min(backoff, remainingTime()), controller.signal);
+        backoff = Math.min(backoff * 2, 1000);
+      }
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", cancel);
+    }
   }
 
   // --- session lifecycle ---------------------------------------------------
@@ -1184,25 +1301,24 @@ export class BrainHttpClient {
    * down when the response closes — and breaking out of the `for await` does
    * that for you.
    *
-   * Every event carries an `lsn`, and the subscription remembers the last one
-   * ({@link Subscription.lastEventId}). Pass it back as `fromLsn` on a
-   * reconnect to resume exactly rather than replay or skip.
-   *
-   * Not retried, deliberately: a retry would reopen the feed at the original
-   * position and re-deliver everything already seen. Where to resume is the
-   * caller's decision, because only the caller knows where it got to.
+   * Pass {@link Subscription.lastEventId} as `lastEventId` to resume after the
+   * most recent journal event when reconnecting.
    */
   async subscribe(query?: SubscribeQuery, options?: StreamOptions): Promise<Subscription> {
-    return this.openStream("GET", "/v1/subscribe", options?.signal, {
-      // Comma-separated on the wire, so a feed subscription is one readable
-      // URL that survives being pasted into a shell.
-      sessions: query?.sessions?.join(","),
-      kinds: query?.kinds?.join(","),
-      memories: query?.memories?.join(","),
-      includeHistory: query?.includeHistory,
-      fromLsn: query?.fromLsn,
-      maxInflight: query?.maxInflight,
-    });
+    return this.openStream(
+      "GET",
+      "/v1/subscribe",
+      options?.signal,
+      {
+        sessions: query?.sessions?.join(","),
+        kinds: query?.kinds?.join(","),
+        memories: query?.memories?.join(","),
+        includeHistory: query?.includeHistory,
+        fromCursor: query?.fromCursor,
+        maxInflight: query?.maxInflight,
+      },
+      options?.lastEventId,
+    );
   }
 
   /**
@@ -1218,8 +1334,10 @@ export class BrainHttpClient {
     path: string,
     signal: AbortSignal | undefined,
     query?: Query,
+    lastEventId?: string,
   ): Promise<Subscription> {
     const url = this.base + path + encodeQuery(query);
+    if (signal?.aborted) throw abortedError(url, signal);
     let res: Response;
     try {
       const init: RequestInit = {
@@ -1229,11 +1347,13 @@ export class BrainHttpClient {
           ...traceHeaders(),
           authorization: `Bearer ${this.apiKey}`,
           accept: "text/event-stream",
+          ...(lastEventId === undefined ? {} : { "Last-Event-ID": lastEventId }),
         },
       };
       if (signal !== undefined) init.signal = signal;
       res = await this.fetchImpl(url, init);
     } catch (e) {
+      if (signal?.aborted) throw abortedError(url, signal);
       // biome-ignore lint/style/useErrorCause: cause is passed in the options bag below
       throw new BrainHttpError(0, "transport", `subscribe to ${url} failed: ${describeThrown(e)}`, {
         cause: e,
@@ -1250,7 +1370,16 @@ export class BrainHttpClient {
     if (!res.body) {
       throw new BrainHttpError(0, "transport", `subscribe to ${url} returned no body`);
     }
-    return new Subscription(res.body, parseRequestId(res.headers.get("brain-server-request-id")));
+    const subscription = new SettlementSubscription(
+      res.body,
+      parseRequestId(res.headers.get("brain-server-request-id")),
+      signal,
+    );
+    if (signal?.aborted) {
+      await subscription.close();
+      throw abortedError(url, signal);
+    }
+    return subscription;
   }
 
   /** Milliseconds to wait after `attempt` (1-based) failed; a server hint wins. */
@@ -1449,6 +1578,40 @@ export class BrainHttpClient {
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
+    }
+  }
+}
+
+class SettlementSubscription extends Subscription {
+  private readonly onAbort = () => {
+    void this.close();
+  };
+
+  constructor(
+    body: ReadableStream<Uint8Array>,
+    requestId: bigint | undefined,
+    private readonly signal: AbortSignal | undefined,
+  ) {
+    super(body, requestId);
+    signal?.addEventListener("abort", this.onAbort, { once: true });
+  }
+
+  override async close(): Promise<void> {
+    this.signal?.removeEventListener("abort", this.onAbort);
+    await super.close();
+  }
+
+  override async *[Symbol.asyncIterator](): AsyncIterator<FeedItem> {
+    const frames = super[Symbol.asyncIterator]();
+    try {
+      while (!this.signal?.aborted) {
+        const frame = await frames.next();
+        if (frame.done || this.signal?.aborted) return;
+        yield frame.value;
+      }
+    } finally {
+      await frames.return?.();
+      await this.close();
     }
   }
 }

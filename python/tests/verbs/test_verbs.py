@@ -11,14 +11,17 @@ from __future__ import annotations
 import socket
 import threading
 
-from brain_db_sdk import Auth, BrainClient, ForgetBuilder, RecallBuilder
+import pytest
 from mock_frames import read_frame, write_frame
+
+from brain_db_sdk import Auth, BrainClient, ForgetBuilder, RecallBuilder
 from brain_db_sdk.wire.frame import FLAG_EOS, Frame
 from brain_db_sdk.wire.opcode import Opcode
 from brain_db_sdk.wire.types import (
     AnswerShapeWire,
     AuthOkPayload,
     AuthPayload,
+    ExchangeMember,
     ForgetMode,
     ForgetRequest,
     ForgetResponse,
@@ -63,6 +66,16 @@ def _sample_result(tag: int, text: str) -> MemoryResult:
         edges=None,
         contributing_retrievers=[],
         matched_statements=[],
+        exchange=[
+            ExchangeMember(
+                memory_id=tag,
+                text=text,
+                occurred_at_unix_nanos=None,
+                created_at_unix_nanos=1,
+                speaker=None,
+                matched=True,
+            )
+        ],
         fused_score=0.7,
         rerank_score=None,
         salience_initial=0.5,
@@ -251,7 +264,7 @@ def test_a_delegated_builder_names_the_bit_its_verb_needs() -> None:
     from brain_db_sdk import EncodeBuilder
     from brain_db_sdk.wire.types import Permissions
 
-    encode = EncodeBuilder("x").act_as("acme", "bot:u1").build()
+    encode = EncodeBuilder("x").act_as("acme", "bot:u1", "end-user-42").build()
     recall = RecallBuilder("q").act_as("acme", "bot:u1").build()
     forget = ForgetBuilder(7).act_as("acme", "bot:u1").build()
 
@@ -277,24 +290,34 @@ def test_a_delegated_builder_names_the_bit_its_verb_needs() -> None:
     assert Permissions.delegated(Permissions.RECALL, encode.act_as.grant) == 0
 
 
-def test_a_delegated_builder_can_name_the_end_user() -> None:
-    """Rows are sealed beneath the named subject's own data key, so a delegated
-    write that names none leaves nothing that erasure can reach by end user.
-    ``act_as`` names no subject; ``act_as_for_subject`` does, and carries the
-    same grant."""
+def test_delegated_encode_carries_the_required_subject() -> None:
     from brain_db_sdk import EncodeBuilder
     from brain_db_sdk.wire.types import Permissions
 
-    plain = EncodeBuilder("x").act_as("acme", "bot:u1").build()
-    assert plain.act_as is not None
-    assert plain.act_as.subject == ""
-
-    named = EncodeBuilder("x").act_as_for_subject("acme", "bot:u1", "end-user-42").build()
+    builder = EncodeBuilder("x")
+    named = builder.act_as("acme", "bot:u1", "end-user-42").build()
     assert named.act_as is not None
     assert named.act_as.subject == "end-user-42"
     assert named.act_as.grant == Permissions.ENCODE
     assert named.act_as.namespace == "acme"
     assert named.act_as.space == "bot:u1"
+    assert named.to_map()["act_as"]["subject"] == "end-user-42"
+    assert not hasattr(builder, "act_as_for_subject")
 
+
+def test_encode_builder_refuses_an_empty_delegated_subject() -> None:
+    from brain_db_sdk import EncodeBuilder
+
+    builder = EncodeBuilder("x")
+    with pytest.raises(ValueError, match="encode delegation requires a subject"):
+        builder.act_as("acme", "bot:u1", "")
+    assert builder.build().act_as is None
+
+
+def test_read_delegation_can_be_subjectless() -> None:
+    assert RecallBuilder("q").act_as("acme", "s").build().act_as.subject == ""
+
+
+def test_recall_and_forget_can_name_a_subject() -> None:
     assert RecallBuilder("q").act_as_for_subject("acme", "s", "u").build().act_as.subject == "u"
     assert ForgetBuilder(7).act_as_for_subject("acme", "s", "u").build().act_as.subject == "u"

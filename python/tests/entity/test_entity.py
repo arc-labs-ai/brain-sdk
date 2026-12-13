@@ -133,8 +133,13 @@ def test_rename_and_tombstone_update_the_entity(it):
         assert tombstoned.tombstoned_at_unix_nanos > 0
         listed = client.list_entities(
             EntityListRequest(
-                entity_type_id=PERSON, name_prefix="", mention_count_min=0,
-                include_tombstoned=False, include_merged=False, limit=100, cursor=[],
+                entity_type_id=PERSON,
+                name_prefix="",
+                mention_count_min=0,
+                include_tombstoned=False,
+                include_merged=False,
+                limit=100,
+                cursor=[],
             )
         ).value
         assert entity_id not in [item.entity.entity_id for item in listed]
@@ -178,6 +183,8 @@ def test_unmerge_restores_the_entity(it):
         )
         result = client.unmerge_entity(EntityUnmergeRequest(merged_entity=merged)).value
         assert result.restored_entity_id == merged
-        assert client.get_entity(EntityGetRequest(entity_id=merged)).value.entity.merged_into == bytes(16)
+        assert client.get_entity(
+            EntityGetRequest(entity_id=merged)
+        ).value.entity.merged_into == bytes(16)
     finally:
         client.close()

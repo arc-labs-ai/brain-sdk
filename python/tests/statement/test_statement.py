@@ -10,7 +10,6 @@ mints a fresh, isolated agent and its own subject entity.
 
 from __future__ import annotations
 
-import uuid
 from uuid import uuid4
 
 from brain_db_sdk import memory_id_bytes

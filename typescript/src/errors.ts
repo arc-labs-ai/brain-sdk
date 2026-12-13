@@ -16,8 +16,8 @@ import { ErrorCategoryWire, WireErrorCode, type ErrorResponse } from "./wire/typ
 
 /** Base class for every client-side failure. */
 export class BrainError extends Error {
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = "BrainError";
   }
 }
@@ -46,8 +46,8 @@ export class BrainUrlError extends BrainError {
  * handshake expects WELCOME, or a response on an unknown stream.
  */
 export class ProtocolError extends BrainError {
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = "ProtocolError";
   }
 }

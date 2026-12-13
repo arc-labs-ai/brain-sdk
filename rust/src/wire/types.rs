@@ -582,6 +582,8 @@ impl WaitMode {
 /// ENCODE (`0x0020`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EncodeRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker: Option<String>,
     pub text: String,
     pub session_id: WireSessionId,
     #[serde(with = "crate::wire::cbor::opt_byte_array16")]
@@ -602,8 +604,8 @@ pub struct EncodeRequest {
     #[serde(default, skip_serializing_if = "WaitMode::is_ack")]
     pub wait: WaitMode,
     /// Opt out of content dedup and force a distinct memory. Default `false`:
-    /// Brain dedupes text ENCODE on `(space_id, session_id, BLAKE3(text))` — a
-    /// repeat of byte-identical text returns the existing MemoryId
+    /// Brain dedupes ENCODE by space, session, text and normalized speaker. A
+    /// repeat returns the existing MemoryId
     /// (`was_deduplicated = true`) and writes nothing new. Set `true` when the
     /// same text is a genuinely distinct observation that must coexist (e.g. the
     /// same fact re-stated at a different `occurred_at`). Omitted on the wire in
@@ -1247,6 +1249,7 @@ pub struct RecallRequest {
     pub kind_filter: Option<Vec<MemoryKindWire>>,
     pub salience_floor: f32,
     pub include_edges: bool,
+    #[serde(default = "recall_graph_default")]
     pub include_graph: bool,
     pub include_text: bool,
     #[serde(with = "crate::wire::cbor::opt_byte_array16")]
@@ -1404,6 +1407,7 @@ impl RecallResponseFrame {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecallTrace {
+    pub occurrence: RecallTraceOccurrence,
     pub retrievers: Vec<RecallTraceRetriever>,
     /// Semantic read work, one entry per space in first-read order.
     pub space_reads: Vec<RecallTraceSpaceRead>,
@@ -1425,6 +1429,59 @@ pub struct RecallTrace {
     pub resolution: RecallTraceResolution,
     /// Query-embedding cost for this recall.
     pub embed: RecallTraceEmbed,
+    pub diagnostics: RecallTraceDiagnostics,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecallTraceOccurrence {
+    pub seeds: usize,
+    pub admissions: usize,
+    pub visited: usize,
+    pub cap: Option<RecallTraceOccurrenceCap>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecallTraceOccurrenceCap {
+    RecordSeeds,
+    Peers,
+    Visited,
+    Candidates,
+    Hydration,
+    Deadline,
+}
+
+/// Bounded diagnostics from resident recall.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RecallTraceDiagnostics {
+    pub lexical_terms: Vec<String>,
+    pub scorer_promotions: Vec<RecallTraceScorerPromotion>,
+    pub scores: Vec<RecallTraceScore>,
+    pub graph_seed_ids: Vec<WireMemoryId>,
+    pub graph_peer_ids: Vec<WireMemoryId>,
+    pub graph_truncations: u64,
+}
+
+/// Memory candidates emitted by one scorer before fusion.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RecallTraceScorerPromotion {
+    pub scorer: String,
+    pub memory_ids: Vec<WireMemoryId>,
+}
+
+/// Diversity changes position without changing the weighted score.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RecallTraceScore {
+    pub memory_id: WireMemoryId,
+    pub before_weight: f64,
+    pub after_weight: Option<f64>,
+    pub rank_before_diversity: Option<u32>,
+    pub rank_after_diversity: Option<u32>,
+}
+
+fn recall_graph_default() -> bool {
+    true
 }
 
 /// What one space's semantic read did during RECALL.
@@ -1463,6 +1520,8 @@ pub enum RecallTraceCoverage {
     Covered = 1,
     Behind = 2,
     Diverged = 3,
+    /// No resident coverage measurement was available for this read.
+    Unavailable = 255,
 }
 
 /// The search used to read a space.
@@ -1665,12 +1724,12 @@ pub struct RecallTraceEmbed {
 }
 
 /// What happened between the post-fusion order and the rows handed to
-/// resolution: the graph-only demotion, the statement projection, and the
+/// resolution: the graph-only admissions, the statement projection, and the
 /// candidates the projector removed.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RecallTraceAssembly {
     /// Candidates the cue-relevance guard moved behind every surviving row.
-    pub graph_only_demoted: Vec<WireMemoryId>,
+    pub graph_only: Vec<WireMemoryId>,
     /// Rows reached through a statement hit rather than a memory lane. The
     /// memory takes the statement's fused rank, so it can be returned ahead of
     /// memories the lanes ranked higher, or returned without appearing in
@@ -1782,12 +1841,25 @@ pub struct MatchedStatement {
     pub event_at_unix_nanos: Option<u64>,
 }
 
+/// One source turn in a recalled exchange, in session apply order.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ExchangeMember {
+    pub memory_id: WireMemoryId,
+    pub text: String,
+    pub occurred_at_unix_nanos: Option<u64>,
+    pub created_at_unix_nanos: u64,
+    pub speaker: Option<String>,
+    pub matched: bool,
+}
+
 /// A single recalled memory.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MemoryResult {
+    pub speaker: Option<String>,
     pub memory_id: WireMemoryId,
     pub text: String,
     pub matched_statements: Vec<MatchedStatement>,
+    pub exchange: Vec<ExchangeMember>,
     pub similarity_score: f32,
     pub confidence: f32,
     pub salience: f32,
@@ -3875,6 +3947,8 @@ pub enum EventType {
     EdgeAdded = 31,
     EdgeRemoved = 32,
     EdgeSuperseded = 33,
+    Lifecycle = 34,
+    Lagged = 35,
 }
 
 /// Verdict of a completed background stage. Integer discriminant.
@@ -3990,10 +4064,8 @@ pub struct SubscriptionFilter {
     /// [`crate::client::derive_space_id`].
     #[serde(with = "crate::wire::cbor::opt_vec_byte_array16")]
     pub spaces: Option<Vec<WireUuid>>,
-    /// Subset of memory ids whose events the subscriber wants. `None` or
-    /// empty = all memories. Lets a client scope a subscription to a single
-    /// in-flight write (e.g. to watch that write's async derivation stages
-    /// complete) without seeing unrelated traffic on a busy shard.
+    /// Restrict ordinary business events to these memories. Journal events
+    /// always cover the entire authorized space.
     pub memory_ids: Option<Vec<WireMemoryId>>,
 }
 
@@ -4001,10 +4073,11 @@ pub struct SubscriptionFilter {
 /// `SUBSCRIBE_EVENT` (`0x00B0`) frames on the subscription's stream id until
 /// the client sends `UNSUBSCRIBE` (`0x0031`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SubscribeRequest {
     pub filter: SubscriptionFilter,
     pub include_history: bool,
-    pub from_lsn: Option<u64>,
+    pub from_cursor: Option<SubscriptionCursor>,
     pub max_inflight: u32,
     /// Effective identity this subscription runs as, on behalf of the
     /// authenticated connection principal. `None` (the common case, and
@@ -4058,6 +4131,101 @@ pub struct SubscriptionEvent {
     pub stage_kind: Option<StageKind>,
     pub stage_outcome: Option<StageOutcome>,
     pub stage_payload: Option<StagePayload>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub journal: Option<Box<SubscriptionJournalEvent>>,
+}
+
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr, serde_repr::Deserialize_repr,
+)]
+#[repr(u8)]
+pub enum LifecycleStage {
+    Extraction = 0,
+    EntityResolution = 1,
+    StatementIndexing = 2,
+    LexicalPublication = 3,
+    StatementVectors = 4,
+    AutoEdges = 5,
+    TemporalEdges = 6,
+}
+
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr, serde_repr::Deserialize_repr,
+)]
+#[repr(u8)]
+pub enum LifecycleFailureCause {
+    PermanentProviderFailure = 0,
+    RetryExhausted = 1,
+    PublicationFailed = 2,
+    InvalidData = 3,
+}
+
+/// An exclusive resume position in one exact space generation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SubscriptionCursor {
+    #[serde(with = "serde_bytes")]
+    pub generation: WireUuid,
+    pub position: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+pub enum SubscriptionJournalEvent {
+    Lifecycle(LifecycleEvent),
+    Lagged(LaggedEvent),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct LifecycleEvent {
+    pub cursor: SubscriptionCursor,
+    pub write_lsn: u64,
+    pub member: u32,
+    pub attempt: u64,
+    pub state: LifecycleState,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum LifecycleState {
+    Accepted,
+    RepairStarted,
+    Queued {
+        obligation: LifecycleObligation,
+    },
+    Started {
+        obligation: LifecycleObligation,
+    },
+    Retrying {
+        obligation: LifecycleObligation,
+    },
+    Completed {
+        obligation: LifecycleObligation,
+        count: u64,
+    },
+    Replaced {
+        obligation: LifecycleObligation,
+        replacement: LifecycleObligation,
+    },
+    Failed {
+        stage: LifecycleStage,
+        cause: LifecycleFailureCause,
+    },
+    Settled,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct LifecycleObligation {
+    pub stage: LifecycleStage,
+    #[serde(with = "serde_bytes")]
+    pub item: WireUuid,
+    pub token: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct LaggedEvent {
+    pub cursor: SubscriptionCursor,
+    pub first_missed: u64,
+    pub last_missed: u64,
 }
 
 /// UNSUBSCRIBE (`0x0031`). `target_stream_id` is the stream id of the
@@ -4071,7 +4239,7 @@ pub struct UnsubscribeRequest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnsubscribeResponse {
     pub target_stream_id: u32,
-    pub final_lsn: u64,
+    pub final_cursor: Option<SubscriptionCursor>,
 }
 
 // ---------------------------------------------------------------------------
@@ -5699,6 +5867,38 @@ pub struct SpaceStateResponse {
     pub counts: Known<SpaceCounts>,
     pub stored_bytes: Known<StoreClassBytes>,
     pub stats_epoch: u64,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SpaceStatusRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub act_as: Option<ActAs>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SpaceStatusResponse {
+    pub accepted_write_lsn: u64,
+    pub settled_through_lsn: u64,
+    pub settled: bool,
+    pub extraction_pending: u64,
+    pub entity_resolution_pending: u64,
+    pub statement_indexing_pending: u64,
+    pub lexical_publication_pending: u64,
+    pub statement_vectors_queued: u64,
+    pub statement_vectors_in_flight: u64,
+    pub auto_edges_pending: u64,
+    pub temporal_edges_pending: u64,
+    pub failed_writes: u64,
+    pub first_failure: Option<SpaceStatusFailure>,
+    pub latest_failure: Option<SpaceStatusFailure>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SpaceStatusFailure {
+    pub write_lsn: u64,
+    pub member: u32,
+    pub stage: LifecycleStage,
+    pub cause: LifecycleFailureCause,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

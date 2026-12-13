@@ -9,7 +9,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import Any, Generic, Optional, TypeVar, Union
+
+from brain_db_sdk.wire.types import LifecycleFailureCause, LifecycleStage
 
 from .metadata import HttpMetadata, result_metadata
 from .names import (
@@ -155,6 +158,29 @@ class RecallEdge:
 
 
 @dataclass
+class ExchangeMember:
+    """One source turn in a recalled exchange."""
+
+    memory_id: str
+    text: str | None
+    occurred_at_unix_nanos: int | None
+    created_at_unix_nanos: int
+    speaker: str | None
+    matched: bool
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> ExchangeMember:
+        return cls(
+            d["memory_id"],
+            d["text"],
+            d["occurred_at_unix_nanos"],
+            d["created_at_unix_nanos"],
+            d["speaker"],
+            d["matched"],
+        )
+
+
+@dataclass
 class MatchedStatement:
     """A rendered statement that matched a recalled memory."""
 
@@ -215,17 +241,20 @@ class MemoryHit:
 
     #: Rendered statements that matched this memory.
     matched_statements: list[MatchedStatement]
+    exchange: list[ExchangeMember]
 
     #: What this memory is connected to — the entities, statements and
     #: relations the extractor tied to it. Present only when
     #: ``include_graph`` was asked for.
     graph: Optional[dict[str, Any]] = None
+    speaker: Optional[str] = None
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> MemoryHit:
         edges = d["edges"]
         return cls(
             memory_id=d["memory_id"],
+            speaker=d["speaker"],
             text=d["text"],
             similarity_score=d["similarity_score"],
             fused_score=d["fused_score"],
@@ -250,6 +279,7 @@ class MemoryHit:
             edges_out_count=d["edges_out_count"],
             edges_in_count=d["edges_in_count"],
             graph=d.get("graph"),
+            exchange=[ExchangeMember.from_dict(member) for member in d["exchange"]],
             matched_statements=[
                 MatchedStatement.from_dict(statement) for statement in d["matched_statements"]
             ],
@@ -1546,6 +1576,102 @@ class SpaceState(HttpMetadata):
         )
 
 
+def _decimal_uint(value: object, field_name: str) -> int:
+    if not isinstance(value, str) or not value.isascii() or not value.isdecimal():
+        raise ValueError(f"{field_name} must be an unsigned decimal string")
+    if len(value) > 20 or (number := int(value)) >= 1 << 64:
+        raise ValueError(f"{field_name} exceeds its unsigned 64-bit range")
+    return number
+
+
+def _enum_code(value: object) -> int:
+    if type(value) is not int:
+        raise ValueError("lifecycle enum code must be an integer")
+    return value
+
+
+def _member(value: object) -> int:
+    if type(value) is not int or not 0 <= value < 1 << 32:
+        raise ValueError("member must be an unsigned 32-bit integer")
+    return value
+
+
+@dataclass(frozen=True)
+class SpaceStatusFailure:
+    """An accepted write that blocks settlement until repaired."""
+
+    write_lsn: int
+    member: int
+    stage: LifecycleStage
+    cause: LifecycleFailureCause
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> SpaceStatusFailure:
+        return cls(
+            write_lsn=_decimal_uint(d["write_lsn"], "write_lsn"),
+            member=_member(d["member"]),
+            stage=LifecycleStage(_enum_code(d["stage"])),
+            cause=LifecycleFailureCause(_enum_code(d["cause"])),
+        )
+
+
+@dataclass
+class SpaceStatus(HttpMetadata):
+    """Settlement snapshot for the addressed space."""
+
+    accepted_write_lsn: int
+    settled_through_lsn: int
+    settled: bool
+    extraction_pending: int
+    entity_resolution_pending: int
+    statement_indexing_pending: int
+    lexical_publication_pending: int
+    statement_vectors_queued: int
+    statement_vectors_in_flight: int
+    auto_edges_pending: int
+    temporal_edges_pending: int
+    failed_writes: int
+    first_failure: SpaceStatusFailure | None
+    latest_failure: SpaceStatusFailure | None
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> SpaceStatus:
+        settled = d["settled"]
+        if type(settled) is not bool:
+            raise ValueError("settled must be a boolean")
+        first = d["first_failure"]
+        latest = d["latest_failure"]
+        return cls(
+            **result_metadata(d),
+            accepted_write_lsn=_decimal_uint(d["accepted_write_lsn"], "accepted_write_lsn"),
+            settled_through_lsn=_decimal_uint(d["settled_through_lsn"], "settled_through_lsn"),
+            settled=settled,
+            extraction_pending=_decimal_uint(d["extraction_pending"], "extraction_pending"),
+            entity_resolution_pending=_decimal_uint(
+                d["entity_resolution_pending"], "entity_resolution_pending"
+            ),
+            statement_indexing_pending=_decimal_uint(
+                d["statement_indexing_pending"], "statement_indexing_pending"
+            ),
+            lexical_publication_pending=_decimal_uint(
+                d["lexical_publication_pending"], "lexical_publication_pending"
+            ),
+            statement_vectors_queued=_decimal_uint(
+                d["statement_vectors_queued"], "statement_vectors_queued"
+            ),
+            statement_vectors_in_flight=_decimal_uint(
+                d["statement_vectors_in_flight"], "statement_vectors_in_flight"
+            ),
+            auto_edges_pending=_decimal_uint(d["auto_edges_pending"], "auto_edges_pending"),
+            temporal_edges_pending=_decimal_uint(
+                d["temporal_edges_pending"], "temporal_edges_pending"
+            ),
+            failed_writes=_decimal_uint(d["failed_writes"], "failed_writes"),
+            first_failure=None if first is None else SpaceStatusFailure.from_dict(first),
+            latest_failure=None if latest is None else SpaceStatusFailure.from_dict(latest),
+        )
+
+
 @dataclass
 class SpaceErased(HttpMetadata):
     #: The id the deployment names the space by, as ``Whoami.space_id``.
@@ -2033,7 +2159,7 @@ class SubscriptionEvent:
     kind: MemoryKind
     salience: float
     timestamp_unix_nanos: int
-    #: The feed position. Pass the last one back as ``from_lsn`` to resume.
+    #: The write LSN for this business event.
     lsn: int
     #: Typed-graph detail, tagged by ``type``. Left as a mapping: the 13
     #: variants are a closed set on the edge but an open one here, and a
@@ -2063,21 +2189,118 @@ class SubscriptionEvent:
         )
 
 
+class LifecycleStateKind(str, Enum):
+    ACCEPTED = "accepted"
+    REPAIR_STARTED = "repair_started"
+    QUEUED = "queued"
+    STARTED = "started"
+    RETRYING = "retrying"
+    COMPLETED = "completed"
+    REPLACED = "replaced"
+    FAILED = "failed"
+    SETTLED = "settled"
+
+
+@dataclass(frozen=True)
+class LifecycleObligation:
+    stage: LifecycleStage
+    item: str
+    token: int
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> LifecycleObligation:
+        item = d["item"]
+        if not isinstance(item, str) or not item:
+            raise ValueError("invalid lifecycle obligation item")
+        return cls(LifecycleStage(_enum_code(d["stage"])), item, _decimal_uint(d["token"], "token"))
+
+
+@dataclass(frozen=True)
+class LifecycleState:
+    state: LifecycleStateKind
+    obligation: LifecycleObligation | None = None
+    count: int | None = None
+    replacement: LifecycleObligation | None = None
+    stage: LifecycleStage | None = None
+    cause: LifecycleFailureCause | None = None
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> LifecycleState:
+        state = LifecycleStateKind(d["state"])
+        if state in (
+            LifecycleStateKind.ACCEPTED,
+            LifecycleStateKind.REPAIR_STARTED,
+            LifecycleStateKind.SETTLED,
+        ):
+            return cls(state)
+        if state is LifecycleStateKind.FAILED:
+            return cls(
+                state,
+                stage=LifecycleStage(_enum_code(d["stage"])),
+                cause=LifecycleFailureCause(_enum_code(d["cause"])),
+            )
+        obligation = LifecycleObligation.from_dict(d["obligation"])
+        if state is LifecycleStateKind.COMPLETED:
+            return cls(state, obligation, count=_decimal_uint(d["count"], "count"))
+        if state is LifecycleStateKind.REPLACED:
+            return cls(
+                state, obligation, replacement=LifecycleObligation.from_dict(d["replacement"])
+            )
+        return cls(state, obligation)
+
+
+@dataclass(frozen=True)
+class LifecycleEvent:
+    cursor: str
+    position: int
+    write_lsn: int
+    member: int
+    attempt: int
+    state: LifecycleState
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any], cursor: str) -> LifecycleEvent:
+        return cls(
+            cursor,
+            _decimal_uint(d["position"], "position"),
+            _decimal_uint(d["write_lsn"], "write_lsn"),
+            _member(d["member"]),
+            _decimal_uint(d["attempt"], "attempt"),
+            LifecycleState.from_dict(d["state"]),
+        )
+
+
+@dataclass(frozen=True)
+class LaggedEvent:
+    cursor: str
+    first_missed: int
+    last_missed: int
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any], cursor: str) -> LaggedEvent:
+        first = _decimal_uint(d["first_missed"], "first_missed")
+        last = _decimal_uint(d["last_missed"], "last_missed")
+        if not 0 < first <= last:
+            raise ValueError("invalid missed subscription positions")
+        return cls(cursor, first, last)
+
+
 @dataclass
 class SubscriptionClosed:
-    """The terminal item on a feed.
+    """The terminal item on a feed, with its last delivered cursor."""
 
-    Carries where the feed got to, so the next connection resumes exactly
-    rather than replaying or skipping.
-    """
-
-    final_lsn: int
-    #: ``unsubscribed`` | ``ended`` | ``error``.
+    final_cursor: str | None
     reason: str
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> SubscriptionClosed:
-        return cls(final_lsn=d["final_lsn"], reason=d["reason"])
+        cursor = d["final_cursor"]
+        reason = d["reason"]
+        if cursor is not None and (not isinstance(cursor, str) or not cursor):
+            raise ValueError("invalid final subscription cursor")
+        if reason not in ("unsubscribed", "ended", "error"):
+            raise ValueError("invalid subscription close reason")
+        return cls(final_cursor=cursor, reason=reason)
 
 
 @dataclass
@@ -2349,7 +2572,7 @@ class RecallTraceProjectorDrop:
 class RecallTraceAssembly:
     """What happened between the fused order and the rows handed to resolution."""
 
-    graph_only_demoted: list[str]
+    graph_only: list[str]
     statement_sourced: list[RecallTraceStatementSource]
     projector_dropped: list[RecallTraceProjectorDrop]
     order_into_resolution: list[str]
@@ -2357,7 +2580,7 @@ class RecallTraceAssembly:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> RecallTraceAssembly:
         return cls(
-            graph_only_demoted=list(d.get("graph_only_demoted", [])),
+            graph_only=list(d.get("graph_only", [])),
             statement_sourced=[
                 RecallTraceStatementSource.from_dict(s) for s in d.get("statement_sourced", [])
             ],
@@ -2419,6 +2642,56 @@ class RecallTraceEmbed:
 
 
 @dataclass
+class RecallTraceScorerPromotion:
+    scorer: str
+    memory_ids: list[str]
+
+
+@dataclass
+class RecallTraceScore:
+    memory_id: str
+    before_weight: float
+    after_weight: Optional[float]
+    rank_before_diversity: Optional[int]
+    rank_after_diversity: Optional[int]
+
+
+@dataclass
+class RecallTraceDiagnostics:
+    lexical_terms: list[str]
+    scorer_promotions: list[RecallTraceScorerPromotion]
+    scores: list[RecallTraceScore]
+    graph_seed_ids: list[str]
+    graph_peer_ids: list[str]
+    graph_truncations: int
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> RecallTraceDiagnostics:
+        return cls(
+            lexical_terms=list(data["lexical_terms"]),
+            scorer_promotions=[
+                RecallTraceScorerPromotion(**item) for item in data["scorer_promotions"]
+            ],
+            scores=[RecallTraceScore(**item) for item in data["scores"]],
+            graph_seed_ids=list(data["graph_seed_ids"]),
+            graph_peer_ids=list(data["graph_peer_ids"]),
+            graph_truncations=data["graph_truncations"],
+        )
+
+
+@dataclass
+class RecallTraceOccurrence:
+    seeds: int
+    admissions: int
+    visited: int
+    cap: Optional[str]
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> RecallTraceOccurrence:
+        return cls(data["seeds"], data["admissions"], data["visited"], data["cap"])
+
+
+@dataclass
 class RecallTrace:
     """Brain's read-pipeline trace for one recall."""
 
@@ -2431,6 +2704,8 @@ class RecallTrace:
     assembly: RecallTraceAssembly
     resolution: RecallTraceResolution
     embed: RecallTraceEmbed
+    diagnostics: RecallTraceDiagnostics
+    occurrence: RecallTraceOccurrence
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> RecallTrace:
@@ -2446,6 +2721,8 @@ class RecallTrace:
             assembly=RecallTraceAssembly.from_dict(d["assembly"]),
             resolution=RecallTraceResolution.from_dict(d["resolution"]),
             embed=RecallTraceEmbed.from_dict(d["embed"]),
+            occurrence=RecallTraceOccurrence.from_dict(d["occurrence"]),
+            diagnostics=RecallTraceDiagnostics.from_dict(d["diagnostics"]),
         )
 
 

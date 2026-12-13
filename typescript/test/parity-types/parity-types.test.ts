@@ -526,14 +526,14 @@ describe("SUBSCRIBE round-trip", () => {
         memoryIds: [42n, 43n],
       },
       includeHistory: true,
-      fromLsn: 100n,
+      fromCursor: { generation: new Uint8Array(16), position: 100n },
       maxInflight: 64,
       actAs: { namespace: "acme", space: "acme:user2" },
     });
     rt(encodeSubscribe, decodeSubscribe, {
       filter: { sessionFilter: null, kinds: null, similarTo: null, spaces: null, memoryIds: null },
       includeHistory: false,
-      fromLsn: null,
+      fromCursor: null,
       maxInflight: 8,
       actAs: null,
     });
@@ -543,7 +543,7 @@ describe("SUBSCRIBE round-trip", () => {
     rt(encodeUnsubscribe, decodeUnsubscribe, { targetStreamId: 5 });
     rt(encodeUnsubscribeResponse, decodeUnsubscribeResponse, {
       targetStreamId: 5,
-      finalLsn: 999n,
+      finalCursor: { generation: new Uint8Array(16), position: 999n },
     });
   });
 

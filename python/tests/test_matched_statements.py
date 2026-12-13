@@ -19,6 +19,24 @@ FACTS = [
 
 def test_wire_recall_matched_statements() -> None:
     hit = memory_hit(memory_id=1, kind=0, space_id=bytes(16), graph=None)
+    hit["exchange"] = [
+        {
+            "memory_id": 2**100,
+            "text": "",
+            "occurred_at_unix_nanos": None,
+            "created_at_unix_nanos": 1,
+            "speaker": None,
+            "matched": False,
+        },
+        {
+            "memory_id": 1,
+            "text": "Tea",
+            "occurred_at_unix_nanos": EVENT_TIME,
+            "created_at_unix_nanos": 2,
+            "speaker": None,
+            "matched": True,
+        },
+    ]
     body = {
         "shape": 5,
         "shape_disposition": 0,
@@ -50,6 +68,11 @@ def test_wire_recall_matched_statements() -> None:
     assert encoded[1]["matched_statements"] == []
     keys = list(encoded[0])
     assert keys[keys.index("text") + 1] == "matched_statements"
+    assert keys[keys.index("matched_statements") + 1] == "exchange"
+    assert [turn.matched for turn in matched.exchange] == [False, True]
+    assert matched.exchange[1].memory_id == matched.memory_id
+    assert matched.exchange[0].occurred_at_unix_nanos is None
+    assert encoded[0]["exchange"] == hit["exchange"]
 
 
 def test_http_recall_matched_statements() -> None:
@@ -80,7 +103,8 @@ def test_http_recall_matched_statements() -> None:
     assert empty.matched_statements == []
 
 
-def test_wire_recall_requires_matched_statements() -> None:
+@pytest.mark.parametrize("field", ["matched_statements", "exchange"])
+def test_wire_recall_requires_hit_arrays(field: str) -> None:
     hit = memory_hit(
         memory_id=1,
         kind=0,
@@ -89,7 +113,7 @@ def test_wire_recall_requires_matched_statements() -> None:
         contributing_retrievers=[0],
         matched_statements=[],
     )
-    del hit["matched_statements"]
+    del hit[field]
     body = {
         "shape": 5,
         "shape_disposition": 0,
@@ -102,7 +126,7 @@ def test_wire_recall_requires_matched_statements() -> None:
         "estimated_remaining": None,
     }
 
-    with pytest.raises(KeyError, match=r"^'matched_statements'$"):
+    with pytest.raises(KeyError, match=rf"^'{field}'$"):
         RecallResponseFrame.from_map(from_cbor(to_cbor(body)))
 
 

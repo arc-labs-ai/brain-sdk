@@ -42,6 +42,8 @@ import {
   decodeError,
   decodeMemoryInspectResponse,
   decodeSchemaValidate,
+  decodeSubscribe,
+  decodeUnsubscribeResponse,
   encodeAdminApproveMerge,
   encodeAdminApproveMergeResponse,
   encodeAdminListMergeProposals,
@@ -109,6 +111,14 @@ function expectBytesEqual(actual: Uint8Array, expected: Uint8Array, name: string
 it("req_schema_validate preserves omitted scope", () => {
   const request = { schemaDocument: "namespace people" };
   expect(decodeSchemaValidate(encodeSchemaValidate(request))).toEqual(request);
+});
+
+it("decodes the native subscription resume and final cursors", () => {
+  const request = decodeSubscribe(readBin("req_subscribe"));
+  const response = decodeUnsubscribeResponse(readBin("resp_unsubscribe"));
+  const generation = new Uint8Array(16).fill(1);
+  expect(request.fromCursor).toEqual({ generation, position: 4096n });
+  expect(response.finalCursor).toEqual({ generation, position: 4211n });
 });
 
 it("crc32c check vector pins the polynomial choice", () => {

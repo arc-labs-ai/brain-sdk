@@ -356,6 +356,7 @@ async fn encode_posts_to_the_right_route_carrying_the_key() {
 
     let out = client(&edge)
         .encode(&brain_db_sdk::http::EncodeInput {
+            speaker: None,
             text: "the sky is teal".to_string(),
             ..Default::default()
         })
@@ -402,6 +403,7 @@ async fn encode_sends_wait_and_allow_duplicates_when_set() {
     let edge = mock_edge(vec![(200, &reply)]).await;
     client(&edge)
         .encode(&brain_db_sdk::http::EncodeInput {
+            speaker: None,
             text: "t".to_string(),
             wait: WaitMode::Derived,
             allow_duplicates: true,
@@ -812,7 +814,7 @@ async fn a_shaped_recall_round_trips_the_cell_claims_and_hit_detail() {
               "last_accessed_at_unix_nanos":8,
               "edges":[{"target":"12","kind":"derived_from","weight":0.25}],
               "contributing_retrievers":["semantic","graph","statement","a_future_lane"],
-              "matched_statements":[
+              "exchange":[],"matched_statements":[
                 {"text":"Ada lives in Lisbon","subject":"Ada","event_at_unix_nanos":1700000000000000000},
                 {"text":"Ada likes tea","subject":"Ada","event_at_unix_nanos":null}],
               "salience_initial":0.4,

@@ -27,6 +27,7 @@ import { connect as connectTls, rootCertificates, TLSSocket } from "node:tls";
 import { DEFAULT_RETRY_POLICY, overloadRetryDelay, type RetryPolicy, runRetry } from "./retry.js";
 import { isLoopback } from "./credential-transport.js";
 import {
+  BrainError,
   BrainTimeout,
   ConnectionClosed,
   ProtocolError,
@@ -42,12 +43,14 @@ import {
   MAX_PAYLOAD_LEN,
 } from "./wire/frame.js";
 import { describeThrown } from "./describe.js";
+import { CborError } from "./wire/cbor.js";
 import { Opcode } from "./wire/opcode.js";
 import {
   type AuthPayload,
   type HelloPayload,
   type SubscribeRequest,
   type SubscriptionEvent,
+  type SubscriptionCursor,
   type UnsubscribeResponse,
   decodeAuthOk,
   decodeError,
@@ -108,6 +111,11 @@ class StreamSink {
     if (this.failure === null) this.failure = err;
     const pending = this.waiters.splice(0, this.waiters.length);
     for (const waiter of pending) waiter.reject(err);
+  }
+
+  close(): void {
+    this.frames.length = 0;
+    this.fail(new SubscriptionClosed());
   }
 
   next(): Promise<Frame> {
@@ -249,16 +257,35 @@ export class MuxConnection {
     opcode: number,
     payload: Uint8Array,
     timeoutMs?: number,
+    signal?: AbortSignal,
   ): Promise<Frame[]> {
+    signal?.throwIfAborted();
     if (this.closedError) throw this.closedError;
     const streamId = this.takeStreamId();
     const sink = new StreamSink();
     this.routes.set(streamId, sink);
+    let onAbort: (() => void) | undefined;
     try {
-      await this.writeFrame(opcode, streamId, payload);
+      const write = this.writeFrame(opcode, streamId, payload);
+      if (signal === undefined) {
+        await write;
+      } else {
+        const aborted = new Promise<never>((_, reject) => {
+          onAbort = () => {
+            const reason: unknown = signal.reason;
+            const error = reason instanceof Error ? reason : new BrainError("request cancelled");
+            sink.fail(error);
+            reject(error);
+          };
+          signal.addEventListener("abort", onAbort, { once: true });
+          if (signal.aborted) onAbort();
+        });
+        await Promise.race([write, aborted]);
+      }
       const frames: Frame[] = [];
       for (;;) {
         const frame = await this.nextFrame(sink, timeoutMs);
+        signal?.throwIfAborted();
         if (frame.opcode === Opcode.Error) {
           throw opcode === Opcode.CancelStream
             ? serverError(decodeError(frame.payload))
@@ -268,6 +295,7 @@ export class MuxConnection {
         if ((frame.flags & FLAG_EOS) !== 0) return frames;
       }
     } finally {
+      if (onAbort !== undefined) signal?.removeEventListener("abort", onAbort);
       this.routes.delete(streamId);
     }
   }
@@ -307,9 +335,18 @@ export class MuxConnection {
   }
 
   /** Send one request and require exactly one EOS response frame.
-   * `timeoutMs` overrides the per-frame deadline as in {@link request}. */
-  async requestOne(opcode: number, payload: Uint8Array, timeoutMs?: number): Promise<Frame> {
-    const frames = await this.request(opcode, payload, timeoutMs);
+   * `timeoutMs` overrides the per-frame deadline as in {@link request}.
+   * With a signal, the caller owns retry policy and abort releases the route. */
+  async requestOne(
+    opcode: number,
+    payload: Uint8Array,
+    timeoutMs?: number,
+    signal?: AbortSignal,
+  ): Promise<Frame> {
+    const frames =
+      signal === undefined
+        ? await this.request(opcode, payload, timeoutMs)
+        : await this.requestAttempt(opcode, payload, timeoutMs, signal);
     if (frames.length !== 1) {
       throw new ProtocolError(`expected a single response frame, got ${frames.length}`);
     }
@@ -339,14 +376,14 @@ export class MuxConnection {
       );
       const opening = await this.nextFrame(sink);
       if (opening.opcode === Opcode.Error) throw operationError(opening.payload);
-      if (opening.opcode !== Opcode.SubscribeEvent)
+      if (opening.opcode !== Opcode.SubscribeEvent || (opening.flags & FLAG_EOS) !== 0)
         throw new ProtocolError("expected SUBSCRIBE_EVENT opening frame");
       const { envelope, body } = decodeResponse(opening.payload);
       if (body.length !== 0) throw new ProtocolError("unexpected subscription opening body");
-      return { ...envelope, value: new Subscription(this, streamId, sink) };
+      return { ...envelope, value: new Subscription(this, streamId, sink, request.fromCursor) };
     } catch (err) {
       this.routes.delete(streamId);
-      throw err;
+      throw subscriptionProtocolError(err);
     }
   }
 
@@ -583,14 +620,12 @@ export class Subscription implements AsyncIterableIterator<SubscriptionEvent> {
   // Set once an EOS frame has been observed: the next `next()` short-circuits
   // to done without touching the (already-removed) route.
   private ended = false;
-  // LSN of the most recent event handed to the caller: the cursor to resume a
-  // severed feed from, as `SubscribeRequest.fromLsn`.
-  private lastLsnValue: bigint | null = null;
 
   constructor(
     private readonly conn: MuxConnection,
     private readonly streamIdValue: number,
     private readonly sink: StreamSink,
+    private lastCursorValue: SubscriptionCursor | null = null,
   ) {
     abandonedSubscriptions.register(this, { conn, streamId: streamIdValue }, this);
   }
@@ -612,37 +647,30 @@ export class Subscription implements AsyncIterableIterator<SubscriptionEvent> {
    */
   async nextEvent(): Promise<SubscriptionEvent | null> {
     if (this.ended) return null;
-    let frame: Frame;
     try {
-      frame = await this.conn.awaitFrame(this.sink);
+      const frame = await this.conn.awaitFrame(this.sink);
+      if (this.ended) return null;
+      if (frame.opcode === Opcode.Error) throw serverError(decodeError(frame.payload));
+      if (frame.opcode !== Opcode.SubscribeEvent) {
+        throw new ProtocolError("expected a SUBSCRIBE_EVENT frame");
+      }
+      if ((frame.flags & FLAG_EOS) !== 0) {
+        this.close();
+        if (frame.payload.length === 0) return null;
+      }
+      const event = decodeSubscriptionEvent(frame.payload);
+      if (event.journal !== undefined) this.lastCursorValue = event.journal.data.cursor;
+      return event;
     } catch (err) {
-      // A feed cut mid-stream is a failure, not an ending: the server is still
-      // producing events this caller has stopped receiving. Only an EOS frame,
-      // or a local close, ends a stream.
+      if (this.ended && err instanceof SubscriptionClosed) return null;
       this.close();
-      throw err;
+      throw subscriptionProtocolError(err);
     }
-    if (frame.opcode === Opcode.Error) {
-      this.close();
-      throw serverError(decodeError(frame.payload));
-    }
-    if ((frame.flags & FLAG_EOS) !== 0) {
-      // Last frame on the stream; mark ended and drop the route.
-      this.close();
-      if (frame.payload.length === 0) return null;
-    }
-    const event = decodeSubscriptionEvent(frame.payload);
-    this.lastLsnValue = event.lsn;
-    return event;
   }
 
-  /**
-   * LSN of the last event this subscription delivered, or `null` before the
-   * first one. Pass it as `SubscribeRequest.fromLsn` to resume a feed that was
-   * cut mid-stream without re-reading what the caller already saw.
-   */
-  get lastLsn(): bigint | null {
-    return this.lastLsnValue;
+  /** Exclusive journal cursor, initialized to the cursor supplied when opening. */
+  get lastCursor(): SubscriptionCursor | null {
+    return this.lastCursorValue;
   }
 
   /**
@@ -659,13 +687,19 @@ export class Subscription implements AsyncIterableIterator<SubscriptionEvent> {
         options,
       ),
     );
-    if (frame.opcode !== Opcode.UnsubscribeResp) {
-      throw new ProtocolError(
-        `expected UNSUBSCRIBE_RESP (0x${Opcode.UnsubscribeResp.toString(16)}), got ` +
-          `0x${frame.opcode.toString(16)}`,
-      );
+    try {
+      if (frame.opcode !== Opcode.UnsubscribeResp) {
+        throw new ProtocolError(
+          `expected UNSUBSCRIBE_RESP (0x${Opcode.UnsubscribeResp.toString(16)}), got ` +
+            `0x${frame.opcode.toString(16)}`,
+        );
+      }
+      return decodeAnswered(frame.payload, decodeUnsubscribeResponse);
+    } catch (err) {
+      throw subscriptionProtocolError(err);
+    } finally {
+      this.close();
     }
-    return decodeAnswered(frame.payload, decodeUnsubscribeResponse);
   }
 
   /**
@@ -677,6 +711,7 @@ export class Subscription implements AsyncIterableIterator<SubscriptionEvent> {
     this.ended = true;
     abandonedSubscriptions.unregister(this);
     this.conn.dropRoute(this.streamIdValue);
+    this.sink.close();
   }
 
   /**
@@ -809,6 +844,12 @@ function connectTlsSocket(
       reject(new TransportError(err.message));
     });
   });
+}
+
+class SubscriptionClosed extends Error {}
+
+function subscriptionProtocolError(err: unknown): unknown {
+  return err instanceof CborError ? new ProtocolError(err.message) : err;
 }
 
 function operationError(payload: Uint8Array) {

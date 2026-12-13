@@ -29,6 +29,7 @@ from brain_db_sdk.wire.types import (
     AnswerShapeWire,
     EncodeRequest,
     ErrorCategory,
+    ExchangeMember,
     ForgetResponse,
     MemoryInspectRequest,
     MemoryListItem,
@@ -68,6 +69,16 @@ def _memory(memory_id: int, text: str) -> MemoryResult:
         edges=None,
         contributing_retrievers=[],
         matched_statements=[],
+        exchange=[
+            ExchangeMember(
+                memory_id=memory_id,
+                text=text,
+                occurred_at_unix_nanos=None,
+                created_at_unix_nanos=1,
+                speaker=None,
+                matched=True,
+            )
+        ],
         fused_score=0.9,
         rerank_score=None,
         salience_initial=0.5,

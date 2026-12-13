@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { readBin } from "../common/_corpus.js";
@@ -48,6 +49,7 @@ interface RawSpaceRead {
 interface RawFrame {
   trace: {
     space_reads?: RawSpaceRead[];
+    occurrence: { cap: string | null };
     retrievers: { status: number }[];
   };
 }
@@ -67,6 +69,15 @@ function toMaps(value: unknown): unknown {
 }
 
 describe("recall space reads", () => {
+  it("decodes occurrence counters and rejects unknown caps", () => {
+    expect(decodeRecallResponse(corpus).trace?.occurrence).toEqual({
+      seeds: 2, admissions: 1, visited: 9, cap: "peers",
+    });
+    const raw = rawFrame(corpus);
+    raw.trace.occurrence.cap = "unknown";
+    expect(() => decodeRecallResponse(toCbor(toMaps(raw)))).toThrow("unknown occurrence cap");
+  });
+
   it("round trips two attributed spaces, null counters, and full-width u64s", () => {
     const frame = decodeRecallResponse(corpus);
     frame.trace!.spaceReads = spaceReads();
@@ -81,7 +92,8 @@ describe("recall space reads", () => {
     expect(encodeRecallResponse(decoded)).toEqual(wire);
     const raw = rawFrame(wire);
     expect(raw.trace.space_reads![0]!.space).toEqual(Array(16).fill(7));
-    expect(Object.keys(raw.trace).slice(0, 3)).toEqual([
+    expect(Object.keys(raw.trace).slice(0, 4)).toEqual([
+      "occurrence",
       "retrievers",
       "space_reads",
       "filter_chain",
@@ -116,13 +128,22 @@ describe("recall space reads", () => {
     expect(() => decodeRecallResponse(toCbor(toMaps(raw)))).toThrow();
   });
 
-  it.each([0, 1, 2, 3])("round trips coverage discriminant %s", (value) => {
+  it("round trips every engine coverage discriminant", () => {
+    const manifest = JSON.parse(
+      readFileSync(new URL("../../../conformance/protocol.json", import.meta.url), "utf8"),
+    );
     const frame = decodeRecallResponse(corpus);
     frame.trace!.spaceReads = spaceReads();
-    frame.trace!.spaceReads[0]!.coverage = value;
-    expect(decodeRecallResponse(encodeRecallResponse(frame)).trace!.spaceReads[0]!.coverage).toBe(
-      value,
-    );
+    const raw = rawFrame(encodeRecallResponse(frame));
+    for (const { name, discriminant } of manifest.enums.RecallTraceCoverage.variants) {
+      expect(RecallTraceCoverage[discriminant]).toBe(name);
+      raw.trace.space_reads![0]!.coverage = discriminant;
+      const decoded = decodeRecallResponse(toCbor(toMaps(raw)));
+      expect(decoded.trace!.spaceReads[0]!.coverage).toBe(discriminant);
+      expect(rawFrame(encodeRecallResponse(decoded)).trace.space_reads![0]!.coverage).toBe(
+        discriminant,
+      );
+    }
   });
 
   it.each([0, 1, 2, 3, 4])("round trips strategy discriminant %s", (value) => {

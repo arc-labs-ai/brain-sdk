@@ -530,6 +530,7 @@ fn registry() -> BTreeMap<&'static str, Checker> {
     payload!("resp_error_operator_intervention", ErrorResponse);
     payload!("resp_error_space_required", ErrorResponse);
     payload!("resp_error_exact_space_unsupported", ErrorResponse);
+    payload!("resp_error_encode_missing_subject", ErrorResponse);
 
     // Full-frame cases: 31-byte header + payload.
     m.insert("frame_hello", Box::new(check_frame) as Checker);
@@ -694,9 +695,59 @@ fn recall_space_read_types_round_trip() {
 }
 
 #[test]
+fn subscription_cursors_match_the_native_corpus() {
+    check_payload::<SubscribeRequest>("req_subscribe");
+    check_payload::<UnsubscribeResponse>("resp_unsubscribe");
+
+    let request: SubscribeRequest = from_cbor_bytes(&read_bin("req_subscribe")).unwrap();
+    let response: UnsubscribeResponse = from_cbor_bytes(&read_bin("resp_unsubscribe")).unwrap();
+    let from = request.from_cursor.expect("resume cursor");
+    let final_cursor = response.final_cursor.expect("final cursor");
+    assert_eq!(from.generation, [1; 16]);
+    assert_eq!(from.position, 4096);
+    assert_eq!(final_cursor.generation, from.generation);
+    assert_eq!(final_cursor.position, 4211);
+}
+
+#[test]
+fn encode_speaker_matches_the_native_corpus() {
+    check_payload::<EncodeRequest>("req_encode");
+    let request: EncodeRequest = from_cbor_bytes(&read_bin("req_encode")).unwrap();
+    assert_eq!(request.speaker.as_deref(), Some("alice"));
+}
+
+#[test]
+fn recall_exchange_matches_the_native_corpus() {
+    let bytes = read_bin("resp_recall");
+    let frame: RecallResponseFrame = from_cbor_bytes(&bytes).unwrap();
+    let [hit] = frame.memories.as_slice() else {
+        panic!("expected one recall hit");
+    };
+    let [before, matched] = hit.exchange.as_slice() else {
+        panic!("expected two exchange turns");
+    };
+    assert_eq!(hit.speaker.as_deref(), Some("alice"));
+    assert_eq!(before.speaker.as_deref(), Some("Bo"));
+    assert_eq!(matched.speaker, None);
+    assert!(!before.matched);
+    assert!(matched.matched);
+    assert_eq!(matched.memory_id, hit.memory_id);
+    assert_eq!(to_cbor_bytes(&frame), bytes);
+}
+
+#[test]
 fn recall_trace_keeps_two_spaces() {
-    let mut frame: RecallResponseFrame = from_cbor_bytes(&read_bin("resp_recall_trace")).unwrap();
-    frame.trace.as_mut().unwrap().space_reads = recall_space_reads();
+    let corpus = read_bin("resp_recall_trace");
+    let mut frame: RecallResponseFrame = from_cbor_bytes(&corpus).unwrap();
+    assert_eq!(to_cbor_bytes(&frame), corpus);
+    assert_eq!(
+        frame.trace.as_ref().unwrap().diagnostics.graph_truncations,
+        1
+    );
+    let trace = frame.trace.as_mut().unwrap();
+    assert_eq!(trace.occurrence.cap, Some(RecallTraceOccurrenceCap::Peers));
+    assert_eq!(trace.occurrence.visited, 9);
+    trace.space_reads = recall_space_reads();
     let wire = to_cbor_bytes(&frame);
     let decoded: RecallResponseFrame = from_cbor_bytes(&wire).unwrap();
     let reads = &decoded.trace.as_ref().unwrap().space_reads;
@@ -712,10 +763,13 @@ fn recall_trace_keeps_two_spaces() {
         .as_map()
         .unwrap()
         .iter()
-        .take(3)
+        .take(4)
         .map(|(k, _)| k.as_text().unwrap())
         .collect();
-    assert_eq!(keys, ["retrievers", "space_reads", "filter_chain"]);
+    assert_eq!(
+        keys,
+        ["occurrence", "retrievers", "space_reads", "filter_chain"]
+    );
 }
 
 #[test]
@@ -760,17 +814,18 @@ fn recall_space_read_rejects_unknown_enums() {
 
 #[test]
 fn recall_space_read_enum_discriminants_round_trip() {
-    for (value, raw) in [
-        (RecallTraceCoverage::Empty, 0),
-        (RecallTraceCoverage::Covered, 1),
-        (RecallTraceCoverage::Behind, 2),
-        (RecallTraceCoverage::Diverged, 3),
-    ] {
-        assert_eq!(
-            from_cbor_bytes::<RecallTraceCoverage>(&to_cbor_bytes(&raw)).unwrap(),
-            value
-        );
-        assert_eq!(to_cbor_bytes(&value), to_cbor_bytes(&raw));
+    let manifest: serde_json::Value =
+        serde_json::from_str(include_str!("../../../conformance/protocol.json")).unwrap();
+    for variant in manifest["enums"]["RecallTraceCoverage"]["variants"]
+        .as_array()
+        .unwrap()
+    {
+        let raw = variant["discriminant"].as_u64().unwrap();
+        let bytes = to_cbor_bytes(&raw);
+        let value: RecallTraceCoverage = from_cbor_bytes(&bytes)
+            .unwrap_or_else(|error| panic!("coverage variant {variant}: {error}"));
+        assert_eq!(format!("{value:?}"), variant["name"].as_str().unwrap());
+        assert_eq!(to_cbor_bytes(&value), bytes);
     }
     for (value, raw) in [
         (RecallTraceReadStrategy::Rescore, 0),

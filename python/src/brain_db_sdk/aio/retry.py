@@ -53,9 +53,7 @@ async def with_retry(
     """
     policy = policy or RetryPolicy()
     options = CallOptions(idempotency_key=os.urandom(16), trace_context=current_context())
-    return await run_retry(
-        lambda: op(options), policy.max_total_wait, explicit_retry_delay(policy)
-    )
+    return await run_retry(lambda: op(options), policy.max_total_wait, explicit_retry_delay(policy))
 
 
 __all__ = ["RetryPolicy", "with_retry"]

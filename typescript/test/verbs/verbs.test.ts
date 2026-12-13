@@ -52,7 +52,16 @@ function sampleResult(tag: number, text: string): MemoryResult {
     lastAccessedAtUnixNanos: 1n,
     edges: null,
     contributingRetrievers: [],
+    speaker: null,
     matchedStatements: [],
+    exchange: [{
+      memoryId: BigInt(tag),
+      text,
+      occurredAtUnixNanos: null,
+      createdAtUnixNanos: 1n,
+      speaker: null,
+      matched: true,
+    }],
     fusedScore: 0.7,
     rerankScore: null,
     salienceInitial: 0.5,
@@ -215,6 +224,9 @@ describe("verbs", () => {
       expect(answer.memories.length).toBe(2);
       expect(answer.memories[0]!.text).toBe("first hit");
       expect(answer.memories[1]!.text).toBe("second hit");
+      expect(answer.memories.map((memory) => memory.exchange[0]?.memoryId)).toEqual(
+        answer.memories.map((memory) => memory.memoryId),
+      );
 
       const resp = (await client.forget(new ForgetBuilder(0xaan).build())).value;
       expect(resp.memoryId).toBe(0xaan);
@@ -244,12 +256,13 @@ describe("verbs", () => {
     // no floor, so a builder that left the grant empty produced a request the
     // server refused every capability — including the one the verb itself
     // needs. Each builder names its own bit, and names nothing else.
-    const encode = new EncodeBuilder("x").actAs("acme", "bot:u1").build();
+    const encode = new EncodeBuilder("x").actAs("acme", "bot:u1", "u").build();
     const recall = new RecallBuilder("q").actAs("acme", "bot:u1").build();
     const forget = new ForgetBuilder(7n).actAs("acme", "bot:u1").build();
 
     expect(encode.actAs?.grant).toBe(Permissions.Encode);
     expect(recall.actAs?.grant).toBe(Permissions.Recall);
+    expect(recall.actAs?.subject).toBe("");
     expect(forget.actAs?.grant).toBe(Permissions.Forget);
 
     // The bit is delegable and survives a principal that holds it, which is
@@ -263,13 +276,8 @@ describe("verbs", () => {
     expect(delegatedPermissions(Permissions.Recall, encode.actAs?.grant ?? 0)).toBe(0);
   });
 
-  it("can name the end user a delegated op acts for", () => {
-    // Rows are sealed beneath the named subject's own data key, so a delegated
-    // write that names none leaves nothing erasure can reach by end user.
-    const plain = new EncodeBuilder("x").actAs("acme", "bot:u1").build();
-    expect(plain.actAs?.subject).toBe("");
-
-    const named = new EncodeBuilder("x").actAsForSubject("acme", "bot:u1", "end-user-42").build();
+  it("names the end user for delegated encode", () => {
+    const named = new EncodeBuilder("x").actAs("acme", "bot:u1", "end-user-42").build();
     expect(named.actAs?.subject).toBe("end-user-42");
     expect(named.actAs?.grant).toBe(Permissions.Encode);
     expect(named.actAs?.namespace).toBe("acme");

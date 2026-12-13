@@ -311,7 +311,7 @@ async function serveSubscription(sock: net.Socket): Promise<void> {
 
   const mkEvent = (id: bigint) =>
     encodeSubscriptionEvent({
-      eventType: EventType.Encoded,
+      eventType: EventType.Lifecycle,
       memoryId: id,
       sessionId: 1n,
       text: `event ${id}`,
@@ -324,6 +324,16 @@ async function serveSubscription(sock: net.Socket): Promise<void> {
       stageKind: null,
       stageOutcome: null,
       stagePayload: null,
+      journal: {
+        type: "lifecycle",
+        data: {
+          cursor: { generation: new Uint8Array(16), position: id },
+          writeLsn: id,
+          member: 0,
+          attempt: 1n,
+          state: { state: "accepted" },
+        },
+      },
     });
   await chan.write({
     opcode: Opcode.SubscribeEvent,
@@ -347,7 +357,10 @@ async function serveSubscription(sock: net.Socket): Promise<void> {
     opcode: Opcode.UnsubscribeResp,
     flags: FLAG_EOS,
     streamId: unsub.streamId,
-    payload: encodeUnsubscribeResponse({ targetStreamId: evStream, finalLsn: 2n }),
+    payload: encodeUnsubscribeResponse({
+      targetStreamId: evStream,
+      finalCursor: { generation: new Uint8Array(16), position: 2n },
+    }),
   });
   // Brain's terminator carries no event. A payload on this frame decodes as
   // one more subscription event, so every consumer would see a phantom
@@ -468,7 +481,7 @@ describe("parity verbs over a mock server", () => {
             memoryIds: null,
           },
           includeHistory: false,
-          fromLsn: null,
+          fromCursor: null,
           maxInflight: 8,
           actAs: null,
         })
@@ -482,7 +495,7 @@ describe("parity verbs over a mock server", () => {
 
       const resp = await sub.unsubscribe();
       expect(resp.value.targetStreamId).toBe(sub.streamId);
-      expect(resp.value.finalLsn).toBe(2n);
+      expect(resp.value.finalCursor).toEqual({ generation: new Uint8Array(16), position: 2n });
 
       // The server EOS-closed the event stream; the next pull ends iteration.
       const done = await sub.nextEvent();
@@ -508,7 +521,7 @@ describe("parity verbs over a mock server", () => {
             memoryIds: null,
           },
           includeHistory: false,
-          fromLsn: null,
+          fromCursor: null,
           maxInflight: 8,
           actAs: null,
         })

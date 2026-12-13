@@ -13,6 +13,7 @@ from __future__ import annotations
 import copy
 import enum
 import json
+import math
 import os
 import re
 import time
@@ -21,6 +22,7 @@ import urllib.parse
 import urllib.request
 import uuid
 from collections.abc import Mapping, Sequence
+from http.client import HTTPException, IncompleteRead
 from typing import TYPE_CHECKING, Any, Optional
 
 if TYPE_CHECKING:
@@ -92,6 +94,8 @@ from .types import (
     SpaceErased,
     SpaceProvision,
     SpaceState,
+    SpaceStatus,
+    SpaceStatusFailure,
     StatementDetail,
     StatementHistoryResult,
     SupersedeRelationResult,
@@ -107,6 +111,20 @@ DEFAULT_BASE_URL = "http://127.0.0.1:8080"
 
 #: The header naming the space a request addresses.
 _SPACE_HEADER = "x-brain-space"
+
+
+class SettlementFailed(BrainHttpError):
+    """A terminal write failure blocks the target settlement frontier."""
+
+    def __init__(self, target_lsn: int, failure: SpaceStatusFailure) -> None:
+        super().__init__(
+            0,
+            "settlement_failed",
+            f"settlement through LSN {target_lsn} blocked by write "
+            f"{failure.write_lsn}/{failure.member}: {failure.stage.name} ({failure.cause.name})",
+        )
+        self.target_lsn = target_lsn
+        self.failure = failure
 
 
 class _RouteLevel(enum.Enum):
@@ -309,8 +327,10 @@ class BrainHttpClient:
         occurred_at: Optional[int] = None,
         wait: Optional[WaitMode] = None,
         allow_duplicates: Optional[bool] = None,
+        *,
+        speaker: Optional[str] = None,
     ) -> EncodeResult:
-        """Store a memory.
+        """Store a memory with an optional author in ``speaker``.
 
         ``wait`` is ``"ack"`` (the edge's default), which returns once the write
         is durable, or ``"derived"``, which blocks until derivation completes
@@ -327,6 +347,7 @@ class BrainHttpClient:
                 "occurred_at_unix_nanos": occurred_at,
                 "wait": wait,
                 "allow_duplicates": allow_duplicates,
+                "speaker": speaker,
             }
         )
         return EncodeResult.from_dict(self._request("POST", "/v1/memories", body, idempotent=True))
@@ -923,6 +944,69 @@ class BrainHttpClient:
         return SpaceState.from_dict(
             self._request("GET", f"/v1/spaces/{_seg(space)}/state", idempotent=True)
         )
+
+    def space_status(self, space: str) -> SpaceStatus:
+        """Read the settlement snapshot for the addressed space."""
+        return self._read_space_status("GET", f"/v1/spaces/{_seg(space)}/status")
+
+    def _read_space_status(
+        self, method: str, path: str, *, timeout: float | None = None
+    ) -> SpaceStatus:
+        try:
+            payload = self._request_once(
+                method, path, None, trace_headers=_trace_headers(), timeout=timeout
+            )
+            return SpaceStatus.from_dict(payload)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise BrainHttpError(0, "protocol", "invalid space status response") from exc
+
+    def wait_settled(
+        self, space: str, timeout: float, *, target_lsn: int | None = None
+    ) -> SpaceStatus:
+        """Wait for a target LSN or the accepted watermark of the first successful poll."""
+        if not math.isfinite(timeout) or timeout < 0:
+            raise ValueError("timeout must be finite and nonnegative")
+        if target_lsn is not None and (
+            type(target_lsn) is not int or not 0 <= target_lsn < 1 << 64
+        ):
+            raise ValueError("target_lsn must be an unsigned 64-bit integer")
+
+        deadline = time.monotonic() + timeout
+        path = f"/v1/spaces/{_seg(space)}/status"
+        backoff = 0.025
+        transient_failures = 0
+
+        def remaining() -> float:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise BrainHttpError(0, "timeout", f"settlement wait expired after {timeout}s")
+            return left
+
+        while True:
+            request_timeout = min(self._timeout, remaining())
+            try:
+                status = self._read_space_status("GET", path, timeout=request_timeout)
+            except BrainHttpError as exc:
+                remaining()
+                transient = (exc.status, exc.code) == (0, "transport") or (
+                    exc.status == 503 and exc.engine_code == "overloaded"
+                )
+                if not transient or transient_failures == 3:
+                    raise
+                transient_failures += 1
+            else:
+                remaining()
+                transient_failures = 0
+                if target_lsn is None:
+                    target_lsn = status.accepted_write_lsn
+                failure = status.first_failure
+                if failure is not None and failure.write_lsn <= target_lsn:
+                    raise SettlementFailed(target_lsn, failure)
+                if status.settled_through_lsn >= target_lsn:
+                    return status
+
+            time.sleep(min(backoff, remaining()))
+            backoff = min(backoff * 2, 1.0)
 
     def delete_space(self) -> SpaceErased:
         """Erase the caller's space and everything under it. Hard, immediate."""
@@ -1601,8 +1685,10 @@ class BrainHttpClient:
         kinds: Optional[Sequence[MemoryKind]] = None,
         memories: Optional[Sequence[str]] = None,
         include_history: bool = False,
-        from_lsn: Optional[int] = None,
+        from_cursor: str | None = None,
         max_inflight: Optional[int] = None,
+        *,
+        last_event_id: str | None = None,
     ) -> Subscription:
         """Open the caller's change feed.
 
@@ -1616,15 +1702,9 @@ class BrainHttpClient:
         subscription down when the response closes — so the context manager
         is the whole teardown, including on an exception.
 
-        Every event carries an ``lsn``, and the subscription remembers the
-        last one (:attr:`Subscription.last_event_id`). Pass it back as
-        ``from_lsn`` on a reconnect to resume exactly rather than replay or
-        skip.
-
-        Not retried, deliberately. A retry would reopen the feed at the
-        original position and re-deliver everything already seen; where to
-        resume is the caller's decision, because only the caller knows where
-        it got to.
+        Pass the opaque :attr:`Subscription.last_event_id` as
+        ``last_event_id`` when reconnecting. It takes precedence over the
+        initial ``from_cursor``. The caller controls reconnects.
         """
         query = _compact(
             {
@@ -1634,14 +1714,19 @@ class BrainHttpClient:
                 "kinds": ",".join(kinds) if kinds else None,
                 "memories": ",".join(memories) if memories else None,
                 "include_history": include_history or None,
-                "from_lsn": from_lsn,
+                "from_cursor": from_cursor,
                 "max_inflight": max_inflight,
             }
         )
-        return self._open_stream("GET", "/v1/subscribe", query)
+        return self._open_stream("GET", "/v1/subscribe", query, last_event_id=last_event_id)
 
     def _open_stream(
-        self, method: str, path: str, query: Optional[Mapping[str, Any]]
+        self,
+        method: str,
+        path: str,
+        query: Optional[Mapping[str, Any]],
+        *,
+        last_event_id: str | None = None,
     ) -> Subscription:
         """Open a streaming response rather than reading a body to completion.
 
@@ -1657,6 +1742,8 @@ class BrainHttpClient:
             "authorization": f"Bearer {self._api_key}",
             "accept": "text/event-stream",
         }
+        if last_event_id is not None:
+            headers["Last-Event-ID"] = last_event_id
         req = urllib.request.Request(url, method=method, headers=headers)  # noqa: S310
         try:
             resp = self._opener.open(req)
@@ -1865,6 +1952,7 @@ class BrainHttpClient:
         idempotency_key: str | None = None,
         trace_headers: dict[str, str] | None = None,
         level: _RouteLevel = _RouteLevel.SPACE,
+        timeout: float | None = None,
     ) -> dict[str, Any]:
         url = self._base + path + _query_string(query)
         data = json.dumps(body).encode() if body is not None else None
@@ -1881,17 +1969,20 @@ class BrainHttpClient:
 
         try:
             open_ = self._key_opener.open if carries_key else self._opener.open
-            with open_(req, timeout=self._timeout) as resp:
-                text = resp.read().decode()
+            request_timeout = self._timeout if timeout is None else timeout
+            with open_(req, timeout=request_timeout) as resp:
+                response_data = resp.read()
                 request_id = parse_request_id(resp.headers.get(REQUEST_ID_HEADER))
         except urllib.error.HTTPError as e:
             raise self._error_from(e) from None
         except urllib.error.URLError as e:
             raise BrainHttpError(0, "transport", f"request to {url} failed: {e.reason}") from None
-        except (TimeoutError, OSError) as e:
+        except (IncompleteRead, OSError) as e:
             # A body-read timeout (past the connect handled by URLError above) or
             # a low-level socket error surfaces as transport, never a native raise.
             raise BrainHttpError(0, "transport", f"request to {url} failed: {e}") from None
+        except HTTPException as e:
+            raise BrainHttpError(0, "protocol", f"invalid response from {url}: {e}") from e
         except ValueError as e:
             # `http.client` raises a bare `ValueError` for a header value
             # holding CR or LF, and it is not an `OSError`, so it slipped past
@@ -1903,7 +1994,9 @@ class BrainHttpClient:
             # contract did not hold.
             raise BrainHttpError(0, "transport", f"request to {url} failed: {e}") from None
 
-        payload = json.loads(text) if text else {}
+        payload = json.loads(response_data.decode()) if response_data else {}
+        if not isinstance(payload, dict):
+            raise TypeError("expected a JSON response object")
         if request_id is not None:
             payload["server_request_id"] = request_id
         return payload

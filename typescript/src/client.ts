@@ -16,13 +16,22 @@ import {
  * connection. Pass the options received from `withRetry` to every attempt.
  */
 
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { inspect } from "node:util";
 import * as admin from "./wire/types.js";
 
-import { InsecureTransport, ProtocolError } from "./errors.js";
+import {
+  BrainError,
+  BrainTimeout,
+  ConnectionClosed,
+  InsecureTransport,
+  ProtocolError,
+  ServerError,
+  TransportError,
+} from "./errors.js";
+import { CborError } from "./wire/cbor.js";
 import { MuxConnection, type Subscription } from "./mux.js";
-import type { Frame } from "./wire/frame.js";
 import { Opcode } from "./wire/opcode.js";
 import {
   AnswerShapeWire,
@@ -82,6 +91,7 @@ import {
   decodeSpaceCreateResponse,
   decodeSpaceDeleteResponse,
   decodeSpaceStateResponse,
+  decodeSpaceStatusResponse,
   decodeReceiptLookupResponse,
   decodeSpaceListResponse,
   decodeStatementCreateResponse,
@@ -159,6 +169,7 @@ import {
   encodeSpaceCreate,
   encodeSpaceDelete,
   encodeSpaceState,
+  encodeSpaceStatus,
   encodeReceiptLookup,
   encodeSpaceList,
   encodeStatementCreate,
@@ -280,6 +291,9 @@ import {
   type SpaceDeleteResponse,
   type SpaceStateRequest,
   type SpaceStateResponse,
+  type SpaceStatusFailure,
+  type SpaceStatusRequest,
+  type SpaceStatusResponse,
   type ReceiptLookupRequest,
   type ReceiptLookupResponse,
   type SpaceListRequest,
@@ -509,6 +523,32 @@ async function connectWire(host: string, port: number, config: ClientConfig) {
     serverFeatures: welcome.serverFeatures,
   };
   return { conn, connection, derivedWriteTimeoutMs: cfg.derivedWriteTimeoutMs };
+}
+
+export interface WaitSettledOptions extends CallOptions {
+  timeoutMs: number;
+  acceptedWriteLsn?: bigint;
+  signal?: AbortSignal;
+}
+
+/** A permanently failed write blocks the requested settlement frontier. */
+export class SettlementFailed extends BrainError {
+  constructor(
+    public readonly targetLsn: bigint,
+    public readonly failure: SpaceStatusFailure,
+  ) {
+    super(
+      `write ${failure.writeLsn} member ${failure.member} failed settlement for target ${targetLsn}`,
+    );
+    this.name = "SettlementFailed";
+  }
+}
+
+export class SettlementCancelled extends BrainError {
+  constructor(public override readonly cause: unknown) {
+    super("settlement wait cancelled");
+    this.name = "SettlementCancelled";
+  }
 }
 
 /**
@@ -763,6 +803,104 @@ export class BrainClient {
     );
     this.expect(frame.opcode, Opcode.SpaceStateResp, "SPACE_STATE_RESP");
     return decodeAnswered(frame.payload, decodeSpaceStateResponse);
+  }
+
+  /** Read settlement status for the connection's space or the exact ActAs target. */
+  async spaceStatus(
+    request: SpaceStatusRequest = {},
+    options: CallOptions & { signal?: AbortSignal } = {},
+  ): Promise<Answered<SpaceStatusResponse>> {
+    const payload = encodeRequest(Opcode.SpaceStatusReq, encodeSpaceStatus(request), options);
+    try {
+      const frame = await this.conn.requestOne(
+        Opcode.SpaceStatusReq,
+        payload,
+        undefined,
+        options.signal,
+      );
+      this.expect(frame.opcode, Opcode.SpaceStatusResp, "SPACE_STATUS_RESP");
+      return decodeAnswered(frame.payload, decodeSpaceStatusResponse);
+    } catch (err) {
+      if (err instanceof CborError) throw new ProtocolError(err.message, { cause: err });
+      throw err;
+    }
+  }
+
+  /** Wait for the requested frontier, or capture the first accepted watermark. */
+  async waitSettled(
+    request: SpaceStatusRequest,
+    options: WaitSettledOptions,
+  ): Promise<Answered<SpaceStatusResponse>> {
+    const { timeoutMs, acceptedWriteLsn, signal, ...callOptions } = options;
+    if (!Number.isFinite(timeoutMs) || timeoutMs < 0) {
+      throw new RangeError("timeoutMs must be finite and nonnegative");
+    }
+    if (
+      acceptedWriteLsn !== undefined &&
+      (acceptedWriteLsn < 0n || acceptedWriteLsn > 0xffff_ffff_ffff_ffffn)
+    ) {
+      throw new RangeError("acceptedWriteLsn must be a u64");
+    }
+
+    const deadline = performance.now() + timeoutMs;
+    const controller = new AbortController();
+    const cancel = () => controller.abort(new SettlementCancelled(signal?.reason));
+    const timeout = () => controller.abort(new BrainTimeout(timeoutMs));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const scheduleDeadline = () => {
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) {
+        timeout();
+      } else {
+        timer = setTimeout(scheduleDeadline, Math.min(Math.ceil(remaining), 0x7fff_ffff));
+      }
+    };
+    const remainingTime = () => {
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) timeout();
+      controller.signal.throwIfAborted();
+      return remaining;
+    };
+
+    signal?.addEventListener("abort", cancel, { once: true });
+    if (signal?.aborted) cancel();
+    scheduleDeadline();
+    try {
+      let target = acceptedWriteLsn;
+      let backoff = 25;
+      for (;;) {
+        remainingTime();
+        try {
+          const answer = await this.spaceStatus(request, {
+            ...callOptions,
+            signal: controller.signal,
+          });
+          remainingTime();
+          const status = answer.value;
+          target ??= status.acceptedWriteLsn;
+          if (status.firstFailure !== null && status.firstFailure.writeLsn <= target) {
+            throw new SettlementFailed(target, status.firstFailure);
+          }
+          if (status.settledThroughLsn >= target) return answer;
+        } catch (err) {
+          controller.signal.throwIfAborted();
+          const transient =
+            err instanceof BrainTimeout ||
+            err instanceof ConnectionClosed ||
+            err instanceof TransportError ||
+            (err instanceof ServerError && err.code === Number(admin.WireErrorCode.Overloaded));
+          if (!transient) throw err;
+        }
+        await delay(Math.min(backoff, remainingTime()), undefined, { signal: controller.signal });
+        backoff = Math.min(backoff * 2, 1000);
+      }
+    } catch (err) {
+      controller.signal.throwIfAborted();
+      throw err;
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", cancel);
+    }
   }
 
   /** Recover an operation's receipt by idempotency key or server request id

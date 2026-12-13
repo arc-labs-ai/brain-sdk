@@ -13,9 +13,9 @@ import threading
 import time
 
 import pytest
+from mock_frames import read_frame, write_frame
 
 from brain_db_sdk import Auth, Pool, ProtocolError
-from mock_frames import read_frame, write_frame
 from brain_db_sdk.wire.frame import FLAG_EOS, Frame
 from brain_db_sdk.wire.opcode import Opcode
 from brain_db_sdk.wire.types import (

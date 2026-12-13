@@ -32,7 +32,26 @@ const hit: MemoryResult = {
   lastAccessedAtUnixNanos: 1n,
   edges: null,
   contributingRetrievers: [RetrieverNameWire.Statement],
+  speaker: null,
   matchedStatements: facts,
+  exchange: [
+    {
+      memoryId: 2n ** 100n,
+      text: "",
+      occurredAtUnixNanos: null,
+      createdAtUnixNanos: 1n,
+      speaker: null,
+      matched: false,
+    },
+    {
+      memoryId: 1n,
+      text: "Ana moved to Pune and likes tea",
+      occurredAtUnixNanos: eventAtUnixNanos,
+      createdAtUnixNanos: 2n,
+      speaker: null,
+      matched: true,
+    },
+  ],
   fusedScore: 0.5,
   rerankScore: null,
   salienceInitial: 0.5,
@@ -85,11 +104,12 @@ it("round-trips native recall facts with exact bigint and null timestamps", () =
   });
   const wire = fromCbor(bytes, true) as Map<string, unknown>;
   const [wireHit] = wire.get("memories") as [Map<string, unknown>];
-  expect([...wireHit.keys()].slice(0, 4)).toEqual([
+  expect([...wireHit.keys()].slice(0, 5)).toEqual([
+    "speaker",
     "memory_id",
     "text",
     "matched_statements",
-    "similarity_score",
+    "exchange",
   ]);
   expect(decodeRecallResponse(bytes).memories).toEqual([hit]);
 });
@@ -99,6 +119,13 @@ it("round-trips an explicit empty native recall fact array", () => {
   const bytes = encodeRecallResponse({ ...frame, memories: [emptyHit] });
   expect(fromCbor(bytes)).toMatchObject({ memories: [{ matched_statements: [] }] });
   expect(decodeRecallResponse(bytes).memories).toEqual([emptyHit]);
+});
+
+it("rejects an omitted native recall exchange", () => {
+  const wire = fromCbor(encodeRecallResponse(frame), true) as Map<string, unknown>;
+  const [wireHit] = wire.get("memories") as [Map<string, unknown>];
+  wireHit.delete("exchange");
+  expect(() => decodeRecallResponse(toCbor(wire))).toThrow("missing field: exchange");
 });
 
 it("rejects an omitted native recall fact array", () => {
@@ -119,26 +146,36 @@ it("rejects an unfamiliar native recall retriever", () => {
 
 it("reads HTTP recall facts with exact bigint and null timestamps", async () => {
   const { memories } = await recallHttp(`{"memories":[
-    {"memory_id":"1","contributing_retrievers":["statement"],"matched_statements":[
+    {"memory_id":"1","contributing_retrievers":["statement"],"exchange":[{"memory_id":"1","text":null,"occurred_at_unix_nanos":9007199254740993,"created_at_unix_nanos":2,"speaker":null,"matched":true}],"matched_statements":[
       {"text":"Ana moved to Pune","subject":"Ana","event_at_unix_nanos":${eventAtUnixNanos}},
       {"text":"Ana likes tea","subject":"Ana","event_at_unix_nanos":null}
     ]},
-    {"memory_id":"2","contributing_retrievers":[],"matched_statements":[]}
+    {"memory_id":"2","contributing_retrievers":[],"exchange":[],"matched_statements":[]}
   ]}`);
 
   expect(memories).toMatchObject([
-    { matchedStatements: facts, contributingRetrievers: ["statement"] },
+    {
+      matchedStatements: facts,
+      contributingRetrievers: ["statement"],
+      exchange: [{ memoryId: "1", text: null, occurredAtUnixNanos: eventAtUnixNanos, matched: true }],
+    },
     { matchedStatements: [], contributingRetrievers: [] },
   ]);
 });
 
-it("rejects an omitted HTTP recall fact array", async () => {
-  await expect(recallHttp('{"memories":[{"memory_id":"1"}]}')).rejects.toThrow(SyntaxError);
-});
+it.each(["exchange", "matched_statements"] as const)(
+  "rejects omitted HTTP recall %s",
+  async (field) => {
+    const arrays = { exchange: [], matched_statements: [] };
+    const { [field]: _omitted, ...remaining } = arrays;
+    const body = JSON.stringify({ memories: [{ memory_id: "1", ...remaining }] });
+    await expect(recallHttp(body)).rejects.toThrow(`expected ${field} to be an array`);
+  },
+);
 
 it("maps an unfamiliar HTTP recall retriever to unknown", async () => {
   const { memories } = await recallHttp(
-    '{"memories":[{"memory_id":"1","contributing_retrievers":["semantic","future_retriever"],"matched_statements":[]}]}',
+    '{"memories":[{"memory_id":"1","contributing_retrievers":["semantic","future_retriever"],"exchange":[],"matched_statements":[]}]}',
   );
   expect(memories).toMatchObject([
     { matchedStatements: [], contributingRetrievers: ["semantic", "unknown"] },

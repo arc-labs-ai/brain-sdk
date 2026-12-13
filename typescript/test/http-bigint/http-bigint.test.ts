@@ -295,10 +295,13 @@ describe("through BrainHttpClient", () => {
     // A query string is built by hand, not by `JSON.stringify`, so it is a
     // second place a `bigint` has to be spelled out rather than rejected.
     const { path } = await withEdge(`{}`, async (c) => {
-      const feed = await c.subscribe({ fromLsn: NANOS, sessions: [7n, 8n] });
+      const feed = await c.subscribe({
+        fromCursor: "generation:1792843455566064875",
+        sessions: [7n, 8n],
+      });
       await feed.close();
     });
-    expect(path).toBe("/v1/subscribe?sessions=7%2C8&from_lsn=1792843455566064875");
+    expect(path).toBe("/v1/subscribe?sessions=7%2C8&from_cursor=generation%3A1792843455566064875");
   });
 
   it("reads a statement's unix_nanos value as a bigint and leaves a float alone", async () => {
@@ -353,7 +356,7 @@ describe("through the SSE feed", () => {
     const feed = feedOf(
       `event: message\ndata: {"event_type":"encoded","memory_id":"7","session_id":${NANOS},` +
         `"text":"x","kind":"episodic","salience":0.5,"timestamp_unix_nanos":${NANOS},"lsn":9007199254740993}\n\n` +
-        `event: closed\ndata: {"final_lsn":9007199254740993,"reason":"ended"}\n\n`,
+        `event: closed\ndata: {"final_cursor":"generation:9007199254740993","reason":"ended"}\n\n`,
     );
     const items = [];
     for await (const item of feed) items.push(item);
@@ -365,6 +368,6 @@ describe("through the SSE feed", () => {
     expect(first.event.sessionId).toBe(NANOS);
     expect(first.event.lsn).toBe(9007199254740993n);
     if (second?.kind !== "closed") throw new Error("expected the terminal close");
-    expect(second.closed.finalLsn).toBe(9007199254740993n);
+    expect(second.closed.finalCursor).toBe("generation:9007199254740993");
   });
 });

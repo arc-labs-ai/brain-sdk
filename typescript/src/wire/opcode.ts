@@ -60,6 +60,8 @@ export const Opcode = {
   SpaceCreateResp: 0x00f0,
   SpaceListReq: 0x0071,
   SpaceListResp: 0x00f1,
+  SpaceStatusReq: 0x0060,
+  SpaceStatusResp: 0x00e0,
   SpaceStateReq: 0x007d,
   SpaceStateResp: 0x00fd,
   ReceiptLookupReq: 0x007e,

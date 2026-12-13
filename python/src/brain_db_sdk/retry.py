@@ -121,9 +121,7 @@ def overload_retry_delay(
 ) -> Callable[[int, Exception, float], float | None]:
     def next_delay(attempt: int, exc: Exception, remaining: float) -> float | None:
         if not (
-            attempt < policy.max_attempts
-            and is_overloaded(exc)
-            and (attempt > 1 or eligible())
+            attempt < policy.max_attempts and is_overloaded(exc) and (attempt > 1 or eligible())
         ):
             return None
         hint = _server_retry_after_seconds(exc)

@@ -60,10 +60,7 @@ async def test_concurrent_encodes_over_one_connection(it) -> None:
     client, _ = await it.connect_fresh_async()
     async with client:
         responses = await asyncio.gather(
-            *(
-                client.encode(EncodeBuilder(f"concurrent fact number {i}").build())
-                for i in range(2)
-            )
+            *(client.encode(EncodeBuilder(f"concurrent fact number {i}").build()) for i in range(2))
         )
         assert len({r.value.memory_id for r in responses}) == 2
 

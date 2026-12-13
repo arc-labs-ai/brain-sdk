@@ -23,6 +23,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let enc = brain
         .encode(&EncodeInput {
+            speaker: None,
             text: "Rust SDK test: the kettle whistled.".into(),
             ..Default::default()
         })

@@ -41,6 +41,8 @@ from brain_db_sdk.wire.types import (
     RecallResponseFrame,
     RecallTrace,
     RecallTraceAssembly,
+    RecallTraceDiagnostics,
+    RecallTraceOccurrence,
     RecallTraceDroppedId,
     RecallTraceDropReason,
     RecallTraceEmbed,
@@ -292,6 +294,10 @@ def test_encode_trace_round_trips_via_response() -> None:
 
 def test_recall_trace_round_trips_via_frame() -> None:
     trace = RecallTrace(
+        occurrence=RecallTraceOccurrence(2, 1, 9, "peers"),
+        space_reads=[],
+        fusion=None,
+        diagnostics=RecallTraceDiagnostics(["kettl"], [], [], [7], [9], 1),
         retrievers=[
             RecallTraceRetriever(0, RecallTraceRetrieverStatus.SUCCESS, "", 1.5, 12),
             RecallTraceRetriever(2, RecallTraceRetrieverStatus.SKIPPED, "no anchor", 0.0, 0),
@@ -300,7 +306,7 @@ def test_recall_trace_round_trips_via_frame() -> None:
         rerank=RecallTraceRerank(True, 5, 2.25),
         total_latency_ms=4.75,
         assembly=RecallTraceAssembly(
-            graph_only_demoted=[7],
+            graph_only=[7],
             statement_sourced=[],
             projector_dropped=[],
             order_into_resolution=[7, 9],
@@ -326,6 +332,7 @@ def test_recall_trace_round_trips_via_frame() -> None:
     assert encode_payload(decode_payload(RecallResponseFrame, wire)) == wire
     decoded = decode_payload(RecallResponseFrame, wire)
     assert decoded.trace is not None
+    assert decoded.trace.occurrence == trace.occurrence
     assert decoded.trace.filter_chain.after_limit == 5
     assert len(decoded.trace.retrievers) == 2
     assert decoded.trace.assembly.order_into_resolution == [7, 9]

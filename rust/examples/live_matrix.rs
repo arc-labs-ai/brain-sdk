@@ -9,6 +9,7 @@ use brain_db_sdk::{Auth, BrainClient};
 
 fn enc_req(text: String) -> EncodeRequest {
     EncodeRequest {
+        speaker: None,
         text,
         session_id: 1,
 

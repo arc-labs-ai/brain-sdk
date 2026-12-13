@@ -27,10 +27,15 @@ CASES = [
 async def test_native_overload(monkeypatch, asynchronous, keyed, refusals, budget, attempts):
     mux = object.__new__(AsyncMuxConnection if asynchronous else MuxConnection)
     mux._retry = RetryPolicy(max_attempts=3, max_delay=0.01, max_total_wait=budget)
-    error = ServerError(ErrorResponse(
-        code=ErrorCode.OVERLOADED, category=ErrorCategory.UNAVAILABLE, message="busy",
-        details=None, retry_after_ms=1000,
-    ))
+    error = ServerError(
+        ErrorResponse(
+            code=ErrorCode.OVERLOADED,
+            category=ErrorCategory.UNAVAILABLE,
+            message="busy",
+            details=None,
+            retry_after_ms=1000,
+        )
+    )
     frame = Frame(int(Opcode.ENCODE_RESP), FLAG_EOS, 3, b"")
     calls = []
     sleeps = []
@@ -77,7 +82,8 @@ async def test_native_overload(monkeypatch, asynchronous, keyed, refusals, budge
 @pytest.mark.parametrize(("keyed", "refusals", "budget", "attempts"), CASES)
 def test_http_overload(monkeypatch, keyed, refusals, budget, attempts, status):
     client = BrainHttpClient(
-        "brain_test", "http://127.0.0.1:8080",
+        "brain_test",
+        "http://127.0.0.1:8080",
         retry=HttpRetryPolicy(max_attempts=3, max_delay=0.01, max_total_wait=budget),
     )
     if not keyed:

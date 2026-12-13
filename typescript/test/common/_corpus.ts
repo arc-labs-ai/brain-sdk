@@ -460,6 +460,7 @@ export const codecs: Record<string, Codec> = {
   resp_error_validation: payloadRoundTrip(t.decodeError, t.encodeError),
   resp_error_space_required: payloadRoundTrip(t.decodeError, t.encodeError),
   resp_error_exact_space_unsupported: payloadRoundTrip(t.decodeError, t.encodeError),
+  resp_error_encode_missing_subject: payloadRoundTrip(t.decodeError, t.encodeError),
   resp_error_not_found: payloadRoundTrip(t.decodeError, t.encodeError),
   resp_error_conflict: payloadRoundTrip(t.decodeError, t.encodeError),
   resp_error_resource_exhausted: payloadRoundTrip(t.decodeError, t.encodeError),

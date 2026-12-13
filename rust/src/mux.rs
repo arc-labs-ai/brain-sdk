@@ -44,9 +44,9 @@ use crate::wire::envelope::can_retry_overload;
 use crate::wire::frame::{Frame, FLAG_EOS, MAX_PAYLOAD_BYTES};
 use crate::wire::opcode::Opcode;
 use crate::wire::types::{
-    AuthOkPayload, AuthPayload, ByeRequest, ClientPongRequest, ErrorResponse, HelloPayload,
-    ServerPingResponse, SubscribeRequest, SubscriptionEvent, UnsubscribeRequest,
-    UnsubscribeResponse, WelcomePayload,
+    AuthOkPayload, AuthPayload, ByeRequest, ClientPongRequest, ErrorResponse, EventType,
+    HelloPayload, ServerPingResponse, SubscribeRequest, SubscriptionCursor, SubscriptionEvent,
+    SubscriptionJournalEvent, UnsubscribeRequest, UnsubscribeResponse, WelcomePayload,
 };
 
 const HANDSHAKE_STREAM_ID: u32 = 0;
@@ -83,6 +83,39 @@ struct RouteTable {
 enum CloseReason {
     Transport(String),
     IdleTimeout,
+}
+
+struct RequestRoute<'a> {
+    table: &'a Mutex<RouteTable>,
+    stream_id: u32,
+}
+
+impl Drop for RequestRoute<'_> {
+    fn drop(&mut self) {
+        self.table
+            .lock()
+            .expect("route table mutex poisoned")
+            .routes
+            .remove(&self.stream_id);
+    }
+}
+
+/// Retire the connection if cancellation interrupts a frame write.
+struct IncompleteWrite<'a> {
+    table: &'a Mutex<RouteTable>,
+    reader: &'a JoinHandle<()>,
+    armed: bool,
+}
+
+impl Drop for IncompleteWrite<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let mut table = self.table.lock().expect("route table mutex poisoned");
+            table.closed = Some(CloseReason::Transport("incomplete frame write".into()));
+            table.routes.clear();
+            self.reader.abort();
+        }
+    }
 }
 
 /// State both the connection and any live [`Subscription`] share: the write
@@ -158,6 +191,15 @@ where
             )));
         }
         let mut w = self.writer.lock().await;
+        if self
+            .table
+            .lock()
+            .expect("route table mutex poisoned")
+            .closed
+            .is_some()
+        {
+            return Err(self.closed_error());
+        }
         write_frame(&mut *w, frame).await
     }
 
@@ -450,6 +492,62 @@ where
         Ok(frames.remove(0))
     }
 
+    /// Poll status once. The request budget includes write contention and the response.
+    pub async fn request_status_once(
+        &self,
+        payload: Vec<u8>,
+        remaining: Duration,
+    ) -> Result<Frame> {
+        if payload.len() > self.shared.max_payload_size {
+            return Err(BrainError::Protocol(
+                "SPACE_STATUS exceeds negotiated payload limit".into(),
+            ));
+        }
+        let timeout = self
+            .shared
+            .request_timeout
+            .map_or(remaining, |limit| limit.min(remaining));
+        tokio::time::timeout(timeout, async {
+            let stream_id = self.shared.alloc_stream_id();
+            let mut rx = self.shared.register(stream_id)?;
+            let _route = RequestRoute {
+                table: &self.shared.table,
+                stream_id,
+            };
+            let request = Frame::new(
+                Opcode::SpaceStatusReq.as_u16(),
+                FLAG_EOS,
+                stream_id,
+                payload,
+            );
+            {
+                let mut writer = self.shared.writer.lock().await;
+                if self.is_closed() {
+                    return Err(self.shared.closed_error());
+                }
+                let mut write = IncompleteWrite {
+                    table: &self.shared.table,
+                    reader: &self.reader,
+                    armed: true,
+                };
+                write_frame(&mut *writer, &request).await?;
+                write.armed = false;
+            }
+            let frame = rx.recv().await.ok_or_else(|| self.shared.closed_error())?;
+            if frame.flags & FLAG_EOS == 0 {
+                return Err(BrainError::Protocol(
+                    "expected terminal SPACE_STATUS response".into(),
+                ));
+            }
+            if frame.opcode == Opcode::Error.as_u16() {
+                return Err(decode_server_error(&frame.payload, true)?);
+            }
+            Ok(frame)
+        })
+        .await
+        .map_err(|_| BrainError::Timeout(timeout))?
+    }
+
     /// Open a long-lived subscription. Allocates a stream id, registers its
     /// route, sends the SUBSCRIBE frame, and returns a [`Subscription`] the
     /// caller drains with [`Subscription::next`]. Unlike [`Self::request`],
@@ -464,17 +562,14 @@ where
         let stream_id = self.shared.alloc_stream_id();
         let rx = self.shared.register(stream_id)?;
         let frame = Frame::new(Opcode::SubscribeReq.as_u16(), FLAG_EOS, stream_id, payload);
-        if let Err(e) = self.shared.write(&frame).await {
-            self.shared.deregister(stream_id);
-            return Err(e);
-        }
         let mut subscription = Subscription {
             shared: Arc::clone(&self.shared),
             stream_id,
             rx,
             ended: false,
-            last_lsn: None,
+            last_cursor: request.from_cursor,
         };
+        self.shared.write(&frame).await?;
         let opening = match self.shared.request_timeout {
             Some(timeout) => tokio::time::timeout(timeout, subscription.rx.recv())
                 .await
@@ -485,7 +580,7 @@ where
         if opening.opcode == Opcode::Error.as_u16() {
             return Err(decode_server_error(&opening.payload, true)?);
         }
-        if opening.opcode != Opcode::SubscribeEvent.as_u16() {
+        if opening.opcode != Opcode::SubscribeEvent.as_u16() || opening.flags & FLAG_EOS != 0 {
             return Err(BrainError::Protocol(
                 "expected SUBSCRIBE_EVENT opening frame".into(),
             ));
@@ -553,9 +648,7 @@ pub struct Subscription<S> {
     /// Set once an EOS frame has been observed: the next `next()` returns
     /// `None` without touching the (already-removed) channel.
     ended: bool,
-    /// LSN of the most recent event handed to the caller: the cursor to resume
-    /// a severed feed from, as `SubscribeRequest::from_lsn`.
-    last_lsn: Option<u64>,
+    last_cursor: Option<SubscriptionCursor>,
 }
 
 impl<S> std::fmt::Debug for Subscription<S> {
@@ -564,7 +657,7 @@ impl<S> std::fmt::Debug for Subscription<S> {
         f.debug_struct("Subscription")
             .field("stream_id", &self.stream_id)
             .field("ended", &self.ended)
-            .field("last_lsn", &self.last_lsn)
+            .field("last_cursor", &self.last_cursor)
             .finish_non_exhaustive()
     }
 }
@@ -580,12 +673,11 @@ where
         self.stream_id
     }
 
-    /// LSN of the last event this subscription delivered, or `None` before the
-    /// first one. Pass it as `SubscribeRequest::from_lsn` to resume a feed that
-    /// was cut mid-stream without re-reading what the caller already saw.
+    /// The last journal cursor delivered, or the supplied resume cursor before
+    /// the first journal event. Pass it as `SubscribeRequest::from_cursor`.
     #[must_use]
-    pub fn last_lsn(&self) -> Option<u64> {
-        self.last_lsn
+    pub fn last_cursor(&self) -> Option<SubscriptionCursor> {
+        self.last_cursor
     }
 
     /// Await the next subscription event. Returns `Some(Ok(event))` for each
@@ -613,6 +705,12 @@ where
                 Err(e) => Err(e.into()),
             });
         }
+        if frame.opcode != Opcode::SubscribeEvent.as_u16() {
+            return Some(Err(BrainError::Protocol(format!(
+                "expected SUBSCRIBE_EVENT, got {:#06x}",
+                frame.opcode
+            ))));
+        }
         if frame.flags & FLAG_EOS != 0 {
             // Last frame on the stream. The reader has already removed the
             // route; mark ended so the next call short-circuits to `None`.
@@ -624,7 +722,23 @@ where
         }
         match from_cbor_bytes::<SubscriptionEvent>(&frame.payload) {
             Ok(event) => {
-                self.last_lsn = Some(event.lsn);
+                match (event.event_type, event.journal.as_deref()) {
+                    (EventType::Lifecycle, Some(SubscriptionJournalEvent::Lifecycle(body))) => {
+                        self.last_cursor = Some(body.cursor);
+                    }
+                    (EventType::Lagged, Some(SubscriptionJournalEvent::Lagged(body)))
+                        if body.first_missed <= body.last_missed
+                            && body.last_missed == body.cursor.position =>
+                    {
+                        self.last_cursor = Some(body.cursor);
+                    }
+                    (EventType::Lifecycle | EventType::Lagged, _) | (_, Some(_)) => {
+                        return Some(Err(BrainError::Protocol(
+                            "invalid SUBSCRIBE_EVENT journal payload".into(),
+                        )));
+                    }
+                    (_, None) => {}
+                }
                 Some(Ok(event))
             }
             Err(e) => Some(Err(e.into())),
@@ -632,10 +746,10 @@ where
     }
 
     /// Tear the subscription down cleanly: send UNSUBSCRIBE on a fresh stream
-    /// and await its UNSUBSCRIBE_RESP. The server then EOS-closes the event
-    /// stream, which a subsequent [`Self::next`] observes as `None`.
+    /// and await its UNSUBSCRIBE_RESP. A subsequent [`Self::next`] returns
+    /// `None` after successful teardown.
     pub async fn unsubscribe(
-        &self,
+        &mut self,
         options: &CallOptions,
     ) -> Result<Answered<UnsubscribeResponse>> {
         let req = UnsubscribeRequest {
@@ -644,6 +758,10 @@ where
         let payload = options.encode(Opcode::UnsubscribeReq, to_cbor_bytes(&req))?;
         let stream_id = self.shared.alloc_stream_id();
         let rx = self.shared.register(stream_id)?;
+        let _route = RequestRoute {
+            table: &self.shared.table,
+            stream_id,
+        };
         let mut frames = self
             .shared
             .request_on(
@@ -672,7 +790,18 @@ where
             )));
         }
         let (envelope, body) = ResponseEnvelope::decode_prefix(&frame.payload)?;
-        Ok(envelope.answer(from_cbor_bytes(body)?))
+        let response: UnsubscribeResponse = from_cbor_bytes(body)?;
+        if response.target_stream_id != self.stream_id {
+            return Err(BrainError::Protocol(
+                "UNSUBSCRIBE_RESP names another stream".into(),
+            ));
+        }
+        self.ended = true;
+        self.shared.deregister(self.stream_id);
+        let (sender, receiver) = mpsc::unbounded_channel();
+        drop(sender);
+        self.rx = receiver;
+        Ok(envelope.answer(response))
     }
 }
 

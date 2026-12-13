@@ -23,6 +23,7 @@ import ssl
 import threading
 import time
 import weakref
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TypeVar, Union
 
@@ -49,6 +50,7 @@ from .wire.types import (
     HelloPayload,
     ServerPingResponse,
     SubscribeRequest,
+    SubscriptionCursor,
     SubscriptionEvent,
     UnsubscribeRequest,
     UnsubscribeResponse,
@@ -192,9 +194,7 @@ class MuxConnection:
         finally:
             self._deregister(HANDSHAKE_STREAM_ID)
 
-    def request(
-        self, opcode: Opcode, payload: bytes, timeout: float | None = None
-    ) -> list[Frame]:
+    def request(self, opcode: Opcode, payload: bytes, timeout: float | None = None) -> list[Frame]:
         """Collect a response, retrying overload refusals on replayable requests."""
         return run_retry(
             lambda: self._request_attempt(opcode, payload, timeout),
@@ -205,7 +205,9 @@ class MuxConnection:
             ),
         )
 
-    def _request_attempt(self, opcode: Opcode, payload: bytes, timeout: float | None = None) -> list[Frame]:
+    def _request_attempt(
+        self, opcode: Opcode, payload: bytes, timeout: float | None = None
+    ) -> list[Frame]:
         """Send one request and collect its response frames up to and including
         the EOS frame. Safe to call from many threads; responses route back by
         ``stream_id``.
@@ -231,6 +233,22 @@ class MuxConnection:
                 frames.append(frame)
                 if frame.flags & FLAG_EOS:
                     return frames
+        finally:
+            self._deregister(stream_id)
+
+    def poll_space_status(self, payload: bytes, remaining: Callable[[], float]) -> Frame:
+        """Read one unary status frame within the caller's receive budget."""
+        remaining()
+        stream_id = self._take_stream_id()
+        queue_ = self._register(stream_id)
+        try:
+            self._write(Opcode.SPACE_STATUS_REQ, stream_id, payload)
+            frame = self._next(queue_, remaining())
+            if frame.opcode == Opcode.ERROR:
+                raise _operation_error(frame.payload)
+            if frame.opcode != Opcode.SPACE_STATUS_RESP or not frame.flags & FLAG_EOS:
+                raise ProtocolError("expected a single SPACE_STATUS_RESP frame")
+            return frame
         finally:
             self._deregister(stream_id)
 
@@ -322,7 +340,7 @@ class MuxConnection:
         except Exception:
             self._deregister(stream_id)
             raise
-        return envelope.answer(Subscription(self, stream_id, q))
+        return envelope.answer(Subscription(self, stream_id, q, request.from_cursor))
 
     def route_count(self) -> int:
         """Number of live routes in the table. Test/diagnostics hook: a clean
@@ -504,16 +522,20 @@ class Subscription:
     :meth:`unsubscribe` first.
     """
 
-    def __init__(self, conn: MuxConnection, stream_id: int, q: _RouteQueue) -> None:
+    def __init__(
+        self,
+        conn: MuxConnection,
+        stream_id: int,
+        q: _RouteQueue,
+        cursor: SubscriptionCursor | None = None,
+    ) -> None:
         self._conn = conn
         self._stream_id = stream_id
         self._q = q
         # Set once an EOS frame has been observed: the next next() returns None
         # without touching the (already-removed) route.
         self._ended = False
-        # LSN of the most recent event handed to the caller: the cursor to
-        # resume a severed feed from, as `SubscribeRequest.from_lsn`.
-        self._last_lsn: int | None = None
+        self._last_cursor = cursor
         # A handle that simply goes out of scope is the common accident. On a
         # connection meant to stay up for days, each leaked route keeps the
         # reader appending frames into a queue nobody drains, so losing the
@@ -526,12 +548,9 @@ class Subscription:
         return self._stream_id
 
     @property
-    def last_lsn(self) -> int | None:
-        """LSN of the last event this subscription delivered, or ``None`` before
-        the first one. Pass it as ``SubscribeRequest.from_lsn`` to resume a feed
-        that was cut mid-stream without re-reading what the caller already
-        saw."""
-        return self._last_lsn
+    def last_cursor(self) -> SubscriptionCursor | None:
+        """The latest delivered journal cursor, or the request's resume cursor."""
+        return self._last_cursor
 
     def next(self) -> SubscriptionEvent | None:
         """Return the next subscription event, or ``None`` once the stream has
@@ -554,13 +573,21 @@ class Subscription:
         if frame.opcode == Opcode.ERROR:
             self._end()
             raise ServerError.from_response(decode_payload(ErrorResponse, frame.payload))
+        if frame.opcode != Opcode.SUBSCRIBE_EVENT:
+            self._end()
+            raise ProtocolError("expected SUBSCRIBE_EVENT frame")
         if frame.flags & FLAG_EOS:
             # Last frame on the stream; mark ended and drop the route.
             self._end()
             if not frame.payload:
                 return None
-        event = decode_payload(SubscriptionEvent, frame.payload)
-        self._last_lsn = event.lsn
+        try:
+            event = decode_payload(SubscriptionEvent, frame.payload)
+        except ProtocolError:
+            self._end()
+            raise
+        if event.journal is not None:
+            self._last_cursor = event.journal.cursor
         return event
 
     def _end(self) -> None:

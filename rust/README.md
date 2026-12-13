@@ -166,6 +166,10 @@ configuration.
 
 `encode`, `recall` and `forget` get ergonomic builders ([`EncodeBuilder`] / [`RecallBuilder`] / [`ForgetBuilder`] — the only three in [`verbs`]); every other verb takes a struct from [`wire::types`]. Every streaming verb has a `*_frames()` sibling that hands back raw frames instead of the drained projection.
 
+For delegated ENCODE, call `EncodeBuilder::act_as(namespace, space, subject)`
+with a non-empty subject. Subjectless RECALL delegation uses
+`RecallBuilder::act_as(namespace, space)`.
+
 ## Concurrency
 
 Every verb takes `&self`, so **one connection serves many requests at once**. [`MuxConnection`] runs a background reader that demultiplexes responses by `stream_id`; share a client across tasks behind an `Arc` rather than opening a socket per task.
@@ -209,7 +213,12 @@ let answer = brain.recall(&RecallInput { query: "what whistled?".into(), max_res
 `BrainHttpClient::from_env()` consumes the parsed `BRAIN_URL` into the HTTP client; a
 `brain://` wire URL is rejected because it addresses the native data plane.
 
-The HTTP tier also carries the edge-only surface the wire client has no opcode for: the SSE change feed (`subscribe()` → `http::Subscription`) and the BYOK LLM-credential verbs (`put_llm_credential()` and friends). Failures surface as [`BrainHttpError`] (`status` + `code`); idempotent verbs retry under [`HttpRetryPolicy`], overridable with `.with_retry_policy(…)`, and the 30s `DEFAULT_TIMEOUT` with `.with_timeout(…)`. A call is cancelled by dropping its future, so a deadline shared by several calls is `tokio::time::timeout_at` around each one; the TypeScript client's per-call `signal` has no other Rust counterpart.
+Open the HTTP change feed with `client.subscribe(&SubscribeQuery::default())`
+and read events with `Subscription::next`. Drop the stream to close it.
+Reopen with `client.subscribe_resuming(&query, event_id)` using the last
+`Subscription::last_event_id()`.
+
+Failures surface as [`BrainHttpError`] (`status` + `code`); idempotent verbs retry under [`HttpRetryPolicy`], overridable with `.with_retry_policy(…)`, and the 30s `DEFAULT_TIMEOUT` with `.with_timeout(…)`. A call is cancelled by dropping its future, so a deadline shared by several calls is `tokio::time::timeout_at` around each one; the TypeScript client's per-call `signal` has no other Rust counterpart.
 
 ### Spaces and subjects
 

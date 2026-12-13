@@ -16,6 +16,7 @@ use crate::wire::types::{
 /// to 0 and `occurred_at` is unset (the server stamps ingest time).
 #[derive(Clone, Debug)]
 pub struct EncodeBuilder {
+    speaker: Option<String>,
     text: String,
     session_id: u64,
     occurred_at_unix_nanos: Option<u64>,
@@ -30,6 +31,7 @@ impl EncodeBuilder {
     pub fn new(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
+            speaker: None,
             session_id: 0,
             occurred_at_unix_nanos: None,
             act_as: None,
@@ -56,46 +58,12 @@ impl EncodeBuilder {
         self
     }
 
-    /// Run this encode on behalf of another `(namespace, space)` identity.
-    /// Requires the connection principal to hold the `can_act_as` grant; set
-    /// per request, never on the client, so a pooled client can serve many
-    /// effective identities.
+    /// Delegate ENCODE to a named subject within the effective space.
     ///
-    /// The grant carries [`permissions::ENCODE`] and nothing else: a delegated
-    /// identity receives exactly `grant & delegator & DELEGABLE` and there is no
-    /// floor, so a delegation that names no bit is refused the very capability
-    /// this verb needs. The bit is still bounded by the principal's own, so
-    /// naming it here can never widen what the connection may do. Build
-    /// [`ActAs`] directly for a different set.
-    ///
-    /// The op's rows name no subject, so nothing can later erase them by end
-    /// user; use [`Self::act_as_for_subject`] when the rows belong to one.
+    /// The subject selects the data key used to seal the rows. The delegated
+    /// grant requests ENCODE and is limited by the connection principal.
     #[must_use]
-    pub fn act_as(mut self, namespace: impl Into<String>, space: impl Into<String>) -> Self {
-        self.act_as = Some(ActAs {
-            namespace: namespace.into(),
-            space: space.into(),
-            subject: String::new(),
-            grant: permissions::ENCODE,
-        });
-        self
-    }
-
-    /// Run this op on behalf of another `(namespace, space)` identity, for one
-    /// named end user within that space.
-    ///
-    /// The subject is opaque and is interpreted only inside the effective
-    /// space, so it need only be unique among that space's own end users. Its
-    /// rows are sealed beneath that subject's own data key, which is what
-    /// makes erasing the subject reach them. Delegating without a subject
-    /// leaves the op's rows with none, and nothing later can erase by end
-    /// user.
-    ///
-    /// The grant carries this verb's own permission bit, on the same terms as
-    /// [`Self::act_as`]. A subject is a partitioning claim and never an
-    /// authority one: it chooses the sealing key and widens no capability.
-    #[must_use]
-    pub fn act_as_for_subject(
+    pub fn act_as(
         mut self,
         namespace: impl Into<String>,
         space: impl Into<String>,
@@ -126,8 +94,8 @@ impl EncodeBuilder {
     }
 
     /// Opt out of content dedup and force a distinct memory. By default Brain
-    /// dedupes byte-identical text on `(space_id, session_id, BLAKE3(text))` and
-    /// returns the existing memory (`was_deduplicated = true`) without writing.
+    /// dedupes by space, session, text and normalized speaker and returns the
+    /// existing memory (`was_deduplicated = true`) without writing.
     /// Call this when the same text is a genuinely distinct observation that
     /// must coexist (e.g. the same fact re-stated at a different `occurred_at`).
     #[must_use]
@@ -136,11 +104,19 @@ impl EncodeBuilder {
         self
     }
 
+    /// Set the author of the memory.
+    #[must_use]
+    pub fn speaker(mut self, speaker: impl Into<String>) -> Self {
+        self.speaker = Some(speaker.into());
+        self
+    }
+
     /// Finish into a wire [`EncodeRequest`].
     #[must_use]
     pub fn build(self) -> EncodeRequest {
         EncodeRequest {
             text: self.text,
+            speaker: self.speaker,
             session_id: self.session_id,
             txn_id: None,
             occurred_at_unix_nanos: self.occurred_at_unix_nanos,
@@ -192,7 +168,7 @@ impl RecallBuilder {
             kind_filter: None,
             salience_floor: 0.0,
             include_edges: true,
-            include_graph: false,
+            include_graph: true,
             include_text: true,
             trace: false,
             act_as: None,
@@ -361,7 +337,7 @@ impl RecallBuilder {
         self
     }
 
-    /// Include graph enrichment (entities / statements / relations).
+    /// Enable one-hop graph scoring. Defaults to true.
     #[must_use]
     pub fn include_graph(mut self, include: bool) -> Self {
         self.include_graph = include;

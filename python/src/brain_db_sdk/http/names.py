@@ -31,7 +31,7 @@ ClaimState = Literal[
     "unsupported",
     "retracted",
     "voided",
-    "unknown",
+    "unspecified",
 ]
 TrustTier = Literal["reported", "observed", "asserted", "curated", "unknown"]
 EmptyReason = Literal["no_cell", "no_current_claim", "not_in_force", "unknown"]
@@ -70,7 +70,7 @@ UnknownReason = Literal["rebuilding", "unavailable", "unknown"]
 TraceStatus = Literal["ok", "skipped", "failed", "timeout", "unknown"]
 TraceItemKind = Literal["memory", "statement", "entity", "relation", "unknown"]
 RetrieverStatus = Literal["success", "skipped", "timeout", "failure", "unknown"]
-Coverage = Literal["empty", "covered", "behind", "diverged", "unknown"]
+Coverage = Literal["empty", "covered", "behind", "diverged", "unavailable"]
 ReadStrategy = Literal[
     "rescore", "codes_then_rescore", "resident_hnsw", "shared_hnsw", "mixed", "unknown"
 ]

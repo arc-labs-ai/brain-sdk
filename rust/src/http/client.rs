@@ -7,6 +7,8 @@
 
 use std::time::Duration;
 
+use tokio::time::Instant;
+
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
@@ -16,6 +18,7 @@ use crate::url::is_loopback;
 use reqwest::header::{HeaderName, HeaderValue};
 
 use super::error::BrainHttpError;
+use super::protocol_error;
 use super::retry::HttpRetryPolicy;
 use super::sse::Subscription;
 use super::types::{
@@ -35,11 +38,11 @@ use super::types::{
     RenameEntityInput, ResolveEntityInput, ResolveEntityResult, RetireStatementQuery,
     RetractStatementResult, Schema, SchemaGetQuery, SchemaReplaceInput, SchemaReplaceResult,
     SchemaUploadInput, SchemaUploadResult, SchemaValidateInput, SchemaValidateResult,
-    SessionErased, SessionProvision, SpaceErased, SpaceProvision, SpaceState, StatementDetail,
-    StatementHistoryQuery, StatementHistoryResult, SubscribeQuery, SupersedeRelationResult,
-    SupersedeStatementResult, TombstoneEntityQuery, TombstoneRelationQuery, TombstoneResult,
-    TraverseInput, TraverseResult, UnlinkInput, UnlinkResult, UnmergeEntityResult,
-    UpdateEntityInput, Whoami,
+    SessionErased, SessionProvision, SpaceErased, SpaceProvision, SpaceState, SpaceStatus,
+    StatementDetail, StatementHistoryQuery, StatementHistoryResult, SubscribeQuery,
+    SupersedeRelationResult, SupersedeStatementResult, TombstoneEntityQuery,
+    TombstoneRelationQuery, TombstoneResult, TraverseInput, TraverseResult, UnlinkInput,
+    UnlinkResult, UnmergeEntityResult, UpdateEntityInput, WaitSettledError, Whoami,
 };
 
 /// The default edge base URL (self-host).
@@ -280,6 +283,7 @@ struct Route<'a> {
 struct CallHeaders<'a> {
     idempotency_key: Option<&'a str>,
     trace: Option<&'a crate::TraceContext>,
+    strict_response: bool,
 }
 
 /// An async HTTP client for the Brain edge.
@@ -898,6 +902,113 @@ impl BrainHttpClient {
         .await
     }
 
+    /// Read the settlement snapshot for the addressed space.
+    pub async fn space_status(&self, space: &str) -> Result<SpaceStatus, BrainHttpError> {
+        self.space_status_once(
+            reqwest::Method::GET,
+            &format!("/v1/spaces/{}/status", segment(space)),
+        )
+        .await
+    }
+
+    async fn space_status_once(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+    ) -> Result<SpaceStatus, BrainHttpError> {
+        let trace = crate::otel::current_context();
+        self.send_once::<(), (), _>(
+            Route {
+                http: &self.http,
+                level: RouteLevel::Space,
+            },
+            method,
+            path,
+            None,
+            None,
+            CallHeaders {
+                idempotency_key: None,
+                trace: trace.as_ref(),
+                strict_response: true,
+            },
+        )
+        .await
+        .map_err(|(error, _)| *error)
+    }
+
+    /// Wait for the supplied LSN or capture the first snapshot's accepted watermark.
+    pub async fn wait_settled(
+        &self,
+        space: &str,
+        timeout: Duration,
+        accepted_write_lsn: Option<u64>,
+    ) -> Result<SpaceStatus, WaitSettledError> {
+        let deadline = Instant::now()
+            .checked_add(timeout)
+            .ok_or_else(|| protocol_error("settlement timeout exceeds monotonic clock range"))?;
+        let path = format!("/v1/spaces/{}/status", segment(space));
+        let mut target = accepted_write_lsn;
+        let mut delay = Duration::from_millis(25);
+        let mut transient_failures = 0;
+        loop {
+            if Instant::now() >= deadline {
+                return Err(WaitSettledError::Timeout(timeout));
+            }
+            let outcome = tokio::time::timeout_at(
+                deadline,
+                self.space_status_once(reqwest::Method::GET, &path),
+            )
+            .await
+            .map_err(|_| WaitSettledError::Timeout(timeout))?;
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(WaitSettledError::Timeout(timeout));
+            }
+            match outcome {
+                Ok(status) => {
+                    transient_failures = 0;
+                    let target = *target.get_or_insert(status.accepted_write_lsn);
+                    if let Some(failure) = status
+                        .first_failure
+                        .as_ref()
+                        .filter(|failure| failure.write_lsn <= target)
+                    {
+                        return Err(WaitSettledError::Failed(failure.clone()));
+                    }
+                    if status.settled_through_lsn >= target {
+                        return Ok(status);
+                    }
+                }
+                Err(error)
+                    if transient_failures < 3
+                        && (error.code == "transport"
+                            || (error.status == 503
+                                && error.engine_code.as_deref() == Some("overloaded"))) =>
+                {
+                    transient_failures += 1;
+                }
+                Err(error) => return Err(error.into()),
+            }
+            tokio::time::sleep_until(now + delay.min(deadline - now)).await;
+            delay = (delay * 2).min(Duration::from_secs(1));
+        }
+    }
+
+    /// Wait for settlement or cancel the active request or sleep.
+    pub async fn wait_settled_cancellable(
+        &self,
+        space: &str,
+        timeout: Duration,
+        accepted_write_lsn: Option<u64>,
+        cancellation: impl std::future::Future<Output = ()>,
+    ) -> Result<SpaceStatus, WaitSettledError> {
+        tokio::select! {
+            biased;
+            () = cancellation => Err(WaitSettledError::Cancelled),
+            answer = self.wait_settled(space, timeout, accepted_write_lsn) => answer,
+        }
+    }
+
     // --- session lifecycle ---------------------------------------------------
 
     /// Provision a session in the caller's space. Idempotent on the
@@ -1369,56 +1480,50 @@ impl BrainHttpClient {
 
     /// Open the caller's change feed.
     ///
-    /// Returns a [`Subscription`] drained with `next().await` — the same
-    /// shape the native wire client's subscription has, so moving between the
-    /// two tiers rewrites the construction, not the loop.
+    /// Drain events with [`Subscription::next`]. Dropping the handle closes
+    /// the response and releases the subscription.
     ///
-    /// Unsubscribing is dropping the handle: the edge tears the Brain-side
-    /// subscription down when the response closes. There is no teardown call
-    /// to forget.
-    ///
-    /// Every event carries an `lsn`, and the handle remembers the last one
-    /// ([`Subscription::last_event_id`]). Pass it back as
-    /// [`SubscribeQuery::from_lsn`] on a reconnect to resume exactly rather
-    /// than replay or skip.
-    ///
-    /// # Errors
-    /// A transport failure, or a non-success status from the edge.
-    ///
-    /// Not retried, deliberately. A retry would silently reopen the feed from
-    /// the query's original position, re-delivering everything the caller had
-    /// already seen; resuming is the caller's decision because only it knows
-    /// where it got to.
+    /// Reopen a feed with [`Self::subscribe_resuming`] and the last event ID.
     pub async fn subscribe(&self, query: &SubscribeQuery) -> Result<Subscription, BrainHttpError> {
-        self.open_stream(reqwest::Method::GET, "/v1/subscribe", query)
+        self.open_stream(reqwest::Method::GET, "/v1/subscribe", query, None)
             .await
     }
 
-    /// Open a streaming response rather than reading a body to completion.
-    ///
-    /// Split from [`Self::send_once`] because the two differ in every way
-    /// that matters: no retry (reopening a feed re-delivers what the caller
-    /// already saw), no body read, and no request timeout.
-    async fn open_stream<Q>(
+    /// Reopen a feed after the supplied opaque SSE event ID.
+    pub async fn subscribe_resuming(
+        &self,
+        query: &SubscribeQuery,
+        last_event_id: &str,
+    ) -> Result<Subscription, BrainHttpError> {
+        self.open_stream(
+            reqwest::Method::GET,
+            "/v1/subscribe",
+            query,
+            Some(last_event_id),
+        )
+        .await
+    }
+
+    async fn open_stream(
         &self,
         method: reqwest::Method,
         path: &str,
-        query: &Q,
-    ) -> Result<Subscription, BrainHttpError>
-    where
-        Q: Serialize + ?Sized,
-    {
-        let url = format!("{}{}", self.base, path);
-        let request = self.scoped(
+        query: &SubscribeQuery,
+        last_event_id: Option<&str>,
+    ) -> Result<Subscription, BrainHttpError> {
+        let url = format!("{}{path}", self.base);
+        let mut request = self.scoped(
             self.http.request(method, &url).bearer_auth(&self.api_key),
             RouteLevel::Space,
         );
+        if let Some(id) = last_event_id {
+            let value = HeaderValue::from_bytes(id.as_bytes()).map_err(|error| {
+                protocol_error(format!("invalid Last-Event-ID header: {error}"))
+            })?;
+            request = request.header("last-event-id", value);
+        }
         let resp = trace_headers(request, crate::otel::current_context().as_ref())
             .query(query)
-            // The per-request timeout would otherwise cut a healthy feed off
-            // after 30s. A subscription is long-lived by definition; its
-            // liveness signal is the edge's keep-alive comment, not a
-            // deadline.
             .timeout(Duration::from_secs(u64::MAX / 2))
             .header(reqwest::header::ACCEPT, "text/event-stream")
             .send()
@@ -1434,6 +1539,23 @@ impl BrainHttpClient {
                 .map_err(|e| BrainHttpError::transport(format!("read body from {url}: {e}")))?;
             return Err(
                 BrainHttpError::from_body(status.as_u16(), &text).with_request_id(request_id)
+            );
+        }
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .map(HeaderValue::to_str)
+            .transpose()
+            .map_err(|error| {
+                protocol_error(format!("invalid subscription Content-Type: {error}"))
+                    .with_request_id(response_request_id(resp.headers()))
+            })?
+            .and_then(|value| value.split(';').next());
+        if !content_type.is_some_and(|value| value.trim().eq_ignore_ascii_case("text/event-stream"))
+        {
+            return Err(
+                protocol_error("subscription response must be text/event-stream")
+                    .with_request_id(response_request_id(resp.headers())),
             );
         }
         Ok(Subscription::new(resp))
@@ -1546,6 +1668,7 @@ impl BrainHttpClient {
                     CallHeaders {
                         idempotency_key: key.as_deref(),
                         trace: trace.as_ref(),
+                        strict_response: false,
                     },
                 )
                 .await
@@ -1619,12 +1742,13 @@ impl BrainHttpClient {
             ));
         }
         let resp = rb.send().await.map_err(|e| {
-            (
-                Box::new(BrainHttpError::transport(format!(
-                    "request to {url} failed: {e}"
-                ))),
-                None,
-            )
+            let message = format!("request to {url} failed: {e}");
+            let error = if headers.strict_response && e.is_builder() {
+                protocol_error(message)
+            } else {
+                BrainHttpError::transport(message)
+            };
+            (Box::new(error), None)
         })?;
         let status = resp.status();
         let retry_after = parse_retry_after(resp.headers());
@@ -1660,12 +1784,13 @@ impl BrainHttpClient {
             serde_json::from_str(&text)
         };
         decoded.map_err(|e| {
-            (
-                Box::new(BrainHttpError::transport(format!(
-                    "decode {url} response: {e}"
-                ))),
-                None,
-            )
+            let message = format!("decode {url} response: {e}");
+            let error = if headers.strict_response {
+                protocol_error(message).with_request_id(server_request_id)
+            } else {
+                BrainHttpError::transport(message)
+            };
+            (Box::new(error), None)
         })
     }
 }

@@ -248,14 +248,7 @@ export function toSnakeKeys(value: unknown): unknown {
  * `Number.MAX_SAFE_INTEGER`, not how wide the server's integer type is.
  */
 function isWideField(key: string): boolean {
-  return (
-    key.endsWith("UnixNanos") ||
-    key === "sessionId" ||
-    key === "session" ||
-    key === "lsn" ||
-    key === "fromLsn" ||
-    key === "finalLsn"
-  );
+  return key.endsWith("UnixNanos") || key === "sessionId" || key === "session" || key === "lsn";
 }
 
 /**

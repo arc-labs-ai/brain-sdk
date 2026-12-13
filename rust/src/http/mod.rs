@@ -21,10 +21,10 @@ pub use types::{
     EdgeEndKind, EdgeEvent, EdgeKind, EdgeOrigin, EmptyReason, EncodeInput, EncodeResult,
     EncodeTrace, EncodeTraceArtifacts, EncodeTraceDedup, EncodeTraceEntity, EncodeTraceIndex,
     EncodeTraceRelation, EncodeTraceStage, EncodeTraceStatement, EncodeVectorInput, Endpoint,
-    EntityDetail, EntityType, Extractor, ExtractorKind, ForgetInput, ForgetResult, FusionConfig,
-    GetRelationQuery, GetStatementQuery, GraphEdge, GraphEvent, GraphFetchQuery, GraphNode,
-    GraphPage, HttpProviderUsage, HttpReceipt, HttpReceiptOutcome, HttpSchemaDecl, InferenceStep,
-    Known, LaneScore, LinkInput, LinkResult, ListEntitiesQuery, ListEntitiesResult,
+    EntityDetail, EntityType, ExchangeMember, Extractor, ExtractorKind, ForgetInput, ForgetResult,
+    FusionConfig, GetRelationQuery, GetStatementQuery, GraphEdge, GraphEvent, GraphFetchQuery,
+    GraphNode, GraphPage, HttpProviderUsage, HttpReceipt, HttpReceiptOutcome, HttpSchemaDecl,
+    InferenceStep, Known, LaneScore, LinkInput, LinkResult, ListEntitiesQuery, ListEntitiesResult,
     ListEntityTypesResult, ListExtractorsResult, ListRelationsQuery, ListRelationsResult,
     ListSchemasQuery, ListSchemasResult, ListSessionsQuery, ListSessionsResult, ListSpacesQuery,
     ListSpacesResult, ListStatementsQuery, ListStatementsResult, LlmCredential, LlmCredentialCheck,
@@ -35,24 +35,35 @@ pub use types::{
     ProjectorDropCause, PutLlmCredentialInput, PutLlmCredentialResult, QueryExplainResult,
     QueryInput, QueryTraceResult, ReadStrategy, ReasonInput, ReasonResult, RecallCell, RecallClaim,
     RecallEdge, RecallGraph, RecallInput, RecallResult, RecallScope, RecallTrace,
-    RecallTraceAssembly, RecallTraceCandidate, RecallTraceEmbed, RecallTraceFilterChain,
-    RecallTraceFusion, RecallTraceFusionItem, RecallTraceGap, RecallTraceProjectorDrop,
-    RecallTraceRerank, RecallTraceResolution, RecallTraceRetriever, RecallTraceSpaceRead,
-    RecallTraceSpaceTip, RecallTraceStatementSource, RelationDetail, RenameEntityInput,
-    ResolutionOutcome, ResolutionTier, ResolveEntityInput, ResolveEntityResult, RetireReason,
-    RetireStatementQuery, RetractStatementResult, RetrieverName, RetrieverStatus, Schema,
-    SchemaDeclKind, SchemaDropTarget, SchemaError, SchemaGetQuery, SchemaReplaceInput,
-    SchemaReplaceResult, SchemaSeverity, SchemaUploadInput, SchemaUploadResult,
-    SchemaValidateInput, SchemaValidateResult, SchemaVersion, SessionErased, SessionProvision,
-    SessionSummary, ShapeDisposition, SpaceCounts, SpaceErased, SpaceProvision, SpaceState,
-    SpaceSummary, StageArtifact, StageEvent, StageGraph, StageGraphEdge, StageGraphNode,
-    StageKeywordField, StageKind, StageRecord, StatementDetail, StatementHistoryQuery,
-    StatementHistoryResult, StatementObject, StatementValue, StoreClassBytes, SubscribeQuery,
-    SubscriptionClosed, SubscriptionEvent, SupersedeRelationResult, SupersedeStatementResult,
-    TimeRange, TombstoneEntityQuery, TombstoneReason, TombstoneRelationQuery, TombstoneResult,
-    TraceItem, TraceItemKind, TraceStatus, TraversalPath, TraversalStep, TraverseInput,
-    TraverseResult, TrustTier, UnknownReason, UnlinkInput, UnlinkResult, UnmergeEntityResult,
-    UpdateEntityInput, WaitMode, Want, Whoami,
+    RecallTraceAssembly, RecallTraceCandidate, RecallTraceDiagnostics, RecallTraceEmbed,
+    RecallTraceFilterChain, RecallTraceFusion, RecallTraceFusionItem, RecallTraceGap,
+    RecallTraceProjectorDrop, RecallTraceRerank, RecallTraceResolution, RecallTraceRetriever,
+    RecallTraceScore, RecallTraceScorerPromotion, RecallTraceSpaceRead, RecallTraceSpaceTip,
+    RecallTraceStatementSource, RelationDetail, RenameEntityInput, ResolutionOutcome,
+    ResolutionTier, ResolveEntityInput, ResolveEntityResult, RetireReason, RetireStatementQuery,
+    RetractStatementResult, RetrieverName, RetrieverStatus, Schema, SchemaDeclKind,
+    SchemaDropTarget, SchemaError, SchemaGetQuery, SchemaReplaceInput, SchemaReplaceResult,
+    SchemaSeverity, SchemaUploadInput, SchemaUploadResult, SchemaValidateInput,
+    SchemaValidateResult, SchemaVersion, SessionErased, SessionProvision, SessionSummary,
+    ShapeDisposition, SpaceCounts, SpaceErased, SpaceProvision, SpaceState, SpaceSummary,
+    StageArtifact, StageEvent, StageGraph, StageGraphEdge, StageGraphNode, StageKeywordField,
+    StageKind, StageRecord, StatementDetail, StatementHistoryQuery, StatementHistoryResult,
+    StatementObject, StatementValue, StoreClassBytes, SubscribeQuery, SubscriptionClosed,
+    SubscriptionEvent, SupersedeRelationResult, SupersedeStatementResult, TimeRange,
+    TombstoneEntityQuery, TombstoneReason, TombstoneRelationQuery, TombstoneResult, TraceItem,
+    TraceItemKind, TraceStatus, TraversalPath, TraversalStep, TraverseInput, TraverseResult,
+    TrustTier, UnknownReason, UnlinkInput, UnlinkResult, UnmergeEntityResult, UpdateEntityInput,
+    WaitMode, Want, Whoami,
 };
 
 pub use sse::{FeedItem, Subscription};
+pub use types::{
+    LaggedEvent, LifecycleEvent, LifecycleFailureCause, LifecycleObligation, LifecycleStage,
+    LifecycleState, SpaceStatus, SpaceStatusFailure, WaitSettledError,
+};
+
+fn protocol_error(message: impl Into<String>) -> BrainHttpError {
+    let mut error = BrainHttpError::transport(message);
+    error.code = "protocol".into();
+    error
+}

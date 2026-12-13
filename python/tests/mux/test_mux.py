@@ -12,6 +12,7 @@ import threading
 import time
 
 import pytest
+from mock_frames import read_frame, write_frame
 
 from brain_db_sdk import (
     Auth,
@@ -24,7 +25,6 @@ from brain_db_sdk import (
     RecallBuilder,
 )
 from brain_db_sdk.errors import ConnectionClosed
-from mock_frames import read_frame, write_frame
 from brain_db_sdk.wire.envelope import CallOptions, decode_response, encode_request
 from brain_db_sdk.wire.frame import FLAG_EOS, Frame
 from brain_db_sdk.wire.opcode import Opcode
@@ -169,7 +169,7 @@ def test_two_requests_in_flight_route_back_correctly() -> None:
         auth = AuthPayload(
             method=AuthMethod.TOKEN, credentials=AuthCredentials.token(b"opaque-token")
         )
-        conn, outcome = MuxConnection.connect(host, port, hello, auth)
+        conn, _outcome = MuxConnection.connect(host, port, hello, auth)
 
         results: dict[int, EncodeResponse] = {}
 
@@ -331,7 +331,10 @@ def test_idle_watchdog_stays_off_when_server_advertises_zero() -> None:
 
 from brain_db_sdk.wire.types import (
     EventType,
+    LifecycleEvent,
+    LifecycleState,
     SubscribeRequest,
+    SubscriptionCursor,
     SubscriptionEvent,
     SubscriptionFilter,
     UnsubscribeRequest,
@@ -341,7 +344,7 @@ from brain_db_sdk.wire.types import (
 
 def _sample_event(lsn: int) -> SubscriptionEvent:
     return SubscriptionEvent(
-        event_type=EventType.ENCODED,
+        event_type=EventType.LIFECYCLE,
         memory_id=lsn,
         session_id=1,
         text=f"event {lsn}",
@@ -354,6 +357,9 @@ def _sample_event(lsn: int) -> SubscriptionEvent:
         stage_kind=None,
         stage_outcome=None,
         stage_payload=None,
+        journal=LifecycleEvent(
+            SubscriptionCursor(bytes(16), lsn), lsn, 0, 1, LifecycleState("accepted")
+        ),
     )
 
 
@@ -424,7 +430,11 @@ def _serve_subscription(sock: socket.socket) -> None:
         sock,
         Opcode.UNSUBSCRIBE_RESP,
         f.stream_id,
-        encode_payload(UnsubscribeResponse(target_stream_id=sub_stream, final_lsn=2)),
+        encode_payload(
+            UnsubscribeResponse(
+                target_stream_id=sub_stream, final_cursor=SubscriptionCursor(bytes(16), 2)
+            )
+        ),
     )
 
     terminator = Frame(
@@ -452,7 +462,7 @@ def test_subscription_drains_events_unsubscribes_and_leaks_no_route() -> None:
         auth = AuthPayload(
             method=AuthMethod.TOKEN, credentials=AuthCredentials.token(b"opaque-token")
         )
-        conn, outcome = MuxConnection.connect(host, port, hello, auth)
+        conn, _outcome = MuxConnection.connect(host, port, hello, auth)
 
         sub = conn.subscribe(
             SubscribeRequest(
@@ -460,7 +470,7 @@ def test_subscription_drains_events_unsubscribes_and_leaks_no_route() -> None:
                     session_filter=None, kinds=None, similar_to=None, spaces=None
                 ),
                 include_history=False,
-                from_lsn=None,
+                from_cursor=None,
                 max_inflight=8,
             ),
             CallOptions(),
@@ -475,12 +485,14 @@ def test_subscription_drains_events_unsubscribes_and_leaks_no_route() -> None:
         assert e1 is not None and e1.lsn == 1
         e2 = sub.next()
         assert e2 is not None and e2.lsn == 2
-        assert sub.last_lsn == 2, "the handle carries the resume cursor"
+        assert sub.last_cursor == SubscriptionCursor(bytes(16), 2), (
+            "the handle carries the resume cursor"
+        )
 
         # Clean teardown: UNSUBSCRIBE on a fresh stream; server EOS-closes the
         # subscription stream in response.
         resp = sub.unsubscribe().value
-        assert resp.final_lsn == 2
+        assert resp.final_cursor == SubscriptionCursor(bytes(16), 2)
 
         # The terminating EOS event ends the stream.
         assert sub.next() is None
@@ -564,7 +576,7 @@ def test_a_quiet_feed_outlives_the_request_deadline() -> None:
                     session_filter=None, kinds=None, similar_to=None, spaces=None
                 ),
                 include_history=False,
-                from_lsn=None,
+                from_cursor=None,
                 max_inflight=8,
             ),
             CallOptions(),
@@ -641,7 +653,7 @@ def test_a_feed_cut_mid_stream_raises_rather_than_ending() -> None:
                     session_filter=None, kinds=None, similar_to=None, spaces=None
                 ),
                 include_history=False,
-                from_lsn=None,
+                from_cursor=None,
                 max_inflight=8,
             ),
             CallOptions(),
@@ -650,7 +662,7 @@ def test_a_feed_cut_mid_stream_raises_rather_than_ending() -> None:
         assert event is not None and event.lsn == 1
         with pytest.raises(ConnectionClosed):
             sub.next()
-        assert sub.last_lsn == 1
+        assert sub.last_cursor == SubscriptionCursor(bytes(16), 1)
         conn.close()
     finally:
         listener.close()

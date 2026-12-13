@@ -86,6 +86,7 @@ PAYLOAD_TYPES = {
     "resp_error_operator_intervention": t.ErrorResponse,
     "resp_error_space_required": t.ErrorResponse,
     "resp_error_exact_space_unsupported": t.ErrorResponse,
+    "resp_error_encode_missing_subject": t.ErrorResponse,
     # Typed-graph ops.
     "req_entity_create": t.EntityCreateRequest,
     "resp_entity_create": t.EntityCreateResponse,

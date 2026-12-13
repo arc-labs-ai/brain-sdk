@@ -10,6 +10,7 @@
 
 use crate::wire::types::{
     ReceiptLookupRequest, ReceiptLookupResponse, SpaceStateRequest, SpaceStateResponse,
+    SpaceStatusRequest, SpaceStatusResponse,
 };
 use crate::{Answered, CallOptions, ResponseEnvelope};
 use std::io::Cursor;
@@ -20,9 +21,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig as RustlsClientConfig, RootCertStore};
 use tokio::net::TcpStream;
+use tokio::time::Instant;
 use tokio_rustls::TlsConnector;
 
-use crate::error::{BrainError, Result};
+use crate::error::{BrainError, Result, WaitSettledError};
 use crate::mux::HandshakeOutcome;
 use crate::mux::{MuxConnection, Subscription};
 use crate::transport::BrainStream;
@@ -2346,6 +2348,103 @@ impl BrainClient {
             options,
         )
         .await
+    }
+
+    /// Read settlement status for the key-bound space or exact delegated space.
+    pub async fn space_status(
+        &self,
+        request: &SpaceStatusRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<SpaceStatusResponse>> {
+        self.unary(
+            Opcode::SpaceStatusReq,
+            Opcode::SpaceStatusResp,
+            "SPACE_STATUS_RESP",
+            request,
+            options,
+        )
+        .await
+    }
+
+    /// Wait for the supplied LSN, or for the accepted watermark in the first
+    /// successful snapshot. The answer includes the snapshot and its receipt.
+    pub async fn wait_settled(
+        &self,
+        request: &SpaceStatusRequest,
+        options: &CallOptions,
+        timeout: Duration,
+        accepted_write_lsn: Option<u64>,
+    ) -> std::result::Result<Answered<SpaceStatusResponse>, WaitSettledError> {
+        let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
+            BrainError::Protocol("settlement timeout exceeds monotonic clock range".into())
+        })?;
+        let mut target = accepted_write_lsn;
+        let mut delay = Duration::from_millis(25);
+        let mut transient_failures = 0;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(WaitSettledError::Timeout(timeout));
+            }
+            let payload = options
+                .encode(Opcode::SpaceStatusReq, to_cbor_bytes(request))
+                .map_err(BrainError::from)?;
+            let frame = tokio::time::timeout_at(
+                deadline,
+                self.conn.request_status_once(payload, remaining),
+            )
+            .await
+            .map_err(|_| WaitSettledError::Timeout(timeout))?;
+            if Instant::now() >= deadline {
+                return Err(WaitSettledError::Timeout(timeout));
+            }
+            match frame {
+                Ok(frame) => {
+                    transient_failures = 0;
+                    Self::expect_opcode(&frame, Opcode::SpaceStatusResp, "SPACE_STATUS_RESP")?;
+                    let (envelope, body) = ResponseEnvelope::decode_prefix(&frame.payload)
+                        .map_err(BrainError::from)?;
+                    let status: SpaceStatusResponse =
+                        from_cbor_bytes(body).map_err(BrainError::from)?;
+                    let target = *target.get_or_insert(status.accepted_write_lsn);
+                    if status.settled_through_lsn >= target {
+                        return Ok(envelope.answer(status));
+                    }
+                    if let Some(failure) = status
+                        .first_failure
+                        .filter(|failure| failure.write_lsn <= target)
+                    {
+                        return Err(WaitSettledError::Failed(failure));
+                    }
+                }
+                Err(error)
+                    if (error.is_overloaded()
+                        || matches!(error, BrainError::Io(_) | BrainError::Timeout(_)))
+                        && transient_failures < 3 =>
+                {
+                    transient_failures += 1;
+                }
+                Err(error) => return Err(error.into()),
+            }
+            tokio::time::sleep_until(deadline.min(Instant::now() + delay)).await;
+            delay = (delay * 2).min(Duration::from_secs(1));
+        }
+    }
+
+    /// Wait for settlement or return `Cancelled` when the cancellation future resolves.
+    pub async fn wait_settled_cancellable(
+        &self,
+        request: &SpaceStatusRequest,
+        options: &CallOptions,
+        timeout: Duration,
+        accepted_write_lsn: Option<u64>,
+        cancellation: impl std::future::Future<Output = ()>,
+    ) -> std::result::Result<Answered<SpaceStatusResponse>, WaitSettledError> {
+        tokio::select! {
+            biased;
+            () = cancellation => Err(WaitSettledError::Cancelled),
+            answer = self.wait_settled(request, options, timeout, accepted_write_lsn) => answer,
+        }
     }
 
     /// Recover an operation receipt by idempotency key or server request ID.

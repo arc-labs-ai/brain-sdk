@@ -179,7 +179,7 @@ describe("mux connection", () => {
         method: AuthMethod.Token,
         credentials: { kind: "Token", token: new TextEncoder().encode("opaque-token") },
       };
-      const { conn, outcome } = await MuxConnection.connect("127.0.0.1", port, hello, auth);
+      const { conn } = await MuxConnection.connect("127.0.0.1", port, hello, auth);
 
       // Fire both concurrently on the shared connection.
       const [fa, fb] = await Promise.all([
@@ -451,14 +451,14 @@ function subscriptionRequest(): SubscribeRequest {
   return {
     filter: { sessionFilter: null, kinds: null, similarTo: null, spaces: null, memoryIds: null },
     includeHistory: false,
-    fromLsn: null,
+    fromCursor: null,
     maxInflight: 16,
   };
 }
 
 function subscriptionEvent(lsn: bigint, text = `event ${lsn}`): SubscriptionEvent {
   return {
-    eventType: EventType.Encoded,
+    eventType: EventType.Lifecycle,
     memoryId: lsn,
     sessionId: 1n,
     text,
@@ -471,6 +471,16 @@ function subscriptionEvent(lsn: bigint, text = `event ${lsn}`): SubscriptionEven
     stageKind: null,
     stageOutcome: null,
     stagePayload: null,
+    journal: {
+      type: "lifecycle",
+      data: {
+        cursor: { generation: new Uint8Array(16), position: lsn },
+        writeLsn: lsn,
+        member: 0,
+        attempt: 1n,
+        state: { state: "accepted" },
+      },
+    },
   };
 }
 
@@ -645,7 +655,7 @@ describe("subscriptions", () => {
       // A consumer that reads a broken feed as finished stops consuming a feed
       // the server is still producing, and nothing anywhere reports that loss.
       await expect(sub.nextEvent()).rejects.toMatchObject({ name: "ConnectionClosed" });
-      expect(sub.lastLsn).toBe(1n);
+      expect(sub.lastCursor).toEqual({ generation: new Uint8Array(16), position: 1n });
     } finally {
       server.close();
     }
@@ -663,7 +673,10 @@ describe("subscriptions", () => {
           opcode: Opcode.UnsubscribeResp,
           flags: FLAG_EOS,
           streamId: unsub.streamId,
-          payload: encodeUnsubscribeResponse({ targetStreamId: sub.streamId, finalLsn: 1n }),
+          payload: encodeUnsubscribeResponse({
+            targetStreamId: sub.streamId,
+            finalCursor: { generation: new Uint8Array(16), position: 1n },
+          }),
         });
         await writeSubscriptionEnd(chan, sub.streamId);
       }),
@@ -722,7 +735,7 @@ describe("subscriptions", () => {
           opcode: Opcode.UnsubscribeResp,
           flags: FLAG_EOS,
           streamId: unsub.streamId,
-          payload: encodeUnsubscribeResponse({ targetStreamId: sub.streamId, finalLsn: 0n }),
+          payload: encodeUnsubscribeResponse({ targetStreamId: sub.streamId, finalCursor: null }),
         });
         await writeSubscriptionEnd(chan, sub.streamId);
       }),

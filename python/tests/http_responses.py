@@ -32,6 +32,7 @@ def encode_response(**overrides: Any) -> dict[str, Any]:
 def memory_hit(**overrides: Any) -> dict[str, Any]:
     """A `MemoryHit` body."""
     return {
+        "speaker": None,
         "memory_id": "1",
         "text": "t",
         "similarity_score": 0.9,
@@ -47,6 +48,16 @@ def memory_hit(**overrides: Any) -> dict[str, Any]:
         "edges": None,
         "contributing_retrievers": ["semantic"],
         "matched_statements": [],
+        "exchange": [
+            {
+                "memory_id": overrides.get("memory_id", "1"),
+                "text": overrides.get("text", "t"),
+                "occurred_at_unix_nanos": None,
+                "created_at_unix_nanos": 1,
+                "speaker": None,
+                "matched": True,
+            }
+        ],
         "salience_initial": 0.5,
         "access_count": 0,
         "lsn": 7,

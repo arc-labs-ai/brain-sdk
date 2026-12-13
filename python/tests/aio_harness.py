@@ -20,6 +20,8 @@ import contextlib
 from collections.abc import Awaitable, Callable
 from typing import Optional
 
+from mock_frames import OperationFrames
+
 from brain_db_sdk.aio.transport import read_frame as aio_read_frame
 from brain_db_sdk.aio.transport import write_frame as aio_write_frame
 from brain_db_sdk.wire.frame import FLAG_EOS, Frame
@@ -38,8 +40,6 @@ from brain_db_sdk.wire.types import (
     decode_payload,
     encode_payload,
 )
-
-from mock_frames import OperationFrames
 
 MOCK_SPACE_ID = b"\x22" * 16
 MOCK_CONNECTION_ID = b"\xab" * 16

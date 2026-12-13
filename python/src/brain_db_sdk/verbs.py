@@ -40,6 +40,12 @@ class EncodeBuilder:
     act_as_identity: Optional[ActAs] = None
     wait_mode: int = WaitMode.ACK
     allow_dups: bool = False
+    author: Optional[str] = None
+
+    def speaker(self, speaker: str) -> EncodeBuilder:
+        """Set the author of the memory."""
+        self.author = speaker
+        return self
 
     def session(self, session_id: int) -> EncodeBuilder:
         """Store the memory under a specific session id instead of the default 0."""
@@ -67,29 +73,7 @@ class EncodeBuilder:
         self.wait_mode = WaitMode.DERIVED
         return self
 
-    def act_as(self, namespace: str, space: str) -> EncodeBuilder:
-        """Run this encode as the effective identity ``(namespace, space)``
-        on behalf of the connection principal. ``space`` is the human-readable
-        structured space string (empty selects the key-bound space). Requires the
-        connection's key to hold ``can_act_as``; otherwise the server rejects with
-        ``ActAsDenied``. Per-request, so one pooled client can serve many tenants.
-
-        The grant carries :attr:`~brain_db_sdk.wire.types.Permissions.ENCODE` and
-        nothing else, because a delegated identity receives exactly
-        ``grant & delegator & DELEGABLE`` and there is no floor: a delegation
-        that names no bit is refused every capability, including the one this
-        verb needs. The bit is still bounded by the principal's own — naming it
-        here can never widen what the connection may do. A delegation that needs
-        a different set builds :class:`~brain_db_sdk.wire.types.ActAs` directly.
-
-        The op's rows name no subject, so nothing can later erase them by end
-        user; use :meth:`act_as_for_subject` when the rows belong to one."""
-        self.act_as_identity = ActAs(
-            namespace=namespace, space=space, subject="", grant=Permissions.ENCODE
-        )
-        return self
-
-    def act_as_for_subject(self, namespace: str, space: str, subject: str) -> EncodeBuilder:
+    def act_as(self, namespace: str, space: str, subject: str) -> EncodeBuilder:
         """Run this encode as ``(namespace, space)`` for one named end user
         within that space.
 
@@ -98,10 +82,11 @@ class EncodeBuilder:
         rows are sealed beneath that subject's own data key, which is what makes
         erasing the subject reach them.
 
-        The grant carries :attr:`~brain_db_sdk.wire.types.Permissions.ENCODE`, on
-        the same terms as :meth:`act_as`. A subject is a partitioning claim and
-        never an authority one: it chooses the sealing key and widens no
-        capability."""
+        The connection key must permit delegation. The ENCODE grant is bounded
+        by the connection principal's permissions. The subject selects the
+        sealing key without granting additional permissions."""
+        if not subject:
+            raise ValueError("encode delegation requires a subject")
         self.act_as_identity = ActAs(
             namespace=namespace, space=space, subject=subject, grant=Permissions.ENCODE
         )
@@ -127,6 +112,7 @@ class EncodeBuilder:
             act_as=self.act_as_identity,
             wait=self.wait_mode,
             allow_duplicates=self.allow_dups,
+            speaker=self.author,
         )
 
 
@@ -147,7 +133,7 @@ class RecallBuilder:
     kind_filter: Optional[list[int]] = None
     salience_floor: float = 0.0
     include_edges: bool = True
-    include_graph: bool = False
+    include_graph: bool = True
     include_text: bool = True
     trace_enabled: bool = False
     act_as_identity: Optional[ActAs] = None
@@ -230,8 +216,7 @@ class RecallBuilder:
         return self
 
     def graph(self, include: bool) -> RecallBuilder:
-        """Include (or omit) the resolved entity/statement/relation graph
-        enrichment alongside the memories."""
+        """Enable one-hop graph scoring. Defaults to true."""
         self.include_graph = include
         return self
 

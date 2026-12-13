@@ -158,8 +158,7 @@ pub enum ClaimState {
     Unsupported,
     Retracted,
     Voided,
-    #[serde(other)]
-    Unknown,
+    Unspecified,
 }
 
 /// The trust tier a claim was written at.
@@ -355,8 +354,7 @@ pub enum Coverage {
     Covered,
     Behind,
     Diverged,
-    #[serde(other)]
-    Unknown,
+    Unavailable,
 }
 
 /// How a space read searched its vectors.
@@ -514,9 +512,36 @@ pub struct TraceItem {
     pub id: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct RecallTraceDiagnostics {
+    pub lexical_terms: Vec<String>,
+    pub scorer_promotions: Vec<RecallTraceScorerPromotion>,
+    pub scores: Vec<RecallTraceScore>,
+    pub graph_seed_ids: Vec<String>,
+    pub graph_peer_ids: Vec<String>,
+    pub graph_truncations: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct RecallTraceScorerPromotion {
+    pub scorer: String,
+    pub memory_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct RecallTraceScore {
+    pub memory_id: String,
+    pub before_weight: f64,
+    pub after_weight: Option<f64>,
+    pub rank_before_diversity: Option<u32>,
+    pub rank_after_diversity: Option<u32>,
+}
+
 /// The read-pipeline trace of one recall.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct RecallTrace {
+    pub occurrence: crate::wire::types::RecallTraceOccurrence,
+    pub diagnostics: RecallTraceDiagnostics,
     pub retrievers: Vec<RecallTraceRetriever>,
     pub space_reads: Vec<RecallTraceSpaceRead>,
     pub filter_chain: RecallTraceFilterChain,
@@ -626,7 +651,7 @@ pub struct LaneScore {
 /// What happened between the fused order and resolution.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct RecallTraceAssembly {
-    pub graph_only_demoted: Vec<String>,
+    pub graph_only: Vec<String>,
     pub statement_sourced: Vec<RecallTraceStatementSource>,
     pub projector_dropped: Vec<RecallTraceProjectorDrop>,
     pub order_into_resolution: Vec<String>,
@@ -756,6 +781,8 @@ pub struct EncodeTraceDedup {
 /// `encode` input.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct EncodeInput {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speaker: Option<String>,
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session: Option<u64>,
@@ -837,14 +864,7 @@ pub struct RecallInput {
     /// off — the server only builds the trace when the request asks for one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub include_trace: Option<bool>,
-    /// Attach each hit's typed-graph neighbourhood as [`MemoryHit::graph`]:
-    /// the entities, statements and relations the extractor tied to that
-    /// memory.
-    ///
-    /// Off by default and free when off — the engine walks the graph only
-    /// when the request asks. It costs a handful of point reads per hit, and
-    /// the engine caps what it returns per memory, so unlike `include_trace`
-    /// this one does not grow with the size of the space.
+    /// Enable one-hop graph scoring. Defaults to true.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub include_graph: Option<bool>,
     /// Attach each hit's outgoing memory edges as [`MemoryHit::edges`].
@@ -940,6 +960,17 @@ pub struct RecallGraph {
     pub relations: Vec<serde_json::Value>,
 }
 
+/// One source turn in a recalled exchange.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct ExchangeMember {
+    pub memory_id: String,
+    pub text: Option<String>,
+    pub occurred_at_unix_nanos: Option<u64>,
+    pub created_at_unix_nanos: u64,
+    pub speaker: Option<String>,
+    pub matched: bool,
+}
+
 /// An extracted statement that helped retrieve a recalled memory.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct MatchedStatement {
@@ -959,6 +990,7 @@ pub struct MatchedStatement {
 /// monotonic down the list.
 #[derive(Clone, Debug, Deserialize)]
 pub struct MemoryHit {
+    pub speaker: Option<String>,
     pub memory_id: String,
     pub text: String,
     /// Cosine similarity between the query and this memory from the semantic
@@ -996,6 +1028,7 @@ pub struct MemoryHit {
     /// Extracted statements that helped surface this hit; empty when none
     /// matched.
     pub matched_statements: Vec<MatchedStatement>,
+    pub exchange: Vec<ExchangeMember>,
     pub salience_initial: f32,
     pub access_count: u32,
     pub lsn: u64,
@@ -2232,9 +2265,9 @@ pub struct SchemaReplaceResult {
 #[cfg(test)]
 mod recall_trace_tests {
     use super::{
-        ClaimState, HttpReceiptOutcome, MemoryKind, ReadStrategy, RecallInput, RecallResult,
-        RecallScope, RecallTraceEmbed, ResolutionOutcome, RetrieverName, ShapeDisposition,
-        TraceItemKind, TrustTier, Want,
+        ClaimState, Coverage, HttpReceiptOutcome, MemoryKind, ReadStrategy, RecallInput,
+        RecallResult, RecallScope, RecallTraceEmbed, ResolutionOutcome, RetrieverName,
+        ShapeDisposition, TraceItemKind, TrustTier, Want,
     };
 
     /// The trace is several KB per call, so the field is opt-in AND absent
@@ -2271,26 +2304,33 @@ mod recall_trace_tests {
                 "trace":{
                     "retrievers": [{"name":"semantic","status":"success","status_detail":"","latency_ms":0.5,"candidate_count":1,
                         "candidates":[{"kind":"memory","id":"340282366920938463463374607431768211455","text":"t","score":0.9}]}],
-                    "space_reads": [{"space_id":null,"tip":null,"coverage":"covered","strategy":"resident_hnsw",
+                    "space_reads": [{"space_id":null,"tip":null,"coverage":"unavailable","strategy":"resident_hnsw",
                         "frames_opened":null,"rows_scored":3,"rows_dropped_dead":null,"hits":1,"latency_micros":40}],
                     "filter_chain": {"before":1,"after_type":1,"after_temporal":1,"after_confidence":1,"after_tombstone":1,"after_supersession":1,"after_as_of":1,"after_limit":1,"dropped_by_type":[],"dropped_by_temporal":[],"dropped_by_confidence":[],"dropped_by_tombstone":[],"dropped_by_supersession":[],"dropped_by_as_of":[],"dropped_by_limit":[{"kind":"statement","id":"00000000-0000-0000-0000-000000000009"}]},
                     "rerank": null,
                     "total_latency_ms": 1.5,
                     "fusion": {"items":[{"memory_id":"340282366920938463463374607431768211455","rrf_score":0.5,"lane_scores":[{"retriever":"lexical","score":0.25}]}]},
-                    "assembly": {"graph_only_demoted":[],"statement_sourced":[],"projector_dropped":[],"order_into_resolution":[]},
+                    "occurrence": {"seeds": 2, "admissions": 1, "visited": 9, "cap": "peers"},
+                    "diagnostics": {"lexical_terms":["kettl"],"scorer_promotions":[{"scorer":"claim:lexical","memory_ids":["340282366920938463463374607431768211455"]}],"scores":[{"memory_id":"340282366920938463463374607431768211455","before_weight":0.5,"after_weight":0.25,"rank_before_diversity":0,"rank_after_diversity":1}],"graph_seed_ids":["340282366920938463463374607431768211455"],"graph_peer_ids":["340282366920938463463374607431768211455"],"graph_truncations":1},
+                    "assembly": {"graph_only":[],"statement_sourced":[],"projector_dropped":[],"order_into_resolution":[]},
                     "resolution": {"outcome":"a_future_outcome","gaps":[]},
                     "embed": {"cue_latency_ms":1.25,"query_latency_ms":0,"query_reused_cue":false,"query_hedge_fired":true,"query_hedge_won":true}
                 }
             }"#;
         let result: RecallResult = serde_json::from_str(raw).expect("decode recall");
+        assert!(serde_json::from_str::<Coverage>(r#""unknown""#).is_err());
+        assert!(serde_json::from_str::<ClaimState>(r#""unknown""#).is_err());
         assert!(result.claims_next_cursor.is_none());
         assert_eq!(result.shape_disposition, ShapeDisposition::NotDeclared);
         let trace = result.trace.expect("trace");
+        assert_eq!(trace.diagnostics.graph_seed_ids, [u128::MAX.to_string()]);
+        assert_eq!(trace.diagnostics.scores[0].after_weight, Some(0.25));
         assert_eq!(trace.retrievers[0].name, RetrieverName::Semantic);
         assert_eq!(
             trace.retrievers[0].candidates[0].kind,
             TraceItemKind::Memory
         );
+        assert_eq!(trace.space_reads[0].coverage, Coverage::Unavailable);
         assert_eq!(trace.space_reads[0].strategy, ReadStrategy::ResidentHnsw);
         assert_eq!(
             trace.filter_chain.dropped_by_limit[0].kind,
@@ -2325,12 +2365,12 @@ mod recall_trace_tests {
         let result: RecallResult = serde_json::from_str(
             r#"{"shape":"set","evidence_complete":true,"memories":[],
                 "shape_disposition":"honoured","claims":[{"statement_id":"s","object_label":"o",
-                "object_entity_id":null,"state":"current","tier":"asserted","confidence":1.0,
+                "object_entity_id":null,"state":"unspecified","tier":"asserted","confidence":1.0,
                 "valid_from_unix_nanos":0,"valid_to_unix_nanos":0,"evidence":[]}],
                 "claims_next_cursor":"0aff","is_final":false,"cumulative_count":1}"#,
         )
         .expect("decode recall");
-        assert_eq!(result.claims[0].state, ClaimState::Current);
+        assert_eq!(result.claims[0].state, ClaimState::Unspecified);
         assert_eq!(result.claims[0].tier, TrustTier::Asserted);
         let body = serde_json::to_value(RecallInput {
             query: "x".into(),
@@ -2522,6 +2562,75 @@ pub struct SpaceState {
     pub counts: Known<SpaceCounts>,
     pub stored_bytes: Known<StoreClassBytes>,
     pub stats_epoch: u64,
+}
+
+fn decimal_u64<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<u64, D::Error> {
+    let value = String::deserialize(decoder)?;
+    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(serde::de::Error::custom(
+            "expected an unsigned decimal string",
+        ));
+    }
+    value.parse().map_err(serde::de::Error::custom)
+}
+
+/// Settlement snapshot for the addressed space.
+#[derive(Clone, Debug, Deserialize)]
+pub struct SpaceStatus {
+    pub server_request_id: Option<crate::ServerRequestId>,
+    pub receipt: Option<HttpReceipt>,
+    pub settled: bool,
+    #[serde(deserialize_with = "decimal_u64")]
+    pub accepted_write_lsn: u64,
+    #[serde(deserialize_with = "decimal_u64")]
+    pub settled_through_lsn: u64,
+    #[serde(deserialize_with = "decimal_u64")]
+    pub extraction_pending: u64,
+    #[serde(deserialize_with = "decimal_u64")]
+    pub entity_resolution_pending: u64,
+    #[serde(deserialize_with = "decimal_u64")]
+    pub statement_indexing_pending: u64,
+    #[serde(deserialize_with = "decimal_u64")]
+    pub lexical_publication_pending: u64,
+    #[serde(deserialize_with = "decimal_u64")]
+    pub statement_vectors_queued: u64,
+    #[serde(deserialize_with = "decimal_u64")]
+    pub statement_vectors_in_flight: u64,
+    #[serde(deserialize_with = "decimal_u64")]
+    pub auto_edges_pending: u64,
+    #[serde(deserialize_with = "decimal_u64")]
+    pub temporal_edges_pending: u64,
+    #[serde(deserialize_with = "decimal_u64")]
+    pub failed_writes: u64,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub first_failure: Option<SpaceStatusFailure>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub latest_failure: Option<SpaceStatusFailure>,
+}
+
+/// An accepted write that cannot settle without repair.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+pub struct SpaceStatusFailure {
+    #[serde(deserialize_with = "decimal_u64")]
+    pub write_lsn: u64,
+    pub member: u32,
+    pub stage: LifecycleStage,
+    pub cause: LifecycleFailureCause,
+}
+
+pub use crate::wire::types::{LifecycleFailureCause, LifecycleStage};
+
+/// Outcome of waiting for an accepted-write watermark over HTTP.
+#[derive(Debug, thiserror::Error)]
+pub enum WaitSettledError {
+    #[error("settlement wait exceeded {0:?}")]
+    Timeout(std::time::Duration),
+    #[error("settlement wait cancelled")]
+    Cancelled,
+    #[error("write {} (member {}) failed at {:?}: {:?}", .0.write_lsn, .0.member, .0.stage, .0.cause)]
+    Failed(SpaceStatusFailure),
+    #[error(transparent)]
+    Request(#[from] super::BrainHttpError),
 }
 
 /// A space statistic: exact, or explicitly unknown with a reason — never an
@@ -3456,6 +3565,101 @@ pub enum StageEvent {
     },
 }
 
+/// A write transition in the exact-space lifecycle journal.
+#[derive(Clone, Debug, Deserialize)]
+pub struct LifecycleEvent {
+    #[serde(skip)]
+    cursor: String,
+    #[serde(deserialize_with = "decimal_u64")]
+    pub position: u64,
+    #[serde(deserialize_with = "decimal_u64")]
+    pub write_lsn: u64,
+    pub member: u32,
+    #[serde(deserialize_with = "decimal_u64")]
+    pub attempt: u64,
+    pub state: LifecycleState,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum LifecycleState {
+    Accepted,
+    RepairStarted,
+    Queued {
+        obligation: LifecycleObligation,
+    },
+    Started {
+        obligation: LifecycleObligation,
+    },
+    Retrying {
+        obligation: LifecycleObligation,
+    },
+    Completed {
+        obligation: LifecycleObligation,
+        #[serde(deserialize_with = "decimal_u64")]
+        count: u64,
+    },
+    Replaced {
+        obligation: LifecycleObligation,
+        replacement: LifecycleObligation,
+    },
+    Failed {
+        stage: LifecycleStage,
+        cause: LifecycleFailureCause,
+    },
+    Settled,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct LifecycleObligation {
+    pub stage: LifecycleStage,
+    pub item: String,
+    #[serde(deserialize_with = "decimal_u64")]
+    pub token: u64,
+}
+
+/// An inclusive range of evicted journal positions.
+#[derive(Clone, Debug, Deserialize)]
+pub struct LaggedEvent {
+    #[serde(skip)]
+    cursor: String,
+    #[serde(deserialize_with = "decimal_u64")]
+    pub first_missed: u64,
+    #[serde(deserialize_with = "decimal_u64")]
+    pub last_missed: u64,
+}
+
+impl LifecycleEvent {
+    #[must_use]
+    pub fn cursor(&self) -> &str {
+        &self.cursor
+    }
+
+    pub fn decode(data: &str, cursor: String) -> Result<Self, serde_json::Error> {
+        let mut event: Self = serde_json::from_str(data)?;
+        event.cursor = cursor;
+        Ok(event)
+    }
+}
+
+impl LaggedEvent {
+    #[must_use]
+    pub fn cursor(&self) -> &str {
+        &self.cursor
+    }
+
+    pub fn decode(data: &str, cursor: String) -> Result<Self, serde_json::Error> {
+        let mut event: Self = serde_json::from_str(data)?;
+        if event.first_missed == 0 || event.last_missed < event.first_missed {
+            return Err(serde::de::Error::custom(
+                "invalid missed subscription positions",
+            ));
+        }
+        event.cursor = cursor;
+        Ok(event)
+    }
+}
+
 /// One change-feed event.
 #[derive(Clone, Debug, Deserialize)]
 pub struct SubscriptionEvent {
@@ -3467,8 +3671,7 @@ pub struct SubscriptionEvent {
     pub kind: MemoryKind,
     pub salience: f32,
     pub timestamp_unix_nanos: u64,
-    /// The feed position. Pass the last one back as
-    /// [`SubscribeQuery::from_lsn`] to resume exactly.
+    /// The WAL position of the business event.
     pub lsn: u64,
     pub graph: Option<GraphEvent>,
     pub edge: Option<EdgeEvent>,
@@ -3480,10 +3683,32 @@ pub struct SubscriptionEvent {
 /// The terminal event, sent once when the feed closes.
 #[derive(Clone, Debug, Deserialize)]
 pub struct SubscriptionClosed {
-    /// Where the feed got to. Hand it back as `from_lsn` to resume.
-    pub final_lsn: u64,
+    /// The last journal position delivered, when available.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub final_cursor: Option<String>,
     /// `unsubscribed` | `ended` | `error`.
     pub reason: String,
+}
+
+impl SubscriptionClosed {
+    pub fn decode(data: &str) -> Result<Self, serde_json::Error> {
+        let closed: Self = serde_json::from_str(data)?;
+        if !matches!(closed.reason.as_str(), "unsubscribed" | "ended" | "error") {
+            return Err(serde::de::Error::custom(
+                "invalid subscription close reason",
+            ));
+        }
+        if closed
+            .final_cursor
+            .as_ref()
+            .is_some_and(|cursor| cursor.is_empty() || cursor.contains('\0'))
+        {
+            return Err(serde::de::Error::custom(
+                "invalid final subscription cursor",
+            ));
+        }
+        Ok(closed)
+    }
 }
 
 /// `subscribe` query.
@@ -3500,9 +3725,9 @@ pub struct SubscribeQuery {
     pub memories: Option<String>,
     #[serde(skip_serializing_if = "is_false")]
     pub include_history: bool,
-    /// Resume after this feed position.
+    /// Exclusive initial journal cursor.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub from_lsn: Option<u64>,
+    pub from_cursor: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_inflight: Option<u32>,
 }

@@ -15,8 +15,9 @@ from __future__ import annotations
 import socket
 import threading
 
-from brain_db_sdk import Auth, BrainClient
 from mock_frames import read_frame, write_frame
+
+from brain_db_sdk import Auth, BrainClient
 from brain_db_sdk.wire.cbor import from_cbor, to_cbor
 from brain_db_sdk.wire.frame import FLAG_EOS, Frame
 from brain_db_sdk.wire.opcode import Opcode

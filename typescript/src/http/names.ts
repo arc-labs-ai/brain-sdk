@@ -47,7 +47,10 @@ import type {
 class Names {
   private readonly known: ReadonlySet<string>;
 
-  constructor(declared: readonly string[], private readonly closed: boolean) {
+  constructor(
+    declared: readonly string[],
+    private readonly closed: boolean,
+  ) {
     this.known = new Set(declared);
   }
 
@@ -79,15 +82,19 @@ const ANSWER_SHAPE = names<AnswerShape>({
   empty: true,
   passages: true,
 });
-const CLAIM_STATE = names<ClaimState>({
-  current: true,
-  superseded: true,
-  contested: true,
-  stale: true,
-  unsupported: true,
-  retracted: true,
-  voided: true,
-});
+const CLAIM_STATE = names<ClaimState>(
+  {
+    current: true,
+    superseded: true,
+    contested: true,
+    stale: true,
+    unsupported: true,
+    retracted: true,
+    voided: true,
+    unspecified: true,
+  },
+  true,
+);
 const TRUST_TIER = names<TrustTier>({
   reported: true,
   observed: true,
@@ -156,7 +163,16 @@ const RETRIEVER_STATUS = names<RetrieverStatus>({
   timeout: true,
   failure: true,
 });
-const COVERAGE = names<Coverage>({ empty: true, covered: true, behind: true, diverged: true });
+const COVERAGE = names<Coverage>(
+  {
+    empty: true,
+    covered: true,
+    behind: true,
+    diverged: true,
+    unavailable: true,
+  },
+  true,
+);
 const READ_STRATEGY = names<ReadStrategy>({
   rescore: true,
   codes_then_rescore: true,

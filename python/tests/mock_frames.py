@@ -5,8 +5,13 @@ from weakref import WeakKeyDictionary
 
 from brain_db_sdk.transport import read_frame as read_wire_frame
 from brain_db_sdk.transport import write_frame as write_wire_frame
-from brain_db_sdk.wire.envelope import Receipt, ReceiptOutcome, ResponseEnvelope
-from brain_db_sdk.wire.envelope import decode_request, encode_response
+from brain_db_sdk.wire.envelope import (
+    Receipt,
+    ReceiptOutcome,
+    ResponseEnvelope,
+    decode_request,
+    encode_response,
+)
 from brain_db_sdk.wire.frame import FLAG_EOS, Frame
 from brain_db_sdk.wire.opcode import Opcode
 from brain_db_sdk.wire.types import ErrorResponse, decode_payload

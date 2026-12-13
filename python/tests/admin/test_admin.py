@@ -149,10 +149,7 @@ CASES = [
 def test_request_round_trip(_method, _req_op, _resp_op, payload, _response, _fixture):
     encoded = encode_payload(payload)
     assert decode_payload(type(payload), encoded) == payload
-    if hasattr(payload, "limit"):
-        expected = {"limit": 37}
-    else:
-        expected = {"proposal_id": payload.proposal_id}
+    expected = {"limit": 37} if hasattr(payload, "limit") else {"proposal_id": payload.proposal_id}
     assert encoded == cbor2.dumps(expected)
 
 

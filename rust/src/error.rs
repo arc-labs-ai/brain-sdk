@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use crate::wire::cbor::CborError;
 use crate::wire::frame::FrameError;
-use crate::wire::types::{ErrorCategoryWire, ErrorCodeWire, ErrorResponse};
+use crate::wire::types::{ErrorCategoryWire, ErrorCodeWire, ErrorResponse, SpaceStatusFailure};
 
 /// Result alias for client operations.
 pub type Result<T> = std::result::Result<T, BrainError>;
@@ -25,6 +25,23 @@ pub(crate) const INSECURE_TRANSPORT_MESSAGE: &str =
 
 /// Message prefix of the refusal for a space that was never created.
 const SPACE_NOT_FOUND_PREFIX: &str = "space not found";
+
+/// Outcome of waiting for one accepted-write watermark.
+#[derive(Debug, thiserror::Error)]
+pub enum WaitSettledError {
+    /// The wait exceeded its deadline.
+    #[error("settlement wait exceeded {0:?}")]
+    Timeout(Duration),
+    /// The caller cancelled the wait.
+    #[error("settlement wait cancelled")]
+    Cancelled,
+    /// An accepted write failed before the target watermark settled.
+    #[error("write {} (member {}) failed at {:?}: {:?}", .0.write_lsn, .0.member, .0.stage, .0.cause)]
+    Failed(SpaceStatusFailure),
+    /// A status request failed.
+    #[error(transparent)]
+    Request(#[from] BrainError),
+}
 
 /// A failure from any client operation.
 #[derive(Debug, thiserror::Error)]

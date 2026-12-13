@@ -11,15 +11,18 @@ Forward the options supplied by :func:`~brain_db_sdk.retry.with_retry` to each a
 
 from __future__ import annotations
 
+import math
 import ssl
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TypeVar
 
-from .errors import ProtocolError
+from .errors import BrainError, BrainTimeout, ProtocolError
 from .mux import HandshakeOutcome, MuxConnection, Subscription
-from .retry import RetryPolicy
+from .retry import RetryPolicy, is_overloaded
+from .wire.cbor import CborError
 from .wire.envelope import (
     DEFAULT_CALL_OPTIONS,
     Answered,
@@ -159,6 +162,9 @@ from .wire.types import (
     SpacePermissions,
     SpaceStateRequest,
     SpaceStateResponse,
+    SpaceStatusFailure,
+    SpaceStatusRequest,
+    SpaceStatusResponse,
     StatementCreateRequest,
     StatementCreateResponse,
     StatementGetRequest,
@@ -222,6 +228,75 @@ DEFAULT_CLIENT_ID = "brain-db-sdk-python"
 # number raised to cover both leaves every read hanging for two minutes on a
 # dead connection.
 DEFAULT_DERIVED_WRITE_TIMEOUT = 120.0
+
+
+class SettlementFailed(BrainError):
+    """A permanent write failure blocks the requested settlement frontier."""
+
+    def __init__(self, target_lsn: int, failure: SpaceStatusFailure) -> None:
+        super().__init__(
+            f"settlement through LSN {target_lsn} blocked by write "
+            f"{failure.write_lsn}/{failure.member}: {failure.stage.name} ({failure.cause.name})"
+        )
+        self.target_lsn = target_lsn
+        self.failure = failure
+
+
+class _SettlementWait:
+    def __init__(self, clock: Callable[[], float], timeout: float, target_lsn: int | None) -> None:
+        if not math.isfinite(timeout) or timeout < 0:
+            raise ValueError("timeout must be finite and nonnegative")
+        if target_lsn is not None and (
+            type(target_lsn) is not int or not 0 <= target_lsn < 1 << 64
+        ):
+            raise ValueError("target_lsn must be an unsigned 64-bit integer")
+        self._clock = clock
+        self._deadline = clock() + timeout
+        self.timeout = timeout
+        self._target_lsn = target_lsn
+        self._backoff = 0.025
+        self._transient_failures = 0
+
+    def remaining(self) -> float:
+        remaining = self._deadline - self._clock()
+        if remaining <= 0:
+            raise BrainTimeout(self.timeout)
+        return remaining
+
+    def reached(self, status: SpaceStatusResponse) -> bool:
+        self._transient_failures = 0
+        if self._target_lsn is None:
+            self._target_lsn = status.accepted_write_lsn
+        target = self._target_lsn
+        failure = status.first_failure
+        if failure is not None and failure.write_lsn <= target:
+            raise SettlementFailed(target, failure)
+        self.remaining()
+        return status.settled_through_lsn >= target
+
+    def delay(self) -> float:
+        delay = min(self._backoff, self.remaining())
+        self._backoff = min(2 * self._backoff, 1.0)
+        return delay
+
+    def retry(self, exc: Exception) -> bool:
+        if not isinstance(
+            exc, (BrainTimeout, TimeoutError, InterruptedError, BlockingIOError)
+        ) and not is_overloaded(exc):
+            return False
+        self.remaining()
+        self._transient_failures += 1
+        return self._transient_failures <= 3
+
+
+def _decode_space_status(frames: list[Frame]) -> Answered[SpaceStatusResponse]:
+    if len(frames) != 1 or frames[0].opcode != Opcode.SPACE_STATUS_RESP:
+        raise ProtocolError("expected a single SPACE_STATUS_RESP frame")
+    try:
+        envelope, body = decode_response(frames[0].payload)
+    except (CborError, KeyError, TypeError, ValueError) as exc:
+        raise ProtocolError("invalid SPACE_STATUS_RESP envelope") from exc
+    return envelope.answer(decode_payload(SpaceStatusResponse, body))
 
 
 # Root namespace UUID for space-id derivation. The server's frozen seed — the
@@ -1067,6 +1142,36 @@ class BrainClient:
         return self._unary(
             Opcode.SPACE_STATE_REQ, Opcode.SPACE_STATE_RESP, SpaceStateResponse, request, options
         )
+
+    def space_status(
+        self, request: SpaceStatusRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[SpaceStatusResponse]:
+        """Read settlement status for the request's exact space."""
+        payload = encode_request(Opcode.SPACE_STATUS_REQ, encode_payload(request), options)
+        return _decode_space_status(self._conn.request(Opcode.SPACE_STATUS_REQ, payload))
+
+    def wait_settled(
+        self,
+        request: SpaceStatusRequest,
+        timeout: float,
+        options: CallOptions = DEFAULT_CALL_OPTIONS,
+        *,
+        target_lsn: int | None = None,
+    ) -> Answered[SpaceStatusResponse]:
+        """Wait for the target LSN, or the accepted watermark of the first successful poll."""
+        wait = _SettlementWait(time.monotonic, timeout, target_lsn)
+        payload = encode_request(Opcode.SPACE_STATUS_REQ, encode_payload(request), options)
+        while True:
+            try:
+                frame = self._conn.poll_space_status(payload, wait.remaining)
+                answer = _decode_space_status([frame])
+            except Exception as exc:
+                if not wait.retry(exc):
+                    raise
+            else:
+                if wait.reached(answer.value):
+                    return answer
+            time.sleep(wait.delay())
 
     def receipt_lookup(
         self, request: ReceiptLookupRequest, options: CallOptions = DEFAULT_CALL_OPTIONS

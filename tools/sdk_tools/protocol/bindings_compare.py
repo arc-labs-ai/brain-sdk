@@ -44,6 +44,7 @@ UNNAMED_TYPES: dict[str, dict[str, str]] = {
 # Enums a binding satisfies with an identical one under another name.
 EQUIVALENT_ENUMS: dict[str, dict[str, str]] = {
     "typescript": {
+        "ErrorCodeWire": "WireErrorCode",
         # Byte-identical to RankedItemKindWire (Memory/Statement/Entity/Relation
         # = 0..3); the bindings name it once rather than twice.
         "RecallCandidateKind": "RankedItemKindWire",
@@ -57,13 +58,6 @@ EQUIVALENT_ENUMS: dict[str, dict[str, str]] = {
         "RetrieverWire": None,
     },
 }
-
-DOCUMENTED_SUBSETS: dict[str, str] = {
-    "ErrorCodeWire": "the bindings name only the codes they reason about; "
-    "ErrorResponse.code is a plain integer, so unnamed codes still round-trip",
-    "ErrorCode": "same",
-}
-
 
 def compare(ref: dict, other: dict, lang: str) -> tuple[list[str], int]:
     problems: list[str] = []
@@ -161,8 +155,6 @@ def compare(ref: dict, other: dict, lang: str) -> tuple[list[str], int]:
         r_variants = {v["name"]: v.get("discriminant") for v in r_def["variants"]}
         if not any(d is not None for d in r_variants.values()):
             continue  # tagged enum: no discriminants to compare
-        if name in DOCUMENTED_SUBSETS:
-            continue
         if name in EQUIVALENT_ENUMS.get(lang, {}):
             alias = EQUIVALENT_ENUMS[lang][name]
             if alias is None:

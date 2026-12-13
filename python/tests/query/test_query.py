@@ -73,7 +73,9 @@ def test_query_trace_with_explicit_retrievers_is_refused(it):
 def test_explain_refuses_explicit_retrievers(it, retriever):
     client, _space = it.connect_fresh()
     try:
-        with pytest.raises(ServerError, match="QUERY_EXPLAIN requires Auto retriever selection") as excinfo:
+        with pytest.raises(
+            ServerError, match="QUERY_EXPLAIN requires Auto retriever selection"
+        ) as excinfo:
             client.query_explain(
                 QueryExplainRequest(
                     _query("anything", retrievers=RetrieverSelection.explicit([retriever]))
