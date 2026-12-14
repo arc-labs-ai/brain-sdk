@@ -183,7 +183,7 @@ pub struct Converted { state: usize }
         )
         self.assert_projection(manifest, errors=manifest["unparsed"])
 
-    def test_ordinary_struct_keeps_public_fields_across_continuation_lines(self):
+    def test_serde_struct_keeps_private_and_public_wire_fields(self):
         manifest = parse_source(
             """
 #[derive(serde::Serialize)]
@@ -203,12 +203,13 @@ pub struct Ordinary {
                     "serde": {},
                     "fields": [
                         {"name": "kept", "type": "Option< Vec<u8>, >", "serde": {}},
+                        {"name": "hidden", "type": "u32", "serde": {}},
                         {"name": "last", "type": "u64", "serde": {}},
                     ],
                 }
             },
         )
-        self.assertEqual(manifest["unparsed"], ["struct Ordinary: hidden: u32,"])
+        self.assertEqual(manifest["unparsed"], [])
 
     def test_empty_input_and_inline_struct_fields(self):
         cases = (

@@ -17,6 +17,7 @@ def _stage_gate(staged):
         "tools/check",
         "conformance/SOURCE.txt",
         "conformance/protocol.json",
+        "rust/src/assertion_values.rs",
         "tools/protocol-manifest/Cargo.toml",
         "tools/protocol-manifest/Cargo.lock",
     ):

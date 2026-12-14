@@ -27,6 +27,7 @@ _PYTHON_WIRE = (
 )
 _TYPESCRIPT_WIRE = (
     "typescript/src/wire/types.ts",
+    "typescript/src/wire/lifecycle.ts",
     "typescript/src/wire/opcode.ts",
     "typescript/src/wire/frame.ts",
 )
@@ -60,7 +61,7 @@ def _compare_binding(sdk: dict, language: str, source: bytes) -> int:
 def _compare(step: str, report: Callable[..., int], *args: object) -> int:
     try:
         return report(*args)
-    except (AttributeError, LookupError, TypeError, ValueError) as error:
+    except (AttributeError, LookupError, SyntaxError, TypeError, ValueError) as error:
         return diagnose(step, error)
 
 
@@ -119,6 +120,24 @@ def run(argv: list[str]) -> int:
             print(diagnostic, file=sys.stderr)
         return 1
 
+    # The server protocol refers to assertion model enums from brain-core.
+    # Their local mirrors also supply the names and encodings used by bindings.
+    values = generate(SDK_ROOT, Path("rust/src/assertion_values.rs"))
+    if values.returncode:
+        return values.returncode
+    try:
+        assertion_values = json.loads(values.stdout)
+        diagnostics = assertion_values["unparsed"]
+        value_enums = assertion_values["enums"]
+    except (LookupError, TypeError, ValueError, RecursionError) as error:
+        return diagnose("protocol: Rust SDK assertion values", error)
+    if diagnostics:
+        print("error: Rust SDK assertion values have unparsed declarations", file=sys.stderr)
+        for diagnostic in diagnostics:
+            print(diagnostic, file=sys.stderr)
+        return 1
+    binding_reference = {**sdk, "enums": {**value_enums, **sdk["enums"]}}
+
     sources = []
     for filenames in (_PYTHON_WIRE, _TYPESCRIPT_WIRE):
         result = capture(SDK_ROOT, "protocol: read bindings", "cat", *filenames)
@@ -137,11 +156,11 @@ def run(argv: list[str]) -> int:
     rust_status = _compare("protocol: Rust comparison", rust_compare.report, server, sdk)
     print()
     print("── Python vs Rust SDK")
-    python_status = _compare("protocol: Python comparison", _compare_binding, sdk, "python", python)
+    python_status = _compare("protocol: Python comparison", _compare_binding, binding_reference, "python", python)
     print()
     print("── TypeScript vs Rust SDK")
     typescript_status = _compare(
-        "protocol: TypeScript comparison", _compare_binding, sdk, "typescript", typescript
+        "protocol: TypeScript comparison", _compare_binding, binding_reference, "typescript", typescript
     )
 
     print()

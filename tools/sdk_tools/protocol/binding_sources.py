@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import re
 
 
@@ -11,10 +12,15 @@ def rust_shape(ty: str) -> str:
     m = re.match(r"^Option<(.+)>$", ty)
     if m:
         return f"opt({rust_shape(m.group(1))})"
+    m = re.match(r"^BoundedRows<(.+), [A-Z_]+>$", ty)
+    if m:
+        return f"list({rust_shape(m.group(1))})"
     m = re.match(r"^Vec<(.+)>$", ty)
     if m:
         inner = m.group(1).strip()
         return "blob" if inner == "u8" else f"list({rust_shape(inner)})"
+    if ty in {"EventEntityIdWire", "ServerRequestId", "SchemaGenerationId"}:
+        return "blob"
     if re.match(r"^\[u8; ?\d+\]$", ty):
         return "blob"
     if ty in ("String", "str", "&str"):
@@ -26,23 +32,42 @@ def rust_shape(ty: str) -> str:
     return "scalar"
 
 
-def _py_shape(ty: str) -> str:
+def _py_shape(ty: str, strings: set[str]) -> str:
     ty = ty.strip()
+    # Strip bracketed arguments before looking for a top-level None arm.
+    if ty.endswith(" | None") and _top_level_none(ty):
+        return f"opt({_py_shape(ty.removesuffix(' | None'), strings)})"
     m = re.match(r"^Optional\[(.+)\]$", ty)
     if m:
-        return f"opt({_py_shape(m.group(1))})"
+        return f"opt({_py_shape(m.group(1), strings)})"
     m = re.match(r"^(?:list|List)\[(.+)\]$", ty)
     if m:
-        return f"list({_py_shape(m.group(1))})"
+        return f"list({_py_shape(m.group(1), strings)})"
     if ty in ("bytes", "bytearray"):
         return "blob"
-    if ty == "str":
+    if ty == "str" or ty in strings or _string_literals(ty):
         return "str"
     if ty == "bool":
         return "bool"
     if ty in ("int", "float"):
         return "num"
     return "scalar"
+
+
+def _top_level_none(ty: str) -> bool:
+    depth = 0
+    for index, char in enumerate(ty):
+        if char in "[(":
+            depth += 1
+        elif char in "])":
+            depth -= 1
+        elif char == "|" and depth == 0 and ty[index + 1:].strip() == "None":
+            return True
+    return False
+
+
+def _string_literals(ty: str) -> bool:
+    return re.fullmatch(r'Literal\[(?:\s*"[^"]+"\s*,?)+\]', ty) is not None
 
 
 def _ts_shape(ty: str, aliases: dict[str, str]) -> str:
@@ -62,7 +87,7 @@ def _ts_shape(ty: str, aliases: dict[str, str]) -> str:
     m = re.match(r"^(.+)\[\]$", ty)
     if m:
         inner = m.group(1).strip()
-        return "blob" if inner == "Uint8Array" else f"list({_ts_shape(inner, aliases)})"
+        return f"list({_ts_shape(inner, aliases)})"
     m = re.match(r"^(?:Array|ReadonlyArray)<(.+)>$", ty)
     if m:
         return f"list({_ts_shape(m.group(1), aliases)})"
@@ -82,6 +107,12 @@ def extract_python(text: str) -> dict:
     """`@dataclass` field declarations and int-constant enum classes."""
     structs: dict = {}
     enums: dict = {}
+    strings = set()
+    for statement in ast.parse(text).body:
+        if not isinstance(statement, ast.Assign):
+            continue
+        if _string_literals(ast.unparse(statement.value).replace("'", '"')):
+            strings.update(target.id for target in statement.targets if isinstance(target, ast.Name))
     # Match each class with its preceding decorator.
     starts = [m for m in re.finditer(r"^class (\w+)", text, re.M)]
     for i, m in enumerate(starts):
@@ -97,7 +128,7 @@ def extract_python(text: str) -> dict:
 
         # The decorator sits on the line(s) directly above the `class`.
         preceding = text[:  m.start()].rstrip().rsplit("\n", 1)[-1].strip()
-        if preceding.startswith("@dataclass"):
+        if preceding.startswith("@dataclass") or re.match(r"\(TypedDict[,)]", body):
             fields = []
             for fm in re.finditer(r"^    (\w+)\s*:\s*([^=\n]+?)(?:\s*=.*)?$", decls, re.M):
                 fname = fm.group(1)
@@ -106,7 +137,7 @@ def extract_python(text: str) -> dict:
                     continue
                 has_default = "=" in fm.group(0).split(":", 1)[1]
                 fields.append(
-                    {"name": fname, "shape": _py_shape(fty), "default": has_default}
+                    {"name": fname, "shape": _py_shape(fty, strings), "default": has_default}
                 )
             structs[name] = {"fields": fields}
         else:
@@ -133,7 +164,17 @@ def extract_typescript(text: str) -> dict:
     for m in re.finditer(r'^export type (\w+) =((?:\s*\|?\s*"[^"]+")+);', text, re.M):
         aliases[m.group(1)] = "string"
 
-    for m in re.finditer(r"export interface (\w+)\s*\{", text):
+    # A const array of text literals also defines a tagged unit enum.
+    text_arrays = set(re.findall(
+        r'^(?:export )?const (\w+) = \[(?:\s*"[^"]+"\s*,?)+\s*\] as const;', text, re.M
+    ))
+    for name, array in re.findall(
+        r"^export type (\w+) = \(typeof (\w+)\)\[number\];", text, re.M
+    ):
+        if array in text_arrays:
+            aliases[name] = "string"
+
+    for m in re.finditer(r"export interface (\w+)(?:<[^>]+>)?\s*\{", text):
         name = m.group(1)
         depth = 0
         for j in range(m.end() - 1, len(text)):
@@ -236,13 +277,19 @@ def enum_aware_shape(ty: str, ref: dict) -> str:
     payload variant encodes as a single-key map for that variant, so a binding
     typing it `str` alone cannot express it.
     """
-    inner = re.sub(r"^(?:Option|Vec)<(.+)>$", r"\1", ty.strip())
-    e = ref["enums"].get(inner)
+    ty = ty.strip()
+    wrapped = re.fullmatch(r"(Option|Vec)<(.+)>", ty)
+    if wrapped:
+        outer, inner = wrapped.groups()
+        if ty != "Vec<u8>":
+            shape = enum_aware_shape(inner, ref)
+            return f"{'opt' if outer == 'Option' else 'list'}({shape})"
+    e = ref["enums"].get(ty)
     if e and e["encoding"] == "tagged":
         has_payload = any("payload" in v or "struct" in v for v in e["variants"])
-        leaf = "str_or_map" if has_payload else "str"
-        return rust_shape(ty).replace("scalar", leaf)
-    return rust_shape(ty)
+        return "str_or_map" if has_payload else "str"
+    newtype = ref["structs"].get(ty, {}).get("newtype")
+    return enum_aware_shape(newtype, ref) if newtype else rust_shape(ty)
 
 
 def shapes_compatible(want: str, got: str) -> bool:
@@ -263,6 +310,8 @@ def shapes_compatible(want: str, got: str) -> bool:
     # `scalar` is what a union shapes to. A bare `str` is too narrow.
     if want == "str_or_map" and got in ("leaf", "scalar"):
         return True
-    if want.startswith("opt(") and got.startswith("opt("):
-        return shapes_compatible(want[4:-1], got[4:-1])
+    for container in ("opt", "list"):
+        prefix = container + "("
+        if want.startswith(prefix) and got.startswith(prefix):
+            return shapes_compatible(want[len(prefix):-1], got[len(prefix):-1])
     return False

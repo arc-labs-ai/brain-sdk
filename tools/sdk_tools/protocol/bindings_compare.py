@@ -90,7 +90,7 @@ def compare(ref: dict, other: dict, lang: str) -> tuple[list[str], int]:
             )
 
     for name, r_def in sorted(ref["structs"].items()):
-        if name in UNNAMED_TYPES.get(lang, {}):
+        if name in UNNAMED_TYPES.get(lang, {}) or "newtype" in r_def:
             continue
         name = EQUIVALENT_TYPES.get(lang, {}).get(name, name)
         name = counterpart(name, other["structs"]) or name

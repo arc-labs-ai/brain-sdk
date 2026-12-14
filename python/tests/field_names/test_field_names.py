@@ -36,7 +36,7 @@ import pytest
 from corpus_fixtures import read_body_fixture, read_mirror
 
 from brain_db_sdk.wire.cbor import _FloatField
-from brain_db_sdk.wire.types import decode_payload
+from brain_db_sdk.wire.types import CivilSourceTime, InstantSourceTime, decode_payload
 
 
 def _payload_types() -> dict:
@@ -94,6 +94,10 @@ def _project(value):
         for f in dataclasses.fields(value):
             key = FIELD_ALIASES.get(f.name, f.name)
             out[key] = _project(getattr(value, f.name))
+        if isinstance(value, CivilSourceTime):
+            return {"Civil": out}
+        if isinstance(value, InstantSourceTime):
+            return {"Instant": out}
         return out
     if isinstance(value, dict):
         return {k: _project(v) for k, v in value.items()}

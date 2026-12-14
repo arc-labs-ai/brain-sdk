@@ -91,6 +91,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 want: None,
                 resolved_cell: None,
                 claims_cursor: Vec::new(),
+                event_operator: None,
             },
             &brain_db_sdk::CallOptions::default(),
         )

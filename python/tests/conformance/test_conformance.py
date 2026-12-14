@@ -504,3 +504,43 @@ def test_c1_response_envelope(name, op, outcome):
     assert envelope.receipt.op == op
     assert envelope.receipt.outcome.kind == outcome
     assert encode_response(envelope, body) == golden + body
+
+
+_MULTIHOP_VECTORS = json.loads((CORPUS.parent / "multihop-vectors.json").read_text())
+
+
+@pytest.mark.parametrize("name", _MULTIHOP_VECTORS)
+def test_multihop_native_wire_vectors(name: str) -> None:
+    """Exercise the committed engine's multihop native contract vectors."""
+    raw = bytes.fromhex(_MULTIHOP_VECTORS[name])
+    if name.startswith("bad_resp_inspect_"):
+        with pytest.raises(ValueError, match="receipt row counts disagree"):
+            decode_payload(t.MemoryInspectResponse, raw)
+        return
+    if name.startswith("bad_"):
+        payload_type = t.RecallRequest if name.startswith("bad_req_") else t.RecallResponseFrame
+        with pytest.raises(TypeError, match="CBOR byte string"):
+            decode_payload(payload_type, raw)
+        return
+    if name.startswith("req_"):
+        request = decode_payload(t.RecallRequest, raw)
+        assert request.event_operator is not None
+        assert encode_payload(request) == raw
+    elif name.startswith("resp_inspect_"):
+        inspected = decode_payload(t.MemoryInspectResponse, raw)
+        assert inspected.diagnostics is not None
+        assert inspected.diagnostics.occurrences is not None
+        assert inspected.diagnostics.occurrences.rows[0].local_id == 3
+        assert encode_payload(inspected) == raw
+    else:
+        frame = decode_payload(t.RecallResponseFrame, raw)
+        if name == "resp_recall_multihop":
+            assert frame.trace is not None
+            trace = frame.trace.diagnostics.multihop
+            assert trace is not None
+            assert trace.identity.overlay is not None
+            assert trace.identity.overlay.frontier == 79
+            assert trace.hydration is not None and trace.hydration.truncated
+        else:
+            assert frame.event_result is not None
+        assert encode_payload(frame) == raw

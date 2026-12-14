@@ -1010,3 +1010,63 @@ fn c1_envelopes_match_the_plan_vectors() {
         assert_eq!(to_cbor_bytes(&envelope), expected);
     }
 }
+
+/// Body vectors from the engine's multihop_native_contract_roundtrip at f45ba7cb.
+#[test]
+fn multihop_native_wire_vectors() {
+    let vectors: BTreeMap<String, String> =
+        serde_json::from_str(include_str!("../../../conformance/multihop-vectors.json")).unwrap();
+    for (name, vector) in vectors {
+        let bytes: Vec<_> = vector
+            .as_bytes()
+            .chunks_exact(2)
+            .map(|digits| u8::from_str_radix(std::str::from_utf8(digits).unwrap(), 16).unwrap())
+            .collect();
+        let encoded = if name.starts_with("bad_req_") {
+            assert!(from_cbor_bytes::<RecallRequest>(&bytes).is_err(), "{name}");
+            continue;
+        } else if name.starts_with("bad_resp_inspect_") {
+            assert!(
+                from_cbor_bytes::<MemoryInspectResponse>(&bytes).is_err(),
+                "{name}"
+            );
+            continue;
+        } else if name.starts_with("bad_resp_") {
+            assert!(
+                from_cbor_bytes::<RecallResponseFrame>(&bytes).is_err(),
+                "{name}"
+            );
+            continue;
+        } else if name.starts_with("req_") {
+            let request: RecallRequest = from_cbor_bytes(&bytes).unwrap();
+            assert!(request.event_operator.is_some(), "{name}");
+            to_cbor_bytes(&request)
+        } else if name.starts_with("resp_inspect_") {
+            let response: MemoryInspectResponse = from_cbor_bytes(&bytes).unwrap();
+            let diagnostics = response.diagnostics.as_ref().unwrap();
+            assert_eq!(
+                diagnostics.occurrences.as_ref().unwrap().rows[0].local_id,
+                3
+            );
+            to_cbor_bytes(&response)
+        } else {
+            let frame: RecallResponseFrame = from_cbor_bytes(&bytes).unwrap();
+            if name == "resp_recall_multihop" {
+                let trace = frame
+                    .trace
+                    .as_ref()
+                    .unwrap()
+                    .diagnostics
+                    .multihop
+                    .as_ref()
+                    .unwrap();
+                assert_eq!(trace.identity.overlay.unwrap().frontier, 79);
+                assert!(trace.hydration.as_ref().unwrap().truncated);
+            } else {
+                assert!(frame.event_result.is_some(), "{name}");
+            }
+            to_cbor_bytes(&frame)
+        };
+        assert_eq!(encoded, bytes, "{name}");
+    }
+}

@@ -162,6 +162,15 @@ fn the_http_module_re_exports_every_type_it_defines() {
     const TYPES: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/http/types.rs"));
     const MOD: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/http/mod.rs"));
 
+    fn re_exports<'a>(source: &'a str, prefix: &'static str) -> impl Iterator<Item = &'a str> {
+        source
+            .split(prefix)
+            .skip(1)
+            .filter_map(|rest| rest.split_once("};").map(|(names, _)| names))
+            .flat_map(|names| names.split(',').map(str::trim))
+            .filter(|name| !name.is_empty())
+    }
+
     let defined: Vec<&str> = TYPES
         .lines()
         .filter_map(|l| {
@@ -175,6 +184,7 @@ fn the_http_module_re_exports_every_type_it_defines() {
                 .trim()
         })
         .filter(|n| !n.is_empty())
+        .chain(re_exports(TYPES, "pub use crate::wire::types::{"))
         .collect();
     assert!(
         defined.len() > 100,
@@ -182,16 +192,7 @@ fn the_http_module_re_exports_every_type_it_defines() {
         defined.len()
     );
 
-    let list = MOD
-        .split_once("pub use types::{")
-        .and_then(|(_, rest)| rest.split_once("};"))
-        .map(|(inner, _)| inner)
-        .expect("http/mod.rs must re-export types");
-    let exported: Vec<&str> = list
-        .split(',')
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-        .collect();
+    let exported: Vec<&str> = re_exports(MOD, "pub use types::{").collect();
 
     let missing: Vec<&&str> = defined.iter().filter(|n| !exported.contains(n)).collect();
     assert!(

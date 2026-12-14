@@ -716,10 +716,10 @@ async fn write_assertion_contract_inspect_keeps_stored_generation_and_typed_rows
     let AdmitReceiptView::Completed { outcomes, .. } = receipt.admit else {
         panic!("expected completed admission");
     };
-    assert_eq!((outcomes.total, outcomes.returned), (1, 1));
-    assert_eq!(outcomes.rows[0].ordinal, row.assertion_id.ordinal);
+    assert_eq!((outcomes.total(), outcomes.returned()), (1, 1));
+    assert_eq!(outcomes.rows()[0].ordinal, row.assertion_id.ordinal);
     assert_eq!(
-        outcomes.rows[0].disposition,
+        outcomes.rows()[0].disposition,
         AdmissionDisposition::Admitted(row.assertion_id.clone())
     );
 }

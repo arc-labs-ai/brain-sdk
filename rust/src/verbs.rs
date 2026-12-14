@@ -139,6 +139,7 @@ pub struct RecallBuilder {
     want: Option<WantWire>,
     resolved_cell: Option<ResolvedCell>,
     claims_cursor: Vec<u8>,
+    event_operator: Option<crate::wire::types::EventOperatorWire>,
 }
 
 impl RecallBuilder {
@@ -165,6 +166,7 @@ impl RecallBuilder {
             want: None,
             resolved_cell: None,
             claims_cursor: Vec::new(),
+            event_operator: None,
         }
     }
 
@@ -348,6 +350,13 @@ impl RecallBuilder {
         self
     }
 
+    /// Run an explicit event query instead of retrieving passages.
+    #[must_use]
+    pub fn event_operator(mut self, operator: crate::wire::types::EventOperatorWire) -> Self {
+        self.event_operator = Some(operator);
+        self
+    }
+
     /// Finish into a wire [`RecallRequest`].
     #[must_use]
     pub fn build(self) -> RecallRequest {
@@ -371,6 +380,7 @@ impl RecallBuilder {
             want: self.want,
             resolved_cell: self.resolved_cell,
             claims_cursor: self.claims_cursor,
+            event_operator: self.event_operator,
         }
     }
 }

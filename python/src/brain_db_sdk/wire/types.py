@@ -32,7 +32,18 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field, fields
 from enum import IntEnum
-from typing import Any, Generic, Literal, Optional, Protocol, TypedDict, TypeVar, Union, cast
+from typing import (
+    Any,
+    Generic,
+    Literal,
+    Optional,
+    Protocol,
+    TypedDict,
+    TypeVar,
+    Union,
+    cast,
+    get_args,
+)
 
 from .cbor import (
     CborError,
@@ -2038,6 +2049,22 @@ class AssertionInspectRow:
         )
 
 
+class ReceiptRows(TypedDict):
+    rows: list[object]
+    total: int
+    returned: int
+
+
+def _decode_receipt_rows(value: object) -> ReceiptRows:
+    m = _as_map(value)
+    rows = _event_array(m["rows"])
+    total = _wire_uint(m["total"], "total", 32)
+    returned = _wire_uint(m["returned"], "returned", 32)
+    if len(rows) > 64 or returned != len(rows) or returned > total:
+        raise ValueError("receipt row counts disagree")
+    return {"rows": rows, "total": total, "returned": returned}
+
+
 class _ReceiptCounts(TypedDict):
     total: int
     returned: int
@@ -2175,6 +2202,24 @@ class _AdmitFailedStage(TypedDict):
 AdmitReceiptView = Literal["not_run"] | _AdmitFailedStage | _AdmitCompletedStage
 
 
+def _decode_receipt_stage(
+    value: object, row_fields: tuple[str, ...], failure_reasons: tuple[str, ...]
+) -> object:
+    if value == "not_run":
+        return value
+    tag, payload = _event_tagged(value)
+    if tag == "failed":
+        return {"failed": _event_variant(payload, failure_reasons)}
+    if tag == "completed":
+        m = _as_map(payload)
+        return {"completed": {name: _decode_receipt_rows(m[name]) for name in row_fields}}
+    raise ValueError("unknown derivation stage variant")
+
+
+_MODEL_STAGE_FAILURES = ("deferred", "deadline", "provider", "invalid_output", "limit_exceeded")
+_ADMIT_STAGE_FAILURES = ("deferred", "deadline", "stale_attempt", "owner_refused")
+
+
 @dataclass(frozen=True)
 class DerivationReceiptView:
     """Bounded stage results for the published assertion set, including an empty set."""
@@ -2210,7 +2255,23 @@ class DerivationReceiptView:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> DerivationReceiptView:
         return cls(
-            _schema_generation_id(m["schema_generation_id"]), m["detect"], m["compose"], m["admit"]
+            _schema_generation_id(m["schema_generation_id"]),
+            cast(
+                "DetectReceiptView",
+                _decode_receipt_stage(m["detect"], ("findings",), _MODEL_STAGE_FAILURES),
+            ),
+            cast(
+                "ComposeReceiptView",
+                _decode_receipt_stage(
+                    m["compose"], ("used", "unused", "outcomes"), _MODEL_STAGE_FAILURES
+                ),
+            ),
+            cast(
+                "AdmitReceiptView",
+                _decode_receipt_stage(
+                    m["admit"], ("outcomes", "downgrades"), _ADMIT_STAGE_FAILURES
+                ),
+            ),
         )
 
 
@@ -2233,11 +2294,16 @@ class AssertionInspectView:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> AssertionInspectView:
+        rows = _event_array(m["assertions"])
+        total = _wire_uint(m["total_assertions"], "total_assertions", 32)
+        truncated = _wire_bool(m["truncated"])
+        if len(rows) > 64 or len(rows) > total or truncated != (len(rows) < total):
+            raise ValueError("assertion slice counts disagree")
         return cls(
-            [AssertionInspectRow.from_map(row) for row in m["assertions"]],
+            [AssertionInspectRow.from_map(_as_map(row)) for row in rows],
             _optional_from_map(m.get("receipt"), DerivationReceiptView.from_map),
-            m["total_assertions"],
-            m["truncated"],
+            total,
+            truncated,
         )
 
 
@@ -2362,7 +2428,7 @@ class MemoryInspectResponse:
 
     source_context: SourceContext | None = None
     assertion_inspect: AssertionInspectView | None = None
-    diagnostics: dict[str, Any] | None = None
+    diagnostics: Optional[MemoryInspectDiagnostics] = None
 
     def edges_are_complete(self) -> bool:
         """Whether ``edges`` is the full set rather than a capped view.
@@ -2394,7 +2460,7 @@ class MemoryInspectResponse:
             **_present_fields(
                 source_context=_optional_map(self.source_context),
                 assertion_inspect=_optional_map(self.assertion_inspect),
-                diagnostics=self.diagnostics,
+                diagnostics=_optional_map(self.diagnostics),
             ),
         }
 
@@ -2421,7 +2487,7 @@ class MemoryInspectResponse:
             m["edges_truncated"],
             _optional_from_map(m.get("source_context"), SourceContext.from_map),
             _optional_from_map(m.get("assertion_inspect"), AssertionInspectView.from_map),
-            _optional_from_map(m.get("diagnostics"), _as_map),
+            _optional_from_map(m.get("diagnostics"), MemoryInspectDiagnostics.from_map),
         )
 
 
@@ -2724,6 +2790,7 @@ class RecallRequest:
     # ``max_results`` bounds the page. An opaque byte sequence, carried as a
     # CBOR array of integers exactly as the server encodes it.
     claims_cursor: list[int] = field(default_factory=list)
+    event_operator: Optional[EventOperator] = None
 
     def to_map(self) -> dict[str, Any]:
         m: dict[str, Any] = {
@@ -2750,10 +2817,35 @@ class RecallRequest:
         if self.resolved_cell is not None:
             m["resolved_cell"] = self.resolved_cell.to_map()
         m["claims_cursor"] = list(self.claims_cursor)
+        if self.event_operator is not None:
+            m["event_operator"] = _encode_event_operator(self.event_operator)
         return m
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> RecallRequest:
+        _closed_map(
+            m,
+            "cue_text",
+            "subject_name",
+            "max_results",
+            "confidence_threshold",
+            "session_filter",
+            "age_bound_unix_nanos",
+            "as_of_record_time_unix_nanos",
+            "kind_filter",
+            "salience_floor",
+            "include_edges",
+            "include_graph",
+            "include_text",
+            "txn_id",
+            "trace",
+            "act_as",
+            "scope",
+            "want",
+            "resolved_cell",
+            "claims_cursor",
+            "event_operator",
+        )
         act_as = m.get("act_as")
         resolved_cell = m.get("resolved_cell")
         return cls(
@@ -2776,6 +2868,7 @@ class RecallRequest:
             m.get("want"),
             None if resolved_cell is None else ResolvedCell.from_map(resolved_cell),
             list(m.get("claims_cursor", [])),
+            _optional_from_map(m.get("event_operator"), _decode_event_operator),
         )
 
 
@@ -3154,6 +3247,7 @@ class RecallResponseFrame:
     # Per-stage read-pipeline trace, present only on the final frame and only
     # when the request set ``trace = True``; omitted from the CBOR map otherwise.
     trace: Optional[RecallTrace] = None
+    event_result: Optional[EventResult] = None
 
     def is_explicitly_empty(self) -> bool:
         """Whether this answer is the explicit "nothing" a cell-index read
@@ -3188,6 +3282,8 @@ class RecallResponseFrame:
         m["estimated_remaining"] = self.estimated_remaining
         if self.trace is not None:
             m["trace"] = self.trace.to_map()
+        if self.event_result is not None:
+            m["event_result"] = _encode_event_result(self.event_result)
         return m
 
     @classmethod
@@ -3207,6 +3303,7 @@ class RecallResponseFrame:
             "cumulative_count",
             "estimated_remaining",
             "trace",
+            "event_result",
         )
         cell = m.get("cell")
         trace = m.get("trace")
@@ -3224,6 +3321,7 @@ class RecallResponseFrame:
             m["cumulative_count"],
             m["estimated_remaining"],
             None if trace is None else RecallTrace.from_map(trace),
+            _optional_from_map(m.get("event_result"), _decode_event_result),
         )
 
 
@@ -3788,6 +3886,7 @@ class RecallTraceDiagnostics:
     graph_seed_ids: list[int]
     graph_peer_ids: list[int]
     graph_truncations: int
+    multihop: Optional[MultihopRecallTrace] = None
 
     @classmethod
     def from_map(cls, data: dict[str, Any]) -> RecallTraceDiagnostics:
@@ -3800,6 +3899,7 @@ class RecallTraceDiagnostics:
             graph_seed_ids=list(data["graph_seed_ids"]),
             graph_peer_ids=list(data["graph_peer_ids"]),
             graph_truncations=data["graph_truncations"],
+            multihop=_optional_from_map(data.get("multihop"), MultihopRecallTrace.from_map),
         )
 
     def to_map(self) -> dict[str, Any]:
@@ -3824,6 +3924,7 @@ class RecallTraceDiagnostics:
             "graph_seed_ids": self.graph_seed_ids,
             "graph_peer_ids": self.graph_peer_ids,
             "graph_truncations": self.graph_truncations,
+            **_present_fields(multihop=_optional_map(self.multihop)),
         }
 
 
@@ -3918,6 +4019,8 @@ class RecallAnswer:
     # The recalled memories, in the order the server streamed them.
     memories: list[MemoryResult]
 
+    event_result: Optional[EventResult] = None
+
     @property
     def is_empty(self) -> bool:
         """True when the answer carried neither a claim nor a memory.
@@ -3925,7 +4028,7 @@ class RecallAnswer:
         Not the same question as :meth:`is_explicitly_empty`: this one asks
         whether anything came back, that one asks whether the engine looked at
         a cell and found no current claim."""
-        return not self.claims and not self.memories
+        return not self.claims and not self.memories and self.event_result is None
 
     def is_explicitly_empty(self) -> bool:
         """Whether this is the explicit "nothing" a cell-index read produces,
@@ -11163,4 +11266,2313 @@ class AdminListPendingContradictionsResponse:
     def from_map(cls, m: dict[str, Any]) -> AdminListPendingContradictionsResponse:
         return cls(
             [ContradictionAuditView.from_map(item) for item in m["contradictions"]],
+        )
+
+
+# Native event operators and diagnostic projections.
+
+T = TypeVar("T")
+_TextVariant = TypeVar("_TextVariant", bound=str)
+_FilterId = TypeVar("_FilterId", bytes, int)
+
+_polarity_values: tuple[Polarity, ...] = get_args(Polarity)
+_modality_values: tuple[Modality, ...] = get_args(Modality)
+
+
+def _event_variant(value: object, allowed: tuple[_TextVariant, ...]) -> _TextVariant:
+    for variant in allowed:
+        if value == variant:
+            return variant
+    raise ValueError(f"unknown variant: {value!r}")
+
+
+def _event_text(value: object) -> str:
+    if not isinstance(value, str):
+        raise TypeError("expected a CBOR text string")
+    return value
+
+
+def _event_bytes(value: object) -> bytes:
+    if not isinstance(value, bytes):
+        raise TypeError("expected a CBOR byte string")
+    return value
+
+
+def _event_array(value: object) -> list[Any]:
+    if not isinstance(value, list):
+        raise TypeError("expected a CBOR array")
+    return value
+
+
+def _event_tagged(value: object) -> tuple[str, Any]:
+    ((tag, entry),) = _as_map(value).items()
+    return tag, entry
+
+
+def _event_filters(values: list[_FilterId]) -> list[_FilterId]:
+    distinct = dict.fromkeys(values)
+    if len(distinct) > 32:
+        raise ValueError("an event operand accepts at most 32 distinct filters per kind")
+    return list(distinct)
+
+
+def _event_witnesses(witnesses: list[EventWitness]) -> list[EventWitness]:
+    if len(witnesses) > 8:
+        raise ValueError("an event witness list accepts at most 8 entries")
+    return witnesses
+
+
+def _decode_event_scalar(raw: object) -> StatementValue:
+    variant, value = _event_tagged(raw)
+    if variant == "Text":
+        return StatementValue(variant, _event_text(value))
+    if variant == "Integer" and type(value) is int and -(1 << 63) <= value < (1 << 63):
+        return StatementValue(variant, value)
+    if variant == "Float" and type(value) in (float, int):
+        return StatementValue(variant, float(value))
+    if variant == "Bool":
+        return StatementValue(variant, _wire_bool(value))
+    if variant == "UnixNanos":
+        return StatementValue(variant, _wire_uint(value, variant))
+    if variant == "Blob":
+        return StatementValue(
+            variant, [_wire_uint(byte, variant, 8) for byte in _event_array(value)]
+        )
+    raise ValueError("invalid event scalar")
+
+
+def _encode_event_scalar(value: StatementValue) -> dict[str, Any]:
+    fields = _decode_event_scalar(value.to_cbor_value()).to_cbor_value()
+    if value.variant == "Float":
+        fields["Float"] = mark_f64(fields["Float"])
+    return fields
+
+
+class _EventOperatorListOptional(TypedDict, total=False):
+    cursor: bytes
+    page_size: int
+
+
+class _EventOperatorList(_EventOperatorListOptional):
+    op: Literal["list"]
+    operand: EventOperand
+    projection: EventProjection
+
+
+class _EventOperatorCountDistinct(TypedDict):
+    op: Literal["count_distinct"]
+    operand: EventOperand
+    projection: EventProjection
+
+
+class _EventOperatorIntersectOptional(TypedDict, total=False):
+    cursor: bytes
+    page_size: int
+
+
+class _EventOperatorIntersect(_EventOperatorIntersectOptional):
+    op: Literal["intersect"]
+    operands: list[EventOperand]
+    projection: EventProjection
+
+
+class _EventOperatorTimeWindowOptional(TypedDict, total=False):
+    cursor: bytes
+    page_size: int
+
+
+class _EventOperatorTimeWindow(_EventOperatorTimeWindowOptional):
+    op: Literal["time_window"]
+    operand: EventOperand
+    projection: EventProjection
+    interval: EventInterval
+
+
+EventOperator = (
+    _EventOperatorList
+    | _EventOperatorCountDistinct
+    | _EventOperatorIntersect
+    | _EventOperatorTimeWindow
+)
+
+
+def _decode_event_operator(value: object) -> EventOperator:
+    m = _as_map(value)
+    variant = m["op"]
+    if variant == "list":
+        _closed_map(m, "op", "operand", "projection", "cursor", "page_size")
+        result = _EventOperatorList(
+            op="list",
+            operand=EventOperand.from_map(_as_map(m["operand"])),
+            projection=_decode_event_projection(m["projection"]),
+        )
+        if "cursor" in m:
+            result["cursor"] = _event_bytes(m["cursor"])
+        if m.get("page_size") is not None:
+            result["page_size"] = _wire_uint(m["page_size"], "u32", 32)
+        return result
+    if variant == "count_distinct":
+        _closed_map(m, "op", "operand", "projection")
+        return _EventOperatorCountDistinct(
+            op="count_distinct",
+            operand=EventOperand.from_map(_as_map(m["operand"])),
+            projection=_decode_event_projection(m["projection"]),
+        )
+    if variant == "intersect":
+        _closed_map(m, "op", "operands", "projection", "cursor", "page_size")
+        result = _EventOperatorIntersect(
+            op="intersect",
+            operands=[
+                EventOperand.from_map(_as_map(entry)) for entry in _event_array(m["operands"])
+            ],
+            projection=_decode_event_projection(m["projection"]),
+        )
+        if "cursor" in m:
+            result["cursor"] = _event_bytes(m["cursor"])
+        if m.get("page_size") is not None:
+            result["page_size"] = _wire_uint(m["page_size"], "u32", 32)
+        return result
+    if variant == "time_window":
+        _closed_map(m, "op", "operand", "projection", "interval", "cursor", "page_size")
+        result = _EventOperatorTimeWindow(
+            op="time_window",
+            operand=EventOperand.from_map(_as_map(m["operand"])),
+            projection=_decode_event_projection(m["projection"]),
+            interval=EventInterval.from_map(_as_map(m["interval"])),
+        )
+        if "cursor" in m:
+            result["cursor"] = _event_bytes(m["cursor"])
+        if m.get("page_size") is not None:
+            result["page_size"] = _wire_uint(m["page_size"], "u32", 32)
+        return result
+    raise ValueError("unknown EventOperator variant")
+
+
+def _encode_event_operator(value: EventOperator) -> dict[str, Any]:
+    if value["op"] == "list":
+        return {
+            "op": "list",
+            "operand": value["operand"].to_map(),
+            "projection": _encode_event_projection(value["projection"]),
+            **({"cursor": _event_bytes(value["cursor"])} if "cursor" in value else {}),
+            **({"page_size": value["page_size"]} if "page_size" in value else {}),
+        }
+    if value["op"] == "count_distinct":
+        return {
+            "op": "count_distinct",
+            "operand": value["operand"].to_map(),
+            "projection": _encode_event_projection(value["projection"]),
+        }
+    if value["op"] == "intersect":
+        return {
+            "op": "intersect",
+            "operands": [entry.to_map() for entry in value["operands"]],
+            "projection": _encode_event_projection(value["projection"]),
+            **({"cursor": _event_bytes(value["cursor"])} if "cursor" in value else {}),
+            **({"page_size": value["page_size"]} if "page_size" in value else {}),
+        }
+    if value["op"] == "time_window":
+        return {
+            "op": "time_window",
+            "operand": value["operand"].to_map(),
+            "projection": _encode_event_projection(value["projection"]),
+            "interval": value["interval"].to_map(),
+            **({"cursor": _event_bytes(value["cursor"])} if "cursor" in value else {}),
+            **({"page_size": value["page_size"]} if "page_size" in value else {}),
+        }
+    raise ValueError("unknown EventOperator variant")
+
+
+class _EventProjectionEventId(TypedDict):
+    kind: Literal["event_id"]
+
+
+class _EventProjectionValueOptional(TypedDict, total=False):
+    schema_type: int
+
+
+class _EventProjectionValue(_EventProjectionValueOptional):
+    kind: Literal["value"]
+
+
+EventProjection = _EventProjectionEventId | _EventProjectionValue
+
+
+def _decode_event_projection(value: object) -> EventProjection:
+    m = _as_map(value)
+    variant = m["kind"]
+    if variant == "event_id":
+        _closed_map(m, "kind")
+        return _EventProjectionEventId(
+            kind="event_id",
+        )
+    if variant == "value":
+        _closed_map(m, "kind", "schema_type")
+        result = _EventProjectionValue(
+            kind="value",
+        )
+        if m.get("schema_type") is not None:
+            result["schema_type"] = _wire_uint(m["schema_type"], "EntityTypeId", 32)
+        return result
+    raise ValueError("unknown EventProjection variant")
+
+
+def _encode_event_projection(value: EventProjection) -> dict[str, Any]:
+    if value["kind"] == "event_id":
+        return {
+            "kind": "event_id",
+        }
+    if value["kind"] == "value":
+        return {
+            "kind": "value",
+            **({"schema_type": value["schema_type"]} if "schema_type" in value else {}),
+        }
+    raise ValueError("unknown EventProjection variant")
+
+
+class _EventResultCompletePageOptional(TypedDict, total=False):
+    next_cursor: bytes
+
+
+class _EventResultCompletePage(_EventResultCompletePageOptional):
+    status: Literal["complete_page"]
+    values: list[EventPageValue]
+
+
+class _EventResultCompleteCount(TypedDict):
+    status: Literal["complete_count"]
+    total: int
+    witnesses: list[EventWitness]
+    more_witnesses: bool
+
+
+class _EventResultIncomplete(TypedDict):
+    status: Literal["incomplete"]
+    reason: EventIncompleteReason
+
+
+EventResult = _EventResultCompletePage | _EventResultCompleteCount | _EventResultIncomplete
+
+
+def _decode_event_result(value: object) -> EventResult:
+    m = _as_map(value)
+    variant = m["status"]
+    if variant == "complete_page":
+        _closed_map(m, "status", "values", "next_cursor")
+        result = _EventResultCompletePage(
+            status="complete_page",
+            values=[EventPageValue.from_map(_as_map(entry)) for entry in _event_array(m["values"])],
+        )
+        if "next_cursor" in m:
+            result["next_cursor"] = _event_bytes(m["next_cursor"])
+        return result
+    if variant == "complete_count":
+        _closed_map(m, "status", "total", "witnesses", "more_witnesses")
+        return _EventResultCompleteCount(
+            status="complete_count",
+            total=_wire_uint(m["total"], "u64", 64),
+            witnesses=_event_witnesses(
+                [EventWitness.from_map(_as_map(entry)) for entry in _event_array(m["witnesses"])]
+            ),
+            more_witnesses=_wire_bool(m["more_witnesses"]),
+        )
+    if variant == "incomplete":
+        _closed_map(m, "status", "reason")
+        return _EventResultIncomplete(
+            status="incomplete",
+            reason=_decode_event_incomplete_reason(m["reason"]),
+        )
+    raise ValueError("unknown EventResult variant")
+
+
+def _encode_event_result(value: EventResult) -> dict[str, Any]:
+    if value["status"] == "complete_page":
+        return {
+            "status": "complete_page",
+            "values": [entry.to_map() for entry in value["values"]],
+            **(
+                {"next_cursor": _event_bytes(value["next_cursor"])}
+                if "next_cursor" in value
+                else {}
+            ),
+        }
+    if value["status"] == "complete_count":
+        return {
+            "status": "complete_count",
+            "total": value["total"],
+            "witnesses": [entry.to_map() for entry in value["witnesses"]],
+            "more_witnesses": value["more_witnesses"],
+        }
+    if value["status"] == "incomplete":
+        return {
+            "status": "incomplete",
+            "reason": value["reason"],
+        }
+    raise ValueError("unknown EventResult variant")
+
+
+EventIncompleteReason = Literal[
+    "work_budget_exhausted", "deadline_exceeded", "page_budget_exhausted"
+]
+
+
+def _decode_event_incomplete_reason(value: object) -> EventIncompleteReason:
+    return _event_variant(
+        value, ("work_budget_exhausted", "deadline_exceeded", "page_budget_exhausted")
+    )
+
+
+class _EventValueEventId(TypedDict):
+    kind: Literal["event_id"]
+    event_id: bytes
+
+
+class _EventValueEntity(TypedDict):
+    kind: Literal["entity"]
+    entity_id: bytes
+
+
+class _EventValueScalar(TypedDict):
+    kind: Literal["scalar"]
+    value: StatementValue
+
+
+EventValue = _EventValueEventId | _EventValueEntity | _EventValueScalar
+
+
+def _decode_event_value(value: object) -> EventValue:
+    m = _as_map(value)
+    variant = m["kind"]
+    if variant == "event_id":
+        _closed_map(m, "kind", "event_id")
+        return _EventValueEventId(
+            kind="event_id",
+            event_id=_wire_uuid(m["event_id"], "[u8; 16]"),
+        )
+    if variant == "entity":
+        _closed_map(m, "kind", "entity_id")
+        return _EventValueEntity(
+            kind="entity",
+            entity_id=_wire_uuid(m["entity_id"], "EventEntityIdWire"),
+        )
+    if variant == "scalar":
+        _closed_map(m, "kind", "value")
+        return _EventValueScalar(
+            kind="scalar",
+            value=_decode_event_scalar(m["value"]),
+        )
+    raise ValueError("unknown EventValue variant")
+
+
+def _encode_event_value(value: EventValue) -> dict[str, Any]:
+    if value["kind"] == "event_id":
+        return {
+            "kind": "event_id",
+            "event_id": _wire_uuid(value["event_id"], "[u8; 16]"),
+        }
+    if value["kind"] == "entity":
+        return {
+            "kind": "entity",
+            "entity_id": _wire_uuid(value["entity_id"], "EventEntityIdWire"),
+        }
+    if value["kind"] == "scalar":
+        return {
+            "kind": "scalar",
+            "value": _encode_event_scalar(value["value"]),
+        }
+    raise ValueError("unknown EventValue variant")
+
+
+class _RecallTraceSlotSubjectOptional(TypedDict, total=False):
+    direction: int
+
+
+class _RecallTraceSlotSubject(_RecallTraceSlotSubjectOptional):
+    kind: Literal["subject"]
+    operand: int
+    resolution: RecallTraceSlotResolution[bytes]
+
+
+class _RecallTraceSlotRelation(TypedDict):
+    kind: Literal["relation"]
+    resolution: RecallTraceSlotResolution[int]
+
+
+class _RecallTraceSlotAnswerType(TypedDict):
+    kind: Literal["answer_type"]
+    resolution: RecallTraceSlotResolution[int]
+
+
+class _RecallTraceSlotTime(TypedDict):
+    kind: Literal["time"]
+    resolution: RecallTraceSlotResolution[TraceTimeBounds]
+
+
+class _RecallTraceSlotShape(TypedDict):
+    kind: Literal["shape"]
+    resolution: RecallTraceSlotResolution[int]
+
+
+RecallTraceSlot = (
+    _RecallTraceSlotSubject
+    | _RecallTraceSlotRelation
+    | _RecallTraceSlotAnswerType
+    | _RecallTraceSlotTime
+    | _RecallTraceSlotShape
+)
+
+
+def _decode_recall_trace_slot(value: object) -> RecallTraceSlot:
+    m = _as_map(value)
+    variant = m["kind"]
+    if variant == "subject":
+        result = _RecallTraceSlotSubject(
+            kind="subject",
+            operand=_wire_uint(m["operand"], "u32", 32),
+            resolution=_decode_recall_trace_slot_resolution(
+                m["resolution"], lambda entry: _wire_uuid(entry, "RecallTraceSlotEntity")
+            ),
+        )
+        if m.get("direction") is not None:
+            result["direction"] = _wire_enum(m["direction"], EdgeDirectionWire)
+        return result
+    if variant == "relation":
+        return _RecallTraceSlotRelation(
+            kind="relation",
+            resolution=_decode_recall_trace_slot_resolution(
+                m["resolution"], lambda entry: _wire_uint(entry, "u32", 32)
+            ),
+        )
+    if variant == "answer_type":
+        return _RecallTraceSlotAnswerType(
+            kind="answer_type",
+            resolution=_decode_recall_trace_slot_resolution(
+                m["resolution"], lambda entry: _wire_uint(entry, "u32", 32)
+            ),
+        )
+    if variant == "time":
+        return _RecallTraceSlotTime(
+            kind="time",
+            resolution=_decode_recall_trace_slot_resolution(
+                m["resolution"], lambda entry: TraceTimeBounds.from_map(_as_map(entry))
+            ),
+        )
+    if variant == "shape":
+        return _RecallTraceSlotShape(
+            kind="shape",
+            resolution=_decode_recall_trace_slot_resolution(
+                m["resolution"], lambda entry: _wire_enum(entry, WantWire)
+            ),
+        )
+    raise ValueError("unknown RecallTraceSlot variant")
+
+
+def _encode_recall_trace_slot(value: RecallTraceSlot) -> dict[str, Any]:
+    if value["kind"] == "subject":
+        return {
+            "kind": "subject",
+            "operand": value["operand"],
+            **({"direction": value["direction"]} if "direction" in value else {}),
+            "resolution": _encode_recall_trace_slot_resolution(
+                value["resolution"], lambda entry: _wire_uuid(entry, "RecallTraceSlotEntity")
+            ),
+        }
+    if value["kind"] == "relation":
+        return {
+            "kind": "relation",
+            "resolution": _encode_recall_trace_slot_resolution(
+                value["resolution"], lambda entry: entry
+            ),
+        }
+    if value["kind"] == "answer_type":
+        return {
+            "kind": "answer_type",
+            "resolution": _encode_recall_trace_slot_resolution(
+                value["resolution"], lambda entry: entry
+            ),
+        }
+    if value["kind"] == "time":
+        return {
+            "kind": "time",
+            "resolution": _encode_recall_trace_slot_resolution(
+                value["resolution"], lambda entry: entry.to_map()
+            ),
+        }
+    if value["kind"] == "shape":
+        return {
+            "kind": "shape",
+            "resolution": _encode_recall_trace_slot_resolution(
+                value["resolution"], lambda entry: entry
+            ),
+        }
+    raise ValueError("unknown RecallTraceSlot variant")
+
+
+@dataclass(frozen=True)
+class UnknownTraceSlot:
+    status: Literal["unknown"] = field(init=False, default="unknown")
+
+
+@dataclass(frozen=True)
+class AmbiguousTraceSlot:
+    matches: int
+    status: Literal["ambiguous"] = field(init=False, default="ambiguous")
+
+
+@dataclass(frozen=True)
+class ResolvedTraceSlot(Generic[T]):
+    value: T
+    status: Literal["resolved"] = field(init=False, default="resolved")
+
+
+RecallTraceSlotResolution = Union[UnknownTraceSlot, AmbiguousTraceSlot, ResolvedTraceSlot[T]]
+
+
+def _decode_recall_trace_slot_resolution(
+    value: object, decode: Callable[[object], T]
+) -> RecallTraceSlotResolution[T]:
+    m = _as_map(value)
+    variant = m["status"]
+    if variant == "unknown":
+        return UnknownTraceSlot()
+    if variant == "ambiguous":
+        return AmbiguousTraceSlot(_wire_uint(m["matches"], "matches"))
+    if variant == "resolved":
+        return ResolvedTraceSlot(decode(m["value"]))
+    raise ValueError("unknown RecallTraceSlotResolution variant")
+
+
+def _encode_recall_trace_slot_resolution(
+    value: RecallTraceSlotResolution[T], encode: Callable[[T], object]
+) -> dict[str, Any]:
+    if isinstance(value, ResolvedTraceSlot):
+        return {"status": value.status, "value": encode(value.value)}
+    if isinstance(value, AmbiguousTraceSlot):
+        return {"status": value.status, "matches": value.matches}
+    return {"status": value.status}
+
+
+RecallTraceClauseOccurrence = Literal["required", "optional", "excluded"]
+
+
+def _decode_recall_trace_clause_occurrence(value: object) -> RecallTraceClauseOccurrence:
+    return _event_variant(value, ("required", "optional", "excluded"))
+
+
+class _RecallTraceClauseKindTerm(TypedDict):
+    kind: Literal["term"]
+
+
+class _RecallTraceClauseKindPhrase(TypedDict):
+    kind: Literal["phrase"]
+    slop: int
+
+
+class _RecallTraceClauseKindFilter(TypedDict):
+    kind: Literal["filter"]
+
+
+RecallTraceClauseKind = (
+    _RecallTraceClauseKindTerm | _RecallTraceClauseKindPhrase | _RecallTraceClauseKindFilter
+)
+
+
+def _decode_recall_trace_clause_kind(value: object) -> RecallTraceClauseKind:
+    m = _as_map(value)
+    variant = m["kind"]
+    if variant == "term":
+        return _RecallTraceClauseKindTerm(
+            kind="term",
+        )
+    if variant == "phrase":
+        return _RecallTraceClauseKindPhrase(
+            kind="phrase",
+            slop=_wire_uint(m["slop"], "u32", 32),
+        )
+    if variant == "filter":
+        return _RecallTraceClauseKindFilter(
+            kind="filter",
+        )
+    raise ValueError("unknown RecallTraceClauseKind variant")
+
+
+def _encode_recall_trace_clause_kind(value: RecallTraceClauseKind) -> dict[str, Any]:
+    if value["kind"] == "term":
+        return {
+            "kind": "term",
+        }
+    if value["kind"] == "phrase":
+        return {
+            "kind": "phrase",
+            "slop": value["slop"],
+        }
+    if value["kind"] == "filter":
+        return {
+            "kind": "filter",
+        }
+    raise ValueError("unknown RecallTraceClauseKind variant")
+
+
+RecallTraceLane = Literal[
+    "semantic",
+    "memory_lexical",
+    "statement_lexical",
+    "statement_vector",
+    "statement_subject",
+    "reverse_index",
+    "typed_graph",
+    "occurrence_walk",
+    "coverage",
+    "hydration",
+]
+
+
+def _decode_recall_trace_lane(value: object) -> RecallTraceLane:
+    return _event_variant(
+        value,
+        (
+            "semantic",
+            "memory_lexical",
+            "statement_lexical",
+            "statement_vector",
+            "statement_subject",
+            "reverse_index",
+            "typed_graph",
+            "occurrence_walk",
+            "coverage",
+            "hydration",
+        ),
+    )
+
+
+RecallTraceWork = Literal[
+    "candidates",
+    "posting_visits",
+    "evidence_lookups",
+    "decoded_citations",
+    "edge_visits",
+    "windows",
+    "tokens",
+]
+
+
+def _decode_recall_trace_work(value: object) -> RecallTraceWork:
+    return _event_variant(
+        value,
+        (
+            "candidates",
+            "posting_visits",
+            "evidence_lookups",
+            "decoded_citations",
+            "edge_visits",
+            "windows",
+            "tokens",
+        ),
+    )
+
+
+RecallTraceStatementBucket = Literal[
+    "facts", "occurrence_and_relationship_documents", "generated_questions"
+]
+
+
+def _decode_recall_trace_statement_bucket(value: object) -> RecallTraceStatementBucket:
+    return _event_variant(
+        value, ("facts", "occurrence_and_relationship_documents", "generated_questions")
+    )
+
+
+RecallTraceLexicalFallback = Literal[
+    "no_reader",
+    "search_failed",
+    "query_rejected",
+    "search_timed_out",
+    "unproven_frontier",
+    "records_frontier_unavailable",
+    "wrong_generation",
+    "ahead_of_records",
+    "regressed",
+    "malformed_hits",
+    "inconsistent_covered_hit",
+    "shortlist_limit",
+    "missing_covered_match",
+]
+
+
+def _decode_recall_trace_lexical_fallback(value: object) -> RecallTraceLexicalFallback:
+    return _event_variant(
+        value,
+        (
+            "no_reader",
+            "search_failed",
+            "query_rejected",
+            "search_timed_out",
+            "unproven_frontier",
+            "records_frontier_unavailable",
+            "wrong_generation",
+            "ahead_of_records",
+            "regressed",
+            "malformed_hits",
+            "inconsistent_covered_hit",
+            "shortlist_limit",
+            "missing_covered_match",
+        ),
+    )
+
+
+RecallTraceStop = Literal[
+    "work_limit",
+    "candidate_limit",
+    "evidence_limit",
+    "window_limit",
+    "token_limit",
+    "deadline",
+    "cancelled",
+]
+
+
+def _decode_recall_trace_stop(value: object) -> RecallTraceStop:
+    return _event_variant(
+        value,
+        (
+            "work_limit",
+            "candidate_limit",
+            "evidence_limit",
+            "window_limit",
+            "token_limit",
+            "deadline",
+            "cancelled",
+        ),
+    )
+
+
+class _TraceEvidenceMemory(TypedDict):
+    memory: int
+
+
+class _TraceEvidenceFact(TypedDict):
+    fact: bytes
+
+
+class _TraceEvidenceEvent(TypedDict):
+    event: bytes
+
+
+class _TraceEvidenceEpisode(TypedDict):
+    episode: bytes
+
+
+TraceEvidenceId = (
+    _TraceEvidenceMemory | _TraceEvidenceFact | _TraceEvidenceEvent | _TraceEvidenceEpisode
+)
+
+
+def _decode_trace_evidence_id(value: object) -> TraceEvidenceId:
+    tag, entry = _event_tagged(value)
+    if tag == "memory":
+        return {"memory": _wire_uint(entry, "memory", 128)}
+    if tag == "fact":
+        return {"fact": _wire_uuid(entry, "fact")}
+    if tag == "event":
+        return {"event": _wire_uuid(entry, "event")}
+    if tag == "episode":
+        return {"episode": _wire_uuid(entry, "episode")}
+    raise ValueError("unknown evidence ID variant")
+
+
+def _encode_trace_evidence_id(value: TraceEvidenceId) -> TraceEvidenceId:
+    return value
+
+
+TraceDocumentKind = Literal["occurrence", "relationship", "generated_question"]
+
+
+def _decode_trace_document_kind(value: object) -> TraceDocumentKind:
+    return _event_variant(value, ("occurrence", "relationship", "generated_question"))
+
+
+RecallTraceRefusal = Literal[
+    "unresolved_slot",
+    "subject_mismatch",
+    "relation_mismatch",
+    "missing_evidence",
+    "not_visible",
+    "not_live",
+    "outside_time",
+    "duplicate",
+    "work_limit",
+    "deadline",
+]
+
+
+def _decode_recall_trace_refusal(value: object) -> RecallTraceRefusal:
+    return _event_variant(
+        value,
+        (
+            "unresolved_slot",
+            "subject_mismatch",
+            "relation_mismatch",
+            "missing_evidence",
+            "not_visible",
+            "not_live",
+            "outside_time",
+            "duplicate",
+            "work_limit",
+            "deadline",
+        ),
+    )
+
+
+class _RecallTraceAdmissionAdmitted(TypedDict):
+    status: Literal["admitted"]
+
+
+class _RecallTraceAdmissionRefused(TypedDict):
+    status: Literal["refused"]
+    reason: RecallTraceRefusal
+
+
+RecallTraceAdmission = _RecallTraceAdmissionAdmitted | _RecallTraceAdmissionRefused
+
+
+def _decode_recall_trace_admission(value: object) -> RecallTraceAdmission:
+    m = _as_map(value)
+    variant = m["status"]
+    if variant == "admitted":
+        return _RecallTraceAdmissionAdmitted(
+            status="admitted",
+        )
+    if variant == "refused":
+        return _RecallTraceAdmissionRefused(
+            status="refused",
+            reason=_decode_recall_trace_refusal(m["reason"]),
+        )
+    raise ValueError("unknown RecallTraceAdmission variant")
+
+
+def _encode_recall_trace_admission(value: RecallTraceAdmission) -> dict[str, Any]:
+    if value["status"] == "admitted":
+        return {
+            "status": "admitted",
+        }
+    if value["status"] == "refused":
+        return {
+            "status": "refused",
+            "reason": value["reason"],
+        }
+    raise ValueError("unknown RecallTraceAdmission variant")
+
+
+RecallTraceCoverageDecision = Literal[
+    "adds_evidence",
+    "fills_remaining_slot",
+    "repeated_window",
+    "no_new_evidence",
+    "outside_limit",
+    "unrenderable",
+]
+
+
+def _decode_recall_trace_coverage_decision(value: object) -> RecallTraceCoverageDecision:
+    return _event_variant(
+        value,
+        (
+            "adds_evidence",
+            "fills_remaining_slot",
+            "repeated_window",
+            "no_new_evidence",
+            "outside_limit",
+            "unrenderable",
+        ),
+    )
+
+
+RecallTraceHydrationOutcome = Literal[
+    "returned", "trimmed_for_budget", "duplicate", "not_visible", "not_live", "missing", "deadline"
+]
+
+
+def _decode_recall_trace_hydration_outcome(value: object) -> RecallTraceHydrationOutcome:
+    return _event_variant(
+        value,
+        (
+            "returned",
+            "trimmed_for_budget",
+            "duplicate",
+            "not_visible",
+            "not_live",
+            "missing",
+            "deadline",
+        ),
+    )
+
+
+InspectOccurrenceKind = Literal["occurrence", "state", "preference", "plan", "attribute"]
+
+
+def _decode_inspect_occurrence_kind(value: object) -> InspectOccurrenceKind:
+    return _event_variant(value, ("occurrence", "state", "preference", "plan", "attribute"))
+
+
+InspectOccurrenceRole = Literal[
+    "actor",
+    "participant",
+    "experiencer",
+    "recipient",
+    "patient",
+    "theme",
+    "origin",
+    "destination",
+    "beneficiary",
+    "instrument",
+    "place",
+    "occasion",
+    "reporter",
+]
+
+
+def _decode_inspect_occurrence_role(value: object) -> InspectOccurrenceRole:
+    return _event_variant(
+        value,
+        (
+            "actor",
+            "participant",
+            "experiencer",
+            "recipient",
+            "patient",
+            "theme",
+            "origin",
+            "destination",
+            "beneficiary",
+            "instrument",
+            "place",
+            "occasion",
+            "reporter",
+        ),
+    )
+
+
+InspectProjection = Literal[
+    "occurrences", "relationships", "posting_membership", "reader_parity", "neighbours", "receipt"
+]
+
+
+def _decode_inspect_projection(value: object) -> InspectProjection:
+    return _event_variant(
+        value,
+        (
+            "occurrences",
+            "relationships",
+            "posting_membership",
+            "reader_parity",
+            "neighbours",
+            "receipt",
+        ),
+    )
+
+
+InspectSieveReason = Literal[
+    "not_visible",
+    "not_live",
+    "missing_citation",
+    "unresolved",
+    "pending",
+    "unavailable",
+    "work_limit",
+    "row_limit",
+    "byte_limit",
+    "witness_limit",
+]
+
+
+def _decode_inspect_sieve_reason(value: object) -> InspectSieveReason:
+    return _event_variant(
+        value,
+        (
+            "not_visible",
+            "not_live",
+            "missing_citation",
+            "unresolved",
+            "pending",
+            "unavailable",
+            "work_limit",
+            "row_limit",
+            "byte_limit",
+            "witness_limit",
+        ),
+    )
+
+
+TracePostingField = Literal[
+    "body",
+    "keyword",
+    "memory_kind",
+    "speaker",
+    "session",
+    "record_time",
+    "event_time",
+    "entity",
+    "subject",
+    "predicate",
+    "object",
+    "role",
+    "question",
+]
+
+
+def _decode_trace_posting_field(value: object) -> TracePostingField:
+    return _event_variant(
+        value,
+        (
+            "body",
+            "keyword",
+            "memory_kind",
+            "speaker",
+            "session",
+            "record_time",
+            "event_time",
+            "entity",
+            "subject",
+            "predicate",
+            "object",
+            "role",
+            "question",
+        ),
+    )
+
+
+TraceReadBackend = Literal["records", "native_postings", "tantivy"]
+
+
+def _decode_trace_read_backend(value: object) -> TraceReadBackend:
+    return _event_variant(value, ("records", "native_postings", "tantivy"))
+
+
+class _InspectPostingKeyTerm(TypedDict):
+    kind: Literal["term"]
+    field: TracePostingField
+    label: str
+
+
+class _InspectPostingKeySpeaker(TypedDict):
+    kind: Literal["speaker"]
+
+
+class _InspectPostingKeyEntity(TypedDict):
+    kind: Literal["entity"]
+    field: TracePostingField
+    entity_id: bytes
+
+
+class _InspectPostingKeyPredicate(TypedDict):
+    kind: Literal["predicate"]
+    predicate_id: int
+
+
+class _InspectPostingKeyRole(TypedDict):
+    kind: Literal["role"]
+    role: InspectOccurrenceRole
+    entity_id: bytes
+
+
+InspectPostingKey = (
+    _InspectPostingKeyTerm
+    | _InspectPostingKeySpeaker
+    | _InspectPostingKeyEntity
+    | _InspectPostingKeyPredicate
+    | _InspectPostingKeyRole
+)
+
+
+def _decode_inspect_posting_key(value: object) -> InspectPostingKey:
+    m = _as_map(value)
+    variant = m["kind"]
+    if variant == "term":
+        return _InspectPostingKeyTerm(
+            kind="term",
+            field=_decode_trace_posting_field(m["field"]),
+            label=_event_text(m["label"]),
+        )
+    if variant == "speaker":
+        return _InspectPostingKeySpeaker(
+            kind="speaker",
+        )
+    if variant == "entity":
+        return _InspectPostingKeyEntity(
+            kind="entity",
+            field=_decode_trace_posting_field(m["field"]),
+            entity_id=_wire_uuid(m["entity_id"], "[u8; 16]"),
+        )
+    if variant == "predicate":
+        return _InspectPostingKeyPredicate(
+            kind="predicate",
+            predicate_id=_wire_uint(m["predicate_id"], "u32", 32),
+        )
+    if variant == "role":
+        return _InspectPostingKeyRole(
+            kind="role",
+            role=_decode_inspect_occurrence_role(m["role"]),
+            entity_id=_wire_uuid(m["entity_id"], "[u8; 16]"),
+        )
+    raise ValueError("unknown InspectPostingKey variant")
+
+
+def _encode_inspect_posting_key(value: InspectPostingKey) -> dict[str, Any]:
+    if value["kind"] == "term":
+        return {
+            "kind": "term",
+            "field": value["field"],
+            "label": value["label"],
+        }
+    if value["kind"] == "speaker":
+        return {
+            "kind": "speaker",
+        }
+    if value["kind"] == "entity":
+        return {
+            "kind": "entity",
+            "field": value["field"],
+            "entity_id": _wire_uuid(value["entity_id"], "[u8; 16]"),
+        }
+    if value["kind"] == "predicate":
+        return {
+            "kind": "predicate",
+            "predicate_id": value["predicate_id"],
+        }
+    if value["kind"] == "role":
+        return {
+            "kind": "role",
+            "role": value["role"],
+            "entity_id": _wire_uuid(value["entity_id"], "[u8; 16]"),
+        }
+    raise ValueError("unknown InspectPostingKey variant")
+
+
+InspectReaderState = Literal["visible", "pending", "stale", "missing", "unavailable"]
+
+
+def _decode_inspect_reader_state(value: object) -> InspectReaderState:
+    return _event_variant(value, ("visible", "pending", "stale", "missing", "unavailable"))
+
+
+InspectReaderIndex = Literal[
+    "memory_text", "statement_text", "occurrences", "facts", "relationships"
+]
+
+
+def _decode_inspect_reader_index(value: object) -> InspectReaderIndex:
+    return _event_variant(
+        value, ("memory_text", "statement_text", "occurrences", "facts", "relationships")
+    )
+
+
+InspectNeighbourDirection = Literal["previous", "next"]
+
+
+def _decode_inspect_neighbour_direction(value: object) -> InspectNeighbourDirection:
+    return _event_variant(value, ("previous", "next"))
+
+
+ExtractionAttemptStatus = Literal["pending", "no_model_output", "failed", "incomplete", "complete"]
+
+
+def _decode_extraction_attempt_status(value: object) -> ExtractionAttemptStatus:
+    return _event_variant(value, ("pending", "no_model_output", "failed", "incomplete", "complete"))
+
+
+ExtractionStage = Literal["parse", "resolve", "normalize", "dedup", "apply"]
+
+
+def _decode_extraction_stage(value: object) -> ExtractionStage:
+    return _event_variant(value, ("parse", "resolve", "normalize", "dedup", "apply"))
+
+
+ExtractionDropReason = Literal[
+    "invalid_shape",
+    "invalid_role",
+    "invalid_quote",
+    "quote_absent",
+    "invalid_precision",
+    "invalid_question",
+    "unknown_entity",
+    "ambiguous_entity",
+    "unknown_predicate",
+    "invalid_value",
+    "duplicate",
+    "not_live",
+    "refused",
+]
+
+
+def _decode_extraction_drop_reason(value: object) -> ExtractionDropReason:
+    return _event_variant(
+        value,
+        (
+            "invalid_shape",
+            "invalid_role",
+            "invalid_quote",
+            "quote_absent",
+            "invalid_precision",
+            "invalid_question",
+            "unknown_entity",
+            "ambiguous_entity",
+            "unknown_predicate",
+            "invalid_value",
+            "duplicate",
+            "not_live",
+            "refused",
+        ),
+    )
+
+
+class _ExtractionCandidateDispositionApplied(TypedDict):
+    status: Literal["applied"]
+
+
+class _ExtractionCandidateDispositionDropped(TypedDict):
+    status: Literal["dropped"]
+    stage: ExtractionStage
+    reason: ExtractionDropReason
+
+
+ExtractionCandidateDisposition = (
+    _ExtractionCandidateDispositionApplied | _ExtractionCandidateDispositionDropped
+)
+
+
+def _decode_extraction_candidate_disposition(value: object) -> ExtractionCandidateDisposition:
+    m = _as_map(value)
+    variant = m["status"]
+    if variant == "applied":
+        return _ExtractionCandidateDispositionApplied(
+            status="applied",
+        )
+    if variant == "dropped":
+        return _ExtractionCandidateDispositionDropped(
+            status="dropped",
+            stage=_decode_extraction_stage(m["stage"]),
+            reason=_decode_extraction_drop_reason(m["reason"]),
+        )
+    raise ValueError("unknown ExtractionCandidateDisposition variant")
+
+
+def _encode_extraction_candidate_disposition(
+    value: ExtractionCandidateDisposition,
+) -> dict[str, Any]:
+    if value["status"] == "applied":
+        return {
+            "status": "applied",
+        }
+    if value["status"] == "dropped":
+        return {
+            "status": "dropped",
+            "stage": value["stage"],
+            "reason": value["reason"],
+        }
+    raise ValueError("unknown ExtractionCandidateDisposition variant")
+
+
+@dataclass
+class EventOperand:
+    entity_ids: list[bytes]
+    predicate_ids: list[int]
+
+    def __post_init__(self) -> None:
+        self.entity_ids = _event_filters(self.entity_ids)
+        self.predicate_ids = _event_filters(self.predicate_ids)
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "entity_ids": [_wire_uuid(entry, "EventEntityIdWire") for entry in self.entity_ids],
+            "predicate_ids": self.predicate_ids,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> EventOperand:
+        _closed_map(m, "entity_ids", "predicate_ids")
+        return cls(
+            entity_ids=[
+                _wire_uuid(entry, "EventEntityIdWire")
+                for entry in _event_array(m.get("entity_ids", []))
+            ],
+            predicate_ids=[
+                _wire_uint(entry, "PredicateId", 32)
+                for entry in _event_array(m.get("predicate_ids", []))
+            ],
+        )
+
+
+@dataclass
+class EventPageValue:
+    value: EventValue
+    witnesses: list[EventWitness]
+
+    def __post_init__(self) -> None:
+        if not self.witnesses:
+            raise ValueError("an event page value requires a witness")
+        _event_witnesses(self.witnesses)
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "value": _encode_event_value(self.value),
+            "witnesses": [entry.to_map() for entry in self.witnesses],
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> EventPageValue:
+        _closed_map(m, "value", "witnesses")
+        return cls(
+            value=_decode_event_value(m["value"]),
+            witnesses=_event_witnesses(
+                [EventWitness.from_map(_as_map(entry)) for entry in _event_array(m["witnesses"])]
+            ),
+        )
+
+
+@dataclass
+class EventWitness:
+    memory_id: bytes
+    span: TraceSpan
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "memory_id": _wire_uuid(self.memory_id, "[u8; 16]"),
+            "span": self.span.to_map(),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> EventWitness:
+        _closed_map(m, "memory_id", "span")
+        return cls(
+            memory_id=_wire_uuid(m["memory_id"], "[u8; 16]"),
+            span=TraceSpan.from_map(_as_map(m["span"])),
+        )
+
+
+@dataclass
+class TraceSection(Generic[T]):
+    observed: int
+    rows: list[T]
+    truncated: bool
+
+    def to_map(self, encode: Callable[[T], object]) -> dict[str, Any]:
+        return {
+            "observed": self.observed,
+            "rows": [encode(entry) for entry in self.rows],
+            "truncated": self.truncated,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any], decode: Callable[[object], T]) -> TraceSection[T]:
+        return cls(
+            observed=_wire_uint(m["observed"], "u64", 64),
+            rows=[decode(entry) for entry in _event_array(m["rows"])],
+            truncated=_wire_bool(m["truncated"]),
+        )
+
+
+@dataclass
+class TraceSpan:
+    start: int
+    end: int
+
+    def __post_init__(self) -> None:
+        if self.start >= self.end:
+            raise ValueError("interval start must precede its end")
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "start": self.start,
+            "end": self.end,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> TraceSpan:
+        _closed_map(m, "start", "end")
+        return cls(
+            start=_wire_uint(m["start"], "u32", 32),
+            end=_wire_uint(m["end"], "u32", 32),
+        )
+
+
+@dataclass
+class TraceCitation:
+    memory_id: int
+    span: TraceSpan
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "memory_id": self.memory_id,
+            "span": self.span.to_map(),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> TraceCitation:
+        return cls(
+            memory_id=_wire_uint(m["memory_id"], "u128", 128),
+            span=TraceSpan.from_map(_as_map(m["span"])),
+        )
+
+
+@dataclass
+class RecallTraceIdentity:
+    build_id: str
+    query_id: bytes
+    namespace_id: bytes
+    space_id: bytes
+    generation_id: bytes
+    records_frontier: int
+    overlay: RecallTraceOverlay | None = None
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "build_id": self.build_id,
+            "query_id": _wire_uuid(self.query_id, "ServerRequestId"),
+            "namespace_id": _wire_uuid(self.namespace_id, "[u8; 16]"),
+            "space_id": _wire_uuid(self.space_id, "[u8; 16]"),
+            "generation_id": _wire_uuid(self.generation_id, "[u8; 16]"),
+            "records_frontier": self.records_frontier,
+            **_present_fields(overlay=None if self.overlay is None else self.overlay.to_map()),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RecallTraceIdentity:
+        return cls(
+            build_id=_event_text(m["build_id"]),
+            query_id=_wire_uuid(m["query_id"], "ServerRequestId"),
+            namespace_id=_wire_uuid(m["namespace_id"], "[u8; 16]"),
+            space_id=_wire_uuid(m["space_id"], "[u8; 16]"),
+            generation_id=_wire_uuid(m["generation_id"], "[u8; 16]"),
+            records_frontier=_wire_uint(m["records_frontier"], "u64", 64),
+            overlay=None
+            if m.get("overlay") is None
+            else RecallTraceOverlay.from_map(_as_map(m["overlay"])),
+        )
+
+
+@dataclass
+class RecallTraceOverlay:
+    transaction_id: bytes
+    frontier: int
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "transaction_id": _wire_uuid(self.transaction_id, "[u8; 16]"),
+            "frontier": self.frontier,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RecallTraceOverlay:
+        return cls(
+            transaction_id=_wire_uuid(m["transaction_id"], "[u8; 16]"),
+            frontier=_wire_uint(m["frontier"], "u64", 64),
+        )
+
+
+@dataclass
+class MultihopRecallTrace:
+    identity: RecallTraceIdentity
+    slots: TraceSection[RecallTraceSlot] | None = None
+    clauses: TraceSection[RecallTraceClause] | None = None
+    lanes: TraceSection[RecallTraceLaneBudget] | None = None
+    dispositions: TraceSection[RecallTraceDisposition] | None = None
+    ranks: TraceSection[RecallTraceRanks] | None = None
+    coverage: TraceSection[RecallTraceCoverageRow] | None = None
+    hydration: TraceSection[RecallTraceHydration] | None = None
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "identity": self.identity.to_map(),
+            **_present_fields(
+                slots=None if self.slots is None else self.slots.to_map(_encode_recall_trace_slot)
+            ),
+            **_present_fields(
+                clauses=None
+                if self.clauses is None
+                else self.clauses.to_map(lambda entry: entry.to_map())
+            ),
+            **_present_fields(
+                lanes=None
+                if self.lanes is None
+                else self.lanes.to_map(lambda entry: entry.to_map())
+            ),
+            **_present_fields(
+                dispositions=None
+                if self.dispositions is None
+                else self.dispositions.to_map(lambda entry: entry.to_map())
+            ),
+            **_present_fields(
+                ranks=None
+                if self.ranks is None
+                else self.ranks.to_map(lambda entry: entry.to_map())
+            ),
+            **_present_fields(
+                coverage=None
+                if self.coverage is None
+                else self.coverage.to_map(lambda entry: entry.to_map())
+            ),
+            **_present_fields(
+                hydration=None
+                if self.hydration is None
+                else self.hydration.to_map(lambda entry: entry.to_map())
+            ),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> MultihopRecallTrace:
+        return cls(
+            identity=RecallTraceIdentity.from_map(_as_map(m["identity"])),
+            slots=None
+            if m.get("slots") is None
+            else TraceSection.from_map(_as_map(m["slots"]), _decode_recall_trace_slot),
+            clauses=None
+            if m.get("clauses") is None
+            else TraceSection.from_map(
+                _as_map(m["clauses"]), lambda entry: RecallTraceClause.from_map(_as_map(entry))
+            ),
+            lanes=None
+            if m.get("lanes") is None
+            else TraceSection.from_map(
+                _as_map(m["lanes"]), lambda entry: RecallTraceLaneBudget.from_map(_as_map(entry))
+            ),
+            dispositions=None
+            if m.get("dispositions") is None
+            else TraceSection.from_map(
+                _as_map(m["dispositions"]),
+                lambda entry: RecallTraceDisposition.from_map(_as_map(entry)),
+            ),
+            ranks=None
+            if m.get("ranks") is None
+            else TraceSection.from_map(
+                _as_map(m["ranks"]), lambda entry: RecallTraceRanks.from_map(_as_map(entry))
+            ),
+            coverage=None
+            if m.get("coverage") is None
+            else TraceSection.from_map(
+                _as_map(m["coverage"]),
+                lambda entry: RecallTraceCoverageRow.from_map(_as_map(entry)),
+            ),
+            hydration=None
+            if m.get("hydration") is None
+            else TraceSection.from_map(
+                _as_map(m["hydration"]), lambda entry: RecallTraceHydration.from_map(_as_map(entry))
+            ),
+        )
+
+
+@dataclass
+class TraceTimeBounds:
+    from_unix_nanos: int | None = None
+    until_unix_nanos: int | None = None
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            **_present_fields(
+                from_unix_nanos=None if self.from_unix_nanos is None else self.from_unix_nanos
+            ),
+            **_present_fields(
+                until_unix_nanos=None if self.until_unix_nanos is None else self.until_unix_nanos
+            ),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> TraceTimeBounds:
+        return cls(
+            from_unix_nanos=None
+            if m.get("from_unix_nanos") is None
+            else _wire_uint(m["from_unix_nanos"], "u64", 64),
+            until_unix_nanos=None
+            if m.get("until_unix_nanos") is None
+            else _wire_uint(m["until_unix_nanos"], "u64", 64),
+        )
+
+
+@dataclass
+class RecallTraceClause:
+    lane: RecallTraceLane
+    field: TracePostingField
+    occurrence: RecallTraceClauseOccurrence
+    kind: RecallTraceClauseKind
+    label: str | None = None
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "lane": self.lane,
+            "field": self.field,
+            "occurrence": self.occurrence,
+            "kind": _encode_recall_trace_clause_kind(self.kind),
+            **_present_fields(label=None if self.label is None else self.label),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RecallTraceClause:
+        return cls(
+            lane=_decode_recall_trace_lane(m["lane"]),
+            field=_decode_trace_posting_field(m["field"]),
+            occurrence=_decode_recall_trace_clause_occurrence(m["occurrence"]),
+            kind=_decode_recall_trace_clause_kind(m["kind"]),
+            label=None if m.get("label") is None else _event_text(m["label"]),
+        )
+
+
+@dataclass
+class RecallTraceLaneBudget:
+    lane: RecallTraceLane
+    work: RecallTraceWork
+    ceiling: int
+    consumed: int
+    statement_bucket: RecallTraceStatementBucket | None = None
+    backend: TraceReadBackend | None = None
+    lexical_fallback: RecallTraceLexicalFallback | None = None
+    first_stop: RecallTraceStop | None = None
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "lane": self.lane,
+            **_present_fields(
+                statement_bucket=None if self.statement_bucket is None else self.statement_bucket
+            ),
+            **_present_fields(backend=None if self.backend is None else self.backend),
+            **_present_fields(
+                lexical_fallback=None if self.lexical_fallback is None else self.lexical_fallback
+            ),
+            "work": self.work,
+            "ceiling": self.ceiling,
+            "consumed": self.consumed,
+            **_present_fields(first_stop=None if self.first_stop is None else self.first_stop),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RecallTraceLaneBudget:
+        return cls(
+            lane=_decode_recall_trace_lane(m["lane"]),
+            statement_bucket=None
+            if m.get("statement_bucket") is None
+            else _decode_recall_trace_statement_bucket(m["statement_bucket"]),
+            backend=None if m.get("backend") is None else _decode_trace_read_backend(m["backend"]),
+            lexical_fallback=None
+            if m.get("lexical_fallback") is None
+            else _decode_recall_trace_lexical_fallback(m["lexical_fallback"]),
+            work=_decode_recall_trace_work(m["work"]),
+            ceiling=_wire_uint(m["ceiling"], "u64", 64),
+            consumed=_wire_uint(m["consumed"], "u64", 64),
+            first_stop=None
+            if m.get("first_stop") is None
+            else _decode_recall_trace_stop(m["first_stop"]),
+        )
+
+
+@dataclass
+class RecallTraceDisposition:
+    lane: RecallTraceLane
+    admission: RecallTraceAdmission
+    count: int
+    source_memory_id: int | None = None
+    document_id: bytes | None = None
+    document_kind: TraceDocumentKind | None = None
+    evidence: TraceEvidenceId | None = None
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "lane": self.lane,
+            "admission": _encode_recall_trace_admission(self.admission),
+            "count": self.count,
+            **_present_fields(
+                source_memory_id=None if self.source_memory_id is None else self.source_memory_id
+            ),
+            **_present_fields(
+                document_id=None
+                if self.document_id is None
+                else _wire_uuid(self.document_id, "[u8; 16]")
+            ),
+            **_present_fields(
+                document_kind=None if self.document_kind is None else self.document_kind
+            ),
+            **_present_fields(
+                evidence=None if self.evidence is None else _encode_trace_evidence_id(self.evidence)
+            ),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RecallTraceDisposition:
+        return cls(
+            lane=_decode_recall_trace_lane(m["lane"]),
+            admission=_decode_recall_trace_admission(m["admission"]),
+            count=_wire_uint(m["count"], "u64", 64),
+            source_memory_id=None
+            if m.get("source_memory_id") is None
+            else _wire_uint(m["source_memory_id"], "u128", 128),
+            document_id=None
+            if m.get("document_id") is None
+            else _wire_uuid(m["document_id"], "[u8; 16]"),
+            document_kind=None
+            if m.get("document_kind") is None
+            else _decode_trace_document_kind(m["document_kind"]),
+            evidence=None
+            if m.get("evidence") is None
+            else _decode_trace_evidence_id(m["evidence"]),
+        )
+
+
+@dataclass
+class RecallTraceRanks:
+    memory_id: int
+    backend: TraceReadBackend | None = None
+    lane: RecallTraceLane | None = None
+    raw_rank: int | None = None
+    fused_rank: int | None = None
+    weighted_rank: int | None = None
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "memory_id": self.memory_id,
+            **_present_fields(backend=None if self.backend is None else self.backend),
+            **_present_fields(lane=None if self.lane is None else self.lane),
+            **_present_fields(raw_rank=None if self.raw_rank is None else self.raw_rank),
+            **_present_fields(fused_rank=None if self.fused_rank is None else self.fused_rank),
+            **_present_fields(
+                weighted_rank=None if self.weighted_rank is None else self.weighted_rank
+            ),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RecallTraceRanks:
+        return cls(
+            memory_id=_wire_uint(m["memory_id"], "u128", 128),
+            backend=None if m.get("backend") is None else _decode_trace_read_backend(m["backend"]),
+            lane=None if m.get("lane") is None else _decode_recall_trace_lane(m["lane"]),
+            raw_rank=None if m.get("raw_rank") is None else _wire_uint(m["raw_rank"], "u32", 32),
+            fused_rank=None
+            if m.get("fused_rank") is None
+            else _wire_uint(m["fused_rank"], "u32", 32),
+            weighted_rank=None
+            if m.get("weighted_rank") is None
+            else _wire_uint(m["weighted_rank"], "u32", 32),
+        )
+
+
+@dataclass
+class RecallTraceCoverageRow:
+    memory_id: int
+    window_anchor_id: int
+    decision: RecallTraceCoverageDecision
+    new_evidence: TraceSection[TraceEvidenceId] | None = None
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "memory_id": self.memory_id,
+            "window_anchor_id": self.window_anchor_id,
+            "decision": self.decision,
+            **_present_fields(
+                new_evidence=None
+                if self.new_evidence is None
+                else self.new_evidence.to_map(_encode_trace_evidence_id)
+            ),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RecallTraceCoverageRow:
+        return cls(
+            memory_id=_wire_uint(m["memory_id"], "u128", 128),
+            window_anchor_id=_wire_uint(m["window_anchor_id"], "u128", 128),
+            decision=_decode_recall_trace_coverage_decision(m["decision"]),
+            new_evidence=None
+            if m.get("new_evidence") is None
+            else TraceSection.from_map(_as_map(m["new_evidence"]), _decode_trace_evidence_id),
+        )
+
+
+@dataclass
+class RecallTraceHydration:
+    window_anchor_id: int
+    outcome: RecallTraceHydrationOutcome
+    tokens_used: int
+    witnesses: TraceSection[TraceCitation] | None = None
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "window_anchor_id": self.window_anchor_id,
+            "outcome": self.outcome,
+            "tokens_used": self.tokens_used,
+            **_present_fields(
+                witnesses=None
+                if self.witnesses is None
+                else self.witnesses.to_map(lambda entry: entry.to_map())
+            ),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RecallTraceHydration:
+        return cls(
+            window_anchor_id=_wire_uint(m["window_anchor_id"], "u128", 128),
+            outcome=_decode_recall_trace_hydration_outcome(m["outcome"]),
+            tokens_used=_wire_uint(m["tokens_used"], "u64", 64),
+            witnesses=None
+            if m.get("witnesses") is None
+            else TraceSection.from_map(
+                _as_map(m["witnesses"]), lambda entry: TraceCitation.from_map(_as_map(entry))
+            ),
+        )
+
+
+@dataclass
+class MemoryInspectDiagnostics:
+    occurrences: TraceSection[InspectOccurrence] | None = None
+    relationships: TraceSection[InspectRelationshipDocument] | None = None
+    sieve: TraceSection[InspectSieve] | None = None
+    posting_membership: TraceSection[InspectPostingMembership] | None = None
+    reader_parity: TraceSection[InspectReaderParity] | None = None
+    neighbours: TraceSection[InspectNeighbour] | None = None
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            **_present_fields(
+                occurrences=None
+                if self.occurrences is None
+                else self.occurrences.to_map(lambda entry: entry.to_map())
+            ),
+            **_present_fields(
+                relationships=None
+                if self.relationships is None
+                else self.relationships.to_map(lambda entry: entry.to_map())
+            ),
+            **_present_fields(
+                sieve=None
+                if self.sieve is None
+                else self.sieve.to_map(lambda entry: entry.to_map())
+            ),
+            **_present_fields(
+                posting_membership=None
+                if self.posting_membership is None
+                else self.posting_membership.to_map(lambda entry: entry.to_map())
+            ),
+            **_present_fields(
+                reader_parity=None
+                if self.reader_parity is None
+                else self.reader_parity.to_map(lambda entry: entry.to_map())
+            ),
+            **_present_fields(
+                neighbours=None
+                if self.neighbours is None
+                else self.neighbours.to_map(lambda entry: entry.to_map())
+            ),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> MemoryInspectDiagnostics:
+        return cls(
+            occurrences=None
+            if m.get("occurrences") is None
+            else TraceSection.from_map(
+                _as_map(m["occurrences"]), lambda entry: InspectOccurrence.from_map(_as_map(entry))
+            ),
+            relationships=None
+            if m.get("relationships") is None
+            else TraceSection.from_map(
+                _as_map(m["relationships"]),
+                lambda entry: InspectRelationshipDocument.from_map(_as_map(entry)),
+            ),
+            sieve=None
+            if m.get("sieve") is None
+            else TraceSection.from_map(
+                _as_map(m["sieve"]), lambda entry: InspectSieve.from_map(_as_map(entry))
+            ),
+            posting_membership=None
+            if m.get("posting_membership") is None
+            else TraceSection.from_map(
+                _as_map(m["posting_membership"]),
+                lambda entry: InspectPostingMembership.from_map(_as_map(entry)),
+            ),
+            reader_parity=None
+            if m.get("reader_parity") is None
+            else TraceSection.from_map(
+                _as_map(m["reader_parity"]),
+                lambda entry: InspectReaderParity.from_map(_as_map(entry)),
+            ),
+            neighbours=None
+            if m.get("neighbours") is None
+            else TraceSection.from_map(
+                _as_map(m["neighbours"]), lambda entry: InspectNeighbour.from_map(_as_map(entry))
+            ),
+        )
+
+
+@dataclass
+class TraceOccurrenceId:
+    memory_id: int
+    local_id: int
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "memory_id": self.memory_id,
+            "local_id": self.local_id,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> TraceOccurrenceId:
+        return cls(
+            memory_id=_wire_uint(m["memory_id"], "u128", 128),
+            local_id=_wire_uint(m["local_id"], "u16", 16),
+        )
+
+
+@dataclass
+class InspectOccurrence:
+    citation: TraceCitation
+    local_id: int
+    canonical_id: TraceOccurrenceId
+    kind: InspectOccurrenceKind
+    event_id: bytes | None = None
+    predicate_id: int | None = None
+    said_at: SourceTime | None = None
+    event_time: PromotedEventTime | None = None
+    mentions: TraceSection[InspectMention] | None = None
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "citation": self.citation.to_map(),
+            "local_id": self.local_id,
+            "canonical_id": self.canonical_id.to_map(),
+            **_present_fields(
+                event_id=None if self.event_id is None else _wire_uuid(self.event_id, "[u8; 16]")
+            ),
+            "kind": self.kind,
+            **_present_fields(
+                predicate_id=None if self.predicate_id is None else self.predicate_id
+            ),
+            **_present_fields(said_at=None if self.said_at is None else self.said_at.to_map()),
+            **_present_fields(
+                event_time=None if self.event_time is None else self.event_time.to_map()
+            ),
+            **_present_fields(
+                mentions=None
+                if self.mentions is None
+                else self.mentions.to_map(lambda entry: entry.to_map())
+            ),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> InspectOccurrence:
+        return cls(
+            citation=TraceCitation.from_map(_as_map(m["citation"])),
+            local_id=_wire_uint(m["local_id"], "u16", 16),
+            canonical_id=TraceOccurrenceId.from_map(_as_map(m["canonical_id"])),
+            event_id=None if m.get("event_id") is None else _wire_uuid(m["event_id"], "[u8; 16]"),
+            kind=_decode_inspect_occurrence_kind(m["kind"]),
+            predicate_id=None
+            if m.get("predicate_id") is None
+            else _wire_uint(m["predicate_id"], "u32", 32),
+            said_at=None
+            if m.get("said_at") is None
+            else _source_time_from_map(_as_map(m["said_at"])),
+            event_time=None
+            if m.get("event_time") is None
+            else PromotedEventTime.from_map(_as_map(m["event_time"])),
+            mentions=None
+            if m.get("mentions") is None
+            else TraceSection.from_map(
+                _as_map(m["mentions"]), lambda entry: InspectMention.from_map(_as_map(entry))
+            ),
+        )
+
+
+@dataclass
+class InspectMention:
+    entity_id: bytes
+    role: InspectOccurrenceRole
+    span: TraceSpan
+    extractor_id: int | None = None
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "entity_id": _wire_uuid(self.entity_id, "[u8; 16]"),
+            "role": self.role,
+            "span": self.span.to_map(),
+            **_present_fields(
+                extractor_id=None if self.extractor_id is None else self.extractor_id
+            ),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> InspectMention:
+        return cls(
+            entity_id=_wire_uuid(m["entity_id"], "[u8; 16]"),
+            role=_decode_inspect_occurrence_role(m["role"]),
+            span=TraceSpan.from_map(_as_map(m["span"])),
+            extractor_id=None
+            if m.get("extractor_id") is None
+            else _wire_uint(m["extractor_id"], "u32", 32),
+        )
+
+
+@dataclass
+class InspectRelationshipDocument:
+    document_id: bytes
+    citation: TraceCitation
+    subject_id: bytes
+    predicate_id: int
+    object_id: bytes
+    polarity: Polarity
+    modality: Modality
+    event_time: TraceTimeBounds | None = None
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "document_id": _wire_uuid(self.document_id, "[u8; 16]"),
+            "citation": self.citation.to_map(),
+            "subject_id": _wire_uuid(self.subject_id, "[u8; 16]"),
+            "predicate_id": self.predicate_id,
+            "object_id": _wire_uuid(self.object_id, "[u8; 16]"),
+            "polarity": self.polarity,
+            "modality": self.modality,
+            **_present_fields(
+                event_time=None if self.event_time is None else self.event_time.to_map()
+            ),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> InspectRelationshipDocument:
+        return cls(
+            document_id=_wire_uuid(m["document_id"], "[u8; 16]"),
+            citation=TraceCitation.from_map(_as_map(m["citation"])),
+            subject_id=_wire_uuid(m["subject_id"], "[u8; 16]"),
+            predicate_id=_wire_uint(m["predicate_id"], "u32", 32),
+            object_id=_wire_uuid(m["object_id"], "[u8; 16]"),
+            polarity=_event_variant(m["polarity"], _polarity_values),
+            modality=_event_variant(m["modality"], _modality_values),
+            event_time=None
+            if m.get("event_time") is None
+            else TraceTimeBounds.from_map(_as_map(m["event_time"])),
+        )
+
+
+@dataclass
+class InspectSieve:
+    projection: InspectProjection
+    reason: InspectSieveReason
+    count: int
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "projection": self.projection,
+            "reason": self.reason,
+            "count": self.count,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> InspectSieve:
+        return cls(
+            projection=_decode_inspect_projection(m["projection"]),
+            reason=_decode_inspect_sieve_reason(m["reason"]),
+            count=_wire_uint(m["count"], "u64", 64),
+        )
+
+
+@dataclass
+class InspectPostingMembership:
+    backend: TraceReadBackend
+    key: InspectPostingKey
+    citation: TraceCitation
+    present: bool
+    term_frequency: int | None = None
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "backend": self.backend,
+            "key": _encode_inspect_posting_key(self.key),
+            "citation": self.citation.to_map(),
+            "present": self.present,
+            **_present_fields(
+                term_frequency=None if self.term_frequency is None else self.term_frequency
+            ),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> InspectPostingMembership:
+        return cls(
+            backend=_decode_trace_read_backend(m["backend"]),
+            key=_decode_inspect_posting_key(m["key"]),
+            citation=TraceCitation.from_map(_as_map(m["citation"])),
+            present=_wire_bool(m["present"]),
+            term_frequency=None
+            if m.get("term_frequency") is None
+            else _wire_uint(m["term_frequency"], "u32", 32),
+        )
+
+
+@dataclass
+class InspectReaderParity:
+    backend: TraceReadBackend
+    index: InspectReaderIndex
+    state: InspectReaderState
+    generation_id: bytes
+    records_frontier: int
+    reader_generation_id: bytes | None = None
+    reader_frontier: int | None = None
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "backend": self.backend,
+            "index": self.index,
+            "state": self.state,
+            "generation_id": _wire_uuid(self.generation_id, "[u8; 16]"),
+            "records_frontier": self.records_frontier,
+            **_present_fields(
+                reader_generation_id=None
+                if self.reader_generation_id is None
+                else _wire_uuid(self.reader_generation_id, "[u8; 16]")
+            ),
+            **_present_fields(
+                reader_frontier=None if self.reader_frontier is None else self.reader_frontier
+            ),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> InspectReaderParity:
+        return cls(
+            backend=_decode_trace_read_backend(m["backend"]),
+            index=_decode_inspect_reader_index(m["index"]),
+            state=_decode_inspect_reader_state(m["state"]),
+            generation_id=_wire_uuid(m["generation_id"], "[u8; 16]"),
+            records_frontier=_wire_uint(m["records_frontier"], "u64", 64),
+            reader_generation_id=None
+            if m.get("reader_generation_id") is None
+            else _wire_uuid(m["reader_generation_id"], "[u8; 16]"),
+            reader_frontier=None
+            if m.get("reader_frontier") is None
+            else _wire_uint(m["reader_frontier"], "u64", 64),
+        )
+
+
+@dataclass
+class InspectNeighbour:
+    direction: InspectNeighbourDirection
+    session_id: int
+    citation: TraceCitation
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "direction": self.direction,
+            "session_id": self.session_id,
+            "citation": self.citation.to_map(),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> InspectNeighbour:
+        return cls(
+            direction=_decode_inspect_neighbour_direction(m["direction"]),
+            session_id=_wire_uint(m["session_id"], "u64", 64),
+            citation=TraceCitation.from_map(_as_map(m["citation"])),
+        )
+
+
+@dataclass
+class ExtractionReceiptView:
+    status: ExtractionAttemptStatus
+    overflow_count: int | None = None
+    stage_totals: TraceSection[ExtractionStageTotal] | None = None
+    candidates: TraceSection[ExtractionCandidateView] | None = None
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            **_present_fields(
+                overflow_count=None if self.overflow_count is None else self.overflow_count
+            ),
+            **_present_fields(
+                stage_totals=None
+                if self.stage_totals is None
+                else self.stage_totals.to_map(lambda entry: entry.to_map())
+            ),
+            **_present_fields(
+                candidates=None
+                if self.candidates is None
+                else self.candidates.to_map(lambda entry: entry.to_map())
+            ),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> ExtractionReceiptView:
+        return cls(
+            status=_decode_extraction_attempt_status(m["status"]),
+            overflow_count=None
+            if m.get("overflow_count") is None
+            else _wire_uint(m["overflow_count"], "u64", 64),
+            stage_totals=None
+            if m.get("stage_totals") is None
+            else TraceSection.from_map(
+                _as_map(m["stage_totals"]),
+                lambda entry: ExtractionStageTotal.from_map(_as_map(entry)),
+            ),
+            candidates=None
+            if m.get("candidates") is None
+            else TraceSection.from_map(
+                _as_map(m["candidates"]),
+                lambda entry: ExtractionCandidateView.from_map(_as_map(entry)),
+            ),
+        )
+
+
+@dataclass
+class ExtractionStageTotal:
+    stage: ExtractionStage
+    examined: int
+    dropped: int
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "stage": self.stage,
+            "examined": self.examined,
+            "dropped": self.dropped,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> ExtractionStageTotal:
+        return cls(
+            stage=_decode_extraction_stage(m["stage"]),
+            examined=_wire_uint(m["examined"], "u64", 64),
+            dropped=_wire_uint(m["dropped"], "u64", 64),
+        )
+
+
+@dataclass
+class ExtractionCandidateView:
+    candidate_id: bytes
+    disposition: ExtractionCandidateDisposition
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "candidate_id": _wire_uuid(self.candidate_id, "[u8; 16]"),
+            "disposition": _encode_extraction_candidate_disposition(self.disposition),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> ExtractionCandidateView:
+        return cls(
+            candidate_id=_wire_uuid(m["candidate_id"], "[u8; 16]"),
+            disposition=_decode_extraction_candidate_disposition(m["disposition"]),
+        )
+
+
+@dataclass
+class EventInterval:
+    start_unix_nanos: int
+    end_unix_nanos: int
+
+    def __post_init__(self) -> None:
+        if self.start_unix_nanos >= self.end_unix_nanos:
+            raise ValueError("interval start must precede its end")
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "start_unix_nanos": self.start_unix_nanos,
+            "end_unix_nanos": self.end_unix_nanos,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> EventInterval:
+        _closed_map(m, "start_unix_nanos", "end_unix_nanos")
+        return cls(
+            start_unix_nanos=_wire_uint(m["start_unix_nanos"], "u64", 64),
+            end_unix_nanos=_wire_uint(m["end_unix_nanos"], "u64", 64),
         )

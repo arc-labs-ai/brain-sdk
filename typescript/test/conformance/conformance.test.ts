@@ -47,6 +47,7 @@ import {
   decodeGraphFetchResponse,
   decodeMemoryInspectResponse,
   decodeMemoryListResponse,
+  decodeRecall,
   decodeRecallResponse,
   decodeRelationGetResponse,
   decodeSchemaUpload,
@@ -56,6 +57,8 @@ import {
   decodeSubscribe,
   decodeUnsubscribeResponse,
   encodeAdminApproveMerge,
+  encodeRecall,
+  encodeRecallResponse,
   encodeAdminApproveMergeResponse,
   encodeAdminListMergeProposals,
   encodeAdminListMergeProposalsResponse,
@@ -398,3 +401,36 @@ it.each([
     expectBytesEqual(encodeResponse(envelope), golden, `C1 ${name}`);
   },
 );
+
+const multihopVectors: Record<string, string> = JSON.parse(
+  readFileSync(join(corpusDir, "..", "multihop-vectors.json"), "utf8"),
+);
+
+it.each(Object.entries(multihopVectors))("multihop native body %s", (name, vector) => {
+  const bytes = Uint8Array.from(Buffer.from(vector, "hex"));
+  if (name.startsWith("bad_req_")) {
+    expect(() => decodeRecall(bytes)).toThrow();
+  } else if (name.startsWith("bad_resp_inspect_")) {
+    expect(() => decodeMemoryInspectResponse(bytes)).toThrow("receipt row counts disagree");
+  } else if (name.startsWith("bad_resp_")) {
+    expect(() => decodeRecallResponse(bytes)).toThrow();
+  } else if (name.startsWith("req_")) {
+    const request = decodeRecall(bytes);
+    expect(request.eventOperator).toBeTruthy();
+    expect(encodeRecall(request)).toEqual(bytes);
+  } else if (name.startsWith("resp_inspect_")) {
+    const response = decodeMemoryInspectResponse(bytes);
+    expect(response.diagnostics?.occurrences?.rows[0]?.localId).toBe(3);
+    expect(encodeMemoryInspectResponse(response)).toEqual(bytes);
+  } else {
+    const response = decodeRecallResponse(bytes);
+    if (name === "resp_recall_multihop") {
+      const trace = response.trace?.diagnostics.multihop;
+      expect(trace?.identity.overlay?.frontier).toBe(79n);
+      expect(trace?.hydration?.truncated).toBe(true);
+    } else {
+      expect(response.eventResult).toBeTruthy();
+    }
+    expect(encodeRecallResponse(response)).toEqual(bytes);
+  }
+});

@@ -115,6 +115,7 @@ describe("the HTTP tier is standalone", () => {
       "retry-delay.ts",
       "wire/cbor.ts",
       "wire/envelope.ts",
+      "wire/lifecycle.ts",
       "wire/opcode.ts",
     ]);
   });

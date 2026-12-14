@@ -31,16 +31,38 @@ const WIRE_TYPES: &str = include_str!("../../src/wire/types.rs");
 /// tagged enum's variants (`{"state": "exact", ...}`), and `try_from` decodes
 /// a selector enum through its helper map so exactly one selector is accepted.
 /// The space_state and receipt_lookup corpus cases pin every such enum's bytes.
-const ENUM_ATTRIBUTES: &[&str] = &["tag", "rename_all", "try_from"];
+const ENUM_ATTRIBUTES: &[&str] = &["tag", "content", "rename_all", "remote", "try_from"];
 
 /// Whether the attribute on `line` (0-based) annotates an enum declaration.
-fn annotates_enum(line: usize) -> bool {
+fn annotated_item(line: usize) -> Option<&'static str> {
     WIRE_TYPES
         .lines()
         .skip(line + 1)
         .map(str::trim)
         .find(|next| !next.starts_with("#[") && !next.starts_with("//"))
-        .is_some_and(|next| next.starts_with("pub enum "))
+}
+
+fn annotates_enum(line: usize) -> bool {
+    annotated_item(line)
+        .is_some_and(|item| item.starts_with("pub enum ") || item.starts_with("enum "))
+}
+
+// The native read views decode through checked helpers. Only their bounded
+// row newtype is transparent, so the map keeps a plain CBOR array for rows.
+fn checked_read_attribute(name: &str, line: usize) -> bool {
+    match (name, annotated_item(line)) {
+        ("try_from", Some(item)) => {
+            item.starts_with("pub struct AssertionInspectView ")
+                || item.starts_with("pub struct ReceiptRows<")
+        }
+        ("bound", Some(item)) => item.starts_with("pub struct ReceiptRows<"),
+        ("remote", Some(item)) => {
+            item.starts_with("struct EncodeGraphEdgeFields ")
+                || item.starts_with("struct GraphEdgeFields ")
+        }
+        ("transparent", Some(item)) => item.starts_with("struct BoundedRows<"),
+        _ => false,
+    }
 }
 
 #[test]
@@ -110,6 +132,7 @@ fn wire_types_use_only_reviewed_serde_attributes() {
             if name.is_empty()
                 || ALLOWED.contains(&name)
                 || (ENUM_ATTRIBUTES.contains(&name) && annotates_enum(i))
+                || checked_read_attribute(name, i)
             {
                 continue;
             }

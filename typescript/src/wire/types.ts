@@ -1,3 +1,4 @@
+import { LifecycleFailureCause, LifecycleStage } from "./lifecycle.js";
 /**
  * Typed wire payloads for the handshake, the cognitive verbs, and the typed-graph ops
  * the conformance corpus exercises.
@@ -40,6 +41,8 @@ import {
 
 /** 16-byte UUID-shaped identifier (space id, request id, statement id, ...). */
 export type WireUuid = Uint8Array;
+
+export { LifecycleFailureCause, LifecycleStage } from "./lifecycle.js";
 
 function field(map: Map<string, unknown>, name: string): unknown {
   if (!map.has(name)) throw new CborError(`missing field: ${name}`);
@@ -3384,12 +3387,14 @@ function encodeReceiptRows<T>(
 }
 
 function decodeReceiptRows<T>(value: unknown, decode: (row: unknown) => T): ReceiptRows<T> {
-  const m = asMap(value);
-  return {
-    rows: asArray(field(m, "rows")).map(decode),
-    total: asNum(field(m, "total")),
-    returned: asNum(field(m, "returned")),
-  };
+  const map = asMap(value);
+  const rows = asArray(field(map, "rows"));
+  const total = asEventNumber(field(map, "total"), 32);
+  const returned = asEventNumber(field(map, "returned"), 32);
+  if (rows.length > 64 || returned !== rows.length || returned > total) {
+    throw new CborError("receipt row counts disagree");
+  }
+  return { rows: rows.map(decode), total, returned };
 }
 
 function encodeStageReceipt<T, F>(
@@ -3572,12 +3577,18 @@ function encodeAssertionInspect(value: AssertionInspectView): Map<string, unknow
 }
 
 function decodeAssertionInspect(value: unknown): AssertionInspectView {
-  const m = asMap(value);
+  const map = asMap(value);
+  const rows = asArray(field(map, "assertions"));
+  const total = asEventNumber(field(map, "total_assertions"), 32);
+  const truncated = asBool(field(map, "truncated"));
+  if (rows.length > 64 || rows.length > total || truncated !== rows.length < total) {
+    throw new CborError("assertion slice counts disagree");
+  }
   return {
-    assertions: asArray(field(m, "assertions")).map(decodeAssertionInspectRow),
-    receipt: asOpt(m.get("receipt"), decodeDerivationReceipt),
-    totalAssertions: asNum(field(m, "total_assertions")),
-    truncated: asBool(field(m, "truncated")),
+    assertions: rows.map(decodeAssertionInspectRow),
+    receipt: asOpt(map.get("receipt"), decodeDerivationReceipt),
+    totalAssertions: total,
+    truncated,
   };
 }
 
@@ -3657,7 +3668,7 @@ export interface MemoryInspectResponse {
   sourceContext?: SourceContext | null;
   assertionInspect?: AssertionInspectView | null;
   /** Additional trace sections from the authorized inspection. */
-  diagnostics?: ReadonlyMap<string, unknown> | null;
+  diagnostics?: MemoryInspectDiagnostics | null;
 }
 
 /**
@@ -3729,7 +3740,7 @@ export function encodeMemoryInspectResponse(p: MemoryInspectResponse): Uint8Arra
       ["edges_truncated", p.edgesTruncated],
       ...optionalField("source_context", p.sourceContext, encodeSourceContext),
       ...optionalField("assertion_inspect", p.assertionInspect, encodeAssertionInspect),
-      ...optionalField("diagnostics", p.diagnostics, (value) => value),
+      ...optionalField("diagnostics", p.diagnostics, encodeMemoryInspectDiagnostics),
     ]),
   );
 }
@@ -3757,7 +3768,7 @@ export function decodeMemoryInspectResponse(bytes: Uint8Array): MemoryInspectRes
     edgesTruncated: asBool(field(m, "edges_truncated")),
     sourceContext: asOpt(m.get("source_context"), decodeSourceContext),
     assertionInspect: asOpt(m.get("assertion_inspect"), decodeAssertionInspect),
-    diagnostics: asOpt(m.get("diagnostics"), asMap),
+    diagnostics: asOpt(m.get("diagnostics"), decodeMemoryInspectDiagnostics),
   };
 }
 
@@ -4088,6 +4099,7 @@ export interface RecallRequest {
    * and paged, never cut by a candidate bound, and {@link maxResults} bounds
    * the page. */
   claimsCursor: Uint8Array;
+  eventOperator?: EventOperator | null;
 }
 
 /** Encode a RECALL (`0x0021`) request. `trace` precedes `act_as`; the shape
@@ -4122,12 +4134,34 @@ export function encodeRecall(p: RecallRequest): Uint8Array {
   // `claims_cursor` is `Vec<u8>` without serde_bytes server-side → a CBOR array
   // of ints, not a byte string, and always present.
   map.set("claims_cursor", Array.from(p.claimsCursor ?? new Uint8Array()));
+  setOptional(map, "event_operator", p.eventOperator, encodeEventOperator);
   return toCbor(map);
 }
 
 /** Decode a RECALL (`0x0021`) request payload. */
 export function decodeRecall(bytes: Uint8Array): RecallRequest {
-  const m = asMap(fromCbor(bytes));
+  const m = closedMap(fromCbor(bytes), [
+    "cue_text",
+    "subject_name",
+    "max_results",
+    "confidence_threshold",
+    "session_filter",
+    "age_bound_unix_nanos",
+    "as_of_record_time_unix_nanos",
+    "kind_filter",
+    "salience_floor",
+    "include_edges",
+    "include_graph",
+    "include_text",
+    "txn_id",
+    "trace",
+    "act_as",
+    "scope",
+    "want",
+    "resolved_cell",
+    "claims_cursor",
+    "event_operator",
+  ]);
   return {
     cueText: asStr(field(m, "cue_text")),
     subjectName: asStr(field(m, "subject_name")),
@@ -4154,6 +4188,7 @@ export function decodeRecall(bytes: Uint8Array): RecallRequest {
     claimsCursor: m.has("claims_cursor")
       ? Uint8Array.from(asArray(field(m, "claims_cursor")).map(asNum))
       : new Uint8Array(),
+    eventOperator: asOpt(m.get("event_operator"), decodeEventOperator),
   };
 }
 
@@ -4503,6 +4538,7 @@ export interface RecallAnswer {
   claims: ClaimView[];
   /** The recalled memories, in the order the server streamed them. */
   memories: MemoryResult[];
+  eventResult: EventResult | null;
 }
 
 /**
@@ -4580,6 +4616,7 @@ export interface RecallResponseFrame {
   /** Per-stage read-pipeline trace, present only on the final frame and only
    * when the request set `trace = true`; absent (CBOR-omitted) otherwise. */
   trace?: RecallTrace;
+  eventResult?: EventResult | null;
 }
 
 /** Encode one RECALL_RESP (`0x00A1`) streamed frame. */
@@ -4602,6 +4639,7 @@ export function encodeRecallResponse(p: RecallResponseFrame): Uint8Array {
   map.set("cumulative_count", p.cumulativeCount);
   map.set("estimated_remaining", p.estimatedRemaining);
   if (p.trace != null) map.set("trace", encodeRecallTrace(p.trace));
+  setOptional(map, "event_result", p.eventResult, encodeEventResult);
   return toCbor(map);
 }
 
@@ -4621,6 +4659,7 @@ export function decodeRecallResponse(bytes: Uint8Array): RecallResponseFrame {
     "cumulative_count",
     "estimated_remaining",
     "trace",
+    "event_result",
   ]);
   const out: RecallResponseFrame = {
     shape: asWireEnum(field(m, "shape"), AnswerShapeWire) as AnswerShapeWire,
@@ -4648,6 +4687,7 @@ export function decodeRecallResponse(bytes: Uint8Array): RecallResponseFrame {
     estimatedRemaining: asOpt(field(m, "estimated_remaining"), asNum),
   };
   if (m.has("trace")) out.trace = decodeRecallTrace(field(m, "trace"));
+  if (m.has("event_result")) out.eventResult = asOpt(m.get("event_result"), decodeEventResult);
   return out;
 }
 
@@ -4979,6 +5019,7 @@ export interface RecallTraceDiagnostics {
   graphSeedIds: bigint[];
   graphPeerIds: bigint[];
   graphTruncations: number;
+  multihop?: MultihopRecallTrace | null;
 }
 
 export type RecallTraceOccurrenceCap =
@@ -5260,6 +5301,7 @@ function encodeRecallTraceDiagnostics(diagnostics: RecallTraceDiagnostics): Map<
     ["graph_seed_ids", diagnostics.graphSeedIds],
     ["graph_peer_ids", diagnostics.graphPeerIds],
     ["graph_truncations", diagnostics.graphTruncations],
+    ...optionalField("multihop", diagnostics.multihop, encodeMultihopRecallTrace),
   ]);
 }
 
@@ -5287,6 +5329,9 @@ function decodeRecallTraceDiagnostics(raw: unknown): RecallTraceDiagnostics {
     graphSeedIds: asArray(field(diagnostics, "graph_seed_ids")).map(asBig),
     graphPeerIds: asArray(field(diagnostics, "graph_peer_ids")).map(asBig),
     graphTruncations: asNum(field(diagnostics, "graph_truncations")),
+    ...(diagnostics.has("multihop")
+      ? { multihop: asOpt(diagnostics.get("multihop"), decodeMultihopRecallTrace) }
+      : {}),
   };
 }
 
@@ -10507,23 +10552,6 @@ function decodeGraphEventPayload(value: unknown): GraphEventPayload {
   throw new CborError("unknown GraphEventPayload variant");
 }
 
-export enum LifecycleStage {
-  Extraction = 0,
-  EntityResolution = 1,
-  StatementIndexing = 2,
-  LexicalPublication = 3,
-  StatementVectors = 4,
-  AutoEdges = 5,
-  TemporalEdges = 6,
-}
-
-export enum LifecycleFailureCause {
-  PermanentProviderFailure = 0,
-  RetryExhausted = 1,
-  PublicationFailed = 2,
-  InvalidData = 3,
-}
-
 function decodeLifecycleStage(value: unknown): LifecycleStage {
   return asWireEnum(value, LifecycleStage) as LifecycleStage;
 }
@@ -12388,4 +12416,1878 @@ export function decodeAdminListPendingContradictionsResponse(
   return {
     contradictions: asArray(field(m, "contradictions")).map(contradictionAuditViewFromValue),
   };
+}
+
+// Native event operators and diagnostic projections.
+
+function asEventBig(value: unknown, bits: number): bigint {
+  const integer = asExactBig(value);
+  if (integer < 0n || integer >= 1n << BigInt(bits)) {
+    throw new CborError(`expected an unsigned ${bits}-bit integer`);
+  }
+  return integer;
+}
+
+function asEventNumber(value: unknown, bits: number): number {
+  return Number(asEventBig(value, bits));
+}
+
+function distinctEventEntities(values: Uint8Array[]): Uint8Array[] {
+  const distinct = new Map<string, Uint8Array>();
+  for (const value of values) {
+    const key = value.toString();
+    if (!distinct.has(key)) distinct.set(key, value);
+  }
+  return checkedEventFilters([...distinct.values()]);
+}
+
+function distinctEventPredicates(values: number[]): number[] {
+  return checkedEventFilters([...new Set(values)]);
+}
+
+function checkedEventFilters<T>(values: T[]): T[] {
+  if (values.length > 32)
+    throw new CborError("an event operand accepts at most 32 distinct filters per kind");
+  return values;
+}
+
+function checkedEventWitnesses(witnesses: EventWitness[]): EventWitness[] {
+  if (witnesses.length > 8) throw new CborError("an event witness list accepts at most 8 entries");
+  return witnesses;
+}
+
+function decodeEventScalar(value: unknown): StatementValueWire {
+  const [tag, entry] = asTagged(value);
+  if (tag === "Blob") {
+    return {
+      kind: "Blob",
+      value: Uint8Array.from(asArray(entry).map((byte) => asEventNumber(byte, 8))),
+    };
+  }
+  if (tag === "UnixNanos") return { kind: "UnixNanos", value: asU64(entry) };
+  if (tag === "Integer") {
+    const integer = asExactBig(entry);
+    if (integer < -(1n << 63n) || integer >= 1n << 63n) throw new CborError("expected an i64");
+    return { kind: "Integer", value: integer };
+  }
+  return decodeStatementValue(value);
+}
+
+export type EventOperator =
+  | {
+      op: "list";
+      operand: EventOperand;
+      projection: EventProjection;
+      cursor?: Uint8Array | null;
+      pageSize?: number | null;
+    }
+  | { op: "count_distinct"; operand: EventOperand; projection: EventProjection }
+  | {
+      op: "intersect";
+      operands: EventOperand[];
+      projection: EventProjection;
+      cursor?: Uint8Array | null;
+      pageSize?: number | null;
+    }
+  | {
+      op: "time_window";
+      operand: EventOperand;
+      projection: EventProjection;
+      interval: EventInterval;
+      cursor?: Uint8Array | null;
+      pageSize?: number | null;
+    };
+
+function encodeEventOperator(value: EventOperator): Map<string, unknown> {
+  switch (value.op) {
+    case "list":
+      return new Map<string, unknown>([
+        ["op", "list"],
+        ["operand", encodeEventOperand(value.operand)],
+        ["projection", encodeEventProjection(value.projection)],
+        ...optionalField("cursor", value.cursor, asBytes),
+        ...optionalField("page_size", value.pageSize, (entry) => entry),
+      ]);
+    case "count_distinct":
+      return new Map<string, unknown>([
+        ["op", "count_distinct"],
+        ["operand", encodeEventOperand(value.operand)],
+        ["projection", encodeEventProjection(value.projection)],
+      ]);
+    case "intersect":
+      return new Map<string, unknown>([
+        ["op", "intersect"],
+        ["operands", value.operands.map(encodeEventOperand)],
+        ["projection", encodeEventProjection(value.projection)],
+        ...optionalField("cursor", value.cursor, asBytes),
+        ...optionalField("page_size", value.pageSize, (entry) => entry),
+      ]);
+    case "time_window":
+      return new Map<string, unknown>([
+        ["op", "time_window"],
+        ["operand", encodeEventOperand(value.operand)],
+        ["projection", encodeEventProjection(value.projection)],
+        ["interval", encodeEventInterval(value.interval)],
+        ...optionalField("cursor", value.cursor, asBytes),
+        ...optionalField("page_size", value.pageSize, (entry) => entry),
+      ]);
+  }
+}
+
+function decodeEventOperator(value: unknown): EventOperator {
+  const map = asMap(value);
+  switch (field(map, "op")) {
+    case "list": {
+      closedMap(map, ["op", "operand", "projection", "cursor", "page_size"]);
+      return {
+        op: "list",
+        operand: decodeEventOperand(field(map, "operand")),
+        projection: decodeEventProjection(field(map, "projection")),
+        cursor: map.has("cursor") ? asBytes(field(map, "cursor")) : null,
+        pageSize: asOpt(map.get("page_size"), (entry) => asEventNumber(entry, 32)),
+      };
+    }
+    case "count_distinct": {
+      closedMap(map, ["op", "operand", "projection"]);
+      return {
+        op: "count_distinct",
+        operand: decodeEventOperand(field(map, "operand")),
+        projection: decodeEventProjection(field(map, "projection")),
+      };
+    }
+    case "intersect": {
+      closedMap(map, ["op", "operands", "projection", "cursor", "page_size"]);
+      return {
+        op: "intersect",
+        operands: asArray(field(map, "operands")).map(decodeEventOperand),
+        projection: decodeEventProjection(field(map, "projection")),
+        cursor: map.has("cursor") ? asBytes(field(map, "cursor")) : null,
+        pageSize: asOpt(map.get("page_size"), (entry) => asEventNumber(entry, 32)),
+      };
+    }
+    case "time_window": {
+      closedMap(map, ["op", "operand", "projection", "interval", "cursor", "page_size"]);
+      return {
+        op: "time_window",
+        operand: decodeEventOperand(field(map, "operand")),
+        projection: decodeEventProjection(field(map, "projection")),
+        interval: decodeEventInterval(field(map, "interval")),
+        cursor: map.has("cursor") ? asBytes(field(map, "cursor")) : null,
+        pageSize: asOpt(map.get("page_size"), (entry) => asEventNumber(entry, 32)),
+      };
+    }
+    default:
+      throw new CborError("unknown EventOperator variant");
+  }
+}
+
+export type EventProjection = { kind: "event_id" } | { kind: "value"; schemaType?: number | null };
+
+function encodeEventProjection(value: EventProjection): Map<string, unknown> {
+  switch (value.kind) {
+    case "event_id":
+      return new Map<string, unknown>([["kind", "event_id"]]);
+    case "value":
+      return new Map<string, unknown>([
+        ["kind", "value"],
+        ...optionalField("schema_type", value.schemaType, (entry) => entry),
+      ]);
+  }
+}
+
+function decodeEventProjection(value: unknown): EventProjection {
+  const map = asMap(value);
+  switch (field(map, "kind")) {
+    case "event_id": {
+      closedMap(map, ["kind"]);
+      return { kind: "event_id" };
+    }
+    case "value": {
+      closedMap(map, ["kind", "schema_type"]);
+      return {
+        kind: "value",
+        schemaType: asOpt(map.get("schema_type"), (entry) => asEventNumber(entry, 32)),
+      };
+    }
+    default:
+      throw new CborError("unknown EventProjection variant");
+  }
+}
+
+export type EventResult =
+  | { status: "complete_page"; values: EventPageValue[]; nextCursor?: Uint8Array | null }
+  | { status: "complete_count"; total: bigint; witnesses: EventWitness[]; moreWitnesses: boolean }
+  | { status: "incomplete"; reason: EventIncompleteReason };
+
+function encodeEventResult(value: EventResult): Map<string, unknown> {
+  switch (value.status) {
+    case "complete_page":
+      return new Map<string, unknown>([
+        ["status", "complete_page"],
+        ["values", value.values.map(encodeEventPageValue)],
+        ...optionalField("next_cursor", value.nextCursor, asBytes),
+      ]);
+    case "complete_count":
+      return new Map<string, unknown>([
+        ["status", "complete_count"],
+        ["total", value.total],
+        ["witnesses", value.witnesses.map(encodeEventWitness)],
+        ["more_witnesses", value.moreWitnesses],
+      ]);
+    case "incomplete":
+      return new Map<string, unknown>([
+        ["status", "incomplete"],
+        ["reason", value.reason],
+      ]);
+  }
+}
+
+function decodeEventResult(value: unknown): EventResult {
+  const map = asMap(value);
+  switch (field(map, "status")) {
+    case "complete_page": {
+      closedMap(map, ["status", "values", "next_cursor"]);
+      return {
+        status: "complete_page",
+        values: asArray(field(map, "values")).map(decodeEventPageValue),
+        nextCursor: map.has("next_cursor") ? asBytes(field(map, "next_cursor")) : null,
+      };
+    }
+    case "complete_count": {
+      closedMap(map, ["status", "total", "witnesses", "more_witnesses"]);
+      return {
+        status: "complete_count",
+        total: asEventBig(field(map, "total"), 64),
+        witnesses: checkedEventWitnesses(asArray(field(map, "witnesses")).map(decodeEventWitness)),
+        moreWitnesses: asBool(field(map, "more_witnesses")),
+      };
+    }
+    case "incomplete": {
+      closedMap(map, ["status", "reason"]);
+      return {
+        status: "incomplete",
+        reason: asTextEnum(field(map, "reason"), eventIncompleteReasonValues),
+      };
+    }
+    default:
+      throw new CborError("unknown EventResult variant");
+  }
+}
+
+export type EventIncompleteReason =
+  | "work_budget_exhausted"
+  | "deadline_exceeded"
+  | "page_budget_exhausted";
+const eventIncompleteReasonValues = [
+  "work_budget_exhausted",
+  "deadline_exceeded",
+  "page_budget_exhausted",
+] as const;
+
+export type EventValue =
+  | { kind: "event_id"; eventId: Uint8Array }
+  | { kind: "entity"; entityId: Uint8Array }
+  | { kind: "scalar"; value: StatementValueWire };
+
+function encodeEventValue(value: EventValue): Map<string, unknown> {
+  switch (value.kind) {
+    case "event_id":
+      return new Map<string, unknown>([
+        ["kind", "event_id"],
+        ["event_id", asLifecycleUuid(value.eventId)],
+      ]);
+    case "entity":
+      return new Map<string, unknown>([
+        ["kind", "entity"],
+        ["entity_id", asLifecycleUuid(value.entityId)],
+      ]);
+    case "scalar":
+      return new Map<string, unknown>([
+        ["kind", "scalar"],
+        ["value", encodeStatementValue(value.value)],
+      ]);
+  }
+}
+
+function decodeEventValue(value: unknown): EventValue {
+  const map = asMap(value);
+  switch (field(map, "kind")) {
+    case "event_id": {
+      closedMap(map, ["kind", "event_id"]);
+      return { kind: "event_id", eventId: asLifecycleUuid(field(map, "event_id")) };
+    }
+    case "entity": {
+      closedMap(map, ["kind", "entity_id"]);
+      return { kind: "entity", entityId: asLifecycleUuid(field(map, "entity_id")) };
+    }
+    case "scalar": {
+      closedMap(map, ["kind", "value"]);
+      return { kind: "scalar", value: decodeEventScalar(field(map, "value")) };
+    }
+    default:
+      throw new CborError("unknown EventValue variant");
+  }
+}
+
+export type RecallTraceSlot =
+  | {
+      kind: "subject";
+      operand: number;
+      direction?: EdgeDirectionWire | null;
+      resolution: RecallTraceSlotResolution<Uint8Array>;
+    }
+  | { kind: "relation"; resolution: RecallTraceSlotResolution<number> }
+  | { kind: "answer_type"; resolution: RecallTraceSlotResolution<number> }
+  | { kind: "time"; resolution: RecallTraceSlotResolution<TraceTimeBounds> }
+  | { kind: "shape"; resolution: RecallTraceSlotResolution<WantWire> };
+
+function encodeRecallTraceSlot(value: RecallTraceSlot): Map<string, unknown> {
+  switch (value.kind) {
+    case "subject":
+      return new Map<string, unknown>([
+        ["kind", "subject"],
+        ["operand", value.operand],
+        ...optionalField("direction", value.direction, (entry) => entry),
+        ["resolution", encodeRecallTraceSlotResolution(value.resolution, asLifecycleUuid)],
+      ]);
+    case "relation":
+      return new Map<string, unknown>([
+        ["kind", "relation"],
+        ["resolution", encodeRecallTraceSlotResolution(value.resolution, (entry) => entry)],
+      ]);
+    case "answer_type":
+      return new Map<string, unknown>([
+        ["kind", "answer_type"],
+        ["resolution", encodeRecallTraceSlotResolution(value.resolution, (entry) => entry)],
+      ]);
+    case "time":
+      return new Map<string, unknown>([
+        ["kind", "time"],
+        [
+          "resolution",
+          encodeRecallTraceSlotResolution(value.resolution, (entry) =>
+            encodeTraceTimeBounds(entry),
+          ),
+        ],
+      ]);
+    case "shape":
+      return new Map<string, unknown>([
+        ["kind", "shape"],
+        ["resolution", encodeRecallTraceSlotResolution(value.resolution, (entry) => entry)],
+      ]);
+  }
+}
+
+function decodeRecallTraceSlot(value: unknown): RecallTraceSlot {
+  const map = asMap(value);
+  switch (field(map, "kind")) {
+    case "subject": {
+      return {
+        kind: "subject",
+        operand: asEventNumber(field(map, "operand"), 32),
+        direction: asOpt(
+          map.get("direction"),
+          (entry) => asWireEnum(entry, EdgeDirectionWire) as EdgeDirectionWire,
+        ),
+        resolution: decodeRecallTraceSlotResolution(field(map, "resolution"), (entry) =>
+          asLifecycleUuid(entry),
+        ),
+      };
+    }
+    case "relation": {
+      return {
+        kind: "relation",
+        resolution: decodeRecallTraceSlotResolution(field(map, "resolution"), (entry) =>
+          asEventNumber(entry, 32),
+        ),
+      };
+    }
+    case "answer_type": {
+      return {
+        kind: "answer_type",
+        resolution: decodeRecallTraceSlotResolution(field(map, "resolution"), (entry) =>
+          asEventNumber(entry, 32),
+        ),
+      };
+    }
+    case "time": {
+      return {
+        kind: "time",
+        resolution: decodeRecallTraceSlotResolution(field(map, "resolution"), (entry) =>
+          decodeTraceTimeBounds(entry),
+        ),
+      };
+    }
+    case "shape": {
+      return {
+        kind: "shape",
+        resolution: decodeRecallTraceSlotResolution(
+          field(map, "resolution"),
+          (entry) => asWireEnum(entry, WantWire) as WantWire,
+        ),
+      };
+    }
+    default:
+      throw new CborError("unknown RecallTraceSlot variant");
+  }
+}
+
+export type RecallTraceSlotResolution<T> =
+  | { status: "unknown" }
+  | { status: "ambiguous"; matches: bigint }
+  | { status: "resolved"; value: T };
+
+function encodeRecallTraceSlotResolution<T>(
+  value: RecallTraceSlotResolution<T>,
+  encode: (value: T) => unknown,
+): Map<string, unknown> {
+  switch (value.status) {
+    case "unknown":
+      return new Map<string, unknown>([["status", "unknown"]]);
+    case "ambiguous":
+      return new Map<string, unknown>([
+        ["status", "ambiguous"],
+        ["matches", value.matches],
+      ]);
+    case "resolved":
+      return new Map<string, unknown>([
+        ["status", "resolved"],
+        ["value", encode(value.value)],
+      ]);
+  }
+}
+
+function decodeRecallTraceSlotResolution<T>(
+  value: unknown,
+  decode: (value: unknown) => T,
+): RecallTraceSlotResolution<T> {
+  const map = asMap(value);
+  switch (field(map, "status")) {
+    case "unknown": {
+      return { status: "unknown" };
+    }
+    case "ambiguous": {
+      return { status: "ambiguous", matches: asEventBig(field(map, "matches"), 64) };
+    }
+    case "resolved": {
+      return { status: "resolved", value: decode(field(map, "value")) };
+    }
+    default:
+      throw new CborError("unknown RecallTraceSlotResolution variant");
+  }
+}
+
+export type RecallTraceClauseOccurrence = "required" | "optional" | "excluded";
+const recallTraceClauseOccurrenceValues = ["required", "optional", "excluded"] as const;
+
+export type RecallTraceClauseKind =
+  | { kind: "term" }
+  | { kind: "phrase"; slop: number }
+  | { kind: "filter" };
+
+function encodeRecallTraceClauseKind(value: RecallTraceClauseKind): Map<string, unknown> {
+  switch (value.kind) {
+    case "term":
+      return new Map<string, unknown>([["kind", "term"]]);
+    case "phrase":
+      return new Map<string, unknown>([
+        ["kind", "phrase"],
+        ["slop", value.slop],
+      ]);
+    case "filter":
+      return new Map<string, unknown>([["kind", "filter"]]);
+  }
+}
+
+function decodeRecallTraceClauseKind(value: unknown): RecallTraceClauseKind {
+  const map = asMap(value);
+  switch (field(map, "kind")) {
+    case "term": {
+      return { kind: "term" };
+    }
+    case "phrase": {
+      return { kind: "phrase", slop: asEventNumber(field(map, "slop"), 32) };
+    }
+    case "filter": {
+      return { kind: "filter" };
+    }
+    default:
+      throw new CborError("unknown RecallTraceClauseKind variant");
+  }
+}
+
+export type RecallTraceLane =
+  | "semantic"
+  | "memory_lexical"
+  | "statement_lexical"
+  | "statement_vector"
+  | "statement_subject"
+  | "reverse_index"
+  | "typed_graph"
+  | "occurrence_walk"
+  | "coverage"
+  | "hydration";
+const recallTraceLaneValues = [
+  "semantic",
+  "memory_lexical",
+  "statement_lexical",
+  "statement_vector",
+  "statement_subject",
+  "reverse_index",
+  "typed_graph",
+  "occurrence_walk",
+  "coverage",
+  "hydration",
+] as const;
+
+export type RecallTraceWork =
+  | "candidates"
+  | "posting_visits"
+  | "evidence_lookups"
+  | "decoded_citations"
+  | "edge_visits"
+  | "windows"
+  | "tokens";
+const recallTraceWorkValues = [
+  "candidates",
+  "posting_visits",
+  "evidence_lookups",
+  "decoded_citations",
+  "edge_visits",
+  "windows",
+  "tokens",
+] as const;
+
+export type RecallTraceStatementBucket =
+  | "facts"
+  | "occurrence_and_relationship_documents"
+  | "generated_questions";
+const recallTraceStatementBucketValues = [
+  "facts",
+  "occurrence_and_relationship_documents",
+  "generated_questions",
+] as const;
+
+export type RecallTraceLexicalFallback =
+  | "no_reader"
+  | "search_failed"
+  | "query_rejected"
+  | "search_timed_out"
+  | "unproven_frontier"
+  | "records_frontier_unavailable"
+  | "wrong_generation"
+  | "ahead_of_records"
+  | "regressed"
+  | "malformed_hits"
+  | "inconsistent_covered_hit"
+  | "shortlist_limit"
+  | "missing_covered_match";
+const recallTraceLexicalFallbackValues = [
+  "no_reader",
+  "search_failed",
+  "query_rejected",
+  "search_timed_out",
+  "unproven_frontier",
+  "records_frontier_unavailable",
+  "wrong_generation",
+  "ahead_of_records",
+  "regressed",
+  "malformed_hits",
+  "inconsistent_covered_hit",
+  "shortlist_limit",
+  "missing_covered_match",
+] as const;
+
+export type RecallTraceStop =
+  | "work_limit"
+  | "candidate_limit"
+  | "evidence_limit"
+  | "window_limit"
+  | "token_limit"
+  | "deadline"
+  | "cancelled";
+const recallTraceStopValues = [
+  "work_limit",
+  "candidate_limit",
+  "evidence_limit",
+  "window_limit",
+  "token_limit",
+  "deadline",
+  "cancelled",
+] as const;
+
+export type TraceEvidenceId =
+  | { kind: "memory"; id: bigint }
+  | { kind: "fact"; id: Uint8Array }
+  | { kind: "event"; id: Uint8Array }
+  | { kind: "episode"; id: Uint8Array };
+function encodeTraceEvidenceId(value: TraceEvidenceId): Map<string, unknown> {
+  return new Map<string, unknown>([[value.kind, value.id]]);
+}
+function decodeTraceEvidenceId(value: unknown): TraceEvidenceId {
+  const [kind, id] = asTagged(value);
+  switch (kind) {
+    case "memory":
+      return { kind, id: asEventBig(id, 128) };
+    case "fact":
+    case "event":
+    case "episode":
+      return { kind, id: asLifecycleUuid(id) };
+    default:
+      throw new CborError("unknown evidence ID variant");
+  }
+}
+
+export type TraceDocumentKind = "occurrence" | "relationship" | "generated_question";
+const traceDocumentKindValues = ["occurrence", "relationship", "generated_question"] as const;
+
+export type RecallTraceRefusal =
+  | "unresolved_slot"
+  | "subject_mismatch"
+  | "relation_mismatch"
+  | "missing_evidence"
+  | "not_visible"
+  | "not_live"
+  | "outside_time"
+  | "duplicate"
+  | "work_limit"
+  | "deadline";
+const recallTraceRefusalValues = [
+  "unresolved_slot",
+  "subject_mismatch",
+  "relation_mismatch",
+  "missing_evidence",
+  "not_visible",
+  "not_live",
+  "outside_time",
+  "duplicate",
+  "work_limit",
+  "deadline",
+] as const;
+
+export type RecallTraceAdmission =
+  | { status: "admitted" }
+  | { status: "refused"; reason: RecallTraceRefusal };
+
+function encodeRecallTraceAdmission(value: RecallTraceAdmission): Map<string, unknown> {
+  switch (value.status) {
+    case "admitted":
+      return new Map<string, unknown>([["status", "admitted"]]);
+    case "refused":
+      return new Map<string, unknown>([
+        ["status", "refused"],
+        ["reason", value.reason],
+      ]);
+  }
+}
+
+function decodeRecallTraceAdmission(value: unknown): RecallTraceAdmission {
+  const map = asMap(value);
+  switch (field(map, "status")) {
+    case "admitted": {
+      return { status: "admitted" };
+    }
+    case "refused": {
+      return {
+        status: "refused",
+        reason: asTextEnum(field(map, "reason"), recallTraceRefusalValues),
+      };
+    }
+    default:
+      throw new CborError("unknown RecallTraceAdmission variant");
+  }
+}
+
+export type RecallTraceCoverageDecision =
+  | "adds_evidence"
+  | "fills_remaining_slot"
+  | "repeated_window"
+  | "no_new_evidence"
+  | "outside_limit"
+  | "unrenderable";
+const recallTraceCoverageDecisionValues = [
+  "adds_evidence",
+  "fills_remaining_slot",
+  "repeated_window",
+  "no_new_evidence",
+  "outside_limit",
+  "unrenderable",
+] as const;
+
+export type RecallTraceHydrationOutcome =
+  | "returned"
+  | "trimmed_for_budget"
+  | "duplicate"
+  | "not_visible"
+  | "not_live"
+  | "missing"
+  | "deadline";
+const recallTraceHydrationOutcomeValues = [
+  "returned",
+  "trimmed_for_budget",
+  "duplicate",
+  "not_visible",
+  "not_live",
+  "missing",
+  "deadline",
+] as const;
+
+export type InspectOccurrenceKind = "occurrence" | "state" | "preference" | "plan" | "attribute";
+const inspectOccurrenceKindValues = [
+  "occurrence",
+  "state",
+  "preference",
+  "plan",
+  "attribute",
+] as const;
+
+export type InspectOccurrenceRole =
+  | "actor"
+  | "participant"
+  | "experiencer"
+  | "recipient"
+  | "patient"
+  | "theme"
+  | "origin"
+  | "destination"
+  | "beneficiary"
+  | "instrument"
+  | "place"
+  | "occasion"
+  | "reporter";
+const inspectOccurrenceRoleValues = [
+  "actor",
+  "participant",
+  "experiencer",
+  "recipient",
+  "patient",
+  "theme",
+  "origin",
+  "destination",
+  "beneficiary",
+  "instrument",
+  "place",
+  "occasion",
+  "reporter",
+] as const;
+
+export type InspectProjection =
+  | "occurrences"
+  | "relationships"
+  | "posting_membership"
+  | "reader_parity"
+  | "neighbours"
+  | "receipt";
+const inspectProjectionValues = [
+  "occurrences",
+  "relationships",
+  "posting_membership",
+  "reader_parity",
+  "neighbours",
+  "receipt",
+] as const;
+
+export type InspectSieveReason =
+  | "not_visible"
+  | "not_live"
+  | "missing_citation"
+  | "unresolved"
+  | "pending"
+  | "unavailable"
+  | "work_limit"
+  | "row_limit"
+  | "byte_limit"
+  | "witness_limit";
+const inspectSieveReasonValues = [
+  "not_visible",
+  "not_live",
+  "missing_citation",
+  "unresolved",
+  "pending",
+  "unavailable",
+  "work_limit",
+  "row_limit",
+  "byte_limit",
+  "witness_limit",
+] as const;
+
+export type TracePostingField =
+  | "body"
+  | "keyword"
+  | "memory_kind"
+  | "speaker"
+  | "session"
+  | "record_time"
+  | "event_time"
+  | "entity"
+  | "subject"
+  | "predicate"
+  | "object"
+  | "role"
+  | "question";
+const tracePostingFieldValues = [
+  "body",
+  "keyword",
+  "memory_kind",
+  "speaker",
+  "session",
+  "record_time",
+  "event_time",
+  "entity",
+  "subject",
+  "predicate",
+  "object",
+  "role",
+  "question",
+] as const;
+
+export type TraceReadBackend = "records" | "native_postings" | "tantivy";
+const traceReadBackendValues = ["records", "native_postings", "tantivy"] as const;
+
+export type InspectPostingKey =
+  | { kind: "term"; field: TracePostingField; label: string }
+  | { kind: "speaker" }
+  | { kind: "entity"; field: TracePostingField; entityId: Uint8Array }
+  | { kind: "predicate"; predicateId: number }
+  | { kind: "role"; role: InspectOccurrenceRole; entityId: Uint8Array };
+
+function encodeInspectPostingKey(value: InspectPostingKey): Map<string, unknown> {
+  switch (value.kind) {
+    case "term":
+      return new Map<string, unknown>([
+        ["kind", "term"],
+        ["field", value.field],
+        ["label", value.label],
+      ]);
+    case "speaker":
+      return new Map<string, unknown>([["kind", "speaker"]]);
+    case "entity":
+      return new Map<string, unknown>([
+        ["kind", "entity"],
+        ["field", value.field],
+        ["entity_id", asLifecycleUuid(value.entityId)],
+      ]);
+    case "predicate":
+      return new Map<string, unknown>([
+        ["kind", "predicate"],
+        ["predicate_id", value.predicateId],
+      ]);
+    case "role":
+      return new Map<string, unknown>([
+        ["kind", "role"],
+        ["role", value.role],
+        ["entity_id", asLifecycleUuid(value.entityId)],
+      ]);
+  }
+}
+
+function decodeInspectPostingKey(value: unknown): InspectPostingKey {
+  const map = asMap(value);
+  switch (field(map, "kind")) {
+    case "term": {
+      return {
+        kind: "term",
+        field: asTextEnum(field(map, "field"), tracePostingFieldValues),
+        label: asStr(field(map, "label")),
+      };
+    }
+    case "speaker": {
+      return { kind: "speaker" };
+    }
+    case "entity": {
+      return {
+        kind: "entity",
+        field: asTextEnum(field(map, "field"), tracePostingFieldValues),
+        entityId: asLifecycleUuid(field(map, "entity_id")),
+      };
+    }
+    case "predicate": {
+      return { kind: "predicate", predicateId: asEventNumber(field(map, "predicate_id"), 32) };
+    }
+    case "role": {
+      return {
+        kind: "role",
+        role: asTextEnum(field(map, "role"), inspectOccurrenceRoleValues),
+        entityId: asLifecycleUuid(field(map, "entity_id")),
+      };
+    }
+    default:
+      throw new CborError("unknown InspectPostingKey variant");
+  }
+}
+
+export type InspectReaderState = "visible" | "pending" | "stale" | "missing" | "unavailable";
+const inspectReaderStateValues = ["visible", "pending", "stale", "missing", "unavailable"] as const;
+
+export type InspectReaderIndex =
+  | "memory_text"
+  | "statement_text"
+  | "occurrences"
+  | "facts"
+  | "relationships";
+const inspectReaderIndexValues = [
+  "memory_text",
+  "statement_text",
+  "occurrences",
+  "facts",
+  "relationships",
+] as const;
+
+export type InspectNeighbourDirection = "previous" | "next";
+const inspectNeighbourDirectionValues = ["previous", "next"] as const;
+
+export type ExtractionAttemptStatus =
+  | "pending"
+  | "no_model_output"
+  | "failed"
+  | "incomplete"
+  | "complete";
+const extractionAttemptStatusValues = [
+  "pending",
+  "no_model_output",
+  "failed",
+  "incomplete",
+  "complete",
+] as const;
+
+export type ExtractionStage = "parse" | "resolve" | "normalize" | "dedup" | "apply";
+const extractionStageValues = ["parse", "resolve", "normalize", "dedup", "apply"] as const;
+
+export type ExtractionDropReason =
+  | "invalid_shape"
+  | "invalid_role"
+  | "invalid_quote"
+  | "quote_absent"
+  | "invalid_precision"
+  | "invalid_question"
+  | "unknown_entity"
+  | "ambiguous_entity"
+  | "unknown_predicate"
+  | "invalid_value"
+  | "duplicate"
+  | "not_live"
+  | "refused";
+const extractionDropReasonValues = [
+  "invalid_shape",
+  "invalid_role",
+  "invalid_quote",
+  "quote_absent",
+  "invalid_precision",
+  "invalid_question",
+  "unknown_entity",
+  "ambiguous_entity",
+  "unknown_predicate",
+  "invalid_value",
+  "duplicate",
+  "not_live",
+  "refused",
+] as const;
+
+export type ExtractionCandidateDisposition =
+  | { status: "applied" }
+  | { status: "dropped"; stage: ExtractionStage; reason: ExtractionDropReason };
+
+function encodeExtractionCandidateDisposition(
+  value: ExtractionCandidateDisposition,
+): Map<string, unknown> {
+  switch (value.status) {
+    case "applied":
+      return new Map<string, unknown>([["status", "applied"]]);
+    case "dropped":
+      return new Map<string, unknown>([
+        ["status", "dropped"],
+        ["stage", value.stage],
+        ["reason", value.reason],
+      ]);
+  }
+}
+
+function decodeExtractionCandidateDisposition(value: unknown): ExtractionCandidateDisposition {
+  const map = asMap(value);
+  switch (field(map, "status")) {
+    case "applied": {
+      return { status: "applied" };
+    }
+    case "dropped": {
+      return {
+        status: "dropped",
+        stage: asTextEnum(field(map, "stage"), extractionStageValues),
+        reason: asTextEnum(field(map, "reason"), extractionDropReasonValues),
+      };
+    }
+    default:
+      throw new CborError("unknown ExtractionCandidateDisposition variant");
+  }
+}
+
+export interface EventOperand {
+  entityIds: Uint8Array[];
+  predicateIds: number[];
+}
+
+function encodeEventOperand(value: EventOperand): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["entity_ids", distinctEventEntities(value.entityIds.map(asLifecycleUuid))],
+    ["predicate_ids", distinctEventPredicates(value.predicateIds)],
+  ]);
+}
+
+function decodeEventOperand(value: unknown): EventOperand {
+  const map = closedMap(value, ["entity_ids", "predicate_ids"]);
+  return {
+    entityIds: distinctEventEntities(
+      asArray(map.get("entity_ids") === undefined ? [] : field(map, "entity_ids")).map(
+        asLifecycleUuid,
+      ),
+    ),
+    predicateIds: distinctEventPredicates(
+      asArray(map.get("predicate_ids") === undefined ? [] : field(map, "predicate_ids")).map(
+        (entry) => asEventNumber(entry, 32),
+      ),
+    ),
+  };
+}
+
+export interface EventPageValue {
+  value: EventValue;
+  witnesses: EventWitness[];
+}
+
+function encodeEventPageValue(value: EventPageValue): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["value", encodeEventValue(value.value)],
+    ["witnesses", value.witnesses.map(encodeEventWitness)],
+  ]);
+}
+
+function decodeEventPageValue(value: unknown): EventPageValue {
+  const map = closedMap(value, ["value", "witnesses"]);
+  const result: EventPageValue = {
+    value: decodeEventValue(field(map, "value")),
+    witnesses: checkedEventWitnesses(asArray(field(map, "witnesses")).map(decodeEventWitness)),
+  };
+  if (result.witnesses.length === 0) throw new CborError("an event page value requires a witness");
+  return result;
+}
+
+export interface EventWitness {
+  memoryId: Uint8Array;
+  span: TraceSpan;
+}
+
+function encodeEventWitness(value: EventWitness): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["memory_id", asLifecycleUuid(value.memoryId)],
+    ["span", encodeTraceSpan(value.span)],
+  ]);
+}
+
+function decodeEventWitness(value: unknown): EventWitness {
+  const map = closedMap(value, ["memory_id", "span"]);
+  return {
+    memoryId: asLifecycleUuid(field(map, "memory_id")),
+    span: decodeTraceSpan(field(map, "span")),
+  };
+}
+
+export interface TraceSection<T> {
+  observed: bigint;
+  rows: T[];
+  truncated: boolean;
+}
+
+function encodeTraceSection<T>(
+  value: TraceSection<T>,
+  encode: (value: T) => unknown,
+): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["observed", value.observed],
+    ["rows", value.rows.map(encode)],
+    ["truncated", value.truncated],
+  ]);
+}
+
+function decodeTraceSection<T>(value: unknown, decode: (value: unknown) => T): TraceSection<T> {
+  const map = asMap(value);
+  return {
+    observed: asEventBig(field(map, "observed"), 64),
+    rows: asArray(field(map, "rows")).map(decode),
+    truncated: asBool(field(map, "truncated")),
+  };
+}
+
+export interface TraceSpan {
+  start: number;
+  end: number;
+}
+
+function encodeTraceSpan(value: TraceSpan): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["start", value.start],
+    ["end", value.end],
+  ]);
+}
+
+function decodeTraceSpan(value: unknown): TraceSpan {
+  const map = closedMap(value, ["start", "end"]);
+  const result: TraceSpan = {
+    start: asEventNumber(field(map, "start"), 32),
+    end: asEventNumber(field(map, "end"), 32),
+  };
+  if (result.start >= result.end) throw new CborError("interval start must precede its end");
+  return result;
+}
+
+export interface TraceCitation {
+  memoryId: bigint;
+  span: TraceSpan;
+}
+
+function encodeTraceCitation(value: TraceCitation): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["memory_id", value.memoryId],
+    ["span", encodeTraceSpan(value.span)],
+  ]);
+}
+
+function decodeTraceCitation(value: unknown): TraceCitation {
+  const map = asMap(value);
+  return {
+    memoryId: asEventBig(field(map, "memory_id"), 128),
+    span: decodeTraceSpan(field(map, "span")),
+  };
+}
+
+export interface RecallTraceIdentity {
+  buildId: string;
+  queryId: Uint8Array;
+  namespaceId: Uint8Array;
+  spaceId: Uint8Array;
+  generationId: Uint8Array;
+  recordsFrontier: bigint;
+  overlay?: RecallTraceOverlay | null;
+}
+
+function encodeRecallTraceIdentity(value: RecallTraceIdentity): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["build_id", value.buildId],
+    ["query_id", asLifecycleUuid(value.queryId)],
+    ["namespace_id", asLifecycleUuid(value.namespaceId)],
+    ["space_id", asLifecycleUuid(value.spaceId)],
+    ["generation_id", asLifecycleUuid(value.generationId)],
+    ["records_frontier", value.recordsFrontier],
+    ...optionalField("overlay", value.overlay, encodeRecallTraceOverlay),
+  ]);
+}
+
+function decodeRecallTraceIdentity(value: unknown): RecallTraceIdentity {
+  const map = asMap(value);
+  return {
+    buildId: asStr(field(map, "build_id")),
+    queryId: asLifecycleUuid(field(map, "query_id")),
+    namespaceId: asLifecycleUuid(field(map, "namespace_id")),
+    spaceId: asLifecycleUuid(field(map, "space_id")),
+    generationId: asLifecycleUuid(field(map, "generation_id")),
+    recordsFrontier: asEventBig(field(map, "records_frontier"), 64),
+    overlay: asOpt(map.get("overlay"), decodeRecallTraceOverlay),
+  };
+}
+
+export interface RecallTraceOverlay {
+  transactionId: Uint8Array;
+  frontier: bigint;
+}
+
+function encodeRecallTraceOverlay(value: RecallTraceOverlay): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["transaction_id", asLifecycleUuid(value.transactionId)],
+    ["frontier", value.frontier],
+  ]);
+}
+
+function decodeRecallTraceOverlay(value: unknown): RecallTraceOverlay {
+  const map = asMap(value);
+  return {
+    transactionId: asLifecycleUuid(field(map, "transaction_id")),
+    frontier: asEventBig(field(map, "frontier"), 64),
+  };
+}
+
+export interface MultihopRecallTrace {
+  identity: RecallTraceIdentity;
+  slots?: TraceSection<RecallTraceSlot> | null;
+  clauses?: TraceSection<RecallTraceClause> | null;
+  lanes?: TraceSection<RecallTraceLaneBudget> | null;
+  dispositions?: TraceSection<RecallTraceDisposition> | null;
+  ranks?: TraceSection<RecallTraceRanks> | null;
+  coverage?: TraceSection<RecallTraceCoverageRow> | null;
+  hydration?: TraceSection<RecallTraceHydration> | null;
+}
+
+function encodeMultihopRecallTrace(value: MultihopRecallTrace): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["identity", encodeRecallTraceIdentity(value.identity)],
+    ...optionalField("slots", value.slots, (entry) =>
+      encodeTraceSection(entry, encodeRecallTraceSlot),
+    ),
+    ...optionalField("clauses", value.clauses, (entry) =>
+      encodeTraceSection(entry, encodeRecallTraceClause),
+    ),
+    ...optionalField("lanes", value.lanes, (entry) =>
+      encodeTraceSection(entry, encodeRecallTraceLaneBudget),
+    ),
+    ...optionalField("dispositions", value.dispositions, (entry) =>
+      encodeTraceSection(entry, encodeRecallTraceDisposition),
+    ),
+    ...optionalField("ranks", value.ranks, (entry) =>
+      encodeTraceSection(entry, encodeRecallTraceRanks),
+    ),
+    ...optionalField("coverage", value.coverage, (entry) =>
+      encodeTraceSection(entry, encodeRecallTraceCoverageRow),
+    ),
+    ...optionalField("hydration", value.hydration, (entry) =>
+      encodeTraceSection(entry, encodeRecallTraceHydration),
+    ),
+  ]);
+}
+
+function decodeMultihopRecallTrace(value: unknown): MultihopRecallTrace {
+  const map = asMap(value);
+  return {
+    identity: decodeRecallTraceIdentity(field(map, "identity")),
+    slots: asOpt(map.get("slots"), (entry) => decodeTraceSection(entry, decodeRecallTraceSlot)),
+    clauses: asOpt(map.get("clauses"), (entry) =>
+      decodeTraceSection(entry, decodeRecallTraceClause),
+    ),
+    lanes: asOpt(map.get("lanes"), (entry) =>
+      decodeTraceSection(entry, decodeRecallTraceLaneBudget),
+    ),
+    dispositions: asOpt(map.get("dispositions"), (entry) =>
+      decodeTraceSection(entry, decodeRecallTraceDisposition),
+    ),
+    ranks: asOpt(map.get("ranks"), (entry) => decodeTraceSection(entry, decodeRecallTraceRanks)),
+    coverage: asOpt(map.get("coverage"), (entry) =>
+      decodeTraceSection(entry, decodeRecallTraceCoverageRow),
+    ),
+    hydration: asOpt(map.get("hydration"), (entry) =>
+      decodeTraceSection(entry, decodeRecallTraceHydration),
+    ),
+  };
+}
+
+export interface TraceTimeBounds {
+  fromUnixNanos?: bigint | null;
+  untilUnixNanos?: bigint | null;
+}
+
+function encodeTraceTimeBounds(value: TraceTimeBounds): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ...optionalField("from_unix_nanos", value.fromUnixNanos, (entry) => entry),
+    ...optionalField("until_unix_nanos", value.untilUnixNanos, (entry) => entry),
+  ]);
+}
+
+function decodeTraceTimeBounds(value: unknown): TraceTimeBounds {
+  const map = asMap(value);
+  return {
+    fromUnixNanos: asOpt(map.get("from_unix_nanos"), (entry) => asEventBig(entry, 64)),
+    untilUnixNanos: asOpt(map.get("until_unix_nanos"), (entry) => asEventBig(entry, 64)),
+  };
+}
+
+export interface RecallTraceClause {
+  lane: RecallTraceLane;
+  field: TracePostingField;
+  occurrence: RecallTraceClauseOccurrence;
+  kind: RecallTraceClauseKind;
+  label?: string | null;
+}
+
+function encodeRecallTraceClause(value: RecallTraceClause): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["lane", value.lane],
+    ["field", value.field],
+    ["occurrence", value.occurrence],
+    ["kind", encodeRecallTraceClauseKind(value.kind)],
+    ...optionalField("label", value.label, (entry) => entry),
+  ]);
+}
+
+function decodeRecallTraceClause(value: unknown): RecallTraceClause {
+  const map = asMap(value);
+  return {
+    lane: asTextEnum(field(map, "lane"), recallTraceLaneValues),
+    field: asTextEnum(field(map, "field"), tracePostingFieldValues),
+    occurrence: asTextEnum(field(map, "occurrence"), recallTraceClauseOccurrenceValues),
+    kind: decodeRecallTraceClauseKind(field(map, "kind")),
+    label: asOpt(map.get("label"), asStr),
+  };
+}
+
+export interface RecallTraceLaneBudget {
+  lane: RecallTraceLane;
+  statementBucket?: RecallTraceStatementBucket | null;
+  backend?: TraceReadBackend | null;
+  lexicalFallback?: RecallTraceLexicalFallback | null;
+  work: RecallTraceWork;
+  ceiling: bigint;
+  consumed: bigint;
+  firstStop?: RecallTraceStop | null;
+}
+
+function encodeRecallTraceLaneBudget(value: RecallTraceLaneBudget): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["lane", value.lane],
+    ...optionalField("statement_bucket", value.statementBucket, (entry) => entry),
+    ...optionalField("backend", value.backend, (entry) => entry),
+    ...optionalField("lexical_fallback", value.lexicalFallback, (entry) => entry),
+    ["work", value.work],
+    ["ceiling", value.ceiling],
+    ["consumed", value.consumed],
+    ...optionalField("first_stop", value.firstStop, (entry) => entry),
+  ]);
+}
+
+function decodeRecallTraceLaneBudget(value: unknown): RecallTraceLaneBudget {
+  const map = asMap(value);
+  return {
+    lane: asTextEnum(field(map, "lane"), recallTraceLaneValues),
+    statementBucket: asOpt(map.get("statement_bucket"), (entry) =>
+      asTextEnum(entry, recallTraceStatementBucketValues),
+    ),
+    backend: asOpt(map.get("backend"), (entry) => asTextEnum(entry, traceReadBackendValues)),
+    lexicalFallback: asOpt(map.get("lexical_fallback"), (entry) =>
+      asTextEnum(entry, recallTraceLexicalFallbackValues),
+    ),
+    work: asTextEnum(field(map, "work"), recallTraceWorkValues),
+    ceiling: asEventBig(field(map, "ceiling"), 64),
+    consumed: asEventBig(field(map, "consumed"), 64),
+    firstStop: asOpt(map.get("first_stop"), (entry) => asTextEnum(entry, recallTraceStopValues)),
+  };
+}
+
+export interface RecallTraceDisposition {
+  lane: RecallTraceLane;
+  admission: RecallTraceAdmission;
+  count: bigint;
+  sourceMemoryId?: bigint | null;
+  documentId?: Uint8Array | null;
+  documentKind?: TraceDocumentKind | null;
+  evidence?: TraceEvidenceId | null;
+}
+
+function encodeRecallTraceDisposition(value: RecallTraceDisposition): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["lane", value.lane],
+    ["admission", encodeRecallTraceAdmission(value.admission)],
+    ["count", value.count],
+    ...optionalField("source_memory_id", value.sourceMemoryId, (entry) => entry),
+    ...optionalField("document_id", value.documentId, asLifecycleUuid),
+    ...optionalField("document_kind", value.documentKind, (entry) => entry),
+    ...optionalField("evidence", value.evidence, encodeTraceEvidenceId),
+  ]);
+}
+
+function decodeRecallTraceDisposition(value: unknown): RecallTraceDisposition {
+  const map = asMap(value);
+  return {
+    lane: asTextEnum(field(map, "lane"), recallTraceLaneValues),
+    admission: decodeRecallTraceAdmission(field(map, "admission")),
+    count: asEventBig(field(map, "count"), 64),
+    sourceMemoryId: asOpt(map.get("source_memory_id"), (entry) => asEventBig(entry, 128)),
+    documentId: asOpt(map.get("document_id"), asLifecycleUuid),
+    documentKind: asOpt(map.get("document_kind"), (entry) =>
+      asTextEnum(entry, traceDocumentKindValues),
+    ),
+    evidence: asOpt(map.get("evidence"), decodeTraceEvidenceId),
+  };
+}
+
+export interface RecallTraceRanks {
+  memoryId: bigint;
+  backend?: TraceReadBackend | null;
+  lane?: RecallTraceLane | null;
+  rawRank?: number | null;
+  fusedRank?: number | null;
+  weightedRank?: number | null;
+}
+
+function encodeRecallTraceRanks(value: RecallTraceRanks): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["memory_id", value.memoryId],
+    ...optionalField("backend", value.backend, (entry) => entry),
+    ...optionalField("lane", value.lane, (entry) => entry),
+    ...optionalField("raw_rank", value.rawRank, (entry) => entry),
+    ...optionalField("fused_rank", value.fusedRank, (entry) => entry),
+    ...optionalField("weighted_rank", value.weightedRank, (entry) => entry),
+  ]);
+}
+
+function decodeRecallTraceRanks(value: unknown): RecallTraceRanks {
+  const map = asMap(value);
+  return {
+    memoryId: asEventBig(field(map, "memory_id"), 128),
+    backend: asOpt(map.get("backend"), (entry) => asTextEnum(entry, traceReadBackendValues)),
+    lane: asOpt(map.get("lane"), (entry) => asTextEnum(entry, recallTraceLaneValues)),
+    rawRank: asOpt(map.get("raw_rank"), (entry) => asEventNumber(entry, 32)),
+    fusedRank: asOpt(map.get("fused_rank"), (entry) => asEventNumber(entry, 32)),
+    weightedRank: asOpt(map.get("weighted_rank"), (entry) => asEventNumber(entry, 32)),
+  };
+}
+
+export interface RecallTraceCoverageRow {
+  memoryId: bigint;
+  windowAnchorId: bigint;
+  decision: RecallTraceCoverageDecision;
+  newEvidence?: TraceSection<TraceEvidenceId> | null;
+}
+
+function encodeRecallTraceCoverageRow(value: RecallTraceCoverageRow): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["memory_id", value.memoryId],
+    ["window_anchor_id", value.windowAnchorId],
+    ["decision", value.decision],
+    ...optionalField("new_evidence", value.newEvidence, (entry) =>
+      encodeTraceSection(entry, encodeTraceEvidenceId),
+    ),
+  ]);
+}
+
+function decodeRecallTraceCoverageRow(value: unknown): RecallTraceCoverageRow {
+  const map = asMap(value);
+  return {
+    memoryId: asEventBig(field(map, "memory_id"), 128),
+    windowAnchorId: asEventBig(field(map, "window_anchor_id"), 128),
+    decision: asTextEnum(field(map, "decision"), recallTraceCoverageDecisionValues),
+    newEvidence: asOpt(map.get("new_evidence"), (entry) =>
+      decodeTraceSection(entry, decodeTraceEvidenceId),
+    ),
+  };
+}
+
+export interface RecallTraceHydration {
+  windowAnchorId: bigint;
+  outcome: RecallTraceHydrationOutcome;
+  tokensUsed: bigint;
+  witnesses?: TraceSection<TraceCitation> | null;
+}
+
+function encodeRecallTraceHydration(value: RecallTraceHydration): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["window_anchor_id", value.windowAnchorId],
+    ["outcome", value.outcome],
+    ["tokens_used", value.tokensUsed],
+    ...optionalField("witnesses", value.witnesses, (entry) =>
+      encodeTraceSection(entry, encodeTraceCitation),
+    ),
+  ]);
+}
+
+function decodeRecallTraceHydration(value: unknown): RecallTraceHydration {
+  const map = asMap(value);
+  return {
+    windowAnchorId: asEventBig(field(map, "window_anchor_id"), 128),
+    outcome: asTextEnum(field(map, "outcome"), recallTraceHydrationOutcomeValues),
+    tokensUsed: asEventBig(field(map, "tokens_used"), 64),
+    witnesses: asOpt(map.get("witnesses"), (entry) =>
+      decodeTraceSection(entry, decodeTraceCitation),
+    ),
+  };
+}
+
+export interface MemoryInspectDiagnostics {
+  occurrences?: TraceSection<InspectOccurrence> | null;
+  relationships?: TraceSection<InspectRelationshipDocument> | null;
+  sieve?: TraceSection<InspectSieve> | null;
+  postingMembership?: TraceSection<InspectPostingMembership> | null;
+  readerParity?: TraceSection<InspectReaderParity> | null;
+  neighbours?: TraceSection<InspectNeighbour> | null;
+}
+
+function encodeMemoryInspectDiagnostics(value: MemoryInspectDiagnostics): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ...optionalField("occurrences", value.occurrences, (entry) =>
+      encodeTraceSection(entry, encodeInspectOccurrence),
+    ),
+    ...optionalField("relationships", value.relationships, (entry) =>
+      encodeTraceSection(entry, encodeInspectRelationshipDocument),
+    ),
+    ...optionalField("sieve", value.sieve, (entry) =>
+      encodeTraceSection(entry, encodeInspectSieve),
+    ),
+    ...optionalField("posting_membership", value.postingMembership, (entry) =>
+      encodeTraceSection(entry, encodeInspectPostingMembership),
+    ),
+    ...optionalField("reader_parity", value.readerParity, (entry) =>
+      encodeTraceSection(entry, encodeInspectReaderParity),
+    ),
+    ...optionalField("neighbours", value.neighbours, (entry) =>
+      encodeTraceSection(entry, encodeInspectNeighbour),
+    ),
+  ]);
+}
+
+function decodeMemoryInspectDiagnostics(value: unknown): MemoryInspectDiagnostics {
+  const map = asMap(value);
+  return {
+    occurrences: asOpt(map.get("occurrences"), (entry) =>
+      decodeTraceSection(entry, decodeInspectOccurrence),
+    ),
+    relationships: asOpt(map.get("relationships"), (entry) =>
+      decodeTraceSection(entry, decodeInspectRelationshipDocument),
+    ),
+    sieve: asOpt(map.get("sieve"), (entry) => decodeTraceSection(entry, decodeInspectSieve)),
+    postingMembership: asOpt(map.get("posting_membership"), (entry) =>
+      decodeTraceSection(entry, decodeInspectPostingMembership),
+    ),
+    readerParity: asOpt(map.get("reader_parity"), (entry) =>
+      decodeTraceSection(entry, decodeInspectReaderParity),
+    ),
+    neighbours: asOpt(map.get("neighbours"), (entry) =>
+      decodeTraceSection(entry, decodeInspectNeighbour),
+    ),
+  };
+}
+
+export interface TraceOccurrenceId {
+  memoryId: bigint;
+  localId: number;
+}
+
+function encodeTraceOccurrenceId(value: TraceOccurrenceId): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["memory_id", value.memoryId],
+    ["local_id", value.localId],
+  ]);
+}
+
+function decodeTraceOccurrenceId(value: unknown): TraceOccurrenceId {
+  const map = asMap(value);
+  return {
+    memoryId: asEventBig(field(map, "memory_id"), 128),
+    localId: asEventNumber(field(map, "local_id"), 16),
+  };
+}
+
+export interface InspectOccurrence {
+  citation: TraceCitation;
+  localId: number;
+  canonicalId: TraceOccurrenceId;
+  eventId?: Uint8Array | null;
+  kind: InspectOccurrenceKind;
+  predicateId?: number | null;
+  saidAt?: SourceTime | null;
+  eventTime?: PromotedEventTime | null;
+  mentions?: TraceSection<InspectMention> | null;
+}
+
+function encodeInspectOccurrence(value: InspectOccurrence): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["citation", encodeTraceCitation(value.citation)],
+    ["local_id", value.localId],
+    ["canonical_id", encodeTraceOccurrenceId(value.canonicalId)],
+    ...optionalField("event_id", value.eventId, asLifecycleUuid),
+    ["kind", value.kind],
+    ...optionalField("predicate_id", value.predicateId, (entry) => entry),
+    ...optionalField("said_at", value.saidAt, encodeSourceTime),
+    ...optionalField("event_time", value.eventTime, encodePromotedEventTime),
+    ...optionalField("mentions", value.mentions, (entry) =>
+      encodeTraceSection(entry, encodeInspectMention),
+    ),
+  ]);
+}
+
+function decodeInspectOccurrence(value: unknown): InspectOccurrence {
+  const map = asMap(value);
+  return {
+    citation: decodeTraceCitation(field(map, "citation")),
+    localId: asEventNumber(field(map, "local_id"), 16),
+    canonicalId: decodeTraceOccurrenceId(field(map, "canonical_id")),
+    eventId: asOpt(map.get("event_id"), asLifecycleUuid),
+    kind: asTextEnum(field(map, "kind"), inspectOccurrenceKindValues),
+    predicateId: asOpt(map.get("predicate_id"), (entry) => asEventNumber(entry, 32)),
+    saidAt: asOpt(map.get("said_at"), decodeSourceTime),
+    eventTime: asOpt(map.get("event_time"), decodePromotedEventTime),
+    mentions: asOpt(map.get("mentions"), (entry) =>
+      decodeTraceSection(entry, decodeInspectMention),
+    ),
+  };
+}
+
+export interface InspectMention {
+  entityId: Uint8Array;
+  role: InspectOccurrenceRole;
+  span: TraceSpan;
+  extractorId?: number | null;
+}
+
+function encodeInspectMention(value: InspectMention): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["entity_id", asLifecycleUuid(value.entityId)],
+    ["role", value.role],
+    ["span", encodeTraceSpan(value.span)],
+    ...optionalField("extractor_id", value.extractorId, (entry) => entry),
+  ]);
+}
+
+function decodeInspectMention(value: unknown): InspectMention {
+  const map = asMap(value);
+  return {
+    entityId: asLifecycleUuid(field(map, "entity_id")),
+    role: asTextEnum(field(map, "role"), inspectOccurrenceRoleValues),
+    span: decodeTraceSpan(field(map, "span")),
+    extractorId: asOpt(map.get("extractor_id"), (entry) => asEventNumber(entry, 32)),
+  };
+}
+
+export interface InspectRelationshipDocument {
+  documentId: Uint8Array;
+  citation: TraceCitation;
+  subjectId: Uint8Array;
+  predicateId: number;
+  objectId: Uint8Array;
+  polarity: Polarity;
+  modality: Modality;
+  eventTime?: TraceTimeBounds | null;
+}
+
+function encodeInspectRelationshipDocument(
+  value: InspectRelationshipDocument,
+): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["document_id", asLifecycleUuid(value.documentId)],
+    ["citation", encodeTraceCitation(value.citation)],
+    ["subject_id", asLifecycleUuid(value.subjectId)],
+    ["predicate_id", value.predicateId],
+    ["object_id", asLifecycleUuid(value.objectId)],
+    ["polarity", value.polarity],
+    ["modality", value.modality],
+    ...optionalField("event_time", value.eventTime, encodeTraceTimeBounds),
+  ]);
+}
+
+function decodeInspectRelationshipDocument(value: unknown): InspectRelationshipDocument {
+  const map = asMap(value);
+  return {
+    documentId: asLifecycleUuid(field(map, "document_id")),
+    citation: decodeTraceCitation(field(map, "citation")),
+    subjectId: asLifecycleUuid(field(map, "subject_id")),
+    predicateId: asEventNumber(field(map, "predicate_id"), 32),
+    objectId: asLifecycleUuid(field(map, "object_id")),
+    polarity: asTextEnum(field(map, "polarity"), polarities),
+    modality: asTextEnum(field(map, "modality"), modalities),
+    eventTime: asOpt(map.get("event_time"), decodeTraceTimeBounds),
+  };
+}
+
+export interface InspectSieve {
+  projection: InspectProjection;
+  reason: InspectSieveReason;
+  count: bigint;
+}
+
+function encodeInspectSieve(value: InspectSieve): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["projection", value.projection],
+    ["reason", value.reason],
+    ["count", value.count],
+  ]);
+}
+
+function decodeInspectSieve(value: unknown): InspectSieve {
+  const map = asMap(value);
+  return {
+    projection: asTextEnum(field(map, "projection"), inspectProjectionValues),
+    reason: asTextEnum(field(map, "reason"), inspectSieveReasonValues),
+    count: asEventBig(field(map, "count"), 64),
+  };
+}
+
+export interface InspectPostingMembership {
+  backend: TraceReadBackend;
+  key: InspectPostingKey;
+  citation: TraceCitation;
+  present: boolean;
+  termFrequency?: number | null;
+}
+
+function encodeInspectPostingMembership(value: InspectPostingMembership): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["backend", value.backend],
+    ["key", encodeInspectPostingKey(value.key)],
+    ["citation", encodeTraceCitation(value.citation)],
+    ["present", value.present],
+    ...optionalField("term_frequency", value.termFrequency, (entry) => entry),
+  ]);
+}
+
+function decodeInspectPostingMembership(value: unknown): InspectPostingMembership {
+  const map = asMap(value);
+  return {
+    backend: asTextEnum(field(map, "backend"), traceReadBackendValues),
+    key: decodeInspectPostingKey(field(map, "key")),
+    citation: decodeTraceCitation(field(map, "citation")),
+    present: asBool(field(map, "present")),
+    termFrequency: asOpt(map.get("term_frequency"), (entry) => asEventNumber(entry, 32)),
+  };
+}
+
+export interface InspectReaderParity {
+  backend: TraceReadBackend;
+  index: InspectReaderIndex;
+  state: InspectReaderState;
+  generationId: Uint8Array;
+  recordsFrontier: bigint;
+  readerGenerationId?: Uint8Array | null;
+  readerFrontier?: bigint | null;
+}
+
+function encodeInspectReaderParity(value: InspectReaderParity): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["backend", value.backend],
+    ["index", value.index],
+    ["state", value.state],
+    ["generation_id", asLifecycleUuid(value.generationId)],
+    ["records_frontier", value.recordsFrontier],
+    ...optionalField("reader_generation_id", value.readerGenerationId, (entry) =>
+      asLifecycleUuid(entry),
+    ),
+    ...optionalField("reader_frontier", value.readerFrontier, (entry) => entry),
+  ]);
+}
+
+function decodeInspectReaderParity(value: unknown): InspectReaderParity {
+  const map = asMap(value);
+  return {
+    backend: asTextEnum(field(map, "backend"), traceReadBackendValues),
+    index: asTextEnum(field(map, "index"), inspectReaderIndexValues),
+    state: asTextEnum(field(map, "state"), inspectReaderStateValues),
+    generationId: asLifecycleUuid(field(map, "generation_id")),
+    recordsFrontier: asEventBig(field(map, "records_frontier"), 64),
+    readerGenerationId: asOpt(map.get("reader_generation_id"), asLifecycleUuid),
+    readerFrontier: asOpt(map.get("reader_frontier"), (entry) => asEventBig(entry, 64)),
+  };
+}
+
+export interface InspectNeighbour {
+  direction: InspectNeighbourDirection;
+  sessionId: bigint;
+  citation: TraceCitation;
+}
+
+function encodeInspectNeighbour(value: InspectNeighbour): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["direction", value.direction],
+    ["session_id", value.sessionId],
+    ["citation", encodeTraceCitation(value.citation)],
+  ]);
+}
+
+function decodeInspectNeighbour(value: unknown): InspectNeighbour {
+  const map = asMap(value);
+  return {
+    direction: asTextEnum(field(map, "direction"), inspectNeighbourDirectionValues),
+    sessionId: asEventBig(field(map, "session_id"), 64),
+    citation: decodeTraceCitation(field(map, "citation")),
+  };
+}
+
+export interface ExtractionReceiptView {
+  status: ExtractionAttemptStatus;
+  overflowCount?: bigint | null;
+  stageTotals?: TraceSection<ExtractionStageTotal> | null;
+  candidates?: TraceSection<ExtractionCandidateView> | null;
+}
+
+export function encodeExtractionReceiptView(value: ExtractionReceiptView): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["status", value.status],
+    ...optionalField("overflow_count", value.overflowCount, (entry) => entry),
+    ...optionalField("stage_totals", value.stageTotals, (entry) =>
+      encodeTraceSection(entry, encodeExtractionStageTotal),
+    ),
+    ...optionalField("candidates", value.candidates, (entry) =>
+      encodeTraceSection(entry, encodeExtractionCandidateView),
+    ),
+  ]);
+}
+
+export function decodeExtractionReceiptView(value: unknown): ExtractionReceiptView {
+  const map = asMap(value);
+  return {
+    status: asTextEnum(field(map, "status"), extractionAttemptStatusValues),
+    overflowCount: asOpt(map.get("overflow_count"), (entry) => asEventBig(entry, 64)),
+    stageTotals: asOpt(map.get("stage_totals"), (entry) =>
+      decodeTraceSection(entry, decodeExtractionStageTotal),
+    ),
+    candidates: asOpt(map.get("candidates"), (entry) =>
+      decodeTraceSection(entry, decodeExtractionCandidateView),
+    ),
+  };
+}
+
+export interface ExtractionStageTotal {
+  stage: ExtractionStage;
+  examined: bigint;
+  dropped: bigint;
+}
+
+function encodeExtractionStageTotal(value: ExtractionStageTotal): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["stage", value.stage],
+    ["examined", value.examined],
+    ["dropped", value.dropped],
+  ]);
+}
+
+function decodeExtractionStageTotal(value: unknown): ExtractionStageTotal {
+  const map = asMap(value);
+  return {
+    stage: asTextEnum(field(map, "stage"), extractionStageValues),
+    examined: asEventBig(field(map, "examined"), 64),
+    dropped: asEventBig(field(map, "dropped"), 64),
+  };
+}
+
+export interface ExtractionCandidateView {
+  candidateId: Uint8Array;
+  disposition: ExtractionCandidateDisposition;
+}
+
+function encodeExtractionCandidateView(value: ExtractionCandidateView): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["candidate_id", asLifecycleUuid(value.candidateId)],
+    ["disposition", encodeExtractionCandidateDisposition(value.disposition)],
+  ]);
+}
+
+function decodeExtractionCandidateView(value: unknown): ExtractionCandidateView {
+  const map = asMap(value);
+  return {
+    candidateId: asLifecycleUuid(field(map, "candidate_id")),
+    disposition: decodeExtractionCandidateDisposition(field(map, "disposition")),
+  };
+}
+
+export interface EventInterval {
+  startUnixNanos: bigint;
+  endUnixNanos: bigint;
+}
+
+function encodeEventInterval(value: EventInterval): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["start_unix_nanos", value.startUnixNanos],
+    ["end_unix_nanos", value.endUnixNanos],
+  ]);
+}
+
+function decodeEventInterval(value: unknown): EventInterval {
+  const map = closedMap(value, ["start_unix_nanos", "end_unix_nanos"]);
+  const result: EventInterval = {
+    startUnixNanos: asEventBig(field(map, "start_unix_nanos"), 64),
+    endUnixNanos: asEventBig(field(map, "end_unix_nanos"), 64),
+  };
+  if (result.startUnixNanos >= result.endUnixNanos)
+    throw new CborError("interval start must precede its end");
+  return result;
 }

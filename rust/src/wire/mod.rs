@@ -3,7 +3,9 @@
 //! and the typed request/response structs the payloads decode to.
 
 pub mod cbor;
+mod event_operator;
 pub mod frame;
+mod multihop_trace;
 pub mod opcode;
 pub mod types;
 

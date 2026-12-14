@@ -12,6 +12,7 @@
 import {
   type ActAs,
   type EncodeRequest,
+  type EventOperator,
   ForgetMode,
   type ForgetRequest,
   type MemoryKindWire,
@@ -105,6 +106,7 @@ export class RecallBuilder {
   private wantShape: WantWire | null = null;
   private cellValue: ResolvedCell | null = null;
   private claimsCursorValue: Uint8Array = new Uint8Array();
+  private eventQuery: EventOperator | null = null;
 
   constructor(private readonly cueText: string) {}
 
@@ -249,6 +251,12 @@ export class RecallBuilder {
     return this;
   }
 
+  /** Set the explicit event query. */
+  eventOperator(operator: EventOperator): this {
+    this.eventQuery = operator;
+    return this;
+  }
+
   /** Finish into a wire `RecallRequest`. */
   build(): RecallRequest {
     return {
@@ -271,6 +279,7 @@ export class RecallBuilder {
       want: this.wantShape,
       resolvedCell: this.cellValue,
       claimsCursor: this.claimsCursorValue,
+      eventOperator: this.eventQuery,
     };
   }
 }

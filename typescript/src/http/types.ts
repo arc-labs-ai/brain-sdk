@@ -1,4 +1,4 @@
-import { LifecycleFailureCause, LifecycleStage } from "../wire/types.js";
+import { LifecycleFailureCause, LifecycleStage } from "../wire/lifecycle.js";
 import { BrainHttpError } from "./errors.js";
 import { decimalU64 as parseDecimalU64 } from "./json.js";
 import type { HttpMetadata } from "./metadata.js";

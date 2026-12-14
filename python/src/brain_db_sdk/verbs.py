@@ -17,6 +17,7 @@ from typing import Optional
 from .wire.types import (
     ActAs,
     EncodeRequest,
+    EventOperator,
     ForgetMode,
     ForgetRequest,
     Permissions,
@@ -133,6 +134,7 @@ class RecallBuilder:
     want_shape: Optional[int] = None
     resolved_cell: Optional[ResolvedCell] = None
     claims_cursor: list[int] = field(default_factory=list)
+    event_query: EventOperator | None = None
 
     def want(self, want: int) -> RecallBuilder:
         """Ask the answer to take a particular shape (a ``WantWire``
@@ -271,6 +273,11 @@ class RecallBuilder:
         )
         return self
 
+    def event_operator(self, operator: EventOperator) -> RecallBuilder:
+        """Set the explicit event query."""
+        self.event_query = operator
+        return self
+
     def build(self) -> RecallRequest:
         """Finish into a wire :class:`RecallRequest`, minting a fresh id."""
         return RecallRequest(
@@ -293,6 +300,7 @@ class RecallBuilder:
             want=self.want_shape,
             resolved_cell=self.resolved_cell,
             claims_cursor=list(self.claims_cursor),
+            event_operator=self.event_query,
         )
 
 

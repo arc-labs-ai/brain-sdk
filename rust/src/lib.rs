@@ -23,8 +23,10 @@
 //! it out. A verb call on an already-dropped connection is not transparently
 //! retried — reconnect through the pool, or open a fresh client.
 
+mod assertion_values;
 pub mod client;
 pub mod error;
+mod event_interval;
 pub mod http;
 pub mod mux;
 pub mod pool;

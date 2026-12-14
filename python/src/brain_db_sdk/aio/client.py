@@ -368,7 +368,14 @@ class AsyncBrainClient:
             shape = frame.shape
             claims = frame.claims
             memories.extend(frame.memories)
-        return answer.with_value(RecallAnswer(shape=shape, claims=claims, memories=memories))
+        return answer.with_value(
+            RecallAnswer(
+                shape=shape,
+                claims=claims,
+                memories=memories,
+                event_result=frames[-1].event_result if frames else None,
+            )
+        )
 
     async def recall_frames(
         self, request: RecallRequest, options: CallOptions = DEFAULT_CALL_OPTIONS

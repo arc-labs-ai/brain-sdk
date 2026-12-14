@@ -1,9 +1,9 @@
 http-routes.json vendored from arc-labs-ai/brain-edge
 
-Extracted from the committed Edge route and DTO sources with working-tree
-extractor inputs over the revision recorded below.
+Extracted from the committed Edge route, DTO and extractor sources at the
+revision recorded below.
 
-commit: uncommitted-210a176b22933735c7dd331a525a41e47e355656
+commit: 59a11d08063f11b3250961828b6400d4665e1221
 date: 2026-12-14
 http-routes.json sha256: d9455aca944741b52465390ddd0c1d3f49716c12ddd86957bbdaff1d54798327
 tools/http_manifest.py sha256: 286e385281a21189ed1ea7f0400d11b21cb487d72c6895fde5bc903930f59ba7

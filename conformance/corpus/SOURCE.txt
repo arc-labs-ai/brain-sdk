@@ -1,13 +1,12 @@
 Corpus vendored from arc-labs-ai/brain-db
-commit: uncommitted-797892f25597c7da20da04366a41611996d5344f
+commit: f45ba7cb30113e60425ae63782cbe463557833b7
 date: 2026-12-14
 crates/brain-protocol/tests/conformance.rs sha256: ef23db234326840ef09c28b87053063ba6f553a6f21244c091da4421ec2dd858
 index.json sha256: 22707f68ab67d222da3d866e13362e593b02db7e4b33d4e71c868aba12ccfe35
 corpus-sha256.txt sha256: d90525b14102b30de5b0c9a300ab2eb03f1cdf46fd2345b507bd86ded2863080
 
 The .bin and .json case files match crates/brain-protocol/tests/conformance/corpus
-generated from the committed engine source and the working-tree conformance
-producer recorded above. The inventory lists 421 artifacts across 210 cases.
+generated from the committed producer recorded above. The inventory lists 421 artifacts across 210 cases.
 Framed HELLO and WELCOME lengths include the frame header.
 
 Each case is a `.bin` holding the exact CBOR payload and a `.json` holding

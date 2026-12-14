@@ -16,14 +16,16 @@
 // beyond their name (written below) would be lost in the noise.
 #![allow(missing_docs)]
 
-use serde::{Deserialize, Serialize};
+use serde::de::{self, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::{fmt, marker::PhantomData};
+
+pub use super::{event_operator::*, multihop_trace::*};
+pub use crate::assertion_values::*;
 
 const ASSERTION_INSPECT_MAX_ROWS: usize = 64;
 const DERIVATION_RECEIPT_MAX_ROWS: usize = 64;
-const MAX_ATTACHMENTS: usize = 16;
 const MAX_EVIDENCE_SPANS: usize = 16;
-const MAX_QUANTITIES: usize = 8;
-const MAX_SLOTS: usize = u16::MAX as usize + 1;
 
 // ===========================================================================
 // Server-side request limits.
@@ -65,191 +67,160 @@ pub type WireSessionId = u64;
 /// Packed `MemoryId` — a `u128`.
 pub type WireMemoryId = u128;
 
-/// Provenance supplied separately from the utterance.
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-pub struct SourceContext {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub said_at: Option<SourceTime>,
-    /// BCP-47 tag as supplied by the caller and checked at admission.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub locale: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub speaker: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub listener: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub document: Option<SourceDocument>,
-    #[serde(
-        default,
-        skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "deserialize_bounded_rows::<_, _, MAX_ATTACHMENTS>"
-    )]
-    pub attachments: Vec<SourceAttachment>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct SourceDocument {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct SourceAttachment {
-    pub kind: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub caption: Option<String>,
-}
-
-/// A civil clock has no known offset. An instant has a known UTC axis.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub enum SourceTime {
-    Civil {
-        dt: CivilDateTime,
-        precision: TimePrecision,
-    },
-    Instant {
-        nanos: i128,
-        precision: TimePrecision,
-        /// Offset in seconds east of UTC, when known.
-        zone: Option<i32>,
-    },
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct CivilDateTime {
-    pub year: i32,
-    pub month: u8,
-    pub day: u8,
-    pub hour: u8,
-    pub minute: u8,
-    pub second: u8,
-    pub nanosecond: u32,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub enum TimePrecision {
-    Year,
-    Season,
-    Month,
-    Week,
-    Day,
-    PartOfDay,
-    Hour,
-    Minute,
-    Second,
-    Nanos,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub enum TimePoint {
-    Instant(i128),
-    Civil(CivilDateTime),
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub enum Bound {
-    Closed(TimePoint),
-    Open,
-}
-
-/// The lower endpoint is inclusive and the upper endpoint is exclusive.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct TimeInterval {
-    pub start: Bound,
-    pub end: Bound,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub enum TimeAnchor {
-    Absolute,
-    SaidAt,
-    RelativeTo(u32),
-    AfterAssertion(u32),
-    BetweenAssertions { start: u32, end: u32 },
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub enum AnchorFailure {
-    Absent,
-    AnchorTooCoarse,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub enum UnknownTimeReason {
-    NoExpression,
-    MissingAnchor(AnchorFailure),
-    Ambiguous,
-    Unsupported,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EventTime {
-    Resolved {
-        interval: TimeInterval,
-        precision: TimePrecision,
-        approximate: bool,
-        quote: Span,
-        anchor: TimeAnchor,
-    },
-    ObservedAt,
-    Unknown(UnknownTimeReason),
-}
-
-/// A half-open byte range in the source text.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct Span {
-    pub start: u32,
-    pub end: u32,
-}
-
-/// The identity of an assertion within a memory's derivation generation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct AssertionId {
-    pub memory_id: WireMemoryId,
-    pub generation: u64,
-    pub ordinal: u32,
-}
-
 /// The exact identity of an active schema generation.
 pub type SchemaGenerationId = [u8; 32];
 
-fn serialize_schema_generation_id<S: serde::Serializer>(
-    id: &SchemaGenerationId,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    serializer.serialize_bytes(id)
-}
+#[allow(unreachable_pub)]
+mod assertion_id {
+    use super::{AssertionId, WireMemoryId};
+    use serde::{de, Deserialize, Deserializer, Serialize, Serializer};
 
-fn deserialize_schema_generation_id<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<SchemaGenerationId, D::Error> {
-    use serde::de::{self, Visitor};
-    use std::fmt;
-
-    struct IdVisitor;
-
-    impl Visitor<'_> for IdVisitor {
-        type Value = SchemaGenerationId;
-
-        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-            formatter.write_str("a 32-byte CBOR byte string")
-        }
-
-        fn visit_bytes<E: de::Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
-            bytes
-                .try_into()
-                .map_err(|_| E::invalid_length(bytes.len(), &self))
-        }
+    #[derive(Serialize, Deserialize)]
+    struct Fields {
+        memory_id: WireMemoryId,
+        generation: u64,
+        ordinal: u32,
     }
 
-    deserializer.deserialize_bytes(IdVisitor)
+    pub fn serialize<S: Serializer>(id: &AssertionId, serializer: S) -> Result<S::Ok, S::Error> {
+        Fields {
+            memory_id: id.memory_id,
+            generation: id.generation,
+            ordinal: id.ordinal,
+        }
+        .serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<AssertionId, D::Error> {
+        let fields = Fields::deserialize(deserializer)?;
+        if fields.generation == 0 || fields.memory_id == 0 {
+            return Err(de::Error::custom(
+                "assertion identity requires a memory and generation",
+            ));
+        }
+        Ok(AssertionId {
+            memory_id: fields.memory_id,
+            generation: fields.generation,
+            ordinal: fields.ordinal,
+        })
+    }
+}
+
+/// Native schema identity is a CBOR byte string of exactly 32 bytes.
+pub mod schema_generation_id {
+    use std::fmt;
+
+    use super::SchemaGenerationId;
+    use serde::{de, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(
+        id: &SchemaGenerationId,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.serialize_bytes(id)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<SchemaGenerationId, D::Error> {
+        struct IdVisitor;
+
+        impl de::Visitor<'_> for IdVisitor {
+            type Value = SchemaGenerationId;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a 32-byte CBOR byte string")
+            }
+
+            fn visit_bytes<E: de::Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
+                let bytes = bytes
+                    .try_into()
+                    .map_err(|_| E::invalid_length(bytes.len(), &self))?;
+                Ok(bytes)
+            }
+        }
+
+        deserializer.deserialize_bytes(IdVisitor)
+    }
+}
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "DetectFailure", rename_all = "snake_case")]
+enum DetectFailureCodec {
+    Deferred,
+    Deadline,
+    Provider,
+    InvalidOutput,
+    LimitExceeded,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "ComposeFailure", rename_all = "snake_case")]
+enum ComposeFailureCodec {
+    Deferred,
+    Deadline,
+    Provider,
+    InvalidOutput,
+    LimitExceeded,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "AdmitFailure", rename_all = "snake_case")]
+enum AdmitFailureCodec {
+    Deferred,
+    Deadline,
+    StaleAttempt,
+    OwnerRefused,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "ComposeReason", rename_all = "snake_case")]
+enum ComposeReasonCodec {
+    MalformedCandidate,
+    MalformedCitation,
+    MalformedTime,
+    MalformedQuantity,
+    LimitExceeded,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "ComposeDisposition", rename_all = "snake_case")]
+enum ComposeDispositionCodec {
+    Decoded,
+    Rejected(#[serde(with = "ComposeReasonCodec")] ComposeReason),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "AdmissionReason", rename_all = "snake_case")]
+enum AdmissionReasonCodec {
+    ComposeRejected(#[serde(with = "ComposeReasonCodec")] ComposeReason),
+    InvalidCitation,
+    InvalidReference,
+    CyclicReference,
+    InvalidRoleShape,
+    IncompatibleValue,
+    InvalidAssertion,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "AdmissionDisposition", rename_all = "snake_case")]
+enum AdmissionDispositionCodec {
+    Admitted(#[serde(with = "assertion_id")] AssertionId),
+    Dropped(#[serde(with = "AdmissionReasonCodec")] AdmissionReason),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "DowngradeReason", rename_all = "snake_case")]
+enum DowngradeReasonCodec {
+    MissingEntityEvidence,
+    IncompatibleEntityEvidence,
+    UnresolvedEntity,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PromotedEventTime {
+    #[serde(with = "assertion_id")]
     pub assertion_id: AssertionId,
     pub interval: TimeInterval,
     pub precision: TimePrecision,
@@ -259,25 +230,6 @@ pub struct PromotedEventTime {
     /// The cited expression, when the read permits the source text.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quote: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Polarity {
-    Affirmed,
-    Denied,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Modality {
-    Actual,
-    Habitual,
-    Planned,
-    Scheduled,
-    Hypothetical,
-    Permitted,
-    Desired,
 }
 
 fn present_qualifier<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -300,131 +252,94 @@ fn validate_relation_qualifiers(
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FactType {
-    Event,
-    State,
-    Preference,
-    Attribute,
-    Relationship,
-    Rule,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Predicate {
-    Canonical(u32),
-    Unresolved { surface: Span },
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SourceRole {
-    Speaker,
-    Listener,
-    Document,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EntityProvenance {
-    Span(Span),
-    SourceRole(SourceRole),
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SlotCitation {
-    Span(Span),
-    SourceRole(SourceRole),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AssertionLiteral {
-    Text,
-    Integer(i64),
-    Float(f64),
-    Bool(bool),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SlotValue {
-    Entity {
-        #[serde(with = "crate::wire::cbor::byte_array16")]
-        id: WireUuid,
-        provenance: EntityProvenance,
-    },
-    Literal {
-        value: AssertionLiteral,
-        citation: SlotCitation,
-    },
-    Unresolved {
-        span: Span,
-    },
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Slots {
-    /// Role ordinals in active-schema order.
-    #[serde(deserialize_with = "deserialize_bounded_rows::<_, _, MAX_SLOTS>")]
-    pub values: Vec<(u16, SlotValue)>,
-    #[serde(deserialize_with = "deserialize_bounded_rows::<_, _, MAX_QUANTITIES>")]
-    pub quantities: Vec<Quantity>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Quantity {
-    pub value: f64,
-    pub amount: Span,
-    pub unit: Option<Span>,
-    pub of: Option<Span>,
-    pub approximate: bool,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct AssertionTime {
-    pub event_time: EventTime,
-    pub validity: Option<EventTime>,
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AssertionInspectRow {
+    #[serde(with = "assertion_id")]
     pub assertion_id: AssertionId,
-    #[serde(
-        serialize_with = "serialize_schema_generation_id",
-        deserialize_with = "deserialize_schema_generation_id"
-    )]
+    #[serde(with = "schema_generation_id")]
     pub schema_generation_id: SchemaGenerationId,
     pub fact_type: FactType,
     pub predicate: Predicate,
     pub reporter: Option<SlotValue>,
-    #[serde(deserialize_with = "deserialize_bounded_rows::<_, _, MAX_EVIDENCE_SPANS>")]
-    pub evidence: Vec<Span>,
+    evidence: BoundedRows<Span, MAX_EVIDENCE_SPANS>,
     pub slots: Slots,
     pub polarity: Polarity,
     pub modality: Modality,
     pub time: AssertionTime,
 }
 
+impl AssertionInspectRow {
+    #[must_use]
+    pub fn evidence(&self) -> &[Span] {
+        &self.evidence.0
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "AssertionInspectFields")]
 pub struct AssertionInspectView {
-    #[serde(deserialize_with = "deserialize_bounded_rows::<_, _, ASSERTION_INSPECT_MAX_ROWS>")]
-    pub assertions: Vec<AssertionInspectRow>,
+    assertions: BoundedRows<AssertionInspectRow, ASSERTION_INSPECT_MAX_ROWS>,
     pub receipt: Option<DerivationReceiptView>,
-    pub total_assertions: u32,
-    pub truncated: bool,
+    total_assertions: u32,
+    truncated: bool,
+}
+
+impl AssertionInspectView {
+    pub fn new(
+        assertions: Vec<AssertionInspectRow>,
+        receipt: Option<DerivationReceiptView>,
+        total_assertions: u32,
+    ) -> Result<Self, AssertionReadError> {
+        let assertions = BoundedRows::new(assertions)?;
+        let truncated = assertions.is_truncated(total_assertions)?;
+        Ok(Self {
+            assertions,
+            receipt,
+            total_assertions,
+            truncated,
+        })
+    }
+
+    #[must_use]
+    pub fn assertions(&self) -> &[AssertionInspectRow] {
+        &self.assertions.0
+    }
+
+    #[must_use]
+    pub const fn total_assertions(&self) -> u32 {
+        self.total_assertions
+    }
+
+    #[must_use]
+    pub const fn truncated(&self) -> bool {
+        self.truncated
+    }
+}
+
+#[derive(Deserialize)]
+struct AssertionInspectFields {
+    assertions: BoundedRows<AssertionInspectRow, ASSERTION_INSPECT_MAX_ROWS>,
+    receipt: Option<DerivationReceiptView>,
+    total_assertions: u32,
+    truncated: bool,
+}
+
+impl TryFrom<AssertionInspectFields> for AssertionInspectView {
+    type Error = AssertionReadError;
+
+    fn try_from(fields: AssertionInspectFields) -> Result<Self, Self::Error> {
+        let view = Self::new(fields.assertions.0, fields.receipt, fields.total_assertions)?;
+        if view.truncated != fields.truncated {
+            return Err(AssertionReadError::Truncation);
+        }
+        Ok(view)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DerivationReceiptView {
-    /// Schema identity of the settled set, including an empty set.
-    #[serde(
-        serialize_with = "serialize_schema_generation_id",
-        deserialize_with = "deserialize_schema_generation_id"
-    )]
+    /// Schema identity of the settled set, including when it has no assertions.
+    #[serde(with = "schema_generation_id")]
     pub schema_generation_id: SchemaGenerationId,
     pub detect: DetectReceiptView,
     pub compose: ComposeReceiptView,
@@ -435,7 +350,7 @@ pub struct DerivationReceiptView {
 #[serde(rename_all = "snake_case")]
 pub enum DetectReceiptView {
     NotRun,
-    Failed(DetectFailure),
+    Failed(#[serde(with = "DetectFailureCodec")] DetectFailure),
     Completed {
         findings: ReceiptRows<DetectedSpanView>,
     },
@@ -445,7 +360,7 @@ pub enum DetectReceiptView {
 #[serde(rename_all = "snake_case")]
 pub enum ComposeReceiptView {
     NotRun,
-    Failed(ComposeFailure),
+    Failed(#[serde(with = "ComposeFailureCodec")] ComposeFailure),
     Completed {
         used: ReceiptRows<u32>,
         unused: ReceiptRows<u32>,
@@ -457,20 +372,11 @@ pub enum ComposeReceiptView {
 #[serde(rename_all = "snake_case")]
 pub enum AdmitReceiptView {
     NotRun,
-    Failed(AdmitFailure),
+    Failed(#[serde(with = "AdmitFailureCodec")] AdmitFailure),
     Completed {
         outcomes: ReceiptRows<AdmitReceiptRowView>,
         downgrades: ReceiptRows<SlotDowngradeView>,
     },
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(bound(deserialize = "T: Deserialize<'de>"))]
-pub struct ReceiptRows<T> {
-    #[serde(deserialize_with = "deserialize_bounded_rows::<_, _, DERIVATION_RECEIPT_MAX_ROWS>")]
-    pub rows: Vec<T>,
-    pub total: u32,
-    pub returned: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -485,96 +391,150 @@ pub struct DetectedSpanView {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ComposeReceiptRowView {
     pub ordinal: u32,
+    #[serde(with = "ComposeDispositionCodec")]
     pub outcome: ComposeDisposition,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AdmitReceiptRowView {
     pub ordinal: u32,
+    #[serde(with = "AdmissionDispositionCodec")]
     pub disposition: AdmissionDisposition,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SlotDowngradeView {
     pub ordinal: u32,
-    pub role: u16,
+    pub role: SlotRole,
+    #[serde(with = "DowngradeReasonCodec")]
     pub reason: DowngradeReason,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DetectFailure {
-    Deferred,
-    Deadline,
-    Provider,
-    InvalidOutput,
-    LimitExceeded,
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "ReceiptFields<T>")]
+#[serde(bound(deserialize = "T: Deserialize<'de>"))]
+pub struct ReceiptRows<T> {
+    rows: BoundedRows<T, DERIVATION_RECEIPT_MAX_ROWS>,
+    total: u32,
+    returned: u32,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ComposeFailure {
-    Deferred,
-    Deadline,
-    Provider,
-    InvalidOutput,
-    LimitExceeded,
+impl<T> ReceiptRows<T> {
+    pub fn new(rows: Vec<T>, total: u32) -> Result<Self, AssertionReadError> {
+        let rows = BoundedRows::new(rows)?;
+        rows.is_truncated(total)?;
+        let returned = u32::try_from(rows.0.len()).map_err(|_| AssertionReadError::RowLimit {
+            limit: DERIVATION_RECEIPT_MAX_ROWS,
+        })?;
+        Ok(Self {
+            rows,
+            total,
+            returned,
+        })
+    }
+
+    #[must_use]
+    pub fn rows(&self) -> &[T] {
+        &self.rows.0
+    }
+
+    #[must_use]
+    pub const fn total(&self) -> u32 {
+        self.total
+    }
+
+    #[must_use]
+    pub const fn returned(&self) -> u32 {
+        self.returned
+    }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AdmitFailure {
-    Deferred,
-    Deadline,
-    StaleAttempt,
-    OwnerRefused,
+#[derive(Deserialize)]
+struct ReceiptFields<T> {
+    rows: BoundedRows<T, DERIVATION_RECEIPT_MAX_ROWS>,
+    total: u32,
+    returned: u32,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ComposeReason {
-    MalformedCandidate,
-    MalformedCitation,
-    MalformedTime,
-    MalformedQuantity,
-    LimitExceeded,
+impl<T> TryFrom<ReceiptFields<T>> for ReceiptRows<T> {
+    type Error = AssertionReadError;
+
+    fn try_from(fields: ReceiptFields<T>) -> Result<Self, Self::Error> {
+        let view = Self::new(fields.rows.0, fields.total)?;
+        if view.returned != fields.returned {
+            return Err(AssertionReadError::Returned);
+        }
+        Ok(view)
+    }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ComposeDisposition {
-    Decoded,
-    Rejected(ComposeReason),
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum AssertionReadError {
+    #[error("read slice exceeds its limit of {limit} rows")]
+    RowLimit { limit: usize },
+    #[error("read slice has more rows than its total")]
+    Total,
+    #[error("returned count differs from the read slice length")]
+    Returned,
+    #[error("truncation flag differs from the read slice counts")]
+    Truncation,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AdmissionReason {
-    ComposeRejected(ComposeReason),
-    InvalidCitation,
-    InvalidReference,
-    CyclicReference,
-    InvalidRoleShape,
-    IncompatibleValue,
-    InvalidAssertion,
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(transparent)]
+struct BoundedRows<T, const LIMIT: usize>(Vec<T>);
+
+impl<T, const LIMIT: usize> BoundedRows<T, LIMIT> {
+    fn new(rows: Vec<T>) -> Result<Self, AssertionReadError> {
+        if rows.len() > LIMIT {
+            return Err(AssertionReadError::RowLimit { limit: LIMIT });
+        }
+        Ok(Self(rows))
+    }
+
+    fn is_truncated(&self, total: u32) -> Result<bool, AssertionReadError> {
+        if self.0.len() > total as usize {
+            return Err(AssertionReadError::Total);
+        }
+        Ok(self.0.len() < total as usize)
+    }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AdmissionDisposition {
-    Admitted(AssertionId),
-    Dropped(AdmissionReason),
+impl<'de, T: Deserialize<'de>, const LIMIT: usize> Deserialize<'de> for BoundedRows<T, LIMIT> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct RowsVisitor<T, const LIMIT: usize>(PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>, const LIMIT: usize> Visitor<'de> for RowsVisitor<T, LIMIT> {
+            type Value = BoundedRows<T, LIMIT>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(formatter, "a sequence of at most {LIMIT} rows")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let count = seq.size_hint().unwrap_or_default();
+                if count > LIMIT {
+                    return Err(de::Error::invalid_length(count, &self));
+                }
+                let mut rows = Vec::with_capacity(count);
+                while rows.len() < LIMIT {
+                    let Some(row) = seq.next_element()? else {
+                        return Ok(BoundedRows(rows));
+                    };
+                    rows.push(row);
+                }
+                if seq.next_element::<de::IgnoredAny>()?.is_some() {
+                    return Err(de::Error::invalid_length(LIMIT + 1, &self));
+                }
+                Ok(BoundedRows(rows))
+            }
+        }
+
+        deserializer.deserialize_seq(RowsVisitor(PhantomData))
+    }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DowngradeReason {
-    MissingEntityEvidence,
-    IncompatibleEntityEvidence,
-    UnresolvedEntity,
-}
-
-fn deserialize_bounded_rows<'de, D, T, const LIMIT: usize>(
+pub fn deserialize_bounded_rows<'de, D, T, const LIMIT: usize>(
     deserializer: D,
 ) -> Result<Vec<T>, D::Error>
 where
@@ -1478,285 +1438,6 @@ pub struct EncodeStageGraph {
 // ===========================================================================
 
 /// An executed diagnostic projection with its sampled rows.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TraceSection<T> {
-    pub observed: u64,
-    pub rows: Vec<T>,
-    pub truncated: bool,
-}
-
-impl<T> Default for TraceSection<T> {
-    fn default() -> Self {
-        Self {
-            observed: 0,
-            rows: Vec::new(),
-            truncated: false,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TraceCitation {
-    pub memory_id: WireMemoryId,
-    pub span: Span,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TraceTimeBounds {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub from_unix_nanos: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub until_unix_nanos: Option<u64>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MemoryInspectDiagnostics {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub occurrences: Option<TraceSection<InspectOccurrence>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub relationships: Option<TraceSection<InspectRelationshipDocument>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sieve: Option<TraceSection<InspectSieve>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub posting_membership: Option<TraceSection<InspectPostingMembership>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reader_parity: Option<TraceSection<InspectReaderParity>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub neighbours: Option<TraceSection<InspectNeighbour>>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TraceOccurrenceId {
-    pub memory_id: WireMemoryId,
-    pub local_id: u16,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InspectOccurrence {
-    pub citation: TraceCitation,
-    pub local_id: u16,
-    pub canonical_id: TraceOccurrenceId,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        with = "crate::wire::cbor::opt_byte_array16"
-    )]
-    pub event_id: Option<WireUuid>,
-    pub kind: InspectOccurrenceKind,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub predicate_id: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub said_at: Option<SourceTime>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub event_time: Option<PromotedEventTime>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mentions: Option<TraceSection<InspectMention>>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum InspectOccurrenceKind {
-    Occurrence,
-    State,
-    Preference,
-    Plan,
-    Attribute,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum InspectOccurrenceRole {
-    Actor,
-    Participant,
-    Experiencer,
-    Recipient,
-    Patient,
-    Theme,
-    Origin,
-    Destination,
-    Beneficiary,
-    Instrument,
-    Place,
-    Occasion,
-    Reporter,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InspectMention {
-    #[serde(with = "crate::wire::cbor::byte_array16")]
-    pub entity_id: WireUuid,
-    pub role: InspectOccurrenceRole,
-    /// Offsets within the occurrence's source memory.
-    pub span: Span,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub extractor_id: Option<u32>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InspectRelationshipDocument {
-    #[serde(with = "crate::wire::cbor::byte_array16")]
-    pub document_id: WireUuid,
-    pub citation: TraceCitation,
-    #[serde(with = "crate::wire::cbor::byte_array16")]
-    pub subject_id: WireUuid,
-    pub predicate_id: u32,
-    #[serde(with = "crate::wire::cbor::byte_array16")]
-    pub object_id: WireUuid,
-    pub polarity: Polarity,
-    pub modality: Modality,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub event_time: Option<TraceTimeBounds>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum InspectProjection {
-    Occurrences,
-    Relationships,
-    PostingMembership,
-    ReaderParity,
-    Neighbours,
-    Receipt,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum InspectSieveReason {
-    NotVisible,
-    NotLive,
-    MissingCitation,
-    Unresolved,
-    Pending,
-    Unavailable,
-    WorkLimit,
-    RowLimit,
-    ByteLimit,
-    WitnessLimit,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InspectSieve {
-    pub projection: InspectProjection,
-    pub reason: InspectSieveReason,
-    pub count: u64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TracePostingField {
-    Body,
-    Keyword,
-    MemoryKind,
-    Speaker,
-    Session,
-    RecordTime,
-    EventTime,
-    Entity,
-    Subject,
-    Predicate,
-    Object,
-    Role,
-    Question,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TraceReadBackend {
-    Records,
-    NativePostings,
-    Tantivy,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum InspectPostingKey {
-    /// One normalized term in an authorized field.
-    Term {
-        field: TracePostingField,
-        label: String,
-    },
-    /// Exact posting for the cited memory's stored speaker.
-    Speaker,
-    Entity {
-        field: TracePostingField,
-        #[serde(with = "crate::wire::cbor::byte_array16")]
-        entity_id: WireUuid,
-    },
-    Predicate {
-        predicate_id: u32,
-    },
-    Role {
-        role: InspectOccurrenceRole,
-        #[serde(with = "crate::wire::cbor::byte_array16")]
-        entity_id: WireUuid,
-    },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InspectPostingMembership {
-    pub backend: TraceReadBackend,
-    pub key: InspectPostingKey,
-    pub citation: TraceCitation,
-    pub present: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub term_frequency: Option<u32>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum InspectReaderState {
-    Visible,
-    Pending,
-    Stale,
-    Missing,
-    Unavailable,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum InspectReaderIndex {
-    MemoryText,
-    StatementText,
-    Occurrences,
-    Facts,
-    Relationships,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InspectReaderParity {
-    pub backend: TraceReadBackend,
-    pub index: InspectReaderIndex,
-    pub state: InspectReaderState,
-    #[serde(with = "crate::wire::cbor::byte_array16")]
-    pub generation_id: WireUuid,
-    pub records_frontier: u64,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        with = "crate::wire::cbor::opt_byte_array16"
-    )]
-    pub reader_generation_id: Option<WireUuid>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reader_frontier: Option<u64>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum InspectNeighbourDirection {
-    Previous,
-    Next,
-}
-
-/// A visible neighbour in stored exchange order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InspectNeighbour {
-    pub direction: InspectNeighbourDirection,
-    pub session_id: WireSessionId,
-    pub citation: TraceCitation,
-}
-
-/// `MEMORY_INSPECT_REQ` — fetch the durable write-artifact bundle for one
-/// memory. Single-shot (not paginated).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MemoryInspectRequest {
@@ -2128,6 +1809,7 @@ pub enum RecallScopeWire {
 
 /// RECALL (`0x0021`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RecallRequest {
     pub cue_text: String,
     pub subject_name: String,
@@ -2201,6 +1883,8 @@ pub struct RecallRequest {
     /// is complete and paged, never cut by a candidate bound, and
     /// [`Self::max_results`] bounds the page.
     pub claims_cursor: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_operator: Option<EventOperatorWire>,
 }
 
 /// One streaming RECALL_RESP frame (`0x00A1`).
@@ -2278,6 +1962,8 @@ pub struct RecallResponseFrame {
     /// when the request set `trace = true`; `None` otherwise.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub trace: Option<Box<RecallTrace>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_result: Option<EventResultWire>,
 }
 
 impl RecallResponseFrame {
@@ -2362,6 +2048,8 @@ pub struct RecallTraceDiagnostics {
     pub graph_seed_ids: Vec<WireMemoryId>,
     pub graph_peer_ids: Vec<WireMemoryId>,
     pub graph_truncations: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multihop: Option<MultihopRecallTrace>,
 }
 
 /// Memory candidates emitted by one scorer before fusion.
@@ -6872,8 +6560,8 @@ pub enum SchemaRederivationState {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SchemaRederivationStatus {
     #[serde(
-        serialize_with = "serialize_schema_generation_id",
-        deserialize_with = "deserialize_schema_generation_id"
+        serialize_with = "schema_generation_id::serialize",
+        deserialize_with = "schema_generation_id::deserialize"
     )]
     pub schema_generation_id: SchemaGenerationId,
     pub state: SchemaRederivationState,

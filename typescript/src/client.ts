@@ -660,6 +660,7 @@ export class BrainClient {
         shape: last ? last.shape : AnswerShapeWire.Passages,
         claims: last ? last.claims : [],
         memories: frames.flatMap((f) => f.memories),
+        eventResult: last?.eventResult ?? null,
       },
     };
   }

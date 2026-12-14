@@ -308,6 +308,8 @@ pub struct RecallAnswer {
     pub claims: Vec<ClaimView>,
     /// The recalled memories, in the order the server streamed them.
     pub memories: Vec<MemoryResult>,
+    /// Result of an explicit event query.
+    pub event_result: Option<crate::wire::types::EventResultWire>,
 }
 
 impl RecallAnswer {
@@ -318,7 +320,7 @@ impl RecallAnswer {
     /// a cell and found no current claim.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.claims.is_empty() && self.memories.is_empty()
+        self.claims.is_empty() && self.memories.is_empty() && self.event_result.is_none()
     }
 
     /// Whether this is the explicit "nothing" a cell-index read produces, as
@@ -701,15 +703,20 @@ impl BrainClient {
             // `Passages` is what an undeclared want resolves to.
             let mut shape = AnswerShapeWire::Passages;
             let mut claims = Vec::new();
+            let mut event_result = None;
             for frame in frames {
                 shape = frame.shape;
                 claims = frame.claims;
+                if let Some(result) = frame.event_result {
+                    event_result = Some(result);
+                }
                 memories.extend(frame.memories);
             }
             RecallAnswer {
                 shape,
                 claims,
                 memories,
+                event_result,
             }
         }))
     }

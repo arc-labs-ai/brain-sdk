@@ -64,9 +64,10 @@ pub use types::{
     ComposeReceiptRowView, ComposeReceiptView, DerivationReceiptView, DetectFailure,
     DetectReceiptView, DetectedSpanView, DowngradeReason, EntityProvenance, EventTime, FactType,
     Modality, Polarity, Predicate, PromotedEventTime, Quantity, RecallRelation, ReceiptRows,
-    SchemaRederivationState, SchemaRederivationStatus, SlotCitation, SlotDowngradeView, SlotValue,
-    Slots, SourceAttachment, SourceContext, SourceDocument, SourceRole, SourceTime, Span,
-    TimeAnchor, TimeBound, TimeInterval, TimePoint, TimePrecision, UnknownTimeReason,
+    SchemaGenerationId, SchemaRederivationState, SchemaRederivationStatus, SlotCitation,
+    SlotDowngradeView, SlotValue, Slots, SourceAttachment, SourceContext, SourceDocument,
+    SourceRole, SourceTime, Span, TimeAnchor, TimeBound, TimeInterval, TimePoint, TimePrecision,
+    UnknownTimeReason,
 };
 pub use types::{
     LaggedEvent, LifecycleEvent, LifecycleFailureCause, LifecycleObligation, LifecycleStage,
