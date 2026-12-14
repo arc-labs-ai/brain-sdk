@@ -1,10 +1,9 @@
 http-routes.json vendored from arc-labs-ai/brain-edge
 
-Extracted from the Edge working tree for the D14 provider-defaults read.
-The revision below is the working tree's HEAD. Committed provenance requires
-a fresh extraction from the commit that contains the route.
+Extracted from the committed Edge route, DTO and extractor sources at the
+revision recorded below.
 
-commit: uncommitted-ebada45fd82323b570aa909a7a2cd16c92655d22
+commit: 5466acfe761f3b8638f5226037c3448ef37e2230
 date: 2026-12-15
 http-routes.json sha256: 4a2c9263a56792fea2a4c9af1c2ba54ebfda12e569845da0b94b633b7e7190a1
 tools/http_manifest.py sha256: 286e385281a21189ed1ea7f0400d11b21cb487d72c6895fde5bc903930f59ba7
@@ -15,4 +14,4 @@ streams Server-Sent Events. The settlement status DTOs refer to native
 LifecycleStage and LifecycleFailureCause, declared in the SDK wire types.
 For a refresh, run from the SDK root with the intended edge checkout:
 
-    python3 <brain-edge>/tools/http_manifest.py <brain-edge>/src > contract/http-routes.json
+    python3.12 -B <brain-edge>/tools/http_manifest.py <brain-edge>/src > contract/http-routes.json
