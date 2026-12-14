@@ -2855,6 +2855,18 @@ class LlmCredential(HttpMetadata):
 
 
 @dataclass
+class LlmProviderDefaults:
+    """Resolved deployment model names for provider registration."""
+
+    openai: str
+    anthropic: str
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> LlmProviderDefaults:
+        return cls(openai=d["openai"], anthropic=d["anthropic"])
+
+
+@dataclass
 class PutLlmCredentialResult(HttpMetadata):
     """The credential ``PUT /v1/llm-credential`` registered."""
 

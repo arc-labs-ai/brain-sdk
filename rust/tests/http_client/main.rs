@@ -41,6 +41,7 @@ struct Seen {
     method: String,
     path: String,
     auth: Option<String>,
+    space: Option<String>,
     body: String,
 }
 
@@ -134,6 +135,7 @@ async fn mock_edge_with(replies: Vec<(u16, &str)>, dedup: bool) -> MockEdge {
                     method: parts.next().unwrap_or_default().to_string(),
                     path: parts.next().unwrap_or_default().to_string(),
                     auth: header(&head, "authorization"),
+                    space: header(&head, "x-brain-space"),
                     body: String::from_utf8_lossy(&buf[head_end..]).to_string(),
                 };
 
@@ -2106,6 +2108,39 @@ async fn space_results_carry_space_id() {
     assert_eq!(l.spaces[0].space_id, ID);
     let e = c.delete_space().await.expect("delete_space");
     assert_eq!((e.space_id.as_str(), e.memories_forgotten), (ID, 3));
+}
+
+#[tokio::test]
+async fn llm_credential_defaults_reads_deployment_models_and_propagates_auth_errors() {
+    let edge = mock_edge(vec![
+        (
+            200,
+            r#"{"openai":"openai-deployment-model","anthropic":"anthropic-deployment-model"}"#,
+        ),
+        (401, r#"{"code":"auth.invalid_key","detail":"bad key"}"#),
+    ])
+    .await;
+    let c = client(&edge).with_space("work-notes").unwrap();
+
+    let defaults: brain_db_sdk::http::LlmProviderDefaults =
+        c.get_llm_credential_defaults().await.unwrap();
+    assert_eq!(defaults.openai, "openai-deployment-model");
+    assert_eq!(defaults.anthropic, "anthropic-deployment-model");
+
+    let err = c.get_llm_credential_defaults().await.unwrap_err();
+    assert_eq!(err.status, 401);
+    assert_eq!(err.code, "auth.invalid_key");
+
+    let seen = edge.seen();
+    assert_eq!(seen.len(), 2);
+    let auth = format!("Bearer {API_KEY}");
+    for request in seen {
+        assert_eq!(request.method, "GET");
+        assert_eq!(request.path, "/v1/llm-credential/defaults");
+        assert_eq!(request.auth.as_deref(), Some(auth.as_str()));
+        assert!(request.space.is_none());
+        assert_eq!(request.body, "");
+    }
 }
 
 /// A provider credential's timestamp is unix nanoseconds on both GET and PUT.

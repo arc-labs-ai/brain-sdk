@@ -31,9 +31,9 @@ use super::types::{
     ListRelationsResult, ListSchemasQuery, ListSchemasResult, ListSessionsQuery,
     ListSessionsResult, ListSpacesQuery, ListSpacesResult, ListStatementsQuery,
     ListStatementsResult, LlmCredential, LlmCredentialCheck, LlmCredentialDeleted,
-    MaterializeProceduralInput, MaterializeProceduralResult, MemoryInspect, MemoryListPage,
-    MemoryListQuery, MergeEntitiesInput, MergeEntitiesResult, PlanInput, PlanResult,
-    PutLlmCredentialInput, PutLlmCredentialResult, QueryExplainResult, QueryInput,
+    LlmProviderDefaults, MaterializeProceduralInput, MaterializeProceduralResult, MemoryInspect,
+    MemoryListPage, MemoryListQuery, MergeEntitiesInput, MergeEntitiesResult, PlanInput,
+    PlanResult, PutLlmCredentialInput, PutLlmCredentialResult, QueryExplainResult, QueryInput,
     QueryTraceResult, ReasonInput, ReasonResult, RecallInput, RecallResult, RelationDetail,
     RenameEntityInput, ResolveEntityInput, ResolveEntityResult, RetireStatementQuery,
     RetractStatementResult, Schema, SchemaGetQuery, SchemaReplaceInput, SchemaReplaceResult,
@@ -1443,6 +1443,18 @@ impl BrainHttpClient {
             &self.http,
             reqwest::Method::GET,
             "/v1/llm-credential",
+            None,
+            true,
+        )
+        .await
+    }
+
+    /// Read the deployment's default model for each provider before registering a key.
+    pub async fn get_llm_credential_defaults(&self) -> Result<LlmProviderDefaults, BrainHttpError> {
+        self.send_namespace_level::<(), _>(
+            &self.http,
+            reqwest::Method::GET,
+            "/v1/llm-credential/defaults",
             None,
             true,
         )

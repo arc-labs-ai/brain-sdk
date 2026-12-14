@@ -2261,7 +2261,12 @@ export interface QueryTraceResult extends HttpMetadata {
 export interface PutLlmCredentialInput {
   /** `openai` | `anthropic`. */
   provider: string;
-  /** Model override; omitted selects the deployment's model for the provider. */
+  /**
+   * Model override. Omission selects the deployment's model for the provider.
+   * The built-ins are `gpt-6.2-sol` for OpenAI and `claude-haiku-4-5` for
+   * Anthropic. Deployments can override either default. Read the resolved
+   * values with `GET /v1/llm-credential/defaults`.
+   */
   model?: string;
   /** Sealed by the edge on arrival; never returned. */
   apiKey: string;
@@ -2297,6 +2302,11 @@ export interface LlmCredential extends HttpMetadata {
   fingerprint: string;
   /** Registration time. */
   createdAtUnixNanos: bigint;
+}
+/** Resolved deployment model names for provider registration. */
+export interface LlmProviderDefaults {
+  openai: string;
+  anthropic: string;
 }
 export interface LlmCredentialDeleted extends HttpMetadata {
   /**

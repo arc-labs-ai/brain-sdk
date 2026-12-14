@@ -44,6 +44,7 @@ from brain_db_sdk.http import (
     InstantTimePoint,
     KnownUnknown,
     LiteralSlot,
+    LlmProviderDefaults,
     Modality,
     Polarity,
     RecallCell,
@@ -126,6 +127,7 @@ def _serve(rec: _Recorder):
                     "method": self.command,
                     "path": self.path,
                     "auth": self.headers.get("authorization"),
+                    "space": self.headers.get("x-brain-space"),
                     "content_type": self.headers.get("content-type"),
                     "body": json.loads(raw) if raw else None,
                     "raw": raw.decode() if raw else "",
@@ -507,6 +509,29 @@ def test_memory_list_omits_an_empty_kinds_filter(edge) -> None:
     rec.responses = [(200, {"items": [], "cumulative_count": 0, "is_final": True}, {})]
     client.memory_list(kinds=[])
     assert rec.requests[0]["path"] == "/v1/memories"
+
+
+def test_llm_credential_defaults_reads_deployment_models_and_propagates_auth_errors(edge) -> None:
+    client, rec = edge
+    client = client.with_space("work-notes")
+    rec.responses = [
+        (200, {"openai": "openai-deployment-model", "anthropic": "anthropic-deployment-model"}, {}),
+        (401, {"code": "auth.invalid_key", "detail": "bad key"}, {}),
+    ]
+
+    assert client.get_llm_credential_defaults() == LlmProviderDefaults(
+        openai="openai-deployment-model", anthropic="anthropic-deployment-model"
+    )
+    with pytest.raises(BrainHttpError) as err:
+        client.get_llm_credential_defaults()
+    assert (err.value.status, err.value.code) == (401, "auth.invalid_key")
+
+    assert len(rec.requests) == 2
+    for request in rec.requests:
+        assert (request["method"], request["path"]) == ("GET", "/v1/llm-credential/defaults")
+        assert request["auth"] == f"Bearer {API_KEY}"
+        assert request["space"] is None
+        assert request["body"] is None
 
 
 def test_put_llm_credential_omits_a_model_it_was_not_given(edge) -> None:

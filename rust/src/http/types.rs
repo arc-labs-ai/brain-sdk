@@ -3712,6 +3712,9 @@ pub struct PutLlmCredentialInput {
     /// `openai` | `anthropic`.
     pub provider: String,
     /// The model to run. `None` selects the provider's configured model.
+    /// The built-ins are `gpt-6.2-sol` (OpenAI) and `claude-haiku-4-5` (Anthropic).
+    /// Deployments can override either default. Read the resolved values with
+    /// `GET /v1/llm-credential/defaults`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     /// The provider key. Sealed by the edge on arrival; never returned.
@@ -3761,6 +3764,13 @@ pub struct LlmCredential {
     /// treat it as sensitive.
     pub fingerprint: String,
     pub created_at_unix_nanos: u64,
+}
+
+/// Resolved deployment model names for provider registration.
+#[derive(Clone, Debug, Deserialize)]
+pub struct LlmProviderDefaults {
+    pub openai: String,
+    pub anthropic: String,
 }
 
 /// `put_llm_credential` result: the credential as stored. Its fingerprint is

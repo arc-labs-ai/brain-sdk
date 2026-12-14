@@ -28,7 +28,7 @@ pub use types::{
     ListEntityTypesResult, ListExtractorsResult, ListRelationsQuery, ListRelationsResult,
     ListSchemasQuery, ListSchemasResult, ListSessionsQuery, ListSessionsResult, ListSpacesQuery,
     ListSpacesResult, ListStatementsQuery, ListStatementsResult, LlmCredential, LlmCredentialCheck,
-    LlmCredentialDeleted, MatchedStatement, MaterializeProceduralInput,
+    LlmCredentialDeleted, LlmProviderDefaults, MatchedStatement, MaterializeProceduralInput,
     MaterializeProceduralResult, MemoryEdge, MemoryHit, MemoryInspect, MemoryKind, MemoryListItem,
     MemoryListPage, MemoryListQuery, MemoryListSort, MemoryListTimeAxis, MemoryState,
     MergeEntitiesInput, MergeEntitiesResult, Permissions, PlanInput, PlanResult, PlanStep,

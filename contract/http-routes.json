@@ -1936,6 +1936,20 @@
     }
    ]
   },
+  "LlmProviderDefaultsDto": {
+   "fields": [
+    {
+     "name": "openai",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "anthropic",
+     "serde": {},
+     "shape": "string"
+    }
+   ]
+  },
   "MatchedStatementDto": {
    "fields": [
     {
@@ -8219,6 +8233,15 @@
    "query": null,
    "request_body": "PutLlmCredentialRequest",
    "response": "PutLlmCredentialDto"
+  },
+  {
+   "handler": "llm_credential::defaults",
+   "method": "GET",
+   "path": "/v1/llm-credential/defaults",
+   "plane": "credential",
+   "query": null,
+   "request_body": null,
+   "response": "LlmProviderDefaultsDto"
   },
   {
    "handler": "llm_credential::verify",

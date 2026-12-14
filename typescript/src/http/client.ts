@@ -72,6 +72,7 @@ import type {
   LlmCredential,
   LlmCredentialCheck,
   LlmCredentialDeleted,
+  LlmProviderDefaults,
   MaterializeProceduralInput,
   MaterializeProceduralResult,
   MemoryInspect,
@@ -1300,6 +1301,11 @@ export class BrainHttpClient {
    * last-four display suffix: sensitive key material, not an opaque identifier. */
   getLlmCredential(options?: RequestOptions): Promise<LlmCredential> {
     return this.namespaceRequest("GET", "/v1/llm-credential", {}, options);
+  }
+
+  /** Read the deployment's default model for each provider before registering a key. */
+  getLlmCredentialDefaults(options?: RequestOptions): Promise<LlmProviderDefaults> {
+    return this.namespaceRequest("GET", "/v1/llm-credential/defaults", {}, options);
   }
 
   /**

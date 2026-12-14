@@ -71,6 +71,7 @@ from .types import (
     LlmCredential,
     LlmCredentialCheck,
     LlmCredentialDeleted,
+    LlmProviderDefaults,
     MaterializeProceduralResult,
     MemoryInspect,
     MemoryListPage,
@@ -1637,7 +1638,10 @@ class BrainHttpClient:
         """Register (or replace) this tenant's provider key.
 
         ``model`` overrides the model writes use; omitted, the deployment's
-        model for the provider applies. The edge verifies the key with the
+        model for the provider applies. The built-ins are ``gpt-6.2-sol`` for
+        OpenAI and ``claude-haiku-4-5`` for Anthropic. Deployments can
+        override either default. Read the resolved values with
+        ``GET /v1/llm-credential/defaults``. The edge verifies the key with the
         provider before storing it, and seals it on arrival; it is never
         returned. The SDK raises ``InsecureTransport`` before sending unless
         the base URL uses HTTPS or has a loopback host.
@@ -1662,6 +1666,12 @@ class BrainHttpClient:
         """
         return LlmCredential.from_dict(
             self._namespace_request("GET", "/v1/llm-credential", idempotent=True)
+        )
+
+    def get_llm_credential_defaults(self) -> LlmProviderDefaults:
+        """Read the deployment's default model for each provider before registering a key."""
+        return LlmProviderDefaults.from_dict(
+            self._namespace_request("GET", "/v1/llm-credential/defaults", idempotent=True)
         )
 
     def delete_llm_credential(self) -> LlmCredentialDeleted:

@@ -15,6 +15,7 @@ import {
   isSpaceNotApplicable,
   isSpaceNotFound,
   isSpaceRequired,
+  type LlmProviderDefaults,
 } from "../../src/http/index.js";
 import {
   isHttpSpaceForbidden,
@@ -26,6 +27,7 @@ import {
 
 interface Sent {
   url: string;
+  method: string | undefined;
   headers: Record<string, string>;
   body: unknown;
 }
@@ -34,16 +36,18 @@ interface Sent {
 function recording(
   reply: unknown,
   opts: { space?: string; subject?: string } = {},
+  status = 200,
 ): { client: BrainHttpClient; sent: Sent[] } {
   const sent: Sent[] = [];
   const fetchImpl = (async (url: string, init: RequestInit) => {
     sent.push({
       url,
+      method: init.method,
       headers: { ...(init.headers as Record<string, string>) },
       body: init.body === undefined ? undefined : JSON.parse(init.body as string),
     });
     return new Response(JSON.stringify(reply), {
-      status: 200,
+      status,
       headers: { "content-type": "application/json" },
     });
   }) as unknown as typeof fetch;
@@ -181,6 +185,33 @@ describe("space and subject headers", () => {
       expect(s.headers["x-brain-subject"]).toBe("user-42");
     }
     expect(sent[4]!.headers["x-brain-space"]).toBe("work-notes");
+  });
+
+  it("getLlmCredentialDefaults reads both deployment models before key registration", async () => {
+    const defaults: LlmProviderDefaults = {
+      openai: "openai-deployment-model",
+      anthropic: "anthropic-deployment-model",
+    };
+    const { client, sent } = recording(defaults, { space: "work-notes", subject: "user-42" });
+
+    await expect(client.getLlmCredentialDefaults()).resolves.toEqual(defaults);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({
+      url: "http://127.0.0.1:1/v1/llm-credential/defaults",
+      method: "GET",
+      headers: { authorization: "Bearer brain_test", "x-brain-subject": "user-42" },
+    });
+    expect(sent[0]!.headers).not.toHaveProperty("x-brain-space");
+    expect(sent[0]!.body).toBeUndefined();
+  });
+
+  it("getLlmCredentialDefaults propagates an auth problem without retrying", async () => {
+    const { client, sent } = recording({ code: "auth.invalid_key", detail: "bad key" }, {}, 401);
+    await expect(client.getLlmCredentialDefaults()).rejects.toMatchObject({
+      status: 401,
+      code: "auth.invalid_key",
+    });
+    expect(sent).toHaveLength(1);
   });
 
   it("refuses a space outside the UUID and slug grammar", () => {
