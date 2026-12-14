@@ -1,9 +1,87 @@
 use super::attributes::{SerdeAttributes, SerdeProjection};
 use super::conversions::{has_conversion, Conversion, StructIndex};
 use super::types::{project_field, render_type};
-use super::{is_public, FileProjection};
+use super::{is_public, FileProjection, Object};
+use quote::ToTokens;
 use serde_json::json;
-use syn::{Fields, ItemStruct};
+use syn::punctuated::Punctuated;
+use syn::{Fields, FieldsNamed, ItemStruct, Path, Token, Type};
+
+fn derives_serde(item: &ItemStruct) -> bool {
+    item.attrs.iter().any(|attr| {
+        attr.path().is_ident("derive")
+            && attr
+                .parse_args_with(Punctuated::<Path, Token![,]>::parse_terminated)
+                .is_ok_and(|traits| {
+                    traits.iter().any(|path| {
+                        path.segments.last().is_some_and(|part| {
+                            part.ident == "Serialize" || part.ident == "Deserialize"
+                        })
+                    })
+                })
+    })
+}
+
+fn validate_read_helper<'a>(
+    item: &'a ItemStruct,
+    fields: &FieldsNamed,
+    metadata: &Object,
+    field_attrs: &[Object],
+    target: &Type,
+    index: &StructIndex<'a>,
+    serde: &mut SerdeProjection<'a>,
+) -> Result<(), String> {
+    let helper = match target {
+        Type::Path(path) if path.qself.is_none() && path.path.leading_colon.is_none() => path
+            .path
+            .segments
+            .first()
+            .filter(|_| path.path.segments.len() == 1)
+            .filter(|segment| segment.ident != item.ident)
+            .and_then(|segment| {
+                let helper = index.get(&segment.ident.to_string()).copied().flatten()?;
+                let Fields::Named(fields) = &helper.fields else {
+                    return None;
+                };
+                let (_, own_args, _) = item.generics.split_for_impl();
+                let (_, helper_args, _) = helper.generics.split_for_impl();
+                let args = segment.arguments.to_token_stream().to_string();
+                (args == own_args.to_token_stream().to_string()
+                    && args == helper_args.to_token_stream().to_string())
+                .then_some((helper, fields))
+            }),
+        _ => None,
+    };
+    let target = render_type(target);
+    let (helper, read_fields) =
+        helper.ok_or_else(|| format!("cannot resolve serde conversion struct {target}"))?;
+    let read_metadata = serde.metadata(&helper.attrs);
+    if has_conversion(&read_metadata) {
+        return Err(format!(
+            "serde conversion struct {target} has its own conversion"
+        ));
+    }
+    let read_attrs = serde.fields(&helper.fields);
+    let same_fields = fields.named.len() == read_fields.named.len()
+        && fields
+            .named
+            .iter()
+            .zip(&read_fields.named)
+            .all(|(write, read)| {
+                write.ident == read.ident
+                    && write.ty.to_token_stream().to_string()
+                        == read.ty.to_token_stream().to_string()
+            });
+    if !same_fields
+        || metadata.get("rename_all") != read_metadata.get("rename_all")
+        || field_attrs != read_attrs
+    {
+        return Err(format!(
+            "serde conversion struct {target} has a different field shape"
+        ));
+    }
+    Ok(())
+}
 
 pub fn project_struct(
     item: &ItemStruct,
@@ -15,45 +93,88 @@ pub fn project_struct(
     let mut serde = SerdeProjection::new(attributes);
     let metadata = serde.metadata(&item.attrs);
     let own_fields = serde.fields(&item.fields);
-    let (fields, field_attrs, metadata, include_private) =
-        match Conversion::select(&name, &metadata) {
-            Conversion::Ordinary => {
-                let Fields::Named(fields) = &item.fields else {
+    let (fields, field_attrs, metadata, include_private) = match Conversion::select(
+        &name, &metadata,
+    ) {
+        Conversion::Ordinary => {
+            let Fields::Named(fields) = &item.fields else {
+                if let Some(reason) = serde.refusal() {
+                    result.diagnostic(format!("struct {name}: {reason}"));
+                }
+                return;
+            };
+            (fields, own_fields, metadata, derives_serde(item))
+        }
+        Conversion::ReadOnly(target) => {
+            let target_type = syn::parse_str::<Type>(target);
+            match (&item.fields, target_type) {
+                (Fields::Named(fields), Ok(target_type)) => {
+                    if let Err(reason) = validate_read_helper(
+                        item,
+                        fields,
+                        &metadata,
+                        &own_fields,
+                        &target_type,
+                        index,
+                        &mut serde,
+                    ) {
+                        result.diagnostic(format!("struct {name}: {reason}"));
+                        return;
+                    }
+                    (fields, own_fields, metadata, true)
+                }
+                (Fields::Unnamed(fields), Ok(target_type))
+                    if fields.unnamed.len() == 1
+                        && derives_serde(item)
+                        && fields.unnamed[0].ty.to_token_stream().to_string()
+                            == target_type.to_token_stream().to_string()
+                        && own_fields[0].is_empty() =>
+                {
                     if let Some(reason) = serde.refusal() {
                         result.diagnostic(format!("struct {name}: {reason}"));
+                    } else {
+                        result.record_struct(name, json!({
+                                "fields": [], "newtype": render_type(&fields.unnamed[0].ty), "serde": metadata
+                            }));
                     }
                     return;
-                };
-                (fields, own_fields, metadata, false)
-            }
-            Conversion::Refused(reason) => {
-                result.diagnostic(format!("struct {name}: {reason}"));
-                return;
-            }
-            Conversion::LocalPair(target) => {
-                let helper = index.get(target).copied().flatten();
-                let Some((helper, fields)) = helper.and_then(|helper| match &helper.fields {
-                    Fields::Named(fields) if helper.generics.params.is_empty() => {
-                        Some((helper, fields))
-                    }
-                    _ => None,
-                }) else {
+                }
+                _ => {
                     result.diagnostic(format!(
-                        "struct {name}: cannot resolve serde conversion struct {target}"
-                    ));
-                    return;
-                };
-                let helper_metadata = serde.metadata(&helper.attrs);
-                let helper_fields = serde.fields(&helper.fields);
-                if has_conversion(&helper_metadata) {
-                    result.diagnostic(format!(
-                        "struct {name}: serde conversion struct {target} has its own conversion"
+                        "struct {name}: cannot project serde try_from {target}"
                     ));
                     return;
                 }
-                (fields, helper_fields, helper_metadata, true)
             }
-        };
+        }
+        Conversion::Refused(reason) => {
+            result.diagnostic(format!("struct {name}: {reason}"));
+            return;
+        }
+        Conversion::LocalPair(target) => {
+            let helper = index.get(target).copied().flatten();
+            let Some((helper, fields)) = helper.and_then(|helper| match &helper.fields {
+                Fields::Named(fields) if helper.generics.params.is_empty() => {
+                    Some((helper, fields))
+                }
+                _ => None,
+            }) else {
+                result.diagnostic(format!(
+                    "struct {name}: cannot resolve serde conversion struct {target}"
+                ));
+                return;
+            };
+            let helper_metadata = serde.metadata(&helper.attrs);
+            let helper_fields = serde.fields(&helper.fields);
+            if has_conversion(&helper_metadata) {
+                result.diagnostic(format!(
+                    "struct {name}: serde conversion struct {target} has its own conversion"
+                ));
+                return;
+            }
+            (fields, helper_fields, helper_metadata, true)
+        }
+    };
 
     if let Some(reason) = serde.refusal() {
         result.diagnostic(format!("struct {name}: {reason}"));

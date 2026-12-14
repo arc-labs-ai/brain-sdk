@@ -41,6 +41,7 @@ pub fn has_conversion(metadata: &Object) -> bool {
 
 pub enum Conversion<'a> {
     Ordinary,
+    ReadOnly(&'a str),
     LocalPair(&'a str),
     Refused(&'static str),
 }
@@ -52,6 +53,11 @@ impl<'a> Conversion<'a> {
         }
         if !has_conversion(metadata) {
             return Self::Ordinary;
+        }
+        if !metadata.contains_key("into") {
+            if let Some(target) = metadata.get("try_from").and_then(Value::as_str) {
+                return Self::ReadOnly(target);
+            }
         }
         if let (Some(incoming), Some(outgoing)) = (
             metadata.get("try_from").and_then(Value::as_str),

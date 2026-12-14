@@ -1,10 +1,14 @@
 Corpus vendored from arc-labs-ai/brain-db
-commit: uncommitted-f88bac4a26de16b43efb5141ecadf456429296d1
-date: 2026-12-13
+commit: uncommitted-797892f25597c7da20da04366a41611996d5344f
+date: 2026-12-14
+crates/brain-protocol/tests/conformance.rs sha256: ef23db234326840ef09c28b87053063ba6f553a6f21244c091da4421ec2dd858
+index.json sha256: 22707f68ab67d222da3d866e13362e593b02db7e4b33d4e71c868aba12ccfe35
+corpus-sha256.txt sha256: d90525b14102b30de5b0c9a300ab2eb03f1cdf46fd2345b507bd86ded2863080
 
 The .bin and .json case files match crates/brain-protocol/tests/conformance/corpus
-in the working tree over the commit above. The engine's conformance generator also produced the
-index here. Its framed HELLO and WELCOME lengths include the frame header.
+generated from the committed engine source and the working-tree conformance
+producer recorded above. The inventory lists 421 artifacts across 210 cases.
+Framed HELLO and WELCOME lengths include the frame header.
 
 Each case is a `.bin` holding the exact CBOR payload and a `.json` holding
 the value that payload decodes to; index.json names every case with its
@@ -46,7 +50,7 @@ resp_auth_ok_act_as re-pin SpacePermissions now that it carries
 evidence reference in its `Inline` form, EvidenceRefWire having lost
 `Overflow`.
 
-../SOURCE.txt records the same brain-db commit for the protocol manifest.
+../SOURCE.txt records the brain-db revision used for the protocol declarations.
 
 req/resp_embed_credential_put, _get, _get_absent and _delete pin the
 embed-credential family (0x007a-0x007c / 0x00fa-0x00fc). The

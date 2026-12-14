@@ -1,12 +1,15 @@
 http-routes.json vendored from arc-labs-ai/brain-edge
 
-Extracted from the working tree over 574af02644240cc4364593e308e767998c4419ec.
+Extracted from the committed Edge route and DTO sources with working-tree
+extractor inputs over the revision recorded below.
 
-commit: uncommitted-574af02644240cc4364593e308e767998c4419ec
-date: 2026-12-13
-http-routes.json sha256: 8489e3dbcbea85249513b37121f5cfc59e2207164e292003e1722b9a303b526d
+commit: uncommitted-210a176b22933735c7dd331a525a41e47e355656
+date: 2026-12-14
+http-routes.json sha256: d9455aca944741b52465390ddd0c1d3f49716c12ddd86957bbdaff1d54798327
+tools/http_manifest.py sha256: 286e385281a21189ed1ea7f0400d11b21cb487d72c6895fde5bc903930f59ba7
+tools/http_borrowed_wire.json sha256: 61fef86568bbad4d9306de7062a3ca3647e4c7dcfed6322033e1e6129f7dc343
 
-The manifest records 59 tenant routes and 175 DTOs. GET /v1/subscribe
+The manifest records 59 tenant routes and 201 DTOs. GET /v1/subscribe
 streams Server-Sent Events. The settlement status DTOs refer to native
 LifecycleStage and LifecycleFailureCause, declared in the SDK wire types.
 For a refresh, run from the SDK root with the intended edge checkout:
