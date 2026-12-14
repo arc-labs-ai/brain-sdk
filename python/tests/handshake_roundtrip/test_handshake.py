@@ -96,6 +96,7 @@ def _serve_one(sock: socket.socket) -> None:
     enc_frame = read_frame(sock, buf)
     assert enc_frame.opcode == Opcode.ENCODE_REQ
     enc = decode_payload(EncodeRequest, enc_frame.payload)
+    assert enc.source_context is None
 
     resp = EncodeResponse(
         memory_id=MEMORY_ID,
@@ -140,7 +141,7 @@ def _sample_encode_request() -> EncodeRequest:
         text="the user prefers dark mode",
         session_id=9,
         txn_id=None,
-        occurred_at_unix_nanos=None,
+        source_context=None,
     )
 
 

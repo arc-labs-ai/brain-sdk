@@ -20,6 +20,7 @@ use brain_db_sdk::wire::types::{
     StatementCreateResponse, StatementKindWire, StatementObjectWire, StatementValueWire,
     WelcomePayload,
 };
+use brain_db_sdk::wire::{Modality, Polarity};
 use brain_db_sdk::{Auth, BrainClient};
 
 const ENTITY_ID: [u8; 16] = [0x11; 16];
@@ -404,6 +405,8 @@ fn sample_relation_view() -> RelationView {
         relation_id: id(10),
         chain_root: id(10),
         relation_type: "test:knows".to_string(),
+        polarity: Polarity::Affirmed,
+        modality: Modality::Actual,
         from_entity: id(11),
         to_entity: id(12),
         properties_blob: Vec::new(),

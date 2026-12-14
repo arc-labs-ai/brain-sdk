@@ -212,13 +212,14 @@ fn a_recall_hit_decodes_its_fused_and_rerank_scores() {
             "space_id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b","session_id":0,
             "last_accessed_at_unix_nanos":7,"edges":null,"contributing_retrievers":["semantic"],"exchange":[],"matched_statements":[],
             "salience_initial":0.5,"access_count":0,"lsn":1,"flags":0,
-            "consolidated_at_unix_nanos":null,"occurred_at_unix_nanos":null,
+            "consolidated_at_unix_nanos":null,
             "edges_out_count":0,"edges_in_count":0}"#,
     )
     .unwrap();
     assert_eq!(hit.similarity_score, 0.0);
     assert_eq!(hit.fused_score, 0.031);
     assert_eq!(hit.rerank_score, Some(0.88));
+    assert_eq!(hit.said_at, None);
 
     let hit: MemoryHit = serde_json::from_str(
         r#"{"memory_id":"1","text":"t","similarity_score":0.7,"fused_score":0.5,
@@ -227,7 +228,7 @@ fn a_recall_hit_decodes_its_fused_and_rerank_scores() {
             "space_id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b","session_id":0,
             "last_accessed_at_unix_nanos":7,"edges":null,"contributing_retrievers":["semantic"],"exchange":[],"matched_statements":[],
             "salience_initial":0.5,"access_count":0,"lsn":1,"flags":0,
-            "consolidated_at_unix_nanos":null,"occurred_at_unix_nanos":null,
+            "consolidated_at_unix_nanos":null,
             "edges_out_count":0,"edges_in_count":0}"#,
     )
     .unwrap();
@@ -244,7 +245,7 @@ fn a_recall_hit_needs_matched_statements_with_unix_nanos_event_times() {
                 "last_accessed_at_unix_nanos":7,"edges":null,
                 "contributing_retrievers":["statement"],"exchange":[]{matched},
                 "salience_initial":0.5,"access_count":0,"lsn":1,"flags":0,
-                "consolidated_at_unix_nanos":null,"occurred_at_unix_nanos":null,
+                "consolidated_at_unix_nanos":null,
                 "edges_out_count":0,"edges_in_count":0}}"#
         ))
     };
@@ -266,7 +267,7 @@ fn a_recall_hit_without_fused_score_is_refused() {
             "space_id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b","session_id":0,
             "last_accessed_at_unix_nanos":7,"edges":null,"contributing_retrievers":["semantic"],"exchange":[],"matched_statements":[],
             "salience_initial":0.5,"access_count":0,"lsn":1,"flags":0,
-            "consolidated_at_unix_nanos":null,"occurred_at_unix_nanos":null,
+            "consolidated_at_unix_nanos":null,
             "edges_out_count":0,"edges_in_count":0}"#,
     );
     assert!(missing.is_err());

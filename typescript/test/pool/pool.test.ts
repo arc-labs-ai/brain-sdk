@@ -119,7 +119,6 @@ function request(): EncodeRequest {
     text: "pooled",
     sessionId: 1n,
     txnId: null,
-    occurredAtUnixNanos: null,
     actAs: null,
     wait: WaitMode.Ack,
   };

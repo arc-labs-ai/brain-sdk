@@ -5,6 +5,8 @@ import io
 import json
 import os
 import urllib.error
+from dataclasses import asdict
+from email.message import Message
 from types import SimpleNamespace
 from typing import ClassVar
 
@@ -19,6 +21,15 @@ from brain_db_sdk.http import (
     BrainHttpClient,
     BrainHttpError,
     SpaceStatus,
+)
+from brain_db_sdk.http import (
+    LifecycleEvent as HttpLifecycleEvent,
+)
+from brain_db_sdk.http import (
+    SchemaRederivationState as HttpSchemaRederivationState,
+)
+from brain_db_sdk.http import (
+    SchemaRederivationStatus as HttpSchemaRederivationStatus,
 )
 from brain_db_sdk.http import (
     SettlementFailed as HttpSettlementFailed,
@@ -38,6 +49,7 @@ from brain_db_sdk.wire.types import (
     LifecycleStage,
     LifecycleState,
     Permissions,
+    SchemaRederivationStatus,
     SpaceStatusFailure,
     SpaceStatusRequest,
     SpaceStatusResponse,
@@ -51,6 +63,20 @@ from brain_db_sdk.wire.types import (
 )
 
 TARGET = 2**64 - 2
+SCHEMA_COUNTER = 2**53
+SCHEMA_PROGRESS = SchemaRederivationStatus(
+    schema_generation_id=b"\xab" * 32,
+    state="running",
+    scan_complete=True,
+    examined=4 * SCHEMA_COUNTER + 18,
+    replaced=SCHEMA_COUNTER + 1,
+    skipped=SCHEMA_COUNTER + 3,
+    pending=SCHEMA_COUNTER + 5,
+    failed=SCHEMA_COUNTER + 9,
+)
+HTTP_SCHEMA_PROGRESS = HttpSchemaRederivationStatus(
+    **{**asdict(SCHEMA_PROGRESS), "state": HttpSchemaRederivationState.RUNNING}
+)
 FAILURE = SpaceStatusFailure(
     TARGET, 1, LifecycleStage.EXTRACTION, LifecycleFailureCause.PERMANENT_PROVIDER_FAILURE
 )
@@ -79,6 +105,7 @@ def snapshot(accepted=TARGET, frontier=TARGET - 1, failure=None):
         0,
         0,
         int(failure is not None),
+        schema_rederivation=SCHEMA_PROGRESS,
         **failure_fields,
     )
 
@@ -127,8 +154,12 @@ async def test_status_wait_contract_native(case, binding):
                 BrainClient.connect_with, server.host, server.port, config
             )
 
-            async def wait(request, timeout, **options):
-                return await asyncio.to_thread(client.wait_settled, request, timeout, **options)
+            async def wait(
+                request: SpaceStatusRequest, timeout: float, *, target_lsn: int | None = None
+            ):
+                return await asyncio.to_thread(
+                    client.wait_settled, request, timeout, target_lsn=target_lsn
+                )
 
             async def close():
                 await asyncio.to_thread(client.close)
@@ -168,6 +199,7 @@ async def test_status_wait_contract_native(case, binding):
 
 
 def http_snapshot(accepted=TARGET, frontier=TARGET - 1, failure=None):
+    progress = SCHEMA_PROGRESS
     return {
         "accepted_write_lsn": str(accepted),
         "settled_through_lsn": str(frontier),
@@ -183,6 +215,16 @@ def http_snapshot(accepted=TARGET, frontier=TARGET - 1, failure=None):
         "failed_writes": str(int(failure is not None)),
         "first_failure": failure,
         "latest_failure": failure,
+        "schema_rederivation": {
+            "schema_generation_id": progress.schema_generation_id.hex(),
+            "state": progress.state,
+            "scan_complete": progress.scan_complete,
+            "examined": str(progress.examined),
+            "replaced": str(progress.replaced),
+            "skipped": str(progress.skipped),
+            "pending": str(progress.pending),
+            "failed": str(progress.failed),
+        },
     }
 
 
@@ -244,6 +286,7 @@ def test_space_status_http_decodes_snapshot(settlement_http):
         0,
         None,
         None,
+        schema_rederivation=HTTP_SCHEMA_PROGRESS,
         server_request_id=7,
     )
     assert len(requests) == 1
@@ -266,6 +309,7 @@ def test_wait_settled_http_uses_target_frontier(settlement_http, target):
     )
     assert status.latest_failure is not None
     assert status.latest_failure.write_lsn == TARGET + 1
+    assert status.schema_rederivation == HTTP_SCHEMA_PROGRESS
     assert requests == [1, 0.975]
 
 
@@ -312,7 +356,9 @@ def test_wait_settled_http_retries_only_transient_errors(settlement_http, outcom
 
     def problem(status, code, engine_code):
         body = json.dumps({"code": code, "engine_code": engine_code}).encode()
-        return urllib.error.HTTPError("http://127.0.0.1:1", status, code, {}, io.BytesIO(body))
+        return urllib.error.HTTPError(
+            "http://127.0.0.1:1", status, code, Message(), io.BytesIO(body)
+        )
 
     if outcome == "recover":
         responses.extend(
@@ -349,12 +395,20 @@ def test_wait_settled_http_clips_request_and_sleep_to_deadline(settlement_http):
 
 
 @pytest.mark.parametrize(
-    ("timeout", "target"),
-    [(float("inf"), None), (-1, None), (1, True), (1, -1), (1, 2**64)],
+    ("timeout", "target", "message"),
+    [
+        (float("inf"), None, "^timeout must be finite and nonnegative$"),
+        (-1, None, "^timeout must be finite and nonnegative$"),
+        (1, True, "^target_lsn must be an unsigned 64-bit integer$"),
+        (1, -1, "^target_lsn must be an unsigned 64-bit integer$"),
+        (1, 2**64, "^target_lsn must be an unsigned 64-bit integer$"),
+    ],
 )
-def test_wait_settled_http_refuses_invalid_inputs_before_request(settlement_http, timeout, target):
+def test_wait_settled_http_refuses_invalid_inputs_before_request(
+    settlement_http, timeout, target, message
+):
     client, requests, _ = settlement_http
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=message):
         client.wait_settled("selected/space", timeout, target_lsn=target)
     assert requests == []
 
@@ -400,13 +454,19 @@ async def test_live_cross_principal_settlement(it):
                         await writer.encode(EncodeBuilder("Settlement integration").build())
                     ).value
                     states = []
+                    terminal_event = None
                     async for event in sub:
                         journal = event.journal
-                        if journal is None or getattr(journal, "write_lsn", None) != write.lsn:
+                        if (
+                            not isinstance(journal, LifecycleEvent)
+                            or journal.write_lsn != write.lsn
+                        ):
                             continue
                         states.append(journal.state.state)
                         if states[-1] in ("settled", "failed"):
+                            terminal_event = journal
                             break
+                    assert terminal_event is not None
                     assert states[0] == "accepted"
                     if os.environ.get("BRAIN_SDK_SETTLEMENT_EXPECT_FAILURE") == "1":
                         assert states[-1] == "failed"
@@ -415,9 +475,9 @@ async def test_live_cross_principal_settlement(it):
                         failed = caught.value.failure
                         assert (failed.write_lsn, failed.member, failed.stage, failed.cause) == (
                             write.lsn,
-                            journal.member,
-                            journal.state.stage,
-                            journal.state.cause,
+                            terminal_event.member,
+                            terminal_event.state.stage,
+                            terminal_event.state.cause,
                         )
                     else:
                         assert states[-1] == "settled"
@@ -472,6 +532,7 @@ def test_status_wait_contract_http_resume(monkeypatch):
     monkeypatch.setattr(client._opener, "open", open_stream)
     with client.subscribe() as first:
         event = next(first)
+        assert isinstance(event, HttpLifecycleEvent)
         assert (event.position, event.write_lsn) == (TARGET, TARGET)
         assert first.last_event_id == cursor
     assert responses[0].closed

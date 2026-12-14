@@ -18,6 +18,37 @@ npm install @brain-db/sdk     # TypeScript — Node 20+, ESM only
 
 Each package has its own README with a quickstart, the full verb surface, and its test commands.
 
+## Writing and reading a source turn
+
+Pass the utterance as `text` and put the source clock, speaker, listener, document
+and attachments in optional source context. For example, this HTTP encode input
+preserves the source's civil clock reading of 00:06 at minute precision.
+
+```json
+{
+  "text": "Wow Joanna, that must have been so exciting! It's incredible when you get those moments of joy. Anyway, I took my turtles to the beach in Tampa yesterday! They always bring me peace in the craziness of life.",
+  "source_context": {
+    "said_at": {
+      "civil": {
+        "dt": {"year": 2022, "month": 11, "day": 11, "hour": 0, "minute": 6, "second": 0, "nanosecond": 0},
+        "precision": "minute"
+      }
+    },
+    "speaker": "Nate",
+    "listener": "Joanna"
+  }
+}
+```
+
+On a read, `said_at` carries the source clock when supplied. A recall hit or
+exchange member can also carry the `event_time` of the assertion that promoted
+it. In this example, a resolved assertion citing “yesterday” has a civil
+interval from November 10 inclusive to November 11 exclusive. Traced memory
+inspection exposes bounded assertion rows and the extraction receipt through
+`assertion_inspect`. Relation and relation-bearing graph reads expose both
+`polarity` and `modality`. Default graph traversal follows affirmed actual or
+habitual relations.
+
 ## Two transports
 
 Every SDK can reach Brain two ways, and which you want depends on where Brain is.

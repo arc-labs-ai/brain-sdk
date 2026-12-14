@@ -91,6 +91,7 @@ from .types import (
     SchemaValidate,
     SessionErased,
     SessionProvision,
+    SourceContext,
     SpaceErased,
     SpaceProvision,
     SpaceState,
@@ -324,13 +325,11 @@ class BrainHttpClient:
         self,
         text: str,
         session: Optional[int] = None,
-        occurred_at: Optional[int] = None,
+        source_context: SourceContext | None = None,
         wait: Optional[WaitMode] = None,
         allow_duplicates: Optional[bool] = None,
-        *,
-        speaker: Optional[str] = None,
     ) -> EncodeResult:
-        """Store a memory with an optional author in ``speaker``.
+        """Store an utterance with optional structured source metadata.
 
         ``wait`` is ``"ack"`` (the edge's default), which returns once the write
         is durable, or ``"derived"``, which blocks until derivation completes
@@ -344,10 +343,9 @@ class BrainHttpClient:
             {
                 "text": text,
                 "session": session,
-                "occurred_at_unix_nanos": occurred_at,
+                "source_context": None if source_context is None else source_context.to_dict(),
                 "wait": wait,
                 "allow_duplicates": allow_duplicates,
-                "speaker": speaker,
             }
         )
         return EncodeResult.from_dict(self._request("POST", "/v1/memories", body, idempotent=True))
@@ -548,8 +546,8 @@ class BrainHttpClient:
         ``sort`` is ``"created"`` (the default), ``"salience"``,
         ``"occurred"`` or ``"last_accessed"``. ``kinds`` keeps those memory
         kinds; empty keeps every kind. ``from_unix_nanos`` / ``to_unix_nanos``
-        bound the clock ``time_axis`` names (``"created"``, the default, or
-        ``"occurred"``); ``0`` is unbounded. ``salience_min`` /
+        bound recorded write time (``time_axis="created"``). The server refuses
+        the reserved ``time_axis="occurred"``. A bound of ``0`` is unbounded. ``salience_min`` /
         ``salience_max`` are inclusive. ``text_contains`` keeps memories whose
         text contains that substring. Brain refuses a filter combination it
         does not support.
@@ -574,10 +572,15 @@ class BrainHttpClient:
             self._request("GET", "/v1/memories", query=query, idempotent=True)
         )
 
-    def memory_inspect(self, memory_id: str) -> MemoryInspect:
-        """The full encode-pipeline artifact behind one memory."""
+    def memory_inspect(self, memory_id: str, *, trace: bool = False) -> MemoryInspect:
+        """Read one memory's write artifacts and opt in to bounded assertion inspection."""
         return MemoryInspect.from_dict(
-            self._request("GET", f"/v1/memories/{_seg(memory_id)}/inspect", idempotent=True)
+            self._request(
+                "GET",
+                f"/v1/memories/{_seg(memory_id)}/inspect",
+                query={"trace": True} if trace else None,
+                idempotent=True,
+            )
         )
 
     # --- entities ---------------------------------------------------------
@@ -1459,6 +1462,8 @@ class BrainHttpClient:
         kind: Optional[MemoryKind] = None,
         salience_hint: Optional[float] = None,
         deduplicate: bool = True,
+        *,
+        source_context: SourceContext | None = None,
     ) -> EncodeResult:
         """Store a memory with a caller-supplied embedding.
 
@@ -1490,6 +1495,9 @@ class BrainHttpClient:
                         "kind": kind,
                         "salience_hint": salience_hint,
                         "deduplicate": deduplicate,
+                        "source_context": (
+                            None if source_context is None else source_context.to_dict()
+                        ),
                     }
                 ),
                 idempotent=True,

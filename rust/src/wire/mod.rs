@@ -9,6 +9,11 @@ pub mod types;
 
 pub use frame::{Frame, FrameError};
 pub use opcode::Opcode;
+pub use types::{
+    AssertionId, AssertionInspectView, CivilDateTime, DerivationReceiptView, Modality, Polarity,
+    PromotedEventTime, SchemaGenerationId, SchemaRederivationState, SchemaRederivationStatus,
+    SourceAttachment, SourceContext, SourceDocument, SourceTime, TimePrecision,
+};
 
 /// Operation envelope and receipt types.
 pub mod envelope;

@@ -114,7 +114,7 @@ def _request() -> EncodeRequest:
         text="pooled",
         session_id=1,
         txn_id=None,
-        occurred_at_unix_nanos=None,
+        source_context=None,
     )
 
 

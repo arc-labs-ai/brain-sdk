@@ -138,7 +138,8 @@ fn sample_result(tag: u8, text: &str) -> MemoryResult {
         exchange: vec![brain_db_sdk::wire::types::ExchangeMember {
             memory_id: u128::from(tag),
             text: text.into(),
-            occurred_at_unix_nanos: None,
+            said_at: None,
+            event_time: None,
             created_at_unix_nanos: 1,
             speaker: None,
             matched: true,
@@ -162,7 +163,8 @@ fn sample_result(tag: u8, text: &str) -> MemoryResult {
         lsn: 1,
         flags: 0,
         consolidated_at_unix_nanos: None,
-        occurred_at_unix_nanos: None,
+        said_at: None,
+        event_time: None,
         edges_out_count: 0,
         edges_in_count: 0,
         graph: None,
@@ -233,6 +235,13 @@ async fn recall_streams_and_flattens_then_forget() {
     assert_eq!(answer.value.memories.len(), 2);
     assert_eq!(answer.value.memories[0].text, "first hit");
     assert_eq!(answer.value.memories[1].text, "second hit");
+    for memory in &answer.value.memories {
+        assert!(memory.said_at.is_none());
+        assert!(memory.event_time.is_none());
+        assert_eq!(memory.exchange.len(), 1);
+        assert!(memory.exchange[0].said_at.is_none());
+        assert!(memory.exchange[0].event_time.is_none());
+    }
     assert_eq!(
         answer.value.memories[0].contributing_retrievers,
         [RetrieverNameWire::Statement]
@@ -263,6 +272,9 @@ async fn recall_streams_and_flattens_then_forget() {
 
 #[test]
 fn builder_defaults_are_sane() {
+    let encode = EncodeBuilder::new("hi").build();
+    assert!(encode.source_context.is_none());
+
     let recall = RecallBuilder::new("hi").build();
     assert_eq!(recall.max_results, 10);
     assert!(recall.include_text);

@@ -645,7 +645,7 @@ impl BrainClient {
         &self.connection.namespace
     }
 
-    /// Store a memory from text (ENCODE).
+    /// Store an utterance and optional source context (ENCODE).
     ///
     /// A request built with [`WaitMode::Derived`] blocks on the asynchronous
     /// half of the write and runs under `derived_write_timeout` instead of the
@@ -1149,9 +1149,9 @@ impl BrainClient {
         .await
     }
 
-    /// Write a pre-computed embedding directly (ENCODE_VECTOR_DIRECT), bypassing
-    /// the server's owned embedding. The vector rides the trailing raw f32
-    /// section of the frame, not the CBOR map.
+    /// Store a pre-computed embedding with its source text and optional
+    /// context (ENCODE_VECTOR_DIRECT). The trailing raw f32 section carries
+    /// the vector.
     pub async fn encode_vector_direct(
         &self,
         request: &EncodeVectorDirectRequest,
@@ -1258,12 +1258,9 @@ impl BrainClient {
         .await
     }
 
-    /// Inspect one memory's durable write-artifact bundle (MEMORY_INSPECT):
-    /// its text plus the per-stage record of what the write built — the
-    /// embedding vector, the stored record, the analyzed keyword terms and
-    /// the extracted knowledge graph. Returns
-    /// `found = false` (with an empty `artifact`) for an id that doesn't exist
-    /// under the caller's scope.
+    /// Inspect one memory's durable write artifacts (MEMORY_INSPECT).
+    /// A traced read includes scoped source context, assertion rows and
+    /// derivation receipts when available.
     pub async fn memory_inspect(
         &self,
         request: &MemoryInspectRequest,
@@ -2350,7 +2347,8 @@ impl BrainClient {
         .await
     }
 
-    /// Read settlement status for the key-bound space or exact delegated space.
+    /// Read write settlement and schema re-derivation status for the
+    /// key-bound or exact delegated space.
     pub async fn space_status(
         &self,
         request: &SpaceStatusRequest,
@@ -2367,7 +2365,8 @@ impl BrainClient {
     }
 
     /// Wait for the supplied LSN, or for the accepted watermark in the first
-    /// successful snapshot. The answer includes the snapshot and its receipt.
+    /// successful snapshot. This frontier covers accepted writes.
+    /// The answer includes the snapshot and its receipt.
     pub async fn wait_settled(
         &self,
         request: &SpaceStatusRequest,

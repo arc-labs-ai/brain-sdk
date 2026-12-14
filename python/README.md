@@ -14,27 +14,53 @@ Python 3.10+. One runtime dependency, `cbor2>=5.9` (a security floor, not a feat
 
 ```python
 from brain_db_sdk import (
-    Auth, BrainClient, EncodeBuilder, RecallBuilder, ForgetBuilder, RetryPolicy, new_id,
-    with_retry,
+    Auth, BrainClient, EncodeBuilder, ForgetBuilder, RecallBuilder, RetryPolicy, with_retry,
 )
-from brain_db_sdk.wire.types import SpaceCreateRequest
+from brain_db_sdk.wire.types import (
+    CivilDateTime, CivilSourceTime, MemoryInspectRequest, SourceContext, SpaceCreateRequest,
+)
 
 # Auth is mandatory — there is no anonymous mode.
 with BrainClient.connect("127.0.0.1", 9090, Auth.token(b"brain_...")) as client:
     # Brain serves no read or write in a space before it is created.
     # Idempotent: creating an existing space returns it with created=False.
-    client.create_space(SpaceCreateRequest(request_id=new_id()))
+    client.create_space(SpaceCreateRequest())
 
-    stored = client.encode(EncodeBuilder("the user prefers dark mode").build())
+    utterance = (
+        "Wow Joanna, that must have been so exciting! It's incredible when you get those moments of "
+        "joy. Anyway, I took my turtles to the beach in Tampa yesterday! They always bring me peace "
+        "in the craziness of life."
+    )
+    source = SourceContext(
+        said_at=CivilSourceTime(CivilDateTime(2022, 11, 11, minute=6), "Minute"),
+        speaker="Nate",
+        listener="Joanna",
+    )
+    stored = client.encode(EncodeBuilder(utterance).source(source).derived().build()).value
 
-    answer = client.recall(RecallBuilder("ui preferences").limit(5).build())
+    query = RecallBuilder("when did Nate take his turtles to the beach?").limit(5).build()
+    answer = client.recall(query).value
     for memory in answer.memories:
         print(memory.text)
+        if memory.said_at is not None:
+            print(memory.said_at)
+        if memory.event_time is not None:
+            print(memory.event_time.interval, memory.event_time.quote)
 
-    # The stable request_id makes a resend idempotent, so retrying is safe.
+    inspected = client.memory_inspect(MemoryInspectRequest(stored.memory_id, trace=True)).value
+    if inspected.assertion_inspect is not None:
+        for assertion in inspected.assertion_inspect.assertions:
+            print(assertion.slots, assertion.polarity, assertion.modality, assertion.time)
+
+    # Reuse the same idempotency key for retries of this forget.
     req = ForgetBuilder(stored.memory_id).build()
-    with_retry(lambda: client.forget(req), RetryPolicy())
+    with_retry(lambda options: client.forget(req, options), RetryPolicy())
 ```
+
+`said_at` is optional on memory and stage records. A wall clock with no known
+UTC offset is civil. The event time on a promoted recall hit belongs to the
+matching assertion, with a quote when visible. Traced inspect includes the
+extraction receipt and reports whether its assertion rows are truncated.
 
 A recall answer carries two channels. `answer.claims` is the **answer** — the value Brain's cell index returned for the `(subject, predicate)` cell the caller declared — and `answer.memories` is the **evidence** for it. `answer.shape` (an `AnswerShapeWire` discriminant) says how to read them: `PASSAGES` has no claim and its memories *are* the answer, `SINGULAR` / `SET` / `CONTESTED` carry claims, `SCALAR` carries a number over the filter set, and **`EMPTY` is an explicit "nothing I hold answers this"** — read from the cell index, so never a retrieval shortfall, not an error, and not a nearest match returned out of politeness. Declare a shape with `RecallBuilder.want(...)` and the cell it is about with `.cell(subject_id, "acme:sky_color")`; ask for neither and the answer is `PASSAGES`, which the response reports as not-declared rather than as something Brain inferred from the cue.
 
@@ -130,17 +156,24 @@ To correct a claim on a space, write a new memory or create a new statement; the
 `memory_id_bytes(memory_id)` turns the integer `memory_id` that `encode`, `memory_list` and `recall` report into the 16 big-endian bytes relation and statement evidence carries; `memory_id_from_bytes` is its inverse. Both refuse anything that is not a u128 or exactly 16 bytes:
 
 ```python
-from brain_db_sdk import memory_id_bytes, new_id
-from brain_db_sdk.wire.types import EvidenceRef, RelationCreateRequest
+from brain_db_sdk import memory_id_bytes
+from brain_db_sdk.wire.types import EvidenceRef, RelationCreateRequest, RelationGetRequest
 
-note = client.encode(EncodeBuilder("Ada and Babbage built the engine together").build())
-client.create_relation(RelationCreateRequest(
+note = client.encode(EncodeBuilder("Ada and Babbage built the engine together").build()).value
+created = client.create_relation(RelationCreateRequest(
     relation_type="org:collaborated_with", from_entity=ada, to_entity=babbage,
     properties_blob=[], evidence=EvidenceRef.inline([memory_id_bytes(note.memory_id)]),
     extractor_id=0, confidence=0.9, valid_from_unix_nanos=0,
-    valid_to_unix_nanos=(1 << 64) - 1, session_id=0, request_id=new_id(),
-))
+    valid_to_unix_nanos=(1 << 64) - 1, session_id=0,
+)).value
+relation = client.get_relation(
+    RelationGetRequest(created.relation_id, follow_supersession=False)
+).value.relation
+print(relation.polarity, relation.modality)
 ```
+
+Relation and relation-bearing graph reads carry these qualifications. Default
+graph traversal follows affirmed actual or habitual relations.
 
 A space write's `pending_stages` names only the extractor.
 
@@ -200,20 +233,27 @@ The first two speak Brain's **BRNF wire protocol** straight to a socket, with no
 import asyncio
 from brain_db_sdk import Auth, EncodeBuilder, RecallBuilder
 from brain_db_sdk.aio import AsyncBrainClient
+from brain_db_sdk.wire.types import CivilDateTime, CivilSourceTime, SourceContext, SpaceCreateRequest
 
 async def main() -> None:
     async with await AsyncBrainClient.connect(
         "127.0.0.1", 9090, Auth.token(b"brain_...")
     ) as client:
-        # Independent writes cost one round trip, not three.
+        await client.create_space(SpaceCreateRequest())
+        source = SourceContext(
+            said_at=CivilSourceTime(CivilDateTime(2022, 11, 11), "Day"),
+            speaker="Ada",
+        )
         await asyncio.gather(
-            client.encode(EncodeBuilder("Ada works at Arc Labs").build()),
+            client.encode(EncodeBuilder("I work at Arc Labs").source(source).build()),
             client.encode(EncodeBuilder("Arc Labs builds Brain").build()),
             client.encode(EncodeBuilder("Brain is a memory database").build()),
         )
-        answer = await client.recall(RecallBuilder("where does Ada work?").build())
+        answer = (await client.recall(RecallBuilder("where does Ada work?").build())).value
         for memory in answer.memories:
             print(memory.text)
+            if memory.said_at is not None:
+                print(memory.said_at)
 
 asyncio.run(main())
 ```
@@ -233,11 +273,20 @@ Same verb names, field names and error shape as the Rust and TypeScript SDKs; th
 
 ```python
 from brain_db_sdk import BrainHttpClient
+from brain_db_sdk.http import CivilDateTime, CivilSourceTime, SourceContext, TimePrecision
 
 # Reads BRAIN_URL and transfers its credential and HTTP endpoint.
 brain = BrainHttpClient.from_env()
-stored = brain.encode(text="the kettle whistled")
+stored = brain.encode(
+    text="The kettle whistled yesterday.",
+    source_context=SourceContext(
+        said_at=CivilSourceTime(CivilDateTime(2022, 11, 11, minute=6), TimePrecision.MINUTE),
+    ),
+)
 answer = brain.recall(query="what whistled?", max_results=3)
+for memory in answer.memories:
+    if memory.said_at is not None:
+        print(memory.said_at)
 who = brain.whoami()  # namespace + space_id + permissions
 ```
 

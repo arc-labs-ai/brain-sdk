@@ -19,15 +19,19 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use brain_db_sdk::http::{
-    BrainHttpClient, ClaimState, CreateEntityInput, CreateSessionInput, DeleteSessionQuery,
-    EdgeKind, EncodeVectorInput, GetRelationQuery, GetStatementQuery, GraphFetchQuery,
-    HttpRetryPolicy, Known, ListEntitiesQuery, ListRelationsQuery, ListSessionsQuery,
-    ListStatementsQuery, MatchedStatement, MemoryKind, MemoryListQuery, MemoryListSort,
-    MemoryListTimeAxis, RecallCell, RecallInput, RecallScope, ResolveEntityInput, RetrieverName,
-    SchemaGetQuery, SchemaReplaceInput, SchemaUploadInput, SchemaValidateInput, ShapeDisposition,
-    SpaceCounts, StageKind, StatementObject, StatementValue, TombstoneReason, TraverseInput,
-    TrustTier, UnknownReason, WaitMode, Want,
+    AdmissionDisposition, AdmitReceiptView, BrainHttpClient, CivilDateTime, ClaimState,
+    CreateEntityInput, CreateSessionInput, DeleteSessionQuery, EdgeKind, EncodeVectorInput,
+    EventTime, GetRelationQuery, GetStatementQuery, GraphFetchQuery, HttpRetryPolicy, Known,
+    ListEntitiesQuery, ListRelationsQuery, ListSessionsQuery, ListStatementsQuery,
+    MatchedStatement, MemoryKind, MemoryListQuery, MemoryListSort, MemoryListTimeAxis, Modality,
+    Polarity, Predicate, RecallCell, RecallInput, RecallScope, ResolveEntityInput, RetrieverName,
+    SchemaGetQuery, SchemaRederivationState, SchemaReplaceInput, SchemaUploadInput,
+    SchemaValidateInput, ShapeDisposition, SlotCitation, SlotValue, SourceAttachment,
+    SourceContext, SourceDocument, SourceTime, SpaceCounts, StageKind, StatementObject,
+    StatementValue, TimeAnchor, TimeBound, TimePoint, TimePrecision, TombstoneReason,
+    TraverseInput, TrustTier, UnknownReason, WaitMode, Want,
 };
+use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -259,6 +263,25 @@ const WHOAMI: &str = r#"{"namespace":"ns","space_id":"00000000-0000-0000-0000-00
   "permissions":{"can_encode":true,"can_recall":true,"can_plan":true,
   "can_reason":true,"can_forget":true,"can_admin":false,"can_resolve":true}}"#;
 
+fn civil_clock(day: u8, minute: u8) -> CivilDateTime {
+    CivilDateTime {
+        year: 2022,
+        month: 11,
+        day,
+        hour: 0,
+        minute,
+        second: 0,
+        nanosecond: 0,
+    }
+}
+
+fn civil_minute() -> SourceTime {
+    SourceTime::Civil {
+        dt: civil_clock(11, 6),
+        precision: TimePrecision::Minute,
+    }
+}
+
 /// A `MemoryInspectDto` shaped as the manifest declares it, including a
 /// `StageGraphEdgeDto` with its optional `event_at_unix_nanos` absent.
 const INSPECT: &str = r#"{"memory_id":"m1","text":"the kettle whistled",
@@ -266,11 +289,11 @@ const INSPECT: &str = r#"{"memory_id":"m1","text":"the kettle whistled",
     "created_at_unix_nanos":3}],
   "artifact":{"vector":[0.25,0.5],
     "record":{"memory_id":"m1","kind":"semantic","salience":0.5,"created_at_unix_nanos":1,
-      "occurred_at_unix_nanos":2,"vector_dim":768,"text_len":19,"lsn":9},
+      "vector_dim":768,"text_len":19,"lsn":9},
     "keyword_fields":[{"field":"text","terms":["kettle"]}],
     "graph":{"nodes":[{"id":"n1","name":"kettle","kind":"entity","type_qname":"brain:Thing"}],
       "edges":[{"source":"n1","target":"n2","predicate":"whistled",
-        "kind":"relation","confidence":0.9}]}}}"#;
+        "kind":"relation","confidence":0.9,"polarity":"affirmed","modality":"actual"}]}}}"#;
 
 const ENTITY: &str = r#"{"entity_id":"e1","entity_type_id":7,
   "canonical_name":"Ada Lovelace","aliases":["Ada"],"mention_count":3,
@@ -282,7 +305,8 @@ const ENTITIES: &str = r#"{"entities":[{"entity_id":"e1","entity_type_id":7,
 
 const RELATION: &str = r#"{"relation_id":"r1","relation_type":"works_at",
   "from_entity":"e1","to_entity":"e2","confidence":0.9,"valid_from_unix_nanos":1,
-  "valid_to_unix_nanos":0,"is_symmetric":false,"tombstoned":false}"#;
+  "valid_to_unix_nanos":0,"is_symmetric":false,"tombstoned":false,
+  "polarity":"denied","modality":"scheduled"}"#;
 
 const STATEMENT: &str = r#"{"statement_id":"s1","kind":"Fact","subject":"e1",
   "predicate":"knows","object":{"kind":"entity","id":"e2"},"confidence":0.9,
@@ -299,23 +323,19 @@ const STATEMENTS: &str = r#"{"statements":[
    "state":"superseded","event_at_unix_nanos":1,"valid_from_unix_nanos":2,"valid_to_unix_nanos":0,
    "tombstoned":false}],"count":2}"#;
 
-// `ENTITY`, `RELATION` and `STATEMENT` above are what an edge predating the
-// supersession + provenance set answers with — they are left that way on
-// purpose, as the absent-field case. These three are a current edge's reply.
-
 const ENTITY_REDIRECTED: &str = r#"{"entity_id":"e9","entity_type_id":7,
   "canonical_name":"Ada Lovelace","aliases":["Ada"],"attributes":"0badc0de",
   "mention_count":3,"created_at_unix_nanos":1,"updated_at_unix_nanos":2,
   "merged_into":null,"resolved_from":["e1","e5"],"duplicate_candidates":["e3"]}"#;
 
-const RELATION_V2: &str = r#"{"relation_id":"r2","relation_type":"works_at",
+const RELATION_SUCCESSOR: &str = r#"{"relation_id":"r2","relation_type":"works_at",
   "from_entity":"e1","to_entity":"e2","confidence":0.9,"valid_from_unix_nanos":1,
   "valid_to_unix_nanos":0,"is_symmetric":false,"properties":"0badc0de",
   "version":2,"superseded_by":null,"supersedes":"r1","chain_root":"r1",
   "extractor_id":4,"extracted_at_unix_nanos":77,"tombstoned_at_unix_nanos":0,
-  "tombstoned":false}"#;
+  "tombstoned":false,"polarity":"denied","modality":"permitted"}"#;
 
-const STATEMENT_V2: &str = r#"{"statement_id":"s2","kind":"Fact","subject":"e1",
+const STATEMENT_SUCCESSOR: &str = r#"{"statement_id":"s2","kind":"Fact","subject":"e1",
   "predicate":"knows","object":{"kind":"entity","id":"e2"},"confidence":0.9,
   "state":"current","event_at_unix_nanos":1,"valid_from_unix_nanos":2,"valid_to_unix_nanos":0,
   "tombstoned":false,"version":2,"superseded_by":null,"supersedes":"s1",
@@ -356,7 +376,6 @@ async fn encode_posts_to_the_right_route_carrying_the_key() {
 
     let out = client(&edge)
         .encode(&brain_db_sdk::http::EncodeInput {
-            speaker: None,
             text: "the sky is teal".to_string(),
             ..Default::default()
         })
@@ -375,6 +394,8 @@ async fn encode_posts_to_the_right_route_carrying_the_key() {
         "the API key must ride every request"
     );
     assert!(seen[0].body.contains("the sky is teal"));
+    let body: Value = serde_json::from_str(&seen[0].body).unwrap();
+    assert!(body.get("source_context").is_none());
     // The defaults ask for the edge's defaults by omission.
     assert!(!seen[0].body.contains("wait"), "{}", seen[0].body);
     assert!(
@@ -403,7 +424,6 @@ async fn encode_sends_wait_and_allow_duplicates_when_set() {
     let edge = mock_edge(vec![(200, &reply)]).await;
     client(&edge)
         .encode(&brain_db_sdk::http::EncodeInput {
-            speaker: None,
             text: "t".to_string(),
             wait: WaitMode::Derived,
             allow_duplicates: true,
@@ -414,6 +434,54 @@ async fn encode_sends_wait_and_allow_duplicates_when_set() {
     let body: serde_json::Value = serde_json::from_str(&edge.seen()[0].body).unwrap();
     assert_eq!(body["wait"], "derived");
     assert_eq!(body["allow_duplicates"], true);
+}
+
+#[tokio::test]
+async fn write_assertion_contract_encode_serializes_source_separately_from_text() {
+    let reply = format!(
+        r#"{{"memory_id":"42","was_deduplicated":false,"salience":0.5,"kind":"episodic",
+            "created_at_unix_nanos":7,"auto_edges_added":0,{ENCODE_TAIL}}}"#
+    );
+    let edge = mock_edge(vec![(200, &reply)]).await;
+    let output = client(&edge)
+        .encode(&brain_db_sdk::http::EncodeInput {
+            text: "Arrived yesterday.".into(),
+            source_context: Some(SourceContext {
+                said_at: Some(civil_minute()),
+                locale: Some("en-US".into()),
+                speaker: Some("Nate".into()),
+                listener: Some("Joanna".into()),
+                document: Some(SourceDocument {
+                    id: Some("note-42".into()),
+                    title: None,
+                }),
+                attachments: vec![SourceAttachment {
+                    kind: "image".into(),
+                    caption: Some("Observation".into()),
+                }],
+            }),
+            ..Default::default()
+        })
+        .await
+        .expect("encode");
+    assert_eq!(output.memory_id, "42");
+    assert_route(&edge, "POST", "/v1/memories");
+    let body: Value = serde_json::from_str(&edge.seen()[0].body).unwrap();
+    assert_eq!(
+        body,
+        json!({
+            "text": "Arrived yesterday.",
+            "source_context": {
+                "said_at": {"civil": {"dt": {"year": 2022, "month": 11, "day": 11, "hour": 0,
+                    "minute": 6, "second": 0, "nanosecond": 0}, "precision": "minute"}},
+                "locale": "en-US",
+                "speaker": "Nate",
+                "listener": "Joanna",
+                "document": {"id": "note-42"},
+                "attachments": [{"kind": "image", "caption": "Observation"}]
+            }
+        })
+    );
 }
 
 /// whoami names the space by the deployment's id and its human-readable name;
@@ -548,11 +616,112 @@ async fn memory_reads_hit_their_routes() {
     assert_eq!(record.kind, MemoryKind::Semantic);
     assert_eq!(record.vector_dim, 768);
     assert_eq!(record.lsn, 9);
+    assert!(record.said_at.is_none());
+    assert!(out.source_context.is_none());
+    assert!(out.assertion_inspect.is_none());
     let graph = out.artifact.graph.expect("graph");
     // `event_at_unix_nanos` skips when absent on the edge; it must decode as
     // None rather than fail the whole inspect.
     assert_eq!(graph.edges[0].event_at_unix_nanos, None);
+    assert_eq!(graph.edges[0].polarity, Some(Polarity::Affirmed));
+    assert_eq!(graph.edges[0].modality, Some(Modality::Actual));
     assert_eq!(out.artifact.keyword_fields[0].terms, ["kettle"]);
+}
+
+#[tokio::test]
+async fn write_assertion_contract_inspect_keeps_stored_generation_and_typed_rows() {
+    let generation = "ab".repeat(32);
+    let assertion_id = json!({"memory_id": "42", "generation": "9007199254740993", "ordinal": 2});
+    let mut body: Value = serde_json::from_str(INSPECT).unwrap();
+    body["memory_id"] = json!("42");
+    body["artifact"]["record"]["memory_id"] = json!("42");
+    body["source_context"] = json!({
+        "said_at": {"instant": {"nanos": "1700000000000000001", "precision": "nanos", "zone": 0}},
+        "locale": "en-US"
+    });
+    body["artifact"]["record"]["said_at"] = body["source_context"]["said_at"].clone();
+    body["assertion_inspect"] = json!({
+        "assertions": [{
+            "assertion_id": assertion_id,
+            "schema_generation_id": generation,
+            "fact_type": "event",
+            "predicate": {"canonical": 29},
+            "reporter": null,
+            "evidence": [{"start": 4, "end": 19}],
+            "slots": {"values": [[7, {"literal": {"value": "text", "citation": {
+                "span": {"start": 4, "end": 10}
+            }}}]], "quantities": []},
+            "polarity": "affirmed",
+            "modality": "actual",
+            "time": {"event_time": "observed_at", "validity": null}
+        }],
+        "receipt": {
+            "schema_generation_id": generation,
+            "detect": {"completed": {"findings": {"rows": [], "total": 0, "returned": 0}}},
+            "compose": {"completed": {
+                "used": {"rows": [], "total": 0, "returned": 0},
+                "unused": {"rows": [], "total": 0, "returned": 0},
+                "outcomes": {"rows": [{"ordinal": 2, "outcome": "decoded"}], "total": 1, "returned": 1}
+            }},
+            "admit": {"completed": {
+                "outcomes": {"rows": [{"ordinal": 2, "disposition": {"admitted": assertion_id}}],
+                    "total": 1, "returned": 1},
+                "downgrades": {"rows": [], "total": 0, "returned": 0}
+            }}
+        },
+        "total_assertions": 1,
+        "truncated": false
+    });
+    let body = body.to_string();
+    let edge = mock_edge(vec![(200, &body)]).await;
+    let out = client(&edge).memory_inspect("42").await.expect("inspect");
+    assert_route(&edge, "GET", "/v1/memories/42/inspect");
+
+    let source = out.source_context.expect("source context");
+    assert_eq!(source.locale.as_deref(), Some("en-US"));
+    assert_eq!(
+        source.said_at,
+        Some(SourceTime::Instant {
+            nanos: 1_700_000_000_000_000_001,
+            precision: TimePrecision::Nanos,
+            zone: Some(0),
+        })
+    );
+    assert_eq!(out.artifact.record.unwrap().said_at, source.said_at);
+    let inspect = out.assertion_inspect.expect("assertion inspection");
+    let [row] = inspect.assertions.as_slice() else {
+        panic!("expected one assertion")
+    };
+    assert_eq!(inspect.total_assertions, 1);
+    assert!(!inspect.truncated);
+    assert_eq!(row.assertion_id.memory_id, out.memory_id);
+    assert_eq!(row.assertion_id.generation, 9_007_199_254_740_993);
+    assert_eq!(row.schema_generation_id, [0xab; 32]);
+    assert_eq!(row.predicate, Predicate::Canonical(29));
+    assert_eq!(row.time.event_time, EventTime::ObservedAt);
+    assert_eq!(row.time.validity, None);
+    let [(
+        7,
+        SlotValue::Literal {
+            citation: SlotCitation::Span(span),
+            ..
+        },
+    )] = row.slots.values.as_slice()
+    else {
+        panic!("expected one cited literal");
+    };
+    assert_eq!((span.start, span.end), (4, 10));
+    let receipt = inspect.receipt.expect("settled receipt");
+    assert_eq!(receipt.schema_generation_id, row.schema_generation_id);
+    let AdmitReceiptView::Completed { outcomes, .. } = receipt.admit else {
+        panic!("expected completed admission");
+    };
+    assert_eq!((outcomes.total, outcomes.returned), (1, 1));
+    assert_eq!(outcomes.rows[0].ordinal, row.assertion_id.ordinal);
+    assert_eq!(
+        outcomes.rows[0].disposition,
+        AdmissionDisposition::Admitted(row.assertion_id.clone())
+    );
 }
 
 #[tokio::test]
@@ -647,7 +816,7 @@ async fn an_id_cannot_reshape_the_route() {
 }
 
 #[tokio::test]
-async fn statement_and_relation_reads_hit_their_routes() {
+async fn write_assertion_contract_statement_and_relation_reads_hit_their_routes() {
     let edge = mock_edge(vec![(200, STATEMENTS)]).await;
     let out = client(&edge)
         .list_statements(&ListStatementsQuery {
@@ -684,6 +853,10 @@ async fn statement_and_relation_reads_hit_their_routes() {
     assert_route(&edge, "GET", "/v1/relations/r1");
     assert_eq!(out.relation_type, "works_at");
     assert!(!out.is_symmetric);
+    assert_eq!(
+        (out.polarity, out.modality),
+        (Polarity::Denied, Modality::Scheduled)
+    );
 }
 
 #[tokio::test]
@@ -692,7 +865,7 @@ async fn a_read_carries_the_supersession_chain_and_its_provenance() {
     // had never been revised: `superseded_by` absent is what makes this row
     // the current one, `supersedes` and `chain_root` are what make its history
     // reachable at all.
-    let edge = mock_edge(vec![(200, STATEMENT_V2)]).await;
+    let edge = mock_edge(vec![(200, STATEMENT_SUCCESSOR)]).await;
     let out = client(&edge)
         .get_statement("s2", &GetStatementQuery::default())
         .await
@@ -712,7 +885,7 @@ async fn a_read_carries_the_supersession_chain_and_its_provenance() {
         (0, TombstoneReason::None)
     );
 
-    let edge = mock_edge(vec![(200, RELATION_V2)]).await;
+    let edge = mock_edge(vec![(200, RELATION_SUCCESSOR)]).await;
     let out = client(&edge)
         .get_relation("r2", &GetRelationQuery::default())
         .await
@@ -726,6 +899,10 @@ async fn a_read_carries_the_supersession_chain_and_its_provenance() {
     assert_eq!(out.extractor_id, 4);
     assert_eq!(out.extracted_at_unix_nanos, 77);
     assert_eq!(out.tombstoned_at_unix_nanos, 0);
+    assert_eq!(
+        (out.polarity, out.modality),
+        (Polarity::Denied, Modality::Permitted)
+    );
 }
 
 #[tokio::test]
@@ -803,23 +980,34 @@ async fn recall_sends_its_scope_only_when_one_is_asked_for() {
 /// A shaped recall: the request declares a cell and a shape, and the answer
 /// carries claims, the disposition and per-hit detail in the edge's spelling.
 #[tokio::test]
-async fn a_shaped_recall_round_trips_the_cell_claims_and_hit_detail() {
+async fn write_assertion_contract_shaped_recall_round_trips_claims_and_hit_detail() {
     let edge = mock_edge(vec![(
         200,
         r#"{"shape":"singular","evidence_complete":true,
-            "memories":[{"memory_id":"340282366920938463463374607431768211455","text":"t",
+            "memories":[{"memory_id":"340282366920938463463374607431768211455","text":"Arrived yesterday.",
               "similarity_score":0.7,"fused_score":0.5,"rerank_score":null,
               "confidence":0.9,"salience":0.5,"kind":"semantic","created_at_unix_nanos":7,
               "space_id":null,"session_id":3,
               "last_accessed_at_unix_nanos":8,
               "edges":[{"target":"12","kind":"derived_from","weight":0.25}],
               "contributing_retrievers":["semantic","graph","statement","a_future_lane"],
-              "exchange":[],"matched_statements":[
+              "exchange":[{"memory_id":"12","text":null,"created_at_unix_nanos":4,"matched":false}],
+              "matched_statements":[
                 {"text":"Ada lives in Lisbon","subject":"Ada","event_at_unix_nanos":1700000000000000000},
                 {"text":"Ada likes tea","subject":"Ada","event_at_unix_nanos":null}],
               "salience_initial":0.4,
               "access_count":2,"lsn":11,"flags":1,"consolidated_at_unix_nanos":null,
-              "occurred_at_unix_nanos":6,"edges_out_count":1,"edges_in_count":0}],
+              "said_at":{"civil":{"dt":{"year":2022,"month":11,"day":11,"hour":0,"minute":6,
+                "second":0,"nanosecond":0},"precision":"minute"}},
+              "event_time":{"assertion_id":{"memory_id":"340282366920938463463374607431768211455",
+                "generation":"9007199254740993","ordinal":2},
+                "interval":{"start":{"closed":{"civil":{"year":2022,"month":11,"day":10,
+                  "hour":0,"minute":0,"second":0,"nanosecond":0}}},
+                  "end":{"closed":{"civil":{"year":2022,"month":11,"day":11,
+                  "hour":0,"minute":0,"second":0,"nanosecond":0}}}},
+                "precision":"day","approximate":false,"quote_span":{"start":8,"end":17},
+                "anchor":"said_at","quote":"yesterday"},
+              "edges_out_count":1,"edges_in_count":0}],
             "shape_disposition":"honoured",
             "cell":{"subject":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7c","predicate":"app:lives_in"},
             "claims":[{"statement_id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7d",
@@ -899,10 +1087,27 @@ async fn a_shaped_recall_round_trips_the_cell_claims_and_hit_detail() {
         (edges[0].target.as_str(), edges[0].kind),
         ("12", EdgeKind::DerivedFrom)
     );
+    assert_eq!((hit.session_id, hit.lsn), (3, 11));
+    assert_eq!(hit.said_at, Some(civil_minute()));
+    let time = hit.event_time.as_ref().expect("promoting assertion time");
+    assert_eq!(time.assertion_id.memory_id, hit.memory_id);
+    assert_eq!(time.assertion_id.generation, 9_007_199_254_740_993);
+    assert_eq!(time.assertion_id.ordinal, 2);
+    assert_eq!(time.precision, TimePrecision::Day);
+    assert_eq!(time.anchor, TimeAnchor::SaidAt);
     assert_eq!(
-        (hit.session_id, hit.lsn, hit.occurred_at_unix_nanos),
-        (3, 11, Some(6))
+        time.interval.start,
+        TimeBound::Closed(TimePoint::Civil(civil_clock(10, 0)))
     );
+    assert_eq!(
+        time.interval.end,
+        TimeBound::Closed(TimePoint::Civil(civil_clock(11, 0)))
+    );
+    assert!(!time.approximate);
+    assert_eq!((time.quote_span.start, time.quote_span.end), (8, 17));
+    assert_eq!(time.quote.as_deref(), Some("yesterday"));
+    assert!(hit.exchange[0].said_at.is_none());
+    assert!(hit.exchange[0].event_time.is_none());
     assert_eq!(hit.kind, MemoryKind::Semantic);
     assert_eq!(
         hit.space_id, None,
@@ -943,6 +1148,69 @@ async fn space_state_reads_its_route_and_decodes_known_figures() {
         }
     );
     assert_eq!(out.stats_epoch, 17);
+}
+
+#[tokio::test]
+async fn write_assertion_contract_status_keeps_idle_complete_and_exact_counters() {
+    let mut snapshot = json!({
+        "settled": true,
+        "accepted_write_lsn": "43",
+        "settled_through_lsn": "43",
+        "extraction_pending": "0",
+        "entity_resolution_pending": "0",
+        "statement_indexing_pending": "0",
+        "lexical_publication_pending": "0",
+        "statement_vectors_queued": "0",
+        "statement_vectors_in_flight": "0",
+        "auto_edges_pending": "0",
+        "temporal_edges_pending": "0",
+        "failed_writes": "0",
+        "first_failure": null,
+        "latest_failure": null
+    });
+    for (state, expected, scan_complete, examined, replaced, skipped, generation_byte) in [
+        ("idle", SchemaRederivationState::Idle, false, 0, 0, 0, 0x66),
+        (
+            "complete",
+            SchemaRederivationState::Complete,
+            true,
+            u64::MAX,
+            u64::MAX - 2,
+            2,
+            0xab,
+        ),
+    ] {
+        snapshot["schema_rederivation"] = json!({
+            "schema_generation_id": format!("{generation_byte:02x}").repeat(32),
+            "state": state,
+            "scan_complete": scan_complete,
+            "examined": examined.to_string(),
+            "replaced": replaced.to_string(),
+            "skipped": skipped.to_string(),
+            "pending": "0",
+            "failed": "0"
+        });
+        let body = snapshot.to_string();
+        let edge = mock_edge(vec![(200, &body)]).await;
+        let out = client(&edge).space_status("notes").await.expect("status");
+        assert_route(&edge, "GET", "/v1/spaces/notes/status");
+        assert!(out.settled);
+        assert_eq!((out.accepted_write_lsn, out.settled_through_lsn), (43, 43));
+        let progress = out.schema_rederivation;
+        assert_eq!(progress.schema_generation_id, [generation_byte; 32]);
+        assert_eq!(progress.state, expected);
+        assert_eq!(progress.scan_complete, scan_complete);
+        assert_eq!(
+            (
+                progress.examined,
+                progress.replaced,
+                progress.skipped,
+                progress.pending,
+                progress.failed
+            ),
+            (examined, replaced, skipped, 0, 0)
+        );
+    }
 }
 
 #[tokio::test]
@@ -1005,11 +1273,13 @@ async fn a_statement_object_is_internally_tagged() {
 }
 
 #[tokio::test]
-async fn graph_fetch_hits_its_route() {
+async fn write_assertion_contract_graph_fetch_keeps_qualification() {
     let edge = mock_edge(vec![(
         200,
         r#"{"nodes":[{"id":"n1","kind":"entity","label":"Ada","type_qname":"brain:Person"}],
-            "edges":[{"from_id":"n1","to_id":"n2","kind":"relation","label":"knows"}]}"#,
+            "edges":[{"from_id":"n1","to_id":"n2","kind":"relation","label":"knows",
+              "polarity":"denied","modality":"permitted"},
+              {"from_id":"n1","to_id":"n3","kind":"statement","label":"describes"}]}"#,
     )])
     .await;
     let out = client(&edge)
@@ -1023,6 +1293,10 @@ async fn graph_fetch_hits_its_route() {
     assert_route(&edge, "GET", "/v1/graph?limit=10&include_statements=true");
     assert_eq!(out.nodes[0].type_qname, "brain:Person");
     assert_eq!(out.edges[0].label, "knows");
+    assert_eq!(out.edges[0].polarity, Some(Polarity::Denied));
+    assert_eq!(out.edges[0].modality, Some(Modality::Permitted));
+    assert_eq!(out.edges[1].polarity, None);
+    assert_eq!(out.edges[1].modality, None);
     // Absent on the last page, and absent is not an error.
     assert_eq!(out.next_cursor, None);
 }
@@ -1067,7 +1341,8 @@ async fn entity_writes_hit_their_routes() {
     let edge = mock_edge(vec![(
         200,
         r#"{"paths":[{"steps":[{"relation_id":"r1","from":"e1","to":"e2",
-            "relation_type":"knows","depth":1}]}],"total_paths":1,"truncated":false}"#,
+            "relation_type":"knows","depth":1,"polarity":"affirmed","modality":"habitual"}]}],
+            "total_paths":1,"truncated":false}"#,
     )])
     .await;
     let out = client(&edge)
@@ -1084,6 +1359,8 @@ async fn entity_writes_hit_their_routes() {
     assert_route(&edge, "POST", "/v1/entities/e1/traverse");
     assert_eq!(out.total_paths, 1);
     assert_eq!(out.paths[0].steps[0].to, "e2");
+    assert_eq!(out.paths[0].steps[0].polarity, Polarity::Affirmed);
+    assert_eq!(out.paths[0].steps[0].modality, Modality::Habitual);
 }
 
 #[tokio::test]
@@ -1163,6 +1440,35 @@ async fn schema_routes_are_three_verbs_on_one_path() {
         .body
         .contains(r#""force_drop_existing":true"#));
     assert_eq!(out.dropped_count, 12);
+}
+
+#[tokio::test]
+async fn write_assertion_contract_schema_validation_keeps_issue_codes() {
+    let edge = mock_edge(vec![(
+        200,
+        r#"{"namespace":"observatory","would_be_version":0,"validation_errors":[{
+            "code":"InvalidRoleShape","message":"projection role object must be required",
+            "line":14,"column":22,"length":6,"severity":"error"
+        }]}"#,
+    )])
+    .await;
+    let out = client(&edge)
+        .validate_schema(&SchemaValidateInput {
+            schema_document: "namespace observatory\ndefine predicate calibrated {\n    kind: Event\n    roles: [object: optional text]\n}\n".into(),
+            scope: Some("space".into()),
+        })
+        .await
+        .expect("validate schema");
+    assert_route(&edge, "POST", "/v1/schema/validate");
+    let body: Value = serde_json::from_str(&edge.seen()[0].body).unwrap();
+    assert_eq!(body["scope"], "space");
+    assert_eq!(out.would_be_version, 0);
+    let [issue] = out.validation_errors.as_slice() else {
+        panic!("expected one schema issue");
+    };
+    assert_eq!(issue.code, "InvalidRoleShape");
+    assert_eq!((issue.line, issue.column, issue.length), (14, 22, 6));
+    assert_eq!(issue.severity, brain_db_sdk::http::SchemaSeverity::Error);
 }
 
 // --- error mapping ---------------------------------------------------------

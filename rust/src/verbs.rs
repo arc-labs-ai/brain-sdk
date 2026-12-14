@@ -9,31 +9,29 @@
 
 use crate::wire::types::{
     permissions, ActAs, EncodeRequest, ForgetMode, ForgetRequest, MemoryKindWire, RecallRequest,
-    RecallScopeWire, ResolvedCell, WaitMode, WantWire, WireMemoryId, WireUuid,
+    RecallScopeWire, ResolvedCell, SourceContext, WaitMode, WantWire, WireMemoryId, WireUuid,
 };
 
-/// Builder for an ENCODE request. Stores one text memory; `session` defaults
-/// to 0 and `occurred_at` is unset (the server stamps ingest time).
+/// Builder for an ENCODE request. The default session is 0 and source
+/// context is optional.
 #[derive(Clone, Debug)]
 pub struct EncodeBuilder {
-    speaker: Option<String>,
     text: String,
     session_id: u64,
-    occurred_at_unix_nanos: Option<u64>,
+    source_context: Option<SourceContext>,
     act_as: Option<ActAs>,
     wait: WaitMode,
     allow_duplicates: bool,
 }
 
 impl EncodeBuilder {
-    /// Start an ENCODE for `text` (session 0, no explicit occurred-at).
+    /// Start an ENCODE for one utterance.
     #[must_use]
     pub fn new(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
-            speaker: None,
             session_id: 0,
-            occurred_at_unix_nanos: None,
+            source_context: None,
             act_as: None,
             wait: WaitMode::Ack,
             allow_duplicates: false,
@@ -85,11 +83,10 @@ impl EncodeBuilder {
         self
     }
 
-    /// Set the event time the memory describes (unix nanos). Unset means the
-    /// server stamps the ingest time.
+    /// Set the utterance's source provenance and optional said-at.
     #[must_use]
-    pub fn occurred_at(mut self, occurred_at_unix_nanos: u64) -> Self {
-        self.occurred_at_unix_nanos = Some(occurred_at_unix_nanos);
+    pub fn source_context(mut self, source_context: SourceContext) -> Self {
+        self.source_context = Some(source_context);
         self
     }
 
@@ -97,17 +94,10 @@ impl EncodeBuilder {
     /// dedupes by space, session, text and normalized speaker and returns the
     /// existing memory (`was_deduplicated = true`) without writing.
     /// Call this when the same text is a genuinely distinct observation that
-    /// must coexist (e.g. the same fact re-stated at a different `occurred_at`).
+    /// must coexist (e.g. the same fact re-stated at a different said-at).
     #[must_use]
     pub fn allow_duplicates(mut self, allow: bool) -> Self {
         self.allow_duplicates = allow;
-        self
-    }
-
-    /// Set the author of the memory.
-    #[must_use]
-    pub fn speaker(mut self, speaker: impl Into<String>) -> Self {
-        self.speaker = Some(speaker.into());
         self
     }
 
@@ -116,10 +106,9 @@ impl EncodeBuilder {
     pub fn build(self) -> EncodeRequest {
         EncodeRequest {
             text: self.text,
-            speaker: self.speaker,
             session_id: self.session_id,
             txn_id: None,
-            occurred_at_unix_nanos: self.occurred_at_unix_nanos,
+            source_context: self.source_context,
             act_as: self.act_as,
             wait: self.wait,
             allow_duplicates: self.allow_duplicates,

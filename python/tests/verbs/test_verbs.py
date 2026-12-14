@@ -70,7 +70,8 @@ def _sample_result(tag: int, text: str) -> MemoryResult:
             ExchangeMember(
                 memory_id=tag,
                 text=text,
-                occurred_at_unix_nanos=None,
+                said_at=None,
+                event_time=None,
                 created_at_unix_nanos=1,
                 speaker=None,
                 matched=True,
@@ -83,7 +84,8 @@ def _sample_result(tag: int, text: str) -> MemoryResult:
         lsn=1,
         flags=0,
         consolidated_at_unix_nanos=None,
-        occurred_at_unix_nanos=None,
+        said_at=None,
+        event_time=None,
         edges_out_count=0,
         edges_in_count=0,
         graph=None,
@@ -231,6 +233,7 @@ def test_recall_builder_declares_a_shape_and_the_cell_it_is_about() -> None:
         .build()
     )
     assert request.want == WantWire.SET
+    assert request.resolved_cell is not None
     assert request.resolved_cell == ResolvedCell(subject=subject, predicate="acme:sky_color")
     assert request.resolved_cell.addresses_a_cell()
     assert request.claims_cursor == [1, 2, 3]
@@ -315,9 +318,15 @@ def test_encode_builder_refuses_an_empty_delegated_subject() -> None:
 
 
 def test_read_delegation_can_be_subjectless() -> None:
-    assert RecallBuilder("q").act_as("acme", "s").build().act_as.subject == ""
+    act_as = RecallBuilder("q").act_as("acme", "s").build().act_as
+    assert act_as is not None
+    assert act_as.subject == ""
 
 
 def test_recall_and_forget_can_name_a_subject() -> None:
-    assert RecallBuilder("q").act_as_for_subject("acme", "s", "u").build().act_as.subject == "u"
-    assert ForgetBuilder(7).act_as_for_subject("acme", "s", "u").build().act_as.subject == "u"
+    recall = RecallBuilder("q").act_as_for_subject("acme", "s", "u").build()
+    forget = ForgetBuilder(7).act_as_for_subject("acme", "s", "u").build()
+    assert recall.act_as is not None
+    assert forget.act_as is not None
+    assert recall.act_as.subject == "u"
+    assert forget.act_as.subject == "u"

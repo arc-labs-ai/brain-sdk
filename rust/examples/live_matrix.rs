@@ -9,12 +9,11 @@ use brain_db_sdk::{Auth, BrainClient};
 
 fn enc_req(text: String) -> EncodeRequest {
     EncodeRequest {
-        speaker: None,
         text,
         session_id: 1,
 
         txn_id: None,
-        occurred_at_unix_nanos: None,
+        source_context: None,
         act_as: None,
         wait: brain_db_sdk::wire::types::WaitMode::Ack,
         allow_duplicates: false,
@@ -158,6 +157,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 &MemoryInspectRequest {
                     memory_id: a,
                     act_as: None,
+                    trace: false,
                 },
                 &brain_db_sdk::CallOptions::default(),
             )
@@ -188,6 +188,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 &MemoryInspectRequest {
                     memory_id: a,
                     act_as: None,
+                    trace: false,
                 },
                 &brain_db_sdk::CallOptions::default(),
             )
@@ -231,6 +232,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &MemoryInspectRequest {
                 memory_id: 12345,
                 act_as: None,
+                trace: false,
             },
             &brain_db_sdk::CallOptions::default(),
         )

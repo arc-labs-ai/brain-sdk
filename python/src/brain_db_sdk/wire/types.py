@@ -32,7 +32,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field, fields
 from enum import IntEnum
-from typing import Any, Generic, Literal, Optional, Protocol, TypeVar, Union, cast
+from typing import Any, Generic, Literal, Optional, Protocol, TypedDict, TypeVar, Union, cast
 
 from .cbor import (
     CborError,
@@ -957,14 +957,179 @@ class EdgeRequest:
         return cls(m["target"], m["kind"], m["weight"])
 
 
+TimePrecision = Literal[
+    "Year", "Season", "Month", "Week", "Day", "PartOfDay", "Hour", "Minute", "Second", "Nanos"
+]
+Polarity = Literal["affirmed", "denied"]
+Modality = Literal[
+    "actual", "habitual", "planned", "scheduled", "hypothetical", "permitted", "desired"
+]
+
+
+class _CivilDateTimeFields(TypedDict):
+    year: int
+    month: int
+    day: int
+    hour: int
+    minute: int
+    second: int
+    nanosecond: int
+
+
+@dataclass(frozen=True)
+class CivilDateTime:
+    """A Gregorian wall clock with no implied UTC offset."""
+
+    year: int
+    month: int
+    day: int
+    hour: int = 0
+    minute: int = 0
+    second: int = 0
+    nanosecond: int = 0
+
+    def to_map(self) -> _CivilDateTimeFields:
+        return {
+            "year": self.year,
+            "month": self.month,
+            "day": self.day,
+            "hour": self.hour,
+            "minute": self.minute,
+            "second": self.second,
+            "nanosecond": self.nanosecond,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> CivilDateTime:
+        return cls(*(m[entry.name] for entry in fields(cls)))
+
+
+@dataclass(frozen=True)
+class CivilSourceTime:
+    """A source wall clock at its reported precision."""
+
+    dt: CivilDateTime
+    precision: TimePrecision
+
+    def to_map(self) -> dict[str, Any]:
+        return {"Civil": {"dt": self.dt.to_map(), "precision": self.precision}}
+
+
+@dataclass(frozen=True)
+class InstantSourceTime:
+    """An absolute source instant with an optional known offset in seconds east of UTC."""
+
+    nanos: int
+    precision: TimePrecision
+    zone: int | None = None
+
+    def to_map(self) -> dict[str, Any]:
+        return {"Instant": {"nanos": self.nanos, "precision": self.precision, "zone": self.zone}}
+
+
+SourceTime = CivilSourceTime | InstantSourceTime
+
+
+def _source_time_from_map(m: dict[str, Any]) -> SourceTime:
+    if m.keys() == {"Civil"}:
+        civil = _as_map(m["Civil"])
+        return CivilSourceTime(CivilDateTime.from_map(_as_map(civil["dt"])), civil["precision"])
+    if m.keys() == {"Instant"}:
+        instant = _as_map(m["Instant"])
+        return InstantSourceTime(instant["nanos"], instant["precision"], instant.get("zone"))
+    raise ValueError("source time requires one Civil or Instant variant")
+
+
+@dataclass(frozen=True)
+class SourceDocument:
+    """The supplied document ID, title, or both."""
+
+    id: str | None = None
+    title: str | None = None
+
+    def to_map(self) -> dict[str, Any]:
+        return _present_fields(id=self.id, title=self.title)
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> SourceDocument:
+        return cls(m.get("id"), m.get("title"))
+
+
+@dataclass(frozen=True)
+class SourceAttachment:
+    """The attachment kind and its optional caption, separate from the utterance."""
+
+    kind: str
+    caption: str | None = None
+
+    def to_map(self) -> dict[str, Any]:
+        return _present_fields(kind=self.kind, caption=self.caption)
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> SourceAttachment:
+        return cls(m["kind"], m.get("caption"))
+
+
+@dataclass
+class SourceContext:
+    """Optional metadata for an utterance. Brain validates the supplied BCP-47 locale."""
+
+    said_at: SourceTime | None = None
+    locale: str | None = None
+    speaker: str | None = None
+    listener: str | None = None
+    document: SourceDocument | None = None
+    attachments: list[SourceAttachment] = field(default_factory=list)
+
+    def to_map(self) -> dict[str, Any]:
+        m = _present_fields(
+            said_at=_optional_map(self.said_at),
+            locale=self.locale,
+            speaker=self.speaker,
+            listener=self.listener,
+            document=_optional_map(self.document),
+        )
+        if self.attachments:
+            m["attachments"] = [attachment.to_map() for attachment in self.attachments]
+        return m
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> SourceContext:
+        return cls(
+            _optional_from_map(m.get("said_at"), _source_time_from_map),
+            m.get("locale"),
+            m.get("speaker"),
+            m.get("listener"),
+            _optional_from_map(m.get("document"), SourceDocument.from_map),
+            [SourceAttachment.from_map(attachment) for attachment in m.get("attachments", [])],
+        )
+
+
+_Decoded = TypeVar("_Decoded")
+
+
+def _optional_map(value: _WirePayload | None) -> dict[str, Any] | None:
+    return None if value is None else value.to_map()
+
+
+def _optional_from_map(
+    value: object, decode: Callable[[dict[str, Any]], _Decoded]
+) -> _Decoded | None:
+    return None if value is None else decode(_as_map(value))
+
+
+def _present_fields(**values: object) -> dict[str, Any]:
+    return {key: value for key, value in values.items() if value is not None}
+
+
 @dataclass
 class EncodeRequest:
-    """ENCODE (``0x0020``). Store a memory from text — the server embeds it. Carries the text, session, idempotency and txn ids, and an optional event time."""
+    """ENCODE (``0x0020``). Store an utterance with optional source context."""
 
     text: str
     session_id: int  # u64
     txn_id: Optional[bytes]  # 16-byte byte string or None
-    occurred_at_unix_nanos: Optional[int]  # event time, or None
+    source_context: SourceContext | None = None
     # Effective identity this encode runs as. Omitted from the CBOR map when
     # None so the common single-tenant path stays byte-identical.
     act_as: Optional[ActAs] = None
@@ -978,22 +1143,19 @@ class EncodeRequest:
     # dedupes by space, session, text and normalized speaker and
     # returns the existing memory (``was_deduplicated = True``) without writing.
     # Set True when the same text is a genuinely distinct observation that must
-    # coexist (e.g. the same fact re-stated at a different ``occurred_at``).
+    # coexist (e.g. the same fact re-stated at a different said-at).
     # Omitted from the CBOR map when False so the default path stays
     # byte-identical.
     allow_duplicates: bool = False
-    speaker: Optional[str] = None
 
     def to_map(self) -> dict[str, Any]:
-        m: dict[str, Any] = {}
-        if self.speaker is not None:
-            m["speaker"] = self.speaker
-        m.update({
+        m: dict[str, Any] = {
             "text": self.text,
             "session_id": self.session_id,
             "txn_id": self.txn_id,
-            "occurred_at_unix_nanos": self.occurred_at_unix_nanos,
-        })
+        }
+        if self.source_context is not None:
+            m["source_context"] = self.source_context.to_map()
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
         if self.wait != WaitMode.ACK:
@@ -1004,16 +1166,25 @@ class EncodeRequest:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> EncodeRequest:
+        _closed_map(
+            m,
+            "text",
+            "session_id",
+            "txn_id",
+            "source_context",
+            "act_as",
+            "wait",
+            "allow_duplicates",
+        )
         act_as = m.get("act_as")
         return cls(
             m["text"],
             m["session_id"],
             m["txn_id"],
-            m["occurred_at_unix_nanos"],
+            _optional_from_map(m.get("source_context"), SourceContext.from_map),
             None if act_as is None else ActAs.from_map(act_as),
             int(m.get("wait", WaitMode.ACK)),
             bool(m.get("allow_duplicates", False)),
-            m.get("speaker"),
         )
 
 
@@ -1033,28 +1204,46 @@ class EncodeVectorDirectRequest:
     txn_id: Optional[bytes]
     deduplicate: bool
     vector: list[float] = field(default_factory=list)
+    source_context: SourceContext | None = None
 
     # Effective identity this direct-vector encode runs as. Omitted from the CBOR map
     # when None so the common single-tenant path stays byte-identical.
     act_as: Optional[ActAs] = None
 
     def to_map(self) -> dict[str, Any]:
-        m: dict[str, Any] = {
-            "text": self.text,
-            "model_fingerprint": self.model_fingerprint,
-            "session_id": self.session_id,
-            "kind": self.kind,
-            "salience_hint": round_f32(self.salience_hint),
-            "edges": [e.to_map() for e in self.edges],
-            "txn_id": self.txn_id,
-            "deduplicate": self.deduplicate,
-        }
+        m: dict[str, Any] = {"text": self.text}
+        if self.source_context is not None:
+            m["source_context"] = self.source_context.to_map()
+        m.update(
+            {
+                "model_fingerprint": self.model_fingerprint,
+                "session_id": self.session_id,
+                "kind": self.kind,
+                "salience_hint": round_f32(self.salience_hint),
+                "edges": [e.to_map() for e in self.edges],
+                "txn_id": self.txn_id,
+                "deduplicate": self.deduplicate,
+            }
+        )
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
         return m
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> EncodeVectorDirectRequest:
+        _closed_map(
+            m,
+            "text",
+            "source_context",
+            "model_fingerprint",
+            "session_id",
+            "kind",
+            "salience_hint",
+            "edges",
+            "txn_id",
+            "deduplicate",
+            "act_as",
+        )
         act_as = m.get("act_as")
         return cls(
             m["text"],
@@ -1065,12 +1254,7 @@ class EncodeVectorDirectRequest:
             [EdgeRequest.from_map(e) for e in m["edges"]],
             m["txn_id"],
             m["deduplicate"],
-            # Keyword, not positional. `vector` sits between `deduplicate` and
-            # `act_as` in this dataclass (it needs a default, so it cannot stay
-            # in the wire order Rust uses), and it is NOT read from the map —
-            # the vector travels in the frame's trailing raw section, which is
-            # why Rust marks it `#[serde(skip)]`. Passed positionally, act_as
-            # landed in `vector`.
+            source_context=_optional_from_map(m.get("source_context"), SourceContext.from_map),
             act_as=None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -1263,17 +1447,27 @@ class EncodeTraceRelation:
     # The target endpoint's readable name, or None when every subject who
     # named that entity has been erased. The edge still holds.
     target_name: Optional[str]
+    polarity: Polarity
+    modality: Modality
 
     def to_map(self) -> dict[str, Any]:
         return {
             "source_name": self.source_name,
             "predicate": self.predicate,
             "target_name": self.target_name,
+            "polarity": self.polarity,
+            "modality": self.modality,
         }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> EncodeTraceRelation:
-        return cls(m.get("source_name"), m["predicate"], m.get("target_name"))
+        return cls(
+            m.get("source_name"),
+            m["predicate"],
+            m.get("target_name"),
+            m["polarity"],
+            m["modality"],
+        )
 
 
 @dataclass
@@ -1383,7 +1577,7 @@ class EncodeStageRecord:
     kind: int  # u8
     salience: float  # f32
     created_at_unix_nanos: int  # u64
-    occurred_at_unix_nanos: int  # u64
+    said_at: SourceTime | None
     vector_dim: int  # u32
     text_len: int  # u32
     lsn: int  # u64
@@ -1394,7 +1588,7 @@ class EncodeStageRecord:
             "kind": self.kind,
             "salience": round_f32(self.salience),
             "created_at_unix_nanos": self.created_at_unix_nanos,
-            "occurred_at_unix_nanos": self.occurred_at_unix_nanos,
+            **_present_fields(said_at=_optional_map(self.said_at)),
             "vector_dim": self.vector_dim,
             "text_len": self.text_len,
             "lsn": self.lsn,
@@ -1407,7 +1601,7 @@ class EncodeStageRecord:
             m["kind"],
             m["salience"],
             m["created_at_unix_nanos"],
-            m["occurred_at_unix_nanos"],
+            _optional_from_map(m.get("said_at"), _source_time_from_map),
             m["vector_dim"],
             m["text_len"],
             m["lsn"],
@@ -1454,6 +1648,20 @@ class EncodeGraphNode:
         return cls(m["id"], m.get("name"), m["kind"], m["type_qname"])
 
 
+def _graph_qualifiers(
+    m: dict[str, Any],
+    relation: bool,
+) -> tuple[Polarity | None, Modality | None]:
+    if relation:
+        polarity, modality = m["polarity"], m["modality"]
+        if polarity is None or modality is None:
+            raise ValueError("relation edges require polarity and modality")
+        return polarity, modality
+    if "polarity" in m or "modality" in m:
+        raise ValueError("only relation edges carry polarity and modality")
+    return None, None
+
+
 @dataclass
 class EncodeGraphEdge:
     """A directed edge in the knowledge graph an ENCODE produced."""
@@ -1466,6 +1674,8 @@ class EncodeGraphEdge:
     # When the EVENT this edge records happened, in unix nanos. Omitted for
     # an undated statement and for every non-statement edge kind.
     event_at_unix_nanos: Optional[int] = None
+    polarity: Polarity | None = None
+    modality: Modality | None = None
 
     def to_map(self) -> dict[str, Any]:
         m: dict[str, Any] = {
@@ -1477,6 +1687,7 @@ class EncodeGraphEdge:
         }
         if self.event_at_unix_nanos is not None:
             m["event_at_unix_nanos"] = self.event_at_unix_nanos
+        m.update(_present_fields(polarity=self.polarity, modality=self.modality))
         return m
 
     @classmethod
@@ -1488,6 +1699,7 @@ class EncodeGraphEdge:
             m["kind"],
             m["confidence"],
             m.get("event_at_unix_nanos"),
+            *_graph_qualifiers(m, m["kind"] == "relation"),
         )
 
 
@@ -1517,13 +1729,14 @@ class EncodeStageArtifact:
     """The concrete output one ENCODE stage produced (embed -> vector, persist
     -> record, text-index -> keyword terms, extractor -> graph).
     Every field is optional and omitted from the CBOR map when empty/absent
-    (matching the server's ``skip_serializing_if``). Field order: vector,
-    record, keyword_fields, graph."""
+    (matching the server's ``skip_serializing_if``). The extraction stage may
+    include the bounded derivation receipt."""
 
     vector: list[float] = field(default_factory=list)  # f32 elements
     record: Optional[EncodeStageRecord] = None
     keyword_fields: list[EncodeStageKeywordField] = field(default_factory=list)
     graph: Optional[EncodeStageGraph] = None
+    receipt: DerivationReceiptView | None = None
 
     def to_map(self) -> dict[str, Any]:
         m: dict[str, Any] = {}
@@ -1535,6 +1748,8 @@ class EncodeStageArtifact:
             m["keyword_fields"] = [k.to_map() for k in self.keyword_fields]
         if self.graph is not None:
             m["graph"] = self.graph.to_map()
+        if self.receipt is not None:
+            m["receipt"] = self.receipt.to_map()
         return m
 
     @classmethod
@@ -1546,12 +1761,484 @@ class EncodeStageArtifact:
             None if record is None else EncodeStageRecord.from_map(record),
             [EncodeStageKeywordField.from_map(k) for k in m.get("keyword_fields", [])],
             None if graph is None else EncodeStageGraph.from_map(graph),
+            _optional_from_map(m.get("receipt"), DerivationReceiptView.from_map),
         )
 
 
 # ===========================================================================
 # MEMORY_INSPECT — one memory's durable write-artifact bundle.
 # ===========================================================================
+
+
+class Span(TypedDict):
+    """A half-open UTF-8 byte range in the utterance."""
+
+    start: int
+    end: int
+
+
+class AssertionId(TypedDict):
+    """The scoped identity of one assertion in a published memory generation."""
+
+    memory_id: int
+    generation: int
+    ordinal: int
+
+
+class _CivilPoint(TypedDict):
+    Civil: _CivilDateTimeFields
+
+
+class _InstantPoint(TypedDict):
+    Instant: int
+
+
+class _ClosedBound(TypedDict):
+    Closed: _CivilPoint | _InstantPoint
+
+
+class TimeInterval(TypedDict):
+    """The lower endpoint is inclusive and the upper endpoint is exclusive."""
+
+    start: _ClosedBound | Literal["Open"]
+    end: _ClosedBound | Literal["Open"]
+
+
+class _AnchorOrdinals(TypedDict):
+    start: int
+    end: int
+
+
+class _RelativeTo(TypedDict):
+    RelativeTo: int
+
+
+class _AfterAssertion(TypedDict):
+    AfterAssertion: int
+
+
+class _BetweenAssertions(TypedDict):
+    BetweenAssertions: _AnchorOrdinals
+
+
+TimeAnchor = Literal["Absolute", "SaidAt"] | _RelativeTo | _AfterAssertion | _BetweenAssertions
+
+
+@dataclass(frozen=True)
+class PromotedEventTime:
+    """The resolved time and identity of the assertion that promoted a result."""
+
+    assertion_id: AssertionId
+    interval: TimeInterval
+    precision: TimePrecision
+    approximate: bool
+    quote_span: Span
+    anchor: TimeAnchor
+    quote: str | None = None
+
+    def to_map(self) -> dict[str, Any]:
+        return _present_fields(**{entry.name: getattr(self, entry.name) for entry in fields(self)})
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> PromotedEventTime:
+        return cls(
+            m["assertion_id"],
+            m["interval"],
+            m["precision"],
+            m["approximate"],
+            m["quote_span"],
+            m["anchor"],
+            m.get("quote"),
+        )
+
+
+class _ResolvedTime(TypedDict):
+    interval: TimeInterval
+    precision: TimePrecision
+    approximate: bool
+    quote: Span
+    anchor: TimeAnchor
+
+
+class _ResolvedEventTime(TypedDict):
+    resolved: _ResolvedTime
+
+
+class _MissingAnchor(TypedDict):
+    MissingAnchor: Literal["Absent", "AnchorTooCoarse"]
+
+
+class _UnknownEventTime(TypedDict):
+    unknown: Literal["NoExpression", "Ambiguous", "Unsupported"] | _MissingAnchor
+
+
+EventTime = _ResolvedEventTime | _UnknownEventTime | Literal["observed_at"]
+
+
+class AssertionTime(TypedDict):
+    """Assertion event time and optional validity interval."""
+
+    event_time: EventTime
+    validity: _ResolvedEventTime | _UnknownEventTime | None
+
+
+class _PredicateSurface(TypedDict):
+    surface: Span
+
+
+class _CanonicalPredicate(TypedDict):
+    canonical: int
+
+
+class _UnresolvedPredicate(TypedDict):
+    unresolved: _PredicateSurface
+
+
+AssertionPredicate = _CanonicalPredicate | _UnresolvedPredicate
+
+
+class _SpanCitation(TypedDict):
+    span: Span
+
+
+class _RoleCitation(TypedDict):
+    source_role: Literal["speaker", "listener", "document"]
+
+
+SlotCitation = _SpanCitation | _RoleCitation
+
+
+class _IntegerLiteral(TypedDict):
+    integer: int
+
+
+class _FloatLiteral(TypedDict):
+    float: float
+
+
+class _BoolLiteral(TypedDict):
+    bool: bool
+
+
+AssertionLiteral = Literal["text"] | _IntegerLiteral | _FloatLiteral | _BoolLiteral
+
+
+class _SlotEntity(TypedDict):
+    id: bytes
+    provenance: SlotCitation
+
+
+class _SlotLiteral(TypedDict):
+    value: AssertionLiteral
+    citation: SlotCitation
+
+
+class _EntitySlot(TypedDict):
+    entity: _SlotEntity
+
+
+class _LiteralSlot(TypedDict):
+    literal: _SlotLiteral
+
+
+class _UnresolvedSlot(TypedDict):
+    unresolved: _SpanCitation
+
+
+SlotValue = _EntitySlot | _LiteralSlot | _UnresolvedSlot
+
+
+class AssertionQuantity(TypedDict):
+    """A finite quantity with byte citations for its amount and optional unit and referent."""
+
+    value: float
+    amount: Span
+    unit: Span | None
+    of: Span | None
+    approximate: bool
+
+
+class AssertionSlots(TypedDict):
+    """Slot values in schema role order, with cited quantities."""
+
+    values: list[tuple[int, SlotValue]]
+    quantities: list[AssertionQuantity]
+
+
+def _slot_to_map(slot: SlotValue | None) -> SlotValue | dict[str, Any] | None:
+    if slot is not None and "literal" in slot:
+        literal = cast("_LiteralSlot", slot)["literal"]
+        value = literal["value"]
+        if isinstance(value, dict) and "float" in value:
+            number = cast("_FloatLiteral", value)["float"]
+            return {
+                "literal": {"value": {"float": mark_f64(number)}, "citation": literal["citation"]}
+            }
+    return slot
+
+
+def _schema_generation_id(value: object) -> bytes:
+    if not isinstance(value, bytes) or len(value) != 32:
+        raise ValueError("schema_generation_id must be a 32-byte identifier")
+    return value
+
+
+@dataclass(frozen=True)
+class AssertionInspectRow:
+    """One published assertion and the schema generation that defines its slots and predicate."""
+
+    assertion_id: AssertionId
+    schema_generation_id: bytes
+    fact_type: Literal["event", "state", "preference", "attribute", "relationship", "rule"]
+    predicate: AssertionPredicate
+    reporter: SlotValue | None
+    evidence: list[Span]
+    slots: AssertionSlots
+    polarity: Polarity
+    modality: Modality
+    time: AssertionTime
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "assertion_id": self.assertion_id,
+            "schema_generation_id": self.schema_generation_id,
+            "fact_type": self.fact_type,
+            "predicate": self.predicate,
+            "reporter": _slot_to_map(self.reporter),
+            "evidence": self.evidence,
+            "slots": {
+                "values": [(role, _slot_to_map(value)) for role, value in self.slots["values"]],
+                "quantities": [
+                    {**quantity, "value": mark_f64(quantity["value"])}
+                    for quantity in self.slots["quantities"]
+                ],
+            },
+            "polarity": self.polarity,
+            "modality": self.modality,
+            "time": self.time,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> AssertionInspectRow:
+        slots = m["slots"]
+        return cls(
+            m["assertion_id"],
+            _schema_generation_id(m["schema_generation_id"]),
+            m["fact_type"],
+            m["predicate"],
+            m.get("reporter"),
+            m["evidence"],
+            AssertionSlots(
+                values=[(role, value) for role, value in slots["values"]],
+                quantities=slots["quantities"],
+            ),
+            m["polarity"],
+            m["modality"],
+            m["time"],
+        )
+
+
+class _ReceiptCounts(TypedDict):
+    total: int
+    returned: int
+
+
+class DetectedSpanView(TypedDict):
+    """A finding whose label is a declaration ordinal in the receipt's schema generation."""
+
+    id: int
+    label: int
+    span: Span
+    score: float
+
+
+class _Findings(_ReceiptCounts):
+    rows: list[DetectedSpanView]
+
+
+class _DetectCompleted(TypedDict):
+    findings: _Findings
+
+
+class _DetectCompletedStage(TypedDict):
+    completed: _DetectCompleted
+
+
+class _ModelStageFailed(TypedDict):
+    failed: Literal["deferred", "deadline", "provider", "invalid_output", "limit_exceeded"]
+
+
+DetectReceiptView = Literal["not_run"] | _ModelStageFailed | _DetectCompletedStage
+
+ComposeReason = Literal[
+    "malformed_candidate",
+    "malformed_citation",
+    "malformed_time",
+    "malformed_quantity",
+    "limit_exceeded",
+]
+
+
+class _ComposeRejected(TypedDict):
+    rejected: ComposeReason
+
+
+class ComposeReceiptRowView(TypedDict):
+    """The compose outcome for one candidate ordinal."""
+
+    ordinal: int
+    outcome: Literal["decoded"] | _ComposeRejected
+
+
+class _FindingIds(_ReceiptCounts):
+    rows: list[int]
+
+
+class _ComposeOutcomes(_ReceiptCounts):
+    rows: list[ComposeReceiptRowView]
+
+
+class _ComposeCompleted(TypedDict):
+    used: _FindingIds
+    unused: _FindingIds
+    outcomes: _ComposeOutcomes
+
+
+class _ComposeCompletedStage(TypedDict):
+    completed: _ComposeCompleted
+
+
+ComposeReceiptView = Literal["not_run"] | _ModelStageFailed | _ComposeCompletedStage
+
+
+class _Admitted(TypedDict):
+    admitted: AssertionId
+
+
+class _AdmissionComposeRejected(TypedDict):
+    compose_rejected: ComposeReason
+
+
+AdmissionReason = (
+    Literal[
+        "invalid_citation",
+        "invalid_reference",
+        "cyclic_reference",
+        "invalid_role_shape",
+        "incompatible_value",
+        "invalid_assertion",
+    ]
+    | _AdmissionComposeRejected
+)
+
+
+class _AdmissionDropped(TypedDict):
+    dropped: AdmissionReason
+
+
+class AdmitReceiptRowView(TypedDict):
+    """The disposition of one candidate ordinal."""
+
+    ordinal: int
+    disposition: _Admitted | _AdmissionDropped
+
+
+class SlotDowngradeView(TypedDict):
+    """A downgrade of one schema role on a candidate ordinal."""
+
+    ordinal: int
+    role: int
+    reason: Literal["missing_entity_evidence", "incompatible_entity_evidence", "unresolved_entity"]
+
+
+class _AdmissionOutcomes(_ReceiptCounts):
+    rows: list[AdmitReceiptRowView]
+
+
+class _SlotDowngrades(_ReceiptCounts):
+    rows: list[SlotDowngradeView]
+
+
+class _AdmitCompleted(TypedDict):
+    outcomes: _AdmissionOutcomes
+    downgrades: _SlotDowngrades
+
+
+class _AdmitCompletedStage(TypedDict):
+    completed: _AdmitCompleted
+
+
+class _AdmitFailedStage(TypedDict):
+    failed: Literal["deferred", "deadline", "stale_attempt", "owner_refused"]
+
+
+AdmitReceiptView = Literal["not_run"] | _AdmitFailedStage | _AdmitCompletedStage
+
+
+@dataclass(frozen=True)
+class DerivationReceiptView:
+    """Bounded stage results for the published assertion set, including an empty set."""
+
+    schema_generation_id: bytes
+    detect: DetectReceiptView
+    compose: ComposeReceiptView
+    admit: AdmitReceiptView
+
+    def to_map(self) -> dict[str, Any]:
+        detect = self.detect
+        detect_map: DetectReceiptView | dict[str, Any] = detect
+        if isinstance(detect, dict) and "completed" in detect:
+            findings = cast("_DetectCompletedStage", detect)["completed"]["findings"]
+            detect_map = {
+                "completed": {
+                    "findings": {
+                        "rows": [
+                            {**row, "score": round_f32(row["score"])} for row in findings["rows"]
+                        ],
+                        "total": findings["total"],
+                        "returned": findings["returned"],
+                    }
+                }
+            }
+        return {
+            "schema_generation_id": self.schema_generation_id,
+            "detect": detect_map,
+            "compose": self.compose,
+            "admit": self.admit,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> DerivationReceiptView:
+        return cls(
+            _schema_generation_id(m["schema_generation_id"]), m["detect"], m["compose"], m["admit"]
+        )
+
+
+@dataclass
+class AssertionInspectView:
+    """The bounded assertion rows and extraction receipt for one memory."""
+
+    assertions: list[AssertionInspectRow]
+    receipt: DerivationReceiptView | None
+    total_assertions: int
+    truncated: bool
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "assertions": [row.to_map() for row in self.assertions],
+            "receipt": _optional_map(self.receipt),
+            "total_assertions": self.total_assertions,
+            "truncated": self.truncated,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> AssertionInspectView:
+        return cls(
+            [AssertionInspectRow.from_map(row) for row in m["assertions"]],
+            _optional_from_map(m.get("receipt"), DerivationReceiptView.from_map),
+            m["total_assertions"],
+            m["truncated"],
+        )
 
 
 @dataclass
@@ -1563,11 +2250,14 @@ class MemoryInspectRequest:
     # Effective identity this inspect runs as. Omitted from the CBOR map when
     # None so the common single-tenant path stays byte-identical.
     act_as: Optional[ActAs] = None
+    trace: bool = False
 
     def to_map(self) -> dict[str, Any]:
         m: dict[str, Any] = {"memory_id": self.memory_id}
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
+        if self.trace:
+            m["trace"] = self.trace
         return m
 
     @classmethod
@@ -1576,6 +2266,7 @@ class MemoryInspectRequest:
         return cls(
             m["memory_id"],
             None if act_as is None else ActAs.from_map(act_as),
+            m.get("trace", False),
         )
 
 
@@ -1669,6 +2360,10 @@ class MemoryInspectResponse:
     with a bounded view plus the count it did not show.
     """
 
+    source_context: SourceContext | None = None
+    assertion_inspect: AssertionInspectView | None = None
+    diagnostics: dict[str, Any] | None = None
+
     def edges_are_complete(self) -> bool:
         """Whether ``edges`` is the full set rather than a capped view.
 
@@ -1696,12 +2391,26 @@ class MemoryInspectResponse:
             "edges": [e.to_map() for e in self.edges],
             "edge_total_count": self.edge_total_count,
             "edges_truncated": self.edges_truncated,
+            **_present_fields(
+                source_context=_optional_map(self.source_context),
+                assertion_inspect=_optional_map(self.assertion_inspect),
+                diagnostics=self.diagnostics,
+            ),
         }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> MemoryInspectResponse:
         _closed_map(
-            m, "memory_id", "text", "artifact", "edges", "edge_total_count", "edges_truncated"
+            m,
+            "memory_id",
+            "text",
+            "artifact",
+            "edges",
+            "edge_total_count",
+            "edges_truncated",
+            "source_context",
+            "assertion_inspect",
+            "diagnostics",
         )
         return cls(
             m["memory_id"],
@@ -1710,6 +2419,9 @@ class MemoryInspectResponse:
             [MemoryEdge.from_map(e) for e in m["edges"]],
             m.get("edge_total_count"),
             m["edges_truncated"],
+            _optional_from_map(m.get("source_context"), SourceContext.from_map),
+            _optional_from_map(m.get("assertion_inspect"), AssertionInspectView.from_map),
+            _optional_from_map(m.get("diagnostics"), _as_map),
         )
 
 
@@ -2164,13 +2876,27 @@ class EnrichedRelation:
     # The target endpoint's display name, or None when every subject who named
     # that entity has been erased. The edge is still real.
     to_name: Optional[str]
+    polarity: Polarity
+    modality: Modality
 
     def to_map(self) -> dict[str, Any]:
-        return {"from_name": self.from_name, "predicate": self.predicate, "to_name": self.to_name}
+        return {
+            "from_name": self.from_name,
+            "predicate": self.predicate,
+            "to_name": self.to_name,
+            "polarity": self.polarity,
+            "modality": self.modality,
+        }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> EnrichedRelation:
-        return cls(m.get("from_name"), m["predicate"], m.get("to_name"))
+        return cls(
+            m.get("from_name"),
+            m["predicate"],
+            m.get("to_name"),
+            m["polarity"],
+            m["modality"],
+        )
 
 
 @dataclass
@@ -2223,16 +2949,19 @@ class ExchangeMember:
 
     memory_id: int  # u128
     text: str
-    occurred_at_unix_nanos: Optional[int]
+    said_at: SourceTime | None
     created_at_unix_nanos: int
     speaker: Optional[str]
     matched: bool
+    event_time: PromotedEventTime | None = None
 
     def to_map(self) -> dict[str, Any]:
         return {
             "memory_id": self.memory_id,
             "text": self.text,
-            "occurred_at_unix_nanos": self.occurred_at_unix_nanos,
+            **_present_fields(
+                said_at=_optional_map(self.said_at), event_time=_optional_map(self.event_time)
+            ),
             "created_at_unix_nanos": self.created_at_unix_nanos,
             "speaker": self.speaker,
             "matched": self.matched,
@@ -2243,10 +2972,11 @@ class ExchangeMember:
         return cls(
             m["memory_id"],
             m["text"],
-            m["occurred_at_unix_nanos"],
+            _optional_from_map(m.get("said_at"), _source_time_from_map),
             m["created_at_unix_nanos"],
             m["speaker"],
             m["matched"],
+            _optional_from_map(m.get("event_time"), PromotedEventTime.from_map),
         )
 
 
@@ -2275,11 +3005,12 @@ class MemoryResult:
     lsn: int
     flags: int
     consolidated_at_unix_nanos: Optional[int]
-    occurred_at_unix_nanos: Optional[int]
+    said_at: SourceTime | None
     edges_out_count: int
     edges_in_count: int
     graph: Optional[GraphEnrichment]
     speaker: Optional[str] = None
+    event_time: PromotedEventTime | None = None
 
     def to_map(self) -> dict[str, Any]:
         return {
@@ -2305,7 +3036,9 @@ class MemoryResult:
             "lsn": self.lsn,
             "flags": self.flags,
             "consolidated_at_unix_nanos": self.consolidated_at_unix_nanos,
-            "occurred_at_unix_nanos": self.occurred_at_unix_nanos,
+            **_present_fields(
+                said_at=_optional_map(self.said_at), event_time=_optional_map(self.event_time)
+            ),
             "edges_out_count": self.edges_out_count,
             "edges_in_count": self.edges_in_count,
             "graph": None if self.graph is None else self.graph.to_map(),
@@ -2335,11 +3068,12 @@ class MemoryResult:
             m["lsn"],
             m["flags"],
             m["consolidated_at_unix_nanos"],
-            m["occurred_at_unix_nanos"],
+            _optional_from_map(m.get("said_at"), _source_time_from_map),
             m["edges_out_count"],
             m["edges_in_count"],
             None if m["graph"] is None else GraphEnrichment.from_map(m["graph"]),
             m["speaker"],
+            _optional_from_map(m.get("event_time"), PromotedEventTime.from_map),
         )
 
 
@@ -3376,7 +4110,7 @@ class MemoryListItem:
     kind: int  # raw memory-kind byte
     state: int  # lifecycle state byte (0 = active, 1 = tombstoned)
     created_at_unix_nanos: int
-    occurred_at_unix_nanos: int  # 0 when the memory has no event time
+    said_at: SourceTime | None
     last_accessed_at_unix_nanos: int
     salience: float  # f32, point-in-time snapshot
     access_count: int
@@ -3394,7 +4128,7 @@ class MemoryListItem:
             "kind": self.kind,
             "state": self.state,
             "created_at_unix_nanos": self.created_at_unix_nanos,
-            "occurred_at_unix_nanos": self.occurred_at_unix_nanos,
+            **_present_fields(said_at=_optional_map(self.said_at)),
             "last_accessed_at_unix_nanos": self.last_accessed_at_unix_nanos,
             "salience": round_f32(self.salience),
             "access_count": self.access_count,
@@ -3414,7 +4148,7 @@ class MemoryListItem:
             m["kind"],
             m["state"],
             m["created_at_unix_nanos"],
-            m["occurred_at_unix_nanos"],
+            _optional_from_map(m.get("said_at"), _source_time_from_map),
             m["last_accessed_at_unix_nanos"],
             m["salience"],
             m["access_count"],
@@ -3516,6 +4250,8 @@ class GraphEdge:
     to_id: bytes  # 16-byte byte string
     kind: int  # 0 = Relation, 1 = Fact, 2 = HasStatement, 3 = Mentions
     label: str  # empty for Mentions
+    polarity: Polarity | None = None
+    modality: Modality | None = None
 
     def to_map(self) -> dict[str, Any]:
         return {
@@ -3523,11 +4259,19 @@ class GraphEdge:
             "to_id": self.to_id,
             "kind": self.kind,
             "label": self.label,
+            **_present_fields(polarity=self.polarity, modality=self.modality),
         }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> GraphEdge:
-        return cls(m["from_id"], m["to_id"], _wire_enum(m["kind"], GraphEdgeKindWire), m["label"])
+        kind = _wire_enum(m["kind"], GraphEdgeKindWire)
+        return cls(
+            m["from_id"],
+            m["to_id"],
+            kind,
+            m["label"],
+            *_graph_qualifiers(m, kind == GraphEdgeKindWire.RELATION),
+        )
 
 
 @dataclass
@@ -7275,6 +8019,8 @@ class RelationView:
     relation_id: bytes
     chain_root: bytes
     relation_type: str
+    polarity: Polarity
+    modality: Modality
     from_entity: bytes
     to_entity: bytes
     properties_blob: list[int]  # Vec<u8> -> array of ints
@@ -7296,6 +8042,8 @@ class RelationView:
             "relation_id": self.relation_id,
             "chain_root": self.chain_root,
             "relation_type": self.relation_type,
+            "polarity": self.polarity,
+            "modality": self.modality,
             "from_entity": self.from_entity,
             "to_entity": self.to_entity,
             "properties_blob": list(self.properties_blob),
@@ -7319,6 +8067,8 @@ class RelationView:
             m["relation_id"],
             m["chain_root"],
             m["relation_type"],
+            m["polarity"],
+            m["modality"],
             m["from_entity"],
             m["to_entity"],
             list(m["properties_blob"]),
@@ -8601,6 +9351,8 @@ class TraversalStepWire:
     from_: bytes
     to: bytes
     relation_type: str
+    polarity: Polarity
+    modality: Modality
     depth: int
 
     def to_map(self) -> dict[str, Any]:
@@ -8609,12 +9361,22 @@ class TraversalStepWire:
             "from": self.from_,
             "to": self.to,
             "relation_type": self.relation_type,
+            "polarity": self.polarity,
+            "modality": self.modality,
             "depth": self.depth,
         }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> TraversalStepWire:
-        return cls(m["relation_id"], m["from"], m["to"], m["relation_type"], m["depth"])
+        return cls(
+            m["relation_id"],
+            m["from"],
+            m["to"],
+            m["relation_type"],
+            m["polarity"],
+            m["modality"],
+            m["depth"],
+        )
 
 
 @dataclass
@@ -9058,6 +9820,45 @@ class SpaceStatusFailure:
         )
 
 
+SchemaRederivationState = Literal["idle", "running", "complete", "failed"]
+
+
+@dataclass(frozen=True)
+class SchemaRederivationStatus:
+    """Progress for the current target schema generation."""
+
+    schema_generation_id: bytes
+    state: SchemaRederivationState
+    scan_complete: bool
+    examined: int
+    replaced: int
+    skipped: int
+    pending: int
+    failed: int
+
+    def to_map(self) -> dict[str, Any]:
+        return {entry.name: getattr(self, entry.name) for entry in fields(self)}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> SchemaRederivationStatus:
+        state = m["state"]
+        if state not in ("idle", "running", "complete", "failed"):
+            raise ValueError(f"unknown schema re-derivation state: {state!r}")
+        scan_complete = m["scan_complete"]
+        if type(scan_complete) is not bool:
+            raise ValueError("scan_complete must be a boolean")
+        return cls(
+            _schema_generation_id(m["schema_generation_id"]),
+            state,
+            scan_complete,
+            _wire_uint(m["examined"], "examined"),
+            _wire_uint(m["replaced"], "replaced"),
+            _wire_uint(m["skipped"], "skipped"),
+            _wire_uint(m["pending"], "pending"),
+            _wire_uint(m["failed"], "failed"),
+        )
+
+
 @dataclass(frozen=True)
 class SpaceStatusResponse:
     accepted_write_lsn: int
@@ -9074,11 +9875,13 @@ class SpaceStatusResponse:
     failed_writes: int
     first_failure: Optional[SpaceStatusFailure] = None
     latest_failure: Optional[SpaceStatusFailure] = None
+    schema_rederivation: SchemaRederivationStatus = field(kw_only=True)
 
     def to_map(self) -> dict[str, Any]:
         m = {entry.name: getattr(self, entry.name) for entry in fields(self)}
         m["first_failure"] = None if self.first_failure is None else self.first_failure.to_map()
         m["latest_failure"] = None if self.latest_failure is None else self.latest_failure.to_map()
+        m["schema_rederivation"] = self.schema_rederivation.to_map()
         return m
 
     @classmethod
@@ -9091,6 +9894,8 @@ class SpaceStatusResponse:
                 values[name] = (
                     None if value is None else SpaceStatusFailure.from_map(_as_map(value))
                 )
+            elif name == "schema_rederivation":
+                values[name] = SchemaRederivationStatus.from_map(_as_map(m[name]))
             elif name == "settled":
                 value = m[name]
                 if type(value) is not bool:

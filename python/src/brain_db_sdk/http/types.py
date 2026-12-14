@@ -1,4 +1,4 @@
-"""The Brain HTTP contract — response types for :class:`BrainHttpClient`.
+"""The Brain HTTP contract — request and response types for :class:`BrainHttpClient`.
 
 Field names are the JSON wire names (snake_case), identical across the Rust,
 Python, and TypeScript SDKs. Each type parses from the edge's JSON via
@@ -8,9 +8,9 @@ Python, and TypeScript SDKs. Each type parses from the edge's JSON via
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from enum import Enum
-from typing import Any, Generic, Optional, TypeVar, Union
+from typing import Any, Generic, Literal, Optional, TypedDict, TypeVar, Union, cast
 
 from brain_db_sdk.wire.types import LifecycleFailureCause, LifecycleStage
 
@@ -41,6 +41,273 @@ from .names import (
     UnknownReason,
     decode,
 )
+
+_Value = TypeVar("_Value")
+
+
+def _optional(d: dict[str, Any], key: str, read: Callable[[Any], _Value]) -> _Value | None:
+    value = d.get(key)
+    return None if value is None else read(value)
+
+
+def _present_fields(**fields: object) -> dict[str, object]:
+    return {key: value for key, value in fields.items() if value is not None}
+
+
+def _signed_nanos(value: object) -> int:
+    if not isinstance(value, str):
+        raise TypeError("instant nanoseconds must be a signed decimal string")
+    digits = value.removeprefix("-")
+    if not digits.isascii() or not digits.isdecimal() or len(digits) > 39:
+        raise ValueError("instant nanoseconds must be a signed 128-bit decimal string")
+    nanos = int(value)
+    if not -(1 << 127) <= nanos < 1 << 127:
+        raise ValueError("instant nanoseconds exceed their signed 128-bit range")
+    return nanos
+
+
+def _schema_generation_id(value: object) -> bytes:
+    if (
+        not isinstance(value, str)
+        or len(value) != 64
+        or any(char not in "0123456789abcdef" for char in value)
+    ):
+        raise ValueError("schema_generation_id must contain 64 lowercase hex characters")
+    return bytes.fromhex(value)
+
+
+class TimePrecision(str, Enum):
+    YEAR = "year"
+    SEASON = "season"
+    MONTH = "month"
+    WEEK = "week"
+    DAY = "day"
+    PART_OF_DAY = "part_of_day"
+    HOUR = "hour"
+    MINUTE = "minute"
+    SECOND = "second"
+    NANOS = "nanos"
+
+
+@dataclass(frozen=True)
+class CivilDateTime:
+    year: int
+    month: int
+    day: int
+    hour: int = 0
+    minute: int = 0
+    second: int = 0
+    nanosecond: int = 0
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> CivilDateTime:
+        return cls(
+            d["year"], d["month"], d["day"], d["hour"], d["minute"], d["second"], d["nanosecond"]
+        )
+
+
+@dataclass(frozen=True)
+class CivilSourceTime:
+    dt: CivilDateTime
+    precision: TimePrecision
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"civil": {"dt": asdict(self.dt), "precision": self.precision}}
+
+
+@dataclass(frozen=True)
+class InstantSourceTime:
+    nanos: int
+    precision: TimePrecision
+    zone: int | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "instant": _present_fields(
+                nanos=str(self.nanos), precision=self.precision, zone=self.zone
+            )
+        }
+
+
+SourceTime = CivilSourceTime | InstantSourceTime
+
+
+def _source_time(d: dict[str, Any]) -> SourceTime:
+    if d.keys() == {"civil"}:
+        civil = d["civil"]
+        return CivilSourceTime(
+            CivilDateTime.from_dict(civil["dt"]), TimePrecision(civil["precision"])
+        )
+    if d.keys() == {"instant"}:
+        instant = d["instant"]
+        return InstantSourceTime(
+            _signed_nanos(instant["nanos"]),
+            TimePrecision(instant["precision"]),
+            instant.get("zone"),
+        )
+    raise ValueError("source time requires one civil or instant variant")
+
+
+@dataclass(frozen=True)
+class SourceDocument:
+    id: str | None = None
+    title: str | None = None
+
+
+@dataclass(frozen=True)
+class SourceAttachment:
+    kind: str
+    caption: str | None = None
+
+
+@dataclass(frozen=True)
+class SourceContext:
+    """Metadata for the utterance, with locale and said-at at their known precision."""
+
+    said_at: SourceTime | None = None
+    locale: str | None = None
+    speaker: str | None = None
+    listener: str | None = None
+    document: SourceDocument | None = None
+    attachments: tuple[SourceAttachment, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return _present_fields(
+            said_at=None if self.said_at is None else self.said_at.to_dict(),
+            locale=self.locale,
+            speaker=self.speaker,
+            listener=self.listener,
+            document=None if self.document is None else _present_fields(**asdict(self.document)),
+            attachments=[_present_fields(**asdict(item)) for item in self.attachments] or None,
+        )
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> SourceContext:
+        return cls(
+            said_at=_optional(d, "said_at", _source_time),
+            locale=d.get("locale"),
+            speaker=d.get("speaker"),
+            listener=d.get("listener"),
+            document=_optional(d, "document", lambda doc: SourceDocument(**doc)),
+            attachments=tuple(SourceAttachment(**item) for item in d.get("attachments", ())),
+        )
+
+
+class Polarity(str, Enum):
+    AFFIRMED = "affirmed"
+    DENIED = "denied"
+
+
+class Modality(str, Enum):
+    ACTUAL = "actual"
+    HABITUAL = "habitual"
+    PLANNED = "planned"
+    SCHEDULED = "scheduled"
+    HYPOTHETICAL = "hypothetical"
+    PERMITTED = "permitted"
+    DESIRED = "desired"
+
+
+def _graph_qualifiers(d: dict[str, Any]) -> tuple[Polarity | None, Modality | None]:
+    if d["kind"] == "relation":
+        return Polarity(d["polarity"]), Modality(d["modality"])
+    if d.get("polarity") is not None or d.get("modality") is not None:
+        raise ValueError("only relation graph edges can carry polarity or modality")
+    return None, None
+
+
+@dataclass(frozen=True)
+class Span:
+    """A half-open UTF-8 byte range in the source utterance."""
+
+    start: int
+    end: int
+
+
+@dataclass(frozen=True)
+class AssertionId:
+    memory_id: str
+    generation: int
+    ordinal: int
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> AssertionId:
+        return cls(d["memory_id"], _decimal_uint(d["generation"], "generation"), d["ordinal"])
+
+
+@dataclass(frozen=True)
+class InstantTimePoint:
+    nanos: int
+
+
+TimePoint = CivilDateTime | InstantTimePoint
+
+
+def _time_bound(value: Literal["open"] | dict[str, Any]) -> TimePoint | None:
+    if value == "open":
+        return None
+    point = value["closed"]
+    if "civil" in point:
+        return CivilDateTime.from_dict(point["civil"])
+    return InstantTimePoint(_signed_nanos(point["instant"]))
+
+
+@dataclass(frozen=True)
+class TimeInterval:
+    start: TimePoint | None
+    end: TimePoint | None
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> TimeInterval:
+        return cls(_time_bound(d["start"]), _time_bound(d["end"]))
+
+
+class RelativeTimeAnchor(TypedDict):
+    relative_to: int
+
+
+class AfterAssertionAnchor(TypedDict):
+    after_assertion: int
+
+
+class AssertionOrdinals(TypedDict):
+    start: int
+    end: int
+
+
+class BetweenAssertionsAnchor(TypedDict):
+    between_assertions: AssertionOrdinals
+
+
+TimeAnchor = (
+    Literal["absolute", "said_at"]
+    | RelativeTimeAnchor
+    | AfterAssertionAnchor
+    | BetweenAssertionsAnchor
+)
+
+
+@dataclass(frozen=True)
+class PromotedEventTime:
+    assertion_id: AssertionId
+    interval: TimeInterval
+    precision: TimePrecision
+    approximate: bool
+    quote_span: Span
+    anchor: TimeAnchor
+    quote: str | None
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> PromotedEventTime:
+        return cls(
+            assertion_id=AssertionId.from_dict(d["assertion_id"]),
+            interval=TimeInterval.from_dict(d["interval"]),
+            precision=TimePrecision(d["precision"]),
+            approximate=d["approximate"],
+            quote_span=Span(**d["quote_span"]),
+            anchor=d["anchor"],
+            quote=d.get("quote"),
+        )
 
 
 @dataclass
@@ -163,7 +430,8 @@ class ExchangeMember:
 
     memory_id: str
     text: str | None
-    occurred_at_unix_nanos: int | None
+    said_at: SourceTime | None
+    event_time: PromotedEventTime | None
     created_at_unix_nanos: int
     speaker: str | None
     matched: bool
@@ -171,12 +439,13 @@ class ExchangeMember:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> ExchangeMember:
         return cls(
-            d["memory_id"],
-            d["text"],
-            d["occurred_at_unix_nanos"],
-            d["created_at_unix_nanos"],
-            d["speaker"],
-            d["matched"],
+            memory_id=d["memory_id"],
+            text=d["text"],
+            said_at=_optional(d, "said_at", _source_time),
+            event_time=_optional(d, "event_time", PromotedEventTime.from_dict),
+            created_at_unix_nanos=d["created_at_unix_nanos"],
+            speaker=d["speaker"],
+            matched=d["matched"],
         )
 
 
@@ -191,6 +460,37 @@ class MatchedStatement:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> MatchedStatement:
         return cls(d["text"], d["subject"], d.get("event_at_unix_nanos"))
+
+
+class RecallRelation(TypedDict):
+    from_name: str | None
+    predicate: str
+    to_name: str | None
+    polarity: Polarity
+    modality: Modality
+
+
+class RecallGraph(TypedDict):
+    entities: list[dict[str, Any]]
+    statements: list[dict[str, Any]]
+    relations: list[RecallRelation]
+
+
+def _recall_graph(d: dict[str, Any]) -> RecallGraph:
+    return {
+        "entities": d["entities"],
+        "statements": d["statements"],
+        "relations": [
+            {
+                "from_name": relation["from_name"],
+                "predicate": relation["predicate"],
+                "to_name": relation["to_name"],
+                "polarity": Polarity(relation["polarity"]),
+                "modality": Modality(relation["modality"]),
+            }
+            for relation in d["relations"]
+        ],
+    }
 
 
 @dataclass
@@ -234,8 +534,8 @@ class MemoryHit:
     flags: int
     #: ``None`` until the memory is consolidated.
     consolidated_at_unix_nanos: Optional[int]
-    #: ``None`` when the write carried no event time.
-    occurred_at_unix_nanos: Optional[int]
+    said_at: SourceTime | None
+    event_time: PromotedEventTime | None
     edges_out_count: int
     edges_in_count: int
 
@@ -246,7 +546,7 @@ class MemoryHit:
     #: What this memory is connected to — the entities, statements and
     #: relations the extractor tied to it. Present only when
     #: ``include_graph`` was asked for.
-    graph: Optional[dict[str, Any]] = None
+    graph: RecallGraph | None = None
     speaker: Optional[str] = None
 
     @classmethod
@@ -275,10 +575,11 @@ class MemoryHit:
             lsn=d["lsn"],
             flags=d["flags"],
             consolidated_at_unix_nanos=d["consolidated_at_unix_nanos"],
-            occurred_at_unix_nanos=d["occurred_at_unix_nanos"],
+            said_at=_optional(d, "said_at", _source_time),
+            event_time=_optional(d, "event_time", PromotedEventTime.from_dict),
             edges_out_count=d["edges_out_count"],
             edges_in_count=d["edges_in_count"],
-            graph=d.get("graph"),
+            graph=_optional(d, "graph", _recall_graph),
             exchange=[ExchangeMember.from_dict(member) for member in d["exchange"]],
             matched_statements=[
                 MatchedStatement.from_dict(statement) for statement in d["matched_statements"]
@@ -719,6 +1020,8 @@ class TraversalStep:
     to: str
     relation_type: str
     depth: int
+    polarity: Polarity
+    modality: Modality
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> TraversalStep:
@@ -728,6 +1031,8 @@ class TraversalStep:
             to=d["to"],
             relation_type=d["relation_type"],
             depth=d["depth"],
+            polarity=Polarity(d["polarity"]),
+            modality=Modality(d["modality"]),
         )
 
 
@@ -770,6 +1075,8 @@ class RelationDetail(HttpMetadata):
     valid_to_unix_nanos: int
     is_symmetric: bool
     tombstoned: bool
+    polarity: Polarity
+    modality: Modality
 
     #: The opaque property blob as lowercase hex; ``None`` when empty.
     #:
@@ -821,6 +1128,8 @@ class RelationDetail(HttpMetadata):
             valid_to_unix_nanos=d["valid_to_unix_nanos"],
             is_symmetric=d["is_symmetric"],
             tombstoned=d["tombstoned"],
+            polarity=Polarity(d["polarity"]),
+            modality=Modality(d["modality"]),
             properties=d.get("properties"),
             version=d.get("version", 0),
             superseded_by=d.get("superseded_by"),
@@ -1053,14 +1362,19 @@ class GraphEdge:
     to_id: str
     kind: str
     label: str
+    polarity: Polarity | None
+    modality: Modality | None
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> GraphEdge:
+        polarity, modality = _graph_qualifiers(d)
         return cls(
             from_id=d["from_id"],
             to_id=d["to_id"],
             kind=d["kind"],
             label=d["label"],
+            polarity=polarity,
+            modality=modality,
         )
 
 
@@ -1092,7 +1406,7 @@ class MemoryListItem:
     kind: MemoryKind
     state: MemoryState
     created_at_unix_nanos: int
-    occurred_at_unix_nanos: int
+    said_at: SourceTime | None
     last_accessed_at_unix_nanos: int
     salience: float
     access_count: int
@@ -1114,7 +1428,7 @@ class MemoryListItem:
             kind=decode(MemoryKind, d["kind"]),
             state=decode(MemoryState, d["state"]),
             created_at_unix_nanos=d["created_at_unix_nanos"],
-            occurred_at_unix_nanos=d["occurred_at_unix_nanos"],
+            said_at=_optional(d, "said_at", _source_time),
             last_accessed_at_unix_nanos=d["last_accessed_at_unix_nanos"],
             salience=d["salience"],
             access_count=d["access_count"],
@@ -1152,13 +1466,421 @@ class MemoryListPage(HttpMetadata):
 # --- memory inspection -----------------------------------------------------
 
 
+class FactType(str, Enum):
+    EVENT = "event"
+    STATE = "state"
+    PREFERENCE = "preference"
+    ATTRIBUTE = "attribute"
+    RELATIONSHIP = "relationship"
+    RULE = "rule"
+
+
+class CanonicalPredicate(TypedDict):
+    canonical: int
+
+
+class UnresolvedPredicateSurface(TypedDict):
+    surface: Span
+
+
+class UnresolvedPredicate(TypedDict):
+    unresolved: UnresolvedPredicateSurface
+
+
+Predicate = CanonicalPredicate | UnresolvedPredicate
+
+
+def _predicate(d: dict[str, Any]) -> Predicate:
+    if "canonical" in d:
+        return {"canonical": d["canonical"]}
+    return {"unresolved": {"surface": Span(**d["unresolved"]["surface"])}}
+
+
+SourceRole = Literal["speaker", "listener", "document"]
+
+
+class SpanCitation(TypedDict):
+    span: Span
+
+
+class SourceRoleCitation(TypedDict):
+    source_role: SourceRole
+
+
+SlotCitation = SpanCitation | SourceRoleCitation
+
+
+def _slot_citation(d: dict[str, Any]) -> SlotCitation:
+    if "span" in d:
+        return {"span": Span(**d["span"])}
+    return {"source_role": d["source_role"]}
+
+
+class IntegerLiteral(TypedDict):
+    integer: int
+
+
+class FloatLiteral(TypedDict):
+    float: float
+
+
+class BoolLiteral(TypedDict):
+    bool: bool
+
+
+AssertionLiteral = Literal["text"] | IntegerLiteral | FloatLiteral | BoolLiteral
+
+
+@dataclass(frozen=True)
+class EntitySlot:
+    id: str
+    provenance: SlotCitation
+
+
+@dataclass(frozen=True)
+class LiteralSlot:
+    value: AssertionLiteral
+    citation: SlotCitation
+
+
+@dataclass(frozen=True)
+class UnresolvedSlot:
+    span: Span
+
+
+SlotValue = EntitySlot | LiteralSlot | UnresolvedSlot
+
+
+def _slot_value(d: dict[str, Any]) -> SlotValue:
+    if "entity" in d:
+        entity = d["entity"]
+        return EntitySlot(entity["id"], _slot_citation(entity["provenance"]))
+    if "literal" in d:
+        literal = d["literal"]
+        return LiteralSlot(literal["value"], _slot_citation(literal["citation"]))
+    return UnresolvedSlot(Span(**d["unresolved"]["span"]))
+
+
+@dataclass(frozen=True)
+class Quantity:
+    value: float
+    amount: Span
+    unit: Span | None
+    of: Span | None
+    approximate: bool
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> Quantity:
+        return cls(
+            value=d["value"],
+            amount=Span(**d["amount"]),
+            unit=_optional(d, "unit", lambda value: Span(**value)),
+            of=_optional(d, "of", lambda value: Span(**value)),
+            approximate=d["approximate"],
+        )
+
+
+@dataclass(frozen=True)
+class Slots:
+    values: list[tuple[int, SlotValue]]
+    quantities: list[Quantity]
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> Slots:
+        return cls(
+            values=[(role, _slot_value(value)) for role, value in d["values"]],
+            quantities=[Quantity.from_dict(item) for item in d["quantities"]],
+        )
+
+
+class MissingTimeAnchor(TypedDict):
+    missing_anchor: Literal["absent", "anchor_too_coarse"]
+
+
+UnknownTimeReason = Literal["no_expression", "ambiguous", "unsupported"] | MissingTimeAnchor
+
+
+@dataclass(frozen=True)
+class UnknownEventTime:
+    reason: UnknownTimeReason
+
+
+@dataclass(frozen=True)
+class ResolvedEventTime:
+    interval: TimeInterval
+    precision: TimePrecision
+    approximate: bool
+    quote: Span
+    anchor: TimeAnchor
+
+
+EventTime = Literal["observed_at"] | UnknownEventTime | ResolvedEventTime
+
+
+def _event_time(value: Literal["observed_at"] | dict[str, Any]) -> EventTime:
+    if value == "observed_at":
+        return "observed_at"
+    if "unknown" in value:
+        return UnknownEventTime(value["unknown"])
+    resolved = value["resolved"]
+    return ResolvedEventTime(
+        interval=TimeInterval.from_dict(resolved["interval"]),
+        precision=TimePrecision(resolved["precision"]),
+        approximate=resolved["approximate"],
+        quote=Span(**resolved["quote"]),
+        anchor=resolved["anchor"],
+    )
+
+
+@dataclass(frozen=True)
+class AssertionTime:
+    event_time: EventTime
+    validity: EventTime | None
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> AssertionTime:
+        return cls(_event_time(d["event_time"]), _optional(d, "validity", _event_time))
+
+
+@dataclass(frozen=True)
+class AssertionInspectRow:
+    assertion_id: AssertionId
+    schema_generation_id: bytes
+    fact_type: FactType
+    predicate: Predicate
+    reporter: SlotValue | None
+    evidence: list[Span]
+    slots: Slots
+    polarity: Polarity
+    modality: Modality
+    time: AssertionTime
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> AssertionInspectRow:
+        return cls(
+            assertion_id=AssertionId.from_dict(d["assertion_id"]),
+            schema_generation_id=_schema_generation_id(d["schema_generation_id"]),
+            fact_type=FactType(d["fact_type"]),
+            predicate=_predicate(d["predicate"]),
+            reporter=_optional(d, "reporter", _slot_value),
+            evidence=[Span(**span) for span in d["evidence"]],
+            slots=Slots.from_dict(d["slots"]),
+            polarity=Polarity(d["polarity"]),
+            modality=Modality(d["modality"]),
+            time=AssertionTime.from_dict(d["time"]),
+        )
+
+
+@dataclass(frozen=True)
+class ReceiptRows(Generic[_Value]):
+    rows: list[_Value]
+    total: int
+    returned: int
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any], read: Callable[[Any], _Value]) -> ReceiptRows[_Value]:
+        return cls([read(row) for row in d["rows"]], d["total"], d["returned"])
+
+
+@dataclass(frozen=True)
+class DetectedSpan:
+    id: int
+    label: int
+    span: Span
+    score: float
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> DetectedSpan:
+        return cls(d["id"], d["label"], Span(**d["span"]), d["score"])
+
+
+ComposeReason = Literal[
+    "malformed_candidate",
+    "malformed_citation",
+    "malformed_time",
+    "malformed_quantity",
+    "limit_exceeded",
+]
+
+
+class ComposeRejected(TypedDict):
+    rejected: ComposeReason
+
+
+@dataclass(frozen=True)
+class ComposeReceiptRow:
+    ordinal: int
+    outcome: Literal["decoded"] | ComposeRejected
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> ComposeReceiptRow:
+        return cls(d["ordinal"], d["outcome"])
+
+
+class ComposeRejection(TypedDict):
+    compose_rejected: ComposeReason
+
+
+AdmissionReason = (
+    Literal[
+        "invalid_citation",
+        "invalid_reference",
+        "cyclic_reference",
+        "invalid_role_shape",
+        "incompatible_value",
+        "invalid_assertion",
+    ]
+    | ComposeRejection
+)
+
+
+class AdmittedAssertion(TypedDict):
+    admitted: AssertionId
+
+
+class DroppedAssertion(TypedDict):
+    dropped: AdmissionReason
+
+
+@dataclass(frozen=True)
+class AdmitReceiptRow:
+    ordinal: int
+    disposition: AdmittedAssertion | DroppedAssertion
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> AdmitReceiptRow:
+        outcome = d["disposition"]
+        if "admitted" in outcome:
+            return cls(d["ordinal"], {"admitted": AssertionId.from_dict(outcome["admitted"])})
+        return cls(d["ordinal"], {"dropped": outcome["dropped"]})
+
+
+@dataclass(frozen=True)
+class SlotDowngrade:
+    ordinal: int
+    role: int
+    reason: Literal["missing_entity_evidence", "incompatible_entity_evidence", "unresolved_entity"]
+
+
+@dataclass(frozen=True)
+class DetectReceipt:
+    findings: ReceiptRows[DetectedSpan]
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> DetectReceipt:
+        return cls(ReceiptRows.from_dict(d["findings"], DetectedSpan.from_dict))
+
+
+@dataclass(frozen=True)
+class ComposeReceipt:
+    used: ReceiptRows[int]
+    unused: ReceiptRows[int]
+    outcomes: ReceiptRows[ComposeReceiptRow]
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> ComposeReceipt:
+        return cls(
+            used=ReceiptRows.from_dict(d["used"], int),
+            unused=ReceiptRows.from_dict(d["unused"], int),
+            outcomes=ReceiptRows.from_dict(d["outcomes"], ComposeReceiptRow.from_dict),
+        )
+
+
+@dataclass(frozen=True)
+class AdmitReceipt:
+    outcomes: ReceiptRows[AdmitReceiptRow]
+    downgrades: ReceiptRows[SlotDowngrade]
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> AdmitReceipt:
+        return cls(
+            outcomes=ReceiptRows.from_dict(d["outcomes"], AdmitReceiptRow.from_dict),
+            downgrades=ReceiptRows.from_dict(d["downgrades"], lambda row: SlotDowngrade(**row)),
+        )
+
+
+DetectionFailure = Literal["deferred", "deadline", "provider", "invalid_output", "limit_exceeded"]
+AdmitFailure = Literal["deferred", "deadline", "stale_attempt", "owner_refused"]
+
+
+class ExtractionStageFailed(TypedDict):
+    failed: DetectionFailure
+
+
+class AdmitStageFailed(TypedDict):
+    failed: AdmitFailure
+
+
+class DetectStageCompleted(TypedDict):
+    completed: DetectReceipt
+
+
+class ComposeStageCompleted(TypedDict):
+    completed: ComposeReceipt
+
+
+class AdmitStageCompleted(TypedDict):
+    completed: AdmitReceipt
+
+
+DetectReceiptView = Literal["not_run"] | ExtractionStageFailed | DetectStageCompleted
+ComposeReceiptView = Literal["not_run"] | ExtractionStageFailed | ComposeStageCompleted
+AdmitReceiptView = Literal["not_run"] | AdmitStageFailed | AdmitStageCompleted
+
+
+def _receipt_stage(
+    value: Literal["not_run"] | dict[str, Any], read: Callable[[dict[str, Any]], _Value]
+) -> Literal["not_run"] | dict[str, str | _Value]:
+    if value == "not_run":
+        return "not_run"
+    if "failed" in value:
+        return {"failed": value["failed"]}
+    return {"completed": read(value["completed"])}
+
+
+@dataclass(frozen=True)
+class DerivationReceiptView:
+    schema_generation_id: bytes
+    detect: DetectReceiptView
+    compose: ComposeReceiptView
+    admit: AdmitReceiptView
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> DerivationReceiptView:
+        return cls(
+            schema_generation_id=_schema_generation_id(d["schema_generation_id"]),
+            detect=cast("DetectReceiptView", _receipt_stage(d["detect"], DetectReceipt.from_dict)),
+            compose=cast(
+                "ComposeReceiptView", _receipt_stage(d["compose"], ComposeReceipt.from_dict)
+            ),
+            admit=cast("AdmitReceiptView", _receipt_stage(d["admit"], AdmitReceipt.from_dict)),
+        )
+
+
+@dataclass(frozen=True)
+class AssertionInspectView:
+    assertions: list[AssertionInspectRow]
+    receipt: DerivationReceiptView | None
+    total_assertions: int
+    truncated: bool
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> AssertionInspectView:
+        return cls(
+            assertions=[AssertionInspectRow.from_dict(row) for row in d["assertions"]],
+            receipt=_optional(d, "receipt", DerivationReceiptView.from_dict),
+            total_assertions=d["total_assertions"],
+            truncated=d["truncated"],
+        )
+
+
 @dataclass
 class StageRecord:
     memory_id: str
     kind: MemoryKind
     salience: float
     created_at_unix_nanos: int
-    occurred_at_unix_nanos: int
+    said_at: SourceTime | None
     vector_dim: int
     text_len: int
     lsn: int
@@ -1170,7 +1892,7 @@ class StageRecord:
             kind=decode(MemoryKind, d["kind"]),
             salience=d["salience"],
             created_at_unix_nanos=d["created_at_unix_nanos"],
-            occurred_at_unix_nanos=d["occurred_at_unix_nanos"],
+            said_at=_optional(d, "said_at", _source_time),
             vector_dim=d["vector_dim"],
             text_len=d["text_len"],
             lsn=d["lsn"],
@@ -1215,9 +1937,12 @@ class StageGraphEdge:
     kind: str
     confidence: float
     event_at_unix_nanos: Optional[int]
+    polarity: Polarity | None
+    modality: Modality | None
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> StageGraphEdge:
+        polarity, modality = _graph_qualifiers(d)
         return cls(
             source=d["source"],
             target=d["target"],
@@ -1225,6 +1950,8 @@ class StageGraphEdge:
             kind=d["kind"],
             confidence=d["confidence"],
             event_at_unix_nanos=d.get("event_at_unix_nanos"),
+            polarity=polarity,
+            modality=modality,
         )
 
 
@@ -1247,6 +1974,7 @@ class StageArtifact:
     record: Optional[StageRecord]
     keyword_fields: list[StageKeywordField]
     graph: Optional[StageGraph]
+    receipt: DerivationReceiptView | None = None
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> StageArtifact:
@@ -1257,6 +1985,7 @@ class StageArtifact:
             record=StageRecord.from_dict(record) if record is not None else None,
             keyword_fields=[StageKeywordField.from_dict(k) for k in d.get("keyword_fields", [])],
             graph=StageGraph.from_dict(graph) if graph is not None else None,
+            receipt=_optional(d, "receipt", DerivationReceiptView.from_dict),
         )
 
 
@@ -1309,6 +2038,8 @@ class MemoryInspect(HttpMetadata):
     #: True when ``edges`` is only part of the set; treating it as complete is
     #: incorrect when this flag is set.
     edges_truncated: bool = False
+    source_context: SourceContext | None = None
+    assertion_inspect: AssertionInspectView | None = None
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> MemoryInspect:
@@ -1320,6 +2051,8 @@ class MemoryInspect(HttpMetadata):
             edges=[MemoryEdge.from_dict(e) for e in d.get("edges", [])],
             edge_total_count=d.get("edge_total_count"),
             edges_truncated=d.get("edges_truncated", False),
+            source_context=_optional(d, "source_context", SourceContext.from_dict),
+            assertion_inspect=_optional(d, "assertion_inspect", AssertionInspectView.from_dict),
         )
 
 
@@ -1328,6 +2061,8 @@ class MemoryInspect(HttpMetadata):
 
 @dataclass
 class SchemaError:
+    """A schema diagnostic carrying the server's issue code and source location."""
+
     code: str
     message: str
     line: int
@@ -1615,6 +2350,43 @@ class SpaceStatusFailure:
         )
 
 
+class SchemaRederivationState(str, Enum):
+    IDLE = "idle"
+    RUNNING = "running"
+    COMPLETE = "complete"
+    FAILED = "failed"
+
+
+@dataclass(frozen=True)
+class SchemaRederivationStatus:
+    """Progress for the active schema generation of this space."""
+
+    schema_generation_id: bytes
+    state: SchemaRederivationState
+    scan_complete: bool
+    examined: int
+    replaced: int
+    skipped: int
+    pending: int
+    failed: int
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> SchemaRederivationStatus:
+        scan_complete = d["scan_complete"]
+        if type(scan_complete) is not bool:
+            raise ValueError("scan_complete must be a boolean")
+        return cls(
+            schema_generation_id=_schema_generation_id(d["schema_generation_id"]),
+            state=SchemaRederivationState(d["state"]),
+            scan_complete=scan_complete,
+            examined=_decimal_uint(d["examined"], "examined"),
+            replaced=_decimal_uint(d["replaced"], "replaced"),
+            skipped=_decimal_uint(d["skipped"], "skipped"),
+            pending=_decimal_uint(d["pending"], "pending"),
+            failed=_decimal_uint(d["failed"], "failed"),
+        )
+
+
 @dataclass
 class SpaceStatus(HttpMetadata):
     """Settlement snapshot for the addressed space."""
@@ -1633,6 +2405,7 @@ class SpaceStatus(HttpMetadata):
     failed_writes: int
     first_failure: SpaceStatusFailure | None
     latest_failure: SpaceStatusFailure | None
+    schema_rederivation: SchemaRederivationStatus
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> SpaceStatus:
@@ -1669,6 +2442,7 @@ class SpaceStatus(HttpMetadata):
             failed_writes=_decimal_uint(d["failed_writes"], "failed_writes"),
             first_failure=None if first is None else SpaceStatusFailure.from_dict(first),
             latest_failure=None if latest is None else SpaceStatusFailure.from_dict(latest),
+            schema_rederivation=SchemaRederivationStatus.from_dict(d["schema_rederivation"]),
         )
 
 
@@ -2783,6 +3557,8 @@ class EncodeTraceRelation:
     source_name: Optional[str]
     predicate: str
     target_name: Optional[str]
+    polarity: Polarity
+    modality: Modality
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> EncodeTraceRelation:
@@ -2790,6 +3566,8 @@ class EncodeTraceRelation:
             source_name=d.get("source_name"),
             predicate=d["predicate"],
             target_name=d.get("target_name"),
+            polarity=Polarity(d["polarity"]),
+            modality=Modality(d["modality"]),
         )
 
 

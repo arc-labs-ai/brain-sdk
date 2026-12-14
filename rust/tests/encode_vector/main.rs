@@ -45,6 +45,7 @@ async fn encode_vector_direct_round_trips() {
         txn_id: None,
         deduplicate: false,
         act_as: None,
+        source_context: None,
     };
     let resp = client
         .encode_vector_direct(&req, &brain_db_sdk::CallOptions::default())
@@ -78,6 +79,7 @@ fn request(fingerprint: [u8; 16], vector: Vec<f32>, label: &str) -> EncodeVector
         txn_id: None,
         deduplicate: false,
         act_as: None,
+        source_context: None,
     }
 }
 

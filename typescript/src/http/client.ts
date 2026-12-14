@@ -16,6 +16,9 @@ import {
  */
 import { BrainHttpError, InsecureTransport } from "./errors.js";
 import {
+  checkGraphEdgeQualifiers,
+  checkRelationQualifiers,
+  encodeSourceContext,
   parseJsonWithBigInts,
   snakeCase,
   stringifyJsonWithBigInts,
@@ -107,6 +110,7 @@ import type {
   SpaceProvision,
   SpaceState,
   SpaceStatus,
+  StageArtifact,
   StatementDetail,
   StatementHistoryQuery,
   StatementHistoryResult,
@@ -227,6 +231,11 @@ export interface RequestOptions {
    * never retried.
    */
   signal?: AbortSignal;
+}
+
+export interface MemoryInspectOptions extends RequestOptions {
+  /** Include bounded assertion rows and their stage receipts. */
+  trace?: boolean;
 }
 
 /** What one route call sends, besides its method and path. */
@@ -481,13 +490,16 @@ export class BrainHttpClient {
    * `memoryId` with `wasDeduplicated` set rather than storing the text twice.
    * The same idempotency key is sent on every attempt.
    */
-  encode(input: EncodeInput, options?: RequestOptions): Promise<EncodeResult> {
-    return this.requestWithRetry(
+  async encode(input: EncodeInput, options?: RequestOptions): Promise<EncodeResult> {
+    const body = { ...input, sourceContext: encodeSourceContext(input.sourceContext) };
+    const result = await this.requestWithRetry<EncodeResult>(
       "POST",
       "/v1/memories",
-      { body: input, names: RESULT_NAMES.encode },
+      { body, names: RESULT_NAMES.encode },
       options,
     );
+    checkEncodeTrace(result);
+    return result;
   }
 
   /** Recall memories for a cue. Idempotent and retried: `recall`, `plan`,
@@ -509,6 +521,7 @@ export class BrainHttpClient {
       if (!Array.isArray(hit.matchedStatements)) {
         throw new SyntaxError("expected matched_statements to be an array in a recall hit");
       }
+      hit.graph?.relations.forEach(checkRelationQualifiers);
     }
     return result;
   }
@@ -567,13 +580,16 @@ export class BrainHttpClient {
   }
 
   /** Everything the extraction pipeline produced for one memory. Retried. */
-  memoryInspect(memoryId: string, options?: RequestOptions): Promise<MemoryInspect> {
-    return this.requestWithRetry(
+  async memoryInspect(memoryId: string, options?: MemoryInspectOptions): Promise<MemoryInspect> {
+    const result = await this.requestWithRetry<MemoryInspect>(
       "GET",
       `/v1/memories/${pathId(memoryId)}/inspect`,
-      { names: RESULT_NAMES.memoryInspect },
+      { query: { trace: options?.trace }, names: RESULT_NAMES.memoryInspect },
       options,
     );
+    checkStageArtifact(result.artifact);
+    result.assertionInspect?.assertions.forEach(checkRelationQualifiers);
+    return result;
   }
 
   /**
@@ -613,40 +629,51 @@ export class BrainHttpClient {
 
   /** Walk the relation graph out from one entity. A read that takes a body —
    * idempotent, and retried. */
-  traverseRelations(
+  async traverseRelations(
     entityId: string,
     input: TraverseInput = {},
     options?: RequestOptions,
   ): Promise<TraverseResult> {
-    return this.requestWithRetry(
+    const result = await this.requestWithRetry<TraverseResult>(
       "POST",
       `/v1/entities/${pathId(entityId)}/traverse`,
       { body: input },
       options,
     );
+    for (const path of result.paths) path.steps.forEach(checkRelationQualifiers);
+    return result;
   }
 
   /** Relations anchored on one entity. Idempotent GET — retried. */
-  listRelations(
+  async listRelations(
     entityId: string,
     query?: ListRelationsQuery,
     options?: RequestOptions,
   ): Promise<ListRelationsResult> {
-    return this.requestWithRetry(
+    const result = await this.requestWithRetry<ListRelationsResult>(
       "GET",
       `/v1/entities/${pathId(entityId)}/relations`,
       { query },
       options,
     );
+    result.relations.forEach(checkRelationQualifiers);
+    return result;
   }
 
   /** One relation by id. Idempotent GET — retried. */
-  getRelation(
+  async getRelation(
     relationId: string,
     query?: GetRelationQuery,
     options?: RequestOptions,
   ): Promise<RelationDetail> {
-    return this.requestWithRetry("GET", `/v1/relations/${pathId(relationId)}`, { query }, options);
+    const result = await this.requestWithRetry<RelationDetail>(
+      "GET",
+      `/v1/relations/${pathId(relationId)}`,
+      { query },
+      options,
+    );
+    checkRelationQualifiers(result);
+    return result;
   }
 
   /** A page of statements matching the filters. Idempotent GET — retried. */
@@ -677,8 +704,10 @@ export class BrainHttpClient {
   }
 
   /** A page of the typed graph (nodes + edges). Idempotent GET — retried. */
-  graphFetch(query?: GraphFetchQuery, options?: RequestOptions): Promise<GraphPage> {
-    return this.requestWithRetry("GET", "/v1/graph", { query }, options);
+  async graphFetch(query?: GraphFetchQuery, options?: RequestOptions): Promise<GraphPage> {
+    const result = await this.requestWithRetry<GraphPage>("GET", "/v1/graph", { query }, options);
+    result.edges.forEach(checkGraphEdgeQualifiers);
+    return result;
   }
 
   /** The active schema document. Idempotent GET — retried. */
@@ -1187,14 +1216,20 @@ export class BrainHttpClient {
    * `modelFingerprint` is required: vectors from different models are not
    * comparable, so a recall that mixed them would rank nonsense confidently.
    */
-  encodeVector(input: EncodeVectorInput, options?: RequestOptions): Promise<EncodeResult> {
-    const body = { ...input, deduplicate: input.deduplicate ?? true };
-    return this.requestWithRetry(
+  async encodeVector(input: EncodeVectorInput, options?: RequestOptions): Promise<EncodeResult> {
+    const body = {
+      ...input,
+      deduplicate: input.deduplicate ?? true,
+      sourceContext: encodeSourceContext(input.sourceContext),
+    };
+    const result = await this.requestWithRetry<EncodeResult>(
       "POST",
       "/v1/memories/vector",
       { body, names: RESULT_NAMES.encode },
       options,
     );
+    checkEncodeTrace(result);
+    return result;
   }
 
   /**
@@ -1580,6 +1615,16 @@ export class BrainHttpClient {
       signal?.removeEventListener("abort", onAbort);
     }
   }
+}
+
+function checkStageArtifact(artifact?: StageArtifact): void {
+  artifact?.graph?.edges.forEach(checkGraphEdgeQualifiers);
+}
+
+function checkEncodeTrace({ trace }: EncodeResult): void {
+  if (trace == null) return;
+  trace.artifacts.relations.forEach(checkRelationQualifiers);
+  for (const stage of trace.stages) checkStageArtifact(stage.artifact);
 }
 
 class SettlementSubscription extends Subscription {

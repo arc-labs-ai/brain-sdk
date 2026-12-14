@@ -1,3 +1,5 @@
+import type { Modality, Polarity, SourceContext } from "./types.js";
+
 /**
  * The JSON seam between the edge's wire format and this SDK's types: key case,
  * and 64-bit integers.
@@ -173,8 +175,7 @@ function isUnsafeInteger(literal: string): boolean {
  *
  * `JSON.stringify` throws on a `bigint` outright, and a `toJSON` or a replacer
  * can only put one back as a string — which the edge's serde would reject for
- * an integer field. Writing the structure out directly is what lets a session
- * id or an `occurred_at_unix_nanos` go out with the digits the caller gave.
+ * an integer field. A session id is written as a JSON integer with all its digits.
  *
  * Only what `toSnakeKeys` produces reaches here: strings, numbers, bigints,
  * booleans, null, arrays and plain objects.
@@ -207,10 +208,8 @@ export function stringifyJsonWithBigInts(value: unknown): string {
  * coincidence rather than by a different rule.
  *
  * Generic rather than a hand-written mapping per field of every DTO across the
- * edge's 58 routes: every HTTP type here is a fixed-shape struct with plain
- * snake_case keys, so the transform is total and mechanical. There are no
- * free-form maps whose keys would be wrongly rewritten, and the tagged unions
- * carry their tag in a value, which the transform does not touch.
+ * edge's routes. Field names and object variant tags use the same case
+ * conversion. String variant names are preserved.
  */
 export function snakeCase(key: string): string {
   return key.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
@@ -224,6 +223,110 @@ export function toSnakeKeys(value: unknown): unknown {
     out[snakeCase(k)] = toSnakeKeys(v);
   }
   return out;
+}
+
+export function encodeSourceContext(context: SourceContext | undefined) {
+  const time = context?.saidAt;
+  if (time?.instant === undefined) return context;
+  return {
+    ...context,
+    saidAt: {
+      ...time,
+      instant: { ...time.instant, nanos: time.instant.nanos.toString() },
+    },
+  };
+}
+
+function invalidField(field: string): never {
+  throw new SyntaxError(`invalid HTTP response field: ${field}`);
+}
+
+export function decimalU64(
+  value: unknown,
+  field: string,
+  invalid: (field: string) => never = invalidField,
+): bigint {
+  if (typeof value !== "string" || !/^(?:0|[1-9][0-9]{0,19})$/.test(value)) {
+    return invalid(field);
+  }
+  const integer = BigInt(value);
+  if (integer > 0xffff_ffff_ffff_ffffn) return invalid(field);
+  return integer;
+}
+
+const I128_LIMIT = 1n << 127n;
+
+function signedNanos(value: unknown, field: string): bigint {
+  if (typeof value !== "string" || !/^-?[0-9]{1,39}$/.test(value)) {
+    return invalidField(field);
+  }
+  const integer = BigInt(value);
+  if (integer < -I128_LIMIT || integer >= I128_LIMIT) return invalidField(field);
+  return integer;
+}
+
+function schemaGenerationId(value: unknown): Uint8Array {
+  if (typeof value !== "string" || !/^[0-9a-f]{64}$/.test(value)) {
+    return invalidField("schemaGenerationId");
+  }
+  const bytes = new Uint8Array(32);
+  for (let index = 0; index < bytes.length; index++) {
+    bytes[index] = Number.parseInt(value.slice(index * 2, index * 2 + 2), 16);
+  }
+  return bytes;
+}
+
+function record(value: unknown, field: string): Record<string, unknown> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return invalidField(field);
+  }
+  return value as Record<string, unknown>;
+}
+
+function clockVariant(value: unknown, field: string): Record<string, unknown> {
+  const clock = record(value, field);
+  if (Object.keys(clock).length !== 1 || (!("civil" in clock) && !("instant" in clock))) {
+    return invalidField(field);
+  }
+  return clock;
+}
+
+function decodeSourceTime(value: unknown): unknown {
+  if (value === null) return null;
+  const time = clockVariant(value, "saidAt");
+  if ("civil" in time) return time;
+  const instant = record(time.instant, "saidAt.instant");
+  return { instant: { ...instant, nanos: signedNanos(instant.nanos, "saidAt.instant.nanos") } };
+}
+
+function decodeTimePoint(value: unknown): unknown {
+  const point = clockVariant(value, "closed");
+  return "civil" in point ? point : { instant: signedNanos(point.instant, "closed.instant") };
+}
+
+function decodeTimeBound(value: unknown): unknown {
+  if (value === "open") return value;
+  const bound = record(value, "time bound");
+  return { closed: decodeTimePoint(bound.closed) };
+}
+
+function decodeInterval(value: unknown): unknown {
+  const interval = record(value, "interval");
+  return { start: decodeTimeBound(interval.start), end: decodeTimeBound(interval.end) };
+}
+
+function decodeAssertionId(value: unknown): unknown {
+  const id = record(toCamelKeys(value), "assertionId");
+  return { ...id, generation: decimalU64(id.generation, "assertionId.generation") };
+}
+
+function decodeLiteral(value: unknown): unknown {
+  const literal = record(toCamelKeys(value), "literal");
+  const payload = literal.value;
+  if (payload !== null && typeof payload === "object" && "integer" in payload) {
+    literal.value = { integer: widen(payload.integer) };
+  }
+  return literal;
 }
 
 /**
@@ -275,7 +378,17 @@ export function toCamelKeys(value: unknown): unknown {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
     const key = k.replace(/_([a-z0-9])/g, (_m, c: string) => c.toUpperCase());
-    if (isWideField(key)) {
+    if (key === "saidAt") {
+      out[key] = decodeSourceTime(v);
+    } else if (key === "interval") {
+      out[key] = decodeInterval(v);
+    } else if (key === "assertionId" || key === "admitted") {
+      out[key] = decodeAssertionId(v);
+    } else if (key === "schemaGenerationId") {
+      out[key] = schemaGenerationId(v);
+    } else if (key === "literal" && v !== null && typeof v === "object" && "citation" in v) {
+      out[key] = decodeLiteral(v);
+    } else if (isWideField(key)) {
       out[key] = widen(v);
     } else if (key === "sessions" && Array.isArray(v)) {
       // `sessions` is a list of session ids on a filter and a list of session
@@ -293,6 +406,34 @@ export function toCamelKeys(value: unknown): unknown {
     out.value = widen(out.value);
   }
   return out;
+}
+
+const POLARITIES: ReadonlySet<unknown> = new Set<Polarity>(["affirmed", "denied"]);
+const MODALITIES: ReadonlySet<unknown> = new Set<Modality>([
+  "actual",
+  "habitual",
+  "planned",
+  "scheduled",
+  "hypothetical",
+  "permitted",
+  "desired",
+]);
+
+export function checkRelationQualifiers(row: { polarity?: Polarity; modality?: Modality }): void {
+  if (!POLARITIES.has(row.polarity)) invalidField("polarity");
+  if (!MODALITIES.has(row.modality)) invalidField("modality");
+}
+
+export function checkGraphEdgeQualifiers(edge: {
+  kind: string;
+  polarity?: Polarity;
+  modality?: Modality;
+}): void {
+  if (edge.kind === "relation") {
+    checkRelationQualifiers(edge);
+  } else if (edge.polarity !== undefined || edge.modality !== undefined) {
+    invalidField("graph edge qualifiers");
+  }
 }
 
 /** Decode a response body: exact integers, camelCase keys. */

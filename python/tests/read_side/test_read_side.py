@@ -152,6 +152,8 @@ def _relation_view() -> RelationView:
         relation_id=RELATION_ID,
         chain_root=RELATION_ID,
         relation_type="collaborated_with",
+        polarity="affirmed",
+        modality="actual",
         from_entity=ENTITY_ID,
         to_entity=b"\x55" * 16,
         properties_blob=[],

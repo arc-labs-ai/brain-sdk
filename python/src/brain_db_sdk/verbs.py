@@ -23,6 +23,7 @@ from .wire.types import (
     RecallRequest,
     RecallScope,
     ResolvedCell,
+    SourceContext,
     WaitMode,
 )
 
@@ -31,31 +32,23 @@ from .wire.types import (
 class EncodeBuilder:
     """Builder for an ENCODE request. Stores one text memory in session 0;
     the server owns the embedding, kind classification, salience, and edges.
-    ``occurred_at`` optionally records when the event the text describes
-    happened (distinct from the ingest time)."""
+    Source context describes the utterance and its reported time."""
 
     text: str
     session_id: int = 0
-    occurred_at_unix_nanos: Optional[int] = None
+    source_context: SourceContext | None = None
     act_as_identity: Optional[ActAs] = None
     wait_mode: int = WaitMode.ACK
     allow_dups: bool = False
-    author: Optional[str] = None
-
-    def speaker(self, speaker: str) -> EncodeBuilder:
-        """Set the author of the memory."""
-        self.author = speaker
-        return self
 
     def session(self, session_id: int) -> EncodeBuilder:
         """Store the memory under a specific session id instead of the default 0."""
         self.session_id = session_id
         return self
 
-    def occurred_at(self, occurred_at_unix_nanos: Optional[int]) -> EncodeBuilder:
-        """Record when the event the text describes happened (event time),
-        distinct from the server's ingest time."""
-        self.occurred_at_unix_nanos = occurred_at_unix_nanos
+    def source(self, source_context: SourceContext) -> EncodeBuilder:
+        """Set the utterance's structured source metadata."""
+        self.source_context = source_context
         return self
 
     def wait(self, mode: int = WaitMode.ACK) -> EncodeBuilder:
@@ -98,21 +91,20 @@ class EncodeBuilder:
         BLAKE3(text))`` and returns the existing memory (``was_deduplicated =
         True``) without writing. Call this when the same text is a genuinely
         distinct observation that must coexist (e.g. the same fact re-stated at
-        a different ``occurred_at``)."""
+        a different said-at)."""
         self.allow_dups = allow
         return self
 
     def build(self) -> EncodeRequest:
-        """Finish into a wire :class:`EncodeRequest`, minting a fresh id."""
+        """Finish into a wire :class:`EncodeRequest`."""
         return EncodeRequest(
             text=self.text,
             session_id=self.session_id,
             txn_id=None,
-            occurred_at_unix_nanos=self.occurred_at_unix_nanos,
+            source_context=self.source_context,
             act_as=self.act_as_identity,
             wait=self.wait_mode,
             allow_duplicates=self.allow_dups,
-            speaker=self.author,
         )
 
 

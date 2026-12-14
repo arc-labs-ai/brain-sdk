@@ -16,6 +16,14 @@ use serde::{Deserialize, Serialize};
 
 use std::collections::BTreeMap;
 
+pub use crate::wire::types::{
+    AdmissionReason, AdmitFailure, AssertionLiteral, CivilDateTime, ComposeDisposition,
+    ComposeFailure, ComposeReason, ComposeReceiptRowView, ComposeReceiptView, DetectFailure,
+    DetectReceiptView, DetectedSpanView, DowngradeReason, EntityProvenance, FactType, Modality,
+    Polarity, Predicate, Quantity, ReceiptRows, SchemaGenerationId, SchemaRederivationState,
+    SlotCitation, SlotDowngradeView, SourceAttachment, SourceDocument, SourceRole, Span,
+};
+
 /// `skip_serializing_if` hands serde a reference whatever the field type, so
 /// the `&bool` is required by the signature serde expects, not a choice.
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -760,6 +768,8 @@ pub struct EncodeTraceRelation {
     pub source_name: Option<String>,
     pub predicate: String,
     pub target_name: Option<String>,
+    pub polarity: Polarity,
+    pub modality: Modality,
 }
 
 /// One index the write updated.
@@ -778,16 +788,85 @@ pub struct EncodeTraceDedup {
 
 // --- encode ----------------------------------------------------------------
 
+/// Source metadata for a single utterance. Citation offsets address only the utterance.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceContext {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub said_at: Option<SourceTime>,
+    /// A BCP-47 language tag, validated by the server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub locale: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speaker: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub listener: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document: Option<SourceDocument>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<SourceAttachment>,
+}
+
+/// A source clock reading at its supplied precision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum SourceTime {
+    /// A wall clock with no known offset.
+    Civil {
+        dt: CivilDateTime,
+        precision: TimePrecision,
+    },
+    Instant {
+        #[serde(
+            serialize_with = "serialize_decimal_i128",
+            deserialize_with = "decimal_i128"
+        )]
+        nanos: i128,
+        precision: TimePrecision,
+        /// Seconds east of UTC, when the local offset is known.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        zone: Option<i32>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimePrecision {
+    Year,
+    Season,
+    Month,
+    Week,
+    Day,
+    PartOfDay,
+    Hour,
+    Minute,
+    Second,
+    Nanos,
+}
+
+fn serialize_decimal_i128<S: serde::Serializer>(
+    value: &i128,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(value)
+}
+
+fn decimal_i128<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<i128, D::Error> {
+    let value = String::deserialize(decoder)?;
+    let digits = value.strip_prefix('-').unwrap_or(&value);
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(serde::de::Error::custom("expected a signed decimal string"));
+    }
+    value.parse().map_err(serde::de::Error::custom)
+}
+
 /// `encode` input.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct EncodeInput {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub speaker: Option<String>,
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub occurred_at_unix_nanos: Option<u64>,
+    pub source_context: Option<SourceContext>,
     /// [`WaitMode::Ack`] (the default, omitted from the body) returns once the
     /// write is durable, with background derivation still running and
     /// `trace` absent. [`WaitMode::Derived`] holds the response until
@@ -957,7 +1036,17 @@ pub struct RecallGraph {
     #[serde(default)]
     pub statements: Vec<serde_json::Value>,
     #[serde(default)]
-    pub relations: Vec<serde_json::Value>,
+    pub relations: Vec<RecallRelation>,
+}
+
+/// A relation incident to an entity mentioned by the recalled memory.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct RecallRelation {
+    pub from_name: Option<String>,
+    pub predicate: String,
+    pub to_name: Option<String>,
+    pub polarity: Polarity,
+    pub modality: Modality,
 }
 
 /// One source turn in a recalled exchange.
@@ -965,7 +1054,8 @@ pub struct RecallGraph {
 pub struct ExchangeMember {
     pub memory_id: String,
     pub text: Option<String>,
-    pub occurred_at_unix_nanos: Option<u64>,
+    pub said_at: Option<SourceTime>,
+    pub event_time: Option<PromotedEventTime>,
     pub created_at_unix_nanos: u64,
     pub speaker: Option<String>,
     pub matched: bool,
@@ -1034,7 +1124,8 @@ pub struct MemoryHit {
     pub lsn: u64,
     pub flags: u32,
     pub consolidated_at_unix_nanos: Option<u64>,
-    pub occurred_at_unix_nanos: Option<u64>,
+    pub said_at: Option<SourceTime>,
+    pub event_time: Option<PromotedEventTime>,
     pub edges_out_count: u32,
     pub edges_in_count: u32,
 }
@@ -1425,7 +1516,7 @@ pub struct MemoryListItem {
     pub kind: MemoryKind,
     pub state: MemoryState,
     pub created_at_unix_nanos: u64,
-    pub occurred_at_unix_nanos: u64,
+    pub said_at: Option<SourceTime>,
     pub last_accessed_at_unix_nanos: u64,
     pub salience: f32,
     pub access_count: u32,
@@ -1460,7 +1551,7 @@ pub struct StageRecord {
     pub kind: MemoryKind,
     pub salience: f32,
     pub created_at_unix_nanos: u64,
-    pub occurred_at_unix_nanos: u64,
+    pub said_at: Option<SourceTime>,
     pub vector_dim: u32,
     pub text_len: u32,
     pub lsn: u64,
@@ -1486,7 +1577,7 @@ pub struct StageGraphNode {
 }
 
 /// An edge in the knowledge graph an encode produced.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct StageGraphEdge {
     pub source: String,
     pub target: String,
@@ -1494,6 +1585,29 @@ pub struct StageGraphEdge {
     pub kind: String,
     pub confidence: f32,
     pub event_at_unix_nanos: Option<u64>,
+    pub polarity: Option<Polarity>,
+    pub modality: Option<Modality>,
+}
+
+#[derive(Deserialize)]
+#[serde(remote = "StageGraphEdge")]
+struct StageGraphEdgeFields {
+    source: String,
+    target: String,
+    predicate: String,
+    kind: String,
+    confidence: f32,
+    event_at_unix_nanos: Option<u64>,
+    polarity: Option<Polarity>,
+    modality: Option<Modality>,
+}
+
+impl<'de> Deserialize<'de> for StageGraphEdge {
+    fn deserialize<D: serde::Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
+        let edge = StageGraphEdgeFields::deserialize(decoder)?;
+        check_edge_qualification(&edge.kind, edge.polarity, edge.modality)?;
+        Ok(edge)
+    }
 }
 
 /// The knowledge graph an encode produced.
@@ -1510,6 +1624,7 @@ pub struct StageArtifact {
     pub record: Option<StageRecord>,
     pub keyword_fields: Vec<StageKeywordField>,
     pub graph: Option<StageGraph>,
+    pub receipt: Option<DerivationReceiptView>,
 }
 
 /// `memory_inspect` result.
@@ -1527,6 +1642,9 @@ pub struct MemoryInspect {
     pub memory_id: String,
     pub text: String,
     pub artifact: StageArtifact,
+    /// Source metadata and assertion rows are scoped to the inspected memory.
+    pub source_context: Option<SourceContext>,
+    pub assertion_inspect: Option<AssertionInspectView>,
     /// Memory↔memory edges anchored at this memory, both directions.
     ///
     /// The read side of [`crate::http::BrainHttpClient::link`]. Distinct from
@@ -1540,6 +1658,174 @@ pub struct MemoryInspect {
     /// True when `edges` is only part of the set; code that treats `edges` as complete without reading this is wrong.
     #[serde(default)]
     pub edges_truncated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct AssertionId {
+    pub memory_id: String,
+    #[serde(deserialize_with = "decimal_u64")]
+    pub generation: u64,
+    pub ordinal: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimePoint {
+    Instant(#[serde(deserialize_with = "decimal_i128")] i128),
+    Civil(CivilDateTime),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimeBound {
+    Closed(TimePoint),
+    Open,
+}
+
+/// Time interval with an inclusive start and exclusive end when specified.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub struct TimeInterval {
+    pub start: TimeBound,
+    pub end: TimeBound,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimeAnchor {
+    Absolute,
+    SaidAt,
+    RelativeTo(u32),
+    AfterAssertion(u32),
+    BetweenAssertions { start: u32, end: u32 },
+}
+
+/// The resolved time of the assertion that promoted a recall hit or exchange member.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct PromotedEventTime {
+    pub assertion_id: AssertionId,
+    pub interval: TimeInterval,
+    pub precision: TimePrecision,
+    pub approximate: bool,
+    pub quote_span: Span,
+    pub anchor: TimeAnchor,
+    /// The cited text, when the source utterance is visible to the caller.
+    pub quote: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnchorFailure {
+    Absent,
+    AnchorTooCoarse,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnknownTimeReason {
+    NoExpression,
+    MissingAnchor(AnchorFailure),
+    Ambiguous,
+    Unsupported,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EventTime {
+    Resolved {
+        interval: TimeInterval,
+        precision: TimePrecision,
+        approximate: bool,
+        quote: Span,
+        anchor: TimeAnchor,
+    },
+    ObservedAt,
+    Unknown(UnknownTimeReason),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub struct AssertionTime {
+    pub event_time: EventTime,
+    pub validity: Option<EventTime>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlotValue {
+    Entity {
+        id: String,
+        provenance: EntityProvenance,
+    },
+    Literal {
+        value: AssertionLiteral,
+        citation: SlotCitation,
+    },
+    Unresolved {
+        span: Span,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Slots {
+    /// Values keyed by the role ordinal declared by the active schema.
+    pub values: Vec<(u16, SlotValue)>,
+    pub quantities: Vec<Quantity>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct AssertionInspectRow {
+    pub assertion_id: AssertionId,
+    #[serde(deserialize_with = "schema_generation_hex")]
+    pub schema_generation_id: SchemaGenerationId,
+    pub fact_type: FactType,
+    pub predicate: Predicate,
+    pub reporter: Option<SlotValue>,
+    pub evidence: Vec<Span>,
+    pub slots: Slots,
+    pub polarity: Polarity,
+    pub modality: Modality,
+    pub time: AssertionTime,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct AssertionInspectView {
+    pub assertions: Vec<AssertionInspectRow>,
+    pub receipt: Option<DerivationReceiptView>,
+    pub total_assertions: u32,
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct DerivationReceiptView {
+    /// Schema identity of the settled set, including when it has no assertions.
+    #[serde(deserialize_with = "schema_generation_hex")]
+    pub schema_generation_id: SchemaGenerationId,
+    pub detect: DetectReceiptView,
+    pub compose: ComposeReceiptView,
+    pub admit: AdmitReceiptView,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdmissionDisposition {
+    Admitted(AssertionId),
+    Dropped(AdmissionReason),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct AdmitReceiptRowView {
+    pub ordinal: u32,
+    pub disposition: AdmissionDisposition,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdmitReceiptView {
+    NotRun,
+    Failed(AdmitFailure),
+    Completed {
+        outcomes: ReceiptRows<AdmitReceiptRowView>,
+        downgrades: ReceiptRows<SlotDowngradeView>,
+    },
 }
 
 /// One memory↔memory edge, as returned by `memory_inspect`.
@@ -1745,6 +2031,8 @@ pub struct TraversalStep {
     pub to: String,
     pub relation_type: String,
     pub depth: u32,
+    pub polarity: Polarity,
+    pub modality: Modality,
 }
 
 /// One path the traversal found, as an ordered list of steps.
@@ -1804,6 +2092,8 @@ pub struct RelationDetail {
     pub relation_type: String,
     pub from_entity: String,
     pub to_entity: String,
+    pub polarity: Polarity,
+    pub modality: Modality,
     pub confidence: f32,
     pub valid_from_unix_nanos: u64,
     pub valid_to_unix_nanos: u64,
@@ -2105,12 +2395,48 @@ pub struct GraphNode {
 }
 
 /// One edge of the typed graph.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug)]
 pub struct GraphEdge {
     pub from_id: String,
     pub to_id: String,
     pub kind: String,
     pub label: String,
+    pub polarity: Option<Polarity>,
+    pub modality: Option<Modality>,
+}
+
+#[derive(Deserialize)]
+#[serde(remote = "GraphEdge")]
+struct GraphEdgeFields {
+    from_id: String,
+    to_id: String,
+    kind: String,
+    label: String,
+    polarity: Option<Polarity>,
+    modality: Option<Modality>,
+}
+
+impl<'de> Deserialize<'de> for GraphEdge {
+    fn deserialize<D: serde::Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
+        let edge = GraphEdgeFields::deserialize(decoder)?;
+        check_edge_qualification(&edge.kind, edge.polarity, edge.modality)?;
+        Ok(edge)
+    }
+}
+
+fn check_edge_qualification<E: serde::de::Error>(
+    kind: &str,
+    polarity: Option<Polarity>,
+    modality: Option<Modality>,
+) -> Result<(), E> {
+    match (kind, polarity, modality) {
+        ("relation", Some(_), Some(_)) => Ok(()),
+        ("relation", _, _) => Err(E::custom("relation edges require polarity and modality")),
+        (_, None, None) => Ok(()),
+        _ => Err(E::custom(
+            "only relation edges can carry polarity and modality",
+        )),
+    }
 }
 
 /// `graph_fetch` result. `next_cursor` is absent on the last page.
@@ -2157,6 +2483,7 @@ pub struct Schema {
 /// One schema validation diagnostic, positioned in the document.
 #[derive(Clone, Debug, Deserialize)]
 pub struct SchemaError {
+    /// Stable issue code supplied by the schema validator.
     pub code: String,
     pub message: String,
     pub line: u32,
@@ -2574,6 +2901,28 @@ fn decimal_u64<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<u64, D::E
     value.parse().map_err(serde::de::Error::custom)
 }
 
+fn schema_generation_hex<'de, D: serde::Deserializer<'de>>(
+    decoder: D,
+) -> Result<SchemaGenerationId, D::Error> {
+    let value = String::deserialize(decoder)?;
+    let mut id = [0; 32];
+    if value.len() != id.len() * 2
+        || !value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(serde::de::Error::custom(
+            "expected a schema generation ID with 64 lowercase hexadecimal digits",
+        ));
+    }
+    for (index, byte) in id.iter_mut().enumerate() {
+        let start = index * 2;
+        *byte =
+            u8::from_str_radix(&value[start..start + 2], 16).map_err(serde::de::Error::custom)?;
+    }
+    Ok(id)
+}
+
 /// Settlement snapshot for the addressed space.
 #[derive(Clone, Debug, Deserialize)]
 pub struct SpaceStatus {
@@ -2606,6 +2955,26 @@ pub struct SpaceStatus {
     pub first_failure: Option<SpaceStatusFailure>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub latest_failure: Option<SpaceStatusFailure>,
+    pub schema_rederivation: SchemaRederivationStatus,
+}
+
+/// Progress for the active schema generation in this space.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct SchemaRederivationStatus {
+    #[serde(deserialize_with = "schema_generation_hex")]
+    pub schema_generation_id: SchemaGenerationId,
+    pub state: SchemaRederivationState,
+    pub scan_complete: bool,
+    #[serde(deserialize_with = "decimal_u64")]
+    pub examined: u64,
+    #[serde(deserialize_with = "decimal_u64")]
+    pub replaced: u64,
+    #[serde(deserialize_with = "decimal_u64")]
+    pub skipped: u64,
+    #[serde(deserialize_with = "decimal_u64")]
+    pub pending: u64,
+    #[serde(deserialize_with = "decimal_u64")]
+    pub failed: u64,
 }
 
 /// An accepted write that cannot settle without repair.
@@ -3192,6 +3561,8 @@ pub struct EncodeVectorInput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_context: Option<SourceContext>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<MemoryKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub salience_hint: Option<f32>,
@@ -3214,6 +3585,7 @@ impl Default for EncodeVectorInput {
             vector: Vec::new(),
             model_fingerprint: String::new(),
             session: None,
+            source_context: None,
             kind: None,
             salience_hint: None,
             deduplicate: true,

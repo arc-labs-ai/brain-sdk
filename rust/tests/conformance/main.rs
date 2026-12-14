@@ -294,7 +294,7 @@ fn registry() -> BTreeMap<&'static str, Checker> {
     payload!("req_auth", AuthPayload);
     payload!("resp_welcome", WelcomePayload);
     payload!("resp_auth_ok", AuthOkPayload);
-    payload!("req_encode", EncodeRequest);
+    m.insert("req_encode", Box::new(check_encode_source_context));
     payload!("req_encode_trace", EncodeRequest);
     payload!("req_encode_allow_duplicates", EncodeRequest);
     payload!("req_recall", RecallRequest);
@@ -309,7 +309,7 @@ fn registry() -> BTreeMap<&'static str, Checker> {
     payload!("resp_error_act_as_denied", ErrorResponse);
     payload!("resp_encode", EncodeResponse);
     payload!("resp_encode_trace", EncodeResponse);
-    payload!("resp_recall", RecallResponseFrame);
+    m.insert("resp_recall", Box::new(check_recall_exchange));
     payload!("resp_recall_trace", RecallResponseFrame);
     // The two shapes a top-K response structurally cannot carry: a cell whose
     // value is disputed, and the explicit "there is no such fact".
@@ -318,8 +318,11 @@ fn registry() -> BTreeMap<&'static str, Checker> {
     payload!("req_memory_list", MemoryListRequest);
     payload!("resp_memory_list", MemoryListResponseFrame);
     payload!("req_memory_inspect", MemoryInspectRequest);
-    payload!("resp_memory_inspect", MemoryInspectResponse);
-    payload!("resp_memory_inspect_truncated", MemoryInspectResponse);
+    m.insert("resp_memory_inspect", Box::new(check_inspection_generation));
+    m.insert(
+        "resp_memory_inspect_truncated",
+        Box::new(check_inspection_generation),
+    );
     payload!("req_graph_fetch", GraphFetchRequest);
     payload!("resp_graph_fetch", GraphFetchResponseFrame);
     payload!("resp_forget", ForgetResponse);
@@ -330,7 +333,12 @@ fn registry() -> BTreeMap<&'static str, Checker> {
     payload!("req_relation_create", RelationCreateRequest);
     payload!("resp_relation_create", RelationCreateResponse);
     payload!("req_schema_upload", SchemaUploadRequest);
+    payload!("req_schema_upload_user_labels", SchemaUploadRequest);
     payload!("resp_schema_upload", SchemaUploadResponse);
+    m.insert(
+        "resp_schema_upload_invalid_role",
+        Box::new(check_schema_issue),
+    );
     payload!("req_materialize_procedural", MaterializeProceduralRequest);
     payload!("resp_materialize_procedural", MaterializeProceduralResponse);
     payload!("resp_entity_get", EntityGetResponse);
@@ -362,6 +370,10 @@ fn registry() -> BTreeMap<&'static str, Checker> {
     payload!("req_space_state", SpaceStateRequest);
     payload!("resp_space_state", SpaceStateResponse);
     payload!("resp_space_state_bytes", SpaceStateResponse);
+    m.insert(
+        "resp_space_status_schema_rederivation",
+        Box::new(check_schema_rederivation),
+    );
     payload!("req_receipt_lookup", ReceiptLookupRequest);
     payload!("req_receipt_lookup_by_request_id", ReceiptLookupRequest);
     payload!("resp_receipt_lookup_found", ReceiptLookupResponse);
@@ -599,7 +611,18 @@ fn every_corpus_case_has_a_handler() {
 #[test]
 fn all_corpus_cases_round_trip() {
     let reg = registry();
-    for name in index_cases() {
+    let cases = index_cases();
+    for required in [
+        "req_schema_upload_user_labels",
+        "resp_schema_upload_invalid_role",
+        "resp_space_status_schema_rederivation",
+    ] {
+        assert!(
+            cases.iter().any(|name| name == required),
+            "corpus index lacks {required}"
+        );
+    }
+    for name in cases {
         let check = reg.get(name.as_str()).unwrap_or_else(|| {
             panic!("no handler for {name}; every_corpus_case_has_a_handler should have caught this")
         });
@@ -635,6 +658,16 @@ fn recall_space_reads() -> Vec<RecallTraceSpaceRead> {
             latency_micros: 80,
         },
     ]
+}
+
+fn cbor_field<'a>(value: &'a ciborium::value::Value, key: &str) -> &'a ciborium::value::Value {
+    let (_, field) = value
+        .as_map()
+        .expect("map")
+        .iter()
+        .find(|(k, _)| k.as_text() == Some(key))
+        .unwrap_or_else(|| panic!("missing CBOR field {key}"));
+    field
 }
 
 fn cbor_field_mut<'a>(
@@ -711,14 +744,42 @@ fn subscription_cursors_match_the_native_corpus() {
 
 #[test]
 fn encode_speaker_matches_the_native_corpus() {
-    check_payload::<EncodeRequest>("req_encode");
-    let request: EncodeRequest = from_cbor_bytes(&read_bin("req_encode")).unwrap();
-    assert_eq!(request.speaker.as_deref(), Some("alice"));
+    check_encode_source_context("req_encode");
+}
+
+fn check_encode_source_context(name: &str) {
+    check_payload::<EncodeRequest>(name);
+    let request: EncodeRequest = from_cbor_bytes(&read_bin(name)).unwrap();
+    let source = request.source_context.expect("source context");
+    assert_eq!(source.speaker.as_deref(), Some("alice"));
+    assert_eq!(source.listener.as_deref(), Some("Bo"));
+    assert_eq!(source.locale.as_deref(), Some("en-US"));
+    assert_eq!(source.document.unwrap().id.as_deref(), Some("note-42"));
+    assert_eq!(
+        source.attachments[0].caption.as_deref(),
+        Some("Observation")
+    );
+    let Some(SourceTime::Civil { dt, precision }) = source.said_at else {
+        panic!("expected a civil source time");
+    };
+    assert_eq!(
+        (dt.year, dt.month, dt.day, dt.hour, dt.minute),
+        (2022, 11, 11, 0, 6)
+    );
+    assert_eq!(precision, TimePrecision::Minute);
+
+    let delegated: EncodeRequest = from_cbor_bytes(&read_bin("req_encode_act_as")).unwrap();
+    assert!(delegated.source_context.is_none());
 }
 
 #[test]
 fn recall_exchange_matches_the_native_corpus() {
-    let bytes = read_bin("resp_recall");
+    check_recall_exchange("resp_recall");
+}
+
+fn check_recall_exchange(name: &str) {
+    check_payload::<RecallResponseFrame>(name);
+    let bytes = read_bin(name);
     let frame: RecallResponseFrame = from_cbor_bytes(&bytes).unwrap();
     let [hit] = frame.memories.as_slice() else {
         panic!("expected one recall hit");
@@ -732,7 +793,70 @@ fn recall_exchange_matches_the_native_corpus() {
     assert!(!before.matched);
     assert!(matched.matched);
     assert_eq!(matched.memory_id, hit.memory_id);
-    assert_eq!(to_cbor_bytes(&frame), bytes);
+    assert_eq!(hit.said_at, matched.said_at);
+    assert!(before.event_time.is_none());
+    let event = hit.event_time.as_ref().expect("promoting event");
+    assert_eq!(matched.event_time.as_ref(), Some(event));
+    assert_eq!(event.assertion_id.memory_id, hit.memory_id);
+    assert_eq!(event.assertion_id.ordinal, 2);
+    assert_eq!(event.precision, TimePrecision::Day);
+    assert_eq!(event.quote.as_deref(), Some("yesterday"));
+}
+
+fn check_schema_issue(name: &str) {
+    check_payload::<SchemaUploadResponse>(name);
+    let response: SchemaUploadResponse = from_cbor_bytes(&read_bin(name)).unwrap();
+    let [issue] = response.validation_errors.as_slice() else {
+        panic!("expected one schema issue");
+    };
+    assert_eq!(issue.code, "InvalidRoleShape");
+    assert_eq!(
+        (issue.line, issue.column, issue.length, issue.severity),
+        (14, 22, 6, 2)
+    );
+}
+
+fn check_inspection_generation(name: &str) {
+    check_payload::<MemoryInspectResponse>(name);
+    let raw: ciborium::value::Value = from_cbor_bytes(&read_bin(name)).unwrap();
+    let inspect = cbor_field(&raw, "assertion_inspect");
+    let receipt = cbor_field(inspect, "receipt");
+    let generation = cbor_field(receipt, "schema_generation_id");
+    assert_eq!(generation.as_bytes().unwrap().as_slice(), &[0x66; 32]);
+    let rows = cbor_field(inspect, "assertions").as_array().unwrap();
+    let expected_rows = usize::from(name == "resp_memory_inspect");
+    assert_eq!(rows.len(), expected_rows);
+    for row in rows {
+        assert_eq!(cbor_field(row, "schema_generation_id"), generation);
+    }
+}
+
+fn check_schema_rederivation(name: &str) {
+    check_payload::<SpaceStatusResponse>(name);
+    let mut raw: ciborium::value::Value = from_cbor_bytes(&read_bin(name)).unwrap();
+    let progress = cbor_field_mut(&mut raw, "schema_rederivation");
+    assert_eq!(
+        cbor_field(progress, "schema_generation_id")
+            .as_bytes()
+            .unwrap()
+            .len(),
+        32
+    );
+    assert_eq!(cbor_field(progress, "state").as_text(), Some("complete"));
+    assert_eq!(cbor_field(progress, "scan_complete").as_bool(), Some(true));
+    assert!(
+        u64::try_from(cbor_field(progress, "examined").as_integer().unwrap()).unwrap()
+            > (1_u64 << 53)
+    );
+
+    *cbor_field_mut(progress, "state") = ciborium::value::Value::Text("idle".into());
+    *cbor_field_mut(progress, "scan_complete") = ciborium::value::Value::Bool(false);
+    for key in ["examined", "replaced", "skipped", "pending", "failed"] {
+        *cbor_field_mut(progress, key) = ciborium::value::Value::Integer(0.into());
+    }
+    let idle = to_cbor_bytes(&raw);
+    let decoded: SpaceStatusResponse = from_cbor_bytes(&idle).expect("decode idle baseline");
+    assert_eq!(to_cbor_bytes(&decoded), idle);
 }
 
 #[test]

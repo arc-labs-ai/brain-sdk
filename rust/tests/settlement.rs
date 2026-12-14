@@ -9,21 +9,26 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use brain_db_sdk::error::WaitSettledError;
-use brain_db_sdk::http::{BrainHttpClient, WaitSettledError as HttpWaitError};
+use brain_db_sdk::http::{
+    BrainHttpClient, SchemaRederivationStatus as HttpSchemaRederivationStatus,
+    WaitSettledError as HttpWaitError,
+};
 use brain_db_sdk::transport::{read_frame, write_frame};
 use brain_db_sdk::wire::cbor::{from_cbor_bytes, to_cbor_bytes};
 use brain_db_sdk::wire::frame::{Frame, FLAG_EOS};
 use brain_db_sdk::wire::opcode::Opcode;
 use brain_db_sdk::wire::types::{
     AuthOkPayload, HelloPayload, LifecycleFailureCause, LifecycleStage, LifecycleState,
-    ServerFeatures, SpacePermissions, SpaceStatusFailure, SpaceStatusRequest, SpaceStatusResponse,
-    SubscribeRequest, SubscriptionFilter, SubscriptionJournalEvent, WelcomePayload,
+    SchemaRederivationState, SchemaRederivationStatus, ServerFeatures, SpacePermissions,
+    SpaceStatusFailure, SpaceStatusRequest, SpaceStatusResponse, SubscribeRequest,
+    SubscriptionFilter, SubscriptionJournalEvent, WelcomePayload,
 };
 use brain_db_sdk::{Auth, BrainClient, CallOptions, EncodeBuilder};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
 const TARGET: u64 = u64::MAX - 1;
+const SCHEMA_COUNTER: u64 = 1 << 53;
 const LIMIT: Duration = Duration::from_secs(2);
 
 fn snapshot(poll: usize, failed: bool) -> SpaceStatusResponse {
@@ -48,6 +53,16 @@ fn snapshot(poll: usize, failed: bool) -> SpaceStatusResponse {
         failed_writes: u64::from(failed),
         first_failure: failure.clone(),
         latest_failure: failure,
+        schema_rederivation: SchemaRederivationStatus {
+            schema_generation_id: [0xab; 32],
+            state: SchemaRederivationState::Running,
+            scan_complete: true,
+            examined: 4 * SCHEMA_COUNTER + 18,
+            replaced: SCHEMA_COUNTER + 1,
+            skipped: SCHEMA_COUNTER + 3,
+            pending: SCHEMA_COUNTER + 5,
+            failed: SCHEMA_COUNTER + 9,
+        },
     }
 }
 
@@ -281,6 +296,8 @@ async fn status_wait_contract_http() {
                     body["accepted_write_lsn"] = serde_json::json!(TARGET + 1);
                 }
                 stringify_wide(&mut body);
+                body["schema_rederivation"]["schema_generation_id"] =
+                    serde_json::json!("ab".repeat(32));
                 let status = if mode == "refusal" {
                     body =
                         serde_json::json!({"code":"invalid_argument","message":"space not found"});
@@ -357,6 +374,20 @@ async fn status_wait_contract_http() {
                 assert_eq!(value.accepted_write_lsn, u64::MAX);
                 assert_eq!(value.settled_through_lsn, TARGET);
                 assert!(!value.settled);
+                let expected = snapshot(2, false).schema_rederivation;
+                assert_eq!(
+                    value.schema_rederivation,
+                    HttpSchemaRederivationStatus {
+                        schema_generation_id: expected.schema_generation_id,
+                        state: expected.state,
+                        scan_complete: expected.scan_complete,
+                        examined: expected.examined,
+                        replaced: expected.replaced,
+                        skipped: expected.skipped,
+                        pending: expected.pending,
+                        failed: expected.failed,
+                    }
+                );
             }
         }
     }

@@ -561,8 +561,8 @@ class BrainClient:
     def encode(
         self, request: EncodeRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
     ) -> Answered[EncodeResponse]:
-        """Store a memory from text (ENCODE). The server owns the embedding,
-        kind classification, salience, and edge extraction.
+        """Store an utterance and its optional structured source context (ENCODE).
+        The server owns the embedding, kind classification, salience, and edge extraction.
 
         A request built with ``WaitMode.DERIVED`` blocks on the asynchronous
         half of the write and runs under ``derived_write_timeout`` instead of
@@ -579,10 +579,8 @@ class BrainClient:
     def encode_vector_direct(
         self, request: EncodeVectorDirectRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
     ) -> Answered[EncodeResponse]:
-        """Write a pre-computed embedding directly (ENCODE_VECTOR_DIRECT),
-        bypassing the server's owned embedding. The vector rides the trailing
-        raw little-endian f32 section of the frame, not the CBOR map;
-        ``encode_payload`` appends it at the codec seam."""
+        """Write a pre-computed embedding with optional structured source context.
+        ENCODE_VECTOR_DIRECT carries the vector in the trailing f32 section."""
         return self._unary(
             Opcode.ENCODE_VECTOR_DIRECT_REQ,
             Opcode.ENCODE_VECTOR_DIRECT_RESP,
@@ -670,7 +668,8 @@ class BrainClient:
         """Inspect one memory's durable write-artifact bundle (MEMORY_INSPECT):
         its text plus the per-stage record of what the write built — the
         embedding vector, the stored record, the analyzed keyword terms, the
-        extracted knowledge graph, and the memory's outgoing ``edges``.
+        extracted knowledge graph, and the memory's edges. Set ``request.trace``
+        to request source context, bounded assertion rows, and their receipt.
 
         An id that does not exist under the caller's scope is refused with
         ``MemoryNotFound`` in the ``NotFound`` category, like every other read
@@ -1146,7 +1145,7 @@ class BrainClient:
     def space_status(
         self, request: SpaceStatusRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
     ) -> Answered[SpaceStatusResponse]:
-        """Read settlement status for the request's exact space."""
+        """Read write settlement and schema re-derivation progress for the exact space."""
         payload = encode_request(Opcode.SPACE_STATUS_REQ, encode_payload(request), options)
         return _decode_space_status(self._conn.request(Opcode.SPACE_STATUS_REQ, payload))
 
@@ -1158,7 +1157,7 @@ class BrainClient:
         *,
         target_lsn: int | None = None,
     ) -> Answered[SpaceStatusResponse]:
-        """Wait for the target LSN, or the accepted watermark of the first successful poll."""
+        """Wait for the target write LSN, or use the accepted LSN of the first successful poll."""
         wait = _SettlementWait(time.monotonic, timeout, target_lsn)
         payload = encode_request(Opcode.SPACE_STATUS_REQ, encode_payload(request), options)
         while True:

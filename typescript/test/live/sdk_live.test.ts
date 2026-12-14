@@ -19,14 +19,15 @@ async function client() {
     auth: { kind: "token", token: new TextEncoder().encode(KEY) },
   });
 }
-const enc = (c: any, text: string) =>
-  c.encode({
+async function enc(c: BrainClient, text: string) {
+  const { value } = await c.encode({
     text,
     sessionId: 1n,
     txnId: null,
-    occurredAtUnixNanos: null,
     actAs: null,
   });
+  return value;
+}
 
 describe.skipIf(!LIVE)("brain-db via the TypeScript SDK (live)", () => {
   it("exercises sizes, context recall, relations and failures", async () => {

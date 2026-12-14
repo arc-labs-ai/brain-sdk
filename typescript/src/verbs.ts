@@ -19,6 +19,7 @@ import {
   type RecallRequest,
   type RecallScopeWire,
   type ResolvedCell,
+  type SourceContext,
   WaitMode,
   type WantWire,
   type WireUuid,
@@ -26,16 +27,8 @@ import {
 
 /** Builder for an ENCODE request (defaults: session 0). */
 export class EncodeBuilder {
-  private author?: string;
-
-  /** Set the author of the memory. */
-  speaker(speaker: string): this {
-    this.author = speaker;
-    return this;
-  }
-
   private sessionId = 0n;
-  private occurredAtUnixNanos: bigint | null = null;
+  private sourceContext: SourceContext | null = null;
   private actAsIdentity: ActAs | null = null;
   private waitMode: WaitMode = WaitMode.Ack;
   private allowDups = false;
@@ -47,9 +40,9 @@ export class EncodeBuilder {
     return this;
   }
 
-  /** Stamp the wall-clock time the remembered event occurred. */
-  occurredAt(unixNanos: bigint): this {
-    this.occurredAtUnixNanos = unixNanos;
+  /** Attach source metadata separately from the utterance. */
+  source(context: SourceContext): this {
+    this.sourceContext = context;
     return this;
   }
 
@@ -70,10 +63,10 @@ export class EncodeBuilder {
   }
 
   /** Opt out of content dedup and force a distinct memory. By default Brain
-   * dedupes byte-identical text on `(space, sessionId, BLAKE3(text))` and
+   * dedupes by space, session, text and normalized speaker and
    * returns the existing memory (`wasDeduplicated = true`) without writing.
    * Call this when the same text is a genuinely distinct observation that must
-   * coexist (e.g. the same fact re-stated at a different `occurredAt`). */
+   * coexist (e.g. the same fact re-stated at a different said-at). */
   allowDuplicates(allow = true): this {
     this.allowDups = allow;
     return this;
@@ -85,11 +78,10 @@ export class EncodeBuilder {
       text: this.text,
       sessionId: this.sessionId,
       txnId: null,
-      occurredAtUnixNanos: this.occurredAtUnixNanos,
+      sourceContext: this.sourceContext,
       actAs: this.actAsIdentity,
       wait: this.waitMode,
       allowDuplicates: this.allowDups,
-      ...(this.author === undefined ? {} : { speaker: this.author }),
     };
   }
 }

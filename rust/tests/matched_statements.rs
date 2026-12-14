@@ -1,14 +1,17 @@
 //! Recall response decoding for matched statements and retriever names.
 
-use brain_db_sdk::http::types::{RecallResult, RetrieverName};
+use brain_db_sdk::http::types::{
+    RecallResult, RetrieverName, SourceTime as HttpSourceTime, TimePrecision as HttpTimePrecision,
+};
 use brain_db_sdk::wire::cbor::{from_cbor_bytes, to_cbor_bytes, CborError};
 use brain_db_sdk::wire::types::{
-    AnswerShapeWire, RecallResponseFrame, RetrieverNameWire, ShapeDispositionWire,
+    AnswerShapeWire, RecallResponseFrame, RetrieverNameWire, ShapeDispositionWire, SourceTime,
+    TimePrecision,
 };
 use ciborium::Value as CborValue;
 use serde_json::{json, Value};
 
-fn recall_fixture(retrievers: Value) -> Value {
+fn recall_fixture(retrievers: Value, matched_said_at: &Value) -> Value {
     let hit = json!({
         "memory_id": "1",
         "text": "Memory evidence",
@@ -29,8 +32,15 @@ fn recall_fixture(retrievers: Value) -> Value {
         "edges_out_count": 0,
         "edges_in_count": 0,
         "exchange": [
-            {"memory_id":"9","text":"","occurred_at_unix_nanos":null,"created_at_unix_nanos":1,"speaker":null,"matched":false},
-            {"memory_id":"1","text":"Memory evidence","occurred_at_unix_nanos":9_007_199_254_740_993_u64,"created_at_unix_nanos":2,"speaker":null,"matched":true}
+            {"memory_id":"9","text":"","created_at_unix_nanos":1,"speaker":null,"matched":false},
+            {
+                "memory_id": "1",
+                "text": "Memory evidence",
+                "said_at": matched_said_at,
+                "created_at_unix_nanos": 2,
+                "speaker": null,
+                "matched": true
+            }
         ]
     });
     let mut populated = hit.clone();
@@ -54,6 +64,20 @@ fn recall_fixture(retrievers: Value) -> Value {
         "is_final": true,
         "cumulative_count": 2
     })
+}
+
+fn native_recall_fixture() -> Value {
+    recall_fixture(
+        json!([3]),
+        &json!({"Instant": {"nanos": 9_007_199_254_740_993_u64, "precision": "Nanos"}}),
+    )
+}
+
+fn http_recall_fixture() -> Value {
+    recall_fixture(
+        json!(["statement", "future_retriever"]),
+        &json!({"instant": {"nanos": "9007199254740993", "precision": "nanos"}}),
+    )
 }
 
 fn omit_matched_statements(fixture: &mut Value) {
@@ -118,7 +142,7 @@ fn native_payload(mut fixture: Value) -> Vec<u8> {
 
 #[test]
 fn native_recall_decodes_matched_statements() {
-    let payload = native_payload(recall_fixture(json!([3])));
+    let payload = native_payload(native_recall_fixture());
     let response: RecallResponseFrame = from_cbor_bytes(&payload).unwrap();
     let [populated, empty] = response.memories.as_slice() else {
         panic!("expected two memory hits");
@@ -132,9 +156,17 @@ fn native_recall_decodes_matched_statements() {
     };
     assert_eq!(before.memory_id, 9);
     assert!(!before.matched);
+    assert_eq!(before.said_at, None);
     assert!(matched.matched);
     assert_eq!(matched.memory_id, populated.memory_id);
-    assert_eq!(matched.occurred_at_unix_nanos, Some(9_007_199_254_740_993));
+    assert_eq!(
+        matched.said_at,
+        Some(SourceTime::Instant {
+            nanos: 9_007_199_254_740_993,
+            precision: TimePrecision::Nanos,
+            zone: None,
+        })
+    );
     let [first, second] = populated.matched_statements.as_slice() else {
         panic!("expected two matched statements");
     };
@@ -159,7 +191,7 @@ fn native_recall_decodes_matched_statements() {
 
 #[test]
 fn native_recall_rejects_omitted_exchange() {
-    let mut fixture = recall_fixture(json!([3]));
+    let mut fixture = native_recall_fixture();
     fixture["memories"][0]
         .as_object_mut()
         .unwrap()
@@ -170,7 +202,7 @@ fn native_recall_rejects_omitted_exchange() {
 
 #[test]
 fn http_recall_decodes_matched_statements() {
-    let body = recall_fixture(json!(["statement", "future_retriever"])).to_string();
+    let body = http_recall_fixture().to_string();
     let response: RecallResult = serde_json::from_str(&body).unwrap();
     let [populated, empty] = response.memories.as_slice() else {
         panic!("expected two memory hits");
@@ -178,6 +210,18 @@ fn http_recall_decodes_matched_statements() {
     assert_eq!(
         populated.contributing_retrievers,
         [RetrieverName::Statement, RetrieverName::Unknown]
+    );
+    let [before, matched] = populated.exchange.as_slice() else {
+        panic!("expected two exchange turns");
+    };
+    assert_eq!(before.said_at, None);
+    assert_eq!(
+        matched.said_at,
+        Some(HttpSourceTime::Instant {
+            nanos: 9_007_199_254_740_993,
+            precision: HttpTimePrecision::Nanos,
+            zone: None,
+        })
     );
     let [first, second] = populated.matched_statements.as_slice() else {
         panic!("expected two matched statements");
@@ -205,7 +249,7 @@ fn http_recall_decodes_matched_statements() {
 
 #[test]
 fn native_recall_rejects_omitted_matched_statements() {
-    let mut fixture = recall_fixture(json!([3]));
+    let mut fixture = native_recall_fixture();
     omit_matched_statements(&mut fixture);
     let error = from_cbor_bytes::<RecallResponseFrame>(&native_payload(fixture)).unwrap_err();
     assert!(
@@ -216,7 +260,7 @@ fn native_recall_rejects_omitted_matched_statements() {
 
 #[test]
 fn http_recall_rejects_omitted_matched_statements() {
-    let mut fixture = recall_fixture(json!(["statement", "future_retriever"]));
+    let mut fixture = http_recall_fixture();
     omit_matched_statements(&mut fixture);
     let error = serde_json::from_str::<RecallResult>(&fixture.to_string()).unwrap_err();
     assert!(error.is_data());

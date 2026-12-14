@@ -27,7 +27,7 @@ export {
   deriveSpaceId,
   DEFAULT_DERIVED_WRITE_TIMEOUT_MS,
 } from "./client.js";
-export type { Auth, ClientConfig, ConnectionInfo } from "./client.js";
+export type { Auth, ClientConfig, ConnectionInfo, WaitSettledOptions } from "./client.js";
 export {
   brainUrlFromEnv,
   parseBrainUrl,

@@ -65,7 +65,7 @@ def _request(session_id: int = 0) -> bytes:
             text=f"memory {session_id}",
             session_id=session_id,
             txn_id=None,
-            occurred_at_unix_nanos=None,
+            source_context=None,
         )
     )
 

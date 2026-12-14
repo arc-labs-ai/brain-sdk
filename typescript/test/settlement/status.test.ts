@@ -26,6 +26,7 @@ import { MockFrames } from "../common/mock-frames.js";
 
 const nativeCursor = { generation: new Uint8Array(16).fill(7), position: 0xffff_ffff_ffff_fffen };
 const TARGET = 0xffff_ffff_ffff_fffen;
+const SCHEMA_COUNTER = 1n << 53n;
 const failure = { writeLsn: TARGET, member: 1, stage: 0, cause: 0 } as const;
 
 async function* settlementEvents(stream: Subscription) {
@@ -58,11 +59,25 @@ function snapshot(poll: number, failed = false): SpaceStatusResponse {
     failedWrites: failed ? 1n : 0n,
     firstFailure: failed ? failure : null,
     latestFailure: failed ? failure : null,
+    schemaRederivation: {
+      schemaGenerationId: new Uint8Array(32).fill(0xab),
+      state: "running",
+      scanComplete: true,
+      examined: 4n * SCHEMA_COUNTER + 18n,
+      replaced: SCHEMA_COUNTER + 1n,
+      skipped: SCHEMA_COUNTER + 3n,
+      pending: SCHEMA_COUNTER + 5n,
+      failed: SCHEMA_COUNTER + 9n,
+    },
   };
 }
 
 function statusJson(status: SpaceStatusResponse): string {
-  return JSON.stringify(status, (_key, value) =>
+  const jsonStatus = {
+    ...status,
+    schemaRederivation: { ...status.schemaRederivation, schemaGenerationId: "ab".repeat(32) },
+  };
+  return JSON.stringify(jsonStatus, (_key, value) =>
     typeof value === "bigint" ? value.toString() : value,
   ).replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
 }

@@ -185,7 +185,7 @@ async fn serve(mut sock: TcpStream) {
                 kind: 0,
                 state: 0,
                 created_at_unix_nanos: 100,
-                occurred_at_unix_nanos: 0,
+                said_at: None,
                 last_accessed_at_unix_nanos: 100,
                 salience: 0.5,
                 access_count: 1,
@@ -208,6 +208,7 @@ async fn serve(mut sock: TcpStream) {
     assert_eq!(f.opcode, Opcode::MemoryInspectReq as u16);
     let req: MemoryInspectRequest = operation::request_body(&f);
     assert_eq!(req.memory_id, MEMORY_ID);
+    assert!(!req.trace);
     operation::write_reply(
         &mut sock,
         &f,
@@ -221,7 +222,7 @@ async fn serve(mut sock: TcpStream) {
                     kind: 0,
                     salience: 0.5,
                     created_at_unix_nanos: 100,
-                    occurred_at_unix_nanos: 0,
+                    said_at: None,
                     vector_dim: 384,
                     text_len: 16,
                     lsn: 9,
@@ -242,6 +243,9 @@ async fn serve(mut sock: TcpStream) {
             // more than this verb will return" — `edges` alone cannot.
             edge_total_count: Some(0),
             edges_truncated: false,
+            source_context: None,
+            assertion_inspect: None,
+            diagnostics: None,
         },
     )
     .await;
@@ -267,6 +271,8 @@ async fn serve(mut sock: TcpStream) {
                 to_id: NODE_ID,
                 kind: brain_db_sdk::wire::types::GraphEdgeKindWire::Mentions,
                 label: String::new(),
+                polarity: None,
+                modality: None,
             }],
             next_cursor: Vec::new(),
             is_final: true,
@@ -397,6 +403,7 @@ async fn reads_and_admin_verbs_over_connection() {
     assert_eq!(memories.value.len(), 1);
     assert_eq!(memories.value[0].memory_id, MEMORY_ID);
     assert_eq!(memories.value[0].text, "the kettle is on");
+    assert!(memories.value[0].said_at.is_none());
 
     // MEMORY_INSPECT — the durable per-memory write-artifact bundle.
     let inspected = client
@@ -404,15 +411,19 @@ async fn reads_and_admin_verbs_over_connection() {
             &MemoryInspectRequest {
                 memory_id: MEMORY_ID,
                 act_as: None,
+                trace: false,
             },
             &brain_db_sdk::CallOptions::default(),
         )
         .await
         .expect("memory_inspect");
     assert_eq!(inspected.value.memory_id, MEMORY_ID);
+    assert!(inspected.value.source_context.is_none());
+    assert!(inspected.value.assertion_inspect.is_none());
     let record = inspected.value.artifact.record.expect("record");
     assert_eq!(record.vector_dim, 384);
     assert_eq!(record.lsn, 9);
+    assert!(record.said_at.is_none());
     assert_eq!(inspected.value.artifact.keyword_fields[0].terms, ["kettle"]);
 
     // GRAPH_FETCH — flattened typed-graph export (nodes + edges).
@@ -436,6 +447,8 @@ async fn reads_and_admin_verbs_over_connection() {
     assert_eq!(nodes[0].id, ENTITY_ID);
     assert_eq!(edges.len(), 1);
     assert_eq!(edges[0].from_id, ENTITY_ID);
+    assert!(edges[0].polarity.is_none());
+    assert!(edges[0].modality.is_none());
 
     // PING — client-initiated liveness probe; the PONG echoes our timestamp.
     let pong = client.ping(Some(123_456_789)).await.expect("ping");

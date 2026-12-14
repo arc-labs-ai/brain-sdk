@@ -257,16 +257,24 @@ describe("through BrainHttpClient", () => {
     expect(out.autoEdgesAdded, "an ordinary small field is still a number").toBe(1);
   });
 
-  it("sends a timestamp back out unchanged", async () => {
-    // The whole point of reading it exactly: a value read from one call has to
-    // be usable as the input to the next.
-    const { out } = await withEdge(`{"memory_id":"1","created_at_unix_nanos":${NANOS}}`, (c) =>
-      c.encode({ text: "a" }),
+  it("sends a source timestamp back out unchanged", async () => {
+    const { out } = await withEdge(
+      `{"items":[{"memory_id":"1","said_at":{"instant":{"nanos":"${NANOS}","precision":"nanos"}}}],` +
+        `"is_final":true,"cumulative_count":1}`,
+      (c) => c.memoryList(),
     );
+    const saidAt = out.items[0]?.saidAt;
+    if (saidAt == null) throw new Error("expected source time");
+    expect(saidAt).toEqual({ instant: { nanos: NANOS, precision: "nanos" } });
     const { sent } = await withEdge(`{"memory_id":"2"}`, (c) =>
-      c.encode({ text: "b", occurredAtUnixNanos: out.createdAtUnixNanos }),
+      c.encode({ text: "b", sourceContext: { saidAt } }),
     );
-    expect(sent).toBe(`{"text":"b","occurred_at_unix_nanos":1792843455566064875}`);
+    expect(JSON.parse(sent)).toEqual({
+      text: "b",
+      source_context: {
+        said_at: { instant: { nanos: "1792843455566064875", precision: "nanos" } },
+      },
+    });
   });
 
   it("widens a small value in a declared-bigint field", async () => {

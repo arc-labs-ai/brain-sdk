@@ -17,6 +17,7 @@ import * as net from "node:net";
 import { BrainClient } from "../../src/client.js";
 import { SERVER_AGENT_ID, TEST_AUTH } from "../common/_auth.js";
 import { MockFrames as FrameChannel } from "../common/mock-frames.js";
+import { fromCbor } from "../../src/wire/cbor.js";
 import { FLAG_EOS } from "../../src/wire/frame.js";
 import { Opcode } from "../../src/wire/opcode.js";
 import {
@@ -111,6 +112,7 @@ async function serveOne(sock: net.Socket): Promise<void> {
 
   const encFrame = await chan.read();
   expect(encFrame.opcode).toBe(Opcode.EncodeReq);
+  expect(fromCbor(encFrame.payload)).not.toHaveProperty("source_context");
   const enc = decodeEncode(encFrame.payload);
 
   const resp: EncodeResponse = {
@@ -145,7 +147,6 @@ function sampleEncodeRequest(): EncodeRequest {
     text: "the user prefers dark mode",
     sessionId: 9n,
     txnId: null,
-    occurredAtUnixNanos: null,
     actAs: null,
     wait: WaitMode.Ack,
   };

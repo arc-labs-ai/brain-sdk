@@ -52,10 +52,10 @@ def memory_hit(**overrides: Any) -> dict[str, Any]:
             {
                 "memory_id": overrides.get("memory_id", "1"),
                 "text": overrides.get("text", "t"),
-                "occurred_at_unix_nanos": None,
                 "created_at_unix_nanos": 1,
                 "speaker": None,
                 "matched": True,
+                **{key: overrides[key] for key in ("said_at", "event_time") if key in overrides},
             }
         ],
         "salience_initial": 0.5,
@@ -63,7 +63,6 @@ def memory_hit(**overrides: Any) -> dict[str, Any]:
         "lsn": 7,
         "flags": 0,
         "consolidated_at_unix_nanos": None,
-        "occurred_at_unix_nanos": None,
         "edges_out_count": 0,
         "edges_in_count": 0,
         **overrides,
@@ -81,6 +80,27 @@ def recall_response(**overrides: Any) -> dict[str, Any]:
         "is_final": True,
         "cumulative_count": 0,
         **overrides,
+    }
+
+
+def space_status_response(**schema_rederivation: Any) -> dict[str, Any]:
+    """A settled write frontier with independent schema re-derivation progress."""
+    return {
+        "accepted_write_lsn": "7",
+        "settled_through_lsn": "7",
+        "settled": True,
+        "extraction_pending": "0",
+        "entity_resolution_pending": "0",
+        "statement_indexing_pending": "0",
+        "lexical_publication_pending": "0",
+        "statement_vectors_queued": "0",
+        "statement_vectors_in_flight": "0",
+        "auto_edges_pending": "0",
+        "temporal_edges_pending": "0",
+        "failed_writes": "0",
+        "first_failure": None,
+        "latest_failure": None,
+        "schema_rederivation": schema_rederivation,
     }
 
 

@@ -82,7 +82,7 @@ def _request(session_id: int) -> EncodeRequest:
         text=f"memory {session_id}",
         session_id=session_id,
         txn_id=None,
-        occurred_at_unix_nanos=None,
+        source_context=None,
     )
 
 
@@ -284,6 +284,8 @@ def test_idle_watchdog_stays_off_when_server_advertises_zero() -> None:
     host, port, server_thread, listener = _spawn(
         lambda sock: _serve_quiet_request(sock, 0, release)
     )
+    conn = None
+    waiter = None
     try:
         hello = HelloPayload(
             client_id="idle-watchdog-disabled-test",
@@ -312,8 +314,10 @@ def test_idle_watchdog_stays_off_when_server_advertises_zero() -> None:
         assert not conn.is_closed()
     finally:
         release.set()
-        conn.close()
-        waiter.join(timeout=5)
+        if conn is not None:
+            conn.close()
+        if waiter is not None and waiter.ident is not None:
+            waiter.join(timeout=5)
         server_thread.join(timeout=5)
         listener.close()
 

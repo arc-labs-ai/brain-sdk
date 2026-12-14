@@ -7,6 +7,7 @@ mints a fresh, isolated agent.
 from __future__ import annotations
 
 from brain_db_sdk import EncodeBuilder
+from brain_db_sdk.wire.types import InstantSourceTime, SourceContext
 
 
 def test_encode_returns_a_durable_id(it):
@@ -21,13 +22,13 @@ def test_encode_returns_a_durable_id(it):
         client.close()
 
 
-def test_encode_carries_context_and_event_time(it):
+def test_encode_carries_session_and_source_time(it):
     client, _agent = it.connect_fresh()
     try:
         req = (
             EncodeBuilder("We shipped v1 on launch day.")
             .session(42)
-            .occurred_at(1_700_000_000_000_000_000)
+            .source(SourceContext(said_at=InstantSourceTime(1_700_000_000_000_000_000, "Second")))
             .build()
         )
         resp = client.encode(req).value

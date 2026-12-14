@@ -71,7 +71,10 @@ function toMaps(value: unknown): unknown {
 describe("recall space reads", () => {
   it("decodes occurrence counters and rejects unknown caps", () => {
     expect(decodeRecallResponse(corpus).trace?.occurrence).toEqual({
-      seeds: 2, admissions: 1, visited: 9, cap: "peers",
+      seeds: 2,
+      admissions: 1,
+      visited: 9,
+      cap: "peers",
     });
     const raw = rawFrame(corpus);
     raw.trace.occurrence.cap = "unknown";

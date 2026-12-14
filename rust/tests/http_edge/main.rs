@@ -50,7 +50,6 @@ async fn live_edge_memory_lifecycle() {
     let text = format!("brain-sdk live edge integration {}", uuid::Uuid::now_v7());
     let encoded = client
         .encode(&EncodeInput {
-            speaker: None,
             text: text.clone(),
             ..Default::default()
         })

@@ -160,7 +160,12 @@ export const codecs: Record<string, Codec> = {
   ),
 
   req_schema_upload: payloadRoundTrip(t.decodeSchemaUpload, t.encodeSchemaUpload),
+  req_schema_upload_user_labels: payloadRoundTrip(t.decodeSchemaUpload, t.encodeSchemaUpload),
   resp_schema_upload: payloadRoundTrip(t.decodeSchemaUploadResponse, t.encodeSchemaUploadResponse),
+  resp_schema_upload_invalid_role: payloadRoundTrip(
+    t.decodeSchemaUploadResponse,
+    t.encodeSchemaUploadResponse,
+  ),
 
   req_materialize_procedural: payloadRoundTrip(
     t.decodeMaterializeProcedural,
@@ -176,6 +181,10 @@ export const codecs: Record<string, Codec> = {
   req_space_state: payloadRoundTrip(t.decodeSpaceState, t.encodeSpaceState),
   resp_space_state: payloadRoundTrip(t.decodeSpaceStateResponse, t.encodeSpaceStateResponse),
   resp_space_state_bytes: payloadRoundTrip(t.decodeSpaceStateResponse, t.encodeSpaceStateResponse),
+  resp_space_status_schema_rederivation: payloadRoundTrip(
+    t.decodeSpaceStatusResponse,
+    t.encodeSpaceStatusResponse,
+  ),
   req_receipt_lookup: payloadRoundTrip(t.decodeReceiptLookup, t.encodeReceiptLookup),
   req_receipt_lookup_by_request_id: payloadRoundTrip(t.decodeReceiptLookup, t.encodeReceiptLookup),
   resp_receipt_lookup_found: payloadRoundTrip(

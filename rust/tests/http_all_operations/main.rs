@@ -95,7 +95,6 @@ where
     let text = unique("all-ops probe: Dana prefers dark mode in the editor.");
     let created = client
         .encode(&EncodeInput {
-            speaker: None,
             text: text.clone(),
             ..Default::default()
         })
@@ -227,7 +226,6 @@ async fn encoding_the_same_text_twice_deduplicates() {
     let text = unique("all-ops dedup");
     let first = client
         .encode(&EncodeInput {
-            speaker: None,
             text: text.clone(),
             ..Default::default()
         })
@@ -235,7 +233,6 @@ async fn encoding_the_same_text_twice_deduplicates() {
         .expect("encode");
     let second = client
         .encode(&EncodeInput {
-            speaker: None,
             text,
             ..Default::default()
         })
@@ -259,7 +256,6 @@ async fn forget_is_idempotent() {
     let Some(client) = client() else { return };
     let created = client
         .encode(&EncodeInput {
-            speaker: None,
             text: unique("all-ops forget"),
             ..Default::default()
         })
@@ -296,7 +292,6 @@ async fn link_and_unlink_two_memories() {
         async move {
             client
                 .encode(&EncodeInput {
-                    speaker: None,
                     text,
                     ..Default::default()
                 })

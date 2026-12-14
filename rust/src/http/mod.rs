@@ -58,6 +58,17 @@ pub use types::{
 
 pub use sse::{FeedItem, Subscription};
 pub use types::{
+    AdmissionDisposition, AdmissionReason, AdmitFailure, AdmitReceiptRowView, AdmitReceiptView,
+    AnchorFailure, AssertionId, AssertionInspectRow, AssertionInspectView, AssertionLiteral,
+    AssertionTime, CivilDateTime, ComposeDisposition, ComposeFailure, ComposeReason,
+    ComposeReceiptRowView, ComposeReceiptView, DerivationReceiptView, DetectFailure,
+    DetectReceiptView, DetectedSpanView, DowngradeReason, EntityProvenance, EventTime, FactType,
+    Modality, Polarity, Predicate, PromotedEventTime, Quantity, RecallRelation, ReceiptRows,
+    SchemaRederivationState, SchemaRederivationStatus, SlotCitation, SlotDowngradeView, SlotValue,
+    Slots, SourceAttachment, SourceContext, SourceDocument, SourceRole, SourceTime, Span,
+    TimeAnchor, TimeBound, TimeInterval, TimePoint, TimePrecision, UnknownTimeReason,
+};
+pub use types::{
     LaggedEvent, LifecycleEvent, LifecycleFailureCause, LifecycleObligation, LifecycleStage,
     LifecycleState, SpaceStatus, SpaceStatusFailure, WaitSettledError,
 };

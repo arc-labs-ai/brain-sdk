@@ -1,5 +1,6 @@
 import { LifecycleFailureCause, LifecycleStage } from "../wire/types.js";
 import { BrainHttpError } from "./errors.js";
+import { decimalU64 as parseDecimalU64 } from "./json.js";
 import type { HttpMetadata } from "./metadata.js";
 /**
  * The Brain HTTP contract — request/response shapes for {@link BrainHttpClient}.
@@ -27,13 +28,9 @@ import type { HttpMetadata } from "./metadata.js";
  * is unreachable and 2^53 milliseconds is the year 287396, so there is nothing
  * to lose and arithmetic on them stays ordinary.
  *
- * Every enumeration is a lowercase snake_case name, never a number. A request
- * must send one of the documented names. A response may carry a name this
- * build was not written with — Brain gains kinds, stages and states over time —
- * so every enumerated response field also admits `"unknown"`, which is what a
- * name this build does not recognise decodes to; the response around it still
- * decodes. Opaque bytes (cursors, fingerprints, blobs) are lowercase hex
- * strings.
+ * Named enumerations use lowercase snake_case values. Fields that admit
+ * `"unknown"` map unrecognized names to that value. Cursors, fingerprints and
+ * blobs use lowercase hex. Schema generation IDs expose their decoded bytes.
  */
 
 // --- enumerations ----------------------------------------------------------
@@ -242,12 +239,118 @@ export interface HttpReceipt {
   outcome: HttpReceiptOutcome;
 }
 
+// --- source context and assertion time -------------------------------------
+
+export type TimePrecision =
+  | "year"
+  | "season"
+  | "month"
+  | "week"
+  | "day"
+  | "part_of_day"
+  | "hour"
+  | "minute"
+  | "second"
+  | "nanos";
+
+export interface CivilDateTime {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  second: number;
+  nanosecond: number;
+}
+
+/** A wall clock with no known offset is civil. */
+export type SourceTime =
+  | { civil: { dt: CivilDateTime; precision: TimePrecision }; instant?: never }
+  | {
+      civil?: never;
+      instant: {
+        nanos: bigint;
+        precision: TimePrecision;
+        /** Seconds east of UTC, when the source offset is known. */
+        zone?: number | null;
+      };
+    };
+
+export interface SourceDocument {
+  id?: string;
+  title?: string;
+}
+
+export interface SourceAttachment {
+  kind: string;
+  caption?: string;
+}
+
+/** Source metadata for the utterance. Citation offsets address the utterance bytes. */
+export interface SourceContext {
+  saidAt?: SourceTime | null;
+  /** A BCP-47 language tag validated by the edge. */
+  locale?: string;
+  speaker?: string;
+  listener?: string;
+  document?: SourceDocument;
+  attachments?: SourceAttachment[];
+}
+
+export interface Span {
+  start: number;
+  end: number;
+}
+
+export type TimePoint = { civil: CivilDateTime } | { instant: bigint };
+export type TimeBound = "open" | { closed: TimePoint };
+
+/** The start is inclusive and the end is exclusive when those bounds are specified. */
+export interface TimeInterval {
+  start: TimeBound;
+  end: TimeBound;
+}
+
+export type TimeAnchor =
+  | "absolute"
+  | "said_at"
+  | { relativeTo: number }
+  | { afterAssertion: number }
+  | { betweenAssertions: { start: number; end: number } };
+
+export interface AssertionId {
+  /** Memory ID as decimal text. */
+  memoryId: string;
+  generation: bigint;
+  ordinal: number;
+}
+
+export interface PromotedEventTime {
+  assertionId: AssertionId;
+  interval: TimeInterval;
+  precision: TimePrecision;
+  approximate: boolean;
+  quoteSpan: Span;
+  anchor: TimeAnchor;
+  /** The cited expression, when the source text is visible. */
+  quote?: string | null;
+}
+
+export type Polarity = "affirmed" | "denied";
+export type Modality =
+  | "actual"
+  | "habitual"
+  | "planned"
+  | "scheduled"
+  | "hypothetical"
+  | "permitted"
+  | "desired";
+
 // --- encode ---------------------------------------------------------------
 export interface EncodeInput {
-  speaker?: string;
   text: string;
   session?: bigint;
-  occurredAtUnixNanos?: bigint;
+  sourceContext?: SourceContext;
   /** `"ack"` (default) returns after the durable ack; `"derived"` waits for
    * async derivation and returns its `trace`. */
   wait?: WaitMode;
@@ -318,6 +421,8 @@ export interface EncodeTraceRelation {
   sourceName: string | null;
   predicate: string;
   targetName: string | null;
+  polarity: Polarity;
+  modality: Modality;
 }
 export interface EncodeTraceIndex {
   name: string;
@@ -401,7 +506,8 @@ export interface RecallEdge {
 export interface ExchangeMember {
   memoryId: string;
   text: string | null;
-  occurredAtUnixNanos: bigint | null;
+  saidAt?: SourceTime | null;
+  eventTime?: PromotedEventTime | null;
   createdAtUnixNanos: bigint;
   speaker: string | null;
   matched: boolean;
@@ -412,10 +518,17 @@ export interface MatchedStatement {
   subject: string;
   eventAtUnixNanos: bigint | null;
 }
+export interface RecallRelation {
+  fromName: string | null;
+  predicate: string;
+  toName: string | null;
+  polarity: Polarity;
+  modality: Modality;
+}
 export interface RecallGraph {
   entities: unknown[];
   statements: unknown[];
-  relations: unknown[];
+  relations: RecallRelation[];
 }
 /** One recalled memory. `RecallResult.memories` keeps Brain's order:
  * `fusedScore` descending leads it, but the reranker, a diversity pass for list
@@ -459,7 +572,8 @@ export interface MemoryHit {
   lsn: bigint;
   flags: number;
   consolidatedAtUnixNanos: bigint | null;
-  occurredAtUnixNanos: bigint | null;
+  saidAt?: SourceTime | null;
+  eventTime?: PromotedEventTime | null;
   edgesOutCount: number;
   edgesInCount: number;
 }
@@ -843,7 +957,7 @@ export interface MemoryListItem {
   kind: MemoryKind;
   state: MemoryState;
   createdAtUnixNanos: bigint;
-  occurredAtUnixNanos: bigint;
+  saidAt?: SourceTime | null;
   lastAccessedAtUnixNanos: bigint;
   salience: number;
   accessCount: number;
@@ -868,7 +982,7 @@ export interface StageRecord {
   kind: MemoryKind;
   salience: number;
   createdAtUnixNanos: bigint;
-  occurredAtUnixNanos: bigint;
+  saidAt?: SourceTime | null;
   vectorDim: number;
   textLen: number;
   lsn: bigint;
@@ -900,6 +1014,10 @@ export interface StageGraphEdge {
   confidence: number;
   /** Absent when the edge carries no event time. */
   eventAtUnixNanos?: bigint;
+  /** Present on relation edges. */
+  polarity?: Polarity;
+  /** Present on relation edges. */
+  modality?: Modality;
 }
 export interface StageGraph {
   nodes: StageGraphNode[];
@@ -910,6 +1028,152 @@ export interface StageArtifact {
   record: StageRecord | null;
   keywordFields: StageKeywordField[];
   graph: StageGraph | null;
+  receipt?: DerivationReceiptView | null;
+}
+
+export type FactType = "event" | "state" | "preference" | "attribute" | "relationship" | "rule";
+export type Predicate = { canonical: number } | { unresolved: { surface: Span } };
+export type SourceRole = "speaker" | "listener" | "document";
+export type SlotCitation = { span: Span } | { sourceRole: SourceRole };
+export type EntityProvenance = { span: Span } | { sourceRole: SourceRole };
+export type AssertionLiteral = "text" | { integer: bigint } | { float: number } | { bool: boolean };
+export type SlotValue =
+  | { entity: { id: string; provenance: EntityProvenance } }
+  | { literal: { value: AssertionLiteral; citation: SlotCitation } }
+  | { unresolved: { span: Span } };
+
+export interface Quantity {
+  value: number;
+  amount: Span;
+  unit?: Span | null;
+  of?: Span | null;
+  approximate: boolean;
+}
+
+export interface Slots {
+  /** Role ordinals are declared by the stored schema generation. */
+  values: [number, SlotValue][];
+  quantities: Quantity[];
+}
+
+export type UnknownTimeReason =
+  | "no_expression"
+  | "ambiguous"
+  | "unsupported"
+  | { missingAnchor: "absent" | "anchor_too_coarse" };
+
+export interface ResolvedEventTime {
+  interval: TimeInterval;
+  precision: TimePrecision;
+  approximate: boolean;
+  quote: Span;
+  anchor: TimeAnchor;
+}
+
+export type EventTime =
+  | "observed_at"
+  | { resolved: ResolvedEventTime }
+  | { unknown: UnknownTimeReason };
+
+export interface AssertionTime {
+  eventTime: EventTime;
+  validity?: EventTime | null;
+}
+
+/** The exact 32 bytes identifying a stored or active schema generation. */
+export type SchemaGenerationId = Uint8Array;
+
+export interface AssertionInspectRow {
+  assertionId: AssertionId;
+  schemaGenerationId: SchemaGenerationId;
+  factType: FactType;
+  predicate: Predicate;
+  reporter?: SlotValue | null;
+  evidence: Span[];
+  slots: Slots;
+  polarity: Polarity;
+  modality: Modality;
+  time: AssertionTime;
+}
+
+export interface ReceiptRows<T> {
+  rows: T[];
+  total: number;
+  returned: number;
+}
+
+export interface DetectedSpanView {
+  id: number;
+  /** Label ordinal within the receipt's schema generation. */
+  label: number;
+  span: Span;
+  score: number;
+}
+
+export type ComposeReason =
+  | "malformed_candidate"
+  | "malformed_citation"
+  | "malformed_time"
+  | "malformed_quantity"
+  | "limit_exceeded";
+
+export interface ComposeReceiptRowView {
+  ordinal: number;
+  outcome: "decoded" | { rejected: ComposeReason };
+}
+
+export type AdmissionReason =
+  | "invalid_citation"
+  | "invalid_reference"
+  | "cyclic_reference"
+  | "invalid_role_shape"
+  | "incompatible_value"
+  | "invalid_assertion"
+  | { composeRejected: ComposeReason };
+
+export interface AdmitReceiptRowView {
+  ordinal: number;
+  disposition: { admitted: AssertionId } | { dropped: AdmissionReason };
+}
+
+export interface SlotDowngradeView {
+  ordinal: number;
+  role: number;
+  reason: "missing_entity_evidence" | "incompatible_entity_evidence" | "unresolved_entity";
+}
+
+type StageReceipt<T, Failure> = "not_run" | { failed: Failure } | { completed: T };
+type ExtractionFailure = "deferred" | "deadline" | "provider" | "invalid_output" | "limit_exceeded";
+
+export type DetectReceiptView = StageReceipt<
+  { findings: ReceiptRows<DetectedSpanView> },
+  ExtractionFailure
+>;
+export type ComposeReceiptView = StageReceipt<
+  {
+    used: ReceiptRows<number>;
+    unused: ReceiptRows<number>;
+    outcomes: ReceiptRows<ComposeReceiptRowView>;
+  },
+  ExtractionFailure
+>;
+export type AdmitReceiptView = StageReceipt<
+  { outcomes: ReceiptRows<AdmitReceiptRowView>; downgrades: ReceiptRows<SlotDowngradeView> },
+  "deferred" | "deadline" | "stale_attempt" | "owner_refused"
+>;
+
+export interface DerivationReceiptView {
+  schemaGenerationId: SchemaGenerationId;
+  detect: DetectReceiptView;
+  compose: ComposeReceiptView;
+  admit: AdmitReceiptView;
+}
+
+export interface AssertionInspectView {
+  assertions: AssertionInspectRow[];
+  receipt?: DerivationReceiptView | null;
+  totalAssertions: number;
+  truncated: boolean;
 }
 /** One memory↔memory edge, as returned by `memoryInspect`. */
 export interface MemoryEdge {
@@ -934,6 +1198,8 @@ export interface MemoryInspect extends HttpMetadata {
   memoryId: string;
   text: string;
   artifact: StageArtifact;
+  sourceContext?: SourceContext | null;
+  assertionInspect?: AssertionInspectView | null;
   /**
    * Memory↔memory edges anchored at this memory, both directions.
    *
@@ -1084,6 +1350,8 @@ export interface TraversalStep {
   to: string;
   relationType: string;
   depth: number;
+  polarity: Polarity;
+  modality: Modality;
 }
 export interface TraversalPath {
   steps: TraversalStep[];
@@ -1127,6 +1395,8 @@ export interface RelationDetail extends HttpMetadata {
   relationType: string;
   fromEntity: string;
   toEntity: string;
+  polarity: Polarity;
+  modality: Modality;
   confidence: number;
   validFromUnixNanos: bigint;
   /** `0n` = still valid. */
@@ -1323,6 +1593,10 @@ export interface GraphEdge {
   toId: string;
   kind: string;
   label: string;
+  /** Present on relation edges. */
+  polarity?: Polarity;
+  /** Present on relation edges. */
+  modality?: Modality;
 }
 export interface GraphPage extends HttpMetadata {
   nodes: GraphNode[];
@@ -1347,6 +1621,7 @@ export interface Schema extends HttpMetadata {
   uploadedAtUnixNanos: bigint;
 }
 export interface SchemaError {
+  /** Stable schema validation issue code. */
   code: string;
   message: string;
   line: number;
@@ -1482,6 +1757,20 @@ export interface SpaceStatusFailure {
   cause: LifecycleFailureCause;
 }
 
+export type SchemaRederivationState = "idle" | "running" | "complete" | "failed";
+
+/** Background progress for the active schema generation. */
+export interface SchemaRederivationStatus {
+  schemaGenerationId: SchemaGenerationId;
+  state: SchemaRederivationState;
+  scanComplete: boolean;
+  examined: bigint;
+  replaced: bigint;
+  skipped: bigint;
+  pending: bigint;
+  failed: bigint;
+}
+
 /** Settlement snapshot for the addressed space. */
 export interface SpaceStatus extends HttpMetadata {
   acceptedWriteLsn: bigint;
@@ -1498,6 +1787,7 @@ export interface SpaceStatus extends HttpMetadata {
   failedWrites: bigint;
   firstFailure: SpaceStatusFailure | null;
   latestFailure: SpaceStatusFailure | null;
+  schemaRederivation: SchemaRederivationStatus;
 }
 
 export class HttpSettlementFailed extends BrainHttpError {
@@ -1526,12 +1816,7 @@ function objectField(value: unknown, field: string): Record<string, unknown> {
 }
 
 function decimalU64(value: unknown, field: string): bigint {
-  if (typeof value !== "string" || !/^(?:0|[1-9][0-9]{0,19})$/.test(value)) {
-    return invalidField(field);
-  }
-  const integer = BigInt(value);
-  if (integer > 0xffff_ffff_ffff_ffffn) return invalidField(field);
-  return integer;
+  return parseDecimalU64(value, field, invalidField);
 }
 
 function lifecycleStage(value: unknown): LifecycleStage {
@@ -1572,6 +1857,26 @@ function decodeFailure(value: unknown): SpaceStatusFailure | null {
   };
 }
 
+function decodeSchemaRederivation(value: unknown): SchemaRederivationStatus {
+  const progress = objectField(value, "schemaRederivation");
+  const { schemaGenerationId, state, scanComplete } = progress;
+  if (!(schemaGenerationId instanceof Uint8Array)) return invalidField("schemaGenerationId");
+  if (state !== "idle" && state !== "running" && state !== "complete" && state !== "failed") {
+    return invalidField("schemaRederivation.state");
+  }
+  if (typeof scanComplete !== "boolean") return invalidField("schemaRederivation.scanComplete");
+  return {
+    schemaGenerationId,
+    state,
+    scanComplete,
+    examined: decimalU64(progress.examined, "schemaRederivation.examined"),
+    replaced: decimalU64(progress.replaced, "schemaRederivation.replaced"),
+    skipped: decimalU64(progress.skipped, "schemaRederivation.skipped"),
+    pending: decimalU64(progress.pending, "schemaRederivation.pending"),
+    failed: decimalU64(progress.failed, "schemaRederivation.failed"),
+  };
+}
+
 export function decodeSpaceStatus(value: unknown): SpaceStatus {
   const status = objectField(value, "spaceStatus");
   if (typeof status.settled !== "boolean") return invalidField("settled");
@@ -1600,6 +1905,7 @@ export function decodeSpaceStatus(value: unknown): SpaceStatus {
     failedWrites: decimalU64(status.failedWrites, "failedWrites"),
     firstFailure: decodeFailure(status.firstFailure),
     latestFailure: decodeFailure(status.latestFailure),
+    schemaRederivation: decodeSchemaRederivation(status.schemaRederivation),
   };
 }
 
@@ -1865,6 +2171,7 @@ export interface DropSchemaResult extends HttpMetadata {
  */
 export interface EncodeVectorInput {
   text: string;
+  sourceContext?: SourceContext;
   vector: number[];
   /** 16 bytes as lowercase hex (32 characters). */
   modelFingerprint: string;

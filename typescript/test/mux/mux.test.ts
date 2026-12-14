@@ -80,7 +80,6 @@ function encodeRequest(sessionId: bigint): EncodeRequest {
     text: `memory ${sessionId}`,
     sessionId,
     txnId: null,
-    occurredAtUnixNanos: null,
     actAs: null,
     wait: WaitMode.Ack,
   };

@@ -70,6 +70,8 @@ def _relation_view() -> RelationView:
         relation_id=RELATION_ID,
         chain_root=RELATION_ID,
         relation_type="collaborated_with",
+        polarity="affirmed",
+        modality="actual",
         from_entity=ENTITY_ID,
         to_entity=b"\x66" * 16,
         properties_blob=[],
@@ -136,6 +138,8 @@ def _traversal_path() -> TraversalPathWire:
                 from_=ENTITY_ID,
                 to=b"\x66" * 16,
                 relation_type="collaborated_with",
+                polarity="affirmed",
+                modality="actual",
                 depth=1,
             )
         ]

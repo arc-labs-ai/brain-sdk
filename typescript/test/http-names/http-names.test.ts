@@ -55,7 +55,6 @@ const HIT = {
   lsn: 3,
   flags: 0,
   consolidated_at_unix_nanos: null,
-  occurred_at_unix_nanos: null,
   edges_out_count: 1,
   edges_in_count: 0,
 };
@@ -172,6 +171,7 @@ describe("enumerations", () => {
     expect(out.memories[0]?.contributingRetrievers).toEqual(["semantic", "unknown"]);
     expect(out.memories[0]?.edges?.[0]?.kind).toBe("caused");
     expect(out.memories[0]?.spaceId).toBeNull();
+    expect(out.memories[0]?.saidAt ?? null).toBeNull();
     expect(out.claims[0]?.state).toBe("contested");
     expect(out.claims[0]?.tier).toBe("curated");
     expect(out.claimsNextCursor).toBeUndefined();

@@ -171,6 +171,8 @@ const RELATION_VIEW: RelationView = {
   relationId: ID16(0x33),
   chainRoot: ID16(0x33),
   relationType: "collaborated_with",
+  polarity: "affirmed",
+  modality: "actual",
   fromEntity: ID16(0x11),
   toEntity: ID16(0x55),
   propertiesBlob: new Uint8Array(0),

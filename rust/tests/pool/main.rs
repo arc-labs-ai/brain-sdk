@@ -117,12 +117,11 @@ async fn serve_member_until(mut sock: TcpStream, tag: u128, hang_up: bool, byes:
 
 fn request() -> EncodeRequest {
     EncodeRequest {
-        speaker: None,
         act_as: None,
         text: "pooled".to_string(),
         session_id: 1,
         txn_id: None,
-        occurred_at_unix_nanos: None,
+        source_context: None,
         wait: WaitMode::Ack,
         allow_duplicates: false,
     }

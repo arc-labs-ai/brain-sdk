@@ -6,6 +6,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+use brain_db_sdk::wire::{SourceContext, SourceTime, TimePrecision};
 use brain_db_sdk::EncodeBuilder;
 
 #[tokio::test]
@@ -29,17 +30,22 @@ async fn encode_returns_a_durable_id() {
 }
 
 #[tokio::test]
-async fn encode_carries_context_and_event_time() {
+async fn encode_carries_session_and_source_time() {
     let Some(it) = common::It::from_env() else {
-        return common::skip("encode_carries_context_and_event_time");
+        return common::skip("encode_carries_session_and_source_time");
     };
     let (client, _agent) = it.connect_fresh().await;
 
-    // occurred_at is the memory's real-world event time; context groups a
-    // session/thread. Both are optional ENCODE params.
     let req = EncodeBuilder::new("We shipped v1 on launch day.")
         .session(42)
-        .occurred_at(1_700_000_000_000_000_000)
+        .source_context(SourceContext {
+            said_at: Some(SourceTime::Instant {
+                nanos: 1_700_000_000_000_000_000,
+                precision: TimePrecision::Second,
+                zone: None,
+            }),
+            ..SourceContext::default()
+        })
         .build();
     let resp = client
         .encode(&req, &brain_db_sdk::CallOptions::default())

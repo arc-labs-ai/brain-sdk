@@ -13,7 +13,7 @@ npm install @brain-db/sdk
 ## Quickstart
 
 ```typescript
-import { BrainClient, EncodeBuilder, RecallBuilder, ForgetBuilder, newId } from "@brain-db/sdk";
+import { BrainClient, EncodeBuilder, ForgetBuilder, RecallBuilder, WaitMode } from "@brain-db/sdk";
 
 // Auth is mandatory — there is no anonymous mode.
 const client = await BrainClient.connect("127.0.0.1", 9090, {
@@ -22,13 +22,36 @@ const client = await BrainClient.connect("127.0.0.1", 9090, {
 
 // Create the space first: every read and write in a space that was never
 // created is refused. Idempotent — `created` is false when it already existed.
-await client.createSpace({ metadata: null, requestId: newId() });
+await client.createSpace({ metadata: null });
 
-const stored = await client.encode(new EncodeBuilder("the user prefers dark mode").build());
+const utterance =
+  "Wow Joanna, that must have been so exciting! It's incredible when you get those moments of " +
+  "joy. Anyway, I took my turtles to the beach in Tampa yesterday! They always bring me peace " +
+  "in the craziness of life.";
+const { value: stored } = await client.encode({
+  ...new EncodeBuilder(utterance).wait(WaitMode.Derived).build(),
+  sourceContext: {
+    saidAt: {
+      kind: "civil",
+      dt: { year: 2022, month: 11, day: 11, hour: 0, minute: 6, second: 0, nanosecond: 0 },
+      precision: "Minute",
+    },
+    speaker: "Nate",
+    listener: "Joanna",
+  },
+});
 
-const answer = await client.recall(new RecallBuilder("ui preferences").maxResults(5).build());
+const { value: answer } = await client.recall(
+  new RecallBuilder("when did Nate take his turtles to the beach?").maxResults(5).build(),
+);
 for (const memory of answer.memories) {
   console.log(memory.text);
+  if (memory.saidAt?.kind === "civil") {
+    console.log(memory.saidAt.dt, memory.saidAt.precision);
+  }
+  if (memory.eventTime) {
+    console.log(memory.eventTime.interval, memory.eventTime.quote);
+  }
 }
 
 await client.forget(new ForgetBuilder(stored.memoryId).build());
@@ -38,6 +61,11 @@ await client.close();
 That recall declared no shape, so it came back as `Passages` and its memories
 *are* the answer. Declare one and the answer moves to `answer.claims` instead —
 see below.
+
+The native client uses `bigint` for memory IDs, including `stored.memoryId`.
+A hit can carry both the utterance's optional `saidAt` and the promoting
+assertion's `eventTime`. Traced memory inspection exposes bounded assertion
+rows and the extraction receipt.
 
 ## What a recall answers
 
@@ -250,10 +278,10 @@ byte array that is not 16 long, and a `TypeError` for an argument of the
 wrong type.
 
 ```typescript
-import { memoryIdBytes, newId } from "@brain-db/sdk";
+import { memoryIdBytes } from "@brain-db/sdk";
 
-const stored = await client.encode(new EncodeBuilder("Ada worked with Babbage").build());
-await client.createRelation({
+const { value: stored } = await client.encode(new EncodeBuilder("Ada worked with Babbage").build());
+const { value: created } = await client.createRelation({
   relationType: "org:collaborated_with",
   fromEntity: ada,
   toEntity: babbage,
@@ -264,9 +292,16 @@ await client.createRelation({
   validFromUnixNanos: 0n,
   validToUnixNanos: (1n << 64n) - 1n,
   sessionId: 0n,
-  requestId: newId(),
 });
+const { value: { relation } } = await client.getRelation({
+  relationId: created.relationId,
+  followSupersession: false,
+});
+console.log(relation.polarity, relation.modality);
 ```
+
+Relation and relation-bearing graph reads carry both qualifications. Default
+graph traversal follows affirmed actual or habitual relations.
 
 Both credential writes carry a plaintext provider key, so both are refused on a
 connection the server does not judge confidential — TLS, mTLS, or loopback. And
@@ -346,10 +381,33 @@ import { brainHttpClientFromEnv } from "@brain-db/sdk";
 
 // Reads BRAIN_URL, including its credential and edge endpoint.
 const brain = brainHttpClientFromEnv();
-const stored = await brain.encode({ text: "the kettle whistled" });
+const stored = await brain.encode({
+  text: "The kettle whistled yesterday.",
+  wait: "derived",
+  sourceContext: {
+    saidAt: {
+      civil: {
+        dt: { year: 2022, month: 11, day: 11, hour: 0, minute: 6, second: 0, nanosecond: 0 },
+        precision: "minute",
+      },
+    },
+  },
+});
 const answer = await brain.recall({ query: "what whistled?", maxResults: 3 });
-const who = await brain.whoami(); // namespace + spaceId + permissions
+for (const memory of answer.memories) {
+  const civil = memory.saidAt?.civil;
+  if (civil) {
+    console.log(civil.dt, civil.precision);
+  }
+}
+const inspected = await brain.memoryInspect(stored.memoryId, { trace: true });
+if (inspected.assertionInspect) {
+  console.log(inspected.assertionInspect.totalAssertions, inspected.assertionInspect.truncated);
+}
 ```
+
+HTTP memory IDs such as `stored.memoryId` are strings. Pass them directly to
+HTTP reads that take a memory ID.
 
 Field names are **camelCase in and out** — `maxResults`, not `max_results`. The client snake_cases bodies and query strings at the seam, because that is what the edge deserializes. A snake_case key passed in is an excess property that never reaches the wire, so the server silently applies its default instead.
 

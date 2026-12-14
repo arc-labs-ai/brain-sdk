@@ -152,12 +152,11 @@ async fn write_payload_stream<T: serde::Serialize>(
 
 fn sample_encode_request() -> EncodeRequest {
     EncodeRequest {
-        speaker: None,
         act_as: None,
         text: "the user prefers dark mode".to_string(),
         session_id: 9,
         txn_id: None,
-        occurred_at_unix_nanos: None,
+        source_context: None,
         wait: WaitMode::Ack,
         allow_duplicates: false,
     }

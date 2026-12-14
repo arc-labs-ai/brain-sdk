@@ -8,7 +8,12 @@ from http_responses import memory_hit, recall_response
 from brain_db_sdk.http.types import MatchedStatement as HttpMatchedStatement
 from brain_db_sdk.http.types import RecallResult
 from brain_db_sdk.wire.cbor import from_cbor, to_cbor
-from brain_db_sdk.wire.types import MatchedStatement, RecallResponseFrame, RetrieverName
+from brain_db_sdk.wire.types import (
+    MatchedStatement,
+    RecallResponseFrame,
+    RetrieverName,
+    decode_payload,
+)
 
 EVENT_TIME = 1_800_000_000_000_000_001
 FACTS = [
@@ -23,7 +28,6 @@ def test_wire_recall_matched_statements() -> None:
         {
             "memory_id": 2**100,
             "text": "",
-            "occurred_at_unix_nanos": None,
             "created_at_unix_nanos": 1,
             "speaker": None,
             "matched": False,
@@ -31,7 +35,7 @@ def test_wire_recall_matched_statements() -> None:
         {
             "memory_id": 1,
             "text": "Tea",
-            "occurred_at_unix_nanos": EVENT_TIME,
+            "said_at": {"Instant": {"nanos": EVENT_TIME, "precision": "Nanos", "zone": None}},
             "created_at_unix_nanos": 2,
             "speaker": None,
             "matched": True,
@@ -51,7 +55,7 @@ def test_wire_recall_matched_statements() -> None:
         "cumulative_count": 2,
         "estimated_remaining": None,
     }
-    response = RecallResponseFrame.from_map(from_cbor(to_cbor(body)))
+    response = decode_payload(RecallResponseFrame, to_cbor(body))
     matched, empty = response.memories
     assert matched.matched_statements == [
         MatchedStatement("Ana likes tea", "Ana", EVENT_TIME),
@@ -62,7 +66,9 @@ def test_wire_recall_matched_statements() -> None:
     assert matched.contributing_retrievers == [0, 1, 2, 3]
     assert empty.matched_statements == []
 
-    encoded = from_cbor(to_cbor(response.to_map()))["memories"]
+    payload = from_cbor(to_cbor(response.to_map()))
+    assert isinstance(payload, dict)
+    encoded = payload["memories"]
     assert encoded[0]["matched_statements"] == FACTS
     assert encoded[0]["contributing_retrievers"] == [0, 1, 2, 3]
     assert encoded[1]["matched_statements"] == []
@@ -71,7 +77,7 @@ def test_wire_recall_matched_statements() -> None:
     assert keys[keys.index("matched_statements") + 1] == "exchange"
     assert [turn.matched for turn in matched.exchange] == [False, True]
     assert matched.exchange[1].memory_id == matched.memory_id
-    assert matched.exchange[0].occurred_at_unix_nanos is None
+    assert matched.exchange[0].said_at is None
     assert encoded[0]["exchange"] == hit["exchange"]
 
 
@@ -127,7 +133,7 @@ def test_wire_recall_requires_hit_arrays(field: str) -> None:
     }
 
     with pytest.raises(KeyError, match=rf"^'{field}'$"):
-        RecallResponseFrame.from_map(from_cbor(to_cbor(body)))
+        decode_payload(RecallResponseFrame, to_cbor(body))
 
 
 def test_http_recall_requires_matched_statements() -> None:

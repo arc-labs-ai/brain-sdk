@@ -239,12 +239,11 @@ fn encode_response(req: &EncodeRequest, space_id: [u8; 16]) -> EncodeResponse {
 
 fn encode_request(session_id: u64) -> EncodeRequest {
     EncodeRequest {
-        speaker: None,
         act_as: None,
         text: format!("memory {session_id}"),
         session_id,
         txn_id: None,
-        occurred_at_unix_nanos: None,
+        source_context: None,
         wait: WaitMode::Ack,
         allow_duplicates: false,
     }

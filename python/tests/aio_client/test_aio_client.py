@@ -31,6 +31,7 @@ from brain_db_sdk.wire.types import (
     ErrorCategory,
     ExchangeMember,
     ForgetResponse,
+    InstantSourceTime,
     MemoryInspectRequest,
     MemoryListItem,
     MemoryListRequest,
@@ -42,6 +43,7 @@ from brain_db_sdk.wire.types import (
 )
 
 AUTH = Auth.token(b"brain_test")
+LIST_SAID_AT = InstantSourceTime(nanos=1, precision="Nanos")
 
 
 async def _client(server: MockBrain, **kw: object) -> AsyncBrainClient:
@@ -73,7 +75,8 @@ def _memory(memory_id: int, text: str) -> MemoryResult:
             ExchangeMember(
                 memory_id=memory_id,
                 text=text,
-                occurred_at_unix_nanos=None,
+                said_at=None,
+                event_time=None,
                 created_at_unix_nanos=1,
                 speaker=None,
                 matched=True,
@@ -86,7 +89,8 @@ def _memory(memory_id: int, text: str) -> MemoryResult:
         lsn=1,
         flags=0,
         consolidated_at_unix_nanos=None,
-        occurred_at_unix_nanos=None,
+        said_at=None,
+        event_time=None,
         edges_out_count=0,
         edges_in_count=0,
         graph=None,
@@ -102,7 +106,7 @@ def _list_item(n: int) -> MemoryListItem:
         kind=0,
         state=0,
         created_at_unix_nanos=1,
-        occurred_at_unix_nanos=1,
+        said_at=LIST_SAID_AT,
         last_accessed_at_unix_nanos=1,
         salience=0.1,
         access_count=0,
@@ -158,6 +162,7 @@ async def test_encode_sends_the_request_and_decodes_the_response() -> None:
         assert frame.opcode == int(Opcode.ENCODE_REQ)
         request = decode_payload(EncodeRequest, frame.payload)
         assert request.text == "Ada works at Arc Labs"
+        assert request.source_context is None
         await session.write(Opcode.ENCODE_RESP, frame.stream_id, mock_encode_response(77))
         await asyncio.sleep(0.5)
 
@@ -349,6 +354,7 @@ async def test_memory_list_flattens_pages() -> None:
         try:
             items = (await client.memory_list(_list_request())).value
             assert [i.memory_id for i in items] == [1, 2, 3]
+            assert [i.said_at for i in items] == [LIST_SAID_AT] * 3
         finally:
             await client.aclose()
 

@@ -29,19 +29,36 @@ from http_responses import (
     memory_hit,
     put_llm_credential_response,
     recall_response,
+    space_status_response,
 )
 
 from brain_db_sdk.http import (
+    AssertionId,
     BrainHttpClient,
     BrainHttpError,
+    CanonicalPredicate,
+    CivilDateTime,
+    CivilSourceTime,
     EntityDetail,
+    InstantSourceTime,
+    InstantTimePoint,
     KnownUnknown,
+    LiteralSlot,
+    Modality,
+    Polarity,
     RecallCell,
     RecallEdge,
     RecallTraceEmbed,
+    SourceAttachment,
+    SourceContext,
+    SourceDocument,
+    Span,
     StageGraphNode,
     StatementObject,
     StatementValue,
+    TimeInterval,
+    TimePrecision,
+    UnknownEventTime,
 )
 from brain_db_sdk.http.client import _SameOriginAuthRedirect
 from brain_db_sdk.http.metadata import parse_receipt
@@ -98,7 +115,7 @@ def _serve(rec: _Recorder):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
-        def log_message(self, *_args) -> None:  # keep the test output clean
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
             pass
 
         def _handle(self) -> None:
@@ -149,14 +166,14 @@ def _no_global_urlopen(monkeypatch) -> None:
 @contextlib.contextmanager
 def _listening(rec: _Recorder) -> Iterator[str]:
     """Serves ``rec`` on a loopback port; yields its base URL."""
-    server = HTTPServer(("127.0.0.1", 0), _serve(rec))
+    host = "127.0.0.1"
+    server = HTTPServer((host, 0), _serve(rec))
     # poll_interval defaults to 0.5s, which is how long shutdown() blocks --
     # 7s of pure waiting across this suite.
     thread = threading.Thread(target=lambda: server.serve_forever(poll_interval=0.01), daemon=True)
     thread.start()
-    host, port = server.server_address
     try:
-        yield f"http://{host}:{port}"
+        yield f"http://{host}:{server.server_port}"
     finally:
         server.shutdown()
         server.server_close()
@@ -203,6 +220,63 @@ def test_encode_posts_to_the_right_route_with_auth(edge) -> None:
     assert out.auto_edges_added == 1
     assert (out.lsn, out.pending_stages, out.has_active_schema) == (7, ["extractor"], False)
     assert out.trace is None
+
+
+@pytest.mark.parametrize("direct_vector", [False, True])
+def test_write_assertion_contract_sends_source_context(
+    edge: tuple[BrainHttpClient, _Recorder],
+    direct_vector: bool,
+) -> None:
+    client, rec = edge
+    text = "I took my turtles to the beach in Tampa yesterday!"
+    source = SourceContext(
+        said_at=CivilSourceTime(CivilDateTime(2022, 11, 11, minute=6), TimePrecision.MINUTE),
+        locale="en-US",
+        speaker="Nate",
+        listener="Jo",
+        document=SourceDocument(id="turn-6", title="Conversation"),
+        attachments=(SourceAttachment(kind="image", caption="Turtles on the beach"),),
+    )
+    rec.responses = [(200, encode_response(memory_id="42"), {})]
+
+    if direct_vector:
+        fingerprint = "31" * 16
+        out = client.encode_vector(text, [0.5], fingerprint, source_context=source)
+        path = "/v1/memories/vector"
+        extra = {"vector": [0.5], "model_fingerprint": fingerprint, "deduplicate": True}
+    else:
+        out = client.encode(text, source_context=source)
+        path = "/v1/memories"
+        extra = {}
+
+    assert out.memory_id == "42"
+    req = rec.requests[0]
+    assert (req["method"], req["path"]) == ("POST", path)
+    assert req["body"] == {
+        "text": text,
+        **extra,
+        "source_context": {
+            "said_at": {
+                "civil": {
+                    "dt": {
+                        "year": 2022,
+                        "month": 11,
+                        "day": 11,
+                        "hour": 0,
+                        "minute": 6,
+                        "second": 0,
+                        "nanosecond": 0,
+                    },
+                    "precision": "minute",
+                },
+            },
+            "locale": "en-US",
+            "speaker": "Nate",
+            "listener": "Jo",
+            "document": {"id": "turn-6", "title": "Conversation"},
+            "attachments": [{"kind": "image", "caption": "Turtles on the beach"}],
+        },
+    }
 
 
 def test_encode_sends_wait_and_allow_duplicates_and_reads_the_trace(edge) -> None:
@@ -263,7 +337,9 @@ def test_recall_sends_the_declared_cell_and_filters(edge) -> None:
     }
 
 
-def test_recall_decodes_claims_cell_and_hit_edges(edge) -> None:
+def test_write_assertion_contract_recall_decodes_claims_edges_and_promoted_time(
+    edge: tuple[BrainHttpClient, _Recorder],
+) -> None:
     client, rec = edge
     claim = {
         "statement_id": "00000000-0000-0000-0000-0000000000c1",
@@ -275,11 +351,42 @@ def test_recall_decodes_claims_cell_and_hit_edges(edge) -> None:
         "valid_to_unix_nanos": 0,
         "evidence": ["42"],
     }
+    text = "The payments-api deploy at 02:10 UTC rolled out v4.2."
+    quote = "at 02:10 UTC"
+    start = text.encode().index(quote.encode())
+    span = {"start": start, "end": start + len(quote.encode())}
+    said_at_nanos = 1_749_721_200_000_000_000
+    event_nanos = 1_749_694_200_000_000_000
+    minute_nanos = 60_000_000_000
+    generation = 2**53 + 1
     hit = memory_hit(
         memory_id="42",
+        text=text,
         edges=[{"target": "43", "kind": "supports", "weight": 0.5}],
         contributing_retrievers=["semantic", "lexical"],
-        occurred_at_unix_nanos=5,
+        said_at={"instant": {"nanos": str(said_at_nanos), "precision": "minute", "zone": 0}},
+        event_time={
+            "assertion_id": {"memory_id": "42", "generation": str(generation), "ordinal": 3},
+            "interval": {
+                "start": {"closed": {"instant": str(event_nanos)}},
+                "end": {"closed": {"instant": str(event_nanos + minute_nanos)}},
+            },
+            "precision": "minute",
+            "approximate": False,
+            "quote_span": span,
+            "anchor": "absolute",
+            "quote": quote,
+        },
+    )
+    hit["exchange"].insert(
+        0,
+        {
+            "memory_id": "41",
+            "text": "Starting the deploy",
+            "created_at_unix_nanos": 1,
+            "speaker": None,
+            "matched": False,
+        },
     )
     rec.responses = [
         (
@@ -312,7 +419,24 @@ def test_recall_decodes_claims_cell_and_hit_edges(edge) -> None:
     assert memory.edges == [RecallEdge(target="43", kind="supports", weight=0.5)]
     assert memory.contributing_retrievers == ["semantic", "lexical"]
     assert memory.kind == "episodic"
-    assert (memory.occurred_at_unix_nanos, memory.consolidated_at_unix_nanos) == (5, None)
+    assert memory.consolidated_at_unix_nanos is None
+    assert memory.said_at == InstantSourceTime(said_at_nanos, TimePrecision.MINUTE, zone=0)
+    promotion = memory.event_time
+    assert promotion is not None
+    assert promotion.assertion_id == AssertionId("42", generation, 3)
+    assert promotion.interval == TimeInterval(
+        InstantTimePoint(event_nanos), InstantTimePoint(event_nanos + minute_nanos)
+    )
+    assert (promotion.precision, promotion.approximate) == (TimePrecision.MINUTE, False)
+    assert (promotion.anchor, promotion.quote_span, promotion.quote) == (
+        "absolute",
+        Span(**span),
+        quote,
+    )
+    neighbor, matched = memory.exchange
+    assert neighbor.matched is False and neighbor.said_at is None and neighbor.event_time is None
+    assert matched.matched is True and matched.memory_id == memory.memory_id
+    assert (matched.said_at, matched.event_time) == (memory.said_at, promotion)
 
 
 def test_an_empty_cell_names_its_reason_and_state(edge) -> None:
@@ -335,7 +459,9 @@ def test_an_empty_cell_names_its_reason_and_state(edge) -> None:
     assert out.memories == []
 
 
-def test_memory_list_sends_its_filters_as_query_params(edge) -> None:
+def test_write_assertion_contract_memory_list_sends_filters_and_preserves_absent_time(
+    edge: tuple[BrainHttpClient, _Recorder],
+) -> None:
     client, rec = edge
     item = {
         "memory_id": "42",
@@ -343,7 +469,6 @@ def test_memory_list_sends_its_filters_as_query_params(edge) -> None:
         "kind": "episodic",
         "state": "active",
         "created_at_unix_nanos": 1,
-        "occurred_at_unix_nanos": 0,
         "last_accessed_at_unix_nanos": 1,
         "salience": 0.5,
         "access_count": 0,
@@ -374,6 +499,7 @@ def test_memory_list_sends_its_filters_as_query_params(edge) -> None:
     assert (page.cumulative_count, page.is_final, page.next_cursor) == (1, True, None)
     assert (page.items[0].session_id, page.items[0].source_request_id) == (3, "ab" * 16)
     assert (page.items[0].kind, page.items[0].state) == ("episodic", "active")
+    assert page.items[0].said_at is None
 
 
 def test_memory_list_omits_an_empty_kinds_filter(edge) -> None:
@@ -746,7 +872,9 @@ def test_a_read_side_get_is_retried(edge) -> None:
 # --- response shapes -------------------------------------------------------
 
 
-def test_traversal_step_carries_the_reserved_from_key(edge) -> None:
+def test_write_assertion_contract_traversal_preserves_direction_and_qualifiers(
+    edge: tuple[BrainHttpClient, _Recorder],
+) -> None:
     """`from` is a Python keyword, so `TraversalStep.from_` is the one field on
     the HTTP contract not spelled literally. The mapping has to be right or the
     hop's origin is silently lost."""
@@ -764,6 +892,8 @@ def test_traversal_step_carries_the_reserved_from_key(edge) -> None:
                                 "to": "ent-2",
                                 "relation_type": "knows",
                                 "depth": 1,
+                                "polarity": "affirmed",
+                                "modality": "habitual",
                             }
                         ]
                     }
@@ -777,18 +907,47 @@ def test_traversal_step_carries_the_reserved_from_key(edge) -> None:
     out = client.traverse_relations("ent-1")
     step = out.paths[0].steps[0]
     assert (step.from_, step.to) == ("ent-1", "ent-2")
+    assert (step.polarity, step.modality) == (Polarity.AFFIRMED, Modality.HABITUAL)
     assert out.total_paths == 1 and out.truncated is False
 
 
-def test_an_absent_next_cursor_is_none_not_a_key_error(edge) -> None:
+def test_write_assertion_contract_graph_qualifies_only_relation_edges(
+    edge: tuple[BrainHttpClient, _Recorder],
+) -> None:
     """`next_cursor` is `skip_serializing_if = Option::is_none`, so the last page
     omits the key rather than sending null."""
     client, rec = edge
-    rec.responses = [(200, {"nodes": [], "edges": []}, {})]
-    assert client.graph_fetch().next_cursor is None
+    rec.responses = [
+        (
+            200,
+            {
+                "nodes": [],
+                "edges": [
+                    {
+                        "from_id": "ent-1",
+                        "to_id": "ent-2",
+                        "kind": "relation",
+                        "label": "knows",
+                        "polarity": "denied",
+                        "modality": "permitted",
+                    },
+                    {"from_id": "42", "to_id": "ent-2", "kind": "mentions", "label": ""},
+                ],
+            },
+            {},
+        )
+    ]
+    page = client.graph_fetch()
+    assert page.next_cursor is None
+    relation, mention = page.edges
+    assert (relation.from_id, relation.to_id) == ("ent-1", "ent-2")
+    assert (relation.polarity, relation.modality) == (Polarity.DENIED, Modality.PERMITTED)
+    assert (mention.polarity, mention.modality) == (None, None)
 
 
-def test_memory_inspect_tolerates_a_stage_artifact_with_no_record_or_graph(edge) -> None:
+def test_write_assertion_contract_inspect_preserves_absent_artifacts(
+    edge: tuple[BrainHttpClient, _Recorder],
+) -> None:
     """`record` and `graph` are `Option` on the edge — an artifact captured
     before those stages ran has neither."""
     client, rec = edge
@@ -813,6 +972,255 @@ def test_memory_inspect_tolerates_a_stage_artifact_with_no_record_or_graph(edge)
     assert out.memory_id == "mem-1"
     assert out.artifact.record is None and out.artifact.graph is None
     assert out.artifact.keyword_fields[0].terms == ["sky", "teal"]
+    assert out.source_context is None and out.assertion_inspect is None
+
+
+def test_write_assertion_contract_inspect_preserves_stored_assertion_and_receipt(
+    edge: tuple[BrainHttpClient, _Recorder],
+) -> None:
+    client, rec = edge
+    text = "Supplier may not terminate during the first contract year."
+    quote = b"during the first contract year"
+    start = text.encode().index(quote)
+    quote_span = {"start": start, "end": start + len(quote)}
+    evidence = {"start": 0, "end": len(text.encode())}
+    stored_generation = bytes(range(32))
+    assertion_id = {"memory_id": "42", "generation": "7", "ordinal": 1}
+    said_at_nanos = 1_684_108_800_000_000_000
+    said_at = {"instant": {"nanos": str(said_at_nanos), "precision": "day", "zone": 0}}
+    empty_rows = {"rows": [], "total": 0, "returned": 0}
+    receipt = {
+        "schema_generation_id": stored_generation.hex(),
+        "detect": {"completed": {"findings": empty_rows}},
+        "compose": {
+            "completed": {
+                "used": empty_rows,
+                "unused": empty_rows,
+                "outcomes": {
+                    "rows": [{"ordinal": 1, "outcome": "decoded"}],
+                    "total": 3,
+                    "returned": 1,
+                },
+            },
+        },
+        "admit": {
+            "completed": {
+                "outcomes": {
+                    "rows": [
+                        {"ordinal": 1, "disposition": {"admitted": assertion_id}},
+                        {"ordinal": 2, "disposition": {"dropped": "invalid_role_shape"}},
+                    ],
+                    "total": 3,
+                    "returned": 2,
+                },
+                "downgrades": empty_rows,
+            },
+        },
+    }
+    artifact = {
+        "vector": [],
+        "record": {
+            "memory_id": "42",
+            "kind": "episodic",
+            "salience": 0.5,
+            "created_at_unix_nanos": 1,
+            "said_at": said_at,
+            "vector_dim": 0,
+            "text_len": len(text.encode()),
+            "lsn": 7,
+        },
+        "keyword_fields": [],
+        "graph": None,
+    }
+    rec.responses = [
+        (
+            200,
+            {
+                "memory_id": "42",
+                "text": text,
+                "artifact": artifact,
+                "edges": [],
+                "source_context": {"said_at": said_at, "document": {"title": "Supply Agreement"}},
+                "assertion_inspect": {
+                    "assertions": [
+                        {
+                            "assertion_id": assertion_id,
+                            "schema_generation_id": stored_generation.hex(),
+                            "fact_type": "rule",
+                            "predicate": {"canonical": 7},
+                            "reporter": None,
+                            "evidence": [evidence],
+                            "slots": {
+                                "values": [
+                                    [
+                                        2,
+                                        {
+                                            "literal": {
+                                                "value": "text",
+                                                "citation": {"span": quote_span},
+                                            }
+                                        },
+                                    ]
+                                ],
+                                "quantities": [],
+                            },
+                            "polarity": "denied",
+                            "modality": "permitted",
+                            "time": {
+                                "event_time": {"unknown": {"missing_anchor": "absent"}},
+                                "validity": None,
+                            },
+                        }
+                    ],
+                    "receipt": receipt,
+                    "total_assertions": 2,
+                    "truncated": True,
+                },
+            },
+            {},
+        )
+    ]
+
+    out = client.memory_inspect("42")
+    assert out.text == text
+    expected_time = InstantSourceTime(said_at_nanos, TimePrecision.DAY, zone=0)
+    assert out.source_context == SourceContext(
+        said_at=expected_time, document=SourceDocument(title="Supply Agreement")
+    )
+    assert out.artifact.record is not None and out.artifact.record.said_at == expected_time
+    view = out.assertion_inspect
+    assert view is not None and view.truncated is True and view.total_assertions == 2
+    (row,) = view.assertions
+    scoped_id = AssertionId("42", 7, 1)
+    assert (row.assertion_id, row.schema_generation_id, row.fact_type) == (
+        scoped_id,
+        stored_generation,
+        "rule",
+    )
+    assert row.predicate == CanonicalPredicate(canonical=7)
+    assert (row.polarity, row.modality, row.evidence) == (
+        Polarity.DENIED,
+        Modality.PERMITTED,
+        [Span(**evidence)],
+    )
+    assert row.slots.values == [(2, LiteralSlot("text", {"span": Span(**quote_span)}))]
+    assert row.time.event_time == UnknownEventTime({"missing_anchor": "absent"})
+    assert row.time.validity is None
+    decoded = view.receipt
+    assert decoded is not None and decoded.schema_generation_id == stored_generation
+    detect = decoded.detect
+    assert isinstance(detect, dict) and "completed" in detect
+    assert detect["completed"].findings.rows == []
+    compose = decoded.compose
+    assert isinstance(compose, dict) and "completed" in compose
+    composed = compose["completed"].outcomes
+    assert (composed.total, composed.returned) == (3, 1)
+    assert [(entry.ordinal, entry.outcome) for entry in composed.rows] == [(1, "decoded")]
+    admit = decoded.admit
+    assert isinstance(admit, dict) and "completed" in admit
+    admitted = admit["completed"].outcomes
+    assert (admitted.total, admitted.returned) == (3, 2)
+    assert [(entry.ordinal, entry.disposition) for entry in admitted.rows] == [
+        (1, {"admitted": scoped_id}),
+        (2, {"dropped": "invalid_role_shape"}),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("state", "scan_complete", "examined", "replaced", "skipped"),
+    [
+        ("idle", False, 0, 0, 0),
+        ("complete", True, 2**64 - 1, 2**53 + 1, (2**64 - 1) - (2**53 + 1)),
+    ],
+)
+def test_write_assertion_contract_space_status_keeps_exact_schema_progress(
+    edge: tuple[BrainHttpClient, _Recorder],
+    state: str,
+    scan_complete: bool,
+    examined: int,
+    replaced: int,
+    skipped: int,
+) -> None:
+    client, rec = edge
+    generation = bytes(reversed(range(32)))
+    rec.responses = [
+        (
+            200,
+            space_status_response(
+                schema_generation_id=generation.hex(),
+                state=state,
+                scan_complete=scan_complete,
+                examined=str(examined),
+                replaced=str(replaced),
+                skipped=str(skipped),
+                pending="0",
+                failed="0",
+            ),
+            {},
+        )
+    ]
+
+    status = client.space_status("observatory")
+    assert (rec.requests[0]["method"], rec.requests[0]["path"]) == (
+        "GET",
+        "/v1/spaces/observatory/status",
+    )
+    assert (status.settled, status.accepted_write_lsn, status.settled_through_lsn) == (True, 7, 7)
+    rebuild = status.schema_rederivation
+    assert rebuild.schema_generation_id == generation
+    assert (rebuild.state, rebuild.scan_complete) == (state, scan_complete)
+    assert (rebuild.examined, rebuild.replaced, rebuild.skipped) == (examined, replaced, skipped)
+    assert (rebuild.pending, rebuild.failed) == (0, 0)
+
+
+def test_write_assertion_contract_schema_validation_preserves_issue_codes(
+    edge: tuple[BrainHttpClient, _Recorder],
+) -> None:
+    client, rec = edge
+    document = (
+        "namespace observatory\n"
+        "define predicate calibrated {\n"
+        "    kind: Event\n"
+        "    subject: Entity<Instrument>\n"
+        "    object: Value<text>\n"
+        "    roles: [subject: required Entity<Instrument>, object: optional text]\n"
+        "}\n"
+    )
+    errors = [
+        {
+            "code": "InvalidRoleShape",
+            "message": "projection role object must be required",
+            "line": 6,
+            "column": 51,
+            "length": 6,
+            "severity": "error",
+        },
+        {
+            "code": "UnknownSchemaReference",
+            "message": "undeclared entity type Instrument",
+            "line": 4,
+            "column": 21,
+            "length": 10,
+            "severity": "error",
+        },
+    ]
+    rec.responses = [
+        (
+            200,
+            {
+                "namespace": "observatory",
+                "would_be_version": 0,
+                "validation_errors": errors,
+            },
+            {},
+        )
+    ]
+
+    result = client.validate_schema(document, scope="space")
+    assert rec.requests[0]["path"] == "/v1/schema/validate"
+    assert rec.requests[0]["body"] == {"schema_document": document, "scope": "space"}
+    assert (result.namespace, result.would_be_version) == ("observatory", 0)
+    assert [vars(issue) for issue in result.validation_errors] == errors
 
 
 def _statement_with(obj: dict) -> dict:
@@ -902,7 +1310,9 @@ def test_every_statement_value_tag_round_trips(edge, type_tag, raw) -> None:
     assert (value.type, value.value) == (type_tag, raw)
 
 
-def test_a_read_carries_the_supersession_chain_and_its_provenance(edge) -> None:
+def test_write_assertion_contract_read_carries_qualifiers_and_supersession_provenance(
+    edge: tuple[BrainHttpClient, _Recorder],
+) -> None:
     """Without these the head of a chain was indistinguishable from a row that
     had never been revised: an absent ``superseded_by`` is what makes this one
     current, and ``supersedes``/``chain_root`` are what make its history
@@ -949,6 +1359,8 @@ def test_a_read_carries_the_supersession_chain_and_its_provenance(edge) -> None:
                 "extractor_id": 4,
                 "extracted_at_unix_nanos": 77,
                 "tombstoned_at_unix_nanos": 0,
+                "polarity": "denied",
+                "modality": "scheduled",
             },
             {},
         )
@@ -959,6 +1371,7 @@ def test_a_read_carries_the_supersession_chain_and_its_provenance(edge) -> None:
     assert rel.chain_root == "rel-1"
     assert (rel.extractor_id, rel.extracted_at_unix_nanos) == (4, 77)
     assert rel.tombstoned_at_unix_nanos == 0
+    assert (rel.polarity, rel.modality) == (Polarity.DENIED, Modality.SCHEDULED)
 
 
 def test_a_merged_away_id_is_disclosed_by_resolved_from(edge) -> None:

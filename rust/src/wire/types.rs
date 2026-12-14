@@ -18,6 +18,13 @@
 
 use serde::{Deserialize, Serialize};
 
+const ASSERTION_INSPECT_MAX_ROWS: usize = 64;
+const DERIVATION_RECEIPT_MAX_ROWS: usize = 64;
+const MAX_ATTACHMENTS: usize = 16;
+const MAX_EVIDENCE_SPANS: usize = 16;
+const MAX_QUANTITIES: usize = 8;
+const MAX_SLOTS: usize = u16::MAX as usize + 1;
+
 // ===========================================================================
 // Server-side request limits.
 //
@@ -57,6 +64,556 @@ pub type WireUuid = [u8; 16];
 pub type WireSessionId = u64;
 /// Packed `MemoryId` — a `u128`.
 pub type WireMemoryId = u128;
+
+/// Provenance supplied separately from the utterance.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SourceContext {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub said_at: Option<SourceTime>,
+    /// BCP-47 tag as supplied by the caller and checked at admission.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub locale: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speaker: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub listener: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document: Option<SourceDocument>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_bounded_rows::<_, _, MAX_ATTACHMENTS>"
+    )]
+    pub attachments: Vec<SourceAttachment>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SourceDocument {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SourceAttachment {
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caption: Option<String>,
+}
+
+/// A civil clock has no known offset. An instant has a known UTC axis.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum SourceTime {
+    Civil {
+        dt: CivilDateTime,
+        precision: TimePrecision,
+    },
+    Instant {
+        nanos: i128,
+        precision: TimePrecision,
+        /// Offset in seconds east of UTC, when known.
+        zone: Option<i32>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CivilDateTime {
+    pub year: i32,
+    pub month: u8,
+    pub day: u8,
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+    pub nanosecond: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum TimePrecision {
+    Year,
+    Season,
+    Month,
+    Week,
+    Day,
+    PartOfDay,
+    Hour,
+    Minute,
+    Second,
+    Nanos,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum TimePoint {
+    Instant(i128),
+    Civil(CivilDateTime),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum Bound {
+    Closed(TimePoint),
+    Open,
+}
+
+/// The lower endpoint is inclusive and the upper endpoint is exclusive.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct TimeInterval {
+    pub start: Bound,
+    pub end: Bound,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum TimeAnchor {
+    Absolute,
+    SaidAt,
+    RelativeTo(u32),
+    AfterAssertion(u32),
+    BetweenAssertions { start: u32, end: u32 },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum AnchorFailure {
+    Absent,
+    AnchorTooCoarse,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum UnknownTimeReason {
+    NoExpression,
+    MissingAnchor(AnchorFailure),
+    Ambiguous,
+    Unsupported,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EventTime {
+    Resolved {
+        interval: TimeInterval,
+        precision: TimePrecision,
+        approximate: bool,
+        quote: Span,
+        anchor: TimeAnchor,
+    },
+    ObservedAt,
+    Unknown(UnknownTimeReason),
+}
+
+/// A half-open byte range in the source text.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Span {
+    pub start: u32,
+    pub end: u32,
+}
+
+/// The identity of an assertion within a memory's derivation generation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AssertionId {
+    pub memory_id: WireMemoryId,
+    pub generation: u64,
+    pub ordinal: u32,
+}
+
+/// The exact identity of an active schema generation.
+pub type SchemaGenerationId = [u8; 32];
+
+fn serialize_schema_generation_id<S: serde::Serializer>(
+    id: &SchemaGenerationId,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_bytes(id)
+}
+
+fn deserialize_schema_generation_id<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<SchemaGenerationId, D::Error> {
+    use serde::de::{self, Visitor};
+    use std::fmt;
+
+    struct IdVisitor;
+
+    impl Visitor<'_> for IdVisitor {
+        type Value = SchemaGenerationId;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a 32-byte CBOR byte string")
+        }
+
+        fn visit_bytes<E: de::Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
+            bytes
+                .try_into()
+                .map_err(|_| E::invalid_length(bytes.len(), &self))
+        }
+    }
+
+    deserializer.deserialize_bytes(IdVisitor)
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PromotedEventTime {
+    pub assertion_id: AssertionId,
+    pub interval: TimeInterval,
+    pub precision: TimePrecision,
+    pub approximate: bool,
+    pub quote_span: Span,
+    pub anchor: TimeAnchor,
+    /// The cited expression, when the read permits the source text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quote: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Polarity {
+    Affirmed,
+    Denied,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Modality {
+    Actual,
+    Habitual,
+    Planned,
+    Scheduled,
+    Hypothetical,
+    Permitted,
+    Desired,
+}
+
+fn present_qualifier<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
+fn validate_relation_qualifiers(
+    is_relation: bool,
+    polarity: Option<Polarity>,
+    modality: Option<Modality>,
+) -> Result<(), &'static str> {
+    match (is_relation, polarity, modality) {
+        (true, Some(_), Some(_)) | (false, None, None) => Ok(()),
+        (true, _, _) => Err("relation edges require polarity and modality"),
+        (false, _, _) => Err("only relation edges can carry polarity or modality"),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FactType {
+    Event,
+    State,
+    Preference,
+    Attribute,
+    Relationship,
+    Rule,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Predicate {
+    Canonical(u32),
+    Unresolved { surface: Span },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceRole {
+    Speaker,
+    Listener,
+    Document,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntityProvenance {
+    Span(Span),
+    SourceRole(SourceRole),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlotCitation {
+    Span(Span),
+    SourceRole(SourceRole),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssertionLiteral {
+    Text,
+    Integer(i64),
+    Float(f64),
+    Bool(bool),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlotValue {
+    Entity {
+        #[serde(with = "crate::wire::cbor::byte_array16")]
+        id: WireUuid,
+        provenance: EntityProvenance,
+    },
+    Literal {
+        value: AssertionLiteral,
+        citation: SlotCitation,
+    },
+    Unresolved {
+        span: Span,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Slots {
+    /// Role ordinals in active-schema order.
+    #[serde(deserialize_with = "deserialize_bounded_rows::<_, _, MAX_SLOTS>")]
+    pub values: Vec<(u16, SlotValue)>,
+    #[serde(deserialize_with = "deserialize_bounded_rows::<_, _, MAX_QUANTITIES>")]
+    pub quantities: Vec<Quantity>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Quantity {
+    pub value: f64,
+    pub amount: Span,
+    pub unit: Option<Span>,
+    pub of: Option<Span>,
+    pub approximate: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AssertionTime {
+    pub event_time: EventTime,
+    pub validity: Option<EventTime>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AssertionInspectRow {
+    pub assertion_id: AssertionId,
+    #[serde(
+        serialize_with = "serialize_schema_generation_id",
+        deserialize_with = "deserialize_schema_generation_id"
+    )]
+    pub schema_generation_id: SchemaGenerationId,
+    pub fact_type: FactType,
+    pub predicate: Predicate,
+    pub reporter: Option<SlotValue>,
+    #[serde(deserialize_with = "deserialize_bounded_rows::<_, _, MAX_EVIDENCE_SPANS>")]
+    pub evidence: Vec<Span>,
+    pub slots: Slots,
+    pub polarity: Polarity,
+    pub modality: Modality,
+    pub time: AssertionTime,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AssertionInspectView {
+    #[serde(deserialize_with = "deserialize_bounded_rows::<_, _, ASSERTION_INSPECT_MAX_ROWS>")]
+    pub assertions: Vec<AssertionInspectRow>,
+    pub receipt: Option<DerivationReceiptView>,
+    pub total_assertions: u32,
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DerivationReceiptView {
+    /// Schema identity of the settled set, including an empty set.
+    #[serde(
+        serialize_with = "serialize_schema_generation_id",
+        deserialize_with = "deserialize_schema_generation_id"
+    )]
+    pub schema_generation_id: SchemaGenerationId,
+    pub detect: DetectReceiptView,
+    pub compose: ComposeReceiptView,
+    pub admit: AdmitReceiptView,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DetectReceiptView {
+    NotRun,
+    Failed(DetectFailure),
+    Completed {
+        findings: ReceiptRows<DetectedSpanView>,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComposeReceiptView {
+    NotRun,
+    Failed(ComposeFailure),
+    Completed {
+        used: ReceiptRows<u32>,
+        unused: ReceiptRows<u32>,
+        outcomes: ReceiptRows<ComposeReceiptRowView>,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdmitReceiptView {
+    NotRun,
+    Failed(AdmitFailure),
+    Completed {
+        outcomes: ReceiptRows<AdmitReceiptRowView>,
+        downgrades: ReceiptRows<SlotDowngradeView>,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(bound(deserialize = "T: Deserialize<'de>"))]
+pub struct ReceiptRows<T> {
+    #[serde(deserialize_with = "deserialize_bounded_rows::<_, _, DERIVATION_RECEIPT_MAX_ROWS>")]
+    pub rows: Vec<T>,
+    pub total: u32,
+    pub returned: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DetectedSpanView {
+    pub id: u32,
+    /// Declaration ordinal within the receipt's schema generation.
+    pub label: u16,
+    pub span: Span,
+    pub score: f32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ComposeReceiptRowView {
+    pub ordinal: u32,
+    pub outcome: ComposeDisposition,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AdmitReceiptRowView {
+    pub ordinal: u32,
+    pub disposition: AdmissionDisposition,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SlotDowngradeView {
+    pub ordinal: u32,
+    pub role: u16,
+    pub reason: DowngradeReason,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DetectFailure {
+    Deferred,
+    Deadline,
+    Provider,
+    InvalidOutput,
+    LimitExceeded,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComposeFailure {
+    Deferred,
+    Deadline,
+    Provider,
+    InvalidOutput,
+    LimitExceeded,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdmitFailure {
+    Deferred,
+    Deadline,
+    StaleAttempt,
+    OwnerRefused,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComposeReason {
+    MalformedCandidate,
+    MalformedCitation,
+    MalformedTime,
+    MalformedQuantity,
+    LimitExceeded,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComposeDisposition {
+    Decoded,
+    Rejected(ComposeReason),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdmissionReason {
+    ComposeRejected(ComposeReason),
+    InvalidCitation,
+    InvalidReference,
+    CyclicReference,
+    InvalidRoleShape,
+    IncompatibleValue,
+    InvalidAssertion,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdmissionDisposition {
+    Admitted(AssertionId),
+    Dropped(AdmissionReason),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DowngradeReason {
+    MissingEntityEvidence,
+    IncompatibleEntityEvidence,
+    UnresolvedEntity,
+}
+
+fn deserialize_bounded_rows<'de, D, T, const LIMIT: usize>(
+    deserializer: D,
+) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    use serde::de::{self, SeqAccess, Visitor};
+    use std::{fmt, marker::PhantomData};
+
+    struct Rows<T, const LIMIT: usize>(PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>, const LIMIT: usize> Visitor<'de> for Rows<T, LIMIT> {
+        type Value = Vec<T>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(formatter, "at most {LIMIT} rows")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut sequence: A) -> Result<Self::Value, A::Error> {
+            let hint = sequence.size_hint().unwrap_or(0);
+            if hint > LIMIT {
+                return Err(de::Error::invalid_length(hint, &self));
+            }
+            let mut rows = Vec::with_capacity(hint.min(64));
+            while rows.len() < LIMIT {
+                let Some(row) = sequence.next_element()? else {
+                    return Ok(rows);
+                };
+                rows.push(row);
+            }
+            if sequence.next_element::<de::IgnoredAny>()?.is_some() {
+                return Err(de::Error::invalid_length(LIMIT + 1, &self));
+            }
+            Ok(rows)
+        }
+    }
+
+    deserializer.deserialize_seq(Rows::<T, LIMIT>(PhantomData))
+}
 
 // ===========================================================================
 // Shared enums.
@@ -581,14 +1138,14 @@ impl WaitMode {
 
 /// ENCODE (`0x0020`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EncodeRequest {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub speaker: Option<String>,
     pub text: String,
     pub session_id: WireSessionId,
     #[serde(with = "crate::wire::cbor::opt_byte_array16")]
     pub txn_id: Option<WireUuid>,
-    pub occurred_at_unix_nanos: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_context: Option<SourceContext>,
     /// Effective identity this encode runs as. `None` (omitted on the wire)
     /// means the op runs as the connection's own key-bound identity.
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -608,7 +1165,7 @@ pub struct EncodeRequest {
     /// repeat returns the existing MemoryId
     /// (`was_deduplicated = true`) and writes nothing new. Set `true` when the
     /// same text is a genuinely distinct observation that must coexist (e.g. the
-    /// same fact re-stated at a different `occurred_at`). Omitted on the wire in
+    /// same fact re-stated at a different said-at). Omitted on the wire in
     /// the default (dedup-on) case.
     #[serde(default, skip_serializing_if = "is_false")]
     pub allow_duplicates: bool,
@@ -625,8 +1182,11 @@ fn is_false(b: &bool) -> bool {
 /// little-endian f32 section, never the CBOR map, so `vector` is skipped
 /// from CBOR and reattached at the payload codec seam.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EncodeVectorDirectRequest {
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_context: Option<SourceContext>,
     /// Carried in the trailing raw section, not the CBOR map.
     #[serde(skip, default)]
     pub vector: Vec<f32>,
@@ -765,6 +1325,8 @@ pub struct EncodeTraceRelation {
     /// The target endpoint's readable name, or `None` when every subject who
     /// named that entity has been erased. The edge still holds.
     pub target_name: Option<String>,
+    pub polarity: Polarity,
+    pub modality: Modality,
 }
 
 /// One index the write landed in.
@@ -800,16 +1362,20 @@ pub struct EncodeStageArtifact {
     pub keyword_fields: Vec<EncodeStageKeywordField>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub graph: Option<EncodeStageGraph>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<DerivationReceiptView>,
 }
 
 /// The durable metadata row a `persist` stage wrote.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EncodeStageRecord {
     pub memory_id: WireMemoryId,
     pub kind: u8,
     pub salience: f32,
     pub created_at_unix_nanos: u64,
-    pub occurred_at_unix_nanos: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said_at: Option<SourceTime>,
     pub vector_dim: u32,
     pub text_len: u32,
     pub lsn: u64,
@@ -836,11 +1402,9 @@ pub struct EncodeGraphNode {
 }
 
 /// A directed edge in the knowledge graph an ENCODE produced.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct EncodeGraphEdge {
-    #[serde(with = "serde_bytes")]
     pub source: [u8; 16],
-    #[serde(with = "serde_bytes")]
     pub target: [u8; 16],
     pub predicate: String,
     pub kind: String,
@@ -848,8 +1412,58 @@ pub struct EncodeGraphEdge {
     /// When the EVENT this edge records happened, in unix nanos —
     /// denormalised from the backing statement. Absent from the wire map
     /// for an undated statement and for every non-statement edge kind.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
     pub event_at_unix_nanos: Option<u64>,
+    pub polarity: Option<Polarity>,
+    pub modality: Option<Modality>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "EncodeGraphEdge")]
+struct EncodeGraphEdgeFields {
+    #[serde(with = "serde_bytes")]
+    source: [u8; 16],
+    #[serde(with = "serde_bytes")]
+    target: [u8; 16],
+    predicate: String,
+    kind: String,
+    confidence: f32,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    event_at_unix_nanos: Option<u64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_qualifier"
+    )]
+    polarity: Option<Polarity>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_qualifier"
+    )]
+    modality: Option<Modality>,
+}
+
+impl EncodeGraphEdge {
+    fn validate_qualifiers(&self) -> Result<(), &'static str> {
+        validate_relation_qualifiers(self.kind == "relation", self.polarity, self.modality)
+    }
+}
+
+impl Serialize for EncodeGraphEdge {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.validate_qualifiers()
+            .map_err(serde::ser::Error::custom)?;
+        EncodeGraphEdgeFields::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for EncodeGraphEdge {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let edge = EncodeGraphEdgeFields::deserialize(deserializer)?;
+        edge.validate_qualifiers()
+            .map_err(serde::de::Error::custom)?;
+        Ok(edge)
+    }
 }
 
 /// The knowledge graph an ENCODE produced — nodes + directed edges.
@@ -863,13 +1477,294 @@ pub struct EncodeStageGraph {
 // MEMORY_INSPECT — one memory's durable write-artifact bundle.
 // ===========================================================================
 
+/// An executed diagnostic projection with its sampled rows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TraceSection<T> {
+    pub observed: u64,
+    pub rows: Vec<T>,
+    pub truncated: bool,
+}
+
+impl<T> Default for TraceSection<T> {
+    fn default() -> Self {
+        Self {
+            observed: 0,
+            rows: Vec::new(),
+            truncated: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TraceCitation {
+    pub memory_id: WireMemoryId,
+    pub span: Span,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TraceTimeBounds {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_unix_nanos: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until_unix_nanos: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryInspectDiagnostics {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occurrences: Option<TraceSection<InspectOccurrence>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relationships: Option<TraceSection<InspectRelationshipDocument>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sieve: Option<TraceSection<InspectSieve>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub posting_membership: Option<TraceSection<InspectPostingMembership>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reader_parity: Option<TraceSection<InspectReaderParity>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub neighbours: Option<TraceSection<InspectNeighbour>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TraceOccurrenceId {
+    pub memory_id: WireMemoryId,
+    pub local_id: u16,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InspectOccurrence {
+    pub citation: TraceCitation,
+    pub local_id: u16,
+    pub canonical_id: TraceOccurrenceId,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::wire::cbor::opt_byte_array16"
+    )]
+    pub event_id: Option<WireUuid>,
+    pub kind: InspectOccurrenceKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub predicate_id: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said_at: Option<SourceTime>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_time: Option<PromotedEventTime>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mentions: Option<TraceSection<InspectMention>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InspectOccurrenceKind {
+    Occurrence,
+    State,
+    Preference,
+    Plan,
+    Attribute,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InspectOccurrenceRole {
+    Actor,
+    Participant,
+    Experiencer,
+    Recipient,
+    Patient,
+    Theme,
+    Origin,
+    Destination,
+    Beneficiary,
+    Instrument,
+    Place,
+    Occasion,
+    Reporter,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InspectMention {
+    #[serde(with = "crate::wire::cbor::byte_array16")]
+    pub entity_id: WireUuid,
+    pub role: InspectOccurrenceRole,
+    /// Offsets within the occurrence's source memory.
+    pub span: Span,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extractor_id: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InspectRelationshipDocument {
+    #[serde(with = "crate::wire::cbor::byte_array16")]
+    pub document_id: WireUuid,
+    pub citation: TraceCitation,
+    #[serde(with = "crate::wire::cbor::byte_array16")]
+    pub subject_id: WireUuid,
+    pub predicate_id: u32,
+    #[serde(with = "crate::wire::cbor::byte_array16")]
+    pub object_id: WireUuid,
+    pub polarity: Polarity,
+    pub modality: Modality,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_time: Option<TraceTimeBounds>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InspectProjection {
+    Occurrences,
+    Relationships,
+    PostingMembership,
+    ReaderParity,
+    Neighbours,
+    Receipt,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InspectSieveReason {
+    NotVisible,
+    NotLive,
+    MissingCitation,
+    Unresolved,
+    Pending,
+    Unavailable,
+    WorkLimit,
+    RowLimit,
+    ByteLimit,
+    WitnessLimit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InspectSieve {
+    pub projection: InspectProjection,
+    pub reason: InspectSieveReason,
+    pub count: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TracePostingField {
+    Body,
+    Keyword,
+    MemoryKind,
+    Speaker,
+    Session,
+    RecordTime,
+    EventTime,
+    Entity,
+    Subject,
+    Predicate,
+    Object,
+    Role,
+    Question,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TraceReadBackend {
+    Records,
+    NativePostings,
+    Tantivy,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum InspectPostingKey {
+    /// One normalized term in an authorized field.
+    Term {
+        field: TracePostingField,
+        label: String,
+    },
+    /// Exact posting for the cited memory's stored speaker.
+    Speaker,
+    Entity {
+        field: TracePostingField,
+        #[serde(with = "crate::wire::cbor::byte_array16")]
+        entity_id: WireUuid,
+    },
+    Predicate {
+        predicate_id: u32,
+    },
+    Role {
+        role: InspectOccurrenceRole,
+        #[serde(with = "crate::wire::cbor::byte_array16")]
+        entity_id: WireUuid,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InspectPostingMembership {
+    pub backend: TraceReadBackend,
+    pub key: InspectPostingKey,
+    pub citation: TraceCitation,
+    pub present: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub term_frequency: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InspectReaderState {
+    Visible,
+    Pending,
+    Stale,
+    Missing,
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InspectReaderIndex {
+    MemoryText,
+    StatementText,
+    Occurrences,
+    Facts,
+    Relationships,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InspectReaderParity {
+    pub backend: TraceReadBackend,
+    pub index: InspectReaderIndex,
+    pub state: InspectReaderState,
+    #[serde(with = "crate::wire::cbor::byte_array16")]
+    pub generation_id: WireUuid,
+    pub records_frontier: u64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::wire::cbor::opt_byte_array16"
+    )]
+    pub reader_generation_id: Option<WireUuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reader_frontier: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InspectNeighbourDirection {
+    Previous,
+    Next,
+}
+
+/// A visible neighbour in stored exchange order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InspectNeighbour {
+    pub direction: InspectNeighbourDirection,
+    pub session_id: WireSessionId,
+    pub citation: TraceCitation,
+}
+
 /// `MEMORY_INSPECT_REQ` — fetch the durable write-artifact bundle for one
 /// memory. Single-shot (not paginated).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MemoryInspectRequest {
     pub memory_id: WireMemoryId,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub act_as: Option<ActAs>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub trace: bool,
 }
 
 /// `MEMORY_INSPECT_RESP` — the durable per-memory artifact bundle plus text.
@@ -910,6 +1805,12 @@ pub struct MemoryInspectResponse {
     /// show. **Code that treated `edges` as complete is silently wrong unless
     /// it reads this flag.**
     pub edges_truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_context: Option<SourceContext>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assertion_inspect: Option<AssertionInspectView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostics: Option<MemoryInspectDiagnostics>,
 }
 
 impl MemoryInspectResponse {
@@ -1843,10 +2744,14 @@ pub struct MatchedStatement {
 
 /// One source turn in a recalled exchange, in session apply order.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ExchangeMember {
     pub memory_id: WireMemoryId,
     pub text: String,
-    pub occurred_at_unix_nanos: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said_at: Option<SourceTime>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_time: Option<PromotedEventTime>,
     pub created_at_unix_nanos: u64,
     pub speaker: Option<String>,
     pub matched: bool,
@@ -1854,6 +2759,7 @@ pub struct ExchangeMember {
 
 /// A single recalled memory.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MemoryResult {
     pub speaker: Option<String>,
     pub memory_id: WireMemoryId,
@@ -1878,7 +2784,10 @@ pub struct MemoryResult {
     pub lsn: u64,
     pub flags: u32,
     pub consolidated_at_unix_nanos: Option<u64>,
-    pub occurred_at_unix_nanos: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said_at: Option<SourceTime>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_time: Option<PromotedEventTime>,
     pub edges_out_count: u32,
     pub edges_in_count: u32,
     pub graph: Option<GraphEnrichment>,
@@ -1964,6 +2873,8 @@ pub struct EnrichedRelation {
     /// The target endpoint's display name, or `None` when every subject who
     /// named that entity has been erased. The edge is still real.
     pub to_name: Option<String>,
+    pub polarity: Polarity,
+    pub modality: Modality,
 }
 
 // ===========================================================================
@@ -2151,8 +3062,9 @@ pub struct MemoryListItem {
     /// Lifecycle state byte (0 = active, 1 = tombstoned).
     pub state: u8,
     pub created_at_unix_nanos: u64,
-    /// Client-supplied event time; `0` when the memory has none.
-    pub occurred_at_unix_nanos: u64,
+    /// When the source utterance was said, at the source's precision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said_at: Option<SourceTime>,
     pub last_accessed_at_unix_nanos: u64,
     /// Point-in-time salience snapshot (it decays).
     pub salience: f32,
@@ -2226,16 +3138,66 @@ pub enum GraphEdgeKindWire {
 /// 3 = Mentions, 4..=11 = the memory↔memory builtin kinds in `EdgeKind` order
 /// (`4 + EdgeKind as u8`), i.e. 4 = Caused, 5 = FollowedBy, 6 = DerivedFrom,
 /// 7 = SimilarTo, 8 = Contradicts, 9 = Supports, 10 = References, 11 = PartOf.
-/// The kind byte alone identifies the link — there is no companion field.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// Relation edges carry both qualifiers.
+#[derive(Clone, Debug, PartialEq)]
 pub struct GraphEdge {
-    #[serde(with = "serde_bytes")]
     pub from_id: [u8; 16],
-    #[serde(with = "serde_bytes")]
     pub to_id: [u8; 16],
     pub kind: GraphEdgeKindWire,
     /// Predicate / relation-type label; empty for `Mentions`.
     pub label: String,
+    pub polarity: Option<Polarity>,
+    pub modality: Option<Modality>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "GraphEdge")]
+struct GraphEdgeFields {
+    #[serde(with = "serde_bytes")]
+    from_id: [u8; 16],
+    #[serde(with = "serde_bytes")]
+    to_id: [u8; 16],
+    kind: GraphEdgeKindWire,
+    label: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_qualifier"
+    )]
+    polarity: Option<Polarity>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_qualifier"
+    )]
+    modality: Option<Modality>,
+}
+
+impl GraphEdge {
+    fn validate_qualifiers(&self) -> Result<(), &'static str> {
+        validate_relation_qualifiers(
+            self.kind == GraphEdgeKindWire::Relation,
+            self.polarity,
+            self.modality,
+        )
+    }
+}
+
+impl Serialize for GraphEdge {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.validate_qualifiers()
+            .map_err(serde::ser::Error::custom)?;
+        GraphEdgeFields::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for GraphEdge {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let edge = GraphEdgeFields::deserialize(deserializer)?;
+        edge.validate_qualifiers()
+            .map_err(serde::de::Error::custom)?;
+        Ok(edge)
+    }
 }
 
 /// GRAPH_FETCH (`0x0163`) — a paginated export of the caller's whole
@@ -3406,7 +4368,7 @@ pub struct SchemaUploadRequest {
     pub scope: SchemaScope,
 }
 
-/// One structured schema parse/validate error.
+/// One structured schema issue, including its stable code and source location.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SchemaValidationErrorWire {
     pub code: String,
@@ -4796,6 +5758,8 @@ pub struct RelationView {
     #[serde(with = "serde_bytes")]
     pub chain_root: WireUuid,
     pub relation_type: String,
+    pub polarity: Polarity,
+    pub modality: Modality,
     #[serde(with = "serde_bytes")]
     pub from_entity: WireUuid,
     #[serde(with = "serde_bytes")]
@@ -5090,6 +6054,8 @@ pub struct TraversalStepWire {
     #[serde(with = "serde_bytes")]
     pub to: WireUuid,
     pub relation_type: String,
+    pub polarity: Polarity,
+    pub modality: Modality,
     pub depth: u32,
 }
 
@@ -5891,6 +6857,32 @@ pub struct SpaceStatusResponse {
     pub failed_writes: u64,
     pub first_failure: Option<SpaceStatusFailure>,
     pub latest_failure: Option<SpaceStatusFailure>,
+    pub schema_rederivation: SchemaRederivationStatus,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SchemaRederivationState {
+    Idle,
+    Running,
+    Complete,
+    Failed,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SchemaRederivationStatus {
+    #[serde(
+        serialize_with = "serialize_schema_generation_id",
+        deserialize_with = "deserialize_schema_generation_id"
+    )]
+    pub schema_generation_id: SchemaGenerationId,
+    pub state: SchemaRederivationState,
+    pub scan_complete: bool,
+    pub examined: u64,
+    pub replaced: u64,
+    pub skipped: u64,
+    pub pending: u64,
+    pub failed: u64,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

@@ -14,25 +14,63 @@ MSRV 1.75, edition 2021, no cargo features — everything below builds unconditi
 ## Quickstart
 
 ```rust
-use brain_db_sdk::{new_id, Auth, BrainClient, EncodeBuilder, RecallBuilder, ForgetBuilder};
-use brain_db_sdk::wire::types::SpaceCreateRequest;
+use brain_db_sdk::wire::types::{
+    CivilDateTime, MemoryInspectRequest, SourceContext, SourceTime, SpaceCreateRequest, TimePrecision,
+};
+use brain_db_sdk::{Auth, BrainClient, CallOptions, EncodeBuilder, ForgetBuilder, RecallBuilder};
 
 // Auth is mandatory — there is no anonymous mode.
 let client = BrainClient::connect(addr, Auth::Token(b"brain_...".to_vec())).await?;
+let options = CallOptions::default();
 
 // A space refuses every read and write until it is created. Idempotent.
 client
-    .create_space(&SpaceCreateRequest { metadata: None, request_id: new_id(), act_as: None })
+    .create_space(
+        &SpaceCreateRequest { metadata: None, act_as: None },
+        &options,
+    )
     .await?;
 
-let stored = client.encode(&EncodeBuilder::new("the user prefers dark mode").build()).await?;
+let utterance = concat!(
+    "Wow Joanna, that must have been so exciting! It's incredible when you get those moments of ",
+    "joy. Anyway, I took my turtles to the beach in Tampa yesterday! They always bring me peace ",
+    "in the craziness of life."
+);
+let source = SourceContext {
+    said_at: Some(SourceTime::Civil {
+        dt: CivilDateTime {
+            year: 2022, month: 11, day: 11, hour: 0, minute: 6, second: 0, nanosecond: 0,
+        },
+        precision: TimePrecision::Minute,
+    }),
+    speaker: Some("Nate".into()),
+    listener: Some("Joanna".into()),
+    ..Default::default()
+};
+let request = EncodeBuilder::new(utterance).source_context(source).wait_derived().build();
+let stored = client.encode(&request, &options).await?.value;
 
-let answer = client.recall(&RecallBuilder::new("ui preferences").max_results(5).build()).await?;
+let query = RecallBuilder::new("when did Nate take his turtles to the beach?").max_results(5).build();
+let answer = client.recall(&query, &options).await?.value;
 for hit in &answer.memories {
     println!("{}", hit.text);
+    if let Some(said_at) = hit.said_at {
+        println!("{said_at:?}");
+    }
+    if let Some(event) = &hit.event_time {
+        println!("{:?} {:?}", event.interval, event.quote);
+    }
 }
 
-client.forget(&ForgetBuilder::new(stored.memory_id).build()).await?;
+let request = MemoryInspectRequest { memory_id: stored.memory_id, act_as: None, trace: true };
+let inspected = client.memory_inspect(&request, &options).await?.value;
+if let Some(view) = inspected.assertion_inspect {
+    for assertion in &view.assertions {
+        println!("{:?} {:?} {:?}", assertion.polarity, assertion.modality, assertion.time);
+    }
+}
+
+client.forget(&ForgetBuilder::new(stored.memory_id).build(), &options).await?;
 client.close().await?;
 ```
 
@@ -55,8 +93,10 @@ let answer = client
             .want(WantWire::Singular)
             .cell(acme_id, "billing:plan")
             .build(),
+        &options,
     )
-    .await?;
+    .await?
+    .value;
 
 for claim in &answer.claims {
     println!("{} (tier {})", claim.object_label, claim.tier);
@@ -97,6 +137,12 @@ was set. A shape is never approximated: `Singular` or `Set` asked for without a
 (false when a filter or budget dropped a memory the answer cites: *this is true
 and I could not show you why*) — is on the streamed frames, so reach for
 `recall_frames()` when you need them.
+
+A recall hit, exchange member, memory list item or stage record can carry
+`said_at: Option<SourceTime>`. A promoted hit or exchange member can also carry
+the matching assertion's `event_time`, with a quote when visible. Traced inspect
+reports typed slots and assertion times, a bounded extraction receipt and
+whether the assertion rows were truncated.
 
 ## Connecting
 
@@ -164,6 +210,9 @@ configuration.
 ¹ Refused on an exact space with `ExactSpaceUnsupported`; `is_unsupported_on_exact_space()` tests for it. An exact space's graph is written by extraction, `create_entity` and `create_relation`; to correct a claim there, write a new memory or create a new statement.
 ² Needs 1–8 active evidence memories from the caller's space, as 16-byte ids: `memory_id_bytes(encoded.memory_id)` converts an ENCODE or MEMORY_LIST memory id to those big-endian bytes, and `memory_id_from_bytes` converts back; a request with a non-empty `properties_blob` is refused on an exact space. `create_entity` returns the existing id for a name the space already holds, never a conflict. It needs no subject (the entity is then the tenant's) and takes up to 8 `aliases`, each non-blank and at most 256 bytes; a breach is refused naming `aliases`.
 
+Relation and relation-bearing graph reads expose `polarity` and `modality`.
+Default graph traversal follows affirmed actual or habitual relations.
+
 `encode`, `recall` and `forget` get ergonomic builders ([`EncodeBuilder`] / [`RecallBuilder`] / [`ForgetBuilder`] — the only three in [`verbs`]); every other verb takes a struct from [`wire::types`]. Every streaming verb has a `*_frames()` sibling that hands back raw frames instead of the drained projection.
 
 For delegated ENCODE, call `EncodeBuilder::act_as(namespace, space, subject)`
@@ -202,12 +251,32 @@ The client above speaks Brain's **BRNF wire protocol** straight to a socket, wit
 When Brain sits behind an HTTP edge — the Arc cloud gateway, or a self-hosted `brain-edge` — use [`BrainHttpClient`] instead. Same verb names, field names and error shape as the Python and TypeScript SDKs; the canonical contract is [`contract/http-routes.json`](https://github.com/arc-labs-ai/brain-sdk/blob/main/contract/http-routes.json).
 
 ```rust
-use brain_db_sdk::{BrainHttpClient, BrainUrl};
-use brain_db_sdk::http::{EncodeInput, RecallInput};
+use brain_db_sdk::http::{CivilDateTime, EncodeInput, RecallInput, SourceContext, SourceTime, TimePrecision};
+use brain_db_sdk::BrainHttpClient;
 
 let brain = BrainHttpClient::from_env()?;
-let stored = brain.encode(&EncodeInput { text: "the kettle whistled".into(), ..Default::default() }).await?;
+let stored = brain.encode(&EncodeInput {
+    text: "The kettle whistled yesterday.".into(),
+    source_context: Some(SourceContext {
+        said_at: Some(SourceTime::Civil {
+            dt: CivilDateTime {
+                year: 2022, month: 11, day: 11, hour: 0, minute: 6, second: 0, nanosecond: 0,
+            },
+            precision: TimePrecision::Minute,
+        }),
+        ..Default::default()
+    }),
+    ..Default::default()
+}).await?;
 let answer = brain.recall(&RecallInput { query: "what whistled?".into(), max_results: Some(3), ..Default::default() }).await?;
+for hit in &answer.memories {
+    if let Some(said_at) = hit.said_at {
+        println!("{said_at:?}");
+    }
+    if let Some(event) = &hit.event_time {
+        println!("{:?}", event.interval);
+    }
+}
 ```
 
 `BrainHttpClient::from_env()` consumes the parsed `BRAIN_URL` into the HTTP client; a

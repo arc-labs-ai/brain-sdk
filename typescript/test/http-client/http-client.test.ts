@@ -136,6 +136,9 @@ const WHOAMI = {
   permissions: PERMISSIONS,
 };
 
+const civilClock = { year: 2022, month: 11, day: 11, hour: 0, minute: 6, second: 0, nanosecond: 0 };
+const civilMinuteJson = { civil: { dt: civilClock, precision: "minute" } } as const;
+
 // --- routing and auth ------------------------------------------------------
 
 describe("routing and auth", () => {
@@ -182,11 +185,29 @@ describe("routing and auth", () => {
         },
       ],
     ];
-    const out = await client.encode({ text: "t", occurredAtUnixNanos: 99n });
+    const text = "I took my turtles to the beach in Tampa yesterday!";
+    const out = await client.encode({
+      text,
+      sourceContext: {
+        saidAt: { civil: { dt: civilClock, precision: "minute" } },
+        locale: "en-US",
+        speaker: "Nate",
+        listener: "Jo",
+        document: { id: "turn-6", title: "Conversation" },
+        attachments: [{ kind: "image", caption: "Turtles on the beach" }],
+      },
+    });
 
     expect(seen[0]!.body, "the edge must receive snake_case").toEqual({
-      text: "t",
-      occurred_at_unix_nanos: 99,
+      text,
+      source_context: {
+        said_at: civilMinuteJson,
+        locale: "en-US",
+        speaker: "Nate",
+        listener: "Jo",
+        document: { id: "turn-6", title: "Conversation" },
+        attachments: [{ kind: "image", caption: "Turtles on the beach" }],
+      },
     });
     expect(out.memoryId, "the caller must receive camelCase").toBe("7");
     expect(out.wasDeduplicated).toBe(true);
@@ -543,6 +564,8 @@ describe("supersession, provenance and merge redirects", () => {
           relation_type: "works_at",
           from_entity: "e1",
           to_entity: "e2",
+          polarity: "denied",
+          modality: "planned",
           confidence: 0.9,
           valid_from_unix_nanos: 1,
           valid_to_unix_nanos: 0,
@@ -559,6 +582,7 @@ describe("supersession, provenance and merge redirects", () => {
       ],
     ];
     const out = await client.getRelation("r2");
+    expect(out).toMatchObject({ polarity: "denied", modality: "planned" });
     // The blob a supersede would otherwise drop, read back as hex.
     expect(out.properties).toBe("0badc0de");
     expect(out.version).toBe(2);
@@ -666,6 +690,362 @@ describe("supersession, provenance and merge redirects", () => {
     expect(seen[0]!.body).toEqual({ query: "kettle" });
     await client.recall({ query: "kettle", scope: "namespace" });
     expect(seen[1]!.body).toEqual({ query: "kettle", scope: "namespace" });
+  });
+});
+
+describe("write assertion contracts", () => {
+  it("sends a direct vector with separate source context", async () => {
+    const text = "The instrument was calibrated.";
+    const modelFingerprint = "31".repeat(16);
+    replies = [[200, encodeReply("42", false)]];
+
+    const out = await client.encodeVector({
+      text,
+      vector: [0.5],
+      modelFingerprint,
+      sourceContext: { saidAt: { civil: { dt: civilClock, precision: "minute" } } },
+    });
+
+    expect(out.memoryId).toBe("42");
+    expect(seen[0]).toMatchObject({ method: "POST", path: "/v1/memories/vector" });
+    expect(seen[0]!.body).toEqual({
+      text,
+      vector: [0.5],
+      model_fingerprint: modelFingerprint,
+      deduplicate: true,
+      source_context: { said_at: civilMinuteJson },
+    });
+  });
+
+  it("preserves exact IDs and the interval of the promoting assertion in recall", async () => {
+    const memoryId = "340282366920938463463374607431768211455";
+    const text = "The deployment started at 02:10 UTC.";
+    const quote = "at 02:10 UTC";
+    const start = Buffer.byteLength(text.slice(0, text.indexOf(quote)));
+    const quoteSpan = { start, end: start + Buffer.byteLength(quote) };
+    const lower = 1_749_694_200_000_000_001n;
+    const upper = lower + 60_000_000_000n;
+    const saidAtNanos = 1_749_721_200_000_000_003n;
+    const generation = 9_007_199_254_740_993n;
+    const member = {
+      memory_id: memoryId,
+      text,
+      created_at_unix_nanos: 1,
+      speaker: null,
+      said_at: { instant: { nanos: saidAtNanos.toString(), precision: "nanos", zone: 0 } },
+      event_time: {
+        assertion_id: { memory_id: memoryId, generation: generation.toString(), ordinal: 3 },
+        interval: {
+          start: { closed: { instant: lower.toString() } },
+          end: { closed: { instant: upper.toString() } },
+        },
+        precision: "minute",
+        approximate: false,
+        quote_span: quoteSpan,
+        anchor: "absolute",
+        quote,
+      },
+    };
+    const neighbor = {
+      memory_id: "41",
+      text: "Beginning the deployment.",
+      created_at_unix_nanos: 1,
+      speaker: null,
+      matched: false,
+    };
+    replies = [
+      [
+        200,
+        {
+          shape: "passages",
+          evidence_complete: true,
+          memories: [
+            {
+              ...member,
+              matched_statements: [],
+              exchange: [neighbor, { ...member, matched: true }],
+            },
+          ],
+        },
+      ],
+    ];
+
+    const { memories } = await client.recall({ query: "When did the deployment start?" });
+    expect(memories).toHaveLength(1);
+    const hit = memories[0]!;
+    expect(hit.memoryId).toBe(memoryId);
+    expect(hit.saidAt).toEqual({ instant: { nanos: saidAtNanos, precision: "nanos", zone: 0 } });
+    expect(hit.eventTime).toMatchObject({
+      assertionId: { memoryId, generation, ordinal: 3 },
+      interval: { start: { closed: { instant: lower } }, end: { closed: { instant: upper } } },
+      precision: "minute",
+      approximate: false,
+      quoteSpan,
+      anchor: "absolute",
+      quote,
+    });
+    expect(hit.exchange).toHaveLength(2);
+    const [before, matched] = hit.exchange;
+    expect(before?.matched).toBe(false);
+    expect(before?.saidAt ?? null).toBeNull();
+    expect(before?.eventTime ?? null).toBeNull();
+    expect(matched).toMatchObject({
+      memoryId,
+      matched: true,
+      saidAt: hit.saidAt,
+      eventTime: hit.eventTime,
+    });
+  });
+
+  it("preserves qualification on a graph relation and leaves a mention unqualified", async () => {
+    replies = [
+      [
+        200,
+        {
+          nodes: [],
+          edges: [
+            {
+              from_id: "e1",
+              to_id: "e2",
+              kind: "relation",
+              label: "works_at",
+              polarity: "denied",
+              modality: "permitted",
+            },
+            { from_id: "42", to_id: "e2", kind: "mentions", label: "" },
+          ],
+        },
+      ],
+    ];
+
+    const page = await client.graphFetch();
+    expect(page.nextCursor).toBeUndefined();
+    expect(page.edges).toHaveLength(2);
+    const [relation, mention] = page.edges;
+    expect(relation).toMatchObject({
+      fromId: "e1",
+      toId: "e2",
+      polarity: "denied",
+      modality: "permitted",
+    });
+    expect(mention).toMatchObject({ fromId: "42", toId: "e2", kind: "mentions" });
+    expect(mention?.polarity ?? null).toBeNull();
+    expect(mention?.modality ?? null).toBeNull();
+  });
+
+  it("decodes the stored schema generation in inspection rows and the admission receipt", async () => {
+    const text = "The instrument is calibrated.";
+    const schemaGenerationId = Uint8Array.from({ length: 32 }, (_, i) => i);
+    const generationHex = Buffer.from(schemaGenerationId).toString("hex");
+    const generation = 9_007_199_254_740_993n;
+    const assertionId = { memory_id: "42", generation: generation.toString(), ordinal: 1 };
+    const evidence = { start: 0, end: Buffer.byteLength(text) };
+    const empty = { rows: [], total: 0, returned: 0 };
+    replies = [
+      [
+        200,
+        {
+          memory_id: "42",
+          text,
+          source_context: { said_at: civilMinuteJson },
+          artifact: {
+            vector: [],
+            record: {
+              memory_id: "42",
+              kind: "episodic",
+              salience: 0.5,
+              created_at_unix_nanos: 1,
+              said_at: civilMinuteJson,
+              vector_dim: 0,
+              text_len: evidence.end,
+              lsn: 7,
+            },
+            keyword_fields: [],
+            graph: null,
+          },
+          edges: [],
+          edges_truncated: false,
+          assertion_inspect: {
+            assertions: [
+              {
+                assertion_id: assertionId,
+                schema_generation_id: generationHex,
+                fact_type: "state",
+                predicate: { canonical: 7 },
+                reporter: null,
+                evidence: [evidence],
+                slots: { values: [], quantities: [] },
+                polarity: "affirmed",
+                modality: "actual",
+                time: { event_time: "observed_at", validity: null },
+              },
+            ],
+            receipt: {
+              schema_generation_id: generationHex,
+              detect: { completed: { findings: empty } },
+              compose: {
+                completed: {
+                  used: empty,
+                  unused: empty,
+                  outcomes: { rows: [{ ordinal: 1, outcome: "decoded" }], total: 2, returned: 1 },
+                },
+              },
+              admit: {
+                completed: {
+                  outcomes: {
+                    rows: [
+                      { ordinal: 1, disposition: { admitted: assertionId } },
+                      { ordinal: 2, disposition: { dropped: "invalid_role_shape" } },
+                    ],
+                    total: 2,
+                    returned: 2,
+                  },
+                  downgrades: empty,
+                },
+              },
+            },
+            total_assertions: 2,
+            truncated: true,
+          },
+        },
+      ],
+    ];
+
+    const inspection = await client.memoryInspect("42", { trace: true });
+    const saidAt = civilMinuteJson;
+    expect(seen[0]).toMatchObject({ method: "GET", path: "/v1/memories/42/inspect?trace=true" });
+    expect(inspection).toMatchObject({
+      text,
+      sourceContext: { saidAt },
+      artifact: { record: { saidAt } },
+    });
+    expect(inspection.assertionInspect).toMatchObject({
+      totalAssertions: 2,
+      truncated: true,
+      assertions: [
+        {
+          assertionId: { memoryId: "42", generation, ordinal: 1 },
+          schemaGenerationId,
+          factType: "state",
+          evidence: [evidence],
+          polarity: "affirmed",
+          modality: "actual",
+        },
+      ],
+      receipt: {
+        schemaGenerationId,
+        admit: {
+          completed: {
+            outcomes: {
+              rows: [
+                {
+                  ordinal: 1,
+                  disposition: { admitted: { memoryId: "42", generation, ordinal: 1 } },
+                },
+                { ordinal: 2, disposition: { dropped: "invalid_role_shape" } },
+              ],
+              total: 2,
+              returned: 2,
+            },
+          },
+        },
+      },
+    });
+  });
+
+  it.each([
+    ["idle", false, 0n, 0n, 0n],
+    ["complete", true, 0xffff_ffff_ffff_ffffn, 0xffff_ffff_ffff_fffdn, 2n],
+  ] as const)(
+    "maps %s HTTP schema progress and keeps exact decimal counters",
+    async (state, scanComplete, examined, replaced, skipped) => {
+      const schemaGenerationId = Uint8Array.from({ length: 32 }, (_, i) => 255 - i);
+      replies = [
+        [
+          200,
+          {
+            accepted_write_lsn: "7",
+            settled_through_lsn: "7",
+            settled: true,
+            extraction_pending: "0",
+            entity_resolution_pending: "0",
+            statement_indexing_pending: "0",
+            lexical_publication_pending: "0",
+            statement_vectors_queued: "0",
+            statement_vectors_in_flight: "0",
+            auto_edges_pending: "0",
+            temporal_edges_pending: "0",
+            failed_writes: "0",
+            first_failure: null,
+            latest_failure: null,
+            schema_rederivation: {
+              schema_generation_id: Buffer.from(schemaGenerationId).toString("hex"),
+              state,
+              scan_complete: scanComplete,
+              examined: examined.toString(),
+              replaced: replaced.toString(),
+              skipped: skipped.toString(),
+              pending: "0",
+              failed: "0",
+            },
+          },
+        ],
+      ];
+
+      const status = await client.spaceStatus("observatory");
+      expect(seen[0]).toMatchObject({ method: "GET", path: "/v1/spaces/observatory/status" });
+      expect(status).toMatchObject({ settled: true, acceptedWriteLsn: 7n, settledThroughLsn: 7n });
+      expect(status.schemaRederivation).toEqual({
+        schemaGenerationId,
+        state,
+        scanComplete,
+        examined,
+        replaced,
+        skipped,
+        pending: 0n,
+        failed: 0n,
+      });
+    },
+  );
+
+  it("returns each structured schema issue and its location for an invalid overlay", async () => {
+    const document = [
+      "namespace observatory",
+      "define predicate calibrated {",
+      "    kind: Event",
+      "    subject: Entity<Instrument>",
+      "    object: Value<text>",
+      "    roles: [subject: required Entity<Instrument>, object: optional text]",
+      "}",
+    ].join("\n");
+    const issues = [
+      {
+        code: "InvalidRoleShape",
+        message: "projection role object must be required",
+        line: 6,
+        column: 51,
+        length: 6,
+        severity: "error",
+      },
+      {
+        code: "UnknownSchemaReference",
+        message: "undeclared entity type Instrument",
+        line: 4,
+        column: 21,
+        length: 10,
+        severity: "error",
+      },
+    ];
+    replies = [[200, { namespace: "observatory", would_be_version: 0, validation_errors: issues }]];
+
+    const out = await client.validateSchema({ schemaDocument: document, scope: "space" });
+    expect(seen[0]).toMatchObject({ method: "POST", path: "/v1/schema/validate" });
+    expect(seen[0]!.body).toEqual({ schema_document: document, scope: "space" });
+    expect(out).toMatchObject({
+      namespace: "observatory",
+      wouldBeVersion: 0,
+      validationErrors: issues,
+    });
   });
 });
 

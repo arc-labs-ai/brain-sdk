@@ -15,7 +15,7 @@ Two case shapes (per ``index.json`` ``kind``):
   * every other case is a payload-only ``.bin``; the ``.json`` is the
     serde mirror of the decoded payload struct.
 
-The ``.json`` mirror represents 16-byte ids as JSON arrays of ints and
+The ``.json`` mirror represents byte-string ids as JSON arrays of ints and
 ``u128`` ids as big integers, and it omits the ``vector`` field (the
 server skips it from CBOR). The structural comparison normalizes this
 SDK's value the same way and compares floats with a tolerance, since an
@@ -33,7 +33,7 @@ import pytest
 from corpus_fixtures import frame_body, read_body_fixture, read_mirror
 
 from brain_db_sdk.wire import types as t
-from brain_db_sdk.wire.cbor import _FloatField
+from brain_db_sdk.wire.cbor import _FloatField, to_cbor
 from brain_db_sdk.wire.frame import decode_frame, encode_frame
 from brain_db_sdk.wire.types import decode_payload, encode_payload
 
@@ -95,7 +95,9 @@ PAYLOAD_TYPES = {
     "req_relation_create": t.RelationCreateRequest,
     "resp_relation_create": t.RelationCreateResponse,
     "req_schema_upload": t.SchemaUploadRequest,
+    "req_schema_upload_user_labels": t.SchemaUploadRequest,
     "resp_schema_upload": t.SchemaUploadResponse,
+    "resp_schema_upload_invalid_role": t.SchemaUploadResponse,
     "req_materialize_procedural": t.MaterializeProceduralRequest,
     "req_entity_get": t.EntityGetRequest,
     "req_entity_update": t.EntityUpdateRequest,
@@ -208,6 +210,7 @@ PAYLOAD_TYPES = {
     "req_space_state": t.SpaceStateRequest,
     "resp_space_state": t.SpaceStateResponse,
     "resp_space_state_bytes": t.SpaceStateResponse,
+    "resp_space_status_schema_rederivation": t.SpaceStatusResponse,
     "req_receipt_lookup": t.ReceiptLookupRequest,
     "req_receipt_lookup_by_request_id": t.ReceiptLookupRequest,
     "resp_receipt_lookup_found": t.ReceiptLookupResponse,
@@ -297,7 +300,7 @@ def _load_index():
 def _normalize(value):
     """Project a decoded value's map to the shape the .json mirror uses.
 
-    ``bytes`` (16-byte ids) -> list of ints, matching the mirror. f32 wire
+    ``bytes`` -> list of ints, matching the mirror. f32 wire
     markers collapse to plain floats; floats are compared with a tolerance
     by ``_json_equal``.
     """
@@ -407,6 +410,65 @@ def test_all_cases_present():
     names = {c["name"] for c in index}
     missing = names - covered
     assert not missing, f"corpus cases not covered by the test: {sorted(missing)}"
+    schema_cases = {
+        "req_schema_upload_user_labels",
+        "resp_schema_upload_invalid_role",
+        "resp_space_status_schema_rederivation",
+    }
+    assert schema_cases <= names, f"missing schema corpus cases: {sorted(schema_cases - names)}"
+
+
+@pytest.mark.parametrize(
+    ("state", "scan_complete", "examined", "replaced", "skipped"),
+    [
+        ("idle", False, 0, 0, 0),
+        ("complete", True, 2**53 + 5, 2**53 + 3, 2),
+    ],
+)
+def test_schema_rederivation_status_round_trip(
+    state: str,
+    scan_complete: bool,
+    examined: int,
+    replaced: int,
+    skipped: int,
+) -> None:
+    generation = bytes(range(32))
+    wire = to_cbor(
+        {
+            "accepted_write_lsn": 7,
+            "settled_through_lsn": 7,
+            "settled": True,
+            "extraction_pending": 0,
+            "entity_resolution_pending": 0,
+            "statement_indexing_pending": 0,
+            "lexical_publication_pending": 0,
+            "statement_vectors_queued": 0,
+            "statement_vectors_in_flight": 0,
+            "auto_edges_pending": 0,
+            "temporal_edges_pending": 0,
+            "failed_writes": 0,
+            "first_failure": None,
+            "latest_failure": None,
+            "schema_rederivation": {
+                "schema_generation_id": generation,
+                "state": state,
+                "scan_complete": scan_complete,
+                "examined": examined,
+                "replaced": replaced,
+                "skipped": skipped,
+                "pending": 0,
+                "failed": 0,
+            },
+        }
+    )
+    status = decode_payload(t.SpaceStatusResponse, wire)
+    assert status.settled is True
+    rebuild = status.schema_rederivation
+    assert rebuild.schema_generation_id == generation
+    assert (rebuild.state, rebuild.scan_complete) == (state, scan_complete)
+    assert (rebuild.examined, rebuild.replaced, rebuild.skipped) == (examined, replaced, skipped)
+    assert (rebuild.pending, rebuild.failed) == (0, 0)
+    assert encode_payload(status) == wire
 
 
 def test_c1_request_envelope():

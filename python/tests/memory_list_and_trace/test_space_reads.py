@@ -79,7 +79,12 @@ def test_trace_keeps_two_spaces() -> None:
     assert decoded.trace.space_reads == space_reads()
     assert [r.space for r in decoded.trace.space_reads] == [bytes([7] * 16), bytes([8] * 16)]
     assert encode_payload(decoded) == wire
-    assert list(from_cbor(wire)["trace"])[:4] == ["occurrence", "retrievers", "space_reads", "filter_chain"]
+    assert list(from_cbor(wire)["trace"])[:4] == [
+        "occurrence",
+        "retrievers",
+        "space_reads",
+        "filter_chain",
+    ]
 
 
 @pytest.mark.parametrize("present", [False, True])

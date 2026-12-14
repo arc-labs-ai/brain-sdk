@@ -28,12 +28,14 @@ describe.skipIf(T === null)("encode (integration)", () => {
     }
   });
 
-  it("carries session and event time", async () => {
+  it("carries session and source time", async () => {
     const { client } = await connectFresh(t);
     try {
       const req = new EncodeBuilder("We shipped v1 on launch day.")
         .session(42n)
-        .occurredAt(1_700_000_000_000_000_000n)
+        .source({
+          saidAt: { kind: "instant", nanos: 1_700_000_000_000_000_000n, precision: "Second" },
+        })
         .build();
       const resp = (await client.encode(req)).value;
       expect(resp.lsn > 0n).toBe(true);

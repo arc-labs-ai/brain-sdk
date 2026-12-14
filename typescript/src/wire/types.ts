@@ -106,9 +106,48 @@ function asBig(value: unknown): bigint {
   throw new CborError("expected an integer");
 }
 
+function asExactBig(value: unknown): bigint {
+  if (typeof value === "number" && !Number.isSafeInteger(value)) {
+    throw new CborError("expected an exact integer");
+  }
+  return asBig(value);
+}
+
 function asStr(value: unknown): string {
   if (typeof value === "string") return value;
   throw new CborError("expected a text string");
+}
+
+function asTextEnum<const T extends string>(value: unknown, members: readonly T[]): T {
+  const member = members.find((candidate) => candidate === value);
+  if (member === undefined) throw new CborError("unknown text enum variant");
+  return member;
+}
+
+function asTagged(value: unknown): [string, unknown] {
+  const map = asMap(value);
+  const entry = map.entries().next().value;
+  if (map.size !== 1 || entry === undefined) {
+    throw new CborError("expected one tagged variant");
+  }
+  return entry;
+}
+
+function setOptional<T>(
+  map: Map<string, unknown>,
+  name: string,
+  value: T | null | undefined,
+  encode: (value: T) => unknown,
+): void {
+  if (value != null) map.set(name, encode(value));
+}
+
+function optionalField<T>(
+  name: string,
+  value: T | null | undefined,
+  encode: (value: T) => unknown,
+): [string, unknown][] {
+  return value == null ? [] : [[name, encode(value)]];
 }
 
 function asBool(value: unknown): boolean {
@@ -1271,6 +1310,49 @@ export interface SpaceStatusResponse {
   failedWrites: bigint;
   firstFailure: SpaceStatusFailure | null;
   latestFailure: SpaceStatusFailure | null;
+  schemaRederivation: SchemaRederivationStatus;
+}
+
+const schemaRederivationStates = ["idle", "running", "complete", "failed"] as const;
+export type SchemaRederivationState = (typeof schemaRederivationStates)[number];
+
+/** Progress for the current target schema generation. */
+export interface SchemaRederivationStatus {
+  schemaGenerationId: SchemaGenerationId;
+  state: SchemaRederivationState;
+  scanComplete: boolean;
+  examined: bigint;
+  replaced: bigint;
+  skipped: bigint;
+  pending: bigint;
+  failed: bigint;
+}
+
+function encodeSchemaRederivation(value: SchemaRederivationStatus): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["schema_generation_id", checkedSchemaGenerationId(value.schemaGenerationId)],
+    ["state", value.state],
+    ["scan_complete", value.scanComplete],
+    ["examined", asU64(value.examined)],
+    ["replaced", asU64(value.replaced)],
+    ["skipped", asU64(value.skipped)],
+    ["pending", asU64(value.pending)],
+    ["failed", asU64(value.failed)],
+  ]);
+}
+
+function decodeSchemaRederivation(value: unknown): SchemaRederivationStatus {
+  const m = asMap(value);
+  return {
+    schemaGenerationId: asSchemaGenerationId(field(m, "schema_generation_id")),
+    state: asTextEnum(field(m, "state"), schemaRederivationStates),
+    scanComplete: asBool(field(m, "scan_complete")),
+    examined: asU64(field(m, "examined")),
+    replaced: asU64(field(m, "replaced")),
+    skipped: asU64(field(m, "skipped")),
+    pending: asU64(field(m, "pending")),
+    failed: asU64(field(m, "failed")),
+  };
 }
 
 export interface SpaceStatusFailure {
@@ -1316,6 +1398,7 @@ export function encodeSpaceStatusResponse(p: SpaceStatusResponse): Uint8Array {
       ["failed_writes", p.failedWrites],
       ["first_failure", p.firstFailure === null ? null : encodeStatusFailure(p.firstFailure)],
       ["latest_failure", p.latestFailure === null ? null : encodeStatusFailure(p.latestFailure)],
+      ["schema_rederivation", encodeSchemaRederivation(p.schemaRederivation)],
     ]),
   );
 }
@@ -1337,6 +1420,7 @@ export function decodeSpaceStatusResponse(bytes: Uint8Array): SpaceStatusRespons
     failedWrites: asU64(field(m, "failed_writes")),
     firstFailure: asOpt(field(m, "first_failure"), decodeStatusFailure),
     latestFailure: asOpt(field(m, "latest_failure"), decodeStatusFailure),
+    schemaRederivation: decodeSchemaRederivation(field(m, "schema_rederivation")),
   };
 }
 
@@ -1801,13 +1885,182 @@ export enum WaitMode {
   Derived = 1,
 }
 
-/** ENCODE (`0x0020`): store a memory from text, with session, edges, and an optional occurred-at stamp. */
-export interface EncodeRequest {
+const timePrecisions = [
+  "Year",
+  "Season",
+  "Month",
+  "Week",
+  "Day",
+  "PartOfDay",
+  "Hour",
+  "Minute",
+  "Second",
+  "Nanos",
+] as const;
+export type TimePrecision = (typeof timePrecisions)[number];
+
+/** A Gregorian wall clock without a UTC offset. */
+export interface CivilDateTime {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  second: number;
+  nanosecond: number;
+}
+
+/** An utterance's reported time and precision. An instant's zone is in seconds east of UTC. */
+export type SourceTime =
+  | { kind: "civil"; dt: CivilDateTime; precision: TimePrecision }
+  | { kind: "instant"; nanos: bigint; precision: TimePrecision; zone?: number | null };
+
+export interface SourceDocument {
+  id?: string | null;
+  title?: string | null;
+}
+
+export interface SourceAttachment {
+  kind: string;
+  caption?: string | null;
+}
+
+/** Source metadata supplied separately from the utterance. Brain validates the BCP-47 locale. */
+export interface SourceContext {
+  saidAt?: SourceTime | null;
+  locale?: string | null;
   speaker?: string | null;
+  listener?: string | null;
+  document?: SourceDocument | null;
+  attachments?: SourceAttachment[];
+}
+
+function encodeCivilDateTime(dt: CivilDateTime): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["year", dt.year],
+    ["month", dt.month],
+    ["day", dt.day],
+    ["hour", dt.hour],
+    ["minute", dt.minute],
+    ["second", dt.second],
+    ["nanosecond", dt.nanosecond],
+  ]);
+}
+
+function decodeCivilDateTime(value: unknown): CivilDateTime {
+  const m = asMap(value);
+  return {
+    year: asNum(field(m, "year")),
+    month: asNum(field(m, "month")),
+    day: asNum(field(m, "day")),
+    hour: asNum(field(m, "hour")),
+    minute: asNum(field(m, "minute")),
+    second: asNum(field(m, "second")),
+    nanosecond: asNum(field(m, "nanosecond")),
+  };
+}
+
+function encodeSourceTime(value: SourceTime): Map<string, unknown> {
+  if (value.kind === "civil") {
+    return new Map([
+      [
+        "Civil",
+        new Map<string, unknown>([
+          ["dt", encodeCivilDateTime(value.dt)],
+          ["precision", value.precision],
+        ]),
+      ],
+    ]);
+  }
+  return new Map([
+    [
+      "Instant",
+      new Map<string, unknown>([
+        ["nanos", value.nanos],
+        ["precision", value.precision],
+        ["zone", value.zone ?? null],
+      ]),
+    ],
+  ]);
+}
+
+function decodeSourceTime(value: unknown): SourceTime {
+  const [kind, raw] = asTagged(value);
+  const m = asMap(raw);
+  const precision = asTextEnum(field(m, "precision"), timePrecisions);
+  switch (kind) {
+    case "Civil":
+      return { kind: "civil", dt: decodeCivilDateTime(field(m, "dt")), precision };
+    case "Instant":
+      return {
+        kind: "instant",
+        nanos: asExactBig(field(m, "nanos")),
+        precision,
+        zone: asOpt(m.get("zone"), asNum),
+      };
+    default:
+      throw new CborError("unknown source time variant");
+  }
+}
+
+function encodeSourceDocument(value: SourceDocument): Map<string, unknown> {
+  const m = new Map<string, unknown>();
+  if (value.id != null) m.set("id", value.id);
+  if (value.title != null) m.set("title", value.title);
+  return m;
+}
+
+function decodeSourceDocument(value: unknown): SourceDocument {
+  const m = asMap(value);
+  return { id: asOpt(m.get("id"), asStr), title: asOpt(m.get("title"), asStr) };
+}
+
+function encodeSourceContext(value: SourceContext): Map<string, unknown> {
+  const m = new Map<string, unknown>();
+  setOptional(m, "said_at", value.saidAt, encodeSourceTime);
+  if (value.locale != null) m.set("locale", value.locale);
+  if (value.speaker != null) m.set("speaker", value.speaker);
+  if (value.listener != null) m.set("listener", value.listener);
+  setOptional(m, "document", value.document, encodeSourceDocument);
+  if (value.attachments?.length) {
+    m.set(
+      "attachments",
+      value.attachments.map(({ kind, caption }) => {
+        const attachment = new Map([["kind", kind]]);
+        if (caption != null) attachment.set("caption", caption);
+        return attachment;
+      }),
+    );
+  }
+  return m;
+}
+
+function decodeSourceContext(value: unknown): SourceContext {
+  const m = asMap(value);
+  const locale = asOpt(m.get("locale"), asStr);
+  return {
+    saidAt: asOpt(m.get("said_at"), decodeSourceTime),
+    ...(locale == null ? {} : { locale }),
+    speaker: asOpt(m.get("speaker"), asStr),
+    listener: asOpt(m.get("listener"), asStr),
+    document: asOpt(m.get("document"), decodeSourceDocument),
+    attachments:
+      asOpt(m.get("attachments"), asArray)?.map((entry) => {
+        const attachment = asMap(entry);
+        return {
+          kind: asStr(field(attachment, "kind")),
+          caption: asOpt(attachment.get("caption"), asStr),
+        };
+      }) ?? [],
+  };
+}
+
+/** ENCODE (`0x0020`): store an utterance with optional source context. */
+export interface EncodeRequest {
   text: string;
   sessionId: bigint;
   txnId: WireUuid | null;
-  occurredAtUnixNanos: bigint | null;
+  sourceContext?: SourceContext | null;
   /** Effective identity this encode runs as, on behalf of the connection
    * principal. `null` (the common case, CBOR-omitted) runs as the
    * connection's own key-bound identity. */
@@ -1821,23 +2074,20 @@ export interface EncodeRequest {
    * Brain dedupes by space, session, text and normalized speaker
    * and returns the existing memory (`wasDeduplicated = true`) without writing.
    * Set `true` when the same text is a genuinely distinct observation that must
-   * coexist (e.g. the same fact re-stated at a different `occurredAt`). Omitted
-   * from the CBOR map when `false` / undefined so the default path stays
-   * byte-identical. */
+   * coexist (e.g. the same fact re-stated at a different said-at). */
   allowDuplicates?: boolean;
 }
 
 /** Encode an ENCODE (`0x0020`) request. `wait` follows `act_as`, and is
  * omitted from the map when `Ack` / undefined. */
 export function encodeEncode(p: EncodeRequest): Uint8Array {
-  const fields: [string, unknown][] = [];
-  if (p.speaker != null) fields.push(["speaker", p.speaker]);
-  fields.push(
+  const fields: [string, unknown][] = [
     ["text", p.text],
     ["session_id", p.sessionId],
     ["txn_id", p.txnId],
-    ["occurred_at_unix_nanos", p.occurredAtUnixNanos],
-  );
+  ];
+  if (p.sourceContext != null)
+    fields.push(["source_context", encodeSourceContext(p.sourceContext)]);
   const map = requestMapWithActAs(fields, p.actAs);
   if (p.wait != null && p.wait !== WaitMode.Ack) map.set("wait", p.wait);
   if (p.allowDuplicates) map.set("allow_duplicates", true);
@@ -1846,13 +2096,20 @@ export function encodeEncode(p: EncodeRequest): Uint8Array {
 
 /** Decode an ENCODE (`0x0020`) request payload. */
 export function decodeEncode(bytes: Uint8Array): EncodeRequest {
-  const m = asMap(fromCbor(bytes));
+  const m = closedMap(fromCbor(bytes), [
+    "text",
+    "session_id",
+    "txn_id",
+    "source_context",
+    "act_as",
+    "wait",
+    "allow_duplicates",
+  ]);
   return {
-    speaker: asOpt(m.get("speaker"), asStr),
     text: asStr(field(m, "text")),
     sessionId: asBig(field(m, "session_id")),
     txnId: asOptBytes(field(m, "txn_id")),
-    occurredAtUnixNanos: asOpt(field(m, "occurred_at_unix_nanos"), asBig),
+    sourceContext: asOpt(m.get("source_context"), decodeSourceContext),
     actAs: decodeOptActAs(m),
     wait: m.has("wait") ? asNum(field(m, "wait")) : WaitMode.Ack,
     allowDuplicates: m.has("allow_duplicates") ? asBool(field(m, "allow_duplicates")) : false,
@@ -1862,6 +2119,7 @@ export function decodeEncode(bytes: Uint8Array): EncodeRequest {
 /** ENCODE_VECTOR_DIRECT (`0x002A`): store a pre-computed embedding; the vector rides the trailing raw f32 section, not the CBOR map. */
 export interface EncodeVectorDirectRequest {
   text: string;
+  sourceContext?: SourceContext | null;
   /** Carried in the trailing raw f32 section, not the CBOR map. */
   vector: number[];
   modelFingerprint: Uint8Array;
@@ -1878,21 +2136,19 @@ export interface EncodeVectorDirectRequest {
 
 /** Encode an ENCODE_VECTOR_DIRECT (`0x002A`) request, appending the raw f32 vector after the CBOR map. */
 export function encodeEncodeVectorDirect(p: EncodeVectorDirectRequest): Uint8Array {
-  const cbor = toCbor(
-    requestMapWithActAs(
-      [
-        ["text", p.text],
-        ["model_fingerprint", p.modelFingerprint],
-        ["session_id", p.sessionId],
-        ["kind", p.kind],
-        ["salience_hint", f32(p.salienceHint)],
-        ["edges", p.edges.map(encodeEdge)],
-        ["txn_id", p.txnId],
-        ["deduplicate", p.deduplicate],
-      ],
-      p.actAs,
-    ),
+  const fields: [string, unknown][] = [["text", p.text]];
+  if (p.sourceContext != null)
+    fields.push(["source_context", encodeSourceContext(p.sourceContext)]);
+  fields.push(
+    ["model_fingerprint", p.modelFingerprint],
+    ["session_id", p.sessionId],
+    ["kind", p.kind],
+    ["salience_hint", f32(p.salienceHint)],
+    ["edges", p.edges.map(encodeEdge)],
+    ["txn_id", p.txnId],
+    ["deduplicate", p.deduplicate],
   );
+  const cbor = toCbor(requestMapWithActAs(fields, p.actAs));
   const vec = f32ToLeBytes(p.vector);
   const out = new Uint8Array(cbor.length + vec.length);
   out.set(cbor, 0);
@@ -1903,10 +2159,22 @@ export function encodeEncodeVectorDirect(p: EncodeVectorDirectRequest): Uint8Arr
 /** Decode an ENCODE_VECTOR_DIRECT (`0x002A`) request, splitting the CBOR map from the trailing raw f32 vector. */
 export function decodeEncodeVectorDirect(bytes: Uint8Array): EncodeVectorDirectRequest {
   const { value, consumed } = fromCborPrefix(bytes);
-  const m = asMap(value);
+  const m = closedMap(value, [
+    "text",
+    "source_context",
+    "model_fingerprint",
+    "session_id",
+    "kind",
+    "salience_hint",
+    "edges",
+    "txn_id",
+    "deduplicate",
+    "act_as",
+  ]);
   const vector = Array.from(leBytesToF32(bytes.subarray(consumed)));
   return {
     text: asStr(field(m, "text")),
+    sourceContext: asOpt(m.get("source_context"), decodeSourceContext),
     vector,
     modelFingerprint: asBytes(field(m, "model_fingerprint")),
     sessionId: asBig(field(m, "session_id")),
@@ -2052,6 +2320,8 @@ export interface EncodeTraceRelation {
    * named that entity has been erased. The edge still holds. Always present on
    * the wire, as an explicit CBOR null. */
   targetName: string | null;
+  polarity: Polarity;
+  modality: Modality;
 }
 
 /** One index the write landed in, plus its status. */
@@ -2138,6 +2408,8 @@ function encodeEncodeTraceArtifacts(a: EncodeTraceArtifacts): Map<string, unknow
             ["source_name", r.sourceName],
             ["predicate", r.predicate],
             ["target_name", r.targetName],
+            ["polarity", r.polarity],
+            ["modality", r.modality],
           ]),
       ),
     ],
@@ -2210,6 +2482,7 @@ function decodeEncodeTraceArtifacts(value: unknown): EncodeTraceArtifacts {
         sourceName: asOpt(field(r, "source_name"), asStr),
         predicate: asStr(field(r, "predicate")),
         targetName: asOpt(field(r, "target_name"), asStr),
+        ...decodeRelationQualifiers(r),
       };
     }),
     indexes: asArray(field(m, "indexes")).map((v) => {
@@ -2245,8 +2518,7 @@ export interface EncodeStageRecord {
   /** Salience the write assigned. */
   salience: number;
   createdAtUnixNanos: bigint;
-  /** Event time when the caller supplied `occurred_at`; `0` otherwise. */
-  occurredAtUnixNanos: bigint;
+  saidAt: SourceTime | null;
   /** Stored embedding dimension. */
   vectorDim: number;
   /** Byte length of the stored memory text. */
@@ -2261,7 +2533,7 @@ function encodeStageRecord(r: EncodeStageRecord): Map<string, unknown> {
     ["kind", r.kind],
     ["salience", f32(r.salience)],
     ["created_at_unix_nanos", r.createdAtUnixNanos],
-    ["occurred_at_unix_nanos", r.occurredAtUnixNanos],
+    ...optionalField("said_at", r.saidAt, encodeSourceTime),
     ["vector_dim", r.vectorDim],
     ["text_len", r.textLen],
     ["lsn", r.lsn],
@@ -2275,7 +2547,7 @@ function decodeStageRecord(value: unknown): EncodeStageRecord {
     kind: asNum(field(m, "kind")),
     salience: asNum(field(m, "salience")),
     createdAtUnixNanos: asBig(field(m, "created_at_unix_nanos")),
-    occurredAtUnixNanos: asBig(field(m, "occurred_at_unix_nanos")),
+    saidAt: asOpt(m.get("said_at"), decodeSourceTime),
     vectorDim: asNum(field(m, "vector_dim")),
     textLen: asNum(field(m, "text_len")),
     lsn: asBig(field(m, "lsn")),
@@ -2356,6 +2628,8 @@ export interface EncodeGraphEdge {
    * from the backing statement. `null` for an undated statement and for
    * every non-statement edge kind (and then absent from the wire map). */
   eventAtUnixNanos: bigint | null;
+  polarity?: Polarity | null;
+  modality?: Modality | null;
 }
 
 function encodeStageGraphEdge(e: EncodeGraphEdge): Map<string, unknown> {
@@ -2367,18 +2641,21 @@ function encodeStageGraphEdge(e: EncodeGraphEdge): Map<string, unknown> {
     ["confidence", f32(e.confidence)],
   ]);
   if (e.eventAtUnixNanos != null) m.set("event_at_unix_nanos", e.eventAtUnixNanos);
+  encodeGraphQualifiers(m, e.kind === "relation", e);
   return m;
 }
 
 function decodeStageGraphEdge(value: unknown): EncodeGraphEdge {
   const m = asMap(value);
+  const kind = asStr(field(m, "kind"));
   return {
     source: asBytes(field(m, "source")),
     target: asBytes(field(m, "target")),
     predicate: asStr(field(m, "predicate")),
-    kind: asStr(field(m, "kind")),
+    kind,
     confidence: asNum(field(m, "confidence")),
     eventAtUnixNanos: m.has("event_at_unix_nanos") ? asBig(field(m, "event_at_unix_nanos")) : null,
+    ...decodeGraphQualifiers(m, kind === "relation"),
   };
 }
 
@@ -2422,6 +2699,7 @@ export interface EncodeStageArtifact {
   keywordFields: EncodeStageKeywordField[];
   /** The knowledge-graph fragment this stage produced; `null` when absent. */
   graph: EncodeStageGraph | null;
+  receipt?: DerivationReceiptView | null;
 }
 
 function encodeStageArtifact(a: EncodeStageArtifact): Map<string, unknown> {
@@ -2432,6 +2710,7 @@ function encodeStageArtifact(a: EncodeStageArtifact): Map<string, unknown> {
     map.set("keyword_fields", a.keywordFields.map(encodeStageKeywordField));
   }
   if (a.graph !== null) map.set("graph", encodeStageGraph(a.graph));
+  setOptional(map, "receipt", a.receipt, encodeDerivationReceipt);
   return map;
 }
 
@@ -2444,12 +2723,863 @@ function decodeStageArtifact(value: unknown): EncodeStageArtifact {
       ? asArray(field(m, "keyword_fields")).map(decodeStageKeywordField)
       : [],
     graph: m.has("graph") ? decodeStageGraph(field(m, "graph")) : null,
+    receipt: asOpt(m.get("receipt"), decodeDerivationReceipt),
   };
 }
 
 // ---------------------------------------------------------------------------
 // MEMORY_INSPECT.
 // ---------------------------------------------------------------------------
+
+/** The exact 32-byte identity of the schema generation that defines a row. */
+export type SchemaGenerationId = Uint8Array;
+
+function checkedSchemaGenerationId(value: Uint8Array): SchemaGenerationId {
+  if (value.length !== 32) throw new CborError("schema_generation_id must be 32 bytes");
+  return value;
+}
+
+function asSchemaGenerationId(value: unknown): SchemaGenerationId {
+  return checkedSchemaGenerationId(asBytes(value));
+}
+
+/** The identity of an assertion within a published derivation generation. */
+export interface AssertionId {
+  memoryId: bigint;
+  generation: bigint;
+  ordinal: number;
+}
+
+/** A half-open UTF-8 byte range in the source utterance. */
+export interface Span {
+  start: number;
+  end: number;
+}
+
+export type TimePoint = { kind: "civil"; dt: CivilDateTime } | { kind: "instant"; nanos: bigint };
+
+/** The lower endpoint is inclusive, the upper endpoint is exclusive, and null is unbounded. */
+export interface TimeInterval {
+  start: TimePoint | null;
+  end: TimePoint | null;
+}
+
+export type TimeAnchor =
+  | { kind: "absolute" }
+  | { kind: "said_at" }
+  | { kind: "relative_to"; ordinal: number }
+  | { kind: "after_assertion"; ordinal: number }
+  | { kind: "between_assertions"; start: number; end: number };
+
+const anchorFailures = ["Absent", "AnchorTooCoarse"] as const;
+export type AnchorFailure = (typeof anchorFailures)[number];
+
+const unknownTimeReasons = ["NoExpression", "Ambiguous", "Unsupported"] as const;
+export type UnknownTimeReason =
+  | (typeof unknownTimeReasons)[number]
+  | { missingAnchor: AnchorFailure };
+
+export type ResolvedEventTime = {
+  kind: "resolved";
+  interval: TimeInterval;
+  precision: TimePrecision;
+  approximate: boolean;
+  quoteSpan: Span;
+  anchor: TimeAnchor;
+};
+
+export type UnknownEventTime = { kind: "unknown"; reason: UnknownTimeReason };
+export type EventTime = ResolvedEventTime | UnknownEventTime | { kind: "observed_at" };
+
+/** The resolved event that promoted a recall hit or exchange member. */
+export interface PromotedEventTime {
+  assertionId: AssertionId;
+  interval: TimeInterval;
+  precision: TimePrecision;
+  approximate: boolean;
+  quoteSpan: Span;
+  anchor: TimeAnchor;
+  quote?: string | null;
+}
+
+export interface AssertionTime {
+  eventTime: EventTime;
+  validity: ResolvedEventTime | UnknownEventTime | null;
+}
+
+function encodeSpan(span: Span): Map<string, unknown> {
+  return new Map([
+    ["start", span.start],
+    ["end", span.end],
+  ]);
+}
+
+function decodeSpan(value: unknown): Span {
+  const m = asMap(value);
+  return { start: asNum(field(m, "start")), end: asNum(field(m, "end")) };
+}
+
+function encodeAssertionId(id: AssertionId): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["memory_id", id.memoryId],
+    ["generation", id.generation],
+    ["ordinal", id.ordinal],
+  ]);
+}
+
+function decodeAssertionId(value: unknown): AssertionId {
+  const m = asMap(value);
+  return {
+    memoryId: asExactBig(field(m, "memory_id")),
+    generation: asU64(field(m, "generation")),
+    ordinal: asNum(field(m, "ordinal")),
+  };
+}
+
+function encodeTimeBound(value: TimePoint | null): string | Map<string, unknown> {
+  if (value === null) return "Open";
+  const point =
+    value.kind === "civil"
+      ? new Map([["Civil", encodeCivilDateTime(value.dt)]])
+      : new Map([["Instant", value.nanos]]);
+  return new Map([["Closed", point]]);
+}
+
+function decodeTimeBound(value: unknown): TimePoint | null {
+  if (value === "Open") return null;
+  const [bound, raw] = asTagged(value);
+  if (bound !== "Closed") throw new CborError("unknown time bound variant");
+  const [kind, point] = asTagged(raw);
+  switch (kind) {
+    case "Civil":
+      return { kind: "civil", dt: decodeCivilDateTime(point) };
+    case "Instant":
+      return { kind: "instant", nanos: asExactBig(point) };
+    default:
+      throw new CborError("unknown time point variant");
+  }
+}
+
+function encodeTimeInterval(value: TimeInterval): Map<string, unknown> {
+  return new Map([
+    ["start", encodeTimeBound(value.start)],
+    ["end", encodeTimeBound(value.end)],
+  ]);
+}
+
+function decodeTimeInterval(value: unknown): TimeInterval {
+  const m = asMap(value);
+  return { start: decodeTimeBound(field(m, "start")), end: decodeTimeBound(field(m, "end")) };
+}
+
+function encodeTimeAnchor(value: TimeAnchor): string | Map<string, unknown> {
+  switch (value.kind) {
+    case "absolute":
+      return "Absolute";
+    case "said_at":
+      return "SaidAt";
+    case "relative_to":
+      return new Map([["RelativeTo", value.ordinal]]);
+    case "after_assertion":
+      return new Map([["AfterAssertion", value.ordinal]]);
+    case "between_assertions":
+      return new Map([
+        [
+          "BetweenAssertions",
+          new Map([
+            ["start", value.start],
+            ["end", value.end],
+          ]),
+        ],
+      ]);
+  }
+}
+
+function decodeTimeAnchor(value: unknown): TimeAnchor {
+  if (value === "Absolute") return { kind: "absolute" };
+  if (value === "SaidAt") return { kind: "said_at" };
+  const [kind, raw] = asTagged(value);
+  switch (kind) {
+    case "RelativeTo":
+      return { kind: "relative_to", ordinal: asNum(raw) };
+    case "AfterAssertion":
+      return { kind: "after_assertion", ordinal: asNum(raw) };
+    case "BetweenAssertions": {
+      const m = asMap(raw);
+      return {
+        kind: "between_assertions",
+        start: asNum(field(m, "start")),
+        end: asNum(field(m, "end")),
+      };
+    }
+    default:
+      throw new CborError("unknown time anchor variant");
+  }
+}
+
+function encodeEventTime(value: EventTime): string | Map<string, unknown> {
+  switch (value.kind) {
+    case "observed_at":
+      return "observed_at";
+    case "unknown":
+      return new Map([
+        [
+          "unknown",
+          typeof value.reason === "string"
+            ? value.reason
+            : new Map([["MissingAnchor", value.reason.missingAnchor]]),
+        ],
+      ]);
+    case "resolved":
+      return new Map([
+        [
+          "resolved",
+          new Map<string, unknown>([
+            ["interval", encodeTimeInterval(value.interval)],
+            ["precision", value.precision],
+            ["approximate", value.approximate],
+            ["quote", encodeSpan(value.quoteSpan)],
+            ["anchor", encodeTimeAnchor(value.anchor)],
+          ]),
+        ],
+      ]);
+  }
+}
+
+function decodeUnknownTimeReason(value: unknown): UnknownTimeReason {
+  if (typeof value === "string") return asTextEnum(value, unknownTimeReasons);
+  const [kind, raw] = asTagged(value);
+  if (kind !== "MissingAnchor") throw new CborError("unknown time reason variant");
+  return { missingAnchor: asTextEnum(raw, anchorFailures) };
+}
+
+function decodeUnobservedTime(value: unknown): ResolvedEventTime | UnknownEventTime {
+  const [kind, raw] = asTagged(value);
+  if (kind === "unknown") return { kind, reason: decodeUnknownTimeReason(raw) };
+  if (kind !== "resolved") throw new CborError("unknown event time variant");
+  const m = asMap(raw);
+  return {
+    kind,
+    interval: decodeTimeInterval(field(m, "interval")),
+    precision: asTextEnum(field(m, "precision"), timePrecisions),
+    approximate: asBool(field(m, "approximate")),
+    quoteSpan: decodeSpan(field(m, "quote")),
+    anchor: decodeTimeAnchor(field(m, "anchor")),
+  };
+}
+
+function decodeEventTime(value: unknown): EventTime {
+  return value === "observed_at" ? { kind: "observed_at" } : decodeUnobservedTime(value);
+}
+
+function encodePromotedEventTime(value: PromotedEventTime): Map<string, unknown> {
+  const m = new Map<string, unknown>([
+    ["assertion_id", encodeAssertionId(value.assertionId)],
+    ["interval", encodeTimeInterval(value.interval)],
+    ["precision", value.precision],
+    ["approximate", value.approximate],
+    ["quote_span", encodeSpan(value.quoteSpan)],
+    ["anchor", encodeTimeAnchor(value.anchor)],
+  ]);
+  if (value.quote != null) m.set("quote", value.quote);
+  return m;
+}
+
+function decodePromotedEventTime(value: unknown): PromotedEventTime {
+  const m = asMap(value);
+  return {
+    assertionId: decodeAssertionId(field(m, "assertion_id")),
+    interval: decodeTimeInterval(field(m, "interval")),
+    precision: asTextEnum(field(m, "precision"), timePrecisions),
+    approximate: asBool(field(m, "approximate")),
+    quoteSpan: decodeSpan(field(m, "quote_span")),
+    anchor: decodeTimeAnchor(field(m, "anchor")),
+    quote: asOpt(m.get("quote"), asStr),
+  };
+}
+
+const polarities = ["affirmed", "denied"] as const;
+const modalities = [
+  "actual",
+  "habitual",
+  "planned",
+  "scheduled",
+  "hypothetical",
+  "permitted",
+  "desired",
+] as const;
+export type Polarity = (typeof polarities)[number];
+export type Modality = (typeof modalities)[number];
+
+function decodeRelationQualifiers(m: Map<string, unknown>): {
+  polarity: Polarity;
+  modality: Modality;
+} {
+  return {
+    polarity: asTextEnum(field(m, "polarity"), polarities),
+    modality: asTextEnum(field(m, "modality"), modalities),
+  };
+}
+
+function encodeGraphQualifiers(
+  m: Map<string, unknown>,
+  relation: boolean,
+  edge: { polarity?: Polarity | null; modality?: Modality | null },
+): void {
+  if (relation) {
+    m.set("polarity", asTextEnum(edge.polarity, polarities));
+    m.set("modality", asTextEnum(edge.modality, modalities));
+  } else if (edge.polarity != null || edge.modality != null) {
+    throw new CborError("only relation edges carry polarity and modality");
+  }
+}
+
+function decodeGraphQualifiers(m: Map<string, unknown>, relation: boolean) {
+  if (relation) return decodeRelationQualifiers(m);
+  if (m.has("polarity") || m.has("modality")) {
+    throw new CborError("only relation edges carry polarity and modality");
+  }
+  return {};
+}
+
+const factTypes = ["event", "state", "preference", "attribute", "relationship", "rule"] as const;
+export type FactType = (typeof factTypes)[number];
+
+const sourceRoles = ["speaker", "listener", "document"] as const;
+export type SourceRole = (typeof sourceRoles)[number];
+
+export type AssertionPredicate =
+  | { kind: "canonical"; id: number }
+  | { kind: "unresolved"; surface: Span };
+
+export type SlotCitation = { kind: "span"; span: Span } | { kind: "source_role"; role: SourceRole };
+
+export type AssertionLiteral =
+  | { kind: "text" }
+  | { kind: "integer"; value: bigint }
+  | { kind: "float"; value: number }
+  | { kind: "bool"; value: boolean };
+
+export type SlotValue =
+  | { kind: "entity"; id: WireUuid; provenance: SlotCitation }
+  | { kind: "literal"; value: AssertionLiteral; citation: SlotCitation }
+  | { kind: "unresolved"; span: Span };
+
+export interface AssertionQuantity {
+  value: number;
+  amount: Span;
+  unit: Span | null;
+  of: Span | null;
+  approximate: boolean;
+}
+
+/** Slot entries are in schema role order. */
+export interface AssertionSlots {
+  values: [role: number, value: SlotValue][];
+  quantities: AssertionQuantity[];
+}
+
+export interface AssertionInspectRow {
+  assertionId: AssertionId;
+  schemaGenerationId: SchemaGenerationId;
+  factType: FactType;
+  predicate: AssertionPredicate;
+  reporter: SlotValue | null;
+  evidence: Span[];
+  slots: AssertionSlots;
+  polarity: Polarity;
+  modality: Modality;
+  time: AssertionTime;
+}
+
+export interface AssertionInspectView {
+  assertions: AssertionInspectRow[];
+  receipt: DerivationReceiptView | null;
+  totalAssertions: number;
+  truncated: boolean;
+}
+
+function encodeAssertionPredicate(value: AssertionPredicate): Map<string, unknown> {
+  if (value.kind === "canonical") return new Map([["canonical", value.id]]);
+  return new Map([["unresolved", new Map([["surface", encodeSpan(value.surface)]])]]);
+}
+
+function decodeAssertionPredicate(value: unknown): AssertionPredicate {
+  const [kind, raw] = asTagged(value);
+  if (kind === "canonical") return { kind, id: asNum(raw) };
+  if (kind === "unresolved") return { kind, surface: decodeSpan(field(asMap(raw), "surface")) };
+  throw new CborError("unknown assertion predicate variant");
+}
+
+function encodeSlotCitation(value: SlotCitation): Map<string, unknown> {
+  return value.kind === "span"
+    ? new Map([["span", encodeSpan(value.span)]])
+    : new Map([["source_role", value.role]]);
+}
+
+function decodeSlotCitation(value: unknown): SlotCitation {
+  const [kind, raw] = asTagged(value);
+  if (kind === "span") return { kind, span: decodeSpan(raw) };
+  if (kind === "source_role") return { kind, role: asTextEnum(raw, sourceRoles) };
+  throw new CborError("unknown slot citation variant");
+}
+
+function encodeAssertionLiteral(value: AssertionLiteral): string | Map<string, unknown> {
+  switch (value.kind) {
+    case "text":
+      return "text";
+    case "integer":
+    case "bool":
+      return new Map([[value.kind, value.value]]);
+    case "float":
+      return new Map([["float", f64(value.value)]]);
+  }
+}
+
+function decodeAssertionLiteral(value: unknown): AssertionLiteral {
+  if (value === "text") return { kind: "text" };
+  const [kind, raw] = asTagged(value);
+  switch (kind) {
+    case "integer":
+      return { kind, value: asExactBig(raw) };
+    case "float":
+      return { kind, value: asNum(raw) };
+    case "bool":
+      return { kind, value: asBool(raw) };
+    default:
+      throw new CborError("unknown assertion literal variant");
+  }
+}
+
+function encodeAssertionSlot(value: SlotValue): Map<string, unknown> {
+  switch (value.kind) {
+    case "entity":
+      return new Map([
+        [
+          "entity",
+          new Map<string, unknown>([
+            ["id", value.id],
+            ["provenance", encodeSlotCitation(value.provenance)],
+          ]),
+        ],
+      ]);
+    case "literal":
+      return new Map([
+        [
+          "literal",
+          new Map([
+            ["value", encodeAssertionLiteral(value.value)],
+            ["citation", encodeSlotCitation(value.citation)],
+          ]),
+        ],
+      ]);
+    case "unresolved":
+      return new Map([["unresolved", new Map([["span", encodeSpan(value.span)]])]]);
+  }
+}
+
+function decodeAssertionSlot(value: unknown): SlotValue {
+  const [kind, raw] = asTagged(value);
+  const m = asMap(raw);
+  switch (kind) {
+    case "entity":
+      return {
+        kind,
+        id: asBytes(field(m, "id")),
+        provenance: decodeSlotCitation(field(m, "provenance")),
+      };
+    case "literal":
+      return {
+        kind,
+        value: decodeAssertionLiteral(field(m, "value")),
+        citation: decodeSlotCitation(field(m, "citation")),
+      };
+    case "unresolved":
+      return { kind, span: decodeSpan(field(m, "span")) };
+    default:
+      throw new CborError("unknown assertion slot variant");
+  }
+}
+
+function encodeAssertionQuantity(value: AssertionQuantity): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["value", f64(value.value)],
+    ["amount", encodeSpan(value.amount)],
+    ["unit", value.unit === null ? null : encodeSpan(value.unit)],
+    ["of", value.of === null ? null : encodeSpan(value.of)],
+    ["approximate", value.approximate],
+  ]);
+}
+
+function decodeAssertionQuantity(value: unknown): AssertionQuantity {
+  const m = asMap(value);
+  return {
+    value: asNum(field(m, "value")),
+    amount: decodeSpan(field(m, "amount")),
+    unit: asOpt(m.get("unit"), decodeSpan),
+    of: asOpt(m.get("of"), decodeSpan),
+    approximate: asBool(field(m, "approximate")),
+  };
+}
+
+function encodeAssertionInspectRow(value: AssertionInspectRow): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["assertion_id", encodeAssertionId(value.assertionId)],
+    ["schema_generation_id", checkedSchemaGenerationId(value.schemaGenerationId)],
+    ["fact_type", value.factType],
+    ["predicate", encodeAssertionPredicate(value.predicate)],
+    ["reporter", value.reporter === null ? null : encodeAssertionSlot(value.reporter)],
+    ["evidence", value.evidence.map(encodeSpan)],
+    [
+      "slots",
+      new Map<string, unknown>([
+        ["values", value.slots.values.map(([role, slot]) => [role, encodeAssertionSlot(slot)])],
+        ["quantities", value.slots.quantities.map(encodeAssertionQuantity)],
+      ]),
+    ],
+    ["polarity", value.polarity],
+    ["modality", value.modality],
+    [
+      "time",
+      new Map([
+        ["event_time", encodeEventTime(value.time.eventTime)],
+        ["validity", value.time.validity === null ? null : encodeEventTime(value.time.validity)],
+      ]),
+    ],
+  ]);
+}
+
+function decodeAssertionInspectRow(value: unknown): AssertionInspectRow {
+  const m = asMap(value);
+  const slots = asMap(field(m, "slots"));
+  const time = asMap(field(m, "time"));
+  return {
+    assertionId: decodeAssertionId(field(m, "assertion_id")),
+    schemaGenerationId: asSchemaGenerationId(field(m, "schema_generation_id")),
+    factType: asTextEnum(field(m, "fact_type"), factTypes),
+    predicate: decodeAssertionPredicate(field(m, "predicate")),
+    reporter: asOpt(m.get("reporter"), decodeAssertionSlot),
+    evidence: asArray(field(m, "evidence")).map(decodeSpan),
+    slots: {
+      values: asArray(field(slots, "values")).map((entry) => {
+        const [role, slot] = asArray(entry);
+        return [asNum(role), decodeAssertionSlot(slot)];
+      }),
+      quantities: asArray(field(slots, "quantities")).map(decodeAssertionQuantity),
+    },
+    ...decodeRelationQualifiers(m),
+    time: {
+      eventTime: decodeEventTime(field(time, "event_time")),
+      validity: asOpt(time.get("validity"), decodeUnobservedTime),
+    },
+  };
+}
+
+export interface ReceiptRows<T> {
+  rows: T[];
+  total: number;
+  returned: number;
+}
+
+/** The finding label is an ordinal within the receipt's schema generation. */
+export interface DetectedSpanView {
+  id: number;
+  label: number;
+  span: Span;
+  score: number;
+}
+
+const modelStageFailures = [
+  "deferred",
+  "deadline",
+  "provider",
+  "invalid_output",
+  "limit_exceeded",
+] as const;
+const admitFailures = ["deferred", "deadline", "stale_attempt", "owner_refused"] as const;
+const composeReasons = [
+  "malformed_candidate",
+  "malformed_citation",
+  "malformed_time",
+  "malformed_quantity",
+  "limit_exceeded",
+] as const;
+const admissionReasons = [
+  "invalid_citation",
+  "invalid_reference",
+  "cyclic_reference",
+  "invalid_role_shape",
+  "incompatible_value",
+  "invalid_assertion",
+] as const;
+const downgradeReasons = [
+  "missing_entity_evidence",
+  "incompatible_entity_evidence",
+  "unresolved_entity",
+] as const;
+
+export type ComposeReason = (typeof composeReasons)[number];
+export type AdmissionReason =
+  | (typeof admissionReasons)[number]
+  | { composeRejected: ComposeReason };
+export type DowngradeReason = (typeof downgradeReasons)[number];
+
+export interface ComposeReceiptRowView {
+  ordinal: number;
+  outcome: { kind: "decoded" } | { kind: "rejected"; reason: ComposeReason };
+}
+
+export interface AdmitReceiptRowView {
+  ordinal: number;
+  disposition:
+    | { kind: "admitted"; assertionId: AssertionId }
+    | { kind: "dropped"; reason: AdmissionReason };
+}
+
+export interface SlotDowngradeView {
+  ordinal: number;
+  role: number;
+  reason: DowngradeReason;
+}
+
+type StageReceipt<T, F> =
+  | { kind: "not_run" }
+  | { kind: "failed"; reason: F }
+  | ({ kind: "completed" } & T);
+
+export type DetectReceiptView = StageReceipt<
+  { findings: ReceiptRows<DetectedSpanView> },
+  (typeof modelStageFailures)[number]
+>;
+export type ComposeReceiptView = StageReceipt<
+  {
+    used: ReceiptRows<number>;
+    unused: ReceiptRows<number>;
+    outcomes: ReceiptRows<ComposeReceiptRowView>;
+  },
+  (typeof modelStageFailures)[number]
+>;
+export type AdmitReceiptView = StageReceipt<
+  { outcomes: ReceiptRows<AdmitReceiptRowView>; downgrades: ReceiptRows<SlotDowngradeView> },
+  (typeof admitFailures)[number]
+>;
+
+/** Stage outcomes for the published assertion set, including a successful empty set. */
+export interface DerivationReceiptView {
+  schemaGenerationId: SchemaGenerationId;
+  detect: DetectReceiptView;
+  compose: ComposeReceiptView;
+  admit: AdmitReceiptView;
+}
+
+function encodeReceiptRows<T>(
+  value: ReceiptRows<T>,
+  encode: (row: T) => unknown,
+): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["rows", value.rows.map(encode)],
+    ["total", value.total],
+    ["returned", value.returned],
+  ]);
+}
+
+function decodeReceiptRows<T>(value: unknown, decode: (row: unknown) => T): ReceiptRows<T> {
+  const m = asMap(value);
+  return {
+    rows: asArray(field(m, "rows")).map(decode),
+    total: asNum(field(m, "total")),
+    returned: asNum(field(m, "returned")),
+  };
+}
+
+function encodeStageReceipt<T, F>(
+  value: StageReceipt<T, F>,
+  completed: (value: T) => Map<string, unknown>,
+): string | Map<string, unknown> {
+  switch (value.kind) {
+    case "not_run":
+      return "not_run";
+    case "failed":
+      return new Map([["failed", value.reason]]);
+    case "completed":
+      return new Map([["completed", completed(value)]]);
+  }
+}
+
+function decodeStageReceipt<T, F extends string>(
+  value: unknown,
+  failures: readonly F[],
+  completed: (value: Map<string, unknown>) => T,
+): StageReceipt<T, F> {
+  if (value === "not_run") return { kind: "not_run" };
+  const [kind, raw] = asTagged(value);
+  if (kind === "failed") return { kind, reason: asTextEnum(raw, failures) };
+  if (kind === "completed") return { ...completed(asMap(raw)), kind };
+  throw new CborError("unknown derivation stage receipt variant");
+}
+
+function encodeDetectedSpan(value: DetectedSpanView): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["id", value.id],
+    ["label", value.label],
+    ["span", encodeSpan(value.span)],
+    ["score", f32(value.score)],
+  ]);
+}
+
+function decodeDetectedSpan(value: unknown): DetectedSpanView {
+  const m = asMap(value);
+  return {
+    id: asNum(field(m, "id")),
+    label: asNum(field(m, "label")),
+    span: decodeSpan(field(m, "span")),
+    score: asNum(field(m, "score")),
+  };
+}
+
+function encodeComposeReceiptRow(value: ComposeReceiptRowView): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["ordinal", value.ordinal],
+    [
+      "outcome",
+      value.outcome.kind === "decoded" ? "decoded" : new Map([["rejected", value.outcome.reason]]),
+    ],
+  ]);
+}
+
+function decodeComposeReceiptRow(value: unknown): ComposeReceiptRowView {
+  const m = asMap(value);
+  const ordinal = asNum(field(m, "ordinal"));
+  const outcome = field(m, "outcome");
+  if (outcome === "decoded") return { ordinal, outcome: { kind: "decoded" } };
+  const [kind, raw] = asTagged(outcome);
+  if (kind !== "rejected") throw new CborError("unknown compose outcome variant");
+  return { ordinal, outcome: { kind, reason: asTextEnum(raw, composeReasons) } };
+}
+
+function encodeAdmitReceiptRow(value: AdmitReceiptRowView): Map<string, unknown> {
+  const disposition = value.disposition;
+  const raw =
+    disposition.kind === "admitted"
+      ? encodeAssertionId(disposition.assertionId)
+      : typeof disposition.reason === "string"
+        ? disposition.reason
+        : new Map([["compose_rejected", disposition.reason.composeRejected]]);
+  return new Map<string, unknown>([
+    ["ordinal", value.ordinal],
+    ["disposition", new Map([[disposition.kind, raw]])],
+  ]);
+}
+
+function decodeAdmissionReason(value: unknown): AdmissionReason {
+  if (typeof value === "string") return asTextEnum(value, admissionReasons);
+  const [kind, raw] = asTagged(value);
+  if (kind !== "compose_rejected") throw new CborError("unknown admission reason variant");
+  return { composeRejected: asTextEnum(raw, composeReasons) };
+}
+
+function decodeAdmitReceiptRow(value: unknown): AdmitReceiptRowView {
+  const m = asMap(value);
+  const ordinal = asNum(field(m, "ordinal"));
+  const [kind, raw] = asTagged(field(m, "disposition"));
+  if (kind === "admitted")
+    return { ordinal, disposition: { kind, assertionId: decodeAssertionId(raw) } };
+  if (kind === "dropped")
+    return { ordinal, disposition: { kind, reason: decodeAdmissionReason(raw) } };
+  throw new CborError("unknown admission disposition variant");
+}
+
+function encodeSlotDowngrade(value: SlotDowngradeView): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["ordinal", value.ordinal],
+    ["role", value.role],
+    ["reason", value.reason],
+  ]);
+}
+
+function decodeSlotDowngrade(value: unknown): SlotDowngradeView {
+  const m = asMap(value);
+  return {
+    ordinal: asNum(field(m, "ordinal")),
+    role: asNum(field(m, "role")),
+    reason: asTextEnum(field(m, "reason"), downgradeReasons),
+  };
+}
+
+function encodeDerivationReceipt(value: DerivationReceiptView): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["schema_generation_id", checkedSchemaGenerationId(value.schemaGenerationId)],
+    [
+      "detect",
+      encodeStageReceipt(
+        value.detect,
+        (completed) =>
+          new Map([["findings", encodeReceiptRows(completed.findings, encodeDetectedSpan)]]),
+      ),
+    ],
+    [
+      "compose",
+      encodeStageReceipt(
+        value.compose,
+        (completed) =>
+          new Map([
+            ["used", encodeReceiptRows(completed.used, (id) => id)],
+            ["unused", encodeReceiptRows(completed.unused, (id) => id)],
+            ["outcomes", encodeReceiptRows(completed.outcomes, encodeComposeReceiptRow)],
+          ]),
+      ),
+    ],
+    [
+      "admit",
+      encodeStageReceipt(
+        value.admit,
+        (completed) =>
+          new Map([
+            ["outcomes", encodeReceiptRows(completed.outcomes, encodeAdmitReceiptRow)],
+            ["downgrades", encodeReceiptRows(completed.downgrades, encodeSlotDowngrade)],
+          ]),
+      ),
+    ],
+  ]);
+}
+
+function decodeDerivationReceipt(value: unknown): DerivationReceiptView {
+  const m = asMap(value);
+  return {
+    schemaGenerationId: asSchemaGenerationId(field(m, "schema_generation_id")),
+    detect: decodeStageReceipt(field(m, "detect"), modelStageFailures, (completed) => ({
+      findings: decodeReceiptRows(field(completed, "findings"), decodeDetectedSpan),
+    })),
+    compose: decodeStageReceipt(field(m, "compose"), modelStageFailures, (completed) => ({
+      used: decodeReceiptRows(field(completed, "used"), asNum),
+      unused: decodeReceiptRows(field(completed, "unused"), asNum),
+      outcomes: decodeReceiptRows(field(completed, "outcomes"), decodeComposeReceiptRow),
+    })),
+    admit: decodeStageReceipt(field(m, "admit"), admitFailures, (completed) => ({
+      outcomes: decodeReceiptRows(field(completed, "outcomes"), decodeAdmitReceiptRow),
+      downgrades: decodeReceiptRows(field(completed, "downgrades"), decodeSlotDowngrade),
+    })),
+  };
+}
+
+function encodeAssertionInspect(value: AssertionInspectView): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["assertions", value.assertions.map(encodeAssertionInspectRow)],
+    ["receipt", value.receipt == null ? null : encodeDerivationReceipt(value.receipt)],
+    ["total_assertions", value.totalAssertions],
+    ["truncated", value.truncated],
+  ]);
+}
+
+function decodeAssertionInspect(value: unknown): AssertionInspectView {
+  const m = asMap(value);
+  return {
+    assertions: asArray(field(m, "assertions")).map(decodeAssertionInspectRow),
+    receipt: asOpt(m.get("receipt"), decodeDerivationReceipt),
+    totalAssertions: asNum(field(m, "total_assertions")),
+    truncated: asBool(field(m, "truncated")),
+  };
+}
 
 /** MEMORY_INSPECT (`0x0028`): fetch the durable write-artifact bundle for one
  * memory. Single-shot — the reply carries the whole bundle. */
@@ -2458,11 +3588,15 @@ export interface MemoryInspectRequest {
   /** Effective identity this read runs as. `null` (CBOR-omitted) runs as the
    * connection's own key-bound identity. */
   actAs?: ActAs | null;
+  /** Include source context, assertions, and diagnostic projections. */
+  trace?: boolean;
 }
 
-/** Encode a MEMORY_INSPECT (`0x0028`) request. `act_as` trails when present. */
+/** Encode a MEMORY_INSPECT (`0x0028`) request. */
 export function encodeMemoryInspect(p: MemoryInspectRequest): Uint8Array {
-  return toCbor(requestMapWithActAs([["memory_id", p.memoryId]], p.actAs));
+  const m = requestMapWithActAs([["memory_id", p.memoryId]], p.actAs);
+  if (p.trace) m.set("trace", true);
+  return toCbor(m);
 }
 
 /** Decode a MEMORY_INSPECT (`0x0028`) request payload. */
@@ -2471,6 +3605,7 @@ export function decodeMemoryInspect(bytes: Uint8Array): MemoryInspectRequest {
   return {
     memoryId: asBig(field(m, "memory_id")),
     actAs: decodeOptActAs(m),
+    trace: m.has("trace") ? asBool(field(m, "trace")) : false,
   };
 }
 
@@ -2519,6 +3654,10 @@ export interface MemoryInspectResponse {
    * with a bounded view plus the count it did not show.
    */
   edgesTruncated: boolean;
+  sourceContext?: SourceContext | null;
+  assertionInspect?: AssertionInspectView | null;
+  /** Additional trace sections from the authorized inspection. */
+  diagnostics?: ReadonlyMap<string, unknown> | null;
 }
 
 /**
@@ -2588,6 +3727,9 @@ export function encodeMemoryInspectResponse(p: MemoryInspectResponse): Uint8Arra
       ],
       ["edge_total_count", p.edgeTotalCount ?? null],
       ["edges_truncated", p.edgesTruncated],
+      ...optionalField("source_context", p.sourceContext, encodeSourceContext),
+      ...optionalField("assertion_inspect", p.assertionInspect, encodeAssertionInspect),
+      ...optionalField("diagnostics", p.diagnostics, (value) => value),
     ]),
   );
 }
@@ -2601,16 +3743,21 @@ export function decodeMemoryInspectResponse(bytes: Uint8Array): MemoryInspectRes
     "edges",
     "edge_total_count",
     "edges_truncated",
+    "source_context",
+    "assertion_inspect",
+    "diagnostics",
   ]);
   return {
     memoryId: asBig(field(m, "memory_id")),
     text: asStr(field(m, "text")),
     artifact: decodeStageArtifact(field(m, "artifact")),
     edges: asArray(field(m, "edges")).map(decodeMemoryEdge),
-    // Likewise absent on a server that predates the cap. Zero and false mean
-    // "assume complete", which is what the old behaviour already was.
+    // An unreported total leaves the truncation flag authoritative.
     edgeTotalCount: m.has("edge_total_count") ? asOpt(m.get("edge_total_count"), asNum) : undefined,
     edgesTruncated: asBool(field(m, "edges_truncated")),
+    sourceContext: asOpt(m.get("source_context"), decodeSourceContext),
+    assertionInspect: asOpt(m.get("assertion_inspect"), decodeAssertionInspect),
+    diagnostics: asOpt(m.get("diagnostics"), asMap),
   };
 }
 
@@ -3066,6 +4213,8 @@ export interface EnrichedRelation {
    * named that entity has been erased. The edge is still real. Always present
    * on the wire, as an explicit CBOR null. */
   toName: string | null;
+  polarity: Polarity;
+  modality: Modality;
 }
 
 /** The typed-graph neighborhood optionally attached to a recall hit (entities, statements, relations). */
@@ -3121,6 +4270,8 @@ function encodeGraph(g: GraphEnrichment): Map<string, unknown> {
             ["from_name", r.fromName],
             ["predicate", r.predicate],
             ["to_name", r.toName],
+            ["polarity", r.polarity],
+            ["modality", r.modality],
           ]),
       ),
     ],
@@ -3137,7 +4288,8 @@ export interface MatchedStatement {
 export interface ExchangeMember {
   memoryId: bigint;
   text: string;
-  occurredAtUnixNanos: bigint | null;
+  saidAt: SourceTime | null;
+  eventTime?: PromotedEventTime | null;
   createdAtUnixNanos: bigint;
   speaker: string | null;
   matched: boolean;
@@ -3168,7 +4320,8 @@ export interface MemoryResult {
   lsn: bigint;
   flags: number;
   consolidatedAtUnixNanos: bigint | null;
-  occurredAtUnixNanos: bigint | null;
+  saidAt: SourceTime | null;
+  eventTime?: PromotedEventTime | null;
   edgesOutCount: number;
   edgesInCount: number;
   graph: GraphEnrichment | null;
@@ -3197,7 +4350,8 @@ function encodeMemoryResult(r: MemoryResult): Map<string, unknown> {
           new Map<string, unknown>([
             ["memory_id", member.memoryId],
             ["text", member.text],
-            ["occurred_at_unix_nanos", member.occurredAtUnixNanos],
+            ...optionalField("said_at", member.saidAt, encodeSourceTime),
+            ...optionalField("event_time", member.eventTime, encodePromotedEventTime),
             ["created_at_unix_nanos", member.createdAtUnixNanos],
             ["speaker", member.speaker],
             ["matched", member.matched],
@@ -3221,7 +4375,8 @@ function encodeMemoryResult(r: MemoryResult): Map<string, unknown> {
     ["lsn", r.lsn],
     ["flags", r.flags],
     ["consolidated_at_unix_nanos", r.consolidatedAtUnixNanos],
-    ["occurred_at_unix_nanos", r.occurredAtUnixNanos],
+    ...optionalField("said_at", r.saidAt, encodeSourceTime),
+    ...optionalField("event_time", r.eventTime, encodePromotedEventTime),
     ["edges_out_count", r.edgesOutCount],
     ["edges_in_count", r.edgesInCount],
     ["graph", r.graph === null ? null : encodeGraph(r.graph)],
@@ -3270,6 +4425,7 @@ function decodeGraph(value: unknown): GraphEnrichment {
         fromName: asOpt(field(r, "from_name"), asStr),
         predicate: asStr(field(r, "predicate")),
         toName: asOpt(field(r, "to_name"), asStr),
+        ...decodeRelationQualifiers(r),
       };
     }),
   };
@@ -3294,7 +4450,8 @@ function decodeMemoryResult(value: unknown): MemoryResult {
       return {
         memoryId: asBig(field(member, "memory_id")),
         text: asStr(field(member, "text")),
-        occurredAtUnixNanos: asOpt(field(member, "occurred_at_unix_nanos"), asBig),
+        saidAt: asOpt(member.get("said_at"), decodeSourceTime),
+        eventTime: asOpt(member.get("event_time"), decodePromotedEventTime),
         createdAtUnixNanos: asBig(field(member, "created_at_unix_nanos")),
         speaker: asOpt(field(member, "speaker"), asStr),
         matched: asBool(field(member, "matched")),
@@ -3319,7 +4476,8 @@ function decodeMemoryResult(value: unknown): MemoryResult {
     lsn: asBig(field(m, "lsn")),
     flags: asNum(field(m, "flags")),
     consolidatedAtUnixNanos: asOpt(field(m, "consolidated_at_unix_nanos"), asBig),
-    occurredAtUnixNanos: asOpt(field(m, "occurred_at_unix_nanos"), asBig),
+    saidAt: asOpt(m.get("said_at"), decodeSourceTime),
+    eventTime: asOpt(m.get("event_time"), decodePromotedEventTime),
     edgesOutCount: asNum(field(m, "edges_out_count")),
     edgesInCount: asNum(field(m, "edges_in_count")),
     graph: asOpt(field(m, "graph"), decodeGraph),
@@ -3832,12 +4990,17 @@ export type RecallTraceOccurrenceCap =
   | "deadline";
 
 const occurrenceCaps: readonly RecallTraceOccurrenceCap[] = [
-  "record_seeds", "peers", "visited", "candidates", "hydration", "deadline",
+  "record_seeds",
+  "peers",
+  "visited",
+  "candidates",
+  "hydration",
+  "deadline",
 ];
 
 function occurrenceCap(value: unknown): RecallTraceOccurrenceCap {
   const cap = asStr(value);
-  const result = occurrenceCaps.find(candidate => candidate === cap);
+  const result = occurrenceCaps.find((candidate) => candidate === cap);
   if (result === undefined) throw new CborError(`unknown occurrence cap: ${cap}`);
   return result;
 }
@@ -4129,12 +5292,15 @@ function decodeRecallTraceDiagnostics(raw: unknown): RecallTraceDiagnostics {
 
 function encodeRecallTrace(t: RecallTrace): Map<string, unknown> {
   return new Map<string, unknown>([
-    ["occurrence", new Map<string, unknown>([
-      ["seeds", t.occurrence.seeds],
-      ["admissions", t.occurrence.admissions],
-      ["visited", t.occurrence.visited],
-      ["cap", t.occurrence.cap],
-    ])],
+    [
+      "occurrence",
+      new Map<string, unknown>([
+        ["seeds", t.occurrence.seeds],
+        ["admissions", t.occurrence.admissions],
+        ["visited", t.occurrence.visited],
+        ["cap", t.occurrence.cap],
+      ]),
+    ],
     [
       "retrievers",
       t.retrievers.map(
@@ -5758,8 +6924,7 @@ export interface MemoryListItem {
   /** Lifecycle state byte (0 = active, 1 = tombstoned). */
   state: number;
   createdAtUnixNanos: bigint;
-  /** Client-supplied event time; `0` when the memory has none. */
-  occurredAtUnixNanos: bigint;
+  saidAt: SourceTime | null;
   lastAccessedAtUnixNanos: bigint;
   /** Point-in-time salience snapshot (it decays). */
   salience: number;
@@ -5779,7 +6944,7 @@ function encodeMemoryListItem(i: MemoryListItem): Map<string, unknown> {
     ["kind", i.kind],
     ["state", i.state],
     ["created_at_unix_nanos", i.createdAtUnixNanos],
-    ["occurred_at_unix_nanos", i.occurredAtUnixNanos],
+    ...optionalField("said_at", i.saidAt, encodeSourceTime),
     ["last_accessed_at_unix_nanos", i.lastAccessedAtUnixNanos],
     ["salience", f32(i.salience)],
     ["access_count", i.accessCount],
@@ -5800,7 +6965,7 @@ function decodeMemoryListItem(value: unknown): MemoryListItem {
     kind: asNum(field(m, "kind")),
     state: asNum(field(m, "state")),
     createdAtUnixNanos: asBig(field(m, "created_at_unix_nanos")),
-    occurredAtUnixNanos: asBig(field(m, "occurred_at_unix_nanos")),
+    saidAt: asOpt(m.get("said_at"), decodeSourceTime),
     lastAccessedAtUnixNanos: asBig(field(m, "last_accessed_at_unix_nanos")),
     salience: asNum(field(m, "salience")),
     accessCount: asNum(field(m, "access_count")),
@@ -5905,24 +7070,30 @@ export interface GraphEdge {
   kind: number;
   /** Predicate / relation-type label; empty for `Mentions`. */
   label: string;
+  polarity?: Polarity | null;
+  modality?: Modality | null;
 }
 
 function encodeGraphEdge(e: GraphEdge): Map<string, unknown> {
-  return new Map<string, unknown>([
+  const m = new Map<string, unknown>([
     ["from_id", e.fromId],
     ["to_id", e.toId],
     ["kind", e.kind],
     ["label", e.label],
   ]);
+  encodeGraphQualifiers(m, e.kind === GraphEdgeKindWire.Relation, e);
+  return m;
 }
 
 function decodeGraphEdge(value: unknown): GraphEdge {
   const m = asMap(value);
+  const kind = asWireEnum(field(m, "kind"), GraphEdgeKindWire);
   return {
     fromId: asBytes(field(m, "from_id")),
     toId: asBytes(field(m, "to_id")),
-    kind: asWireEnum(field(m, "kind"), GraphEdgeKindWire),
+    kind,
     label: asStr(field(m, "label")),
+    ...decodeGraphQualifiers(m, kind === GraphEdgeKindWire.Relation),
   };
 }
 
@@ -7738,6 +8909,8 @@ export interface RelationView {
   relationId: WireUuid;
   chainRoot: WireUuid;
   relationType: string;
+  polarity: Polarity;
+  modality: Modality;
   fromEntity: WireUuid;
   toEntity: WireUuid;
   propertiesBlob: Uint8Array;
@@ -7760,6 +8933,8 @@ function encodeRelationView(r: RelationView): Map<string, unknown> {
     ["relation_id", r.relationId],
     ["chain_root", r.chainRoot],
     ["relation_type", r.relationType],
+    ["polarity", r.polarity],
+    ["modality", r.modality],
     ["from_entity", r.fromEntity],
     ["to_entity", r.toEntity],
     ["properties_blob", Array.from(r.propertiesBlob)],
@@ -7784,6 +8959,7 @@ function decodeRelationView(value: unknown): RelationView {
     relationId: asBytes(field(m, "relation_id")),
     chainRoot: asBytes(field(m, "chain_root")),
     relationType: asStr(field(m, "relation_type")),
+    ...decodeRelationQualifiers(m),
     fromEntity: asBytes(field(m, "from_entity")),
     toEntity: asBytes(field(m, "to_entity")),
     propertiesBlob: Uint8Array.from(asArray(field(m, "properties_blob")).map(asNum)),
@@ -8151,6 +9327,8 @@ export interface TraversalStepWire {
   from: WireUuid;
   to: WireUuid;
   relationType: string;
+  polarity: Polarity;
+  modality: Modality;
   depth: number;
 }
 
@@ -8161,6 +9339,8 @@ function encodeTraversalStep(s: TraversalStepWire): Map<string, unknown> {
     ["from", s.from],
     ["to", s.to],
     ["relation_type", s.relationType],
+    ["polarity", s.polarity],
+    ["modality", s.modality],
     ["depth", s.depth],
   ]);
 }
@@ -8173,6 +9353,7 @@ function decodeTraversalStep(value: unknown): TraversalStepWire {
     from: asBytes(field(m, "from")),
     to: asBytes(field(m, "to")),
     relationType: asStr(field(m, "relation_type")),
+    ...decodeRelationQualifiers(m),
     depth: asNum(field(m, "depth")),
   };
 }

@@ -42,12 +42,12 @@ from brain_db_sdk.wire.types import (
     RecallTrace,
     RecallTraceAssembly,
     RecallTraceDiagnostics,
-    RecallTraceOccurrence,
     RecallTraceDroppedId,
     RecallTraceDropReason,
     RecallTraceEmbed,
     RecallTraceFilterChain,
     RecallTraceGap,
+    RecallTraceOccurrence,
     RecallTraceRerank,
     RecallTraceResolution,
     RecallTraceResolutionOutcome,
@@ -81,14 +81,14 @@ def _sample_request(cursor: bytes = b"") -> MemoryListRequest:
 
 def _sample_item(byte: int, text: str) -> MemoryListItem:
     return MemoryListItem(
-        memory_id=bytes([byte]) * 16,
+        memory_id=int.from_bytes(bytes([byte]) * 16, "big"),
         space_id=bytes([byte ^ 0x55]) * 16,
         session_id=1,
         text=text,
         kind=0,
         state=0,
         created_at_unix_nanos=1700000000000000000,
-        occurred_at_unix_nanos=0,
+        said_at=None,
         last_accessed_at_unix_nanos=1700000000000000001,
         salience=0.5,
         access_count=3,
@@ -112,6 +112,7 @@ def test_memory_list_frame_round_trips() -> None:
         is_final=True,
     )
     assert decode_payload(MemoryListResponseFrame, encode_payload(frame)) == frame
+    assert all("said_at" not in item.to_map() for item in frame.items)
 
 
 def test_memory_list_cursor_is_a_cbor_array_not_a_byte_string() -> None:
@@ -257,7 +258,11 @@ def test_encode_trace_round_trips_via_response() -> None:
         artifacts=EncodeTraceArtifacts(
             entities=[EncodeTraceEntity(b"\x44" * 16, "brain", "org:project")],
             statements=[EncodeTraceStatement(b"\x01" * 16, "niraj", "org:works_on", "brain", 0.9)],
-            relations=[EncodeTraceRelation("niraj", "org:member_of", "arc-labs")],
+            relations=[
+                EncodeTraceRelation(
+                    "niraj", "org:member_of", "arc-labs", polarity="affirmed", modality="actual"
+                )
+            ],
             indexes=[EncodeTraceIndex("memory_hnsw", EncodeTraceStageStatus.OK)],
             dedup=EncodeTraceDedup(False, None),
         ),
@@ -286,6 +291,7 @@ def test_encode_trace_round_trips_via_response() -> None:
     decoded = decode_payload(EncodeResponse, wire)
     assert decoded.trace is not None
     assert decoded.trace.artifacts.dedup.matched_memory_id is None
+    assert decoded.trace.artifacts.relations == trace.artifacts.relations
     assert decoded.trace.stages[1].status == EncodeTraceStageStatus.TIMEOUT
     # Without a trace the field is absent from the wire and decodes to None.
     resp.trace = None
@@ -343,8 +349,10 @@ def test_recall_trace_round_trips_via_frame() -> None:
     assert decoded.trace.resolution.gaps[0].reason == RecallTraceDropReason.BUDGET
     assert decoded.trace.resolution.gaps[1].reason is None
     # rerank is Optional and encodes as null when absent.
-    frame.trace.rerank = None
-    assert decode_payload(RecallResponseFrame, encode_payload(frame)).trace.rerank is None
+    trace.rerank = None
+    decoded = decode_payload(RecallResponseFrame, encode_payload(frame))
+    assert decoded.trace is not None
+    assert decoded.trace.rerank is None
 
 
 def test_trace_embed_hedge_flags_are_absent_when_false_and_round_trip_when_set() -> None:

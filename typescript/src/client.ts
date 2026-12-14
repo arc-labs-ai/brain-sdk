@@ -595,8 +595,8 @@ export class BrainClient {
   }
 
   /**
-   * Store a memory from text (ENCODE). Build the request by hand or with the
-   * {@link EncodeBuilder}, which fills the request body defaults.
+   * Store an utterance and optional source context (ENCODE). Build the request
+   * by hand or with {@link EncodeBuilder}.
    *
    * A request built with {@link WaitMode.Derived} blocks on the asynchronous
    * half of the write and runs under `derivedWriteTimeoutMs` instead of the
@@ -622,9 +622,8 @@ export class BrainClient {
 
   /**
    * Write a pre-computed embedding directly (ENCODE_VECTOR_DIRECT), bypassing
-   * the server's owned embedding model. The vector rides the trailing raw f32
-   * section of the frame, not the CBOR map; the reply is an ordinary
-   * {@link EncodeResponse}.
+   * the server's embedding model. Source context travels in the CBOR map.
+   * The vector follows in the trailing raw f32 section of the frame.
    */
   async encodeVectorDirect(
     request: EncodeVectorDirectRequest,
@@ -718,11 +717,8 @@ export class BrainClient {
   }
 
   /**
-   * Inspect one memory's durable write-artifact bundle (MEMORY_INSPECT):
-   * the embedding vector, redb record, analyzed keyword terms, and the
-   * extracted knowledge graph. Single-shot — the reply
-   * carries the whole bundle. `found = false` (with an empty `artifact`) when no
-   * memory / no bundle exists for the id.
+   * Inspect one memory's durable write artifacts. Set `trace` to include the
+   * stored source context, bounded assertion rows, and derivation receipt.
    */
   async memoryInspect(
     request: MemoryInspectRequest,
@@ -805,7 +801,7 @@ export class BrainClient {
     return decodeAnswered(frame.payload, decodeSpaceStateResponse);
   }
 
-  /** Read settlement status for the connection's space or the exact ActAs target. */
+  /** Read the write frontier and schema re-derivation progress for the exact space. */
   async spaceStatus(
     request: SpaceStatusRequest = {},
     options: CallOptions & { signal?: AbortSignal } = {},
@@ -826,7 +822,7 @@ export class BrainClient {
     }
   }
 
-  /** Wait for the requested frontier, or capture the first accepted watermark. */
+  /** Wait for the requested write frontier, or capture the first accepted write watermark. */
   async waitSettled(
     request: SpaceStatusRequest,
     options: WaitSettledOptions,
