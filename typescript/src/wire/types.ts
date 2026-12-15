@@ -1,3 +1,13 @@
+import {
+  type AdmissionDiagnosticKind,
+  type ComposeReason,
+  type FactFieldPath,
+  admissionDiagnosticKinds,
+  composeReasons,
+  isDiagnosticPath,
+  isFactFieldPath,
+} from "../assertion-receipt.js";
+export type { ComposeReason, FactFieldPath } from "../assertion-receipt.js";
 import { LifecycleFailureCause, LifecycleStage } from "./lifecycle.js";
 /**
  * Typed wire payloads for the handshake, the cognitive verbs, and the typed-graph ops
@@ -1902,7 +1912,7 @@ export enum WaitMode {
   Derived = 1,
 }
 
-const timePrecisions = [
+const creationPrecisions = [
   "Year",
   "Season",
   "Month",
@@ -1914,6 +1924,7 @@ const timePrecisions = [
   "Second",
   "Nanos",
 ] as const;
+const timePrecisions = [...creationPrecisions, "Unknown", "UnknownWithinRange"] as const;
 export type TimePrecision = (typeof timePrecisions)[number];
 
 /** A Gregorian wall clock without a UTC offset. */
@@ -1929,7 +1940,7 @@ export interface CivilDateTime {
 
 export interface CreatedAt {
   value: TimePoint;
-  precision: TimePrecision;
+  precision: (typeof creationPrecisions)[number];
   zone?: TimeZone | null;
 }
 
@@ -2055,7 +2066,7 @@ function decodeTimeZone(value: unknown): TimeZone {
 function encodeCreatedAt(value: CreatedAt): Map<string, unknown> {
   return new Map<string, unknown>([
     ["value", encodeTimePoint(value.value)],
-    ["precision", value.precision],
+    ["precision", asTextEnum(value.precision, creationPrecisions)],
     ["zone", encodeNullable(value.zone, encodeTimeZone)],
   ]);
 }
@@ -2064,7 +2075,7 @@ function decodeCreatedAt(value: unknown): CreatedAt {
   const m = closedMap(value, ["value", "precision", "zone"]);
   return {
     value: decodeTimePoint(field(m, "value")),
-    precision: asTextEnum(field(m, "precision"), timePrecisions),
+    precision: asTextEnum(field(m, "precision"), creationPrecisions),
     zone: asOpt(m.get("zone"), decodeTimeZone),
   };
 }
@@ -2892,6 +2903,12 @@ export interface AssertionTime {
   zone: TimeZone;
   approximate: boolean;
   anchor: AssertionTimeAnchor | null;
+  explanation?: AssertionTimeExplanation;
+}
+
+export interface AssertionTimeExplanation {
+  precision: string;
+  anchor: string | null;
 }
 
 const unboundedTimeKinds = ["open", "unknown", "unresolved"] as const;
@@ -2977,6 +2994,15 @@ function encodeAssertionTime(value: AssertionTime): Map<string, unknown> {
     ["zone", encodeTimeZone(value.zone)],
     ["approximate", value.approximate],
     ["anchor", encodeNullable(value.anchor, encodeAssertionTimeAnchor)],
+    ...optionalField(
+      "explanation",
+      value.explanation,
+      (entry) =>
+        new Map<string, unknown>([
+          ["precision", entry.precision],
+          ["anchor", entry.anchor],
+        ]),
+    ),
   ]);
 }
 
@@ -2989,7 +3015,15 @@ function decodeAssertionTime(value: unknown): AssertionTime {
     "zone",
     "approximate",
     "anchor",
+    "explanation",
   ]);
+  const explanation = asOpt(m.get("explanation"), (value) => {
+    const entry = closedMap(value, ["precision", "anchor"]);
+    return {
+      precision: asStr(field(entry, "precision")),
+      anchor: asOpt(entry.get("anchor"), asStr),
+    };
+  });
   return {
     text: asOpt(m.get("text"), asStr),
     span: asOpt(m.get("span"), decodeSpan),
@@ -2998,6 +3032,7 @@ function decodeAssertionTime(value: unknown): AssertionTime {
     zone: decodeTimeZone(field(m, "zone")),
     approximate: asBool(field(m, "approximate")),
     anchor: asOpt(m.get("anchor"), decodeAssertionTimeAnchor),
+    ...(explanation === null ? {} : { explanation }),
   };
 }
 
@@ -3119,6 +3154,7 @@ const assertionModalities = [
   "required",
   "permitted",
   "counterfactual",
+  "recommended",
 ] as const;
 const recurrences = ["single", "recurring"] as const;
 const structuralSlots = [
@@ -3212,7 +3248,7 @@ export interface AssertionFiller {
 }
 
 const sourceAgents = ["creator", "audience", "source", "segment_creator"] as const;
-const attributionBases = ["observed", "reported", "recorded", "inferred"] as const;
+const attributionBases = ["stated", "observed", "reported", "recorded", "inferred"] as const;
 type AttributionBasis = (typeof attributionBases)[number];
 
 export interface AssertionAttribution {
@@ -3646,17 +3682,6 @@ const modelStageFailures = [
   "limit_exceeded",
 ] as const;
 const admitFailures = ["deferred", "deadline", "stale_attempt", "owner_refused"] as const;
-const composeReasons = [
-  "malformed_candidate",
-  "malformed_citation",
-  "malformed_time",
-  "malformed_quantity",
-  "limit_exceeded",
-  "schema_mismatch",
-  "invalid_slot",
-  "invalid_reference",
-  "duplicate_identity",
-] as const;
 const admissionReasons = [
   "invalid_citation",
   "invalid_reference",
@@ -3677,31 +3702,14 @@ const downgradeReasons = [
   "unresolved_entity",
 ] as const;
 
-export type ComposeReason = (typeof composeReasons)[number];
 export type AdmissionReason =
   | (typeof admissionReasons)[number]
   | { composeRejected: ComposeReason };
 export type DowngradeReason = (typeof downgradeReasons)[number];
 
-const timeRejectionPaths = [
-  "time",
-  "time.text",
-  "time.value",
-  "time.span",
-  "time.precision",
-  "time.zone",
-  "time.approximate",
-  "time.anchor",
-  "time.anchor.target",
-  "time.anchor.relation",
-  "time.anchor.offset",
-] as const;
-export type TimeRejectionPath = (typeof timeRejectionPaths)[number];
-
 export interface ComposeReceiptRowView {
   ordinal: number;
-  outcome: { kind: "decoded" } | { kind: "rejected"; reason: ComposeReason };
-  timePath?: TimeRejectionPath | null;
+  outcome: { kind: "decoded" } | { kind: "rejected"; reason: ComposeReason; path: FactFieldPath };
 }
 
 export interface AdmitReceiptRowView {
@@ -3718,17 +3726,10 @@ export interface SlotDowngradeView {
   reason: DowngradeReason;
 }
 
-const admissionDiagnosticKinds = [
-  "declared_role_mismatch",
-  "declared_value_mismatch",
-  "missing_time_anchor",
-  "unresolved_time_anchor",
-] as const;
-type AdmissionDiagnosticKind = (typeof admissionDiagnosticKinds)[number];
-
 export interface AdmissionDiagnosticView {
   ordinal: number;
   kind: AdmissionDiagnosticKind;
+  path: FactFieldPath | null;
 }
 
 type StageReceipt<T, F> =
@@ -3833,25 +3834,35 @@ function decodeDetectedSpan(value: unknown): DetectedSpanView {
 }
 
 function encodeComposeReceiptRow(value: ComposeReceiptRowView): Map<string, unknown> {
+  const { outcome } = value;
+  const encoded =
+    outcome.kind === "decoded"
+      ? "decoded"
+      : tagged(
+          "rejected",
+          new Map([
+            ["reason", outcome.reason],
+            ["path", outcome.path],
+          ]),
+        );
   return new Map<string, unknown>([
     ["ordinal", value.ordinal],
-    [
-      "outcome",
-      value.outcome.kind === "decoded" ? "decoded" : new Map([["rejected", value.outcome.reason]]),
-    ],
-    ...optionalField("time_path", value.timePath, (path) => path),
+    ["outcome", encoded],
   ]);
 }
 
 function decodeComposeReceiptRow(value: unknown): ComposeReceiptRowView {
-  const m = closedMap(value, ["ordinal", "outcome", "time_path"]);
+  const m = closedMap(value, ["ordinal", "outcome"]);
   const ordinal = asEventNumber(field(m, "ordinal"), 32);
-  const timePath = asOpt(m.get("time_path"), (path) => asTextEnum(path, timeRejectionPaths));
   const outcome = field(m, "outcome");
-  if (outcome === "decoded") return { ordinal, outcome: { kind: "decoded" }, timePath };
+  if (outcome === "decoded") return { ordinal, outcome: { kind: "decoded" } };
   const [kind, raw] = asTagged(outcome);
   if (kind !== "rejected") throw new CborError("unknown compose outcome variant");
-  return { ordinal, outcome: { kind, reason: asTextEnum(raw, composeReasons) }, timePath };
+  const refusal = closedMap(raw, ["reason", "path"]);
+  const reason = asTextEnum(field(refusal, "reason"), composeReasons);
+  const path = field(refusal, "path");
+  if (!isFactFieldPath(path)) throw new CborError("invalid compose fact field path");
+  return { ordinal, outcome: { kind, reason, path } };
 }
 
 function encodeAdmitReceiptRow(value: AdmitReceiptRowView): Map<string, unknown> {
@@ -3909,15 +3920,16 @@ function encodeAdmissionDiagnostic(value: AdmissionDiagnosticView): Map<string, 
   return new Map<string, unknown>([
     ["ordinal", value.ordinal],
     ["kind", value.kind],
+    ["path", value.path],
   ]);
 }
 
 function decodeAdmissionDiagnostic(value: unknown): AdmissionDiagnosticView {
-  const m = closedMap(value, ["ordinal", "kind"]);
-  return {
-    ordinal: asEventNumber(field(m, "ordinal"), 32),
-    kind: asTextEnum(field(m, "kind"), admissionDiagnosticKinds),
-  };
+  const m = closedMap(value, ["ordinal", "kind", "path"]);
+  const kind = asTextEnum(field(m, "kind"), admissionDiagnosticKinds);
+  const path = field(m, "path");
+  if (!isDiagnosticPath(kind, path)) throw new CborError("invalid admission diagnostic path");
+  return { ordinal: asEventNumber(field(m, "ordinal"), 32), kind, path };
 }
 
 function encodeDerivationReceipt(value: DerivationReceiptView): Map<string, unknown> {

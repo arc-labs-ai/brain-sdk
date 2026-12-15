@@ -20,7 +20,7 @@ import { join } from "node:path";
 import { describe, it, expect } from "vitest";
 
 import { parseJsonWithBigInts } from "../../src/http/json.js";
-import { toCbor } from "../../src/wire/cbor.js";
+import { fromCbor, toCbor } from "../../src/wire/cbor.js";
 import {
   decodeRequest,
   decodeResponse,
@@ -64,6 +64,7 @@ import {
   encodeAdminListPendingContradictionsResponse,
   encodeAdminRejectMerge,
   encodeAdminRejectMergeResponse,
+  encodeEncodeResponse,
   encodeError,
   encodeMemoryInspectResponse,
   encodeSchemaValidate,
@@ -319,7 +320,7 @@ it("reads and re-encodes a complete cited assertion under its stored schema gene
         used: empty,
         unused: empty,
         outcomes: {
-          rows: [{ ordinal: 1, outcome: { kind: "decoded" }, timePath: null }],
+          rows: [{ ordinal: 1, outcome: { kind: "decoded" } }],
           total: 1,
           returned: 1,
         },
@@ -359,6 +360,107 @@ it("retains the generation receipt for an empty assertion set when edges are tru
       receipt: { schemaGenerationId: new Uint8Array(32).fill(0x66) },
     },
   });
+});
+
+it("keeps refusal paths and repeated repairs in inspect and derived encode receipts", () => {
+  const inspectBytes = readFileSync(join(corpusDir, "..", "write-receipt-inspect.bin"));
+  const encodeBytes = readFileSync(join(corpusDir, "..", "write-receipt-derived-encode.bin"));
+  const inspected = decodeMemoryInspectResponse(inspectBytes);
+  const encoded = decodeEncodeResponse(encodeBytes);
+  expectBytesEqual(encodeMemoryInspectResponse(inspected), inspectBytes, "inspect write receipt");
+  expectBytesEqual(encodeEncodeResponse(encoded), encodeBytes, "derived encode write receipt");
+  const receipt = inspected.assertionInspect?.receipt;
+  const extractor = encoded.trace?.stages.find((stage) => stage.name === "extractor");
+  expect(extractor?.artifact?.receipt).toEqual(receipt);
+  const repair = { ordinal: 2, kind: "stringified_field_repaired", path: "facts[1].time" };
+  expect(receipt).toMatchObject({
+    detect: { kind: "failed", reason: "deferred" },
+    compose: {
+      kind: "completed",
+      outcomes: {
+        rows: [
+          { ordinal: 1, outcome: { kind: "decoded" } },
+          {
+            ordinal: 2,
+            outcome: { kind: "rejected", reason: "invalid_edtf", path: "facts[1].time.value" },
+          },
+        ],
+      },
+    },
+    admit: {
+      kind: "completed",
+      diagnostics: {
+        rows: [{ ordinal: 1, kind: "declared_role_mismatch", path: null }, repair, repair],
+      },
+    },
+  });
+  expect(inspected.assertionInspect?.assertions[0]).toMatchObject({
+    modality: "recommended",
+    attribution: [{ basis: "stated" }],
+    circumstances: [
+      {
+        value: {
+          kind: "time",
+          time: {
+            text: "2022",
+            precision: "UnknownWithinRange",
+            explanation: { precision: "The quote only bounds the fact to the year.", anchor: null },
+          },
+        },
+      },
+    ],
+  });
+});
+
+it.each([
+  [
+    "the old rejection value",
+    "compose",
+    "outcomes",
+    1,
+    { ordinal: 2, outcome: { rejected: "invalid_edtf" } },
+  ],
+  [
+    "the old path field",
+    "compose",
+    "outcomes",
+    1,
+    { ordinal: 2, outcome: "decoded", time_path: null },
+  ],
+  [
+    "an out-of-range index",
+    "compose",
+    "outcomes",
+    1,
+    {
+      ordinal: 2,
+      outcome: { rejected: { reason: "invalid_edtf", path: "facts[1].roles[65536].quote" } },
+    },
+  ],
+  [
+    "a missing owner path",
+    "admit",
+    "diagnostics",
+    0,
+    { ordinal: 1, kind: "declared_role_mismatch" },
+  ],
+  [
+    "a null repair path",
+    "admit",
+    "diagnostics",
+    1,
+    { ordinal: 2, kind: "quote_normalized", path: null },
+  ],
+] as const)("rejects %s in a native receipt", (_label, stage, section, index, row) => {
+  const bytes = readFileSync(join(corpusDir, "..", "write-receipt-inspect.bin"));
+  const raw = fromCbor(bytes, true) as Map<string, unknown>;
+  const rawInspect = raw.get("assertion_inspect") as Map<string, unknown>;
+  const receipt = rawInspect.get("receipt") as Map<string, unknown>;
+  const stageReceipt = receipt.get(stage) as Map<string, unknown>;
+  const completed = stageReceipt.get("completed") as Map<string, unknown>;
+  const rows = completed.get(section) as Map<string, unknown>;
+  (rows.get("rows") as unknown[])[index] = row;
+  expect(() => decodeMemoryInspectResponse(toCbor(raw))).toThrow();
 });
 
 it("decodes the user schema document and typed issue like the JSON mirrors", () => {

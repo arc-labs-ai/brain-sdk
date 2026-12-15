@@ -1073,9 +1073,15 @@ describe("write assertion contracts", () => {
             used: empty,
             unused: empty,
             outcomes: {
-              rows: [1, 2, 3].map((ordinal) => ({ ordinal, outcome: "decoded" })),
+              rows: [
+                ...[1, 2, 3].map((ordinal) => ({ ordinal, outcome: "decoded" })),
+                {
+                  ordinal: 5,
+                  outcome: { rejected: { reason: "invalid_edtf", path: "facts[4].time.value" } },
+                },
+              ],
               total: 5,
-              returned: 3,
+              returned: 4,
             },
           },
         },
@@ -1087,13 +1093,20 @@ describe("write assertion contracts", () => {
                   ordinal,
                   disposition: { admitted: wireId(ordinal) },
                 })),
-                { ordinal: 5, disposition: { dropped: "invalid_role_shape" } },
+                { ordinal: 5, disposition: { dropped: { compose_rejected: "invalid_edtf" } } },
               ],
               total: 5,
               returned: 5,
             },
             downgrades: empty,
-            diagnostics: empty,
+            diagnostics: {
+              rows: [
+                { ordinal: 5, kind: "quote_normalized", path: "facts[4].quote" },
+                { ordinal: 5, kind: "quote_normalized", path: "facts[4].quote" },
+              ],
+              total: 2,
+              returned: 2,
+            },
           },
         },
       },
@@ -1188,15 +1201,38 @@ describe("write assertion contracts", () => {
       ],
       receipt: {
         schemaGenerationId,
+        compose: {
+          completed: {
+            outcomes: {
+              rows: [
+                ...[1, 2, 3].map((ordinal) => ({ ordinal, outcome: "decoded" })),
+                {
+                  ordinal: 5,
+                  outcome: { rejected: { reason: "invalid_edtf", path: "facts[4].time.value" } },
+                },
+              ],
+              total: 5,
+              returned: 4,
+            },
+          },
+        },
         admit: {
           completed: {
+            diagnostics: {
+              rows: [
+                { ordinal: 5, kind: "quote_normalized", path: "facts[4].quote" },
+                { ordinal: 5, kind: "quote_normalized", path: "facts[4].quote" },
+              ],
+              total: 2,
+              returned: 2,
+            },
             outcomes: {
               rows: [
                 ...[1, 2, 3, 4].map((ordinal) => ({
                   ordinal,
                   disposition: { admitted: assertionId(ordinal) },
                 })),
-                { ordinal: 5, disposition: { dropped: "invalid_role_shape" } },
+                { ordinal: 5, disposition: { dropped: { composeRejected: "invalid_edtf" } } },
               ],
               total: 5,
               returned: 5,

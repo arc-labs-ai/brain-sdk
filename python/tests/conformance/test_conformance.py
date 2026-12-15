@@ -34,7 +34,7 @@ from corpus_fixtures import frame_body, read_body_fixture, read_mirror
 
 from brain_db_sdk.errors import ProtocolError
 from brain_db_sdk.wire import types as t
-from brain_db_sdk.wire.cbor import _FloatField, to_cbor
+from brain_db_sdk.wire.cbor import _FloatField, from_cbor, to_cbor
 from brain_db_sdk.wire.frame import decode_frame, encode_frame
 from brain_db_sdk.wire.types import decode_payload, encode_payload
 
@@ -473,6 +473,72 @@ def test_conformance_inspect_assertion_ids_and_receipt() -> None:
     view = empty["assertion_inspect"]
     assert (view["assertions"], view["total_assertions"], view["truncated"]) == ([], 0, False)
     assert view["receipt"]["schema_generation_id"] == row["schema_generation_id"]
+
+
+def test_write_receipts_keep_refusals_and_repeated_repairs_in_inspect_and_derived_encode() -> None:
+    inspected_bytes = (CORPUS.parent / "write-receipt-inspect.bin").read_bytes()
+    encoded_bytes = (CORPUS.parent / "write-receipt-derived-encode.bin").read_bytes()
+    inspected = decode_payload(t.MemoryInspectResponse, inspected_bytes)
+    encoded = decode_payload(t.EncodeResponse, encoded_bytes)
+    assert encode_payload(inspected) == inspected_bytes
+    assert encode_payload(encoded) == encoded_bytes
+    view = inspected.assertion_inspect
+    assert view is not None and view.receipt is not None and encoded.trace is not None
+    extractor = next(stage for stage in encoded.trace.stages if stage.name == "extractor")
+    assert extractor.artifact is not None and extractor.artifact.receipt == view.receipt
+    receipt = view.receipt
+    assert receipt.detect == {"failed": "deferred"}
+    assert isinstance(receipt.compose, dict) and "completed" in receipt.compose
+    assert receipt.compose["completed"]["outcomes"]["rows"][1]["outcome"] == {
+        "rejected": {"reason": "invalid_edtf", "path": "facts[1].time.value"}
+    }
+    assert isinstance(receipt.admit, dict) and "completed" in receipt.admit
+    owner, *repairs = receipt.admit["completed"]["diagnostics"]["rows"]
+    assert owner["path"] is None
+    assert (
+        repairs
+        == [{"ordinal": 2, "kind": "stringified_field_repaired", "path": "facts[1].time"}] * 2
+    )
+    [assertion] = view.assertions
+    assert assertion.modality == "recommended"
+    assert assertion.attribution[0]["basis"] == "stated"
+    [filler] = assertion.circumstances
+    time = filler["value"]["time"]
+    assert time["precision"] == "UnknownWithinRange"
+    assert time["text"] == "2022"
+    assert time["explanation"]["precision"] == "The quote only bounds the fact to the year."
+
+
+@pytest.mark.parametrize(
+    ("stage", "section", "index", "row"),
+    [
+        ("compose", "outcomes", 1, {"ordinal": 2, "outcome": {"rejected": "invalid_edtf"}}),
+        ("compose", "outcomes", 1, {"ordinal": 2, "outcome": "decoded", "time_path": None}),
+        (
+            "compose",
+            "outcomes",
+            1,
+            {
+                "ordinal": 2,
+                "outcome": {"rejected": {"reason": "invalid_edtf", "path": "facts[00].time"}},
+            },
+        ),
+        ("admit", "diagnostics", 0, {"ordinal": 1, "kind": "declared_role_mismatch"}),
+        ("admit", "diagnostics", 1, {"ordinal": 2, "kind": "quote_normalized", "path": None}),
+    ],
+    ids=["old-reason", "old-field", "invalid-index", "missing-path", "null-repair-path"],
+)
+def test_write_receipts_refuse_old_rows_and_invalid_paths(
+    stage: str,
+    section: str,
+    index: int,
+    row: dict,
+) -> None:
+    payload = from_cbor((CORPUS.parent / "write-receipt-inspect.bin").read_bytes())
+    receipt = payload["assertion_inspect"]["receipt"]
+    receipt[stage]["completed"][section]["rows"][index] = row
+    with pytest.raises(ProtocolError, match="invalid MemoryInspectResponse body"):
+        decode_payload(t.MemoryInspectResponse, to_cbor(payload))
 
 
 def test_conformance_recall_preserves_independent_clocks() -> None:

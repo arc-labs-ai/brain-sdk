@@ -1,0 +1,82 @@
+"""Values shared by native and HTTP assertion receipt decoders."""
+
+import re
+from typing import Literal, NewType, TypedDict
+
+FactFieldPath = NewType("FactFieldPath", str)
+
+_INDEX = r"0|[1-9][0-9]*"
+_PATH = re.compile(
+    rf"facts\[({_INDEX})\](?:"
+    r"\.(?:id|quote|polarity|modality|recurrence|basis)"
+    r"|\.predicate(?:\.(?:base_form|definition))?"
+    r"|\.time(?:\.(?:value|precision|anchor|quote))?"
+    r"|\.source(?:\.(?:who|relayed_by))?"
+    rf"|\.roles(?:\[({_INDEX})\](?:\.(?:role|quote|value))?)?"
+    rf"|\.circumstances(?:\[({_INDEX})\](?:\.(?:kind|quote|value))?)?"
+    rf"|\.links(?:\[({_INDEX})\](?:\.(?:relation|target))?)?"
+    r")?"
+)
+
+
+def decode_fact_field_path(value: object) -> FactFieldPath:
+    """Read a bounded location in a compose response."""
+    match = _PATH.fullmatch(value) if isinstance(value, str) and len(value) <= 40 else None
+    if (
+        match is None
+        or int(match[1]) >= 512
+        or any(index is not None and int(index) > 65535 for index in match.groups()[1:])
+    ):
+        raise ValueError("invalid compose fact field path")
+    return FactFieldPath(match[0])
+
+
+ComposeReason = Literal[
+    "quote_not_found",
+    "quote_ambiguous",
+    "invalid_predicate",
+    "invalid_source",
+    "invalid_fact_time",
+    "invalid_edtf",
+    "duration_range_mismatch",
+    "actual_after_created_at",
+    "unsplit_time_range",
+    "invalid_schema",
+    "malformed_candidate",
+    "malformed_citation",
+    "malformed_time",
+    "malformed_quantity",
+    "limit_exceeded",
+    "schema_mismatch",
+    "invalid_slot",
+    "invalid_reference",
+    "duplicate_identity",
+]
+
+
+class ComposeRefusal(TypedDict):
+    """The typed cause and field location of a rejected fact."""
+
+    reason: ComposeReason
+    path: FactFieldPath
+
+
+AdmissionDiagnosticKind = Literal[
+    "stringified_field_repaired",
+    "quote_normalized",
+    "missing_fact_link",
+    "ambiguous_fact_link",
+    "self_fact_link",
+    "invalid_fact_link",
+    "declared_role_mismatch",
+    "declared_value_mismatch",
+    "missing_time_anchor",
+    "unresolved_time_anchor",
+]
+
+
+def decode_diagnostic_path(kind: AdmissionDiagnosticKind, path: object) -> FactFieldPath | None:
+    """Require a path for every repair diagnostic."""
+    if path is None and kind not in ("stringified_field_repaired", "quote_normalized"):
+        return None
+    return decode_fact_field_path(path)

@@ -37,3 +37,13 @@ An operation payload is an envelope followed by the operation's body. Its
 the envelope with its own envelope codec and checks the body against `body`.
 Handshake, keepalive and stream-control cases carry no envelope and mirror the
 payload itself.
+
+## Write-time receipt fixtures
+
+`write-receipt-inspect.bin` and `write-receipt-derived-encode.bin` are SDK-owned
+payload fixtures. They extend the corresponding vendored inspect and encode
+body maps with the receipt fields defined by Brain's working-tree protocol
+encoder for task 321. Each SDK decodes and re-encodes both vectors byte for
+byte. The inspect fixture also carries the assertion's cited time, precision
+explanation and stated attribution. The committed engine corpus has its own
+source pin and is refreshed from an engine revision.

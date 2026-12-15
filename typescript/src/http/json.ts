@@ -300,6 +300,9 @@ function decodeCreatedAt(value: unknown): unknown {
   if (value === null) return null;
   const time = record(value, "createdAt");
   const { value: point, ...fields } = time;
+  if (fields.precision === "unknown" || fields.precision === "unknown_within_range") {
+    return invalidField("createdAt.precision");
+  }
   return { ...toCamelRecord(fields), value: decodeTimePoint(point, "createdAt.value") };
 }
 
@@ -473,6 +476,7 @@ const MODALITIES: ReadonlySet<unknown> = new Set<Modality>([
   "required",
   "permitted",
   "counterfactual",
+  "recommended",
 ]);
 
 export function checkRelationQualifiers(row: { polarity?: Polarity; modality?: Modality }): void {

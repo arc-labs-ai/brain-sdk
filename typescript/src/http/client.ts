@@ -1,3 +1,9 @@
+import {
+  admissionDiagnosticKinds,
+  composeReasons,
+  isDiagnosticPath,
+  isFactFieldPath,
+} from "../assertion-receipt.js";
 import { currentContext } from "../otel.js";
 import { parseReceipt, parseRequestId } from "./metadata.js";
 import {
@@ -1692,10 +1698,47 @@ function checkDerivationReceipt({ detect, compose, admit }: DerivationReceiptVie
   if (typeof compose === "object" && "completed" in compose) {
     const { used, unused, outcomes } = compose.completed;
     [used, unused, outcomes].forEach(checkReceiptRows);
+    for (const row of outcomes.rows) {
+      if (Object.keys(row).length !== 2 || !isU32(row.ordinal)) {
+        throw new SyntaxError("invalid HTTP compose receipt row");
+      }
+      const outcome = row.outcome;
+      if (outcome === "decoded") continue;
+      const refusal = outcome?.rejected;
+      if (
+        refusal == null ||
+        Object.keys(outcome).length !== 1 ||
+        Object.keys(refusal).length !== 2 ||
+        !composeReasons.includes(refusal.reason) ||
+        !isFactFieldPath(refusal.path)
+      ) {
+        throw new SyntaxError("invalid HTTP compose refusal");
+      }
+    }
   }
   if (typeof admit === "object" && "completed" in admit) {
     const { outcomes, downgrades, diagnostics } = admit.completed;
     [outcomes, downgrades, diagnostics].forEach(checkReceiptRows);
+    for (const { disposition } of outcomes.rows) {
+      if (
+        "dropped" in disposition &&
+        typeof disposition.dropped === "object" &&
+        (disposition.dropped === null ||
+          Object.keys(disposition.dropped).length !== 1 ||
+          !composeReasons.includes(disposition.dropped.composeRejected))
+      ) {
+        throw new SyntaxError("invalid HTTP composition rejection in admission receipt");
+      }
+    }
+    for (const { ordinal, kind, path } of diagnostics.rows) {
+      if (
+        !isU32(ordinal) ||
+        !admissionDiagnosticKinds.includes(kind) ||
+        !isDiagnosticPath(kind, path)
+      ) {
+        throw new SyntaxError("invalid HTTP admission diagnostic");
+      }
+    }
   }
 }
 

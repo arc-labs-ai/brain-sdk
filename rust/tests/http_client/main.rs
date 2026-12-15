@@ -21,18 +21,19 @@ use std::time::Duration;
 use brain_db_sdk::http::{
     AdmissionDisposition, AdmitReceiptView, AnchorOffsetView, AnchorRelation, AssertionFallback,
     AssertionLink, AssertionValue, AttributionAgent, AttributionBasis, AudienceMember,
-    BrainHttpClient, Citation, CivilDateTime, ClaimState, CreateEntityInput, CreateRelationInput,
-    CreateSessionInput, CreatedAt, DeleteSessionQuery, EdgeKind, EncodeVectorInput,
-    GetRelationQuery, GetStatementQuery, GraphEdgeLabel, GraphFetchQuery, HttpRetryPolicy, Known,
-    LinkKind, ListEntitiesQuery, ListRelationsQuery, ListSessionsQuery, ListStatementsQuery,
-    MatchedStatement, MemoryKind, MemoryListQuery, MemoryListSort, MemoryListTimeAxis, Modality,
-    OpenRelationLabel, Polarity, PredicateResolution, QuantityValue, QuestionView, RecallCell,
-    RecallInput, RecallScope, Recurrence, RelationIdentity, ResolveEntityInput, RetrieverName,
-    SchemaGetQuery, SchemaRederivationState, SchemaReplaceInput, SchemaUploadInput,
-    SchemaValidateInput, ShapeDisposition, Source, SourceAttachment, SourceContext, SourceSegment,
-    SpaceCounts, Span, StageKind, StatementObject, StatementValue, StructuralSlot, TimeBound,
-    TimePoint, TimePrecision, TombstoneReason, TraverseInput, TrustTier, UnknownReason, WaitMode,
-    Want, Zone, ZoneOffset,
+    BrainHttpClient, Citation, CivilDateTime, ClaimState, ComposeDisposition, ComposeReason,
+    ComposeReceiptView, CreateEntityInput, CreateRelationInput, CreateSessionInput, CreatedAt,
+    DeleteSessionQuery, EdgeKind, EncodeVectorInput, GetRelationQuery, GetStatementQuery,
+    GraphEdgeLabel, GraphFetchQuery, HttpRetryPolicy, Known, LinkKind, ListEntitiesQuery,
+    ListRelationsQuery, ListSessionsQuery, ListStatementsQuery, MatchedStatement, MemoryKind,
+    MemoryListQuery, MemoryListSort, MemoryListTimeAxis, Modality, OpenRelationLabel, Polarity,
+    PredicateResolution, QuantityValue, QuestionView, RecallCell, RecallInput, RecallScope,
+    Recurrence, RelationIdentity, ResolveEntityInput, RetrieverName, SchemaGetQuery,
+    SchemaRederivationState, SchemaReplaceInput, SchemaUploadInput, SchemaValidateInput,
+    ShapeDisposition, Source, SourceAttachment, SourceContext, SourceSegment, SpaceCounts, Span,
+    StageKind, StatementObject, StatementValue, StructuralSlot, TimeBound, TimePoint,
+    TimePrecision, TombstoneReason, TraverseInput, TrustTier, UnknownReason, WaitMode, Want, Zone,
+    ZoneOffset,
 };
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -708,6 +709,15 @@ fn reported_memory_inspect() -> Value {
         "lang": "en", "region": "US",
         "segments": [{"span": {"start": 0, "end": 3}, "created_at": created_at, "creator": "Ada"}]
     });
+    let mut composed = Vec::from(composed);
+    composed.push(json!({
+        "ordinal": 3,
+        "outcome": {"rejected": {"reason": "invalid_edtf", "path": "facts[3].time.value"}}
+    }));
+    let mut admitted = Vec::from(admitted);
+    admitted.push(
+        json!({"ordinal": 3, "disposition": {"dropped": {"compose_rejected": "invalid_edtf"}}}),
+    );
     body["assertion_inspect"] = json!({
         "assertions": [{
             "assertion_id": report_id, "schema_generation_id": generation,
@@ -765,12 +775,15 @@ fn reported_memory_inspect() -> Value {
             "compose": {"completed": {
                 "used": {"rows": [], "total": 0, "returned": 0},
                 "unused": {"rows": [], "total": 0, "returned": 0},
-                "outcomes": {"rows": composed, "total": 3, "returned": 3}
+                "outcomes": {"rows": composed, "total": 4, "returned": 4}
             }},
             "admit": {"completed": {
-                "outcomes": {"rows": admitted, "total": 3, "returned": 3},
+                "outcomes": {"rows": admitted, "total": 4, "returned": 4},
                 "downgrades": {"rows": [], "total": 0, "returned": 0},
-                "diagnostics": {"rows": [], "total": 0, "returned": 0}
+                "diagnostics": {"rows": [
+                    {"ordinal": 3, "kind": "quote_normalized", "path": "facts[3].quote"},
+                    {"ordinal": 3, "kind": "quote_normalized", "path": "facts[3].quote"}
+                ], "total": 2, "returned": 2}
             }}
         },
         "total_assertions": 3,
@@ -906,10 +919,28 @@ async fn memory_http_roundtrip_preserves_assertions_and_independent_clocks() {
     assert!(mention.predicate.is_none());
     let receipt = inspect.receipt.as_ref().expect("settled receipt");
     assert_eq!(receipt.schema_generation_id, report.schema_generation_id);
-    let AdmitReceiptView::Completed { outcomes, .. } = &receipt.admit else {
+    let ComposeReceiptView::Completed { outcomes, .. } = &receipt.compose else {
+        panic!("expected completed composition");
+    };
+    let ComposeDisposition::Rejected(refusal) = &outcomes.rows()[3].outcome else {
+        panic!("expected a rejected fact");
+    };
+    assert_eq!(refusal.reason, ComposeReason::InvalidEdtf);
+    assert_eq!(refusal.path.as_str(), "facts[3].time.value");
+    let AdmitReceiptView::Completed {
+        outcomes,
+        diagnostics,
+        ..
+    } = &receipt.admit
+    else {
         panic!("expected completed admission");
     };
-    assert_eq!((outcomes.total(), outcomes.returned()), (3, 3));
+    assert_eq!((outcomes.total(), outcomes.returned()), (4, 4));
+    assert_eq!(
+        diagnostics.rows()[0].path().unwrap().as_str(),
+        "facts[3].quote"
+    );
+    assert_eq!(diagnostics.rows()[0], diagnostics.rows()[1]);
     for (outcome, row) in outcomes.rows().iter().zip(inspect.assertions()) {
         assert_eq!(outcome.ordinal, row.assertion_id.ordinal);
         assert_eq!(
@@ -971,8 +1002,20 @@ async fn memory_http_roundtrip_rejects_invalid_assertions_and_clocks() {
             json!("2e3"),
         ),
         ("/assertion_inspect/assertions/1/time/span/end", json!(30)),
+        (
+            "/assertion_inspect/receipt/compose/completed/outcomes/rows/3/outcome/rejected",
+            json!("invalid_edtf"),
+        ),
+        (
+            "/assertion_inspect/receipt/admit/completed/diagnostics/rows/0/path",
+            Value::Null,
+        ),
         ("/assertion_inspect/truncated", json!(true)),
         ("/source_context/created_at/zone", json!("floating")),
+        (
+            "/source_context/created_at/precision",
+            json!("unknown_within_range"),
+        ),
         (
             "/artifact/record/ingested_at",
             json!(1_700_000_000_000_000_002_u64),

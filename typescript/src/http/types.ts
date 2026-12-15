@@ -1,3 +1,9 @@
+import type {
+  AdmissionDiagnosticKind,
+  ComposeReason,
+  FactFieldPath,
+} from "../assertion-receipt.js";
+export type { ComposeReason, FactFieldPath } from "../assertion-receipt.js";
 import { LifecycleFailureCause, LifecycleStage } from "../wire/lifecycle.js";
 import { BrainHttpError } from "./errors.js";
 import { decimalU64 as parseDecimalU64 } from "./json.js";
@@ -251,7 +257,9 @@ export type TimePrecision =
   | "hour"
   | "minute"
   | "second"
-  | "nanos";
+  | "nanos"
+  | "unknown"
+  | "unknown_within_range";
 
 export interface CivilDateTime {
   year: number;
@@ -271,7 +279,7 @@ export type TimeZone = "floating" | { iana: string } | { offset: number };
 /** A wall clock with no known offset is civil. */
 export interface CreatedAt {
   value: TimePoint;
-  precision: TimePrecision;
+  precision: Exclude<TimePrecision, "unknown" | "unknown_within_range">;
   zone?: TimeZone | null;
 }
 
@@ -362,7 +370,8 @@ export type Modality =
   | "desired"
   | "required"
   | "permitted"
-  | "counterfactual";
+  | "counterfactual"
+  | "recommended";
 export type Recurrence = "single" | "recurring";
 
 // --- encode ---------------------------------------------------------------
@@ -1110,6 +1119,12 @@ export interface AssertionTime {
   zone: TimeZone;
   approximate: boolean;
   anchor?: TimeAnchor | null;
+  explanation?: AssertionTimeExplanation;
+}
+
+export interface AssertionTimeExplanation {
+  precision: string;
+  anchor: string | null;
 }
 
 export type AssertionFallback =
@@ -1125,7 +1140,7 @@ export interface Attribution {
     | "segment_creator"
     | { entity: string }
     | { literal: string };
-  basis: "observed" | "reported" | "recorded" | "inferred";
+  basis: "stated" | "observed" | "reported" | "recorded" | "inferred";
   span?: Span | null;
 }
 
@@ -1170,21 +1185,9 @@ export interface DetectedSpanView {
   score: number;
 }
 
-export type ComposeReason =
-  | "malformed_candidate"
-  | "malformed_citation"
-  | "malformed_time"
-  | "malformed_quantity"
-  | "limit_exceeded"
-  | "schema_mismatch"
-  | "invalid_slot"
-  | "invalid_reference"
-  | "duplicate_identity";
-
 export interface ComposeReceiptRowView {
   ordinal: number;
-  outcome: "decoded" | { rejected: ComposeReason };
-  timePath?: string | null;
+  outcome: "decoded" | { rejected: { reason: ComposeReason; path: FactFieldPath } };
 }
 
 export type AdmissionReason =
@@ -1216,11 +1219,8 @@ export interface SlotDowngradeView {
 
 export interface AdmissionDiagnostic {
   ordinal: number;
-  kind:
-    | "declared_role_mismatch"
-    | "declared_value_mismatch"
-    | "missing_time_anchor"
-    | "unresolved_time_anchor";
+  kind: AdmissionDiagnosticKind;
+  path: FactFieldPath | null;
 }
 
 type StageReceipt<T, Failure> = "not_run" | { failed: Failure } | { completed: T };

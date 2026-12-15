@@ -18,12 +18,13 @@ use std::collections::BTreeMap;
 
 pub use crate::wire::types::{
     AdmissionDiagnostic, AdmissionDiagnosticKind, AdmissionReason, AdmitFailure, AnchorOffsetView,
-    AnchorRelation, AssertionKind, AssertionPredicateView, AttributionBasis, Citation,
-    CivilDateTime, ComposeDisposition, ComposeFailure, ComposeReason, ComposeReceiptRowView,
-    ComposeReceiptView, DetectFailure, DetectReceiptView, DetectedSpanView, DowngradeReason,
-    LinkKind, Modality, Polarity, PredicateResolution, QuantitySpans, QuantityUnit, QuestionView,
-    ReceiptRows, Recurrence, SchemaGenerationId, SchemaRederivationState, SlotDowngradeView, Span,
-    StructuralSlot, TimeRejectionPath, Zone, ZoneOffset,
+    AnchorRelation, AssertionKind, AssertionPredicateView, AssertionTimeExplanation,
+    AttributionBasis, Citation, CivilDateTime, ComposeDisposition, ComposeFailure, ComposeReason,
+    ComposeReceiptRowView, ComposeReceiptView, ComposeRefusal, DetectFailure, DetectReceiptView,
+    DetectedSpanView, DowngradeReason, FactFieldPath, LinkKind, Modality, Polarity,
+    PredicateResolution, QuantitySpans, QuantityUnit, QuestionView, ReceiptRows, Recurrence,
+    SchemaGenerationId, SchemaRederivationState, SlotDowngradeView, Span, StructuralSlot, Zone,
+    ZoneOffset,
 };
 
 fn deserialize_bounded_rows<'de, D, T, const LIMIT: usize>(decoder: D) -> Result<Vec<T>, D::Error>
@@ -918,6 +919,12 @@ impl TryFrom<CreatedAtFields> for CreatedAt {
     type Error = &'static str;
 
     fn try_from(fields: CreatedAtFields) -> Result<Self, Self::Error> {
+        if matches!(
+            fields.precision,
+            TimePrecision::Unknown | TimePrecision::UnknownWithinRange
+        ) {
+            return Err("created_at requires a definite precision");
+        }
         match (&fields.zone, fields.value) {
             (Some(Zone::Floating), TimePoint::Instant(_)) => {
                 return Err("an instant cannot have a floating zone");
@@ -961,6 +968,8 @@ pub enum TimePrecision {
     Minute,
     Second,
     Nanos,
+    Unknown,
+    UnknownWithinRange,
 }
 
 fn serialize_decimal_i128<S: serde::Serializer>(
@@ -1882,6 +1891,7 @@ pub struct AssertionTime {
     pub zone: Zone,
     pub approximate: bool,
     pub anchor: Option<TimeAnchor>,
+    pub explanation: Option<AssertionTimeExplanation>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]

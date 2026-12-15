@@ -960,6 +960,94 @@ fn check_inspection_generation(name: &str) {
 }
 
 #[test]
+fn native_receipts_keep_refusals_and_repeated_repairs_in_inspect_and_derived_encode() {
+    let inspected_bytes = include_bytes!("../../../conformance/write-receipt-inspect.bin");
+    let encoded_bytes = include_bytes!("../../../conformance/write-receipt-derived-encode.bin");
+    let inspected: MemoryInspectResponse = from_cbor_bytes(inspected_bytes).unwrap();
+    let encoded: EncodeResponse = from_cbor_bytes(encoded_bytes).unwrap();
+    assert_eq!(to_cbor_bytes(&inspected), inspected_bytes);
+    assert_eq!(to_cbor_bytes(&encoded), encoded_bytes);
+    let inspection = inspected.assertion_inspect.unwrap();
+    let receipt = inspection.receipt.as_ref().unwrap();
+    let extractor = encoded
+        .trace
+        .as_ref()
+        .unwrap()
+        .stages
+        .iter()
+        .find(|stage| stage.name == "extractor")
+        .unwrap();
+    assert_eq!(
+        extractor.artifact.as_ref().unwrap().receipt.as_ref(),
+        Some(receipt)
+    );
+    assert_eq!(
+        receipt.detect,
+        DetectReceiptView::Failed(DetectFailure::Deferred)
+    );
+    let ComposeReceiptView::Completed { outcomes, .. } = &receipt.compose else {
+        panic!("expected completed composition");
+    };
+    let ComposeDisposition::Rejected(refusal) = &outcomes.rows()[1].outcome else {
+        panic!("expected a compose refusal");
+    };
+    assert_eq!(refusal.reason, ComposeReason::InvalidEdtf);
+    assert_eq!(refusal.path.as_str(), "facts[1].time.value");
+    let AdmitReceiptView::Completed { diagnostics, .. } = &receipt.admit else {
+        panic!("expected completed admission");
+    };
+    let [owner, repaired, repeated] = diagnostics.rows() else {
+        panic!("expected an owner diagnostic and two repairs");
+    };
+    assert_eq!(owner.path(), None);
+    assert_eq!(
+        repaired.kind(),
+        AdmissionDiagnosticKind::StringifiedFieldRepaired
+    );
+    assert_eq!(repaired.path().unwrap().as_str(), "facts[1].time");
+    assert_eq!(repaired, repeated);
+    let assertion = &inspection.assertions()[0];
+    assert_eq!(assertion.modality, Modality::Recommended);
+    assert_eq!(assertion.attribution()[0].basis, AttributionBasis::Stated);
+    let time = assertion.time().unwrap();
+    assert_eq!(time.precision, TimePrecision::UnknownWithinRange);
+    assert_eq!(time.text.as_deref(), Some("2022"));
+    assert_eq!(
+        time.explanation.as_ref().unwrap().precision.as_ref(),
+        "The quote only bounds the fact to the year."
+    );
+}
+
+#[test]
+fn native_receipts_reject_legacy_rows_and_invalid_field_paths() {
+    use serde_json::json;
+
+    for invalid in [
+        json!({"ordinal": 2, "outcome": {"rejected": "invalid_edtf"}}),
+        json!({"ordinal": 2, "outcome": "decoded", "time_path": null}),
+        json!({"ordinal": 2, "outcome": {"rejected": {"reason": "invalid_edtf", "path": "facts[512].time.value"}}}),
+        json!({"ordinal": 2, "outcome": {"rejected": {"reason": "invalid_edtf", "path": "facts[0].roles[65536].quote"}}}),
+        json!({"ordinal": 2, "outcome": {"rejected": {"reason": "invalid_edtf", "path": "facts[0].source.quote"}}}),
+    ] {
+        assert!(
+            from_cbor_bytes::<ComposeReceiptRowView>(&to_cbor_bytes(&invalid)).is_err(),
+            "{invalid}"
+        );
+    }
+    for invalid in [
+        json!({"ordinal": 1, "kind": "declared_role_mismatch"}),
+        json!({"ordinal": 1, "kind": "quote_normalized", "path": null}),
+    ] {
+        assert!(
+            from_cbor_bytes::<AdmissionDiagnostic>(&to_cbor_bytes(&invalid)).is_err(),
+            "{invalid}"
+        );
+    }
+    let path: FactFieldPath = "facts[511].roles[65535].quote".parse().unwrap();
+    assert_eq!(path.as_str(), "facts[511].roles[65535].quote");
+}
+
+#[test]
 fn native_assertions_keep_nested_content_ordered_attribution_and_anchored_time() {
     use ciborium::value::Value;
 
@@ -990,10 +1078,14 @@ fn native_assertions_keep_nested_content_ordered_attribution_and_anchored_time()
         text: Some("works".into()),
         span: Some(span),
         value: None,
-        precision: TimePrecision::Minute,
+        precision: TimePrecision::UnknownWithinRange,
         zone: Zone::Floating,
         approximate: true,
         anchor: Some(anchor),
+        explanation: Some(AssertionTimeExplanation {
+            precision: "Only a range is stated".into(),
+            anchor: Some("Relative to the first fact".into()),
+        }),
     };
     let content = AssertionFillerView {
         slot: StructuralSlot::Content,
@@ -1016,7 +1108,7 @@ fn native_assertions_keep_nested_content_ordered_attribution_and_anchored_time()
     let attribution = [
         AttributionView {
             agent: AttributionAgent::Entity([0x44; 16]),
-            basis: AttributionBasis::Observed,
+            basis: AttributionBasis::Stated,
             span: Some(span),
         },
         AttributionView {

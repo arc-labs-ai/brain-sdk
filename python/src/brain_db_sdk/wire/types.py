@@ -56,6 +56,14 @@ from .cbor import (
     round_f32,
     to_cbor,
 )
+from .._assertion_receipt import (
+    AdmissionDiagnosticKind as AdmissionDiagnosticKind,
+    ComposeReason as ComposeReason,
+    ComposeRefusal,
+    FactFieldPath,
+    decode_diagnostic_path,
+    decode_fact_field_path,
+)
 from .envelope import Receipt, decode_receipt, encode_receipt
 
 # ===========================================================================
@@ -970,7 +978,18 @@ class EdgeRequest:
 
 
 TimePrecision = Literal[
-    "Year", "Season", "Month", "Week", "Day", "PartOfDay", "Hour", "Minute", "Second", "Nanos"
+    "Year",
+    "Season",
+    "Month",
+    "Week",
+    "Day",
+    "PartOfDay",
+    "Hour",
+    "Minute",
+    "Second",
+    "Nanos",
+    "Unknown",
+    "UnknownWithinRange",
 ]
 Polarity = Literal["positive", "negative"]
 Modality = Literal[
@@ -983,6 +1002,7 @@ Modality = Literal[
     "required",
     "permitted",
     "counterfactual",
+    "recommended",
 ]
 Recurrence = Literal["single", "recurring"]
 
@@ -1117,6 +1137,10 @@ class CreatedAt:
     value: TimePoint
     precision: TimePrecision
     zone: TimeZone | None = None
+
+    def __post_init__(self) -> None:
+        if self.precision in ("Unknown", "UnknownWithinRange"):
+            raise ValueError("created_at requires a definite precision")
 
     def to_map(self) -> _CreatedAtFields:
         return _CreatedAtFields(value=self.value, precision=self.precision, zone=self.zone)
@@ -2053,7 +2077,16 @@ def _decode_time_anchor(value: object) -> AssertionTimeAnchor:
     )
 
 
-class AssertionTime(TypedDict):
+class AssertionTimeExplanation(TypedDict):
+    precision: str
+    anchor: str | None
+
+
+class _AssertionTimeOptions(TypedDict, total=False):
+    explanation: AssertionTimeExplanation
+
+
+class AssertionTime(_AssertionTimeOptions):
     """An assertion's source citation, EDTF value and optional relative anchor."""
 
     text: str | None
@@ -2067,8 +2100,10 @@ class AssertionTime(TypedDict):
 
 def _decode_assertion_time(value: object) -> AssertionTime:
     m = _as_map(value)
-    _closed_map(m, "text", "span", "value", "precision", "zone", "approximate", "anchor")
-    return AssertionTime(
+    _closed_map(
+        m, "text", "span", "value", "precision", "zone", "approximate", "anchor", "explanation"
+    )
+    time = AssertionTime(
         text=_optional_text(m.get("text")),
         span=_optional_value(m.get("span"), _decode_span),
         value=_optional_text(m.get("value")),
@@ -2077,6 +2112,15 @@ def _decode_assertion_time(value: object) -> AssertionTime:
         approximate=_wire_bool(m["approximate"]),
         anchor=_optional_value(m.get("anchor"), _decode_time_anchor),
     )
+
+    if m.get("explanation") is not None:
+        explanation = _as_map(m["explanation"])
+        _closed_map(explanation, "precision", "anchor")
+        time["explanation"] = AssertionTimeExplanation(
+            precision=_event_text(explanation["precision"]),
+            anchor=_optional_text(explanation.get("anchor")),
+        )
+    return time
 
 
 @dataclass(frozen=True)
@@ -2425,7 +2469,7 @@ def _decode_assertion_filler(m: dict[str, Any]) -> AssertionFiller:
 AttributionAgent = (
     _EntityRef | _LiteralValue | Literal["creator", "audience", "source", "segment_creator"]
 )
-AttributionBasis = Literal["observed", "reported", "recorded", "inferred"]
+AttributionBasis = Literal["stated", "observed", "reported", "recorded", "inferred"]
 
 
 class AssertionAttribution(TypedDict):
@@ -2615,41 +2659,12 @@ class _ModelStageFailed(TypedDict):
 
 DetectReceiptView = Literal["not_run"] | _ModelStageFailed | _DetectCompletedStage
 
-ComposeReason = Literal[
-    "malformed_candidate",
-    "malformed_citation",
-    "malformed_time",
-    "malformed_quantity",
-    "limit_exceeded",
-    "schema_mismatch",
-    "invalid_slot",
-    "invalid_reference",
-    "duplicate_identity",
-]
-TimeRejectionPath = Literal[
-    "time",
-    "time.text",
-    "time.value",
-    "time.span",
-    "time.precision",
-    "time.zone",
-    "time.approximate",
-    "time.anchor",
-    "time.anchor.target",
-    "time.anchor.relation",
-    "time.anchor.offset",
-]
-
 
 class _ComposeRejected(TypedDict):
-    rejected: ComposeReason
+    rejected: ComposeRefusal
 
 
-class _ComposeReceiptOptions(TypedDict, total=False):
-    time_path: TimeRejectionPath
-
-
-class ComposeReceiptRowView(_ComposeReceiptOptions):
+class ComposeReceiptRowView(TypedDict):
     """The compose outcome for one candidate ordinal."""
 
     ordinal: int
@@ -2658,17 +2673,21 @@ class ComposeReceiptRowView(_ComposeReceiptOptions):
 
 def _decode_compose_row(raw: object) -> ComposeReceiptRowView:
     m = _as_map(raw)
-    _closed_map(m, "ordinal", "outcome", "time_path")
+    _closed_map(m, "ordinal", "outcome")
     outcome: Literal["decoded"] | _ComposeRejected = "decoded"
     if m["outcome"] != "decoded":
         tag, entry = _event_tagged(m["outcome"])
         if tag != "rejected":
             raise ValueError("unknown compose outcome")
-        outcome = _ComposeRejected(rejected=_event_variant(entry, get_args(ComposeReason)))
-    row = ComposeReceiptRowView(ordinal=_wire_uint(m["ordinal"], "ordinal", 32), outcome=outcome)
-    if m.get("time_path") is not None:
-        row["time_path"] = _event_variant(m["time_path"], get_args(TimeRejectionPath))
-    return row
+        refusal = _as_map(entry)
+        _closed_map(refusal, "reason", "path")
+        outcome = _ComposeRejected(
+            rejected=ComposeRefusal(
+                reason=_event_variant(refusal["reason"], get_args(ComposeReason)),
+                path=decode_fact_field_path(refusal["path"]),
+            )
+        )
+    return ComposeReceiptRowView(ordinal=_wire_uint(m["ordinal"], "ordinal", 32), outcome=outcome)
 
 
 class _FindingIds(_ReceiptCounts):
@@ -2780,25 +2799,20 @@ def _decode_slot_downgrade(raw: object) -> SlotDowngradeView:
     )
 
 
-AdmissionDiagnosticKind = Literal[
-    "declared_role_mismatch",
-    "declared_value_mismatch",
-    "missing_time_anchor",
-    "unresolved_time_anchor",
-]
-
-
 class AdmissionDiagnosticView(TypedDict):
     ordinal: int
     kind: AdmissionDiagnosticKind
+    path: FactFieldPath | None
 
 
 def _decode_admission_diagnostic(raw: object) -> AdmissionDiagnosticView:
     m = _as_map(raw)
-    _closed_map(m, "ordinal", "kind")
+    _closed_map(m, "ordinal", "kind", "path")
+    kind = _event_variant(m["kind"], get_args(AdmissionDiagnosticKind))
     return AdmissionDiagnosticView(
         ordinal=_wire_uint(m["ordinal"], "ordinal", 32),
-        kind=_event_variant(m["kind"], get_args(AdmissionDiagnosticKind)),
+        kind=kind,
+        path=decode_diagnostic_path(kind, m["path"]),
     )
 
 

@@ -11,8 +11,16 @@ import re
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from enum import Enum
-from typing import Any, Generic, Literal, Optional, TypedDict, TypeVar, Union, cast
+from typing import Any, Generic, Literal, Optional, TypedDict, TypeVar, Union, cast, get_args
 
+from brain_db_sdk._assertion_receipt import (
+    AdmissionDiagnosticKind,
+    ComposeReason as ComposeReason,
+    ComposeRefusal,
+    FactFieldPath,
+    decode_diagnostic_path,
+    decode_fact_field_path,
+)
 from brain_db_sdk.wire.types import LifecycleFailureCause, LifecycleStage
 
 from .metadata import HttpMetadata, result_metadata
@@ -88,6 +96,8 @@ class TimePrecision(str, Enum):
     MINUTE = "minute"
     SECOND = "second"
     NANOS = "nanos"
+    UNKNOWN = "unknown"
+    UNKNOWN_WITHIN_RANGE = "unknown_within_range"
 
 
 @dataclass(frozen=True)
@@ -156,6 +166,10 @@ class CreatedAt:
     value: TimePoint
     precision: TimePrecision
     zone: Zone | None = None
+
+    def __post_init__(self) -> None:
+        if self.precision in (TimePrecision.UNKNOWN, TimePrecision.UNKNOWN_WITHIN_RANGE):
+            raise ValueError("created_at requires a definite precision")
 
     def to_dict(self) -> dict[str, Any]:
         value = self.value
@@ -290,6 +304,7 @@ class Modality(str, Enum):
     REQUIRED = "required"
     PERMITTED = "permitted"
     COUNTERFACTUAL = "counterfactual"
+    RECOMMENDED = "recommended"
 
 
 class Recurrence(str, Enum):
@@ -1691,6 +1706,12 @@ class AssertionPredicate:
 
 
 @dataclass(frozen=True)
+class AssertionTimeExplanation:
+    precision: str
+    anchor: str | None
+
+
+@dataclass(frozen=True)
 class AssertionTime:
     text: str | None
     span: Span | None
@@ -1699,6 +1720,7 @@ class AssertionTime:
     zone: Zone
     approximate: bool
     anchor: TimeAnchor | None
+    explanation: AssertionTimeExplanation | None = None
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> AssertionTime:
@@ -1710,6 +1732,9 @@ class AssertionTime:
             zone=_zone(d["zone"]),
             approximate=d["approximate"],
             anchor=_optional(d, "anchor", TimeAnchor.from_dict),
+            explanation=_optional(
+                d, "explanation", lambda value: AssertionTimeExplanation(**value)
+            ),
         )
 
 
@@ -1943,7 +1968,7 @@ AttributionAgent = (
 @dataclass(frozen=True)
 class Attribution:
     agent: AttributionAgent
-    basis: Literal["observed", "reported", "recorded", "inferred"]
+    basis: Literal["stated", "observed", "reported", "recorded", "inferred"]
     span: Span | None
 
     @classmethod
@@ -2030,32 +2055,40 @@ class DetectedSpan:
         return cls(d["id"], d["label"], Span(**d["span"]), d["score"])
 
 
-ComposeReason = Literal[
-    "malformed_candidate",
-    "malformed_citation",
-    "malformed_time",
-    "malformed_quantity",
-    "limit_exceeded",
-    "schema_mismatch",
-    "invalid_slot",
-    "invalid_reference",
-    "duplicate_identity",
-]
-
-
 class ComposeRejected(TypedDict):
-    rejected: ComposeReason
+    rejected: ComposeRefusal
 
 
 @dataclass(frozen=True)
 class ComposeReceiptRow:
     ordinal: int
     outcome: Literal["decoded"] | ComposeRejected
-    time_path: str | None
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> ComposeReceiptRow:
-        return cls(d["ordinal"], d["outcome"], d.get("time_path"))
+        if d.keys() != {"ordinal", "outcome"}:
+            raise ValueError("invalid compose receipt row fields")
+        ordinal = _uint(d["ordinal"], 32, "candidate ordinal")
+        outcome = d["outcome"]
+        if outcome == "decoded":
+            return cls(ordinal, "decoded")
+        if not isinstance(outcome, dict) or outcome.keys() != {"rejected"}:
+            raise ValueError("invalid compose outcome")
+        refusal = outcome["rejected"]
+        if not isinstance(refusal, dict) or refusal.keys() != {"reason", "path"}:
+            raise ValueError("invalid compose refusal fields")
+        reason = refusal["reason"]
+        if reason not in get_args(ComposeReason):
+            raise ValueError("invalid compose refusal reason")
+        return cls(
+            ordinal,
+            {
+                "rejected": {
+                    "reason": reason,
+                    "path": decode_fact_field_path(refusal["path"]),
+                }
+            },
+        )
 
 
 class ComposeRejection(TypedDict):
@@ -2100,7 +2133,13 @@ class AdmitReceiptRow:
         if outcome.keys() == {"admitted"}:
             return cls(d["ordinal"], {"admitted": AssertionId.from_dict(outcome["admitted"])})
         if outcome.keys() == {"dropped"}:
-            return cls(d["ordinal"], {"dropped": outcome["dropped"]})
+            reason = outcome["dropped"]
+            if isinstance(reason, dict) and (
+                reason.keys() != {"compose_rejected"}
+                or reason["compose_rejected"] not in get_args(ComposeReason)
+            ):
+                raise ValueError("invalid compose rejection in admission receipt")
+            return cls(d["ordinal"], {"dropped": reason})
         raise ValueError("admit disposition requires one admitted or dropped variant")
 
 
@@ -2115,12 +2154,21 @@ class SlotDowngrade:
 @dataclass(frozen=True)
 class AdmissionDiagnostic:
     ordinal: int
-    kind: Literal[
-        "declared_role_mismatch",
-        "declared_value_mismatch",
-        "missing_time_anchor",
-        "unresolved_time_anchor",
-    ]
+    kind: AdmissionDiagnosticKind
+    path: FactFieldPath | None
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> AdmissionDiagnostic:
+        if d.keys() != {"ordinal", "kind", "path"}:
+            raise ValueError("invalid admission diagnostic fields")
+        kind = d["kind"]
+        if kind not in get_args(AdmissionDiagnosticKind):
+            raise ValueError("invalid admission diagnostic kind")
+        return cls(
+            _uint(d["ordinal"], 32, "candidate ordinal"),
+            kind,
+            decode_diagnostic_path(kind, d["path"]),
+        )
 
 
 @dataclass(frozen=True)
@@ -2158,9 +2206,7 @@ class AdmitReceipt:
         return cls(
             outcomes=ReceiptRows.from_dict(d["outcomes"], AdmitReceiptRow.from_dict),
             downgrades=ReceiptRows.from_dict(d["downgrades"], lambda row: SlotDowngrade(**row)),
-            diagnostics=ReceiptRows.from_dict(
-                d["diagnostics"], lambda row: AdmissionDiagnostic(**row)
-            ),
+            diagnostics=ReceiptRows.from_dict(d["diagnostics"], AdmissionDiagnostic.from_dict),
         )
 
 

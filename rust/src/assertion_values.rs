@@ -6,6 +6,10 @@ use serde::de::{self, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::{fmt, marker::PhantomData};
 
+mod fact_field_path;
+
+pub use fact_field_path::{FactFieldPath, InvalidFactFieldPath};
+
 const MAX_AUDIENCE: usize = 4096;
 const MAX_ATTACHMENTS: usize = 16;
 const MAX_SEGMENTS: usize = 4096;
@@ -84,6 +88,9 @@ impl TryFrom<CreatedAtFields> for CreatedAt {
     type Error = &'static str;
 
     fn try_from(fields: CreatedAtFields) -> Result<Self, Self::Error> {
+        if !fields.precision.is_creation_precision() {
+            return Err("created_at requires a definite precision");
+        }
         if matches!(
             (&fields.zone, fields.value),
             (Some(Zone::Floating), TimePoint::Instant(_))
@@ -276,6 +283,15 @@ pub struct AssertionTimeView {
     pub zone: Zone,
     pub approximate: bool,
     pub anchor: Option<AssertionTimeAnchorView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explanation: Option<AssertionTimeExplanation>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssertionTimeExplanation {
+    pub precision: Box<str>,
+    pub anchor: Option<Box<str>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -358,6 +374,16 @@ pub enum AdmitFailure {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ComposeReason {
+    QuoteNotFound,
+    QuoteAmbiguous,
+    InvalidPredicate,
+    InvalidSource,
+    InvalidFactTime,
+    InvalidEdtf,
+    DurationRangeMismatch,
+    ActualAfterCreatedAt,
+    UnsplitTimeRange,
+    InvalidSchema,
     MalformedCandidate,
     MalformedCitation,
     MalformedTime,
@@ -369,11 +395,18 @@ pub enum ComposeReason {
     DuplicateIdentity,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ComposeDisposition {
     Decoded,
-    Rejected(ComposeReason),
+    Rejected(ComposeRefusal),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ComposeRefusal {
+    pub reason: ComposeReason,
+    pub path: FactFieldPath,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -435,6 +468,7 @@ pub enum Modality {
     Required,
     Permitted,
     Counterfactual,
+    Recommended,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -535,6 +569,7 @@ pub enum AttributionAgent {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AttributionBasis {
+    Stated,
     Observed,
     Reported,
     Recorded,
@@ -551,16 +586,77 @@ pub enum LinkKind {
     Supports,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "AdmissionDiagnosticFields")]
 pub struct AdmissionDiagnostic {
-    pub ordinal: u32,
-    pub kind: AdmissionDiagnosticKind,
+    ordinal: u32,
+    kind: AdmissionDiagnosticKind,
+    path: Option<FactFieldPath>,
+}
+
+impl AdmissionDiagnostic {
+    pub fn new(
+        ordinal: u32,
+        kind: AdmissionDiagnosticKind,
+        path: Option<FactFieldPath>,
+    ) -> Result<Self, &'static str> {
+        if matches!(
+            kind,
+            AdmissionDiagnosticKind::StringifiedFieldRepaired
+                | AdmissionDiagnosticKind::QuoteNormalized
+        ) && path.is_none()
+        {
+            return Err("field repair has no path");
+        }
+        Ok(Self {
+            ordinal,
+            kind,
+            path,
+        })
+    }
+
+    #[must_use]
+    pub const fn ordinal(&self) -> u32 {
+        self.ordinal
+    }
+
+    #[must_use]
+    pub const fn kind(&self) -> AdmissionDiagnosticKind {
+        self.kind
+    }
+
+    #[must_use]
+    pub const fn path(&self) -> Option<&FactFieldPath> {
+        self.path.as_ref()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdmissionDiagnosticFields {
+    ordinal: u32,
+    kind: AdmissionDiagnosticKind,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    path: Option<FactFieldPath>,
+}
+
+impl TryFrom<AdmissionDiagnosticFields> for AdmissionDiagnostic {
+    type Error = &'static str;
+
+    fn try_from(fields: AdmissionDiagnosticFields) -> Result<Self, Self::Error> {
+        Self::new(fields.ordinal, fields.kind, fields.path)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AdmissionDiagnosticKind {
+    StringifiedFieldRepaired,
+    QuoteNormalized,
+    MissingFactLink,
+    AmbiguousFactLink,
+    SelfFactLink,
+    InvalidFactLink,
     DeclaredRoleMismatch,
     DeclaredValueMismatch,
     MissingTimeAnchor,
@@ -681,12 +777,11 @@ pub struct DetectedSpanView {
     pub score: f32,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ComposeReceiptRowView {
     pub ordinal: u32,
     pub outcome: ComposeDisposition,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub time_path: Option<TimeRejectionPath>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -701,32 +796,6 @@ pub struct SlotDowngradeView {
     pub slot: StructuralSlot,
     pub filler: u16,
     pub reason: DowngradeReason,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub enum TimeRejectionPath {
-    #[serde(rename = "time")]
-    Time,
-    #[serde(rename = "time.text")]
-    Text,
-    #[serde(rename = "time.value")]
-    Value,
-    #[serde(rename = "time.span")]
-    Span,
-    #[serde(rename = "time.precision")]
-    Precision,
-    #[serde(rename = "time.zone")]
-    Zone,
-    #[serde(rename = "time.approximate")]
-    Approximate,
-    #[serde(rename = "time.anchor")]
-    Anchor,
-    #[serde(rename = "time.anchor.target")]
-    AnchorTarget,
-    #[serde(rename = "time.anchor.relation")]
-    AnchorRelation,
-    #[serde(rename = "time.anchor.offset")]
-    AnchorOffset,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -1028,6 +1097,16 @@ pub enum TimePrecision {
     Minute,
     Second,
     Nanos,
+    Unknown,
+    UnknownWithinRange,
+}
+
+impl TimePrecision {
+    /// Whether this precision can describe a source creation clock.
+    #[must_use]
+    pub const fn is_creation_precision(self) -> bool {
+        !matches!(self, Self::Unknown | Self::UnknownWithinRange)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

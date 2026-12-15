@@ -1207,10 +1207,15 @@ def test_memory_http_roundtrip(edge: tuple[BrainHttpClient, _Recorder], case: st
     empty = {"rows": [], "total": 0, "returned": 0}
     receipt_outcomes = [{"ordinal": i, "disposition": {"admitted": scoped_id(i)}} for i in range(4)]
     receipt_outcomes.append(
-        {"ordinal": 4, "disposition": {"dropped": {"compose_rejected": "malformed_time"}}}
+        {"ordinal": 4, "disposition": {"dropped": {"compose_rejected": "invalid_edtf"}}}
     )
     compose_outcomes = [{"ordinal": i, "outcome": "decoded"} for i in range(4)]
-    compose_outcomes.append({"ordinal": 4, "outcome": {"rejected": "malformed_time"}})
+    compose_outcomes.append(
+        {
+            "ordinal": 4,
+            "outcome": {"rejected": {"reason": "invalid_edtf", "path": "facts[4].time.value"}},
+        }
+    )
     receipt = {
         "schema_generation_id": schema_generation.hex(),
         "detect": {"completed": {"findings": empty}},
@@ -1225,7 +1230,12 @@ def test_memory_http_roundtrip(edge: tuple[BrainHttpClient, _Recorder], case: st
             "completed": {
                 "outcomes": {"rows": receipt_outcomes, "total": 5, "returned": 5},
                 "downgrades": empty,
-                "diagnostics": empty,
+                "diagnostics": {
+                    "rows": [{"ordinal": 4, "kind": "quote_normalized", "path": "facts[4].quote"}]
+                    * 2,
+                    "total": 2,
+                    "returned": 2,
+                },
             }
         },
     }
@@ -1338,13 +1348,16 @@ def test_memory_http_roundtrip(edge: tuple[BrainHttpClient, _Recorder], case: st
     compose = view.receipt.compose["completed"].outcomes
     assert (compose.total, compose.returned) == (5, 5)
     assert [item.outcome for item in compose.rows] == ["decoded"] * 4 + [
-        {"rejected": "malformed_time"},
+        {"rejected": {"reason": "invalid_edtf", "path": "facts[4].time.value"}},
     ]
+    diagnostics = view.receipt.admit["completed"].diagnostics
+    assert diagnostics.rows[0] == diagnostics.rows[1]
+    assert diagnostics.rows[0].path == "facts[4].quote"
     outcomes = view.receipt.admit["completed"].outcomes
     assert (outcomes.total, outcomes.returned) == (5, 5)
     assert [item.disposition for item in outcomes.rows] == [
         *({"admitted": assertion_id} for assertion_id in ids),
-        {"dropped": {"compose_rejected": "malformed_time"}},
+        {"dropped": {"compose_rejected": "invalid_edtf"}},
     ]
 
 
