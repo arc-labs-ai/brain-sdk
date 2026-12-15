@@ -95,12 +95,21 @@ from .wire.types import (
     LlmCredentialVerifyResponse,
     MaterializeProceduralRequest,
     MaterializeProceduralResponse,
+    MemoryGetRequest,
+    MemoryGetResponse,
+    MemoryHistoryRequest,
+    MemoryHistoryResponse,
     MemoryInspectRequest,
     MemoryInspectResponse,
-    MemoryListItem,
     MemoryListRequest,
     MemoryListResponseFrame,
+    MemoryRelatedRequest,
+    MemoryRelatedResponse,
     MemoryResult,
+    MemorySimilarRequest,
+    MemorySimilarResponse,
+    MemorySupersedeRequest,
+    MemorySupersedeResponse,
     MtlsClaim,
     PingRequest,
     PlanRequest,
@@ -118,6 +127,8 @@ from .wire.types import (
     RecallResponseFrame,
     ReceiptLookupRequest,
     ReceiptLookupResponse,
+    ReextractRequest,
+    ReextractResponse,
     RelationCreateRequest,
     RelationCreateResponse,
     RelationGetRequest,
@@ -133,6 +144,8 @@ from .wire.types import (
     RelationTraverseRequest,
     RelationTraverseResponseFrame,
     RelationView,
+    RestoreRequest,
+    RestoreResponse,
     SchemaDropRequest,
     SchemaDropResponse,
     SchemaGetRequest,
@@ -151,8 +164,10 @@ from .wire.types import (
     SessionCreateResponse,
     SessionDeleteRequest,
     SessionDeleteResponse,
+    SessionGetRequest,
     SessionListRequest,
     SessionListResponse,
+    SessionView,
     SpaceCreateRequest,
     SpaceCreateResponse,
     SpaceDeleteRequest,
@@ -638,25 +653,9 @@ class BrainClient:
 
     def memory_list(
         self, request: MemoryListRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
-    ) -> Answered[list[MemoryListItem]]:
-        """List memories (MEMORY_LIST), flattening every streamed frame's
-        ``items`` into one ordered list. This is a pure paginated enumeration of
-        the caller's ``(namespace, space)`` memories — no query, no ranking. For
-        the raw streamed frames (cursors, cumulative counts, ``is_final``), use
-        :meth:`memory_list_frames`."""
-        items: list[MemoryListItem] = []
-        answer = self.memory_list_frames(request, options)
-        for frame in answer.value:
-            items.extend(frame.items)
-        return answer.with_value(items)
-
-    def memory_list_frames(
-        self, request: MemoryListRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
-    ) -> Answered[list[MemoryListResponseFrame]]:
-        """List memories, returning each decoded MEMORY_LIST_RESP frame as
-        streamed (preserving ``next_cursor`` / ``cumulative_count`` /
-        ``is_final``)."""
-        return self._streamed(
+    ) -> Answered[MemoryListResponseFrame]:
+        """Read one page. A nonempty next_cursor can accompany an empty page."""
+        return self._unary(
             Opcode.MEMORY_LIST_REQ,
             Opcode.MEMORY_LIST_RESP,
             MemoryListResponseFrame,
@@ -664,23 +663,94 @@ class BrainClient:
             options,
         )
 
+    def memory_get(
+        self, request: MemoryGetRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[MemoryGetResponse]:
+        """Read canonical memory detail and its durable pipeline."""
+        return self._unary(
+            Opcode.MEMORY_GET_REQ, Opcode.MEMORY_GET_RESP, MemoryGetResponse, request, options
+        )
+
     def memory_inspect(
         self, request: MemoryInspectRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
     ) -> Answered[MemoryInspectResponse]:
-        """Inspect one memory's durable write-artifact bundle (MEMORY_INSPECT):
-        its text plus the per-stage record of what the write built — the
-        embedding vector, the stored record, the analyzed keyword terms, the
-        extracted knowledge graph, and the memory's outgoing ``edges``.
-
-        An id that does not exist under the caller's scope is refused with
-        ``MemoryNotFound`` in the ``NotFound`` category, like every other read
-        — not reported as a success carrying a flag. A memory that exists but
-        whose bundle has not been written yet is a different answer and stays
-        one: a normal response with an empty ``artifact``."""
+        """Read bounded anatomy sections for one memory."""
         return self._unary(
             Opcode.MEMORY_INSPECT_REQ,
             Opcode.MEMORY_INSPECT_RESP,
             MemoryInspectResponse,
+            request,
+            options,
+        )
+
+    def memory_similar(
+        self, request: MemorySimilarRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[MemorySimilarResponse]:
+        """Search for similar memories using a stored embedding."""
+        return self._unary(
+            Opcode.MEMORY_SIMILAR_REQ,
+            Opcode.MEMORY_SIMILAR_RESP,
+            MemorySimilarResponse,
+            request,
+            options,
+        )
+
+    def memory_history(
+        self, request: MemoryHistoryRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[MemoryHistoryResponse]:
+        """Read a page of durable memory history."""
+        return self._unary(
+            Opcode.MEMORY_HISTORY_REQ,
+            Opcode.MEMORY_HISTORY_RESP,
+            MemoryHistoryResponse,
+            request,
+            options,
+        )
+
+    def memory_related(
+        self, request: MemoryRelatedRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[MemoryRelatedResponse]:
+        """Read grouped related memories."""
+        return self._unary(
+            Opcode.MEMORY_RELATED_REQ,
+            Opcode.MEMORY_RELATED_RESP,
+            MemoryRelatedResponse,
+            request,
+            options,
+        )
+
+    def memory_supersede(
+        self, request: MemorySupersedeRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[MemorySupersedeResponse]:
+        """Replace a memory and mark it superseded."""
+        return self._unary(
+            Opcode.MEMORY_SUPERSEDE_REQ,
+            Opcode.MEMORY_SUPERSEDE_RESP,
+            MemorySupersedeResponse,
+            request,
+            options,
+        )
+
+    def restore(
+        self, request: RestoreRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[RestoreResponse]:
+        """Restore a soft-forgotten memory."""
+        return self._unary(
+            Opcode.RESTORE_REQ,
+            Opcode.RESTORE_RESP,
+            RestoreResponse,
+            request,
+            options,
+        )
+
+    def reextract(
+        self, request: ReextractRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[ReextractResponse]:
+        """Queue extraction for one memory."""
+        return self._unary(
+            Opcode.REEXTRACT_REQ,
+            Opcode.REEXTRACT_RESP,
+            ReextractResponse,
             request,
             options,
         )
@@ -1207,6 +1277,14 @@ class BrainClient:
         conversation/run groupings."""
         return self._unary(
             Opcode.SESSION_LIST_REQ, Opcode.SESSION_LIST_RESP, SessionListResponse, request, options
+        )
+
+    def session_get(
+        self, request: SessionGetRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[SessionView]:
+        """Read one session in the effective space."""
+        return self._unary(
+            Opcode.SESSION_GET_REQ, Opcode.SESSION_GET_RESP, SessionView, request, options
         )
 
     def delete_session(

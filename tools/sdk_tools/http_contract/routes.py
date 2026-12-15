@@ -22,6 +22,7 @@ TYPES = {
     "python": Path("python/src/brain_db_sdk/http/types.py"),
     "typescript": Path("typescript/src/http/types.ts"),
 }
+TS_JSON = Path("typescript/src/http/json.ts")
 
 # All three clients pass the method and the path as adjacent arguments to one
 # call:

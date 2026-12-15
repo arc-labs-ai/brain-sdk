@@ -67,7 +67,7 @@ describe.skipIf(!LIVE)("brain-db via the TypeScript SDK (live)", () => {
         sessionFilter: null,
         ageBoundUnixNanos: null,
         asOfRecordTimeUnixNanos: null,
-        kindFilter: null,
+        kinds: [],
         salienceFloor: 0,
         includeEdges: true,
         includeGraph: false,

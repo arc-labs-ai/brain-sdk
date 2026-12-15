@@ -1,13 +1,19 @@
 protocol.json vendored from arc-labs-ai/brain-db
 
-Extracted from the working tree over f88bac4a26de16b43efb5141ecadf456429296d1.
+Extracted from the working tree over dda3b934bd3daf667bc87240d8f29d8293727744
+commit: uncommitted-dda3b934bd3daf667bc87240d8f29d8293727744
+date: 2026-12-15
+Base commit date: 2026-12-13
+Worktree source ledger sha256: d3b5c1e4ba21f62a65dcbd250cb7479699d473f284a32a0e0bab48a81e14dc6b
+protocol.json sha256: 46c6b40c17a2f0fc1c0c5bb1b8918f602cf45334a3b859351be4626feacf694d
+working-tree digest: d3b5c1e4ba21f62a65dcbd250cb7479699d473f284a32a0e0bab48a81e14dc6b
 
-commit: uncommitted-f88bac4a26de16b43efb5141ecadf456429296d1
-date: 2026-12-13
-protocol.json sha256: 7dae19e58a6a4898a66796f139349903b6f740a6d195d8667393bf3ca7faaf3e
+The source ledger lists the SHA-256 of each Rust source file, two spaces,
+and its path relative to crates/brain-protocol/src, in sorted path order.
+Generate the declaration manifest from that source directory using
+tools/protocol-manifest. The protocol gate compares the SDK bindings with
+these declarations. Strict provenance requires a committed source.
 
-The manifest records native structs, enums, opcodes and serde declarations.
-The protocol gate compares the SDK bindings with these declarations.
 For a committed refresh, run from the SDK root:
 
     ./tools/check protocol --refresh <brain-db>

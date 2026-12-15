@@ -20,6 +20,12 @@ import { BrainHttpClient, BrainHttpError, type ListEntitiesQuery } from "../../s
 import { jitteredDelayMs } from "../../src/http/client.js";
 
 const API_KEY = "brain_test-key";
+const INSPECT_BODY = {
+  memory_id: "m1",
+  text: "Ada remembers the meeting.",
+  sections: { links: { items: [], total: 0, truncated: false } },
+  pending: ["entities"],
+};
 
 interface Seen {
   method: string;
@@ -260,7 +266,6 @@ describe("read-side, entity, graph and schema routes", () => {
   // `/v1/schema` under GET/POST/PUT), which is exactly the case a path-only
   // check misses — so the method is asserted alongside the path.
   const routes: Array<[string, () => Promise<unknown>, string, string]> = [
-    ["memoryList", () => client.memoryList(), "GET", "/v1/memories"],
     ["memoryInspect", () => client.memoryInspect("m1"), "GET", "/v1/memories/m1/inspect"],
     ["listEntities", () => client.listEntities(), "GET", "/v1/entities"],
     ["getEntity", () => client.getEntity("e1"), "GET", "/v1/entities/e1"],
@@ -310,6 +315,68 @@ describe("read-side, entity, graph and schema routes", () => {
     });
   }
 
+  it.each([1, 200])("decodes inspect with section_limit=%s", async (sectionLimit) => {
+    replies = [[200, { ...INSPECT_BODY, vector: [0.5] }]];
+
+    await expect(
+      client.memoryInspect("m1", { asOf: 42n, include: "vector", sectionLimit }),
+    ).resolves.toMatchObject({
+      memoryId: "m1",
+      sections: INSPECT_BODY.sections,
+      pending: ["entities"],
+      vector: [0.5],
+    });
+    expect(seen[0]!.path).toBe(
+      `/v1/memories/m1/inspect?as_of=42&include=vector&section_limit=${sectionLimit}`,
+    );
+  });
+
+  it("refuses a malformed inspect response through memoryInspect", async () => {
+    replies = [[200, { ...INSPECT_BODY, sections: { links: { items: [], total: 0 } } }]];
+
+    const result = client.memoryInspect("m1");
+    await expect(result).rejects.toBeInstanceOf(BrainHttpError);
+    await expect(result).rejects.toMatchObject({
+      code: "protocol",
+      message: expect.stringContaining("sections.links.truncated"),
+    });
+    expect(seen).toHaveLength(1);
+  });
+
+  it.each([0, 201, 1.5])(
+    "refuses section_limit=%s before sending inspect",
+    async (sectionLimit) => {
+      replies = [[200, INSPECT_BODY]];
+
+      const result = client.memoryInspect("m1", { sectionLimit });
+      await expect(result).rejects.toBeInstanceOf(BrainHttpError);
+      await expect(result).rejects.toMatchObject({
+        code: "config",
+        message: expect.stringContaining("section_limit"),
+      });
+      expect(seen).toHaveLength(0);
+    },
+  );
+
+  it("decodes the memory list page from GET /v1/memories", async () => {
+    replies = [
+      [
+        200,
+        {
+          data: [{ memory_id: "1", kind: "episodic" }],
+          meta: { next_cursor: "next", total: { exactness: "exact", value: 3 } },
+        },
+      ],
+    ];
+
+    const page = await client.memoryList();
+
+    expect([seen[0]!.method, seen[0]!.path]).toEqual(["GET", "/v1/memories"]);
+    expect(page.data[0]?.kind).toBe("episodic");
+    expect(page.meta.nextCursor).toBe("next");
+    expect(page.meta.total).toEqual({ exactness: "exact", value: 3 });
+  });
+
   it("omits the query string entirely when no options are passed", async () => {
     replies = [[200, {}]];
     await client.listEntities();
@@ -330,10 +397,7 @@ describe("read-side, entity, graph and schema routes", () => {
 // --- query strings ---------------------------------------------------------
 
 describe("query parameters", () => {
-  // The camelCase<->snake_case seam is `JSON.stringify`/`JSON.parse`, and a
-  // query string passes through neither. Sent verbatim, `includeTombstoned`
-  // would deserialize to serde's default on the edge — a filter that looks
-  // applied and is not, with a 200 and a plausible body to hide it.
+  // Query filters use the edge's snake_case names.
   it("snake_cases query parameter names", async () => {
     replies = [[200, { entities: [], count: 0 }]];
     await client.listEntities({
@@ -351,10 +415,11 @@ describe("query parameters", () => {
   });
 
   it("snake_cases query names on every query-bearing route", async () => {
-    const cases: Array<[() => Promise<unknown>, string]> = [
+    const cases: Array<[() => Promise<unknown>, string, unknown?]> = [
       [
-        () => client.memoryList({ dir: "asc", includeTombstoned: true }),
-        "/v1/memories?dir=asc&include_tombstoned=true",
+        () => client.memoryList({ dir: "asc", createdFrom: 0n, createdTo: 100n }),
+        "/v1/memories?dir=asc&created_from=0&created_to=100",
+        { data: [], meta: { total: { exactness: "exact", value: 0 } } },
       ],
       [
         () => client.getRelation("r1", { followSupersession: false }),
@@ -381,9 +446,9 @@ describe("query parameters", () => {
         "/v1/entities/e1/relations?include_superseded=true",
       ],
     ];
-    for (const [call, expected] of cases) {
+    for (const [call, expected, body = {}] of cases) {
       seen = [];
-      replies = [[200, {}]];
+      replies = [[200, body]];
       await call().catch(() => {
         /* the request is expected to fail; the assertion is on what was sent */
       });
@@ -655,30 +720,191 @@ describe("supersession, provenance and merge redirects", () => {
     expect(out.trace?.resolution.outcome).toBe("not_declared");
   });
 
-  it("sends a recall scope only when one is asked for", async () => {
-    // An omitted `scope` is what asks for the edge's own default (the
-    // caller's own space); sending "space" anyway would be the SDK deciding.
+  it("sends recall filters only when supplied", async () => {
     replies = [
       [200, { answer_kind: "none", memories: [] }],
       [200, { answer_kind: "none", memories: [] }],
     ];
     await client.recall({ query: "kettle" });
     expect(seen[0]!.body).toEqual({ query: "kettle" });
-    await client.recall({ query: "kettle", scope: "namespace" });
-    expect(seen[1]!.body).toEqual({ query: "kettle", scope: "namespace" });
+    await client.recall({ query: "kettle", speaker: "Ada", kinds: ["episodic"] });
+    expect(seen[1]!.body).toEqual({ query: "kettle", speaker: "Ada", kinds: ["episodic"] });
   });
+});
+
+describe("space state", () => {
+  function spaceStateReply(memories: unknown) {
+    const unindexed = { exactness: "unindexed" };
+    return {
+      counts: {
+        state: "exact",
+        value: {
+          memories,
+          entities: unindexed,
+          relations: unindexed,
+          sessions: unindexed,
+          statements: { exactness: "exact", value: 2 },
+          forgotten: { exactness: "exact", value: 0 },
+        },
+      },
+      by_kind: {
+        state: "exact",
+        value: { episodic: memories, semantic: unindexed, consolidated: unindexed },
+      },
+      stored_bytes: { state: "unknown", reason: "unavailable" },
+      stats_epoch: 1,
+      extraction: "disabled",
+    };
+  }
+
+  it("reads exact and unindexed counts", async () => {
+    const body = spaceStateReply({ exactness: "exact", value: Number.MAX_SAFE_INTEGER });
+    replies = [[200, body, { "brain-server-request-id": "0000000000000000000000000000002a" }]];
+
+    const state = await client.spaceState("test-space");
+    expect(state.counts).toEqual(body.counts);
+    expect(state.byKind).toEqual(body.by_kind);
+    expect(state.storedBytes).toEqual(body.stored_bytes);
+    expect(state.extraction).toBe("disabled");
+    expect(state.serverRequestId).toBe(42n);
+  });
+
+  it.each([
+    { label: "a plain number", count: 12 },
+    { label: "a plain string", count: "12" },
+    { label: "a missing exactness", count: { value: 12 } },
+    { label: "an unknown exactness", count: { exactness: "approximate", value: 12 } },
+    { label: "a state-tagged count", count: { state: "exact", value: 12 } },
+    { label: "an exact count without a value", count: { exactness: "exact" } },
+    { label: "a string exact value", count: { exactness: "exact", value: "12" } },
+    { label: "a fractional exact value", count: { exactness: "exact", value: 1.5 } },
+    { label: "a negative exact value", count: { exactness: "exact", value: -1 } },
+  ])("rejects $label as a memory count", async ({ count }) => {
+    const body = spaceStateReply({ exactness: "exact", value: 12 });
+    body.counts.value.memories = count;
+    replies = [[200, body]];
+
+    const result = client.spaceState("test-space");
+    await expect(result).rejects.toBeInstanceOf(BrainHttpError);
+    await expect(result).rejects.toMatchObject({
+      code: "protocol",
+      message: expect.stringContaining("counts.value.memories"),
+    });
+  });
+
+  it.each([
+    ["counts.value.memories.value", '"memories":{"exactness":"exact","value":12}'],
+    ["byKind.value.episodic.value", '"episodic":{"exactness":"exact","value":12}'],
+  ])("rejects 2^53+1 at %s", async (field, count) => {
+    const body = JSON.stringify(spaceStateReply({ exactness: "exact", value: 12 }));
+    replies = [[200, body.replace(count, count.replace("12", "9007199254740993"))]];
+
+    await expect(client.spaceState("test-space")).rejects.toMatchObject({
+      code: "protocol",
+      message: expect.stringContaining(field),
+    });
+  });
+});
+
+describe("subscription lifecycle", () => {
+  it("reads skipped events with their obligations", async () => {
+    const event = {
+      position: "1",
+      write_lsn: "2",
+      member: 0,
+      attempt: "1",
+      state: { state: "skipped", obligation: { stage: 2, item: "statement-index", token: "9" } },
+    };
+    replies = [
+      [
+        200,
+        `id: cursor-1\nevent: lifecycle\ndata: ${JSON.stringify(event)}\n\n`,
+        { "content-type": "text/event-stream" },
+      ],
+    ];
+
+    const subscription = await client.subscribe();
+    const items = [];
+    for await (const item of subscription) {
+      items.push(item);
+    }
+    expect(items).toEqual([
+      {
+        kind: "lifecycle",
+        event: {
+          cursor: "cursor-1",
+          position: 1n,
+          writeLsn: 2n,
+          member: 0,
+          attempt: 1n,
+          state: { state: "skipped", obligation: { stage: 2, item: "statement-index", token: 9n } },
+        },
+      },
+    ]);
+  });
+});
+
+it("decodes named superseded, restored and forgotten frames", async () => {
+  const memoryId = "340282366920938463463374607431768211455";
+  const headers = { "content-type": "text/event-stream" };
+  const frame = (name: string, payload: Record<string, string>, cursor?: string) => {
+    const id = cursor === undefined ? "" : `id: ${cursor}\n`;
+    return `event: ${name}\n${id}data: ${JSON.stringify(payload)}\n\n`;
+  };
+  const memory = { memory_id: memoryId };
+  const restored = frame("restored", memory, "cursor-2");
+  const frames = [
+    frame("superseded", { ...memory, superseded_by: "42" }, "cursor-1"),
+    restored,
+    frame("forgotten", { ...memory, mode: "soft" }, "cursor-3"),
+  ];
+  replies = [[200, frames.join(""), headers]];
+
+  const subscription = await client.subscribe();
+  const items = [];
+  for await (const item of subscription) {
+    items.push(item);
+  }
+  expect(items).toEqual([
+    { kind: "superseded", event: { cursor: "cursor-1", memoryId, supersededBy: "42" } },
+    { kind: "restored", event: { cursor: "cursor-2", memoryId } },
+    { kind: "forgotten", event: { cursor: "cursor-3", memoryId, mode: "soft" } },
+  ]);
+  expect(subscription.lastEventId).toBe("cursor-3");
+
+  for (const [mode, cursor, field] of [
+    ["purge", "cursor-3", "mode"],
+    ["hard", undefined, "cursor"],
+  ] as const) {
+    const invalid = frame("forgotten", { ...memory, mode }, cursor);
+    replies = [[200, restored + invalid, headers]];
+    const feed = await client.subscribe();
+    const iterator = feed[Symbol.asyncIterator]();
+    await expect(iterator.next()).resolves.toMatchObject({
+      value: { kind: "restored", event: { cursor: "cursor-2", memoryId } },
+    });
+    await expect(iterator.next()).rejects.toMatchObject({
+      code: "protocol",
+      message: expect.stringContaining(`forgotten.${field}`),
+    });
+    expect(feed.lastEventId).toBe("cursor-2");
+  }
 });
 
 // --- idempotency of the new routes -----------------------------------------
 
 describe("idempotency of the new routes", () => {
-  const retried: Array<[string, () => Promise<unknown>]> = [
+  const retried: Array<[string, () => Promise<unknown>, unknown?]> = [
     ["listEntities", () => client.listEntities()],
     ["getEntity", () => client.getEntity("e1")],
     ["listRelations", () => client.listRelations("e1")],
     ["graphFetch", () => client.graphFetch()],
-    ["memoryInspect", () => client.memoryInspect("m1")],
-    ["memoryList", () => client.memoryList()],
+    ["memoryInspect", () => client.memoryInspect("m1"), INSPECT_BODY],
+    [
+      "memoryList",
+      () => client.memoryList(),
+      { data: [], meta: { total: { exactness: "exact", value: 0 } } },
+    ],
     ["getRelation", () => client.getRelation("r1")],
     ["getSchema", () => client.getSchema()],
     ["listStatements", () => client.listStatements()],
@@ -687,7 +913,7 @@ describe("idempotency of the new routes", () => {
     ["validateSchema", () => client.validateSchema({ schemaDocument: "x" })],
   ];
 
-  for (const [name, call] of retried) {
+  for (const [name, call, body = {}] of retried) {
     it(`${name} retries a 503`, async () => {
       replies = [
         [
@@ -698,7 +924,7 @@ describe("idempotency of the new routes", () => {
             detail: "shard restarting",
           },
         ],
-        [200, {}],
+        [200, body],
       ];
       await call().catch(() => {
         /* the request is expected to fail; the assertion is on what was sent */

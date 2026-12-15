@@ -46,13 +46,11 @@ const HIT = {
   kind: "semantic",
   created_at_unix_nanos: 1,
   space_id: null,
-  session_id: 0,
-  last_accessed_at_unix_nanos: 1,
+  session_id: "0",
   edges: [{ target: "7", kind: "caused", weight: 1 }],
   contributing_retrievers: ["semantic", "a_lane_from_tomorrow"],
   salience_initial: 0.5,
-  access_count: 0,
-  lsn: 3,
+  lsn: "3",
   flags: 0,
   consolidated_at_unix_nanos: null,
   occurred_at_unix_nanos: null,
@@ -165,6 +163,7 @@ describe("enumerations", () => {
     });
     const out = await client.recall({ query: "kettle" });
     expect(out.shape).toBe("unknown");
+    expect(out.memories[0]).toMatchObject({ sessionId: 0n, lsn: 3n });
     expect(out.shapeDisposition).toBe("displaced");
     expect(out.emptyReason).toBe("no_cell");
     expect(out.emptiedByState).toBe("unspecified");
@@ -185,7 +184,16 @@ describe("enumerations", () => {
         pending_stages: ["extractor", "a_stage_from_tomorrow"],
         created_at_unix_nanos: 1,
       },
-      { items: [{ memory_id: "1", kind: "consolidated", state: "a_state_from_tomorrow" }] },
+      {
+        data: [
+          {
+            memory_id: "1",
+            kind: "a_kind_from_tomorrow",
+            lifecycle: { state: "superseded", superseded_by: "2" },
+          },
+        ],
+        meta: { next_cursor: "next", total: { exactness: "exact", value: 3 } },
+      },
       { outcome: "resolved", tier: "fuzzy", confidence: 0.8, entity_id: null, candidate_ids: [] },
       { statements: [{ statement_id: "s", tombstone_reason: "retention_expired" }], count: 1 },
       {
@@ -197,15 +205,20 @@ describe("enumerations", () => {
       { namespace: "ns", target_kind: "relation_type", validation_errors: [] },
       {
         counts: { state: "unknown", reason: "rebuilding" },
+        by_kind: { state: "unknown", reason: "rebuilding" },
         stored_bytes: { state: "exact", value: { records: 1, vectors: 2, lexical: 3, graph: 4 } },
         stats_epoch: 1,
+        extraction: "disabled",
       },
     );
     const encoded = await client.encode({ text: "a" });
     expect(encoded.kind).toBe("episodic");
     expect(encoded.pendingStages).toEqual(["extractor", "unknown"]);
     const page = await client.memoryList();
-    expect([page.items[0]?.kind, page.items[0]?.state]).toEqual(["consolidated", "unknown"]);
+    expect(page.data[0]?.kind).toBe("unknown");
+    expect(page.data[0]?.lifecycle).toEqual({ state: "superseded", supersededBy: "2" });
+    expect(page.meta.nextCursor).toBe("next");
+    expect(page.meta.total).toEqual({ exactness: "exact", value: 3 });
     expect((await client.resolveEntity({ candidateName: "Ada" })).tier).toBe("fuzzy");
     expect((await client.listStatements()).statements[0]?.tombstoneReason).toBe(
       "retention_expired",
@@ -216,31 +229,42 @@ describe("enumerations", () => {
     expect((await client.dropSchema("relation_type", "knows")).targetKind).toBe("relation_type");
     const state = await client.spaceState("notes");
     expect(state.counts).toEqual({ state: "unknown", reason: "rebuilding" });
+    expect(state.byKind).toEqual({ state: "unknown", reason: "rebuilding" });
   });
 
   it("sends request enumerations and cursors as the names and hex the edge takes", async () => {
-    const { client, sent } = edge({}, { memories: [] }, {}, {});
+    const { client, sent } = edge(
+      {},
+      { memories: [] },
+      {},
+      {
+        data: [],
+        meta: { total: { exactness: "exact", value: 0 } },
+      },
+    );
     await client.encode({ text: "a", wait: "derived" });
     await client.recall({
       query: "q",
-      scope: "namespace",
       want: "set",
-      kindFilter: ["episodic", "semantic"],
+      kinds: ["episodic", "semantic"],
       claimsCursor: "00ff",
     });
     await client.tombstoneStatement("s1", { reason: "extractor_retraction" });
-    await client.memoryList({ sort: "last_accessed", timeAxis: "occurred", kinds: "episodic" });
+    await client.memoryList({
+      sort: "created",
+      pipeline: "failed",
+      kinds: ["episodic", "semantic"],
+    });
     expect(sent[0]?.body).toEqual({ text: "a", wait: "derived" });
     expect(sent[1]?.body).toEqual({
       query: "q",
-      scope: "namespace",
       want: "set",
-      kind_filter: ["episodic", "semantic"],
+      kinds: ["episodic", "semantic"],
       claims_cursor: "00ff",
     });
     expect(sent[2]?.url).toBe(`${BASE}/v1/statements/s1?reason=extractor_retraction`);
     expect(sent[3]?.url).toBe(
-      `${BASE}/v1/memories?sort=last_accessed&time_axis=occurred&kinds=episodic`,
+      `${BASE}/v1/memories?sort=created&pipeline=failed&kinds=episodic%2Csemantic`,
     );
   });
 });
@@ -344,7 +368,7 @@ describe("identity, spaces, sessions and credentials", () => {
       { space_id: "s", created: true, created_at_unix_nanos: 1, last_active_unix_nanos: 1 },
       { spaces: [{ space_id: "s", created_at_unix_nanos: 1 }], cross_shard_complete: true },
       { space_id: "s", existed: true, memories_forgotten: 2 },
-      { space_id: "s", session_id: 7, created: true },
+      { space_id: "s", session_id: "7", created: true },
       new Response(
         '{"provider":"openai","model":"m","base_url":"https://api.openai.com",' +
           '"fingerprint":"abcd","created_at_unix_nanos":1792843455566064875}',
@@ -356,7 +380,10 @@ describe("identity, spaces, sessions and credentials", () => {
     expect((await client.createSpace()).spaceId).toBe("s");
     expect((await client.listSpaces()).spaces[0]?.spaceId).toBe("s");
     expect((await client.deleteSpace()).spaceId).toBe("s");
-    expect((await client.createSession({ sessionId: 7n })).spaceId).toBe("s");
+    expect(await client.createSession({ sessionId: 7n })).toMatchObject({
+      spaceId: "s",
+      sessionId: 7n,
+    });
     const credential = await client.getLlmCredential();
     expect(credential.createdAtUnixNanos).toBe(1792843455566064875n);
   });
@@ -380,12 +407,12 @@ describe("change feed", () => {
       `event: message\ndata: ${JSON.stringify({
         event_type: "edge",
         memory_id: "1",
-        session_id: 0,
+        session_id: "0",
         text: "",
         kind: "episodic",
         salience: 0,
         timestamp_unix_nanos: 1,
-        lsn: 2,
+        lsn: "2",
         edge: edgeEvent,
       })}\n\n` +
       `event: receipt\ndata: ${JSON.stringify({
@@ -411,6 +438,7 @@ describe("change feed", () => {
     const [event, receipt] = items;
     if (event?.kind !== "event") throw new Error("expected an event");
     expect(event.event.kind).toBe("episodic");
+    expect(event.event.lsn).toBe(2n);
     expect(event.event.edge).toMatchObject({
       fromKind: "memory",
       toKind: "entity",

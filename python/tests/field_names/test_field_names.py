@@ -13,10 +13,9 @@ run through ``to_map()`` — the encoder. Invert a field pair in ``to_map`` *and
 That was verified by injecting exactly that swap: all 134 tests passed. The
 caller silently reads the wrong number.
 
-This module closes the hole by projecting the decoded value through
-``dataclasses.asdict`` — which reads the **declared field names**, never the
-encoder — and comparing that against the ``.json`` mirror, which carries the
-server's own field names. A rename or a swap now shows up as a key mismatch.
+The projection reads names and values from the decoded dataclass and uses
+``to_map()`` to determine which fields are present. It compares the result
+against the server's ``.json`` mirror to catch renames and value swaps.
 
 Scope, stated honestly: the projection is only name-authoritative where the
 value is a dataclass. Non-dataclass leaves (``RetrieverSelection`` and friends,
@@ -78,7 +77,7 @@ def _read_json(name: str):
     return read_mirror(CORPUS, name)
 
 
-def _project(value):
+def _project(value, encoded=None):
     """Project a decoded payload to the mirror's shape using DECLARED names."""
     if isinstance(value, _FloatField):
         return float(value)
@@ -90,10 +89,18 @@ def _project(value):
     if callable(to_cbor_value):
         return _project(to_cbor_value())
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        if encoded is None:
+            to_map = getattr(value, "to_map", None)
+            if callable(to_map):
+                encoded = to_map()
+        encoded_fields = encoded if isinstance(encoded, dict) else None
         out = {}
         for f in dataclasses.fields(value):
             key = FIELD_ALIASES.get(f.name, f.name)
-            out[key] = _project(getattr(value, f.name))
+            if encoded_fields is not None and key not in encoded_fields:
+                continue
+            encoded_field = encoded_fields[key] if encoded_fields is not None else None
+            out[key] = _project(getattr(value, f.name), encoded_field)
         return out
     if isinstance(value, dict):
         return {k: _project(v) for k, v in value.items()}
@@ -114,15 +121,8 @@ def _f32(x: float) -> float:
 def _compare(got, exp, path: str, errors: list[str]) -> None:
     """Deep-compare, collecting every mismatch rather than dying on the first."""
     if isinstance(got, dict) and isinstance(exp, dict):
-        # The wire format omits a field holding its default (`act_as`/`trace`
-        # when None, `wait` at Ack, `allow_duplicates` when false, empty
-        # lists), so a declared field missing from the mirror is only drift if
-        # it carries a real value. That is the one thing this check cannot see:
-        # a field the SDK invented that happens to sit at its default. The
-        # valuable half — a meaningful value the server never sent, or never
-        # asked for — is caught.
         for k in got.keys() - exp.keys():
-            if k in MIRROR_OMITS or not got[k]:
+            if k in MIRROR_OMITS:
                 continue
             errors.append(f"{path}.{k}: SDK has a field the server does not send")
         errors.extend(

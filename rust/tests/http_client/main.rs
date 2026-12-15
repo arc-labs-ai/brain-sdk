@@ -18,15 +18,23 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use brain_db_sdk::http::types::{
+    Count, LifecycleFailureCause, MemoryHistoryChange, MemoryHistoryQuery, MemoryKindCounts,
+    MemoryPipelineStageState, MemoryReextractOutcome, MemoryRelatedGroupKind, MemoryRelatedQuery,
+    MemoryRestoreOutcome, MemorySupersedeInput,
+};
 use brain_db_sdk::http::{
     BrainHttpClient, ClaimState, CreateEntityInput, CreateSessionInput, DeleteSessionQuery,
-    EdgeKind, EncodeVectorInput, GetRelationQuery, GetStatementQuery, GraphFetchQuery,
-    HttpRetryPolicy, Known, ListEntitiesQuery, ListRelationsQuery, ListSessionsQuery,
-    ListStatementsQuery, MatchedStatement, MemoryKind, MemoryListQuery, MemoryListSort,
-    MemoryListTimeAxis, RecallCell, RecallInput, RecallScope, ResolveEntityInput, RetrieverName,
-    SchemaGetQuery, SchemaReplaceInput, SchemaUploadInput, SchemaValidateInput, ShapeDisposition,
-    SpaceCounts, StageKind, StatementObject, StatementValue, TombstoneReason, TraverseInput,
-    TrustTier, UnknownReason, WaitMode, Want,
+    EdgeKind, EncodeVectorInput, ExtractionMode, FeedItem, ForgetInput, GetRelationQuery,
+    GetStatementQuery, GraphFetchQuery, HttpRetryPolicy, Known, LifecycleStage, LifecycleState,
+    ListEntitiesQuery, ListRelationsQuery, ListSessionsQuery, ListStatementsQuery,
+    MatchedStatement, MemoryKind, MemoryLifecycle, MemoryListDir, MemoryListPipeline,
+    MemoryListQuery, MemoryListSort, MemoryListState, MemoryPipelineFailureCause,
+    MemoryPipelineStage, MemoryPipelineSummary, MemoryTotal, RecallCell, RecallInput,
+    ResolveEntityInput, RetrieverName, SchemaGetQuery, SchemaReplaceInput, SchemaUploadInput,
+    SchemaValidateInput, ShapeDisposition, SimilarQuery, SpaceCounts, StageKind, StatementObject,
+    StatementValue, SubscribeQuery, TombstoneReason, TraverseInput, TrustTier, UnknownReason,
+    WaitMode, Want,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -158,8 +166,16 @@ async fn mock_edge_with(replies: Vec<(u16, &str)>, dedup: bool) -> MockEdge {
                 } else {
                     ""
                 };
+                let content_type = if status >= 400 && body.contains(r#""type":"about:blank""#) {
+                    "application/problem+json"
+                } else if body.starts_with("event: lifecycle\n") {
+                    "text/event-stream"
+                } else {
+                    "application/json"
+                };
                 let resp = format!(
-                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\n\
+                    "HTTP/1.1 {status} X\r\ncontent-type: {content_type}\r\n\
+                     brain-server-request-id: 0000000000000000000000000000002a\r\n\
                      {retry_header}content-length: {}\r\nconnection: close\r\n\r\n{body}",
                     body.len()
                 );
@@ -207,8 +223,8 @@ fn dedup_reply(st: &mut State, sent: &str) -> Option<(u16, String)> {
 
 /// The `EncodeResponseDto` fields after `auto_edges_added`, for an
 /// acknowledged write with no trace.
-const ENCODE_TAIL: &str = r#""lsn":9,"space_id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b",
-    "session_id":0,"edges_out_count":0,"embedding_model_fp":"00112233445566778899aabbccddeeff",
+const ENCODE_TAIL: &str = r#""lsn":"9","space_id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b",
+    "session_id":"0","edges_out_count":0,"embedding_model_fp":"00112233445566778899aabbccddeeff",
     "pending_stages":["auto_edge","extractor"],"has_active_schema":false"#;
 
 /// An empty `passages` `RecallResponseDto` body.
@@ -259,18 +275,29 @@ const WHOAMI: &str = r#"{"namespace":"ns","space_id":"00000000-0000-0000-0000-00
   "permissions":{"can_encode":true,"can_recall":true,"can_plan":true,
   "can_reason":true,"can_forget":true,"can_admin":false,"can_resolve":true}}"#;
 
-/// A `MemoryInspectDto` shaped as the manifest declares it, including a
-/// `StageGraphEdgeDto` with its optional `event_at_unix_nanos` absent.
-const INSPECT: &str = r#"{"memory_id":"m1","text":"the kettle whistled",
-  "edges":[{"kind":"caused","direction":"outgoing","peer":"m2","weight":0.8,
-    "created_at_unix_nanos":3}],
-  "artifact":{"vector":[0.25,0.5],
-    "record":{"memory_id":"m1","kind":"semantic","salience":0.5,"created_at_unix_nanos":1,
-      "occurred_at_unix_nanos":2,"vector_dim":768,"text_len":19,"lsn":9},
-    "keyword_fields":[{"field":"text","terms":["kettle"]}],
-    "graph":{"nodes":[{"id":"n1","name":"kettle","kind":"entity","type_qname":"brain:Thing"}],
-      "edges":[{"source":"n1","target":"n2","predicate":"whistled",
-        "kind":"relation","confidence":0.9}]}}}"#;
+const INSPECT: &str = r#"{"memory_id":"1","text":"the kettle whistled",
+  "sections":{
+    "links":{"items":[
+      {"kind":"caused","direction":"outgoing","peer":"2","weight":0.8,"created_at_unix_nanos":3},
+      {"kind":"caused","direction":"incoming","peer":"3","weight":0.7,"created_at_unix_nanos":4,"annotation":"earlier"}],
+      "total":null,"truncated":true},
+    "statements":{"items":[{"id":"s1","subject":"e1","predicate":"whistled",
+      "object":{"kind":"entity","id":"e2"},"kind":"event","confidence":0.9,"state":"current",
+      "valid_from":3,"valid_to":null,"superseded_by":null,"templated_questions":["What whistled?"],
+      "occurrence":{"kind":"event","actor":"the kettle","object":null,"place":null,
+        "time":{"value":2,"precision":"exact","raw":null},"reporter":null,
+        "role_ranges":{"actor":[{"start":0,"end":10}]}}}],"total":1,"truncated":false},
+    "entities":{"items":[{"id":"e1","name":"kettle","type_qname":"brain:Thing","aliases":[]}],
+      "total":1,"truncated":false},
+    "questions":{"items":[{"ordinal":0,"text":"What whistled?","source":"hyde",
+      "answer_range":{"start":0,"end":10}},{"ordinal":1,"text":"When?","source":"turn"}],
+      "total":2,"truncated":false},
+    "keywords":{"items":[{"field":"text","term":"kettle","ranges":[{"start":4,"end":10}]}],
+      "total":1,"truncated":false},
+    "indexing":{"items":[{"index":"text","state":"settled","at":3}],"total":1,"truncated":false},
+    "exchange":{"items":[{"memory_id":"1","text":"the kettle whistled","occurred_at_unix_nanos":2,
+      "created_at_unix_nanos":3,"speaker":null,"matched":true}],"total":1,"truncated":false}
+  },"pending":["relations"]}"#;
 
 const ENTITY: &str = r#"{"entity_id":"e1","entity_type_id":7,
   "canonical_name":"Ada Lovelace","aliases":["Ada"],"mention_count":3,
@@ -287,16 +314,17 @@ const RELATION: &str = r#"{"relation_id":"r1","relation_type":"works_at",
 const STATEMENT: &str = r#"{"statement_id":"s1","kind":"Fact","subject":"e1",
   "predicate":"knows","object":{"kind":"entity","id":"e2"},"confidence":0.9,
   "state":"current","event_at_unix_nanos":1,"valid_from_unix_nanos":2,"valid_to_unix_nanos":0,
+  "evidence":["340282366920938463463374607431768211455"],
   "tombstoned":false}"#;
 
 const STATEMENTS: &str = r#"{"statements":[
   {"statement_id":"s1","kind":"Fact","subject":"e1","predicate":"knows",
    "object":{"kind":"entity","id":"e2"},"confidence":0.9,"state":"current",
-   "event_at_unix_nanos":1,
+   "evidence":["42"],"event_at_unix_nanos":1,
    "valid_from_unix_nanos":2,"valid_to_unix_nanos":0,"tombstoned":false},
   {"statement_id":"s2","kind":"Preference","subject":"e1","predicate":"drinks",
    "object":{"kind":"value","value":{"type":"text","value":"tea"}},"confidence":0.8,
-   "state":"superseded","event_at_unix_nanos":1,"valid_from_unix_nanos":2,"valid_to_unix_nanos":0,
+   "state":"superseded","evidence":[],"event_at_unix_nanos":1,"valid_from_unix_nanos":2,"valid_to_unix_nanos":0,
    "tombstoned":false}],"count":2}"#;
 
 // `ENTITY`, `RELATION` and `STATEMENT` above are what an edge predating the
@@ -318,6 +346,7 @@ const RELATION_V2: &str = r#"{"relation_id":"r2","relation_type":"works_at",
 const STATEMENT_V2: &str = r#"{"statement_id":"s2","kind":"Fact","subject":"e1",
   "predicate":"knows","object":{"kind":"entity","id":"e2"},"confidence":0.9,
   "state":"current","event_at_unix_nanos":1,"valid_from_unix_nanos":2,"valid_to_unix_nanos":0,
+  "evidence":[],
   "tombstoned":false,"version":2,"superseded_by":null,"supersedes":"s1",
   "chain_root":"s1","extractor_id":4,"extracted_at_unix_nanos":77,
   "schema_version":3,"tombstoned_at_unix_nanos":0,"tombstone_reason":"none"}"#;
@@ -416,6 +445,50 @@ async fn encode_sends_wait_and_allow_duplicates_when_set() {
     assert_eq!(body["allow_duplicates"], true);
 }
 
+#[tokio::test]
+async fn encode_sends_client_request_id_only_when_set() {
+    let reply = encode_reply("42", false);
+    let edge = mock_edge(vec![(200, &reply), (200, &reply)]).await;
+    let client = client(&edge);
+    for client_request_id in [Some("client-42".into()), None] {
+        client
+            .encode(&brain_db_sdk::http::EncodeInput {
+                text: "kettle".into(),
+                client_request_id,
+                ..Default::default()
+            })
+            .await
+            .expect("encode");
+    }
+    let seen = edge.seen();
+    let with_id: serde_json::Value = serde_json::from_str(&seen[0].body).unwrap();
+    assert_eq!(with_id["client_request_id"], "client-42");
+    let without_id: serde_json::Value = serde_json::from_str(&seen[1].body).unwrap();
+    assert!(without_id.get("client_request_id").is_none());
+}
+
+#[tokio::test]
+async fn forget_decodes_a_restore_deadline_and_null() {
+    for (restore_until, expected) in [
+        ("1765000000000000000", Some(1_765_000_000_000_000_000)),
+        ("null", None),
+    ] {
+        let reply = format!(
+            r#"{{"memory_id":"42","was_already_forgotten":false,"edges_removed":0,"restore_until":{restore_until}}}"#
+        );
+        let edge = mock_edge(vec![(200, &reply)]).await;
+        let out = client(&edge)
+            .forget(&ForgetInput {
+                memory_id: "42".into(),
+                hard: expected.is_none(),
+            })
+            .await
+            .expect("forget");
+        assert_eq!(out.restore_until, expected);
+        assert_route(&edge, "DELETE", "/v1/memories");
+    }
+}
+
 /// whoami names the space by the deployment's id and its human-readable name;
 /// session results carry the deployment's id only. Brain's storage id never
 /// appears.
@@ -429,21 +502,24 @@ async fn whoami_and_session_results_name_the_space_by_its_deployment_id() {
 
     let ids = format!(r#""space_id":"{ID}""#);
     let provisioned = format!(
-        r#"{{{ids},"session_id":7,"created":true,"created_at_unix_nanos":0,
+        r#"{{{ids},"session_id":"18446744073709551615","created":true,"created_at_unix_nanos":0,
         "last_active_unix_nanos":0,"memory_count":0}}"#
     );
     let listed = format!(r#"{{{ids},"sessions":[]}}"#);
-    let erased = format!(r#"{{{ids},"session_id":7,"existed":true,"memories_forgotten":0}}"#);
+    let erased = format!(r#"{{{ids},"session_id":"7","existed":true,"memories_forgotten":0}}"#);
     let edge = mock_edge(vec![(200, &provisioned), (200, &listed), (200, &erased)]).await;
     let c = client(&edge);
     let p = c
         .create_session(&CreateSessionInput {
-            session_id: 7,
+            session_id: u64::MAX,
             title: None,
         })
         .await
         .expect("create");
     assert_eq!(p.space_id, ID);
+    assert_eq!(p.session_id, u64::MAX);
+    let body: serde_json::Value = serde_json::from_str(&edge.seen()[0].body).expect("JSON body");
+    assert_eq!(body["session_id"], "18446744073709551615");
     let l = c
         .list_sessions(&ListSessionsQuery::default())
         .await
@@ -477,6 +553,79 @@ async fn whoami_and_capabilities_are_gets() {
     );
 }
 
+#[tokio::test]
+async fn memories_http_list_decodes_optional_source_and_redacts_key_id() {
+    let edge = mock_edge(vec![(200, r#"{"data":[{
+        "memory_id":"1","text":"kettle","kind":"episodic","session_id":"7",
+        "created_at_unix_nanos":1,"occurred_at_unix_nanos":0,
+        "lifecycle":{"state":"superseded","superseded_by":"2"},
+        "salience_now":0.25,"salience_initial":0.5,
+        "counts":{"state":"exact","value":{"statements":0,"entities":0,"people":0,"relations":0,"links_in":0,"links_out":0}},
+        "pipeline":{"state":"failed","stage":"extraction","cause":"retry_exhausted"},
+        "source":{"client_request_id":"request-1","key_id":"00000000-0000-4000-8000-000000000001"}
+    },{
+        "memory_id":"2","text":"tea","kind":"episodic","session_id":"7",
+        "created_at_unix_nanos":2,"occurred_at_unix_nanos":0,
+        "lifecycle":{"state":"superseded","superseded_by":"3"},
+        "salience_now":0.25,"salience_initial":0.5,
+        "counts":{"state":"exact","value":{"statements":0,"entities":0,"people":0,"relations":0,"links_in":0,"links_out":0}},
+        "pipeline":{"state":"failed","stage":"extraction","cause":"retry_exhausted"}
+    }],"meta":{"total":{"exactness":"exact","value":2}}}"#)])
+    .await;
+    let page = client(&edge)
+        .memory_list(&MemoryListQuery::default())
+        .await
+        .expect("list page");
+
+    assert_eq!(page.data.len(), 2);
+    let row = &page.data[0];
+    let source = row.source.as_ref().expect("source attribution");
+    let key_id = "00000000-0000-4000-8000-000000000001";
+    assert_eq!(source.client_request_id.as_deref(), Some("request-1"));
+    assert!(source.key_id.as_deref() == Some(key_id));
+    assert!(!format!("{row:?}").contains(key_id));
+    assert!(page.data[1].source.is_none());
+}
+
+#[tokio::test]
+async fn memories_http_list_refuses_non_decimal_session_id() {
+    let edge = mock_edge(vec![(200, r#"{"data":[{
+        "memory_id":"1","text":"kettle","kind":"episodic","session_id":"08",
+        "created_at_unix_nanos":1,"occurred_at_unix_nanos":0,
+        "lifecycle":{"state":"superseded","superseded_by":"2"},
+        "salience_now":0.25,"salience_initial":0.5,
+        "counts":{"state":"exact","value":{"statements":0,"entities":0,"people":0,"relations":0,"links_in":0,"links_out":0}},
+        "pipeline":{"state":"failed","stage":"extraction","cause":"retry_exhausted"}
+    }],"meta":{"total":{"exactness":"exact","value":1}}}"#)])
+    .await;
+    let error = client(&edge)
+        .memory_list(&MemoryListQuery::default())
+        .await
+        .expect_err("invalid session identifier must fail the page");
+    assert_eq!(error.code, "protocol");
+    assert!(
+        error
+            .message
+            .contains("expected an unsigned decimal string"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn encode_refuses_numeric_lsn() {
+    let response = encode_reply("42", false).replace(r#""lsn":"9""#, r#""lsn":7"#);
+    let edge = mock_edge(vec![(200, &response)]).await;
+    let error = client(&edge)
+        .encode(&brain_db_sdk::http::EncodeInput {
+            text: "the sky is teal".into(),
+            ..Default::default()
+        })
+        .await
+        .expect_err("a numeric LSN must fail the encode response");
+    assert_eq!(error.code, "protocol");
+    assert!(error.message.contains("expected a string"), "{error}");
+}
+
 // --- the routes added from contract/http-routes.json -----------------------
 //
 // One assertion per route: the method and the path the edge actually serves.
@@ -486,73 +635,679 @@ async fn whoami_and_capabilities_are_gets() {
 // answers a wrong path with a 404 that reads like an empty result.
 
 #[tokio::test]
-async fn memory_reads_hit_their_routes() {
-    let edge = mock_edge(vec![(
-        200,
-        r#"{"items":[],"cumulative_count":0,"is_final":true,"next_cursor":null}"#,
-    )])
-    .await;
-    client(&edge)
-        .memory_list(&MemoryListQuery {
-            limit: Some(2),
-            dir: Some("desc".to_string()),
-            ..Default::default()
-        })
+async fn memories_http_get_detail() {
+    let detail = r#"{
+        "memory_id":"340282366920938463463374607431768211455",
+        "text":"kettle","kind":"episodic","space_id":"space-a",
+        "session_id":"9007199254740993","lifecycle":{"state":"current"},
+        "created_at_unix_nanos":12,"occurred_at_unix_nanos":11,
+        "salience_now":0.25,"salience_initial":0.5,
+        "counts":{"state":"exact","value":{"statements":1,"entities":1,"people":1,"relations":0,"links_in":0,"links_out":0}},
+        "text_len":6,"lsn":"7","stored_at":12,
+        "pipeline":{"settled":false,"stages":[
+            {"stage":"extraction","state":"failed","cause":"retry_exhausted","attempt":2,"at":13}
+        ]}
+    }"#;
+    let numeric_lsn = detail.replace(r#""lsn":"7""#, r#""lsn":7"#);
+    let edge = mock_edge(vec![
+        (503, r#"{"code":"engine.unavailable","detail":"shard restarting"}"#),
+        (200, detail),
+        (200, &numeric_lsn),
+        (404, r#"{"type":"about:blank","title":"Not found","status":404,"code":"resource.not_found","detail":"no such memory","instance":"/v1/memories/42","trace_id":"trace-42"}"#),
+    ]).await;
+    let client = client(&edge);
+    let detail = client
+        .memory_get("42")
         .await
-        .expect("memory_list");
-    assert_route(&edge, "GET", "/v1/memories?limit=2&dir=desc");
-
-    // The enum filters travel as their names.
-    let edge = mock_edge(vec![(
-        200,
-        r#"{"items":[],"cumulative_count":0,"is_final":true}"#,
-    )])
-    .await;
-    let page = client(&edge)
-        .memory_list(&MemoryListQuery {
-            sort: Some(MemoryListSort::Salience),
-            time_axis: Some(MemoryListTimeAxis::Occurred),
-            kinds: Some("episodic,semantic".to_string()),
-            from_unix_nanos: Some(5),
-            text_contains: Some("kettle".to_string()),
-            ..Default::default()
-        })
-        .await
-        .expect("memory_list");
-    assert_route(
-        &edge,
-        "GET",
-        "/v1/memories?sort=salience&kinds=episodic%2Csemantic&time_axis=occurred&from_unix_nanos=5&text_contains=kettle",
+        .expect("memory detail after retry");
+    assert_eq!(detail.memory_id, u128::MAX.to_string());
+    assert_eq!(detail.session_id, 9_007_199_254_740_993);
+    assert_eq!(detail.lsn, 7);
+    assert_eq!(detail.lifecycle, MemoryLifecycle::Current);
+    let Known::Exact { value: counts } = detail.counts else {
+        panic!("expected exact memory row counts");
+    };
+    assert_eq!(counts.people, 1);
+    let pipeline = detail.pipeline.expect("pipeline detail");
+    assert_eq!(pipeline.stages[0].attempt, 2);
+    assert_eq!(
+        pipeline.stages[0].state,
+        MemoryPipelineStageState::Failed {
+            cause: MemoryPipelineFailureCause::RetryExhausted,
+        }
     );
-    assert!(page.is_final);
-    assert_eq!(page.next_cursor, None);
+
+    let error = client.memory_get("42").await.expect_err("numeric LSN");
+    assert_eq!(error.code, "protocol");
+
+    let error = client.memory_get("42").await.expect_err("missing memory");
+    assert_eq!(error.status, 404);
+    assert_eq!(error.code, "resource.not_found");
+    assert_eq!(error.message, "no such memory");
+
+    let seen = edge.seen();
+    assert_eq!(seen.len(), 4);
+    for request in seen {
+        assert_eq!(request.method, "GET");
+        assert_eq!(request.path, "/v1/memories/42");
+    }
+}
+
+#[tokio::test]
+async fn memories_http_reextract() {
+    let edge = mock_edge(vec![
+        (
+            503,
+            r#"{"code":"engine.unavailable","detail":"shard restarting"}"#,
+        ),
+        (
+            200,
+            r#"{"memory_id":"42","outcome":"queued","write_lsn":"7"}"#,
+        ),
+        (
+            200,
+            r#"{"memory_id":"42","outcome":"already_extracted","write_lsn":"0"}"#,
+        ),
+        (
+            200,
+            r#"{"memory_id":"42","outcome":"queued","write_lsn":7}"#,
+        ),
+        (
+            200,
+            r#"{"memory_id":"42","outcome":"unknown","write_lsn":"7"}"#,
+        ),
+    ])
+    .await;
+    let client = client(&edge);
+    let queued = client
+        .memory_reextract("42/other")
+        .await
+        .expect("queued after retry");
+    assert_eq!(queued.memory_id, "42");
+    assert_eq!(queued.outcome, MemoryReextractOutcome::Queued);
+    assert_eq!(queued.write_lsn, 7);
+    let repeated = client
+        .memory_reextract("42/other")
+        .await
+        .expect("already extracted");
+    assert_eq!(repeated.outcome, MemoryReextractOutcome::AlreadyExtracted);
+    let error = client
+        .memory_reextract("42/other")
+        .await
+        .expect_err("numeric write LSN");
+    assert_eq!(error.code, "protocol");
+    assert!(error.message.contains("expected a string"), "{error}");
+    let error = client
+        .memory_reextract("42/other")
+        .await
+        .expect_err("unknown outcome");
+    assert_eq!(error.code, "protocol");
+
+    let seen = edge.seen();
+    assert_eq!(seen.len(), 5);
+    for request in seen {
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.path, "/v1/memories/42%2Fother/reextract");
+        assert_eq!(request.body, "");
+    }
+}
+
+#[tokio::test]
+async fn memories_http_restore() {
+    let edge = mock_edge(vec![
+        (503, r#"{"code":"engine.unavailable","detail":"shard restarting"}"#),
+        (200, r#"{"memory_id":"42","outcome":"restored"}"#),
+        (200, r#"{"memory_id":"42","outcome":"already_active"}"#),
+        (200, r#"{"memory_id":"42","outcome":"unknown"}"#),
+        (404, r#"{"type":"about:blank","title":"Not found","status":404,"code":"resource.not_found","detail":"no such memory","instance":"/v1/memories/{id}/restore","trace_id":"trace-42"}"#),
+    ]).await;
+    let client = client(&edge);
+    let restored = client
+        .memory_restore("42/other")
+        .await
+        .expect("restored after retry");
+    assert_eq!(restored.memory_id, "42");
+    assert_eq!(restored.outcome, MemoryRestoreOutcome::Restored);
+    let repeated = client
+        .memory_restore("42/other")
+        .await
+        .expect("already active");
+    assert_eq!(repeated.outcome, MemoryRestoreOutcome::AlreadyActive);
+    let error = client
+        .memory_restore("42/other")
+        .await
+        .expect_err("unknown outcome");
+    assert_eq!(error.code, "protocol");
+    let error = client
+        .memory_restore("42/other")
+        .await
+        .expect_err("missing memory");
+    assert_eq!(error.status, 404);
+    assert_eq!(error.code, "resource.not_found");
+
+    let seen = edge.seen();
+    assert_eq!(seen.len(), 5);
+    for request in seen {
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.path, "/v1/memories/42%2Fother/restore");
+        assert_eq!(request.body, "");
+    }
+}
+
+#[tokio::test]
+async fn memories_http_supersede() {
+    let edge = mock_edge(vec![
+        (503, r#"{"code":"engine.unavailable","detail":"shard restarting"}"#),
+        (200, r#"{"memory_id":"43","superseded_id":"42","lsn":"8","pending_stages":["extractor"]}"#),
+        (200, r#"{"memory_id":"43","superseded_id":"42","lsn":"08","pending_stages":[]}"#),
+        (409, r#"{"type":"about:blank","title":"Conflict","status":409,"code":"resource.conflict","detail":"conflicting replay","instance":"/v1/memories/{id}/supersede","trace_id":"trace-42"}"#),
+    ]).await;
+    let client = client(&edge);
+    let input = MemorySupersedeInput {
+        text: "revised memory".into(),
+        speaker: Some("speaker".into()),
+        session: Some(9_007_199_254_740_993),
+        occurred_at_unix_nanos: Some(11),
+        client_request_id: Some("write-42".into()),
+    };
+    let result = client
+        .memory_supersede("42/other", &input)
+        .await
+        .expect("replacement after retry");
+    assert_eq!(result.memory_id, "43");
+    assert_eq!(result.superseded_id, "42");
+    assert_eq!(result.lsn, 8);
+    assert_eq!(result.pending_stages, vec![StageKind::Extractor]);
+    let minimal = MemorySupersedeInput {
+        text: "revised memory".into(),
+        ..Default::default()
+    };
+    let error = client
+        .memory_supersede("42/other", &minimal)
+        .await
+        .expect_err("non-canonical LSN");
+    assert_eq!(error.code, "protocol");
+    let error = client
+        .memory_supersede("42/other", &input)
+        .await
+        .expect_err("conflicting replay");
+    assert_eq!(error.status, 409);
+    assert_eq!(error.code, "resource.conflict");
+
+    let seen = edge.seen();
+    assert_eq!(seen.len(), 4);
+    for request in &seen {
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.path, "/v1/memories/42%2Fother/supersede");
+    }
+    let expected = serde_json::json!({
+        "text": "revised memory",
+        "speaker": "speaker",
+        "session": "9007199254740993",
+        "occurred_at_unix_nanos": 11,
+        "client_request_id": "write-42"
+    });
+    for request in [&seen[0], &seen[1]] {
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&request.body).expect("JSON body"),
+            expected
+        );
+    }
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&seen[2].body).expect("JSON body"),
+        serde_json::json!({"text": "revised memory"}),
+    );
+}
+
+#[tokio::test]
+async fn memories_http_history() {
+    let edge = mock_edge(vec![
+        (200, r#"{"data":[{"at":13,"change":"superseded","by_memory":"340282366920938463463374607431768211455"}],
+            "meta":{"next_cursor":"next","truncated_before":10}}"#),
+        (200, r#"{"data":[],"meta":{}}"#),
+    ]).await;
+    let client = client(&edge);
+    let query = MemoryHistoryQuery {
+        limit: Some(2),
+        cursor: Some("a+b/=".into()),
+    };
+    let page = client
+        .memory_history("42/other", &query)
+        .await
+        .expect("history page");
+    assert_eq!(page.data.len(), 1);
+    assert_eq!(page.data[0].change, MemoryHistoryChange::Superseded);
+    assert_eq!(page.data[0].by_memory, Some(u128::MAX.to_string()));
+    assert_eq!(page.meta.next_cursor.as_deref(), Some("next"));
+    assert_eq!(page.meta.truncated_before, Some(10));
+
+    let page = client
+        .memory_history("42", &MemoryHistoryQuery::default())
+        .await
+        .expect("empty history page");
+    assert!(page.data.is_empty());
+    assert!(page.meta.next_cursor.is_none());
+
+    let seen = edge.seen();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0].method, "GET");
+    assert_eq!(
+        seen[0].path,
+        "/v1/memories/42%2Fother/history?limit=2&cursor=a%2Bb%2F%3D"
+    );
+    assert_eq!(seen[1].path, "/v1/memories/42/history");
+}
+
+#[tokio::test]
+async fn memories_http_related() {
+    let edge = mock_edge(vec![
+        (200, r#"{"data":[{"group":"same_exchange","count":1,"next_cursor":"next","items":[{
+            "memory_id":"340282366920938463463374607431768211455",
+            "text":"kettle","kind":"episodic","space_id":"space-a","session_id":"9007199254740993",
+            "lifecycle":{"state":"current"},"created_at_unix_nanos":12,"occurred_at_unix_nanos":11,
+            "salience_now":0.25,"salience_initial":0.5,
+            "counts":{"state":"exact","value":{"statements":0,"entities":0,"people":0,"relations":0,"links_in":0,"links_out":0}},
+            "pipeline":{"state":"settled"},"via":"exchange-a"
+        }]}],"meta":{}}"#),
+        (200, r#"{"data":[],"meta":{}}"#),
+    ]).await;
+    let client = client(&edge);
+    let query = MemoryRelatedQuery {
+        group: Some(MemoryRelatedGroupKind::SameExchange),
+        limit: Some(2),
+        cursor: Some("a+b/=".into()),
+    };
+    let page = client
+        .memory_related("42", &query)
+        .await
+        .expect("related page");
+    assert_eq!(page.data.len(), 1);
+    let group = &page.data[0];
+    assert_eq!(group.group, MemoryRelatedGroupKind::SameExchange);
+    assert_eq!(group.count, 1);
+    assert_eq!(group.next_cursor.as_deref(), Some("next"));
+    assert_eq!(group.items.len(), 1);
+    assert_eq!(group.items[0].memory.memory_id, u128::MAX.to_string());
+    assert_eq!(group.items[0].memory.session_id, 9_007_199_254_740_993);
+    assert_eq!(group.items[0].via.as_deref(), Some("exchange-a"));
+
+    let page = client
+        .memory_related("42", &MemoryRelatedQuery::default())
+        .await
+        .expect("empty related page");
+    assert!(page.data.is_empty());
+
+    let seen = edge.seen();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0].method, "GET");
+    assert_eq!(
+        seen[0].path,
+        "/v1/memories/42/related?group=same_exchange&limit=2&cursor=a%2Bb%2F%3D"
+    );
+    assert_eq!(seen[1].path, "/v1/memories/42/related");
+}
+
+#[tokio::test]
+async fn memories_http_get_session() {
+    let edge = mock_edge(vec![
+        (200, r#"{"session_id":"9007199254740993","title":"notes","memory_count":1,"created_at":11,"last_active":12}"#),
+        (200, r#"{"session_id":"08","memory_count":0,"created_at":11,"last_active":12}"#),
+    ]).await;
+    let client = client(&edge);
+    let detail = client
+        .get_session(9_007_199_254_740_993)
+        .await
+        .expect("session detail");
+    assert_eq!(detail.session_id, 9_007_199_254_740_993);
+    assert_eq!(detail.title.as_deref(), Some("notes"));
+    assert_eq!(detail.memory_count, 1);
+    assert_eq!(detail.created_at, 11);
+    assert_eq!(detail.last_active, 12);
+
+    let error = client
+        .get_session(8)
+        .await
+        .expect_err("non-canonical session ID");
+    assert_eq!(error.code, "protocol");
+    let seen = edge.seen();
+    assert_eq!(seen.len(), 2);
+    assert!(seen.iter().all(|request| request.method == "GET"));
+    assert_eq!(seen[0].path, "/v1/sessions/9007199254740993");
+    assert_eq!(seen[1].path, "/v1/sessions/8");
+}
+
+#[tokio::test]
+async fn memories_http_similar() {
+    let edge = mock_edge(vec![
+        (200, r#"{"data":[{
+            "memory_id":"340282366920938463463374607431768211455",
+            "text":"kettle","kind":"episodic","speaker":null,"space_id":"space-a",
+            "session_id":"9007199254740993","session_ordinal":null,
+            "created_at_unix_nanos":9007199254740994,"occurred_at_unix_nanos":9007199254740993,
+            "lifecycle":{"state":"superseded","superseded_by":"9007199254740993"},
+            "salience_now":0.25,"salience_initial":0.5,
+            "counts":{"state":"exact","value":{"statements":1,"entities":2,"people":1,"relations":3,"links_in":4,"links_out":5}},
+            "pipeline":{"state":"failed","stage":"extraction","cause":"retry_exhausted"},
+            "source":{"client_request_id":"request-a","key_id":"key-a"},
+            "score":0.75
+        }],"meta":{"incomplete":true}}"#),
+        (200, r#"{"data":[],"meta":{"incomplete":false}}"#),
+    ]).await;
+    let client = client(&edge);
+
+    for (field, query) in [0, 101]
+        .map(|limit| {
+            (
+                "limit",
+                SimilarQuery {
+                    limit: Some(limit),
+                    ..SimilarQuery::default()
+                },
+            )
+        })
+        .into_iter()
+        .chain(
+            [-0.1, 1.1, f64::NAN, f64::INFINITY, f64::NEG_INFINITY].map(|score| {
+                (
+                    "min_score",
+                    SimilarQuery {
+                        min_score: Some(score),
+                        ..SimilarQuery::default()
+                    },
+                )
+            }),
+        )
+    {
+        let error = client.memory_similar("42", &query).await.expect_err(field);
+        assert_eq!(error.code, "config");
+        assert!(error.message.starts_with(field), "{error}");
+        assert!(edge.seen().is_empty());
+    }
+
+    let query = SimilarQuery {
+        limit: Some(100),
+        min_score: Some(0.0),
+        same_speaker: Some(false),
+    };
+    let page = client
+        .memory_similar("42", &query)
+        .await
+        .expect("similar page");
+    assert_eq!(
+        page.server_request_id,
+        Some(brain_db_sdk::ServerRequestId(42))
+    );
+    assert!(page.meta.incomplete);
+    assert_eq!(page.data.len(), 1);
+    let item = &page.data[0];
+    assert_eq!(item.score, 0.75);
+    assert_eq!(item.memory.memory_id, u128::MAX.to_string());
+    assert_eq!(item.memory.session_id, 9_007_199_254_740_993);
+    assert_eq!(item.memory.space_id.as_deref(), Some("space-a"));
+    assert!(item.memory.speaker.is_none());
+    let source = item.memory.source.as_ref().expect("source attribution");
+    assert_eq!(source.client_request_id.as_deref(), Some("request-a"));
+    assert_eq!(source.key_id.as_deref(), Some("key-a"));
+
+    let page = client
+        .memory_similar("42", &SimilarQuery::default())
+        .await
+        .expect("empty page");
+    assert_eq!(
+        page.server_request_id,
+        Some(brain_db_sdk::ServerRequestId(42))
+    );
+    assert!(page.data.is_empty());
+    assert!(!page.meta.incomplete);
+
+    let seen = edge.seen();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0].method, "GET");
+    assert_eq!(
+        seen[0].path,
+        "/v1/memories/42/similar?limit=100&min_score=0.0&same_speaker=false"
+    );
+    assert_eq!(seen[1].path, "/v1/memories/42/similar");
+}
+
+#[tokio::test]
+async fn memories_http_list_canonical_query_and_partial_page() {
+    let edge = mock_edge(vec![
+        (200, r#"{"data":[{
+            "memory_id":"340282366920938463463374607431768211455",
+            "text":"kettle","kind":"episodic","speaker":"A & B",
+            "session_id":"9007199254740993","session_ordinal":null,
+            "created_at_unix_nanos":9007199254740994,"occurred_at_unix_nanos":9007199254740993,
+            "lifecycle":{"state":"superseded","superseded_by":"9007199254740993"},
+            "salience_now":0.25,"salience_initial":0.5,
+            "counts":{"state":"exact","value":{"statements":1,"entities":2,"people":1,"relations":3,"links_in":4,"links_out":5}},
+            "pipeline":{"state":"failed","stage":"extraction","cause":"retry_exhausted"}
+        }],"meta":{"next_cursor":"next+/=","total":{"exactness":"estimate","value":9007199254740994}}}"#),
+        (200, r#"{"data":[],"meta":{"next_cursor":"later","scanned_through":9007199254740993,"total":{"exactness":"unknown"}}}"#),
+        (400, r#"{"type":"about:blank","title":"Invalid request","status":400,"code":"request.invalid","detail":"cursor does not match filters","instance":"/v1/memories","trace_id":"trace-42"}"#),
+        (200, r#"{"data":[],"meta":{"total":{"exactness":"exact","value":18446744073709551615}}}"#),
+        (200, r#"{"data":[],"meta":{"total":{"exactness":"estimate","value":"42"}}}"#),
+        (200, r#"{"data":[],"meta":{"total":{"exactness":"exact","value":-1}}}"#),
+    ])
+    .await;
+    let client =
+        client(&edge).with_retry_policy(HttpRetryPolicy::new(1, Duration::ZERO, Duration::ZERO));
+    let query = MemoryListQuery {
+        limit: Some(2),
+        cursor: None,
+        dir: Some(MemoryListDir::Asc),
+        sort: Some(MemoryListSort::Created),
+        q: Some("tea + kettle".into()),
+        kinds: Some("episodic,semantic".into()),
+        state: Some(MemoryListState::Superseded),
+        pipeline: Some(MemoryListPipeline::Failed),
+        speaker: Some("A & B".into()),
+        entity: Some("00000000-0000-4000-8000-000000000001".into()),
+        session: Some(9_007_199_254_740_993),
+        ids: Some("340282366920938463463374607431768211455,9007199254740993".into()),
+        created_from: Some(5),
+        created_to: Some(9_007_199_254_740_994),
+    };
+    let page = client.memory_list(&query).await.expect("populated page");
+    let request_id = Some(brain_db_sdk::ServerRequestId(42));
+    assert_eq!(page.server_request_id, request_id);
+    assert_eq!(page.data.len(), 1);
+    let row = &page.data[0];
+    assert_eq!(row.memory_id, "340282366920938463463374607431768211455");
+    assert_eq!(row.speaker.as_deref(), Some("A & B"));
+    assert_eq!(row.session_id, 9_007_199_254_740_993);
+    assert_eq!(row.session_ordinal, None);
+    assert_eq!(
+        row.lifecycle,
+        MemoryLifecycle::Superseded {
+            superseded_by: "9007199254740993".into()
+        }
+    );
+    assert!(
+        matches!(&row.counts, Known::Exact { value } if value.links_in == 4 && value.links_out == 5)
+    );
+    assert_eq!(
+        row.pipeline,
+        MemoryPipelineSummary::Failed {
+            stage: MemoryPipelineStage::Extraction,
+            cause: MemoryPipelineFailureCause::RetryExhausted,
+        }
+    );
+    assert_eq!(
+        page.meta.total,
+        MemoryTotal::Estimate {
+            value: 9_007_199_254_740_994
+        }
+    );
+
+    let continuation = MemoryListQuery {
+        cursor: page.meta.next_cursor,
+        ..query
+    };
+    let partial = client
+        .memory_list(&continuation)
+        .await
+        .expect("partial page");
+    assert!(partial.data.is_empty());
+    assert_eq!(partial.meta.next_cursor.as_deref(), Some("later"));
+    assert_eq!(partial.meta.scanned_through, Some(9_007_199_254_740_993));
+    assert_eq!(partial.meta.total, MemoryTotal::Unknown);
+
+    let invalid = MemoryListQuery {
+        state: Some(MemoryListState::Current),
+        ..continuation
+    };
+    let error = client
+        .memory_list(&invalid)
+        .await
+        .expect_err("cursor bound to filters");
+    assert_eq!(error.status, 400);
+    assert_eq!(error.code, "request.invalid");
+    assert_eq!(error.server_request_id(), request_id);
+
+    let exact = client.memory_list(&invalid).await.expect("exact total");
+    assert_eq!(exact.meta.total, MemoryTotal::Exact { value: u64::MAX });
+
+    for invalid_total in ["string total", "negative total"] {
+        let error = client.memory_list(&invalid).await.expect_err(invalid_total);
+        assert_eq!(error.status, 0);
+        assert_eq!(error.code, "protocol");
+        assert!(error.message.contains("meta.total.value"), "{error}");
+    }
+
+    let seen = edge.seen();
+    assert_eq!(seen.len(), 6);
+    assert!(seen
+        .iter()
+        .all(|request| request.method == "GET" && request.body.is_empty()));
+    let filters = "dir=asc&sort=created&q=tea+%2B+kettle&kinds=episodic%2Csemantic&state=superseded&pipeline=failed&speaker=A+%26+B&entity=00000000-0000-4000-8000-000000000001&session=9007199254740993&ids=340282366920938463463374607431768211455%2C9007199254740993&created_from=5&created_to=9007199254740994";
+    assert_eq!(seen[0].path, format!("/v1/memories?limit=2&{filters}"));
+    assert_eq!(
+        seen[1].path,
+        format!("/v1/memories?limit=2&cursor=next%2B%2F%3D&{filters}")
+    );
+    assert_eq!(
+        seen[2].path,
+        format!(
+            "/v1/memories?limit=2&cursor=next%2B%2F%3D&{}",
+            filters.replace("state=superseded", "state=current")
+        )
+    );
+}
+
+#[tokio::test]
+async fn memories_http_inspect_sections_decode() {
+    use brain_db_sdk::http::types::{
+        InspectQuestionSource, MemoryInspectQuery, MemoryInspectSectionName,
+    };
 
     let edge = mock_edge(vec![(200, INSPECT)]).await;
     let out = client(&edge)
-        .memory_inspect("m1")
+        .memory_inspect("1", &MemoryInspectQuery::default())
         .await
         .expect("memory_inspect");
-    assert_route(&edge, "GET", "/v1/memories/m1/inspect");
-    assert_eq!(out.memory_id, "m1");
-    // The memory↔memory edges are the read side of `link`, and decoding them
-    // is the only way a caller sees an edge they asserted — `artifact.graph`
-    // is the extractor's own graph and never carries one.
-    assert_eq!(out.edges.len(), 1);
-    assert_eq!(out.edges[0].kind, "caused");
-    assert_eq!(out.edges[0].direction, "outgoing");
-    assert_eq!(out.edges[0].peer, "m2");
-    // Absent on the wire when the edge carries no note; it must decode as
-    // None rather than fail the whole inspect.
-    assert!(out.edges[0].annotation.is_none());
-    let record = out.artifact.record.expect("record");
-    assert_eq!(record.kind, MemoryKind::Semantic);
-    assert_eq!(record.vector_dim, 768);
-    assert_eq!(record.lsn, 9);
-    let graph = out.artifact.graph.expect("graph");
-    // `event_at_unix_nanos` skips when absent on the edge; it must decode as
-    // None rather than fail the whole inspect.
-    assert_eq!(graph.edges[0].event_at_unix_nanos, None);
-    assert_eq!(out.artifact.keyword_fields[0].terms, ["kettle"]);
+    assert_route(&edge, "GET", "/v1/memories/1/inspect");
+    assert_eq!(out.memory_id, "1");
+    assert_eq!(out.text, "the kettle whistled");
+    assert!(out.vector.is_none());
+    assert_eq!(out.pending, [MemoryInspectSectionName::Relations]);
+    let sections = out.sections;
+    assert!(sections.relations.is_none());
+    assert_eq!(sections.links.total, None);
+    assert!(sections.links.truncated);
+    let links = sections.links.items;
+    assert_eq!(links.len(), 2);
+    assert_eq!(links[0].kind, "caused");
+    assert_eq!(links[0].direction, "outgoing");
+    assert_eq!(links[0].peer, "2");
+    assert_eq!(links[0].annotation, None);
+    assert_eq!(links[1].direction, "incoming");
+    assert_eq!(links[1].annotation.as_deref(), Some("earlier"));
+
+    let statements = sections.statements.expect("statements");
+    assert_eq!(statements.total, Some(1));
+    assert!(!statements.truncated);
+    let statement = &statements.items[0];
+    assert_eq!(statement.templated_questions, ["What whistled?"]);
+    let occurrence = statement.occurrence.as_ref().expect("occurrence");
+    assert_eq!(occurrence.actor.as_deref(), Some("the kettle"));
+    assert_eq!(occurrence.role_ranges["actor"][0].end, 10);
+
+    let questions = sections.questions.expect("questions");
+    assert_eq!(questions.items[0].source, InspectQuestionSource::Hyde);
+    let answer = questions.items[0].answer_range.expect("answer range");
+    assert_eq!((answer.start, answer.end), (0, 10));
+    assert_eq!(questions.items[1].answer_range, None);
+    assert_eq!(sections.entities.expect("entities").items[0].id, "e1");
+    assert_eq!(sections.keywords.expect("keywords").items[0].term, "kettle");
+    assert_eq!(
+        sections.indexing.expect("indexing").items[0].state,
+        "settled"
+    );
+    assert!(sections.exchange.expect("exchange").items[0].matched);
+}
+
+#[tokio::test]
+async fn memories_http_inspect_request_options() {
+    use brain_db_sdk::http::types::{MemoryInspectInclude, MemoryInspectQuery};
+
+    let reply = INSPECT.replacen('{', r#"{"vector":[0.25,-0.5],"#, 1);
+    let edge = mock_edge(vec![(200, &reply), (200, &reply)]).await;
+    let http = client(&edge);
+
+    for limit in [0, 201] {
+        let error =
+            MemoryInspectQuery::new(Some(42), Some(MemoryInspectInclude::Vector), Some(limit))
+                .expect_err("out-of-range limit");
+        assert_eq!(error.code, "config");
+        assert!(error.message.contains("section_limit"), "{error}");
+    }
+    assert!(edge.seen().is_empty());
+
+    for limit in [1, 200] {
+        let query =
+            MemoryInspectQuery::new(Some(42), Some(MemoryInspectInclude::Vector), Some(limit))
+                .expect("valid inspect options");
+        let out = http
+            .memory_inspect("1", &query)
+            .await
+            .expect("inspect with vector");
+        assert_eq!(out.vector.as_deref(), Some([0.25, -0.5].as_slice()));
+    }
+    let seen = edge.seen();
+    assert_eq!(seen.len(), 2);
+    for (request, limit) in seen.iter().zip([1, 200]) {
+        assert_eq!(request.method, "GET");
+        assert!(request.body.is_empty());
+        assert_eq!(
+            request.path,
+            format!("/v1/memories/1/inspect?as_of=42&include=vector&section_limit={limit}")
+        );
+    }
+}
+
+#[tokio::test]
+async fn memories_http_inspect_sections_reject_malformed_fields() {
+    use brain_db_sdk::http::types::MemoryInspectQuery;
+
+    for (section, field) in [
+        (r#"{"items":[],"total":null}"#, "truncated"),
+        (r#"{"items":[],"total":"1","truncated":false}"#, "total"),
+        (r#"{"items":[],"truncated":false}"#, "total"),
+    ] {
+        let reply = format!(
+            r#"{{"memory_id":"1","text":"the kettle whistled","sections":{{"links":{section}}},"pending":[]}}"#
+        );
+        let edge = mock_edge(vec![(200, &reply), (200, INSPECT)]).await;
+        let err = client(&edge)
+            .memory_inspect("1", &MemoryInspectQuery::default())
+            .await
+            .expect_err(field);
+        assert_eq!(err.code, "protocol");
+        assert!(err.message.contains("decode"), "{err}");
+        assert!(err.message.contains(field), "{err}");
+        assert_eq!(edge.seen().len(), 1);
+    }
 }
 
 #[tokio::test]
@@ -618,6 +1373,33 @@ async fn a_default_query_sends_no_query_string() {
 }
 
 #[tokio::test]
+async fn statement_detail_preserves_decimal_evidence_ids() {
+    let edge = mock_edge(vec![(200, STATEMENT)]).await;
+    let out = client(&edge)
+        .get_statement("s1", &GetStatementQuery::default())
+        .await
+        .expect("get_statement");
+    assert_eq!(out.evidence, ["340282366920938463463374607431768211455"]);
+}
+
+#[tokio::test]
+async fn statement_detail_requires_evidence() {
+    let mut reply: serde_json::Value = serde_json::from_str(STATEMENT).unwrap();
+    reply.as_object_mut().unwrap().remove("evidence").unwrap();
+    let reply = reply.to_string();
+    let edge = mock_edge(vec![(200, &reply)]).await;
+    let error = client(&edge)
+        .get_statement("s1", &GetStatementQuery::default())
+        .await
+        .expect_err("missing evidence must fail the statement response");
+    assert_eq!(error.code, "protocol");
+    assert!(
+        error.message.contains("missing field `evidence`"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
 async fn a_false_flag_is_sent_rather_than_skipped() {
     // `follow_supersession` defaults to true on the edge, so a client that
     // could not send `false` could not ask for the exact row it named.
@@ -664,6 +1446,7 @@ async fn statement_and_relation_reads_hit_their_routes() {
     assert!(path.contains("only_current=false"), "{path}");
     assert!(path.contains("min_confidence=0.5"), "{path}");
     assert_eq!(out.count, 2);
+    assert_eq!(out.statements[0].evidence, ["42"]);
     // The object side is a tagged union, not a string: `kind` selects the arm.
     match &out.statements[0].object {
         StatementObject::Entity { id } => assert_eq!(id, "e2"),
@@ -772,32 +1555,42 @@ async fn an_edge_that_omits_the_provenance_fields_still_decodes() {
 }
 
 #[tokio::test]
-async fn recall_sends_its_scope_only_when_one_is_asked_for() {
-    // An omitted `scope` is what asks for the edge's own default (the caller's
-    // own space); sending "space" explicitly would be the SDK deciding.
-    let edge = mock_edge(vec![(200, RECALL_EMPTY)]).await;
-    client(&edge)
+async fn recall_sends_only_contract_keys() {
+    let edge = mock_edge(vec![(200, RECALL_EMPTY), (200, RECALL_EMPTY)]).await;
+    let client = client(&edge);
+    client
         .recall(&RecallInput {
-            query: "kettle".to_string(),
+            query: "kettle".into(),
+            kinds: vec![MemoryKind::Semantic],
+            speaker: Some("Ada".into()),
+            entity: Some("e1".into()),
+            state: Some(MemoryListState::Forgotten),
             ..Default::default()
         })
         .await
-        .expect("recall");
-    assert!(
-        !edge.seen()[0].body.contains("scope"),
-        "scope must be absent"
-    );
+        .expect("filtered recall");
+    client
+        .recall(&RecallInput {
+            query: "kettle".into(),
+            ..Default::default()
+        })
+        .await
+        .expect("default recall");
 
-    let edge = mock_edge(vec![(200, RECALL_EMPTY)]).await;
-    client(&edge)
-        .recall(&RecallInput {
-            query: "kettle".to_string(),
-            scope: Some(RecallScope::Namespace),
-            ..Default::default()
+    let seen = edge.seen();
+    let filtered: serde_json::Value = serde_json::from_str(&seen[0].body).unwrap();
+    assert_eq!(
+        filtered,
+        serde_json::json!({
+            "query": "kettle",
+            "kinds": ["semantic"],
+            "speaker": "Ada",
+            "entity": "e1",
+            "state": "forgotten"
         })
-        .await
-        .expect("recall");
-    assert!(edge.seen()[0].body.contains(r#""scope":"namespace""#));
+    );
+    let defaults: serde_json::Value = serde_json::from_str(&seen[1].body).unwrap();
+    assert_eq!(defaults, serde_json::json!({"query": "kettle"}));
 }
 
 /// A shaped recall: the request declares a cell and a shape, and the answer
@@ -810,7 +1603,7 @@ async fn a_shaped_recall_round_trips_the_cell_claims_and_hit_detail() {
             "memories":[{"memory_id":"340282366920938463463374607431768211455","text":"t",
               "similarity_score":0.7,"fused_score":0.5,"rerank_score":null,
               "confidence":0.9,"salience":0.5,"kind":"semantic","created_at_unix_nanos":7,
-              "space_id":null,"session_id":3,
+              "space_id":null,"session_id":"3",
               "last_accessed_at_unix_nanos":8,
               "edges":[{"target":"12","kind":"derived_from","weight":0.25}],
               "contributing_retrievers":["semantic","graph","statement","a_future_lane"],
@@ -818,7 +1611,7 @@ async fn a_shaped_recall_round_trips_the_cell_claims_and_hit_detail() {
                 {"text":"Ada lives in Lisbon","subject":"Ada","event_at_unix_nanos":1700000000000000000},
                 {"text":"Ada likes tea","subject":"Ada","event_at_unix_nanos":null}],
               "salience_initial":0.4,
-              "access_count":2,"lsn":11,"flags":1,"consolidated_at_unix_nanos":null,
+              "access_count":2,"lsn":"11","flags":1,"consolidated_at_unix_nanos":null,
               "occurred_at_unix_nanos":6,"edges_out_count":1,"edges_in_count":0}],
             "shape_disposition":"honoured",
             "cell":{"subject":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7c","predicate":"app:lives_in"},
@@ -840,7 +1633,7 @@ async fn a_shaped_recall_round_trips_the_cell_claims_and_hit_detail() {
             want: Some(Want::Singular),
             resolved_cell: Some(cell.clone()),
             include_edges: true,
-            kind_filter: Some(vec![MemoryKind::Semantic]),
+            kinds: vec![MemoryKind::Semantic],
             session_filter: Some(vec![3]),
             claims_cursor: Some("01ab".to_string()),
             ..Default::default()
@@ -852,8 +1645,8 @@ async fn a_shaped_recall_round_trips_the_cell_claims_and_hit_detail() {
     assert_eq!(body["want"], "singular");
     assert_eq!(body["resolved_cell"]["predicate"], "app:lives_in");
     assert_eq!(body["include_edges"], true);
-    assert_eq!(body["kind_filter"], serde_json::json!(["semantic"]));
-    assert_eq!(body["session_filter"], serde_json::json!([3]));
+    assert_eq!(body["kinds"], serde_json::json!(["semantic"]));
+    assert_eq!(body["session_filter"], serde_json::json!(["3"]));
     assert_eq!(body["claims_cursor"], "01ab");
     for unset in ["include_text", "salience_floor", "age_bound_unix_nanos"] {
         assert!(body.get(unset).is_none(), "{unset} must be absent");
@@ -911,28 +1704,180 @@ async fn a_shaped_recall_round_trips_the_cell_claims_and_hit_detail() {
 }
 
 #[tokio::test]
-async fn space_state_reads_its_route_and_decodes_known_figures() {
-    let edge = mock_edge(vec![(
-        200,
-        r#"{"counts":{"state":"exact","value":{"memories":4,"entities":2,"relations":1,"sessions":1}},
-            "stored_bytes":{"state":"unknown","reason":"rebuilding"},
-            "stats_epoch":17}"#,
-    )])
-    .await;
-    let out = client(&edge)
-        .space_state("work/notes")
+async fn space_status_counts_are_numbers_and_write_lsns_are_strings() {
+    let body = serde_json::json!({
+        "settled": false,
+        "accepted_write_lsn": "18446744073709551615",
+        "settled_through_lsn": "9007199254740993",
+        "extraction_pending": 1,
+        "entity_resolution_pending": 2,
+        "statement_indexing_pending": 3,
+        "lexical_publication_pending": 4,
+        "statement_vectors_queued": 5,
+        "statement_vectors_in_flight": 6,
+        "auto_edges_pending": 7,
+        "temporal_edges_pending": 8,
+        "failed_writes": 9,
+        "first_failure": {
+            "write_lsn": "9007199254740994", "member": 0,
+            "stage": "extraction", "cause": "permanent_provider_failure"
+        },
+        "latest_failure": {
+            "write_lsn": "9007199254740995", "member": 1,
+            "stage": "statement_vectors", "cause": "retry_exhausted"
+        }
+    });
+    let reply = body.to_string();
+    let edge = mock_edge(vec![(200, &reply)]).await;
+    let status = client(&edge)
+        .space_status("work/notes")
         .await
-        .expect("space_state");
-    // The space is one path segment, whatever it contains.
+        .expect("space status");
+    assert_route(&edge, "GET", "/v1/spaces/work%2Fnotes/status");
+    assert_eq!(
+        [
+            status.extraction_pending,
+            status.entity_resolution_pending,
+            status.statement_indexing_pending,
+            status.lexical_publication_pending,
+            status.statement_vectors_queued,
+            status.statement_vectors_in_flight,
+            status.auto_edges_pending,
+            status.temporal_edges_pending,
+            status.failed_writes,
+        ],
+        [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    );
+    assert_eq!(status.accepted_write_lsn, u64::MAX);
+    assert_eq!(status.settled_through_lsn, 9_007_199_254_740_993);
+    let first = status.first_failure.expect("first failure");
+    assert_eq!(first.write_lsn, 9_007_199_254_740_994);
+    assert_eq!(first.member, 0);
+    assert_eq!(first.stage, LifecycleStage::Extraction);
+    assert_eq!(first.cause, LifecycleFailureCause::PermanentProviderFailure);
+    let latest = status.latest_failure.expect("latest failure");
+    assert_eq!(latest.write_lsn, 9_007_199_254_740_995);
+    assert_eq!(latest.member, 1);
+    assert_eq!(latest.stage, LifecycleStage::StatementVectors);
+    assert_eq!(latest.cause, LifecycleFailureCause::RetryExhausted);
+
+    for field in [
+        "extraction_pending",
+        "entity_resolution_pending",
+        "statement_indexing_pending",
+        "lexical_publication_pending",
+        "statement_vectors_queued",
+        "statement_vectors_in_flight",
+        "auto_edges_pending",
+        "temporal_edges_pending",
+        "failed_writes",
+    ] {
+        let mut invalid = body.clone();
+        invalid[field] = serde_json::Value::String(body[field].to_string());
+        let reply = invalid.to_string();
+        let edge = mock_edge(vec![(200, &reply)]).await;
+        let error = client(&edge)
+            .space_status("work/notes")
+            .await
+            .expect_err("string count");
+        assert_eq!(error.code, "protocol");
+        assert!(error.message.contains(&format!("{field}:")), "{error}");
+    }
+
+    for failure in ["first_failure", "latest_failure"] {
+        for field in ["stage", "cause"] {
+            for value in [serde_json::json!(0), serde_json::json!("unknown_name")] {
+                let mut invalid = body.clone();
+                invalid[failure][field] = value;
+                let reply = invalid.to_string();
+                let edge = mock_edge(vec![(200, &reply)]).await;
+                let error = client(&edge)
+                    .space_status("work/notes")
+                    .await
+                    .expect_err("invalid lifecycle failure name");
+                assert_eq!(error.code, "protocol");
+                assert!(error.message.contains(&format!("{field}:")), "{error}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn memories_http_space_state_counts() {
+    let body = r#"{
+        "extraction":"disabled",
+        "counts":{"state":"exact","value":{
+            "memories":{"exactness":"exact","value":12},
+            "entities":{"exactness":"unindexed"},
+            "relations":{"exactness":"exact","value":1},
+            "sessions":{"exactness":"exact","value":1},
+            "statements":{"exactness":"exact","value":7},
+            "forgotten":{"exactness":"exact","value":2}
+        }},
+        "by_kind":{"state":"exact","value":{
+            "episodic":{"exactness":"exact","value":8},
+            "semantic":{"exactness":"exact","value":4},
+            "consolidated":{"exactness":"unindexed"}
+        }},
+        "stored_bytes":{"state":"unknown","reason":"rebuilding"},
+        "stats_epoch":17
+    }"#;
+    let paused = body.replace(r#""extraction":"disabled""#, r#""extraction":"paused""#);
+    let missing = body.replace(r#""extraction":"disabled","#, "");
+    let plain_count = body.replace(r#"{"exactness":"exact","value":12}"#, "12");
+    let string_count = body.replace(r#"{"exactness":"exact","value":12}"#, r#""12""#);
+    let state_tagged_count = body.replace(
+        r#"{"exactness":"exact","value":12}"#,
+        r#"{"state":"exact","value":12}"#,
+    );
+    let numeric_bytes = body.replace(
+        r#"{"state":"unknown","reason":"rebuilding"}"#,
+        r#"{"state":"exact","value":{"records":64,"vectors":32,"lexical":16,"graph":8}}"#,
+    );
+    let string_value = body.replace(r#""value":12"#, r#""value":"12""#);
+    let skipped = concat!(
+        "event: lifecycle\n",
+        "id: 07070707-0707-0707-0707-070707070707:17\n",
+        r#"data: {"position":"17","write_lsn":"12","member":0,"attempt":"1","state":{"state":"skipped","obligation":{"stage":0,"item":"04040404-0404-0404-0404-040404040404","token":"2"}}}"#,
+        "\n\n",
+    );
+    let edge = mock_edge(vec![
+        (200, body),
+        (200, &plain_count),
+        (200, &string_count),
+        (200, &string_value),
+        (200, &state_tagged_count),
+        (200, &numeric_bytes),
+        (200, &paused),
+        (200, &missing),
+        (200, skipped),
+    ])
+    .await;
+    let http =
+        client(&edge).with_retry_policy(HttpRetryPolicy::new(1, Duration::ZERO, Duration::ZERO));
+    let out = http.space_state("work/notes").await.expect("space state");
     assert_route(&edge, "GET", "/v1/spaces/work%2Fnotes/state");
+    assert_eq!(out.extraction, ExtractionMode::Disabled);
     assert_eq!(
         out.counts,
         Known::Exact {
             value: SpaceCounts {
-                memories: 4,
-                entities: 2,
-                relations: 1,
-                sessions: 1,
+                memories: Count::Exact { value: 12 },
+                entities: Count::Unindexed,
+                relations: Count::Exact { value: 1 },
+                sessions: Count::Exact { value: 1 },
+                statements: Count::Exact { value: 7 },
+                forgotten: Count::Exact { value: 2 },
+            }
+        }
+    );
+    assert_eq!(
+        out.by_kind,
+        Known::Exact {
+            value: MemoryKindCounts {
+                episodic: Count::Exact { value: 8 },
+                semantic: Count::Exact { value: 4 },
+                consolidated: Count::Unindexed,
             }
         }
     );
@@ -943,6 +1888,45 @@ async fn space_state_reads_its_route_and_decodes_known_figures() {
         }
     );
     assert_eq!(out.stats_epoch, 17);
+
+    for invalid in ["plain count", "string count", "string value", "state tag"] {
+        let error = http.space_state("work/notes").await.expect_err(invalid);
+        assert_eq!(error.code, "protocol");
+        assert!(error.message.contains("memories:"), "{error}");
+    }
+
+    let out = http.space_state("work/notes").await.expect("numeric bytes");
+    let Known::Exact { value: bytes } = out.stored_bytes else {
+        panic!("expected exact stored bytes");
+    };
+    assert_eq!(
+        (bytes.records, bytes.vectors, bytes.lexical, bytes.graph),
+        (64, 32, 16, 8)
+    );
+
+    for (invalid, expected) in [
+        ("unknown extraction mode", "unknown variant `paused`"),
+        ("missing extraction mode", "missing field `extraction`"),
+    ] {
+        let error = http.space_state("work/notes").await.expect_err(invalid);
+        assert_eq!(error.code, "protocol");
+        assert!(error.message.contains(expected), "{error}");
+    }
+
+    let mut feed = http
+        .subscribe(&SubscribeQuery::default())
+        .await
+        .expect("subscribe");
+    let Some(Ok(FeedItem::Lifecycle(event))) = feed.next().await else {
+        panic!("expected a lifecycle event");
+    };
+    assert_eq!(event.position, 17);
+    let LifecycleState::Skipped { obligation } = event.state else {
+        panic!("expected a skipped obligation");
+    };
+    assert_eq!(obligation.stage, LifecycleStage::Extraction);
+    assert_eq!(obligation.item, "04040404-0404-0404-0404-040404040404");
+    assert_eq!(obligation.token, 2);
 }
 
 #[tokio::test]

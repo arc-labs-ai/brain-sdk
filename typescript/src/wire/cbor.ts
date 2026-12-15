@@ -64,6 +64,9 @@ export class F64 {
   constructor(public readonly value: number) {}
 }
 
+/** A CBOR map whose entries end with a break byte. */
+export class IndefiniteMap extends Map<string, unknown> {}
+
 /** Wrap a number as an f32 CBOR float (0xfa head). */
 export function f32(value: number): F32 {
   return new F32(value);
@@ -233,7 +236,12 @@ function writeValue(w: Writer, value: unknown): void {
     return;
   }
   if (value instanceof Map) {
-    w.pushHead(MAJOR_MAP, BigInt(value.size));
+    const indefinite = value instanceof IndefiniteMap;
+    if (indefinite) {
+      w.pushByte((MAJOR_MAP << 5) | 31);
+    } else {
+      w.pushHead(MAJOR_MAP, BigInt(value.size));
+    }
     for (const [k, v] of value) {
       if (typeof k === "string" || typeof k === "number" || typeof k === "bigint") {
         writeValue(w, k);
@@ -242,6 +250,7 @@ function writeValue(w: Writer, value: unknown): void {
       }
       writeValue(w, v);
     }
+    if (indefinite) w.pushByte(0xff);
     return;
   }
   // `String(value)` renders every plain object as the literal `[object

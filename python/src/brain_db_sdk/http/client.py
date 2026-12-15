@@ -23,7 +23,7 @@ import urllib.request
 import uuid
 from collections.abc import Mapping, Sequence
 from http.client import HTTPException, IncompleteRead
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Literal, Optional
 
 if TYPE_CHECKING:
     from http.client import HTTPMessage
@@ -41,8 +41,8 @@ from .metadata import REQUEST_ID_HEADER, parse_receipt, parse_request_id
 from .names import (
     MemoryKind,
     MemoryListSort,
-    MemoryListTimeAxis,
-    RecallScope,
+    MemoryPipelineFilter,
+    MemoryStateFilter,
     RetireReason,
     WaitMode,
     Want,
@@ -72,8 +72,16 @@ from .types import (
     LlmCredentialCheck,
     LlmCredentialDeleted,
     MaterializeProceduralResult,
+    MemoryDetail,
+    MemoryHistoryResult,
     MemoryInspect,
     MemoryListPage,
+    MemoryReextractResult,
+    MemoryRelatedGroupKind,
+    MemoryRelatedResult,
+    MemoryRestoreResult,
+    MemorySimilarResult,
+    MemorySupersedeResult,
     MergeEntitiesResult,
     PlanResult,
     PutLlmCredentialResult,
@@ -89,6 +97,7 @@ from .types import (
     SchemaReplace,
     SchemaUpload,
     SchemaValidate,
+    SessionDetail,
     SessionErased,
     SessionProvision,
     SpaceErased,
@@ -105,6 +114,7 @@ from .types import (
     UnlinkResult,
     UnmergeEntityResult,
     Whoami,
+    _decimal_out,
 )
 
 DEFAULT_BASE_URL = "http://127.0.0.1:8080"
@@ -329,6 +339,7 @@ class BrainHttpClient:
         allow_duplicates: Optional[bool] = None,
         *,
         speaker: Optional[str] = None,
+        client_request_id: str | None = None,
     ) -> EncodeResult:
         """Store a memory with an optional author in ``speaker``.
 
@@ -343,11 +354,12 @@ class BrainHttpClient:
         body = _compact(
             {
                 "text": text,
-                "session": session,
+                "session": None if session is None else _decimal_out(session, "session"),
                 "occurred_at_unix_nanos": occurred_at,
                 "wait": wait,
                 "allow_duplicates": allow_duplicates,
                 "speaker": speaker,
+                "client_request_id": client_request_id,
             }
         )
         return EncodeResult.from_dict(self._request("POST", "/v1/memories", body, idempotent=True))
@@ -357,7 +369,6 @@ class BrainHttpClient:
         query: str,
         max_results: Optional[int] = None,
         subject: Optional[str] = None,
-        scope: Optional[RecallScope] = None,
         include_trace: Optional[bool] = None,
         include_graph: Optional[bool] = None,
         *,
@@ -370,15 +381,13 @@ class BrainHttpClient:
         session_filter: Optional[Sequence[int]] = None,
         age_bound_unix_nanos: Optional[int] = None,
         as_of_record_time_unix_nanos: Optional[int] = None,
-        kind_filter: Optional[Sequence[MemoryKind]] = None,
+        kinds: Sequence[MemoryKind] | None = None,
+        speaker: str | None = None,
+        entity: str | None = None,
+        state: MemoryStateFilter | None = None,
         salience_floor: Optional[float] = None,
     ) -> RecallResult:
         """Recall memories for a cue.
-
-        ``scope`` says how wide to read: ``"space"`` (the default — the
-        caller's own space) or ``"namespace"``, which fans out across every
-        space in the caller's namespace and merges the hits. Any other value is
-        rejected rather than quietly narrowed.
 
         ``include_trace`` returns Brain's read pipeline alongside the hits as
         :attr:`RecallResult.trace` — which retrievers ran, how they were
@@ -407,7 +416,8 @@ class BrainHttpClient:
         must clear; ``session_filter`` keeps memories written in those
         sessions; ``age_bound_unix_nanos`` keeps memories newer than that
         instant; ``as_of_record_time_unix_nanos`` reads the space as recorded
-        at that instant; ``kind_filter`` keeps those memory kinds;
+        at that instant; ``kinds`` keeps those memory kinds when nonempty;
+        ``speaker``, ``entity``, and ``state`` narrow the recall to matching memories;
         ``salience_floor`` is the floor a memory's salience must clear.
         """
         body = _compact(
@@ -415,7 +425,6 @@ class BrainHttpClient:
                 "query": query,
                 "max_results": max_results,
                 "subject": subject,
-                "scope": scope,
                 "include_trace": include_trace,
                 "include_graph": include_graph,
                 "include_edges": include_edges,
@@ -424,10 +433,17 @@ class BrainHttpClient:
                 "resolved_cell": None if resolved_cell is None else resolved_cell.to_dict(),
                 "claims_cursor": claims_cursor,
                 "confidence_threshold": confidence_threshold,
-                "session_filter": None if session_filter is None else list(session_filter),
+                "session_filter": (
+                    None
+                    if session_filter is None
+                    else [_decimal_out(s, "session_filter") for s in session_filter]
+                ),
                 "age_bound_unix_nanos": age_bound_unix_nanos,
                 "as_of_record_time_unix_nanos": as_of_record_time_unix_nanos,
-                "kind_filter": None if kind_filter is None else list(kind_filter),
+                "kinds": list(kinds) if kinds else None,
+                "speaker": speaker,
+                "entity": entity,
+                "state": state,
                 "salience_floor": salience_floor,
             }
         )
@@ -529,55 +545,182 @@ class BrainHttpClient:
         limit: Optional[int] = None,
         cursor: Optional[str] = None,
         dir: Optional[str] = None,  # noqa: A002 - the edge's query param is `dir`
-        include_tombstoned: Optional[bool] = None,
         *,
         sort: Optional[MemoryListSort] = None,
+        q: str | None = None,
         kinds: Optional[Sequence[MemoryKind]] = None,
-        time_axis: Optional[MemoryListTimeAxis] = None,
-        from_unix_nanos: Optional[int] = None,
-        to_unix_nanos: Optional[int] = None,
-        salience_min: Optional[float] = None,
-        salience_max: Optional[float] = None,
-        text_contains: Optional[str] = None,
+        state: MemoryStateFilter | None = None,
+        pipeline: MemoryPipelineFilter | None = None,
+        speaker: str | None = None,
+        entity: str | None = None,
+        session: int | None = None,
+        ids: Sequence[str] | None = None,
+        created_from: int | None = None,
+        created_to: int | None = None,
     ) -> MemoryListPage:
         """A page of stored memories, newest first by default.
 
         ``cursor`` is the previous page's ``next_cursor``; ``dir`` is ``desc``
         (the default) or ``asc``.
 
-        ``sort`` is ``"created"`` (the default), ``"salience"``,
-        ``"occurred"`` or ``"last_accessed"``. ``kinds`` keeps those memory
-        kinds; empty keeps every kind. ``from_unix_nanos`` / ``to_unix_nanos``
-        bound the clock ``time_axis`` names (``"created"``, the default, or
-        ``"occurred"``); ``0`` is unbounded. ``salience_min`` /
-        ``salience_max`` are inclusive. ``text_contains`` keeps memories whose
-        text contains that substring. Brain refuses a filter combination it
-        does not support.
+        ``sort`` accepts ``"created"``. An empty ``kinds`` filter keeps every kind.
+        ``ids`` accepts up to 100 decimal memory IDs.
+        ``created_from`` and ``created_to`` bound creation time in Unix nanoseconds.
         """
+        if ids is not None and len(ids) > 100:
+            raise BrainHttpError(0, "config", "ids must contain at most 100 memory IDs")
+        for field, value in (("created_from", created_from), ("created_to", created_to)):
+            if value is not None and (type(value) is not int or not 0 <= value < 1 << 64):
+                raise BrainHttpError(0, "config", f"{field} must be an unsigned 64-bit integer")
+
         query = _compact(
             {
                 "limit": limit,
                 "cursor": cursor,
                 "dir": dir,
-                "include_tombstoned": include_tombstoned,
                 "sort": sort,
+                "q": q,
                 "kinds": ",".join(kinds) if kinds else None,
-                "time_axis": time_axis,
-                "from_unix_nanos": from_unix_nanos,
-                "to_unix_nanos": to_unix_nanos,
-                "salience_min": salience_min,
-                "salience_max": salience_max,
-                "text_contains": text_contains,
+                "state": state,
+                "pipeline": pipeline,
+                "speaker": speaker,
+                "entity": entity,
+                "session": None if session is None else _decimal_out(session, "session"),
+                "ids": ",".join(ids) if ids else None,
+                "created_from": created_from,
+                "created_to": created_to,
             }
         )
         return MemoryListPage.from_dict(
             self._request("GET", "/v1/memories", query=query, idempotent=True)
         )
 
-    def memory_inspect(self, memory_id: str) -> MemoryInspect:
-        """The full encode-pipeline artifact behind one memory."""
+    def memory_inspect(
+        self,
+        memory_id: str,
+        *,
+        section_limit: int | None = None,
+        include: Literal["vector"] | None = None,
+        as_of: int | None = None,
+    ) -> MemoryInspect:
+        """Read anatomy sections for one memory.
+
+        ``section_limit`` caps rows per section and link direction (1 to 200).
+        Pass ``include="vector"`` to request the stored vector.
+        ``as_of`` selects a record time in Unix nanoseconds.
+        """
+        if section_limit is not None and (
+            isinstance(section_limit, bool)
+            or not isinstance(section_limit, int)
+            or not 1 <= section_limit <= 200
+        ):
+            raise BrainHttpError(0, "config", "section_limit must be an integer from 1 to 200")
+
+        query = _compact({"section_limit": section_limit, "include": include, "as_of": as_of})
         return MemoryInspect.from_dict(
-            self._request("GET", f"/v1/memories/{_seg(memory_id)}/inspect", idempotent=True)
+            self._request(
+                "GET", f"/v1/memories/{_seg(memory_id)}/inspect", query=query, idempotent=True
+            )
+        )
+
+    def memory_get(self, memory_id: str) -> MemoryDetail:
+        """Read one memory in the caller's space."""
+        return MemoryDetail.from_dict(
+            self._request("GET", f"/v1/memories/{_seg(memory_id)}", idempotent=True)
+        )
+
+    def memory_reextract(self, memory_id: str) -> MemoryReextractResult:
+        """Queue extraction for a memory that still needs it."""
+        return MemoryReextractResult.from_dict(
+            self._request("POST", f"/v1/memories/{_seg(memory_id)}/reextract", idempotent=True)
+        )
+
+    def memory_restore(self, memory_id: str) -> MemoryRestoreResult:
+        """Restore a forgotten memory in the caller's space."""
+        return MemoryRestoreResult.from_dict(
+            self._request("POST", f"/v1/memories/{_seg(memory_id)}/restore", idempotent=True)
+        )
+
+    def memory_supersede(
+        self,
+        memory_id: str,
+        text: str,
+        speaker: str | None = None,
+        session: int | None = None,
+        occurred_at_unix_nanos: int | None = None,
+        client_request_id: str | None = None,
+    ) -> MemorySupersedeResult:
+        """Replace a memory with newly supplied text."""
+        body = _compact(
+            {
+                "text": text,
+                "speaker": speaker,
+                "session": None if session is None else _decimal_out(session, "session"),
+                "occurred_at_unix_nanos": occurred_at_unix_nanos,
+                "client_request_id": client_request_id,
+            }
+        )
+        return MemorySupersedeResult.from_dict(
+            self._request(
+                "POST", f"/v1/memories/{_seg(memory_id)}/supersede", body, idempotent=True
+            )
+        )
+
+    def memory_similar(
+        self,
+        memory_id: str,
+        limit: int | None = None,
+        min_score: float | None = None,
+        same_speaker: bool | None = None,
+    ) -> MemorySimilarResult:
+        """Read memories ranked by similarity to one memory."""
+        return MemorySimilarResult.from_dict(
+            self._request(
+                "GET",
+                f"/v1/memories/{_seg(memory_id)}/similar",
+                query=_compact(
+                    {"limit": limit, "min_score": min_score, "same_speaker": same_speaker}
+                ),
+                idempotent=True,
+            )
+        )
+
+    def memory_history(
+        self, memory_id: str, limit: int | None = None, cursor: str | None = None
+    ) -> MemoryHistoryResult:
+        """Read a page of one memory's history."""
+        return MemoryHistoryResult.from_dict(
+            self._request(
+                "GET",
+                f"/v1/memories/{_seg(memory_id)}/history",
+                query=_compact({"limit": limit, "cursor": cursor}),
+                idempotent=True,
+            )
+        )
+
+    def memory_related(
+        self,
+        memory_id: str,
+        group: MemoryRelatedGroupKind | str | None = None,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> MemoryRelatedResult:
+        """Read related memories grouped by how they are connected."""
+        return MemoryRelatedResult.from_dict(
+            self._request(
+                "GET",
+                f"/v1/memories/{_seg(memory_id)}/related",
+                query=_compact(
+                    {
+                        "group": group.value
+                        if isinstance(group, MemoryRelatedGroupKind)
+                        else group,
+                        "limit": limit,
+                        "cursor": cursor,
+                    }
+                ),
+                idempotent=True,
+            )
         )
 
     # --- entities ---------------------------------------------------------
@@ -1026,7 +1169,7 @@ class BrainHttpClient:
             self._request(
                 "POST",
                 "/v1/sessions",
-                _compact({"session_id": session_id, "title": title}),
+                _compact({"session_id": _decimal_out(session_id, "session_id"), "title": title}),
                 idempotent=True,
             )
         )
@@ -1035,6 +1178,12 @@ class BrainHttpClient:
         """The sessions in the caller's space."""
         return ListSessionsResult.from_dict(
             self._request("GET", "/v1/sessions", query=_compact({"limit": limit}), idempotent=True)
+        )
+
+    def get_session(self, session_id: int) -> SessionDetail:
+        """Read one session in the caller's space."""
+        return SessionDetail.from_dict(
+            self._request("GET", f"/v1/sessions/{_seg(str(session_id))}", idempotent=True)
         )
 
     def delete_session(self, session_id: int, hard: bool = False) -> SessionErased:
@@ -1486,7 +1635,7 @@ class BrainHttpClient:
                         "text": text,
                         "vector": list(vector),
                         "model_fingerprint": model_fingerprint,
-                        "session": session,
+                        "session": None if session is None else _decimal_out(session, "session"),
                         "kind": kind,
                         "salience_hint": salience_hint,
                         "deduplicate": deduplicate,
@@ -1514,7 +1663,9 @@ class BrainHttpClient:
                 "/v1/procedural/materialize",
                 _compact(
                     {
-                        "sessions": list(sessions) if sessions else None,
+                        "sessions": [_decimal_out(s, "sessions") for s in sessions]
+                        if sessions
+                        else None,
                         "top_k": top_k,
                         "min_confidence": min_confidence,
                         "categories": list(categories) if categories else None,
@@ -1793,7 +1944,7 @@ class BrainHttpClient:
                 "entity_anchor": entity_anchor,
                 "kinds": list(kinds) if kinds else None,
                 "predicates": list(predicates) if predicates else None,
-                "sessions": list(sessions) if sessions else None,
+                "sessions": [_decimal_out(s, "sessions") for s in sessions] if sessions else None,
                 "time_range": dict(time_range) if time_range else None,
                 "as_of_record_time_unix_nanos": as_of_record_time_unix_nanos,
                 "confidence_min": confidence_min,
@@ -1832,7 +1983,9 @@ class BrainHttpClient:
                 "valid_to_unix_nanos": valid_to_unix_nanos,
                 "extractor_id": extractor_id,
                 "schema_version": schema_version,
-                "session_id": session_id,
+                "session_id": None
+                if session_id is None
+                else _decimal_out(session_id, "session_id"),
                 "evidence": list(evidence) if evidence else None,
             }
         )
@@ -1859,7 +2012,9 @@ class BrainHttpClient:
                 "valid_from_unix_nanos": valid_from_unix_nanos,
                 "valid_to_unix_nanos": valid_to_unix_nanos,
                 "extractor_id": extractor_id,
-                "session_id": session_id,
+                "session_id": None
+                if session_id is None
+                else _decimal_out(session_id, "session_id"),
                 "evidence": list(evidence) if evidence else None,
                 "properties": properties,
             }

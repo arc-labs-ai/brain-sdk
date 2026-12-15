@@ -315,6 +315,10 @@ fn registry() -> BTreeMap<&'static str, Checker> {
     // value is disputed, and the explicit "there is no such fact".
     payload!("resp_recall_contested", RecallResponseFrame);
     payload!("resp_recall_empty", RecallResponseFrame);
+    payload!("req_memory_get", MemoryGetRequest);
+    payload!("resp_memory_get", MemoryGetResponse);
+    payload!("req_memory_similar", MemorySimilarRequest);
+    payload!("resp_memory_similar", MemorySimilarResponse);
     payload!("req_memory_list", MemoryListRequest);
     payload!("resp_memory_list", MemoryListResponseFrame);
     payload!("req_memory_inspect", MemoryInspectRequest);
@@ -323,6 +327,21 @@ fn registry() -> BTreeMap<&'static str, Checker> {
     payload!("req_graph_fetch", GraphFetchRequest);
     payload!("resp_graph_fetch", GraphFetchResponseFrame);
     payload!("resp_forget", ForgetResponse);
+    payload!("req_memory_history", MemoryHistoryRequest);
+    payload!("resp_memory_history", MemoryHistoryResponse);
+    payload!("req_memory_related", MemoryRelatedRequest);
+    payload!("resp_memory_related", MemoryRelatedResponse);
+    payload!("req_memory_supersede", MemorySupersedeRequest);
+    payload!("resp_memory_supersede", MemorySupersedeResponse);
+    payload!("req_memory_restore", RestoreRequest);
+    payload!("resp_memory_restore", RestoreResponse);
+    payload!("req_memory_reextract", ReextractRequest);
+    payload!("resp_memory_reextract", ReextractResponse);
+    payload!("resp_memory_lagged_event", SubscriptionEvent);
+    payload!("resp_memory_forgotten_event", SubscriptionEvent);
+    payload!("resp_memory_superseded_event", SubscriptionEvent);
+    payload!("resp_memory_restored_event", SubscriptionEvent);
+    payload!("resp_memory_lifecycle_event", SubscriptionEvent);
     payload!("req_entity_create", EntityCreateRequest);
     payload!("resp_entity_create", EntityCreateResponse);
     payload!("req_statement_create", StatementCreateRequest);
@@ -354,6 +373,7 @@ fn registry() -> BTreeMap<&'static str, Checker> {
     // server actually emits for a derivation stage went unverified here.
     payload!("resp_subscribe_event_stage", SubscriptionEvent);
     payload!("req_space_create", SpaceCreateRequest);
+    payload!("req_space_create_extraction_disabled", SpaceCreateRequest);
     payload!("req_space_list", SpaceListRequest);
     payload!("req_space_delete", SpaceDeleteRequest);
     payload!("resp_space_create", SpaceCreateResponse);
@@ -362,15 +382,19 @@ fn registry() -> BTreeMap<&'static str, Checker> {
     payload!("req_space_state", SpaceStateRequest);
     payload!("resp_space_state", SpaceStateResponse);
     payload!("resp_space_state_bytes", SpaceStateResponse);
+    payload!("req_space_status", SpaceStatusRequest);
+    payload!("resp_space_status", SpaceStatusResponse);
     payload!("req_receipt_lookup", ReceiptLookupRequest);
     payload!("req_receipt_lookup_by_request_id", ReceiptLookupRequest);
     payload!("resp_receipt_lookup_found", ReceiptLookupResponse);
     payload!("resp_receipt_lookup_in_flight", ReceiptLookupResponse);
     payload!("resp_receipt_lookup_not_found", ReceiptLookupResponse);
     payload!("req_session_create", SessionCreateRequest);
+    payload!("req_session_get", SessionGetRequest);
     payload!("req_session_list", SessionListRequest);
     payload!("req_session_delete", SessionDeleteRequest);
     payload!("resp_session_create", SessionCreateResponse);
+    payload!("resp_session_get", SessionView);
     payload!("resp_session_list", SessionListResponse);
     payload!("resp_session_delete", SessionDeleteResponse);
     payload!("req_llm_credential_put", LlmCredentialPutRequest);
@@ -524,6 +548,10 @@ fn registry() -> BTreeMap<&'static str, Checker> {
     payload!("resp_error_validation", ErrorResponse);
     payload!("resp_error_not_found", ErrorResponse);
     payload!("resp_error_conflict", ErrorResponse);
+    payload!("resp_error_lifecycle_already_superseded", ErrorResponse);
+    payload!("resp_error_lifecycle_forgotten", ErrorResponse);
+    payload!("resp_error_lifecycle_hard_forgotten", ErrorResponse);
+    payload!("resp_error_lifecycle_restore_window_closed", ErrorResponse);
     payload!("resp_error_resource_exhausted", ErrorResponse);
     payload!("resp_error_internal", ErrorResponse);
     payload!("resp_error_unavailable", ErrorResponse);
@@ -568,6 +596,14 @@ fn index_cases() -> Vec<String> {
         .iter()
         .map(|c| c["name"].as_str().expect("case name").to_string())
         .collect()
+}
+
+#[test]
+fn req_space_create_extraction_disabled_decodes_disabled() {
+    let request: SpaceCreateRequest =
+        from_cbor_bytes(&read_bin("req_space_create_extraction_disabled"))
+            .expect("decode SPACE_CREATE with extraction disabled");
+    assert_eq!(request.extraction, ExtractionMode::Disabled);
 }
 
 #[test]
@@ -885,4 +921,554 @@ fn c1_envelopes_match_the_plan_vectors() {
         assert_eq!(envelope.receipt.op, op);
         assert_eq!(to_cbor_bytes(&envelope), expected);
     }
+}
+
+// Arbitrary-precision JSON numbers serialize as marker maps in CBOR.
+fn fixture_cbor(json: &serde_json::Value) -> ciborium::value::Value {
+    use ciborium::value::Value;
+    use serde_json::Value as Json;
+
+    match json {
+        Json::Number(number) if number.is_u64() => Value::Integer(number.as_u64().unwrap().into()),
+        Json::Number(number) if number.is_i64() => Value::Integer(number.as_i64().unwrap().into()),
+        Json::Number(number) if number.is_f64() => Value::Float(number.as_f64().unwrap()),
+        Json::Number(number) => panic!("fixture number outside supported range: {number}"),
+        Json::Array(items) => Value::Array(items.iter().map(fixture_cbor).collect()),
+        Json::Object(fields) => Value::Map(
+            fields
+                .iter()
+                .map(|(key, value)| (Value::Text(key.clone()), fixture_cbor(value)))
+                .collect(),
+        ),
+        scalar => Value::serialized(scalar).unwrap(),
+    }
+}
+
+#[test]
+fn memories_read_wire() {
+    use serde_json::json;
+
+    let page = json!({
+        "items": [],
+        "next_cursor": [17, 42],
+        "total": {"exactness": "estimate", "value": 12},
+        "scanned_through": 123
+    });
+    let decoded =
+        from_cbor_bytes::<MemoryListResponseFrame>(&to_cbor_bytes(&fixture_cbor(&page))).unwrap();
+    assert_eq!(decoded.items, []);
+    assert_eq!(decoded.next_cursor, [17, 42]);
+    assert_eq!(decoded.total, MemoryListTotalWire::Estimate { value: 12 });
+    assert_eq!(decoded.scanned_through, Some(123));
+    assert_eq!(serde_json::to_value(&decoded).unwrap(), page);
+
+    let mut request = json!({
+        "sort": 0, "dir": 1, "limit": 10, "cursor": [], "kinds": [],
+        "q": "kettle", "pipeline": "failed"
+    });
+    let decoded =
+        from_cbor_bytes::<MemoryListRequest>(&to_cbor_bytes(&fixture_cbor(&request))).unwrap();
+    assert_eq!(decoded.sort, MemoryListSortWire::Created);
+    assert_eq!(decoded.dir, MemoryListDirWire::Desc);
+    assert_eq!(decoded.state, MemoryListStateWire::Current);
+    assert_eq!(decoded.pipeline, Some(MemoryListPipelineWire::Failed));
+    assert_eq!(decoded.q.as_deref(), Some("kettle"));
+    request["sort"] = json!(1);
+    assert!(from_cbor_bytes::<MemoryListRequest>(&to_cbor_bytes(&fixture_cbor(&request))).is_err());
+
+    let invalid = json!({"memory_id": 7, "include": ["embedding"]});
+    assert!(
+        from_cbor_bytes::<MemoryInspectRequest>(&to_cbor_bytes(&fixture_cbor(&invalid))).is_err()
+    );
+
+    let anatomy = json!({
+        "memory_id": 7,
+        "text": "the kettle is on",
+        "artifact": {},
+        "links": {"rows": [], "total": 12, "truncated": true},
+        "pending": ["questions"]
+    });
+    let decoded =
+        from_cbor_bytes::<MemoryInspectResponse>(&to_cbor_bytes(&fixture_cbor(&anatomy))).unwrap();
+    assert_eq!(decoded.artifact.vector, [0.0_f32; 0]);
+    assert!(decoded.links.truncated);
+    assert_eq!(decoded.links.total, Some(12));
+    assert_eq!(decoded.pending, [MemoryInspectSectionName::Questions]);
+    let reencoded = from_cbor_bytes::<serde_json::Value>(&to_cbor_bytes(&decoded)).unwrap();
+    assert_eq!(reencoded, anatomy);
+
+    let census = json!({
+        "counts": {"state": "exact", "value": {
+            "memories": {"state": "exact", "value": 12},
+            "entities": {"state": "exact", "value": 0},
+            "relations": {"state": "exact", "value": 0},
+            "sessions": {"state": "exact", "value": 1},
+            "statements": {"state": "exact", "value": 3},
+            "forgotten": {"state": "unindexed"}
+        }},
+        "by_kind": {"state": "exact", "value": {
+            "episodic": {"state": "exact", "value": 12},
+            "semantic": {"state": "unindexed"},
+            "consolidated": {"state": "exact", "value": 0}
+        }},
+        "stored_bytes": {"state": "unknown", "reason": "rebuilding"},
+        "stats_epoch": 9,
+        "extraction": "disabled"
+    });
+    let decoded =
+        from_cbor_bytes::<SpaceStateResponse>(&to_cbor_bytes(&fixture_cbor(&census))).unwrap();
+    assert_eq!(decoded.extraction, ExtractionMode::Disabled);
+    let Known::Exact { value: counts } = decoded.counts else {
+        panic!("expected available census");
+    };
+    assert_eq!(counts.statements, Count::Exact { value: 3 });
+    assert_eq!(counts.forgotten, Count::Unindexed);
+    let Known::Exact { value: kinds } = decoded.by_kind else {
+        panic!("expected available kind counts");
+    };
+    assert_eq!(kinds.episodic, Count::Exact { value: 12 });
+    assert_eq!(kinds.semantic, Count::Unindexed);
+    assert_eq!(serde_json::to_value(&decoded).unwrap(), census);
+
+    let skipped = b"\xa2\x65state\x67skipped\x6aobligation\xa3\x65stage\x04\x64item\x50\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x65token\x09";
+    let decoded = from_cbor_bytes::<LifecycleState>(skipped).unwrap();
+    assert_eq!(
+        decoded,
+        LifecycleState::Skipped {
+            obligation: LifecycleObligation {
+                stage: LifecycleStage::StatementVectors,
+                item: *b"\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f",
+                token: 9,
+            }
+        }
+    );
+    assert_eq!(to_cbor_bytes(&decoded), skipped);
+}
+
+#[test]
+fn memories_read_wire_recall_filters() {
+    use ciborium::value::Value;
+
+    let request = brain_db_sdk::RecallBuilder::new("museum")
+        .kinds(vec![MemoryKindWire::Semantic, MemoryKindWire::Episodic])
+        .speaker("Alice")
+        .entity([7; 16])
+        .state(MemoryListStateWire::Forgotten)
+        .build();
+    let wire = to_cbor_bytes(&request);
+    let mut map: Value = from_cbor_bytes(&wire).unwrap();
+    assert_eq!(
+        *cbor_field_mut(&mut map, "kinds"),
+        Value::Array(vec![Value::Integer(1.into()), Value::Integer(0.into())])
+    );
+    assert_eq!(cbor_field_mut(&mut map, "speaker").as_text(), Some("Alice"));
+    assert_eq!(
+        *cbor_field_mut(&mut map, "entity"),
+        Value::Bytes(vec![7; 16])
+    );
+    assert_eq!(
+        cbor_field_mut(&mut map, "state").as_text(),
+        Some("forgotten")
+    );
+    assert_eq!(from_cbor_bytes::<RecallRequest>(&wire).unwrap(), request);
+
+    let mut invalid = map.clone();
+    cbor_field_mut(&mut invalid, "kinds")
+        .as_array_mut()
+        .unwrap()[0] = Value::Integer(255.into());
+    assert!(from_cbor_bytes::<RecallRequest>(&to_cbor_bytes(&invalid)).is_err());
+    *cbor_field_mut(&mut map, "state") = Value::Text("invalid".into());
+    assert!(from_cbor_bytes::<RecallRequest>(&to_cbor_bytes(&map)).is_err());
+
+    map.as_map_mut().unwrap().retain(|(key, _)| {
+        !matches!(
+            key.as_text(),
+            Some("kinds" | "speaker" | "entity" | "state")
+        )
+    });
+    let defaults: RecallRequest = from_cbor_bytes(&to_cbor_bytes(&map)).unwrap();
+    assert_eq!(defaults, brain_db_sdk::RecallBuilder::new("museum").build());
+    assert_eq!(defaults.kinds, []);
+    assert_eq!(defaults.state, MemoryListStateWire::Current);
+
+    let row = serde_json::json!({
+        "memory_id": 17, "speaker": "Alice", "text": "Visited the museum",
+        "matched_statements": [],
+        "matched_question": {"ordinal": 2, "source": "hyde", "text": "Who visited the museum?"},
+        "exchange": [{
+            "memory_id": 17, "text": "Visited the museum", "occurred_at_unix_nanos": null,
+            "created_at_unix_nanos": 11, "speaker": "Alice", "matched": true
+        }],
+        "similarity_score": 0.75, "confidence": 0.5, "salience_now": 0.25,
+        "kind": 1, "space_id": null,
+        "session_id": 9, "session_ordinal": 3,
+        "lifecycle": {"state": "forgotten", "forgotten_at": 19, "restore_until": 29},
+        "counts": {"state": "exact", "value": {
+            "statements": 1, "entities": 2, "people": 1, "relations": 3,
+            "links_in": 4, "links_out": 5
+        }},
+        "pipeline": {"state": "failed", "stage": "extraction", "cause": "retry_exhausted"},
+        "created_at_unix_nanos": 11, "edges": null, "contributing_retrievers": [],
+        "fused_score": 0.5, "rerank_score": 0.875, "salience_initial": 1.0,
+        "lsn": 1, "flags": 0, "consolidated_at_unix_nanos": null,
+        "occurred_at_unix_nanos": null, "edges_out_count": 5, "edges_in_count": 4, "graph": null
+    });
+    let mut raw = fixture_cbor(&row);
+    *cbor_field_mut(&mut raw, "space_id") = Value::Bytes(vec![8; 16]);
+    let hit: MemoryResult = from_cbor_bytes(&to_cbor_bytes(&raw)).unwrap();
+    let mut projected = serde_json::to_value(&hit).unwrap();
+    projected["space_id"] = serde_json::Value::Null;
+    assert_eq!(projected, row);
+    assert_eq!(hit.space_id, [8; 16]);
+    assert_eq!(
+        from_cbor_bytes::<MemoryResult>(&to_cbor_bytes(&hit)).unwrap(),
+        hit
+    );
+
+    let question = cbor_field_mut(&mut raw, "matched_question");
+    *cbor_field_mut(question, "source") = Value::Text("turn".into());
+    let hit: MemoryResult = from_cbor_bytes(&to_cbor_bytes(&raw)).unwrap();
+    assert_eq!(
+        hit.matched_question.unwrap().source,
+        MatchedQuestionSourceWire::Turn
+    );
+
+    let question = cbor_field_mut(&mut raw, "matched_question");
+    *cbor_field_mut(question, "source") = Value::Text("invalid".into());
+    assert!(from_cbor_bytes::<MemoryResult>(&to_cbor_bytes(&raw)).is_err());
+    *cbor_field_mut(&mut raw, "matched_question") = Value::Null;
+    let hit: MemoryResult = from_cbor_bytes(&to_cbor_bytes(&raw)).unwrap();
+    assert_eq!(hit.matched_question, None);
+}
+
+#[test]
+fn memories_read_wire_single_reads() {
+    use brain_db_sdk::wire::{cbor::CborError, opcode::Opcode};
+    use ciborium::value::Value;
+
+    // Server body fixtures: brain-protocol/src/envelope/response.rs,
+    // memories_single_read_response_wire_round_trip.
+    const MEMORY_ID: WireMemoryId = (1 << 64) + 1;
+    const SESSION_ID: u64 = (1 << 53) + 1;
+    const ROW: &[u8] = b"\xae\
+        \x69memory_id\xc2\x49\x01\x00\x00\x00\x00\x00\x00\x00\x01\
+        \x68space_id\x50\
+        \x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\
+        \x6asession_id\x1b\x00\x20\x00\x00\x00\x00\x00\x01\
+        \x6fsession_ordinal\xf6\x67speaker\xf6\x64text\x64note\x64kind\x01\
+        \x69lifecycle\xa1\x65state\x67current\
+        \x75created_at_unix_nanos\x01\x76occurred_at_unix_nanos\x00\
+        \x6csalience_now\xf9\x38\x00\x70salience_initial\xf9\x3c\x00\
+        \x66counts\xa2\x65state\x67unknown\x66reason\x6arebuilding\
+        \x68pipeline\xa3\x65state\x66failed\x65stage\x6aextraction\x65cause\x6fretry_exhausted";
+
+    let detail_bytes = [
+        b"\xa5\x66memory".as_slice(),
+        ROW,
+        b"\x68text_len\x04\x63lsn\x18\x2a\x69stored_at\x01\
+          \x68pipeline\xa2\x65state\x65exact\x65value\
+          \xa2\x67settled\xf4\x66stages\x82\
+          \xbf\x65stage\x6aextraction\x65state\x66failed\x65cause\x6fretry_exhausted\
+          \x67attempt\x02\x62at\x19\x01\x2c\xff\
+          \xbf\x65stage\x71entity_resolution\x65state\x67skipped\
+          \x67attempt\x01\x62at\x19\x01\x2d\xff",
+    ]
+    .concat();
+
+    let session_bytes = b"\xa4\x6asession_id\x1b\x00\x20\x00\x00\x00\x00\x00\x01\
+        \x75created_at_unix_nanos\x01\x76last_active_unix_nanos\x02\x6cmemory_count\x03";
+
+    let similar_bytes = [
+        b"\xa2\x65items\x81\xa2\x66memory".as_slice(),
+        ROW,
+        b"\x65score\xf9\x3a\x00\x6aincomplete\xf5",
+    ]
+    .concat();
+
+    for (opcode, code) in [
+        (Opcode::MemoryGetReq, 0x002B),
+        (Opcode::MemoryGetResp, 0x00AB),
+        (Opcode::SessionGetReq, 0x002C),
+        (Opcode::SessionGetResp, 0x00AC),
+        (Opcode::MemorySimilarReq, 0x002D),
+        (Opcode::MemorySimilarResp, 0x00AD),
+    ] {
+        assert_eq!(opcode.as_u16(), code);
+    }
+
+    let memory_request = b"\xa1\x69memory_id\xc2\x49\x01\x00\x00\x00\x00\x00\x00\x00\x01";
+    let get = from_cbor_bytes::<MemoryGetRequest>(memory_request).unwrap();
+    assert_eq!(get.memory_id, MEMORY_ID);
+    assert_eq!(get.act_as, None);
+    assert_eq!(to_cbor_bytes(&get), memory_request);
+
+    let session_request = b"\xa1\x6asession_id\x1b\x00\x20\x00\x00\x00\x00\x00\x01";
+    let get = from_cbor_bytes::<SessionGetRequest>(session_request).unwrap();
+    assert_eq!(get.session_id, SESSION_ID);
+    assert_eq!(get.act_as, None);
+    assert_eq!(to_cbor_bytes(&get), session_request);
+
+    let similar_request = [
+        b"\xa2".as_slice(),
+        &memory_request[1..],
+        b"\x6csame_speaker\xf4",
+    ]
+    .concat();
+    let defaults = from_cbor_bytes::<MemorySimilarRequest>(memory_request).unwrap();
+    assert_eq!(defaults.memory_id, MEMORY_ID);
+    assert_eq!(defaults.limit, None);
+    assert_eq!(defaults.min_score, None);
+    assert_eq!(defaults.act_as, None);
+    assert!(!defaults.same_speaker);
+    assert_eq!(to_cbor_bytes(&defaults), similar_request);
+
+    let detail = from_cbor_bytes::<MemoryGetResponse>(&detail_bytes).unwrap();
+    assert_eq!(detail.memory.memory_id, MEMORY_ID);
+    assert_eq!(detail.lsn, 42);
+    assert_eq!(detail.occurred_at, None);
+    assert_eq!(detail.supersedes, None);
+    assert_eq!(detail.superseded_by, None);
+    assert_eq!(detail.memory.source, None);
+    let Known::Exact { value: pipeline } = &detail.pipeline else {
+        panic!("expected durable pipeline detail");
+    };
+    assert!(!pipeline.settled);
+    assert_eq!(
+        pipeline.stages[0].state,
+        MemoryPipelineStageStateWire::Failed {
+            cause: MemoryPipelineCauseWire::RetryExhausted,
+        }
+    );
+    assert_eq!(
+        pipeline.stages[1].state,
+        MemoryPipelineStageStateWire::Skipped
+    );
+    assert_eq!(to_cbor_bytes(&detail), detail_bytes);
+
+    let source_bytes = b"\xa2\x71client_request_id\x66source\x66key_id\x50\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10";
+    let mut detail_map = from_cbor_bytes::<Value>(&detail_bytes).unwrap();
+    cbor_field_mut(&mut detail_map, "memory")
+        .as_map_mut()
+        .unwrap()
+        .push((
+            Value::Text("source".into()),
+            from_cbor_bytes::<Value>(source_bytes).unwrap(),
+        ));
+    let attributed_bytes = to_cbor_bytes(&detail_map);
+    let attributed = from_cbor_bytes::<MemoryGetResponse>(&attributed_bytes).unwrap();
+    let source = attributed.memory.source.as_ref().unwrap();
+    assert_eq!(
+        source
+            .client_request_id
+            .as_ref()
+            .map(ClientRequestId::as_str),
+        Some("source")
+    );
+    assert_eq!(
+        source.key_id,
+        Some(*b"\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10")
+    );
+    assert_eq!(to_cbor_bytes(source), source_bytes);
+
+    let session = from_cbor_bytes::<SessionView>(session_bytes).unwrap();
+    assert_eq!(session.session_id, SESSION_ID);
+    assert_eq!(session.title, None);
+    assert_eq!(session.memory_count, 3);
+    assert_eq!(to_cbor_bytes(&session), session_bytes);
+
+    let similar = from_cbor_bytes::<MemorySimilarResponse>(&similar_bytes).unwrap();
+    assert_eq!(similar.items.len(), 1);
+    assert_eq!(similar.items[0].memory.memory_id, MEMORY_ID);
+    assert_eq!(similar.items[0].score, 0.75);
+    assert!(similar.incomplete);
+    assert_eq!(to_cbor_bytes(&similar), similar_bytes);
+
+    let malformed = b"\xa0";
+    assert!(matches!(
+        from_cbor_bytes::<MemoryGetResponse>(malformed),
+        Err(CborError::Decode(_))
+    ));
+    assert!(matches!(
+        from_cbor_bytes::<SessionView>(malformed),
+        Err(CborError::Decode(_))
+    ));
+    assert!(matches!(
+        from_cbor_bytes::<MemorySimilarResponse>(malformed),
+        Err(CborError::Decode(_))
+    ));
+}
+
+#[test]
+fn memories_lifecycle_wire() {
+    use brain_db_sdk::wire::cbor::CborError;
+    use brain_db_sdk::wire::opcode::Opcode;
+    use ciborium::value::Value;
+
+    let cases = registry();
+    let index: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(corpus_dir().join("index.json")).unwrap()).unwrap();
+    for (opcode, name) in [
+        (Opcode::MemoryHistoryReq, "req_memory_history"),
+        (Opcode::MemoryHistoryResp, "resp_memory_history"),
+        (Opcode::MemoryRelatedReq, "req_memory_related"),
+        (Opcode::MemoryRelatedResp, "resp_memory_related"),
+        (Opcode::MemorySupersedeReq, "req_memory_supersede"),
+        (Opcode::MemorySupersedeResp, "resp_memory_supersede"),
+        (Opcode::RestoreReq, "req_memory_restore"),
+        (Opcode::RestoreResp, "resp_memory_restore"),
+        (Opcode::ReextractReq, "req_memory_reextract"),
+        (Opcode::ReextractResp, "resp_memory_reextract"),
+        (Opcode::ForgetResp, "resp_forget"),
+        (Opcode::SubscribeEvent, "resp_memory_lifecycle_event"),
+    ] {
+        cases[name](name);
+        let entry = index
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["name"] == name)
+            .unwrap_or_else(|| panic!("missing index entry for {name}"));
+        assert_eq!(entry["opcode"], format!("0x{:04X}", opcode.as_u16()));
+    }
+
+    for (name, reason) in [
+        (
+            "resp_error_lifecycle_already_superseded",
+            MemoryLifecycleReason::AlreadySuperseded,
+        ),
+        (
+            "resp_error_lifecycle_forgotten",
+            MemoryLifecycleReason::Forgotten,
+        ),
+        (
+            "resp_error_lifecycle_hard_forgotten",
+            MemoryLifecycleReason::HardForgotten,
+        ),
+        (
+            "resp_error_lifecycle_restore_window_closed",
+            MemoryLifecycleReason::RestoreWindowClosed,
+        ),
+    ] {
+        cases[name](name);
+        let bytes = read_bin(name);
+        let response: ErrorResponse = from_cbor_bytes(&bytes).unwrap();
+        assert_eq!(response.code, ErrorCodeWire::TransactionConflict, "{name}");
+        assert_eq!(response.category, ErrorCategoryWire::Conflict, "{name}");
+        assert_eq!(response.retry_after_ms, None, "{name}");
+        assert_eq!(
+            response.details.unwrap().lifecycle_reason,
+            Some(reason),
+            "{name}"
+        );
+
+        let mut malformed: Value = from_cbor_bytes(&bytes).unwrap();
+        let details = cbor_field_mut(&mut malformed, "details");
+        *cbor_field_mut(details, "lifecycle_reason") = Value::Text("future".into());
+        assert!(
+            matches!(
+                from_cbor_bytes::<ErrorResponse>(&to_cbor_bytes(&malformed)),
+                Err(CborError::Decode(_))
+            ),
+            "{name}"
+        );
+    }
+
+    let fixture = read_bin("resp_memory_lifecycle_event");
+    let mut event: SubscriptionEvent = from_cbor_bytes(&fixture).unwrap();
+    let Some(SubscriptionJournalEvent::Superseded(superseded)) = event.journal.as_deref() else {
+        panic!("expected superseded event");
+    };
+    let cursor = superseded.cursor;
+    let memory_id = superseded.memory_id;
+    assert_eq!(event.event_type, EventType::Superseded);
+    assert_eq!(event.memory_id, Some(memory_id));
+    assert_ne!(superseded.superseded_by, memory_id);
+
+    event.event_type = EventType::Restored;
+    event.journal = Some(Box::new(SubscriptionJournalEvent::Restored(
+        RestoredEvent { cursor, memory_id },
+    )));
+    assert_eq!(
+        from_cbor_bytes::<SubscriptionEvent>(&to_cbor_bytes(&event)).unwrap(),
+        event
+    );
+
+    event.event_type = EventType::Lifecycle;
+    event.memory_id = None;
+    let lifecycle = LifecycleEvent {
+        cursor,
+        memory_id: None,
+        write_lsn: 43,
+        member: 0,
+        attempt: 1,
+        state: LifecycleState::HistoryChanged { ordinal: 2 },
+    };
+    event.journal = Some(Box::new(SubscriptionJournalEvent::Lifecycle(lifecycle)));
+    let bytes = to_cbor_bytes(&event);
+    let envelope: Value = from_cbor_bytes(&bytes).unwrap();
+    assert!(!envelope
+        .as_map()
+        .unwrap()
+        .iter()
+        .any(|(key, _)| key.as_text() == Some("memory_id")));
+    let payload: Value = from_cbor_bytes(&to_cbor_bytes(&lifecycle)).unwrap();
+    assert!(!payload
+        .as_map()
+        .unwrap()
+        .iter()
+        .any(|(key, _)| key.as_text() == Some("memory_id")));
+    assert_eq!(from_cbor_bytes::<SubscriptionEvent>(&bytes).unwrap(), event);
+
+    event.event_type = EventType::Lagged;
+    event.journal = Some(Box::new(SubscriptionJournalEvent::Lagged(LaggedEvent {
+        cursor,
+        first_missed: cursor.position - 1,
+        last_missed: cursor.position,
+    })));
+    assert_eq!(
+        from_cbor_bytes::<SubscriptionEvent>(&to_cbor_bytes(&event)).unwrap(),
+        event
+    );
+
+    let restore = RestoreRequest::new(memory_id);
+    let reextract = ReextractRequest::new(memory_id);
+    assert_eq!(
+        from_cbor_bytes::<RestoreRequest>(&to_cbor_bytes(&restore)).unwrap(),
+        restore
+    );
+    assert_eq!(
+        from_cbor_bytes::<ReextractRequest>(&to_cbor_bytes(&reextract)).unwrap(),
+        reextract
+    );
+
+    let mut invalid: Value = from_cbor_bytes(&read_bin("resp_memory_restore")).unwrap();
+    *cbor_field_mut(&mut invalid, "outcome") = Value::Text("queued".into());
+    assert!(matches!(
+        from_cbor_bytes::<RestoreResponse>(&to_cbor_bytes(&invalid)),
+        Err(CborError::Decode(_))
+    ));
+
+    let mut invalid: Value = from_cbor_bytes(&read_bin("req_memory_history")).unwrap();
+    *cbor_field_mut(&mut invalid, "limit") = Value::Integer(101.into());
+    assert!(matches!(
+        from_cbor_bytes::<MemoryHistoryRequest>(&to_cbor_bytes(&invalid)),
+        Err(CborError::Decode(_))
+    ));
+
+    let detail: MemoryGetResponse = from_cbor_bytes(&read_bin("resp_memory_get")).unwrap();
+    let source = detail
+        .memory
+        .source
+        .expect("fixture carries source attribution");
+    assert_eq!(
+        source.client_request_id.as_ref().unwrap().as_str(),
+        "encode-clouds"
+    );
+    assert_eq!(source.key_id, Some([51; 16]));
+    assert!(!format!("{source:?}").contains("key_id"));
+    assert!(ClientRequestId::try_from("é".repeat(64)).is_ok());
+    assert_eq!(
+        ClientRequestId::try_from("é".repeat(65)),
+        Err(ClientRequestIdError::TooLong { len: 130 }),
+    );
 }

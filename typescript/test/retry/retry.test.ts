@@ -146,6 +146,7 @@ describe("withRetry integration", () => {
         memoryId: secondReq.memoryId,
         wasAlreadyForgotten: false,
         edgesRemoved: 1,
+        restoreUntil: 123n,
       };
       await chan.write({
         opcode: Opcode.ForgetResp,
@@ -166,6 +167,7 @@ describe("withRetry integration", () => {
       const resp = (await withRetry((options) => client.forget(req, options), policy)).value;
       expect(resp.memoryId).toBe(0xbeefn);
       expect(resp.edgesRemoved).toBe(1);
+      expect(resp.restoreUntil).toBe(123n);
       await client.close();
     } finally {
       server.close();

@@ -1,11 +1,7 @@
 """MEMORY_LIST + opt-in ENCODE/RECALL trace coverage.
 
-MEMORY_LIST has no golden bytes in the conformance corpus (like the other
-read-side enumeration ops), so its wire shape is proven here by a self
-round-trip (``encode_payload`` -> ``decode_payload`` -> equal) plus a
-streaming mock-server flatten. The trace types *are* corpus-pinned
-(req_encode_trace / resp_encode_trace / resp_recall_trace), so these tests
-only cover the ergonomic builder wiring and a hand-built round-trip.
+MEMORY_LIST coverage exercises a wire round trip and two unary page requests.
+The trace cases cover builder options and hand-built trace records.
 """
 
 from __future__ import annotations
@@ -16,6 +12,7 @@ import threading
 from mock_frames import read_frame, write_frame
 
 from brain_db_sdk import Auth, BrainClient, EncodeBuilder, RecallBuilder
+from brain_db_sdk.wire.cbor import from_cbor
 from brain_db_sdk.wire.frame import FLAG_EOS, Frame
 from brain_db_sdk.wire.opcode import Opcode
 from brain_db_sdk.wire.types import (
@@ -32,22 +29,27 @@ from brain_db_sdk.wire.types import (
     EncodeTraceStageStatus,
     EncodeTraceStatement,
     HelloPayload,
+    Known,
+    MemoryLifecycle,
+    MemoryLifecycleState,
     MemoryListDir,
     MemoryListItem,
     MemoryListRequest,
     MemoryListResponseFrame,
     MemoryListSort,
-    MemoryListTimeAxis,
+    MemoryListTotal,
+    MemoryPipeline,
+    MemoryRowCounts,
     RecallResponseFrame,
     RecallTrace,
     RecallTraceAssembly,
     RecallTraceDiagnostics,
-    RecallTraceOccurrence,
     RecallTraceDroppedId,
     RecallTraceDropReason,
     RecallTraceEmbed,
     RecallTraceFilterChain,
     RecallTraceGap,
+    RecallTraceOccurrence,
     RecallTraceRerank,
     RecallTraceResolution,
     RecallTraceResolutionOutcome,
@@ -69,33 +71,29 @@ def _sample_request(cursor: bytes = b"") -> MemoryListRequest:
         limit=50,
         cursor=cursor,
         kinds=[0, 1],
-        include_tombstoned=False,
-        time_axis=MemoryListTimeAxis.CREATED,
-        from_unix_nanos=0,
-        to_unix_nanos=0,
-        salience_min=0.0,
-        salience_max=1.0,
-        text_contains="",
+        q="kettle",
+        speaker="operator",
+        created_from=1,
+        created_to=10,
     )
 
 
 def _sample_item(byte: int, text: str) -> MemoryListItem:
     return MemoryListItem(
-        memory_id=bytes([byte]) * 16,
+        memory_id=int.from_bytes(bytes([byte]) * 16, "big"),
         space_id=bytes([byte ^ 0x55]) * 16,
         session_id=1,
+        session_ordinal=2,
+        speaker="operator",
         text=text,
         kind=0,
-        state=0,
+        lifecycle=MemoryLifecycle(MemoryLifecycleState.CURRENT),
         created_at_unix_nanos=1700000000000000000,
         occurred_at_unix_nanos=0,
-        last_accessed_at_unix_nanos=1700000000000000001,
-        salience=0.5,
-        access_count=3,
-        source_request_id=bytes([byte ^ 0xFF]) * 16,
-        statement_count=2,
-        entity_count=1,
-        relation_count=0,
+        salience_now=0.5,
+        salience_initial=0.75,
+        counts=Known.exact(MemoryRowCounts(2, 1, people=1, relations=0, links_in=0, links_out=0)),
+        pipeline=MemoryPipeline("settled"),
     )
 
 
@@ -108,18 +106,20 @@ def test_memory_list_frame_round_trips() -> None:
     frame = MemoryListResponseFrame(
         items=[_sample_item(0xAA, "one"), _sample_item(0xBB, "two")],
         next_cursor=b"\x09\x08",
-        cumulative_count=2,
-        is_final=True,
+        total=MemoryListTotal("exact", 2),
     )
-    assert decode_payload(MemoryListResponseFrame, encode_payload(frame)) == frame
+    decoded = decode_payload(MemoryListResponseFrame, encode_payload(frame))
+    assert [item.counts.value.people for item in decoded.items] == [1, 1]
+    assert decoded == frame
 
 
 def test_memory_list_cursor_is_a_cbor_array_not_a_byte_string() -> None:
     # Vec<u8> without serde_bytes on the server -> CBOR array of ints. A byte
     # string (major type 2) would drift from the Rust reference bytes.
     payload = encode_payload(_sample_request(cursor=b"\x01\x02"))
-    # 0x40|0x60 would prefix a byte/text string; the cursor must decode as a
-    # list, and re-encode identically.
+    decoded_map = from_cbor(payload)
+    assert isinstance(decoded_map, dict)
+    assert decoded_map["cursor"] == [1, 2]
     decoded = decode_payload(MemoryListRequest, payload)
     assert decoded.cursor == b"\x01\x02"
 
@@ -170,44 +170,26 @@ def _serve_memory_list(sock: socket.socket) -> None:
         ),
     )
 
-    # Serve MEMORY_LIST requests (two-frame page) until the client says BYE.
-    while True:
+    for cursor, item, next_cursor in [
+        (b"", _sample_item(0xAA, "one"), b"\x01"),
+        (b"\x01", _sample_item(0xBB, "two"), b""),
+    ]:
         req = read_frame(sock, buf)
-        if req.opcode == Opcode.BYE:
-            break
         assert req.opcode == Opcode.MEMORY_LIST_REQ
-        decode_payload(MemoryListRequest, req.payload)
-        sid = req.stream_id
-        first = MemoryListResponseFrame(
-            items=[_sample_item(0xAA, "one")],
-            next_cursor=b"\x01",
-            cumulative_count=1,
-            is_final=False,
-        )
-        write_frame(
-            sock,
-            Frame(
-                opcode=int(Opcode.MEMORY_LIST_RESP),
-                flags=0,
-                stream_id=sid,
-                payload=encode_payload(first),
-            ),
-        )
-        second = MemoryListResponseFrame(
-            items=[_sample_item(0xBB, "two")], next_cursor=b"", cumulative_count=2, is_final=True
-        )
+        assert decode_payload(MemoryListRequest, req.payload) == _sample_request(cursor)
+        page = MemoryListResponseFrame([item], next_cursor, MemoryListTotal("exact", 2))
         write_frame(
             sock,
             Frame(
                 opcode=int(Opcode.MEMORY_LIST_RESP),
                 flags=FLAG_EOS,
-                stream_id=sid,
-                payload=encode_payload(second),
+                stream_id=req.stream_id,
+                payload=encode_payload(page),
             ),
         )
 
 
-def test_memory_list_streams_and_flattens() -> None:
+def test_memory_list_returns_one_page_per_call() -> None:
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     listener.bind(("127.0.0.1", 0))
@@ -223,11 +205,16 @@ def test_memory_list_streams_and_flattens() -> None:
     thread.start()
     try:
         client = BrainClient.connect(host, port, Auth.token(b"tok"))
-        items = client.memory_list(_sample_request()).value
-        assert [i.text for i in items] == ["one", "two"]
-        frames = client.memory_list_frames(_sample_request()).value
-        assert frames[-1].is_final
-        assert frames[-1].next_cursor == b""
+        first = client.memory_list(_sample_request()).value
+        assert [item.text for item in first.items] == ["one"]
+        assert [item.counts.value.people for item in first.items] == [1]
+        assert first.next_cursor == b"\x01"
+        assert first.total == MemoryListTotal("exact", 2)
+
+        second = client.memory_list(_sample_request(first.next_cursor)).value
+        assert [item.text for item in second.items] == ["two"]
+        assert [item.counts.value.people for item in second.items] == [1]
+        assert second.next_cursor == b""
         client.close()
         thread.join(timeout=5)
     finally:
@@ -343,8 +330,10 @@ def test_recall_trace_round_trips_via_frame() -> None:
     assert decoded.trace.resolution.gaps[0].reason == RecallTraceDropReason.BUDGET
     assert decoded.trace.resolution.gaps[1].reason is None
     # rerank is Optional and encodes as null when absent.
-    frame.trace.rerank = None
-    assert decode_payload(RecallResponseFrame, encode_payload(frame)).trace.rerank is None
+    trace.rerank = None
+    decoded = decode_payload(RecallResponseFrame, encode_payload(frame))
+    assert decoded.trace is not None
+    assert decoded.trace.rerank is None
 
 
 def test_trace_embed_hedge_flags_are_absent_when_false_and_round_trip_when_set() -> None:

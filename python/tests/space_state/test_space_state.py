@@ -9,6 +9,7 @@ from __future__ import annotations
 import pytest
 
 from brain_db_sdk.wire.types import (
+    Count,
     Known,
     ReceiptLookupBy,
     ReceiptLookupRequest,
@@ -21,7 +22,14 @@ from brain_db_sdk.wire.types import (
 
 
 def test_known_is_exact_or_unknown_never_both() -> None:
-    counts = SpaceCounts(1, 2, 3, 4)
+    counts = SpaceCounts(
+        memories=Count("exact", 1),
+        entities=Count("exact", 2),
+        relations=Count("exact", 3),
+        sessions=Count("exact", 4),
+        statements=Count("exact", 5),
+        forgotten=Count("exact", 0),
+    )
     assert Known.exact(counts).value == counts
     assert Known.unknown(UnknownReason.REBUILDING).reason == "rebuilding"
     with pytest.raises(ValueError, match="exact statistic"):

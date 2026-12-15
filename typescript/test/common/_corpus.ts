@@ -13,6 +13,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { expect, test } from "vitest";
 
 import { decodeRequest, decodeResponse } from "../../src/wire/envelope.js";
 import { decodeFrame, encodeFrame } from "../../src/wire/frame.js";
@@ -91,6 +92,13 @@ export function reencode(codec: Codec, bytes: Uint8Array): Uint8Array {
   return codec.encode(codec.decode(bytes) as never);
 }
 
+test("forgotten event rejects an unknown mode", () => {
+  const bytes = readBin("resp_memory_forgotten_event");
+  expect(bytes.slice(-6)).toEqual(Uint8Array.of(0x64, 0x6d, 0x6f, 0x64, 0x65, 0));
+  bytes[bytes.length - 1] = 2;
+  expect(() => t.decodeSubscriptionEvent(bytes)).toThrow("unknown enum discriminant: 2");
+});
+
 export const codecs: Record<string, Codec> = {
   frame_hello: frameRoundTrip,
   frame_welcome: frameRoundTrip,
@@ -127,6 +135,32 @@ export const codecs: Record<string, Codec> = {
   resp_recall_contested: payloadRoundTrip(t.decodeRecallResponse, t.encodeRecallResponse),
   resp_recall_empty: payloadRoundTrip(t.decodeRecallResponse, t.encodeRecallResponse),
 
+  req_memory_history: payloadRoundTrip(t.decodeMemoryHistory, t.encodeMemoryHistory),
+  resp_memory_history: payloadRoundTrip(
+    t.decodeMemoryHistoryResponse,
+    t.encodeMemoryHistoryResponse,
+  ),
+  req_memory_related: payloadRoundTrip(t.decodeMemoryRelated, t.encodeMemoryRelated),
+  resp_memory_related: payloadRoundTrip(
+    t.decodeMemoryRelatedResponse,
+    t.encodeMemoryRelatedResponse,
+  ),
+  req_memory_supersede: payloadRoundTrip(t.decodeMemorySupersede, t.encodeMemorySupersede),
+  resp_memory_supersede: payloadRoundTrip(
+    t.decodeMemorySupersedeResponse,
+    t.encodeMemorySupersedeResponse,
+  ),
+  req_memory_restore: payloadRoundTrip(t.decodeRestore, t.encodeRestore),
+  resp_memory_restore: payloadRoundTrip(t.decodeRestoreResponse, t.encodeRestoreResponse),
+  req_memory_reextract: payloadRoundTrip(t.decodeReextract, t.encodeReextract),
+  resp_memory_reextract: payloadRoundTrip(t.decodeReextractResponse, t.encodeReextractResponse),
+  req_memory_get: payloadRoundTrip(t.decodeMemoryGet, t.encodeMemoryGet),
+  resp_memory_get: payloadRoundTrip(t.decodeMemoryGetResponse, t.encodeMemoryGetResponse),
+  req_memory_similar: payloadRoundTrip(t.decodeMemorySimilar, t.encodeMemorySimilar),
+  resp_memory_similar: payloadRoundTrip(
+    t.decodeMemorySimilarResponse,
+    t.encodeMemorySimilarResponse,
+  ),
   req_memory_list: payloadRoundTrip(t.decodeMemoryList, t.encodeMemoryList),
   resp_memory_list: payloadRoundTrip(t.decodeMemoryListResponse, t.encodeMemoryListResponse),
 
@@ -168,6 +202,14 @@ export const codecs: Record<string, Codec> = {
   ),
 
   req_space_create: payloadRoundTrip(t.decodeSpaceCreate, t.encodeSpaceCreate),
+  req_space_create_extraction_disabled: payloadRoundTrip(
+    (bytes) => {
+      const request = t.decodeSpaceCreate(bytes);
+      expect(request.extraction).toBe("disabled");
+      return request;
+    },
+    t.encodeSpaceCreate,
+  ),
   resp_space_create: payloadRoundTrip(t.decodeSpaceCreateResponse, t.encodeSpaceCreateResponse),
   req_space_list: payloadRoundTrip(t.decodeSpaceList, t.encodeSpaceList),
   resp_space_list: payloadRoundTrip(t.decodeSpaceListResponse, t.encodeSpaceListResponse),
@@ -176,6 +218,8 @@ export const codecs: Record<string, Codec> = {
   req_space_state: payloadRoundTrip(t.decodeSpaceState, t.encodeSpaceState),
   resp_space_state: payloadRoundTrip(t.decodeSpaceStateResponse, t.encodeSpaceStateResponse),
   resp_space_state_bytes: payloadRoundTrip(t.decodeSpaceStateResponse, t.encodeSpaceStateResponse),
+  req_space_status: payloadRoundTrip(t.decodeSpaceStatus, t.encodeSpaceStatus),
+  resp_space_status: payloadRoundTrip(t.decodeSpaceStatusResponse, t.encodeSpaceStatusResponse),
   req_receipt_lookup: payloadRoundTrip(t.decodeReceiptLookup, t.encodeReceiptLookup),
   req_receipt_lookup_by_request_id: payloadRoundTrip(t.decodeReceiptLookup, t.encodeReceiptLookup),
   resp_receipt_lookup_found: payloadRoundTrip(
@@ -196,6 +240,8 @@ export const codecs: Record<string, Codec> = {
     t.decodeSessionCreateResponse,
     t.encodeSessionCreateResponse,
   ),
+  req_session_get: payloadRoundTrip(t.decodeSessionGet, t.encodeSessionGet),
+  resp_session_get: payloadRoundTrip(t.decodeSessionGetResponse, t.encodeSessionGetResponse),
   req_session_list: payloadRoundTrip(t.decodeSessionList, t.encodeSessionList),
   resp_session_list: payloadRoundTrip(t.decodeSessionListResponse, t.encodeSessionListResponse),
   req_session_delete: payloadRoundTrip(t.decodeSessionDelete, t.encodeSessionDelete),
@@ -442,9 +488,30 @@ export const codecs: Record<string, Codec> = {
     t.decodeExtractorListResponse,
     t.encodeExtractorListResponse,
   ),
+  resp_memory_lifecycle_event: payloadRoundTrip(
+    t.decodeSubscriptionEvent,
+    t.encodeSubscriptionEvent,
+  ),
+  resp_memory_lagged_event: payloadRoundTrip(t.decodeSubscriptionEvent, t.encodeSubscriptionEvent),
+  resp_memory_forgotten_event: payloadRoundTrip(
+    t.decodeSubscriptionEvent,
+    t.encodeSubscriptionEvent,
+  ),
+  resp_memory_superseded_event: payloadRoundTrip(
+    t.decodeSubscriptionEvent,
+    t.encodeSubscriptionEvent,
+  ),
+  resp_memory_restored_event: payloadRoundTrip(
+    t.decodeSubscriptionEvent,
+    t.encodeSubscriptionEvent,
+  ),
   resp_subscribe_event: payloadRoundTrip(t.decodeSubscriptionEvent, t.encodeSubscriptionEvent),
   // The populated StageCompleted form, so the extractor detail's own keys are
   // pinned across languages and not only the event's.
+  resp_subscribe_event_skipped: payloadRoundTrip(
+    t.decodeSubscriptionEvent,
+    t.encodeSubscriptionEvent,
+  ),
   resp_subscribe_event_stage: payloadRoundTrip(
     t.decodeSubscriptionEvent,
     t.encodeSubscriptionEvent,

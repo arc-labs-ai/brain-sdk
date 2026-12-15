@@ -123,7 +123,7 @@ describe.skipIf(!configured)("every HTTP operation, live", () => {
       expect(inspected.memoryId).toBe(id);
 
       const page = await c.memoryList({ limit: 100 });
-      expect(page.items.some((m) => m.memoryId === id)).toBe(true);
+      expect(page.data.some((m) => m.memoryId === id)).toBe(true);
     });
   });
 

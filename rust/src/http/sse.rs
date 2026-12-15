@@ -12,7 +12,10 @@ use futures_util::{Stream, StreamExt};
 
 use super::error::BrainHttpError;
 use super::protocol_error;
-use super::types::{LaggedEvent, LifecycleEvent, SubscriptionClosed, SubscriptionEvent};
+use super::types::{
+    ForgottenEvent, LaggedEvent, LifecycleEvent, RestoredEvent, SubscriptionClosed,
+    SubscriptionEvent, SupersededEvent,
+};
 
 /// What arrived on the feed.
 #[derive(Clone, Debug)]
@@ -23,6 +26,12 @@ pub enum FeedItem {
     Event(Box<SubscriptionEvent>),
     /// An accepted write's lifecycle transition.
     Lifecycle(LifecycleEvent),
+    /// A memory was superseded by another memory.
+    Superseded(SupersededEvent),
+    /// A forgotten memory was restored.
+    Restored(RestoredEvent),
+    /// A memory was forgotten.
+    Forgotten(ForgottenEvent),
     /// The reader fell behind journal retention. The stream can continue.
     Lagged(LaggedEvent),
     /// The feed closed. Always the last item, and it carries where the feed
@@ -211,7 +220,10 @@ impl Subscription {
         let cursor = || {
             id.filter(|value| !value.is_empty())
                 .map(str::to_owned)
-                .ok_or_else(|| protocol_error("subscription journal frame has no event ID"))
+                .ok_or_else(|| {
+                    let frame = name.unwrap_or("message");
+                    protocol_error(format!("subscription {frame} frame has no event ID"))
+                })
         };
         let item = match name {
             Some("receipt") => {
@@ -219,10 +231,18 @@ impl Subscription {
             }
             Some("closed") => SubscriptionClosed::decode(data).map(FeedItem::Closed),
             Some("lifecycle") => LifecycleEvent::decode(data, cursor()?).map(FeedItem::Lifecycle),
+            Some("superseded") => {
+                SupersededEvent::decode(data, cursor()?).map(FeedItem::Superseded)
+            }
+            Some("restored") => RestoredEvent::decode(data, cursor()?).map(FeedItem::Restored),
+            Some("forgotten") => ForgottenEvent::decode(data, cursor()?).map(FeedItem::Forgotten),
             Some("lagged") => LaggedEvent::decode(data, cursor()?).map(FeedItem::Lagged),
             _ => serde_json::from_str(data).map(|event| FeedItem::Event(Box::new(event))),
         };
-        item.map_err(|error| protocol_error(format!("decode subscription frame: {error}")))
+        item.map_err(|error| {
+            let frame = name.unwrap_or("message");
+            protocol_error(format!("decode subscription frame ({frame}): {error}"))
+        })
     }
 }
 
@@ -296,6 +316,76 @@ data: {"final_cursor":"generation:99","reason":"unsubscribed"}
         };
         assert_eq!(c.final_cursor.as_deref(), Some("generation:99"));
         assert_eq!(c.reason, "unsubscribed");
+    }
+
+    #[tokio::test]
+    async fn named_journal_frames_decode_and_advance_the_cursor() {
+        use super::super::types::HttpForgetMode;
+
+        let frames = r#"event: superseded
+id: journal:1
+data: {"memory_id":"340282366920938463463374607431768211455","superseded_by":"42"}
+
+event: restored
+id: journal:2
+data: {"memory_id":"42"}
+
+event: forgotten
+id: journal:3
+data: {"memory_id":"42","mode":"soft"}
+
+"#;
+        let mut sub = Subscription {
+            server_request_id: None,
+            stream: Some(Box::new(futures_util::stream::empty())),
+            buf: frames.as_bytes().to_vec(),
+            event_name: None,
+            data: String::new(),
+            last_id: None,
+            frame_id: None,
+        };
+        let Some(Ok(FeedItem::Superseded(event))) = sub.next().await else {
+            panic!("expected a superseded event");
+        };
+        assert_eq!(event.memory_id, u128::MAX);
+        assert_eq!(event.superseded_by, 42);
+        assert_eq!(event.cursor(), "journal:1");
+        assert_eq!(sub.last_event_id(), Some("journal:1"));
+
+        let Some(Ok(FeedItem::Restored(event))) = sub.next().await else {
+            panic!("expected a restored event");
+        };
+        assert_eq!(event.memory_id, 42);
+        assert_eq!(event.cursor(), "journal:2");
+        assert_eq!(sub.last_event_id(), Some("journal:2"));
+
+        let Some(Ok(FeedItem::Forgotten(event))) = sub.next().await else {
+            panic!("expected a forgotten event");
+        };
+        assert_eq!(event.memory_id, 42);
+        assert_eq!(event.mode, HttpForgetMode::Soft);
+        assert_eq!(event.cursor(), "journal:3");
+        assert_eq!(sub.last_event_id(), Some("journal:3"));
+
+        for (frame, detail) in [
+            (
+                "event: forgotten\nid: journal:4\ndata: {\"memory_id\":\"42\",\"mode\":\"purge\"}\n\n",
+                "unknown variant",
+            ),
+            (
+                "event: forgotten\ndata: {\"memory_id\":\"42\",\"mode\":\"soft\"}\n\n",
+                "no event ID",
+            ),
+        ] {
+            sub.stream = Some(Box::new(futures_util::stream::empty()));
+            sub.buf.extend_from_slice(frame.as_bytes());
+            let error = sub.next().await.expect("frame arrives").unwrap_err();
+            assert_eq!(error.code, "protocol");
+            assert!(error.message.contains("forgotten"));
+            assert!(error.message.contains(detail));
+            assert_eq!(sub.last_event_id(), Some("journal:3"));
+            assert!(sub.next().await.is_none());
+        }
     }
 
     #[test]

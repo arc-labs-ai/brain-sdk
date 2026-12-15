@@ -24,12 +24,19 @@ const hit: MemoryResult = {
   text: "Ana moved to Pune and likes tea",
   similarityScore: 0.75,
   confidence: 1,
-  salience: 0.5,
+  salienceNow: 0.5,
   kind: MemoryKindWire.Semantic,
   spaceId: new Uint8Array(16),
   sessionId: 0n,
+  sessionOrdinal: null,
+  lifecycle: { state: "current" },
+  counts: {
+    state: "exact",
+    value: { statements: 2n, entities: 1n, people: 1n, relations: 0n, linksIn: 0n, linksOut: 0n },
+  },
+  pipeline: { state: "settled" },
+  matchedQuestion: null,
   createdAtUnixNanos: 1n,
-  lastAccessedAtUnixNanos: 1n,
   edges: null,
   contributingRetrievers: [RetrieverNameWire.Statement],
   speaker: null,
@@ -55,7 +62,6 @@ const hit: MemoryResult = {
   fusedScore: 0.5,
   rerankScore: null,
   salienceInitial: 0.5,
-  accessCount: 0,
   lsn: 1n,
   flags: 0,
   consolidatedAtUnixNanos: null,
@@ -104,11 +110,12 @@ it("round-trips native recall facts with exact bigint and null timestamps", () =
   });
   const wire = fromCbor(bytes, true) as Map<string, unknown>;
   const [wireHit] = wire.get("memories") as [Map<string, unknown>];
-  expect([...wireHit.keys()].slice(0, 5)).toEqual([
+  expect([...wireHit.keys()].slice(0, 6)).toEqual([
     "speaker",
     "memory_id",
     "text",
     "matched_statements",
+    "matched_question",
     "exchange",
   ]);
   expect(decodeRecallResponse(bytes).memories).toEqual([hit]);
@@ -157,7 +164,9 @@ it("reads HTTP recall facts with exact bigint and null timestamps", async () => 
     {
       matchedStatements: facts,
       contributingRetrievers: ["statement"],
-      exchange: [{ memoryId: "1", text: null, occurredAtUnixNanos: eventAtUnixNanos, matched: true }],
+      exchange: [
+        { memoryId: "1", text: null, occurredAtUnixNanos: eventAtUnixNanos, matched: true },
+      ],
     },
     { matchedStatements: [], contributingRetrievers: [] },
   ]);

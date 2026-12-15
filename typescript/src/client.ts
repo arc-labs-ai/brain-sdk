@@ -66,6 +66,14 @@ import {
   decodeMaterializeProceduralResponse,
   decodeMemoryInspectResponse,
   decodeMemoryListResponse,
+  decodeSessionGetResponse,
+  decodeMemorySimilarResponse,
+  decodeMemoryGetResponse,
+  decodeMemoryHistoryResponse,
+  decodeMemoryRelatedResponse,
+  decodeMemorySupersedeResponse,
+  decodeRestoreResponse,
+  decodeReextractResponse,
   decodePlanResponse,
   decodePong,
   decodeQueryExplainResponse,
@@ -142,6 +150,14 @@ import {
   encodeMaterializeProcedural,
   encodeMemoryInspect,
   encodeMemoryList,
+  encodeSessionGet,
+  encodeMemorySimilar,
+  encodeMemoryGet,
+  encodeMemoryHistory,
+  encodeMemoryRelated,
+  encodeMemorySupersede,
+  encodeRestore,
+  encodeReextract,
   encodePing,
   encodePlan,
   encodeQueryExplain,
@@ -233,9 +249,24 @@ import {
   type MaterializeProceduralResponse,
   type MemoryInspectRequest,
   type MemoryInspectResponse,
-  type MemoryListItem,
   type MemoryListRequest,
-  type MemoryListResponseFrame,
+  type SessionGetRequest,
+  type MemorySimilarRequest,
+  type MemoryGetRequest,
+  type MemoryHistoryRequest,
+  type MemoryHistoryResponse,
+  type MemoryRelatedRequest,
+  type MemoryRelatedResponse,
+  type MemorySupersedeRequest,
+  type MemorySupersedeResponse,
+  type RestoreRequest,
+  type RestoreResponse,
+  type ReextractRequest,
+  type ReextractResponse,
+  type MemoryListResponse,
+  type SessionView,
+  type MemorySimilarResponse,
+  type MemoryGetResponse,
   type PingRequest,
   type PlanRequest,
   type PlanResponseFrame,
@@ -684,46 +715,111 @@ export class BrainClient {
     );
   }
 
-  /**
-   * List memories (MEMORY_LIST), flattening every streamed frame's `items` into
-   * one ordered list. A pure paginated enumeration of the caller's
-   * `(namespace, agent)` memories — no query, no ranking. For the raw streamed
-   * frames (cursors, cumulative counts, `isFinal`), use {@link memoryListFrames}.
-   */
+  /** Read one page in the effective space. Continue with nextCursor even when items is empty. */
   async memoryList(
     request: MemoryListRequest,
     options: CallOptions = {},
-  ): Promise<Answered<MemoryListItem[]>> {
-    const answer = await this.memoryListFrames(request, options);
-    const frames = answer.value;
-    return { ...answer, value: frames.flatMap((f) => f.items) };
-  }
-
-  /**
-   * List memories, returning each decoded MEMORY_LIST_RESP frame as streamed
-   * (preserving `nextCursor` / `cumulativeCount` / `isFinal`).
-   */
-  async memoryListFrames(
-    request: MemoryListRequest,
-    options: CallOptions = {},
-  ): Promise<Answered<MemoryListResponseFrame[]>> {
-    return this.streamed(
+  ): Promise<Answered<MemoryListResponse>> {
+    const frame = await this.conn.requestOne(
       Opcode.MemoryListReq,
-      Opcode.MemoryListResp,
-      "MEMORY_LIST_RESP",
-      encodeMemoryList(request),
-      decodeMemoryListResponse,
-      options,
+      encodeRequest(Opcode.MemoryListReq, encodeMemoryList(request), options),
     );
+    this.expect(frame.opcode, Opcode.MemoryListResp, "MEMORY_LIST_RESP");
+    return decodeAnswered(frame.payload, decodeMemoryListResponse);
   }
 
-  /**
-   * Inspect one memory's durable write-artifact bundle (MEMORY_INSPECT):
-   * the embedding vector, redb record, analyzed keyword terms, and the
-   * extracted knowledge graph. Single-shot — the reply
-   * carries the whole bundle. `found = false` (with an empty `artifact`) when no
-   * memory / no bundle exists for the id.
-   */
+  /** Read one memory and its durable pipeline. */
+  async memoryGet(
+    request: MemoryGetRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<MemoryGetResponse>> {
+    const frame = await this.conn.requestOne(
+      Opcode.MemoryGetReq,
+      encodeRequest(Opcode.MemoryGetReq, encodeMemoryGet(request), options),
+    );
+    this.expect(frame.opcode, Opcode.MemoryGetResp, "MEMORY_GET_RESP");
+    return decodeAnswered(frame.payload, decodeMemoryGetResponse);
+  }
+
+  /** Read one chronological page of memory changes. */
+  async memoryHistory(
+    request: MemoryHistoryRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<MemoryHistoryResponse>> {
+    const frame = await this.conn.requestOne(
+      Opcode.MemoryHistoryReq,
+      encodeRequest(Opcode.MemoryHistoryReq, encodeMemoryHistory(request), options),
+    );
+    this.expect(frame.opcode, Opcode.MemoryHistoryResp, "MEMORY_HISTORY_RESP");
+    return decodeAnswered(frame.payload, decodeMemoryHistoryResponse);
+  }
+
+  /** Read related memories grouped by how they are connected. */
+  async memoryRelated(
+    request: MemoryRelatedRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<MemoryRelatedResponse>> {
+    const frame = await this.conn.requestOne(
+      Opcode.MemoryRelatedReq,
+      encodeRequest(Opcode.MemoryRelatedReq, encodeMemoryRelated(request), options),
+    );
+    this.expect(frame.opcode, Opcode.MemoryRelatedResp, "MEMORY_RELATED_RESP");
+    return decodeAnswered(frame.payload, decodeMemoryRelatedResponse);
+  }
+
+  /** Replace a memory in the effective space. */
+  async memorySupersede(
+    request: MemorySupersedeRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<MemorySupersedeResponse>> {
+    const frame = await this.conn.requestOne(
+      Opcode.MemorySupersedeReq,
+      encodeRequest(Opcode.MemorySupersedeReq, encodeMemorySupersede(request), options),
+    );
+    this.expect(frame.opcode, Opcode.MemorySupersedeResp, "MEMORY_SUPERSEDE_RESP");
+    return decodeAnswered(frame.payload, decodeMemorySupersedeResponse);
+  }
+
+  /** Restore a soft-forgotten memory within its restore window. */
+  async restore(
+    request: RestoreRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<RestoreResponse>> {
+    const frame = await this.conn.requestOne(
+      Opcode.RestoreReq,
+      encodeRequest(Opcode.RestoreReq, encodeRestore(request), options),
+    );
+    this.expect(frame.opcode, Opcode.RestoreResp, "RESTORE_RESP");
+    return decodeAnswered(frame.payload, decodeRestoreResponse);
+  }
+
+  /** Queue extraction and report the outcome for this memory. */
+  async reextract(
+    request: ReextractRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<ReextractResponse>> {
+    const frame = await this.conn.requestOne(
+      Opcode.ReextractReq,
+      encodeRequest(Opcode.ReextractReq, encodeReextract(request), options),
+    );
+    this.expect(frame.opcode, Opcode.ReextractResp, "REEXTRACT_RESP");
+    return decodeAnswered(frame.payload, decodeReextractResponse);
+  }
+
+  /** Find current memories similar to this memory's stored embedding. */
+  async memorySimilar(
+    request: MemorySimilarRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<MemorySimilarResponse>> {
+    const frame = await this.conn.requestOne(
+      Opcode.MemorySimilarReq,
+      encodeRequest(Opcode.MemorySimilarReq, encodeMemorySimilar(request), options),
+    );
+    this.expect(frame.opcode, Opcode.MemorySimilarResp, "MEMORY_SIMILAR_RESP");
+    return decodeAnswered(frame.payload, decodeMemorySimilarResponse);
+  }
+
+  /** Read the available anatomy sections for one memory. */
   async memoryInspect(
     request: MemoryInspectRequest,
     options: CallOptions = {},
@@ -948,6 +1044,19 @@ export class BrainClient {
     );
     this.expect(frame.opcode, Opcode.SessionListResp, "SESSION_LIST_RESP");
     return decodeAnswered(frame.payload, decodeSessionListResponse);
+  }
+
+  /** Read one session in the effective space. */
+  async sessionGet(
+    request: SessionGetRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<SessionView>> {
+    const frame = await this.conn.requestOne(
+      Opcode.SessionGetReq,
+      encodeRequest(Opcode.SessionGetReq, encodeSessionGet(request), options),
+    );
+    this.expect(frame.opcode, Opcode.SessionGetResp, "SESSION_GET_RESP");
+    return decodeAnswered(frame.payload, decodeSessionGetResponse);
   }
 
   /**

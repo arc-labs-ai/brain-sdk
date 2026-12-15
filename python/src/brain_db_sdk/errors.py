@@ -13,7 +13,7 @@ policy can branch on it.
 from __future__ import annotations
 
 from .wire.envelope import Receipt, ResponseEnvelope
-from .wire.types import ErrorCode, ErrorResponse
+from .wire.types import ErrorCode, ErrorResponse, MemoryLifecycleReason
 
 # Error categories that a retry could plausibly clear (mirrors the wire
 # ``ErrorCategory`` discriminants: ResourceExhausted = 6, Unavailable = 8).
@@ -100,12 +100,24 @@ class ServerError(BrainError):
     ) -> ServerError:
         """Build the most specific :class:`ServerError` subclass for the wire
         ``code``, falling back to the base class for unmapped codes."""
-        subclass = _CODE_TO_ERROR.get(response.code, ServerError)
-        error = subclass(response)
+        reason = response.details.lifecycle_reason if response.details is not None else None
+        if response.code == ErrorCode.TRANSACTION_CONFLICT and reason is not None:
+            error = MemoryLifecycleConflict(response, reason)
+        else:
+            subclass = _CODE_TO_ERROR.get(response.code, ServerError)
+            error = subclass(response)
         if envelope is not None:
             error.server_request_id = envelope.server_request_id
             error.receipt = envelope.receipt
         return error
+
+
+class MemoryLifecycleConflict(ServerError):
+    """The memory's lifecycle state prevents the requested operation."""
+
+    def __init__(self, response: ErrorResponse, lifecycle_reason: MemoryLifecycleReason) -> None:
+        super().__init__(response)
+        self.lifecycle_reason = lifecycle_reason
 
 
 class AdminPermissionRequired(ServerError):

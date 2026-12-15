@@ -1,4 +1,3 @@
-import { LifecycleFailureCause, LifecycleStage } from "../wire/types.js";
 import { BrainHttpError } from "./errors.js";
 import type { HttpMetadata } from "./metadata.js";
 /**
@@ -21,7 +20,10 @@ import type { HttpMetadata } from "./metadata.js";
  * JSON is parsed so that it does not. The same values are already `bigint` in
  * `src/wire/types.ts`, so the two tiers now agree on one representation.
  *
- * Counts and the coarser clocks the edge also stores in 64 bits
+ * Space-state cardinalities and memories-list totals use exact, non-negative
+ * safe integers. The client rejects values outside that range.
+ *
+ * Other counts and the coarser clocks the edge also stores in 64 bits
  * (`memoryCount`, `memoriesForgotten`, `gracePeriodSeconds`, `fromUnixMs` /
  * `toUnixMs`) stay `number`: 2^53 of anything countable
  * is unreachable and 2^53 milliseconds is the year 287396, so there is nothing
@@ -30,7 +32,7 @@ import type { HttpMetadata } from "./metadata.js";
  * Every enumeration is a lowercase snake_case name, never a number. A request
  * must send one of the documented names. A response may carry a name this
  * build was not written with — Brain gains kinds, stages and states over time —
- * so every enumerated response field also admits `"unknown"`, which is what a
+ * so open enumerated response fields also admit `"unknown"`, which is what a
  * name this build does not recognise decodes to; the response around it still
  * decodes. Opaque bytes (cursors, fingerprints, blobs) are lowercase hex
  * strings.
@@ -64,20 +66,14 @@ export type AnswerShape =
 
 /** A memory's kind. Requests send one of the three named kinds. */
 export type MemoryKind = "episodic" | "semantic" | "consolidated" | "unknown";
-/** Whether a memory is live or tombstoned. */
-export type MemoryState = "active" | "tombstoned" | "unknown";
 /** A derivation stage still to run for a fresh memory. */
 export type StageKind = "auto_edge" | "temporal_edge" | "extractor" | "unknown";
 /** How long a write waits: the durable ack, or the end of derivation. */
 export type WaitMode = "ack" | "derived";
 /** The answer shape a recall asks for. */
 export type Want = "singular" | "set" | "scalar" | "passages";
-/** How wide a recall reads: the caller's space, or every space in its namespace. */
-export type RecallScope = "space" | "namespace";
 /** The order of a memory listing. */
-export type MemoryListSort = "created" | "salience" | "occurred" | "last_accessed";
-/** Which clock a memory listing's time bounds apply to. */
-export type MemoryListTimeAxis = "created" | "occurred";
+export type MemoryListSort = "created";
 /** The audit reason a caller gives for retiring a statement or relation. */
 export type RetireReason =
   | "source_memory_forgotten"
@@ -248,6 +244,8 @@ export interface EncodeInput {
   text: string;
   session?: bigint;
   occurredAtUnixNanos?: bigint;
+  /** Caller-supplied request identifier. */
+  clientRequestId?: string;
   /** `"ack"` (default) returns after the durable ack; `"derived"` waits for
    * async derivation and returns its `trace`. */
   wait?: WaitMode;
@@ -335,9 +333,6 @@ export interface RecallInput {
   /** `1..=1000` (the server rejects anything outside it). */
   maxResults?: number;
   subject?: string;
-  /** Recall reads exactly one space. The default is `"space"`.
-   * The server rejects `"namespace"`. */
-  scope?: RecallScope;
   /** Return Brain's read-pipeline trace as `RecallResult.trace`.
    *
    * It is large, and it does NOT scale with `maxResults`: the trace reports
@@ -351,7 +346,7 @@ export interface RecallInput {
   includeGraph?: boolean;
   /** Attach each hit's memory-to-memory links as `MemoryHit.edges`. */
   includeEdges?: boolean;
-  /** Return each hit's text (default true); `false` returns ids and scores only. */
+  /** Include each hit's text (default true). */
   includeText?: boolean;
   /** The answer shape the caller wants. */
   want?: Want;
@@ -369,7 +364,10 @@ export interface RecallInput {
   /** Read the space as it was recorded at this unix-nanosecond instant. */
   asOfRecordTimeUnixNanos?: bigint;
   /** Only memories of these kinds. */
-  kindFilter?: Named<MemoryKind>[];
+  kinds?: Named<MemoryKind>[];
+  speaker?: string;
+  entity?: string;
+  state?: MemoryStateFilter;
   /** Floor a memory's salience must clear. */
   salienceFloor?: number;
 }
@@ -421,10 +419,11 @@ export interface RecallGraph {
  * `fusedScore` descending leads it, but the reranker, a diversity pass for list
  * questions and off-topic graph-only hits can reorder it, so `fusedScore` is
  * not monotonic down the list. */
-export interface MemoryHit {
-  speaker: string | null;
-  memoryId: string;
-  text: string;
+export interface MemoryHit
+  extends Omit<MemoryListItem, "text" | "spaceId" | "occurredAtUnixNanos"> {
+  text?: string;
+  score: number;
+  matchedQuestion: MatchedQuestion | null;
   /** Cosine similarity between the query and this memory from the semantic
    * lane. `0` for a hit found without the semantic lane. It never decides
    * the order. */
@@ -438,30 +437,28 @@ export interface MemoryHit {
    * window). */
   rerankScore: number | null;
   confidence: number;
-  salience: number;
-  kind: MemoryKind;
-  createdAtUnixNanos: bigint;
   /** What this memory is connected to, when `includeGraph` was set. */
   graph?: RecallGraph;
-  /** The id the deployment names the memory's space by; `null` for a
-   * namespace-wide hit whose space has no name this deployment can report. */
+  /** The id the deployment names the memory's space by. */
   spaceId: string | null;
-  sessionId: bigint;
-  lastAccessedAtUnixNanos: bigint;
   /** Memory-to-memory links, when `includeEdges` was set; otherwise `null`. */
   edges: RecallEdge[] | null;
   /** The retriever lanes that found this hit. */
   contributingRetrievers: RetrieverName[];
   matchedStatements: MatchedStatement[];
   exchange: ExchangeMember[];
-  salienceInitial: number;
-  accessCount: number;
   lsn: bigint;
   flags: number;
   consolidatedAtUnixNanos: bigint | null;
   occurredAtUnixNanos: bigint | null;
   edgesOutCount: number;
   edgesInCount: number;
+}
+
+export interface MatchedQuestion {
+  ordinal: number;
+  source: "hyde" | "turn";
+  text: string;
 }
 
 // --- recall trace ---------------------------------------------------------
@@ -668,6 +665,7 @@ export interface ForgetResult extends HttpMetadata {
   memoryId: string;
   wasAlreadyForgotten: boolean;
   edgesRemoved: number;
+  restoreUntil: MemoryTimestamp | null;
 }
 
 // --- link / unlink --------------------------------------------------------
@@ -813,56 +811,241 @@ export interface Capabilities extends HttpMetadata {
 // --- memory list / inspect -------------------------------------------------
 
 /** `GET /v1/memories` filters. Every field is optional; the edge defaults it. */
+export type MemoryStateFilter = "current" | "superseded" | "forgotten";
+export type MemoryPipelineFilter = "settled" | "processing" | "failed";
+
+/** A JSON nanosecond timestamp. Large integers are decoded losslessly. */
+export type MemoryTimestamp = number | bigint;
+
 export interface MemoryListQuery {
-  /** Page size, clamped to `1..=100` (default 50). */
+  /** Page size from 1 to 100 (default 50). */
   limit?: number;
-  /** Opaque keyset cursor from a previous page's `nextCursor`. */
+  /** Opaque continuation from the same filters and sort. */
   cursor?: string;
-  /** `desc` (default, newest first) or `asc`. */
-  dir?: string;
-  /** Include tombstoned memories (default false). */
-  includeTombstoned?: boolean;
-  /** Order by (default `"created"`). */
+  dir?: "asc" | "desc";
   sort?: MemoryListSort;
-  /** Comma-separated memory kind names: `episodic`, `semantic`, `consolidated`. */
-  kinds?: string;
-  /** Which clock `fromUnixNanos`/`toUnixNanos` bound (default created). */
-  timeAxis?: MemoryListTimeAxis;
-  /** Inclusive lower bound on the time axis; `0` is unbounded. */
-  fromUnixNanos?: bigint;
-  /** Upper bound on the time axis; `0` is unbounded. */
-  toUnixNanos?: bigint;
-  salienceMin?: number;
-  salienceMax?: number;
-  /** Only memories whose text contains this substring. */
-  textContains?: string;
+  q?: string;
+  kinds?: readonly Named<MemoryKind>[];
+  state?: MemoryStateFilter;
+  pipeline?: MemoryPipelineFilter;
+  speaker?: string;
+  entity?: string;
+  session?: bigint;
+  /** Up to 100 decimal memory IDs. */
+  ids?: readonly string[];
+  createdFrom?: MemoryTimestamp;
+  createdTo?: MemoryTimestamp;
 }
+
+export type MemoryLifecycle =
+  | { state: "current" }
+  | { state: "superseded"; supersededBy: string }
+  | { state: "forgotten"; forgottenAt: MemoryTimestamp; restoreUntil?: MemoryTimestamp };
+
+export type MemoryPipelineStage =
+  | "extraction"
+  | "entity_resolution"
+  | "statement_indexing"
+  | "lexical_publication"
+  | "statement_vectors"
+  | "auto_edges"
+  | "temporal_edges";
+
+export type MemoryPipelineFailureCause =
+  | "permanent_provider_failure"
+  | "retry_exhausted"
+  | "publication_failed"
+  | "invalid_data";
+
+export type MemoryPipelineSummary =
+  | { state: "settled" }
+  | { state: "processing"; stage?: MemoryPipelineStage }
+  | { state: "failed"; stage: MemoryPipelineStage; cause: MemoryPipelineFailureCause }
+  | { state: "unknown"; reason: UnknownReason };
+
+export interface MemoryRowCounts {
+  statements: number;
+  entities: number;
+  people: number;
+  relations: number;
+  linksIn: number;
+  linksOut: number;
+}
+
+export interface MemorySource {
+  clientRequestId?: string;
+  keyId?: string;
+}
+
 export interface MemoryListItem {
   memoryId: string;
   text: string;
   kind: MemoryKind;
-  state: MemoryState;
+  speaker: string | null;
+  spaceId?: string;
+  sessionId: bigint;
+  sessionOrdinal: number | bigint | null;
+  lifecycle: MemoryLifecycle;
   createdAtUnixNanos: bigint;
   occurredAtUnixNanos: bigint;
-  lastAccessedAtUnixNanos: bigint;
-  salience: number;
-  accessCount: number;
-  statementCount: number;
-  entityCount: number;
-  relationCount: number;
-  spaceId: string;
-  sessionId: bigint;
-  sourceRequestId: string;
+  salienceNow: number;
+  salienceInitial: number;
+  counts: Known<MemoryRowCounts>;
+  pipeline: MemoryPipelineSummary;
+  source?: MemorySource;
 }
+
+export type MemoryTotal =
+  | { exactness: "exact" | "estimate"; value: number }
+  | { exactness: "unknown" };
+
 export interface MemoryListPage extends HttpMetadata {
-  items: MemoryListItem[];
-  cumulativeCount: number;
-  isFinal: boolean;
-  /** Absent on the last page. */
+  data: MemoryListItem[];
+  meta: MemoryListMeta;
+}
+
+export interface MemoryListMeta {
+  /** May be present even when the page is empty. */
+  nextCursor?: string;
+  total: MemoryTotal;
+  scannedThrough?: MemoryTimestamp;
+}
+
+export type MemoryPipelineStep = {
+  stage: MemoryPipelineStage;
+  attempt: number;
+  at: MemoryTimestamp | null;
+} & (
+  | { state: "queued" | "started" | "retrying" | "completed" | "skipped" }
+  | { state: "failed"; cause: MemoryPipelineFailureCause }
+);
+
+export interface MemoryPipeline {
+  settled: boolean;
+  stages: MemoryPipelineStep[];
+}
+
+export interface MemoryDetail
+  extends Omit<MemoryListItem, "counts" | "occurredAtUnixNanos" | "pipeline">,
+    HttpMetadata {
+  textLen: number;
+  lsn: string;
+  counts: Record<keyof MemoryRowCounts, string>;
+  occurredAt: MemoryTimestamp;
+  storedAt: MemoryTimestamp;
+  supersedes?: string;
+  supersededBy?: string;
+  restoreUntil?: MemoryTimestamp;
+  pipeline: MemoryPipeline;
+}
+
+export interface MemoryReextractResult extends HttpMetadata {
+  memoryId: string;
+  outcome: "queued" | "already_extracted";
+  writeLsn: string;
+}
+
+export interface MemoryRestoreResult extends HttpMetadata {
+  memoryId: string;
+  outcome: "restored" | "already_active";
+}
+
+export interface MemorySupersedeInput {
+  text: string;
+  speaker?: string;
+  /** Serialized as a decimal string in the HTTP body. */
+  session?: bigint;
+  occurredAtUnixNanos?: bigint;
+  clientRequestId?: string;
+}
+
+export interface MemorySupersedeResult extends HttpMetadata {
+  memoryId: string;
+  supersededId: string;
+  lsn: string;
+  pendingStages: StageKind[];
+}
+
+export interface MemoryHistoryQuery {
+  limit?: number;
+  cursor?: string;
+}
+
+export interface MemoryHistoryEntry {
+  at: MemoryTimestamp;
+  change:
+    | "stored"
+    | "fact_added"
+    | "fact_superseded"
+    | "fact_retracted"
+    | "relation_added"
+    | "relation_superseded"
+    | "linked"
+    | "unlinked"
+    | "superseded"
+    | "forgotten"
+    | "restored"
+    | "reextracted";
+  objectId?: string;
+  byMemory?: string;
+  actor?: string;
+}
+
+export interface MemoryHistoryMeta {
+  nextCursor?: string;
+  truncatedBefore?: MemoryTimestamp;
+}
+
+export interface MemoryHistoryResult extends HttpMetadata {
+  data: MemoryHistoryEntry[];
+  meta: MemoryHistoryMeta;
+}
+
+export interface MemoryRelatedQuery {
+  group?: MemoryRelatedGroup["group"];
+  limit?: number;
+  cursor?: string;
+}
+
+export interface MemoryRelatedItem extends MemoryListItem {
+  via?: string;
+}
+
+export interface MemoryRelatedGroup {
+  group:
+    | "shared_entity"
+    | "shared_relation"
+    | "contradicts"
+    | "supersedes"
+    | "superseded_by"
+    | "same_exchange";
+  count: number;
+  items: MemoryRelatedItem[];
   nextCursor?: string;
 }
 
-/** One extraction stage's record for `GET /v1/memories/{id}/inspect`. */
+export interface MemoryRelatedResult extends HttpMetadata {
+  data: MemoryRelatedGroup[];
+  meta: Record<string, never>;
+}
+
+export interface MemorySimilarQuery {
+  limit?: number;
+  minScore?: number;
+  sameSpeaker?: boolean;
+}
+
+export interface MemorySimilarResult extends HttpMetadata {
+  data: (MemoryListItem & { score: number })[];
+  meta: MemorySimilarMeta;
+}
+
+export interface MemorySimilarMeta {
+  /** True when the ranked list may omit peers because the search reached an engine bound. */
+  incomplete: boolean;
+}
+
+/** One extraction stage's record in an encode trace. */
 export interface StageRecord {
   memoryId: string;
   kind: MemoryKind;
@@ -911,12 +1094,10 @@ export interface StageArtifact {
   keywordFields: StageKeywordField[];
   graph: StageGraph | null;
 }
-/** One memory↔memory edge, as returned by `memoryInspect`. */
+/** A link anchored at the inspected memory. */
 export interface MemoryEdge {
-  /** Snake-case kind name — the same vocabulary `link` accepts. */
   kind: string;
-  /** `"outgoing"` when this memory is the edge's source, else `"incoming"`. */
-  direction: string;
+  direction: "incoming" | "outgoing";
   /** Decimal string of the memory at the other end. */
   peer: string;
   weight: number;
@@ -924,28 +1105,149 @@ export interface MemoryEdge {
   annotation?: string | null;
 }
 
-/**
- * `memoryInspect` result.
- *
- * There is no `found` flag: the edge answers an unknown (or another tenant's)
- * id with `404`, which surfaces here as a thrown `BrainHttpError`.
- */
+export interface MemoryInspectQuery {
+  asOf?: MemoryTimestamp;
+  include?: "vector";
+  /** Maximum rows per section and link direction, from 1 to 200 (default 50). */
+  sectionLimit?: number;
+}
+
+/** Half-open UTF-8 byte range. */
+export interface MemoryTextRange {
+  start: number;
+  end: number;
+}
+
+export interface MemoryInspectOccurrence {
+  kind: string;
+  actor?: string | null;
+  object?: string | null;
+  place?: string | null;
+  time?: { value?: MemoryTimestamp | null; precision: string; raw?: string | null } | null;
+  reporter?: string | null;
+  roleRanges: Record<string, MemoryTextRange[]>;
+}
+
+export interface MemoryInspectSection<T> {
+  items: T[];
+  total: number | null;
+  truncated: boolean;
+}
+
+export interface InspectStatement {
+  id: string;
+  subject: string;
+  predicate: string;
+  object: StatementObject;
+  kind: string;
+  confidence: number;
+  state: ClaimState;
+  validFrom: MemoryTimestamp;
+  validTo: MemoryTimestamp | null;
+  supersededBy: string | null;
+  templatedQuestions: string[];
+  occurrence?: MemoryInspectOccurrence;
+}
+
+export interface InspectEntity {
+  id: string;
+  name: string | null;
+  typeQname: string;
+  aliases: string[];
+}
+
+export interface InspectRelation {
+  id: string;
+  subject: string;
+  predicate: string;
+  object: string;
+  validFrom: MemoryTimestamp;
+  validTo: MemoryTimestamp | null;
+  state: "active" | "superseded" | "tombstoned";
+}
+
+export interface InspectQuestion {
+  ordinal: number;
+  source: MatchedQuestion["source"];
+  text: string;
+  answerRange?: MemoryTextRange;
+}
+
+export interface InspectKeyword {
+  field: string;
+  term: string;
+  ranges: MemoryTextRange[];
+}
+
+export interface InspectIndex {
+  index: "text" | "meaning" | "question" | "graph" | "relationship_search";
+  state: MemoryPipelineSummary["state"];
+  at: MemoryTimestamp | null;
+}
+
+export interface MemoryInspectSections {
+  statements?: MemoryInspectSection<InspectStatement>;
+  entities?: MemoryInspectSection<InspectEntity>;
+  relations?: MemoryInspectSection<InspectRelation>;
+  links: MemoryInspectSection<MemoryEdge>;
+  questions?: MemoryInspectSection<InspectQuestion>;
+  keywords?: MemoryInspectSection<InspectKeyword>;
+  indexing?: MemoryInspectSection<InspectIndex>;
+  exchange?: MemoryInspectSection<ExchangeMember>;
+}
+
+export type MemoryInspectSectionName = keyof MemoryInspectSections;
+
 export interface MemoryInspect extends HttpMetadata {
   memoryId: string;
   text: string;
-  artifact: StageArtifact;
-  /**
-   * Memory↔memory edges anchored at this memory, both directions.
-   *
-   * The read side of `link`. Distinct from `artifact.graph`, which is the
-   * extractor's write-time knowledge graph and never contains an edge
-   * asserted through `link`.
-   */
-  edges: MemoryEdge[];
-  /** How many edges are anchored at this memory before the per-direction cap; show this to users instead of `edges.length`. */
-  edgeTotalCount?: number | null | undefined;
-  /** True when `edges` is only part of the set; code that treats `edges` as complete without reading this is wrong. */
-  edgesTruncated: boolean;
+  sections: MemoryInspectSections;
+  pending: MemoryInspectSectionName[];
+  vector?: number[];
+}
+
+const memoryInspectSectionNames = [
+  "statements",
+  "entities",
+  "relations",
+  "links",
+  "questions",
+  "keywords",
+  "indexing",
+  "exchange",
+] satisfies MemoryInspectSectionName[];
+
+function invalidMemoryInspectField(field: string): BrainHttpError {
+  return new BrainHttpError(0, "protocol", `invalid memory inspect field: ${field}`);
+}
+
+function memoryInspectObject(value: unknown, field: string): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw invalidMemoryInspectField(field);
+  }
+  return value as Record<string, unknown>;
+}
+
+export function decodeMemoryInspect(value: unknown): MemoryInspect {
+  const inspect = memoryInspectObject(value, "body");
+  const sections = memoryInspectObject(inspect.sections, "sections");
+  for (const name of memoryInspectSectionNames) {
+    if (name !== "links" && !Object.hasOwn(sections, name)) continue;
+    const path = `sections.${name}`;
+    const section = memoryInspectObject(sections[name], path);
+    if (!Array.isArray(section.items)) throw invalidMemoryInspectField(`${path}.items`);
+    if (section.total !== null) assertSafeCount(section.total, `${path}.total`);
+    if (typeof section.truncated !== "boolean") {
+      throw invalidMemoryInspectField(`${path}.truncated`);
+    }
+  }
+  if (
+    !Array.isArray(inspect.pending) ||
+    !inspect.pending.every((name) => memoryInspectSectionNames.some((section) => section === name))
+  ) {
+    throw invalidMemoryInspectField("pending");
+  }
+  return value as MemoryInspect;
 }
 
 // --- entities --------------------------------------------------------------
@@ -1233,6 +1535,8 @@ export interface StatementDetail extends HttpMetadata {
   subject: string;
   predicate: string;
   object: StatementObject;
+  /** Supporting memory IDs as decimal strings. */
+  evidence: string[];
   confidence: number;
   /**
    * The claim's stored state: `current`, `superseded`, `contested`, `stale`,
@@ -1448,11 +1752,21 @@ export interface ListSpacesResult extends HttpMetadata {
 }
 /** A figure the engine reports exactly, or says it cannot report now. */
 export type Known<T> = { state: "exact"; value: T } | { state: "unknown"; reason: UnknownReason };
+export type SpaceCardinality = { exactness: "exact"; value: number } | { exactness: "unindexed" };
+
 export interface SpaceCounts {
-  memories: number;
-  entities: number;
-  relations: number;
-  sessions: number;
+  memories: SpaceCardinality;
+  entities: SpaceCardinality;
+  relations: SpaceCardinality;
+  sessions: SpaceCardinality;
+  statements: SpaceCardinality;
+  forgotten: SpaceCardinality;
+}
+
+export interface MemoryKindCounts {
+  episodic: SpaceCardinality;
+  semantic: SpaceCardinality;
+  consolidated: SpaceCardinality;
 }
 /** Bytes stored per store class. */
 export interface StoreClassBytes {
@@ -1461,18 +1775,113 @@ export interface StoreClassBytes {
   lexical: number;
   graph: number;
 }
+export type ExtractionMode = "enabled" | "disabled";
+
 /** `GET /v1/spaces/{space}/state`. */
 export interface SpaceState extends HttpMetadata {
+  extraction: ExtractionMode;
   counts: Known<SpaceCounts>;
+  byKind: Known<MemoryKindCounts>;
   storedBytes: Known<StoreClassBytes>;
   /** Advances whenever the space's statistics are recomputed. */
   statsEpoch: number;
 }
+
+export function assertSafeCount(value: unknown, field: string): asserts value is number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    throw new BrainHttpError(0, "protocol", `invalid count field: ${field}`);
+  }
+}
+
+function spaceStateObject(value: unknown, field: string): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new BrainHttpError(0, "protocol", `invalid space state field: ${field}`);
+  }
+  return value as Record<string, unknown>;
+}
+
+function spaceStateValues(value: unknown, group: string): Record<string, unknown> | undefined {
+  const figure = spaceStateObject(value, group);
+  if (figure.state === "unknown") return undefined;
+  if (figure.state !== "exact") {
+    throw new BrainHttpError(0, "protocol", `invalid space state field: ${group}.state`);
+  }
+  return spaceStateObject(figure.value, `${group}.value`);
+}
+
+function validateSpaceCounts(value: unknown, group: string, fields: readonly string[]): void {
+  const values = spaceStateValues(value, group);
+  if (values === undefined) return;
+  for (const field of fields) {
+    const path = `${group}.value.${field}`;
+    const count = spaceStateObject(values[field], path);
+    switch (count.exactness) {
+      case "unindexed":
+        break;
+      case "exact":
+        assertSafeCount(count.value, `${path}.value`);
+        break;
+      default:
+        throw new BrainHttpError(0, "protocol", `invalid space state field: ${path}.exactness`);
+    }
+  }
+}
+
+export function decodeSpaceState(value: unknown): SpaceState {
+  const state = spaceStateObject(value, "state");
+  if (state.extraction !== "enabled" && state.extraction !== "disabled") {
+    throw new BrainHttpError(0, "protocol", "invalid space state field: extraction");
+  }
+  validateSpaceCounts(state.counts, "counts", [
+    "memories",
+    "entities",
+    "relations",
+    "sessions",
+    "statements",
+    "forgotten",
+  ] satisfies (keyof SpaceCounts)[]);
+  validateSpaceCounts(state.byKind, "byKind", [
+    "episodic",
+    "semantic",
+    "consolidated",
+  ] satisfies (keyof MemoryKindCounts)[]);
+  const storedBytes = spaceStateValues(state.storedBytes, "storedBytes");
+  if (storedBytes !== undefined) {
+    for (const field of [
+      "records",
+      "vectors",
+      "lexical",
+      "graph",
+    ] satisfies (keyof StoreClassBytes)[]) {
+      assertSafeCount(storedBytes[field], `storedBytes.value.${field}`);
+    }
+  }
+  assertSafeCount(state.statsEpoch, "statsEpoch");
+  return value as SpaceState;
+}
+
 /** Options for waiting on an accepted-write watermark. */
 export interface HttpWaitSettledOptions {
   timeoutMs: number;
   acceptedWriteLsn?: bigint;
   signal?: AbortSignal;
+}
+
+enum LifecycleStage {
+  Extraction = 0,
+  EntityResolution = 1,
+  StatementIndexing = 2,
+  LexicalPublication = 3,
+  StatementVectors = 4,
+  AutoEdges = 5,
+  TemporalEdges = 6,
+}
+
+enum LifecycleFailureCause {
+  PermanentProviderFailure = 0,
+  RetryExhausted = 1,
+  PublicationFailed = 2,
+  InvalidData = 3,
 }
 
 export interface SpaceStatusFailure {
@@ -1487,15 +1896,15 @@ export interface SpaceStatus extends HttpMetadata {
   acceptedWriteLsn: bigint;
   settledThroughLsn: bigint;
   settled: boolean;
-  extractionPending: bigint;
-  entityResolutionPending: bigint;
-  statementIndexingPending: bigint;
-  lexicalPublicationPending: bigint;
-  statementVectorsQueued: bigint;
-  statementVectorsInFlight: bigint;
-  autoEdgesPending: bigint;
-  temporalEdgesPending: bigint;
-  failedWrites: bigint;
+  extractionPending: number;
+  entityResolutionPending: number;
+  statementIndexingPending: number;
+  lexicalPublicationPending: number;
+  statementVectorsQueued: number;
+  statementVectorsInFlight: number;
+  autoEdgesPending: number;
+  temporalEdgesPending: number;
+  failedWrites: number;
   firstFailure: SpaceStatusFailure | null;
   latestFailure: SpaceStatusFailure | null;
 }
@@ -1555,6 +1964,28 @@ function memberField(value: unknown): number {
   return value;
 }
 
+const statusFailureStages = new Map([
+  ["extraction", LifecycleStage.Extraction],
+  ["entity_resolution", LifecycleStage.EntityResolution],
+  ["statement_indexing", LifecycleStage.StatementIndexing],
+  ["lexical_publication", LifecycleStage.LexicalPublication],
+  ["statement_vectors", LifecycleStage.StatementVectors],
+  ["auto_edges", LifecycleStage.AutoEdges],
+  ["temporal_edges", LifecycleStage.TemporalEdges],
+]);
+
+const statusFailureCauses = new Map([
+  ["permanent_provider_failure", LifecycleFailureCause.PermanentProviderFailure],
+  ["retry_exhausted", LifecycleFailureCause.RetryExhausted],
+  ["publication_failed", LifecycleFailureCause.PublicationFailed],
+  ["invalid_data", LifecycleFailureCause.InvalidData],
+]);
+
+function namedEnumField<T>(value: unknown, names: ReadonlyMap<string, T>, field: string): T {
+  if (typeof value !== "string") return invalidField(field);
+  return names.get(value) ?? invalidField(field);
+}
+
 function failureFields(value: Record<string, unknown>) {
   return {
     stage: lifecycleStage(value.stage),
@@ -1568,36 +1999,37 @@ function decodeFailure(value: unknown): SpaceStatusFailure | null {
   return {
     writeLsn: decimalU64(failure.writeLsn, "writeLsn"),
     member: memberField(failure.member),
-    ...failureFields(failure),
+    stage: namedEnumField(failure.stage, statusFailureStages, "stage"),
+    cause: namedEnumField(failure.cause, statusFailureCauses, "cause"),
   };
 }
 
 export function decodeSpaceStatus(value: unknown): SpaceStatus {
   const status = objectField(value, "spaceStatus");
   if (typeof status.settled !== "boolean") return invalidField("settled");
+  assertSafeCount(status.extractionPending, "extractionPending");
+  assertSafeCount(status.entityResolutionPending, "entityResolutionPending");
+  assertSafeCount(status.statementIndexingPending, "statementIndexingPending");
+  assertSafeCount(status.lexicalPublicationPending, "lexicalPublicationPending");
+  assertSafeCount(status.statementVectorsQueued, "statementVectorsQueued");
+  assertSafeCount(status.statementVectorsInFlight, "statementVectorsInFlight");
+  assertSafeCount(status.autoEdgesPending, "autoEdgesPending");
+  assertSafeCount(status.temporalEdgesPending, "temporalEdgesPending");
+  assertSafeCount(status.failedWrites, "failedWrites");
   return {
     ...status,
     acceptedWriteLsn: decimalU64(status.acceptedWriteLsn, "acceptedWriteLsn"),
     settledThroughLsn: decimalU64(status.settledThroughLsn, "settledThroughLsn"),
     settled: status.settled,
-    extractionPending: decimalU64(status.extractionPending, "extractionPending"),
-    entityResolutionPending: decimalU64(status.entityResolutionPending, "entityResolutionPending"),
-    statementIndexingPending: decimalU64(
-      status.statementIndexingPending,
-      "statementIndexingPending",
-    ),
-    lexicalPublicationPending: decimalU64(
-      status.lexicalPublicationPending,
-      "lexicalPublicationPending",
-    ),
-    statementVectorsQueued: decimalU64(status.statementVectorsQueued, "statementVectorsQueued"),
-    statementVectorsInFlight: decimalU64(
-      status.statementVectorsInFlight,
-      "statementVectorsInFlight",
-    ),
-    autoEdgesPending: decimalU64(status.autoEdgesPending, "autoEdgesPending"),
-    temporalEdgesPending: decimalU64(status.temporalEdgesPending, "temporalEdgesPending"),
-    failedWrites: decimalU64(status.failedWrites, "failedWrites"),
+    extractionPending: status.extractionPending,
+    entityResolutionPending: status.entityResolutionPending,
+    statementIndexingPending: status.statementIndexingPending,
+    lexicalPublicationPending: status.lexicalPublicationPending,
+    statementVectorsQueued: status.statementVectorsQueued,
+    statementVectorsInFlight: status.statementVectorsInFlight,
+    autoEdgesPending: status.autoEdgesPending,
+    temporalEdgesPending: status.temporalEdgesPending,
+    failedWrites: status.failedWrites,
     firstFailure: decodeFailure(status.firstFailure),
     latestFailure: decodeFailure(status.latestFailure),
   };
@@ -1641,6 +2073,14 @@ export interface SessionSummary {
   title?: string;
   memoryCount: number;
 }
+export interface SessionDetail extends HttpMetadata {
+  sessionId: bigint;
+  title?: string;
+  memoryCount: number;
+  createdAt: MemoryTimestamp;
+  lastActive: MemoryTimestamp;
+}
+
 export interface ListSessionsResult extends HttpMetadata {
   /** The id the deployment names the space by; a request may send it back to address the same space. */
   spaceId: string;
@@ -2078,7 +2518,7 @@ export interface LifecycleObligation {
 
 export type LifecycleState =
   | { state: "accepted" | "repair_started" | "settled" }
-  | { state: "queued" | "started" | "retrying"; obligation: LifecycleObligation }
+  | { state: "queued" | "started" | "retrying" | "skipped"; obligation: LifecycleObligation }
   | { state: "completed"; obligation: LifecycleObligation; count: bigint }
   | { state: "replaced"; obligation: LifecycleObligation; replacement: LifecycleObligation }
   | { state: "failed"; stage: LifecycleStage; cause: LifecycleFailureCause };
@@ -2098,17 +2538,52 @@ export interface LaggedEvent {
   lastMissed: bigint;
 }
 
-/** The receipt, a change, a lifecycle transition, a missed range, or closure. */
+export interface SupersededEvent {
+  cursor: string;
+  memoryId: string;
+  supersededBy: string;
+}
+
+export interface RestoredEvent {
+  cursor: string;
+  memoryId: string;
+}
+
+export interface ForgottenEvent {
+  cursor: string;
+  memoryId: string;
+  mode: "soft" | "hard";
+}
+
+/** The receipt, a change, a journal event, a missed range, or closure. */
 export type FeedItem =
   | { kind: "receipt"; receipt: HttpReceipt; serverRequestId: bigint | undefined }
   | { kind: "event"; event: SubscriptionEvent }
   | { kind: "lifecycle"; event: LifecycleEvent }
   | { kind: "lagged"; event: LaggedEvent }
+  | { kind: "superseded"; event: SupersededEvent }
+  | { kind: "restored"; event: RestoredEvent }
+  | { kind: "forgotten"; event: ForgottenEvent }
   | { kind: "closed"; closed: SubscriptionClosed };
 
 function eventCursor(cursor: string | undefined): string {
   if (!cursor) return invalidField("cursor");
   return cursor;
+}
+
+function invalidJournalField(field: string): never {
+  throw new BrainHttpError(0, "protocol", `invalid subscription frame field: ${field}`);
+}
+
+function journalMemoryId(value: unknown, field: string): string {
+  if (
+    typeof value !== "string" ||
+    !/^(?:0|[1-9][0-9]{0,38})$/.test(value) ||
+    BigInt(value) >= 1n << 128n
+  ) {
+    return invalidJournalField(field);
+  }
+  return value;
 }
 
 function decodeObligation(value: unknown): LifecycleObligation {
@@ -2132,6 +2607,7 @@ function decodeLifecycleState(value: unknown): LifecycleState {
     case "queued":
     case "started":
     case "retrying":
+    case "skipped":
       return { state, obligation: decodeObligation(payload.obligation) };
     case "completed":
       return {
@@ -2182,6 +2658,20 @@ export function decodeSubscriptionItem(
         state: decodeLifecycleState(payload.state),
       },
     };
+  }
+  if (event === "superseded" || event === "restored" || event === "forgotten") {
+    if (!cursor) return invalidJournalField(`${event}.cursor`);
+    const memoryId = journalMemoryId(payload.memoryId, `${event}.memoryId`);
+    if (event === "superseded") {
+      const supersededBy = journalMemoryId(payload.supersededBy, "superseded.supersededBy");
+      return { kind: event, event: { cursor, memoryId, supersededBy } };
+    }
+    if (event === "forgotten") {
+      const { mode } = payload;
+      if (mode !== "soft" && mode !== "hard") return invalidJournalField("forgotten.mode");
+      return { kind: event, event: { cursor, memoryId, mode } };
+    }
+    return { kind: event, event: { cursor, memoryId } };
   }
   const { lsn } = payload;
   if (typeof lsn !== "bigint" || lsn < 0n || lsn > 0xffff_ffff_ffff_ffffn) {

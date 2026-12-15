@@ -14,11 +14,12 @@ use brain_db_sdk::wire::frame::{Frame, FLAG_EOS};
 use brain_db_sdk::wire::opcode::Opcode;
 use brain_db_sdk::wire::types::permissions;
 use brain_db_sdk::wire::types::{
-    AnswerShapeWire, AuthOkPayload, AuthPayload, ForgetRequest, ForgetResponse, HelloPayload,
-    MemoryKindWire, MemoryResult, RecallRequest, RecallResponseFrame, RetrieverNameWire,
-    ServerFeatures, ShapeDispositionWire, SpacePermissions, WelcomePayload,
+    AnswerShapeWire, AuthOkPayload, AuthPayload, ClientRequestId, ClientRequestIdError,
+    ForgetRequest, ForgetResponse, HelloPayload, Known, MemoryKindWire, MemoryLifecycleWire,
+    MemoryPipelineWire, MemoryResult, MemoryRowCounts, RecallRequest, RecallResponseFrame,
+    RetrieverNameWire, ServerFeatures, ShapeDispositionWire, SpacePermissions, WelcomePayload,
 };
-use brain_db_sdk::{Auth, BrainClient, EncodeBuilder, ForgetBuilder, RecallBuilder};
+use brain_db_sdk::{Auth, BrainClient, CallOptions, EncodeBuilder, ForgetBuilder, RecallBuilder};
 
 /// The agent id the mock server assigns from the credential.
 const SERVER_AGENT: [u8; 16] = [0x22; 16];
@@ -119,6 +120,7 @@ async fn serve_recall_forget(mut sock: TcpStream) {
         memory_id: forget.memory_id,
         was_already_forgotten: false,
         edges_removed: 3,
+        restore_until: Some(1_900_000_000_000_000_000),
     };
     write_one(&mut sock, Opcode::ForgetResp, forget_frame.stream_id, &resp).await;
 
@@ -135,6 +137,7 @@ fn sample_result(tag: u8, text: &str) -> MemoryResult {
             subject: "Alice".into(),
             event_at_unix_nanos: Some(1_700_000_000_000_000_000),
         }],
+        matched_question: None,
         exchange: vec![brain_db_sdk::wire::types::ExchangeMember {
             memory_id: u128::from(tag),
             text: text.into(),
@@ -147,18 +150,29 @@ fn sample_result(tag: u8, text: &str) -> MemoryResult {
         text: text.to_string(),
         similarity_score: 0.9,
         confidence: 0.8,
-        salience: 0.5,
+        salience_now: 0.5,
         kind: MemoryKindWire::Semantic,
         space_id: [tag; 16],
         session_id: 0,
         created_at_unix_nanos: 1,
-        last_accessed_at_unix_nanos: 1,
+        session_ordinal: None,
+        lifecycle: MemoryLifecycleWire::Current,
+        counts: Known::Exact {
+            value: MemoryRowCounts {
+                statements: 1,
+                entities: 0,
+                people: 1,
+                relations: 0,
+                links_in: 0,
+                links_out: 0,
+            },
+        },
+        pipeline: MemoryPipelineWire::Settled,
         edges: None,
         contributing_retrievers: vec![RetrieverNameWire::Statement],
         fused_score: 0.7,
         rerank_score: None,
         salience_initial: 0.5,
-        access_count: 0,
         lsn: 1,
         flags: 0,
         consolidated_at_unix_nanos: None,
@@ -232,6 +246,12 @@ async fn recall_streams_and_flattens_then_forget() {
     assert_eq!(answer.value.shape, AnswerShapeWire::Passages);
     assert_eq!(answer.value.memories.len(), 2);
     assert_eq!(answer.value.memories[0].text, "first hit");
+    assert!(matches!(
+        answer.value.memories[0].counts,
+        Known::Exact {
+            value: MemoryRowCounts { people: 1, .. }
+        }
+    ));
     assert_eq!(answer.value.memories[1].text, "second hit");
     assert_eq!(
         answer.value.memories[0].contributing_retrievers,
@@ -259,6 +279,45 @@ async fn recall_streams_and_flattens_then_forget() {
 
     client.close().await.expect("bye");
     server.await.expect("server task");
+}
+
+#[test]
+fn memories_encode_client_request_id() {
+    #[derive(serde::Deserialize)]
+    struct WireMetadata {
+        client_request_id: Option<String>,
+    }
+
+    let id = "é".repeat(64);
+    let options = CallOptions {
+        client_request_id: Some(ClientRequestId::try_from(id.clone()).expect("128-byte ID")),
+        ..CallOptions::default()
+    };
+    let body = to_cbor_bytes(&EncodeBuilder::new("dark mode").build());
+    let supersede = to_cbor_bytes(&brain_db_sdk::wire::types::MemorySupersedeRequest {
+        memory_id: 1,
+        text: "light mode".into(),
+        speaker: None,
+        session_id: 0,
+        occurred_at_unix_nanos: None,
+        act_as: None,
+    });
+    for (opcode, body) in [
+        (Opcode::EncodeReq, body),
+        (Opcode::MemorySupersedeReq, supersede),
+    ] {
+        let payload = options
+            .encode(opcode, body.clone())
+            .expect("encode request");
+        let (metadata, used) = from_cbor_prefix::<WireMetadata>(&payload).expect("decode metadata");
+        assert_eq!(metadata.client_request_id.as_deref(), Some(id.as_str()));
+        assert_eq!(&payload[used..], body.as_slice());
+    }
+
+    assert_eq!(
+        ClientRequestId::try_from(id + "x"),
+        Err(ClientRequestIdError::TooLong { len: 129 })
+    );
 }
 
 #[test]

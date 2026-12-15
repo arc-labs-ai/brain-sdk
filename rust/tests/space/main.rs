@@ -17,9 +17,8 @@
 mod common;
 
 use brain_db_sdk::wire::types::{
-    EntityCreateRequest, EntityGetRequest, MemoryListDirWire, MemoryListRequest,
-    MemoryListSortWire, MemoryListTimeAxisWire, SpaceCreateRequest, SpaceDeleteRequest,
-    SpaceListRequest,
+    EntityCreateRequest, EntityGetRequest, ExtractionMode, MemoryListDirWire, MemoryListRequest,
+    MemoryListSortWire, SpaceCreateRequest, SpaceDeleteRequest, SpaceListRequest,
 };
 use brain_db_sdk::EncodeBuilder;
 
@@ -29,6 +28,7 @@ fn create() -> SpaceCreateRequest {
     SpaceCreateRequest {
         metadata: None,
         act_as: None,
+        extraction: ExtractionMode::Enabled,
     }
 }
 
@@ -182,13 +182,15 @@ fn memory_list() -> MemoryListRequest {
         limit: 100,
         cursor: Vec::new(),
         kinds: Vec::new(),
-        include_tombstoned: true,
-        time_axis: MemoryListTimeAxisWire::Created,
-        from_unix_nanos: 0,
-        to_unix_nanos: 0,
-        salience_min: 0.0,
-        salience_max: 1.0,
-        text_contains: String::new(),
+        q: None,
+        state: Default::default(),
+        pipeline: None,
+        speaker: None,
+        entity: None,
+        session: None,
+        ids: Vec::new(),
+        created_from: None,
+        created_to: None,
         act_as: None,
     }
 }
@@ -275,6 +277,7 @@ async fn reads_answer_from_the_callers_space_only() {
     assert!(
         owner_items
             .value
+            .items
             .iter()
             .any(|item| item.memory_id == memory),
         "the owner lists its own memory"
@@ -286,6 +289,7 @@ async fn reads_answer_from_the_callers_space_only() {
     assert!(
         other_items
             .value
+            .items
             .iter()
             .all(|item| item.memory_id != memory),
         "another space never lists the owner's memory"

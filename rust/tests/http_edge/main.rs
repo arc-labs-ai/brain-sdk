@@ -73,7 +73,7 @@ async fn live_edge_memory_lifecycle() {
         .await
         .expect("memory list");
     assert!(page
-        .items
+        .data
         .iter()
         .any(|item| item.memory_id == encoded.memory_id));
 

@@ -1,6 +1,9 @@
 import { currentContext } from "../otel.js";
 import { parseReceipt, parseRequestId } from "./metadata.js";
 import {
+  assertSafeCount,
+  decodeMemoryInspect,
+  decodeSpaceState,
   decodeSpaceStatus,
   HttpSettlementFailed,
   type FeedItem,
@@ -71,9 +74,21 @@ import type {
   LlmCredentialDeleted,
   MaterializeProceduralInput,
   MaterializeProceduralResult,
+  MemoryDetail,
+  MemoryHistoryQuery,
+  MemoryHistoryResult,
   MemoryInspect,
+  MemoryInspectQuery,
   MemoryListPage,
   MemoryListQuery,
+  MemoryReextractResult,
+  MemoryRelatedQuery,
+  MemoryRelatedResult,
+  MemoryRestoreResult,
+  MemorySimilarQuery,
+  MemorySimilarResult,
+  MemorySupersedeInput,
+  MemorySupersedeResult,
   MergeEntitiesInput,
   MergeEntitiesResult,
   PlanInput,
@@ -101,6 +116,7 @@ import type {
   SchemaUploadResult,
   SchemaValidateInput,
   SchemaValidateResult,
+  SessionDetail,
   SessionErased,
   SessionProvision,
   SpaceErased,
@@ -282,9 +298,7 @@ export function parseRetryAfter(header: string | null, nowMs = Date.now()): numb
  *
  * The body seam above cannot do this: a query string is not JSON and never
  * passes through `JSON.stringify`. The edge deserializes query parameters with
- * serde under the same snake_case names as its bodies, so `includeTombstoned`
- * sent verbatim would silently take the field's default instead — a filter that
- * appears to be applied and is not.
+ * serde under the same snake_case names as its bodies.
  *
  * `undefined` is dropped rather than sent as the string `"undefined"`, so an
  * omitted option means "let the edge default it".
@@ -384,6 +398,76 @@ type RouteLevel = "space" | "namespace";
 /** Interpolate a path id, escaped — an id is caller data, not a path fragment. */
 function pathId(id: string): string {
   return encodeURIComponent(id);
+}
+
+function assertMemoryEnvelope(
+  payload: unknown,
+  operation: string,
+): asserts payload is { data: unknown[]; meta: Record<string, unknown> } {
+  if (
+    typeof payload !== "object" ||
+    payload === null ||
+    !("data" in payload) ||
+    !Array.isArray(payload.data)
+  ) {
+    throw new BrainHttpError(0, "transport", `decode ${operation}: invalid data`);
+  }
+  const meta = "meta" in payload ? payload.meta : undefined;
+  if (typeof meta !== "object" || meta === null || Array.isArray(meta)) {
+    throw new BrainHttpError(0, "transport", `decode ${operation}: invalid meta`);
+  }
+}
+
+function decodeMemoryEnvelopeMeta(payload: unknown, operation: string): object {
+  assertMemoryEnvelope(payload, operation);
+  return payload.meta;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isMemoryTimestamp(value: unknown): boolean {
+  return typeof value === "bigint"
+    ? value >= 0n
+    : typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isDecimalMemoryId(value: unknown): boolean {
+  return typeof value === "string" && /^[0-9]+$/.test(value);
+}
+
+function decodeMemoryNames(payload: object, operation: string, names: NameSpec): void {
+  try {
+    decodeNames(payload, names);
+  } catch (cause) {
+    if (!(cause instanceof TypeError)) throw cause;
+    // biome-ignore lint/style/useErrorCause: BrainHttpError takes cause in the fourth argument.
+    throw new BrainHttpError(0, "transport", `decode ${operation}: ${cause.message}`, { cause });
+  }
+}
+
+function decodeMemoryListPage(payload: unknown): MemoryListPage {
+  const meta = decodeMemoryEnvelopeMeta(payload, "memories list");
+  const total = "total" in meta ? meta.total : undefined;
+  if (typeof total !== "object" || total === null || !("exactness" in total)) {
+    throw new BrainHttpError(0, "transport", "decode memories list: invalid meta.total");
+  }
+  const value = "value" in total ? total.value : undefined;
+  switch (total.exactness) {
+    case "unknown":
+      if ("value" in total) {
+        throw new BrainHttpError(0, "transport", "decode memories list: invalid meta.total.value");
+      }
+      break;
+    case "exact":
+    case "estimate":
+      assertSafeCount(value, "meta.total.value");
+      break;
+    default:
+      throw new BrainHttpError(0, "transport", "decode memories list: invalid meta.total");
+  }
+  return payload as MemoryListPage;
 }
 
 export class BrainHttpClient {
@@ -557,23 +641,225 @@ export class BrainHttpClient {
   }
 
   /** A page of memories, newest first. Idempotent GET — retried. */
-  memoryList(query?: MemoryListQuery, options?: RequestOptions): Promise<MemoryListPage> {
-    return this.requestWithRetry(
+  async memoryList(query?: MemoryListQuery, options?: RequestOptions): Promise<MemoryListPage> {
+    const params = query && {
+      ...query,
+      kinds: query.kinds?.length ? query.kinds.join(",") : undefined,
+      ids: query.ids?.length ? query.ids.join(",") : undefined,
+    };
+    const payload = await this.requestWithRetry<unknown>(
       "GET",
       "/v1/memories",
-      { query, names: RESULT_NAMES.memoryList },
+      { query: params, names: RESULT_NAMES.memoryList },
+      options,
+    );
+    return decodeMemoryListPage(payload);
+  }
+
+  /** Read canonical detail for one memory in the selected space. */
+  memoryGet(memoryId: string, options?: RequestOptions): Promise<MemoryDetail> {
+    return this.requestWithRetry(
+      "GET",
+      `/v1/memories/${pathId(memoryId)}`,
+      { names: { kind: RESULT_NAMES.memoryList.data.kind } },
       options,
     );
   }
 
-  /** Everything the extraction pipeline produced for one memory. Retried. */
-  memoryInspect(memoryId: string, options?: RequestOptions): Promise<MemoryInspect> {
-    return this.requestWithRetry(
-      "GET",
-      `/v1/memories/${pathId(memoryId)}/inspect`,
-      { names: RESULT_NAMES.memoryInspect },
+  async memoryReextract(
+    memoryId: string,
+    options?: RequestOptions,
+  ): Promise<MemoryReextractResult> {
+    const payload = await this.requestWithRetry<unknown>(
+      "POST",
+      `/v1/memories/${pathId(memoryId)}/reextract`,
+      {},
       options,
     );
+    if (
+      !isRecord(payload) ||
+      !isDecimalMemoryId(payload.memoryId) ||
+      typeof payload.outcome !== "string" ||
+      !isDecimalMemoryId(payload.writeLsn)
+    ) {
+      throw new BrainHttpError(0, "transport", "decode memories reextract: invalid result");
+    }
+    decodeMemoryNames(payload, "memories reextract", RESULT_NAMES.memoryReextract);
+    return payload as unknown as MemoryReextractResult;
+  }
+
+  async memoryRestore(memoryId: string, options?: RequestOptions): Promise<MemoryRestoreResult> {
+    const payload = await this.requestWithRetry<unknown>(
+      "POST",
+      `/v1/memories/${pathId(memoryId)}/restore`,
+      {},
+      options,
+    );
+    if (
+      !isRecord(payload) ||
+      !isDecimalMemoryId(payload.memoryId) ||
+      typeof payload.outcome !== "string"
+    ) {
+      throw new BrainHttpError(0, "transport", "decode memories restore: invalid result");
+    }
+    decodeMemoryNames(payload, "memories restore", RESULT_NAMES.memoryRestore);
+    return payload as unknown as MemoryRestoreResult;
+  }
+
+  async memorySupersede(
+    memoryId: string,
+    input: MemorySupersedeInput,
+    options?: RequestOptions,
+  ): Promise<MemorySupersedeResult> {
+    let payload: unknown;
+    try {
+      payload = await this.requestWithRetry<unknown>(
+        "POST",
+        `/v1/memories/${pathId(memoryId)}/supersede`,
+        { body: input, names: RESULT_NAMES.memorySupersede },
+        options,
+      );
+    } catch (cause) {
+      if (!(cause instanceof SyntaxError)) throw cause;
+      // biome-ignore lint/style/useErrorCause: BrainHttpError takes cause in the fourth argument.
+      throw new BrainHttpError(0, "transport", `decode memories supersede: ${cause.message}`, {
+        cause,
+      });
+    }
+    if (
+      !isRecord(payload) ||
+      !isDecimalMemoryId(payload.memoryId) ||
+      !isDecimalMemoryId(payload.supersededId) ||
+      typeof payload.lsn !== "bigint" ||
+      !Array.isArray(payload.pendingStages) ||
+      !payload.pendingStages.every((stage) => typeof stage === "string")
+    ) {
+      throw new BrainHttpError(0, "transport", "decode memories supersede: invalid result");
+    }
+    return { ...payload, lsn: payload.lsn.toString() } as unknown as MemorySupersedeResult;
+  }
+
+  /** Read the available anatomy of one memory. */
+  async memoryInspect(
+    memoryId: string,
+    query?: MemoryInspectQuery,
+    options?: RequestOptions,
+  ): Promise<MemoryInspect> {
+    const sectionLimit = query?.sectionLimit;
+    if (
+      sectionLimit !== undefined &&
+      (!Number.isInteger(sectionLimit) || sectionLimit < 1 || sectionLimit > 200)
+    ) {
+      throw new BrainHttpError(0, "config", "section_limit must be an integer from 1 to 200");
+    }
+    const payload = await this.requestWithRetry<unknown>(
+      "GET",
+      `/v1/memories/${pathId(memoryId)}/inspect`,
+      { query },
+      options,
+    );
+    return decodeMemoryInspect(payload);
+  }
+
+  /** Read a memory's history in the selected space. */
+  async memoryHistory(
+    memoryId: string,
+    query?: MemoryHistoryQuery,
+    options?: RequestOptions,
+  ): Promise<MemoryHistoryResult> {
+    const operation = "memories history";
+    const payload = await this.requestWithRetry<unknown>(
+      "GET",
+      `/v1/memories/${pathId(memoryId)}/history`,
+      { query },
+      options,
+    );
+    assertMemoryEnvelope(payload, operation);
+    const { data, meta } = payload;
+    if (meta.nextCursor !== undefined && typeof meta.nextCursor !== "string") {
+      throw new BrainHttpError(0, "transport", "decode memories history: invalid meta.nextCursor");
+    }
+    if (meta.truncatedBefore !== undefined && !isMemoryTimestamp(meta.truncatedBefore)) {
+      throw new BrainHttpError(
+        0,
+        "transport",
+        "decode memories history: invalid meta.truncatedBefore",
+      );
+    }
+    for (const entry of data) {
+      if (!isRecord(entry) || !isMemoryTimestamp(entry.at) || typeof entry.change !== "string") {
+        throw new BrainHttpError(0, "transport", "decode memories history: invalid entry");
+      }
+      if (entry.byMemory !== undefined && !isDecimalMemoryId(entry.byMemory)) {
+        throw new BrainHttpError(0, "transport", "decode memories history: invalid byMemory");
+      }
+      if (
+        (entry.objectId !== undefined && typeof entry.objectId !== "string") ||
+        (entry.actor !== undefined && typeof entry.actor !== "string")
+      ) {
+        throw new BrainHttpError(0, "transport", "decode memories history: invalid entry");
+      }
+    }
+    decodeMemoryNames(payload, operation, RESULT_NAMES.memoryHistory);
+    return payload as unknown as MemoryHistoryResult;
+  }
+
+  /** Read groups of memories related to a memory in the selected space. */
+  async memoryRelated(
+    memoryId: string,
+    query?: MemoryRelatedQuery,
+    options?: RequestOptions,
+  ): Promise<MemoryRelatedResult> {
+    const operation = "memories related";
+    const payload = await this.requestWithRetry<unknown>(
+      "GET",
+      `/v1/memories/${pathId(memoryId)}/related`,
+      { query },
+      options,
+    );
+    assertMemoryEnvelope(payload, operation);
+    for (const group of payload.data) {
+      if (
+        !isRecord(group) ||
+        typeof group.group !== "string" ||
+        typeof group.count !== "number" ||
+        !Number.isSafeInteger(group.count) ||
+        group.count < 0 ||
+        !Array.isArray(group.items) ||
+        (group.nextCursor !== undefined && typeof group.nextCursor !== "string")
+      ) {
+        throw new BrainHttpError(0, "transport", "decode memories related: invalid group");
+      }
+      for (const item of group.items) {
+        if (!isRecord(item) || !isDecimalMemoryId(item.memoryId)) {
+          throw new BrainHttpError(0, "transport", "decode memories related: invalid memoryId");
+        }
+        if (item.via !== undefined && typeof item.via !== "string") {
+          throw new BrainHttpError(0, "transport", "decode memories related: invalid via");
+        }
+      }
+    }
+    decodeMemoryNames(payload, operation, RESULT_NAMES.memoryRelated);
+    return payload as unknown as MemoryRelatedResult;
+  }
+
+  /** Find memories similar to a stored memory in the selected space. */
+  async memorySimilar(
+    memoryId: string,
+    query?: MemorySimilarQuery,
+    options?: RequestOptions,
+  ): Promise<MemorySimilarResult> {
+    const payload = await this.requestWithRetry<unknown>(
+      "GET",
+      `/v1/memories/${pathId(memoryId)}/similar`,
+      { query, names: { data: { kind: RESULT_NAMES.memoryList.data.kind } } },
+      options,
+    );
+    const meta = decodeMemoryEnvelopeMeta(payload, "memories similar");
+    if (!("incomplete" in meta) || typeof meta.incomplete !== "boolean") {
+      throw new BrainHttpError(0, "transport", "decode memories similar: invalid meta.incomplete");
+    }
+    return payload as MemorySimilarResult;
   }
 
   /**
@@ -773,13 +1059,14 @@ export class BrainHttpClient {
    * is `{ state: "exact", value }`, or `{ state: "unknown", reason }` while
    * the space's statistics are rebuilding or unavailable.
    */
-  spaceState(space: string, options?: RequestOptions): Promise<SpaceState> {
-    return this.requestWithRetry(
+  async spaceState(space: string, options?: RequestOptions): Promise<SpaceState> {
+    const payload = await this.requestWithRetry<unknown>(
       "GET",
       `/v1/spaces/${pathId(space)}/state`,
-      { names: RESULT_NAMES.spaceState },
+      { names: { ...RESULT_NAMES.spaceState, byKind: RESULT_NAMES.spaceState.counts } },
       options,
     );
+    return decodeSpaceState(payload);
   }
 
   /** Read the settlement frontier for the space named by UUID or slug. */
@@ -897,6 +1184,11 @@ export class BrainHttpClient {
   /** The sessions in the caller's space. */
   listSessions(query?: ListSessionsQuery, options?: RequestOptions): Promise<ListSessionsResult> {
     return this.requestWithRetry("GET", "/v1/sessions", { query }, options);
+  }
+
+  /** Read one session in the selected space. */
+  getSession(sessionId: bigint, options?: RequestOptions): Promise<SessionDetail> {
+    return this.requestWithRetry("GET", `/v1/sessions/${pathId(String(sessionId))}`, {}, options);
   }
 
   /** Erase a session. Soft unless `hard` is asked for by name. */

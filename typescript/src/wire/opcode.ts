@@ -54,6 +54,12 @@ export const Opcode = {
   MemoryInspectResp: 0x00a8,
   EncodeVectorDirectReq: 0x002a,
   EncodeVectorDirectResp: 0x00aa,
+  MemoryGetReq: 0x002b,
+  MemoryGetResp: 0x00ab,
+  SessionGetReq: 0x002c,
+  SessionGetResp: 0x00ac,
+  MemorySimilarReq: 0x002d,
+  MemorySimilarResp: 0x00ad,
 
   // Space + session registry ops (tenancy).
   SpaceCreateReq: 0x0070,
@@ -101,6 +107,16 @@ export const Opcode = {
   // Subscriptions (server push).
   SubscribeReq: 0x0030,
   SubscribeEvent: 0x00b0,
+  MemoryHistoryReq: 0x0035,
+  MemoryHistoryResp: 0x00b5,
+  MemoryRelatedReq: 0x0036,
+  MemoryRelatedResp: 0x00b6,
+  MemorySupersedeReq: 0x0037,
+  MemorySupersedeResp: 0x00b7,
+  RestoreReq: 0x0038,
+  RestoreResp: 0x00b8,
+  ReextractReq: 0x0039,
+  ReextractResp: 0x00b9,
   UnsubscribeReq: 0x0031,
   UnsubscribeResp: 0x00b1,
 

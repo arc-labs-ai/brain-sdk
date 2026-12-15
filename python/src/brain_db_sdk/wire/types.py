@@ -29,10 +29,24 @@ trailing-vector section that only ``EncodeVectorDirectRequest`` carries.
 
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass, field, fields
-from enum import IntEnum
-from typing import Any, Generic, Literal, Optional, Protocol, TypeVar, Union, cast
+from enum import Enum, IntEnum
+from typing import (
+    Any,
+    ClassVar,
+    Generic,
+    Literal,
+    Optional,
+    Protocol,
+    TypedDict,
+    TypeVar,
+    Union,
+    cast,
+)
+
+import cbor2
 
 from .cbor import (
     CborError,
@@ -72,7 +86,7 @@ class EdgeKind:
     PART_OF = 7
 
 
-class ForgetMode:
+class ForgetMode(IntEnum):
     """FORGET semantics — soft tombstone vs. hard zero — as its on-wire integer discriminant."""
 
     SOFT = 0
@@ -88,6 +102,12 @@ class StageKind:
     AUTO_EDGE = 0
     TEMPORAL_EDGE = 1
     EXTRACTOR = 2
+
+
+class MemoryLifecycleState(str, Enum):
+    CURRENT = "current"
+    SUPERSEDED = "superseded"
+    FORGOTTEN = "forgotten"
 
 
 class ClaimStateWire:
@@ -988,12 +1008,14 @@ class EncodeRequest:
         m: dict[str, Any] = {}
         if self.speaker is not None:
             m["speaker"] = self.speaker
-        m.update({
-            "text": self.text,
-            "session_id": self.session_id,
-            "txn_id": self.txn_id,
-            "occurred_at_unix_nanos": self.occurred_at_unix_nanos,
-        })
+        m.update(
+            {
+                "text": self.text,
+                "session_id": self.session_id,
+                "txn_id": self.txn_id,
+                "occurred_at_unix_nanos": self.occurred_at_unix_nanos,
+            }
+        )
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
         if self.wait != WaitMode.ACK:
@@ -1556,26 +1578,35 @@ class EncodeStageArtifact:
 
 @dataclass
 class MemoryInspectRequest:
-    """MEMORY_INSPECT (``0x0028``). Fetch the durable write-artifact bundle for
-    one memory. Single-shot (not paginated)."""
-
-    memory_id: int  # u128
-    # Effective identity this inspect runs as. Omitted from the CBOR map when
-    # None so the common single-tenant path stays byte-identical.
+    memory_id: int
+    section_limit: Optional[int] = None
+    as_of: Optional[int] = None
+    include: list[str] = field(default_factory=list)
     act_as: Optional[ActAs] = None
 
     def to_map(self) -> dict[str, Any]:
-        m: dict[str, Any] = {"memory_id": self.memory_id}
+        m: dict[str, Any] = {}
+        m["memory_id"] = self.memory_id
+        if self.section_limit is not None:
+            m["section_limit"] = self.section_limit
+        if self.as_of is not None:
+            m["as_of"] = self.as_of
+        if self.include:
+            m["include"] = list(self.include)
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
         return m
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> MemoryInspectRequest:
+        _closed_map(m, "memory_id", "section_limit", "as_of", "include", "act_as")
         act_as = m.get("act_as")
         return cls(
-            m["memory_id"],
-            None if act_as is None else ActAs.from_map(act_as),
+            memory_id=_wire_uint(m["memory_id"], "memory_id", 128),
+            section_limit=m.get("section_limit"),
+            as_of=m.get("as_of"),
+            include=[_wire_choice(v, ("vector",)) for v in m.get("include", [])],
+            act_as=None if act_as is None else ActAs.from_map(act_as),
         )
 
 
@@ -1617,7 +1648,7 @@ class MemoryEdge:
     def from_map(cls, m: dict[str, Any]) -> MemoryEdge:
         return cls(
             m["kind"],
-            m["direction"],
+            _wire_enum(m["direction"], EdgeDirectionWire),
             m["peer"],
             m["weight"],
             m["created_at_unix_nanos"],
@@ -1626,90 +1657,426 @@ class MemoryEdge:
 
 
 @dataclass
-class MemoryInspectResponse:
-    """MEMORY_INSPECT_RESP (``0x00A8``). The durable per-memory artifact bundle
-    plus text.
-
-    There is no ``found`` flag. An id with no memory behind it -- or one owned
-    by another ``(namespace, space)``, which is deliberately indistinguishable
-    -- is answered with ``MemoryNotFound`` in the ``NotFound`` category, like
-    every sibling read. A memory that exists but whose bundle has not been
-    written yet is still a success, with an empty ``artifact``.
-    """
-
-    memory_id: int  # u128
-    text: str
-    artifact: EncodeStageArtifact
-    edges: list[MemoryEdge] = field(default_factory=list)
-    """Memory-to-memory edges anchored at this memory, both directions.
-
-    Not the same as ``artifact.graph``, which is the extractor's write-time
-    knowledge graph and never contains an edge asserted later with ``LINK``.
-    Defaults to empty so a server that does not send the field decodes as
-    "no edges" rather than raising.
-
-    **Bounded.** The server returns at most 256 edges *per direction*, so this
-    list is not necessarily the whole set. Check :meth:`edges_are_complete`
-    before treating it as an enumeration.
-    """
-    edge_total_count: Optional[int] = None
-    """How many edges are anchored at this memory, both directions, counted
-    **before** the per-direction cap is applied.
-
-    ``len(edges)`` is smaller than this when the view was cut, so prefer this
-    for anything a user sees as a count. ``None`` means the server did not
-    count a total; use :meth:`edges_are_complete` to account for the flag.
-    """
-    edges_truncated: bool = False
-    """True when ``edges`` carries only part of the set, because at least one
-    direction holds more edges than this verb returns.
-
-    A caller that needs the complete enumeration reads it from ``GRAPH_FETCH``,
-    which paginates; ``MEMORY_INSPECT`` is a single-shot diagnostic and answers
-    with a bounded view plus the count it did not show.
-    """
-
-    def edges_are_complete(self) -> bool:
-        """Whether ``edges`` is the full set rather than a capped view.
-
-        False when the server set ``edges_truncated``, and also when
-        ``edge_total_count`` exceeds the number of edges actually returned.
-        When no total was counted, completeness follows the truncation flag.
-        Use ``GRAPH_FETCH`` when this is False and the full set is needed.
-        """
-        return not self.edges_truncated and (
-            self.edge_total_count is None or self.edge_total_count <= len(self.edges)
-        )
-
-    def edges_omitted(self) -> int:
-        """How many edges the server counted but did not return, or 0 when the
-        view is complete. Useful for an "... and N more" affordance."""
-        if self.edge_total_count is None:
-            return 0
-        return max(0, self.edge_total_count - len(self.edges))
+class InspectTextRange:
+    start: int
+    end: int
 
     def to_map(self) -> dict[str, Any]:
         return {
-            "memory_id": self.memory_id,
-            "text": self.text,
-            "artifact": self.artifact.to_map(),
-            "edges": [e.to_map() for e in self.edges],
-            "edge_total_count": self.edge_total_count,
-            "edges_truncated": self.edges_truncated,
+            "start": self.start,
+            "end": self.end,
         }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> InspectTextRange:
+        _closed_map(m, "start", "end")
+        return cls(
+            start=m["start"],
+            end=m["end"],
+        )
+
+
+@dataclass
+class InspectOccurrenceTime:
+    value: Optional[int]
+    precision: str
+    raw: Optional[str]
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "value": self.value,
+            "precision": self.precision,
+            "raw": self.raw,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> InspectOccurrenceTime:
+        _closed_map(m, "value", "precision", "raw")
+        return cls(
+            value=m.get("value"),
+            precision=m["precision"],
+            raw=m.get("raw"),
+        )
+
+
+@dataclass
+class InspectOccurrence:
+    kind: str
+    actor: Optional[str]
+    object: Optional[str]
+    place: Optional[str]
+    time: Optional[InspectOccurrenceTime]
+    reporter: Optional[str]
+    role_ranges: dict[str, list[InspectTextRange]]
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "kind": self.kind,
+            "actor": self.actor,
+            "object": self.object,
+            "place": self.place,
+            "time": None if self.time is None else self.time.to_map(),
+            "reporter": self.reporter,
+            "role_ranges": {
+                key: [r.to_map() for r in ranges]
+                for key, ranges in sorted(self.role_ranges.items())
+            },
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> InspectOccurrence:
+        _closed_map(m, "kind", "actor", "object", "place", "time", "reporter", "role_ranges")
+        time = m.get("time")
+        return cls(
+            kind=m["kind"],
+            actor=m.get("actor"),
+            object=m.get("object"),
+            place=m.get("place"),
+            time=None if time is None else InspectOccurrenceTime.from_map(time),
+            reporter=m.get("reporter"),
+            role_ranges={
+                key: [InspectTextRange.from_map(r) for r in ranges]
+                for key, ranges in m["role_ranges"].items()
+            },
+        )
+
+
+@dataclass
+class InspectStatement:
+    id: bytes
+    subject: bytes
+    predicate: str
+    object: StatementObject
+    kind: Union[str, dict[str, int]]
+    confidence: float
+    state: int
+    valid_from: int
+    valid_to: Optional[int]
+    superseded_by: Optional[bytes]
+    templated_questions: list[str]
+    occurrence: Optional[InspectOccurrence] = None
+
+    def to_map(self) -> dict[str, Any]:
+        m: dict[str, Any] = {}
+        m["id"] = self.id
+        m["subject"] = self.subject
+        m["predicate"] = self.predicate
+        m["object"] = self.object.to_cbor_value()
+        m["kind"] = self.kind
+        m["confidence"] = round_f32(self.confidence)
+        m["state"] = self.state
+        m["valid_from"] = self.valid_from
+        m["valid_to"] = self.valid_to
+        m["superseded_by"] = self.superseded_by
+        m["templated_questions"] = list(self.templated_questions)
+        if self.occurrence is not None:
+            m["occurrence"] = self.occurrence.to_map()
+        return m
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> InspectStatement:
+        _closed_map(
+            m,
+            "id",
+            "subject",
+            "predicate",
+            "object",
+            "kind",
+            "confidence",
+            "state",
+            "valid_from",
+            "valid_to",
+            "superseded_by",
+            "templated_questions",
+            "occurrence",
+        )
+        superseded_by = m.get("superseded_by")
+        occurrence = m.get("occurrence")
+        return cls(
+            id=_wire_uuid(m["id"], "id"),
+            subject=_wire_uuid(m["subject"], "subject"),
+            predicate=m["predicate"],
+            object=StatementObject.from_cbor_value(m["object"]),
+            kind=m["kind"],
+            confidence=m["confidence"],
+            state=_wire_enum(m["state"], ClaimStateWire),
+            valid_from=m["valid_from"],
+            valid_to=m.get("valid_to"),
+            superseded_by=None
+            if superseded_by is None
+            else _wire_uuid(superseded_by, "superseded_by"),
+            templated_questions=list(m["templated_questions"]),
+            occurrence=None if occurrence is None else InspectOccurrence.from_map(occurrence),
+        )
+
+
+@dataclass
+class InspectEntity:
+    id: bytes
+    name: Optional[str]
+    type_qname: str
+    aliases: list[str]
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "type_qname": self.type_qname,
+            "aliases": list(self.aliases),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> InspectEntity:
+        _closed_map(m, "id", "name", "type_qname", "aliases")
+        return cls(
+            id=_wire_uuid(m["id"], "id"),
+            name=m.get("name"),
+            type_qname=m["type_qname"],
+            aliases=list(m["aliases"]),
+        )
+
+
+@dataclass
+class InspectRelation:
+    id: bytes
+    subject: bytes
+    predicate: str
+    object: bytes
+    valid_from: int
+    valid_to: Optional[int]
+    state: str
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "subject": self.subject,
+            "predicate": self.predicate,
+            "object": self.object,
+            "valid_from": self.valid_from,
+            "valid_to": self.valid_to,
+            "state": self.state,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> InspectRelation:
+        _closed_map(m, "id", "subject", "predicate", "object", "valid_from", "valid_to", "state")
+        return cls(
+            id=_wire_uuid(m["id"], "id"),
+            subject=_wire_uuid(m["subject"], "subject"),
+            predicate=m["predicate"],
+            object=_wire_uuid(m["object"], "object"),
+            valid_from=m["valid_from"],
+            valid_to=m.get("valid_to"),
+            state=_wire_choice(m["state"], ("active", "superseded", "tombstoned")),
+        )
+
+
+@dataclass
+class InspectQuestion:
+    ordinal: int
+    text: str
+    source: str
+    answer_range: Optional[InspectTextRange] = None
+
+    def to_map(self) -> dict[str, Any]:
+        m: dict[str, Any] = {}
+        m["ordinal"] = self.ordinal
+        m["text"] = self.text
+        m["source"] = self.source
+        if self.answer_range is not None:
+            m["answer_range"] = self.answer_range.to_map()
+        return m
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> InspectQuestion:
+        _closed_map(m, "ordinal", "text", "source", "answer_range")
+        answer_range = m.get("answer_range")
+        return cls(
+            ordinal=m["ordinal"],
+            text=m["text"],
+            source=_wire_choice(m["source"], ("hyde", "turn")),
+            answer_range=None if answer_range is None else InspectTextRange.from_map(answer_range),
+        )
+
+
+@dataclass
+class InspectKeyword:
+    field: str
+    term: str
+    ranges: list[InspectTextRange]
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "field": self.field,
+            "term": self.term,
+            "ranges": [r.to_map() for r in self.ranges],
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> InspectKeyword:
+        _closed_map(m, "field", "term", "ranges")
+        return cls(
+            field=m["field"],
+            term=m["term"],
+            ranges=[InspectTextRange.from_map(r) for r in m["ranges"]],
+        )
+
+
+@dataclass
+class InspectIndex:
+    index: str
+    state: MemoryPipeline
+    at: Optional[int]
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "index": self.index,
+            "state": self.state.to_map(),
+            "at": self.at,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> InspectIndex:
+        _closed_map(m, "index", "state", "at")
+        return cls(
+            index=_wire_choice(
+                m["index"], ("text", "meaning", "question", "graph", "relationship_search")
+            ),
+            state=MemoryPipeline.from_map(m["state"]),
+            at=m.get("at"),
+        )
+
+
+_InspectRow = TypeVar("_InspectRow", bound="_WirePayload")
+
+
+@dataclass
+class MemoryInspectSection(Generic[_InspectRow]):
+    rows: list[_InspectRow]
+    total: Optional[int]
+    truncated: bool
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "rows": [row.to_map() for row in self.rows],
+            "total": self.total,
+            "truncated": self.truncated,
+        }
+
+    @classmethod
+    def from_map(
+        cls, m: dict[str, Any], row: Callable[[dict[str, Any]], _InspectRow]
+    ) -> MemoryInspectSection[_InspectRow]:
+        _closed_map(m, "rows", "total", "truncated")
+        return cls(
+            [row(_as_map(item)) for item in m["rows"]], m.get("total"), _wire_bool(m["truncated"])
+        )
+
+
+@dataclass
+class MemoryInspectResponse:
+    memory_id: int
+    text: str
+    artifact: EncodeStageArtifact
+    links: MemoryInspectSection[MemoryEdge]
+    pending: list[str]
+    statements: Optional[MemoryInspectSection[InspectStatement]] = None
+    entities: Optional[MemoryInspectSection[InspectEntity]] = None
+    relations: Optional[MemoryInspectSection[InspectRelation]] = None
+    questions: Optional[MemoryInspectSection[InspectQuestion]] = None
+    keywords: Optional[MemoryInspectSection[InspectKeyword]] = None
+    indexing: Optional[MemoryInspectSection[InspectIndex]] = None
+    exchange: Optional[MemoryInspectSection[ExchangeMember]] = None
+
+    def to_map(self) -> dict[str, Any]:
+        m: dict[str, Any] = {}
+        m["memory_id"] = self.memory_id
+        m["text"] = self.text
+        m["artifact"] = self.artifact.to_map()
+        m["links"] = self.links.to_map()
+        if self.statements is not None:
+            m["statements"] = self.statements.to_map()
+        if self.entities is not None:
+            m["entities"] = self.entities.to_map()
+        if self.relations is not None:
+            m["relations"] = self.relations.to_map()
+        if self.questions is not None:
+            m["questions"] = self.questions.to_map()
+        if self.keywords is not None:
+            m["keywords"] = self.keywords.to_map()
+        if self.indexing is not None:
+            m["indexing"] = self.indexing.to_map()
+        if self.exchange is not None:
+            m["exchange"] = self.exchange.to_map()
+        m["pending"] = list(self.pending)
+        return m
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> MemoryInspectResponse:
         _closed_map(
-            m, "memory_id", "text", "artifact", "edges", "edge_total_count", "edges_truncated"
+            m,
+            "memory_id",
+            "text",
+            "artifact",
+            "links",
+            "statements",
+            "entities",
+            "relations",
+            "questions",
+            "keywords",
+            "indexing",
+            "exchange",
+            "pending",
         )
+        statements = m.get("statements")
+        entities = m.get("entities")
+        relations = m.get("relations")
+        questions = m.get("questions")
+        keywords = m.get("keywords")
+        indexing = m.get("indexing")
+        exchange = m.get("exchange")
         return cls(
-            m["memory_id"],
-            m["text"],
-            EncodeStageArtifact.from_map(m["artifact"]),
-            [MemoryEdge.from_map(e) for e in m["edges"]],
-            m.get("edge_total_count"),
-            m["edges_truncated"],
+            memory_id=_wire_uint(m["memory_id"], "memory_id", 128),
+            text=m["text"],
+            artifact=EncodeStageArtifact.from_map(m["artifact"]),
+            links=MemoryInspectSection.from_map(m["links"], MemoryEdge.from_map),
+            statements=None
+            if statements is None
+            else MemoryInspectSection.from_map(statements, InspectStatement.from_map),
+            entities=None
+            if entities is None
+            else MemoryInspectSection.from_map(entities, InspectEntity.from_map),
+            relations=None
+            if relations is None
+            else MemoryInspectSection.from_map(relations, InspectRelation.from_map),
+            questions=None
+            if questions is None
+            else MemoryInspectSection.from_map(questions, InspectQuestion.from_map),
+            keywords=None
+            if keywords is None
+            else MemoryInspectSection.from_map(keywords, InspectKeyword.from_map),
+            indexing=None
+            if indexing is None
+            else MemoryInspectSection.from_map(indexing, InspectIndex.from_map),
+            exchange=None
+            if exchange is None
+            else MemoryInspectSection.from_map(exchange, ExchangeMember.from_map),
+            pending=[
+                _wire_choice(
+                    name,
+                    (
+                        "links",
+                        "statements",
+                        "entities",
+                        "relations",
+                        "questions",
+                        "keywords",
+                        "indexing",
+                        "exchange",
+                    ),
+                )
+                for name in m["pending"]
+            ],
         )
 
 
@@ -1967,7 +2334,6 @@ class RecallRequest:
     session_filter: Optional[list[int]]
     age_bound_unix_nanos: Optional[int]
     as_of_record_time_unix_nanos: Optional[int]
-    kind_filter: Optional[list[int]]
     salience_floor: float  # f32
     include_edges: bool
     include_graph: bool
@@ -1980,9 +2346,7 @@ class RecallRequest:
     # Effective identity this recall runs as. Omitted from the CBOR map when
     # None so the common single-tenant path stays byte-identical.
     act_as: Optional[ActAs] = None
-    # Recall scope — the caller's single space (default) or every space in its
-    # namespace. Always present on the wire (a ``RecallScope`` variant-name
-    # string); a plain recall carries ``"Space"``.
+    # Recall requires the effective exact space. A plain recall carries ``"Space"``.
     scope: str = RecallScope.SPACE
     # The shape the caller asks the answer to take (a ``WantWire``
     # discriminant). Honoured, refused, or displaced by the truth state with
@@ -2013,6 +2377,11 @@ class RecallRequest:
     # CBOR array of integers exactly as the server encodes it.
     claims_cursor: list[int] = field(default_factory=list)
 
+    kinds: list[int] = field(default_factory=list)
+    speaker: Optional[str] = None
+    entity: Optional[bytes] = None
+    state: MemoryLifecycleState = MemoryLifecycleState.CURRENT
+
     def to_map(self) -> dict[str, Any]:
         m: dict[str, Any] = {
             "cue_text": self.cue_text,
@@ -2022,14 +2391,23 @@ class RecallRequest:
             "session_filter": (None if self.session_filter is None else list(self.session_filter)),
             "age_bound_unix_nanos": self.age_bound_unix_nanos,
             "as_of_record_time_unix_nanos": self.as_of_record_time_unix_nanos,
-            "kind_filter": None if self.kind_filter is None else list(self.kind_filter),
-            "salience_floor": round_f32(self.salience_floor),
-            "include_edges": self.include_edges,
-            "include_graph": self.include_graph,
-            "include_text": self.include_text,
-            "txn_id": self.txn_id,
-            "trace": self.trace,
+            "kinds": list(self.kinds),
         }
+        if self.speaker is not None:
+            m["speaker"] = self.speaker
+        if self.entity is not None:
+            m["entity"] = self.entity
+        m.update(
+            {
+                "state": self.state.value,
+                "salience_floor": round_f32(self.salience_floor),
+                "include_edges": self.include_edges,
+                "include_graph": self.include_graph,
+                "include_text": self.include_text,
+                "txn_id": self.txn_id,
+                "trace": self.trace,
+            }
+        )
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
         m["scope"] = self.scope
@@ -2052,7 +2430,6 @@ class RecallRequest:
             None if m["session_filter"] is None else list(m["session_filter"]),
             m["age_bound_unix_nanos"],
             m["as_of_record_time_unix_nanos"],
-            None if m["kind_filter"] is None else list(m["kind_filter"]),
             m["salience_floor"],
             m["include_edges"],
             m.get("include_graph", True),
@@ -2064,6 +2441,10 @@ class RecallRequest:
             m.get("want"),
             None if resolved_cell is None else ResolvedCell.from_map(resolved_cell),
             list(m.get("claims_cursor", [])),
+            [_wire_enum(v, MemoryKind) for v in m.get("kinds", [])],
+            m.get("speaker"),
+            None if m.get("entity") is None else _wire_uuid(m["entity"], "entity"),
+            MemoryLifecycleState(m.get("state", "current")),
         )
 
 
@@ -2251,27 +2632,53 @@ class ExchangeMember:
 
 
 @dataclass
+class MatchedQuestion:
+    ordinal: int
+    source: str
+    text: str
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "ordinal": self.ordinal,
+            "source": self.source,
+            "text": self.text,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> MatchedQuestion:
+        _closed_map(m, "ordinal", "source", "text")
+        return cls(
+            ordinal=m["ordinal"],
+            source=_wire_choice(m["source"], ("hyde", "turn")),
+            text=m["text"],
+        )
+
+
+@dataclass
 class MemoryResult:
     """One memory in a recall answer: its text and ids plus the full scoring/provenance surface — similarity, confidence, salience, fused/rerank scores, edges, and optional graph enrichment."""
 
     memory_id: int  # u128
     text: str
     matched_statements: list[MatchedStatement]
+    matched_question: Optional[MatchedQuestion]
     exchange: list[ExchangeMember]
     similarity_score: float  # f32
     confidence: float  # f32
-    salience: float  # f32
+    salience_now: float  # f32
     kind: int
     space_id: bytes  # 16-byte byte string (derived storage id)
     session_id: int
+    session_ordinal: Optional[int]
+    lifecycle: MemoryLifecycle
+    counts: Known[MemoryRowCounts]
+    pipeline: MemoryPipeline
     created_at_unix_nanos: int
-    last_accessed_at_unix_nanos: int
     edges: Optional[list[EdgeView]]
     contributing_retrievers: list[int]
     fused_score: float  # f32
     rerank_score: Optional[float]  # f32 or None
     salience_initial: float  # f32
-    access_count: int
     lsn: int
     flags: int
     consolidated_at_unix_nanos: Optional[int]
@@ -2287,21 +2694,26 @@ class MemoryResult:
             "memory_id": self.memory_id,
             "text": self.text,
             "matched_statements": [statement.to_map() for statement in self.matched_statements],
+            "matched_question": None
+            if self.matched_question is None
+            else self.matched_question.to_map(),
             "exchange": [member.to_map() for member in self.exchange],
             "similarity_score": round_f32(self.similarity_score),
             "confidence": round_f32(self.confidence),
-            "salience": round_f32(self.salience),
+            "salience_now": round_f32(self.salience_now),
             "kind": self.kind,
             "space_id": self.space_id,
             "session_id": self.session_id,
+            "session_ordinal": self.session_ordinal,
+            "lifecycle": self.lifecycle.to_map(),
+            "counts": self.counts.to_map(),
+            "pipeline": self.pipeline.to_map(),
             "created_at_unix_nanos": self.created_at_unix_nanos,
-            "last_accessed_at_unix_nanos": self.last_accessed_at_unix_nanos,
             "edges": None if self.edges is None else [e.to_map() for e in self.edges],
             "contributing_retrievers": list(self.contributing_retrievers),
             "fused_score": round_f32(self.fused_score),
             "rerank_score": None if self.rerank_score is None else round_f32(self.rerank_score),
             "salience_initial": round_f32(self.salience_initial),
-            "access_count": self.access_count,
             "lsn": self.lsn,
             "flags": self.flags,
             "consolidated_at_unix_nanos": self.consolidated_at_unix_nanos,
@@ -2317,21 +2729,26 @@ class MemoryResult:
             m["memory_id"],
             m["text"],
             [MatchedStatement.from_map(statement) for statement in m["matched_statements"]],
+            None
+            if m.get("matched_question") is None
+            else MatchedQuestion.from_map(m["matched_question"]),
             [ExchangeMember.from_map(member) for member in m["exchange"]],
             m["similarity_score"],
             m["confidence"],
-            m["salience"],
+            m["salience_now"],
             _wire_enum(m["kind"], MemoryKind),
             m["space_id"],
             m["session_id"],
+            m.get("session_ordinal"),
+            MemoryLifecycle.from_map(m["lifecycle"]),
+            Known.from_map(m["counts"], MemoryRowCounts.from_map),
+            MemoryPipeline.from_map(m["pipeline"]),
             m["created_at_unix_nanos"],
-            m["last_accessed_at_unix_nanos"],
             None if m["edges"] is None else [EdgeView.from_map(e) for e in m["edges"]],
             [RetrieverName.decode(r) for r in m["contributing_retrievers"]],
             m["fused_score"],
             m["rerank_score"],
             m["salience_initial"],
-            m["access_count"],
             m["lsn"],
             m["flags"],
             m["consolidated_at_unix_nanos"],
@@ -3249,17 +3666,21 @@ class ForgetResponse:
     memory_id: int  # u128
     was_already_forgotten: bool
     edges_removed: int
+    restore_until: int | None = None
 
     def to_map(self) -> dict[str, Any]:
         return {
             "memory_id": self.memory_id,
             "was_already_forgotten": self.was_already_forgotten,
             "edges_removed": self.edges_removed,
+            "restore_until": self.restore_until,
         }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> ForgetResponse:
-        return cls(m["memory_id"], m["was_already_forgotten"], m["edges_removed"])
+        return cls(
+            m["memory_id"], m["was_already_forgotten"], m["edges_removed"], m.get("restore_until")
+        )
 
 
 # ===========================================================================
@@ -3267,190 +3688,965 @@ class ForgetResponse:
 # ===========================================================================
 
 
-class MemoryListSort:
-    """Sort axis for MEMORY_LIST, as its on-wire integer discriminant. Brain
-    supports only ``CREATED`` end-to-end; the others are reserved wire values."""
+def _wire_choice(value: str, choices: tuple[str, ...]) -> str:
+    if value not in choices:
+        raise ValueError(f"unknown wire discriminant {value!r}")
+    return value
 
+
+_MEMORY_PIPELINE_STAGES = (
+    "extraction",
+    "entity_resolution",
+    "statement_indexing",
+    "lexical_publication",
+    "statement_vectors",
+    "auto_edges",
+    "temporal_edges",
+)
+_MEMORY_PIPELINE_CAUSES = (
+    "permanent_provider_failure",
+    "retry_exhausted",
+    "publication_failed",
+    "invalid_data",
+)
+
+
+class MemoryListSort:
     CREATED = 0
-    SALIENCE = 1
-    OCCURRED = 2
-    LAST_ACCESSED = 3
 
 
 class MemoryListDir:
-    """Sort direction for MEMORY_LIST, as its on-wire integer discriminant."""
-
     ASC = 0
     DESC = 1
 
 
-class MemoryListTimeAxis:
-    """Which time field a MEMORY_LIST ``from``/``to`` range filters on, as its
-    on-wire integer discriminant. Brain supports only ``CREATED``."""
+@dataclass(frozen=True)
+class MemoryLifecycle:
+    state: MemoryLifecycleState
+    superseded_by: Optional[int] = None
+    forgotten_at: Optional[int] = None
+    restore_until: Optional[int] = None
 
-    CREATED = 0
-    OCCURRED = 1
+    def to_map(self) -> dict[str, Any]:
+        m: dict[str, Any] = {"state": self.state.value}
+        if self.superseded_by is not None:
+            m["superseded_by"] = self.superseded_by
+        if self.forgotten_at is not None:
+            m["forgotten_at"] = self.forgotten_at
+        if self.restore_until is not None:
+            m["restore_until"] = self.restore_until
+        return m
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> MemoryLifecycle:
+        state = MemoryLifecycleState(m["state"])
+        superseded_by = m.get("superseded_by")
+        forgotten_at = m.get("forgotten_at")
+        restore_until = m.get("restore_until")
+        if (
+            state is MemoryLifecycleState.SUPERSEDED
+            and forgotten_at is None
+            and restore_until is None
+        ):
+            return cls(state, superseded_by=_wire_uint(superseded_by, "superseded_by", 128))
+        if state is MemoryLifecycleState.FORGOTTEN and superseded_by is None:
+            return cls(
+                state,
+                forgotten_at=_wire_uint(forgotten_at, "forgotten_at"),
+                restore_until=None
+                if restore_until is None
+                else _wire_uint(restore_until, "restore_until"),
+            )
+        if (
+            state is MemoryLifecycleState.CURRENT
+            and superseded_by is forgotten_at is restore_until is None
+        ):
+            return cls(state)
+        raise ValueError("memory lifecycle fields do not match state")
+
+
+@dataclass(frozen=True)
+class MemoryPipeline:
+    state: str
+    stage: Optional[str] = None
+    cause: Optional[str] = None
+    reason: Optional[str] = None
+
+    def to_map(self) -> dict[str, Any]:
+        m: dict[str, Any] = {"state": self.state}
+        if self.stage is not None:
+            m["stage"] = self.stage
+        if self.cause is not None:
+            m["cause"] = self.cause
+        if self.reason is not None:
+            m["reason"] = self.reason
+        return m
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> MemoryPipeline:
+        state = m["state"]
+        if state == "settled":
+            return cls(state)
+        if state == "processing":
+            stage = m.get("stage")
+            return cls(
+                state, stage=None if stage is None else _wire_choice(stage, _MEMORY_PIPELINE_STAGES)
+            )
+        if state == "failed":
+            return cls(
+                state,
+                _wire_choice(m["stage"], _MEMORY_PIPELINE_STAGES),
+                _wire_choice(m["cause"], _MEMORY_PIPELINE_CAUSES),
+            )
+        if state == "unknown":
+            return cls(state, reason=_wire_choice(m["reason"], tuple(_UNKNOWN_REASONS)))
+        raise ValueError(f"unknown memory pipeline state {state!r}")
+
+
+@dataclass(frozen=True)
+class MemoryListTotal:
+    exactness: str
+    value: Optional[int] = None
+
+    def to_map(self) -> dict[str, Any]:
+        if self.exactness == "unknown":
+            return {"exactness": self.exactness}
+        return {"exactness": self.exactness, "value": self.value}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> MemoryListTotal:
+        exactness = _wire_choice(m["exactness"], ("exact", "estimate", "unknown"))
+        return (
+            cls(exactness)
+            if exactness == "unknown"
+            else cls(exactness, _wire_uint(m["value"], "value"))
+        )
+
+
+@dataclass
+class MemoryRowCounts:
+    statements: int
+    entities: int
+    people: int
+    relations: int
+    links_in: int
+    links_out: int
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "statements": self.statements,
+            "entities": self.entities,
+            "people": self.people,
+            "relations": self.relations,
+            "links_in": self.links_in,
+            "links_out": self.links_out,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> MemoryRowCounts:
+        return cls(
+            statements=m["statements"],
+            entities=m["entities"],
+            people=m["people"],
+            relations=m["relations"],
+            links_in=m["links_in"],
+            links_out=m["links_out"],
+        )
 
 
 @dataclass
 class MemoryListRequest:
-    """MEMORY_LIST (``0x0027``). A paginated enumeration of the caller's
-    ``(namespace, space)`` memories — no query, no ranking. It walks the tenant
-    timeline in a stable order and returns a page plus an opaque keyset cursor.
-    Empty ``kinds`` and ``text_contains`` mean no filter, and a zero time bound
-    means no bound. Salience bounds are always inclusive, so an unbounded
-    salience window is ``0.0..=1.0``, not ``0.0..=0.0``. ``limit = 0`` is
-    rejected rather than treated as unlimited. ``time_axis`` is a selector
-    (``0`` means ``Created``; ``Occurred`` is currently rejected), not an
-    unset filter. ``cursor`` / ``next_cursor`` are opaque byte blobs (CBOR
-    arrays of ints on the wire, not byte strings)."""
-
     sort: int
     dir: int
-    limit: int  # u32, validated server-side to 1..=100; 0 is rejected
-    cursor: bytes  # empty on first page; opaque continuation token otherwise
-    kinds: list[int]  # empty = all kinds
-    include_tombstoned: bool
-    time_axis: int
-    from_unix_nanos: int  # 0 = no lower bound
-    to_unix_nanos: int  # 0 = no upper bound
-    salience_min: float  # f32, inclusive bound
-    salience_max: float  # f32, inclusive bound; use 1.0 for no upper bound
-    # Substring/token filter over memory text; empty = no filter. Only the
-    # empty value is served: a non-empty filter is refused rather than
-    # answered by scanning every text body. RECALL is the supported way to
-    # find memories by their content.
-    text_contains: str
-    # Effective identity this list runs as. Omitted from the CBOR map when None
-    # so the common single-tenant path stays byte-identical.
+    limit: int
+    cursor: bytes
+    kinds: list[int]
+    q: Optional[str] = None
+    state: MemoryLifecycleState = MemoryLifecycleState.CURRENT
+    pipeline: Optional[str] = None
+    speaker: Optional[str] = None
+    entity: Optional[bytes] = None
+    session: Optional[int] = None
+    ids: list[int] = field(default_factory=list)
+    created_from: Optional[int] = None
+    created_to: Optional[int] = None
     act_as: Optional[ActAs] = None
 
     def to_map(self) -> dict[str, Any]:
-        m: dict[str, Any] = {
-            "sort": self.sort,
-            "dir": self.dir,
-            "limit": self.limit,
-            "cursor": list(self.cursor),
-            "kinds": list(self.kinds),
-            "include_tombstoned": self.include_tombstoned,
-            "time_axis": self.time_axis,
-            "from_unix_nanos": self.from_unix_nanos,
-            "to_unix_nanos": self.to_unix_nanos,
-            "salience_min": round_f32(self.salience_min),
-            "salience_max": round_f32(self.salience_max),
-            "text_contains": self.text_contains,
-        }
+        m: dict[str, Any] = {}
+        m["sort"] = self.sort
+        m["dir"] = self.dir
+        m["limit"] = self.limit
+        m["cursor"] = list(self.cursor)
+        m["kinds"] = list(self.kinds)
+        if self.q is not None:
+            m["q"] = self.q
+        m["state"] = self.state.value
+        if self.pipeline is not None:
+            m["pipeline"] = self.pipeline
+        if self.speaker is not None:
+            m["speaker"] = self.speaker
+        if self.entity is not None:
+            m["entity"] = list(self.entity)
+        if self.session is not None:
+            m["session"] = self.session
+        if self.ids:
+            m["ids"] = list(self.ids)
+        if self.created_from is not None:
+            m["created_from"] = self.created_from
+        if self.created_to is not None:
+            m["created_to"] = self.created_to
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
         return m
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> MemoryListRequest:
+        _closed_map(
+            m,
+            "sort",
+            "dir",
+            "limit",
+            "cursor",
+            "kinds",
+            "q",
+            "state",
+            "pipeline",
+            "speaker",
+            "entity",
+            "session",
+            "ids",
+            "created_from",
+            "created_to",
+            "act_as",
+        )
+        pipeline = m.get("pipeline")
+        entity = m.get("entity")
         act_as = m.get("act_as")
         return cls(
-            m["sort"],
-            m["dir"],
-            m["limit"],
-            bytes(m["cursor"]),
-            list(m["kinds"]),
-            m["include_tombstoned"],
-            m["time_axis"],
-            m["from_unix_nanos"],
-            m["to_unix_nanos"],
-            m["salience_min"],
-            m["salience_max"],
-            m["text_contains"],
-            None if act_as is None else ActAs.from_map(act_as),
+            sort=_wire_enum(m["sort"], MemoryListSort),
+            dir=_wire_enum(m["dir"], MemoryListDir),
+            limit=m["limit"],
+            cursor=bytes(m["cursor"]),
+            kinds=[_wire_enum(v, MemoryKind) for v in m["kinds"]],
+            q=m.get("q"),
+            state=MemoryLifecycleState(m.get("state", "current")),
+            pipeline=None
+            if pipeline is None
+            else _wire_choice(pipeline, ("settled", "processing", "failed")),
+            speaker=m.get("speaker"),
+            entity=None if entity is None else _wire_uuid(bytes(entity), "entity"),
+            session=m.get("session"),
+            ids=[_wire_uint(v, "memory_id", 128) for v in m.get("ids", [])],
+            created_from=m.get("created_from"),
+            created_to=m.get("created_to"),
+            act_as=None if act_as is None else ActAs.from_map(act_as),
+        )
+
+
+def _source_request_id(value: object) -> str:
+    if not isinstance(value, str) or not 1 <= len(value.encode("utf-8")) <= 128:
+        raise ValueError("client_request_id must contain 1 to 128 UTF-8 bytes")
+    return value
+
+
+@dataclass
+class MemorySourceWire:
+    client_request_id: str | None = None
+    key_id: bytes | None = field(default=None, repr=False)
+
+    def to_map(self) -> dict[str, Any]:
+        m: dict[str, Any] = {}
+        if self.client_request_id is not None:
+            m["client_request_id"] = self.client_request_id
+        if self.key_id is not None:
+            m["key_id"] = self.key_id
+        return m
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> MemorySourceWire:
+        _closed_map(m, "client_request_id", "key_id")
+        return cls(
+            client_request_id=None
+            if m.get("client_request_id") is None
+            else _source_request_id(m["client_request_id"]),
+            key_id=None if m.get("key_id") is None else _wire_uuid(m["key_id"], "key_id"),
         )
 
 
 @dataclass
 class MemoryListItem:
-    """One memory in a MEMORY_LIST response batch: the enumeration-relevant
-    fields plus relationship-handle counts."""
-
-    memory_id: int  # u128
-    space_id: bytes  # 16-byte byte string (derived storage id)
+    memory_id: int
+    space_id: bytes
     session_id: int
+    session_ordinal: Optional[int]
+    speaker: Optional[str]
     text: str
-    kind: int  # raw memory-kind byte
-    state: int  # lifecycle state byte (0 = active, 1 = tombstoned)
+    kind: int
+    lifecycle: MemoryLifecycle
     created_at_unix_nanos: int
-    occurred_at_unix_nanos: int  # 0 when the memory has no event time
-    last_accessed_at_unix_nanos: int
-    salience: float  # f32, point-in-time snapshot
-    access_count: int
-    source_request_id: bytes  # 16-byte byte string
-    statement_count: int
-    entity_count: int
-    relation_count: int
+    occurred_at_unix_nanos: int
+    salience_now: float
+    salience_initial: float
+    counts: Known[MemoryRowCounts]
+    pipeline: MemoryPipeline
+    source: MemorySourceWire | None = None
 
     def to_map(self) -> dict[str, Any]:
-        return {
+        m: dict[str, Any] = {
             "memory_id": self.memory_id,
             "space_id": self.space_id,
             "session_id": self.session_id,
+            "session_ordinal": self.session_ordinal,
+            "speaker": self.speaker,
             "text": self.text,
             "kind": self.kind,
-            "state": self.state,
+            "lifecycle": self.lifecycle.to_map(),
             "created_at_unix_nanos": self.created_at_unix_nanos,
             "occurred_at_unix_nanos": self.occurred_at_unix_nanos,
-            "last_accessed_at_unix_nanos": self.last_accessed_at_unix_nanos,
-            "salience": round_f32(self.salience),
-            "access_count": self.access_count,
-            "source_request_id": self.source_request_id,
-            "statement_count": self.statement_count,
-            "entity_count": self.entity_count,
-            "relation_count": self.relation_count,
+            "salience_now": round_f32(self.salience_now),
+            "salience_initial": round_f32(self.salience_initial),
+            "counts": self.counts.to_map(),
+            "pipeline": self.pipeline.to_map(),
         }
+        if self.source is not None:
+            m["source"] = self.source.to_map()
+        return m
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> MemoryListItem:
         return cls(
-            m["memory_id"],
-            m["space_id"],
-            m["session_id"],
-            m["text"],
-            m["kind"],
-            m["state"],
-            m["created_at_unix_nanos"],
-            m["occurred_at_unix_nanos"],
-            m["last_accessed_at_unix_nanos"],
-            m["salience"],
-            m["access_count"],
-            m["source_request_id"],
-            m["statement_count"],
-            m["entity_count"],
-            m["relation_count"],
+            memory_id=_wire_uint(m["memory_id"], "memory_id", 128),
+            space_id=_wire_uuid(m["space_id"], "space_id"),
+            session_id=m["session_id"],
+            session_ordinal=m.get("session_ordinal"),
+            speaker=m.get("speaker"),
+            text=m["text"],
+            kind=m["kind"],
+            lifecycle=MemoryLifecycle.from_map(m["lifecycle"]),
+            created_at_unix_nanos=m["created_at_unix_nanos"],
+            occurred_at_unix_nanos=m["occurred_at_unix_nanos"],
+            salience_now=m["salience_now"],
+            salience_initial=m["salience_initial"],
+            counts=Known.from_map(m["counts"], MemoryRowCounts.from_map),
+            pipeline=MemoryPipeline.from_map(m["pipeline"]),
+            source=None if m.get("source") is None else MemorySourceWire.from_map(m["source"]),
         )
 
 
 @dataclass
 class MemoryListResponseFrame:
-    """MEMORY_LIST_RESP (``0x00A7``), one streamed frame. The last frame carries
-    ``is_final = True``. Empty ``next_cursor`` on the final frame means
-    "exhausted"; non-empty means "more pages available, resume with this"."""
-
     items: list[MemoryListItem]
-    next_cursor: bytes  # opaque continuation token (CBOR array of ints)
-    cumulative_count: int
-    is_final: bool
+    next_cursor: bytes
+    total: MemoryListTotal
+    scanned_through: Optional[int] = None
 
     def to_map(self) -> dict[str, Any]:
-        return {
-            "items": [i.to_map() for i in self.items],
-            "next_cursor": list(self.next_cursor),
-            "cumulative_count": self.cumulative_count,
-            "is_final": self.is_final,
-        }
+        m: dict[str, Any] = {}
+        m["items"] = [item.to_map() for item in self.items]
+        m["next_cursor"] = list(self.next_cursor)
+        m["total"] = self.total.to_map()
+        if self.scanned_through is not None:
+            m["scanned_through"] = self.scanned_through
+        return m
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> MemoryListResponseFrame:
         return cls(
-            [MemoryListItem.from_map(i) for i in m["items"]],
-            bytes(m["next_cursor"]),
-            m["cumulative_count"],
-            m["is_final"],
+            items=[MemoryListItem.from_map(item) for item in m["items"]],
+            next_cursor=bytes(m["next_cursor"]),
+            total=MemoryListTotal.from_map(m["total"]),
+            scanned_through=m.get("scanned_through"),
+        )
+
+
+@dataclass
+class MemoryGetRequest:
+    memory_id: int
+    act_as: Optional[ActAs] = None
+
+    def to_map(self) -> dict[str, Any]:
+        m: dict[str, Any] = {}
+        m["memory_id"] = self.memory_id
+        if self.act_as is not None:
+            m["act_as"] = self.act_as.to_map()
+        return m
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> MemoryGetRequest:
+        _closed_map(m, "memory_id", "act_as")
+        act_as = m.get("act_as")
+        return cls(
+            memory_id=_wire_uint(m["memory_id"], "memory_id", 128),
+            act_as=None if act_as is None else ActAs.from_map(act_as),
+        )
+
+
+@dataclass
+class MemoryPipelineStageRecord:
+    stage: str
+    state: str
+    attempt: int
+    at: Optional[int]
+    cause: Optional[str] = None
+
+    def to_map(self) -> dict[str, Any]:
+        m: dict[str, Any] = {"stage": self.stage, "state": self.state}
+        if self.state == "failed":
+            if self.cause is None:
+                raise ValueError("a failed pipeline stage requires a cause")
+            m["cause"] = _wire_choice(self.cause, _MEMORY_PIPELINE_CAUSES)
+        elif self.cause is not None:
+            raise ValueError("a pipeline stage cause requires the failed state")
+        m["attempt"] = self.attempt
+        m["at"] = self.at
+        return m
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> MemoryPipelineStageRecord:
+        state = _wire_choice(
+            m["state"], ("queued", "started", "retrying", "completed", "failed", "skipped")
+        )
+        return cls(
+            _wire_choice(m["stage"], _MEMORY_PIPELINE_STAGES),
+            state,
+            _wire_uint(m["attempt"], "attempt"),
+            m.get("at"),
+            _wire_choice(m["cause"], _MEMORY_PIPELINE_CAUSES) if state == "failed" else None,
+        )
+
+
+@dataclass
+class MemoryPipelineDetail:
+    settled: bool
+    stages: list[MemoryPipelineStageRecord]
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "settled": self.settled,
+            "stages": [stage.to_map() for stage in self.stages],
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> MemoryPipelineDetail:
+        return cls(
+            settled=_wire_bool(m["settled"]),
+            stages=[MemoryPipelineStageRecord.from_map(stage) for stage in m["stages"]],
+        )
+
+
+@dataclass
+class MemoryGetResponse:
+    memory: MemoryListItem
+    text_len: int
+    lsn: int
+    stored_at: int
+    pipeline: Known[MemoryPipelineDetail]
+    occurred_at: Optional[int] = None
+    supersedes: Optional[int] = None
+    superseded_by: Optional[int] = None
+
+    def to_map(self) -> dict[str, Any]:
+        m: dict[str, Any] = {}
+        m["memory"] = self.memory.to_map()
+        m["text_len"] = self.text_len
+        m["lsn"] = self.lsn
+        if self.occurred_at is not None:
+            m["occurred_at"] = self.occurred_at
+        m["stored_at"] = self.stored_at
+        if self.supersedes is not None:
+            m["supersedes"] = self.supersedes
+        if self.superseded_by is not None:
+            m["superseded_by"] = self.superseded_by
+        m["pipeline"] = self.pipeline.to_map()
+        return m
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> MemoryGetResponse:
+        return cls(
+            memory=MemoryListItem.from_map(m["memory"]),
+            text_len=m["text_len"],
+            lsn=m["lsn"],
+            occurred_at=m.get("occurred_at"),
+            stored_at=m["stored_at"],
+            supersedes=m.get("supersedes"),
+            superseded_by=m.get("superseded_by"),
+            pipeline=Known.from_map(m["pipeline"], MemoryPipelineDetail.from_map),
+        )
+
+
+@dataclass
+class MemorySimilarRequest:
+    memory_id: int
+    limit: Optional[int] = None
+    min_score: Optional[float] = None
+    same_speaker: bool = False
+    act_as: Optional[ActAs] = None
+
+    def to_map(self) -> dict[str, Any]:
+        m: dict[str, Any] = {}
+        m["memory_id"] = self.memory_id
+        if self.limit is not None:
+            m["limit"] = self.limit
+        if self.min_score is not None:
+            m["min_score"] = round_f32(self.min_score)
+        m["same_speaker"] = self.same_speaker
+        if self.act_as is not None:
+            m["act_as"] = self.act_as.to_map()
+        return m
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> MemorySimilarRequest:
+        _closed_map(m, "memory_id", "limit", "min_score", "same_speaker", "act_as")
+        act_as = m.get("act_as")
+        return cls(
+            memory_id=_wire_uint(m["memory_id"], "memory_id", 128),
+            limit=m.get("limit"),
+            min_score=m.get("min_score"),
+            same_speaker=_wire_bool(m.get("same_speaker", False)),
+            act_as=None if act_as is None else ActAs.from_map(act_as),
+        )
+
+
+@dataclass
+class MemorySimilarItem:
+    memory: MemoryListItem
+    score: float
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "memory": self.memory.to_map(),
+            "score": round_f32(self.score),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> MemorySimilarItem:
+        return cls(
+            memory=MemoryListItem.from_map(m["memory"]),
+            score=m["score"],
+        )
+
+
+@dataclass
+class MemorySimilarResponse:
+    items: list[MemorySimilarItem]
+    incomplete: bool
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "items": [item.to_map() for item in self.items],
+            "incomplete": self.incomplete,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> MemorySimilarResponse:
+        return cls(
+            items=[MemorySimilarItem.from_map(item) for item in m["items"]],
+            incomplete=_wire_bool(m["incomplete"]),
+        )
+
+
+# ===========================================================================
+# Memory history, related groups and lifecycle writes.
+# ===========================================================================
+
+
+def _lifecycle_memory_id(value: object) -> int:
+    memory_id = _wire_uint(value, "memory_id", 128)
+    if memory_id & 0xFFFF or (memory_id >> 16) & 0xFFFFFFFF == 0:
+        raise ValueError("invalid memory_id")
+    return memory_id
+
+
+def _lifecycle_limit(value: object) -> int:
+    limit = _wire_uint(value, "limit", 32)
+    if not 1 <= limit <= 100:
+        raise ValueError("limit must be between 1 and 100")
+    return limit
+
+
+class MemoryHistoryKind(str, Enum):
+    STORED = "stored"
+    FACT_ADDED = "fact_added"
+    FACT_SUPERSEDED = "fact_superseded"
+    FACT_RETRACTED = "fact_retracted"
+    RELATION_ADDED = "relation_added"
+    RELATION_SUPERSEDED = "relation_superseded"
+    LINKED = "linked"
+    UNLINKED = "unlinked"
+    SUPERSEDED = "superseded"
+    FORGOTTEN = "forgotten"
+    RESTORED = "restored"
+    REEXTRACTED = "reextracted"
+
+
+@dataclass
+class MemoryHistoryRequest:
+    memory_id: int
+    limit: int = 50
+    cursor: bytes = b""
+    act_as: ActAs | None = None
+
+    def to_map(self) -> dict[str, Any]:
+        m: dict[str, Any] = {
+            "memory_id": self.memory_id,
+            "limit": self.limit,
+        }
+        if self.cursor:
+            m["cursor"] = list(self.cursor)
+        if self.act_as is not None:
+            m["act_as"] = self.act_as.to_map()
+        return m
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> MemoryHistoryRequest:
+        _closed_map(m, "memory_id", "limit", "cursor", "act_as")
+        return cls(
+            memory_id=_lifecycle_memory_id(m["memory_id"]),
+            limit=_lifecycle_limit(m.get("limit", 50)),
+            cursor=bytes(_wire_uint(byte, "cursor", 8) for byte in m.get("cursor", [])),
+            act_as=None if m.get("act_as") is None else ActAs.from_map(_as_map(m["act_as"])),
+        )
+
+
+@dataclass
+class MemoryHistoryEntry:
+    at: int
+    change: MemoryHistoryKind
+    object_id: bytes | None = None
+    by_memory: int | None = None
+    actor: bytes | None = None
+
+    def to_map(self) -> dict[str, Any]:
+        m: dict[str, Any] = {
+            "at": self.at,
+            "change": self.change.value,
+        }
+        if self.object_id is not None:
+            m["object_id"] = self.object_id
+        if self.by_memory is not None:
+            m["by_memory"] = self.by_memory
+        if self.actor is not None:
+            m["actor"] = self.actor
+        return m
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> MemoryHistoryEntry:
+        return cls(
+            at=_wire_uint(m["at"], "at", 64),
+            change=MemoryHistoryKind(m["change"]),
+            object_id=None
+            if m.get("object_id") is None
+            else _wire_uuid(m["object_id"], "object_id"),
+            by_memory=None
+            if m.get("by_memory") is None
+            else _wire_uint(m["by_memory"], "by_memory", 128),
+            actor=None if m.get("actor") is None else _wire_uuid(m["actor"], "actor"),
+        )
+
+
+@dataclass
+class MemoryHistoryResponse:
+    items: list[MemoryHistoryEntry]
+    next_cursor: bytes = b""
+    truncated_before: int | None = None
+
+    def to_map(self) -> dict[str, Any]:
+        m: dict[str, Any] = {
+            "items": [item.to_map() for item in self.items],
+        }
+        if self.next_cursor:
+            m["next_cursor"] = list(self.next_cursor)
+        if self.truncated_before is not None:
+            m["truncated_before"] = self.truncated_before
+        return m
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> MemoryHistoryResponse:
+        return cls(
+            items=[MemoryHistoryEntry.from_map(_as_map(item)) for item in m["items"]],
+            next_cursor=bytes(
+                _wire_uint(byte, "next_cursor", 8) for byte in m.get("next_cursor", [])
+            ),
+            truncated_before=None
+            if m.get("truncated_before") is None
+            else _wire_uint(m["truncated_before"], "truncated_before"),
+        )
+
+
+class MemoryRelatedGroupKind(str, Enum):
+    SHARED_ENTITY = "shared_entity"
+    SHARED_RELATION = "shared_relation"
+    CONTRADICTS = "contradicts"
+    SUPERSEDES = "supersedes"
+    SUPERSEDED_BY = "superseded_by"
+    SAME_EXCHANGE = "same_exchange"
+
+
+@dataclass
+class MemoryRelatedRequest:
+    memory_id: int
+    limit: int = 5
+    group: MemoryRelatedGroupKind | None = None
+    cursor: bytes = b""
+    act_as: ActAs | None = None
+
+    def __post_init__(self) -> None:
+        self._validate_cursor()
+
+    def _validate_cursor(self) -> None:
+        if self.group is None and self.cursor:
+            raise ValueError("cursor requires a related group")
+
+    def to_map(self) -> dict[str, Any]:
+        self._validate_cursor()
+        m: dict[str, Any] = {
+            "memory_id": self.memory_id,
+            "limit": self.limit,
+        }
+        if self.group is not None:
+            m["group"] = self.group.value
+        if self.cursor:
+            m["cursor"] = list(self.cursor)
+        if self.act_as is not None:
+            m["act_as"] = self.act_as.to_map()
+        return m
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> MemoryRelatedRequest:
+        _closed_map(m, "memory_id", "limit", "group", "cursor", "act_as")
+        return cls(
+            memory_id=_lifecycle_memory_id(m["memory_id"]),
+            limit=_lifecycle_limit(m.get("limit", 5)),
+            group=None if m.get("group") is None else MemoryRelatedGroupKind(m["group"]),
+            cursor=bytes(_wire_uint(byte, "cursor", 8) for byte in m.get("cursor", [])),
+            act_as=None if m.get("act_as") is None else ActAs.from_map(_as_map(m["act_as"])),
+        )
+
+
+@dataclass
+class MemoryRelatedItem:
+    memory: MemoryListItem
+    via: bytes | None = None
+
+    def to_map(self) -> dict[str, Any]:
+        m: dict[str, Any] = {
+            "memory": self.memory.to_map(),
+        }
+        if self.via is not None:
+            m["via"] = self.via
+        return m
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> MemoryRelatedItem:
+        return cls(
+            memory=MemoryListItem.from_map(_as_map(m["memory"])),
+            via=None if m.get("via") is None else _wire_uuid(m["via"], "via"),
+        )
+
+
+@dataclass
+class MemoryRelatedGroup:
+    group: MemoryRelatedGroupKind
+    count: int
+    items: list[MemoryRelatedItem]
+    next_cursor: bytes = b""
+
+    def to_map(self) -> dict[str, Any]:
+        m: dict[str, Any] = {
+            "group": self.group.value,
+            "count": self.count,
+            "items": [item.to_map() for item in self.items],
+        }
+        if self.next_cursor:
+            m["next_cursor"] = list(self.next_cursor)
+        return m
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> MemoryRelatedGroup:
+        return cls(
+            group=MemoryRelatedGroupKind(m["group"]),
+            count=_wire_uint(m["count"], "count", 64),
+            items=[MemoryRelatedItem.from_map(_as_map(item)) for item in m["items"]],
+            next_cursor=bytes(
+                _wire_uint(byte, "next_cursor", 8) for byte in m.get("next_cursor", [])
+            ),
+        )
+
+
+@dataclass
+class MemoryRelatedResponse:
+    groups: list[MemoryRelatedGroup]
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "groups": [item.to_map() for item in self.groups],
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> MemoryRelatedResponse:
+        return cls(
+            groups=[MemoryRelatedGroup.from_map(_as_map(item)) for item in m["groups"]],
+        )
+
+
+@dataclass
+class MemorySupersedeRequest:
+    memory_id: int
+    text: str
+    session_id: int
+    speaker: str | None = None
+    occurred_at_unix_nanos: int | None = None
+    act_as: ActAs | None = None
+
+    def to_map(self) -> dict[str, Any]:
+        m: dict[str, Any] = {
+            "memory_id": self.memory_id,
+            "text": self.text,
+        }
+        if self.speaker is not None:
+            m["speaker"] = self.speaker
+        m["session_id"] = self.session_id
+        if self.occurred_at_unix_nanos is not None:
+            m["occurred_at_unix_nanos"] = self.occurred_at_unix_nanos
+        if self.act_as is not None:
+            m["act_as"] = self.act_as.to_map()
+        return m
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> MemorySupersedeRequest:
+        _closed_map(
+            m, "memory_id", "text", "session_id", "speaker", "occurred_at_unix_nanos", "act_as"
+        )
+        return cls(
+            memory_id=_lifecycle_memory_id(m["memory_id"]),
+            text=m["text"],
+            session_id=_wire_uint(m["session_id"], "session_id", 64),
+            speaker=m.get("speaker"),
+            occurred_at_unix_nanos=None
+            if m.get("occurred_at_unix_nanos") is None
+            else _wire_uint(m["occurred_at_unix_nanos"], "occurred_at_unix_nanos"),
+            act_as=None if m.get("act_as") is None else ActAs.from_map(_as_map(m["act_as"])),
+        )
+
+
+@dataclass
+class MemorySupersedeResponse:
+    memory_id: int
+    superseded_id: int
+    lsn: int
+    pending_stages: list[int]
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "memory_id": self.memory_id,
+            "superseded_id": self.superseded_id,
+            "lsn": self.lsn,
+            "pending_stages": list(self.pending_stages),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> MemorySupersedeResponse:
+        return cls(
+            memory_id=_wire_uint(m["memory_id"], "memory_id", 128),
+            superseded_id=_wire_uint(m["superseded_id"], "superseded_id", 128),
+            lsn=_wire_uint(m["lsn"], "lsn", 64),
+            pending_stages=[_wire_enum(stage, StageKind) for stage in m["pending_stages"]],
+        )
+
+
+class RestoreOutcome(str, Enum):
+    RESTORED = "restored"
+    ALREADY_ACTIVE = "already_active"
+
+
+@dataclass
+class RestoreRequest:
+    memory_id: int
+    act_as: ActAs | None = None
+
+    def to_map(self) -> dict[str, Any]:
+        m: dict[str, Any] = {
+            "memory_id": self.memory_id,
+        }
+        if self.act_as is not None:
+            m["act_as"] = self.act_as.to_map()
+        return m
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RestoreRequest:
+        _closed_map(m, "memory_id", "act_as")
+        return cls(
+            memory_id=_lifecycle_memory_id(m["memory_id"]),
+            act_as=None if m.get("act_as") is None else ActAs.from_map(_as_map(m["act_as"])),
+        )
+
+
+@dataclass
+class RestoreResponse:
+    memory_id: int
+    outcome: RestoreOutcome
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "memory_id": self.memory_id,
+            "outcome": self.outcome.value,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RestoreResponse:
+        return cls(
+            memory_id=_wire_uint(m["memory_id"], "memory_id", 128),
+            outcome=RestoreOutcome(m["outcome"]),
+        )
+
+
+class ReextractOutcome(str, Enum):
+    QUEUED = "queued"
+    ALREADY_EXTRACTED = "already_extracted"
+
+
+@dataclass
+class ReextractRequest:
+    memory_id: int
+    act_as: ActAs | None = None
+
+    def to_map(self) -> dict[str, Any]:
+        m: dict[str, Any] = {
+            "memory_id": self.memory_id,
+        }
+        if self.act_as is not None:
+            m["act_as"] = self.act_as.to_map()
+        return m
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> ReextractRequest:
+        _closed_map(m, "memory_id", "act_as")
+        return cls(
+            memory_id=_lifecycle_memory_id(m["memory_id"]),
+            act_as=None if m.get("act_as") is None else ActAs.from_map(_as_map(m["act_as"])),
+        )
+
+
+@dataclass
+class ReextractResponse:
+    memory_id: int
+    outcome: ReextractOutcome
+    write_lsn: int
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "memory_id": self.memory_id,
+            "outcome": self.outcome.value,
+            "write_lsn": self.write_lsn,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> ReextractResponse:
+        return cls(
+            memory_id=_wire_uint(m["memory_id"], "memory_id", 128),
+            outcome=ReextractOutcome(m["outcome"]),
+            write_lsn=_wire_uint(m["write_lsn"], "write_lsn", 64),
         )
 
 
@@ -3614,6 +4810,13 @@ class GraphFetchResponseFrame:
 # ===========================================================================
 
 
+class MemoryLifecycleReason(str, Enum):
+    ALREADY_SUPERSEDED = "already_superseded"
+    FORGOTTEN = "forgotten"
+    HARD_FORGOTTEN = "hard_forgotten"
+    RESTORE_WINDOW_CLOSED = "restore_window_closed"
+
+
 @dataclass
 class ErrorDetails:
     """Optional structured context on an ERROR — the offending field and its expected vs. actual values."""
@@ -3621,14 +4824,24 @@ class ErrorDetails:
     field: Optional[str]
     expected: Optional[str]
     actual: Optional[str]
+    lifecycle_reason: MemoryLifecycleReason | None = None
 
     def to_map(self) -> dict[str, Any]:
-        return {"field": self.field, "expected": self.expected, "actual": self.actual}
+        m: dict[str, Any] = {"field": self.field, "expected": self.expected, "actual": self.actual}
+        if self.lifecycle_reason is not None:
+            m["lifecycle_reason"] = self.lifecycle_reason.value
+        return m
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> ErrorDetails:
-        _closed_map(m, "field", "expected", "actual")
-        return cls(m["field"], m["expected"], m["actual"])
+        _closed_map(m, "field", "expected", "actual", "lifecycle_reason")
+        reason = m.get("lifecycle_reason")
+        return cls(
+            m["field"],
+            m["expected"],
+            m["actual"],
+            None if reason is None else MemoryLifecycleReason(reason),
+        )
 
 
 _ERROR_CODES = frozenset(
@@ -5691,6 +6904,8 @@ class EventType:
     EDGE_SUPERSEDED = 33
     LIFECYCLE = 34
     LAGGED = 35
+    SUPERSEDED = 36
+    RESTORED = 37
 
 
 class StageOutcome:
@@ -5944,15 +7159,18 @@ class LifecycleState:
         "started",
         "retrying",
         "completed",
+        "skipped",
         "replaced",
         "failed",
         "settled",
+        "history_changed",
     ]
     obligation: LifecycleObligation | None = None
     count: int | None = None
     replacement: LifecycleObligation | None = None
     stage: LifecycleStage | None = None
     cause: LifecycleFailureCause | None = None
+    ordinal: int | None = None
 
     def to_map(self) -> dict[str, Any]:
         m: dict[str, Any] = {"state": self.state}
@@ -5966,6 +7184,8 @@ class LifecycleState:
             m["stage"] = int(self.stage)
         if self.cause is not None:
             m["cause"] = int(self.cause)
+        if self.ordinal is not None:
+            m["ordinal"] = self.ordinal
         return m
 
     @classmethod
@@ -5973,13 +7193,15 @@ class LifecycleState:
         state = m["state"]
         if state in ("accepted", "repair_started", "settled"):
             return cls(state)
+        if state == "history_changed":
+            return cls(state, ordinal=_wire_uint(m["ordinal"], "ordinal", 16))
         if state == "failed":
             return cls(
                 state,
                 stage=LifecycleStage(_wire_uint(m["stage"], "stage", 8)),
                 cause=LifecycleFailureCause(_wire_uint(m["cause"], "cause", 8)),
             )
-        if state in ("queued", "started", "retrying", "completed", "replaced"):
+        if state in ("queued", "started", "retrying", "completed", "skipped", "replaced"):
             obligation = LifecycleObligation.from_map(_as_map(m["obligation"]))
             if state == "completed":
                 return cls(state, obligation, count=_wire_uint(m["count"], "count"))
@@ -5993,22 +7215,47 @@ class LifecycleState:
         raise ValueError(f"unknown lifecycle state {state!r}")
 
 
+_JournalEventTag = Literal["lifecycle", "lagged", "superseded", "restored", "forgotten"]
+
+
+class _JournalEventMap(TypedDict):
+    type: _JournalEventTag
+    data: dict[str, Any]
+
+
+class _JournalEventBody(ABC):
+    type: ClassVar[_JournalEventTag]
+
+    @abstractmethod
+    def to_map(self) -> dict[str, Any]: ...
+
+    def to_cbor_value(self) -> _JournalEventMap:
+        return {"type": self.type, "data": self.to_map()}
+
+
 @dataclass(frozen=True)
-class LifecycleEvent:
+class LifecycleEvent(_JournalEventBody):
+    type: ClassVar[_JournalEventTag] = "lifecycle"
     cursor: SubscriptionCursor
     write_lsn: int
     member: int
     attempt: int
     state: LifecycleState
+    memory_id: int | None = None
 
     def to_map(self) -> dict[str, Any]:
-        return {
-            "cursor": self.cursor.to_map(),
-            "write_lsn": self.write_lsn,
-            "member": self.member,
-            "attempt": self.attempt,
-            "state": self.state.to_map(),
-        }
+        m: dict[str, Any] = {"cursor": self.cursor.to_map()}
+        if self.memory_id is not None:
+            m["memory_id"] = self.memory_id
+        m.update(
+            {
+                "write_lsn": self.write_lsn,
+                "member": self.member,
+                "attempt": self.attempt,
+                "state": self.state.to_map(),
+            }
+        )
+        return m
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> LifecycleEvent:
@@ -6018,11 +7265,13 @@ class LifecycleEvent:
             _wire_uint(m["member"], "member", 32),
             _wire_uint(m["attempt"], "attempt"),
             LifecycleState.from_map(_as_map(m["state"])),
+            None if m.get("memory_id") is None else _wire_uint(m["memory_id"], "memory_id", 128),
         )
 
 
 @dataclass(frozen=True)
-class LaggedEvent:
+class LaggedEvent(_JournalEventBody):
+    type: ClassVar[_JournalEventTag] = "lagged"
     cursor: SubscriptionCursor
     first_missed: int
     last_missed: int
@@ -6044,14 +7293,90 @@ class LaggedEvent:
         return cls(cursor, first, last)
 
 
-def _decode_journal(event_type: int, value: object) -> LifecycleEvent | LaggedEvent | None:
-    if value is None and event_type not in (EventType.LIFECYCLE, EventType.LAGGED):
+@dataclass(frozen=True)
+class SupersededEvent(_JournalEventBody):
+    type: ClassVar[_JournalEventTag] = "superseded"
+    cursor: SubscriptionCursor
+    memory_id: int
+    superseded_by: int
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "cursor": self.cursor.to_map(),
+            "memory_id": self.memory_id,
+            "superseded_by": self.superseded_by,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> SupersededEvent:
+        return cls(
+            cursor=SubscriptionCursor.from_map(_as_map(m["cursor"])),
+            memory_id=_wire_uint(m["memory_id"], "memory_id", 128),
+            superseded_by=_wire_uint(m["superseded_by"], "superseded_by", 128),
+        )
+
+
+@dataclass(frozen=True)
+class RestoredEvent(_JournalEventBody):
+    type: ClassVar[_JournalEventTag] = "restored"
+    cursor: SubscriptionCursor
+    memory_id: int
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "cursor": self.cursor.to_map(),
+            "memory_id": self.memory_id,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RestoredEvent:
+        return cls(
+            cursor=SubscriptionCursor.from_map(_as_map(m["cursor"])),
+            memory_id=_wire_uint(m["memory_id"], "memory_id", 128),
+        )
+
+
+@dataclass(frozen=True)
+class ForgottenEvent(_JournalEventBody):
+    type: ClassVar[_JournalEventTag] = "forgotten"
+    cursor: SubscriptionCursor
+    memory_id: int
+    mode: ForgetMode
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "cursor": self.cursor.to_map(),
+            "memory_id": self.memory_id,
+            "mode": int(self.mode),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> ForgottenEvent:
+        return cls(
+            cursor=SubscriptionCursor.from_map(_as_map(m["cursor"])),
+            memory_id=_wire_uint(m["memory_id"], "memory_id", 128),
+            mode=ForgetMode(_wire_uint(m["mode"], "mode", 8)),
+        )
+
+
+_JournalEvent = Union[LifecycleEvent, LaggedEvent, SupersededEvent, RestoredEvent, ForgottenEvent]
+_JOURNAL_EVENTS: dict[int, type[_JournalEvent]] = {
+    EventType.LIFECYCLE: LifecycleEvent,
+    EventType.LAGGED: LaggedEvent,
+    EventType.SUPERSEDED: SupersededEvent,
+    EventType.RESTORED: RestoredEvent,
+    EventType.FORGOTTEN: ForgottenEvent,
+}
+
+
+def _decode_journal(event_type: int, value: object) -> _JournalEvent | None:
+    expected = _JOURNAL_EVENTS.get(event_type)
+    if expected is None and value is None:
         return None
-    journal = _as_map(value)
-    if event_type == EventType.LIFECYCLE and journal["type"] == "lifecycle":
-        return LifecycleEvent.from_map(_as_map(journal["data"]))
-    if event_type == EventType.LAGGED and journal["type"] == "lagged":
-        return LaggedEvent.from_map(_as_map(journal["data"]))
+    if expected is not None:
+        journal = _as_map(value)
+        if journal["type"] == expected.type:
+            return expected.from_map(_as_map(journal["data"]))
     raise ValueError("journal type does not match subscription event type")
 
 
@@ -6471,7 +7796,7 @@ class SubscriptionEvent:
     """SUBSCRIBE_EVENT (``0x00B0``). One pushed event: the event type and core memory fields, plus the optional graph, edge, or stage payload for typed-graph and pipeline events."""
 
     event_type: int
-    memory_id: int  # u128
+    memory_id: int | None  # u128
     session_id: int
     text: str
     kind: int
@@ -6484,42 +7809,47 @@ class SubscriptionEvent:
     stage_outcome: Optional[int]
     stage_payload: Optional[StagePayload]
 
-    journal: Optional[LifecycleEvent | LaggedEvent] = None
+    journal: _JournalEvent | None = None
 
     def to_map(self) -> dict[str, Any]:
-        m: dict[str, Any] = {
-            "event_type": self.event_type,
-            "memory_id": self.memory_id,
-            "session_id": self.session_id,
-            "text": self.text,
-            "kind": self.kind,
-            "salience": round_f32(self.salience),
-            "timestamp_unix_nanos": self.timestamp_unix_nanos,
-            "lsn": self.lsn,
-            "graph_payload": (
-                None if self.graph_payload is None else self.graph_payload.to_cbor_value()
-            ),
-            "edge_payload": None if self.edge_payload is None else self.edge_payload.to_map(),
-            "stage_kind": self.stage_kind,
-            "stage_outcome": self.stage_outcome,
-            "stage_payload": (
-                None if self.stage_payload is None else self.stage_payload.to_cbor_value()
-            ),
-        }
+        m: dict[str, Any] = {"event_type": self.event_type}
+        if self.memory_id is not None:
+            m["memory_id"] = self.memory_id
+        m.update(
+            {
+                "session_id": self.session_id,
+                "text": self.text,
+                "kind": self.kind,
+                "salience": round_f32(self.salience),
+                "timestamp_unix_nanos": self.timestamp_unix_nanos,
+                "lsn": self.lsn,
+                "graph_payload": (
+                    None if self.graph_payload is None else self.graph_payload.to_cbor_value()
+                ),
+                "edge_payload": None if self.edge_payload is None else self.edge_payload.to_map(),
+                "stage_kind": self.stage_kind,
+                "stage_outcome": self.stage_outcome,
+                "stage_payload": (
+                    None if self.stage_payload is None else self.stage_payload.to_cbor_value()
+                ),
+            }
+        )
 
         if self.journal is not None:
-            kind = "lifecycle" if isinstance(self.journal, LifecycleEvent) else "lagged"
-            m["journal"] = {"type": kind, "data": self.journal.to_map()}
+            expected = _JOURNAL_EVENTS.get(self.event_type)
+            if expected is None or not isinstance(self.journal, expected):
+                raise ValueError("journal type does not match subscription event type")
+            m["journal"] = self.journal.to_cbor_value()
         return m
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> SubscriptionEvent:
-        event_type = _wire_uint(m["event_type"], "event_type", 8)
+        event_type = _wire_enum(m["event_type"], EventType)
         if not isinstance(m["text"], str):
             raise TypeError("subscription text must be a string")
         return cls(
             event_type,
-            _wire_uint(m["memory_id"], "memory_id", 128),
+            None if m.get("memory_id") is None else _wire_uint(m["memory_id"], "memory_id", 128),
             _wire_uint(m["session_id"], "session_id"),
             m["text"],
             m["kind"],
@@ -7725,10 +9055,38 @@ def encode_payload(value: _WirePayload) -> bytes:
     ``EncodeVectorDirectRequest`` the embedding is appended as a raw
     little-endian f32 trailer after the CBOR section.
     """
+    if isinstance(value, MemoryGetResponse):
+        return _encode_memory_detail(value)
     cbor = to_cbor(value.to_map())
     if isinstance(value, EncodeVectorDirectRequest):
         return cbor + f32_list_to_le_bytes(value.vector)
     return cbor
+
+
+@dataclass(frozen=True)
+class _FlattenedStageMap:
+    fields: dict[str, Any]
+
+
+def _encode_memory_detail(value: MemoryGetResponse) -> bytes:
+    payload = value.to_map()
+    pipeline = payload["pipeline"]
+    if value.pipeline.state == "exact":
+        detail = pipeline["value"]
+        detail["stages"] = [_FlattenedStageMap(stage) for stage in detail["stages"]]
+
+    def write_field(encoder: cbor2.CBOREncoder, item: object) -> None:
+        if isinstance(item, _FlattenedStageMap):
+            # Flattened native stage records use indefinite-length CBOR maps.
+            encoder.write(b"\xbf")
+            for key, field_value in item.fields.items():
+                encoder.encode(key)
+                encoder.encode(field_value)
+            encoder.write(b"\xff")
+        else:
+            encoder.write(to_cbor(item))
+
+    return cbor2.dumps(payload, default=write_field)
 
 
 def decode_payload(payload_type: type[_P], data: bytes) -> _P:
@@ -7749,7 +9107,25 @@ def decode_payload(payload_type: type[_P], data: bytes) -> _P:
     try:
         return cast("_P", builder.from_map(_as_map(from_cbor(data))))
     except (CborError, KeyError, TypeError, ValueError) as exc:
-        if payload_type not in (SpaceStatusResponse, SubscriptionEvent, UnsubscribeResponse):
+        if payload_type not in (
+            SpaceStatusResponse,
+            SubscriptionEvent,
+            UnsubscribeResponse,
+            LifecycleEvent,
+            MemoryListRequest,
+            MemoryListResponseFrame,
+            RecallRequest,
+            RecallResponseFrame,
+            MemoryGetRequest,
+            MemoryGetResponse,
+            MemoryInspectRequest,
+            MemoryInspectResponse,
+            SessionGetRequest,
+            SessionView,
+            MemorySimilarRequest,
+            MemorySimilarResponse,
+            SpaceStateResponse,
+        ):
             raise
         from brain_db_sdk.errors import ProtocolError  # noqa: PLC0415 — errors imports wire types
 
@@ -8839,14 +10215,20 @@ class SpaceView:
         )
 
 
+class ExtractionMode(str, Enum):
+    ENABLED = "enabled"
+    DISABLED = "disabled"
+
+
 @dataclass
 class SpaceCreateRequest:
     """SPACE_CREATE (``0x0070``). Provision the caller's effective space
     explicitly; idempotent. ``metadata`` is an opaque blob (CBOR array of
-    ints), omitted from the map when None."""
+    ints), omitted from the map when None. Extraction is enabled by default."""
 
     metadata: Optional[list[int]] = None  # Vec<u8> -> CBOR array of ints
     act_as: Optional[ActAs] = None
+    extraction: ExtractionMode = ExtractionMode.ENABLED
 
     def to_map(self) -> dict[str, Any]:
         m: dict[str, Any] = {}
@@ -8854,6 +10236,8 @@ class SpaceCreateRequest:
             m["metadata"] = list(self.metadata)
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
+        if self.extraction != ExtractionMode.ENABLED:
+            m["extraction"] = self.extraction.value
         return m
 
     @classmethod
@@ -8863,6 +10247,7 @@ class SpaceCreateRequest:
         return cls(
             None if metadata is None else list(metadata),
             None if act_as is None else ActAs.from_map(act_as),
+            ExtractionMode(m.get("extraction", ExtractionMode.ENABLED)),
         )
 
 
@@ -9159,26 +10544,77 @@ class Known(Generic[_K]):
         raise ValueError(f"unknown statistic state {state!r}")
 
 
+@dataclass(frozen=True)
+class Count:
+    state: Literal["exact", "unindexed"]
+    value: Optional[int] = None
+
+    def to_map(self) -> dict[str, Any]:
+        if self.state == "exact":
+            return {"state": "exact", "value": self.value}
+        return {"state": "unindexed"}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> Count:
+        state = m["state"]
+        if state == "exact":
+            return cls(state, _wire_uint(m["value"], "value"))
+        if state == "unindexed":
+            return cls(state)
+        raise ValueError(f"unknown count state {state!r}")
+
+
 @dataclass
 class SpaceCounts:
-    """Live rows of each kind in a space."""
-
-    memories: int
-    entities: int
-    relations: int
-    sessions: int
+    memories: Count
+    entities: Count
+    relations: Count
+    sessions: Count
+    statements: Count
+    forgotten: Count
 
     def to_map(self) -> dict[str, Any]:
         return {
-            "memories": self.memories,
-            "entities": self.entities,
-            "relations": self.relations,
-            "sessions": self.sessions,
+            "memories": self.memories.to_map(),
+            "entities": self.entities.to_map(),
+            "relations": self.relations.to_map(),
+            "sessions": self.sessions.to_map(),
+            "statements": self.statements.to_map(),
+            "forgotten": self.forgotten.to_map(),
         }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> SpaceCounts:
-        return cls(m["memories"], m["entities"], m["relations"], m["sessions"])
+        return cls(
+            memories=Count.from_map(m["memories"]),
+            entities=Count.from_map(m["entities"]),
+            relations=Count.from_map(m["relations"]),
+            sessions=Count.from_map(m["sessions"]),
+            statements=Count.from_map(m["statements"]),
+            forgotten=Count.from_map(m["forgotten"]),
+        )
+
+
+@dataclass
+class MemoryKindCounts:
+    episodic: Count
+    semantic: Count
+    consolidated: Count
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "episodic": self.episodic.to_map(),
+            "semantic": self.semantic.to_map(),
+            "consolidated": self.consolidated.to_map(),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> MemoryKindCounts:
+        return cls(
+            episodic=Count.from_map(m["episodic"]),
+            semantic=Count.from_map(m["semantic"]),
+            consolidated=Count.from_map(m["consolidated"]),
+        )
 
 
 @dataclass
@@ -9209,22 +10645,28 @@ class SpaceStateResponse:
     statistic changes."""
 
     counts: Known[SpaceCounts]
+    by_kind: Known[MemoryKindCounts]
     stored_bytes: Known[StoreClassBytes]
     stats_epoch: int
+    extraction: ExtractionMode
 
     def to_map(self) -> dict[str, Any]:
         return {
             "counts": self.counts.to_map(),
+            "by_kind": self.by_kind.to_map(),
             "stored_bytes": self.stored_bytes.to_map(),
             "stats_epoch": self.stats_epoch,
+            "extraction": self.extraction.value,
         }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> SpaceStateResponse:
         return cls(
             Known.from_map(m["counts"], SpaceCounts.from_map),
+            Known.from_map(m["by_kind"], MemoryKindCounts.from_map),
             Known.from_map(m["stored_bytes"], StoreClassBytes.from_map),
             m["stats_epoch"],
+            ExtractionMode(m["extraction"]),
         )
 
 
@@ -9464,6 +10906,28 @@ class SessionListResponse:
         return cls(
             m["space_id"],
             [SessionView.from_map(s) for s in m["sessions"]],
+        )
+
+
+@dataclass
+class SessionGetRequest:
+    session_id: int
+    act_as: Optional[ActAs] = None
+
+    def to_map(self) -> dict[str, Any]:
+        m: dict[str, Any] = {}
+        m["session_id"] = self.session_id
+        if self.act_as is not None:
+            m["act_as"] = self.act_as.to_map()
+        return m
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> SessionGetRequest:
+        _closed_map(m, "session_id", "act_as")
+        act_as = m.get("act_as")
+        return cls(
+            session_id=_wire_uint(m["session_id"], "session_id"),
+            act_as=None if act_as is None else ActAs.from_map(act_as),
         )
 
 

@@ -10,6 +10,7 @@ export interface TraceContext {
 export interface CallOptions {
   idempotencyKey?: Uint8Array;
   traceContext?: TraceContext;
+  clientRequestId?: string;
 }
 
 export type ReceiptOutcome = { kind: "ok" } | { kind: "refused" | "failed"; code: number };
@@ -58,6 +59,9 @@ const mutating = new Set<number>([
   Opcode.EncodeReq,
   Opcode.EncodeVectorDirectReq,
   Opcode.ForgetReq,
+  Opcode.MemorySupersedeReq,
+  Opcode.RestoreReq,
+  Opcode.ReextractReq,
   Opcode.LinkReq,
   Opcode.UnlinkReq,
   Opcode.MaterializeProceduralReq,
@@ -134,7 +138,21 @@ export function encodeRequest(opcode: number, body: Uint8Array, options: CallOpt
   const key =
     options.idempotencyKey ?? (writes ? crypto.getRandomValues(new Uint8Array(16)) : undefined);
   if (key !== undefined) fields.set("idempotency_key", id(key));
+  if (options.clientRequestId !== undefined) {
+    fields.set("client_request_id", validateClientRequestId(options.clientRequestId));
+  }
   return prefixBody(toCbor(fields), body);
+}
+
+function validateClientRequestId(value: unknown): string {
+  if (
+    typeof value !== "string" ||
+    value.length === 0 ||
+    new TextEncoder().encode(value).length > 128
+  ) {
+    throw new CborError("client_request_id must contain 1 to 128 UTF-8 bytes");
+  }
+  return value;
 }
 
 function isTraceParent(value: string): boolean {
@@ -287,6 +305,9 @@ export function decodeRequest(payload: Uint8Array): { options: CallOptions; body
     }
   }
   if (fields.has("idempotency_key")) options.idempotencyKey = id(fields.get("idempotency_key"));
+  if (fields.has("client_request_id")) {
+    options.clientRequestId = validateClientRequestId(fields.get("client_request_id"));
+  }
   return { options, body: payload.subarray(consumed) };
 }
 

@@ -155,7 +155,14 @@ function decode(frame: Frame, serverRequestId: bigint | undefined): FeedItem {
       cause: e,
     });
   }
-  if (frame.event !== "closed" && frame.event !== "lifecycle" && frame.event !== "lagged") {
+  if (
+    frame.event !== "closed" &&
+    frame.event !== "lifecycle" &&
+    frame.event !== "lagged" &&
+    frame.event !== "superseded" &&
+    frame.event !== "restored" &&
+    frame.event !== "forgotten"
+  ) {
     decodeNames(payload, RESULT_NAMES.subscriptionEvent);
   }
   return decodeSubscriptionItem(frame.event, payload, frame.id);

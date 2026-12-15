@@ -44,28 +44,36 @@ function sampleResult(tag: number, text: string): MemoryResult {
     text,
     similarityScore: 0.9,
     confidence: 0.8,
-    salience: 0.5,
+    salienceNow: 0.5,
     kind: MemoryKindWire.Semantic,
     spaceId: new Uint8Array(16).fill(tag),
     sessionId: 0n,
+    sessionOrdinal: null,
+    lifecycle: { state: "current" },
+    counts: {
+      state: "exact",
+      value: { statements: 0n, entities: 0n, people: 0n, relations: 0n, linksIn: 0n, linksOut: 0n },
+    },
+    pipeline: { state: "settled" },
+    matchedQuestion: null,
     createdAtUnixNanos: 1n,
-    lastAccessedAtUnixNanos: 1n,
     edges: null,
     contributingRetrievers: [],
     speaker: null,
     matchedStatements: [],
-    exchange: [{
-      memoryId: BigInt(tag),
-      text,
-      occurredAtUnixNanos: null,
-      createdAtUnixNanos: 1n,
-      speaker: null,
-      matched: true,
-    }],
+    exchange: [
+      {
+        memoryId: BigInt(tag),
+        text,
+        occurredAtUnixNanos: null,
+        createdAtUnixNanos: 1n,
+        speaker: null,
+        matched: true,
+      },
+    ],
     fusedScore: 0.7,
     rerankScore: null,
     salienceInitial: 0.5,
-    accessCount: 0,
     lsn: 1n,
     flags: 0,
     consolidatedAtUnixNanos: null,
@@ -183,6 +191,7 @@ async function serveRecallForget(sock: net.Socket): Promise<void> {
     memoryId: forget.memoryId,
     wasAlreadyForgotten: false,
     edgesRemoved: 3,
+    restoreUntil: 123n,
   };
   await chan.write({
     opcode: Opcode.ForgetResp,
@@ -224,6 +233,10 @@ describe("verbs", () => {
       expect(answer.memories.length).toBe(2);
       expect(answer.memories[0]!.text).toBe("first hit");
       expect(answer.memories[1]!.text).toBe("second hit");
+      expect(answer.memories.map((memory) => memory.counts)).toMatchObject([
+        { state: "exact", value: { people: 0n } },
+        { state: "exact", value: { people: 0n } },
+      ]);
       expect(answer.memories.map((memory) => memory.exchange[0]?.memoryId)).toEqual(
         answer.memories.map((memory) => memory.memoryId),
       );
@@ -231,6 +244,7 @@ describe("verbs", () => {
       const resp = (await client.forget(new ForgetBuilder(0xaan).build())).value;
       expect(resp.memoryId).toBe(0xaan);
       expect(resp.edgesRemoved).toBe(3);
+      expect(resp.restoreUntil).toBe(123n);
 
       await client.close();
     } finally {

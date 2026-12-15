@@ -93,10 +93,9 @@ async def test_inspect_returns_the_write_artifacts_for_a_real_memory(it) -> None
         ).value
         assert inspected.memory_id == written.memory_id
         assert inspected.text == "Brain is a memory database"
-        # `edges` is the field that replaced the old `found` flag; an absent id
-        # is now the refusal the test above asserts, not a success with a
-        # falsy flag.
-        assert inspected.edges == []
+        # A fresh memory has no links yet; an absent id is the refusal the test
+        # above asserts, not a success with an empty section.
+        assert inspected.links.rows == []
 
 
 async def test_capabilities_and_ping_answer(it) -> None:

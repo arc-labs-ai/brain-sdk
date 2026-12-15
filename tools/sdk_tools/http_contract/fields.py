@@ -13,9 +13,10 @@ from .bindings import (
     rust_types,
     strip_comments,
     ts_bindings,
+    ts_decimal_keys,
     ts_types,
 )
-from .routes import CLIENTS, TYPES, normalize
+from .routes import CLIENTS, TS_JSON, TYPES, normalize
 
 
 # Accepted differences are keyed by (route, language, wire name).
@@ -159,8 +160,9 @@ def compare_route(rep: Report, route: dict, dtos: dict, sdks: dict) -> None:
             sends_something = bool(bind["sent"])
         else:
             sdk_req = {}
+            request_types = sdk.get("request_types", declared)
             for name in bind["req"]:
-                sdk_req.update(declared.get(name, {}))
+                sdk_req.update(request_types.get(name, {}))
             sends_something = bool(bind["req"])
             if not sends_something:
                 sdk_req = None
@@ -233,6 +235,7 @@ def compare_route(rep: Report, route: dict, dtos: dict, sdks: dict) -> None:
 def check_fields(manifest: dict, root: Path, expected: set) -> tuple[Report, bool]:
     dtos = manifest["dtos"]
     sdks: dict[str, dict] = {}
+    unusable: dict[str, str] = {}
     for lang in CLIENTS:
         client = strip_comments(
             (root / CLIENTS[lang]).read_text(), backtick=(lang == "typescript")
@@ -242,8 +245,21 @@ def check_fields(manifest: dict, root: Path, expected: set) -> tuple[Report, boo
             declared = rust_types(strip_comments(types_src))
             bindings = rust_bindings(client, declared)
         elif lang == "typescript":
-            declared = ts_types(strip_comments(types_src, backtick=True))
-            bindings = ts_bindings(client, declared)
+            try:
+                codecs = strip_comments((root / TS_JSON).read_text(), backtick=True)
+                request_keys = ts_decimal_keys(codecs, "request")
+                response_keys = ts_decimal_keys(codecs, "response")
+            except (OSError, SyntaxError, ValueError) as exc:
+                unusable[lang] = str(exc)
+                continue
+            types_src = strip_comments(types_src, backtick=True)
+            declared = ts_types(types_src, response_keys)
+            sdks[lang] = {
+                "types": declared,
+                "request_types": ts_types(types_src, request_keys, response=False),
+                "bindings": ts_bindings(client, declared),
+            }
+            continue
         else:
             declared = py_types(types_src)
             bindings = py_bindings((root / CLIENTS[lang]).read_text())
@@ -278,7 +294,7 @@ def check_fields(manifest: dict, root: Path, expected: set) -> tuple[Report, boo
         bound, fields = rep.bound.get(lang, 0), rep.fields.get(lang, 0)
         rows = rep.findings.get(lang, [])
         status = "ok" if not rows else "FAIL"
-        if bound < floor:
+        if lang in unusable or bound < floor:
             status = "UNUSABLE"
             broken = True
         print(
@@ -287,7 +303,9 @@ def check_fields(manifest: dict, root: Path, expected: set) -> tuple[Report, boo
         )
         for row in sorted(rows):
             print(f"              {row}")
-        if bound < floor:
+        if lang in unusable:
+            print(f"              {TS_JSON}: {unusable[lang]}", file=sys.stderr)
+        elif bound < floor:
             print(
                 f"              only {bound} of {len(expected)} routes bound to a "
                 f"client method (floor {floor}) — the parser has lost touch with "

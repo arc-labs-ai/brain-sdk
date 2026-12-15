@@ -51,16 +51,25 @@ fn snapshot(poll: usize, failed: bool) -> SpaceStatusResponse {
     }
 }
 
-fn stringify_wide(value: &mut serde_json::Value) {
-    if let Some(fields) = value.as_object_mut() {
-        for (key, field) in fields {
-            if key != "member" && key != "stage" && key != "cause" && field.is_u64() {
-                *field = serde_json::Value::String(field.to_string());
-            } else {
-                stringify_wide(field);
-            }
+/// Reshapes a status body into brain-edge's JSON: write LSNs are decimal
+/// strings, counts stay numbers, and failure stage and cause are snake_case names.
+fn edge_status_json(body: &mut serde_json::Value) {
+    for key in ["accepted_write_lsn", "settled_through_lsn"] {
+        stringify_lsn(&mut body[key]);
+    }
+    for key in ["first_failure", "latest_failure"] {
+        let failure = &mut body[key];
+        if failure.is_object() {
+            stringify_lsn(&mut failure["write_lsn"]);
+            failure["stage"] = serde_json::json!("extraction");
+            failure["cause"] = serde_json::json!("permanent_provider_failure");
         }
     }
+}
+
+fn stringify_lsn(field: &mut serde_json::Value) {
+    let lsn = field.as_u64().expect("write LSN is a u64");
+    *field = serde_json::Value::String(lsn.to_string());
 }
 
 async fn handshake(socket: &mut TcpStream, bytes: &mut Vec<u8>) {
@@ -280,7 +289,7 @@ async fn status_wait_contract_http() {
                 if mode == "explicit" {
                     body["accepted_write_lsn"] = serde_json::json!(TARGET + 1);
                 }
-                stringify_wide(&mut body);
+                edge_status_json(&mut body);
                 let status = if mode == "refusal" {
                     body =
                         serde_json::json!({"code":"invalid_argument","message":"space not found"});
@@ -569,7 +578,7 @@ async fn status_wait_contract_native_resume() {
             let payload = if expected.is_none() {
                 to_cbor_bytes(&SubscriptionEvent {
                     event_type: EventType::Lifecycle,
-                    memory_id: 0,
+                    memory_id: None,
                     session_id: 0,
                     text: String::new(),
                     kind: MemoryKindWire::Episodic,
@@ -584,6 +593,7 @@ async fn status_wait_contract_native_resume() {
                     journal: Some(Box::new(SubscriptionJournalEvent::Lifecycle(
                         LifecycleEvent {
                             cursor,
+                            memory_id: None,
                             write_lsn: TARGET,
                             member: 0,
                             attempt: 1,

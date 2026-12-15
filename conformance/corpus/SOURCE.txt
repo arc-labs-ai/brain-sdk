@@ -1,6 +1,8 @@
 Corpus vendored from arc-labs-ai/brain-db
-commit: uncommitted-f88bac4a26de16b43efb5141ecadf456429296d1
-date: 2026-12-13
+commit: uncommitted-dda3b934bd3daf667bc87240d8f29d8293727744
+date: 2026-12-15
+working tree: dirty (81 uncommitted entries under crates/brain-protocol/tests/conformance/corpus)
+index.json sha256: 3fe88a8c9d12528968035411a51be1e33c2c7537c7b17f099dc23e62e361e6c3
 
 The .bin and .json case files match crates/brain-protocol/tests/conformance/corpus
 in the working tree over the commit above. The engine's conformance generator also produced the
@@ -46,7 +48,7 @@ resp_auth_ok_act_as re-pin SpacePermissions now that it carries
 evidence reference in its `Inline` form, EvidenceRefWire having lost
 `Overflow`.
 
-../SOURCE.txt records the same brain-db commit for the protocol manifest.
+../SOURCE.txt records separate provenance for the protocol manifest.
 
 req/resp_embed_credential_put, _get, _get_absent and _delete pin the
 embed-credential family (0x007a-0x007c / 0x00fa-0x00fc). The
@@ -64,3 +66,15 @@ both arms of a statistic, exact and unknown, and req/resp_receipt_lookup
 answers.
 
 req_subscribe pins the resume cursor and resp_unsubscribe pins the final cursor.
+
+resp_memory_lifecycle_event and resp_memory_lagged_event pin the memory
+lifecycle event and the lagged notice a subscriber receives when it falls
+behind the event stream.
+
+req_space_status and resp_space_status pin the settlement status operation
+(0x0060 / 0x00E0). The lagged notice carries a cursor at last_missed.
+
+The four resp_error_lifecycle_* cases pin the typed reasons carried by
+TransactionConflict error responses.
+
+The resp_memory_{forgotten,superseded,restored}_event cases pin native journal notices from fix-61 in the engine working tree.

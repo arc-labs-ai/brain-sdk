@@ -28,9 +28,9 @@ use tokio::sync::{Mutex, MutexGuard};
 use brain_db_sdk::http::{
     BrainHttpClient, CreateEntityInput, CreateStatementInput, EncodeInput, Endpoint, ForgetInput,
     GetRelationQuery, GetStatementQuery, GraphFetchQuery, HttpRetryPolicy, LinkInput,
-    ListEntitiesQuery, ListRelationsQuery, ListStatementsQuery, MemoryListQuery, PlanInput,
-    ReasonInput, RecallInput, ResolveEntityInput, SchemaGetQuery, SchemaValidateInput,
-    StatementObject, StatementValue, TraverseInput, UnlinkInput,
+    ListEntitiesQuery, ListRelationsQuery, ListStatementsQuery, MemoryInspectQuery,
+    MemoryListQuery, PlanInput, ReasonInput, RecallInput, ResolveEntityInput, SchemaGetQuery,
+    SchemaValidateInput, StatementObject, StatementValue, TraverseInput, UnlinkInput,
 };
 
 /// `1` is Person in the stock schema. `list_entities` REQUIRES a type filter
@@ -156,7 +156,10 @@ async fn encode_recall_inspect_and_list() {
         assert_eq!(answer.shape, "passages");
         assert!(answer.memories.iter().any(|m| m.memory_id == id));
 
-        let inspected = c.memory_inspect(&id).await.expect("inspect");
+        let inspected = c
+            .memory_inspect(&id, &MemoryInspectQuery::default())
+            .await
+            .expect("inspect");
         assert_eq!(inspected.memory_id, id);
 
         let page = c
@@ -166,7 +169,7 @@ async fn encode_recall_inspect_and_list() {
             })
             .await
             .expect("list");
-        assert!(page.items.iter().any(|m| m.memory_id == id));
+        assert!(page.data.iter().any(|m| m.memory_id == id));
     })
     .await;
 }
@@ -729,7 +732,7 @@ async fn forgetting_an_unknown_memory_refuses_with_not_found() {
     // the one read where a caller had to look inside a success to find out
     // the resource was missing.
     let err = client
-        .memory_inspect("1")
+        .memory_inspect("1", &MemoryInspectQuery::default())
         .await
         .expect_err("an unknown memory must not read as a success");
     assert_eq!(err.status, 404, "got {err}");

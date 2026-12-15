@@ -2,8 +2,8 @@
 //! and the failure paths. Run against a live server:
 //!   KEYFILE=... cargo run --example live_matrix
 use brain_db_sdk::wire::types::{
-    EdgeKindWire, EncodeRequest, LinkRequest, MemoryInspectRequest, RecallRequest, RecallScopeWire,
-    SpaceCreateRequest, UnlinkRequest,
+    EdgeKindWire, EncodeRequest, ExtractionMode, LinkRequest, MemoryInspectRequest,
+    MemoryListStateWire, RecallRequest, RecallScopeWire, SpaceCreateRequest, UnlinkRequest,
 };
 use brain_db_sdk::{Auth, BrainClient};
 
@@ -30,7 +30,10 @@ fn recall_req(cue: &str, threshold: f32) -> RecallRequest {
         session_filter: None,
         age_bound_unix_nanos: None,
         as_of_record_time_unix_nanos: None,
-        kind_filter: None,
+        kinds: Vec::new(),
+        speaker: None,
+        entity: None,
+        state: MemoryListStateWire::Current,
         salience_floor: 0.0,
         include_edges: false,
         include_graph: false,
@@ -61,8 +64,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     c.create_space(
         &SpaceCreateRequest {
             metadata: None,
-
             act_as: None,
+            extraction: ExtractionMode::Enabled,
         },
         &brain_db_sdk::CallOptions::default(),
     )
@@ -157,6 +160,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .memory_inspect(
                 &MemoryInspectRequest {
                     memory_id: a,
+                    section_limit: None,
+                    as_of: None,
+                    include: Vec::new(),
                     act_as: None,
                 },
                 &brain_db_sdk::CallOptions::default(),
@@ -165,10 +171,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .value;
         println!(
             "edges read back        n={} kinds={:?}",
-            insp.edges.len(),
-            insp.edges.iter().map(|e| e.kind).collect::<Vec<_>>()
+            insp.links.rows.len(),
+            insp.links.rows.iter().map(|e| e.kind).collect::<Vec<_>>()
         );
-        let peer_ok = insp.edges.iter().any(|e| e.peer == b);
+        let peer_ok = insp.links.rows.iter().any(|e| e.peer == b);
         println!("peer matches target    {peer_ok}");
 
         c.unlink(
@@ -187,6 +193,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .memory_inspect(
                 &MemoryInspectRequest {
                     memory_id: a,
+                    section_limit: None,
+                    as_of: None,
+                    include: Vec::new(),
                     act_as: None,
                 },
                 &brain_db_sdk::CallOptions::default(),
@@ -194,12 +203,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await?
             .value;
         let gone = !after
-            .edges
+            .links
+            .rows
             .iter()
             .any(|e| e.kind == EdgeKindWire::Caused && e.peer == b);
         println!(
             "after unlink           caused_gone={gone} n={}",
-            after.edges.len()
+            after.links.rows.len()
         );
 
         match c
@@ -230,6 +240,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .memory_inspect(
             &MemoryInspectRequest {
                 memory_id: 12345,
+                section_limit: None,
+                as_of: None,
+                include: Vec::new(),
                 act_as: None,
             },
             &brain_db_sdk::CallOptions::default(),

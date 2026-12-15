@@ -39,12 +39,19 @@ from brain_db_sdk.wire.types import (
     EdgeKind,
     ErrorCategory,
     LinkRequest,
+    MemoryEdge,
+    MemoryGetRequest,
     MemoryInspectRequest,
+    MemoryInspectResponse,
+    MemoryListDir,
     MemoryListRequest,
+    MemoryListSort,
     SessionCreateRequest,
     SessionDeleteRequest,
+    SessionGetRequest,
     SessionListRequest,
     SpaceCreateRequest,
+    SpaceStateRequest,
     SubscribeRequest,
     SubscriptionFilter,
     TxnAbortRequest,
@@ -59,40 +66,21 @@ VISIBILITY_TIMEOUT_S = 8.0
 def _list_request(*, limit: int = 50) -> MemoryListRequest:
     """A plain enumeration of the caller's space, newest first."""
     return MemoryListRequest(
-        sort=0,
-        dir=0,
-        limit=limit,
-        cursor=b"",
-        kinds=[],
-        include_tombstoned=False,
-        time_axis=0,
-        from_unix_nanos=0,
-        to_unix_nanos=0,
-        salience_min=0.0,
-        salience_max=1.0,
-        text_contains="",
+        sort=MemoryListSort.CREATED, dir=MemoryListDir.DESC, limit=limit, cursor=b"", kinds=[]
     )
 
 
 def _edges_to(
-    inspected: object, peer: int, kind: int, direction: int = EdgeDirectionWire.OUTGOING
-) -> list:
-    """The edges of one kind between two memories, in one direction.
-
-    Filtering by kind is not tidiness. A write has a synchronous half and an
-    asynchronous one, and the async half derives its own edges — `FOLLOWED_BY`
-    between consecutive writes, `SIMILAR_TO` between related ones. Those land
-    between the same two memories, after the ENCODE that returned, on no
-    schedule a test controls. An assertion that counts *all* edges to a peer is
-    therefore counting a race: it passed 19 times in 20 here and failed the
-    twentieth, when derivation happened to land first.
-
-    What a test can assert deterministically is the edge it asked for.
-    """
+    inspected: MemoryInspectResponse,
+    peer: int,
+    kind: int,
+    direction: int = EdgeDirectionWire.OUTGOING,
+) -> list[MemoryEdge]:
+    """Select the explicit edge by kind and direction among all derived links."""
     return [
-        e
-        for e in inspected.edges  # type: ignore[attr-defined]
-        if e.peer == peer and e.direction == direction and e.kind == kind
+        edge
+        for edge in inspected.links.rows
+        if edge.peer == peer and edge.direction == direction and edge.kind == kind
     ]
 
 
@@ -138,7 +126,7 @@ async def test_a_memory_can_be_written_found_inspected_and_forgotten(it) -> None
         assert any("kettle" in t for t in texts), texts
 
         listed = (await client.memory_list(_list_request())).value
-        assert written.memory_id in [i.memory_id for i in listed], (
+        assert written.memory_id in [i.memory_id for i in listed.items], (
             "the id MEMORY_LIST reports must be the id ENCODE returned"
         )
 
@@ -147,6 +135,11 @@ async def test_a_memory_can_be_written_found_inspected_and_forgotten(it) -> None
         ).value
         assert inspected.memory_id == written.memory_id
         assert inspected.text == "the kettle whistled at dawn"
+
+        detail = (await client.memory_get(MemoryGetRequest(memory_id=written.memory_id))).value
+        assert detail.memory.memory_id == written.memory_id
+        assert detail.memory.text == "the kettle whistled at dawn"
+        assert detail.memory.lifecycle.state == "current"
 
         forgotten = (await client.forget(ForgetBuilder(written.memory_id).hard().build())).value
         assert forgotten.memory_id == written.memory_id
@@ -157,7 +150,7 @@ async def test_a_memory_can_be_written_found_inspected_and_forgotten(it) -> None
         assert caught.value.category == ErrorCategory.NOT_FOUND
 
         after = (await client.memory_list(_list_request())).value
-        assert written.memory_id not in [i.memory_id for i in after]
+        assert written.memory_id not in [i.memory_id for i in after.items]
 
 
 async def test_a_second_forget_is_idempotent(it) -> None:
@@ -206,12 +199,14 @@ async def test_an_edge_between_two_memories_is_readable_and_removable(it) -> Non
 
         src = (await client.memory_inspect(MemoryInspectRequest(memory_id=a.memory_id))).value
         assert _edges_to(src, b.memory_id, EdgeKind.CAUSED), (
-            f"the edge LINK created is not in the source's outgoing edges: {src.edges}"
+            f"the edge LINK created is not in the source's outgoing edges: {src.links.rows}"
         )
 
         # The other end sees it too, as an incoming edge.
         dst = (await client.memory_inspect(MemoryInspectRequest(memory_id=b.memory_id))).value
-        assert _edges_to(dst, a.memory_id, EdgeKind.CAUSED, EdgeDirectionWire.INCOMING), dst.edges
+        assert _edges_to(dst, a.memory_id, EdgeKind.CAUSED, EdgeDirectionWire.INCOMING), (
+            dst.links.rows
+        )
 
         removed = (
             await client.unlink(
@@ -284,6 +279,10 @@ async def test_a_session_scopes_its_memories_and_deleting_it_takes_them(it) -> N
             await client.memory_inspect(MemoryInspectRequest(memory_id=written.memory_id))
         ).value
         assert inspected.memory_id == written.memory_id
+
+        session = (await client.session_get(SessionGetRequest(session_id=session_id))).value
+        assert session.session_id == session_id
+        assert session.title == "a flow"
 
         sessions = (await client.list_sessions(SessionListRequest(limit=50))).value
         assert session_id in [s.session_id for s in sessions.sessions], (
@@ -391,9 +390,10 @@ async def test_one_space_cannot_see_another_space_s_memory(it) -> None:
     tested from one. Both spaces are created, so the refusal is about the
     memory, not the space. The absent-id answer is deliberately the same as a
     not-yours answer, so the verb is not an existence oracle."""
-    first, _ = await it.connect_fresh_async()
-    second, _ = await it.connect_fresh_async()
-    async with first, second:
+    owner, foreign_space = await it.connect_fresh_async()
+    await owner.aclose()
+    second = await it.connect_as_async(foreign_space, create=False, permissions=("RECALL",))
+    async with second, await it.connect_as_async(uuid.uuid4().bytes) as first:
         written = (await first.encode(EncodeBuilder("a private matter").build())).value
 
         assert (
@@ -407,7 +407,7 @@ async def test_one_space_cannot_see_another_space_s_memory(it) -> None:
         )
 
         listed = (await second.memory_list(_list_request())).value
-        assert written.memory_id not in [i.memory_id for i in listed]
+        assert written.memory_id not in [i.memory_id for i in listed.items]
 
 
 async def test_a_space_that_was_never_created_refuses_reads_and_writes(it) -> None:
@@ -424,10 +424,14 @@ async def test_a_space_that_was_never_created_refuses_reads_and_writes(it) -> No
             await client.memory_list(_list_request())
         assert is_space_not_found(caught.value), caught.value
 
+        with pytest.raises(ServerError) as caught:
+            await client.space_state(SpaceStateRequest())
+        assert is_space_not_found(caught.value), caught.value
+
         await client.create_space(SpaceCreateRequest())
         written = (await client.encode(EncodeBuilder("written after create").build())).value
         listed = (await client.memory_list(_list_request())).value
-        assert written.memory_id in [i.memory_id for i in listed]
+        assert written.memory_id in [i.memory_id for i in listed.items]
 
 
 # ---------------------------------------------------------------------------
@@ -442,16 +446,16 @@ async def test_a_list_cursor_carries_from_one_page_to_the_next(it) -> None:
     async with client:
         written = [
             ((await client.encode(EncodeBuilder(f"page item {i}").build())).value).memory_id
-            for i in range(5)
+            for i in range(10)
         ]
 
-        first = ((await client.memory_list_frames(_list_request(limit=2))).value)[-1]
+        first = (await client.memory_list(_list_request(limit=2))).value
         assert len(first.items) <= 2
         assert first.next_cursor, "a truncated listing must hand back a cursor"
 
         follow = _list_request(limit=2)
         follow.cursor = first.next_cursor
-        second = ((await client.memory_list_frames(follow)).value)[-1]
+        second = (await client.memory_list(follow)).value
 
         page_one = [i.memory_id for i in first.items]
         page_two = [i.memory_id for i in second.items]

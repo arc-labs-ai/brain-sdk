@@ -11,12 +11,28 @@ from aio_harness import MockBrain, mock_encode_response, serve_handshake_then
 from brain_db_sdk import otel
 from brain_db_sdk.aio import AsyncBrainClient
 from brain_db_sdk.client import Auth, BrainClient
-from brain_db_sdk.errors import ServerError
+from brain_db_sdk.errors import MemoryLifecycleConflict, ServerError
 from brain_db_sdk.http import BrainHttpClient, BrainHttpError, HttpReceipt, HttpReceiptOutcome
 from brain_db_sdk.http.retry import HttpRetryPolicy
 from brain_db_sdk.verbs import EncodeBuilder
-from brain_db_sdk.wire.envelope import CallOptions, Receipt, ReceiptOutcome
+from brain_db_sdk.wire.cbor import CborError, from_cbor_prefix, to_cbor
+from brain_db_sdk.wire.envelope import (
+    CallOptions,
+    Receipt,
+    ReceiptOutcome,
+    can_retry_overload,
+    encode_request,
+)
 from brain_db_sdk.wire.opcode import Opcode
+from brain_db_sdk.wire.types import (
+    ErrorCategory,
+    ErrorCode,
+    ErrorDetails,
+    ErrorResponse,
+    MemoryLifecycleReason,
+    MemorySupersedeRequest,
+    encode_payload,
+)
 
 KEY = b"k" * 16
 TRACEPARENT = "00-11111111111111111111111111111111-2222222222222222-01"
@@ -94,6 +110,77 @@ async def test_envelope_receipt(monkeypatch, asynchronous, active_span):
     )
 
 
+@pytest.mark.parametrize("opcode", [Opcode.ENCODE_REQ, Opcode.MEMORY_SUPERSEDE_REQ])
+def test_memories_client_request_id(opcode):
+    request_id = "é" * 64
+    body = to_cbor({})
+    payload = encode_request(opcode, body, CallOptions(KEY, client_request_id=request_id))
+    fields, consumed = from_cbor_prefix(payload)
+    assert fields == {"idempotency_key": KEY, "client_request_id": request_id}
+    assert payload[consumed:] == body
+    fields, _ = from_cbor_prefix(encode_request(opcode, body, CallOptions(KEY)))
+    assert fields == {"idempotency_key": KEY}
+
+
+@pytest.mark.parametrize(
+    "opcode", [Opcode.MEMORY_SUPERSEDE_REQ, Opcode.RESTORE_REQ, Opcode.REEXTRACT_REQ]
+)
+def test_memories_lifecycle_write_idempotency(opcode):
+    body = to_cbor({})
+    payload = encode_request(opcode, body, CallOptions())
+    fields, _ = from_cbor_prefix(payload)
+    assert isinstance(fields, dict)
+    key = fields["idempotency_key"]
+    assert isinstance(key, bytes)
+    assert len(key) == 16
+    assert can_retry_overload(opcode, payload)
+    assert not can_retry_overload(opcode, to_cbor({}) + body)
+
+
+async def test_memories_lifecycle_conflict_and_request_id_refusal():
+    seen = []
+    reason = MemoryLifecycleReason.ALREADY_SUPERSEDED
+
+    async def respond(peer, frame):
+        seen.append((frame.opcode, frame.stream_id, peer.frames.options[frame.stream_id]))
+        await peer.write(
+            Opcode.ERROR,
+            frame.stream_id,
+            encode_payload(
+                ErrorResponse(
+                    ErrorCode.TRANSACTION_CONFLICT,
+                    ErrorCategory.CONFLICT,
+                    "memory already superseded",
+                    ErrorDetails(None, None, None, reason),
+                    None,
+                )
+            ),
+        )
+
+    async def serve(peer):
+        await serve_handshake_then(peer, respond)
+
+    request = MemorySupersedeRequest(memory_id=42, text="replacement", session_id=1)
+    async with MockBrain(serve) as peer:
+        auth = Auth.token(b"brain_test")
+        async with await AsyncBrainClient.connect(peer.host, peer.port, auth) as client:
+            for invalid_id in ("", "é" * 64 + "x"):
+                with pytest.raises(CborError, match="client_request_id"):
+                    await client.memory_supersede(
+                        request, CallOptions(client_request_id=invalid_id)
+                    )
+            with pytest.raises(MemoryLifecycleConflict) as refusal:
+                await client.memory_supersede(request, CallOptions(client_request_id="caller-id"))
+
+    [(opcode, stream_id, options)] = seen
+    assert opcode == Opcode.MEMORY_SUPERSEDE_REQ
+    assert options.client_request_id == "caller-id"
+    assert isinstance(refusal.value, ServerError)
+    assert refusal.value.lifecycle_reason is reason
+    assert refusal.value.code == ErrorCode.TRANSACTION_CONFLICT
+    assert refusal.value.server_request_id == stream_id
+
+
 def test_http_envelope_receipt(monkeypatch):
     request_id = "5eed000100030000000000000000002a"
     receipt = {
@@ -117,6 +204,9 @@ def test_http_envelope_receipt(monkeypatch):
     trace = otel.TraceContext(TRACEPARENT, "vendor=sample")
     monkeypatch.setattr("brain_db_sdk.http.client.current_context", lambda: trace)
 
+    class ResponseBody(BytesIO):
+        headers: HTTPMessage
+
     def open_request(request, *, timeout):
         assert timeout == 30.0
         assert request.get_header("Traceparent") == TRACEPARENT
@@ -125,7 +215,7 @@ def test_http_envelope_receipt(monkeypatch):
         headers = HTTPMessage()
         if status != 503:
             headers["brain-server-request-id"] = request_id
-        body = BytesIO(json.dumps(payload).encode())
+        body = ResponseBody(json.dumps(payload).encode())
         if status >= 400:
             raise HTTPError(request.full_url, status, "scripted error", headers, body)
         body.headers = headers

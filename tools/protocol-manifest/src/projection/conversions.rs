@@ -41,6 +41,7 @@ pub fn has_conversion(metadata: &Object) -> bool {
 
 pub enum Conversion<'a> {
     Ordinary,
+    ValidatedStringNewtype,
     LocalPair(&'a str),
     Refused(&'static str),
 }
@@ -52,6 +53,11 @@ impl<'a> Conversion<'a> {
         }
         if !has_conversion(metadata) {
             return Self::Ordinary;
+        }
+        if metadata.get("try_from").and_then(Value::as_str) == Some("String")
+            && !metadata.contains_key("into")
+        {
+            return Self::ValidatedStringNewtype;
         }
         if let (Some(incoming), Some(outgoing)) = (
             metadata.get("try_from").and_then(Value::as_str),

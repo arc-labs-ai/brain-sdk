@@ -13,26 +13,28 @@
 //!   KEYFILE=/path/to/token PORT=18080 cargo run --example cross_read
 
 use brain_db_sdk::wire::types::{
-    EntityListRequest, ExtractorListRequest, MemoryListDirWire, MemoryListRequest,
-    MemoryListSortWire, MemoryListTimeAxisWire, RecallRequest, RecallScopeWire, SchemaGetRequest,
+    EntityListRequest, ExtractionMode, ExtractorListRequest, MemoryListDirWire, MemoryListRequest,
+    MemoryListSortWire, MemoryListStateWire, RecallRequest, RecallScopeWire, SchemaGetRequest,
     SpaceCreateRequest, SpaceListRequest,
 };
 use brain_db_sdk::{Auth, BrainClient};
 
-fn list_req(text_contains: &str) -> MemoryListRequest {
+fn list_req(q: Option<&str>) -> MemoryListRequest {
     MemoryListRequest {
         sort: MemoryListSortWire::Created,
         dir: MemoryListDirWire::Asc,
         limit: 100,
         cursor: Vec::new(),
         kinds: Vec::new(),
-        include_tombstoned: false,
-        time_axis: MemoryListTimeAxisWire::Created,
-        from_unix_nanos: 0,
-        to_unix_nanos: 0,
-        salience_min: 0.0,
-        salience_max: 1.0,
-        text_contains: text_contains.to_string(),
+        q: q.map(str::to_owned),
+        state: Default::default(),
+        pipeline: None,
+        speaker: None,
+        entity: None,
+        session: None,
+        ids: Vec::new(),
+        created_from: None,
+        created_to: None,
         act_as: None,
     }
 }
@@ -52,19 +54,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     c.create_space(
         &SpaceCreateRequest {
             metadata: None,
-
             act_as: None,
+            extraction: ExtractionMode::Enabled,
         },
         &brain_db_sdk::CallOptions::default(),
     )
     .await?;
 
     let rows = c
-        .memory_list(&list_req(""), &brain_db_sdk::CallOptions::default())
+        .memory_list(&list_req(None), &brain_db_sdk::CallOptions::default())
         .await?
         .value;
-    println!("memory_list_count    {}", rows.len());
-    for r in rows.iter().take(3) {
+    println!("memory_list_count    {}", rows.items.len());
+    for r in rows.items.iter().take(3) {
         println!("  memory_id          {}", r.memory_id);
     }
 
@@ -78,7 +80,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 session_filter: None,
                 age_bound_unix_nanos: None,
                 as_of_record_time_unix_nanos: None,
-                kind_filter: None,
+                kinds: Vec::new(),
+                speaker: None,
+                entity: None,
+                state: MemoryListStateWire::Current,
                 salience_floor: 0.0,
                 include_edges: false,
                 include_graph: false,
@@ -156,19 +161,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .value;
     println!("schema_version       {}", schema.schema_version);
 
-    // The v1.0 narrowing must look the same from here as from the other SDKs.
-    match c
+    let filtered = c
         .memory_list(
-            &list_req("metformin"),
+            &list_req(Some("metformin")),
             &brain_db_sdk::CallOptions::default(),
         )
-        .await
-    {
-        Ok(_) => println!("text_filter          ACCEPTED"),
-        Err(e) => println!(
-            "text_filter          {}",
-            &format!("{e}")[..60.min(format!("{e}").len())]
-        ),
-    }
+        .await?
+        .value;
+    println!("text_filter          {} on page", filtered.items.len());
     Ok(())
 }
