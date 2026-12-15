@@ -484,7 +484,7 @@ async fn live_cross_principal_settlement() {
 }
 
 #[tokio::test]
-async fn status_wait_contract_http_resume() {
+async fn status_wait_contract_http_resume_preserves_filters_and_the_last_event_id() {
     use brain_db_sdk::http::{FeedItem, SubscribeQuery};
 
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -497,7 +497,21 @@ async fn status_wait_contract_http_resume() {
             let mut socket = BufReader::new(socket);
             let mut line = String::new();
             socket.read_line(&mut line).await.expect("request line");
-            assert_eq!(line, "GET /v1/subscribe?max_inflight=4 HTTP/1.1\r\n");
+            let target = line.split_whitespace().nth(1).expect("request target");
+            let url = reqwest::Url::parse(&format!("http://localhost{target}")).unwrap();
+            assert_eq!(url.path(), "/v1/subscribe");
+            let query: std::collections::BTreeMap<_, _> = url.query_pairs().collect();
+            assert_eq!(query.len(), 6);
+            for (key, value) in [
+                ("sessions", "7,8"),
+                ("kinds", "episodic,semantic"),
+                ("memories", "42,43"),
+                ("include_history", "true"),
+                ("from_cursor", expected.as_str()),
+                ("max_inflight", "4"),
+            ] {
+                assert_eq!(query.get(key).map(std::borrow::Cow::as_ref), Some(value));
+            }
             let mut resumed = None;
             let mut accept = None;
             loop {
@@ -540,8 +554,12 @@ async fn status_wait_contract_http_resume() {
     tokio::time::timeout(LIMIT, async {
         let client = BrainHttpClient::new("brain_test", format!("http://{address}"));
         let query = SubscribeQuery {
+            sessions: Some("7,8".into()),
+            kinds: Some("episodic,semantic".into()),
+            memories: Some("42,43".into()),
+            include_history: true,
+            from_cursor: Some(cursor.clone()),
             max_inflight: Some(4),
-            ..SubscribeQuery::default()
         };
         let mut stream = client.subscribe(&query).await.expect("open feed");
         assert!(

@@ -30,6 +30,7 @@ const SERVER_AGENT: [u8; 16] = [0x22; 16];
 /// The name the mock server says the key binds its space by.
 const SPACE_NAME: &str = "01a26961-64f5-7c00-bb01-0def32cfc36b";
 const MEMORY_ID: u128 = 0x0102_0304_0506_0708_090A_0B0C_0D0E_0F10;
+const INGESTED_AT: u64 = 1_700_000_000_000_000_001;
 
 /// The server side of the protocol for one connection, as a test double.
 async fn serve_one(mut sock: TcpStream) {
@@ -96,7 +97,7 @@ async fn serve_one(mut sock: TcpStream) {
         space_id: SERVER_AGENT,
         session_id: enc.session_id,
         kind: MemoryKindWire::Semantic,
-        created_at_unix_nanos: 1_700_000_000_000_000_001,
+        ingested_at: INGESTED_AT,
         edges_out_count: 0,
         embedding_model_fp: [0x22; 16],
         pending_stages: vec![StageKind::AutoEdge, StageKind::Extractor],
@@ -191,6 +192,7 @@ async fn connect_handshake_encode_round_trip_against_mock_server() {
         .await
         .expect("encode");
     assert_eq!(resp.value.memory_id, MEMORY_ID);
+    assert_eq!(resp.value.ingested_at, INGESTED_AT);
     assert_eq!(resp.value.lsn, 42);
     assert_eq!(resp.value.session_id, req.session_id);
     assert_eq!(resp.value.space_id, client.space_id());

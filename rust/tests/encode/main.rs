@@ -6,7 +6,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
-use brain_db_sdk::wire::{SourceContext, SourceTime, TimePrecision};
+use brain_db_sdk::wire::types::{CreatedAt, SourceContext, TimePoint, TimePrecision};
 use brain_db_sdk::EncodeBuilder;
 
 #[tokio::test]
@@ -39,8 +39,8 @@ async fn encode_carries_session_and_source_time() {
     let req = EncodeBuilder::new("We shipped v1 on launch day.")
         .session(42)
         .source_context(SourceContext {
-            said_at: Some(SourceTime::Instant {
-                nanos: 1_700_000_000_000_000_000,
+            created_at: Some(CreatedAt {
+                value: TimePoint::Instant(1_700_000_000_000_000_000),
                 precision: TimePrecision::Second,
                 zone: None,
             }),

@@ -20,4 +20,5 @@ export {
   isSpaceRequired,
   isUnsupportedOnExactSpace,
 } from "./errors.js";
-export * from "./types.js";
+export { decodeSpaceStatus, decodeSubscriptionItem, HttpSettlementFailed } from "./types.js";
+export type * from "./types.js";

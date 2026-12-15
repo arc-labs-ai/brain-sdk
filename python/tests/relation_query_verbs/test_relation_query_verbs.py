@@ -45,13 +45,14 @@ from brain_db_sdk.wire.types import (
     RelationTombstoneResponse,
     RelationTraverseRequest,
     RelationTraverseResponseFrame,
-    RelationView,
     Retriever,
     RetrieverSelection,
     ServerFeatures,
     SpacePermissions,
     TraversalPathWire,
     TraversalStepWire,
+    TypedRelationIdentity,
+    TypedRelationView,
     WelcomePayload,
     decode_payload,
     encode_payload,
@@ -65,13 +66,13 @@ NEW_RELATION_ID = b"\x55" * 16
 SERVER_AGENT_ID = b"\x22" * 16
 
 
-def _relation_view() -> RelationView:
-    return RelationView(
-        relation_id=RELATION_ID,
+def _relation_view() -> TypedRelationView:
+    return TypedRelationView(
+        identity=TypedRelationIdentity(RELATION_ID, "collaborated_with"),
         chain_root=RELATION_ID,
-        relation_type="collaborated_with",
-        polarity="affirmed",
+        polarity="positive",
         modality="actual",
+        recurrence="single",
         from_entity=ENTITY_ID,
         to_entity=b"\x66" * 16,
         properties_blob=[],
@@ -134,12 +135,12 @@ def _traversal_path() -> TraversalPathWire:
     return TraversalPathWire(
         steps=[
             TraversalStepWire(
-                relation_id=RELATION_ID,
+                identity=TypedRelationIdentity(RELATION_ID, "collaborated_with"),
                 from_=ENTITY_ID,
                 to=b"\x66" * 16,
-                relation_type="collaborated_with",
-                polarity="affirmed",
+                polarity="positive",
                 modality="actual",
+                recurrence="single",
                 depth=1,
             )
         ]
@@ -266,7 +267,7 @@ def _serve(sock: socket.socket) -> None:
                 space_id=SERVER_AGENT_ID,
                 session_id=0,
                 kind=MemoryKind.SEMANTIC,
-                created_at_unix_nanos=1,
+                ingested_at=1,
                 edges_out_count=0,
                 embedding_model_fp=b"\xab" * 16,
                 pending_stages=[],
@@ -394,7 +395,8 @@ def test_relation_query_verbs() -> None:
         assert encoded.memory_id == 7
 
         got = client.get_relation(RelationGetRequest(RELATION_ID, True)).value
-        assert got.relation.relation_id == RELATION_ID
+        assert isinstance(got.relation, TypedRelationView)
+        assert got.relation.identity.relation_id == RELATION_ID
         assert not got.returned_via_supersession
 
         superseded = client.supersede_relation(

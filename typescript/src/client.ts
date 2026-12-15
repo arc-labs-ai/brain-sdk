@@ -597,6 +597,7 @@ export class BrainClient {
   /**
    * Store an utterance and optional source context (ENCODE). Build the request
    * by hand or with {@link EncodeBuilder}.
+   * Brain assigns the ingestion time returned as `ingestedAt`.
    *
    * A request built with {@link WaitMode.Derived} blocks on the asynchronous
    * half of the write and runs under `derivedWriteTimeoutMs` instead of the
@@ -622,7 +623,8 @@ export class BrainClient {
 
   /**
    * Write a pre-computed embedding directly (ENCODE_VECTOR_DIRECT), bypassing
-   * the server's embedding model. Source context travels in the CBOR map.
+   * the server's embedding model. The CBOR map carries the same source context
+   * as ENCODE, and Brain assigns the ingestion time.
    * The vector follows in the trailing raw f32 section of the frame.
    */
   async encodeVectorDirect(
@@ -644,7 +646,8 @@ export class BrainClient {
    * The shape and the claims are decided by a cell-index lookup before
    * retrieval runs, so every frame of one recall carries them identically and
    * taking the last frame's is taking them all. `memories` is concatenated
-   * across every frame in order. For the raw streamed frames (cumulative
+   * across every frame in order, including source creation time and any
+   * promoting assertion. For the raw streamed frames (cumulative
    * counts, `estimatedRemaining`, the empty reason), use
    * {@link recallFrames}.
    */
@@ -687,8 +690,8 @@ export class BrainClient {
   /**
    * List memories (MEMORY_LIST), flattening every streamed frame's `items` into
    * one ordered list. A pure paginated enumeration of the caller's
-   * `(namespace, agent)` memories — no query, no ranking. For the raw streamed
-   * frames (cursors, cumulative counts, `isFinal`), use {@link memoryListFrames}.
+   * `(namespace, space)` memories, including source creation and Brain
+   * ingestion times. For cursors and cumulative counts, use {@link memoryListFrames}.
    */
   async memoryList(
     request: MemoryListRequest,

@@ -647,7 +647,8 @@ impl BrainClient {
         &self.connection.namespace
     }
 
-    /// Store an utterance and optional source context (ENCODE).
+    /// Store an utterance and optional source context (ENCODE). Brain assigns
+    /// the ingestion clock. The request can enroll the write in a transaction.
     ///
     /// A request built with [`WaitMode::Derived`] blocks on the asynchronous
     /// half of the write and runs under `derived_write_timeout` instead of the
@@ -721,9 +722,9 @@ impl BrainClient {
         }))
     }
 
-    /// Retrieve memories by cue, returning each decoded `RECALL_RESP` frame as
-    /// streamed (preserving `is_final`, `cumulative_count`,
-    /// `estimated_remaining`). The last frame carries the EOS flag.
+    /// Retrieve each decoded `RECALL_RESP` frame with its original pagination
+    /// fields, source creation times, ingestion clocks and promoting assertions.
+    /// The last frame carries the EOS flag.
     pub async fn recall_frames(
         &self,
         request: &RecallRequest,
@@ -1157,8 +1158,8 @@ impl BrainClient {
     }
 
     /// Store a pre-computed embedding with its source text and optional
-    /// context (ENCODE_VECTOR_DIRECT). The trailing raw f32 section carries
-    /// the vector.
+    /// context (ENCODE_VECTOR_DIRECT). The CBOR request also carries any
+    /// transaction ID. The trailing raw f32 section carries the vector.
     pub async fn encode_vector_direct(
         &self,
         request: &EncodeVectorDirectRequest,

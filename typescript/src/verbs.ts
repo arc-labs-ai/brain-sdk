@@ -41,7 +41,7 @@ export class EncodeBuilder {
     return this;
   }
 
-  /** Attach source metadata separately from the utterance. */
+  /** Attach the source creation time and provenance to the memory text. */
   source(context: SourceContext): this {
     this.sourceContext = context;
     return this;
@@ -64,10 +64,10 @@ export class EncodeBuilder {
   }
 
   /** Opt out of content dedup and force a distinct memory. By default Brain
-   * dedupes by space, session, text and normalized speaker and
+   * dedupes by space, session, text and normalized creator and
    * returns the existing memory (`wasDeduplicated = true`) without writing.
    * Call this when the same text is a genuinely distinct observation that must
-   * coexist (e.g. the same fact re-stated at a different said-at). */
+   * coexist (e.g. the same fact re-stated at a different source creation time). */
   allowDuplicates(allow = true): this {
     this.allowDups = allow;
     return this;

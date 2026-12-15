@@ -14,9 +14,7 @@ MSRV 1.75, edition 2021, no cargo features — everything below builds unconditi
 ## Quickstart
 
 ```rust
-use brain_db_sdk::wire::types::{
-    CivilDateTime, MemoryInspectRequest, SourceContext, SourceTime, SpaceCreateRequest, TimePrecision,
-};
+use brain_db_sdk::wire::types::{MemoryInspectRequest, SpaceCreateRequest};
 use brain_db_sdk::{Auth, BrainClient, CallOptions, EncodeBuilder, ForgetBuilder, RecallBuilder};
 
 // Auth is mandatory — there is no anonymous mode.
@@ -31,42 +29,26 @@ client
     )
     .await?;
 
-let utterance = concat!(
-    "Wow Joanna, that must have been so exciting! It's incredible when you get those moments of ",
-    "joy. Anyway, I took my turtles to the beach in Tampa yesterday! They always bring me peace ",
-    "in the craziness of life."
-);
-let source = SourceContext {
-    said_at: Some(SourceTime::Civil {
-        dt: CivilDateTime {
-            year: 2022, month: 11, day: 11, hour: 0, minute: 6, second: 0, nanosecond: 0,
-        },
-        precision: TimePrecision::Minute,
-    }),
-    speaker: Some("Nate".into()),
-    listener: Some("Joanna".into()),
-    ..Default::default()
-};
-let request = EncodeBuilder::new(utterance).source_context(source).wait_derived().build();
+let request = EncodeBuilder::new("The pump stopped.").wait_derived().build();
 let stored = client.encode(&request, &options).await?.value;
 
-let query = RecallBuilder::new("when did Nate take his turtles to the beach?").max_results(5).build();
+let query = RecallBuilder::new("what happened to the pump?").max_results(5).build();
 let answer = client.recall(&query, &options).await?.value;
 for hit in &answer.memories {
-    println!("{}", hit.text);
-    if let Some(said_at) = hit.said_at {
-        println!("{said_at:?}");
-    }
-    if let Some(event) = &hit.event_time {
-        println!("{:?} {:?}", event.interval, event.quote);
+    println!("{} {} {:?}", hit.text, hit.ingested_at, hit.created_at);
+    if let Some(assertion) = &hit.promoted_assertion {
+        println!("{:?}", assertion.time);
     }
 }
 
 let request = MemoryInspectRequest { memory_id: stored.memory_id, act_as: None, trace: true };
 let inspected = client.memory_inspect(&request, &options).await?.value;
 if let Some(view) = inspected.assertion_inspect {
-    for assertion in &view.assertions {
-        println!("{:?} {:?} {:?}", assertion.polarity, assertion.modality, assertion.time);
+    for row in &view.assertions {
+        println!("{} {:?} {:?}", row.text, row.span, row.fallback);
+        if let Some(predicate) = &row.predicate {
+            println!("{} — {}", predicate.base_form, predicate.definition);
+        }
     }
 }
 
@@ -138,11 +120,15 @@ was set. A shape is never approximated: `Singular` or `Set` asked for without a
 and I could not show you why*) — is on the streamed frames, so reach for
 `recall_frames()` when you need them.
 
-A recall hit, exchange member, memory list item or stage record can carry
-`said_at: Option<SourceTime>`. A promoted hit or exchange member can also carry
-the matching assertion's `event_time`, with a quote when visible. Traced inspect
-reports typed slots and assertion times, a bounded extraction receipt and
-whether the assertion rows were truncated.
+Attach native provenance with `EncodeBuilder::source_context`. `created_at`
+carries the source clock when known. Brain assigns `ingested_at` in Unix
+nanoseconds. A promoted native hit or exchange member carries the selected
+assertion's qualified ID and optional `promoted_assertion.time`. Traced
+inspect returns a bounded assertion set and receipt. Each row's `span` cites a
+half-open UTF-8 byte range in the memory text. A declared predicate resolves
+to an active schema ID. An open predicate keeps its base form, definition and
+structural slots. An unstructured row has no predicate and keeps cited
+content, references when present and optional source creation time.
 
 ## Connecting
 
@@ -250,31 +236,42 @@ The client above speaks Brain's **BRNF wire protocol** straight to a socket, wit
 
 When Brain sits behind an HTTP edge — the Arc cloud gateway, or a self-hosted `brain-edge` — use [`BrainHttpClient`] instead. Same verb names, field names and error shape as the Python and TypeScript SDKs; the canonical contract is [`contract/http-routes.json`](https://github.com/arc-labs-ai/brain-sdk/blob/main/contract/http-routes.json).
 
+This example uses `serde_json` to construct the typed `SourceContext` from
+HTTP JSON.
+
 ```rust
-use brain_db_sdk::http::{CivilDateTime, EncodeInput, RecallInput, SourceContext, SourceTime, TimePrecision};
+use brain_db_sdk::http::{EncodeInput, RecallInput, SourceContext, WaitMode};
 use brain_db_sdk::BrainHttpClient;
 
 let brain = BrainHttpClient::from_env()?;
+let source_context: SourceContext = serde_json::from_str(r#"{
+    "created_at": {
+        "value": {"instant": "1668125160000000000"},
+        "precision": "minute",
+        "zone": {"offset": 0}
+    },
+    "creator": "Ari",
+    "audience": [{"agent": "Sam", "primary": true}],
+    "source": {"id": "log-42", "title": "Shift log", "part_of": "site-log"},
+    "lang": "en",
+    "region": "US"
+}"#)?;
 let stored = brain.encode(&EncodeInput {
-    text: "The kettle whistled yesterday.".into(),
-    source_context: Some(SourceContext {
-        said_at: Some(SourceTime::Civil {
-            dt: CivilDateTime {
-                year: 2022, month: 11, day: 11, hour: 0, minute: 6, second: 0, nanosecond: 0,
-            },
-            precision: TimePrecision::Minute,
-        }),
-        ..Default::default()
-    }),
+    text: "The pump stopped yesterday.".into(),
+    source_context: Some(source_context),
+    wait: WaitMode::Derived,
     ..Default::default()
 }).await?;
-let answer = brain.recall(&RecallInput { query: "what whistled?".into(), max_results: Some(3), ..Default::default() }).await?;
+println!("{}", stored.ingested_at);
+let answer = brain.recall(&RecallInput {
+    query: "what happened to the pump?".into(),
+    max_results: Some(3),
+    ..Default::default()
+}).await?;
 for hit in &answer.memories {
-    if let Some(said_at) = hit.said_at {
-        println!("{said_at:?}");
-    }
-    if let Some(event) = &hit.event_time {
-        println!("{:?}", event.interval);
+    println!("{} {:?}", hit.ingested_at, hit.created_at);
+    if let Some(assertion) = &hit.assertion {
+        println!("{:?} {:?}", assertion.id, assertion.time);
     }
 }
 ```

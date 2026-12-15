@@ -228,7 +228,7 @@ fn encode_response(req: &EncodeRequest, space_id: [u8; 16]) -> EncodeResponse {
         space_id,
         session_id: req.session_id,
         kind: MemoryKindWire::Semantic,
-        created_at_unix_nanos: 1,
+        ingested_at: 1,
         edges_out_count: 0,
         embedding_model_fp: [0; 16],
         pending_stages: vec![],

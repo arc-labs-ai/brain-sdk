@@ -10,7 +10,8 @@ mod common;
 
 use brain_db_sdk::wire::types::{
     EntityCreateRequest, EvidenceRefWire, RelationCreateRequest, RelationGetRequest,
-    RelationSupersedeRequest, RelationTombstoneRequest, RelationTraverseRequest, WireUuid,
+    RelationIdentity, RelationSupersedeRequest, RelationTombstoneRequest, RelationTraverseRequest,
+    RelationView, WireUuid,
 };
 use brain_db_sdk::{memory_id_bytes, BrainClient, EncodeBuilder};
 
@@ -42,6 +43,7 @@ fn relation(from: WireUuid, to: WireUuid, evidence: Vec<[u8; 16]>) -> RelationCr
     RelationCreateRequest {
         act_as: None,
         relation_type: RELATION_TYPE.to_string(),
+        definition: None,
         from_entity: from,
         to_entity: to,
         properties_blob: vec![],
@@ -83,7 +85,10 @@ async fn create_get_then_supersede_and_tombstone_are_refused() {
         )
         .await
         .expect("get relation");
-    assert_eq!(got.value.relation.relation_type, RELATION_TYPE);
+    let RelationView::Typed(relation_view) = got.value.relation else {
+        panic!("expected a typed relation");
+    };
+    assert_eq!(relation_view.identity.relation_type, RELATION_TYPE);
 
     let err = client
         .supersede_relation(
@@ -223,7 +228,7 @@ async fn traverse_from_entity() {
         paths.value.iter().any(|p| p
             .steps
             .iter()
-            .any(|s| s.relation_id == rel.value.relation_id && s.from == a && s.to == b)),
+            .any(|s| matches!(&s.identity, RelationIdentity::Typed(identity) if identity.relation_id == rel.value.relation_id) && s.from == a && s.to == b)),
         "traversal reaches the neighbor across the created edge, got {paths:?}"
     );
     client.close().await.expect("close");

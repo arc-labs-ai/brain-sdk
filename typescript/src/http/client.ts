@@ -17,8 +17,10 @@ import {
 import { BrainHttpError, InsecureTransport } from "./errors.js";
 import {
   checkGraphEdgeQualifiers,
+  checkRecurrence,
   checkRelationQualifiers,
   encodeSourceContext,
+  isU32,
   parseJsonWithBigInts,
   snakeCase,
   stringifyJsonWithBigInts,
@@ -30,6 +32,7 @@ import { describeThrown } from "../describe.js";
 import { decodeNames, type NameSpec, RESULT_NAMES } from "./names.js";
 import { Subscription } from "./sse.js";
 import type {
+  AssertionInspectView,
   Capabilities,
   CreateEntityInput,
   CreateEntityResult,
@@ -40,6 +43,7 @@ import type {
   CreateStatementInput,
   CreateStatementResult,
   DeleteSessionQuery,
+  DerivationReceiptView,
   DropSchemaQuery,
   DropSchemaResult,
   EncodeInput,
@@ -87,11 +91,13 @@ import type {
   QueryExplainResult,
   QueryInput,
   QueryTraceResult,
+  ReceiptRows,
   ReasonInput,
   ReasonResult,
   RecallInput,
   RecallResult,
   RelationDetail,
+  RelationIdentity,
   RenameEntityInput,
   ResolveEntityInput,
   ResolveEntityResult,
@@ -516,12 +522,14 @@ export class BrainHttpClient {
       options,
     );
     for (const hit of result.memories) {
+      checkIngestionClock(hit);
       if (!Array.isArray(hit.exchange)) {
         throw new SyntaxError("expected exchange to be an array in a recall hit");
       }
       if (!Array.isArray(hit.matchedStatements)) {
         throw new SyntaxError("expected matched_statements to be an array in a recall hit");
       }
+      hit.exchange.forEach(checkIngestionClock);
       hit.graph?.relations.forEach(checkRelationQualifiers);
     }
     return result;
@@ -571,13 +579,15 @@ export class BrainHttpClient {
   }
 
   /** A page of memories, newest first. Idempotent GET — retried. */
-  memoryList(query?: MemoryListQuery, options?: RequestOptions): Promise<MemoryListPage> {
-    return this.requestWithRetry(
+  async memoryList(query?: MemoryListQuery, options?: RequestOptions): Promise<MemoryListPage> {
+    const result = await this.requestWithRetry<MemoryListPage>(
       "GET",
       "/v1/memories",
       { query, names: RESULT_NAMES.memoryList },
       options,
     );
+    result.items.forEach(checkIngestionClock);
+    return result;
   }
 
   /** Everything the extraction pipeline produced for one memory. Retried. */
@@ -589,7 +599,7 @@ export class BrainHttpClient {
       options,
     );
     checkStageArtifact(result.artifact);
-    result.assertionInspect?.assertions.forEach(checkRelationQualifiers);
+    if (result.assertionInspect != null) checkAssertionInspect(result.assertionInspect);
     return result;
   }
 
@@ -641,7 +651,7 @@ export class BrainHttpClient {
       { body: input },
       options,
     );
-    for (const path of result.paths) path.steps.forEach(checkRelationQualifiers);
+    for (const path of result.paths) path.steps.forEach(checkProjectedRelation);
     return result;
   }
 
@@ -657,7 +667,7 @@ export class BrainHttpClient {
       { query },
       options,
     );
-    result.relations.forEach(checkRelationQualifiers);
+    result.relations.forEach(checkProjectedRelation);
     return result;
   }
 
@@ -673,7 +683,7 @@ export class BrainHttpClient {
       { query },
       options,
     );
-    checkRelationQualifiers(result);
+    checkProjectedRelation(result);
     return result;
   }
 
@@ -707,7 +717,13 @@ export class BrainHttpClient {
   /** A page of the typed graph (nodes + edges). Idempotent GET — retried. */
   async graphFetch(query?: GraphFetchQuery, options?: RequestOptions): Promise<GraphPage> {
     const result = await this.requestWithRetry<GraphPage>("GET", "/v1/graph", { query }, options);
-    result.edges.forEach(checkGraphEdgeQualifiers);
+    for (const edge of result.edges) {
+      checkGraphEdgeQualifiers(edge);
+      if (edge.kind === "relation") checkProjectedRelation(edge);
+      else if (typeof edge.label !== "string" || edge.recurrence !== undefined) {
+        throw new SyntaxError("invalid HTTP graph edge label or recurrence");
+      }
+    }
     return result;
   }
 
@@ -1101,7 +1117,7 @@ export class BrainHttpClient {
 
   // --- relation authoring --------------------------------------------------
 
-  /** Assert a typed edge between two entities. */
+  /** Assert a declared or open relation between two entities. */
   createRelation(
     input: CreateRelationInput,
     options?: RequestOptions,
@@ -1623,11 +1639,97 @@ export class BrainHttpClient {
   }
 }
 
+function checkIngestionClock(row: { ingestedAt: bigint }): void {
+  if (typeof row.ingestedAt !== "bigint") {
+    throw new SyntaxError("invalid HTTP response field: ingestedAt");
+  }
+}
+
+function checkProjectedRelation(
+  row: RelationIdentity & Pick<RelationDetail, "polarity" | "modality" | "recurrence">,
+): void {
+  checkRelationQualifiers(row);
+  checkRecurrence(row.recurrence);
+  if (row.label?.typed != null && row.label.generic === undefined) {
+    if (
+      typeof row.label.typed.relationType === "string" &&
+      typeof row.relationId === "string" &&
+      row.ordinal === undefined
+    )
+      return;
+  } else if (row.label?.generic != null && row.label.typed === undefined) {
+    const { slot, baseForm, definition, lang } = row.label.generic;
+    if (
+      typeof slot === "string" &&
+      typeof baseForm === "string" &&
+      typeof definition === "string" &&
+      typeof lang === "string" &&
+      row.relationId === undefined &&
+      row.assertionId !== undefined &&
+      isU32(row.ordinal)
+    )
+      return;
+  }
+  throw new SyntaxError("invalid HTTP relation label or identity");
+}
+
+function checkReceiptRows({ rows, total, returned }: ReceiptRows<unknown>): void {
+  if (
+    !Array.isArray(rows) ||
+    rows.length > 64 ||
+    returned !== rows.length ||
+    !isU32(total) ||
+    total < returned
+  ) {
+    throw new SyntaxError("invalid HTTP derivation receipt counts");
+  }
+}
+
+function checkDerivationReceipt({ detect, compose, admit }: DerivationReceiptView): void {
+  if (typeof detect === "object" && "completed" in detect) {
+    checkReceiptRows(detect.completed.findings);
+  }
+  if (typeof compose === "object" && "completed" in compose) {
+    const { used, unused, outcomes } = compose.completed;
+    [used, unused, outcomes].forEach(checkReceiptRows);
+  }
+  if (typeof admit === "object" && "completed" in admit) {
+    const { outcomes, downgrades, diagnostics } = admit.completed;
+    [outcomes, downgrades, diagnostics].forEach(checkReceiptRows);
+  }
+}
+
+function checkAssertionInspect({
+  assertions,
+  totalAssertions,
+  truncated,
+  receipt,
+}: AssertionInspectView): void {
+  if (
+    !Array.isArray(assertions) ||
+    assertions.length > 64 ||
+    !isU32(totalAssertions) ||
+    assertions.length > totalAssertions ||
+    truncated !== assertions.length < totalAssertions
+  ) {
+    throw new SyntaxError("invalid HTTP assertion inspect counts");
+  }
+  for (const assertion of assertions) {
+    checkRelationQualifiers(assertion);
+    checkRecurrence(assertion.recurrence);
+  }
+  if (receipt != null) checkDerivationReceipt(receipt);
+}
+
 function checkStageArtifact(artifact?: StageArtifact): void {
+  if (artifact?.record != null) checkIngestionClock(artifact.record);
+  if (artifact?.receipt != null) checkDerivationReceipt(artifact.receipt);
   artifact?.graph?.edges.forEach(checkGraphEdgeQualifiers);
 }
 
-function checkEncodeTrace({ trace }: EncodeResult): void {
+function checkEncodeTrace(result: EncodeResult): void {
+  checkIngestionClock(result);
+  const { trace } = result;
   if (trace == null) return;
   trace.artifacts.relations.forEach(checkRelationQualifiers);
   for (const stage of trace.stages) checkStageArtifact(stage.artifact);

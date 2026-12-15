@@ -332,6 +332,9 @@ class BrainHttpClient:
     ) -> EncodeResult:
         """Store an utterance with optional structured source metadata.
 
+        Supply the source's creation time in ``source_context.created_at``.
+        Brain assigns :attr:`EncodeResult.ingested_at` when it stores the memory.
+
         ``wait`` is ``"ack"`` (the edge's default), which returns once the write
         is durable, or ``"derived"``, which blocks until derivation completes
         and returns its :attr:`EncodeResult.trace`.
@@ -392,7 +395,7 @@ class BrainHttpClient:
         off in hot paths; it costs nothing when off.
 
         ``include_edges`` attaches each hit's memory-to-memory links as
-        :attr:`MemoryHit.edges`; ``include_text=False`` returns ids and scores
+        :attr:`MemoryResult.edges`; ``include_text=False`` returns ids and scores
         without the text.
 
         ``want`` is the answer shape asked for: ``"singular"``, ``"set"``,
@@ -1308,8 +1311,13 @@ class BrainHttpClient:
         session_id: Optional[int] = None,
         evidence: Optional[Sequence[str]] = None,
         properties: Optional[str] = None,
+        definition: Optional[str] = None,
     ) -> CreateRelationResult:
-        """Assert a typed edge between two entities."""
+        """Assert a declared or open relation between two entities.
+
+        Pass open relation wording as ``relation_type`` with its ``definition``.
+        Unmatched wording is stored on a ``brain:related_to`` relation.
+        """
         return CreateRelationResult.from_dict(
             self._request(
                 "POST",
@@ -1325,6 +1333,7 @@ class BrainHttpClient:
                     session_id,
                     evidence,
                     properties,
+                    definition,
                 ),
             )
         )
@@ -1342,6 +1351,7 @@ class BrainHttpClient:
         session_id: Optional[int] = None,
         evidence: Optional[Sequence[str]] = None,
         properties: Optional[str] = None,
+        definition: Optional[str] = None,
     ) -> SupersedeRelationResult:
         """Replace an edge with a revised one.
 
@@ -1364,6 +1374,7 @@ class BrainHttpClient:
                     session_id,
                     evidence,
                     properties,
+                    definition,
                 ),
             )
         )
@@ -1468,6 +1479,9 @@ class BrainHttpClient:
     ) -> EncodeResult:
         """Store a memory with a caller-supplied embedding.
 
+        ``source_context`` carries the utterance's provenance and source clock.
+        The result carries Brain's ingestion clock.
+
         ``model_fingerprint`` (16 bytes as 32 hex characters) is required:
         vectors from different models are not comparable, so a recall that
         mixed them would rank nonsense confidently.
@@ -1483,27 +1497,20 @@ class BrainHttpClient:
         The flag is always on the wire. The edge dedupes a body that omits
         the field, so only an explicit ``False`` expresses the opt-out.
         """
-        return EncodeResult.from_dict(
-            self._request(
-                "POST",
-                "/v1/memories/vector",
-                _compact(
-                    {
-                        "text": text,
-                        "vector": list(vector),
-                        "model_fingerprint": model_fingerprint,
-                        "session": session,
-                        "kind": kind,
-                        "salience_hint": salience_hint,
-                        "deduplicate": deduplicate,
-                        "source_context": (
-                            None if source_context is None else source_context.to_dict()
-                        ),
-                    }
-                ),
-                idempotent=True,
-            )
+        body = _compact(
+            {
+                "text": text,
+                "vector": list(vector),
+                "model_fingerprint": model_fingerprint,
+                "session": session,
+                "kind": kind,
+                "salience_hint": salience_hint,
+                "deduplicate": deduplicate,
+                "source_context": None if source_context is None else source_context.to_dict(),
+            }
         )
+        result = self._request("POST", "/v1/memories/vector", body, idempotent=True)
+        return EncodeResult.from_dict(result)
 
     def materialize_procedural(
         self,
@@ -1867,10 +1874,12 @@ class BrainHttpClient:
         session_id: Optional[int],
         evidence: Optional[Sequence[str]],
         properties: Optional[str],
+        definition: Optional[str],
     ) -> dict[str, Any]:
         return _compact(
             {
                 "relation_type": relation_type,
+                "definition": definition,
                 "from_entity": from_entity,
                 "to_entity": to_entity,
                 "confidence": confidence,

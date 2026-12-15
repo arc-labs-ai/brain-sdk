@@ -61,7 +61,11 @@ fn validate_read_helper<'a>(
             "serde conversion struct {target} has its own conversion"
         ));
     }
-    let read_attrs = serde.fields(&helper.fields);
+    let mut read_attrs = serde.fields(&helper.fields);
+    let mut write_attrs = field_attrs.to_vec();
+    for attrs in read_attrs.iter_mut().chain(&mut write_attrs) {
+        attrs.remove("serialize_with");
+    }
     let same_fields = fields.named.len() == read_fields.named.len()
         && fields
             .named
@@ -74,7 +78,7 @@ fn validate_read_helper<'a>(
             });
     if !same_fields
         || metadata.get("rename_all") != read_metadata.get("rename_all")
-        || field_attrs != read_attrs
+        || write_attrs != read_attrs
     {
         return Err(format!(
             "serde conversion struct {target} has a different field shape"

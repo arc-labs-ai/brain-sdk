@@ -67,7 +67,7 @@ function encodeResponse(req: EncodeRequest, spaceId: Uint8Array): EncodeResponse
     spaceId,
     sessionId: req.sessionId,
     kind: MemoryKindWire.Semantic,
-    createdAtUnixNanos: 1n,
+    ingestedAt: 1n,
     edgesOutCount: 0,
     embeddingModelFp: new Uint8Array(16),
     pendingStages: [],

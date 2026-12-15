@@ -1,0 +1,57 @@
+{
+  "paths": [
+    {
+      "steps": [
+        {
+          "label": { "typed": { "relation_type": "org:works_at" } },
+          "relation_id": "00000000-0000-0000-0000-000000000011",
+          "from": "00000000-0000-0000-0000-000000000001",
+          "to": "00000000-0000-0000-0000-000000000002",
+          "depth": 1,
+          "polarity": "positive",
+          "modality": "actual",
+          "recurrence": "recurring"
+        },
+        {
+          "label": {
+            "typed": {
+              "relation_type": "brain:related_to",
+              "open_label": { "text": "coaches", "definition": "provides regular training" }
+            }
+          },
+          "relation_id": "00000000-0000-0000-0000-000000000012",
+          "from": "00000000-0000-0000-0000-000000000002",
+          "to": "00000000-0000-0000-0000-000000000003",
+          "depth": 2,
+          "polarity": "positive",
+          "modality": "actual",
+          "recurrence": "recurring"
+        },
+        {
+          "label": {
+            "generic": {
+              "slot": "recipient",
+              "base_form": "send",
+              "definition": "cause to be delivered",
+              "lang": "en"
+            }
+          },
+          "assertion_id": {
+            "memory_id": "170141183460469231731687303715884105728",
+            "generation": "9007199254740993",
+            "ordinal": 2
+          },
+          "ordinal": 0,
+          "from": "00000000-0000-0000-0000-000000000003",
+          "to": "00000000-0000-0000-0000-000000000004",
+          "depth": 3,
+          "polarity": "negative",
+          "modality": "possible",
+          "recurrence": "single"
+        }
+      ]
+    }
+  ],
+  "total_paths": 1,
+  "truncated": false
+}

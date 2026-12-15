@@ -31,7 +31,7 @@ import {
   type RelationSupersedeResponse,
   type RelationTombstoneResponse,
   type RelationTraverseResponseFrame,
-  type RelationView,
+  type TypedRelationView,
   type RetrieverWire,
   type WelcomePayload,
   decodeAuth,
@@ -58,12 +58,12 @@ const ENTITY_ID = new Uint8Array(16).fill(0x11);
 const RELATION_ID = new Uint8Array(16).fill(0x33);
 const NEW_RELATION_ID = new Uint8Array(16).fill(0x44);
 
-const RELATION_VIEW: RelationView = {
-  relationId: RELATION_ID,
+const RELATION_VIEW: TypedRelationView = {
+  identity: { relationId: RELATION_ID, relationType: "collaborated_with" },
   chainRoot: RELATION_ID,
-  relationType: "collaborated_with",
-  polarity: "affirmed",
+  polarity: "positive",
   modality: "actual",
+  recurrence: "single",
   fromEntity: ENTITY_ID,
   toEntity: new Uint8Array(16).fill(0x66),
   propertiesBlob: new Uint8Array(0),
@@ -160,7 +160,7 @@ async function serve(sock: net.Socket): Promise<void> {
     spaceId: SERVER_AGENT_ID,
     sessionId: 0n,
     kind: MemoryKindWire.Semantic,
-    createdAtUnixNanos: 5n,
+    ingestedAt: 5n,
     edgesOutCount: 0,
     embeddingModelFp: new Uint8Array(16),
     pendingStages: [],
@@ -177,7 +177,10 @@ async function serve(sock: net.Socket): Promise<void> {
   f = await chan.read();
   expect(f.opcode).toBe(Opcode.RelationGetReq);
   expect(decodeRelationGet(f.payload).followSupersession).toBe(true);
-  const getResp: RelationGetResponse = { relation: RELATION_VIEW, returnedViaSupersession: true };
+  const getResp: RelationGetResponse = {
+    relation: { typed: RELATION_VIEW },
+    returnedViaSupersession: true,
+  };
   await chan.write({
     opcode: Opcode.RelationGetResp,
     flags: FLAG_EOS,
@@ -219,12 +222,12 @@ async function serve(sock: net.Socket): Promise<void> {
       {
         steps: [
           {
-            relationId: RELATION_ID,
+            identity: { typed: RELATION_VIEW.identity },
             from: ENTITY_ID,
             to: new Uint8Array(16).fill(0x66),
-            relationType: RELATION_VIEW.relationType,
             polarity: RELATION_VIEW.polarity,
             modality: RELATION_VIEW.modality,
+            recurrence: RELATION_VIEW.recurrence,
             depth: 1,
           },
         ],
@@ -348,7 +351,7 @@ describe("relation lifecycle + query variant verbs", () => {
         })
       ).value;
       expect(got.returnedViaSupersession).toBe(true);
-      expect([...got.relation.relationId]).toEqual([...RELATION_ID]);
+      expect(got.relation).toMatchObject({ typed: { identity: { relationId: RELATION_ID } } });
 
       const sup = (
         await client.supersedeRelation({
@@ -393,7 +396,9 @@ describe("relation lifecycle + query variant verbs", () => {
         })
       ).value;
       expect(paths.length).toBe(1);
-      expect(paths[0]!.steps[0]!.relationType).toBe("collaborated_with");
+      expect(paths[0]!.steps[0]!.identity).toMatchObject({
+        typed: { relationType: "collaborated_with" },
+      });
 
       const explain = (
         await client.queryExplain({

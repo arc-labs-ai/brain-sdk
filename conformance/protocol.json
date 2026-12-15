@@ -1,5 +1,117 @@
 {
  "enums": {
+  "AdmissionDiagnosticKindCodec": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "remote": "AdmissionDiagnosticKind",
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "DeclaredRoleMismatch"
+    },
+    {
+     "name": "DeclaredValueMismatch"
+    },
+    {
+     "name": "MissingTimeAnchor"
+    },
+    {
+     "name": "UnresolvedTimeAnchor"
+    }
+   ]
+  },
+  "AdmissionDispositionCodec": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "remote": "AdmissionDisposition",
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Admitted",
+     "payload": "#[serde(with = \"assertion_id\")] AssertionId"
+    },
+    {
+     "name": "Dropped",
+     "payload": "#[serde(with = \"AdmissionReasonCodec\")] AdmissionReason"
+    }
+   ]
+  },
+  "AdmissionReasonCodec": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "remote": "AdmissionReason",
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "ComposeRejected",
+     "payload": "#[serde(with = \"ComposeReasonCodec\")] ComposeReason"
+    },
+    {
+     "name": "InvalidCitation"
+    },
+    {
+     "name": "InvalidReference"
+    },
+    {
+     "name": "CyclicReference"
+    },
+    {
+     "name": "InvalidRoleShape"
+    },
+    {
+     "name": "IncompatibleValue"
+    },
+    {
+     "name": "InvalidAssertion"
+    },
+    {
+     "name": "DuplicateIdentity"
+    },
+    {
+     "name": "OutOfScopeReference"
+    },
+    {
+     "name": "StaleReference"
+    },
+    {
+     "name": "InvalidLink"
+    },
+    {
+     "name": "InvalidTimeAnchor"
+    },
+    {
+     "name": "InvalidQuantityReference"
+    }
+   ]
+  },
+  "AdmitFailureCodec": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "remote": "AdmitFailure",
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Deferred"
+    },
+    {
+     "name": "Deadline"
+    },
+    {
+     "name": "StaleAttempt"
+    },
+    {
+     "name": "OwnerRefused"
+    }
+   ]
+  },
   "AdmitReceiptView": {
    "encoding": "tagged",
    "repr": null,
@@ -26,8 +138,58 @@
        "name": "downgrades",
        "serde": {},
        "type": "ReceiptRows<SlotDowngradeView>"
+      },
+      {
+       "name": "diagnostics",
+       "serde": {},
+       "type": "ReceiptRows<AdmissionDiagnosticView>"
       }
      ]
+    }
+   ]
+  },
+  "AnchorOffsetView": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Exact",
+     "payload": "Box<str>"
+    },
+    {
+     "name": "AtMost",
+     "payload": "Box<str>"
+    }
+   ]
+  },
+  "AnchorRelationCodec": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "remote": "AnchorRelation",
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Before"
+    },
+    {
+     "name": "After"
+    },
+    {
+     "name": "During"
+    },
+    {
+     "name": "Starts"
+    },
+    {
+     "name": "Ends"
+    },
+    {
+     "name": "Until"
     }
    ]
   },
@@ -62,6 +224,47 @@
     }
    ]
   },
+  "AssertionFallbackView": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Declared"
+    },
+    {
+     "name": "Open"
+    },
+    {
+     "name": "Unstructured",
+     "struct": [
+      {
+       "name": "created_at",
+       "serde": {},
+       "type": "Option<CreatedAtView>"
+      }
+     ]
+    }
+   ]
+  },
+  "AssertionKindCodec": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "remote": "AssertionKind",
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Event"
+    },
+    {
+     "name": "State"
+    }
+   ]
+  },
   "AssertionReadError": {
    "encoding": "tagged",
    "repr": null,
@@ -85,6 +288,75 @@
     },
     {
      "name": "Truncation"
+    }
+   ]
+  },
+  "AssertionTimeBoundCodec": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "remote": "AssertionTimeBound",
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Known",
+     "payload": "TimePoint"
+    },
+    {
+     "name": "Uncertain",
+     "payload": "TimePoint"
+    },
+    {
+     "name": "Open"
+    },
+    {
+     "name": "Unknown"
+    },
+    {
+     "name": "Unresolved"
+    }
+   ]
+  },
+  "AssertionValueView": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Entity",
+     "struct": [
+      {
+       "name": "id",
+       "serde": {
+        "with": "entity_id"
+       },
+       "type": "EntityId"
+      },
+      {
+       "name": "text",
+       "serde": {},
+       "type": "Option<Box<str>>"
+      }
+     ]
+    },
+    {
+     "name": "Literal",
+     "payload": "Box<str>"
+    },
+    {
+     "name": "Quantity",
+     "payload": "Box<QuantityView>"
+    },
+    {
+     "name": "Time",
+     "payload": "Box<AssertionTimeView>"
+    },
+    {
+     "name": "Assertion",
+     "payload": "#[serde(with = \"assertion_id\")] AssertionId"
     }
    ]
   },
@@ -127,6 +399,58 @@
        "type": "String"
       }
      ]
+    }
+   ]
+  },
+  "AttributionAgentCodec": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "remote": "AttributionAgent",
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Entity",
+     "payload": "#[serde(with = \"entity_id\")] EntityId"
+    },
+    {
+     "name": "Literal",
+     "payload": "Box<str>"
+    },
+    {
+     "name": "Creator"
+    },
+    {
+     "name": "Audience"
+    },
+    {
+     "name": "Source"
+    },
+    {
+     "name": "SegmentCreator"
+    }
+   ]
+  },
+  "AttributionBasisCodec": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "remote": "AttributionBasis",
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Observed"
+    },
+    {
+     "name": "Reported"
+    },
+    {
+     "name": "Recorded"
+    },
+    {
+     "name": "Inferred"
     }
    ]
   },
@@ -233,6 +557,29 @@
     }
    ]
   },
+  "CitationCodec": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "remote": "Citation",
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Span",
+     "payload": "Span"
+    },
+    {
+     "name": "Creator"
+    },
+    {
+     "name": "PrimaryAudience"
+    },
+    {
+     "name": "Inferred"
+    }
+   ]
+  },
   "ClaimStateWire": {
    "encoding": "int",
    "repr": "u8",
@@ -269,6 +616,92 @@
     {
      "discriminant": 255,
      "name": "Unspecified"
+    }
+   ]
+  },
+  "ComposeDispositionCodec": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "remote": "ComposeDisposition",
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Decoded"
+    },
+    {
+     "name": "Rejected",
+     "payload": "#[serde(with = \"ComposeReasonCodec\")] ComposeReason"
+    }
+   ]
+  },
+  "ComposeFailureCodec": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "remote": "ComposeFailure",
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Deferred"
+    },
+    {
+     "name": "Deadline"
+    },
+    {
+     "name": "Provider"
+    },
+    {
+     "name": "InvalidOutput"
+    },
+    {
+     "name": "LimitExceeded"
+    }
+   ]
+  },
+  "ComposeReasonCodec": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "remote": "ComposeReason",
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "MalformedCandidate"
+    },
+    {
+     "name": "MalformedCitation"
+    },
+    {
+     "name": "MalformedTime"
+    },
+    {
+     "name": "MalformedTimeAt",
+     "payload": "TimeRejectionPath",
+     "serde": {
+      "skip": true
+     }
+    },
+    {
+     "name": "MalformedQuantity"
+    },
+    {
+     "name": "LimitExceeded"
+    },
+    {
+     "name": "SchemaMismatch"
+    },
+    {
+     "name": "InvalidSlot"
+    },
+    {
+     "name": "InvalidReference"
+    },
+    {
+     "name": "DuplicateIdentity"
     }
    ]
   },
@@ -425,6 +858,51 @@
     }
    ]
   },
+  "CreatedAtZoneView": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Iana",
+     "payload": "Box<str>"
+    },
+    {
+     "name": "Offset",
+     "payload": "ZoneOffset"
+    },
+    {
+     "name": "Floating"
+    }
+   ]
+  },
+  "DetectFailureCodec": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "remote": "DetectFailure",
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Deferred"
+    },
+    {
+     "name": "Deadline"
+    },
+    {
+     "name": "Provider"
+    },
+    {
+     "name": "InvalidOutput"
+    },
+    {
+     "name": "LimitExceeded"
+    }
+   ]
+  },
   "DetectReceiptView": {
    "encoding": "tagged",
    "repr": null,
@@ -448,6 +926,25 @@
        "type": "ReceiptRows<DetectedSpanView>"
       }
      ]
+    }
+   ]
+  },
+  "DowngradeReasonCodec": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "remote": "DowngradeReason",
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "MissingEntityEvidence"
+    },
+    {
+     "name": "IncompatibleEntityEvidence"
+    },
+    {
+     "name": "UnresolvedEntity"
     }
    ]
   },
@@ -1162,7 +1659,8 @@
    "encoding": "tagged",
    "repr": null,
    "serde": {
-    "rename_all": "snake_case"
+    "rename_all": "snake_case",
+    "tag": "op"
    },
    "variants": [
     {
@@ -1286,7 +1784,8 @@
    "encoding": "tagged",
    "repr": null,
    "serde": {
-    "rename_all": "snake_case"
+    "rename_all": "snake_case",
+    "tag": "kind"
    },
    "variants": [
     {
@@ -1312,7 +1811,8 @@
    "encoding": "tagged",
    "repr": null,
    "serde": {
-    "rename_all": "snake_case"
+    "rename_all": "snake_case",
+    "tag": "status"
    },
    "variants": [
     {
@@ -1468,7 +1968,8 @@
    "encoding": "tagged",
    "repr": null,
    "serde": {
-    "rename_all": "snake_case"
+    "rename_all": "snake_case",
+    "tag": "kind"
    },
    "variants": [
     {
@@ -1544,7 +2045,8 @@
    "encoding": "tagged",
    "repr": null,
    "serde": {
-    "rename_all": "snake_case"
+    "rename_all": "snake_case",
+    "tag": "status"
    },
    "variants": [
     {
@@ -1817,6 +2319,30 @@
     }
    ]
   },
+  "GenericRelationSlot": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Object"
+    },
+    {
+     "name": "Recipient"
+    },
+    {
+     "name": "Participant"
+    },
+    {
+     "name": "Destination"
+    },
+    {
+     "name": "Location"
+    }
+   ]
+  },
   "GraphEdgeKindWire": {
    "encoding": "int",
    "repr": "u8",
@@ -2080,7 +2606,8 @@
    "encoding": "tagged",
    "repr": null,
    "serde": {
-    "rename_all": "snake_case"
+    "rename_all": "snake_case",
+    "tag": "kind"
    },
    "variants": [
     {
@@ -2306,7 +2833,8 @@
    "encoding": "tagged",
    "repr": null,
    "serde": {
-    "rename_all": "snake_case"
+    "rename_all": "snake_case",
+    "tag": "state"
    },
    "variants": [
     {
@@ -2415,7 +2943,8 @@
    "encoding": "tagged",
    "repr": null,
    "serde": {
-    "rename_all": "snake_case"
+    "rename_all": "snake_case",
+    "tag": "state"
    },
    "variants": [
     {
@@ -2501,6 +3030,31 @@
     },
     {
      "name": "Settled"
+    }
+   ]
+  },
+  "LinkKindCodec": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "remote": "LinkKind",
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Corrects"
+    },
+    {
+     "name": "ExceptionTo"
+    },
+    {
+     "name": "InsteadOf"
+    },
+    {
+     "name": "PartOf"
+    },
+    {
+     "name": "Supports"
     }
    ]
   },
@@ -2653,6 +3207,85 @@
     {
      "discriminant": 1,
      "name": "Occurred"
+    }
+   ]
+  },
+  "Modality": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Actual"
+    },
+    {
+     "name": "Habitual"
+    },
+    {
+     "name": "Planned"
+    },
+    {
+     "name": "Scheduled"
+    },
+    {
+     "name": "Hypothetical"
+    },
+    {
+     "name": "Permitted"
+    },
+    {
+     "name": "Desired"
+    },
+    {
+     "name": "Possible"
+    },
+    {
+     "name": "Expected"
+    },
+    {
+     "name": "Required"
+    },
+    {
+     "name": "Counterfactual"
+    }
+   ]
+  },
+  "ModalityCodec": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "remote": "Modality",
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Actual"
+    },
+    {
+     "name": "Possible"
+    },
+    {
+     "name": "Expected"
+    },
+    {
+     "name": "Intended"
+    },
+    {
+     "name": "Scheduled"
+    },
+    {
+     "name": "Desired"
+    },
+    {
+     "name": "Required"
+    },
+    {
+     "name": "Permitted"
+    },
+    {
+     "name": "Counterfactual"
     }
    ]
   },
@@ -3410,6 +4043,31 @@
      ]
     },
     {
+     "name": "InvalidStructuralSlot",
+     "struct": [
+      {
+       "name": "line",
+       "serde": {},
+       "type": "usize"
+      },
+      {
+       "name": "col",
+       "serde": {},
+       "type": "usize"
+      },
+      {
+       "name": "field",
+       "serde": {},
+       "type": "&'static str"
+      },
+      {
+       "name": "value",
+       "serde": {},
+       "type": "String"
+      }
+     ]
+    },
+    {
      "name": "BudgetExceeded",
      "struct": [
       {
@@ -3622,6 +4280,54 @@
     }
    ]
   },
+  "Polarity": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Affirmed"
+    },
+    {
+     "name": "Denied"
+    }
+   ]
+  },
+  "PolarityCodec": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "remote": "Polarity",
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Positive"
+    },
+    {
+     "name": "Negative"
+    }
+   ]
+  },
+  "PredicateResolutionCodec": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "remote": "PredicateResolution",
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Declared",
+     "payload": "PredicateId"
+    },
+    {
+     "name": "Open"
+    }
+   ]
+  },
   "ProtocolError": {
    "encoding": "tagged",
    "repr": null,
@@ -3680,6 +4386,68 @@
     {
      "name": "MalformedPayload",
      "payload": "String"
+    }
+   ]
+  },
+  "QuantityOfView": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Entity",
+     "payload": "#[serde(with = \"entity_id\")] EntityId"
+    },
+    {
+     "name": "Role",
+     "payload": "Box<str>"
+    }
+   ]
+  },
+  "QuantityValueCodec": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "remote": "QuantityValue",
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Value",
+     "payload": "Box<str>"
+    },
+    {
+     "name": "Range",
+     "struct": [
+      {
+       "name": "low",
+       "serde": {},
+       "type": "Box<str>"
+      },
+      {
+       "name": "high",
+       "serde": {},
+       "type": "Box<str>"
+      }
+     ]
+    }
+   ]
+  },
+  "QuestionView": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Whether"
+    },
+    {
+     "name": "Which",
+     "payload": "#[serde(with = \"StructuralSlotCodec\")] StructuralSlot"
     }
    ]
   },
@@ -3769,7 +4537,8 @@
    "encoding": "tagged",
    "repr": null,
    "serde": {
-    "rename_all": "snake_case"
+    "rename_all": "snake_case",
+    "tag": "status"
    },
    "variants": [
     {
@@ -3791,7 +4560,8 @@
    "encoding": "tagged",
    "repr": null,
    "serde": {
-    "rename_all": "snake_case"
+    "rename_all": "snake_case",
+    "tag": "kind"
    },
    "variants": [
     {
@@ -4218,7 +4988,8 @@
    "encoding": "tagged",
    "repr": null,
    "serde": {
-    "rename_all": "snake_case"
+    "rename_all": "snake_case",
+    "tag": "kind"
    },
    "variants": [
     {
@@ -4290,7 +5061,8 @@
    "encoding": "tagged",
    "repr": null,
    "serde": {
-    "rename_all": "snake_case"
+    "rename_all": "snake_case",
+    "tag": "status"
    },
    "variants": [
     {
@@ -4418,7 +5190,8 @@
    "encoding": "tagged",
    "repr": null,
    "serde": {
-    "rename_all": "snake_case"
+    "rename_all": "snake_case",
+    "tag": "state"
    },
    "variants": [
     {
@@ -4443,7 +5216,8 @@
    "encoding": "tagged",
    "repr": null,
    "serde": {
-    "rename_all": "snake_case"
+    "rename_all": "snake_case",
+    "tag": "kind"
    },
    "variants": [
     {
@@ -4468,6 +5242,56 @@
        "type": "u16"
       }
      ]
+    }
+   ]
+  },
+  "RecurrenceCodec": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "remote": "Recurrence",
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Single"
+    },
+    {
+     "name": "Recurring"
+    }
+   ]
+  },
+  "RelationIdentity": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Typed",
+     "payload": "TypedRelationIdentity"
+    },
+    {
+     "name": "Generic",
+     "payload": "GenericRelationIdentity"
+    }
+   ]
+  },
+  "RelationView": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Typed",
+     "payload": "TypedRelationView"
+    },
+    {
+     "name": "Generic",
+     "payload": "GenericRelationView"
     }
    ]
   },
@@ -5239,6 +6063,9 @@
      "payload": "AttrType"
     },
     {
+     "name": "Quantity"
+    },
+    {
      "name": "Union",
      "payload": "Vec<RoleValueShape>"
     }
@@ -5596,6 +6423,61 @@
     }
    ]
   },
+  "StructuralSlotCodec": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "remote": "StructuralSlot",
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Subject"
+    },
+    {
+     "name": "Object"
+    },
+    {
+     "name": "Recipient"
+    },
+    {
+     "name": "Participant"
+    },
+    {
+     "name": "Content"
+    },
+    {
+     "name": "Origin"
+    },
+    {
+     "name": "Destination"
+    },
+    {
+     "name": "Qualifiers"
+    },
+    {
+     "name": "About"
+    },
+    {
+     "name": "Location"
+    },
+    {
+     "name": "Time"
+    },
+    {
+     "name": "Reason"
+    },
+    {
+     "name": "Manner"
+    },
+    {
+     "name": "Condition"
+    },
+    {
+     "name": "Quantity"
+    }
+   ]
+  },
   "SubjectTypeDecl": {
    "encoding": "tagged",
    "repr": null,
@@ -5620,7 +6502,9 @@
    "encoding": "tagged",
    "repr": null,
    "serde": {
-    "rename_all": "snake_case"
+    "content": "data",
+    "rename_all": "snake_case",
+    "tag": "type"
    },
    "variants": [
     {
@@ -5646,6 +6530,98 @@
     },
     {
      "name": "None"
+    }
+   ]
+  },
+  "TimePoint": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {},
+   "variants": [
+    {
+     "name": "Instant",
+     "payload": "i128"
+    },
+    {
+     "name": "Civil",
+     "payload": "CivilDateTime"
+    }
+   ]
+  },
+  "TimePrecision": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {},
+   "variants": [
+    {
+     "name": "Year"
+    },
+    {
+     "name": "Season"
+    },
+    {
+     "name": "Month"
+    },
+    {
+     "name": "Week"
+    },
+    {
+     "name": "Day"
+    },
+    {
+     "name": "PartOfDay"
+    },
+    {
+     "name": "Hour"
+    },
+    {
+     "name": "Minute"
+    },
+    {
+     "name": "Second"
+    },
+    {
+     "name": "Nanos"
+    }
+   ]
+  },
+  "TimeRejectionPath": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {},
+   "variants": [
+    {
+     "name": "time"
+    },
+    {
+     "name": "time.text"
+    },
+    {
+     "name": "time.value"
+    },
+    {
+     "name": "time.span"
+    },
+    {
+     "name": "time.precision"
+    },
+    {
+     "name": "time.zone"
+    },
+    {
+     "name": "time.approximate"
+    },
+    {
+     "name": "time.anchor"
+    },
+    {
+     "name": "time.anchor.target"
+    },
+    {
+     "name": "time.anchor.relation"
+    },
+    {
+     "name": "time.anchor.offset"
     }
    ]
   },
@@ -5981,6 +6957,27 @@
      "payload": "u8"
     }
    ]
+  },
+  "ZoneCodec": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "remote": "Zone",
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Iana",
+     "payload": "Box<str>"
+    },
+    {
+     "name": "Offset",
+     "payload": "ZoneOffset"
+    },
+    {
+     "name": "Floating"
+    }
+   ]
   }
  },
  "opcodes": {
@@ -6274,6 +7271,25 @@
    ],
    "serde": {}
   },
+  "AdmissionDiagnosticCodec": {
+   "fields": [
+    {
+     "name": "ordinal",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "kind",
+     "serde": {
+      "with": "AdmissionDiagnosticKindCodec"
+     },
+     "type": "AdmissionDiagnosticKind"
+    }
+   ],
+   "serde": {
+    "remote": "AdmissionDiagnostic"
+   }
+  },
   "AdmitReceiptRowView": {
    "fields": [
     {
@@ -6287,6 +7303,76 @@
       "with": "AdmissionDispositionCodec"
      },
      "type": "AdmissionDisposition"
+    }
+   ],
+   "serde": {}
+  },
+  "AssertionFillerView": {
+   "fields": [
+    {
+     "name": "slot",
+     "serde": {
+      "with": "StructuralSlotCodec"
+     },
+     "type": "StructuralSlot"
+    },
+    {
+     "name": "value",
+     "serde": {},
+     "type": "AssertionValueView"
+    },
+    {
+     "name": "citation",
+     "serde": {
+      "with": "CitationCodec"
+     },
+     "type": "Citation"
+    },
+    {
+     "name": "schema_role",
+     "serde": {},
+     "type": "Option<Box<str>>"
+    },
+    {
+     "name": "label",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<Box<str>>"
+    },
+    {
+     "name": "question",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<QuestionView>"
+    },
+    {
+     "name": "purpose",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<bool>"
+    }
+   ],
+   "serde": {}
+  },
+  "AssertionId": {
+   "fields": [
+    {
+     "name": "memory_id",
+     "serde": {},
+     "type": "u128"
+    },
+    {
+     "name": "generation",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "ordinal",
+     "serde": {},
+     "type": "u32"
     }
    ],
    "serde": {}
@@ -6308,44 +7394,77 @@
      "type": "SchemaGenerationId"
     },
     {
-     "name": "fact_type",
+     "name": "text",
      "serde": {},
-     "type": "FactType"
+     "type": "Box<str>"
+    },
+    {
+     "name": "span",
+     "serde": {},
+     "type": "Span"
+    },
+    {
+     "name": "kind",
+     "serde": {
+      "with": "AssertionKindCodec"
+     },
+     "type": "AssertionKind"
     },
     {
      "name": "predicate",
      "serde": {},
-     "type": "Predicate"
+     "type": "Option<AssertionPredicateView>"
     },
     {
-     "name": "reporter",
+     "name": "roles",
      "serde": {},
-     "type": "Option<SlotValue>"
+     "type": "BoundedRows<AssertionFillerView, MAX_SLOT_FILLERS>"
     },
     {
-     "name": "evidence",
+     "name": "circumstances",
      "serde": {},
-     "type": "BoundedRows<Span, MAX_EVIDENCE_SPANS>"
-    },
-    {
-     "name": "slots",
-     "serde": {},
-     "type": "Slots"
+     "type": "BoundedRows<AssertionFillerView, MAX_SLOT_FILLERS>"
     },
     {
      "name": "polarity",
-     "serde": {},
+     "serde": {
+      "with": "PolarityCodec"
+     },
      "type": "Polarity"
     },
     {
      "name": "modality",
-     "serde": {},
+     "serde": {
+      "with": "ModalityCodec"
+     },
      "type": "Modality"
     },
     {
-     "name": "time",
+     "name": "recurrence",
+     "serde": {
+      "with": "RecurrenceCodec"
+     },
+     "type": "Recurrence"
+    },
+    {
+     "name": "attribution",
      "serde": {},
-     "type": "AssertionTime"
+     "type": "BoundedRows<AttributionView, MAX_ATTRIBUTION>"
+    },
+    {
+     "name": "links",
+     "serde": {},
+     "type": "BoundedRows<AssertionLinkView, MAX_LINKS>"
+    },
+    {
+     "name": "nested",
+     "serde": {},
+     "type": "bool"
+    },
+    {
+     "name": "fallback",
+     "serde": {},
+     "type": "AssertionFallbackView"
     }
    ],
    "serde": {}
@@ -6376,6 +7495,143 @@
    "serde": {
     "try_from": "AssertionInspectFields"
    }
+  },
+  "AssertionLinkView": {
+   "fields": [
+    {
+     "name": "kind",
+     "serde": {
+      "with": "LinkKindCodec"
+     },
+     "type": "LinkKind"
+    },
+    {
+     "name": "target",
+     "serde": {
+      "with": "assertion_id"
+     },
+     "type": "AssertionId"
+    }
+   ],
+   "serde": {}
+  },
+  "AssertionPredicateView": {
+   "fields": [
+    {
+     "name": "base_form",
+     "serde": {},
+     "type": "Box<str>"
+    },
+    {
+     "name": "definition",
+     "serde": {},
+     "type": "Box<str>"
+    },
+    {
+     "name": "text",
+     "serde": {},
+     "type": "Option<Box<str>>"
+    },
+    {
+     "name": "span",
+     "serde": {},
+     "type": "Option<Span>"
+    },
+    {
+     "name": "lang",
+     "serde": {},
+     "type": "Box<str>"
+    },
+    {
+     "name": "resolution",
+     "serde": {
+      "with": "PredicateResolutionCodec"
+     },
+     "type": "PredicateResolution"
+    }
+   ],
+   "serde": {}
+  },
+  "AssertionTimeAnchorView": {
+   "fields": [
+    {
+     "name": "target",
+     "serde": {
+      "with": "assertion_id"
+     },
+     "type": "AssertionId"
+    },
+    {
+     "name": "relation",
+     "serde": {
+      "with": "AnchorRelationCodec"
+     },
+     "type": "AnchorRelation"
+    },
+    {
+     "name": "offset",
+     "serde": {},
+     "type": "Option<AnchorOffsetView>"
+    }
+   ],
+   "serde": {}
+  },
+  "AssertionTimeView": {
+   "fields": [
+    {
+     "name": "text",
+     "serde": {},
+     "type": "Option<Box<str>>"
+    },
+    {
+     "name": "span",
+     "serde": {},
+     "type": "Option<Span>"
+    },
+    {
+     "name": "value",
+     "serde": {},
+     "type": "Option<Box<str>>"
+    },
+    {
+     "name": "precision",
+     "serde": {},
+     "type": "TimePrecision"
+    },
+    {
+     "name": "zone",
+     "serde": {
+      "with": "ZoneCodec"
+     },
+     "type": "Zone"
+    },
+    {
+     "name": "approximate",
+     "serde": {},
+     "type": "bool"
+    },
+    {
+     "name": "anchor",
+     "serde": {},
+     "type": "Option<AssertionTimeAnchorView>"
+    }
+   ],
+   "serde": {}
+  },
+  "AttachmentView": {
+   "fields": [
+    {
+     "name": "text",
+     "serde": {},
+     "type": "Box<str>"
+    },
+    {
+     "name": "media_type",
+     "serde": {},
+     "type": "Box<str>"
+    }
+   ],
+   "serde": {}
   },
   "AttributeDecl": {
    "fields": [
@@ -6417,6 +7673,45 @@
       "skip_serializing_if": "Option::is_none"
      },
      "type": "Option<LiteralValue>"
+    }
+   ],
+   "serde": {}
+  },
+  "AttributionView": {
+   "fields": [
+    {
+     "name": "agent",
+     "serde": {
+      "with": "AttributionAgentCodec"
+     },
+     "type": "AttributionAgent"
+    },
+    {
+     "name": "basis",
+     "serde": {
+      "with": "AttributionBasisCodec"
+     },
+     "type": "AttributionBasis"
+    },
+    {
+     "name": "span",
+     "serde": {},
+     "type": "Option<Span>"
+    }
+   ],
+   "serde": {}
+  },
+  "AudienceView": {
+   "fields": [
+    {
+     "name": "agent",
+     "serde": {},
+     "type": "SourceIdentity"
+    },
+    {
+     "name": "primary",
+     "serde": {},
+     "type": "bool"
     }
    ],
    "serde": {}
@@ -6548,6 +7843,48 @@
    ],
    "serde": {}
   },
+  "CivilDateTime": {
+   "fields": [
+    {
+     "name": "year",
+     "serde": {},
+     "type": "i32"
+    },
+    {
+     "name": "month",
+     "serde": {},
+     "type": "u8"
+    },
+    {
+     "name": "day",
+     "serde": {},
+     "type": "u8"
+    },
+    {
+     "name": "hour",
+     "serde": {},
+     "type": "u8"
+    },
+    {
+     "name": "minute",
+     "serde": {},
+     "type": "u8"
+    },
+    {
+     "name": "second",
+     "serde": {},
+     "type": "u8"
+    },
+    {
+     "name": "nanosecond",
+     "serde": {},
+     "type": "u32"
+    }
+   ],
+   "serde": {
+    "try_from": "CivilDateTimeFields"
+   }
+  },
   "ClaimView": {
    "fields": [
     {
@@ -6631,6 +7968,14 @@
       "with": "ComposeDispositionCodec"
      },
      "type": "ComposeDisposition"
+    },
+    {
+     "name": "time_path",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<TimeRejectionPath>"
     }
    ],
    "serde": {}
@@ -6687,6 +8032,26 @@
      "name": "unit",
      "serde": {},
      "type": "CostUnit"
+    }
+   ],
+   "serde": {}
+  },
+  "CreatedAtView": {
+   "fields": [
+    {
+     "name": "value",
+     "serde": {},
+     "type": "TimePoint"
+    },
+    {
+     "name": "precision",
+     "serde": {},
+     "type": "TimePrecision"
+    },
+    {
+     "name": "zone",
+     "serde": {},
+     "type": "Option<CreatedAtZoneView>"
     }
    ],
    "serde": {}
@@ -7110,6 +8475,66 @@
    ],
    "serde": {}
   },
+  "EncodeGraphEdgeFields": {
+   "fields": [
+    {
+     "name": "source",
+     "serde": {
+      "with": "serde_bytes"
+     },
+     "type": "[u8; 16]"
+    },
+    {
+     "name": "target",
+     "serde": {
+      "with": "serde_bytes"
+     },
+     "type": "[u8; 16]"
+    },
+    {
+     "name": "predicate",
+     "serde": {},
+     "type": "String"
+    },
+    {
+     "name": "kind",
+     "serde": {},
+     "type": "String"
+    },
+    {
+     "name": "confidence",
+     "serde": {},
+     "type": "f32"
+    },
+    {
+     "name": "event_at_unix_nanos",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<u64>"
+    },
+    {
+     "name": "polarity",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<Polarity>"
+    },
+    {
+     "name": "modality",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<Modality>"
+    }
+   ],
+   "serde": {
+    "remote": "EncodeGraphEdge"
+   }
+  },
   "EncodeGraphNode": {
    "fields": [
     {
@@ -7162,7 +8587,7 @@
       "default": true,
       "skip_serializing_if": "Option::is_none"
      },
-     "type": "Option<SourceContext>"
+     "type": "Option<SourceContextView>"
     },
     {
      "name": "act_as",
@@ -7236,7 +8661,7 @@
      "type": "MemoryKindWire"
     },
     {
-     "name": "created_at_unix_nanos",
+     "name": "ingested_at",
      "serde": {},
      "type": "u64"
     },
@@ -7366,17 +8791,17 @@
      "type": "f32"
     },
     {
-     "name": "created_at_unix_nanos",
+     "name": "ingested_at",
      "serde": {},
      "type": "u64"
     },
     {
-     "name": "said_at",
+     "name": "created_at",
      "serde": {
       "default": true,
       "skip_serializing_if": "Option::is_none"
      },
-     "type": "Option<SourceTime>"
+     "type": "Option<CreatedAtView>"
     },
     {
      "name": "vector_dim",
@@ -7614,7 +9039,7 @@
       "default": true,
       "skip_serializing_if": "Option::is_none"
      },
-     "type": "Option<SourceContext>"
+     "type": "Option<SourceContextView>"
     },
     {
      "name": "vector",
@@ -8650,23 +10075,23 @@
      "type": "String"
     },
     {
-     "name": "said_at",
+     "name": "created_at",
      "serde": {
       "default": true,
       "skip_serializing_if": "Option::is_none"
      },
-     "type": "Option<SourceTime>"
+     "type": "Option<CreatedAtView>"
     },
     {
-     "name": "event_time",
+     "name": "promoted_assertion",
      "serde": {
       "default": true,
       "skip_serializing_if": "Option::is_none"
      },
-     "type": "Option<PromotedEventTime>"
+     "type": "Option<PromotedAssertionView>"
     },
     {
-     "name": "created_at_unix_nanos",
+     "name": "ingested_at",
      "serde": {},
      "type": "u64"
     },
@@ -8964,6 +10389,108 @@
    ],
    "serde": {}
   },
+  "GenericRelationIdentity": {
+   "fields": [
+    {
+     "name": "assertion_id",
+     "serde": {},
+     "type": "AssertionId"
+    },
+    {
+     "name": "ordinal",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "label",
+     "serde": {},
+     "type": "GenericRelationLabel"
+    }
+   ],
+   "serde": {}
+  },
+  "GenericRelationIdentityFields": {
+   "fields": [
+    {
+     "name": "assertion_id",
+     "serde": {
+      "with": "assertion_id"
+     },
+     "type": "AssertionId"
+    },
+    {
+     "name": "ordinal",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "slot",
+     "serde": {},
+     "type": "GenericRelationSlot"
+    },
+    {
+     "name": "base_form",
+     "serde": {},
+     "type": "T"
+    },
+    {
+     "name": "definition",
+     "serde": {},
+     "type": "T"
+    },
+    {
+     "name": "lang",
+     "serde": {},
+     "type": "T"
+    }
+   ],
+   "serde": {}
+  },
+  "GenericRelationView": {
+   "fields": [
+    {
+     "name": "identity",
+     "serde": {},
+     "type": "GenericRelationIdentity"
+    },
+    {
+     "name": "from_entity",
+     "serde": {
+      "with": "byte_array16"
+     },
+     "type": "[u8; 16]"
+    },
+    {
+     "name": "to_entity",
+     "serde": {
+      "with": "byte_array16"
+     },
+     "type": "[u8; 16]"
+    },
+    {
+     "name": "polarity",
+     "serde": {
+      "with": "PolarityCodec"
+     },
+     "type": "Polarity"
+    },
+    {
+     "name": "modality",
+     "serde": {
+      "with": "ModalityCodec"
+     },
+     "type": "Modality"
+    },
+    {
+     "name": "recurrence",
+     "serde": {
+      "with": "RecurrenceCodec"
+     },
+     "type": "Recurrence"
+    }
+   ],
+   "serde": {}
+  },
   "GetCapabilitiesRequest": {
    "fields": [
     {
@@ -9010,6 +10537,11 @@
      "type": "String"
     },
     {
+     "name": "relation",
+     "serde": {},
+     "type": "Option<RelationIdentity>"
+    },
+    {
      "name": "polarity",
      "serde": {},
      "type": "Option<Polarity>"
@@ -9018,9 +10550,80 @@
      "name": "modality",
      "serde": {},
      "type": "Option<Modality>"
+    },
+    {
+     "name": "recurrence",
+     "serde": {},
+     "type": "Option<Recurrence>"
     }
    ],
    "serde": {}
+  },
+  "GraphEdgeFields": {
+   "fields": [
+    {
+     "name": "from_id",
+     "serde": {
+      "with": "byte_array16"
+     },
+     "type": "[u8; 16]"
+    },
+    {
+     "name": "to_id",
+     "serde": {
+      "with": "byte_array16"
+     },
+     "type": "[u8; 16]"
+    },
+    {
+     "name": "kind",
+     "serde": {},
+     "type": "u8"
+    },
+    {
+     "name": "label",
+     "serde": {},
+     "type": "String"
+    },
+    {
+     "name": "relation",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<RelationIdentity>"
+    },
+    {
+     "name": "polarity",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none",
+      "with": "optional_polarity"
+     },
+     "type": "Option<Polarity>"
+    },
+    {
+     "name": "modality",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none",
+      "with": "optional_modality"
+     },
+     "type": "Option<Modality>"
+    },
+    {
+     "name": "recurrence",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none",
+      "with": "optional_recurrence"
+     },
+     "type": "Option<Recurrence>"
+    }
+   ],
+   "serde": {
+    "remote": "GraphEdge"
+   }
   },
   "GraphEnrichment": {
    "fields": [
@@ -9115,7 +10718,7 @@
     {
      "name": "id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -9324,7 +10927,7 @@
      "serde": {
       "default": true,
       "skip_serializing_if": "Option::is_none",
-      "with": "opt_byte_array16"
+      "with": "opt_strict_byte_array16"
      },
      "type": "Option<[u8; 16]>"
     },
@@ -9342,20 +10945,20 @@
      "type": "Option<u32>"
     },
     {
-     "name": "said_at",
+     "name": "created_at",
      "serde": {
       "default": true,
       "skip_serializing_if": "Option::is_none"
      },
-     "type": "Option<SourceTime>"
+     "type": "Option<CreatedAtView>"
     },
     {
-     "name": "event_time",
+     "name": "promoted_assertion",
      "serde": {
       "default": true,
       "skip_serializing_if": "Option::is_none"
      },
-     "type": "Option<PromotedEventTime>"
+     "type": "Option<PromotedAssertionView>"
     },
     {
      "name": "mentions",
@@ -9485,21 +11088,32 @@
     },
     {
      "name": "polarity",
-     "serde": {},
+     "serde": {
+      "with": "PolarityCodec"
+     },
      "type": "Polarity"
     },
     {
      "name": "modality",
-     "serde": {},
+     "serde": {
+      "with": "ModalityCodec"
+     },
      "type": "Modality"
     },
     {
-     "name": "event_time",
+     "name": "recurrence",
+     "serde": {
+      "with": "RecurrenceCodec"
+     },
+     "type": "Recurrence"
+    },
+    {
+     "name": "promoted_assertion",
      "serde": {
       "default": true,
       "skip_serializing_if": "Option::is_none"
      },
-     "type": "Option<TraceTimeBounds>"
+     "type": "Option<PromotedAssertionView>"
     }
    ],
    "serde": {}
@@ -10243,7 +11857,7 @@
       "default": true,
       "skip_serializing_if": "Option::is_none"
      },
-     "type": "Option<SourceContext>"
+     "type": "Option<SourceContextView>"
     },
     {
      "name": "assertion_inspect",
@@ -10299,17 +11913,17 @@
      "type": "u8"
     },
     {
-     "name": "created_at_unix_nanos",
+     "name": "ingested_at",
      "serde": {},
      "type": "u64"
     },
     {
-     "name": "said_at",
+     "name": "created_at",
      "serde": {
       "default": true,
       "skip_serializing_if": "Option::is_none"
      },
-     "type": "Option<SourceTime>"
+     "type": "Option<CreatedAtView>"
     },
     {
      "name": "last_accessed_at_unix_nanos",
@@ -10509,7 +12123,7 @@
      "type": "u64"
     },
     {
-     "name": "created_at_unix_nanos",
+     "name": "ingested_at",
      "serde": {},
      "type": "u64"
     },
@@ -10564,20 +12178,20 @@
      "type": "Option<u64>"
     },
     {
-     "name": "said_at",
+     "name": "created_at",
      "serde": {
       "default": true,
       "skip_serializing_if": "Option::is_none"
      },
-     "type": "Option<SourceTime>"
+     "type": "Option<CreatedAtView>"
     },
     {
-     "name": "event_time",
+     "name": "promoted_assertion",
      "serde": {
       "default": true,
       "skip_serializing_if": "Option::is_none"
      },
-     "type": "Option<PromotedEventTime>"
+     "type": "Option<PromotedAssertionView>"
     },
     {
      "name": "edges_out_count",
@@ -10737,6 +12351,21 @@
       "skip_serializing_if": "Option::is_none"
      },
      "type": "Option<TraceSection<RecallTraceHydration>>"
+    }
+   ],
+   "serde": {}
+  },
+  "OpenRelationLabel": {
+   "fields": [
+    {
+     "name": "text",
+     "serde": {},
+     "type": "String"
+    },
+    {
+     "name": "definition",
+     "serde": {},
+     "type": "String"
     }
    ],
    "serde": {}
@@ -11106,11 +12735,28 @@
      "name": "shape",
      "serde": {},
      "type": "RoleValueShape"
+    },
+    {
+     "name": "slot",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none",
+      "with": "optional_structural_slot"
+     },
+     "type": "Option<StructuralSlot>"
+    },
+    {
+     "name": "quantity_of",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<String>"
     }
    ],
    "serde": {}
   },
-  "PromotedEventTime": {
+  "PromotedAssertionView": {
    "fields": [
     {
      "name": "assertion_id",
@@ -11120,9 +12766,28 @@
      "type": "AssertionId"
     },
     {
-     "name": "interval",
+     "name": "time",
      "serde": {},
-     "type": "TimeInterval"
+     "type": "Option<PromotedTimeView>"
+    }
+   ],
+   "serde": {}
+  },
+  "PromotedTimeView": {
+   "fields": [
+    {
+     "name": "start",
+     "serde": {
+      "with": "AssertionTimeBoundCodec"
+     },
+     "type": "AssertionTimeBound"
+    },
+    {
+     "name": "end",
+     "serde": {
+      "with": "AssertionTimeBoundCodec"
+     },
+     "type": "AssertionTimeBound"
     },
     {
      "name": "precision",
@@ -11135,17 +12800,17 @@
      "type": "bool"
     },
     {
-     "name": "quote_span",
+     "name": "span",
      "serde": {},
-     "type": "Span"
+     "type": "Option<Span>"
     },
     {
      "name": "anchor",
      "serde": {},
-     "type": "TimeAnchor"
+     "type": "Option<AssertionTimeAnchorView>"
     },
     {
-     "name": "quote",
+     "name": "text",
      "serde": {
       "skip_serializing_if": "Option::is_none"
      },
@@ -11181,6 +12846,118 @@
       "skip_serializing_if": "Option::is_none"
      },
      "type": "Option<u64>"
+    }
+   ],
+   "serde": {}
+  },
+  "QuantityRefView": {
+   "fields": [
+    {
+     "name": "assertion",
+     "serde": {
+      "with": "assertion_id"
+     },
+     "type": "AssertionId"
+    },
+    {
+     "name": "ordinal",
+     "serde": {},
+     "type": "u16"
+    }
+   ],
+   "serde": {}
+  },
+  "QuantitySpansCodec": {
+   "fields": [
+    {
+     "name": "value",
+     "serde": {},
+     "type": "Option<Span>"
+    },
+    {
+     "name": "unit",
+     "serde": {},
+     "type": "Option<Span>"
+    },
+    {
+     "name": "of",
+     "serde": {},
+     "type": "Option<Span>"
+    }
+   ],
+   "serde": {
+    "remote": "QuantitySpans"
+   }
+  },
+  "QuantityUnitCodec": {
+   "fields": [
+    {
+     "name": "text",
+     "serde": {},
+     "type": "Box<str>"
+    },
+    {
+     "name": "code",
+     "serde": {},
+     "type": "Option<Box<str>>"
+    }
+   ],
+   "serde": {
+    "remote": "QuantityUnit"
+   }
+  },
+  "QuantityView": {
+   "fields": [
+    {
+     "name": "value",
+     "serde": {
+      "with": "QuantityValueCodec"
+     },
+     "type": "QuantityValue"
+    },
+    {
+     "name": "unit",
+     "serde": {
+      "with": "QuantityUnitCodec"
+     },
+     "type": "QuantityUnit"
+    },
+    {
+     "name": "property",
+     "serde": {},
+     "type": "Box<str>"
+    },
+    {
+     "name": "of",
+     "serde": {},
+     "type": "Option<QuantityOfView>"
+    },
+    {
+     "name": "approximate",
+     "serde": {},
+     "type": "bool"
+    },
+    {
+     "name": "subset_of",
+     "serde": {},
+     "type": "Option<QuantityRefView>"
+    },
+    {
+     "name": "inferred",
+     "serde": {},
+     "type": "bool"
+    },
+    {
+     "name": "derived",
+     "serde": {},
+     "type": "bool"
+    },
+    {
+     "name": "spans",
+     "serde": {
+      "with": "QuantitySpansCodec"
+     },
+     "type": "QuantitySpans"
     }
    ],
    "serde": {}
@@ -12956,6 +14733,14 @@
      "type": "String"
     },
     {
+     "name": "definition",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<String>"
+    },
+    {
      "name": "from_entity",
      "serde": {
       "with": "serde_bytes"
@@ -13508,123 +15293,6 @@
    ],
    "serde": {}
   },
-  "RelationView": {
-   "fields": [
-    {
-     "name": "relation_id",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
-    },
-    {
-     "name": "chain_root",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
-    },
-    {
-     "name": "relation_type",
-     "serde": {},
-     "type": "String"
-    },
-    {
-     "name": "polarity",
-     "serde": {},
-     "type": "Polarity"
-    },
-    {
-     "name": "modality",
-     "serde": {},
-     "type": "Modality"
-    },
-    {
-     "name": "from_entity",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
-    },
-    {
-     "name": "to_entity",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
-    },
-    {
-     "name": "properties_blob",
-     "serde": {},
-     "type": "Vec<u8>"
-    },
-    {
-     "name": "evidence",
-     "serde": {},
-     "type": "EvidenceRefWire"
-    },
-    {
-     "name": "extractor_id",
-     "serde": {},
-     "type": "u32"
-    },
-    {
-     "name": "extracted_at_unix_nanos",
-     "serde": {},
-     "type": "u64"
-    },
-    {
-     "name": "confidence",
-     "serde": {},
-     "type": "f32"
-    },
-    {
-     "name": "valid_from_unix_nanos",
-     "serde": {},
-     "type": "u64"
-    },
-    {
-     "name": "valid_to_unix_nanos",
-     "serde": {},
-     "type": "u64"
-    },
-    {
-     "name": "version",
-     "serde": {},
-     "type": "u32"
-    },
-    {
-     "name": "superseded_by",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
-    },
-    {
-     "name": "supersedes",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
-    },
-    {
-     "name": "tombstoned",
-     "serde": {},
-     "type": "bool"
-    },
-    {
-     "name": "tombstoned_at_unix_nanos",
-     "serde": {},
-     "type": "u64"
-    },
-    {
-     "name": "flags",
-     "serde": {},
-     "type": "u32"
-    }
-   ],
-   "serde": {}
-  },
   "RequestEnvelope": {
    "fields": [
     {
@@ -13958,7 +15626,9 @@
    "fields": [
     {
      "name": "schema_generation_id",
-     "serde": {},
+     "serde": {
+      "serialize_with": "schema_generation_id::serialize"
+     },
      "type": "SchemaGenerationId"
     },
     {
@@ -14199,6 +15869,26 @@
      "name": "severity",
      "serde": {},
      "type": "u8"
+    }
+   ],
+   "serde": {}
+  },
+  "SegmentSourceView": {
+   "fields": [
+    {
+     "name": "span",
+     "serde": {},
+     "type": "Span"
+    },
+    {
+     "name": "created_at",
+     "serde": {},
+     "type": "Option<CreatedAtView>"
+    },
+    {
+     "name": "creator",
+     "serde": {},
+     "type": "Option<SourceIdentity>"
     }
    ],
    "serde": {}
@@ -14464,9 +16154,16 @@
      "type": "u32"
     },
     {
-     "name": "role",
+     "name": "slot",
+     "serde": {
+      "with": "StructuralSlotCodec"
+     },
+     "type": "StructuralSlot"
+    },
+    {
+     "name": "filler",
      "serde": {},
-     "type": "SlotRole"
+     "type": "u16"
     },
     {
      "name": "reason",
@@ -14477,6 +16174,63 @@
     }
    ],
    "serde": {}
+  },
+  "SourceContextView": {
+   "fields": [
+    {
+     "name": "created_at",
+     "serde": {},
+     "type": "Option<CreatedAtView>"
+    },
+    {
+     "name": "creator",
+     "serde": {},
+     "type": "Option<SourceIdentity>"
+    },
+    {
+     "name": "submitter",
+     "serde": {},
+     "type": "Option<SourceIdentity>"
+    },
+    {
+     "name": "audience",
+     "serde": {},
+     "type": "BoundedRows<AudienceView, 4096>"
+    },
+    {
+     "name": "source",
+     "serde": {},
+     "type": "Option<SourceView>"
+    },
+    {
+     "name": "attachments",
+     "serde": {},
+     "type": "BoundedRows<AttachmentView, 16>"
+    },
+    {
+     "name": "lang",
+     "serde": {},
+     "type": "Option<Box<str>>"
+    },
+    {
+     "name": "region",
+     "serde": {},
+     "type": "Option<Box<str>>"
+    },
+    {
+     "name": "segments",
+     "serde": {},
+     "type": "BoundedRows<SegmentSourceView, 4096>"
+    }
+   ],
+   "serde": {}
+  },
+  "SourceIdentity": {
+   "fields": [],
+   "newtype": "String",
+   "serde": {
+    "try_from": "String"
+   }
   },
   "SourceSpan": {
    "fields": [
@@ -14494,6 +16248,26 @@
      "name": "length",
      "serde": {},
      "type": "u32"
+    }
+   ],
+   "serde": {}
+  },
+  "SourceView": {
+   "fields": [
+    {
+     "name": "id",
+     "serde": {},
+     "type": "Option<Box<str>>"
+    },
+    {
+     "name": "title",
+     "serde": {},
+     "type": "Option<Box<str>>"
+    },
+    {
+     "name": "part_of",
+     "serde": {},
+     "type": "Option<Box<str>>"
     }
    ],
    "serde": {}
@@ -14870,6 +16644,23 @@
     }
    ],
    "serde": {}
+  },
+  "Span": {
+   "fields": [
+    {
+     "name": "start",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "end",
+     "serde": {},
+     "type": "u32"
+    }
+   ],
+   "serde": {
+    "try_from": "SpanBounds"
+   }
   },
   "StageAutoEdgePayload": {
    "fields": [
@@ -16062,40 +17853,44 @@
   "TraversalStepWire": {
    "fields": [
     {
-     "name": "relation_id",
-     "serde": {
-      "with": "serde_bytes"
-     },
-     "type": "[u8; 16]"
+     "name": "identity",
+     "serde": {},
+     "type": "RelationIdentity"
     },
     {
      "name": "from",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
     {
      "name": "to",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
     {
-     "name": "relation_type",
-     "serde": {},
-     "type": "String"
-    },
-    {
      "name": "polarity",
-     "serde": {},
+     "serde": {
+      "with": "PolarityCodec"
+     },
      "type": "Polarity"
     },
     {
      "name": "modality",
-     "serde": {},
+     "serde": {
+      "with": "ModalityCodec"
+     },
      "type": "Modality"
+    },
+    {
+     "name": "recurrence",
+     "serde": {
+      "with": "RecurrenceCodec"
+     },
+     "type": "Recurrence"
     },
     {
      "name": "depth",
@@ -16209,6 +18004,161 @@
     },
     {
      "name": "operations_applied",
+     "serde": {},
+     "type": "u32"
+    }
+   ],
+   "serde": {}
+  },
+  "TypedRelationIdentity": {
+   "fields": [
+    {
+     "name": "relation_id",
+     "serde": {
+      "with": "byte_array16"
+     },
+     "type": "[u8; 16]"
+    },
+    {
+     "name": "relation_type",
+     "serde": {},
+     "type": "String"
+    },
+    {
+     "name": "assertion_id",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none",
+      "with": "optional"
+     },
+     "type": "Option<AssertionId>"
+    },
+    {
+     "name": "open_label",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<Box<OpenRelationLabel>>"
+    }
+   ],
+   "serde": {}
+  },
+  "TypedRelationView": {
+   "fields": [
+    {
+     "name": "identity",
+     "serde": {},
+     "type": "TypedRelationIdentity"
+    },
+    {
+     "name": "chain_root",
+     "serde": {
+      "with": "byte_array16"
+     },
+     "type": "[u8; 16]"
+    },
+    {
+     "name": "polarity",
+     "serde": {
+      "with": "PolarityCodec"
+     },
+     "type": "Polarity"
+    },
+    {
+     "name": "modality",
+     "serde": {
+      "with": "ModalityCodec"
+     },
+     "type": "Modality"
+    },
+    {
+     "name": "recurrence",
+     "serde": {
+      "with": "RecurrenceCodec"
+     },
+     "type": "Recurrence"
+    },
+    {
+     "name": "from_entity",
+     "serde": {
+      "with": "byte_array16"
+     },
+     "type": "[u8; 16]"
+    },
+    {
+     "name": "to_entity",
+     "serde": {
+      "with": "byte_array16"
+     },
+     "type": "[u8; 16]"
+    },
+    {
+     "name": "properties_blob",
+     "serde": {},
+     "type": "Vec<u8>"
+    },
+    {
+     "name": "evidence",
+     "serde": {},
+     "type": "EvidenceRefWire"
+    },
+    {
+     "name": "extractor_id",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "extracted_at_unix_nanos",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "confidence",
+     "serde": {},
+     "type": "f32"
+    },
+    {
+     "name": "valid_from_unix_nanos",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "valid_to_unix_nanos",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "version",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "superseded_by",
+     "serde": {
+      "with": "byte_array16"
+     },
+     "type": "[u8; 16]"
+    },
+    {
+     "name": "supersedes",
+     "serde": {
+      "with": "byte_array16"
+     },
+     "type": "[u8; 16]"
+    },
+    {
+     "name": "tombstoned",
+     "serde": {},
+     "type": "bool"
+    },
+    {
+     "name": "tombstoned_at_unix_nanos",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "flags",
      "serde": {},
      "type": "u32"
     }
@@ -16346,6 +18296,13 @@
     }
    ],
    "serde": {}
+  },
+  "ZoneOffset": {
+   "fields": [],
+   "newtype": "i32",
+   "serde": {
+    "try_from": "i32"
+   }
   }
  },
  "unparsed": []

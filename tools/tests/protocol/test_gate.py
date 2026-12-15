@@ -31,7 +31,7 @@ def _stage_gate(staged):
 def _run_gate(staged, *args, path=None):
     return subprocess.run(
         [sys.executable, "-B", "tools/check", "protocol", *(args or ("--strict-provenance",))],
-        cwd=staged, capture_output=True, text=True,
+        cwd=staged, capture_output=True, text=True, check=False,
         env={
             **os.environ,
             "CARGO_TARGET_DIR": str(cargo_target_dir()),
@@ -205,15 +205,7 @@ elif action not in ("status", "archive"):
 
         result = _run_gate(self.staged, "--refresh", str(repo), path=self.bin)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertEqual(result.stdout, (
-            "  structs     1  (+1 -0 ~0)\n"
-            "      added   New\n"
-            "  enums       0  (+0 -0 ~0)\n"
-            "  opcodes     0  (+0 -0 ~0)\n"
-        ))
-        self.assertRegex(
-            result.stderr,
-            r"^protocol refresh: read conformance/SOURCE\.txt: .*No such file or directory[^\n]*\n$",
-        )
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(result.stderr, "error: missing conformance/SOURCE.txt provenance\n")
         self.assertEqual(self.manifest.read_bytes(), starting)
         self.assertFalse(source.exists())

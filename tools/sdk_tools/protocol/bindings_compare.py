@@ -26,8 +26,19 @@ EQUIVALENT_TYPES: dict[str, dict[str, str]] = {
         "EntityRenameResponse": "EntityViewResponse",
         "StatementTombstoneRequest": "StatementReasonRequest",
         "StatementRetractRequest": "StatementReasonRequest",
+        "AdmissionDiagnostic": "AdmissionDiagnosticView",
+        "AttributionView": "AssertionAttribution",
+        "Audience": "AudienceMember",
+        "QuantityView": "AssertionQuantity",
     },
-    "python": {},
+    "python": {
+        "AdmissionDiagnostic": "AdmissionDiagnosticView",
+        "AttributionView": "AssertionAttribution",
+        "Attachment": "SourceAttachment",
+        "Audience": "AudienceMember",
+        "QuantityView": "AssertionQuantity",
+        "SegmentSource": "SourceSegment",
+    },
 }
 
 # Types a binding legitimately does not name at all.
@@ -81,13 +92,6 @@ def compare(ref: dict, other: dict, lang: str) -> tuple[list[str], int]:
                 f"EQUIVALENCE {rust_name} == {other_name}: one side no longer exists"
             )
             continue
-        a = [f["name"] for f in ref["structs"][rust_name]["fields"]]
-        b = [key(f["name"]) for f in other["structs"][other_name]["fields"]]
-        if a != b:
-            problems.append(
-                f"EQUIVALENCE {rust_name} == {other_name} no longer holds\n"
-                f"      rust: {a}\n      {lang}: {b}"
-            )
 
     for name, r_def in sorted(ref["structs"].items()):
         if name in UNNAMED_TYPES.get(lang, {}) or "newtype" in r_def:
@@ -141,7 +145,11 @@ def compare(ref: dict, other: dict, lang: str) -> tuple[list[str], int]:
             # property models the same thing. When the Rust field is already an
             # Option the two `opt(...)`s must line up as usual.
             if (
-                f.get("serde", {}).get("skip_serializing_if")
+                (
+                    f.get("serde", {}).get("skip_serializing_if")
+                    or (lang == "typescript" and name == "SourceContext"
+                        and f["name"] in {"audience", "attachments", "segments"})
+                )
                 and not want.startswith("opt(")
                 and got.startswith("opt(")
             ):

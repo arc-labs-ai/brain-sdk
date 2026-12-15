@@ -18,6 +18,7 @@ use crate::wire::types::{
 pub struct EncodeBuilder {
     text: String,
     session_id: u64,
+    txn_id: Option<WireUuid>,
     source_context: Option<SourceContext>,
     act_as: Option<ActAs>,
     wait: WaitMode,
@@ -31,6 +32,7 @@ impl EncodeBuilder {
         Self {
             text: text.into(),
             session_id: 0,
+            txn_id: None,
             source_context: None,
             act_as: None,
             wait: WaitMode::Ack,
@@ -83,7 +85,14 @@ impl EncodeBuilder {
         self
     }
 
-    /// Set the utterance's source provenance and optional said-at.
+    /// Enroll the write and its source context in an open transaction.
+    #[must_use]
+    pub fn txn_id(mut self, txn_id: WireUuid) -> Self {
+        self.txn_id = Some(txn_id);
+        self
+    }
+
+    /// Supply provenance and the optional source creation time for this text.
     #[must_use]
     pub fn source_context(mut self, source_context: SourceContext) -> Self {
         self.source_context = Some(source_context);
@@ -91,10 +100,10 @@ impl EncodeBuilder {
     }
 
     /// Opt out of content dedup and force a distinct memory. By default Brain
-    /// dedupes by space, session, text and normalized speaker and returns the
+    /// dedupes by space, session, text and normalized creator and returns the
     /// existing memory (`was_deduplicated = true`) without writing.
     /// Call this when the same text is a genuinely distinct observation that
-    /// must coexist (e.g. the same fact re-stated at a different said-at).
+    /// must coexist (e.g. the same fact recorded at a different source time).
     #[must_use]
     pub fn allow_duplicates(mut self, allow: bool) -> Self {
         self.allow_duplicates = allow;
@@ -107,7 +116,7 @@ impl EncodeBuilder {
         EncodeRequest {
             text: self.text,
             session_id: self.session_id,
-            txn_id: None,
+            txn_id: self.txn_id,
             source_context: self.source_context,
             act_as: self.act_as,
             wait: self.wait,

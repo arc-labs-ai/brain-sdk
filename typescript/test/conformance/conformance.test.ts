@@ -11,11 +11,8 @@
  * `frame_*` cases carry a full 31-byte BRNF header + payload; all other cases
  * are payload-only (CBOR map + any trailing raw-vector section).
  *
- * What this file does NOT prove: that decoded values land in the right
- * properties. Both of its assertions run through the encoder, so inverting a
- * field pair in a decoder and its encoder together passes every check here —
- * verified by injecting exactly that swap into the Python SDK, where the whole
- * suite stayed green. Catching it is `field-names.test.ts`'s job.
+ * The focused assertions also pin the decoded values for source clocks,
+ * promoted assertions, and inspection receipts.
  */
 
 import { readFileSync } from "node:fs";
@@ -42,6 +39,7 @@ import {
   decodeAdminRejectMerge,
   decodeAdminRejectMergeResponse,
   decodeEncode,
+  decodeEncodeResponse,
   decodeEncodeVectorDirect,
   decodeError,
   decodeGraphFetchResponse,
@@ -72,6 +70,12 @@ import {
   encodeSpaceStatusResponse,
   SchemaScope,
   WireErrorCode,
+  type AssertionInspectRow,
+  type AssertionInspectView,
+  type CreatedAt,
+  type PromotedAssertion,
+  type SegmentSource,
+  type SourceContext,
 } from "../../src/wire/types.js";
 import {
   codecs,
@@ -139,94 +143,223 @@ function readMirrorBody<T>(name: string): T {
 }
 
 const civilMinute = {
-  kind: "civil",
-  dt: { year: 2022, month: 11, day: 11, hour: 0, minute: 6, second: 0, nanosecond: 0 },
+  value: {
+    kind: "civil",
+    dt: { year: 2022, month: 11, day: 11, hour: 0, minute: 6, second: 0, nanosecond: 0 },
+  },
   precision: "Minute",
-};
+  zone: null,
+} satisfies CreatedAt;
+const ingestedAt = 1_700_000_000_123_000_000n;
 
 it("preserves the civil source clock on both native writes and the raw vector trailer", () => {
   const request = decodeEncode(readBin("req_encode"));
   const direct = decodeEncodeVectorDirect(readBin("req_encode_vector_direct"));
+  const segment: SegmentSource = {
+    span: { start: 0, end: 15 },
+    createdAt: {
+      value: { kind: "instant", nanos: 1_667_000_000_000_000_000n },
+      precision: "Second",
+      zone: { kind: "offset", seconds: 0 },
+    },
+    creator: "Morgan",
+  };
+  const sourceContext: SourceContext = {
+    createdAt: civilMinute,
+    creator: "alice",
+    submitter: "archive-import",
+    audience: [
+      { agent: "Bo", primary: true },
+      { agent: "Chen", primary: false },
+    ],
+    source: { id: "note-42", title: "Observations", partOf: "journal-7" },
+    attachments: [{ text: "Observation", mediaType: "image/png" }],
+    lang: "en",
+    region: "US",
+    segments: [segment],
+  };
   expect(request.text).toBe("the sky is blue");
-  expect(request.sourceContext).toMatchObject({
-    saidAt: civilMinute,
-    speaker: "alice",
-    listener: "Bo",
-    locale: "en-US",
-    document: { id: "note-42" },
-    attachments: [{ kind: "image", caption: "Observation" }],
+  expect(request.sourceContext).toEqual(sourceContext);
+  expect(direct.text).toBe("precomputed");
+  expect(direct.sourceContext).toEqual({
+    ...sourceContext,
+    segments: [{ ...segment, span: { start: 0, end: 11 } }],
   });
-  expect(direct.sourceContext).toEqual(request.sourceContext);
   expect(Array.from(direct.vector)).toEqual([1, 0.5, -0.25, 0.125]);
-  expect(decodeEncode(readBin("req_encode_act_as")).sourceContext ?? null).toBeNull();
+  expect(decodeEncode(readBin("req_encode_act_as")).sourceContext).toBeNull();
+  expect(decodeEncodeResponse(readBin("resp_encode"))).toMatchObject({
+    memoryId: 33059591799037110662230n,
+    ingestedAt,
+  });
+  expect(decodeEncodeResponse(readBin("resp_encode_vector_direct"))).toMatchObject({
+    memoryId: 42503532131241983733195n,
+    ingestedAt: 1_700_000_000_200_000_000n,
+  });
 
   const { items } = decodeMemoryListResponse(readBin("resp_memory_list"));
   expect(items).toHaveLength(1);
-  expect(items[0]?.saidAt).toEqual(request.sourceContext?.saidAt);
-});
-
-it("attaches the promoting assertion only to the matching recall hit and exchange turn", () => {
-  const { memories } = decodeRecallResponse(readBin("resp_recall"));
-  expect(memories).toHaveLength(1);
-  const hit = memories[0]!;
-  expect(hit.memoryId).toBe((7n << 96n) | (43n << 48n) | (2n << 16n));
-  expect(hit.speaker).toBe("alice");
-  expect(hit.exchange).toHaveLength(2);
-  const [before, matched] = hit.exchange;
-  expect(before).toMatchObject({ speaker: "Bo", matched: false });
-  expect(before?.eventTime ?? null).toBeNull();
-  expect(matched).toMatchObject({ memoryId: hit.memoryId, matched: true });
-  expect(hit.saidAt).toEqual(civilMinute);
-  expect(matched?.saidAt).toEqual(hit.saidAt);
-  expect(matched?.eventTime).toEqual(hit.eventTime);
-  expect(hit.eventTime).toMatchObject({
-    assertionId: { memoryId: hit.memoryId, generation: 3n, ordinal: 2 },
-    interval: {
-      start: { kind: "civil", dt: { year: 2022, month: 11, day: 10, hour: 0 } },
-      end: { kind: "civil", dt: { year: 2022, month: 11, day: 11, hour: 0 } },
-    },
-    precision: "Day",
-    anchor: { kind: "said_at" },
-    quoteSpan: { start: 23, end: 32 },
-    quote: "yesterday",
+  expect(items[0]).toMatchObject({
+    memoryId: 90741964512250256923566561981804856388n,
+    createdAt: civilMinute,
+    ingestedAt,
   });
 });
+
+it.each([
+  ["recall", "resp_recall"],
+  ["traced recall", "resp_recall_trace"],
+] as const)(
+  "attaches the promoting assertion only to the matching %s hit and exchange turn",
+  (_, name) => {
+    const { memories } = decodeRecallResponse(readBin(name));
+    expect(memories).toHaveLength(1);
+    const hit = memories[0]!;
+    const memoryId = (7n << 96n) | (43n << 48n) | (2n << 16n);
+    const midnight = { ...civilMinute.value.dt, minute: 0 };
+    const promotedAssertion: PromotedAssertion = {
+      assertionId: { memoryId, generation: 3n, ordinal: 2 },
+      time: {
+        start: { kind: "known", point: { kind: "civil", dt: { ...midnight, day: 10 } } },
+        end: { kind: "known", point: { kind: "civil", dt: midnight } },
+        precision: "Day",
+        approximate: false,
+        anchor: null,
+        span: { start: 23, end: 32 },
+        text: "yesterday",
+      },
+    };
+    expect(hit).toMatchObject({ memoryId, speaker: "alice", createdAt: civilMinute, ingestedAt });
+    expect(hit.promotedAssertion).toEqual(promotedAssertion);
+    expect(hit.exchange).toHaveLength(2);
+    const [before, matched] = hit.exchange;
+    expect(before).toMatchObject({
+      speaker: "Bo",
+      matched: false,
+      createdAt: null,
+      promotedAssertion: null,
+      ingestedAt: 1_700_000_000_023_000_000n,
+    });
+    expect(matched).toMatchObject({ memoryId, matched: true, createdAt: civilMinute, ingestedAt });
+    expect(matched?.promotedAssertion).toEqual(promotedAssertion);
+  },
+);
 
 it("retains qualification in native relation and graph reads", () => {
   const { relation, returnedViaSupersession } = decodeRelationGetResponse(
     readBin("resp_relation_get"),
   );
   expect(returnedViaSupersession).toBe(true);
-  expect(relation).toMatchObject({ polarity: "affirmed", modality: "actual" });
+  expect(relation).toMatchObject({
+    typed: { polarity: "positive", modality: "actual", recurrence: "single" },
+  });
 
   const { edges } = decodeGraphFetchResponse(readBin("resp_graph_fetch"));
-  expect(edges).toHaveLength(4);
-  expect(edges[0]).toMatchObject({ kind: 0, polarity: "denied", modality: "scheduled" });
-  expect(edges[1]).toMatchObject({ kind: 3 });
-  expect(edges[1]?.polarity ?? null).toBeNull();
-  expect(edges[1]?.modality ?? null).toBeNull();
+  expect(edges).toHaveLength(5);
+  expect(edges[0]).toMatchObject({
+    kind: 0,
+    polarity: "negative",
+    modality: "scheduled",
+    recurrence: "single",
+  });
+  expect(edges[1]?.relation).toHaveProperty("generic");
+  expect(edges[2]).toMatchObject({ kind: 3 });
+  expect(edges[2]?.polarity ?? null).toBeNull();
+  expect(edges[2]?.modality ?? null).toBeNull();
 });
 
-it.each([
-  ["resp_memory_inspect", 1, false],
-  ["resp_memory_inspect_truncated", 0, true],
-] as const)(
-  "%s carries the stored generation even when there are no assertions",
-  (name, count, edgeTruncated) => {
-    const inspection = decodeMemoryInspectResponse(readBin(name));
-    const generation = new Uint8Array(32).fill(0x66);
-    expect(inspection.edgesTruncated).toBe(edgeTruncated);
-    expect(inspection.artifact.record?.saidAt).toEqual(civilMinute);
-    expect(inspection.assertionInspect).toMatchObject({
-      totalAssertions: count,
+it("reads and re-encodes a complete cited assertion under its stored schema generation", () => {
+  const name = "resp_memory_inspect";
+  const bytes = readBin(name);
+  const inspection = decodeMemoryInspectResponse(bytes);
+  const memoryId = 554597137599862185103829696512n;
+  const assertionId = { memoryId, generation: 5n, ordinal: 1 };
+  const schemaGenerationId = new Uint8Array(32).fill(0x66);
+  const assertion: AssertionInspectRow = {
+    assertionId,
+    schemaGenerationId,
+    text: "Niraj works on Brain.",
+    span: { start: 0, end: 20 },
+    kind: "state",
+    predicate: {
+      baseForm: "work",
+      definition: "perform work",
+      text: "works",
+      span: { start: 6, end: 11 },
+      lang: "en",
+      resolution: { kind: "open" },
+    },
+    roles: [
+      {
+        slot: "subject",
+        value: { kind: "entity", id: new Uint8Array(16).fill(0x44), text: "niraj" },
+        citation: { kind: "span", span: { start: 0, end: 5 } },
+        schemaRole: null,
+        label: null,
+        question: null,
+        purpose: null,
+      },
+    ],
+    circumstances: [],
+    polarity: "positive",
+    modality: "actual",
+    recurrence: "single",
+    attribution: [],
+    links: [],
+    nested: false,
+    fallback: { kind: "open" },
+  };
+  const empty = { rows: [], total: 0, returned: 0 };
+  const assertionInspect = {
+    assertions: [assertion],
+    receipt: {
+      schemaGenerationId,
+      detect: { kind: "completed", findings: empty },
+      compose: {
+        kind: "completed",
+        used: empty,
+        unused: empty,
+        outcomes: {
+          rows: [{ ordinal: 1, outcome: { kind: "decoded" }, timePath: null }],
+          total: 1,
+          returned: 1,
+        },
+      },
+      admit: {
+        kind: "completed",
+        outcomes: {
+          rows: [{ ordinal: 1, disposition: { kind: "admitted", assertionId } }],
+          total: 1,
+          returned: 1,
+        },
+        downgrades: empty,
+        diagnostics: empty,
+      },
+    },
+    totalAssertions: 1,
+    truncated: false,
+  } satisfies AssertionInspectView;
+  expect(inspection).toMatchObject({
+    memoryId,
+    edgesTruncated: false,
+    artifact: { record: { memoryId, createdAt: civilMinute, ingestedAt } },
+  });
+  expect(inspection.assertionInspect).toEqual(assertionInspect);
+  expectBytesEqual(encodeMemoryInspectResponse({ ...inspection, assertionInspect }), bytes, name);
+});
+
+it("retains the generation receipt for an empty assertion set when edges are truncated", () => {
+  const inspection = decodeMemoryInspectResponse(readBin("resp_memory_inspect_truncated"));
+  expect(inspection).toMatchObject({
+    edgesTruncated: true,
+    artifact: { record: { createdAt: civilMinute, ingestedAt } },
+    assertionInspect: {
+      assertions: [],
+      totalAssertions: 0,
       truncated: false,
-      receipt: { schemaGenerationId: generation },
-    });
-    const rows = inspection.assertionInspect!.assertions;
-    expect(rows).toHaveLength(count);
-    for (const row of rows) expect(row.schemaGenerationId).toEqual(generation);
-  },
-);
+      receipt: { schemaGenerationId: new Uint8Array(32).fill(0x66) },
+    },
+  });
+});
 
 it("decodes the user schema document and typed issue like the JSON mirrors", () => {
   const uploadName = "req_schema_upload_user_labels";

@@ -76,6 +76,7 @@ fn conversion_refusal<'a>(
 
 pub fn project_enum<'a>(
     item: &'a ItemEnum,
+    wire_helpers: bool,
     index: &StructIndex<'a>,
     attributes: &'a SerdeAttributes<'a>,
     result: &mut FileProjection,
@@ -89,11 +90,14 @@ pub fn project_enum<'a>(
     let mut variants = Vec::new();
     let mut opcodes = Object::new();
     for variant in &item.variants {
-        serde.metadata(&variant.attrs);
+        let variant_metadata = serde.metadata(&variant.attrs);
         let attrs = serde.fields(&variant.fields);
         let variant_name = variant.ident.to_string();
         let mut entry = Object::new();
         entry.insert("name".into(), json!(variant_name));
+        if wire_helpers && !variant_metadata.is_empty() {
+            entry.insert("serde".into(), json!(variant_metadata));
+        }
         match &variant.fields {
             Fields::Unit => {}
             Fields::Unnamed(fields) => {

@@ -11,14 +11,18 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
-from ..shared import SDK_ROOT, load_manifest
+from ..shared import SDK_ROOT, load_manifest, print_discrepancies
 from . import bindings_compare, rust_compare
+from .binding_sources import extract_python, extract_typescript
 from .process import capture, diagnose
 from .provenance import read_provenance
 from .refresh import refresh
+from .wire_projection import server_wire_projection, view_names, wire_projection
 
 MANIFEST = Path("conformance/protocol.json")
 SOURCE = Path("conformance/SOURCE.txt")
+RUST_WIRE = Path("rust/src/wire")
+RUST_VALUES = Path("rust/src/assertion_values.rs")
 
 _PYTHON_WIRE = (
     "python/src/brain_db_sdk/wire/types.py",
@@ -44,24 +48,109 @@ Which one it is depends on whether the SDK change was intended, so this
 cannot be decided here. Read the diff above and pick."""
 
 
-def generate(root: Path, source: Path) -> subprocess.CompletedProcess[bytes]:
+def generate(root: Path, *sources: Path, select: tuple[str, ...] = ()) -> subprocess.CompletedProcess[bytes]:
     return capture(
         root, "protocol", "cargo", "run", "--quiet", "--locked",
         "--manifest-path", "tools/protocol-manifest/Cargo.toml",
         "--target-dir", os.environ.get("CARGO_TARGET_DIR") or "rust/target/protocol-manifest",
-        "--", source,
+        "--", "--wire-helpers", *(arg for name in select for arg in ("--select", name)), *sources,
     )
+
+
+def rust_declarations(root: Path) -> tuple[int, dict]:
+    combined: dict = {"structs": {}, "enums": {}, "opcodes": {}}
+    for source, label in ((RUST_WIRE, "manifest"), (RUST_VALUES, "assertion values")):
+        generated = generate(root, source)
+        if generated.returncode:
+            return generated.returncode, {}
+        step = f"Rust SDK {label}"
+        try:
+            declarations = json.loads(generated.stdout)
+            diagnostics = declarations["unparsed"]
+            if not isinstance(diagnostics, list):
+                raise TypeError("unparsed must be a list of diagnostics")
+            if diagnostics:
+                print(f"error: {step} has unparsed declarations", file=sys.stderr)
+                for diagnostic in diagnostics:
+                    print(diagnostic, file=sys.stderr)
+                return 1, {}
+            for kind, entries in combined.items():
+                incoming = declarations[kind]
+                if overlap := entries.keys() & incoming.keys():
+                    raise ValueError(f"duplicate {kind} in {source}: {', '.join(sorted(overlap))}")
+                entries.update(incoming)
+        except (AttributeError, LookupError, TypeError, ValueError, RecursionError) as error:
+            return diagnose(f"protocol: {step}", error), {}
+    aliases = {}
+    for source in (RUST_WIRE / "types.rs", RUST_VALUES):
+        try:
+            aliases.update(re.findall(
+                r"^pub type (\w+)\s*=\s*(\[[^\]\n]+\]|[^;\n]+);",
+                (root / source).read_text(),
+                re.MULTILINE,
+            ))
+        except (OSError, UnicodeError) as error:
+            return diagnose(f"protocol: {source}", error), {}
+    event_source = RUST_WIRE / "event_operator.rs"
+    try:
+        if predicate := re.search(r"^type PredicateId = (.*);$", (root / event_source).read_text(), re.MULTILINE):
+            aliases["PredicateId"] = predicate[1]
+    except (OSError, UnicodeError) as error:
+        return diagnose(f"protocol: {event_source}", error), {}
+    if (memory_id := aliases.get("WireMemoryId")) and memory_id.strip() != "u128":
+        return diagnose(f"protocol: {RUST_WIRE / 'types.rs'}", "WireMemoryId must encode as u128"), {}
+    combined["aliases"] = aliases
+    return 0, combined
+
+
+def _compare_rust(server: dict, sdk: dict) -> int:
+    server_names = server["structs"] | server["enums"]
+    sdk_names = sdk["structs"] | sdk["enums"]
+    server = server_wire_projection(server, sdk)
+    sdk = wire_projection(sdk, view_names(sdk_names, server_names))
+    problems = rust_compare.compare(server, sdk)
+    for name, own in sdk["structs"].items():
+        if (pinned := server["structs"].get(name)) and own.get("newtype") != pinned.get("newtype"):
+            problems.append(
+                f"STRUCT {name}: newtype server={pinned.get('newtype')!r} sdk={own.get('newtype')!r}"
+            )
+    for name, own in sdk["enums"].items():
+        if pinned := server["enums"].get(name):
+            for detail in rust_compare.cmp_serde(pinned["serde"], own["serde"]):
+                problems.append(f"ENUM {name}: {detail}")
+            for attr in ("tag", "content", "untagged"):
+                if pinned["serde"].get(attr) != own["serde"].get(attr):
+                    problems.append(f"ENUM {name}: serde({attr}) differs")
+    print(
+        f"SDK declares {len(sdk['structs'])} structs / {len(sdk['enums'])} enums / "
+        f"{len(sdk['opcodes'])} opcodes against the server's "
+        f"{len(server['structs'])} / {len(server['enums'])} / {len(server['opcodes'])}"
+    )
+    return print_discrepancies(problems)
 
 
 def _compare_binding(sdk: dict, language: str, source: bytes) -> int:
     with io.TextIOWrapper(io.BytesIO(source)) as stream:
-        return bindings_compare.report(sdk, language, stream.read())
+        extract = extract_python if language == "python" else extract_typescript
+        binding = extract(stream.read())
+    sdk = wire_projection(sdk, {}, keep_skipped=True)
+    views = view_names(sdk["structs"], binding["structs"])
+    reference = {
+        **sdk,
+        "structs": {views.get(name, name): entry for name, entry in sdk["structs"].items()},
+    }
+    problems, compared = bindings_compare.compare(reference, binding, language)
+    print(
+        f"{language}: extracted {len(binding['structs'])} types / {len(binding['enums'])} enums; "
+        f"compared {compared} against the Rust reference"
+    )
+    return print_discrepancies(problems)
 
 
 def _compare(step: str, report: Callable[..., int], *args: object) -> int:
     try:
         return report(*args)
-    except (AttributeError, LookupError, SyntaxError, TypeError, ValueError) as error:
+    except (AttributeError, LookupError, RecursionError, SyntaxError, TypeError, ValueError) as error:
         return diagnose(step, error)
 
 
@@ -74,14 +163,14 @@ def run(argv: list[str]) -> int:
         return refresh(SDK_ROOT, repo or str(SDK_ROOT.parent / "brain"), generate)
 
     try:
-        provenance = read_provenance(SDK_ROOT / SOURCE).summary(SOURCE)
+        provenance = read_provenance(SDK_ROOT / SOURCE)
     except UnicodeError as error:
         return diagnose(f"protocol: {SOURCE}", error)
     print("── Vendored protocol baseline")
-    print(f"   provenance: {provenance}")
-    if "UNCOMMITTED / DIRTY" in provenance:
+    print(f"   provenance: {provenance.summary(SOURCE)}")
+    if provenance.status == "uncommitted":
         print("   !!! This gate compares SDKs with an uncommitted baseline, not a released server.")
-    if strict and not provenance.startswith("committed source tree ("):
+    if strict and not provenance.is_safe:
         print("error: --strict-provenance requires a committed baseline.", file=sys.stderr)
         return 2
 
@@ -96,47 +185,21 @@ def run(argv: list[str]) -> int:
         return 1
     try:
         server = load_manifest(manifest)
-        unparsed = len(server["unparsed"])
+        diagnostics = server["unparsed"]
+        if not isinstance(diagnostics, list):
+            raise TypeError("unparsed must be a list of diagnostics")
     except (OSError, LookupError, TypeError, ValueError, RecursionError) as error:
         return diagnose(f"protocol: {MANIFEST}", error)
-    if unparsed:
-        print(f"error: {MANIFEST} lists {unparsed} unparsed declarations, so it does not\n"
-              "describe the whole protocol and this gate would pass on a subset. Re-vendor:\n"
-              "  ./tools/check protocol --refresh /path/to/brain", file=sys.stderr)
-        return 1
-
-    generated = generate(SDK_ROOT, Path("rust/src/wire"))
-    if generated.returncode:
-        return generated.returncode
-    try:
-        sdk = json.loads(generated.stdout.decode("utf-8"))
-        diagnostics = sdk["unparsed"]
-        has_unparsed = len(diagnostics) != 0
-    except (LookupError, TypeError, ValueError, RecursionError) as error:
-        return diagnose("protocol: Rust SDK manifest", error)
-    if has_unparsed:
-        print("error: Rust SDK manifest has unparsed declarations", file=sys.stderr)
-        for diagnostic in diagnostics:
-            print(diagnostic, file=sys.stderr)
-        return 1
-
-    # The server protocol refers to assertion model enums from brain-core.
-    # Their local mirrors also supply the names and encodings used by bindings.
-    values = generate(SDK_ROOT, Path("rust/src/assertion_values.rs"))
-    if values.returncode:
-        return values.returncode
-    try:
-        assertion_values = json.loads(values.stdout)
-        diagnostics = assertion_values["unparsed"]
-        value_enums = assertion_values["enums"]
-    except (LookupError, TypeError, ValueError, RecursionError) as error:
-        return diagnose("protocol: Rust SDK assertion values", error)
     if diagnostics:
-        print("error: Rust SDK assertion values have unparsed declarations", file=sys.stderr)
+        print(f"error: {MANIFEST} has unparsed declarations. Re-vendor:\n"
+              "  ./tools/check protocol --refresh /path/to/brain", file=sys.stderr)
         for diagnostic in diagnostics:
             print(diagnostic, file=sys.stderr)
         return 1
-    binding_reference = {**sdk, "enums": {**value_enums, **sdk["enums"]}}
+
+    status, sdk = rust_declarations(SDK_ROOT)
+    if status:
+        return status
 
     sources = []
     for filenames in (_PYTHON_WIRE, _TYPESCRIPT_WIRE):
@@ -146,21 +209,15 @@ def run(argv: list[str]) -> int:
         sources.append(result.stdout)
     python, typescript = sources
 
-    try:
-        provenance_bytes = (SDK_ROOT / SOURCE).read_bytes()
-        match = re.search(r"^commit: *(.*)$", provenance_bytes.decode(), re.M)
-    except (OSError, UnicodeError) as error:
-        return diagnose(f"protocol: {SOURCE}", error)
-    commit = (match[1] if match else "") or "unknown"
-    print(f"── Rust SDK vs server (commit: {commit})")
-    rust_status = _compare("protocol: Rust comparison", rust_compare.report, server, sdk)
+    print(f"── Rust SDK vs server (commit: {provenance.commit or 'unknown'})")
+    rust_status = _compare("protocol: Rust comparison", _compare_rust, server, sdk)
     print()
     print("── Python vs Rust SDK")
-    python_status = _compare("protocol: Python comparison", _compare_binding, binding_reference, "python", python)
+    python_status = _compare("protocol: Python comparison", _compare_binding, sdk, "python", python)
     print()
     print("── TypeScript vs Rust SDK")
     typescript_status = _compare(
-        "protocol: TypeScript comparison", _compare_binding, binding_reference, "typescript", typescript
+        "protocol: TypeScript comparison", _compare_binding, sdk, "typescript", typescript
     )
 
     print()

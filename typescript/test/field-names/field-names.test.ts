@@ -206,6 +206,10 @@ function compare(got: unknown, exp: unknown, path: string, errors: string[]): vo
     if (typeof kind === "string" && Object.keys(e).length === 1 && kind in e) {
       if (kind === "admitted") {
         compare(payload.assertion_id, e[kind], `${path}.${kind}`, errors);
+      } else if (kind === "known" || kind === "uncertain") {
+        compare(payload.point, e[kind], `${path}.${kind}`, errors);
+      } else if (kind === "span") {
+        compare(payload.span, e[kind], `${path}.${kind}`, errors);
       } else if (kind === "rejected" || kind === "dropped") {
         compare(payload.reason, e[kind], `${path}.${kind}`, errors);
       } else {

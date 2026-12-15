@@ -13,7 +13,7 @@
  * codec, opcodes, typed payload structs).
  */
 
-// Wire layer.
+// Native wire layer, including source context and the canonical assertion and receipt types.
 export * from "./wire/frame.js";
 export * from "./wire/opcode.js";
 export * from "./wire/cbor.js";

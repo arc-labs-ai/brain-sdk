@@ -18,36 +18,91 @@ npm install @brain-db/sdk     # TypeScript — Node 20+, ESM only
 
 Each package has its own README with a quickstart, the full verb surface, and its test commands.
 
-## Writing and reading a source turn
+## Writing source context and reading assertions
 
-Pass the utterance as `text` and put the source clock, speaker, listener, document
-and attachments in optional source context. For example, this HTTP encode input
-preserves the source's civil clock reading of 00:06 at minute precision.
+Pass the source content as `text` and send provenance in optional
+`source_context`. This HTTP encode body records a source creation time at minute
+precision, a creator and primary audience member, and the source record.
 
 ```json
 {
-  "text": "Wow Joanna, that must have been so exciting! It's incredible when you get those moments of joy. Anyway, I took my turtles to the beach in Tampa yesterday! They always bring me peace in the craziness of life.",
+  "text": "The pump stopped yesterday.",
   "source_context": {
-    "said_at": {
-      "civil": {
-        "dt": {"year": 2022, "month": 11, "day": 11, "hour": 0, "minute": 6, "second": 0, "nanosecond": 0},
-        "precision": "minute"
-      }
+    "created_at": {
+      "value": {"instant": "1668125160000000000"},
+      "precision": "minute",
+      "zone": {"offset": 0}
     },
-    "speaker": "Nate",
-    "listener": "Joanna"
+    "creator": "Ari",
+    "audience": [{"agent": "Sam", "primary": true}],
+    "source": {"id": "log-42", "title": "Shift log", "part_of": "site-log"},
+    "lang": "en",
+    "region": "US"
   }
 }
 ```
 
-On a read, `said_at` carries the source clock when supplied. A recall hit or
-exchange member can also carry the `event_time` of the assertion that promoted
-it. In this example, a resolved assertion citing “yesterday” has a civil
-interval from November 10 inclusive to November 11 exclusive. Traced memory
-inspection exposes bounded assertion rows and the extraction receipt through
-`assertion_inspect`. Relation and relation-bearing graph reads expose both
-`polarity` and `modality`. Default graph traversal follows affirmed actual or
-habitual relations.
+Omit `created_at` when the source time is unknown. Brain assigns `ingested_at`
+when it accepts the memory and returns it in the write acknowledgment and on
+memory reads. Keep it out of write requests. It records ingestion in Unix
+nanoseconds. Source creation time can anchor a relative expression such as
+“yesterday”. On a promoted recall hit or exchange member, HTTP returns
+`assertion.id` and `assertion.time`. Native clients read the same selection
+through `promoted_assertion` (`promotedAssertion` in TypeScript). A selection
+can have null time, and the cited time text is returned when visible.
+
+An HTTP recall hit promoted by a timed assertion can include these fields.
+
+```json
+{
+  "memory_id": "42",
+  "text": "The pump stopped yesterday.",
+  "ingested_at": "1763200800000000000",
+  "assertion": {
+    "id": {"memory_id": "42", "generation": "1", "ordinal": 0},
+    "time": {
+      "start": {"known": {"instant": "1668038400000000000"}},
+      "end": {"known": {"instant": "1668124800000000000"}},
+      "precision": "day",
+      "approximate": false,
+      "span": {"start": 17, "end": 26},
+      "anchor": null,
+      "text": "yesterday"
+    }
+  }
+}
+```
+
+Traced memory inspection returns bounded assertion rows and the extraction
+receipt under `assertion_inspect`. Each row's `text` states the fact and its
+`span` cites a half-open UTF-8 byte range in the original memory text. For
+example, an open assertion might include these fields.
+
+```json
+{
+  "text": "The pump stopped on November 10, 2022.",
+  "span": {"start": 0, "end": 27},
+  "predicate": {
+    "base_form": "stop",
+    "definition": "cease operating",
+    "text": "stopped",
+    "span": {"start": 9, "end": 16},
+    "lang": "en",
+    "resolution": "open"
+  },
+  "fallback": "open"
+}
+```
+
+| Inspect fallback | Meaning |
+| --- | --- |
+| `"declared"` | The predicate matched the active schema. `predicate.resolution` holds `{"declared": predicate_id}`. |
+| `"open"` | The fact keeps its predicate sense and structural slots. `predicate.resolution` is `"open"`. |
+| `{"unstructured": {"created_at": null}}` | The source fragment has no predicate. `predicate` is null and the row keeps cited content, references when present, and the source creation time when known. |
+
+Relation and relation-bearing graph reads expose both `polarity` and
+`modality`. For assertion-derived edges, default graph traversal follows
+positive actual assertions, including recurring ones.
 
 ## Two transports
 
@@ -75,7 +130,7 @@ Each client multiplexes: one connection carries many requests at once, demultipl
 
 ## One wire, three implementations
 
-The three SDKs share no code, so the thing that keeps them honest is a **conformance corpus** vendored from Brain's reference implementation. Each language decodes all 158 golden `.bin`/`.json` cases and re-encodes them to identical bytes. A change that would drift one SDK off the wire fails its own test suite rather than surfacing as a mystery at runtime.
+The three SDKs share no code, so the thing that keeps them honest is a **conformance corpus** vendored from Brain's reference implementation. Each language decodes all 212 golden `.bin`/`.json` cases and re-encodes them to identical bytes. A change that would drift one SDK off the wire fails its own test suite rather than surfacing as a mystery at runtime.
 
 The native transport uses 31-byte BRNF frame headers. HELLO sends `protocol_version = 1`. WELCOME returns the connection ID, shared capabilities and server limits. HTTP routes use the `/v1` prefix.
 

@@ -213,8 +213,15 @@ describe.skipIf(!configured)("every HTTP operation, live", () => {
 
       const relations = await c.listRelations(entityId, { limit: 5 });
       expect(Array.isArray(relations.relations)).toBe(true);
-      for (const relation of relations.relations.slice(0, 1)) {
-        expect((await c.getRelation(relation.relationId)).relationId).toBe(relation.relationId);
+      const typed = relations.relations.find((relation) => relation.relationId !== undefined);
+      if (typed !== undefined) {
+        expect((await c.getRelation(typed.relationId)).relationId).toBe(typed.relationId);
+      }
+      for (const relation of relations.relations) {
+        if (relation.relationId === undefined) {
+          expect(relation.assertionId).toBeDefined();
+          expect(relation.ordinal).toBeGreaterThanOrEqual(0);
+        }
       }
 
       // A listed entity carries no name once every subject who named it has been

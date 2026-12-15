@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use super::envelope::ServerRequestId;
 use super::types::{
-    EdgeDirectionWire, Modality, Polarity, PromotedEventTime, SourceTime, WantWire, WireMemoryId,
-    WireSessionId, WireUuid,
+    CreatedAt, EdgeDirectionWire, Modality, Polarity, PromotedAssertion, Recurrence, WantWire,
+    WireMemoryId, WireSessionId, WireUuid,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -417,18 +417,29 @@ pub struct InspectOccurrence {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        with = "crate::wire::cbor::opt_byte_array16"
+        serialize_with = "crate::wire::cbor::opt_byte_array16::serialize",
+        deserialize_with = "deserialize_occurrence_event_id"
     )]
     pub event_id: Option<WireUuid>,
     pub kind: InspectOccurrenceKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub predicate_id: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub said_at: Option<SourceTime>,
+    pub created_at: Option<CreatedAt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub event_time: Option<PromotedEventTime>,
+    pub promoted_assertion: Option<PromotedAssertion>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mentions: Option<TraceSection<InspectMention>>,
+}
+
+fn deserialize_occurrence_event_id<'de, D>(deserializer: D) -> Result<Option<WireUuid>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    struct EventId(#[serde(with = "crate::wire::cbor::byte_array16")] WireUuid);
+
+    Option::<EventId>::deserialize(deserializer).map(|id| id.map(|id| id.0))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -470,7 +481,7 @@ pub struct InspectMention {
     pub extractor_id: Option<u32>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InspectRelationshipDocument {
     #[serde(with = "crate::wire::cbor::byte_array16")]
     pub document_id: WireUuid,
@@ -482,8 +493,9 @@ pub struct InspectRelationshipDocument {
     pub object_id: WireUuid,
     pub polarity: Polarity,
     pub modality: Modality,
+    pub recurrence: Recurrence,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub event_time: Option<TraceTimeBounds>,
+    pub promoted_assertion: Option<PromotedAssertion>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

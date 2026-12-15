@@ -1,6 +1,6 @@
 use super::BrainHttpClient;
 use crate::http::{
-    CreateEntityInput, ListEntitiesQuery, MatchedStatement, MemoryHit, PutLlmCredentialInput,
+    CreateEntityInput, ListEntitiesQuery, MatchedStatement, MemoryResult, PutLlmCredentialInput,
     RecallInput, RetrieverName,
 };
 use std::sync::{Arc, Mutex};
@@ -205,10 +205,10 @@ fn the_subject_is_not_printed() {
 
 #[test]
 fn a_recall_hit_decodes_its_fused_and_rerank_scores() {
-    let hit: MemoryHit = serde_json::from_str(
+    let hit: MemoryResult = serde_json::from_str(
         r#"{"memory_id":"1","text":"t","similarity_score":0.0,"fused_score":0.031,
             "rerank_score":0.88,"confidence":0.9,"salience":0.5,"kind":"episodic",
-            "created_at_unix_nanos":7,
+            "ingested_at":"7","creator":null,
             "space_id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b","session_id":0,
             "last_accessed_at_unix_nanos":7,"edges":null,"contributing_retrievers":["semantic"],"exchange":[],"matched_statements":[],
             "salience_initial":0.5,"access_count":0,"lsn":1,"flags":0,
@@ -219,12 +219,12 @@ fn a_recall_hit_decodes_its_fused_and_rerank_scores() {
     assert_eq!(hit.similarity_score, 0.0);
     assert_eq!(hit.fused_score, 0.031);
     assert_eq!(hit.rerank_score, Some(0.88));
-    assert_eq!(hit.said_at, None);
+    assert_eq!(hit.created_at, None);
 
-    let hit: MemoryHit = serde_json::from_str(
+    let hit: MemoryResult = serde_json::from_str(
         r#"{"memory_id":"1","text":"t","similarity_score":0.7,"fused_score":0.5,
             "rerank_score":null,"confidence":0.9,"salience":0.5,"kind":"episodic",
-            "created_at_unix_nanos":7,
+            "ingested_at":"7","creator":null,
             "space_id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b","session_id":0,
             "last_accessed_at_unix_nanos":7,"edges":null,"contributing_retrievers":["semantic"],"exchange":[],"matched_statements":[],
             "salience_initial":0.5,"access_count":0,"lsn":1,"flags":0,
@@ -238,10 +238,10 @@ fn a_recall_hit_decodes_its_fused_and_rerank_scores() {
 #[test]
 fn a_recall_hit_needs_matched_statements_with_unix_nanos_event_times() {
     let hit = |matched: &str| {
-        serde_json::from_str::<MemoryHit>(&format!(
+        serde_json::from_str::<MemoryResult>(&format!(
             r#"{{"memory_id":"1","text":"t","similarity_score":0.0,"fused_score":0.5,
                 "rerank_score":null,"confidence":0.9,"salience":0.5,"kind":"episodic",
-                "created_at_unix_nanos":7,"space_id":null,"session_id":0,
+                "ingested_at":"7","creator":null,"space_id":null,"session_id":0,
                 "last_accessed_at_unix_nanos":7,"edges":null,
                 "contributing_retrievers":["statement"],"exchange":[]{matched},
                 "salience_initial":0.5,"access_count":0,"lsn":1,"flags":0,
@@ -261,9 +261,9 @@ fn a_recall_hit_needs_matched_statements_with_unix_nanos_event_times() {
 
 #[test]
 fn a_recall_hit_without_fused_score_is_refused() {
-    let missing = serde_json::from_str::<MemoryHit>(
+    let missing = serde_json::from_str::<MemoryResult>(
         r#"{"memory_id":"1","text":"t","similarity_score":0.7,"rerank_score":null,
-            "confidence":0.9,"salience":0.5,"kind":"episodic","created_at_unix_nanos":7,
+            "confidence":0.9,"salience":0.5,"kind":"episodic","ingested_at":"7","creator":null,
             "space_id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b","session_id":0,
             "last_accessed_at_unix_nanos":7,"edges":null,"contributing_retrievers":["semantic"],"exchange":[],"matched_statements":[],
             "salience_initial":0.5,"access_count":0,"lsn":1,"flags":0,

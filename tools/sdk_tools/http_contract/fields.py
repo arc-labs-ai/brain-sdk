@@ -69,7 +69,9 @@ def contract_fields(
     for field in dtos[name]["fields"]:
         serde = field.get("serde") or {}
         if serde.get("flatten"):
-            out.update(contract_fields(dtos, field["shape"], seen))
+            shape = field["shape"]
+            optional = re.fullmatch(r"opt\((.*)\)", shape)
+            out.update(contract_fields(dtos, optional[1] if optional else shape, seen))
             continue
         wire = serde.get("rename") or field["name"]
         spellings = {field["name"], wire}
@@ -130,7 +132,6 @@ def compare_route(rep: Report, route: dict, dtos: dict, sdks: dict) -> None:
             expected_req.update(fields)
             if part == "request_body":
                 body_shapes |= set(fields)
-    declares_request = bool(expected_req)
     expected_resp = (
         contract_fields(dtos, route["response"])
         if route.get("response") in dtos
@@ -142,92 +143,97 @@ def compare_route(rep: Report, route: dict, dtos: dict, sdks: dict) -> None:
         if not bindings:
             rep.advisory.append(f"{label:40} {lang:11} no client method takes this route")
             continue
-        if len(bindings) > 1:
-            names = ", ".join(b["method"] for b in bindings)
-            rep.advisory.append(
-                f"{label:40} {lang:11} bound to {len(bindings)} methods ({names}) "
-                "— fields not compared"
-            )
-            continue
-        bind = bindings[0]
         rep.bound[lang] = rep.bound.get(lang, 0) + 1
-        declared = sdk["types"]
-
-        # --- request -------------------------------------------------------
-        if lang == "python":
-            sdk_req: dict[str, str] | None = {k: "?" for k in bind["sent"]}
-            sends_something = bool(bind["sent"])
-        else:
-            sdk_req = {}
-            for name in bind["req"]:
-                sdk_req.update(declared.get(name, {}))
-            sends_something = bool(bind["req"])
-            if not sends_something:
-                sdk_req = None
-
-        if sdk_req is not None and declares_request:
-            for name, kind in sdk_req.items():
-                match = next(
-                    (w for w, (_, sp) in expected_req.items() if name in sp), None
-                )
-                if match is None:
-                    if (label, lang, name) not in ALLOWED:
-                        rep.finding(lang, "sdk-only", label, "request", name)
-                elif match in body_shapes and not kinds_agree(
-                    expected_req[match][0], kind
-                ):
-                    rep.finding(
-                        lang,
-                        "shape",
-                        label,
-                        "request",
-                        f"{match}: edge {expected_req[match][0]} / sdk {kind}",
-                    )
-                rep.fields[lang] = rep.fields.get(lang, 0) + 1
-            for wire, (_, spellings) in expected_req.items():
-                if not (spellings & set(sdk_req)) and (label, lang, wire) not in ALLOWED:
-                    rep.finding(lang, "edge-only", label, "request", wire)
-        elif sends_something and not declares_request:
-            # The manifest is generated; a handler taking its body through an
-            # extractor the generator does not model would look exactly like
-            # this. Too close to call from here, so it is said out loud and
-            # left to a human rather than failing the build.
-            rep.advisory.append(
-                f"{label:40} {lang:11} sends a request body; the manifest "
-                "declares no request DTO for this route"
+        for bind in bindings:
+            compare_binding(
+                rep, lang, label, bind, sdk["types"], expected_req, body_shapes,
+                expected_resp, route.get("streaming"),
             )
 
-        # --- response ------------------------------------------------------
-        resp_type = bind["resp"]
-        if resp_type not in declared:
-            if expected_resp:
-                rep.advisory.append(
-                    f"{label:40} {lang:11} returns {resp_type}, which is not a "
-                    "declared type — fields not compared"
-                )
-            continue
-        sdk_resp = declared[resp_type]
-        for wire, (kind, spellings) in expected_resp.items():
-            hit = sorted(spellings & set(sdk_resp))
-            if not hit:
-                if (label, lang, wire) not in ALLOWED:
-                    rep.finding(lang, "edge-only", label, "response", wire)
-            elif not kinds_agree(kind, sdk_resp[hit[0]]):
+
+def compare_binding(
+    rep: Report, lang: str, label: str, bind: dict, declared: dict,
+    expected_req: dict[str, tuple[str, set[str]]], body_shapes: set[str],
+    expected_resp: dict[str, tuple[str, set[str]]], streaming: str | None,
+) -> None:
+    declares_request = bool(expected_req)
+    # --- request -------------------------------------------------------
+    if lang == "python":
+        sdk_req: dict[str, str] | None = {k: "?" for k in bind["sent"]}
+        sends_something = bool(bind["sent"])
+    else:
+        sdk_req = {}
+        for name in bind["req"]:
+            sdk_req.update(declared.get(name, {}))
+        sends_something = bool(bind["req"])
+        if not sends_something:
+            sdk_req = None
+
+    if sdk_req is not None and declares_request:
+        for name, kind in sdk_req.items():
+            match = next(
+                (w for w, (_, sp) in expected_req.items() if name in sp), None
+            )
+            if match is None:
+                if (label, lang, name) not in ALLOWED:
+                    rep.finding(lang, "sdk-only", label, "request", name)
+            elif match in body_shapes and not kinds_agree(
+                expected_req[match][0], kind
+            ):
                 rep.finding(
                     lang,
                     "shape",
                     label,
-                    "response",
-                    f"{wire}: edge {kind} / sdk {sdk_resp[hit[0]]}",
+                    "request",
+                    f"{match}: edge {expected_req[match][0]} / sdk {kind}",
                 )
             rep.fields[lang] = rep.fields.get(lang, 0) + 1
+        for wire, (_, spellings) in expected_req.items():
+            if not (spellings & set(sdk_req)) and (label, lang, wire) not in ALLOWED:
+                rep.finding(lang, "edge-only", label, "request", wire)
+    elif sends_something and not declares_request:
+        # The manifest is generated; a handler taking its body through an
+        # extractor the generator does not model would look exactly like
+        # this. Too close to call from here, so it is said out loud and
+        # left to a human rather than failing the build.
+        rep.advisory.append(
+            f"{label:40} {lang:11} sends a request body; the manifest "
+            "declares no request DTO for this route"
+        )
+
+    # --- response ------------------------------------------------------
+    resp_type = bind["resp"]
+    if streaming == "sse" and resp_type == "Subscription":
+        resp_type = "SubscriptionEvent"
+    if resp_type not in declared:
         if expected_resp:
-            every_spelling = {s for _, sp in expected_resp.values() for s in sp}
-            for name in sdk_resp:
-                if name in RESPONSE_ENVELOPE:
-                    continue
-                if name not in every_spelling and (label, lang, name) not in ALLOWED:
-                    rep.finding(lang, "sdk-only", label, "response", name)
+            rep.advisory.append(
+                f"{label:40} {lang:11} returns {resp_type}, which is not a "
+                "declared type — fields not compared"
+            )
+        return
+    sdk_resp = declared[resp_type]
+    for wire, (kind, spellings) in expected_resp.items():
+        hit = sorted(spellings & set(sdk_resp))
+        if not hit:
+            if (label, lang, wire) not in ALLOWED:
+                rep.finding(lang, "edge-only", label, "response", wire)
+        elif not kinds_agree(kind, sdk_resp[hit[0]]):
+            rep.finding(
+                lang,
+                "shape",
+                label,
+                "response",
+                f"{wire}: edge {kind} / sdk {sdk_resp[hit[0]]}",
+            )
+        rep.fields[lang] = rep.fields.get(lang, 0) + 1
+    if expected_resp:
+        every_spelling = {s for _, sp in expected_resp.values() for s in sp}
+        for name in sdk_resp:
+            if name in RESPONSE_ENVELOPE:
+                continue
+            if name not in every_spelling and (label, lang, name) not in ALLOWED:
+                rep.finding(lang, "sdk-only", label, "response", name)
 
 
 def check_fields(manifest: dict, root: Path, expected: set) -> tuple[Report, bool]:
@@ -242,7 +248,14 @@ def check_fields(manifest: dict, root: Path, expected: set) -> tuple[Report, boo
             declared = rust_types(strip_comments(types_src))
             bindings = rust_bindings(client, declared)
         elif lang == "typescript":
-            declared = ts_types(strip_comments(types_src, backtick=True))
+            json_path = (root / TYPES[lang]).with_name("json.ts")
+            json_src = (
+                strip_comments(json_path.read_text(), backtick=True) if json_path.is_file() else ""
+            )
+            metadata_path = (root / TYPES[lang]).with_name("metadata.ts")
+            if metadata_path.is_file():
+                types_src += "\n" + metadata_path.read_text()
+            declared = ts_types(strip_comments(types_src, backtick=True), json_src)
             bindings = ts_bindings(client, declared)
         else:
             declared = py_types(types_src)

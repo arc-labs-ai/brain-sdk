@@ -33,7 +33,7 @@ from .wire.types import (
 class EncodeBuilder:
     """Builder for an ENCODE request. Stores one text memory in session 0;
     the server owns the embedding, kind classification, salience, and edges.
-    Source context describes the utterance and its reported time."""
+    Source context carries provenance and the source creation time."""
 
     text: str
     session_id: int = 0
@@ -48,7 +48,7 @@ class EncodeBuilder:
         return self
 
     def source(self, source_context: SourceContext) -> EncodeBuilder:
-        """Set the utterance's structured source metadata."""
+        """Set source metadata, including the optional source ``created_at``."""
         self.source_context = source_context
         return self
 
@@ -88,11 +88,9 @@ class EncodeBuilder:
 
     def allow_duplicates(self, allow: bool = True) -> EncodeBuilder:
         """Opt out of content dedup and force a distinct memory. By default
-        Brain dedupes byte-identical text on ``(space_id, session_id,
-        BLAKE3(text))`` and returns the existing memory (``was_deduplicated =
-        True``) without writing. Call this when the same text is a genuinely
-        distinct observation that must coexist (e.g. the same fact re-stated at
-        a different said-at)."""
+        Brain dedupes by space, session, text and normalized creator and
+        returns the existing memory (``was_deduplicated = True``). Use this for a
+        distinct observation whose text matches an earlier memory."""
         self.allow_dups = allow
         return self
 

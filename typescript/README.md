@@ -24,33 +24,17 @@ const client = await BrainClient.connect("127.0.0.1", 9090, {
 // created is refused. Idempotent — `created` is false when it already existed.
 await client.createSpace({ metadata: null });
 
-const utterance =
-  "Wow Joanna, that must have been so exciting! It's incredible when you get those moments of " +
-  "joy. Anyway, I took my turtles to the beach in Tampa yesterday! They always bring me peace " +
-  "in the craziness of life.";
-const { value: stored } = await client.encode({
-  ...new EncodeBuilder(utterance).wait(WaitMode.Derived).build(),
-  sourceContext: {
-    saidAt: {
-      kind: "civil",
-      dt: { year: 2022, month: 11, day: 11, hour: 0, minute: 6, second: 0, nanosecond: 0 },
-      precision: "Minute",
-    },
-    speaker: "Nate",
-    listener: "Joanna",
-  },
-});
+const { value: stored } = await client.encode(
+  new EncodeBuilder("The pump stopped.").wait(WaitMode.Derived).build(),
+);
 
 const { value: answer } = await client.recall(
-  new RecallBuilder("when did Nate take his turtles to the beach?").maxResults(5).build(),
+  new RecallBuilder("what happened to the pump?").maxResults(5).build(),
 );
 for (const memory of answer.memories) {
-  console.log(memory.text);
-  if (memory.saidAt?.kind === "civil") {
-    console.log(memory.saidAt.dt, memory.saidAt.precision);
-  }
-  if (memory.eventTime) {
-    console.log(memory.eventTime.interval, memory.eventTime.quote);
+  console.log(memory.text, memory.ingestedAt, memory.createdAt);
+  if (memory.promotedAssertion) {
+    console.log(memory.promotedAssertion.time);
   }
 }
 
@@ -63,9 +47,10 @@ That recall declared no shape, so it came back as `Passages` and its memories
 see below.
 
 The native client uses `bigint` for memory IDs, including `stored.memoryId`.
-A hit can carry both the utterance's optional `saidAt` and the promoting
-assertion's `eventTime`. Traced memory inspection exposes bounded assertion
-rows and the extraction receipt.
+Attach native provenance with `EncodeBuilder.source(context)`. `createdAt`
+carries the source clock when known. Brain assigns `ingestedAt` in Unix
+nanoseconds. A promoted native hit or exchange member carries the selected
+assertion's qualified ID and optional `promotedAssertion.time`.
 
 ## What a recall answers
 
@@ -382,32 +367,47 @@ import { brainHttpClientFromEnv } from "@brain-db/sdk";
 // Reads BRAIN_URL, including its credential and edge endpoint.
 const brain = brainHttpClientFromEnv();
 const stored = await brain.encode({
-  text: "The kettle whistled yesterday.",
+  text: "The pump stopped yesterday.",
   wait: "derived",
   sourceContext: {
-    saidAt: {
-      civil: {
-        dt: { year: 2022, month: 11, day: 11, hour: 0, minute: 6, second: 0, nanosecond: 0 },
-        precision: "minute",
-      },
+    createdAt: {
+      value: { instant: 1668125160000000000n },
+      precision: "minute",
+      zone: { offset: 0 },
     },
+    creator: "Ari",
+    audience: [{ agent: "Sam", primary: true }],
+    source: { id: "log-42", title: "Shift log", partOf: "site-log" },
+    lang: "en",
+    region: "US",
   },
 });
-const answer = await brain.recall({ query: "what whistled?", maxResults: 3 });
+const answer = await brain.recall({ query: "what happened to the pump?", maxResults: 3 });
 for (const memory of answer.memories) {
-  const civil = memory.saidAt?.civil;
-  if (civil) {
-    console.log(civil.dt, civil.precision);
+  console.log(memory.ingestedAt, memory.createdAt);
+  if (memory.assertion) {
+    console.log(memory.assertion.id, memory.assertion.time);
   }
 }
 const inspected = await brain.memoryInspect(stored.memoryId, { trace: true });
 if (inspected.assertionInspect) {
-  console.log(inspected.assertionInspect.totalAssertions, inspected.assertionInspect.truncated);
+  for (const row of inspected.assertionInspect.assertions) {
+    console.log(row.text, row.span, row.fallback);
+    if (row.predicate) {
+      console.log(row.predicate.baseForm, row.predicate.definition);
+    }
+  }
 }
 ```
 
 HTTP memory IDs such as `stored.memoryId` are strings. Pass them directly to
 HTTP reads that take a memory ID.
+
+Traced inspect returns a bounded assertion set and receipt. Each row's `span`
+cites a half-open UTF-8 byte range in the memory text. A declared predicate
+resolves to an active schema ID. An open predicate keeps its base form,
+definition and structural slots. An unstructured row has no predicate and
+keeps cited content, references when present and optional source creation time.
 
 Field names are **camelCase in and out** — `maxResults`, not `max_results`. The client snake_cases bodies and query strings at the seam, because that is what the edge deserializes. A snake_case key passed in is an excess property that never reaches the wire, so the server silently applies its default instead.
 

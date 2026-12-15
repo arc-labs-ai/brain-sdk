@@ -22,11 +22,14 @@ from collections.abc import Iterator
 from http.client import HTTPMessage
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import BytesIO
+from pathlib import Path
 
 import pytest
 from http_responses import (
+    INGESTED_AT,
     encode_response,
     memory_hit,
+    memory_inspect_response,
     put_llm_credential_response,
     recall_response,
     space_status_response,
@@ -34,32 +37,31 @@ from http_responses import (
 
 from brain_db_sdk.http import (
     AssertionId,
+    AudienceMember,
     BrainHttpClient,
     BrainHttpError,
-    CanonicalPredicate,
-    CivilDateTime,
-    CivilSourceTime,
+    CreatedAt,
     EntityDetail,
-    InstantSourceTime,
+    GenericRelationLabel,
     InstantTimePoint,
     KnownUnknown,
-    LiteralSlot,
     LlmProviderDefaults,
     Modality,
+    OpenRelationLabel,
     Polarity,
     RecallCell,
     RecallEdge,
     RecallTraceEmbed,
+    Recurrence,
+    Source,
     SourceAttachment,
     SourceContext,
-    SourceDocument,
     Span,
     StageGraphNode,
     StatementObject,
     StatementValue,
-    TimeInterval,
     TimePrecision,
-    UnknownEventTime,
+    TypedRelationLabel,
 )
 from brain_db_sdk.http.client import _SameOriginAuthRedirect
 from brain_db_sdk.http.metadata import parse_receipt
@@ -224,63 +226,6 @@ def test_encode_posts_to_the_right_route_with_auth(edge) -> None:
     assert out.trace is None
 
 
-@pytest.mark.parametrize("direct_vector", [False, True])
-def test_write_assertion_contract_sends_source_context(
-    edge: tuple[BrainHttpClient, _Recorder],
-    direct_vector: bool,
-) -> None:
-    client, rec = edge
-    text = "I took my turtles to the beach in Tampa yesterday!"
-    source = SourceContext(
-        said_at=CivilSourceTime(CivilDateTime(2022, 11, 11, minute=6), TimePrecision.MINUTE),
-        locale="en-US",
-        speaker="Nate",
-        listener="Jo",
-        document=SourceDocument(id="turn-6", title="Conversation"),
-        attachments=(SourceAttachment(kind="image", caption="Turtles on the beach"),),
-    )
-    rec.responses = [(200, encode_response(memory_id="42"), {})]
-
-    if direct_vector:
-        fingerprint = "31" * 16
-        out = client.encode_vector(text, [0.5], fingerprint, source_context=source)
-        path = "/v1/memories/vector"
-        extra = {"vector": [0.5], "model_fingerprint": fingerprint, "deduplicate": True}
-    else:
-        out = client.encode(text, source_context=source)
-        path = "/v1/memories"
-        extra = {}
-
-    assert out.memory_id == "42"
-    req = rec.requests[0]
-    assert (req["method"], req["path"]) == ("POST", path)
-    assert req["body"] == {
-        "text": text,
-        **extra,
-        "source_context": {
-            "said_at": {
-                "civil": {
-                    "dt": {
-                        "year": 2022,
-                        "month": 11,
-                        "day": 11,
-                        "hour": 0,
-                        "minute": 6,
-                        "second": 0,
-                        "nanosecond": 0,
-                    },
-                    "precision": "minute",
-                },
-            },
-            "locale": "en-US",
-            "speaker": "Nate",
-            "listener": "Jo",
-            "document": {"id": "turn-6", "title": "Conversation"},
-            "attachments": [{"kind": "image", "caption": "Turtles on the beach"}],
-        },
-    }
-
-
 def test_encode_sends_wait_and_allow_duplicates_and_reads_the_trace(edge) -> None:
     client, rec = edge
     trace = {
@@ -357,7 +302,7 @@ def test_write_assertion_contract_recall_decodes_claims_edges_and_promoted_time(
     quote = "at 02:10 UTC"
     start = text.encode().index(quote.encode())
     span = {"start": start, "end": start + len(quote.encode())}
-    said_at_nanos = 1_749_721_200_000_000_000
+    created_at_nanos = 1_749_721_200_000_000_001
     event_nanos = 1_749_694_200_000_000_000
     minute_nanos = 60_000_000_000
     generation = 2**53 + 1
@@ -366,18 +311,22 @@ def test_write_assertion_contract_recall_decodes_claims_edges_and_promoted_time(
         text=text,
         edges=[{"target": "43", "kind": "supports", "weight": 0.5}],
         contributing_retrievers=["semantic", "lexical"],
-        said_at={"instant": {"nanos": str(said_at_nanos), "precision": "minute", "zone": 0}},
-        event_time={
-            "assertion_id": {"memory_id": "42", "generation": str(generation), "ordinal": 3},
-            "interval": {
-                "start": {"closed": {"instant": str(event_nanos)}},
-                "end": {"closed": {"instant": str(event_nanos + minute_nanos)}},
+        created_at={
+            "value": {"instant": str(created_at_nanos)},
+            "precision": "nanos",
+            "zone": {"offset": 0},
+        },
+        assertion={
+            "id": {"memory_id": "42", "generation": str(generation), "ordinal": 3},
+            "time": {
+                "start": {"known": {"instant": str(event_nanos)}},
+                "end": {"known": {"instant": str(event_nanos + minute_nanos)}},
+                "precision": "minute",
+                "approximate": False,
+                "span": span,
+                "anchor": None,
+                "text": quote,
             },
-            "precision": "minute",
-            "approximate": False,
-            "quote_span": span,
-            "anchor": "absolute",
-            "quote": quote,
         },
     )
     hit["exchange"].insert(
@@ -385,8 +334,8 @@ def test_write_assertion_contract_recall_decodes_claims_edges_and_promoted_time(
         {
             "memory_id": "41",
             "text": "Starting the deploy",
-            "created_at_unix_nanos": 1,
-            "speaker": None,
+            "ingested_at": str(INGESTED_AT - 1),
+            "creator": None,
             "matched": False,
         },
     )
@@ -422,23 +371,28 @@ def test_write_assertion_contract_recall_decodes_claims_edges_and_promoted_time(
     assert memory.contributing_retrievers == ["semantic", "lexical"]
     assert memory.kind == "episodic"
     assert memory.consolidated_at_unix_nanos is None
-    assert memory.said_at == InstantSourceTime(said_at_nanos, TimePrecision.MINUTE, zone=0)
-    promotion = memory.event_time
+    assert memory.ingested_at == INGESTED_AT
+    assert memory.created_at == CreatedAt(
+        InstantTimePoint(created_at_nanos), TimePrecision.NANOS, {"offset": 0}
+    )
+    promotion = memory.assertion
     assert promotion is not None
-    assert promotion.assertion_id == AssertionId("42", generation, 3)
-    assert promotion.interval == TimeInterval(
-        InstantTimePoint(event_nanos), InstantTimePoint(event_nanos + minute_nanos)
-    )
-    assert (promotion.precision, promotion.approximate) == (TimePrecision.MINUTE, False)
-    assert (promotion.anchor, promotion.quote_span, promotion.quote) == (
-        "absolute",
-        Span(**span),
-        quote,
-    )
+    assert promotion.id == AssertionId("42", generation, 3)
+    time = promotion.time
+    assert time is not None
+    assert time.start == {"known": InstantTimePoint(event_nanos)}
+    assert time.end == {"known": InstantTimePoint(event_nanos + minute_nanos)}
+    assert (time.precision, time.approximate) == (TimePrecision.MINUTE, False)
+    assert (time.anchor, time.span, time.text) == (None, Span(**span), quote)
     neighbor, matched = memory.exchange
-    assert neighbor.matched is False and neighbor.said_at is None and neighbor.event_time is None
+    assert (neighbor.matched, neighbor.created_at, neighbor.assertion) == (False, None, None)
+    assert neighbor.ingested_at == INGESTED_AT - 1
     assert matched.matched is True and matched.memory_id == memory.memory_id
-    assert (matched.said_at, matched.event_time) == (memory.said_at, promotion)
+    assert (matched.created_at, matched.ingested_at, matched.assertion) == (
+        memory.created_at,
+        memory.ingested_at,
+        promotion,
+    )
 
 
 def test_an_empty_cell_names_its_reason_and_state(edge) -> None:
@@ -470,7 +424,7 @@ def test_write_assertion_contract_memory_list_sends_filters_and_preserves_absent
         "text": "t",
         "kind": "episodic",
         "state": "active",
-        "created_at_unix_nanos": 1,
+        "ingested_at": str(INGESTED_AT),
         "last_accessed_at_unix_nanos": 1,
         "salience": 0.5,
         "access_count": 0,
@@ -501,7 +455,8 @@ def test_write_assertion_contract_memory_list_sends_filters_and_preserves_absent
     assert (page.cumulative_count, page.is_final, page.next_cursor) == (1, True, None)
     assert (page.items[0].session_id, page.items[0].source_request_id) == (3, "ab" * 16)
     assert (page.items[0].kind, page.items[0].state) == ("episodic", "active")
-    assert page.items[0].said_at is None
+    assert page.items[0].created_at is None
+    assert page.items[0].ingested_at == INGESTED_AT
 
 
 def test_memory_list_omits_an_empty_kinds_filter(edge) -> None:
@@ -897,43 +852,90 @@ def test_a_read_side_get_is_retried(edge) -> None:
 # --- response shapes -------------------------------------------------------
 
 
-def test_write_assertion_contract_traversal_preserves_direction_and_qualifiers(
+def _traversal_relations() -> dict:
+    fixture = Path(__file__).resolve().parents[3] / "contract/fixtures/traversal-relations.json"
+    return json.loads(fixture.read_text(encoding="utf-8"))
+
+
+def test_traversal_preserves_declared_open_and_assertion_projected_relations(
     edge: tuple[BrainHttpClient, _Recorder],
 ) -> None:
-    """`from` is a Python keyword, so `TraversalStep.from_` is the one field on
-    the HTTP contract not spelled literally. The mapping has to be right or the
-    hop's origin is silently lost."""
+    client, rec = edge
+    rec.responses = [(200, _traversal_relations(), {})]
+    start = "00000000-0000-0000-0000-000000000001"
+    out = client.traverse_relations(start, max_depth=3)
+    assert out.total_paths == 1 and out.truncated is False
+    declared, opened, projected = out.paths[0].steps
+    assert declared.from_ == start
+    assert declared.to == opened.from_
+    assert opened.to == projected.from_
+    assert [declared.depth, opened.depth, projected.depth] == [1, 2, 3]
+    assert declared.relation_id == "00000000-0000-0000-0000-000000000011"
+    assert declared.label == {"typed": TypedRelationLabel("org:works_at", None)}
+    assert declared.assertion_id is None and declared.ordinal is None
+    assert declared.recurrence == Recurrence.RECURRING
+    assert opened.relation_id == "00000000-0000-0000-0000-000000000012"
+    assert opened.label == {
+        "typed": TypedRelationLabel(
+            "brain:related_to", OpenRelationLabel("coaches", "provides regular training")
+        )
+    }
+    assert projected.label == {
+        "generic": GenericRelationLabel("recipient", "send", "cause to be delivered", "en")
+    }
+    assert projected.relation_id is None
+    assert projected.assertion_id == AssertionId(
+        "170141183460469231731687303715884105728", 9_007_199_254_740_993, 2
+    )
+    assert projected.ordinal == 0
+    assert (projected.polarity, projected.modality, projected.recurrence) == (
+        Polarity.NEGATIVE,
+        Modality.POSSIBLE,
+        Recurrence.SINGLE,
+    )
+
+
+def test_traversal_rejects_a_step_without_a_relation_label(
+    edge: tuple[BrainHttpClient, _Recorder],
+) -> None:
+    client, rec = edge
+    response = _traversal_relations()
+    step = response["paths"][0]["steps"][0]
+    del step["label"]
+    step["relation_type"] = "org:works_at"
+    rec.responses = [(200, response, {})]
+    with pytest.raises(KeyError, match="label"):
+        client.traverse_relations("ent-1")
+
+
+def test_relation_writes_send_open_wording_and_omit_an_unspecified_definition(
+    edge: tuple[BrainHttpClient, _Recorder],
+) -> None:
     client, rec = edge
     rec.responses = [
-        (
-            200,
-            {
-                "paths": [
-                    {
-                        "steps": [
-                            {
-                                "relation_id": "rel-1",
-                                "from": "ent-1",
-                                "to": "ent-2",
-                                "relation_type": "knows",
-                                "depth": 1,
-                                "polarity": "affirmed",
-                                "modality": "habitual",
-                            }
-                        ]
-                    }
-                ],
-                "total_paths": 1,
-                "truncated": False,
-            },
-            {},
-        )
+        (200, {"relation_id": "r1"}, {}),
+        (200, {"relation_id": "r2"}, {}),
+        (200, {"new_relation_id": "r3", "version": 2}, {}),
     ]
-    out = client.traverse_relations("ent-1")
-    step = out.paths[0].steps[0]
-    assert (step.from_, step.to) == ("ent-1", "ent-2")
-    assert (step.polarity, step.modality) == (Polarity.AFFIRMED, Modality.HABITUAL)
-    assert out.total_paths == 1 and out.truncated is False
+    opened = client.create_relation("coaches", "e1", "e2", definition="provides regular training")
+    assert opened.relation_id == "r1"
+    assert client.create_relation("org:works_at", "e1", "e2").relation_id == "r2"
+    replacement = client.supersede_relation("r1", "brain:related_to", "e1", "e2")
+    assert replacement.new_relation_id == "r3"
+
+    assert len(rec.requests) == 3
+    for request, path, body in zip(
+        rec.requests,
+        ["/v1/relations", "/v1/relations", "/v1/relations/r1/supersede"],
+        [
+            {"relation_type": "coaches", "definition": "provides regular training"},
+            {"relation_type": "org:works_at"},
+            {"relation_type": "brain:related_to"},
+        ],
+        strict=True,
+    ):
+        assert (request["method"], request["path"]) == ("POST", path)
+        assert request["body"] == {**body, "from_entity": "e1", "to_entity": "e2", "confidence": 1}
 
 
 def test_write_assertion_contract_graph_qualifies_only_relation_edges(
@@ -952,9 +954,11 @@ def test_write_assertion_contract_graph_qualifies_only_relation_edges(
                         "from_id": "ent-1",
                         "to_id": "ent-2",
                         "kind": "relation",
-                        "label": "knows",
-                        "polarity": "denied",
+                        "relation_id": "rel-1",
+                        "label": {"typed": {"relation_type": "knows"}},
+                        "polarity": "negative",
                         "modality": "permitted",
+                        "recurrence": "single",
                     },
                     {"from_id": "42", "to_id": "ent-2", "kind": "mentions", "label": ""},
                 ],
@@ -966,7 +970,7 @@ def test_write_assertion_contract_graph_qualifies_only_relation_edges(
     assert page.next_cursor is None
     relation, mention = page.edges
     assert (relation.from_id, relation.to_id) == ("ent-1", "ent-2")
-    assert (relation.polarity, relation.modality) == (Polarity.DENIED, Modality.PERMITTED)
+    assert (relation.polarity, relation.modality) == (Polarity.NEGATIVE, Modality.PERMITTED)
     assert (mention.polarity, mention.modality) == (None, None)
 
 
@@ -1000,154 +1004,347 @@ def test_write_assertion_contract_inspect_preserves_absent_artifacts(
     assert out.source_context is None and out.assertion_inspect is None
 
 
-def test_write_assertion_contract_inspect_preserves_stored_assertion_and_receipt(
-    edge: tuple[BrainHttpClient, _Recorder],
-) -> None:
+@pytest.mark.parametrize(
+    "case",
+    ["complete", "reordered", "untimed", "retired_clock", "retired_text", "float_quantity"],
+)
+def test_memory_http_roundtrip(edge: tuple[BrainHttpClient, _Recorder], case: str) -> None:
     client, rec = edge
-    text = "Supplier may not terminate during the first contract year."
-    quote = b"during the first contract year"
-    start = text.encode().index(quote)
-    quote_span = {"start": start, "end": start + len(quote)}
-    evidence = {"start": 0, "end": len(text.encode())}
-    stored_generation = bytes(range(32))
-    assertion_id = {"memory_id": "42", "generation": "7", "ordinal": 1}
-    said_at_nanos = 1_684_108_800_000_000_000
-    said_at = {"instant": {"nanos": str(said_at_nanos), "precision": "day", "zone": 0}}
-    empty_rows = {"rows": [], "total": 0, "returned": 0}
+    memory_id = str(2**128 - 1)
+    generation = 2**53 + 1
+    schema_generation = bytes(range(32))
+    text = (
+        "Measured 9007199254740995.0002 bytes. "
+        "Míra asked whether 9007199254740993.0001\N{EN DASH}9007199254740994.0001 bytes changed "
+        "thirty minutes later; Sol relayed the question."
+    )
+    utterance = text.encode()
+
+    def span(quote: str) -> dict:
+        cited = quote.encode()
+        start = utterance.index(cited)
+        return {"start": start, "end": start + len(cited)}
+
+    def scoped_id(ordinal: int) -> dict:
+        return {"memory_id": memory_id, "generation": str(generation), "ordinal": ordinal}
+
+    def row(ordinal: int, quoted: str, **fields) -> dict:
+        return {
+            "assertion_id": scoped_id(ordinal),
+            "schema_generation_id": schema_generation.hex(),
+            "text": quoted,
+            "span": span(quoted),
+            "kind": "event",
+            "predicate": None,
+            "roles": [],
+            "circumstances": [],
+            "polarity": "positive",
+            "modality": "actual",
+            "recurrence": "single",
+            "attribution": [],
+            "links": [],
+            "nested": False,
+            "fallback": "open",
+            **fields,
+        }
+
+    source_nanos = 1_668_125_160_000_000_001
+    created_at = CreatedAt(InstantTimePoint(source_nanos), TimePrecision.NANOS, {"offset": 0})
+    source = SourceContext(
+        created_at=None if case == "untimed" else created_at,
+        creator="Sol",
+        submitter="archive-import",
+        audience=(AudienceMember("Ira", True), AudienceMember("Cam", False)),
+        source=Source(id="measurement-42", title="Measurements", part_of="audit-7"),
+        attachments=(SourceAttachment("Instrument readings", "text/plain"),),
+        lang="en",
+        region="US",
+    )
+    source_json = {
+        "creator": "Sol",
+        "submitter": "archive-import",
+        "audience": [{"agent": "Ira", "primary": True}, {"agent": "Cam", "primary": False}],
+        "source": {"id": "measurement-42", "title": "Measurements", "part_of": "audit-7"},
+        "attachments": [{"text": "Instrument readings", "media_type": "text/plain"}],
+        "lang": "en",
+        "region": "US",
+    }
+    if case != "untimed":
+        source_json["created_at"] = {
+            "value": {"instant": str(source_nanos)},
+            "precision": "nanos",
+            "zone": {"offset": 0},
+        }
+    rec.responses = [(200, encode_response(memory_id=memory_id), {}) for _ in range(2)]
+
+    fingerprint = "31" * 16
+    written = client.encode(text, source_context=source)
+    vector = client.encode_vector(text, [0.5], fingerprint, source_context=source)
+    assert written.memory_id == vector.memory_id == memory_id
+    assert written.ingested_at == vector.ingested_at == INGESTED_AT
+    expected_write = {"text": text, "source_context": source_json}
+    assert [(req["method"], req["path"], req["body"]) for req in rec.requests] == [
+        ("POST", "/v1/memories", expected_write),
+        (
+            "POST",
+            "/v1/memories/vector",
+            expected_write
+            | {"vector": [0.5], "model_fingerprint": fingerprint, "deduplicate": True},
+        ),
+    ]
+
+    total_value = "9007199254740995.0002"
+    low, high = "9007199254740993.0001", "9007199254740994.0001"
+    range_text = f"{low}\N{EN DASH}{high}"
+    part_text = f"{range_text} bytes changed thirty minutes later"
+
+    def quantity(amount: str, value: dict, *, subset_of: dict | None = None) -> dict:
+        phrase_span = span(f"{amount} bytes")
+        return {
+            "slot": "quantity",
+            "value": {
+                "quantity": {
+                    "value": value,
+                    "unit": {"text": "bytes", "code": "By"},
+                    "property": "size",
+                    "of": None,
+                    "approximate": subset_of is not None,
+                    "subset_of": subset_of,
+                    "inferred": False,
+                    "derived": False,
+                    "spans": {
+                        "value": span(amount),
+                        "unit": {"start": phrase_span["end"] - 5, "end": phrase_span["end"]},
+                        "of": None,
+                    },
+                }
+            },
+            "citation": {"span": phrase_span},
+        }
+
+    total_quantity = quantity(total_value, {"value": total_value})
+    part_quantity = quantity(
+        range_text,
+        {"range": {"low": low, "high": high}},
+        subset_of={"assertion": scoped_id(0), "ordinal": 0},
+    )
+    time = {
+        "text": "thirty minutes later",
+        "span": span("thirty minutes later"),
+        "value": None,
+        "precision": "minute",
+        "zone": "floating",
+        "approximate": True,
+        "anchor": {"target": scoped_id(0), "relation": "after", "offset": {"exact": "PT30M"}},
+    }
+    timing = {"slot": "time", "value": {"time": time}, "citation": {"span": time["span"]}}
+    attribution = [
+        {"agent": {"literal": "Míra"}, "basis": "reported", "span": span("Míra")},
+        {"agent": "creator", "basis": "recorded", "span": span("Sol")},
+    ]
+    circumstances = [part_quantity, timing]
+    if case == "reordered":
+        attribution.reverse()
+        circumstances.reverse()
+        part_quantity["value"]["quantity"]["value"]["range"] = {"high": high, "low": low}
+    total = row(
+        0,
+        f"Measured {total_value} bytes",
+        predicate={
+            "base_form": "measure",
+            "definition": "Determine size.",
+            "text": "Measured",
+            "span": span("Measured"),
+            "lang": "en",
+            "resolution": {"declared": 1},
+        },
+        circumstances=[total_quantity],
+        fallback="declared",
+    )
+    part = row(
+        1,
+        part_text,
+        predicate={
+            "base_form": "change",
+            "definition": "Become different.",
+            "text": "changed",
+            "span": span("changed"),
+            "lang": "en",
+            "resolution": "open",
+        },
+        circumstances=circumstances,
+        attribution=attribution,
+        links=[{"kind": "part_of", "target": scoped_id(0)}],
+        nested=True,
+        time=time,
+    )
+    report = row(
+        2,
+        f"Míra asked whether {part_text}",
+        predicate={
+            "base_form": "ask",
+            "definition": "Request an answer.",
+            "text": "asked",
+            "span": span("asked"),
+            "lang": "en",
+            "resolution": "open",
+        },
+        roles=[
+            {
+                "slot": "content",
+                "value": {"assertion": scoped_id(1)},
+                "citation": {"span": span(part_text)},
+                "question": "whether",
+            }
+        ],
+    )
+    unstructured = row(
+        3,
+        "Sol relayed the question",
+        kind="state",
+        fallback={"unstructured": {"created_at": source_json.get("created_at")}},
+    )
+    empty = {"rows": [], "total": 0, "returned": 0}
+    receipt_outcomes = [{"ordinal": i, "disposition": {"admitted": scoped_id(i)}} for i in range(4)]
+    receipt_outcomes.append(
+        {"ordinal": 4, "disposition": {"dropped": {"compose_rejected": "malformed_time"}}}
+    )
+    compose_outcomes = [{"ordinal": i, "outcome": "decoded"} for i in range(4)]
+    compose_outcomes.append({"ordinal": 4, "outcome": {"rejected": "malformed_time"}})
     receipt = {
-        "schema_generation_id": stored_generation.hex(),
-        "detect": {"completed": {"findings": empty_rows}},
+        "schema_generation_id": schema_generation.hex(),
+        "detect": {"completed": {"findings": empty}},
         "compose": {
             "completed": {
-                "used": empty_rows,
-                "unused": empty_rows,
-                "outcomes": {
-                    "rows": [{"ordinal": 1, "outcome": "decoded"}],
-                    "total": 3,
-                    "returned": 1,
-                },
-            },
+                "used": empty,
+                "unused": empty,
+                "outcomes": {"rows": compose_outcomes, "total": 5, "returned": 5},
+            }
         },
         "admit": {
             "completed": {
-                "outcomes": {
-                    "rows": [
-                        {"ordinal": 1, "disposition": {"admitted": assertion_id}},
-                        {"ordinal": 2, "disposition": {"dropped": "invalid_role_shape"}},
-                    ],
-                    "total": 3,
-                    "returned": 2,
-                },
-                "downgrades": empty_rows,
-            },
+                "outcomes": {"rows": receipt_outcomes, "total": 5, "returned": 5},
+                "downgrades": empty,
+                "diagnostics": empty,
+            }
         },
     }
-    artifact = {
-        "vector": [],
-        "record": {
-            "memory_id": "42",
-            "kind": "episodic",
-            "salience": 0.5,
-            "created_at_unix_nanos": 1,
-            "said_at": said_at,
-            "vector_dim": 0,
-            "text_len": len(text.encode()),
-            "lsn": 7,
+    response = memory_inspect_response(
+        memory_id,
+        text,
+        source_json,
+        assertion_inspect={
+            "assertions": [total, part, report, unstructured],
+            "receipt": receipt,
+            "total_assertions": 4,
+            "truncated": False,
         },
-        "keyword_fields": [],
-        "graph": None,
-    }
-    rec.responses = [
-        (
-            200,
-            {
-                "memory_id": "42",
-                "text": text,
-                "artifact": artifact,
-                "edges": [],
-                "source_context": {"said_at": said_at, "document": {"title": "Supply Agreement"}},
-                "assertion_inspect": {
-                    "assertions": [
-                        {
-                            "assertion_id": assertion_id,
-                            "schema_generation_id": stored_generation.hex(),
-                            "fact_type": "rule",
-                            "predicate": {"canonical": 7},
-                            "reporter": None,
-                            "evidence": [evidence],
-                            "slots": {
-                                "values": [
-                                    [
-                                        2,
-                                        {
-                                            "literal": {
-                                                "value": "text",
-                                                "citation": {"span": quote_span},
-                                            }
-                                        },
-                                    ]
-                                ],
-                                "quantities": [],
-                            },
-                            "polarity": "denied",
-                            "modality": "permitted",
-                            "time": {
-                                "event_time": {"unknown": {"missing_anchor": "absent"}},
-                                "validity": None,
-                            },
-                        }
-                    ],
-                    "receipt": receipt,
-                    "total_assertions": 2,
-                    "truncated": True,
-                },
-            },
-            {},
-        )
-    ]
+    )
+    if case == "retired_clock":
+        record = response["artifact"]["record"]
+        del record["ingested_at"]
+        record["created_at_unix_nanos"] = INGESTED_AT
+    elif case == "retired_text":
+        part["fact_text"] = part.pop("text")
+    elif case == "float_quantity":
+        part_quantity["value"]["quantity"]["value"]["range"]["low"] = float(low)
 
-    out = client.memory_inspect("42")
-    assert out.text == text
-    expected_time = InstantSourceTime(said_at_nanos, TimePrecision.DAY, zone=0)
-    assert out.source_context == SourceContext(
-        said_at=expected_time, document=SourceDocument(title="Supply Agreement")
+    rec.responses = [(200, response, {})]
+    rejected = {
+        "retired_clock": (KeyError, "ingested_at"),
+        "retired_text": (KeyError, "text"),
+        "float_quantity": (ValueError, "exact decimal string"),
+    }
+    if case in rejected:
+        error, message = rejected[case]
+        with pytest.raises(error, match=message):
+            client.memory_inspect(memory_id, trace=True)
+        return
+
+    inspected = client.memory_inspect(memory_id, trace=True)
+    assert rec.requests[-1]["path"] == f"/v1/memories/{memory_id}/inspect?trace=true"
+    assert (inspected.memory_id, inspected.text, inspected.source_context) == (
+        memory_id,
+        text,
+        source,
     )
-    assert out.artifact.record is not None and out.artifact.record.said_at == expected_time
-    view = out.assertion_inspect
-    assert view is not None and view.truncated is True and view.total_assertions == 2
-    (row,) = view.assertions
-    scoped_id = AssertionId("42", 7, 1)
-    assert (row.assertion_id, row.schema_generation_id, row.fact_type) == (
-        scoped_id,
-        stored_generation,
-        "rule",
+    record = inspected.artifact.record
+    assert record is not None
+    assert record.created_at == source.created_at
+    assert record.ingested_at == INGESTED_AT
+    view = inspected.assertion_inspect
+    assert view is not None
+    assert (view.total_assertions, view.truncated) == (4, False)
+    total_row, part_row, report_row, unstructured_row = view.assertions
+    ids = [AssertionId(memory_id, generation, i) for i in range(4)]
+    assert [item.assertion_id for item in view.assertions] == ids
+    assert all(item.schema_generation_id == schema_generation for item in view.assertions)
+    assert total_row.fallback == "declared"
+    assert total_row.predicate is not None and total_row.predicate.resolution == {"declared": 1}
+    assert total_row.circumstances[0].value["quantity"].value == {"value": total_value}
+    assert part_row.fallback == "open"
+    assert part_row.predicate is not None and part_row.predicate.resolution == "open"
+    assert part_row.text == part_text and part_row.span == Span(**span(part_text))
+    assert part_row.nested is True
+    assert [(link.kind, link.target) for link in part_row.links] == [("part_of", ids[0])]
+    assert [(item.agent, item.basis, item.span) for item in part_row.attribution] == [
+        (step["agent"], step["basis"], Span(**step["span"])) for step in attribution
+    ]
+    assert [item.slot for item in part_row.circumstances] == [
+        item["slot"] for item in circumstances
+    ]
+    parsed_quantity = next(
+        item.value["quantity"] for item in part_row.circumstances if item.slot == "quantity"
     )
-    assert row.predicate == CanonicalPredicate(canonical=7)
-    assert (row.polarity, row.modality, row.evidence) == (
-        Polarity.DENIED,
-        Modality.PERMITTED,
-        [Span(**evidence)],
+    assert parsed_quantity.value == {"range": {"low": low, "high": high}}
+    assert (parsed_quantity.unit.text, parsed_quantity.unit.code, parsed_quantity.property) == (
+        "bytes",
+        "By",
+        "size",
     )
-    assert row.slots.values == [(2, LiteralSlot("text", {"span": Span(**quote_span)}))]
-    assert row.time.event_time == UnknownEventTime({"missing_anchor": "absent"})
-    assert row.time.validity is None
-    decoded = view.receipt
-    assert decoded is not None and decoded.schema_generation_id == stored_generation
-    detect = decoded.detect
-    assert isinstance(detect, dict) and "completed" in detect
-    assert detect["completed"].findings.rows == []
-    compose = decoded.compose
-    assert isinstance(compose, dict) and "completed" in compose
-    composed = compose["completed"].outcomes
-    assert (composed.total, composed.returned) == (3, 1)
-    assert [(entry.ordinal, entry.outcome) for entry in composed.rows] == [(1, "decoded")]
-    admit = decoded.admit
-    assert isinstance(admit, dict) and "completed" in admit
-    admitted = admit["completed"].outcomes
-    assert (admitted.total, admitted.returned) == (3, 2)
-    assert [(entry.ordinal, entry.disposition) for entry in admitted.rows] == [
-        (1, {"admitted": scoped_id}),
-        (2, {"dropped": "invalid_role_shape"}),
+    assert parsed_quantity.subset_of is not None
+    assert (parsed_quantity.subset_of.assertion, parsed_quantity.subset_of.ordinal) == (ids[0], 0)
+    assert parsed_quantity.spans.value == Span(**span(range_text))
+    assert (parsed_quantity.approximate, parsed_quantity.inferred, parsed_quantity.derived) == (
+        True,
+        False,
+        False,
+    )
+    parsed_time = part_row.time
+    assert parsed_time is not None
+    assert (parsed_time.text, parsed_time.span, parsed_time.value) == (
+        time["text"],
+        Span(**time["span"]),
+        None,
+    )
+    assert (parsed_time.zone, parsed_time.precision, parsed_time.approximate) == (
+        "floating",
+        TimePrecision.MINUTE,
+        True,
+    )
+    anchor = parsed_time.anchor
+    assert anchor is not None
+    assert (anchor.target, anchor.relation, anchor.offset) == (ids[0], "after", {"exact": "PT30M"})
+    assert report_row.time is None and report_row.nested is False
+    (content,) = report_row.roles
+    assert (content.slot, content.value, content.question) == (
+        "content",
+        {"assertion": ids[1]},
+        "whether",
+    )
+    assert unstructured_row.predicate is None
+    assert unstructured_row.fallback["unstructured"].created_at == source.created_at
+    assert view.receipt is not None and view.receipt.schema_generation_id == schema_generation
+    compose = view.receipt.compose["completed"].outcomes
+    assert (compose.total, compose.returned) == (5, 5)
+    assert [item.outcome for item in compose.rows] == ["decoded"] * 4 + [
+        {"rejected": "malformed_time"},
+    ]
+    outcomes = view.receipt.admit["completed"].outcomes
+    assert (outcomes.total, outcomes.returned) == (5, 5)
+    assert [item.disposition for item in outcomes.rows] == [
+        *({"admitted": assertion_id} for assertion_id in ids),
+        {"dropped": {"compose_rejected": "malformed_time"}},
     ]
 
 
@@ -1368,7 +1565,7 @@ def test_write_assertion_contract_read_carries_qualifiers_and_supersession_prove
             200,
             {
                 "relation_id": "rel-2",
-                "relation_type": "works_at",
+                "label": {"typed": {"relation_type": "works_at"}},
                 "from_entity": "ent-1",
                 "to_entity": "ent-2",
                 "confidence": 0.9,
@@ -1384,8 +1581,9 @@ def test_write_assertion_contract_read_carries_qualifiers_and_supersession_prove
                 "extractor_id": 4,
                 "extracted_at_unix_nanos": 77,
                 "tombstoned_at_unix_nanos": 0,
-                "polarity": "denied",
+                "polarity": "negative",
                 "modality": "scheduled",
+                "recurrence": "single",
             },
             {},
         )
@@ -1396,7 +1594,7 @@ def test_write_assertion_contract_read_carries_qualifiers_and_supersession_prove
     assert rel.chain_root == "rel-1"
     assert (rel.extractor_id, rel.extracted_at_unix_nanos) == (4, 77)
     assert rel.tombstoned_at_unix_nanos == 0
-    assert (rel.polarity, rel.modality) == (Polarity.DENIED, Modality.SCHEDULED)
+    assert (rel.polarity, rel.modality) == (Polarity.NEGATIVE, Modality.SCHEDULED)
 
 
 def test_a_merged_away_id_is_disclosed_by_resolved_from(edge) -> None:

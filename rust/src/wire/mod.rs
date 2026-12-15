@@ -9,12 +9,13 @@ mod multihop_trace;
 pub mod opcode;
 pub mod types;
 
+pub use crate::assertion_values::*;
 pub use frame::{Frame, FrameError};
 pub use opcode::Opcode;
 pub use types::{
-    AssertionId, AssertionInspectView, CivilDateTime, DerivationReceiptView, Modality, Polarity,
-    PromotedEventTime, SchemaGenerationId, SchemaRederivationState, SchemaRederivationStatus,
-    SourceAttachment, SourceContext, SourceDocument, SourceTime, TimePrecision,
+    EncodeRequest, EncodeResponse, EncodeStageRecord, EncodeVectorDirectRequest, ExchangeMember,
+    InspectOccurrence, InspectRelationshipDocument, MemoryInspectResponse, MemoryListItem,
+    MemoryResult, SchemaGenerationId, SchemaRederivationState, SchemaRederivationStatus,
 };
 
 /// Operation envelope and receipt types.

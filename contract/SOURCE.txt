@@ -3,13 +3,13 @@ http-routes.json vendored from arc-labs-ai/brain-edge
 Extracted from the committed Edge route, DTO and extractor sources at the
 revision recorded below.
 
-commit: 5466acfe761f3b8638f5226037c3448ef37e2230
+commit: 6d263b6f4e292df5fd646e36c68f4ca8e499ee43
 date: 2026-12-15
-http-routes.json sha256: 4a2c9263a56792fea2a4c9af1c2ba54ebfda12e569845da0b94b633b7e7190a1
-tools/http_manifest.py sha256: 286e385281a21189ed1ea7f0400d11b21cb487d72c6895fde5bc903930f59ba7
-tools/http_borrowed_wire.json sha256: 61fef86568bbad4d9306de7062a3ca3647e4c7dcfed6322033e1e6129f7dc343
+http-routes.json sha256: 5a1173b28d72ea50e5456d31e51f649a42563e6e9539c8a2927e843ec7dab25d
+tools/http_manifest.py sha256: 76ef1e7d1b930c69c7559eff7f2b34cf14f8d4eaf182790a59cd91e72bd2f46d
+tools/http_borrowed_wire.json sha256: 4e129a2e527456f381f0904a8a21676366d9e904a183027a3b502abb24291870
 
-The manifest records 60 tenant routes and 202 DTOs. GET /v1/subscribe
+The manifest records 60 tenant routes and 216 DTOs. GET /v1/subscribe
 streams Server-Sent Events. The settlement status DTOs refer to native
 LifecycleStage and LifecycleFailureCause, declared in the SDK wire types.
 For a refresh, run from the SDK root with the intended edge checkout:

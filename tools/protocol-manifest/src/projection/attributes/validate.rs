@@ -124,10 +124,15 @@ pub struct SerdeAttributes<'ast> {
 }
 
 impl<'ast> SerdeAttributes<'ast> {
-    pub fn validate(file: &'ast syn::File) -> syn::Result<Self> {
+    pub fn validate(file: &'ast syn::File, wire_helpers: bool) -> syn::Result<Self> {
         let mut attributes = Self::default();
+        let mut keys = PROJECTED_KEYS.to_vec();
+        if wire_helpers {
+            keys.extend(["remote", "tag", "content", "untagged", "serialize_with"]);
+        }
         let mut validator = AttributeValidator {
             cache: Some(&mut attributes.parsed),
+            keys: &keys,
             error: None,
         };
         validator.visit_file(file);
@@ -142,6 +147,7 @@ impl<'ast> SerdeAttributes<'ast> {
 
 #[derive(Default)]
 struct AttributeValidator<'cache> {
+    keys: &'cache [&'static str],
     cache: Option<&'cache mut HashMap<*const Attribute, SerdeAttribute>>,
     error: Option<syn::Error>,
 }
@@ -158,7 +164,10 @@ impl AttributeValidator<'_> {
     ) {
         if self.error.is_none() {
             let parser = |input: ParseStream| {
-                let mut recovered = AttributeValidator::default();
+                let mut recovered = AttributeValidator {
+                    keys: self.keys,
+                    ..AttributeValidator::default()
+                };
                 for attribute in input.call(Attribute::parse_outer)? {
                     recovered.visit_attribute(&attribute);
                 }
@@ -192,7 +201,7 @@ impl<'ast> Visit<'ast> for AttributeValidator<'_> {
         if self.error.is_some() {
             return;
         }
-        match parse_serde_attribute(&attribute.meta, PROJECTED_KEYS) {
+        match parse_serde_attribute(&attribute.meta, self.keys) {
             Ok(Some(parsed)) => {
                 if let Some(cache) = &mut self.cache {
                     cache.insert(attribute, parsed);

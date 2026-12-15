@@ -1231,7 +1231,7 @@ impl BrainHttpClient {
 
     // --- relation authoring --------------------------------------------------
 
-    /// Assert a typed edge between two entities.
+    /// Assert a declared or open relation between two entities.
     pub async fn create_relation(
         &self,
         input: &CreateRelationInput,

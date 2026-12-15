@@ -154,6 +154,7 @@ export const codecs: Record<string, Codec> = {
   ),
 
   req_relation_create: payloadRoundTrip(t.decodeRelationCreate, t.encodeRelationCreate),
+  req_relation_create_open: payloadRoundTrip(t.decodeRelationCreate, t.encodeRelationCreate),
   resp_relation_create: payloadRoundTrip(
     t.decodeRelationCreateResponse,
     t.encodeRelationCreateResponse,
@@ -343,6 +344,10 @@ export const codecs: Record<string, Codec> = {
   req_relation_list_to: payloadRoundTrip(t.decodeRelationListTo, t.encodeRelationListTo),
   req_relation_traverse: payloadRoundTrip(t.decodeRelationTraverse, t.encodeRelationTraverse),
   resp_relation_get: payloadRoundTrip(t.decodeRelationGetResponse, t.encodeRelationGetResponse),
+  resp_relation_get_open: payloadRoundTrip(
+    t.decodeRelationGetResponse,
+    t.encodeRelationGetResponse,
+  ),
   resp_relation_supersede: payloadRoundTrip(
     t.decodeRelationSupersedeResponse,
     t.encodeRelationSupersedeResponse,

@@ -19,17 +19,20 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use brain_db_sdk::http::{
-    AdmissionDisposition, AdmitReceiptView, BrainHttpClient, CivilDateTime, ClaimState,
-    CreateEntityInput, CreateSessionInput, DeleteSessionQuery, EdgeKind, EncodeVectorInput,
-    EventTime, GetRelationQuery, GetStatementQuery, GraphFetchQuery, HttpRetryPolicy, Known,
-    ListEntitiesQuery, ListRelationsQuery, ListSessionsQuery, ListStatementsQuery,
+    AdmissionDisposition, AdmitReceiptView, AnchorOffsetView, AnchorRelation, AssertionFallback,
+    AssertionLink, AssertionValue, AttributionAgent, AttributionBasis, AudienceMember,
+    BrainHttpClient, Citation, CivilDateTime, ClaimState, CreateEntityInput, CreateRelationInput,
+    CreateSessionInput, CreatedAt, DeleteSessionQuery, EdgeKind, EncodeVectorInput,
+    GetRelationQuery, GetStatementQuery, GraphEdgeLabel, GraphFetchQuery, HttpRetryPolicy, Known,
+    LinkKind, ListEntitiesQuery, ListRelationsQuery, ListSessionsQuery, ListStatementsQuery,
     MatchedStatement, MemoryKind, MemoryListQuery, MemoryListSort, MemoryListTimeAxis, Modality,
-    Polarity, Predicate, RecallCell, RecallInput, RecallScope, ResolveEntityInput, RetrieverName,
+    OpenRelationLabel, Polarity, PredicateResolution, QuantityValue, QuestionView, RecallCell,
+    RecallInput, RecallScope, Recurrence, RelationIdentity, ResolveEntityInput, RetrieverName,
     SchemaGetQuery, SchemaRederivationState, SchemaReplaceInput, SchemaUploadInput,
-    SchemaValidateInput, ShapeDisposition, SlotCitation, SlotValue, SourceAttachment,
-    SourceContext, SourceDocument, SourceTime, SpaceCounts, StageKind, StatementObject,
-    StatementValue, TimeAnchor, TimeBound, TimePoint, TimePrecision, TombstoneReason,
-    TraverseInput, TrustTier, UnknownReason, WaitMode, Want,
+    SchemaValidateInput, ShapeDisposition, Source, SourceAttachment, SourceContext, SourceSegment,
+    SpaceCounts, Span, StageKind, StatementObject, StatementValue, StructuralSlot, TimeBound,
+    TimePoint, TimePrecision, TombstoneReason, TraverseInput, TrustTier, UnknownReason, WaitMode,
+    Want, Zone, ZoneOffset,
 };
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -226,7 +229,7 @@ const RECALL_EMPTY: &str = r#"{"shape":"passages","evidence_complete":true,"memo
 fn encode_reply(memory_id: &str, was_deduplicated: bool) -> String {
     format!(
         r#"{{"memory_id":"{memory_id}","was_deduplicated":{was_deduplicated},"salience":0.5,
-            "kind":"episodic","created_at_unix_nanos":7,"auto_edges_added":0,{ENCODE_TAIL}}}"#
+            "kind":"episodic","ingested_at":"7","auto_edges_added":0,{ENCODE_TAIL}}}"#
     )
 }
 
@@ -277,10 +280,11 @@ fn civil_clock(day: u8, minute: u8) -> CivilDateTime {
     }
 }
 
-fn civil_minute() -> SourceTime {
-    SourceTime::Civil {
-        dt: civil_clock(11, 6),
+fn civil_minute() -> CreatedAt {
+    CreatedAt {
+        value: TimePoint::Civil(civil_clock(11, 6)),
         precision: TimePrecision::Minute,
+        zone: Some(Zone::Floating),
     }
 }
 
@@ -290,12 +294,12 @@ const INSPECT: &str = r#"{"memory_id":"m1","text":"the kettle whistled",
   "edges":[{"kind":"caused","direction":"outgoing","peer":"m2","weight":0.8,
     "created_at_unix_nanos":3}],
   "artifact":{"vector":[0.25,0.5],
-    "record":{"memory_id":"m1","kind":"semantic","salience":0.5,"created_at_unix_nanos":1,
+    "record":{"memory_id":"m1","kind":"semantic","salience":0.5,"ingested_at":"1",
       "vector_dim":768,"text_len":19,"lsn":9},
     "keyword_fields":[{"field":"text","terms":["kettle"]}],
     "graph":{"nodes":[{"id":"n1","name":"kettle","kind":"entity","type_qname":"brain:Thing"}],
       "edges":[{"source":"n1","target":"n2","predicate":"whistled",
-        "kind":"relation","confidence":0.9,"polarity":"affirmed","modality":"actual"}]}}}"#;
+        "kind":"relation","confidence":0.9,"polarity":"positive","modality":"actual"}]}}}"#;
 
 const ENTITY: &str = r#"{"entity_id":"e1","entity_type_id":7,
   "canonical_name":"Ada Lovelace","aliases":["Ada"],"mention_count":3,
@@ -305,10 +309,12 @@ const ENTITIES: &str = r#"{"entities":[{"entity_id":"e1","entity_type_id":7,
   "canonical_name":"Ada Lovelace","aliases":["Ada"],"mention_count":3,
   "created_at_unix_nanos":1,"updated_at_unix_nanos":2,"merged_into":null}],"count":1}"#;
 
-const RELATION: &str = r#"{"relation_id":"r1","relation_type":"works_at",
+const RELATION: &str = r#"{"relation_id":"r1","label":{"typed":{"relation_type":"works_at"}},
   "from_entity":"e1","to_entity":"e2","confidence":0.9,"valid_from_unix_nanos":1,
   "valid_to_unix_nanos":0,"is_symmetric":false,"tombstoned":false,
-  "polarity":"denied","modality":"scheduled"}"#;
+  "version":1,"chain_root":"r1","extractor_id":4,"extracted_at_unix_nanos":77,
+  "tombstoned_at_unix_nanos":0,
+  "polarity":"negative","modality":"scheduled","recurrence":"single"}"#;
 
 const STATEMENT: &str = r#"{"statement_id":"s1","kind":"Fact","subject":"e1",
   "predicate":"knows","object":{"kind":"entity","id":"e2"},"confidence":0.9,
@@ -330,12 +336,12 @@ const ENTITY_REDIRECTED: &str = r#"{"entity_id":"e9","entity_type_id":7,
   "mention_count":3,"created_at_unix_nanos":1,"updated_at_unix_nanos":2,
   "merged_into":null,"resolved_from":["e1","e5"],"duplicate_candidates":["e3"]}"#;
 
-const RELATION_SUCCESSOR: &str = r#"{"relation_id":"r2","relation_type":"works_at",
+const RELATION_SUCCESSOR: &str = r#"{"relation_id":"r2","label":{"typed":{"relation_type":"works_at"}},
   "from_entity":"e1","to_entity":"e2","confidence":0.9,"valid_from_unix_nanos":1,
   "valid_to_unix_nanos":0,"is_symmetric":false,"properties":"0badc0de",
   "version":2,"superseded_by":null,"supersedes":"r1","chain_root":"r1",
   "extractor_id":4,"extracted_at_unix_nanos":77,"tombstoned_at_unix_nanos":0,
-  "tombstoned":false,"polarity":"denied","modality":"permitted"}"#;
+  "tombstoned":false,"polarity":"negative","modality":"permitted","recurrence":"single"}"#;
 
 const STATEMENT_SUCCESSOR: &str = r#"{"statement_id":"s2","kind":"Fact","subject":"e1",
   "predicate":"knows","object":{"kind":"entity","id":"e2"},"confidence":0.9,
@@ -372,7 +378,7 @@ fn path_of(edge: &MockEdge) -> String {
 async fn encode_posts_to_the_right_route_carrying_the_key() {
     let reply = format!(
         r#"{{"memory_id":"42","was_deduplicated":false,"salience":0.5,"kind":"episodic",
-            "created_at_unix_nanos":7,"auto_edges_added":1,{ENCODE_TAIL}}}"#
+            "ingested_at":"7","auto_edges_added":1,{ENCODE_TAIL}}}"#
     );
     let edge = mock_edge(vec![(200, &reply)]).await;
 
@@ -414,6 +420,7 @@ async fn encode_posts_to_the_right_route_carrying_the_key() {
     );
     assert_eq!(out.embedding_model_fp, "00112233445566778899aabbccddeeff");
     assert_eq!(out.kind, MemoryKind::Episodic);
+    assert_eq!(out.ingested_at, 7);
     assert!(out.trace.is_none());
 }
 
@@ -421,7 +428,7 @@ async fn encode_posts_to_the_right_route_carrying_the_key() {
 async fn encode_sends_wait_and_allow_duplicates_when_set() {
     let reply = format!(
         r#"{{"memory_id":"42","was_deduplicated":false,"salience":0.5,"kind":"episodic",
-            "created_at_unix_nanos":7,"auto_edges_added":0,{ENCODE_TAIL}}}"#
+            "ingested_at":"7","auto_edges_added":0,{ENCODE_TAIL}}}"#
     );
     let edge = mock_edge(vec![(200, &reply)]).await;
     client(&edge)
@@ -439,27 +446,44 @@ async fn encode_sends_wait_and_allow_duplicates_when_set() {
 }
 
 #[tokio::test]
-async fn write_assertion_contract_encode_serializes_source_separately_from_text() {
+async fn memory_http_roundtrip_sends_source_provenance_and_reads_the_ingestion_clock() {
     let reply = format!(
         r#"{{"memory_id":"42","was_deduplicated":false,"salience":0.5,"kind":"episodic",
-            "created_at_unix_nanos":7,"auto_edges_added":0,{ENCODE_TAIL}}}"#
+            "ingested_at":"1700000000000000002","auto_edges_added":0,{ENCODE_TAIL}}}"#
     );
     let edge = mock_edge(vec![(200, &reply)]).await;
     let output = client(&edge)
         .encode(&brain_db_sdk::http::EncodeInput {
             text: "Arrived yesterday.".into(),
             source_context: Some(SourceContext {
-                said_at: Some(civil_minute()),
-                locale: Some("en-US".into()),
-                speaker: Some("Nate".into()),
-                listener: Some("Joanna".into()),
-                document: Some(SourceDocument {
+                created_at: Some(civil_minute()),
+                creator: Some("Nate".into()),
+                submitter: Some("archive-import".into()),
+                audience: vec![
+                    AudienceMember {
+                        agent: "Joanna".into(),
+                        primary: true,
+                    },
+                    AudienceMember {
+                        agent: "Mira".into(),
+                        primary: false,
+                    },
+                ],
+                source: Some(Source {
                     id: Some("note-42".into()),
                     title: None,
+                    part_of: Some("weekly-notes".into()),
                 }),
                 attachments: vec![SourceAttachment {
-                    kind: "image".into(),
-                    caption: Some("Observation".into()),
+                    text: "Observation".into(),
+                    media_type: "image/png".into(),
+                }],
+                lang: Some("en".into()),
+                region: Some("US".into()),
+                segments: vec![SourceSegment {
+                    span: Span { start: 0, end: 7 },
+                    created_at: None,
+                    creator: Some("Nate".into()),
                 }],
             }),
             ..Default::default()
@@ -467,6 +491,7 @@ async fn write_assertion_contract_encode_serializes_source_separately_from_text(
         .await
         .expect("encode");
     assert_eq!(output.memory_id, "42");
+    assert_eq!(output.ingested_at, REPORT_INGESTED_AT);
     assert_route(&edge, "POST", "/v1/memories");
     let body: Value = serde_json::from_str(&edge.seen()[0].body).unwrap();
     assert_eq!(
@@ -474,13 +499,16 @@ async fn write_assertion_contract_encode_serializes_source_separately_from_text(
         json!({
             "text": "Arrived yesterday.",
             "source_context": {
-                "said_at": {"civil": {"dt": {"year": 2022, "month": 11, "day": 11, "hour": 0,
-                    "minute": 6, "second": 0, "nanosecond": 0}, "precision": "minute"}},
-                "locale": "en-US",
-                "speaker": "Nate",
-                "listener": "Joanna",
-                "document": {"id": "note-42"},
-                "attachments": [{"kind": "image", "caption": "Observation"}]
+                "created_at": {"value": {"civil": {"year": 2022, "month": 11, "day": 11, "hour": 0,
+                    "minute": 6, "second": 0, "nanosecond": 0}}, "precision": "minute", "zone": "floating"},
+                "creator": "Nate",
+                "submitter": "archive-import",
+                "audience": [{"agent": "Joanna", "primary": true}, {"agent": "Mira", "primary": false}],
+                "source": {"id": "note-42", "part_of": "weekly-notes"},
+                "attachments": [{"text": "Observation", "media_type": "image/png"}],
+                "lang": "en",
+                "region": "US",
+                "segments": [{"span": {"start": 0, "end": 7}, "creator": "Nate"}]
             }
         })
     );
@@ -618,44 +646,118 @@ async fn memory_reads_hit_their_routes() {
     assert_eq!(record.kind, MemoryKind::Semantic);
     assert_eq!(record.vector_dim, 768);
     assert_eq!(record.lsn, 9);
-    assert!(record.said_at.is_none());
+    assert_eq!(record.ingested_at, 1);
+    assert!(record.created_at.is_none());
     assert!(out.source_context.is_none());
     assert!(out.assertion_inspect.is_none());
     let graph = out.artifact.graph.expect("graph");
     // `event_at_unix_nanos` skips when absent on the edge; it must decode as
     // None rather than fail the whole inspect.
     assert_eq!(graph.edges[0].event_at_unix_nanos, None);
-    assert_eq!(graph.edges[0].polarity, Some(Polarity::Affirmed));
+    assert_eq!(graph.edges[0].polarity, Some(Polarity::Positive));
     assert_eq!(graph.edges[0].modality, Some(Modality::Actual));
     assert_eq!(out.artifact.keyword_fields[0].terms, ["kettle"]);
 }
 
-#[tokio::test]
-async fn write_assertion_contract_inspect_keeps_stored_generation_and_typed_rows() {
+const REPORTED_MEMORY_ID: &str = "554597137599862185103829696512";
+const REPORT_GENERATION: u64 = 9_007_199_254_740_993;
+const REPORT_INGESTED_AT: u64 = 1_700_000_000_000_000_002;
+
+fn reported_memory_inspect() -> Value {
     let generation = "ab".repeat(32);
-    let assertion_id = json!({"memory_id": "42", "generation": "9007199254740993", "ordinal": 2});
-    let mut body: Value = serde_json::from_str(INSPECT).unwrap();
-    body["memory_id"] = json!("42");
-    body["artifact"]["record"]["memory_id"] = json!("42");
-    body["source_context"] = json!({
-        "said_at": {"instant": {"nanos": "1700000000000000001", "precision": "nanos", "zone": 0}},
-        "locale": "en-US"
+    let id = |ordinal: u32| {
+        json!({
+            "memory_id": REPORTED_MEMORY_ID, "generation": REPORT_GENERATION.to_string(), "ordinal": ordinal
+        })
+    };
+    let report_id = id(1);
+    let content_id = id(2);
+    let mention_id = id(3);
+    let composed = [1, 2, 3].map(|ordinal| json!({"ordinal": ordinal, "outcome": "decoded"}));
+    let admitted = [1, 2, 3].map(|ordinal| {
+        json!({
+            "ordinal": ordinal, "disposition": {"admitted": id(ordinal)}
+        })
     });
-    body["artifact"]["record"]["said_at"] = body["source_context"]["said_at"].clone();
+    let text = "Ada asks whether 2 kg shipped after pickup";
+    let created_at = json!({
+        "value": {"instant": "1700000000000000001"}, "precision": "nanos", "zone": {"offset": 0}
+    });
+    let anchor = json!({"target": report_id, "relation": "after", "offset": {"exact": "PT30M"}});
+    let time = json!({
+        "text": "after pickup", "span": {"start": 30, "end": 42},
+        "value": "2023-11-14T22:43Z", "precision": "minute", "zone": {"offset": 0},
+        "approximate": true, "anchor": anchor
+    });
+    let mut body = json!({
+        "memory_id": REPORTED_MEMORY_ID, "text": text, "edges": [],
+        "artifact": {
+            "vector": [], "keyword_fields": [],
+            "record": {
+                "memory_id": REPORTED_MEMORY_ID, "kind": "semantic", "salience": 0.5,
+                "created_at": created_at, "ingested_at": REPORT_INGESTED_AT.to_string(),
+                "vector_dim": 768, "text_len": text.len(), "lsn": 9
+            }
+        }
+    });
+    body["source_context"] = json!({
+        "created_at": created_at, "creator": "Ada", "submitter": "warehouse-import",
+        "audience": [{"agent": "Bo", "primary": true}, {"agent": "Chen", "primary": false}],
+        "source": {"id": "note-42", "title": "Shipment log", "part_of": "weekly-notes"},
+        "attachments": [{"text": "Shipment label", "media_type": "image/png"}],
+        "lang": "en", "region": "US",
+        "segments": [{"span": {"start": 0, "end": 3}, "created_at": created_at, "creator": "Ada"}]
+    });
     body["assertion_inspect"] = json!({
         "assertions": [{
-            "assertion_id": assertion_id,
-            "schema_generation_id": generation,
-            "fact_type": "event",
-            "predicate": {"canonical": 29},
-            "reporter": null,
-            "evidence": [{"start": 4, "end": 19}],
-            "slots": {"values": [[7, {"literal": {"value": "text", "citation": {
-                "span": {"start": 4, "end": 10}
-            }}}]], "quantities": []},
-            "polarity": "affirmed",
-            "modality": "actual",
-            "time": {"event_time": "observed_at", "validity": null}
+            "assertion_id": report_id, "schema_generation_id": generation,
+            "kind": "event", "text": text, "span": {"start": 0, "end": 42},
+            "predicate": {
+                "base_form": "ask", "definition": "request information",
+                "text": "asks", "span": {"start": 4, "end": 8}, "lang": "en",
+                "resolution": {"declared": 29}
+            },
+            "roles": [{
+                "slot": "subject", "value": {"entity": {"id": "44".repeat(16), "text": "Ada"}},
+                "citation": {"span": {"start": 0, "end": 3}}
+            }, {
+                "slot": "content", "value": {"assertion": content_id}, "question": "whether",
+                "citation": {"span": {"start": 17, "end": 42}}
+            }],
+            "circumstances": [], "polarity": "positive", "modality": "actual",
+            "recurrence": "single", "attribution": [], "links": [], "nested": false,
+            "fallback": "declared"
+        }, {
+            "assertion_id": content_id, "schema_generation_id": generation,
+            "kind": "event", "text": "2 kg shipped after pickup", "span": {"start": 17, "end": 42},
+            "predicate": {
+                "base_form": "ship", "definition": "send a shipment",
+                "text": "shipped", "span": {"start": 22, "end": 29}, "lang": "en", "resolution": "open"
+            },
+            "roles": [],
+            "circumstances": [{
+                "slot": "quantity",
+                "value": {"quantity": {
+                    "value": {"value": "2.000000000000000001"}, "unit": {"text": "kg", "code": "kg"},
+                    "property": "mass", "of": null, "approximate": false, "subset_of": null,
+                    "inferred": false, "derived": false,
+                    "spans": {"value": {"start": 17, "end": 18}, "unit": {"start": 19, "end": 21}}
+                }},
+                "citation": {"span": {"start": 17, "end": 21}}
+            }, {"slot": "time", "value": {"time": time}, "citation": {"span": {"start": 30, "end": 42}}}],
+            "time": time, "polarity": "positive", "modality": "possible", "recurrence": "single",
+            "attribution": [
+                {"agent": {"entity": "44".repeat(16)}, "basis": "observed", "span": {"start": 0, "end": 3}},
+                {"agent": "creator", "basis": "reported", "span": null}
+            ],
+            "links": [{"kind": "supports", "target": report_id}],
+            "nested": true, "fallback": "open"
+        }, {
+            "assertion_id": mention_id, "schema_generation_id": generation,
+            "kind": "state", "text": "pickup", "span": {"start": 36, "end": 42},
+            "predicate": null, "roles": [], "circumstances": [], "polarity": "positive",
+            "modality": "actual", "recurrence": "single", "attribution": [], "links": [], "nested": false,
+            "fallback": {"unstructured": {"created_at": created_at}}
         }],
         "receipt": {
             "schema_generation_id": generation,
@@ -663,66 +765,255 @@ async fn write_assertion_contract_inspect_keeps_stored_generation_and_typed_rows
             "compose": {"completed": {
                 "used": {"rows": [], "total": 0, "returned": 0},
                 "unused": {"rows": [], "total": 0, "returned": 0},
-                "outcomes": {"rows": [{"ordinal": 2, "outcome": "decoded"}], "total": 1, "returned": 1}
+                "outcomes": {"rows": composed, "total": 3, "returned": 3}
             }},
             "admit": {"completed": {
-                "outcomes": {"rows": [{"ordinal": 2, "disposition": {"admitted": assertion_id}}],
-                    "total": 1, "returned": 1},
-                "downgrades": {"rows": [], "total": 0, "returned": 0}
+                "outcomes": {"rows": admitted, "total": 3, "returned": 3},
+                "downgrades": {"rows": [], "total": 0, "returned": 0},
+                "diagnostics": {"rows": [], "total": 0, "returned": 0}
             }}
         },
-        "total_assertions": 1,
+        "total_assertions": 3,
         "truncated": false
     });
-    let body = body.to_string();
-    let edge = mock_edge(vec![(200, &body)]).await;
-    let out = client(&edge).memory_inspect("42").await.expect("inspect");
-    assert_route(&edge, "GET", "/v1/memories/42/inspect");
+    body
+}
+
+#[tokio::test]
+async fn memory_http_roundtrip_preserves_assertions_and_independent_clocks() {
+    let body = reported_memory_inspect();
+    let reply = body.to_string();
+    let edge = mock_edge(vec![(200, &reply)]).await;
+    let out = client(&edge)
+        .with_retry_policy(HttpRetryPolicy::none())
+        .memory_inspect(REPORTED_MEMORY_ID)
+        .await
+        .expect("inspect");
+    assert_route(
+        &edge,
+        "GET",
+        &format!("/v1/memories/{REPORTED_MEMORY_ID}/inspect"),
+    );
+    assert_eq!(out.memory_id, REPORTED_MEMORY_ID);
+    assert_eq!(out.text, body["text"].as_str().unwrap());
 
     let source = out.source_context.expect("source context");
-    assert_eq!(source.locale.as_deref(), Some("en-US"));
     assert_eq!(
-        source.said_at,
-        Some(SourceTime::Instant {
-            nanos: 1_700_000_000_000_000_001,
+        serde_json::to_value(&source).unwrap(),
+        body["source_context"]
+    );
+    assert_eq!(
+        source.created_at,
+        Some(CreatedAt {
+            value: TimePoint::Instant(1_700_000_000_000_000_001),
             precision: TimePrecision::Nanos,
-            zone: Some(0),
+            zone: Some(Zone::Offset(ZoneOffset::UTC)),
         })
     );
-    assert_eq!(out.artifact.record.unwrap().said_at, source.said_at);
+    let record = out.artifact.record.expect("record");
+    assert_eq!(record.memory_id, REPORTED_MEMORY_ID);
+    assert_eq!(record.created_at, source.created_at);
+    assert_eq!(record.ingested_at, REPORT_INGESTED_AT);
+
     let inspect = out.assertion_inspect.expect("assertion inspection");
-    let [row] = inspect.assertions.as_slice() else {
-        panic!("expected one assertion")
+    let [report, content, mention] = inspect.assertions() else {
+        panic!("expected a report, its nested content, and an unstructured mention");
     };
-    assert_eq!(inspect.total_assertions, 1);
-    assert!(!inspect.truncated);
-    assert_eq!(row.assertion_id.memory_id, out.memory_id);
-    assert_eq!(row.assertion_id.generation, 9_007_199_254_740_993);
-    assert_eq!(row.schema_generation_id, [0xab; 32]);
-    assert_eq!(row.predicate, Predicate::Canonical(29));
-    assert_eq!(row.time.event_time, EventTime::ObservedAt);
-    assert_eq!(row.time.validity, None);
-    let [(
-        7,
-        SlotValue::Literal {
-            citation: SlotCitation::Span(span),
-            ..
-        },
-    )] = row.slots.values.as_slice()
-    else {
-        panic!("expected one cited literal");
+    assert_eq!(inspect.total_assertions(), 3);
+    assert!(!inspect.truncated());
+    for row in inspect.assertions() {
+        assert_eq!(row.assertion_id.memory_id, REPORTED_MEMORY_ID);
+        assert_eq!(row.assertion_id.generation, REPORT_GENERATION);
+        assert_eq!(row.schema_generation_id, [0xab; 32]);
+    }
+    assert_eq!(report.fallback, AssertionFallback::Declared);
+    let predicate = report.predicate.as_ref().expect("declared predicate");
+    assert_eq!(predicate.resolution, PredicateResolution::Declared(29));
+    assert_eq!(predicate.text.as_deref(), Some("asks"));
+    let [subject, proposition] = report.roles.as_slice() else {
+        panic!("expected an entity and a question");
     };
-    assert_eq!((span.start, span.end), (4, 10));
-    let receipt = inspect.receipt.expect("settled receipt");
-    assert_eq!(receipt.schema_generation_id, row.schema_generation_id);
-    let AdmitReceiptView::Completed { outcomes, .. } = receipt.admit else {
+    assert_eq!(subject.slot, StructuralSlot::Subject);
+    assert_eq!(
+        subject.value,
+        AssertionValue::Entity {
+            id: "44".repeat(16),
+            text: Some("Ada".into())
+        }
+    );
+    assert_eq!(subject.citation, Citation::Span(Span { start: 0, end: 3 }));
+    assert_eq!(proposition.slot, StructuralSlot::Content);
+    assert_eq!(
+        proposition.value,
+        AssertionValue::Assertion(content.assertion_id.clone())
+    );
+    assert_eq!(proposition.question, Some(QuestionView::Whether));
+    assert!(content.nested);
+    assert_eq!(content.fallback, AssertionFallback::Open);
+    assert_eq!(
+        content.predicate.as_ref().unwrap().resolution,
+        PredicateResolution::Open
+    );
+    assert_eq!(content.modality, Modality::Possible);
+    let [quantity, time_filler] = content.circumstances.as_slice() else {
+        panic!("expected a quantity and anchored time");
+    };
+    assert_eq!(quantity.slot, StructuralSlot::Quantity);
+    let AssertionValue::Quantity(quantity) = &quantity.value else {
+        panic!("expected a quantity value");
+    };
+    assert_eq!(
+        quantity.value,
+        QuantityValue::Value("2.000000000000000001".into())
+    );
+    assert_eq!(quantity.unit.code.as_deref(), Some("kg"));
+    assert_eq!(quantity.spans.value, Some(Span { start: 17, end: 18 }));
+    let time = content.time.as_ref().expect("assertion time");
+    assert_eq!(time_filler.slot, StructuralSlot::Time);
+    assert_eq!(
+        time_filler.value,
+        AssertionValue::Time(Box::new(time.clone()))
+    );
+    assert_eq!(time.value.as_deref(), Some("2023-11-14T22:43Z"));
+    assert_eq!(time.span, Some(Span { start: 30, end: 42 }));
+    assert_eq!(time.precision, TimePrecision::Minute);
+    assert_eq!(time.zone, Zone::Offset(ZoneOffset::UTC));
+    assert!(time.approximate);
+    let anchor = time.anchor.as_ref().expect("relative anchor");
+    assert_eq!(anchor.target, report.assertion_id);
+    assert_eq!(anchor.relation, AnchorRelation::After);
+    assert_eq!(anchor.offset, Some(AnchorOffsetView::Exact("PT30M".into())));
+    let [origin, reporter] = content.attribution.as_slice() else {
+        panic!("expected origin followed by reporter");
+    };
+    assert_eq!(origin.agent, AttributionAgent::Entity("44".repeat(16)));
+    assert_eq!(origin.basis, AttributionBasis::Observed);
+    assert_eq!(reporter.agent, AttributionAgent::Creator);
+    assert_eq!(reporter.basis, AttributionBasis::Reported);
+    assert_eq!(
+        content.links,
+        [AssertionLink {
+            kind: LinkKind::Supports,
+            target: report.assertion_id.clone()
+        }]
+    );
+    assert_eq!(
+        mention.fallback,
+        AssertionFallback::Unstructured {
+            created_at: source.created_at
+        }
+    );
+    assert!(mention.predicate.is_none());
+    let receipt = inspect.receipt.as_ref().expect("settled receipt");
+    assert_eq!(receipt.schema_generation_id, report.schema_generation_id);
+    let AdmitReceiptView::Completed { outcomes, .. } = &receipt.admit else {
         panic!("expected completed admission");
     };
-    assert_eq!((outcomes.total(), outcomes.returned()), (1, 1));
-    assert_eq!(outcomes.rows()[0].ordinal, row.assertion_id.ordinal);
-    assert_eq!(
-        outcomes.rows()[0].disposition,
-        AdmissionDisposition::Admitted(row.assertion_id.clone())
+    assert_eq!((outcomes.total(), outcomes.returned()), (3, 3));
+    for (outcome, row) in outcomes.rows().iter().zip(inspect.assertions()) {
+        assert_eq!(outcome.ordinal, row.assertion_id.ordinal);
+        assert_eq!(
+            outcome.disposition,
+            AdmissionDisposition::Admitted(row.assertion_id.clone())
+        );
+    }
+
+    let mut body = body;
+    body["source_context"]
+        .as_object_mut()
+        .unwrap()
+        .remove("created_at");
+    body["artifact"]["record"]
+        .as_object_mut()
+        .unwrap()
+        .remove("created_at");
+    body["artifact"]["record"]["ingested_at"] = json!("18446744073709551615");
+    body["assertion_inspect"] = Value::Null;
+    let reply = body.to_string();
+    let edge = mock_edge(vec![(200, &reply)]).await;
+    let out = client(&edge)
+        .with_retry_policy(HttpRetryPolicy::none())
+        .memory_inspect(REPORTED_MEMORY_ID)
+        .await
+        .expect("inspect without source time");
+    assert!(out
+        .source_context
+        .expect("source context")
+        .created_at
+        .is_none());
+    let record = out.artifact.record.expect("record");
+    assert!(record.created_at.is_none());
+    assert_eq!(record.ingested_at, u64::MAX);
+}
+
+#[tokio::test]
+async fn memory_http_roundtrip_rejects_invalid_assertions_and_clocks() {
+    let body = reported_memory_inspect();
+    for (field, invalid) in [
+        (
+            "/assertion_inspect/assertions/0/roles/1/value",
+            json!({"unsupported": "shipment"}),
+        ),
+        (
+            "/assertion_inspect/assertions/2/fallback",
+            json!("unsupported"),
+        ),
+        (
+            "/assertion_inspect/assertions/1/time/anchor/target/generation",
+            json!("0"),
+        ),
+        (
+            "/assertion_inspect/assertions/0/assertion_id/memory_id",
+            json!("340282366920938463463374607431768211456"),
+        ),
+        (
+            "/assertion_inspect/assertions/1/circumstances/0/value/quantity/value/value",
+            json!("2e3"),
+        ),
+        ("/assertion_inspect/assertions/1/time/span/end", json!(30)),
+        ("/assertion_inspect/truncated", json!(true)),
+        ("/source_context/created_at/zone", json!("floating")),
+        (
+            "/artifact/record/ingested_at",
+            json!(1_700_000_000_000_000_002_u64),
+        ),
+        (
+            "/artifact/record/ingested_at",
+            json!("18446744073709551616"),
+        ),
+    ] {
+        let mut invalid_body = body.clone();
+        *invalid_body.pointer_mut(field).expect("fixture field") = invalid;
+        let reply = invalid_body.to_string();
+        let edge = mock_edge(vec![(200, &reply)]).await;
+        let error = client(&edge)
+            .with_retry_policy(HttpRetryPolicy::none())
+            .memory_inspect(REPORTED_MEMORY_ID)
+            .await
+            .expect_err(field);
+        assert_eq!(error.code, "transport", "{field}");
+        assert!(
+            error.message.contains("/inspect response:"),
+            "{field}: {error}"
+        );
+    }
+
+    let mut body = body;
+    body["artifact"]["record"]
+        .as_object_mut()
+        .unwrap()
+        .remove("ingested_at");
+    let reply = body.to_string();
+    let edge = mock_edge(vec![(200, &reply)]).await;
+    let error = client(&edge)
+        .with_retry_policy(HttpRetryPolicy::none())
+        .memory_inspect(REPORTED_MEMORY_ID)
+        .await
+        .expect_err("required ingestion clock");
+    assert_eq!(error.code, "transport");
+    assert!(
+        error.message.contains("missing field `ingested_at`"),
+        "{error}"
     );
 }
 
@@ -849,15 +1140,21 @@ async fn write_assertion_contract_statement_and_relation_reads_hit_their_routes(
 
     let edge = mock_edge(vec![(200, RELATION)]).await;
     let out = client(&edge)
+        .with_retry_policy(HttpRetryPolicy::new(1, Duration::ZERO, Duration::ZERO))
         .get_relation("r1", &GetRelationQuery::default())
         .await
         .expect("get_relation");
     assert_route(&edge, "GET", "/v1/relations/r1");
-    assert_eq!(out.relation_type, "works_at");
-    assert!(!out.is_symmetric);
+    assert!(
+        matches!(&out.identity, RelationIdentity::Typed { relation_id, relation_type, .. }
+        if relation_id == "r1" && relation_type == "works_at")
+    );
+    let typed = out.typed().expect("typed relation");
+    assert!((typed.confidence - 0.9).abs() < f32::EPSILON);
+    assert!(!typed.is_symmetric);
     assert_eq!(
         (out.polarity, out.modality),
-        (Polarity::Denied, Modality::Scheduled)
+        (Polarity::Negative, Modality::Scheduled)
     );
 }
 
@@ -893,18 +1190,48 @@ async fn a_read_carries_the_supersession_chain_and_its_provenance() {
         .await
         .expect("get_relation");
     // The blob a supersede would otherwise drop, read back as hex.
-    assert_eq!(out.properties.as_deref(), Some("0badc0de"));
-    assert_eq!(out.version, 2);
-    assert_eq!(out.supersedes.as_deref(), Some("r1"));
-    assert_eq!(out.superseded_by, None);
-    assert_eq!(out.chain_root, "r1");
-    assert_eq!(out.extractor_id, 4);
-    assert_eq!(out.extracted_at_unix_nanos, 77);
-    assert_eq!(out.tombstoned_at_unix_nanos, 0);
+    let typed = out.typed().expect("typed relation");
+    assert_eq!(typed.properties.as_deref(), Some("0badc0de"));
+    assert_eq!(typed.version, 2);
+    assert_eq!(typed.supersedes.as_deref(), Some("r1"));
+    assert_eq!(typed.superseded_by, None);
+    assert_eq!(typed.chain_root, "r1");
+    assert_eq!(typed.extractor_id, 4);
+    assert_eq!(typed.extracted_at_unix_nanos, 77);
+    assert_eq!(typed.tombstoned_at_unix_nanos, 0);
     assert_eq!(
         (out.polarity, out.modality),
-        (Polarity::Denied, Modality::Permitted)
+        (Polarity::Negative, Modality::Permitted)
     );
+}
+
+#[tokio::test]
+async fn relation_list_preserves_fractional_confidence_and_assertion_projection() {
+    let body = format!(
+        r#"{{"relations":[{RELATION},{{
+            "label":{{"generic":{{"slot":"recipient","base_form":"send",
+                "definition":"cause to be delivered","lang":"en"}}}},
+            "assertion_id":{{"memory_id":"42","generation":"9007199254740993","ordinal":2}},
+            "ordinal":0,"from_entity":"e1","to_entity":"e2",
+            "polarity":"negative","modality":"possible","recurrence":"single"
+        }}],"count":2}}"#
+    );
+    let edge = mock_edge(vec![(200, &body)]).await;
+    let list = client(&edge)
+        .list_relations("e1", &ListRelationsQuery::default())
+        .await
+        .expect("list relations");
+    assert_route(&edge, "GET", "/v1/entities/e1/relations");
+    let [typed, projected] = list.relations.as_slice() else {
+        panic!("expected a typed relation and an assertion projection");
+    };
+    assert!((typed.typed().unwrap().confidence - 0.9).abs() < f32::EPSILON);
+    assert!(projected.typed().is_none());
+    assert!(matches!(
+        &projected.identity,
+        RelationIdentity::Generic { assertion_id, ordinal: 0, slot: StructuralSlot::Recipient, .. }
+            if assertion_id.generation == 9_007_199_254_740_993
+    ));
 }
 
 #[tokio::test]
@@ -935,8 +1262,12 @@ async fn an_edge_that_omits_the_provenance_fields_still_decodes() {
         .get_relation("r1", &GetRelationQuery::default())
         .await
         .expect("get_relation");
-    assert_eq!((out.version, out.chain_root.as_str()), (0, ""));
-    assert_eq!((out.properties, out.superseded_by), (None, None));
+    let typed = out.typed().expect("typed relation");
+    assert_eq!((typed.version, typed.chain_root.as_str()), (1, "r1"));
+    assert_eq!(
+        (typed.properties.as_deref(), typed.superseded_by.as_deref()),
+        (None, None)
+    );
 
     let edge = mock_edge(vec![(200, STATEMENT)]).await;
     let out = client(&edge)
@@ -988,27 +1319,28 @@ async fn write_assertion_contract_shaped_recall_round_trips_claims_and_hit_detai
         r#"{"shape":"singular","evidence_complete":true,
             "memories":[{"memory_id":"340282366920938463463374607431768211455","text":"Arrived yesterday.",
               "similarity_score":0.7,"fused_score":0.5,"rerank_score":null,
-              "confidence":0.9,"salience":0.5,"kind":"semantic","created_at_unix_nanos":7,
+              "confidence":0.9,"salience":0.5,"kind":"semantic","ingested_at":"7",
+              "creator":"Nate",
               "space_id":null,"session_id":3,
               "last_accessed_at_unix_nanos":8,
               "edges":[{"target":"12","kind":"derived_from","weight":0.25}],
               "contributing_retrievers":["semantic","graph","statement","a_future_lane"],
-              "exchange":[{"memory_id":"12","text":null,"created_at_unix_nanos":4,"matched":false}],
+              "exchange":[{"memory_id":"12","text":null,"ingested_at":"4","creator":null,"matched":false}],
               "matched_statements":[
                 {"text":"Ada lives in Lisbon","subject":"Ada","event_at_unix_nanos":1700000000000000000},
                 {"text":"Ada likes tea","subject":"Ada","event_at_unix_nanos":null}],
               "salience_initial":0.4,
               "access_count":2,"lsn":11,"flags":1,"consolidated_at_unix_nanos":null,
-              "said_at":{"civil":{"dt":{"year":2022,"month":11,"day":11,"hour":0,"minute":6,
-                "second":0,"nanosecond":0},"precision":"minute"}},
-              "event_time":{"assertion_id":{"memory_id":"340282366920938463463374607431768211455",
+              "created_at":{"value":{"civil":{"year":2022,"month":11,"day":11,"hour":0,"minute":6,
+                "second":0,"nanosecond":0}},"precision":"minute","zone":"floating"},
+              "assertion":{"id":{"memory_id":"340282366920938463463374607431768211455",
                 "generation":"9007199254740993","ordinal":2},
-                "interval":{"start":{"closed":{"civil":{"year":2022,"month":11,"day":10,
+                "time":{"start":{"known":{"civil":{"year":2022,"month":11,"day":10,
                   "hour":0,"minute":0,"second":0,"nanosecond":0}}},
-                  "end":{"closed":{"civil":{"year":2022,"month":11,"day":11,
-                  "hour":0,"minute":0,"second":0,"nanosecond":0}}}},
-                "precision":"day","approximate":false,"quote_span":{"start":8,"end":17},
-                "anchor":"said_at","quote":"yesterday"},
+                  "end":{"known":{"civil":{"year":2022,"month":11,"day":11,
+                  "hour":0,"minute":0,"second":0,"nanosecond":0}}},
+                  "precision":"day","approximate":false,"span":{"start":8,"end":17},
+                  "anchor":null,"text":"yesterday"}},
               "edges_out_count":1,"edges_in_count":0}],
             "shape_disposition":"honoured",
             "cell":{"subject":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7c","predicate":"app:lives_in"},
@@ -1090,26 +1422,30 @@ async fn write_assertion_contract_shaped_recall_round_trips_claims_and_hit_detai
         ("12", EdgeKind::DerivedFrom)
     );
     assert_eq!((hit.session_id, hit.lsn), (3, 11));
-    assert_eq!(hit.said_at, Some(civil_minute()));
-    let time = hit.event_time.as_ref().expect("promoting assertion time");
-    assert_eq!(time.assertion_id.memory_id, hit.memory_id);
-    assert_eq!(time.assertion_id.generation, 9_007_199_254_740_993);
-    assert_eq!(time.assertion_id.ordinal, 2);
+    assert_eq!(hit.ingested_at, 7);
+    assert_eq!(hit.created_at, Some(civil_minute()));
+    let assertion = hit.assertion.as_ref().expect("promoting assertion");
+    assert_eq!(assertion.id.memory_id, hit.memory_id);
+    assert_eq!(assertion.id.generation, 9_007_199_254_740_993);
+    assert_eq!(assertion.id.ordinal, 2);
+    let time = assertion.time.as_ref().expect("promoting assertion time");
     assert_eq!(time.precision, TimePrecision::Day);
-    assert_eq!(time.anchor, TimeAnchor::SaidAt);
+    assert!(time.anchor.is_none());
     assert_eq!(
-        time.interval.start,
-        TimeBound::Closed(TimePoint::Civil(civil_clock(10, 0)))
+        time.start,
+        TimeBound::Known(TimePoint::Civil(civil_clock(10, 0)))
     );
     assert_eq!(
-        time.interval.end,
-        TimeBound::Closed(TimePoint::Civil(civil_clock(11, 0)))
+        time.end,
+        TimeBound::Known(TimePoint::Civil(civil_clock(11, 0)))
     );
     assert!(!time.approximate);
-    assert_eq!((time.quote_span.start, time.quote_span.end), (8, 17));
-    assert_eq!(time.quote.as_deref(), Some("yesterday"));
-    assert!(hit.exchange[0].said_at.is_none());
-    assert!(hit.exchange[0].event_time.is_none());
+    let span = time.span.expect("promoting assertion time span");
+    assert_eq!((span.start, span.end), (8, 17));
+    assert_eq!(time.text.as_deref(), Some("yesterday"));
+    assert_eq!(hit.exchange[0].ingested_at, 4);
+    assert!(hit.exchange[0].created_at.is_none());
+    assert!(hit.exchange[0].assertion.is_none());
     assert_eq!(hit.kind, MemoryKind::Semantic);
     assert_eq!(
         hit.space_id, None,
@@ -1279,8 +1615,9 @@ async fn write_assertion_contract_graph_fetch_keeps_qualification() {
     let edge = mock_edge(vec![(
         200,
         r#"{"nodes":[{"id":"n1","kind":"entity","label":"Ada","type_qname":"brain:Person"}],
-            "edges":[{"from_id":"n1","to_id":"n2","kind":"relation","label":"knows",
-              "polarity":"denied","modality":"permitted"},
+            "edges":[{"from_id":"n1","to_id":"n2","kind":"relation","relation_id":"r1",
+              "label":{"typed":{"relation_type":"knows"}},
+              "polarity":"negative","modality":"permitted","recurrence":"single"},
               {"from_id":"n1","to_id":"n3","kind":"statement","label":"describes"}]}"#,
     )])
     .await;
@@ -1294,11 +1631,24 @@ async fn write_assertion_contract_graph_fetch_keeps_qualification() {
         .expect("graph_fetch");
     assert_route(&edge, "GET", "/v1/graph?limit=10&include_statements=true");
     assert_eq!(out.nodes[0].type_qname, "brain:Person");
-    assert_eq!(out.edges[0].label, "knows");
-    assert_eq!(out.edges[0].polarity, Some(Polarity::Denied));
-    assert_eq!(out.edges[0].modality, Some(Modality::Permitted));
-    assert_eq!(out.edges[1].polarity, None);
-    assert_eq!(out.edges[1].modality, None);
+    assert_eq!(
+        out.edges[0].label,
+        GraphEdgeLabel::Relation {
+            identity: RelationIdentity::Typed {
+                relation_id: "r1".into(),
+                relation_type: "knows".into(),
+                assertion_id: None,
+                open_label: None,
+            },
+            polarity: Polarity::Negative,
+            modality: Modality::Permitted,
+            recurrence: Recurrence::Single,
+        }
+    );
+    assert_eq!(
+        out.edges[1].label,
+        GraphEdgeLabel::Display("describes".into())
+    );
     // Absent on the last page, and absent is not an error.
     assert_eq!(out.next_cursor, None);
 }
@@ -1339,17 +1689,18 @@ async fn entity_writes_hit_their_routes() {
     assert!(!body.contains("resolution_context"), "{body}");
     assert_eq!(out.entity_id.as_deref(), Some("e9"));
     assert_eq!(out.tier, brain_db_sdk::http::ResolutionTier::Created);
+}
 
-    let edge = mock_edge(vec![(
-        200,
-        r#"{"paths":[{"steps":[{"relation_id":"r1","from":"e1","to":"e2",
-            "relation_type":"knows","depth":1,"polarity":"affirmed","modality":"habitual"}]}],
-            "total_paths":1,"truncated":false}"#,
-    )])
-    .await;
+const TRAVERSAL_RELATIONS: &str =
+    include_str!("../../../contract/fixtures/traversal-relations.json");
+
+#[tokio::test]
+async fn traversal_preserves_declared_open_and_assertion_projected_relations() {
+    let edge = mock_edge(vec![(200, TRAVERSAL_RELATIONS)]).await;
+    let start = "00000000-0000-0000-0000-000000000001";
     let out = client(&edge)
         .traverse_relations(
-            "e1",
+            start,
             &TraverseInput {
                 direction: "outgoing".to_string(),
                 max_depth: Some(3),
@@ -1358,11 +1709,149 @@ async fn entity_writes_hit_their_routes() {
         )
         .await
         .expect("traverse_relations");
-    assert_route(&edge, "POST", "/v1/entities/e1/traverse");
+    assert_route(&edge, "POST", &format!("/v1/entities/{start}/traverse"));
     assert_eq!(out.total_paths, 1);
-    assert_eq!(out.paths[0].steps[0].to, "e2");
-    assert_eq!(out.paths[0].steps[0].polarity, Polarity::Affirmed);
-    assert_eq!(out.paths[0].steps[0].modality, Modality::Habitual);
+    assert!(!out.truncated);
+    let [declared, open, projected] = out.paths[0].steps.as_slice() else {
+        panic!("expected three traversal steps");
+    };
+    assert_eq!(declared.from, start);
+    assert_eq!(declared.to, open.from);
+    assert_eq!(open.to, projected.from);
+    assert_eq!([declared.depth, open.depth, projected.depth], [1, 2, 3]);
+    assert_eq!(declared.recurrence, Recurrence::Recurring);
+    assert_eq!(
+        declared.identity,
+        RelationIdentity::Typed {
+            relation_id: "00000000-0000-0000-0000-000000000011".into(),
+            relation_type: "org:works_at".into(),
+            assertion_id: None,
+            open_label: None,
+        }
+    );
+    assert_eq!(
+        open.identity,
+        RelationIdentity::Typed {
+            relation_id: "00000000-0000-0000-0000-000000000012".into(),
+            relation_type: "brain:related_to".into(),
+            assertion_id: None,
+            open_label: Some(OpenRelationLabel {
+                text: "coaches".into(),
+                definition: "provides regular training".into(),
+            }),
+        }
+    );
+    let RelationIdentity::Generic {
+        assertion_id,
+        ordinal,
+        slot,
+        base_form,
+        definition,
+        lang,
+    } = &projected.identity
+    else {
+        panic!("expected an assertion-projected relation");
+    };
+    assert_eq!(
+        assertion_id.memory_id,
+        "170141183460469231731687303715884105728"
+    );
+    assert_eq!(assertion_id.generation, 9_007_199_254_740_993);
+    assert_eq!(
+        (assertion_id.ordinal, *ordinal, *slot),
+        (2, 0, StructuralSlot::Recipient)
+    );
+    assert_eq!(
+        (base_form.as_str(), definition.as_str(), lang.as_str()),
+        ("send", "cause to be delivered", "en")
+    );
+    assert_eq!(projected.polarity, Polarity::Negative);
+    assert_eq!(projected.modality, Modality::Possible);
+    assert_eq!(projected.recurrence, Recurrence::Single);
+}
+
+#[tokio::test]
+async fn traversal_rejects_a_step_without_a_relation_label() {
+    let mut response: Value = serde_json::from_str(TRAVERSAL_RELATIONS).unwrap();
+    let step = response["paths"][0]["steps"][0].as_object_mut().unwrap();
+    step.remove("label");
+    step.insert("relation_type".into(), json!("org:works_at"));
+    let body = response.to_string();
+    let edge = mock_edge(vec![(200, &body)]).await;
+    assert!(client(&edge)
+        .traverse_relations("e1", &TraverseInput::default())
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn relation_writes_send_open_wording_and_omit_an_unspecified_definition() {
+    let edge = mock_edge(vec![
+        (200, r#"{"relation_id":"r1"}"#),
+        (200, r#"{"relation_id":"r2"}"#),
+        (200, r#"{"new_relation_id":"r3","version":2}"#),
+    ])
+    .await;
+    let client = client(&edge);
+    let open = CreateRelationInput {
+        relation_type: "coaches".into(),
+        definition: Some("provides regular training".into()),
+        from_entity: "e1".into(),
+        to_entity: "e2".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        client.create_relation(&open).await.unwrap().relation_id,
+        "r1"
+    );
+    let declared = CreateRelationInput {
+        relation_type: "org:works_at".into(),
+        definition: None,
+        ..open
+    };
+    assert_eq!(
+        client.create_relation(&declared).await.unwrap().relation_id,
+        "r2"
+    );
+    let replacement = CreateRelationInput {
+        relation_type: "brain:related_to".into(),
+        ..declared
+    };
+    assert_eq!(
+        client
+            .supersede_relation("r1", &replacement)
+            .await
+            .unwrap()
+            .new_relation_id,
+        "r3"
+    );
+    let seen = edge.seen();
+    assert_eq!(seen.len(), 3);
+    for (request, path, wording, definition) in [
+        (
+            &seen[0],
+            "/v1/relations",
+            "coaches",
+            Some("provides regular training"),
+        ),
+        (&seen[1], "/v1/relations", "org:works_at", None),
+        (
+            &seen[2],
+            "/v1/relations/r1/supersede",
+            "brain:related_to",
+            None,
+        ),
+    ] {
+        assert_eq!(
+            (request.method.as_str(), request.path.as_str()),
+            ("POST", path)
+        );
+        let body: Value = serde_json::from_str(&request.body).unwrap();
+        assert_eq!(body["relation_type"], wording);
+        assert_eq!(body["from_entity"], "e1");
+        assert_eq!(body["to_entity"], "e2");
+        assert_eq!(body.get("definition"), definition.map(Value::from).as_ref());
+    }
 }
 
 #[tokio::test]
@@ -1929,10 +2418,11 @@ fn a_wide_memory_id_is_carried_verbatim() {
     ] {
         let body = format!(
             r#"{{"memory_id":"{wire_id}","was_deduplicated":false,"salience":0.5,
-                 "kind":"episodic","created_at_unix_nanos":1794490715610387801,
+                 "kind":"episodic","ingested_at":"1794490715610387801",
                  "auto_edges_added":0,{ENCODE_TAIL}}}"#
         );
         let r: EncodeResult = serde_json::from_str(&body).expect("decodes");
+        assert_eq!(r.ingested_at, 1_794_490_715_610_387_801);
 
         // The exact decimal the server sent: no parse, no reformat, no loss.
         assert_eq!(r.memory_id, wire_id);

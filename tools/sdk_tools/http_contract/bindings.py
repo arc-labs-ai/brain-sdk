@@ -91,27 +91,62 @@ def rust_kind(ty: str) -> str:
 
 
 def rust_types(text: str) -> dict[str, dict[str, str]]:
-    """`{struct: {wire_name: kind}}` from the SDK's own `types.rs`."""
-    out: dict[str, dict[str, str]] = {}
-    for m in re.finditer(r"pub struct (\w+)\s*\{(.*?)\n\}", text, re.DOTALL):
+    """`{struct: {wire_name: kind}}` including Serde conversions and flattened fields."""
+    structs = {
+        match[1]: match[2]
+        for match in re.finditer(r"^(?:pub )?struct (\w+)\s*\{(.*?)\n\}", text, re.M | re.S)
+    }
+    conversions = {
+        name: source
+        for source, name in re.findall(
+            r'^#\[serde\(try_from = "(\w+)"\)\]\n(?:pub )?(?:struct|enum) (\w+)',
+            text,
+            re.M,
+        )
+        if source in structs
+    }
+
+    def fields_of(name: str, seen: frozenset[str] = frozenset()) -> dict[str, str] | None:
+        if name in seen:
+            raise ValueError(f"cyclic Rust HTTP DTO projection: {name}")
+        seen = seen | {name}
+        if name in conversions:
+            return fields_of(conversions[name], seen)
+        if name not in structs:
+            return None
         fields: dict[str, str] = {}
         for fm in re.finditer(
-            r"((?:#\[serde\([^\]]*\)\]\s*)*)pub (\w+):\s*(.+?),?\s*$",
-            m.group(2),
+            r"^[ \t]*((?:#\[serde\([^\]]*\)\][ \t]*\n[ \t]*)*)"
+            r"(?:pub )?(\w+):(?!:)[ \t]*(.+?),?[ \t]*$",
+            structs[name],
             re.MULTILINE,
         ):
-            attrs, name, ty = fm.group(1), fm.group(2), fm.group(3)
+            attrs, member, ty = fm.groups()
             if re.search(r"\bskip\b(?!_serializing_if)", attrs):
                 continue  # never reaches the wire, so the edge cannot declare it
+            if re.search(r"\bflatten\b", attrs):
+                option = re.fullmatch(r"Option<(.*)>", ty)
+                inner = fields_of(option[1] if option else ty, seen)
+                if inner is None:
+                    # Untagged sums and maps have no single flat field set.
+                    return None
+                fields.update(inner)
+                continue
             rename = re.search(r'rename\s*=\s*"([^"]+)"', attrs)
+            decoder = re.search(r'deserialize_with\s*=\s*"([^"]+)"', attrs)
             kind = (
                 "string"
-                if 'deserialize_with = "decimal_u64"' in attrs
+                if decoder and decoder[1] in {"decimal_u64", "ingested_at_nanos"}
                 else rust_kind(ty)
             )
-            fields[rename.group(1) if rename else name] = kind
-        out[m.group(1)] = fields
-    return out
+            fields[rename[1] if rename else member] = kind
+        return fields
+
+    return {
+        name: fields
+        for name in structs.keys() | conversions.keys()
+        if (fields := fields_of(name)) is not None
+    }
 
 
 def ts_kind(ty: str) -> str:
@@ -129,29 +164,38 @@ def ts_kind(ty: str) -> str:
     return "?"
 
 
-def ts_types(text: str) -> dict[str, dict[str, str]]:
-    """`{interface: {wire_name: kind}}`, TypeScript's camelCase undone.
+def ts_types(text: str, json_decoder: str = "") -> dict[str, dict[str, str]]:
+    """`{type: {wire_name: kind}}`, TypeScript's camelCase undone.
 
-    Only top-level members are taken: a member whose type is an inline object
-    contributes itself, not its innards.
+    Collect top-level fields across interfaces and aliases composed from named
+    records. Decimal strings can be decoded by the result or common decoder.
     """
     out: dict[str, dict[str, str]] = {}
+    parents: dict[str, list[str]] = {}
     decoders = {
         name: body
         for name, _, body in _blocks(text, re.compile(r"export function (decode\w+)\("))
     }
-    for m in re.finditer(r"export interface (\w+)(?: extends [\w, ]+)?\s*\{", text):
+    json_decimal_fields = set(
+        re.findall(
+            r'key === "(\w+)"\)\s*\{\s*out\[key\]\s*=\s*decimalU64\(v, key\);',
+            json_decoder,
+        )
+    )
+    for m in re.finditer(r"^(?:export )?interface (\w+)(?: extends ([\w, ]+))?\s*\{", text, re.M):
         open_brace = text.index("{", m.end() - 1)
         body = text[open_brace + 1 : _match(text, open_brace, "{", "}")]
         fields: dict[str, str] = {}
+        name = m.group(1)
+        parents[name] = re.findall(r"\w+", m.group(2) or "")
         decoder = decoders.get(f"decode{m.group(1)}", "")
         decimal_fields = set(
             re.findall(r"\b(\w+):\s*decimalU64\(\s*\w+\.\1\b", decoder)
-        )
+        ) | json_decimal_fields
         depth = 0
         for line in body.split("\n"):
             fm = re.match(r"\s*(\w+)\??\s*:\s*(.+?);?\s*$", line)
-            if fm and depth == 0:
+            if fm and depth == 0 and fm.group(2).rstrip(";") != "never":
                 # HTTP wire names also separate capitals after capitals or underscores.
                 member = re.sub(r"(?<=[^a-z0-9])(?=[A-Z])", "_", fm.group(1))
                 kind = (
@@ -160,8 +204,27 @@ def ts_types(text: str) -> dict[str, dict[str, str]]:
                 fields[camel_to_snake(member)] = kind
             depth += line.count("{") + line.count("[") + line.count("(")
             depth -= line.count("}") + line.count("]") + line.count(")")
-        out[m.group(1)] = fields
-    return out
+        out[name] = fields
+
+    for alias, expression in re.findall(
+        r"^export type (\w+)\s*=\s*([\w\s|&()]+);", text, re.M
+    ):
+        parents[alias] = re.findall(r"\w+", expression)
+
+    def fields_of(name: str, seen: frozenset[str] = frozenset()) -> dict[str, str] | None:
+        if name in seen or name not in parents:
+            return None
+        fields = {}
+        for parent in parents[name]:
+            inherited = fields_of(parent, seen | {name})
+            if inherited is None:
+                return None
+            for field, kind in inherited.items():
+                fields[field] = kind if fields.get(field, kind) == kind else "?"
+        fields.update(out.get(name, {}))
+        return fields
+
+    return {name: fields for name in parents if (fields := fields_of(name)) is not None}
 
 
 def py_kind(annotation: str) -> str:
@@ -184,35 +247,46 @@ def py_wire_name(attr: str) -> str:
 
 
 def py_types(text: str) -> dict[str, dict[str, str]]:
-    """`{dataclass: {wire_name: kind}}` from annotated class attributes."""
+    """`{dataclass: {wire_name: kind}}` from attributes and decoded subclasses."""
     out: dict[str, dict[str, str]] = {}
-    for node in ast.parse(text).body:
-        if isinstance(node, ast.ClassDef):
-            fields = {
-                py_wire_name(st.target.id): py_kind(ast.unparse(st.annotation))
-                for st in node.body
-                if isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name)
-            }
-            for method in node.body:
-                if (
-                    not isinstance(method, ast.FunctionDef)
-                    or method.name != "from_dict"
-                ):
-                    continue
-                for assignment in ast.walk(method):
-                    match assignment:
-                        case ast.keyword(
-                            arg=name,
-                            value=ast.Call(
-                                func=ast.Name(id="_decimal_uint"),
-                                args=[
-                                    ast.Subscript(slice=ast.Constant(value=wire)),
-                                    *_,
-                                ],
-                            ),
-                        ) if name in fields and name == wire:
-                            fields[name] = "string"
-            out[node.name] = fields
+    classes = {
+        node.name: node for node in ast.parse(text).body if isinstance(node, ast.ClassDef)
+    }
+    variants: dict[str, set[str]] = {}
+    for node in classes.values():
+        fields = {
+            py_wire_name(st.target.id): py_kind(ast.unparse(st.annotation))
+            for st in node.body
+            if isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name)
+        }
+        for method in node.body:
+            if not isinstance(method, ast.FunctionDef) or method.name != "from_dict":
+                continue
+            for assignment in ast.walk(method):
+                match assignment:
+                    case ast.Return(value=ast.Call(func=ast.Name(id=variant))) if (
+                        variant in classes
+                        and any(
+                            isinstance(base, ast.Name) and base.id == node.name
+                            for base in classes[variant].bases
+                        )
+                    ):
+                        variants.setdefault(node.name, set()).add(variant)
+                    case ast.keyword(
+                        arg=name,
+                        value=ast.Call(
+                            func=ast.Name(id="_decimal_uint"),
+                            args=[
+                                ast.Subscript(slice=ast.Constant(value=wire)),
+                                *_,
+                            ],
+                        ),
+                    ) if name in fields and name == wire:
+                        fields[name] = "string"
+        out[node.name] = fields
+    for name, subclasses in variants.items():
+        for subclass in sorted(subclasses):
+            out[name].update(out[subclass])
     return out
 
 

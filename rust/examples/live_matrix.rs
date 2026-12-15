@@ -85,8 +85,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Ok(r) => {
                 let r = r.value;
                 println!(
-                    "{:<22} ok        id={} dedup={}",
-                    label, r.memory_id, r.was_deduplicated
+                    "{:<22} ok        id={} dedup={} ingested_at={}",
+                    label, r.memory_id, r.was_deduplicated, r.ingested_at
                 );
                 ids.push(r.memory_id);
             }
@@ -126,6 +126,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 a.shape,
                 a.memories.len()
             );
+            for memory in &a.memories {
+                println!(
+                    "  id={} ingested_at={}",
+                    memory.memory_id, memory.ingested_at
+                );
+            }
         }
     }
 

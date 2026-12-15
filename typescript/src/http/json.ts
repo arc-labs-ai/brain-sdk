@@ -1,4 +1,4 @@
-import type { Modality, Polarity, SourceContext } from "./types.js";
+import type { CreatedAt, Modality, Polarity, Recurrence, SourceContext } from "./types.js";
 
 /**
  * The JSON seam between the edge's wire format and this SDK's types: key case,
@@ -225,15 +225,20 @@ export function toSnakeKeys(value: unknown): unknown {
   return out;
 }
 
+function encodeCreatedAt(time: CreatedAt | null | undefined) {
+  if (time?.value.instant === undefined) return time;
+  return { ...time, value: { instant: time.value.instant.toString() } };
+}
+
 export function encodeSourceContext(context: SourceContext | undefined) {
-  const time = context?.saidAt;
-  if (time?.instant === undefined) return context;
+  if (context === undefined) return undefined;
   return {
     ...context,
-    saidAt: {
-      ...time,
-      instant: { ...time.instant, nanos: time.instant.nanos.toString() },
-    },
+    createdAt: encodeCreatedAt(context.createdAt),
+    segments: context.segments?.map((segment) => ({
+      ...segment,
+      createdAt: encodeCreatedAt(segment.createdAt),
+    })),
   };
 }
 
@@ -291,42 +296,83 @@ function clockVariant(value: unknown, field: string): Record<string, unknown> {
   return clock;
 }
 
-function decodeSourceTime(value: unknown): unknown {
+function decodeCreatedAt(value: unknown): unknown {
   if (value === null) return null;
-  const time = clockVariant(value, "saidAt");
-  if ("civil" in time) return time;
-  const instant = record(time.instant, "saidAt.instant");
-  return { instant: { ...instant, nanos: signedNanos(instant.nanos, "saidAt.instant.nanos") } };
+  const time = record(value, "createdAt");
+  const { value: point, ...fields } = time;
+  return { ...toCamelRecord(fields), value: decodeTimePoint(point, "createdAt.value") };
 }
 
-function decodeTimePoint(value: unknown): unknown {
-  const point = clockVariant(value, "closed");
-  return "civil" in point ? point : { instant: signedNanos(point.instant, "closed.instant") };
+function decodeTimePoint(value: unknown, field: string): unknown {
+  const point = clockVariant(value, field);
+  return "civil" in point ? point : { instant: signedNanos(point.instant, `${field}.instant`) };
 }
 
 function decodeTimeBound(value: unknown): unknown {
-  if (value === "open") return value;
+  if (value === "open" || value === "unknown" || value === "unresolved") return value;
   const bound = record(value, "time bound");
-  return { closed: decodeTimePoint(bound.closed) };
+  if (Object.keys(bound).length !== 1) return invalidField("time bound");
+  if ("known" in bound) return { known: decodeTimePoint(bound.known, "known bound") };
+  if ("uncertain" in bound)
+    return { uncertain: decodeTimePoint(bound.uncertain, "uncertain bound") };
+  return invalidField("time bound");
 }
 
-function decodeInterval(value: unknown): unknown {
-  const interval = record(value, "interval");
-  return { start: decodeTimeBound(interval.start), end: decodeTimeBound(interval.end) };
+function decodeAssertion(value: unknown): unknown {
+  if (value === null) return null;
+  const assertion = record(value, "assertion");
+  if (!("id" in assertion || "time" in assertion)) return decodeAssertionId(assertion);
+  const id = decodeAssertionId(assertion.id);
+  if (assertion.time === null) return { id, time: null };
+  const { start, end, ...time } = record(assertion.time, "assertion.time");
+  return {
+    id,
+    time: {
+      ...toCamelRecord(time),
+      start: decodeTimeBound(start),
+      end: decodeTimeBound(end),
+    },
+  };
 }
 
 function decodeAssertionId(value: unknown): unknown {
-  const id = record(toCamelKeys(value), "assertionId");
-  return { ...id, generation: decimalU64(id.generation, "assertionId.generation") };
+  const id = record(value, "assertionId");
+  const { memory_id: memoryId, ordinal } = id;
+  if (
+    typeof memoryId !== "string" ||
+    !/^(?:0|[1-9][0-9]{0,38})$/.test(memoryId) ||
+    BigInt(memoryId) >= 1n << 128n
+  ) {
+    return invalidField("assertionId.memoryId");
+  }
+  if (!isU32(ordinal)) return invalidField("assertionId.ordinal");
+  const generation = decimalU64(id.generation, "assertionId.generation");
+  if (generation === 0n) return invalidField("assertionId.generation");
+  return { memoryId, ordinal, generation };
 }
 
-function decodeLiteral(value: unknown): unknown {
-  const literal = record(toCamelKeys(value), "literal");
-  const payload = literal.value;
-  if (payload !== null && typeof payload === "object" && "integer" in payload) {
-    literal.value = { integer: widen(payload.integer) };
+export function isU32(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 0xffff_ffff;
+}
+
+function checkQuantityDecimal(value: unknown, field: string): void {
+  if (typeof value !== "string" || value.length > 64 || !/^[+-]?[0-9]+(?:\.[0-9]+)?$/.test(value)) {
+    invalidField(field);
   }
-  return literal;
+}
+
+function decodeQuantity(value: unknown): unknown {
+  const quantity = record(value, "quantity");
+  const amount = record(quantity.value, "quantity.value");
+  if (Object.keys(amount).length !== 1) return invalidField("quantity.value");
+  if ("value" in amount) {
+    checkQuantityDecimal(amount.value, "quantity.value");
+  } else {
+    const range = record(amount.range, "quantity.range");
+    checkQuantityDecimal(range.low, "quantity.range.low");
+    checkQuantityDecimal(range.high, "quantity.range.high");
+  }
+  return toCamelRecord(quantity);
 }
 
 /**
@@ -375,19 +421,27 @@ function widen(value: unknown): unknown {
 export function toCamelKeys(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(toCamelKeys);
   if (value === null || typeof value !== "object") return value;
+  return toCamelRecord(value as Record<string, unknown>);
+}
+
+function toCamelRecord(value: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+  for (const [k, v] of Object.entries(value)) {
     const key = k.replace(/_([a-z0-9])/g, (_m, c: string) => c.toUpperCase());
-    if (key === "saidAt") {
-      out[key] = decodeSourceTime(v);
-    } else if (key === "interval") {
-      out[key] = decodeInterval(v);
+    if (key === "createdAt") {
+      out[key] = decodeCreatedAt(v);
+    } else if (key === "ingestedAt") {
+      out[key] = decimalU64(v, key);
     } else if (key === "assertionId" || key === "admitted") {
+      out[key] = decodeAssertionId(v);
+    } else if (key === "assertion") {
+      out[key] = decodeAssertion(v);
+    } else if (key === "target" && v !== null && typeof v === "object" && "memory_id" in v) {
       out[key] = decodeAssertionId(v);
     } else if (key === "schemaGenerationId") {
       out[key] = schemaGenerationId(v);
-    } else if (key === "literal" && v !== null && typeof v === "object" && "citation" in v) {
-      out[key] = decodeLiteral(v);
+    } else if (key === "quantity") {
+      out[key] = decodeQuantity(v);
     } else if (isWideField(key)) {
       out[key] = widen(v);
     } else if (key === "sessions" && Array.isArray(v)) {
@@ -408,15 +462,17 @@ export function toCamelKeys(value: unknown): unknown {
   return out;
 }
 
-const POLARITIES: ReadonlySet<unknown> = new Set<Polarity>(["affirmed", "denied"]);
+const POLARITIES: ReadonlySet<unknown> = new Set<Polarity>(["positive", "negative"]);
 const MODALITIES: ReadonlySet<unknown> = new Set<Modality>([
   "actual",
-  "habitual",
-  "planned",
+  "possible",
+  "expected",
+  "intended",
   "scheduled",
-  "hypothetical",
-  "permitted",
   "desired",
+  "required",
+  "permitted",
+  "counterfactual",
 ]);
 
 export function checkRelationQualifiers(row: { polarity?: Polarity; modality?: Modality }): void {
@@ -434,6 +490,10 @@ export function checkGraphEdgeQualifiers(edge: {
   } else if (edge.polarity !== undefined || edge.modality !== undefined) {
     invalidField("graph edge qualifiers");
   }
+}
+
+export function checkRecurrence(recurrence: Recurrence): void {
+  if (recurrence !== "single" && recurrence !== "recurring") invalidField("recurrence");
 }
 
 /** Decode a response body: exact integers, camelCase keys. */

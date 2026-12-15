@@ -184,8 +184,8 @@ async fn serve(mut sock: TcpStream) {
                 text: "the kettle is on".to_string(),
                 kind: 0,
                 state: 0,
-                created_at_unix_nanos: 100,
-                said_at: None,
+                ingested_at: 100,
+                created_at: None,
                 last_accessed_at_unix_nanos: 100,
                 salience: 0.5,
                 access_count: 1,
@@ -221,8 +221,8 @@ async fn serve(mut sock: TcpStream) {
                     memory_id: MEMORY_ID,
                     kind: 0,
                     salience: 0.5,
-                    created_at_unix_nanos: 100,
-                    said_at: None,
+                    ingested_at: 100,
+                    created_at: None,
                     vector_dim: 384,
                     text_len: 16,
                     lsn: 9,
@@ -271,8 +271,10 @@ async fn serve(mut sock: TcpStream) {
                 to_id: NODE_ID,
                 kind: brain_db_sdk::wire::types::GraphEdgeKindWire::Mentions,
                 label: String::new(),
+                relation: None,
                 polarity: None,
                 modality: None,
+                recurrence: None,
             }],
             next_cursor: Vec::new(),
             is_final: true,
@@ -403,7 +405,8 @@ async fn reads_and_admin_verbs_over_connection() {
     assert_eq!(memories.value.len(), 1);
     assert_eq!(memories.value[0].memory_id, MEMORY_ID);
     assert_eq!(memories.value[0].text, "the kettle is on");
-    assert!(memories.value[0].said_at.is_none());
+    assert_eq!(memories.value[0].ingested_at, 100);
+    assert!(memories.value[0].created_at.is_none());
 
     // MEMORY_INSPECT — the durable per-memory write-artifact bundle.
     let inspected = client
@@ -423,7 +426,8 @@ async fn reads_and_admin_verbs_over_connection() {
     let record = inspected.value.artifact.record.expect("record");
     assert_eq!(record.vector_dim, 384);
     assert_eq!(record.lsn, 9);
-    assert!(record.said_at.is_none());
+    assert_eq!(record.ingested_at, 100);
+    assert!(record.created_at.is_none());
     assert_eq!(inspected.value.artifact.keyword_fields[0].terms, ["kettle"]);
 
     // GRAPH_FETCH — flattened typed-graph export (nodes + edges).

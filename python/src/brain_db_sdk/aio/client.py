@@ -317,6 +317,7 @@ class AsyncBrainClient:
     ) -> Answered[EncodeResponse]:
         """Store an utterance and its optional structured source context (ENCODE).
         The server owns the embedding, kind classification, salience, and edge extraction.
+        The receipt value carries the Brain-assigned ``ingested_at`` clock.
 
         A request built with ``WaitMode.DERIVED`` blocks on the asynchronous
         half of the write and runs under ``derived_write_timeout`` instead of
@@ -334,7 +335,8 @@ class AsyncBrainClient:
         self, request: EncodeVectorDirectRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
     ) -> Answered[EncodeResponse]:
         """Write a pre-computed embedding with optional structured source context.
-        ENCODE_VECTOR_DIRECT carries the vector in the trailing f32 section."""
+        ENCODE_VECTOR_DIRECT carries the vector in the trailing f32 section.
+        The receipt value carries the Brain-assigned ``ingested_at`` clock."""
         return await self._unary(
             Opcode.ENCODE_VECTOR_DIRECT_REQ,
             Opcode.ENCODE_VECTOR_DIRECT_RESP,
@@ -353,7 +355,9 @@ class AsyncBrainClient:
         The shape and the claims are decided by a cell-index lookup before
         retrieval runs, so every frame of one recall carries them identically
         and taking the last frame's is taking them all. ``memories`` is
-        concatenated across every frame in order. Use :meth:`recall_frames`
+        concatenated across every frame in order. Each hit carries its
+        ``ingested_at`` clock and may carry source ``created_at`` and a
+        ``promoted_assertion`` with time. Use :meth:`recall_frames`
         for the raw streamed frames (cumulative counts,
         ``estimated_remaining``, the empty reason).
         """

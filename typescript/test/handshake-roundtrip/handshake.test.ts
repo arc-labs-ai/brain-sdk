@@ -124,7 +124,7 @@ async function serveOne(sock: net.Socket): Promise<void> {
     spaceId: SERVER_AGENT_ID,
     sessionId: enc.sessionId,
     kind: MemoryKindWire.Semantic,
-    createdAtUnixNanos: 1_700_000_000_000_000_001n,
+    ingestedAt: 1_700_000_000_000_000_001n,
     edgesOutCount: 0,
     embeddingModelFp: new Uint8Array(16).fill(0x22),
     pendingStages: [StageKind.AutoEdge, StageKind.Extractor],

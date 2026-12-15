@@ -17,12 +17,49 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub use crate::wire::types::{
-    AdmissionReason, AdmitFailure, AssertionLiteral, CivilDateTime, ComposeDisposition,
-    ComposeFailure, ComposeReason, ComposeReceiptRowView, ComposeReceiptView, DetectFailure,
-    DetectReceiptView, DetectedSpanView, DowngradeReason, EntityProvenance, FactType, Modality,
-    Polarity, Predicate, Quantity, ReceiptRows, SchemaGenerationId, SchemaRederivationState,
-    SlotCitation, SlotDowngradeView, SourceAttachment, SourceDocument, SourceRole, Span,
+    AdmissionDiagnostic, AdmissionDiagnosticKind, AdmissionReason, AdmitFailure, AnchorOffsetView,
+    AnchorRelation, AssertionKind, AssertionPredicateView, AttributionBasis, Citation,
+    CivilDateTime, ComposeDisposition, ComposeFailure, ComposeReason, ComposeReceiptRowView,
+    ComposeReceiptView, DetectFailure, DetectReceiptView, DetectedSpanView, DowngradeReason,
+    LinkKind, Modality, Polarity, PredicateResolution, QuantitySpans, QuantityUnit, QuestionView,
+    ReceiptRows, Recurrence, SchemaGenerationId, SchemaRederivationState, SlotDowngradeView, Span,
+    StructuralSlot, TimeRejectionPath, Zone, ZoneOffset,
 };
+
+fn deserialize_bounded_rows<'de, D, T, const LIMIT: usize>(decoder: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    use serde::de::{self, IgnoredAny, SeqAccess, Visitor};
+    use std::{fmt, marker::PhantomData};
+
+    struct Rows<T, const LIMIT: usize>(PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>, const LIMIT: usize> Visitor<'de> for Rows<T, LIMIT> {
+        type Value = Vec<T>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(formatter, "a list of at most {LIMIT} rows")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut rows = Vec::new();
+            while rows.len() < LIMIT {
+                let Some(row) = seq.next_element()? else {
+                    return Ok(rows);
+                };
+                rows.push(row);
+            }
+            if seq.next_element::<IgnoredAny>()?.is_some() {
+                return Err(de::Error::invalid_length(LIMIT + 1, &self));
+            }
+            Ok(rows)
+        }
+    }
+
+    decoder.deserialize_seq(Rows::<T, LIMIT>(PhantomData))
+}
 
 /// `skip_serializing_if` hands serde a reference whatever the field type, so
 /// the `&bool` is required by the signature serde expects, not a choice.
@@ -788,44 +825,127 @@ pub struct EncodeTraceDedup {
 
 // --- encode ----------------------------------------------------------------
 
-/// Source metadata for a single utterance. Citation offsets address only the utterance.
+/// Source metadata for one memory. Spans address the bytes of its text.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SourceContext {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub said_at: Option<SourceTime>,
-    /// A BCP-47 language tag, validated by the server.
+    pub created_at: Option<CreatedAt>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub locale: Option<String>,
+    pub creator: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub speaker: Option<String>,
+    pub submitter: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_bounded_rows::<_, _, 4096>"
+    )]
+    pub audience: Vec<AudienceMember>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub listener: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub document: Option<SourceDocument>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub source: Option<Source>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_bounded_rows::<_, _, 16>"
+    )]
     pub attachments: Vec<SourceAttachment>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lang: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_bounded_rows::<_, _, 4096>"
+    )]
+    pub segments: Vec<SourceSegment>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AudienceMember {
+    pub agent: String,
+    pub primary: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Source {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part_of: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceAttachment {
+    pub text: String,
+    pub media_type: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceSegment {
+    pub span: Span,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<CreatedAt>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub creator: Option<String>,
 }
 
 /// A source clock reading at its supplied precision.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "CreatedAtFields")]
+pub struct CreatedAt {
+    pub value: TimePoint,
+    pub precision: TimePrecision,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zone: Option<Zone>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreatedAtFields {
+    value: TimePoint,
+    precision: TimePrecision,
+    zone: Option<Zone>,
+}
+
+impl TryFrom<CreatedAtFields> for CreatedAt {
+    type Error = &'static str;
+
+    fn try_from(fields: CreatedAtFields) -> Result<Self, Self::Error> {
+        match (&fields.zone, fields.value) {
+            (Some(Zone::Floating), TimePoint::Instant(_)) => {
+                return Err("an instant cannot have a floating zone");
+            }
+            (Some(Zone::Iana(name)), _) if name.is_empty() => {
+                return Err("expected an IANA zone identifier");
+            }
+            _ => {}
+        }
+        Ok(Self {
+            value: fields.value,
+            precision: fields.precision,
+            zone: fields.zone,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum SourceTime {
-    /// A wall clock with no known offset.
-    Civil {
-        dt: CivilDateTime,
-        precision: TimePrecision,
-    },
-    Instant {
+#[serde(rename_all = "snake_case")]
+pub enum TimePoint {
+    Civil(CivilDateTime),
+    Instant(
         #[serde(
             serialize_with = "serialize_decimal_i128",
             deserialize_with = "decimal_i128"
         )]
-        nanos: i128,
-        precision: TimePrecision,
-        /// Seconds east of UTC, when the local offset is known.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        zone: Option<i32>,
-    },
+        i128,
+    ),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -895,7 +1015,8 @@ pub struct EncodeResult {
     pub was_deduplicated: bool,
     pub salience: f32,
     pub kind: MemoryKind,
-    pub created_at_unix_nanos: u64,
+    #[serde(deserialize_with = "ingested_at_nanos")]
+    pub ingested_at: u64,
     pub auto_edges_added: u32,
     /// The write's position in the space's change feed; pass it to
     /// `subscribe` to follow the background stages it queued.
@@ -946,7 +1067,7 @@ pub struct RecallInput {
     /// Enable one-hop graph scoring. Defaults to true.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub include_graph: Option<bool>,
-    /// Attach each hit's outgoing memory edges as [`MemoryHit::edges`].
+    /// Attach each hit's outgoing memory edges as [`MemoryResult::edges`].
     #[serde(skip_serializing_if = "is_false")]
     pub include_edges: bool,
     /// Return each hit's text. The edge sends it unless this is `Some(false)`.
@@ -1054,10 +1175,12 @@ pub struct RecallRelation {
 pub struct ExchangeMember {
     pub memory_id: String,
     pub text: Option<String>,
-    pub said_at: Option<SourceTime>,
-    pub event_time: Option<PromotedEventTime>,
-    pub created_at_unix_nanos: u64,
-    pub speaker: Option<String>,
+    pub created_at: Option<CreatedAt>,
+    pub assertion: Option<PromotedAssertion>,
+    #[serde(deserialize_with = "ingested_at_nanos")]
+    pub ingested_at: u64,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub creator: Option<String>,
     pub matched: bool,
 }
 
@@ -1079,8 +1202,9 @@ pub struct MatchedStatement {
 /// off-topic graph-only hits can reorder it, so `fused_score` is not
 /// monotonic down the list.
 #[derive(Clone, Debug, Deserialize)]
-pub struct MemoryHit {
-    pub speaker: Option<String>,
+pub struct MemoryResult {
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub creator: Option<String>,
     pub memory_id: String,
     pub text: String,
     /// Cosine similarity between the query and this memory from the semantic
@@ -1098,7 +1222,8 @@ pub struct MemoryHit {
     pub confidence: f32,
     pub salience: f32,
     pub kind: MemoryKind,
-    pub created_at_unix_nanos: u64,
+    #[serde(deserialize_with = "ingested_at_nanos")]
+    pub ingested_at: u64,
     /// What this memory is connected to. Present only when the request set
     /// `include_graph`; omitted entirely otherwise, so a caller that did not
     /// ask sees the response it always saw.
@@ -1124,8 +1249,8 @@ pub struct MemoryHit {
     pub lsn: u64,
     pub flags: u32,
     pub consolidated_at_unix_nanos: Option<u64>,
-    pub said_at: Option<SourceTime>,
-    pub event_time: Option<PromotedEventTime>,
+    pub created_at: Option<CreatedAt>,
+    pub assertion: Option<PromotedAssertion>,
     pub edges_out_count: u32,
     pub edges_in_count: u32,
 }
@@ -1156,7 +1281,7 @@ pub struct RecallResult {
     /// evidence, so any drop makes it false — most often because
     /// `max_results` cut a longer list. It never changes the shape.
     pub evidence_complete: bool,
-    pub memories: Vec<MemoryHit>,
+    pub memories: Vec<MemoryResult>,
     /// Whether the shape was not declared, honoured as asked, or displaced by
     /// the cell's truth state.
     pub shape_disposition: ShapeDisposition,
@@ -1484,15 +1609,15 @@ pub struct MemoryListQuery {
     pub dir: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub include_tombstoned: Option<bool>,
-    /// The order key; the edge orders by creation time when omitted.
+    /// The order key. The edge orders by ingestion time when omitted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sort: Option<MemoryListSort>,
     /// Comma-separated memory kind names (`episodic`, `semantic`,
     /// `consolidated`). Every kind when omitted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kinds: Option<String>,
-    /// The timestamp `from_unix_nanos` and `to_unix_nanos` bound; creation
-    /// time when omitted.
+    /// The timestamp `from_unix_nanos` and `to_unix_nanos` bound.
+    /// The default bounds ingestion time.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub time_axis: Option<MemoryListTimeAxis>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1515,8 +1640,9 @@ pub struct MemoryListItem {
     pub text: String,
     pub kind: MemoryKind,
     pub state: MemoryState,
-    pub created_at_unix_nanos: u64,
-    pub said_at: Option<SourceTime>,
+    #[serde(deserialize_with = "ingested_at_nanos")]
+    pub ingested_at: u64,
+    pub created_at: Option<CreatedAt>,
     pub last_accessed_at_unix_nanos: u64,
     pub salience: f32,
     pub access_count: u32,
@@ -1550,8 +1676,9 @@ pub struct StageRecord {
     pub memory_id: String,
     pub kind: MemoryKind,
     pub salience: f32,
-    pub created_at_unix_nanos: u64,
-    pub said_at: Option<SourceTime>,
+    #[serde(deserialize_with = "ingested_at_nanos")]
+    pub ingested_at: u64,
+    pub created_at: Option<CreatedAt>,
     pub vector_dim: u32,
     pub text_len: u32,
     pub lsn: u64,
@@ -1661,137 +1788,286 @@ pub struct MemoryInspect {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AssertionId {
+    #[serde(deserialize_with = "decimal_memory_id")]
     pub memory_id: String,
-    #[serde(deserialize_with = "decimal_u64")]
+    #[serde(deserialize_with = "assertion_generation")]
     pub generation: u64,
     pub ordinal: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TimePoint {
-    Instant(#[serde(deserialize_with = "decimal_i128")] i128),
-    Civil(CivilDateTime),
+fn decimal_memory_id<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<String, D::Error> {
+    let value = String::deserialize(decoder)?;
+    if !is_canonical_unsigned(&value) || value.parse::<u128>().is_err() {
+        return Err(serde::de::Error::custom(
+            "expected a decimal u128 memory ID",
+        ));
+    }
+    Ok(value)
+}
+
+fn ingested_at_nanos<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<u64, D::Error> {
+    let value = String::deserialize(decoder)?;
+    if !is_canonical_unsigned(&value) {
+        return Err(serde::de::Error::custom(
+            "expected a decimal ingestion timestamp",
+        ));
+    }
+    value.parse().map_err(serde::de::Error::custom)
+}
+
+fn assertion_generation<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<u64, D::Error> {
+    let value = String::deserialize(decoder)?;
+    if !is_canonical_unsigned(&value) || value == "0" {
+        return Err(serde::de::Error::custom(
+            "expected a positive decimal generation",
+        ));
+    }
+    value.parse().map_err(serde::de::Error::custom)
+}
+
+fn is_canonical_unsigned(value: &str) -> bool {
+    let digits = value.as_bytes();
+    !digits.is_empty()
+        && (digits.len() == 1 || digits[0] != b'0')
+        && digits.iter().all(u8::is_ascii_digit)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TimeBound {
-    Closed(TimePoint),
+    Known(TimePoint),
+    Uncertain(TimePoint),
     Open,
+    Unknown,
+    Unresolved,
 }
 
-/// Time interval with an inclusive start and exclusive end when specified.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-pub struct TimeInterval {
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct TimeAnchor {
+    pub target: AssertionId,
+    pub relation: AnchorRelation,
+    pub offset: Option<AnchorOffsetView>,
+}
+
+/// The assertion that promoted a recall hit or exchange member.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PromotedAssertion {
+    pub id: AssertionId,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub time: Option<PromotedTime>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct PromotedTime {
     pub start: TimeBound,
     pub end: TimeBound,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TimeAnchor {
-    Absolute,
-    SaidAt,
-    RelativeTo(u32),
-    AfterAssertion(u32),
-    BetweenAssertions { start: u32, end: u32 },
-}
-
-/// The resolved time of the assertion that promoted a recall hit or exchange member.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct PromotedEventTime {
-    pub assertion_id: AssertionId,
-    pub interval: TimeInterval,
     pub precision: TimePrecision,
     pub approximate: bool,
-    pub quote_span: Span,
-    pub anchor: TimeAnchor,
-    /// The cited text, when the source utterance is visible to the caller.
-    pub quote: Option<String>,
+    pub span: Option<Span>,
+    pub anchor: Option<TimeAnchor>,
+    /// The cited text when the caller can read it.
+    pub text: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AnchorFailure {
-    Absent,
-    AnchorTooCoarse,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum UnknownTimeReason {
-    NoExpression,
-    MissingAnchor(AnchorFailure),
-    Ambiguous,
-    Unsupported,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EventTime {
-    Resolved {
-        interval: TimeInterval,
-        precision: TimePrecision,
-        approximate: bool,
-        quote: Span,
-        anchor: TimeAnchor,
-    },
-    ObservedAt,
-    Unknown(UnknownTimeReason),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct AssertionTime {
-    pub event_time: EventTime,
-    pub validity: Option<EventTime>,
+    pub text: Option<String>,
+    pub span: Option<Span>,
+    /// A normalized EDTF value when it can be established.
+    pub value: Option<String>,
+    pub precision: TimePrecision,
+    pub zone: Zone,
+    pub approximate: bool,
+    pub anchor: Option<TimeAnchor>,
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct AssertionFiller {
+    pub slot: StructuralSlot,
+    pub value: AssertionValue,
+    pub citation: Citation,
+    pub schema_role: Option<String>,
+    pub label: Option<String>,
+    pub question: Option<QuestionView>,
+    pub purpose: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum SlotValue {
-    Entity {
-        id: String,
-        provenance: EntityProvenance,
-    },
-    Literal {
-        value: AssertionLiteral,
-        citation: SlotCitation,
-    },
-    Unresolved {
-        span: Span,
+pub enum AssertionValue {
+    Entity { id: String, text: Option<String> },
+    Literal(String),
+    Quantity(Box<Quantity>),
+    Time(Box<AssertionTime>),
+    Assertion(AssertionId),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Quantity {
+    pub value: QuantityValue,
+    pub unit: QuantityUnit,
+    pub property: String,
+    pub of: Option<QuantityOf>,
+    pub approximate: bool,
+    pub subset_of: Option<QuantityReference>,
+    pub inferred: bool,
+    pub derived: bool,
+    pub spans: QuantitySpans,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuantityValue {
+    Value(#[serde(deserialize_with = "quantity_decimal")] String),
+    Range {
+        #[serde(deserialize_with = "quantity_decimal")]
+        low: String,
+        #[serde(deserialize_with = "quantity_decimal")]
+        high: String,
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-pub struct Slots {
-    /// Values keyed by the role ordinal declared by the active schema.
-    pub values: Vec<(u16, SlotValue)>,
-    pub quantities: Vec<Quantity>,
+fn quantity_decimal<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<String, D::Error> {
+    let value = String::deserialize(decoder)?;
+    let digits = value.strip_prefix(['+', '-']).unwrap_or(&value);
+    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, "0"));
+    let decimal_digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    if value.len() > 64 || !decimal_digits(whole) || !decimal_digits(fraction) {
+        return Err(serde::de::Error::custom(
+            "expected an exact decimal quantity",
+        ));
+    }
+    Ok(value)
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuantityOf {
+    Entity(String),
+    Role(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct QuantityReference {
+    pub assertion: AssertionId,
+    pub ordinal: u16,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssertionFallback {
+    Declared,
+    Open,
+    Unstructured { created_at: Option<CreatedAt> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Attribution {
+    pub agent: AttributionAgent,
+    pub basis: AttributionBasis,
+    pub span: Option<Span>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttributionAgent {
+    Creator,
+    Audience,
+    Source,
+    SegmentCreator,
+    Entity(String),
+    Literal(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct AssertionLink {
+    pub kind: LinkKind,
+    pub target: AssertionId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct AssertionInspectRow {
     pub assertion_id: AssertionId,
     #[serde(deserialize_with = "schema_generation_hex")]
     pub schema_generation_id: SchemaGenerationId,
-    pub fact_type: FactType,
-    pub predicate: Predicate,
-    pub reporter: Option<SlotValue>,
-    pub evidence: Vec<Span>,
-    pub slots: Slots,
+    pub text: String,
+    pub span: Span,
+    pub kind: AssertionKind,
+    pub predicate: Option<AssertionPredicateView>,
+    #[serde(deserialize_with = "deserialize_bounded_rows::<_, _, 4096>")]
+    pub roles: Vec<AssertionFiller>,
+    #[serde(deserialize_with = "deserialize_bounded_rows::<_, _, 4096>")]
+    pub circumstances: Vec<AssertionFiller>,
     pub polarity: Polarity,
     pub modality: Modality,
-    pub time: AssertionTime,
+    pub recurrence: Recurrence,
+    #[serde(deserialize_with = "deserialize_bounded_rows::<_, _, 16>")]
+    pub attribution: Vec<Attribution>,
+    #[serde(deserialize_with = "deserialize_bounded_rows::<_, _, 32>")]
+    pub links: Vec<AssertionLink>,
+    pub nested: bool,
+    pub fallback: AssertionFallback,
+    pub time: Option<AssertionTime>,
 }
 
+const ASSERTION_INSPECT_MAX_ROWS: usize = 64;
+
 #[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(try_from = "AssertionInspectFields")]
 pub struct AssertionInspectView {
-    pub assertions: Vec<AssertionInspectRow>,
+    assertions: Vec<AssertionInspectRow>,
     pub receipt: Option<DerivationReceiptView>,
-    pub total_assertions: u32,
-    pub truncated: bool,
+    total_assertions: u32,
+    truncated: bool,
+}
+
+impl AssertionInspectView {
+    #[must_use]
+    pub fn assertions(&self) -> &[AssertionInspectRow] {
+        &self.assertions
+    }
+
+    #[must_use]
+    pub const fn total_assertions(&self) -> u32 {
+        self.total_assertions
+    }
+
+    #[must_use]
+    pub const fn truncated(&self) -> bool {
+        self.truncated
+    }
+}
+
+#[derive(Deserialize)]
+struct AssertionInspectFields {
+    #[serde(deserialize_with = "deserialize_bounded_rows::<_, _, ASSERTION_INSPECT_MAX_ROWS>")]
+    assertions: Vec<AssertionInspectRow>,
+    receipt: Option<DerivationReceiptView>,
+    total_assertions: u32,
+    truncated: bool,
+}
+
+impl TryFrom<AssertionInspectFields> for AssertionInspectView {
+    type Error = &'static str;
+
+    fn try_from(fields: AssertionInspectFields) -> Result<Self, Self::Error> {
+        let returned = u32::try_from(fields.assertions.len())
+            .map_err(|_| "assertion row count exceeds its wire field")?;
+        if returned > fields.total_assertions
+            || fields.truncated != (returned < fields.total_assertions)
+        {
+            return Err("assertion rows and their truncation metadata disagree");
+        }
+        Ok(Self {
+            assertions: fields.assertions,
+            receipt: fields.receipt,
+            total_assertions: fields.total_assertions,
+            truncated: fields.truncated,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -1825,6 +2101,7 @@ pub enum AdmitReceiptView {
     Completed {
         outcomes: ReceiptRows<AdmitReceiptRowView>,
         downgrades: ReceiptRows<SlotDowngradeView>,
+        diagnostics: ReceiptRows<AdmissionDiagnostic>,
     },
 }
 
@@ -2026,13 +2303,14 @@ pub struct TraverseInput {
 /// One hop of a traversal.
 #[derive(Clone, Debug, Deserialize)]
 pub struct TraversalStep {
-    pub relation_id: String,
+    #[serde(flatten)]
+    pub identity: RelationIdentity,
     pub from: String,
     pub to: String,
-    pub relation_type: String,
     pub depth: u32,
     pub polarity: Polarity,
     pub modality: Modality,
+    pub recurrence: Recurrence,
 }
 
 /// One path the traversal found, as an ordered list of steps.
@@ -2079,21 +2357,163 @@ pub struct ListRelationsQuery {
     pub cursor: Option<String>,
 }
 
-/// One relation, as the edge projects it.
+/// A relation identity reported by either a typed or generic projection.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "RelationIdentityFields")]
+pub enum RelationIdentity {
+    Typed {
+        relation_id: String,
+        relation_type: String,
+        assertion_id: Option<AssertionId>,
+        open_label: Option<OpenRelationLabel>,
+    },
+    Generic {
+        assertion_id: AssertionId,
+        ordinal: u32,
+        slot: StructuralSlot,
+        base_form: String,
+        definition: String,
+        lang: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct OpenRelationLabel {
+    pub text: String,
+    pub definition: String,
+}
+
+#[derive(Deserialize)]
+struct RelationIdentityFields {
+    label: RelationLabel,
+    relation_id: Option<String>,
+    assertion_id: Option<AssertionId>,
+    ordinal: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RelationLabel {
+    Typed {
+        relation_type: String,
+        open_label: Option<OpenRelationLabel>,
+    },
+    Generic {
+        slot: StructuralSlot,
+        base_form: String,
+        definition: String,
+        lang: String,
+    },
+}
+
+impl TryFrom<RelationIdentityFields> for RelationIdentity {
+    type Error = &'static str;
+
+    fn try_from(fields: RelationIdentityFields) -> Result<Self, Self::Error> {
+        match (
+            fields.label,
+            fields.relation_id,
+            fields.assertion_id,
+            fields.ordinal,
+        ) {
+            (
+                RelationLabel::Typed {
+                    relation_type,
+                    open_label,
+                },
+                Some(relation_id),
+                assertion_id,
+                None,
+            ) => Ok(Self::Typed {
+                relation_id,
+                relation_type,
+                assertion_id,
+                open_label,
+            }),
+            (
+                RelationLabel::Generic {
+                    slot,
+                    base_form,
+                    definition,
+                    lang,
+                },
+                None,
+                Some(assertion_id),
+                Some(ordinal),
+            ) => Ok(Self::Generic {
+                assertion_id,
+                ordinal,
+                slot,
+                base_form,
+                definition,
+                lang,
+            }),
+            _ => Err("relation identity does not match its label"),
+        }
+    }
+}
+
+/// One relation and its qualifiers.
 #[derive(Clone, Debug, Deserialize)]
+#[serde(try_from = "RelationDetailFields")]
 pub struct RelationDetail {
-    /// Brain-assigned request identifier from the response header.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_request_id: Option<crate::ServerRequestId>,
-    /// Accounting facts supplied by Brain when it answered.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receipt: Option<HttpReceipt>,
-    pub relation_id: String,
-    pub relation_type: String,
+    pub identity: RelationIdentity,
     pub from_entity: String,
     pub to_entity: String,
     pub polarity: Polarity,
     pub modality: Modality,
+    pub recurrence: Recurrence,
+    typed: Option<TypedRelationDetails>,
+}
+
+impl RelationDetail {
+    #[must_use]
+    pub const fn typed(&self) -> Option<&TypedRelationDetails> {
+        self.typed.as_ref()
+    }
+}
+
+#[derive(Deserialize)]
+struct RelationDetailFields {
+    server_request_id: Option<crate::ServerRequestId>,
+    receipt: Option<HttpReceipt>,
+    from_entity: String,
+    to_entity: String,
+    polarity: Polarity,
+    modality: Modality,
+    recurrence: Recurrence,
+    #[serde(flatten)]
+    identity: RelationIdentity,
+    #[serde(flatten)]
+    typed: Option<TypedRelationDetails>,
+}
+
+impl TryFrom<RelationDetailFields> for RelationDetail {
+    type Error = &'static str;
+
+    fn try_from(fields: RelationDetailFields) -> Result<Self, Self::Error> {
+        if matches!(fields.identity, RelationIdentity::Typed { .. }) != fields.typed.is_some() {
+            return Err("relation details do not match their identity");
+        }
+        Ok(Self {
+            server_request_id: fields.server_request_id,
+            receipt: fields.receipt,
+            identity: fields.identity,
+            from_entity: fields.from_entity,
+            to_entity: fields.to_entity,
+            polarity: fields.polarity,
+            modality: fields.modality,
+            recurrence: fields.recurrence,
+            typed: fields.typed,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct TypedRelationDetails {
+    #[serde(deserialize_with = "de_f32")]
     pub confidence: f32,
     pub valid_from_unix_nanos: u64,
     pub valid_to_unix_nanos: u64,
@@ -2105,19 +2525,7 @@ pub struct RelationDetail {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub properties: Option<String>,
 
-    // --- supersession + provenance ----------------------------------------
-    //
-    // A relation's history was invisible from here: the read returned the head
-    // of a chain with nothing to say it WAS a head, what it replaced, or what
-    // replaced it. `follow_supersession` defaults to true, so a caller asking
-    // for one id could silently be handed another, and `supersede_relation`
-    // lets a client build a chain it could not then read.
-    //
-    // `serde(default)` throughout: a current edge always sends these, one
-    // predating them sends none of them, and a field the server omits must
-    // not fail the whole decode.
     /// Position in the supersession chain, 1-based.
-    #[serde(default)]
     pub version: u32,
     /// The relation that replaced this one; `None` while it is current.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2128,18 +2536,14 @@ pub struct RelationDetail {
     /// First relation in the chain — the edge's stable identity across every
     /// revision of it, and so the key to group revisions by. `relation_id`
     /// changes on each supersede; this does not.
-    #[serde(default)]
     pub chain_root: String,
     /// Which extractor produced it (`0` = written directly).
-    #[serde(default)]
     pub extractor_id: u32,
     /// When the extractor produced it (unix nanos) — distinct from
     /// `valid_from_unix_nanos`, which is when the fact it asserts began.
-    #[serde(default)]
     pub extracted_at_unix_nanos: u64,
     /// When it was tombstoned (unix nanos; `0` = not tombstoned).
     /// `tombstoned` says whether; this says when.
-    #[serde(default)]
     pub tombstoned_at_unix_nanos: u64,
     pub tombstoned: bool,
 }
@@ -2195,6 +2599,15 @@ pub struct ListStatementsQuery {
     /// filters identical across pages — the cursor is bound to them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
+}
+
+/// Decode a float buffered while reading a flattened or tagged HTTP response.
+fn de_f32<'de, D>(deserializer: D) -> Result<f32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let number = serde_json::Number::deserialize(deserializer)?;
+    f32::deserialize(number).map_err(serde::de::Error::custom)
 }
 
 /// Deserialize an `f64` by way of `serde_json::Number`.
@@ -2400,27 +2813,78 @@ pub struct GraphEdge {
     pub from_id: String,
     pub to_id: String,
     pub kind: String,
-    pub label: String,
-    pub polarity: Option<Polarity>,
-    pub modality: Option<Modality>,
+    pub label: GraphEdgeLabel,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GraphEdgeLabel {
+    Display(String),
+    Relation {
+        identity: RelationIdentity,
+        polarity: Polarity,
+        modality: Modality,
+        recurrence: Recurrence,
+    },
 }
 
 #[derive(Deserialize)]
-#[serde(remote = "GraphEdge")]
 struct GraphEdgeFields {
     from_id: String,
     to_id: String,
     kind: String,
-    label: String,
     polarity: Option<Polarity>,
     modality: Option<Modality>,
+    recurrence: Option<Recurrence>,
+    #[serde(flatten)]
+    label: GraphEdgeLabelFields,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum GraphEdgeLabelFields {
+    Relation(RelationIdentity),
+    Display { label: String },
 }
 
 impl<'de> Deserialize<'de> for GraphEdge {
     fn deserialize<D: serde::Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
         let edge = GraphEdgeFields::deserialize(decoder)?;
-        check_edge_qualification(&edge.kind, edge.polarity, edge.modality)?;
-        Ok(edge)
+        let label = match (
+            edge.kind.as_str(),
+            edge.label,
+            edge.polarity,
+            edge.modality,
+            edge.recurrence,
+        ) {
+            (
+                "relation",
+                GraphEdgeLabelFields::Relation(identity),
+                Some(polarity),
+                Some(modality),
+                Some(recurrence),
+            ) => GraphEdgeLabel::Relation {
+                identity,
+                polarity,
+                modality,
+                recurrence,
+            },
+            (kind, GraphEdgeLabelFields::Display { label }, None, None, None)
+                if kind != "relation" =>
+            {
+                GraphEdgeLabel::Display(label)
+            }
+            _ => {
+                return Err(serde::de::Error::custom(
+                    "graph edge label or qualifiers do not match its kind",
+                ))
+            }
+        };
+        Ok(Self {
+            from_id: edge.from_id,
+            to_id: edge.to_id,
+            kind: edge.kind,
+            label,
+        })
     }
 }
 
@@ -3344,7 +3808,11 @@ pub struct StatementHistoryResult {
 /// `create_relation` input.
 #[derive(Clone, Debug, Serialize)]
 pub struct CreateRelationInput {
+    /// A declared relation type or the wording of an open relation.
     pub relation_type: String,
+    /// Meaning of unmatched wording, stored on an open `brain:related_to` relation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub definition: Option<String>,
     pub from_entity: String,
     pub to_entity: String,
     pub confidence: f32,
@@ -3368,6 +3836,7 @@ impl Default for CreateRelationInput {
     fn default() -> Self {
         Self {
             relation_type: String::new(),
+            definition: None,
             from_entity: String::new(),
             to_entity: String::new(),
             confidence: 1.0,

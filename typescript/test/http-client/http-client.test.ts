@@ -14,12 +14,17 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
 import * as http from "node:http";
 
 import { BrainHttpClient, BrainHttpError, type ListEntitiesQuery } from "../../src/http/index.js";
 import { jitteredDelayMs } from "../../src/http/client.js";
 
 const API_KEY = "brain_test-key";
+const TRAVERSAL_RELATIONS = new URL(
+  "../../../contract/fixtures/traversal-relations.json",
+  import.meta.url,
+);
 
 interface Seen {
   method: string;
@@ -73,7 +78,7 @@ function encodeReply(memoryId: string, wasDeduplicated: boolean) {
     was_deduplicated: wasDeduplicated,
     salience: 0.5,
     kind: "episodic",
-    created_at_unix_nanos: 7,
+    ingested_at: "7",
     auto_edges_added: 0,
   };
 }
@@ -137,7 +142,11 @@ const WHOAMI = {
 };
 
 const civilClock = { year: 2022, month: 11, day: 11, hour: 0, minute: 6, second: 0, nanosecond: 0 };
-const civilMinuteJson = { civil: { dt: civilClock, precision: "minute" } } as const;
+const civilMinute = {
+  value: { civil: civilClock },
+  precision: "minute",
+  zone: "floating",
+} as const;
 
 // --- routing and auth ------------------------------------------------------
 
@@ -151,7 +160,7 @@ describe("routing and auth", () => {
           was_deduplicated: false,
           salience: 0.5,
           kind: "episodic",
-          created_at_unix_nanos: 7,
+          ingested_at: "7",
           auto_edges_added: 1,
         },
       ],
@@ -180,7 +189,7 @@ describe("routing and auth", () => {
           was_deduplicated: true,
           salience: 0.25,
           kind: "episodic",
-          created_at_unix_nanos: 11,
+          ingested_at: "11",
           auto_edges_added: 0,
         },
       ],
@@ -189,29 +198,39 @@ describe("routing and auth", () => {
     const out = await client.encode({
       text,
       sourceContext: {
-        saidAt: { civil: { dt: civilClock, precision: "minute" } },
-        locale: "en-US",
-        speaker: "Nate",
-        listener: "Jo",
-        document: { id: "turn-6", title: "Conversation" },
-        attachments: [{ kind: "image", caption: "Turtles on the beach" }],
+        createdAt: civilMinute,
+        creator: "Nate",
+        submitter: "archive-import",
+        audience: [
+          { agent: "Jo", primary: true },
+          { agent: "Sam", primary: false },
+        ],
+        source: { id: "turn-6", title: "Conversation", partOf: "conversation-42" },
+        attachments: [{ text: "Turtles on the beach", mediaType: "image/jpeg" }],
+        lang: "en",
+        region: "US",
       },
     });
 
     expect(seen[0]!.body, "the edge must receive snake_case").toEqual({
       text,
       source_context: {
-        said_at: civilMinuteJson,
-        locale: "en-US",
-        speaker: "Nate",
-        listener: "Jo",
-        document: { id: "turn-6", title: "Conversation" },
-        attachments: [{ kind: "image", caption: "Turtles on the beach" }],
+        created_at: civilMinute,
+        creator: "Nate",
+        submitter: "archive-import",
+        audience: [
+          { agent: "Jo", primary: true },
+          { agent: "Sam", primary: false },
+        ],
+        source: { id: "turn-6", title: "Conversation", part_of: "conversation-42" },
+        attachments: [{ text: "Turtles on the beach", media_type: "image/jpeg" }],
+        lang: "en",
+        region: "US",
       },
     });
     expect(out.memoryId, "the caller must receive camelCase").toBe("7");
     expect(out.wasDeduplicated).toBe(true);
-    expect(out.createdAtUnixNanos).toBe(11n);
+    expect(out.ingestedAt).toBe(11n);
     expect(
       (out as unknown as Record<string, unknown>).memory_id,
       "no snake_case leaks through to the public type",
@@ -330,6 +349,95 @@ describe("read-side, entity, graph and schema routes", () => {
       expect([seen[0]!.method, seen[0]!.path]).toEqual([method, path]);
     });
   }
+
+  it("traversal preserves declared, open, and assertion-projected relations", async () => {
+    replies = [[200, readFileSync(TRAVERSAL_RELATIONS, "utf8")]];
+    const start = "00000000-0000-0000-0000-000000000001";
+    const result = await client.traverseRelations(start, { maxDepth: 3 });
+    expect(result.totalPaths).toBe(1);
+    expect(result.truncated).toBe(false);
+    const steps = result.paths[0]!.steps;
+    const [declared, open, projected] = steps;
+    expect(steps.map((step) => step.depth)).toEqual([1, 2, 3]);
+    expect(declared!.from).toBe(start);
+    expect(declared!.to).toBe(open!.from);
+    expect(open!.to).toBe(projected!.from);
+    expect(declared!.relationId).toBe("00000000-0000-0000-0000-000000000011");
+    expect(declared!.label.typed).toEqual({ relationType: "org:works_at" });
+    expect(declared!.recurrence).toBe("recurring");
+    expect(open!.relationId).toBe("00000000-0000-0000-0000-000000000012");
+    expect(open!.label.typed).toEqual({
+      relationType: "brain:related_to",
+      openLabel: { text: "coaches", definition: "provides regular training" },
+    });
+    expect(projected!.label.generic).toEqual({
+      slot: "recipient",
+      baseForm: "send",
+      definition: "cause to be delivered",
+      lang: "en",
+    });
+    expect(projected!.relationId).toBeUndefined();
+    expect(projected!.assertionId).toEqual({
+      memoryId: "170141183460469231731687303715884105728",
+      generation: 9007199254740993n,
+      ordinal: 2,
+    });
+    expect(projected!.ordinal).toBe(0);
+    expect(projected).toMatchObject({
+      polarity: "negative",
+      modality: "possible",
+      recurrence: "single",
+    });
+  });
+
+  it("traversal rejects a step without a relation label", async () => {
+    const response = JSON.parse(readFileSync(TRAVERSAL_RELATIONS, "utf8"));
+    const step = response.paths[0].steps[0];
+    delete step.label;
+    step.relation_type = "org:works_at";
+    replies = [[200, response]];
+    await expect(client.traverseRelations("e1")).rejects.toThrow(
+      "invalid HTTP relation label or identity",
+    );
+  });
+
+  it("relation writes send open wording and omit an unspecified definition", async () => {
+    replies = [
+      [200, { relation_id: "r1" }],
+      [200, { relation_id: "r2" }],
+      [200, { new_relation_id: "r3", version: 2 }],
+    ];
+    const endpoints = { fromEntity: "e1", toEntity: "e2" };
+    const open = await client.createRelation({
+      ...endpoints,
+      relationType: "coaches",
+      definition: "provides regular training",
+    });
+    expect(open.relationId).toBe("r1");
+    expect(
+      (await client.createRelation({ ...endpoints, relationType: "org:works_at" })).relationId,
+    ).toBe("r2");
+    const replacement = await client.supersedeRelation("r1", {
+      ...endpoints,
+      relationType: "brain:related_to",
+    });
+    expect(replacement.newRelationId).toBe("r3");
+    expect(seen.map(({ method, path }) => [method, path])).toEqual([
+      ["POST", "/v1/relations"],
+      ["POST", "/v1/relations"],
+      ["POST", "/v1/relations/r1/supersede"],
+    ]);
+    expect(seen.map(({ body }) => body)).toEqual([
+      {
+        from_entity: "e1",
+        to_entity: "e2",
+        relation_type: "coaches",
+        definition: "provides regular training",
+      },
+      { from_entity: "e1", to_entity: "e2", relation_type: "org:works_at" },
+      { from_entity: "e1", to_entity: "e2", relation_type: "brain:related_to" },
+    ]);
+  });
 
   it("omits the query string entirely when no options are passed", async () => {
     replies = [[200, {}]];
@@ -561,11 +669,12 @@ describe("supersession, provenance and merge redirects", () => {
         200,
         {
           relation_id: "r2",
-          relation_type: "works_at",
+          label: { typed: { relation_type: "org:works_at" } },
           from_entity: "e1",
           to_entity: "e2",
-          polarity: "denied",
-          modality: "planned",
+          polarity: "negative",
+          modality: "intended",
+          recurrence: "single",
           confidence: 0.9,
           valid_from_unix_nanos: 1,
           valid_to_unix_nanos: 0,
@@ -582,7 +691,8 @@ describe("supersession, provenance and merge redirects", () => {
       ],
     ];
     const out = await client.getRelation("r2");
-    expect(out).toMatchObject({ polarity: "denied", modality: "planned" });
+    expect(out).toMatchObject({ polarity: "negative", modality: "intended", recurrence: "single" });
+    if (out.relationId !== "r2") throw new Error("expected typed relation r2");
     // The blob a supersede would otherwise drop, read back as hex.
     expect(out.properties).toBe("0badc0de");
     expect(out.version).toBe(2);
@@ -697,23 +807,29 @@ describe("write assertion contracts", () => {
   it("sends a direct vector with separate source context", async () => {
     const text = "The instrument was calibrated.";
     const modelFingerprint = "31".repeat(16);
-    replies = [[200, encodeReply("42", false)]];
+    const memoryId = "340282366920938463463374607431768211455";
+    const ingestedAt = 1_749_721_200_000_000_005n;
+    const sourceNanos = -9_007_199_254_740_993n;
+    const zone = { offset: 0 };
+    replies = [[200, { ...encodeReply(memoryId, false), ingested_at: ingestedAt.toString() }]];
 
     const out = await client.encodeVector({
       text,
       vector: [0.5],
       modelFingerprint,
-      sourceContext: { saidAt: { civil: { dt: civilClock, precision: "minute" } } },
+      sourceContext: { createdAt: { value: { instant: sourceNanos }, precision: "nanos", zone } },
     });
 
-    expect(out.memoryId).toBe("42");
+    expect(out).toMatchObject({ memoryId, ingestedAt });
     expect(seen[0]).toMatchObject({ method: "POST", path: "/v1/memories/vector" });
     expect(seen[0]!.body).toEqual({
       text,
       vector: [0.5],
       model_fingerprint: modelFingerprint,
       deduplicate: true,
-      source_context: { said_at: civilMinuteJson },
+      source_context: {
+        created_at: { value: { instant: sourceNanos.toString() }, precision: "nanos", zone },
+      },
     });
   });
 
@@ -722,35 +838,37 @@ describe("write assertion contracts", () => {
     const text = "The deployment started at 02:10 UTC.";
     const quote = "at 02:10 UTC";
     const start = Buffer.byteLength(text.slice(0, text.indexOf(quote)));
-    const quoteSpan = { start, end: start + Buffer.byteLength(quote) };
+    const span = { start, end: start + Buffer.byteLength(quote) };
     const lower = 1_749_694_200_000_000_001n;
     const upper = lower + 60_000_000_000n;
-    const saidAtNanos = 1_749_721_200_000_000_003n;
+    const createdAtNanos = 1_749_721_200_000_000_003n;
+    const ingestedAt = createdAtNanos + 1_000n;
     const generation = 9_007_199_254_740_993n;
+    const zone = { offset: 0 };
     const member = {
       memory_id: memoryId,
       text,
-      created_at_unix_nanos: 1,
-      speaker: null,
-      said_at: { instant: { nanos: saidAtNanos.toString(), precision: "nanos", zone: 0 } },
-      event_time: {
-        assertion_id: { memory_id: memoryId, generation: generation.toString(), ordinal: 3 },
-        interval: {
-          start: { closed: { instant: lower.toString() } },
-          end: { closed: { instant: upper.toString() } },
+      ingested_at: ingestedAt.toString(),
+      creator: null,
+      created_at: { value: { instant: createdAtNanos.toString() }, precision: "nanos", zone },
+      assertion: {
+        id: { memory_id: memoryId, generation: generation.toString(), ordinal: 3 },
+        time: {
+          start: { known: { instant: lower.toString() } },
+          end: { known: { instant: upper.toString() } },
+          precision: "minute",
+          approximate: false,
+          span,
+          anchor: null,
+          text: quote,
         },
-        precision: "minute",
-        approximate: false,
-        quote_span: quoteSpan,
-        anchor: "absolute",
-        quote,
       },
     };
     const neighbor = {
       memory_id: "41",
       text: "Beginning the deployment.",
-      created_at_unix_nanos: 1,
-      speaker: null,
+      ingested_at: (ingestedAt - 1n).toString(),
+      creator: null,
       matched: false,
     };
     replies = [
@@ -774,26 +892,32 @@ describe("write assertion contracts", () => {
     expect(memories).toHaveLength(1);
     const hit = memories[0]!;
     expect(hit.memoryId).toBe(memoryId);
-    expect(hit.saidAt).toEqual({ instant: { nanos: saidAtNanos, precision: "nanos", zone: 0 } });
-    expect(hit.eventTime).toMatchObject({
-      assertionId: { memoryId, generation, ordinal: 3 },
-      interval: { start: { closed: { instant: lower } }, end: { closed: { instant: upper } } },
-      precision: "minute",
-      approximate: false,
-      quoteSpan,
-      anchor: "absolute",
-      quote,
+    expect(hit.createdAt).toEqual({ value: { instant: createdAtNanos }, precision: "nanos", zone });
+    expect(hit.ingestedAt).toBe(ingestedAt);
+    expect(hit.assertion).toEqual({
+      id: { memoryId, generation, ordinal: 3 },
+      time: {
+        start: { known: { instant: lower } },
+        end: { known: { instant: upper } },
+        precision: "minute",
+        approximate: false,
+        span,
+        anchor: null,
+        text: quote,
+      },
     });
     expect(hit.exchange).toHaveLength(2);
     const [before, matched] = hit.exchange;
     expect(before?.matched).toBe(false);
-    expect(before?.saidAt ?? null).toBeNull();
-    expect(before?.eventTime ?? null).toBeNull();
+    expect(before?.createdAt).toBeUndefined();
+    expect(before?.ingestedAt).toBe(ingestedAt - 1n);
+    expect(before?.assertion).toBeUndefined();
     expect(matched).toMatchObject({
       memoryId,
       matched: true,
-      saidAt: hit.saidAt,
-      eventTime: hit.eventTime,
+      createdAt: hit.createdAt,
+      ingestedAt,
+      assertion: hit.assertion,
     });
   });
 
@@ -808,9 +932,11 @@ describe("write assertion contracts", () => {
               from_id: "e1",
               to_id: "e2",
               kind: "relation",
-              label: "works_at",
-              polarity: "denied",
+              label: { typed: { relation_type: "org:works_at" } },
+              relation_id: "r2",
+              polarity: "negative",
               modality: "permitted",
+              recurrence: "single",
             },
             { from_id: "42", to_id: "e2", kind: "mentions", label: "" },
           ],
@@ -825,111 +951,239 @@ describe("write assertion contracts", () => {
     expect(relation).toMatchObject({
       fromId: "e1",
       toId: "e2",
-      polarity: "denied",
+      polarity: "negative",
       modality: "permitted",
+      recurrence: "single",
     });
     expect(mention).toMatchObject({ fromId: "42", toId: "e2", kind: "mentions" });
     expect(mention?.polarity ?? null).toBeNull();
     expect(mention?.modality ?? null).toBeNull();
+    expect(mention?.recurrence ?? null).toBeNull();
   });
 
-  it("decodes the stored schema generation in inspection rows and the admission receipt", async () => {
-    const text = "The instrument is calibrated.";
+  it("preserves cited assertion fallbacks, references and clocks in memory inspection", async () => {
+    const memoryId = "340282366920938463463374607431768211455";
+    const low = "9007199254740993.01";
+    const high = "9007199254740993.03";
+    const rangeText = `${low}–${high}`;
+    const quote = "within 48 h of calibration";
+    const observationText = `Réservoir held ${rangeText} Pa ${quote}.`;
+    const fragment = "Service desk.";
+    const text = `${observationText} ${fragment}`;
+    const cite = (surface: string) => {
+      const start = Buffer.byteLength(text.slice(0, text.indexOf(surface)));
+      return { start, end: start + Buffer.byteLength(surface) };
+    };
     const schemaGenerationId = Uint8Array.from({ length: 32 }, (_, i) => i);
     const generationHex = Buffer.from(schemaGenerationId).toString("hex");
-    const generation = 9_007_199_254_740_993n;
-    const assertionId = { memory_id: "42", generation: generation.toString(), ordinal: 1 };
-    const evidence = { start: 0, end: Buffer.byteLength(text) };
+    const generation = 0xffff_ffff_ffff_ffffn;
+    const ingestedAt = 1_749_721_200_000_000_007n;
+    const wireId = (ordinal: number) => ({
+      memory_id: memoryId,
+      generation: generation.toString(),
+      ordinal,
+    });
+    const assertionId = (ordinal: number) => ({ memoryId, generation, ordinal });
+    const range: { low: string | number; high: string } = { low, high };
+    const quantity = {
+      value: { range },
+      unit: { text: "Pa", code: "Pa" },
+      property: "pressure",
+      approximate: false,
+      inferred: false,
+      derived: false,
+      spans: { value: cite(rangeText), unit: cite("Pa") },
+    };
+    const anchoredTime = {
+      text: quote,
+      span: cite(quote),
+      value: null,
+      precision: "hour",
+      zone: "floating",
+      approximate: false,
+      anchor: { target: wireId(1), relation: "after", offset: { at_most: "PT48H" } },
+    };
+    const common = {
+      schema_generation_id: generationHex,
+      kind: "state",
+      polarity: "positive",
+      modality: "actual",
+      recurrence: "single",
+      roles: [],
+      circumstances: [],
+      attribution: [],
+      links: [],
+      nested: false,
+    };
     const empty = { rows: [], total: 0, returned: 0 };
-    replies = [
-      [
-        200,
+    const assertionInspect = {
+      assertions: [
         {
-          memory_id: "42",
-          text,
-          source_context: { said_at: civilMinuteJson },
-          artifact: {
-            vector: [],
-            record: {
-              memory_id: "42",
-              kind: "episodic",
-              salience: 0.5,
-              created_at_unix_nanos: 1,
-              said_at: civilMinuteJson,
-              vector_dim: 0,
-              text_len: evidence.end,
-              lsn: 7,
-            },
-            keyword_fields: [],
-            graph: null,
+          ...common,
+          assertion_id: wireId(1),
+          text: "calibration",
+          span: cite("calibration"),
+          kind: "event",
+          predicate: {
+            base_form: "calibrate",
+            definition: "Adjust an instrument to a reference standard",
+            text: "calibration",
+            span: cite("calibration"),
+            lang: "en",
+            resolution: { declared: 7 },
           },
-          edges: [],
-          edges_truncated: false,
-          assertion_inspect: {
-            assertions: [
-              {
-                assertion_id: assertionId,
-                schema_generation_id: generationHex,
-                fact_type: "state",
-                predicate: { canonical: 7 },
-                reporter: null,
-                evidence: [evidence],
-                slots: { values: [], quantities: [] },
-                polarity: "affirmed",
-                modality: "actual",
-                time: { event_time: "observed_at", validity: null },
-              },
-            ],
-            receipt: {
-              schema_generation_id: generationHex,
-              detect: { completed: { findings: empty } },
-              compose: {
-                completed: {
-                  used: empty,
-                  unused: empty,
-                  outcomes: { rows: [{ ordinal: 1, outcome: "decoded" }], total: 2, returned: 1 },
-                },
-              },
-              admit: {
-                completed: {
-                  outcomes: {
-                    rows: [
-                      { ordinal: 1, disposition: { admitted: assertionId } },
-                      { ordinal: 2, disposition: { dropped: "invalid_role_shape" } },
-                    ],
-                    total: 2,
-                    returned: 2,
-                  },
-                  downgrades: empty,
-                },
-              },
-            },
-            total_assertions: 2,
-            truncated: true,
+          fallback: "declared",
+        },
+        {
+          ...common,
+          assertion_id: wireId(2),
+          text: observationText,
+          span: cite(observationText),
+          predicate: {
+            base_form: "hold",
+            definition: "Maintain pressure",
+            text: "held",
+            span: cite("held"),
+            lang: "en",
+            resolution: "open",
           },
+          circumstances: [
+            { slot: "quantity", value: { quantity }, citation: { span: cite(rangeText) } },
+            { slot: "time", value: { time: anchoredTime }, citation: { span: cite(quote) } },
+          ],
+          fallback: "open",
+        },
+        {
+          ...common,
+          assertion_id: wireId(3),
+          text: fragment,
+          span: cite(fragment),
+          predicate: null,
+          roles: [
+            { slot: "content", value: { literal: fragment }, citation: { span: cite(fragment) } },
+          ],
+          fallback: { unstructured: { created_at: civilMinute } },
         },
       ],
-    ];
-
-    const inspection = await client.memoryInspect("42", { trace: true });
-    const saidAt = civilMinuteJson;
-    expect(seen[0]).toMatchObject({ method: "GET", path: "/v1/memories/42/inspect?trace=true" });
-    expect(inspection).toMatchObject({
+      receipt: {
+        schema_generation_id: generationHex,
+        detect: { completed: { findings: empty } },
+        compose: {
+          completed: {
+            used: empty,
+            unused: empty,
+            outcomes: {
+              rows: [1, 2, 3].map((ordinal) => ({ ordinal, outcome: "decoded" })),
+              total: 5,
+              returned: 3,
+            },
+          },
+        },
+        admit: {
+          completed: {
+            outcomes: {
+              rows: [
+                ...[1, 2, 3, 4].map((ordinal) => ({
+                  ordinal,
+                  disposition: { admitted: wireId(ordinal) },
+                })),
+                { ordinal: 5, disposition: { dropped: "invalid_role_shape" } },
+              ],
+              total: 5,
+              returned: 5,
+            },
+            downgrades: empty,
+            diagnostics: empty,
+          },
+        },
+      },
+      total_assertions: 4,
+      truncated: true,
+    };
+    const response = {
+      memory_id: memoryId,
       text,
-      sourceContext: { saidAt },
-      artifact: { record: { saidAt } },
+      source_context: { created_at: civilMinute },
+      artifact: {
+        vector: [],
+        record: {
+          memory_id: memoryId,
+          kind: "episodic",
+          salience: 0.5,
+          ingested_at: ingestedAt.toString(),
+          created_at: civilMinute,
+          vector_dim: 0,
+          text_len: Buffer.byteLength(text),
+          lsn: 7,
+        },
+        keyword_fields: [],
+        graph: null,
+      },
+      edges: [],
+      edges_truncated: false,
+      assertion_inspect: assertionInspect,
+    };
+    replies = [[200, response]];
+
+    const inspection = await client.memoryInspect(memoryId, { trace: true });
+    expect(seen[0]).toMatchObject({
+      method: "GET",
+      path: `/v1/memories/${memoryId}/inspect?trace=true`,
+    });
+    expect(inspection).toMatchObject({
+      memoryId,
+      text,
+      sourceContext: { createdAt: civilMinute },
+      artifact: { record: { memoryId, createdAt: civilMinute, ingestedAt } },
     });
     expect(inspection.assertionInspect).toMatchObject({
-      totalAssertions: 2,
+      totalAssertions: 4,
       truncated: true,
       assertions: [
         {
-          assertionId: { memoryId: "42", generation, ordinal: 1 },
+          assertionId: assertionId(1),
           schemaGenerationId,
-          factType: "state",
-          evidence: [evidence],
-          polarity: "affirmed",
-          modality: "actual",
+          kind: "event",
+          predicate: { baseForm: "calibrate", resolution: { declared: 7 } },
+          fallback: "declared",
+        },
+        {
+          assertionId: assertionId(2),
+          schemaGenerationId,
+          predicate: { baseForm: "hold", resolution: "open" },
+          fallback: "open",
+          circumstances: [
+            {
+              slot: "quantity",
+              value: { quantity: { ...quantity, value: { range: { low, high } } } },
+              citation: { span: cite(rangeText) },
+            },
+            {
+              slot: "time",
+              value: {
+                time: {
+                  ...anchoredTime,
+                  anchor: {
+                    target: assertionId(1),
+                    relation: "after",
+                    offset: { atMost: "PT48H" },
+                  },
+                },
+              },
+              citation: { span: cite(quote) },
+            },
+          ],
+        },
+        {
+          assertionId: assertionId(3),
+          schemaGenerationId,
+          text: fragment,
+          predicate: null,
+          roles: [
+            { slot: "content", value: { literal: fragment }, citation: { span: cite(fragment) } },
+          ],
+          circumstances: [],
+          fallback: { unstructured: { createdAt: civilMinute } },
         },
       ],
       receipt: {
@@ -938,18 +1192,25 @@ describe("write assertion contracts", () => {
           completed: {
             outcomes: {
               rows: [
-                {
-                  ordinal: 1,
-                  disposition: { admitted: { memoryId: "42", generation, ordinal: 1 } },
-                },
-                { ordinal: 2, disposition: { dropped: "invalid_role_shape" } },
+                ...[1, 2, 3, 4].map((ordinal) => ({
+                  ordinal,
+                  disposition: { admitted: assertionId(ordinal) },
+                })),
+                { ordinal: 5, disposition: { dropped: "invalid_role_shape" } },
               ],
-              total: 2,
-              returned: 2,
+              total: 5,
+              returned: 5,
             },
           },
         },
       },
+    });
+
+    range.low = 1.25;
+    replies = [[200, response]];
+    await expect(client.memoryInspect(memoryId, { trace: true })).rejects.toMatchObject({
+      name: "SyntaxError",
+      message: "invalid HTTP response field: quantity.range.low",
     });
   });
 
@@ -1388,9 +1649,9 @@ describe("cloud gateway wire shapes", () => {
         detail: "x",
       },
     ]);
-    replies.push([200, { memory_id: "1" }]);
+    replies.push([200, encodeReply("1", false)]);
     await client.encode({ text: "a" });
-    replies.push([200, { memory_id: "2" }]);
+    replies.push([200, encodeReply("2", false)]);
     await client.encode({ text: "b" });
     const keys = seen.map((s) => s.idempotencyKey);
     expect(keys[0]).toBeTruthy();

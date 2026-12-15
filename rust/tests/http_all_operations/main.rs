@@ -29,8 +29,8 @@ use brain_db_sdk::http::{
     BrainHttpClient, CreateEntityInput, CreateStatementInput, EncodeInput, Endpoint, ForgetInput,
     GetRelationQuery, GetStatementQuery, GraphFetchQuery, HttpRetryPolicy, LinkInput,
     ListEntitiesQuery, ListRelationsQuery, ListStatementsQuery, MemoryListQuery, PlanInput,
-    ReasonInput, RecallInput, ResolveEntityInput, SchemaGetQuery, SchemaValidateInput,
-    StatementObject, StatementValue, TraverseInput, UnlinkInput,
+    ReasonInput, RecallInput, RelationIdentity, ResolveEntityInput, SchemaGetQuery,
+    SchemaValidateInput, StatementObject, StatementValue, TraverseInput, UnlinkInput,
 };
 
 /// `1` is Person in the stock schema. `list_entities` REQUIRES a type filter
@@ -405,12 +405,15 @@ async fn entity_and_statement_read_verbs() {
             .list_relations(&entity.entity_id, &ListRelationsQuery::default())
             .await
             .expect("list relations");
-        if let Some(relation) = relations.relations.first() {
-            let fetched = client
-                .get_relation(&relation.relation_id, &GetRelationQuery::default())
-                .await
-                .expect("get relation");
-            assert_eq!(fetched.relation_id, relation.relation_id);
+        for relation in &relations.relations {
+            if let RelationIdentity::Typed { relation_id, .. } = &relation.identity {
+                let fetched = client
+                    .get_relation(relation_id, &GetRelationQuery::default())
+                    .await
+                    .expect("get relation");
+                assert_eq!(fetched.identity, relation.identity);
+                break;
+            }
         }
 
         let resolved = client

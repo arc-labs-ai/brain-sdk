@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import Any
 
+INGESTED_AT = 1_760_000_000_000_000_003
+
 
 def encode_response(**overrides: Any) -> dict[str, Any]:
     """An `EncodeResponseDto` body."""
@@ -16,7 +18,7 @@ def encode_response(**overrides: Any) -> dict[str, Any]:
         "was_deduplicated": False,
         "salience": 0.5,
         "kind": "episodic",
-        "created_at_unix_nanos": 1,
+        "ingested_at": str(INGESTED_AT),
         "auto_edges_added": 0,
         "lsn": 7,
         "space_id": "00000000-0000-0000-0000-000000000001",
@@ -31,8 +33,10 @@ def encode_response(**overrides: Any) -> dict[str, Any]:
 
 def memory_hit(**overrides: Any) -> dict[str, Any]:
     """A `MemoryHit` body."""
+    ingested_at = overrides.get("ingested_at", str(INGESTED_AT))
+    creator = overrides.get("creator")
     return {
-        "speaker": None,
+        "creator": creator,
         "memory_id": "1",
         "text": "t",
         "similarity_score": 0.9,
@@ -41,7 +45,7 @@ def memory_hit(**overrides: Any) -> dict[str, Any]:
         "confidence": 1.0,
         "salience": 0.5,
         "kind": "episodic",
-        "created_at_unix_nanos": 1,
+        "ingested_at": ingested_at,
         "space_id": "00000000-0000-0000-0000-000000000001",
         "session_id": 0,
         "last_accessed_at_unix_nanos": 1,
@@ -52,10 +56,10 @@ def memory_hit(**overrides: Any) -> dict[str, Any]:
             {
                 "memory_id": overrides.get("memory_id", "1"),
                 "text": overrides.get("text", "t"),
-                "created_at_unix_nanos": 1,
-                "speaker": None,
+                "ingested_at": ingested_at,
+                "creator": creator,
                 "matched": True,
-                **{key: overrides[key] for key in ("said_at", "event_time") if key in overrides},
+                **{key: overrides[key] for key in ("created_at", "assertion") if key in overrides},
             }
         ],
         "salience_initial": 0.5,
@@ -65,6 +69,33 @@ def memory_hit(**overrides: Any) -> dict[str, Any]:
         "consolidated_at_unix_nanos": None,
         "edges_out_count": 0,
         "edges_in_count": 0,
+        **overrides,
+    }
+
+
+def memory_inspect_response(
+    memory_id: str, text: str, source_context: dict[str, Any], **overrides: Any
+) -> dict[str, Any]:
+    """A traced memory with an independent ingest clock and optional source time."""
+    record = {
+        "memory_id": memory_id,
+        "kind": 0,
+        "salience": 0.5,
+        "ingested_at": str(INGESTED_AT),
+        "vector_dim": 0,
+        "text_len": len(text.encode()),
+        "lsn": 7,
+    }
+    if "created_at" in source_context:
+        record["created_at"] = source_context["created_at"]
+    return {
+        "memory_id": memory_id,
+        "text": text,
+        "source_context": source_context,
+        "artifact": {"vector": [], "record": record, "keyword_fields": [], "graph": None},
+        "edges": [],
+        "edge_total_count": 0,
+        "edges_truncated": False,
         **overrides,
     }
 

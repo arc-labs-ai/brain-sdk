@@ -249,30 +249,33 @@ describe("through BrainHttpClient", () => {
   it("hands the caller the timestamp the edge sent, digit for digit", async () => {
     const { out } = await withEdge(
       `{"memory_id":"42","was_deduplicated":false,"salience":0.5,"kind":"episodic",` +
-        `"created_at_unix_nanos":${NANOS},"auto_edges_added":1}`,
+        `"ingested_at":"${NANOS}","auto_edges_added":1}`,
       (c) => c.encode({ text: "the sky is teal" }),
     );
-    expect(out.createdAtUnixNanos).toBe(NANOS);
-    expect(out.createdAtUnixNanos).not.toBe(ROUNDED);
+    expect(out.ingestedAt).toBe(NANOS);
+    expect(out.ingestedAt).not.toBe(ROUNDED);
     expect(out.autoEdgesAdded, "an ordinary small field is still a number").toBe(1);
   });
 
   it("sends a source timestamp back out unchanged", async () => {
+    const ingestedAt = NANOS + 1n;
     const { out } = await withEdge(
-      `{"items":[{"memory_id":"1","said_at":{"instant":{"nanos":"${NANOS}","precision":"nanos"}}}],` +
+      `{"items":[{"memory_id":"1","ingested_at":"${ingestedAt}",` +
+        `"created_at":{"value":{"instant":"${NANOS}"},"precision":"nanos"}}],` +
         `"is_final":true,"cumulative_count":1}`,
       (c) => c.memoryList(),
     );
-    const saidAt = out.items[0]?.saidAt;
-    if (saidAt == null) throw new Error("expected source time");
-    expect(saidAt).toEqual({ instant: { nanos: NANOS, precision: "nanos" } });
-    const { sent } = await withEdge(`{"memory_id":"2"}`, (c) =>
-      c.encode({ text: "b", sourceContext: { saidAt } }),
+    expect(out.items[0]?.ingestedAt).toBe(ingestedAt);
+    const createdAt = out.items[0]?.createdAt;
+    if (createdAt == null) throw new Error("expected source time");
+    expect(createdAt).toEqual({ value: { instant: NANOS }, precision: "nanos" });
+    const { sent } = await withEdge(`{"memory_id":"2","ingested_at":"${ingestedAt}"}`, (c) =>
+      c.encode({ text: "b", sourceContext: { createdAt } }),
     );
     expect(JSON.parse(sent)).toEqual({
       text: "b",
       source_context: {
-        said_at: { instant: { nanos: "1792843455566064875", precision: "nanos" } },
+        created_at: { value: { instant: "1792843455566064875" }, precision: "nanos" },
       },
     });
   });
@@ -339,7 +342,7 @@ describe("through BrainHttpClient", () => {
 
   it("does not round a 128-bit id, which is a string on this surface", async () => {
     const { out } = await withEdge(
-      `{"memory_id":"340282366920938463463374607431768211455","was_deduplicated":false}`,
+      `{"memory_id":"340282366920938463463374607431768211455","was_deduplicated":false,"ingested_at":"1"}`,
       (c) => c.encode({ text: "a" }),
     );
     expect(out.memoryId).toBe("340282366920938463463374607431768211455");

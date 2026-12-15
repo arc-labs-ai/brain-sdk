@@ -5,34 +5,33 @@ from __future__ import annotations
 import json
 import re
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
+from sdk_tools.protocol.gate import (
+    MANIFEST,
+    RUST_VALUES,
+    RUST_WIRE,
+    rust_declarations,
+)
+from sdk_tools.protocol.process import diagnose
 from sdk_tools.protocol.provenance import read_provenance
-from sdk_tools.shared import SDK_ROOT
+from sdk_tools.protocol.wire_projection import encoded_type, tuple_member, type_parts
+from sdk_tools.shared import SDK_ROOT, camel_to_snake
 
 from .fields import check_fields
 from .routes import CLIENTS, normalize, routes_in
 
 
-# The Rust module the edge imports its borrowed wire types from
-# (`brain_db_sdk::wire::types`). The edge's manifest generator reads only the
-# edge's own `src/dto`, so a DTO field typed with one of these is reported as a
-# reference with no definition.
-WIRE_TYPES = Path("rust/src/wire/types.rs")
-
 DANGLING = re.compile(r"^(\w+)\.(\w+) references `(.+)`, which has no definition in this manifest$")
 
 
 def split_borrowed(unparsed: list[str], root: Path) -> tuple[list[str], list[str]]:
-    """Separate references to brain-db-sdk wire types from real parse failures.
-
-    A dangling reference is accepted only when every type it names is declared
-    `pub struct` or `pub enum` in {WIRE_TYPES}; anything else stays unparsed
-    and fails the gate. Field comparison treats such a field as a nested shape,
-    so accepting the reference does not hide a field from the comparison.
-    """
-    wire = (root / WIRE_TYPES).read_text() if (root / WIRE_TYPES).exists() else ""
-    declared = set(re.findall(r"^pub (?:struct|enum) (\w+)", wire, re.M))
+    """Identify which extraction failures need a borrowed declaration."""
+    declared = set()
+    for source in (root / RUST_WIRE / "types.rs", root / RUST_VALUES):
+        if source.is_file():
+            declared.update(re.findall(r"^pub (?:struct|enum) (\w+)", source.read_text(), re.M))
     failures: list[str] = []
     borrowed: list[str] = []
     for item in unparsed:
@@ -44,6 +43,140 @@ def split_borrowed(unparsed: list[str], root: Path) -> tuple[list[str], list[str
         else:
             failures.append(item)
     return failures, borrowed
+
+
+def _http_shape(ty: str, aliases: dict, parameter: str | None) -> str:
+    ty = encoded_type(ty, aliases)
+    if ty == "T" and parameter is not None:
+        return parameter
+    if match := re.fullmatch(r"(\w+)<(.*)>", ty):
+        wrapper, body = match.groups()
+        args = [_http_shape(arg, aliases, parameter) for arg in type_parts(body)]
+        if wrapper in ("Option", "Vec") and len(args) == 1:
+            delimiter = "opt" if wrapper == "Option" else "list"
+            return f"{delimiter}({args[0]})"
+        return f"{wrapper}<{', '.join(args)}>"
+    if re.fullmatch(r"[ui](?:8|16|32|64|128|size)", ty):
+        return "int"
+    if re.fullmatch(r"f(?:32|64)", ty):
+        return "float"
+    if re.fullmatch(r"\[(\w+); \d+\]", ty):
+        return f"list({_http_shape(ty[1:ty.index(';')], aliases, parameter)})"
+    return "string" if ty == "String" else ty
+
+
+def _member_name(member: dict, rename_all: str | None) -> str:
+    if name := member.get("serde", {}).get("rename"):
+        return name
+    name = member["name"]
+    if rename_all == "snake_case":
+        return camel_to_snake(name)
+    if rename_all == "camelCase":
+        head, *tail = name.split("_")
+        return head[:1].lower() + head[1:] + "".join(n.title() for n in tail)
+    if rename_all is not None:
+        raise ValueError(f"unsupported Serde naming rule {rename_all!r}")
+    return name
+
+
+def _fields(entry: dict, shape: Callable[[dict], str], rename_all: str | None = None) -> dict:
+    fields = {}
+    for field in entry.get("fields", []):
+        if field.get("serde", {}).get("skip"):
+            continue
+        name = _member_name(field, rename_all)
+        if name in fields:
+            raise ValueError(f"duplicate JSON field {name}")
+        fields[name] = shape(field)
+    return fields
+
+
+def _variants(entry: dict, sdk_shape: Callable[[str], str] | None = None) -> dict:
+    rename_all = entry.get("serde", {}).get("rename_all")
+    variants = {}
+    for variant in entry["variants"]:
+        if variant.get("serde", {}).get("skip"):
+            continue
+        name = _member_name(variant, rename_all)
+        if name in variants:
+            raise ValueError(f"duplicate JSON variant {name}")
+        if sdk_shape is None:
+            shape = (variant.get("value"), variant.get("payload"), _fields(variant, lambda f: f["shape"]))
+        else:
+            payload = None
+            if "payload" in variant:
+                args = [sdk_shape(tuple_member(member)[0]) for member in type_parts(variant["payload"])]
+                payload = args[0] if len(args) == 1 else f"tuple({', '.join(args)})"
+            fields = _fields({"fields": variant.get("struct", [])}, lambda f: sdk_shape(f["type"]))
+            shape = (variant.get("discriminant"), payload, fields)
+        variants[name] = shape
+    return variants
+
+
+def _compare_borrowed(manifest: dict, sdk: dict, pinned: dict) -> tuple[int, list[str]]:
+    checked = 0
+    findings = []
+    aliases = {
+        **sdk.get("aliases", {}),
+        **{name: entry["newtype"] for name, entry in sdk["structs"].items() if "newtype" in entry},
+    }
+    names = sdk["structs"].keys() | sdk["enums"].keys()
+    names |= pinned.get("structs", {}).keys() | pinned.get("enums", {}).keys()
+    for group, declarations in (("dtos", "structs"), ("enums", "enums")):
+        sdk_entries = sdk[declarations]
+        for concrete, edge in manifest.get(group, {}).items():
+            name, generic, arguments = concrete.partition("<")
+            if name not in names and f"{name}Codec" not in names:
+                continue
+            if name not in sdk_entries:
+                findings.append(f"{concrete}: missing Rust SDK {declarations[:-1]} declaration")
+                continue
+            own = sdk_entries[name]
+            checked += 1
+            try:
+                parameter = None
+                if generic:
+                    args = type_parts(arguments.removesuffix(">"))
+                    if len(args) != 1 or not arguments.endswith(">"):
+                        raise ValueError(f"unsupported borrowed specialization {concrete}")
+                    parameter = args[0]
+
+                def sdk_shape(ty: str) -> str:
+                    return _http_shape(ty, aliases, parameter)
+
+                if group == "dtos":
+                    expected = _fields(edge, lambda field: field["shape"], edge.get("serde", {}).get("rename_all"))
+                    actual = _fields(own, lambda field: sdk_shape(field["type"]), own["serde"].get("rename_all"))
+                else:
+                    expected, actual = _variants(edge), _variants(own, sdk_shape)
+                    if (edge.get("shape") == "int") != (own["encoding"] == "int"):
+                        findings.append(f"{concrete}: JSON enum encoding differs")
+                    for attr in ("tag", "content", "untagged"):
+                        if edge.get("serde", {}).get(attr) != own["serde"].get(attr):
+                            findings.append(f"{concrete}: JSON enum serde({attr}) differs")
+                for member in sorted(expected.keys() | actual.keys()):
+                    if expected.get(member) != actual.get(member):
+                        findings.append(
+                            f"{concrete}.{member}: edge={expected.get(member)!r} sdk={actual.get(member)!r}"
+                        )
+            except (AttributeError, LookupError, TypeError, ValueError) as error:
+                findings.append(f"{concrete}: {error}")
+    return checked, findings
+
+
+def _check_borrowed(manifest: dict, root: Path) -> int:
+    pin = root / MANIFEST
+    if not ((root / RUST_WIRE).exists() or (root / RUST_VALUES).exists() or pin.exists()):
+        return 0
+    status, sdk = rust_declarations(root)
+    if status:
+        return status
+    pinned = json.loads(pin.read_bytes()) if pin.is_file() else {}
+    checked, findings = _compare_borrowed(manifest, sdk, pinned)
+    print(f"   {checked} borrowed Rust declaration(s) compared")
+    for finding in findings:
+        print(f"HTTP borrowed declaration drift: {finding}", file=sys.stderr)
+    return int(bool(findings))
 
 
 def main(argv: list[str]) -> int:
@@ -73,18 +206,19 @@ def main(argv: list[str]) -> int:
     if strict_provenance and not provenance.is_safe:
         print("error: --strict-provenance requires a committed baseline.", file=sys.stderr)
         return 2
-    manifest = json.loads(manifest_path.read_text())
-
-    unparsed, borrowed = split_borrowed(manifest.get("unparsed", []), root)
-    if unparsed:
-        print(f"contract manifest has {len(unparsed)} unparsed items — not trustworthy:")
-        for u in unparsed[:10]:
-            print(f"  ! {u}")
-        return 1
-    if borrowed:
-        names = sorted(set(borrowed))
-        print(f"   {len(names)} brain-db-sdk wire type(s) on edge DTO fields, declared in "
-              f"{WIRE_TYPES}: {', '.join(names)}")
+    try:
+        manifest = json.loads(manifest_path.read_bytes())
+        if unparsed := manifest.get("unparsed", []):
+            print(f"contract manifest has {len(unparsed)} unparsed items:", file=sys.stderr)
+            for item in unparsed:
+                print(f"  ! {item}", file=sys.stderr)
+            _, borrowed = split_borrowed(unparsed, root)
+            if borrowed:
+                print(f"Re-extract the borrowed definitions: {', '.join(sorted(set(borrowed)))}", file=sys.stderr)
+            return 1
+        borrowed_status = _check_borrowed(manifest, root)
+    except (AttributeError, LookupError, OSError, TypeError, ValueError, RecursionError) as error:
+        return diagnose(f"http-contract: {manifest_path}", error)
 
     # Every route in the manifest is a tenant route the SDKs must implement.
     expected = {(r["method"], normalize(r["path"])) for r in manifest["routes"]}
@@ -141,5 +275,7 @@ def main(argv: list[str]) -> int:
         print("  shape      both sides have it and disagree on the type.", file=sys.stderr)
         print("Or the vendored manifest is stale — refresh it per contract/SOURCE.txt.", file=sys.stderr)
         return 1
+    if borrowed_status:
+        return borrowed_status
     print("All three SDKs cover the edge's HTTP surface, field for field.")
     return 0

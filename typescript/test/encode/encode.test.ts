@@ -34,7 +34,10 @@ describe.skipIf(T === null)("encode (integration)", () => {
       const req = new EncodeBuilder("We shipped v1 on launch day.")
         .session(42n)
         .source({
-          saidAt: { kind: "instant", nanos: 1_700_000_000_000_000_000n, precision: "Second" },
+          createdAt: {
+            value: { kind: "instant", nanos: 1_700_000_000_000_000_000n },
+            precision: "Second",
+          },
         })
         .build();
       const resp = (await client.encode(req)).value;

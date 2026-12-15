@@ -57,7 +57,6 @@ from brain_db_sdk.wire.types import (
     RelationListFromResponseFrame,
     RelationListToRequest,
     RelationListToResponseFrame,
-    RelationView,
     ResolutionOutcome,
     SchemaDropRequest,
     SchemaGetRequest,
@@ -86,6 +85,8 @@ from brain_db_sdk.wire.types import (
     TxnBeginResponse,
     TxnCommitRequest,
     TxnCommitResponse,
+    TypedRelationIdentity,
+    TypedRelationView,
     UnlinkRequest,
     UnlinkResponse,
     WelcomePayload,
@@ -147,13 +148,13 @@ def _statement_view() -> StatementView:
     )
 
 
-def _relation_view() -> RelationView:
-    return RelationView(
-        relation_id=RELATION_ID,
+def _relation_view() -> TypedRelationView:
+    return TypedRelationView(
+        identity=TypedRelationIdentity(RELATION_ID, "collaborated_with"),
         chain_root=RELATION_ID,
-        relation_type="collaborated_with",
-        polarity="affirmed",
+        polarity="positive",
         modality="actual",
+        recurrence="single",
         from_entity=ENTITY_ID,
         to_entity=b"\x55" * 16,
         properties_blob=[],
@@ -666,7 +667,8 @@ def test_read_edge_cognitive_txn_verbs() -> None:
         rel_from = client.list_relations_from(
             RelationListFromRequest(ENTITY_ID, "", 0, 0, False, False, 50, [])
         ).value
-        assert len(rel_from) == 1 and rel_from[0].relation_id == RELATION_ID
+        assert len(rel_from) == 1 and isinstance(rel_from[0], TypedRelationView)
+        assert rel_from[0].identity.relation_id == RELATION_ID
 
         rel_to = client.list_relations_to(
             RelationListToRequest(ENTITY_ID, "", 0, 0, False, False, 50, [])

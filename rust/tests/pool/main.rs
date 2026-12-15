@@ -104,7 +104,7 @@ async fn serve_member_until(mut sock: TcpStream, tag: u128, hang_up: bool, byes:
             space_id: SERVER_AGENT,
             session_id: req.session_id,
             kind: MemoryKindWire::Semantic,
-            created_at_unix_nanos: 1,
+            ingested_at: 1,
             edges_out_count: 0,
             embedding_model_fp: [0; 16],
             pending_stages: vec![],

@@ -28,7 +28,7 @@ const hit: MemoryResult = {
   kind: MemoryKindWire.Semantic,
   spaceId: new Uint8Array(16),
   sessionId: 0n,
-  createdAtUnixNanos: 1n,
+  ingestedAt: 1n,
   lastAccessedAtUnixNanos: 1n,
   edges: null,
   contributingRetrievers: [RetrieverNameWire.Statement],
@@ -38,18 +38,22 @@ const hit: MemoryResult = {
     {
       memoryId: 2n ** 100n,
       text: "",
-      saidAt: null,
-      eventTime: null,
-      createdAtUnixNanos: 1n,
+      createdAt: null,
+      promotedAssertion: null,
+      ingestedAt: 1n,
       speaker: null,
       matched: false,
     },
     {
       memoryId: 1n,
       text: "Ana moved to Pune and likes tea",
-      saidAt: { kind: "instant", nanos: eventAtUnixNanos, precision: "Nanos", zone: null },
-      eventTime: null,
-      createdAtUnixNanos: 2n,
+      createdAt: {
+        value: { kind: "instant", nanos: eventAtUnixNanos },
+        precision: "Nanos",
+        zone: null,
+      },
+      promotedAssertion: null,
+      ingestedAt: 2n,
       speaker: null,
       matched: true,
     },
@@ -61,8 +65,8 @@ const hit: MemoryResult = {
   lsn: 1n,
   flags: 0,
   consolidatedAtUnixNanos: null,
-  saidAt: null,
-  eventTime: null,
+  createdAt: null,
+  promotedAssertion: null,
   edgesOutCount: 0,
   edgesInCount: 0,
   graph: null,
@@ -98,11 +102,13 @@ it("round-trips native recall facts with exact bigint and null timestamps", () =
     memories: [
       {
         contributing_retrievers: [3],
+        ingested_at: 1,
         exchange: [
-          { memory_id: 2n ** 100n },
+          { memory_id: 2n ** 100n, ingested_at: 1 },
           {
             memory_id: 1,
-            said_at: { Instant: { nanos: eventAtUnixNanos, precision: "Nanos", zone: null } },
+            ingested_at: 2,
+            created_at: { value: { Instant: eventAtUnixNanos }, precision: "Nanos", zone: null },
           },
         ],
         matched_statements: [
@@ -115,8 +121,8 @@ it("round-trips native recall facts with exact bigint and null timestamps", () =
   const wire = fromCbor(bytes, true) as Map<string, unknown>;
   const [wireHit] = wire.get("memories") as [Map<string, unknown>];
   const [undatedMember] = wireHit.get("exchange") as [Map<string, unknown>];
-  expect(undatedMember.has("said_at")).toBe(false);
-  expect(wireHit.has("said_at")).toBe(false);
+  expect(undatedMember.has("created_at")).toBe(false);
+  expect(wireHit.has("created_at")).toBe(false);
   expect([...wireHit.keys()].slice(0, 5)).toEqual([
     "speaker",
     "memory_id",
@@ -158,15 +164,17 @@ it("rejects an unfamiliar native recall retriever", () => {
 });
 
 it("reads HTTP recall facts with exact bigint and null timestamps", async () => {
+  const createdAt = `{"value":{"instant":"${eventAtUnixNanos}"},"precision":"nanos"}`;
   const { memories } = await recallHttp(`{"memories":[
-    {"memory_id":"1","contributing_retrievers":["statement"],"exchange":[
-      {"memory_id":"1","text":null,"created_at_unix_nanos":2,"speaker":null,"matched":true,
-       "said_at":{"instant":{"nanos":"${eventAtUnixNanos}","precision":"nanos"}}}
+    {"memory_id":"1","creator":null,"ingested_at":"2","created_at":${createdAt},
+     "contributing_retrievers":["statement"],"exchange":[
+      {"memory_id":"1","text":null,"creator":null,"ingested_at":"2","matched":true,
+       "created_at":${createdAt}}
     ],"matched_statements":[
       {"text":"Ana moved to Pune","subject":"Ana","event_at_unix_nanos":${eventAtUnixNanos}},
       {"text":"Ana likes tea","subject":"Ana","event_at_unix_nanos":null}
     ]},
-    {"memory_id":"2","contributing_retrievers":[],"exchange":[],"matched_statements":[]}
+    {"memory_id":"2","creator":null,"ingested_at":"3","contributing_retrievers":[],"exchange":[],"matched_statements":[]}
   ]}`);
 
   expect(memories).toMatchObject([
@@ -177,7 +185,8 @@ it("reads HTTP recall facts with exact bigint and null timestamps", async () => 
         {
           memoryId: "1",
           text: null,
-          saidAt: { instant: { nanos: eventAtUnixNanos, precision: "nanos" } },
+          createdAt: { value: { instant: eventAtUnixNanos }, precision: "nanos" },
+          ingestedAt: 2n,
           matched: true,
         },
       ],
@@ -191,14 +200,16 @@ it.each(["exchange", "matched_statements"] as const)(
   async (field) => {
     const arrays = { exchange: [], matched_statements: [] };
     const { [field]: _omitted, ...remaining } = arrays;
-    const body = JSON.stringify({ memories: [{ memory_id: "1", ...remaining }] });
+    const body = JSON.stringify({
+      memories: [{ memory_id: "1", creator: null, ingested_at: "2", ...remaining }],
+    });
     await expect(recallHttp(body)).rejects.toThrow(`expected ${field} to be an array`);
   },
 );
 
 it("maps an unfamiliar HTTP recall retriever to unknown", async () => {
   const { memories } = await recallHttp(
-    '{"memories":[{"memory_id":"1","contributing_retrievers":["semantic","future_retriever"],"exchange":[],"matched_statements":[]}]}',
+    '{"memories":[{"memory_id":"1","creator":null,"ingested_at":"2","contributing_retrievers":["semantic","future_retriever"],"exchange":[],"matched_statements":[]}]}',
   );
   expect(memories).toMatchObject([
     { matchedStatements: [], contributingRetrievers: ["semantic", "unknown"] },

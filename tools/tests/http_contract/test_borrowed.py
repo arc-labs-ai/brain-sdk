@@ -4,11 +4,30 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from sdk_tools.http_contract.check import split_borrowed
+from sdk_tools.http_contract.check import _compare_borrowed, split_borrowed
 
 
 def _ref(owner: str, shape: str) -> str:
     return f"{owner} references `{shape}`, which has no definition in this manifest"
+
+
+class TestBorrowedShapes(unittest.TestCase):
+    def test_scalar_newtype_preserves_the_borrowed_enums_json_payload(self):
+        manifest = {"enums": {"Zone": {
+            "serde": {"rename_all": "snake_case"},
+            "variants": [{"name": "Offset", "payload": "int"}],
+        }}}
+        sdk = {
+            "structs": {"ZoneOffset": {"newtype": "i32"}},
+            "enums": {"Zone": {
+                "encoding": "string",
+                "serde": {"rename_all": "snake_case"},
+                "variants": [{"name": "Offset", "payload": "ZoneOffset"}],
+            }},
+        }
+        self.assertEqual((1, []), _compare_borrowed(manifest, sdk, {}))
+        sdk["structs"]["ZoneOffset"]["newtype"] = "String"
+        self.assertIn("Zone.offset", _compare_borrowed(manifest, sdk, {})[1][0])
 
 
 class TestBorrowedWireTypes(unittest.TestCase):

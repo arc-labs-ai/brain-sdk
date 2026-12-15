@@ -99,7 +99,7 @@ async function serveMember(sock: net.Socket, tag: bigint): Promise<void> {
       spaceId: SERVER_AGENT_ID,
       sessionId: req.sessionId,
       kind: MemoryKindWire.Semantic,
-      createdAtUnixNanos: 1n,
+      ingestedAt: 1n,
       edgesOutCount: 0,
       embeddingModelFp: new Uint8Array(16),
       pendingStages: [],

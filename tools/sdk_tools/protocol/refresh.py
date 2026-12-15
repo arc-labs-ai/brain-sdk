@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
-import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -14,6 +14,13 @@ from ..shared import load_manifest
 from .process import capture, diagnose, pipeline
 
 _PROTOCOL_SOURCE = "crates/brain-protocol/src"
+_CORE_SOURCE = "crates/brain-core/src"
+_CORE_FILES = ("time/mod.rs", "nodes/source_context.rs", "nodes/relation.rs", "nodes/assertion.rs")
+_TIME_PATH_SOURCE = "nodes/assertion_derivation/time_path.rs"
+_ARCHIVE_SOURCES = (_PROTOCOL_SOURCE, *(f"{_CORE_SOURCE}/{path}" for path in (*_CORE_FILES, _TIME_PATH_SOURCE)))
+_CORE_STRUCTS = ("CivilDateTime", "OpenRelationLabel", "SourceIdentity", "Span", "ZoneOffset")
+_CORE_ENUMS = ("GenericRelationSlot", "Modality", "Polarity", "TimePoint", "TimePrecision")
+
 
 
 def _refuse(message: str) -> int:
@@ -57,8 +64,41 @@ def _replace(path: Path, content: bytes) -> None:
             pending.unlink(missing_ok=True)
 
 
+def generate_committed_manifest(root: Path, archive: Path, generate: Callable) -> tuple[int, bytes]:
+    primary = generate(root, archive / _PROTOCOL_SOURCE)
+    if primary.returncode:
+        return primary.returncode, b""
+    core = archive / _CORE_SOURCE
+    auxiliary = generate(
+        root, *(core / path for path in _CORE_FILES), select=_CORE_STRUCTS + _CORE_ENUMS,
+    )
+    if auxiliary.returncode:
+        return auxiliary.returncode, b""
+    manifest = json.loads(primary.stdout)
+    supplementary = json.loads(auxiliary.stdout)
+    manifest["unparsed"].extend(supplementary["unparsed"])
+    for kind, expected in (("structs", _CORE_STRUCTS), ("enums", _CORE_ENUMS)):
+        actual = supplementary[kind]
+        if set(actual) != set(expected) or actual.keys() & manifest[kind].keys():
+            raise ValueError(f"unexpected core {kind} from the producer: {sorted(actual)}")
+        manifest[kind].update(actual)
+
+    paths_file = (core / _TIME_PATH_SOURCE).read_text()
+    paths = re.search(r"^const FIELDS: &\[&str\] = &\[(.*?)^\];", paths_file, re.MULTILINE | re.DOTALL)
+    if paths is None:
+        raise ValueError("time rejection path declaration is missing")
+    fields = json.loads(f'[{paths[1].strip().removesuffix(",")}]')
+    if not fields or fields[0] != "" or len(fields) != len(set(fields)):
+        raise ValueError("invalid producer time rejection paths")
+    manifest["enums"]["TimeRejectionPath"] = {
+        "encoding": "tagged", "repr": None, "serde": {},
+        "variants": [{"name": f"time.{field}" if field else "time"} for field in fields],
+    }
+    return 0, (json.dumps(manifest, ensure_ascii=False, indent=1, sort_keys=True) + "\n").encode()
+
+
 def refresh(
-    root: Path, repo: str, generate: Callable[[Path, Path], subprocess.CompletedProcess[bytes]]
+    root: Path, repo: str, generate: Callable
 ) -> int:
     try:
         if not (root / repo / ".git").is_dir():
@@ -88,24 +128,27 @@ def refresh(
     if isinstance(date, int):
         return date
 
+    if not (root / "conformance/SOURCE.txt").is_file():
+        return _refuse("missing conformance/SOURCE.txt provenance")
+
     try:
         with TemporaryDirectory(prefix="protomanifest.") as directory:
             work = Path(directory)
             status = pipeline(
                 root, "protocol refresh: archive",
-                [*git, "archive", commit, _PROTOCOL_SOURCE],
+                [*git, "archive", commit, *_ARCHIVE_SOURCES],
                 ["tar", "-x", "-C", work],
             )
             if status:
                 return status
-            generated = generate(root, work / _PROTOCOL_SOURCE)
-            if generated.returncode:
-                return generated.returncode
-    except OSError as error:
+            status, generated = generate_committed_manifest(root, work, generate)
+            if status:
+                return status
+    except (OSError, LookupError, TypeError, ValueError, RecursionError) as error:
         return diagnose("protocol refresh: stage generated manifest", error)
 
     try:
-        new = json.loads(generated.stdout.decode("utf-8"))
+        new = json.loads(generated)
         unparsed = len(new["unparsed"])
     except (LookupError, TypeError, ValueError, RecursionError) as error:
         return diagnose("protocol refresh: generated manifest", error)
@@ -127,13 +170,19 @@ def refresh(
 
     try:
         text = source.read_text()
-        text = re.sub(r"^commit: .*$", f"commit: {commit}", text, count=1, flags=re.M)
-        text = re.sub(r"^date: .*$", f"date: {date}", text, count=1, flags=re.M)
+        text = re.sub(r"^commit: .*$", f"commit: {commit}", text, count=1, flags=re.MULTILINE)
+        text = re.sub(r"^date: .*$", f"date: {date}", text, count=1, flags=re.MULTILINE)
+        digest = hashlib.sha256(generated).hexdigest()
+        line = f"protocol.json sha256: {digest}"
+        if re.search(r"^protocol\.json sha256:", text, re.MULTILINE):
+            text = re.sub(r"^protocol\.json sha256: .*$", line, text, count=1, flags=re.MULTILINE)
+        else:
+            text = text.replace(f"date: {date}\n", f"date: {date}\n{line}\n", 1)
         provenance = text.encode()
     except (OSError, UnicodeError, re.error) as error:
         return diagnose("protocol refresh: read conformance/SOURCE.txt", error)
 
-    for path, content in ((root / manifest, generated.stdout), (source, provenance)):
+    for path, content in ((root / manifest, generated), (source, provenance)):
         try:
             _replace(path, content)
         except OSError as error:

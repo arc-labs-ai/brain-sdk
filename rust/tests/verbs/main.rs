@@ -140,9 +140,9 @@ fn sample_result(tag: u8, text: &str) -> MemoryResult {
         exchange: vec![brain_db_sdk::wire::types::ExchangeMember {
             memory_id: u128::from(tag),
             text: text.into(),
-            said_at: None,
-            event_time: None,
-            created_at_unix_nanos: 1,
+            created_at: None,
+            promoted_assertion: None,
+            ingested_at: 1,
             speaker: None,
             matched: true,
         }],
@@ -154,7 +154,7 @@ fn sample_result(tag: u8, text: &str) -> MemoryResult {
         kind: MemoryKindWire::Semantic,
         space_id: [tag; 16],
         session_id: 0,
-        created_at_unix_nanos: 1,
+        ingested_at: 1,
         last_accessed_at_unix_nanos: 1,
         edges: None,
         contributing_retrievers: vec![RetrieverNameWire::Statement],
@@ -165,8 +165,8 @@ fn sample_result(tag: u8, text: &str) -> MemoryResult {
         lsn: 1,
         flags: 0,
         consolidated_at_unix_nanos: None,
-        said_at: None,
-        event_time: None,
+        created_at: None,
+        promoted_assertion: None,
         edges_out_count: 0,
         edges_in_count: 0,
         graph: None,
@@ -238,11 +238,13 @@ async fn recall_streams_and_flattens_then_forget() {
     assert_eq!(answer.value.memories[0].text, "first hit");
     assert_eq!(answer.value.memories[1].text, "second hit");
     for memory in &answer.value.memories {
-        assert!(memory.said_at.is_none());
-        assert!(memory.event_time.is_none());
+        assert!(memory.created_at.is_none());
+        assert!(memory.promoted_assertion.is_none());
+        assert_eq!(memory.ingested_at, 1);
         assert_eq!(memory.exchange.len(), 1);
-        assert!(memory.exchange[0].said_at.is_none());
-        assert!(memory.exchange[0].event_time.is_none());
+        assert!(memory.exchange[0].created_at.is_none());
+        assert!(memory.exchange[0].promoted_assertion.is_none());
+        assert_eq!(memory.exchange[0].ingested_at, 1);
     }
     assert_eq!(
         answer.value.memories[0].contributing_retrievers,

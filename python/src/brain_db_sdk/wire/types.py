@@ -29,6 +29,7 @@ trailing-vector section that only ``EncodeVectorDirectRequest`` carries.
 
 from __future__ import annotations
 
+from calendar import monthrange
 from collections.abc import Callable
 from dataclasses import dataclass, field, fields
 from enum import IntEnum
@@ -971,9 +972,33 @@ class EdgeRequest:
 TimePrecision = Literal[
     "Year", "Season", "Month", "Week", "Day", "PartOfDay", "Hour", "Minute", "Second", "Nanos"
 ]
-Polarity = Literal["affirmed", "denied"]
+Polarity = Literal["positive", "negative"]
 Modality = Literal[
-    "actual", "habitual", "planned", "scheduled", "hypothetical", "permitted", "desired"
+    "actual",
+    "possible",
+    "expected",
+    "intended",
+    "scheduled",
+    "desired",
+    "required",
+    "permitted",
+    "counterfactual",
+]
+Recurrence = Literal["single", "recurring"]
+
+_StagePolarity = Literal["affirmed", "denied"]
+_StageModality = Literal[
+    "actual",
+    "habitual",
+    "planned",
+    "scheduled",
+    "hypothetical",
+    "permitted",
+    "desired",
+    "possible",
+    "expected",
+    "required",
+    "counterfactual",
 ]
 
 
@@ -1012,107 +1037,229 @@ class CivilDateTime:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> CivilDateTime:
-        return cls(*(m[entry.name] for entry in fields(cls)))
+        _closed_map(m, "year", "month", "day", "hour", "minute", "second", "nanosecond")
+        year = _wire_signed(m["year"], "year", 32)
+        month = _wire_uint(m["month"], "month", 8)
+        day = _wire_uint(m["day"], "day", 8)
+        hour = _wire_uint(m["hour"], "hour", 8)
+        minute = _wire_uint(m["minute"], "minute", 8)
+        second = _wire_uint(m["second"], "second", 8)
+        nanosecond = _wire_uint(m["nanosecond"], "nanosecond", 32)
+        if not 1 <= month <= 12 or not 1 <= day <= monthrange(year, month)[1]:
+            raise ValueError("invalid civil date")
+        if hour >= 24 or minute >= 60 or second >= 60 or nanosecond >= 1_000_000_000:
+            raise ValueError("invalid civil time")
+        return cls(year, month, day, hour, minute, second, nanosecond)
 
 
-@dataclass(frozen=True)
-class CivilSourceTime:
-    """A source wall clock at its reported precision."""
+class _CivilPoint(TypedDict):
+    Civil: _CivilDateTimeFields
 
-    dt: CivilDateTime
+
+class _InstantPoint(TypedDict):
+    Instant: int
+
+
+TimePoint = _CivilPoint | _InstantPoint
+
+
+def _wire_signed(value: object, name: str, bits: int) -> int:
+    limit = 1 << (bits - 1)
+    if type(value) is not int or not -limit <= value < limit:
+        raise ValueError(f"{name} must be a signed {bits}-bit integer")
+    return value
+
+
+def _decode_time_point(value: object) -> TimePoint:
+    tag, entry = _event_tagged(value)
+    if tag == "Civil":
+        return _CivilPoint(Civil=CivilDateTime.from_map(_as_map(entry)).to_map())
+    if tag == "Instant":
+        return _InstantPoint(Instant=_wire_signed(entry, "Instant", 128))
+    raise ValueError("unknown time point")
+
+
+class _IanaZone(TypedDict):
+    iana: str
+
+
+class _OffsetZone(TypedDict):
+    offset: int
+
+
+TimeZone = _IanaZone | _OffsetZone | Literal["floating"]
+
+
+def _decode_time_zone(value: object) -> TimeZone:
+    if value == "floating":
+        return "floating"
+    tag, entry = _event_tagged(value)
+    if tag == "iana":
+        return _IanaZone(iana=_event_text(entry))
+    if tag == "offset":
+        offset = _wire_signed(entry, "offset", 32)
+        if not -86_400 < offset < 86_400:
+            raise ValueError("zone offset must be less than a day in either direction")
+        return _OffsetZone(offset=offset)
+    raise ValueError("unknown time zone")
+
+
+class _CreatedAtFields(TypedDict):
+    value: TimePoint
     precision: TimePrecision
-
-    def to_map(self) -> dict[str, Any]:
-        return {"Civil": {"dt": self.dt.to_map(), "precision": self.precision}}
+    zone: TimeZone | None
 
 
 @dataclass(frozen=True)
-class InstantSourceTime:
-    """An absolute source instant with an optional known offset in seconds east of UTC."""
+class CreatedAt:
+    """Source creation time at its stated precision."""
 
-    nanos: int
+    value: TimePoint
     precision: TimePrecision
-    zone: int | None = None
+    zone: TimeZone | None = None
 
-    def to_map(self) -> dict[str, Any]:
-        return {"Instant": {"nanos": self.nanos, "precision": self.precision, "zone": self.zone}}
+    def to_map(self) -> _CreatedAtFields:
+        return _CreatedAtFields(value=self.value, precision=self.precision, zone=self.zone)
 
-
-SourceTime = CivilSourceTime | InstantSourceTime
-
-
-def _source_time_from_map(m: dict[str, Any]) -> SourceTime:
-    if m.keys() == {"Civil"}:
-        civil = _as_map(m["Civil"])
-        return CivilSourceTime(CivilDateTime.from_map(_as_map(civil["dt"])), civil["precision"])
-    if m.keys() == {"Instant"}:
-        instant = _as_map(m["Instant"])
-        return InstantSourceTime(instant["nanos"], instant["precision"], instant.get("zone"))
-    raise ValueError("source time requires one Civil or Instant variant")
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> CreatedAt:
+        _closed_map(m, "value", "precision", "zone")
+        value = _decode_time_point(m["value"])
+        zone = _optional_value(m.get("zone"), _decode_time_zone)
+        if "Instant" in value and zone == "floating":
+            raise ValueError("an absolute source instant cannot have a floating zone")
+        return cls(
+            value,
+            _event_variant(m["precision"], get_args(TimePrecision)),
+            zone,
+        )
 
 
 @dataclass(frozen=True)
-class SourceDocument:
-    """The supplied document ID, title, or both."""
+class Source:
+    """The supplied source record and its containing record."""
 
     id: str | None = None
     title: str | None = None
+    part_of: str | None = None
 
     def to_map(self) -> dict[str, Any]:
-        return _present_fields(id=self.id, title=self.title)
+        return {"id": self.id, "title": self.title, "part_of": self.part_of}
 
     @classmethod
-    def from_map(cls, m: dict[str, Any]) -> SourceDocument:
-        return cls(m.get("id"), m.get("title"))
+    def from_map(cls, m: dict[str, Any]) -> Source:
+        _closed_map(m, "id", "title", "part_of")
+        return cls(
+            _optional_text(m.get("id")),
+            _optional_text(m.get("title")),
+            _optional_text(m.get("part_of")),
+        )
 
 
 @dataclass(frozen=True)
 class SourceAttachment:
-    """The attachment kind and its optional caption, separate from the utterance."""
+    """An attachment's textual representation and media type."""
 
-    kind: str
-    caption: str | None = None
+    text: str
+    media_type: str
 
     def to_map(self) -> dict[str, Any]:
-        return _present_fields(kind=self.kind, caption=self.caption)
+        return {"text": self.text, "media_type": self.media_type}
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> SourceAttachment:
-        return cls(m["kind"], m.get("caption"))
+        _closed_map(m, "text", "media_type")
+        return cls(_event_text(m["text"]), _event_text(m["media_type"]))
+
+
+@dataclass(frozen=True)
+class AudienceMember:
+    agent: str
+    primary: bool
+
+    def to_map(self) -> dict[str, Any]:
+        return {"agent": self.agent, "primary": self.primary}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> AudienceMember:
+        _closed_map(m, "agent", "primary")
+        return cls(_event_text(m["agent"]), _wire_bool(m["primary"]))
+
+
+@dataclass(frozen=True)
+class SourceSegment:
+    span: Span
+    created_at: CreatedAt | None = None
+    creator: str | None = None
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "span": self.span,
+            "created_at": None if self.created_at is None else self.created_at.to_map(),
+            "creator": self.creator,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> SourceSegment:
+        _closed_map(m, "span", "created_at", "creator")
+        return cls(
+            _decode_span(m["span"]),
+            _optional_from_map(m.get("created_at"), CreatedAt.from_map),
+            _optional_text(m.get("creator")),
+        )
 
 
 @dataclass
 class SourceContext:
-    """Optional metadata for an utterance. Brain validates the supplied BCP-47 locale."""
+    """Provenance supplied separately from the utterance."""
 
-    said_at: SourceTime | None = None
-    locale: str | None = None
-    speaker: str | None = None
-    listener: str | None = None
-    document: SourceDocument | None = None
+    created_at: CreatedAt | None = None
+    creator: str | None = None
+    submitter: str | None = None
+    audience: list[AudienceMember] = field(default_factory=list)
+    source: Source | None = None
     attachments: list[SourceAttachment] = field(default_factory=list)
+    lang: str | None = None
+    region: str | None = None
+    segments: list[SourceSegment] = field(default_factory=list)
 
     def to_map(self) -> dict[str, Any]:
-        m = _present_fields(
-            said_at=_optional_map(self.said_at),
-            locale=self.locale,
-            speaker=self.speaker,
-            listener=self.listener,
-            document=_optional_map(self.document),
-        )
-        if self.attachments:
-            m["attachments"] = [attachment.to_map() for attachment in self.attachments]
-        return m
+        return {
+            "created_at": None if self.created_at is None else self.created_at.to_map(),
+            "creator": self.creator,
+            "submitter": self.submitter,
+            "audience": [member.to_map() for member in self.audience],
+            "source": _optional_map(self.source),
+            "attachments": [attachment.to_map() for attachment in self.attachments],
+            "lang": self.lang,
+            "region": self.region,
+            "segments": [segment.to_map() for segment in self.segments],
+        }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> SourceContext:
+        _closed_map(
+            m,
+            "created_at",
+            "creator",
+            "submitter",
+            "audience",
+            "source",
+            "attachments",
+            "lang",
+            "region",
+            "segments",
+        )
         return cls(
-            _optional_from_map(m.get("said_at"), _source_time_from_map),
-            m.get("locale"),
-            m.get("speaker"),
-            m.get("listener"),
-            _optional_from_map(m.get("document"), SourceDocument.from_map),
-            [SourceAttachment.from_map(attachment) for attachment in m.get("attachments", [])],
+            _optional_from_map(m.get("created_at"), CreatedAt.from_map),
+            _optional_text(m.get("creator")),
+            _optional_text(m.get("submitter")),
+            _decode_bounded_maps(m["audience"], AudienceMember.from_map, 4096),
+            _optional_from_map(m.get("source"), Source.from_map),
+            _decode_bounded_maps(m["attachments"], SourceAttachment.from_map, 16),
+            _optional_text(m.get("lang")),
+            _optional_text(m.get("region")),
+            _decode_bounded_maps(m["segments"], SourceSegment.from_map, 4096),
         )
 
 
@@ -1129,8 +1276,29 @@ def _optional_from_map(
     return None if value is None else decode(_as_map(value))
 
 
+def _optional_value(value: object, decode: Callable[[object], _Decoded]) -> _Decoded | None:
+    return None if value is None else decode(value)
+
+
+def _optional_text(value: object) -> str | None:
+    return _optional_value(value, _event_text)
+
+
+def _decode_bounded_maps(
+    value: object, decode: Callable[[dict[str, Any]], _Decoded], limit: int
+) -> list[_Decoded]:
+    rows = _event_array(value)
+    if len(rows) > limit:
+        raise ValueError(f"expected at most {limit} rows")
+    return [decode(_as_map(row)) for row in rows]
+
+
 def _present_fields(**values: object) -> dict[str, Any]:
     return {key: value for key, value in values.items() if value is not None}
+
+
+def _decode_optional_txn_id(value: object) -> bytes | None:
+    return None if value is None else _wire_uuid(value, "txn_id")
 
 
 @dataclass
@@ -1151,10 +1319,10 @@ class EncodeRequest:
     # ``trace`` instead — writes never carry it.
     wait: int = WaitMode.ACK
     # Opt out of content dedup and force a distinct memory. Default False: Brain
-    # dedupes by space, session, text and normalized speaker and
+    # dedupes by space, session, text and normalized creator and
     # returns the existing memory (``was_deduplicated = True``) without writing.
     # Set True when the same text is a genuinely distinct observation that must
-    # coexist (e.g. the same fact re-stated at a different said-at).
+    # coexist (e.g. the same fact recorded at a different source creation time).
     # Omitted from the CBOR map when False so the default path stays
     # byte-identical.
     allow_duplicates: bool = False
@@ -1189,13 +1357,13 @@ class EncodeRequest:
         )
         act_as = m.get("act_as")
         return cls(
-            m["text"],
-            m["session_id"],
-            m["txn_id"],
+            _event_text(m["text"]),
+            _wire_uint(m["session_id"], "session_id"),
+            _decode_optional_txn_id(m["txn_id"]),
             _optional_from_map(m.get("source_context"), SourceContext.from_map),
-            None if act_as is None else ActAs.from_map(act_as),
-            int(m.get("wait", WaitMode.ACK)),
-            bool(m.get("allow_duplicates", False)),
+            _optional_from_map(act_as, ActAs.from_map),
+            _wire_enum(m.get("wait", WaitMode.ACK), WaitMode),
+            _wire_bool(m.get("allow_duplicates", False)),
         )
 
 
@@ -1257,16 +1425,16 @@ class EncodeVectorDirectRequest:
         )
         act_as = m.get("act_as")
         return cls(
-            m["text"],
-            m["model_fingerprint"],
-            m["session_id"],
-            m["kind"],
+            _event_text(m["text"]),
+            _wire_uuid(m["model_fingerprint"], "model_fingerprint"),
+            _wire_uint(m["session_id"], "session_id"),
+            _wire_enum(m["kind"], MemoryKind),
             m["salience_hint"],
-            [EdgeRequest.from_map(e) for e in m["edges"]],
-            m["txn_id"],
-            m["deduplicate"],
+            [EdgeRequest.from_map(_as_map(e)) for e in _event_array(m["edges"])],
+            _decode_optional_txn_id(m["txn_id"]),
+            _wire_bool(m["deduplicate"]),
             source_context=_optional_from_map(m.get("source_context"), SourceContext.from_map),
-            act_as=None if act_as is None else ActAs.from_map(act_as),
+            act_as=_optional_from_map(act_as, ActAs.from_map),
         )
 
 
@@ -1282,7 +1450,7 @@ class EncodeResponse:
     space_id: bytes  # 16-byte byte string (derived storage id)
     session_id: int
     kind: int
-    created_at_unix_nanos: int
+    ingested_at: int
     edges_out_count: int
     embedding_model_fp: bytes
     pending_stages: list[int]
@@ -1301,7 +1469,7 @@ class EncodeResponse:
             "space_id": self.space_id,
             "session_id": self.session_id,
             "kind": self.kind,
-            "created_at_unix_nanos": self.created_at_unix_nanos,
+            "ingested_at": self.ingested_at,
             "edges_out_count": self.edges_out_count,
             "embedding_model_fp": self.embedding_model_fp,
             "pending_stages": list(self.pending_stages),
@@ -1313,22 +1481,22 @@ class EncodeResponse:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> EncodeResponse:
-        trace = m.get("trace")
+        _closed_map(m, *(entry.name for entry in fields(cls)))
         return cls(
-            m["memory_id"],
-            m["was_deduplicated"],
+            _wire_uint(m["memory_id"], "memory_id", 128),
+            _wire_bool(m["was_deduplicated"]),
             m["salience"],
-            m["auto_edges_added"],
-            m["lsn"],
-            m["space_id"],
-            m["session_id"],
-            m["kind"],
-            m["created_at_unix_nanos"],
-            m["edges_out_count"],
-            m["embedding_model_fp"],
-            list(m["pending_stages"]),
-            m["has_active_schema"],
-            None if trace is None else EncodeTrace.from_map(trace),
+            _wire_uint(m["auto_edges_added"], "auto_edges_added", 32),
+            _wire_uint(m["lsn"], "lsn"),
+            _wire_uuid(m["space_id"], "space_id"),
+            _wire_uint(m["session_id"], "session_id"),
+            _wire_enum(m["kind"], MemoryKind),
+            _wire_uint(m["ingested_at"], "ingested_at"),
+            _wire_uint(m["edges_out_count"], "edges_out_count", 32),
+            _wire_uuid(m["embedding_model_fp"], "embedding_model_fp"),
+            [_wire_enum(stage, StageKind) for stage in _event_array(m["pending_stages"])],
+            _wire_bool(m["has_active_schema"]),
+            _optional_from_map(m.get("trace"), EncodeTrace.from_map),
         )
 
 
@@ -1373,13 +1541,12 @@ class EncodeTraceStage:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> EncodeTraceStage:
-        artifact = m.get("artifact")
         return cls(
-            m["name"],
-            m["status"],
-            m["latency_us"],
-            m["detail"],
-            None if artifact is None else EncodeStageArtifact.from_map(artifact),
+            _event_text(m["name"]),
+            _wire_enum(m["status"], EncodeTraceStageStatus),
+            _wire_uint(m["latency_us"], "latency_us"),
+            _event_text(m["detail"]),
+            _optional_from_map(m.get("artifact"), EncodeStageArtifact.from_map),
         )
 
 
@@ -1458,8 +1625,8 @@ class EncodeTraceRelation:
     # The target endpoint's readable name, or None when every subject who
     # named that entity has been erased. The edge still holds.
     target_name: Optional[str]
-    polarity: Polarity
-    modality: Modality
+    polarity: _StagePolarity
+    modality: _StageModality
 
     def to_map(self) -> dict[str, Any]:
         return {
@@ -1476,8 +1643,8 @@ class EncodeTraceRelation:
             m.get("source_name"),
             m["predicate"],
             m.get("target_name"),
-            m["polarity"],
-            m["modality"],
+            _event_variant(m["polarity"], get_args(_StagePolarity)),
+            _event_variant(m["modality"], get_args(_StageModality)),
         )
 
 
@@ -1562,9 +1729,9 @@ class EncodeTrace:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> EncodeTrace:
         return cls(
-            [EncodeTraceStage.from_map(s) for s in m["stages"]],
-            EncodeTraceArtifacts.from_map(m["artifacts"]),
-            m["total_latency_us"],
+            [EncodeTraceStage.from_map(_as_map(s)) for s in _event_array(m["stages"])],
+            EncodeTraceArtifacts.from_map(_as_map(m["artifacts"])),
+            _wire_uint(m["total_latency_us"], "total_latency_us"),
         )
 
 
@@ -1587,8 +1754,8 @@ class EncodeStageRecord:
     memory_id: int  # u128
     kind: int  # u8
     salience: float  # f32
-    created_at_unix_nanos: int  # u64
-    said_at: SourceTime | None
+    ingested_at: int  # u64
+    created_at: CreatedAt | None
     vector_dim: int  # u32
     text_len: int  # u32
     lsn: int  # u64
@@ -1598,8 +1765,10 @@ class EncodeStageRecord:
             "memory_id": self.memory_id,
             "kind": self.kind,
             "salience": round_f32(self.salience),
-            "created_at_unix_nanos": self.created_at_unix_nanos,
-            **_present_fields(said_at=_optional_map(self.said_at)),
+            "ingested_at": self.ingested_at,
+            **_present_fields(
+                created_at=None if self.created_at is None else self.created_at.to_map()
+            ),
             "vector_dim": self.vector_dim,
             "text_len": self.text_len,
             "lsn": self.lsn,
@@ -1607,15 +1776,16 @@ class EncodeStageRecord:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> EncodeStageRecord:
+        _closed_map(m, *(entry.name for entry in fields(cls)))
         return cls(
-            m["memory_id"],
-            m["kind"],
+            _wire_uint(m["memory_id"], "memory_id", 128),
+            _wire_uint(m["kind"], "kind", 8),
             m["salience"],
-            m["created_at_unix_nanos"],
-            _optional_from_map(m.get("said_at"), _source_time_from_map),
-            m["vector_dim"],
-            m["text_len"],
-            m["lsn"],
+            _wire_uint(m["ingested_at"], "ingested_at"),
+            _optional_from_map(m.get("created_at"), CreatedAt.from_map),
+            _wire_uint(m["vector_dim"], "vector_dim", 32),
+            _wire_uint(m["text_len"], "text_len", 32),
+            _wire_uint(m["lsn"], "lsn"),
         )
 
 
@@ -1659,15 +1829,18 @@ class EncodeGraphNode:
         return cls(m["id"], m.get("name"), m["kind"], m["type_qname"])
 
 
-def _graph_qualifiers(
+def _stage_graph_qualifiers(
     m: dict[str, Any],
     relation: bool,
-) -> tuple[Polarity | None, Modality | None]:
+) -> tuple[_StagePolarity | None, _StageModality | None]:
     if relation:
         polarity, modality = m["polarity"], m["modality"]
         if polarity is None or modality is None:
             raise ValueError("relation edges require polarity and modality")
-        return polarity, modality
+        return (
+            _event_variant(polarity, get_args(_StagePolarity)),
+            _event_variant(modality, get_args(_StageModality)),
+        )
     if "polarity" in m or "modality" in m:
         raise ValueError("only relation edges carry polarity and modality")
     return None, None
@@ -1685,8 +1858,8 @@ class EncodeGraphEdge:
     # When the EVENT this edge records happened, in unix nanos. Omitted for
     # an undated statement and for every non-statement edge kind.
     event_at_unix_nanos: Optional[int] = None
-    polarity: Polarity | None = None
-    modality: Modality | None = None
+    polarity: _StagePolarity | None = None
+    modality: _StageModality | None = None
 
     def to_map(self) -> dict[str, Any]:
         m: dict[str, Any] = {
@@ -1710,7 +1883,7 @@ class EncodeGraphEdge:
             m["kind"],
             m["confidence"],
             m.get("event_at_unix_nanos"),
-            *_graph_qualifiers(m, m["kind"] == "relation"),
+            *_stage_graph_qualifiers(m, m["kind"] == "relation"),
         )
 
 
@@ -1765,13 +1938,14 @@ class EncodeStageArtifact:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> EncodeStageArtifact:
-        record = m.get("record")
-        graph = m.get("graph")
         return cls(
-            [float(x) for x in m.get("vector", [])],
-            None if record is None else EncodeStageRecord.from_map(record),
-            [EncodeStageKeywordField.from_map(k) for k in m.get("keyword_fields", [])],
-            None if graph is None else EncodeStageGraph.from_map(graph),
+            [float(x) for x in _event_array(m.get("vector", []))],
+            _optional_from_map(m.get("record"), EncodeStageRecord.from_map),
+            [
+                EncodeStageKeywordField.from_map(_as_map(k))
+                for k in _event_array(m.get("keyword_fields", []))
+            ],
+            _optional_from_map(m.get("graph"), EncodeStageGraph.from_map),
             _optional_from_map(m.get("receipt"), DerivationReceiptView.from_map),
         )
 
@@ -1788,6 +1962,16 @@ class Span(TypedDict):
     end: int
 
 
+def _decode_span(value: object) -> Span:
+    m = _as_map(value)
+    _closed_map(m, "start", "end")
+    start = _wire_uint(m["start"], "start", 32)
+    end = _wire_uint(m["end"], "end", 32)
+    if start >= end:
+        raise ValueError("span must be a nonempty UTF-8 byte range")
+    return Span(start=start, end=end)
+
+
 class AssertionId(TypedDict):
     """The scoped identity of one assertion in a published memory generation."""
 
@@ -1796,196 +1980,525 @@ class AssertionId(TypedDict):
     ordinal: int
 
 
-class _CivilPoint(TypedDict):
-    Civil: _CivilDateTimeFields
+def _decode_assertion_id(value: object) -> AssertionId:
+    m = _as_map(value)
+    _closed_map(m, "memory_id", "generation", "ordinal")
+    memory_id = _wire_uint(m["memory_id"], "memory_id", 128)
+    generation = _wire_uint(m["generation"], "generation")
+    if not memory_id or not generation:
+        raise ValueError("assertion identity requires a memory and a derivation generation")
+    return AssertionId(
+        memory_id=memory_id,
+        generation=generation,
+        ordinal=_wire_uint(m["ordinal"], "ordinal", 32),
+    )
 
 
-class _InstantPoint(TypedDict):
-    Instant: int
+class _KnownTimeBound(TypedDict):
+    known: TimePoint
 
 
-class _ClosedBound(TypedDict):
-    Closed: _CivilPoint | _InstantPoint
+class _UncertainTimeBound(TypedDict):
+    uncertain: TimePoint
 
 
-class TimeInterval(TypedDict):
-    """The lower endpoint is inclusive and the upper endpoint is exclusive."""
-
-    start: _ClosedBound | Literal["Open"]
-    end: _ClosedBound | Literal["Open"]
+TimeBound = _KnownTimeBound | _UncertainTimeBound | Literal["open", "unknown", "unresolved"]
 
 
-class _AnchorOrdinals(TypedDict):
-    start: int
-    end: int
+def _decode_time_bound(value: object) -> TimeBound:
+    if isinstance(value, str):
+        return cast("TimeBound", _event_variant(value, ("open", "unknown", "unresolved")))
+    tag, entry = _event_tagged(value)
+    if tag == "known":
+        return _KnownTimeBound(known=_decode_time_point(entry))
+    if tag == "uncertain":
+        return _UncertainTimeBound(uncertain=_decode_time_point(entry))
+    raise ValueError("unknown time bound")
 
 
-class _RelativeTo(TypedDict):
-    RelativeTo: int
+class _ExactOffset(TypedDict):
+    exact: str
 
 
-class _AfterAssertion(TypedDict):
-    AfterAssertion: int
+class _AtMostOffset(TypedDict):
+    at_most: str
 
 
-class _BetweenAssertions(TypedDict):
-    BetweenAssertions: _AnchorOrdinals
+AnchorOffset = _ExactOffset | _AtMostOffset
+AnchorRelation = Literal["before", "after", "during", "starts", "ends", "until"]
 
 
-TimeAnchor = Literal["Absolute", "SaidAt"] | _RelativeTo | _AfterAssertion | _BetweenAssertions
+class AssertionTimeAnchor(TypedDict):
+    target: AssertionId
+    relation: AnchorRelation
+    offset: AnchorOffset | None
 
 
-@dataclass(frozen=True)
-class PromotedEventTime:
-    """The resolved time and identity of the assertion that promoted a result."""
-
-    assertion_id: AssertionId
-    interval: TimeInterval
-    precision: TimePrecision
-    approximate: bool
-    quote_span: Span
-    anchor: TimeAnchor
-    quote: str | None = None
-
-    def to_map(self) -> dict[str, Any]:
-        return _present_fields(**{entry.name: getattr(self, entry.name) for entry in fields(self)})
-
-    @classmethod
-    def from_map(cls, m: dict[str, Any]) -> PromotedEventTime:
-        return cls(
-            m["assertion_id"],
-            m["interval"],
-            m["precision"],
-            m["approximate"],
-            m["quote_span"],
-            m["anchor"],
-            m.get("quote"),
-        )
+def _decode_anchor_offset(value: object) -> AnchorOffset:
+    tag, entry = _event_tagged(value)
+    if tag == "exact":
+        return _ExactOffset(exact=_event_text(entry))
+    if tag == "at_most":
+        return _AtMostOffset(at_most=_event_text(entry))
+    raise ValueError("unknown anchor offset")
 
 
-class _ResolvedTime(TypedDict):
-    interval: TimeInterval
-    precision: TimePrecision
-    approximate: bool
-    quote: Span
-    anchor: TimeAnchor
-
-
-class _ResolvedEventTime(TypedDict):
-    resolved: _ResolvedTime
-
-
-class _MissingAnchor(TypedDict):
-    MissingAnchor: Literal["Absent", "AnchorTooCoarse"]
-
-
-class _UnknownEventTime(TypedDict):
-    unknown: Literal["NoExpression", "Ambiguous", "Unsupported"] | _MissingAnchor
-
-
-EventTime = _ResolvedEventTime | _UnknownEventTime | Literal["observed_at"]
+def _decode_time_anchor(value: object) -> AssertionTimeAnchor:
+    m = _as_map(value)
+    _closed_map(m, "target", "relation", "offset")
+    return AssertionTimeAnchor(
+        target=_decode_assertion_id(m["target"]),
+        relation=_event_variant(m["relation"], get_args(AnchorRelation)),
+        offset=_optional_value(m.get("offset"), _decode_anchor_offset),
+    )
 
 
 class AssertionTime(TypedDict):
-    """Assertion event time and optional validity interval."""
+    """An assertion's source citation, EDTF value and optional relative anchor."""
 
-    event_time: EventTime
-    validity: _ResolvedEventTime | _UnknownEventTime | None
-
-
-class _PredicateSurface(TypedDict):
-    surface: Span
-
-
-class _CanonicalPredicate(TypedDict):
-    canonical: int
+    text: str | None
+    span: Span | None
+    value: str | None
+    precision: TimePrecision
+    zone: TimeZone
+    approximate: bool
+    anchor: AssertionTimeAnchor | None
 
 
-class _UnresolvedPredicate(TypedDict):
-    unresolved: _PredicateSurface
+def _decode_assertion_time(value: object) -> AssertionTime:
+    m = _as_map(value)
+    _closed_map(m, "text", "span", "value", "precision", "zone", "approximate", "anchor")
+    return AssertionTime(
+        text=_optional_text(m.get("text")),
+        span=_optional_value(m.get("span"), _decode_span),
+        value=_optional_text(m.get("value")),
+        precision=_event_variant(m["precision"], get_args(TimePrecision)),
+        zone=_decode_time_zone(m["zone"]),
+        approximate=_wire_bool(m["approximate"]),
+        anchor=_optional_value(m.get("anchor"), _decode_time_anchor),
+    )
 
 
-AssertionPredicate = _CanonicalPredicate | _UnresolvedPredicate
+@dataclass(frozen=True)
+class PromotedTime:
+    """The resolved time bounds supplied by the promoting assertion."""
+
+    start: TimeBound
+    end: TimeBound
+    precision: TimePrecision
+    approximate: bool
+    span: Span | None
+    anchor: AssertionTimeAnchor | None
+    text: str | None = None
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "start": self.start,
+            "end": self.end,
+            "precision": self.precision,
+            "approximate": self.approximate,
+            "span": self.span,
+            "anchor": self.anchor,
+            **_present_fields(text=self.text),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> PromotedTime:
+        _closed_map(m, "start", "end", "precision", "approximate", "span", "anchor", "text")
+        return cls(
+            _decode_time_bound(m["start"]),
+            _decode_time_bound(m["end"]),
+            _event_variant(m["precision"], get_args(TimePrecision)),
+            _wire_bool(m["approximate"]),
+            _optional_value(m.get("span"), _decode_span),
+            _optional_value(m.get("anchor"), _decode_time_anchor),
+            _optional_text(m.get("text")),
+        )
+
+
+@dataclass(frozen=True)
+class PromotedAssertion:
+    """Identity of the promoting assertion and its time, when available."""
+
+    assertion_id: AssertionId
+    time: PromotedTime | None
+
+    def to_map(self) -> dict[str, Any]:
+        return {"assertion_id": self.assertion_id, "time": _optional_map(self.time)}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> PromotedAssertion:
+        _closed_map(m, "assertion_id", "time")
+        return cls(
+            _decode_assertion_id(m["assertion_id"]),
+            _optional_from_map(m.get("time"), PromotedTime.from_map),
+        )
+
+
+class _DeclaredPredicate(TypedDict):
+    declared: int
+
+
+PredicateResolution = _DeclaredPredicate | Literal["open"]
+
+
+class AssertionPredicate(TypedDict):
+    base_form: str
+    definition: str
+    text: str | None
+    span: Span | None
+    lang: str
+    resolution: PredicateResolution
+
+
+def _decode_predicate_resolution(value: object) -> PredicateResolution:
+    if value == "open":
+        return "open"
+    tag, entry = _event_tagged(value)
+    if tag == "declared":
+        return _DeclaredPredicate(declared=_wire_uint(entry, "predicate id", 32))
+    raise ValueError("unknown predicate resolution")
+
+
+def _decode_assertion_predicate(value: object) -> AssertionPredicate:
+    m = _as_map(value)
+    _closed_map(m, "base_form", "definition", "text", "span", "lang", "resolution")
+    return AssertionPredicate(
+        base_form=_event_text(m["base_form"]),
+        definition=_event_text(m["definition"]),
+        text=_optional_text(m.get("text")),
+        span=_optional_value(m.get("span"), _decode_span),
+        lang=_event_text(m["lang"]),
+        resolution=_decode_predicate_resolution(m["resolution"]),
+    )
+
+
+class _QuantityAmount(TypedDict):
+    value: str
+
+
+class _QuantityRangeBounds(TypedDict):
+    low: str
+    high: str
+
+
+class _QuantityRange(TypedDict):
+    range: _QuantityRangeBounds
+
+
+class QuantityUnit(TypedDict):
+    text: str
+    code: str | None
+
+
+class QuantitySpans(TypedDict):
+    value: Span | None
+    unit: Span | None
+    of: Span | None
+
+
+class _EntityRef(TypedDict):
+    entity: bytes
+
+
+class _RoleRef(TypedDict):
+    role: str
+
+
+class QuantityRef(TypedDict):
+    assertion: AssertionId
+    ordinal: int
+
+
+class AssertionQuantity(TypedDict):
+    """Scalar or ranged measurement with exact decimal text and source evidence."""
+
+    value: _QuantityAmount | _QuantityRange
+    unit: QuantityUnit
+    property: str
+    of: _EntityRef | _RoleRef | None
+    approximate: bool
+    subset_of: QuantityRef | None
+    inferred: bool
+    derived: bool
+    spans: QuantitySpans
+
+
+def _decode_quantity_value(value: object) -> _QuantityAmount | _QuantityRange:
+    tag, entry = _event_tagged(value)
+    if tag == "value":
+        return _QuantityAmount(value=_event_text(entry))
+    if tag == "range":
+        m = _as_map(entry)
+        _closed_map(m, "low", "high")
+        return _QuantityRange(
+            range=_QuantityRangeBounds(low=_event_text(m["low"]), high=_event_text(m["high"]))
+        )
+    raise ValueError("unknown quantity value")
+
+
+def _decode_quantity_of(value: object) -> _EntityRef | _RoleRef:
+    tag, entry = _event_tagged(value)
+    if tag == "entity":
+        return _EntityRef(entity=_wire_uuid(entry, "entity"))
+    if tag == "role":
+        return _RoleRef(role=_event_text(entry))
+    raise ValueError("unknown quantity referent")
+
+
+def _decode_quantity_ref(value: object) -> QuantityRef:
+    m = _as_map(value)
+    _closed_map(m, "assertion", "ordinal")
+    return QuantityRef(
+        assertion=_decode_assertion_id(m["assertion"]),
+        ordinal=_wire_uint(m["ordinal"], "ordinal", 16),
+    )
+
+
+def _decode_quantity(value: object) -> AssertionQuantity:
+    m = _as_map(value)
+    _closed_map(
+        m,
+        "value",
+        "unit",
+        "property",
+        "of",
+        "approximate",
+        "subset_of",
+        "inferred",
+        "derived",
+        "spans",
+    )
+    unit = _as_map(m["unit"])
+    _closed_map(unit, "text", "code")
+    spans = _as_map(m["spans"])
+    _closed_map(spans, "value", "unit", "of")
+    return AssertionQuantity(
+        value=_decode_quantity_value(m["value"]),
+        unit=QuantityUnit(text=_event_text(unit["text"]), code=_optional_text(unit.get("code"))),
+        property=_event_text(m["property"]),
+        of=_optional_value(m.get("of"), _decode_quantity_of),
+        approximate=_wire_bool(m["approximate"]),
+        subset_of=_optional_value(m.get("subset_of"), _decode_quantity_ref),
+        inferred=_wire_bool(m["inferred"]),
+        derived=_wire_bool(m["derived"]),
+        spans=QuantitySpans(
+            value=_optional_value(spans.get("value"), _decode_span),
+            unit=_optional_value(spans.get("unit"), _decode_span),
+            of=_optional_value(spans.get("of"), _decode_span),
+        ),
+    )
+
+
+class _AssertionEntity(TypedDict):
+    id: bytes
+    text: str | None
+
+
+class _EntityValue(TypedDict):
+    entity: _AssertionEntity
+
+
+class _LiteralValue(TypedDict):
+    literal: str
+
+
+class _QuantityValue(TypedDict):
+    quantity: AssertionQuantity
+
+
+class _TimeValue(TypedDict):
+    time: AssertionTime
+
+
+class _AssertionRef(TypedDict):
+    assertion: AssertionId
+
+
+AssertionValue = _EntityValue | _LiteralValue | _QuantityValue | _TimeValue | _AssertionRef
+
+
+def _decode_assertion_value(value: object) -> AssertionValue:
+    tag, entry = _event_tagged(value)
+    if tag == "entity":
+        m = _as_map(entry)
+        _closed_map(m, "id", "text")
+        return _EntityValue(
+            entity=_AssertionEntity(
+                id=_wire_uuid(m["id"], "entity id"), text=_optional_text(m.get("text"))
+            )
+        )
+    if tag == "literal":
+        return _LiteralValue(literal=_event_text(entry))
+    if tag == "quantity":
+        return _QuantityValue(quantity=_decode_quantity(entry))
+    if tag == "time":
+        return _TimeValue(time=_decode_assertion_time(entry))
+    if tag == "assertion":
+        return _AssertionRef(assertion=_decode_assertion_id(entry))
+    raise ValueError("unknown assertion value")
+
+
+StructuralSlot = Literal[
+    "subject",
+    "object",
+    "recipient",
+    "participant",
+    "content",
+    "origin",
+    "destination",
+    "qualifiers",
+    "about",
+    "location",
+    "time",
+    "reason",
+    "manner",
+    "condition",
+    "quantity",
+]
 
 
 class _SpanCitation(TypedDict):
     span: Span
 
 
-class _RoleCitation(TypedDict):
-    source_role: Literal["speaker", "listener", "document"]
+AssertionCitation = _SpanCitation | Literal["creator", "primary_audience", "inferred"]
 
 
-SlotCitation = _SpanCitation | _RoleCitation
+def _decode_assertion_citation(value: object) -> AssertionCitation:
+    if isinstance(value, str):
+        return cast(
+            "AssertionCitation", _event_variant(value, ("creator", "primary_audience", "inferred"))
+        )
+    tag, entry = _event_tagged(value)
+    if tag == "span":
+        return _SpanCitation(span=_decode_span(entry))
+    raise ValueError("unknown assertion citation")
 
 
-class _IntegerLiteral(TypedDict):
-    integer: int
+class _WhichQuestion(TypedDict):
+    which: StructuralSlot
 
 
-class _FloatLiteral(TypedDict):
-    float: float
+AssertionQuestion = _WhichQuestion | Literal["whether"]
 
 
-class _BoolLiteral(TypedDict):
-    bool: bool
+def _decode_assertion_question(value: object) -> AssertionQuestion:
+    if value == "whether":
+        return "whether"
+    tag, entry = _event_tagged(value)
+    if tag == "which":
+        return _WhichQuestion(which=_event_variant(entry, get_args(StructuralSlot)))
+    raise ValueError("unknown assertion question")
 
 
-AssertionLiteral = Literal["text"] | _IntegerLiteral | _FloatLiteral | _BoolLiteral
+class _FillerOptions(TypedDict, total=False):
+    label: str
+    question: AssertionQuestion
+    purpose: bool
 
 
-class _SlotEntity(TypedDict):
-    id: bytes
-    provenance: SlotCitation
+class AssertionFiller(_FillerOptions):
+    slot: StructuralSlot
+    value: AssertionValue
+    citation: AssertionCitation
+    schema_role: str | None
 
 
-class _SlotLiteral(TypedDict):
-    value: AssertionLiteral
-    citation: SlotCitation
+def _decode_assertion_filler(m: dict[str, Any]) -> AssertionFiller:
+    _closed_map(m, "slot", "value", "citation", "schema_role", "label", "question", "purpose")
+    filler = AssertionFiller(
+        slot=_event_variant(m["slot"], get_args(StructuralSlot)),
+        value=_decode_assertion_value(m["value"]),
+        citation=_decode_assertion_citation(m["citation"]),
+        schema_role=_optional_text(m.get("schema_role")),
+    )
+    if m.get("label") is not None:
+        filler["label"] = _event_text(m["label"])
+    if m.get("question") is not None:
+        filler["question"] = _decode_assertion_question(m["question"])
+    if m.get("purpose") is not None:
+        filler["purpose"] = _wire_bool(m["purpose"])
+    return filler
 
 
-class _EntitySlot(TypedDict):
-    entity: _SlotEntity
+AttributionAgent = (
+    _EntityRef | _LiteralValue | Literal["creator", "audience", "source", "segment_creator"]
+)
+AttributionBasis = Literal["observed", "reported", "recorded", "inferred"]
 
 
-class _LiteralSlot(TypedDict):
-    literal: _SlotLiteral
+class AssertionAttribution(TypedDict):
+    agent: AttributionAgent
+    basis: AttributionBasis
+    span: Span | None
 
 
-class _UnresolvedSlot(TypedDict):
-    unresolved: _SpanCitation
+def _decode_attribution_agent(value: object) -> AttributionAgent:
+    if isinstance(value, str):
+        return cast(
+            "AttributionAgent",
+            _event_variant(value, ("creator", "audience", "source", "segment_creator")),
+        )
+    tag, entry = _event_tagged(value)
+    if tag == "entity":
+        return _EntityRef(entity=_wire_uuid(entry, "entity"))
+    if tag == "literal":
+        return _LiteralValue(literal=_event_text(entry))
+    raise ValueError("unknown attribution agent")
 
 
-SlotValue = _EntitySlot | _LiteralSlot | _UnresolvedSlot
+def _decode_assertion_attribution(m: dict[str, Any]) -> AssertionAttribution:
+    _closed_map(m, "agent", "basis", "span")
+    return AssertionAttribution(
+        agent=_decode_attribution_agent(m["agent"]),
+        basis=_event_variant(m["basis"], get_args(AttributionBasis)),
+        span=_optional_value(m.get("span"), _decode_span),
+    )
 
 
-class AssertionQuantity(TypedDict):
-    """A finite quantity with byte citations for its amount and optional unit and referent."""
-
-    value: float
-    amount: Span
-    unit: Span | None
-    of: Span | None
-    approximate: bool
+AssertionLinkKind = Literal["corrects", "exception_to", "instead_of", "part_of", "supports"]
 
 
-class AssertionSlots(TypedDict):
-    """Slot values in schema role order, with cited quantities."""
-
-    values: list[tuple[int, SlotValue]]
-    quantities: list[AssertionQuantity]
+class AssertionLink(TypedDict):
+    kind: AssertionLinkKind
+    target: AssertionId
 
 
-def _slot_to_map(slot: SlotValue | None) -> SlotValue | dict[str, Any] | None:
-    if slot is not None and "literal" in slot:
-        literal = cast("_LiteralSlot", slot)["literal"]
-        value = literal["value"]
-        if isinstance(value, dict) and "float" in value:
-            number = cast("_FloatLiteral", value)["float"]
-            return {
-                "literal": {"value": {"float": mark_f64(number)}, "citation": literal["citation"]}
-            }
-    return slot
+def _decode_assertion_link(m: dict[str, Any]) -> AssertionLink:
+    _closed_map(m, "kind", "target")
+    return AssertionLink(
+        kind=_event_variant(m["kind"], get_args(AssertionLinkKind)),
+        target=_decode_assertion_id(m["target"]),
+    )
+
+
+class _UnstructuredFields(TypedDict):
+    created_at: _CreatedAtFields | None
+
+
+class _UnstructuredFallback(TypedDict):
+    unstructured: _UnstructuredFields
+
+
+AssertionFallback = _UnstructuredFallback | Literal["declared", "open"]
+AssertionKind = Literal["event", "state"]
+
+
+def _decode_assertion_fallback(value: object) -> AssertionFallback:
+    if isinstance(value, str):
+        return cast("AssertionFallback", _event_variant(value, ("declared", "open")))
+    tag, entry = _event_tagged(value)
+    if tag != "unstructured":
+        raise ValueError("unknown assertion fallback")
+    m = _as_map(entry)
+    _closed_map(m, "created_at")
+    created_at = _optional_from_map(m.get("created_at"), CreatedAt.from_map)
+    return _UnstructuredFallback(
+        unstructured=_UnstructuredFields(
+            created_at=None if created_at is None else created_at.to_map()
+        )
+    )
 
 
 def _schema_generation_id(value: object) -> bytes:
@@ -2000,53 +2513,48 @@ class AssertionInspectRow:
 
     assertion_id: AssertionId
     schema_generation_id: bytes
-    fact_type: Literal["event", "state", "preference", "attribute", "relationship", "rule"]
-    predicate: AssertionPredicate
-    reporter: SlotValue | None
-    evidence: list[Span]
-    slots: AssertionSlots
+    text: str
+    span: Span
+    kind: AssertionKind
+    predicate: AssertionPredicate | None
+    roles: list[AssertionFiller]
+    circumstances: list[AssertionFiller]
     polarity: Polarity
     modality: Modality
-    time: AssertionTime
+    recurrence: Recurrence
+    attribution: list[AssertionAttribution]
+    links: list[AssertionLink]
+    nested: bool
+    fallback: AssertionFallback
 
     def to_map(self) -> dict[str, Any]:
-        return {
-            "assertion_id": self.assertion_id,
-            "schema_generation_id": self.schema_generation_id,
-            "fact_type": self.fact_type,
-            "predicate": self.predicate,
-            "reporter": _slot_to_map(self.reporter),
-            "evidence": self.evidence,
-            "slots": {
-                "values": [(role, _slot_to_map(value)) for role, value in self.slots["values"]],
-                "quantities": [
-                    {**quantity, "value": mark_f64(quantity["value"])}
-                    for quantity in self.slots["quantities"]
-                ],
-            },
-            "polarity": self.polarity,
-            "modality": self.modality,
-            "time": self.time,
-        }
+        return {entry.name: getattr(self, entry.name) for entry in fields(self)}
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> AssertionInspectRow:
-        slots = m["slots"]
+        _closed_map(m, *(entry.name for entry in fields(cls)))
         return cls(
-            m["assertion_id"],
-            _schema_generation_id(m["schema_generation_id"]),
-            m["fact_type"],
-            m["predicate"],
-            m.get("reporter"),
-            m["evidence"],
-            AssertionSlots(
-                values=[(role, value) for role, value in slots["values"]],
-                quantities=slots["quantities"],
-            ),
-            m["polarity"],
-            m["modality"],
-            m["time"],
+            assertion_id=_decode_assertion_id(m["assertion_id"]),
+            schema_generation_id=_schema_generation_id(m["schema_generation_id"]),
+            text=_event_text(m["text"]),
+            span=_decode_span(m["span"]),
+            kind=_event_variant(m["kind"], get_args(AssertionKind)),
+            predicate=_optional_value(m.get("predicate"), _decode_assertion_predicate),
+            roles=_decode_bounded_maps(m["roles"], _decode_assertion_filler, 4096),
+            circumstances=_decode_bounded_maps(m["circumstances"], _decode_assertion_filler, 4096),
+            polarity=_event_variant(m["polarity"], _polarity_values),
+            modality=_event_variant(m["modality"], _modality_values),
+            recurrence=_event_variant(m["recurrence"], get_args(Recurrence)),
+            attribution=_decode_bounded_maps(m["attribution"], _decode_assertion_attribution, 16),
+            links=_decode_bounded_maps(m["links"], _decode_assertion_link, 32),
+            nested=_wire_bool(m["nested"]),
+            fallback=_decode_assertion_fallback(m["fallback"]),
         )
+
+
+class _ReceiptCounts(TypedDict):
+    total: int
+    returned: int
 
 
 class ReceiptRows(TypedDict):
@@ -2055,19 +2563,15 @@ class ReceiptRows(TypedDict):
     returned: int
 
 
-def _decode_receipt_rows(value: object) -> ReceiptRows:
+def _decode_receipt_rows(value: object, decode: Callable[[object], object]) -> ReceiptRows:
     m = _as_map(value)
+    _closed_map(m, "rows", "total", "returned")
     rows = _event_array(m["rows"])
     total = _wire_uint(m["total"], "total", 32)
     returned = _wire_uint(m["returned"], "returned", 32)
     if len(rows) > 64 or returned != len(rows) or returned > total:
         raise ValueError("receipt row counts disagree")
-    return {"rows": rows, "total": total, "returned": returned}
-
-
-class _ReceiptCounts(TypedDict):
-    total: int
-    returned: int
+    return ReceiptRows(rows=[decode(row) for row in rows], total=total, returned=returned)
 
 
 class DetectedSpanView(TypedDict):
@@ -2077,6 +2581,20 @@ class DetectedSpanView(TypedDict):
     label: int
     span: Span
     score: float
+
+
+def _decode_detected_span(raw: object) -> DetectedSpanView:
+    m = _as_map(raw)
+    _closed_map(m, "id", "label", "span", "score")
+    score = m["score"]
+    if not isinstance(score, float):
+        raise TypeError("finding score must be a CBOR float")
+    return DetectedSpanView(
+        id=_wire_uint(m["id"], "id", 32),
+        label=_wire_uint(m["label"], "label", 16),
+        span=_decode_span(m["span"]),
+        score=score,
+    )
 
 
 class _Findings(_ReceiptCounts):
@@ -2103,6 +2621,23 @@ ComposeReason = Literal[
     "malformed_time",
     "malformed_quantity",
     "limit_exceeded",
+    "schema_mismatch",
+    "invalid_slot",
+    "invalid_reference",
+    "duplicate_identity",
+]
+TimeRejectionPath = Literal[
+    "time",
+    "time.text",
+    "time.value",
+    "time.span",
+    "time.precision",
+    "time.zone",
+    "time.approximate",
+    "time.anchor",
+    "time.anchor.target",
+    "time.anchor.relation",
+    "time.anchor.offset",
 ]
 
 
@@ -2110,11 +2645,30 @@ class _ComposeRejected(TypedDict):
     rejected: ComposeReason
 
 
-class ComposeReceiptRowView(TypedDict):
+class _ComposeReceiptOptions(TypedDict, total=False):
+    time_path: TimeRejectionPath
+
+
+class ComposeReceiptRowView(_ComposeReceiptOptions):
     """The compose outcome for one candidate ordinal."""
 
     ordinal: int
     outcome: Literal["decoded"] | _ComposeRejected
+
+
+def _decode_compose_row(raw: object) -> ComposeReceiptRowView:
+    m = _as_map(raw)
+    _closed_map(m, "ordinal", "outcome", "time_path")
+    outcome: Literal["decoded"] | _ComposeRejected = "decoded"
+    if m["outcome"] != "decoded":
+        tag, entry = _event_tagged(m["outcome"])
+        if tag != "rejected":
+            raise ValueError("unknown compose outcome")
+        outcome = _ComposeRejected(rejected=_event_variant(entry, get_args(ComposeReason)))
+    row = ComposeReceiptRowView(ordinal=_wire_uint(m["ordinal"], "ordinal", 32), outcome=outcome)
+    if m.get("time_path") is not None:
+        row["time_path"] = _event_variant(m["time_path"], get_args(TimeRejectionPath))
+    return row
 
 
 class _FindingIds(_ReceiptCounts):
@@ -2146,17 +2700,21 @@ class _AdmissionComposeRejected(TypedDict):
     compose_rejected: ComposeReason
 
 
-AdmissionReason = (
-    Literal[
-        "invalid_citation",
-        "invalid_reference",
-        "cyclic_reference",
-        "invalid_role_shape",
-        "incompatible_value",
-        "invalid_assertion",
-    ]
-    | _AdmissionComposeRejected
-)
+PlainAdmissionReason = Literal[
+    "invalid_citation",
+    "invalid_reference",
+    "cyclic_reference",
+    "invalid_role_shape",
+    "incompatible_value",
+    "invalid_assertion",
+    "duplicate_identity",
+    "out_of_scope_reference",
+    "stale_reference",
+    "invalid_link",
+    "invalid_time_anchor",
+    "invalid_quantity_reference",
+]
+AdmissionReason = PlainAdmissionReason | _AdmissionComposeRejected
 
 
 class _AdmissionDropped(TypedDict):
@@ -2170,12 +2728,78 @@ class AdmitReceiptRowView(TypedDict):
     disposition: _Admitted | _AdmissionDropped
 
 
+def _decode_admission_reason(value: object) -> AdmissionReason:
+    if isinstance(value, str):
+        return _event_variant(value, get_args(PlainAdmissionReason))
+    tag, entry = _event_tagged(value)
+    if tag == "compose_rejected":
+        return _AdmissionComposeRejected(
+            compose_rejected=_event_variant(entry, get_args(ComposeReason))
+        )
+    raise ValueError("unknown admission reason")
+
+
+def _decode_admit_row(raw: object) -> AdmitReceiptRowView:
+    m = _as_map(raw)
+    _closed_map(m, "ordinal", "disposition")
+    tag, entry = _event_tagged(m["disposition"])
+    disposition: _Admitted | _AdmissionDropped
+    if tag == "admitted":
+        disposition = _Admitted(admitted=_decode_assertion_id(entry))
+    elif tag == "dropped":
+        disposition = _AdmissionDropped(dropped=_decode_admission_reason(entry))
+    else:
+        raise ValueError("unknown admission disposition")
+    return AdmitReceiptRowView(
+        ordinal=_wire_uint(m["ordinal"], "ordinal", 32), disposition=disposition
+    )
+
+
+DowngradeReason = Literal[
+    "missing_entity_evidence", "incompatible_entity_evidence", "unresolved_entity"
+]
+
+
 class SlotDowngradeView(TypedDict):
-    """A downgrade of one schema role on a candidate ordinal."""
+    """A downgrade of one filler on a candidate ordinal."""
 
     ordinal: int
-    role: int
-    reason: Literal["missing_entity_evidence", "incompatible_entity_evidence", "unresolved_entity"]
+    slot: StructuralSlot
+    filler: int
+    reason: DowngradeReason
+
+
+def _decode_slot_downgrade(raw: object) -> SlotDowngradeView:
+    m = _as_map(raw)
+    _closed_map(m, "ordinal", "slot", "filler", "reason")
+    return SlotDowngradeView(
+        ordinal=_wire_uint(m["ordinal"], "ordinal", 32),
+        slot=_event_variant(m["slot"], get_args(StructuralSlot)),
+        filler=_wire_uint(m["filler"], "filler", 16),
+        reason=_event_variant(m["reason"], get_args(DowngradeReason)),
+    )
+
+
+AdmissionDiagnosticKind = Literal[
+    "declared_role_mismatch",
+    "declared_value_mismatch",
+    "missing_time_anchor",
+    "unresolved_time_anchor",
+]
+
+
+class AdmissionDiagnosticView(TypedDict):
+    ordinal: int
+    kind: AdmissionDiagnosticKind
+
+
+def _decode_admission_diagnostic(raw: object) -> AdmissionDiagnosticView:
+    m = _as_map(raw)
+    _closed_map(m, "ordinal", "kind")
+    return AdmissionDiagnosticView(
+        ordinal=_wire_uint(m["ordinal"], "ordinal", 32),
+        kind=_event_variant(m["kind"], get_args(AdmissionDiagnosticKind)),
+    )
 
 
 class _AdmissionOutcomes(_ReceiptCounts):
@@ -2186,9 +2810,14 @@ class _SlotDowngrades(_ReceiptCounts):
     rows: list[SlotDowngradeView]
 
 
+class _Diagnostics(_ReceiptCounts):
+    rows: list[AdmissionDiagnosticView]
+
+
 class _AdmitCompleted(TypedDict):
     outcomes: _AdmissionOutcomes
     downgrades: _SlotDowngrades
+    diagnostics: _Diagnostics
 
 
 class _AdmitCompletedStage(TypedDict):
@@ -2203,7 +2832,9 @@ AdmitReceiptView = Literal["not_run"] | _AdmitFailedStage | _AdmitCompletedStage
 
 
 def _decode_receipt_stage(
-    value: object, row_fields: tuple[str, ...], failure_reasons: tuple[str, ...]
+    value: object,
+    failure_reasons: tuple[str, ...],
+    **row_decoders: Callable[[object], object],
 ) -> object:
     if value == "not_run":
         return value
@@ -2212,8 +2843,17 @@ def _decode_receipt_stage(
         return {"failed": _event_variant(payload, failure_reasons)}
     if tag == "completed":
         m = _as_map(payload)
-        return {"completed": {name: _decode_receipt_rows(m[name]) for name in row_fields}}
+        _closed_map(m, *row_decoders)
+        return {
+            "completed": {
+                name: _decode_receipt_rows(m[name], decode) for name, decode in row_decoders.items()
+            }
+        }
     raise ValueError("unknown derivation stage variant")
+
+
+def _decode_finding_id(value: object) -> int:
+    return _wire_uint(value, "finding id", 32)
 
 
 _MODEL_STAGE_FAILURES = ("deferred", "deadline", "provider", "invalid_output", "limit_exceeded")
@@ -2258,18 +2898,28 @@ class DerivationReceiptView:
             _schema_generation_id(m["schema_generation_id"]),
             cast(
                 "DetectReceiptView",
-                _decode_receipt_stage(m["detect"], ("findings",), _MODEL_STAGE_FAILURES),
+                _decode_receipt_stage(
+                    m["detect"], _MODEL_STAGE_FAILURES, findings=_decode_detected_span
+                ),
             ),
             cast(
                 "ComposeReceiptView",
                 _decode_receipt_stage(
-                    m["compose"], ("used", "unused", "outcomes"), _MODEL_STAGE_FAILURES
+                    m["compose"],
+                    _MODEL_STAGE_FAILURES,
+                    used=_decode_finding_id,
+                    unused=_decode_finding_id,
+                    outcomes=_decode_compose_row,
                 ),
             ),
             cast(
                 "AdmitReceiptView",
                 _decode_receipt_stage(
-                    m["admit"], ("outcomes", "downgrades"), _ADMIT_STAGE_FAILURES
+                    m["admit"],
+                    _ADMIT_STAGE_FAILURES,
+                    outcomes=_decode_admit_row,
+                    downgrades=_decode_slot_downgrade,
+                    diagnostics=_decode_admission_diagnostic,
                 ),
             ),
         )
@@ -2479,12 +3129,12 @@ class MemoryInspectResponse:
             "diagnostics",
         )
         return cls(
-            m["memory_id"],
-            m["text"],
-            EncodeStageArtifact.from_map(m["artifact"]),
-            [MemoryEdge.from_map(e) for e in m["edges"]],
+            _wire_uint(m["memory_id"], "memory_id", 128),
+            _event_text(m["text"]),
+            EncodeStageArtifact.from_map(_as_map(m["artifact"])),
+            [MemoryEdge.from_map(_as_map(e)) for e in _event_array(m["edges"])],
             m.get("edge_total_count"),
-            m["edges_truncated"],
+            _wire_bool(m["edges_truncated"]),
             _optional_from_map(m.get("source_context"), SourceContext.from_map),
             _optional_from_map(m.get("assertion_inspect"), AssertionInspectView.from_map),
             _optional_from_map(m.get("diagnostics"), MemoryInspectDiagnostics.from_map),
@@ -2969,8 +3619,8 @@ class EnrichedRelation:
     # The target endpoint's display name, or None when every subject who named
     # that entity has been erased. The edge is still real.
     to_name: Optional[str]
-    polarity: Polarity
-    modality: Modality
+    polarity: _StagePolarity
+    modality: _StageModality
 
     def to_map(self) -> dict[str, Any]:
         return {
@@ -2987,8 +3637,8 @@ class EnrichedRelation:
             m.get("from_name"),
             m["predicate"],
             m.get("to_name"),
-            m["polarity"],
-            m["modality"],
+            _event_variant(m["polarity"], get_args(_StagePolarity)),
+            _event_variant(m["modality"], get_args(_StageModality)),
         )
 
 
@@ -3042,34 +3692,36 @@ class ExchangeMember:
 
     memory_id: int  # u128
     text: str
-    said_at: SourceTime | None
-    created_at_unix_nanos: int
+    created_at: CreatedAt | None
+    ingested_at: int
     speaker: Optional[str]
     matched: bool
-    event_time: PromotedEventTime | None = None
+    promoted_assertion: PromotedAssertion | None = None
 
     def to_map(self) -> dict[str, Any]:
         return {
             "memory_id": self.memory_id,
             "text": self.text,
             **_present_fields(
-                said_at=_optional_map(self.said_at), event_time=_optional_map(self.event_time)
+                created_at=None if self.created_at is None else self.created_at.to_map(),
+                promoted_assertion=_optional_map(self.promoted_assertion),
             ),
-            "created_at_unix_nanos": self.created_at_unix_nanos,
+            "ingested_at": self.ingested_at,
             "speaker": self.speaker,
             "matched": self.matched,
         }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> ExchangeMember:
+        _closed_map(m, *(entry.name for entry in fields(cls)))
         return cls(
-            m["memory_id"],
+            _wire_uint(m["memory_id"], "memory_id", 128),
             m["text"],
-            _optional_from_map(m.get("said_at"), _source_time_from_map),
-            m["created_at_unix_nanos"],
+            _optional_from_map(m.get("created_at"), CreatedAt.from_map),
+            _wire_uint(m["ingested_at"], "ingested_at"),
             m["speaker"],
-            m["matched"],
-            _optional_from_map(m.get("event_time"), PromotedEventTime.from_map),
+            _wire_bool(m["matched"]),
+            _optional_from_map(m.get("promoted_assertion"), PromotedAssertion.from_map),
         )
 
 
@@ -3087,7 +3739,7 @@ class MemoryResult:
     kind: int
     space_id: bytes  # 16-byte byte string (derived storage id)
     session_id: int
-    created_at_unix_nanos: int
+    ingested_at: int
     last_accessed_at_unix_nanos: int
     edges: Optional[list[EdgeView]]
     contributing_retrievers: list[int]
@@ -3098,12 +3750,12 @@ class MemoryResult:
     lsn: int
     flags: int
     consolidated_at_unix_nanos: Optional[int]
-    said_at: SourceTime | None
+    created_at: CreatedAt | None
     edges_out_count: int
     edges_in_count: int
     graph: Optional[GraphEnrichment]
     speaker: Optional[str] = None
-    event_time: PromotedEventTime | None = None
+    promoted_assertion: PromotedAssertion | None = None
 
     def to_map(self) -> dict[str, Any]:
         return {
@@ -3118,7 +3770,7 @@ class MemoryResult:
             "kind": self.kind,
             "space_id": self.space_id,
             "session_id": self.session_id,
-            "created_at_unix_nanos": self.created_at_unix_nanos,
+            "ingested_at": self.ingested_at,
             "last_accessed_at_unix_nanos": self.last_accessed_at_unix_nanos,
             "edges": None if self.edges is None else [e.to_map() for e in self.edges],
             "contributing_retrievers": list(self.contributing_retrievers),
@@ -3130,7 +3782,8 @@ class MemoryResult:
             "flags": self.flags,
             "consolidated_at_unix_nanos": self.consolidated_at_unix_nanos,
             **_present_fields(
-                said_at=_optional_map(self.said_at), event_time=_optional_map(self.event_time)
+                created_at=None if self.created_at is None else self.created_at.to_map(),
+                promoted_assertion=_optional_map(self.promoted_assertion),
             ),
             "edges_out_count": self.edges_out_count,
             "edges_in_count": self.edges_in_count,
@@ -3139,8 +3792,9 @@ class MemoryResult:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> MemoryResult:
+        _closed_map(m, *(entry.name for entry in fields(cls)))
         return cls(
-            m["memory_id"],
+            _wire_uint(m["memory_id"], "memory_id", 128),
             m["text"],
             [MatchedStatement.from_map(statement) for statement in m["matched_statements"]],
             [ExchangeMember.from_map(member) for member in m["exchange"]],
@@ -3148,9 +3802,9 @@ class MemoryResult:
             m["confidence"],
             m["salience"],
             _wire_enum(m["kind"], MemoryKind),
-            m["space_id"],
-            m["session_id"],
-            m["created_at_unix_nanos"],
+            _wire_uuid(m["space_id"], "space_id"),
+            _wire_uint(m["session_id"], "session_id"),
+            _wire_uint(m["ingested_at"], "ingested_at"),
             m["last_accessed_at_unix_nanos"],
             None if m["edges"] is None else [EdgeView.from_map(e) for e in m["edges"]],
             [RetrieverName.decode(r) for r in m["contributing_retrievers"]],
@@ -3161,12 +3815,12 @@ class MemoryResult:
             m["lsn"],
             m["flags"],
             m["consolidated_at_unix_nanos"],
-            _optional_from_map(m.get("said_at"), _source_time_from_map),
+            _optional_from_map(m.get("created_at"), CreatedAt.from_map),
             m["edges_out_count"],
             m["edges_in_count"],
             None if m["graph"] is None else GraphEnrichment.from_map(m["graph"]),
             m["speaker"],
-            _optional_from_map(m.get("event_time"), PromotedEventTime.from_map),
+            _optional_from_map(m.get("promoted_assertion"), PromotedAssertion.from_map),
         )
 
 
@@ -4212,8 +4866,8 @@ class MemoryListItem:
     text: str
     kind: int  # raw memory-kind byte
     state: int  # lifecycle state byte (0 = active, 1 = tombstoned)
-    created_at_unix_nanos: int
-    said_at: SourceTime | None
+    ingested_at: int
+    created_at: CreatedAt | None
     last_accessed_at_unix_nanos: int
     salience: float  # f32, point-in-time snapshot
     access_count: int
@@ -4230,8 +4884,10 @@ class MemoryListItem:
             "text": self.text,
             "kind": self.kind,
             "state": self.state,
-            "created_at_unix_nanos": self.created_at_unix_nanos,
-            **_present_fields(said_at=_optional_map(self.said_at)),
+            "ingested_at": self.ingested_at,
+            **_present_fields(
+                created_at=None if self.created_at is None else self.created_at.to_map()
+            ),
             "last_accessed_at_unix_nanos": self.last_accessed_at_unix_nanos,
             "salience": round_f32(self.salience),
             "access_count": self.access_count,
@@ -4243,19 +4899,20 @@ class MemoryListItem:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> MemoryListItem:
+        _closed_map(m, *(entry.name for entry in fields(cls)))
         return cls(
-            m["memory_id"],
-            m["space_id"],
-            m["session_id"],
+            _wire_uint(m["memory_id"], "memory_id", 128),
+            _wire_uuid(m["space_id"], "space_id"),
+            _wire_uint(m["session_id"], "session_id"),
             m["text"],
             m["kind"],
             m["state"],
-            m["created_at_unix_nanos"],
-            _optional_from_map(m.get("said_at"), _source_time_from_map),
+            _wire_uint(m["ingested_at"], "ingested_at"),
+            _optional_from_map(m.get("created_at"), CreatedAt.from_map),
             m["last_accessed_at_unix_nanos"],
             m["salience"],
             m["access_count"],
-            m["source_request_id"],
+            _wire_uuid(m["source_request_id"], "source_request_id"),
             m["statement_count"],
             m["entity_count"],
             m["relation_count"],
@@ -4353,28 +5010,58 @@ class GraphEdge:
     to_id: bytes  # 16-byte byte string
     kind: int  # 0 = Relation, 1 = Fact, 2 = HasStatement, 3 = Mentions
     label: str  # empty for Mentions
+    relation: RelationIdentity | None = None
     polarity: Polarity | None = None
     modality: Modality | None = None
+    recurrence: Recurrence | None = None
 
     def to_map(self) -> dict[str, Any]:
+        fields = _present_fields(
+            relation=None if self.relation is None else _encode_relation_identity(self.relation),
+            polarity=self.polarity,
+            modality=self.modality,
+            recurrence=self.recurrence,
+        )
+        _check_graph_relation(self.kind, fields)
         return {
             "from_id": self.from_id,
             "to_id": self.to_id,
             "kind": self.kind,
             "label": self.label,
-            **_present_fields(polarity=self.polarity, modality=self.modality),
+            **fields,
         }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> GraphEdge:
-        kind = _wire_enum(m["kind"], GraphEdgeKindWire)
-        return cls(
-            m["from_id"],
-            m["to_id"],
-            kind,
-            m["label"],
-            *_graph_qualifiers(m, kind == GraphEdgeKindWire.RELATION),
+        _closed_map(
+            m, "from_id", "to_id", "kind", "label", "relation", "polarity", "modality", "recurrence"
         )
+        kind = _wire_enum(m["kind"], GraphEdgeKindWire)
+        _check_graph_relation(kind, m)
+        endpoints = (
+            _wire_uuid(m["from_id"], "from_id"),
+            _wire_uuid(m["to_id"], "to_id"),
+        )
+        label = _event_text(m["label"])
+        if kind == GraphEdgeKindWire.RELATION:
+            return cls(
+                *endpoints,
+                kind,
+                label,
+                _decode_relation_identity(m["relation"]),
+                *_decode_relation_qualification(m),
+            )
+        return cls(*endpoints, kind, label)
+
+
+def _check_graph_relation(kind: int, m: dict[str, Any]) -> None:
+    keys = {"relation", "polarity", "modality", "recurrence"}
+    present = keys.intersection(m)
+    if kind == GraphEdgeKindWire.RELATION:
+        if present != keys:
+            raise ValueError("relation graph edges require identity and all qualifiers")
+    elif present:
+        raise ValueError("only relation graph edges carry identity and qualifiers")
 
 
 @dataclass
@@ -4884,10 +5571,12 @@ class RelationCreateRequest:
     # Effective identity this relation-create runs as. Omitted from the CBOR
     # map when None so the common single-tenant path stays byte-identical.
     act_as: Optional[ActAs] = None
+    definition: str | None = None
 
     def to_map(self) -> dict[str, Any]:
         m: dict[str, Any] = {
             "relation_type": self.relation_type,
+            **_present_fields(definition=self.definition),
             "from_entity": self.from_entity,
             "to_entity": self.to_entity,
             "properties_blob": list(self.properties_blob),
@@ -4917,6 +5606,7 @@ class RelationCreateRequest:
             m["valid_to_unix_nanos"],
             m["session_id"],
             None if act_as is None else ActAs.from_map(act_as),
+            _optional_text(m.get("definition")),
         )
 
 
@@ -8115,15 +8805,150 @@ class StatementListResponseFrame:
 # ===========================================================================
 
 
-@dataclass
-class RelationView:
-    """The full stored view of a relation: type and endpoints, properties blob, evidence and confidence, validity window, supersession-chain links, and tombstone state."""
+@dataclass(frozen=True)
+class OpenRelationLabel:
+    text: str
+    definition: str
 
+    def to_map(self) -> dict[str, Any]:
+        return {"text": self.text, "definition": self.definition}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> OpenRelationLabel:
+        _closed_map(m, "text", "definition")
+        return cls(_event_text(m["text"]), _event_text(m["definition"]))
+
+
+@dataclass(frozen=True)
+class TypedRelationIdentity:
     relation_id: bytes
-    chain_root: bytes
     relation_type: str
+    assertion_id: AssertionId | None = None
+    open_label: OpenRelationLabel | None = None
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "relation_id": self.relation_id,
+            "relation_type": self.relation_type,
+            **_present_fields(
+                assertion_id=self.assertion_id,
+                open_label=None if self.open_label is None else self.open_label.to_map(),
+            ),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> TypedRelationIdentity:
+        _closed_map(m, "relation_id", "relation_type", "assertion_id", "open_label")
+        return cls(
+            _wire_uuid(m["relation_id"], "relation_id"),
+            _event_text(m["relation_type"]),
+            None if "assertion_id" not in m else _decode_assertion_id(m["assertion_id"]),
+            None
+            if m.get("open_label") is None
+            else OpenRelationLabel.from_map(_as_map(m["open_label"])),
+        )
+
+
+GenericRelationSlot = Literal["object", "recipient", "participant", "destination", "location"]
+
+
+@dataclass(frozen=True)
+class GenericRelationIdentity:
+    assertion_id: AssertionId
+    ordinal: int
+    slot: GenericRelationSlot
+    base_form: str
+    definition: str
+    lang: str
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "assertion_id": self.assertion_id,
+            "ordinal": self.ordinal,
+            "slot": self.slot,
+            "base_form": self.base_form,
+            "definition": self.definition,
+            "lang": self.lang,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> GenericRelationIdentity:
+        _closed_map(m, "assertion_id", "ordinal", "slot", "base_form", "definition", "lang")
+        return cls(
+            _decode_assertion_id(m["assertion_id"]),
+            _wire_uint(m["ordinal"], "ordinal", 32),
+            _event_variant(m["slot"], get_args(GenericRelationSlot)),
+            _event_text(m["base_form"]),
+            _event_text(m["definition"]),
+            _event_text(m["lang"]),
+        )
+
+
+RelationIdentity = TypedRelationIdentity | GenericRelationIdentity
+
+
+def _encode_relation_identity(identity: RelationIdentity) -> dict[str, Any]:
+    tag = "typed" if isinstance(identity, TypedRelationIdentity) else "generic"
+    return {tag: identity.to_map()}
+
+
+def _decode_relation_identity(value: object) -> RelationIdentity:
+    m = _as_map(value)
+    if len(m) == 1:
+        if "typed" in m:
+            return TypedRelationIdentity.from_map(_as_map(m["typed"]))
+        if "generic" in m:
+            return GenericRelationIdentity.from_map(_as_map(m["generic"]))
+    raise ValueError("invalid relation identity")
+
+
+def _decode_relation_qualification(m: dict[str, Any]) -> tuple[Polarity, Modality, Recurrence]:
+    return (
+        _event_variant(m["polarity"], get_args(Polarity)),
+        _event_variant(m["modality"], get_args(Modality)),
+        _event_variant(m["recurrence"], get_args(Recurrence)),
+    )
+
+
+@dataclass
+class GenericRelationView:
+    identity: GenericRelationIdentity
+    from_entity: bytes
+    to_entity: bytes
     polarity: Polarity
     modality: Modality
+    recurrence: Recurrence
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "identity": self.identity.to_map(),
+            "from_entity": self.from_entity,
+            "to_entity": self.to_entity,
+            "polarity": self.polarity,
+            "modality": self.modality,
+            "recurrence": self.recurrence,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> GenericRelationView:
+        _closed_map(m, "identity", "from_entity", "to_entity", "polarity", "modality", "recurrence")
+        return cls(
+            GenericRelationIdentity.from_map(_as_map(m["identity"])),
+            _wire_uuid(m["from_entity"], "from_entity"),
+            _wire_uuid(m["to_entity"], "to_entity"),
+            *_decode_relation_qualification(m),
+        )
+
+
+@dataclass
+class TypedRelationView:
+    """The full stored view of a relation: type and endpoints, properties blob, evidence and confidence, validity window, supersession-chain links, and tombstone state."""
+
+    identity: TypedRelationIdentity
+    chain_root: bytes
+    polarity: Polarity
+    modality: Modality
+    recurrence: Recurrence
     from_entity: bytes
     to_entity: bytes
     properties_blob: list[int]  # Vec<u8> -> array of ints
@@ -8142,11 +8967,11 @@ class RelationView:
 
     def to_map(self) -> dict[str, Any]:
         return {
-            "relation_id": self.relation_id,
+            "identity": self.identity.to_map(),
             "chain_root": self.chain_root,
-            "relation_type": self.relation_type,
             "polarity": self.polarity,
             "modality": self.modality,
+            "recurrence": self.recurrence,
             "from_entity": self.from_entity,
             "to_entity": self.to_entity,
             "properties_blob": list(self.properties_blob),
@@ -8165,15 +8990,13 @@ class RelationView:
         }
 
     @classmethod
-    def from_map(cls, m: dict[str, Any]) -> RelationView:
+    def from_map(cls, m: dict[str, Any]) -> TypedRelationView:
         return cls(
-            m["relation_id"],
-            m["chain_root"],
-            m["relation_type"],
-            m["polarity"],
-            m["modality"],
-            m["from_entity"],
-            m["to_entity"],
+            TypedRelationIdentity.from_map(_as_map(m["identity"])),
+            _wire_uuid(m["chain_root"], "chain_root"),
+            *_decode_relation_qualification(m),
+            _wire_uuid(m["from_entity"], "from_entity"),
+            _wire_uuid(m["to_entity"], "to_entity"),
             list(m["properties_blob"]),
             EvidenceRef.from_cbor_value(m["evidence"]),
             m["extractor_id"],
@@ -8182,12 +9005,30 @@ class RelationView:
             m["valid_from_unix_nanos"],
             m["valid_to_unix_nanos"],
             m["version"],
-            m["superseded_by"],
-            m["supersedes"],
+            _wire_uuid(m["superseded_by"], "superseded_by"),
+            _wire_uuid(m["supersedes"], "supersedes"),
             m["tombstoned"],
             m["tombstoned_at_unix_nanos"],
             m["flags"],
         )
+
+
+RelationView = TypedRelationView | GenericRelationView
+
+
+def _encode_relation_view(view: RelationView) -> dict[str, Any]:
+    tag = "typed" if isinstance(view, TypedRelationView) else "generic"
+    return {tag: view.to_map()}
+
+
+def _decode_relation_view(value: object) -> RelationView:
+    m = _as_map(value)
+    if len(m) == 1:
+        if "typed" in m:
+            return TypedRelationView.from_map(_as_map(m["typed"]))
+        if "generic" in m:
+            return GenericRelationView.from_map(_as_map(m["generic"]))
+    raise ValueError("invalid relation view")
 
 
 @dataclass
@@ -8248,7 +9089,7 @@ class RelationListFromResponseFrame:
 
     def to_map(self) -> dict[str, Any]:
         return {
-            "items": [i.to_map() for i in self.items],
+            "items": [_encode_relation_view(i) for i in self.items],
             "next_cursor": list(self.next_cursor),
             "cumulative_count": self.cumulative_count,
             "is_final": self.is_final,
@@ -8257,7 +9098,7 @@ class RelationListFromResponseFrame:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> RelationListFromResponseFrame:
         return cls(
-            [RelationView.from_map(i) for i in m["items"]],
+            [_decode_relation_view(i) for i in m["items"]],
             list(m["next_cursor"]),
             m["cumulative_count"],
             m["is_final"],
@@ -8322,7 +9163,7 @@ class RelationListToResponseFrame:
 
     def to_map(self) -> dict[str, Any]:
         return {
-            "items": [i.to_map() for i in self.items],
+            "items": [_encode_relation_view(i) for i in self.items],
             "next_cursor": list(self.next_cursor),
             "cumulative_count": self.cumulative_count,
             "is_final": self.is_final,
@@ -8331,7 +9172,7 @@ class RelationListToResponseFrame:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> RelationListToResponseFrame:
         return cls(
-            [RelationView.from_map(i) for i in m["items"]],
+            [_decode_relation_view(i) for i in m["items"]],
             list(m["next_cursor"]),
             m["cumulative_count"],
             m["is_final"],
@@ -8602,7 +9443,15 @@ def decode_payload(payload_type: type[_P], data: bytes) -> _P:
     try:
         return cast("_P", builder.from_map(_as_map(from_cbor(data))))
     except (CborError, KeyError, TypeError, ValueError) as exc:
-        if payload_type not in (SpaceStatusResponse, SubscriptionEvent, UnsubscribeResponse):
+        if payload_type not in (
+            EncodeResponse,
+            MemoryInspectResponse,
+            MemoryListResponseFrame,
+            RecallResponseFrame,
+            SpaceStatusResponse,
+            SubscriptionEvent,
+            UnsubscribeResponse,
+        ):
             raise
         from brain_db_sdk.errors import ProtocolError  # noqa: PLC0415 — errors imports wire types
 
@@ -9336,13 +10185,13 @@ class RelationGetResponse:
 
     def to_map(self) -> dict[str, Any]:
         return {
-            "relation": self.relation.to_map(),
+            "relation": _encode_relation_view(self.relation),
             "returned_via_supersession": self.returned_via_supersession,
         }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> RelationGetResponse:
-        return cls(RelationView.from_map(m["relation"]), m["returned_via_supersession"])
+        return cls(_decode_relation_view(m["relation"]), m["returned_via_supersession"])
 
 
 @dataclass
@@ -9450,34 +10299,32 @@ class TraversalStepWire:
     The wire keys ``from`` / ``to`` map to the ``from_`` / ``to`` attributes
     (``from`` is a Python keyword)."""
 
-    relation_id: bytes
+    identity: RelationIdentity
     from_: bytes
     to: bytes
-    relation_type: str
     polarity: Polarity
     modality: Modality
+    recurrence: Recurrence
     depth: int
 
     def to_map(self) -> dict[str, Any]:
         return {
-            "relation_id": self.relation_id,
+            "identity": _encode_relation_identity(self.identity),
             "from": self.from_,
             "to": self.to,
-            "relation_type": self.relation_type,
             "polarity": self.polarity,
             "modality": self.modality,
+            "recurrence": self.recurrence,
             "depth": self.depth,
         }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> TraversalStepWire:
         return cls(
-            m["relation_id"],
-            m["from"],
-            m["to"],
-            m["relation_type"],
-            m["polarity"],
-            m["modality"],
+            _decode_relation_identity(m["identity"]),
+            _wire_uuid(m["from"], "from"),
+            _wire_uuid(m["to"], "to"),
+            *_decode_relation_qualification(m),
             m["depth"],
         )
 
@@ -13224,8 +14071,8 @@ class InspectOccurrence:
     kind: InspectOccurrenceKind
     event_id: bytes | None = None
     predicate_id: int | None = None
-    said_at: SourceTime | None = None
-    event_time: PromotedEventTime | None = None
+    created_at: CreatedAt | None = None
+    promoted_assertion: PromotedAssertion | None = None
     mentions: TraceSection[InspectMention] | None = None
 
     def to_map(self) -> dict[str, Any]:
@@ -13240,9 +14087,13 @@ class InspectOccurrence:
             **_present_fields(
                 predicate_id=None if self.predicate_id is None else self.predicate_id
             ),
-            **_present_fields(said_at=None if self.said_at is None else self.said_at.to_map()),
             **_present_fields(
-                event_time=None if self.event_time is None else self.event_time.to_map()
+                created_at=None if self.created_at is None else self.created_at.to_map()
+            ),
+            **_present_fields(
+                promoted_assertion=None
+                if self.promoted_assertion is None
+                else self.promoted_assertion.to_map()
             ),
             **_present_fields(
                 mentions=None
@@ -13253,6 +14104,7 @@ class InspectOccurrence:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> InspectOccurrence:
+        _closed_map(m, *(entry.name for entry in fields(cls)))
         return cls(
             citation=TraceCitation.from_map(_as_map(m["citation"])),
             local_id=_wire_uint(m["local_id"], "u16", 16),
@@ -13262,12 +14114,10 @@ class InspectOccurrence:
             predicate_id=None
             if m.get("predicate_id") is None
             else _wire_uint(m["predicate_id"], "u32", 32),
-            said_at=None
-            if m.get("said_at") is None
-            else _source_time_from_map(_as_map(m["said_at"])),
-            event_time=None
-            if m.get("event_time") is None
-            else PromotedEventTime.from_map(_as_map(m["event_time"])),
+            created_at=_optional_from_map(m.get("created_at"), CreatedAt.from_map),
+            promoted_assertion=_optional_from_map(
+                m.get("promoted_assertion"), PromotedAssertion.from_map
+            ),
             mentions=None
             if m.get("mentions") is None
             else TraceSection.from_map(
@@ -13314,7 +14164,8 @@ class InspectRelationshipDocument:
     object_id: bytes
     polarity: Polarity
     modality: Modality
-    event_time: TraceTimeBounds | None = None
+    recurrence: Recurrence
+    promoted_assertion: PromotedAssertion | None = None
 
     def to_map(self) -> dict[str, Any]:
         return {
@@ -13325,13 +14176,13 @@ class InspectRelationshipDocument:
             "object_id": _wire_uuid(self.object_id, "[u8; 16]"),
             "polarity": self.polarity,
             "modality": self.modality,
-            **_present_fields(
-                event_time=None if self.event_time is None else self.event_time.to_map()
-            ),
+            "recurrence": self.recurrence,
+            **_present_fields(promoted_assertion=_optional_map(self.promoted_assertion)),
         }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> InspectRelationshipDocument:
+        _closed_map(m, *(entry.name for entry in fields(cls)))
         return cls(
             document_id=_wire_uuid(m["document_id"], "[u8; 16]"),
             citation=TraceCitation.from_map(_as_map(m["citation"])),
@@ -13340,9 +14191,10 @@ class InspectRelationshipDocument:
             object_id=_wire_uuid(m["object_id"], "[u8; 16]"),
             polarity=_event_variant(m["polarity"], _polarity_values),
             modality=_event_variant(m["modality"], _modality_values),
-            event_time=None
-            if m.get("event_time") is None
-            else TraceTimeBounds.from_map(_as_map(m["event_time"])),
+            recurrence=_event_variant(m["recurrence"], get_args(Recurrence)),
+            promoted_assertion=_optional_from_map(
+                m.get("promoted_assertion"), PromotedAssertion.from_map
+            ),
         )
 
 

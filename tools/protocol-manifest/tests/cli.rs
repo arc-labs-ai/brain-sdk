@@ -11,7 +11,7 @@ fn no_arguments_reports_usage() {
     assert!(output.stdout.is_empty());
     assert_eq!(
         output.stderr,
-        b"usage: protocol-manifest <file-or-directory> ...\n"
+        b"usage: protocol-manifest [--wire-helpers] [--select NAME] <file-or-directory> ...\n"
     );
 }
 

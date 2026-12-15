@@ -56,6 +56,10 @@ async fn encode_vector_direct_round_trips() {
         resp.value.lsn > 0,
         "direct-vector encode assigns a durable LSN"
     );
+    assert!(
+        resp.value.ingested_at > 0,
+        "Brain assigns an ingestion time"
+    );
     client.close().await.expect("close");
 }
 

@@ -1,5 +1,22 @@
 {
  "dtos": {
+  "AdmissionDiagnostic": {
+   "fields": [
+    {
+     "name": "ordinal",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "kind",
+     "serde": {},
+     "shape": "AdmissionDiagnosticKind"
+    }
+   ],
+   "serde": {
+    "deny_unknown_fields": true
+   }
+  },
   "AdmitReceiptRowDto": {
    "fields": [
     {
@@ -11,6 +28,53 @@
      "name": "disposition",
      "serde": {},
      "shape": "AdmissionDispositionDto"
+    }
+   ]
+  },
+  "AssertionFillerDto": {
+   "fields": [
+    {
+     "name": "slot",
+     "serde": {},
+     "shape": "StructuralSlot"
+    },
+    {
+     "name": "value",
+     "serde": {},
+     "shape": "AssertionValueDto"
+    },
+    {
+     "name": "citation",
+     "serde": {},
+     "shape": "Citation"
+    },
+    {
+     "name": "schema_role",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(string)"
+    },
+    {
+     "name": "label",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(string)"
+    },
+    {
+     "name": "question",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(QuestionView)"
+    },
+    {
+     "name": "purpose",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(bool)"
     }
    ]
   },
@@ -70,29 +134,34 @@
      "shape": "string"
     },
     {
-     "name": "fact_type",
+     "name": "text",
      "serde": {},
-     "shape": "FactType"
+     "shape": "string"
+    },
+    {
+     "name": "span",
+     "serde": {},
+     "shape": "Span"
+    },
+    {
+     "name": "kind",
+     "serde": {},
+     "shape": "AssertionKind"
     },
     {
      "name": "predicate",
      "serde": {},
-     "shape": "Predicate"
+     "shape": "opt(AssertionPredicateView)"
     },
     {
-     "name": "reporter",
+     "name": "roles",
      "serde": {},
-     "shape": "opt(SlotValueDto)"
+     "shape": "list(AssertionFillerDto)"
     },
     {
-     "name": "evidence",
+     "name": "circumstances",
      "serde": {},
-     "shape": "list(Span)"
-    },
-    {
-     "name": "slots",
-     "serde": {},
-     "shape": "SlotsDto"
+     "shape": "list(AssertionFillerDto)"
     },
     {
      "name": "polarity",
@@ -105,27 +174,200 @@
      "shape": "Modality"
     },
     {
+     "name": "recurrence",
+     "serde": {},
+     "shape": "Recurrence"
+    },
+    {
+     "name": "attribution",
+     "serde": {},
+     "shape": "list(AttributionDto)"
+    },
+    {
+     "name": "links",
+     "serde": {},
+     "shape": "list(AssertionLinkDto)"
+    },
+    {
+     "name": "nested",
+     "serde": {},
+     "shape": "bool"
+    },
+    {
+     "name": "fallback",
+     "serde": {},
+     "shape": "AssertionFallbackDto"
+    },
+    {
      "name": "time",
      "serde": {},
-     "shape": "AssertionTimeDto"
+     "shape": "opt(AssertionTimeDto)"
+    }
+   ]
+  },
+  "AssertionLinkDto": {
+   "fields": [
+    {
+     "name": "kind",
+     "serde": {},
+     "shape": "LinkKind"
+    },
+    {
+     "name": "target",
+     "serde": {},
+     "shape": "AssertionIdDto"
+    }
+   ]
+  },
+  "AssertionPredicateView": {
+   "fields": [
+    {
+     "name": "base_form",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "definition",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "text",
+     "serde": {},
+     "shape": "opt(string)"
+    },
+    {
+     "name": "span",
+     "serde": {},
+     "shape": "opt(Span)"
+    },
+    {
+     "name": "lang",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "resolution",
+     "serde": {},
+     "shape": "PredicateResolution"
+    }
+   ],
+   "serde": {
+    "deny_unknown_fields": true
+   }
+  },
+  "AssertionTimeAnchorDto": {
+   "fields": [
+    {
+     "name": "target",
+     "serde": {},
+     "shape": "AssertionIdDto"
+    },
+    {
+     "name": "relation",
+     "serde": {},
+     "shape": "AnchorRelation"
+    },
+    {
+     "name": "offset",
+     "serde": {},
+     "shape": "opt(AnchorOffsetView)"
     }
    ]
   },
   "AssertionTimeDto": {
    "fields": [
     {
-     "name": "event_time",
-     "serde": {
-      "with": "EventTimeDto"
-     },
-     "shape": "EventTimeDto"
+     "name": "text",
+     "serde": {},
+     "shape": "opt(string)"
     },
     {
-     "name": "validity",
+     "name": "span",
      "serde": {},
-     "shape": "opt(EventTimeDto)"
+     "shape": "opt(Span)"
+    },
+    {
+     "name": "value",
+     "serde": {},
+     "shape": "opt(string)"
+    },
+    {
+     "name": "precision",
+     "serde": {
+      "with": "TimePrecisionDto"
+     },
+     "shape": "TimePrecisionDto"
+    },
+    {
+     "name": "zone",
+     "serde": {},
+     "shape": "Zone"
+    },
+    {
+     "name": "approximate",
+     "serde": {},
+     "shape": "bool"
+    },
+    {
+     "name": "anchor",
+     "serde": {},
+     "shape": "opt(AssertionTimeAnchorDto)"
     }
    ]
+  },
+  "Attachment": {
+   "fields": [
+    {
+     "name": "text",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "media_type",
+     "serde": {},
+     "shape": "string"
+    }
+   ],
+   "serde": {
+    "deny_unknown_fields": true
+   }
+  },
+  "AttributionDto": {
+   "fields": [
+    {
+     "name": "agent",
+     "serde": {},
+     "shape": "AttributionAgentDto"
+    },
+    {
+     "name": "basis",
+     "serde": {},
+     "shape": "AttributionBasis"
+    },
+    {
+     "name": "span",
+     "serde": {},
+     "shape": "opt(Span)"
+    }
+   ]
+  },
+  "Audience": {
+   "fields": [
+    {
+     "name": "agent",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "primary",
+     "serde": {},
+     "shape": "bool"
+    }
+   ],
+   "serde": {
+    "deny_unknown_fields": true
+   }
   },
   "CapabilitiesDto": {
    "fields": [
@@ -156,45 +398,6 @@
     },
     {
      "name": "vector_dim",
-     "serde": {},
-     "shape": "int"
-    }
-   ]
-  },
-  "CivilDateTime": {
-   "fields": [
-    {
-     "name": "year",
-     "serde": {},
-     "shape": "int"
-    },
-    {
-     "name": "month",
-     "serde": {},
-     "shape": "int"
-    },
-    {
-     "name": "day",
-     "serde": {},
-     "shape": "int"
-    },
-    {
-     "name": "hour",
-     "serde": {},
-     "shape": "int"
-    },
-    {
-     "name": "minute",
-     "serde": {},
-     "shape": "int"
-    },
-    {
-     "name": "second",
-     "serde": {},
-     "shape": "int"
-    },
-    {
-     "name": "nanosecond",
      "serde": {},
      "shape": "int"
     }
@@ -254,6 +457,14 @@
      "name": "outcome",
      "serde": {},
      "shape": "ComposeDisposition"
+    },
+    {
+     "name": "time_path",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(TimeRejectionPath)"
     }
    ]
   },
@@ -293,6 +504,11 @@
      "name": "relation_type",
      "serde": {},
      "shape": "string"
+    },
+    {
+     "name": "definition",
+     "serde": {},
+     "shape": "opt(string)"
     },
     {
      "name": "from_entity",
@@ -492,6 +708,34 @@
     }
    ]
   },
+  "CreatedAtDto": {
+   "fields": [
+    {
+     "name": "value",
+     "serde": {
+      "with": "TimePointDto"
+     },
+     "shape": "TimePointDto"
+    },
+    {
+     "name": "precision",
+     "serde": {
+      "with": "TimePrecisionDto"
+     },
+     "shape": "TimePrecisionDto"
+    },
+    {
+     "name": "zone",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(Zone)"
+    }
+   ],
+   "serde": {
+    "deny_unknown_fields": true
+   }
+  },
   "DeleteLlmCredentialDto": {
    "fields": [
     {
@@ -678,9 +922,9 @@
      "shape": "MemoryKindDto"
     },
     {
-     "name": "created_at_unix_nanos",
+     "name": "ingested_at",
      "serde": {},
-     "shape": "int"
+     "shape": "string"
     },
     {
      "name": "auto_edges_added",
@@ -852,6 +1096,11 @@
      "name": "modality",
      "serde": {},
      "shape": "Modality"
+    },
+    {
+     "name": "recurrence",
+     "serde": {},
+     "shape": "Recurrence"
     }
    ]
   },
@@ -1096,26 +1345,26 @@
      "shape": "opt(string)"
     },
     {
-     "name": "said_at",
+     "name": "created_at",
      "serde": {
       "skip_serializing_if": "Option::is_none"
      },
-     "shape": "opt(SourceTimeDto)"
+     "shape": "opt(CreatedAtDto)"
     },
     {
-     "name": "event_time",
+     "name": "assertion",
      "serde": {
       "skip_serializing_if": "Option::is_none"
      },
-     "shape": "opt(PromotedEventTimeDto)"
+     "shape": "opt(PromotedAssertionDto)"
     },
     {
-     "name": "created_at_unix_nanos",
+     "name": "ingested_at",
      "serde": {},
-     "shape": "int"
+     "shape": "string"
     },
     {
-     "name": "speaker",
+     "name": "creator",
      "serde": {},
      "shape": "opt(string)"
     },
@@ -1259,9 +1508,11 @@
      "shape": "string"
     },
     {
-     "name": "label",
-     "serde": {},
-     "shape": "string"
+     "name": "identity",
+     "serde": {
+      "flatten": true
+     },
+     "shape": "GraphEdgeIdentityDto"
     },
     {
      "name": "polarity",
@@ -1276,6 +1527,13 @@
       "skip_serializing_if": "Option::is_none"
      },
      "shape": "opt(Modality)"
+    },
+    {
+     "name": "recurrence",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(Recurrence)"
     }
    ]
   },
@@ -2064,7 +2322,7 @@
   "MemoryHit": {
    "fields": [
     {
-     "name": "speaker",
+     "name": "creator",
      "serde": {},
      "shape": "opt(string)"
     },
@@ -2109,9 +2367,9 @@
      "shape": "MemoryKindDto"
     },
     {
-     "name": "created_at_unix_nanos",
+     "name": "ingested_at",
      "serde": {},
-     "shape": "int"
+     "shape": "string"
     },
     {
      "name": "graph",
@@ -2181,18 +2439,18 @@
      "shape": "opt(int)"
     },
     {
-     "name": "said_at",
+     "name": "created_at",
      "serde": {
       "skip_serializing_if": "Option::is_none"
      },
-     "shape": "opt(SourceTimeDto)"
+     "shape": "opt(CreatedAtDto)"
     },
     {
-     "name": "event_time",
+     "name": "assertion",
      "serde": {
       "skip_serializing_if": "Option::is_none"
      },
-     "shape": "opt(PromotedEventTimeDto)"
+     "shape": "opt(PromotedAssertionDto)"
     },
     {
      "name": "edges_out_count",
@@ -2288,16 +2546,16 @@
      "shape": "MemoryStateDto"
     },
     {
-     "name": "created_at_unix_nanos",
+     "name": "ingested_at",
      "serde": {},
-     "shape": "int"
+     "shape": "string"
     },
     {
-     "name": "said_at",
+     "name": "created_at",
      "serde": {
       "skip_serializing_if": "Option::is_none"
      },
-     "shape": "opt(SourceTimeDto)"
+     "shape": "opt(CreatedAtDto)"
     },
     {
      "name": "last_accessed_at_unix_nanos",
@@ -2497,6 +2755,23 @@
     }
    ]
   },
+  "OpenRelationLabel": {
+   "fields": [
+    {
+     "name": "text",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "definition",
+     "serde": {},
+     "shape": "string"
+    }
+   ],
+   "serde": {
+    "deny_unknown_fields": true
+   }
+  },
   "PermissionsDto": {
    "fields": [
     {
@@ -2640,19 +2915,35 @@
     }
    ]
   },
-  "PromotedEventTimeDto": {
+  "PromotedAssertionDto": {
    "fields": [
     {
-     "name": "assertion_id",
+     "name": "id",
      "serde": {},
      "shape": "AssertionIdDto"
     },
     {
-     "name": "interval",
+     "name": "time",
+     "serde": {},
+     "shape": "opt(PromotedTimeDto)"
+    }
+   ]
+  },
+  "PromotedTimeDto": {
+   "fields": [
+    {
+     "name": "start",
      "serde": {
-      "with": "TimeIntervalDto"
+      "with": "AssertionTimeBoundDto"
      },
-     "shape": "TimeIntervalDto"
+     "shape": "AssertionTimeBoundDto"
+    },
+    {
+     "name": "end",
+     "serde": {
+      "with": "AssertionTimeBoundDto"
+     },
+     "shape": "AssertionTimeBoundDto"
     },
     {
      "name": "precision",
@@ -2667,19 +2958,17 @@
      "shape": "bool"
     },
     {
-     "name": "quote_span",
+     "name": "span",
      "serde": {},
-     "shape": "Span"
+     "shape": "opt(Span)"
     },
     {
      "name": "anchor",
-     "serde": {
-      "with": "TimeAnchorDto"
-     },
-     "shape": "TimeAnchorDto"
+     "serde": {},
+     "shape": "opt(AssertionTimeAnchorDto)"
     },
     {
-     "name": "quote",
+     "name": "text",
      "serde": {
       "skip_serializing_if": "Option::is_none"
      },
@@ -2763,17 +3052,75 @@
     }
    ]
   },
-  "Quantity": {
+  "QuantityDto": {
    "fields": [
     {
      "name": "value",
      "serde": {},
-     "shape": "float"
+     "shape": "QuantityValue"
     },
     {
-     "name": "amount",
+     "name": "unit",
      "serde": {},
-     "shape": "Span"
+     "shape": "QuantityUnit"
+    },
+    {
+     "name": "property",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "of",
+     "serde": {},
+     "shape": "opt(QuantityOfDto)"
+    },
+    {
+     "name": "approximate",
+     "serde": {},
+     "shape": "bool"
+    },
+    {
+     "name": "subset_of",
+     "serde": {},
+     "shape": "opt(QuantityReferenceDto)"
+    },
+    {
+     "name": "inferred",
+     "serde": {},
+     "shape": "bool"
+    },
+    {
+     "name": "derived",
+     "serde": {},
+     "shape": "bool"
+    },
+    {
+     "name": "spans",
+     "serde": {},
+     "shape": "QuantitySpans"
+    }
+   ]
+  },
+  "QuantityReferenceDto": {
+   "fields": [
+    {
+     "name": "assertion",
+     "serde": {},
+     "shape": "AssertionIdDto"
+    },
+    {
+     "name": "ordinal",
+     "serde": {},
+     "shape": "int"
+    }
+   ]
+  },
+  "QuantitySpans": {
+   "fields": [
+    {
+     "name": "value",
+     "serde": {},
+     "shape": "opt(Span)"
     },
     {
      "name": "unit",
@@ -2784,13 +3131,28 @@
      "name": "of",
      "serde": {},
      "shape": "opt(Span)"
+    }
+   ],
+   "serde": {
+    "deny_unknown_fields": true
+   }
+  },
+  "QuantityUnit": {
+   "fields": [
+    {
+     "name": "text",
+     "serde": {},
+     "shape": "string"
     },
     {
-     "name": "approximate",
+     "name": "code",
      "serde": {},
-     "shape": "bool"
+     "shape": "opt(string)"
     }
-   ]
+   ],
+   "serde": {
+    "deny_unknown_fields": true
+   }
   },
   "QueryBody": {
    "fields": [
@@ -3247,6 +3609,11 @@
      "name": "modality",
      "serde": {},
      "shape": "Modality"
+    },
+    {
+     "name": "recurrence",
+     "serde": {},
+     "shape": "Recurrence"
     }
    ]
   },
@@ -4028,6 +4395,27 @@
     }
    ]
   },
+  "ReceiptRows<AdmissionDiagnostic>": {
+   "fields": [
+    {
+     "name": "rows",
+     "serde": {
+      "deserialize_with": "deserialize_bounded_rows::<_, _, DERIVATION_RECEIPT_MAX_ROWS>"
+     },
+     "shape": "list(AdmissionDiagnostic)"
+    },
+    {
+     "name": "total",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "returned",
+     "serde": {},
+     "shape": "int"
+    }
+   ]
+  },
   "ReceiptRows<AdmitReceiptRowDto>": {
    "fields": [
     {
@@ -4136,14 +4524,11 @@
   "RelationDetailDto": {
    "fields": [
     {
-     "name": "relation_id",
-     "serde": {},
-     "shape": "string"
-    },
-    {
-     "name": "relation_type",
-     "serde": {},
-     "shape": "string"
+     "name": "identity",
+     "serde": {
+      "flatten": true
+     },
+     "shape": "RelationIdentityDto"
     },
     {
      "name": "polarity",
@@ -4156,6 +4541,11 @@
      "shape": "Modality"
     },
     {
+     "name": "recurrence",
+     "serde": {},
+     "shape": "Recurrence"
+    },
+    {
      "name": "from_entity",
      "serde": {},
      "shape": "string"
@@ -4166,75 +4556,42 @@
      "shape": "string"
     },
     {
-     "name": "confidence",
+     "name": "typed",
+     "serde": {
+      "flatten": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(TypedRelationDetailsDto)"
+    }
+   ]
+  },
+  "RelationIdentityDto": {
+   "fields": [
+    {
+     "name": "label",
      "serde": {},
-     "shape": "float"
+     "shape": "RelationLabelDto"
     },
     {
-     "name": "valid_from_unix_nanos",
-     "serde": {},
-     "shape": "int"
-    },
-    {
-     "name": "valid_to_unix_nanos",
-     "serde": {},
-     "shape": "int"
-    },
-    {
-     "name": "is_symmetric",
-     "serde": {},
-     "shape": "bool"
-    },
-    {
-     "name": "properties",
+     "name": "relation_id",
      "serde": {
       "skip_serializing_if": "Option::is_none"
      },
      "shape": "opt(string)"
     },
     {
-     "name": "version",
-     "serde": {},
-     "shape": "int"
-    },
-    {
-     "name": "superseded_by",
+     "name": "assertion_id",
      "serde": {
       "skip_serializing_if": "Option::is_none"
      },
-     "shape": "opt(string)"
+     "shape": "opt(AssertionIdDto)"
     },
     {
-     "name": "supersedes",
+     "name": "ordinal",
      "serde": {
       "skip_serializing_if": "Option::is_none"
      },
-     "shape": "opt(string)"
-    },
-    {
-     "name": "chain_root",
-     "serde": {},
-     "shape": "string"
-    },
-    {
-     "name": "extractor_id",
-     "serde": {},
-     "shape": "int"
-    },
-    {
-     "name": "extracted_at_unix_nanos",
-     "serde": {},
-     "shape": "int"
-    },
-    {
-     "name": "tombstoned_at_unix_nanos",
-     "serde": {},
-     "shape": "int"
-    },
-    {
-     "name": "tombstoned",
-     "serde": {},
-     "shape": "bool"
+     "shape": "opt(int)"
     }
    ]
   },
@@ -4672,6 +5029,34 @@
     }
    ]
   },
+  "SegmentSourceDto": {
+   "fields": [
+    {
+     "name": "span",
+     "serde": {},
+     "shape": "Span"
+    },
+    {
+     "name": "created_at",
+     "serde": {
+      "default": true,
+      "deserialize_with": "deserialize_created_at",
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(CreatedAtDto)"
+    },
+    {
+     "name": "creator",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(string)"
+    }
+   ],
+   "serde": {
+    "deny_unknown_fields": true
+   }
+  },
   "SessionErasedDto": {
    "fields": [
     {
@@ -4767,7 +5152,12 @@
      "shape": "int"
     },
     {
-     "name": "role",
+     "name": "slot",
+     "serde": {},
+     "shape": "StructuralSlot"
+    },
+    {
+     "name": "filler",
      "serde": {},
      "shape": "int"
     },
@@ -4778,105 +5168,106 @@
     }
    ]
   },
-  "SlotsDto": {
+  "Source": {
    "fields": [
     {
-     "name": "values",
+     "name": "id",
      "serde": {},
-     "shape": "list(tuple(int, SlotValueDto))"
+     "shape": "opt(string)"
     },
     {
-     "name": "quantities",
+     "name": "title",
      "serde": {},
-     "shape": "list(Quantity)"
-    }
-   ]
-  },
-  "SourceAttachment": {
-   "fields": [
+     "shape": "opt(string)"
+    },
     {
-     "name": "kind",
+     "name": "part_of",
      "serde": {},
-     "shape": "string"
-    },
-    {
-     "name": "caption",
-     "serde": {
-      "skip_serializing_if": "Option::is_none"
-     },
      "shape": "opt(string)"
-    }
-   ]
-  },
-  "SourceContextDto": {
-   "fields": [
-    {
-     "name": "said_at",
-     "serde": {
-      "skip_serializing_if": "Option::is_none"
-     },
-     "shape": "opt(SourceTimeDto)"
-    },
-    {
-     "name": "locale",
-     "serde": {
-      "default": true,
-      "deserialize_with": "deserialize_locale",
-      "skip_serializing_if": "Option::is_none"
-     },
-     "shape": "opt(string)"
-    },
-    {
-     "name": "speaker",
-     "serde": {
-      "skip_serializing_if": "Option::is_none"
-     },
-     "shape": "opt(string)"
-    },
-    {
-     "name": "listener",
-     "serde": {
-      "skip_serializing_if": "Option::is_none"
-     },
-     "shape": "opt(string)"
-    },
-    {
-     "name": "document",
-     "serde": {
-      "skip_serializing_if": "Option::is_none"
-     },
-     "shape": "opt(SourceDocument)"
-    },
-    {
-     "name": "attachments",
-     "serde": {
-      "default": true,
-      "skip_serializing_if": "Vec::is_empty"
-     },
-     "shape": "list(SourceAttachment)"
     }
    ],
    "serde": {
     "deny_unknown_fields": true
    }
   },
-  "SourceDocument": {
+  "SourceContextDto": {
    "fields": [
     {
-     "name": "id",
+     "name": "created_at",
+     "serde": {
+      "default": true,
+      "deserialize_with": "deserialize_created_at",
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(CreatedAtDto)"
+    },
+    {
+     "name": "creator",
      "serde": {
       "skip_serializing_if": "Option::is_none"
      },
      "shape": "opt(string)"
     },
     {
-     "name": "title",
+     "name": "submitter",
      "serde": {
       "skip_serializing_if": "Option::is_none"
      },
      "shape": "opt(string)"
+    },
+    {
+     "name": "audience",
+     "serde": {
+      "default": true,
+      "deserialize_with": "deserialize_source_rows::<_, _, 4096>",
+      "skip_serializing_if": "Vec::is_empty"
+     },
+     "shape": "list(Audience)"
+    },
+    {
+     "name": "source",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(Source)"
+    },
+    {
+     "name": "attachments",
+     "serde": {
+      "default": true,
+      "deserialize_with": "deserialize_source_rows::<_, _, 16>",
+      "skip_serializing_if": "Vec::is_empty"
+     },
+     "shape": "list(Attachment)"
+    },
+    {
+     "name": "lang",
+     "serde": {
+      "default": true,
+      "deserialize_with": "deserialize_lang",
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(string)"
+    },
+    {
+     "name": "region",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(string)"
+    },
+    {
+     "name": "segments",
+     "serde": {
+      "default": true,
+      "deserialize_with": "deserialize_source_rows::<_, _, 4096>"
+     },
+     "shape": "list(SegmentSourceDto)"
     }
-   ]
+   ],
+   "serde": {
+    "deny_unknown_fields": true
+   }
   },
   "SpaceCountsDto": {
    "fields": [
@@ -5212,6 +5603,13 @@
       "skip_serializing_if": "Option::is_none"
      },
      "shape": "opt(Modality)"
+    },
+    {
+     "name": "recurrence",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(Recurrence)"
     }
    ]
   },
@@ -5271,16 +5669,16 @@
      "shape": "float"
     },
     {
-     "name": "created_at_unix_nanos",
+     "name": "ingested_at",
      "serde": {},
-     "shape": "int"
+     "shape": "string"
     },
     {
-     "name": "said_at",
+     "name": "created_at",
      "serde": {
       "skip_serializing_if": "Option::is_none"
      },
-     "shape": "opt(SourceTimeDto)"
+     "shape": "opt(CreatedAtDto)"
     },
     {
      "name": "vector_dim",
@@ -5694,27 +6092,6 @@
     }
    ]
   },
-  "TimeIntervalDto": {
-   "fields": [
-    {
-     "name": "start",
-     "serde": {
-      "with": "TimeBoundDto"
-     },
-     "shape": "TimeBoundDto"
-    },
-    {
-     "name": "end",
-     "serde": {
-      "with": "TimeBoundDto"
-     },
-     "shape": "TimeBoundDto"
-    }
-   ],
-   "serde": {
-    "remote": "TimeInterval"
-   }
-  },
   "TimeRangeDto": {
    "fields": [
     {
@@ -5815,9 +6192,11 @@
   "TraversalStepDto": {
    "fields": [
     {
-     "name": "relation_id",
-     "serde": {},
-     "shape": "string"
+     "name": "identity",
+     "serde": {
+      "flatten": true
+     },
+     "shape": "RelationIdentityDto"
     },
     {
      "name": "from",
@@ -5826,11 +6205,6 @@
     },
     {
      "name": "to",
-     "serde": {},
-     "shape": "string"
-    },
-    {
-     "name": "relation_type",
      "serde": {},
      "shape": "string"
     },
@@ -5848,6 +6222,11 @@
      "name": "modality",
      "serde": {},
      "shape": "Modality"
+    },
+    {
+     "name": "recurrence",
+     "serde": {},
+     "shape": "Recurrence"
     }
    ]
   },
@@ -5904,6 +6283,81 @@
     },
     {
      "name": "truncated",
+     "serde": {},
+     "shape": "bool"
+    }
+   ]
+  },
+  "TypedRelationDetailsDto": {
+   "fields": [
+    {
+     "name": "confidence",
+     "serde": {},
+     "shape": "float"
+    },
+    {
+     "name": "valid_from_unix_nanos",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "valid_to_unix_nanos",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "is_symmetric",
+     "serde": {},
+     "shape": "bool"
+    },
+    {
+     "name": "properties",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(string)"
+    },
+    {
+     "name": "version",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "superseded_by",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(string)"
+    },
+    {
+     "name": "supersedes",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(string)"
+    },
+    {
+     "name": "chain_root",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "extractor_id",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "extracted_at_unix_nanos",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "tombstoned_at_unix_nanos",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "tombstoned",
      "serde": {},
      "shape": "bool"
     }
@@ -6010,6 +6464,25 @@
   }
  },
  "enums": {
+  "AdmissionDiagnosticKind": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "DeclaredRoleMismatch"
+    },
+    {
+     "name": "DeclaredValueMismatch"
+    },
+    {
+     "name": "MissingTimeAnchor"
+    },
+    {
+     "name": "UnresolvedTimeAnchor"
+    }
+   ]
+  },
   "AdmissionDispositionDto": {
    "serde": {
     "rename_all": "snake_case"
@@ -6051,6 +6524,24 @@
     },
     {
      "name": "InvalidAssertion"
+    },
+    {
+     "name": "DuplicateIdentity"
+    },
+    {
+     "name": "OutOfScopeReference"
+    },
+    {
+     "name": "StaleReference"
+    },
+    {
+     "name": "InvalidLink"
+    },
+    {
+     "name": "InvalidTimeAnchor"
+    },
+    {
+     "name": "InvalidQuantityReference"
     }
    ]
   },
@@ -6096,45 +6587,225 @@
        "name": "downgrades",
        "serde": {},
        "shape": "ReceiptRows<SlotDowngradeView>"
+      },
+      {
+       "name": "diagnostics",
+       "serde": {},
+       "shape": "ReceiptRows<AdmissionDiagnostic>"
       }
      ],
      "name": "Completed"
     }
    ]
   },
-  "AnchorFailureDto": {
+  "AnchorOffsetView": {
    "serde": {
-    "remote": "AnchorFailure",
     "rename_all": "snake_case"
    },
    "variants": [
     {
-     "name": "Absent"
+     "name": "Exact",
+     "payload": "string"
     },
     {
-     "name": "AnchorTooCoarse"
+     "name": "AtMost",
+     "payload": "string"
     }
    ]
   },
-  "AssertionLiteral": {
+  "AnchorRelation": {
    "serde": {
     "rename_all": "snake_case"
    },
    "variants": [
     {
-     "name": "Text"
+     "name": "Before"
     },
     {
-     "name": "Integer",
-     "payload": "int"
+     "name": "After"
     },
     {
-     "name": "Float",
-     "payload": "float"
+     "name": "During"
     },
     {
-     "name": "Bool",
-     "payload": "bool"
+     "name": "Starts"
+    },
+    {
+     "name": "Ends"
+    },
+    {
+     "name": "Until"
+    }
+   ]
+  },
+  "AssertionFallbackDto": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Declared"
+    },
+    {
+     "name": "Open"
+    },
+    {
+     "fields": [
+      {
+       "name": "created_at",
+       "serde": {},
+       "shape": "opt(CreatedAtDto)"
+      }
+     ],
+     "name": "Unstructured"
+    }
+   ]
+  },
+  "AssertionKind": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Event"
+    },
+    {
+     "name": "State"
+    }
+   ]
+  },
+  "AssertionTimeBoundDto": {
+   "serde": {
+    "remote": "AssertionTimeBound",
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Known",
+     "payload": "TimePointDto",
+     "payload_serde": {
+      "with": "TimePointDto"
+     }
+    },
+    {
+     "name": "Uncertain",
+     "payload": "TimePointDto",
+     "payload_serde": {
+      "with": "TimePointDto"
+     }
+    },
+    {
+     "name": "Open"
+    },
+    {
+     "name": "Unknown"
+    },
+    {
+     "name": "Unresolved"
+    }
+   ]
+  },
+  "AssertionValueDto": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "fields": [
+      {
+       "name": "id",
+       "serde": {},
+       "shape": "string"
+      },
+      {
+       "name": "text",
+       "serde": {},
+       "shape": "opt(string)"
+      }
+     ],
+     "name": "Entity"
+    },
+    {
+     "name": "Literal",
+     "payload": "string"
+    },
+    {
+     "name": "Quantity",
+     "payload": "QuantityDto"
+    },
+    {
+     "name": "Time",
+     "payload": "AssertionTimeDto"
+    },
+    {
+     "name": "Assertion",
+     "payload": "AssertionIdDto"
+    }
+   ]
+  },
+  "AttributionAgentDto": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Creator"
+    },
+    {
+     "name": "Audience"
+    },
+    {
+     "name": "Source"
+    },
+    {
+     "name": "SegmentCreator"
+    },
+    {
+     "name": "Entity",
+     "payload": "string"
+    },
+    {
+     "name": "Literal",
+     "payload": "string"
+    }
+   ]
+  },
+  "AttributionBasis": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Observed"
+    },
+    {
+     "name": "Reported"
+    },
+    {
+     "name": "Recorded"
+    },
+    {
+     "name": "Inferred"
+    }
+   ]
+  },
+  "Citation": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Span",
+     "payload": "Span"
+    },
+    {
+     "name": "Creator"
+    },
+    {
+     "name": "PrimaryAudience"
+    },
+    {
+     "name": "Inferred"
     }
    ]
   },
@@ -6224,6 +6895,18 @@
     },
     {
      "name": "LimitExceeded"
+    },
+    {
+     "name": "SchemaMismatch"
+    },
+    {
+     "name": "InvalidSlot"
+    },
+    {
+     "name": "InvalidReference"
+    },
+    {
+     "name": "DuplicateIdentity"
     }
    ]
   },
@@ -6415,75 +7098,6 @@
     }
    ]
   },
-  "EntityProvenance": {
-   "serde": {
-    "rename_all": "snake_case"
-   },
-   "variants": [
-    {
-     "name": "Span",
-     "payload": "Span"
-    },
-    {
-     "name": "SourceRole",
-     "payload": "SourceRole"
-    }
-   ]
-  },
-  "EventTimeDto": {
-   "serde": {
-    "remote": "EventTime",
-    "rename_all": "snake_case"
-   },
-   "variants": [
-    {
-     "fields": [
-      {
-       "name": "interval",
-       "serde": {
-        "with": "TimeIntervalDto"
-       },
-       "shape": "TimeIntervalDto"
-      },
-      {
-       "name": "precision",
-       "serde": {
-        "with": "TimePrecisionDto"
-       },
-       "shape": "TimePrecisionDto"
-      },
-      {
-       "name": "approximate",
-       "serde": {},
-       "shape": "bool"
-      },
-      {
-       "name": "quote",
-       "serde": {},
-       "shape": "Span"
-      },
-      {
-       "name": "anchor",
-       "serde": {
-        "with": "TimeAnchorDto"
-       },
-       "shape": "TimeAnchorDto"
-      }
-     ],
-     "name": "Resolved"
-    },
-    {
-     "name": "ObservedAt"
-    },
-    {
-     "name": "Unknown",
-     "payload": "UnknownTimeReasonDto",
-     "payload_serde": {
-      "with": "UnknownTimeReasonDto"
-     }
-    }
-   ]
-  },
   "ExtractorKindDto": {
    "serde": {
     "rename_all": "snake_case"
@@ -6500,28 +7114,46 @@
     }
    ]
   },
-  "FactType": {
+  "GenericRelationSlot": {
    "serde": {
     "rename_all": "snake_case"
    },
    "variants": [
     {
-     "name": "Event"
+     "name": "Object"
     },
     {
-     "name": "State"
+     "name": "Recipient"
     },
     {
-     "name": "Preference"
+     "name": "Participant"
     },
     {
-     "name": "Attribute"
+     "name": "Destination"
     },
     {
-     "name": "Relationship"
+     "name": "Location"
+    }
+   ]
+  },
+  "GraphEdgeIdentityDto": {
+   "serde": {
+    "untagged": true
+   },
+   "variants": [
+    {
+     "name": "Relation",
+     "payload": "RelationIdentityDto"
     },
     {
-     "name": "Rule"
+     "fields": [
+      {
+       "name": "label",
+       "serde": {},
+       "shape": "string"
+      }
+     ],
+     "name": "Display"
     }
    ]
   },
@@ -7017,6 +7649,28 @@
     }
    ]
   },
+  "LinkKind": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Corrects"
+    },
+    {
+     "name": "ExceptionTo"
+    },
+    {
+     "name": "InsteadOf"
+    },
+    {
+     "name": "PartOf"
+    },
+    {
+     "name": "Supports"
+    }
+   ]
+  },
   "MemoryKindDto": {
    "serde": {
     "rename_all": "snake_case"
@@ -7093,22 +7747,28 @@
      "name": "Actual"
     },
     {
-     "name": "Habitual"
+     "name": "Possible"
     },
     {
-     "name": "Planned"
+     "name": "Expected"
+    },
+    {
+     "name": "Intended"
     },
     {
      "name": "Scheduled"
     },
     {
-     "name": "Hypothetical"
+     "name": "Desired"
+    },
+    {
+     "name": "Required"
     },
     {
      "name": "Permitted"
     },
     {
-     "name": "Desired"
+     "name": "Counterfactual"
     }
    ]
   },
@@ -7118,31 +7778,24 @@
    },
    "variants": [
     {
-     "name": "Affirmed"
+     "name": "Positive"
     },
     {
-     "name": "Denied"
+     "name": "Negative"
     }
    ]
   },
-  "Predicate": {
+  "PredicateResolution": {
    "serde": {
     "rename_all": "snake_case"
    },
    "variants": [
     {
-     "name": "Canonical",
+     "name": "Declared",
      "payload": "int"
     },
     {
-     "fields": [
-      {
-       "name": "surface",
-       "serde": {},
-       "shape": "Span"
-      }
-     ],
-     "name": "Unresolved"
+     "name": "Open"
     }
    ]
   },
@@ -7168,6 +7821,61 @@
     },
     {
      "name": "OutOfCallerScope"
+    }
+   ]
+  },
+  "QuantityOfDto": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Entity",
+     "payload": "string"
+    },
+    {
+     "name": "Role",
+     "payload": "string"
+    }
+   ]
+  },
+  "QuantityValue": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Value",
+     "payload": "string"
+    },
+    {
+     "fields": [
+      {
+       "name": "low",
+       "serde": {},
+       "shape": "string"
+      },
+      {
+       "name": "high",
+       "serde": {},
+       "shape": "string"
+      }
+     ],
+     "name": "Range"
+    }
+   ]
+  },
+  "QuestionView": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Whether"
+    },
+    {
+     "name": "Which",
+     "payload": "StructuralSlot"
     }
    ]
   },
@@ -7259,6 +7967,68 @@
       }
      ],
      "name": "Failed"
+    }
+   ]
+  },
+  "Recurrence": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Single"
+    },
+    {
+     "name": "Recurring"
+    }
+   ]
+  },
+  "RelationLabelDto": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "fields": [
+      {
+       "name": "relation_type",
+       "serde": {},
+       "shape": "string"
+      },
+      {
+       "name": "open_label",
+       "serde": {
+        "skip_serializing_if": "Option::is_none"
+       },
+       "shape": "opt(OpenRelationLabel)"
+      }
+     ],
+     "name": "Typed"
+    },
+    {
+     "fields": [
+      {
+       "name": "slot",
+       "serde": {},
+       "shape": "GenericRelationSlot"
+      },
+      {
+       "name": "base_form",
+       "serde": {},
+       "shape": "string"
+      },
+      {
+       "name": "definition",
+       "serde": {},
+       "shape": "string"
+      },
+      {
+       "name": "lang",
+       "serde": {},
+       "shape": "string"
+      }
+     ],
+     "name": "Generic"
     }
    ]
   },
@@ -7461,140 +8231,6 @@
     }
    ]
   },
-  "SlotCitation": {
-   "serde": {
-    "rename_all": "snake_case"
-   },
-   "variants": [
-    {
-     "name": "Span",
-     "payload": "Span"
-    },
-    {
-     "name": "SourceRole",
-     "payload": "SourceRole"
-    }
-   ]
-  },
-  "SlotValueDto": {
-   "serde": {
-    "rename_all": "snake_case"
-   },
-   "variants": [
-    {
-     "fields": [
-      {
-       "name": "id",
-       "serde": {},
-       "shape": "string"
-      },
-      {
-       "name": "provenance",
-       "serde": {},
-       "shape": "EntityProvenance"
-      }
-     ],
-     "name": "Entity"
-    },
-    {
-     "fields": [
-      {
-       "name": "value",
-       "serde": {},
-       "shape": "AssertionLiteral"
-      },
-      {
-       "name": "citation",
-       "serde": {},
-       "shape": "SlotCitation"
-      }
-     ],
-     "name": "Literal"
-    },
-    {
-     "fields": [
-      {
-       "name": "span",
-       "serde": {},
-       "shape": "Span"
-      }
-     ],
-     "name": "Unresolved"
-    }
-   ]
-  },
-  "SourceRole": {
-   "serde": {
-    "rename_all": "snake_case"
-   },
-   "variants": [
-    {
-     "name": "Speaker"
-    },
-    {
-     "name": "Listener"
-    },
-    {
-     "name": "Document"
-    }
-   ]
-  },
-  "SourceTimeDto": {
-   "serde": {
-    "deny_unknown_fields": true,
-    "rename_all": "snake_case"
-   },
-   "variants": [
-    {
-     "fields": [
-      {
-       "name": "dt",
-       "serde": {
-        "deserialize_with": "deserialize_civil"
-       },
-       "shape": "CivilDateTimeDto"
-      },
-      {
-       "name": "precision",
-       "serde": {
-        "with": "TimePrecisionDto"
-       },
-       "shape": "TimePrecisionDto"
-      }
-     ],
-     "name": "Civil"
-    },
-    {
-     "fields": [
-      {
-       "name": "nanos",
-       "serde": {
-        "deserialize_with": "deserialize_nanos",
-        "serialize_with": "serialize_nanos"
-       },
-       "shape": "string"
-      },
-      {
-       "name": "precision",
-       "serde": {
-        "with": "TimePrecisionDto"
-       },
-       "shape": "TimePrecisionDto"
-      },
-      {
-       "name": "zone",
-       "serde": {
-        "default": true,
-        "deserialize_with": "deserialize_zone",
-        "skip_serializing_if": "Option::is_none"
-       },
-       "shape": "opt(int)"
-      }
-     ],
-     "name": "Instant"
-    }
-   ]
-  },
   "StageEventDto": {
    "serde": {
     "rename_all": "snake_case",
@@ -7780,58 +8416,55 @@
     }
    ]
   },
-  "TimeAnchorDto": {
+  "StructuralSlot": {
    "serde": {
-    "remote": "TimeAnchor",
     "rename_all": "snake_case"
    },
    "variants": [
     {
-     "name": "Absolute"
+     "name": "Subject"
     },
     {
-     "name": "SaidAt"
+     "name": "Object"
     },
     {
-     "name": "RelativeTo",
-     "payload": "int"
+     "name": "Recipient"
     },
     {
-     "name": "AfterAssertion",
-     "payload": "int"
+     "name": "Participant"
     },
     {
-     "fields": [
-      {
-       "name": "start",
-       "serde": {},
-       "shape": "int"
-      },
-      {
-       "name": "end",
-       "serde": {},
-       "shape": "int"
-      }
-     ],
-     "name": "BetweenAssertions"
-    }
-   ]
-  },
-  "TimeBoundDto": {
-   "serde": {
-    "remote": "Bound",
-    "rename_all": "snake_case"
-   },
-   "variants": [
-    {
-     "name": "Closed",
-     "payload": "TimePointDto",
-     "payload_serde": {
-      "with": "TimePointDto"
-     }
+     "name": "Content"
     },
     {
-     "name": "Open"
+     "name": "Origin"
+    },
+    {
+     "name": "Destination"
+    },
+    {
+     "name": "Qualifiers"
+    },
+    {
+     "name": "About"
+    },
+    {
+     "name": "Location"
+    },
+    {
+     "name": "Time"
+    },
+    {
+     "name": "Reason"
+    },
+    {
+     "name": "Manner"
+    },
+    {
+     "name": "Condition"
+    },
+    {
+     "name": "Quantity"
     }
    ]
   },
@@ -7845,12 +8478,16 @@
      "name": "Instant",
      "payload": "string",
      "payload_serde": {
+      "deserialize_with": "deserialize_nanos",
       "serialize_with": "serialize_nanos"
      }
     },
     {
      "name": "Civil",
-     "payload": "CivilDateTime"
+     "payload": "CivilDateTimeDto",
+     "payload_serde": {
+      "deserialize_with": "deserialize_civil"
+     }
     }
    ]
   },
@@ -7889,6 +8526,77 @@
     },
     {
      "name": "Nanos"
+    }
+   ]
+  },
+  "TimeRejectionPath": {
+   "serde": {},
+   "variants": [
+    {
+     "name": "Time",
+     "serde": {
+      "rename": "time"
+     }
+    },
+    {
+     "name": "Text",
+     "serde": {
+      "rename": "time.text"
+     }
+    },
+    {
+     "name": "Value",
+     "serde": {
+      "rename": "time.value"
+     }
+    },
+    {
+     "name": "Span",
+     "serde": {
+      "rename": "time.span"
+     }
+    },
+    {
+     "name": "Precision",
+     "serde": {
+      "rename": "time.precision"
+     }
+    },
+    {
+     "name": "Zone",
+     "serde": {
+      "rename": "time.zone"
+     }
+    },
+    {
+     "name": "Approximate",
+     "serde": {
+      "rename": "time.approximate"
+     }
+    },
+    {
+     "name": "Anchor",
+     "serde": {
+      "rename": "time.anchor"
+     }
+    },
+    {
+     "name": "AnchorTarget",
+     "serde": {
+      "rename": "time.anchor.target"
+     }
+    },
+    {
+     "name": "AnchorRelation",
+     "serde": {
+      "rename": "time.anchor.relation"
+     }
+    },
+    {
+     "name": "AnchorOffset",
+     "serde": {
+      "rename": "time.anchor.offset"
+     }
     }
    ]
   },
@@ -7996,30 +8704,6 @@
     }
    ]
   },
-  "UnknownTimeReasonDto": {
-   "serde": {
-    "remote": "UnknownTimeReason",
-    "rename_all": "snake_case"
-   },
-   "variants": [
-    {
-     "name": "NoExpression"
-    },
-    {
-     "name": "MissingAnchor",
-     "payload": "AnchorFailureDto",
-     "payload_serde": {
-      "with": "AnchorFailureDto"
-     }
-    },
-    {
-     "name": "Ambiguous"
-    },
-    {
-     "name": "Unsupported"
-    }
-   ]
-  },
   "WaitModeDto": {
    "serde": {
     "rename_all": "snake_case"
@@ -8049,6 +8733,24 @@
     },
     {
      "name": "Passages"
+    }
+   ]
+  },
+  "Zone": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Iana",
+     "payload": "string"
+    },
+    {
+     "name": "Offset",
+     "payload": "int"
+    },
+    {
+     "name": "Floating"
     }
    ]
   }

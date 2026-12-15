@@ -112,7 +112,7 @@ import {
   encodeUnsubscribeResponse,
   ResolutionOutcomeWire,
   type EntityView,
-  type RelationView,
+  type TypedRelationView,
   type StatementView,
   type SubscriptionEvent,
 } from "../../src/wire/types.js";
@@ -167,12 +167,12 @@ const STATEMENT_VIEW: StatementView = {
   state: ClaimStateWire.Current,
 };
 
-const RELATION_VIEW: RelationView = {
-  relationId: ID16(0x33),
+const RELATION_VIEW: TypedRelationView = {
+  identity: { relationId: ID16(0x33), relationType: "collaborated_with" },
   chainRoot: ID16(0x33),
-  relationType: "collaborated_with",
-  polarity: "affirmed",
+  polarity: "positive",
   modality: "actual",
+  recurrence: "single",
   fromEntity: ID16(0x11),
   toEntity: ID16(0x55),
   propertiesBlob: new Uint8Array(0),
@@ -451,7 +451,7 @@ describe("RELATION read-side round-trip", () => {
       actAs: null,
     });
     rt(encodeRelationListFromResponse, decodeRelationListFromResponse, {
-      items: [RELATION_VIEW],
+      items: [{ typed: RELATION_VIEW }],
       nextCursor: new Uint8Array(0),
       cumulativeCount: 1,
       isFinal: true,

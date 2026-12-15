@@ -49,7 +49,9 @@ impl<'a> SerdeProjection<'a> {
         let key = argument.key();
         let conversion = CONVERSION_KEYS.contains(&key);
         let value = match argument.value() {
-            ArgumentValue::Flag if matches!(key, "default" | "skip") => Value::Bool(true),
+            ArgumentValue::Flag if matches!(key, "default" | "skip" | "untagged") => {
+                Value::Bool(true)
+            }
             ArgumentValue::List if !conversion => return,
             ArgumentValue::Value(Some(literal)) if key != "skip" => {
                 let mut value = literal.value();

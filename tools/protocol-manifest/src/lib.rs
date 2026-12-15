@@ -7,6 +7,8 @@ pub use cli::{parse_args, Inputs};
 use std::fs;
 
 pub fn run(inputs: Inputs) -> Result<(), String> {
+    let wire_helpers = inputs.wire_helpers();
+    let selected = inputs.selected().to_vec();
     let mut manifest = projection::Manifest::default();
     for path in input::input_files(inputs)? {
         let source =
@@ -15,7 +17,7 @@ pub fn run(inputs: Inputs) -> Result<(), String> {
             .file_name()
             .unwrap_or(path.as_os_str())
             .to_string_lossy();
-        match projection::project_file(&source) {
+        match projection::project_file(&source, wire_helpers, &selected) {
             Ok(file) => manifest.merge(&basename, file),
             Err(error) => manifest.syntax_error(&basename, error),
         }

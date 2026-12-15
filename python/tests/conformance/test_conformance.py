@@ -32,6 +32,7 @@ from pathlib import Path
 import pytest
 from corpus_fixtures import frame_body, read_body_fixture, read_mirror
 
+from brain_db_sdk.errors import ProtocolError
 from brain_db_sdk.wire import types as t
 from brain_db_sdk.wire.cbor import _FloatField, to_cbor
 from brain_db_sdk.wire.frame import decode_frame, encode_frame
@@ -93,6 +94,7 @@ PAYLOAD_TYPES = {
     "req_statement_create": t.StatementCreateRequest,
     "resp_statement_create": t.StatementCreateResponse,
     "req_relation_create": t.RelationCreateRequest,
+    "req_relation_create_open": t.RelationCreateRequest,
     "resp_relation_create": t.RelationCreateResponse,
     "req_schema_upload": t.SchemaUploadRequest,
     "req_schema_upload_user_labels": t.SchemaUploadRequest,
@@ -120,6 +122,7 @@ PAYLOAD_TYPES = {
     "req_relation_list_to": t.RelationListToRequest,
     "req_relation_traverse": t.RelationTraverseRequest,
     "resp_relation_get": t.RelationGetResponse,
+    "resp_relation_get_open": t.RelationGetResponse,
     "resp_relation_supersede": t.RelationSupersedeResponse,
     "resp_relation_tombstone": t.RelationTombstoneResponse,
     "resp_relation_list_to": t.RelationListToResponseFrame,
@@ -326,17 +329,15 @@ def _json_equal(a, b) -> bool:
     The .json mirror carries decimal floats; an f32 round-trip differs in
     the low bits, so floats are compared by 32-bit-rounded value.
     """
-    if isinstance(a, float) or isinstance(b, float):
-        fa = struct.unpack("<f", struct.pack("<f", float(a)))[0]
-        fb = struct.unpack("<f", struct.pack("<f", float(b)))[0]
-        return fa == fb
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, float):
+        return struct.pack("<f", a) == struct.pack("<f", b)
     if isinstance(a, dict) and isinstance(b, dict):
         if a.keys() != b.keys():
             return False
         return all(_json_equal(a[k], b[k]) for k in a)
     if isinstance(a, list) and isinstance(b, list):
-        # strict=True states the invariant the `len` guard to its left already
-        # enforces: these lists are equal-length or we never reach the zip.
         return len(a) == len(b) and all(_json_equal(x, y) for x, y in zip(a, b, strict=True))
     return a == b
 
@@ -416,6 +417,81 @@ def test_all_cases_present():
         "resp_space_status_schema_rederivation",
     }
     assert schema_cases <= names, f"missing schema corpus cases: {sorted(schema_cases - names)}"
+
+
+@pytest.mark.parametrize("name", ["req_encode", "req_encode_trace", "req_encode_vector_direct"])
+def test_conformance_encode_source_context(name: str) -> None:
+    request = decode_payload(PAYLOAD_TYPES[name], _read_bin(name))
+    body = request.to_map()
+    source = body["source_context"]
+    assert "ingested_at" not in body and "ingested_at" not in source
+    created = source["created_at"]
+    assert set(created["value"]) == {"Civil"}
+    assert (created["precision"], created["zone"]) == ("Minute", None)
+    assert created["value"]["Civil"]["minute"] == 6
+    assert source["audience"] == [
+        {"agent": "Bo", "primary": True},
+        {"agent": "Chen", "primary": False},
+    ]
+    assert source["source"]["part_of"] == "journal-7"
+    assert source["attachments"] == [{"text": "Observation", "media_type": "image/png"}]
+    (segment,) = source["segments"]
+    assert segment["created_at"]["value"] == {"Instant": 1_667_000_000_000_000_000}
+    assert segment["created_at"]["zone"] == {"offset": 0}
+
+
+def test_conformance_inspect_assertion_ids_and_receipt() -> None:
+    full = decode_payload(t.MemoryInspectResponse, _read_bin("resp_memory_inspect")).to_map()
+    view = full["assertion_inspect"]
+    (row,) = view["assertions"]
+    memory_id = 554_597_137_599_862_185_103_829_696_512
+    assertion_id = {"memory_id": memory_id, "generation": 5, "ordinal": 1}
+    assert full["memory_id"] == memory_id
+    assert row["assertion_id"] == assertion_id
+    assert row["schema_generation_id"] == b"\x66" * 32
+    assert (row["kind"], row["polarity"], row["recurrence"], row["fallback"]) == (
+        "state",
+        "positive",
+        "single",
+        "open",
+    )
+    assert row["predicate"]["resolution"] == "open"
+    (subject,) = row["roles"]
+    assert subject["value"]["entity"]["id"] == b"\x44" * 16
+    assert subject["schema_role"] is None
+    receipt = view["receipt"]
+    assert receipt["schema_generation_id"] == row["schema_generation_id"]
+    assert receipt["admit"]["completed"]["outcomes"] == {
+        "rows": [{"ordinal": 1, "disposition": {"admitted": assertion_id}}],
+        "total": 1,
+        "returned": 1,
+    }
+    empty = decode_payload(
+        t.MemoryInspectResponse, _read_bin("resp_memory_inspect_truncated")
+    ).to_map()
+    assert empty["edges_truncated"] is True
+    view = empty["assertion_inspect"]
+    assert (view["assertions"], view["total_assertions"], view["truncated"]) == ([], 0, False)
+    assert view["receipt"]["schema_generation_id"] == row["schema_generation_id"]
+
+
+def test_conformance_recall_preserves_independent_clocks() -> None:
+    frame = decode_payload(t.RecallResponseFrame, _read_bin("resp_recall"))
+    hit = frame.to_map()["memories"][0]
+    earlier, matched = hit["exchange"]
+    assert earlier.get("created_at") is None and earlier.get("promoted_assertion") is None
+    assert earlier["ingested_at"] == 1_700_000_000_023_000_000
+    assert matched["ingested_at"] == hit["ingested_at"] == 1_700_000_000_123_000_000
+    assert matched["created_at"] == hit["created_at"]
+    promotion = hit["promoted_assertion"]
+    assert matched["promoted_assertion"] == promotion
+    assert promotion["assertion_id"] == {
+        "memory_id": 554_597_137_599_862_466_578_806_341_632,
+        "generation": 3,
+        "ordinal": 2,
+    }
+    assert promotion["time"]["anchor"] is None
+    assert promotion["time"]["text"] == "yesterday"
 
 
 @pytest.mark.parametrize(
@@ -514,13 +590,20 @@ def test_multihop_native_wire_vectors(name: str) -> None:
     """Exercise the committed engine's multihop native contract vectors."""
     raw = bytes.fromhex(_MULTIHOP_VECTORS[name])
     if name.startswith("bad_resp_inspect_"):
-        with pytest.raises(ValueError, match="receipt row counts disagree"):
+        with pytest.raises(ProtocolError, match="invalid MemoryInspectResponse body") as error:
             decode_payload(t.MemoryInspectResponse, raw)
+        cause = error.value.__cause__
+        assert isinstance(cause, ValueError) and "receipt row counts disagree" in str(cause)
         return
-    if name.startswith("bad_"):
-        payload_type = t.RecallRequest if name.startswith("bad_req_") else t.RecallResponseFrame
+    if name.startswith("bad_resp_"):
+        with pytest.raises(ProtocolError, match="invalid RecallResponseFrame body") as error:
+            decode_payload(t.RecallResponseFrame, raw)
+        cause = error.value.__cause__
+        assert isinstance(cause, TypeError) and "CBOR byte string" in str(cause)
+        return
+    if name.startswith("bad_req_"):
         with pytest.raises(TypeError, match="CBOR byte string"):
-            decode_payload(payload_type, raw)
+            decode_payload(t.RecallRequest, raw)
         return
     if name.startswith("req_"):
         request = decode_payload(t.RecallRequest, raw)

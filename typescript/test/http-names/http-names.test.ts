@@ -44,7 +44,7 @@ const HIT = {
   confidence: 1,
   salience: 0.5,
   kind: "semantic",
-  created_at_unix_nanos: 1,
+  ingested_at: "1700000000123000000",
   space_id: null,
   session_id: 0,
   last_accessed_at_unix_nanos: 1,
@@ -171,7 +171,8 @@ describe("enumerations", () => {
     expect(out.memories[0]?.contributingRetrievers).toEqual(["semantic", "unknown"]);
     expect(out.memories[0]?.edges?.[0]?.kind).toBe("caused");
     expect(out.memories[0]?.spaceId).toBeNull();
-    expect(out.memories[0]?.saidAt ?? null).toBeNull();
+    expect(out.memories[0]?.createdAt ?? null).toBeNull();
+    expect(out.memories[0]?.ingestedAt).toBe(1_700_000_000_123_000_000n);
     expect(out.claims[0]?.state).toBe("contested");
     expect(out.claims[0]?.tier).toBe("curated");
     expect(out.claimsNextCursor).toBeUndefined();
@@ -183,9 +184,18 @@ describe("enumerations", () => {
         memory_id: "1",
         kind: "episodic",
         pending_stages: ["extractor", "a_stage_from_tomorrow"],
-        created_at_unix_nanos: 1,
+        ingested_at: "1",
       },
-      { items: [{ memory_id: "1", kind: "consolidated", state: "a_state_from_tomorrow" }] },
+      {
+        items: [
+          {
+            memory_id: "1",
+            kind: "consolidated",
+            state: "a_state_from_tomorrow",
+            ingested_at: "1",
+          },
+        ],
+      },
       { outcome: "resolved", tier: "fuzzy", confidence: 0.8, entity_id: null, candidate_ids: [] },
       { statements: [{ statement_id: "s", tombstone_reason: "retention_expired" }], count: 1 },
       {
@@ -219,7 +229,7 @@ describe("enumerations", () => {
   });
 
   it("sends request enumerations and cursors as the names and hex the edge takes", async () => {
-    const { client, sent } = edge({}, { memories: [] }, {}, {});
+    const { client, sent } = edge({ ingested_at: "1" }, { memories: [] }, {}, { items: [] });
     await client.encode({ text: "a", wait: "derived" });
     await client.recall({
       query: "q",

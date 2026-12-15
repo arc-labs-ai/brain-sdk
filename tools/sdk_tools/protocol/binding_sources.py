@@ -107,46 +107,69 @@ def extract_python(text: str) -> dict:
     """`@dataclass` field declarations and int-constant enum classes."""
     structs: dict = {}
     enums: dict = {}
+    statements = ast.parse(text).body
     strings = set()
-    for statement in ast.parse(text).body:
+    for statement in statements:
         if not isinstance(statement, ast.Assign):
             continue
         if _string_literals(ast.unparse(statement.value).replace("'", '"')):
             strings.update(target.id for target in statement.targets if isinstance(target, ast.Name))
-    # Match each class with its preceding decorator.
-    starts = [m for m in re.finditer(r"^class (\w+)", text, re.M)]
-    for i, m in enumerate(starts):
-        name = m.group(1)
-        end = starts[i + 1].start() if i + 1 < len(starts) else len(text)
-        body = text[m.end() : end]
-        # Stop at the first method: everything above is the field list.
-        cut = re.search(r"\n    (?:def |@classmethod|@staticmethod)", body)
-        decls = body[: cut.start()] if cut else body
-        # Drop the docstring: a prose line like "Unlike X: ..." otherwise parses
-        # as a field declaration.
-        decls = re.sub(r'"""(?:.|\n)*?"""', "", decls)
-
-        # The decorator sits on the line(s) directly above the `class`.
-        preceding = text[:  m.start()].rstrip().rsplit("\n", 1)[-1].strip()
-        if preceding.startswith("@dataclass") or re.match(r"\(TypedDict[,)]", body):
-            fields = []
-            for fm in re.finditer(r"^    (\w+)\s*:\s*([^=\n]+?)(?:\s*=.*)?$", decls, re.M):
-                fname = fm.group(1)
-                fty = fm.group(2).split("#", 1)[0].strip().strip('"')
-                if fname.startswith("_"):
+    typed_dicts: dict[str, list[dict]] = {}
+    for cls in statements:
+        if not isinstance(cls, ast.ClassDef):
+            continue
+        bases = [base.id for base in cls.bases if isinstance(base, ast.Name)]
+        is_typed_dict = "TypedDict" in bases or any(base in typed_dicts for base in bases)
+        is_dataclass = any(
+            ast.unparse(decorator).split("(", 1)[0] == "dataclass"
+            for decorator in cls.decorator_list
+        )
+        if is_typed_dict or is_dataclass:
+            fields = [field for base in bases if base in typed_dicts for field in typed_dicts[base]]
+            total = not any(
+                keyword.arg == "total" and isinstance(keyword.value, ast.Constant)
+                and keyword.value.value is False for keyword in cls.keywords
+            )
+            for field in cls.body:
+                if not isinstance(field, ast.AnnAssign) or not isinstance(field.target, ast.Name):
                     continue
-                has_default = "=" in fm.group(0).split(":", 1)[1]
-                fields.append(
-                    {"name": fname, "shape": _py_shape(fty, strings), "default": has_default}
-                )
-            structs[name] = {"fields": fields}
+                if field.target.id.startswith("_"):
+                    continue
+                annotation = field.annotation
+                if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
+                    annotation = ast.parse(annotation.value, mode="eval").body
+                optional = is_typed_dict and not total
+                if (
+                    isinstance(annotation, ast.Subscript)
+                    and isinstance(annotation.value, ast.Name)
+                    and annotation.value.id in {"NotRequired", "Required"}
+                ):
+                    optional = annotation.value.id == "NotRequired"
+                    annotation = annotation.slice
+                shape = _py_shape(ast.unparse(annotation), strings)
+                if optional and not shape.startswith("opt("):
+                    shape = f"opt({shape})"
+                fields.append({"name": field.target.id, "shape": shape,
+                               "default": optional or field.value is not None})
+            structs[cls.name] = {"fields": fields}
+            if is_typed_dict:
+                typed_dicts[cls.name] = fields
         else:
-            variants = [
-                {"name": vm.group(1), "discriminant": int(vm.group(2), 0)}
-                for vm in re.finditer(r"^    ([A-Z][A-Z0-9_]*)\s*=\s*(-?\w+)\s*$", decls, re.M)
-            ]
+            variants = []
+            for field in cls.body:
+                if not isinstance(field, ast.Assign) or len(field.targets) != 1:
+                    continue
+                target = field.targets[0]
+                if isinstance(target, ast.Name) and re.fullmatch(r"[A-Z][A-Z0-9_]*", target.id):
+                    literal = field.value
+                    sign = 1
+                    if isinstance(literal, ast.UnaryOp) and isinstance(literal.op, ast.USub):
+                        literal, sign = literal.operand, -1
+                    if isinstance(literal, ast.Constant) and type(literal.value) is int:
+                        value = sign * literal.value
+                        variants.append({"name": target.id, "discriminant": value})
             if variants:
-                enums[name] = {"variants": variants}
+                enums[cls.name] = {"variants": variants}
     return {"structs": structs, "enums": enums}
 
 
@@ -157,19 +180,19 @@ def extract_typescript(text: str) -> dict:
 
     # Resolve aliases declared in this source before shaping fields.
     aliases: dict[str, str] = {}
-    for m in re.finditer(r"^export type (\w+) = ([A-Za-z0-9_<>\[\]]+);\s*$", text, re.M):
+    for m in re.finditer(r"^export type (\w+) = ([A-Za-z0-9_<>\[\]]+);\s*$", text, re.MULTILINE):
         aliases[m.group(1)] = m.group(2)
     # A union of string literals is how TypeScript spells a unit-only tagged
     # enum; it is a string on the wire.
-    for m in re.finditer(r'^export type (\w+) =((?:\s*\|?\s*"[^"]+")+);', text, re.M):
+    for m in re.finditer(r'^export type (\w+) =((?:\s*\|?\s*"[^"]+")+);', text, re.MULTILINE):
         aliases[m.group(1)] = "string"
 
     # A const array of text literals also defines a tagged unit enum.
     text_arrays = set(re.findall(
-        r'^(?:export )?const (\w+) = \[(?:\s*"[^"]+"\s*,?)+\s*\] as const;', text, re.M
+        r'^(?:export )?const (\w+) = \[(?:\s*"[^"]+"\s*,?)+\s*\] as const;', text, re.MULTILINE
     ))
     for name, array in re.findall(
-        r"^export type (\w+) = \(typeof (\w+)\)\[number\];", text, re.M
+        r"^(?:export )?type (\w+) = \(typeof (\w+)\)\[number\];", text, re.MULTILINE
     ):
         if array in text_arrays:
             aliases[name] = "string"
@@ -186,10 +209,10 @@ def extract_typescript(text: str) -> dict:
                     break
         body = text[m.end() : j]
         # Drop comments so a `//` or `/** */` cannot look like a property.
-        body = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
+        body = re.sub(r"/\*.*?\*/", "", body, flags=re.DOTALL)
         body = re.sub(r"//[^\n]*", "", body)
         fields = []
-        for fm in re.finditer(r"^\s{2}(\w+)(\??)\s*:\s*([^;]+);", body, re.M):
+        for fm in re.finditer(r"^\s{2}(\w+)(\??)\s*:\s*([^;]+);", body, re.MULTILINE):
             shape = _ts_shape(fm.group(3), aliases)
             if fm.group(2) == "?" and not shape.startswith("opt("):
                 shape = f"opt({shape})"
@@ -211,10 +234,10 @@ def extract_typescript(text: str) -> dict:
                 if depth == 0:
                     break
         body = text[m.end() : j]
-        body = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
+        body = re.sub(r"/\*.*?\*/", "", body, flags=re.DOTALL)
         body = re.sub(r"//[^\n]*", "", body)
         fields = []
-        for fm in re.finditer(r"^\s{2}(\w+)(\??)\s*:\s*([^;]+);", body, re.M):
+        for fm in re.finditer(r"^\s{2}(\w+)(\??)\s*:\s*([^;]+);", body, re.MULTILINE):
             shape = _ts_shape(fm.group(3), aliases)
             if fm.group(2) == "?" and not shape.startswith("opt("):
                 shape = f"opt({shape})"
@@ -223,7 +246,7 @@ def extract_typescript(text: str) -> dict:
 
     # Record<string, never> represents a request body with no fields.
     for m in re.finditer(
-        r"^export type (\w+) = Record<string,\s*never>;\s*$", text, re.M
+        r"^export type (\w+) = Record<string,\s*never>;\s*$", text, re.MULTILINE
     ):
         structs[m.group(1)] = {"fields": []}
 
@@ -244,7 +267,7 @@ def extract_typescript(text: str) -> dict:
         if variants:
             enums[m.group(1)] = {"variants": variants}
 
-    for m in re.finditer(r"export const (\w+) = \{(.*?)\}\s*as const;", text, re.S):
+    for m in re.finditer(r"export const (\w+) = \{(.*?)\}\s*as const;", text, re.DOTALL):
         body = re.sub(r"//[^\n]*", "", m.group(2))
         variants = [
             {"name": vm.group(1), "discriminant": int(vm.group(2), 0)}
@@ -278,11 +301,13 @@ def enum_aware_shape(ty: str, ref: dict) -> str:
     typing it `str` alone cannot express it.
     """
     ty = ty.strip()
-    wrapped = re.fullmatch(r"(Option|Vec)<(.+)>", ty)
+    wrapped = re.fullmatch(r"(Option|Vec|Box)<(.+)>", ty)
     if wrapped:
         outer, inner = wrapped.groups()
         if ty != "Vec<u8>":
             shape = enum_aware_shape(inner, ref)
+            if outer == "Box":
+                return shape
             return f"{'opt' if outer == 'Option' else 'list'}({shape})"
     e = ref["enums"].get(ty)
     if e and e["encoding"] == "tagged":

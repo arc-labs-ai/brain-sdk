@@ -331,6 +331,7 @@ fn registry() -> BTreeMap<&'static str, Checker> {
     payload!("req_statement_create", StatementCreateRequest);
     payload!("resp_statement_create", StatementCreateResponse);
     payload!("req_relation_create", RelationCreateRequest);
+    payload!("req_relation_create_open", RelationCreateRequest);
     payload!("resp_relation_create", RelationCreateResponse);
     payload!("req_schema_upload", SchemaUploadRequest);
     payload!("req_schema_upload_user_labels", SchemaUploadRequest);
@@ -447,6 +448,7 @@ fn registry() -> BTreeMap<&'static str, Checker> {
     payload!("req_relation_list_to", RelationListToRequest);
     payload!("req_relation_traverse", RelationTraverseRequest);
     payload!("resp_relation_get", RelationGetResponse);
+    payload!("resp_relation_get_open", RelationGetResponse);
     payload!("resp_relation_supersede", RelationSupersedeResponse);
     payload!("resp_relation_tombstone", RelationTombstoneResponse);
     payload!("resp_relation_list_to", RelationListToResponseFrame);
@@ -743,7 +745,7 @@ fn subscription_cursors_match_the_native_corpus() {
 }
 
 #[test]
-fn encode_speaker_matches_the_native_corpus() {
+fn encode_creator_matches_the_native_corpus() {
     check_encode_source_context("req_encode");
 }
 
@@ -751,22 +753,50 @@ fn check_encode_source_context(name: &str) {
     check_payload::<EncodeRequest>(name);
     let request: EncodeRequest = from_cbor_bytes(&read_bin(name)).unwrap();
     let source = request.source_context.expect("source context");
-    assert_eq!(source.speaker.as_deref(), Some("alice"));
-    assert_eq!(source.listener.as_deref(), Some("Bo"));
-    assert_eq!(source.locale.as_deref(), Some("en-US"));
-    assert_eq!(source.document.unwrap().id.as_deref(), Some("note-42"));
+    assert_eq!(serde_json::to_value(&source.creator).unwrap(), "alice");
     assert_eq!(
-        source.attachments[0].caption.as_deref(),
-        Some("Observation")
+        serde_json::to_value(&source.submitter).unwrap(),
+        "archive-import"
     );
-    let Some(SourceTime::Civil { dt, precision }) = source.said_at else {
-        panic!("expected a civil source time");
+    let [primary, secondary] = source.audience.as_slice() else {
+        panic!("expected two audience members");
+    };
+    assert_eq!(serde_json::to_value(&primary.agent).unwrap(), "Bo");
+    assert!(primary.primary);
+    assert_eq!(serde_json::to_value(&secondary.agent).unwrap(), "Chen");
+    assert!(!secondary.primary);
+    assert_eq!(source.lang.as_deref(), Some("en"));
+    assert_eq!(source.region.as_deref(), Some("US"));
+    let document = source.source.expect("source document");
+    assert_eq!(document.id.as_deref(), Some("note-42"));
+    assert_eq!(document.title.as_deref(), Some("Observations"));
+    assert_eq!(document.part_of.as_deref(), Some("journal-7"));
+    let [attachment] = source.attachments.as_slice() else {
+        panic!("expected one attachment");
+    };
+    assert_eq!(attachment.text, "Observation");
+    assert_eq!(attachment.media_type, "image/png");
+    let created_at = source.created_at.expect("source creation time");
+    let TimePoint::Civil(dt) = created_at.value else {
+        panic!("expected a civil creation time");
     };
     assert_eq!(
         (dt.year, dt.month, dt.day, dt.hour, dt.minute),
         (2022, 11, 11, 0, 6)
     );
-    assert_eq!(precision, TimePrecision::Minute);
+    assert_eq!(created_at.precision, TimePrecision::Minute);
+    assert!(created_at.zone.is_none());
+    let [segment] = source.segments.as_slice() else {
+        panic!("expected one cited source segment");
+    };
+    assert_eq!(segment.span, Span { start: 0, end: 15 });
+    assert_eq!(segment.creator.as_deref(), Some("Morgan"));
+    let segment_time = segment.created_at.as_ref().expect("segment creation time");
+    assert_eq!(
+        segment_time.value,
+        TimePoint::Instant(1_667_000_000_000_000_000)
+    );
+    assert_eq!(segment_time.precision, TimePrecision::Second);
 
     let delegated: EncodeRequest = from_cbor_bytes(&read_bin("req_encode_act_as")).unwrap();
     assert!(delegated.source_context.is_none());
@@ -793,14 +823,56 @@ fn check_recall_exchange(name: &str) {
     assert!(!before.matched);
     assert!(matched.matched);
     assert_eq!(matched.memory_id, hit.memory_id);
-    assert_eq!(hit.said_at, matched.said_at);
-    assert!(before.event_time.is_none());
-    let event = hit.event_time.as_ref().expect("promoting event");
-    assert_eq!(matched.event_time.as_ref(), Some(event));
-    assert_eq!(event.assertion_id.memory_id, hit.memory_id);
-    assert_eq!(event.assertion_id.ordinal, 2);
-    assert_eq!(event.precision, TimePrecision::Day);
-    assert_eq!(event.quote.as_deref(), Some("yesterday"));
+    assert!(before.created_at.is_none());
+    assert_eq!(hit.created_at, matched.created_at);
+    assert_eq!(before.ingested_at, 1_700_000_000_023_000_000);
+    assert_eq!(hit.ingested_at, 1_700_000_000_123_000_000);
+    assert_eq!(matched.ingested_at, hit.ingested_at);
+    assert!(before.promoted_assertion.is_none());
+    let promotion = hit
+        .promoted_assertion
+        .as_ref()
+        .expect("promoting assertion");
+    assert_eq!(matched.promoted_assertion.as_ref(), Some(promotion));
+    assert_eq!(promotion.assertion_id.memory_id, hit.memory_id);
+    assert_eq!(promotion.assertion_id.generation, 3);
+    assert_eq!(promotion.assertion_id.ordinal, 2);
+    let time = promotion.time.as_ref().expect("promoting assertion time");
+    assert_eq!(time.precision, TimePrecision::Day);
+    assert_eq!(time.text.as_deref(), Some("yesterday"));
+    assert_eq!(time.span, Some(Span { start: 23, end: 32 }));
+}
+
+#[test]
+fn native_memory_reads_keep_creation_and_ingestion_clocks_separate() {
+    for (name, ingested_at) in [
+        ("resp_encode", 1_700_000_000_123_000_000),
+        ("resp_encode_vector_direct", 1_700_000_000_200_000_000),
+    ] {
+        check_payload::<EncodeResponse>(name);
+        let ack: EncodeResponse = from_cbor_bytes(&read_bin(name)).expect("write acknowledgment");
+        assert_eq!(ack.ingested_at, ingested_at, "{name}");
+    }
+    check_payload::<MemoryListResponseFrame>("resp_memory_list");
+    let page: MemoryListResponseFrame =
+        from_cbor_bytes(&read_bin("resp_memory_list")).expect("memory list");
+    let [item] = page.items.as_slice() else {
+        panic!("expected one listed memory");
+    };
+    assert_eq!(
+        item.memory_id,
+        90_741_964_512_250_256_923_566_561_981_804_856_388
+    );
+    let created_at = item.created_at.as_ref().expect("source creation time");
+    assert_eq!(created_at.precision, TimePrecision::Minute);
+    let TimePoint::Civil(clock) = created_at.value else {
+        panic!("expected a civil creation time");
+    };
+    assert_eq!(
+        (clock.year, clock.month, clock.day, clock.hour, clock.minute),
+        (2022, 11, 11, 0, 6)
+    );
+    assert_eq!(item.ingested_at, 1_700_000_000_123_000_000);
 }
 
 fn check_schema_issue(name: &str) {
@@ -816,6 +888,12 @@ fn check_schema_issue(name: &str) {
     );
 }
 
+#[test]
+fn native_inspect_keeps_exact_assertion_identity_and_settlement() {
+    check_inspection_generation("resp_memory_inspect");
+    check_inspection_generation("resp_memory_inspect_truncated");
+}
+
 fn check_inspection_generation(name: &str) {
     check_payload::<MemoryInspectResponse>(name);
     let raw: ciborium::value::Value = from_cbor_bytes(&read_bin(name)).unwrap();
@@ -829,6 +907,159 @@ fn check_inspection_generation(name: &str) {
     for row in rows {
         assert_eq!(cbor_field(row, "schema_generation_id"), generation);
     }
+
+    let decoded: MemoryInspectResponse = from_cbor_bytes(&read_bin(name)).expect("memory inspect");
+    let record = decoded.artifact.record.expect("stored memory record");
+    assert_eq!(record.ingested_at, 1_700_000_000_123_000_000);
+    let source = decoded.source_context.expect("source context");
+    assert!(source.created_at.is_some());
+    assert_eq!(record.created_at, source.created_at);
+    let inspect = decoded.assertion_inspect.expect("traced assertion view");
+    assert_eq!(
+        inspect.total_assertions(),
+        u32::try_from(expected_rows).expect("fixture row count fits the wire field")
+    );
+    assert!(!inspect.truncated());
+    if let [row] = inspect.assertions() {
+        assert_eq!(
+            row.assertion_id.memory_id,
+            554_597_137_599_862_185_103_829_696_512
+        );
+        assert_eq!(row.assertion_id.memory_id, decoded.memory_id);
+        assert_eq!(
+            (row.assertion_id.generation, row.assertion_id.ordinal),
+            (5, 1)
+        );
+        assert_eq!(row.schema_generation_id, [0x66; 32]);
+        assert_eq!(row.fallback, AssertionFallbackView::Open);
+        assert_eq!(
+            row.predicate.as_ref().unwrap().resolution,
+            PredicateResolution::Open
+        );
+        let [subject] = row.roles() else {
+            panic!("expected a cited subject");
+        };
+        assert_eq!(subject.slot, StructuralSlot::Subject);
+        assert_eq!(subject.citation, Citation::Span(Span { start: 0, end: 5 }));
+        assert_eq!(
+            subject.value,
+            AssertionValueView::Entity {
+                id: [0x44; 16],
+                text: Some("niraj".into()),
+            }
+        );
+        let receipt = inspect.receipt.as_ref().expect("admission receipt");
+        let AdmitReceiptView::Completed { outcomes, .. } = &receipt.admit else {
+            panic!("expected completed admission");
+        };
+        assert_eq!(
+            outcomes.rows()[0].disposition,
+            AdmissionDisposition::Admitted(row.assertion_id)
+        );
+    }
+}
+
+#[test]
+fn native_assertions_keep_nested_content_ordered_attribution_and_anchored_time() {
+    use ciborium::value::Value;
+
+    let raw: Value = from_cbor_bytes(&read_bin("resp_memory_inspect")).expect("inspect body");
+    let mut row = cbor_field(cbor_field(&raw, "assertion_inspect"), "assertions")
+        .as_array()
+        .expect("assertion rows")[0]
+        .clone();
+    let id: AssertionId = from_cbor_bytes(&to_cbor_bytes(cbor_field(&row, "assertion_id")))
+        .expect("corpus assertion ID");
+    let target = AssertionId {
+        generation: (1_u64 << 53) + 1,
+        ordinal: 0,
+        ..id
+    };
+    *cbor_field_mut(&mut row, "assertion_id") = from_cbor_bytes(&to_cbor_bytes(&AssertionId {
+        ordinal: 1,
+        ..target
+    }))
+    .expect("nested assertion identity");
+    let span = Span { start: 6, end: 11 };
+    let anchor = AssertionTimeAnchorView {
+        target,
+        relation: AnchorRelation::After,
+        offset: Some(AnchorOffsetView::Exact("PT30M".into())),
+    };
+    let time = AssertionTimeView {
+        text: Some("works".into()),
+        span: Some(span),
+        value: None,
+        precision: TimePrecision::Minute,
+        zone: Zone::Floating,
+        approximate: true,
+        anchor: Some(anchor),
+    };
+    let content = AssertionFillerView {
+        slot: StructuralSlot::Content,
+        value: AssertionValueView::Assertion(target),
+        citation: Citation::Span(span),
+        schema_role: None,
+        label: None,
+        question: Some(QuestionView::Whether),
+        purpose: None,
+    };
+    let circumstances = [AssertionFillerView {
+        slot: StructuralSlot::Time,
+        value: AssertionValueView::Time(Box::new(time.clone())),
+        citation: Citation::Span(span),
+        schema_role: None,
+        label: None,
+        question: None,
+        purpose: None,
+    }];
+    let attribution = [
+        AttributionView {
+            agent: AttributionAgent::Entity([0x44; 16]),
+            basis: AttributionBasis::Observed,
+            span: Some(span),
+        },
+        AttributionView {
+            agent: AttributionAgent::Creator,
+            basis: AttributionBasis::Reported,
+            span: None,
+        },
+    ];
+    let links = [AssertionLinkView {
+        kind: LinkKind::Supports,
+        target,
+    }];
+    cbor_field_mut(&mut row, "roles")
+        .as_array_mut()
+        .unwrap()
+        .push(from_cbor_bytes(&to_cbor_bytes(&content)).expect("content CBOR"));
+    *cbor_field_mut(&mut row, "circumstances") =
+        from_cbor_bytes(&to_cbor_bytes(&circumstances)).unwrap();
+    *cbor_field_mut(&mut row, "attribution") =
+        from_cbor_bytes(&to_cbor_bytes(&attribution)).unwrap();
+    *cbor_field_mut(&mut row, "links") = from_cbor_bytes(&to_cbor_bytes(&links)).unwrap();
+    *cbor_field_mut(&mut row, "nested") = Value::Bool(true);
+    let bytes = to_cbor_bytes(&row);
+    let decoded: AssertionInspectRow = from_cbor_bytes(&bytes).expect("nested assertion");
+    assert!(decoded.nested);
+    assert_eq!(decoded.assertion_id.generation, target.generation);
+    assert_eq!(decoded.roles().last(), Some(&content));
+    assert_eq!(decoded.attribution(), attribution.as_slice());
+    assert_eq!(decoded.links(), links.as_slice());
+    assert_eq!(decoded.time(), Some(&time));
+    assert_eq!(to_cbor_bytes(&decoded), bytes);
+
+    let fallback = Value::Map(vec![(
+        Value::Text("unstructured".into()),
+        Value::Map(vec![(Value::Text("created_at".into()), Value::Null)]),
+    )]);
+    let bytes = to_cbor_bytes(&fallback);
+    let decoded: AssertionFallbackView = from_cbor_bytes(&bytes).expect("unstructured fallback");
+    assert_eq!(
+        decoded,
+        AssertionFallbackView::Unstructured { created_at: None }
+    );
+    assert_eq!(to_cbor_bytes(&decoded), bytes);
 }
 
 fn check_schema_rederivation(name: &str) {
@@ -1011,7 +1242,7 @@ fn c1_envelopes_match_the_plan_vectors() {
     }
 }
 
-/// Body vectors from the engine's multihop_native_contract_roundtrip at f45ba7cb.
+/// Body vectors from the engine's `multihop_native_contract_roundtrip`.
 #[test]
 fn multihop_native_wire_vectors() {
     let vectors: BTreeMap<String, String> =
@@ -1026,9 +1257,12 @@ fn multihop_native_wire_vectors() {
             assert!(from_cbor_bytes::<RecallRequest>(&bytes).is_err(), "{name}");
             continue;
         } else if name.starts_with("bad_resp_inspect_") {
+            let error = from_cbor_bytes::<MemoryInspectResponse>(&bytes).unwrap_err();
             assert!(
-                from_cbor_bytes::<MemoryInspectResponse>(&bytes).is_err(),
-                "{name}"
+                error
+                    .to_string()
+                    .contains("returned count differs from the read slice length"),
+                "{name}: {error}"
             );
             continue;
         } else if name.starts_with("bad_resp_") {
@@ -1042,7 +1276,8 @@ fn multihop_native_wire_vectors() {
             assert!(request.event_operator.is_some(), "{name}");
             to_cbor_bytes(&request)
         } else if name.starts_with("resp_inspect_") {
-            let response: MemoryInspectResponse = from_cbor_bytes(&bytes).unwrap();
+            let response: MemoryInspectResponse =
+                from_cbor_bytes(&bytes).unwrap_or_else(|error| panic!("decode {name}: {error}"));
             let diagnostics = response.diagnostics.as_ref().unwrap();
             assert_eq!(
                 diagnostics.occurrences.as_ref().unwrap().rows[0].local_id,

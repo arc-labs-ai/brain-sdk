@@ -263,38 +263,51 @@ export interface CivilDateTime {
   nanosecond: number;
 }
 
-/** A wall clock with no known offset is civil. */
-export type SourceTime =
-  | { civil: { dt: CivilDateTime; precision: TimePrecision }; instant?: never }
-  | {
-      civil?: never;
-      instant: {
-        nanos: bigint;
-        precision: TimePrecision;
-        /** Seconds east of UTC, when the source offset is known. */
-        zone?: number | null;
-      };
-    };
+export type TimePoint =
+  | { civil: CivilDateTime; instant?: never }
+  | { instant: bigint; civil?: never };
+export type TimeZone = "floating" | { iana: string } | { offset: number };
 
-export interface SourceDocument {
+/** A wall clock with no known offset is civil. */
+export interface CreatedAt {
+  value: TimePoint;
+  precision: TimePrecision;
+  zone?: TimeZone | null;
+}
+
+export interface Source {
   id?: string;
   title?: string;
+  partOf?: string;
 }
 
 export interface SourceAttachment {
-  kind: string;
-  caption?: string;
+  text: string;
+  mediaType: string;
+}
+
+export interface AudienceMember {
+  agent: string;
+  primary: boolean;
+}
+
+export interface SourceSegment {
+  span: Span;
+  createdAt?: CreatedAt | null;
+  creator?: string;
 }
 
 /** Source metadata for the utterance. Citation offsets address the utterance bytes. */
 export interface SourceContext {
-  saidAt?: SourceTime | null;
-  /** A BCP-47 language tag validated by the edge. */
-  locale?: string;
-  speaker?: string;
-  listener?: string;
-  document?: SourceDocument;
+  createdAt?: CreatedAt | null;
+  creator?: string;
+  submitter?: string;
+  audience?: AudienceMember[];
+  source?: Source;
   attachments?: SourceAttachment[];
+  lang?: string;
+  region?: string;
+  segments?: SourceSegment[];
 }
 
 export interface Span {
@@ -302,21 +315,18 @@ export interface Span {
   end: number;
 }
 
-export type TimePoint = { civil: CivilDateTime } | { instant: bigint };
-export type TimeBound = "open" | { closed: TimePoint };
+export type TimeBound =
+  | "open"
+  | "unknown"
+  | "unresolved"
+  | { known: TimePoint }
+  | { uncertain: TimePoint };
 
-/** The start is inclusive and the end is exclusive when those bounds are specified. */
-export interface TimeInterval {
-  start: TimeBound;
-  end: TimeBound;
+export interface TimeAnchor {
+  target: AssertionId;
+  relation: "before" | "after" | "during" | "starts" | "ends" | "until";
+  offset?: { exact: string } | { atMost: string } | null;
 }
-
-export type TimeAnchor =
-  | "absolute"
-  | "said_at"
-  | { relativeTo: number }
-  | { afterAssertion: number }
-  | { betweenAssertions: { start: number; end: number } };
 
 export interface AssertionId {
   /** Memory ID as decimal text. */
@@ -325,26 +335,35 @@ export interface AssertionId {
   ordinal: number;
 }
 
-export interface PromotedEventTime {
-  assertionId: AssertionId;
-  interval: TimeInterval;
+/** The start is inclusive and the end is exclusive when those bounds are specified. */
+export interface PromotedTime {
+  start: TimeBound;
+  end: TimeBound;
   precision: TimePrecision;
   approximate: boolean;
-  quoteSpan: Span;
-  anchor: TimeAnchor;
+  span?: Span | null;
+  anchor?: TimeAnchor | null;
   /** The cited expression, when the source text is visible. */
-  quote?: string | null;
+  text?: string | null;
 }
 
-export type Polarity = "affirmed" | "denied";
+export interface PromotedAssertion {
+  id: AssertionId;
+  time: PromotedTime | null;
+}
+
+export type Polarity = "positive" | "negative";
 export type Modality =
   | "actual"
-  | "habitual"
-  | "planned"
+  | "possible"
+  | "expected"
+  | "intended"
   | "scheduled"
-  | "hypothetical"
+  | "desired"
+  | "required"
   | "permitted"
-  | "desired";
+  | "counterfactual";
+export type Recurrence = "single" | "recurring";
 
 // --- encode ---------------------------------------------------------------
 export interface EncodeInput {
@@ -363,7 +382,7 @@ export interface EncodeResult extends HttpMetadata {
   wasDeduplicated: boolean;
   salience: number;
   kind: MemoryKind;
-  createdAtUnixNanos: bigint;
+  ingestedAt: bigint;
   autoEdgesAdded: number;
   /** The log position the write committed at. */
   lsn: bigint;
@@ -454,7 +473,7 @@ export interface RecallInput {
   includeTrace?: boolean;
   /** Enable one-hop graph scoring. Defaults to true. */
   includeGraph?: boolean;
-  /** Attach each hit's memory-to-memory links as `MemoryHit.edges`. */
+  /** Attach each hit's memory-to-memory links as `MemoryResult.edges`. */
   includeEdges?: boolean;
   /** Return each hit's text (default true); `false` returns ids and scores only. */
   includeText?: boolean;
@@ -506,10 +525,10 @@ export interface RecallEdge {
 export interface ExchangeMember {
   memoryId: string;
   text: string | null;
-  saidAt?: SourceTime | null;
-  eventTime?: PromotedEventTime | null;
-  createdAtUnixNanos: bigint;
-  speaker: string | null;
+  createdAt?: CreatedAt | null;
+  assertion?: PromotedAssertion | null;
+  ingestedAt: bigint;
+  creator: string | null;
   matched: boolean;
 }
 
@@ -534,8 +553,8 @@ export interface RecallGraph {
  * `fusedScore` descending leads it, but the reranker, a diversity pass for list
  * questions and off-topic graph-only hits can reorder it, so `fusedScore` is
  * not monotonic down the list. */
-export interface MemoryHit {
-  speaker: string | null;
+export interface MemoryResult {
+  creator: string | null;
   memoryId: string;
   text: string;
   /** Cosine similarity between the query and this memory from the semantic
@@ -553,7 +572,7 @@ export interface MemoryHit {
   confidence: number;
   salience: number;
   kind: MemoryKind;
-  createdAtUnixNanos: bigint;
+  ingestedAt: bigint;
   /** What this memory is connected to, when `includeGraph` was set. */
   graph?: RecallGraph;
   /** The id the deployment names the memory's space by; `null` for a
@@ -572,8 +591,8 @@ export interface MemoryHit {
   lsn: bigint;
   flags: number;
   consolidatedAtUnixNanos: bigint | null;
-  saidAt?: SourceTime | null;
-  eventTime?: PromotedEventTime | null;
+  createdAt?: CreatedAt | null;
+  assertion?: PromotedAssertion | null;
   edgesOutCount: number;
   edgesInCount: number;
 }
@@ -752,7 +771,7 @@ export interface RecallResult extends HttpMetadata {
    * list. It never changes the shape.
    */
   evidenceComplete: boolean;
-  memories: MemoryHit[];
+  memories: MemoryResult[];
   /** Whether the declared shape was honoured, displaced, or never declared. */
   shapeDisposition: ShapeDisposition;
   /** Why a declared cell answered `"empty"`. */
@@ -956,8 +975,8 @@ export interface MemoryListItem {
   text: string;
   kind: MemoryKind;
   state: MemoryState;
-  createdAtUnixNanos: bigint;
-  saidAt?: SourceTime | null;
+  ingestedAt: bigint;
+  createdAt?: CreatedAt | null;
   lastAccessedAtUnixNanos: bigint;
   salience: number;
   accessCount: number;
@@ -981,8 +1000,8 @@ export interface StageRecord {
   memoryId: string;
   kind: MemoryKind;
   salience: number;
-  createdAtUnixNanos: bigint;
-  saidAt?: SourceTime | null;
+  ingestedAt: bigint;
+  createdAt?: CreatedAt | null;
   vectorDim: number;
   textLen: number;
   lsn: bigint;
@@ -1031,53 +1050,88 @@ export interface StageArtifact {
   receipt?: DerivationReceiptView | null;
 }
 
-export type FactType = "event" | "state" | "preference" | "attribute" | "relationship" | "rule";
-export type Predicate = { canonical: number } | { unresolved: { surface: Span } };
-export type SourceRole = "speaker" | "listener" | "document";
-export type SlotCitation = { span: Span } | { sourceRole: SourceRole };
-export type EntityProvenance = { span: Span } | { sourceRole: SourceRole };
-export type AssertionLiteral = "text" | { integer: bigint } | { float: number } | { bool: boolean };
-export type SlotValue =
-  | { entity: { id: string; provenance: EntityProvenance } }
-  | { literal: { value: AssertionLiteral; citation: SlotCitation } }
-  | { unresolved: { span: Span } };
+export type AssertionKind = "event" | "state";
+
+export interface AssertionPredicate {
+  baseForm: string;
+  definition: string;
+  text?: string | null;
+  span?: Span | null;
+  lang: string;
+  resolution: "open" | { declared: number };
+}
+
+export interface QuantityReference {
+  assertion: AssertionId;
+  ordinal: number;
+}
+
+/** Scalar and range endpoints retain their original decimal precision. */
+export type QuantityValue = { value: string } | { range: { low: string; high: string } };
 
 export interface Quantity {
-  value: number;
-  amount: Span;
-  unit?: Span | null;
-  of?: Span | null;
+  value: QuantityValue;
+  unit: { text: string; code?: string | null };
+  property: string;
+  of?: { entity: string } | { role: string } | null;
   approximate: boolean;
+  subsetOf?: QuantityReference | null;
+  inferred: boolean;
+  derived: boolean;
+  spans: { value?: Span | null; unit?: Span | null; of?: Span | null };
 }
 
-export interface Slots {
-  /** Role ordinals are declared by the stored schema generation. */
-  values: [number, SlotValue][];
-  quantities: Quantity[];
+export type AssertionValue =
+  | { entity: { id: string; text?: string | null } }
+  | { literal: string }
+  | { quantity: Quantity }
+  | { time: AssertionTime }
+  | { assertion: AssertionId };
+
+export type AssertionCitation = "creator" | "primary_audience" | "inferred" | { span: Span };
+export type AssertionQuestion = "whether" | { which: string };
+
+export interface AssertionFiller {
+  slot: string;
+  value: AssertionValue;
+  citation: AssertionCitation;
+  schemaRole?: string | null;
+  label?: string | null;
+  question?: AssertionQuestion | null;
+  purpose?: boolean | null;
 }
-
-export type UnknownTimeReason =
-  | "no_expression"
-  | "ambiguous"
-  | "unsupported"
-  | { missingAnchor: "absent" | "anchor_too_coarse" };
-
-export interface ResolvedEventTime {
-  interval: TimeInterval;
-  precision: TimePrecision;
-  approximate: boolean;
-  quote: Span;
-  anchor: TimeAnchor;
-}
-
-export type EventTime =
-  | "observed_at"
-  | { resolved: ResolvedEventTime }
-  | { unknown: UnknownTimeReason };
 
 export interface AssertionTime {
-  eventTime: EventTime;
-  validity?: EventTime | null;
+  text?: string | null;
+  span?: Span | null;
+  /** A normalized EDTF value. */
+  value?: string | null;
+  precision: TimePrecision;
+  zone: TimeZone;
+  approximate: boolean;
+  anchor?: TimeAnchor | null;
+}
+
+export type AssertionFallback =
+  | "declared"
+  | "open"
+  | { unstructured: { createdAt?: CreatedAt | null } };
+
+export interface Attribution {
+  agent:
+    | "creator"
+    | "audience"
+    | "source"
+    | "segment_creator"
+    | { entity: string }
+    | { literal: string };
+  basis: "observed" | "reported" | "recorded" | "inferred";
+  span?: Span | null;
+}
+
+export interface AssertionLink {
+  kind: "corrects" | "exception_to" | "instead_of" | "part_of" | "supports";
+  target: AssertionId;
 }
 
 /** The exact 32 bytes identifying a stored or active schema generation. */
@@ -1086,14 +1140,20 @@ export type SchemaGenerationId = Uint8Array;
 export interface AssertionInspectRow {
   assertionId: AssertionId;
   schemaGenerationId: SchemaGenerationId;
-  factType: FactType;
-  predicate: Predicate;
-  reporter?: SlotValue | null;
-  evidence: Span[];
-  slots: Slots;
+  text: string;
+  span: Span;
+  kind: AssertionKind;
+  predicate?: AssertionPredicate | null;
+  roles: AssertionFiller[];
+  circumstances: AssertionFiller[];
   polarity: Polarity;
   modality: Modality;
-  time: AssertionTime;
+  recurrence: Recurrence;
+  attribution: Attribution[];
+  links: AssertionLink[];
+  nested: boolean;
+  fallback: AssertionFallback;
+  time?: AssertionTime | null;
 }
 
 export interface ReceiptRows<T> {
@@ -1115,11 +1175,16 @@ export type ComposeReason =
   | "malformed_citation"
   | "malformed_time"
   | "malformed_quantity"
-  | "limit_exceeded";
+  | "limit_exceeded"
+  | "schema_mismatch"
+  | "invalid_slot"
+  | "invalid_reference"
+  | "duplicate_identity";
 
 export interface ComposeReceiptRowView {
   ordinal: number;
   outcome: "decoded" | { rejected: ComposeReason };
+  timePath?: string | null;
 }
 
 export type AdmissionReason =
@@ -1129,6 +1194,12 @@ export type AdmissionReason =
   | "invalid_role_shape"
   | "incompatible_value"
   | "invalid_assertion"
+  | "duplicate_identity"
+  | "out_of_scope_reference"
+  | "stale_reference"
+  | "invalid_link"
+  | "invalid_time_anchor"
+  | "invalid_quantity_reference"
   | { composeRejected: ComposeReason };
 
 export interface AdmitReceiptRowView {
@@ -1138,8 +1209,18 @@ export interface AdmitReceiptRowView {
 
 export interface SlotDowngradeView {
   ordinal: number;
-  role: number;
+  slot: string;
+  filler: number;
   reason: "missing_entity_evidence" | "incompatible_entity_evidence" | "unresolved_entity";
+}
+
+export interface AdmissionDiagnostic {
+  ordinal: number;
+  kind:
+    | "declared_role_mismatch"
+    | "declared_value_mismatch"
+    | "missing_time_anchor"
+    | "unresolved_time_anchor";
 }
 
 type StageReceipt<T, Failure> = "not_run" | { failed: Failure } | { completed: T };
@@ -1158,7 +1239,11 @@ export type ComposeReceiptView = StageReceipt<
   ExtractionFailure
 >;
 export type AdmitReceiptView = StageReceipt<
-  { outcomes: ReceiptRows<AdmitReceiptRowView>; downgrades: ReceiptRows<SlotDowngradeView> },
+  {
+    outcomes: ReceiptRows<AdmitReceiptRowView>;
+    downgrades: ReceiptRows<SlotDowngradeView>;
+    diagnostics: ReceiptRows<AdmissionDiagnostic>;
+  },
   "deferred" | "deadline" | "stale_attempt" | "owner_refused"
 >;
 
@@ -1344,15 +1429,14 @@ export interface TraverseInput {
   /** Include superseded relations (default false). */
   includeSuperseded?: boolean;
 }
-export interface TraversalStep {
-  relationId: string;
+export type TraversalStep = RelationIdentity & {
   from: string;
   to: string;
-  relationType: string;
   depth: number;
   polarity: Polarity;
   modality: Modality;
-}
+  recurrence: Recurrence;
+};
 export interface TraversalPath {
   steps: TraversalStep[];
 }
@@ -1390,13 +1474,43 @@ export interface GetRelationQuery {
   /** Follow supersession to the current chain head (default true). */
   followSupersession?: boolean;
 }
-export interface RelationDetail extends HttpMetadata {
+export interface TypedRelationIdentity {
+  label: {
+    typed: { relationType: string; openLabel?: { text: string; definition: string } };
+    generic?: never;
+  };
   relationId: string;
-  relationType: string;
+  assertionId?: AssertionId;
+  ordinal?: never;
+}
+
+export interface GenericRelationIdentity {
+  label: {
+    typed?: never;
+    generic: {
+      slot: "object" | "recipient" | "participant" | "destination" | "location";
+      baseForm: string;
+      definition: string;
+      lang: string;
+    };
+  };
+  assertionId: AssertionId;
+  ordinal: number;
+  relationId?: never;
+}
+
+export type RelationIdentity = TypedRelationIdentity | GenericRelationIdentity;
+export type RelationLabel = RelationIdentity["label"];
+
+interface RelationEndpoints extends HttpMetadata {
   fromEntity: string;
   toEntity: string;
   polarity: Polarity;
   modality: Modality;
+  recurrence: Recurrence;
+}
+
+export interface TypedRelationDetail extends RelationEndpoints, TypedRelationIdentity {
   confidence: number;
   validFromUnixNanos: bigint;
   /** `0n` = still valid. */
@@ -1436,6 +1550,9 @@ export interface RelationDetail extends HttpMetadata {
   tombstonedAtUnixNanos: bigint;
   tombstoned: boolean;
 }
+
+export type RelationDetail = TypedRelationDetail | (RelationEndpoints & GenericRelationIdentity);
+
 export interface ListRelationsResult extends HttpMetadata {
   relations: RelationDetail[];
   count: number;
@@ -1588,16 +1705,27 @@ export interface GraphNode {
   label: string;
   typeQname: string;
 }
-export interface GraphEdge {
+interface GraphEdgeEndpoints {
   fromId: string;
   toId: string;
-  kind: string;
-  label: string;
-  /** Present on relation edges. */
-  polarity?: Polarity;
-  /** Present on relation edges. */
-  modality?: Modality;
 }
+
+export type GraphEdge = GraphEdgeEndpoints &
+  (
+    | ({
+        kind: "relation";
+        polarity: Polarity;
+        modality: Modality;
+        recurrence: Recurrence;
+      } & RelationIdentity)
+    | {
+        kind: EdgeKind | "fact" | "has_statement" | "mentions";
+        label: string;
+        polarity?: never;
+        modality?: never;
+        recurrence?: never;
+      }
+  );
 export interface GraphPage extends HttpMetadata {
   nodes: GraphNode[];
   edges: GraphEdge[];
@@ -2069,7 +2197,10 @@ export interface StatementHistoryResult extends HttpMetadata {
 // --- relation authoring ----------------------------------------------------
 
 export interface CreateRelationInput {
+  /** A declared relation type or the wording of an open relation. */
   relationType: string;
+  /** Meaning of unmatched wording, stored on an open `brain:related_to` relation. */
+  definition?: string;
   fromEntity: string;
   toEntity: string;
   confidence?: number;

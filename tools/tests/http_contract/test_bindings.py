@@ -11,7 +11,7 @@ from sdk_tools.http_contract import check, routes
 from sdk_tools.http_contract.bindings import strip_comments
 
 from .fixtures import CONTRACT, RUST_CLIENT, RUST_TYPES
-from .support import build_tree, run_gate
+from .support import build_drift_free_tree, build_tree, run_gate
 
 
 class TestBindingHazards(unittest.TestCase):
@@ -37,7 +37,7 @@ class TestBindingHazards(unittest.TestCase):
         self.assertIn('"/v1/widgets"', stripped)
         self.assertNotIn("api.example.invalid before", stripped)
 
-    def test_two_methods_on_one_route_are_advisory_not_a_finding(self):
+    def test_two_matching_methods_are_compared_and_count_as_one_route(self):
         doubled = RUST_CLIENT.replace(
             "    pub async fn get_thing",
             '    pub async fn peek_thing(&self, thing_id: &str) -> Result<Thing, BrainHttpError> {\n'
@@ -45,10 +45,11 @@ class TestBindingHazards(unittest.TestCase):
             "    }\n\n    pub async fn get_thing",
         )
         with tempfile.TemporaryDirectory() as tmp:
-            root = build_tree(Path(tmp), rust_client=doubled)
+            root = build_drift_free_tree(Path(tmp))
+            (root / "rust/src/http/client.rs").write_text(doubled)
             code, out = run_gate(root)
-        self.assertIn("bound to 2 methods", out)
-        self.assertIn("rust         3/4 routes", out)
+        self.assertEqual(0, code, out)
+        self.assertEqual(2, out.count("rust         4/4 routes"), out)
 
     def test_a_client_the_parser_cannot_read_is_unusable_not_clean(self):
         """A binder that recognises nothing finds nothing, which reads as green."""
