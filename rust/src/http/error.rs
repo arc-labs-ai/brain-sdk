@@ -2,6 +2,41 @@
 
 use std::fmt;
 
+/// Reasons the server can refuse a provider API prefix.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LlmCredentialBaseUrlProblem {
+    /// Malformed or missing URL.
+    Invalid,
+    /// URL scheme refused.
+    Scheme,
+    /// URL includes userinfo.
+    Userinfo,
+    /// URL includes a fragment.
+    Fragment,
+    /// URL includes a query.
+    Query,
+    /// The official API prefix is missing.
+    Path,
+    /// Loopback destination.
+    Loopback,
+    /// Private destination.
+    Private,
+    /// Link-local destination.
+    LinkLocal,
+    /// Carrier-grade NAT destination.
+    Cgnat,
+    /// Multicast destination.
+    Multicast,
+    /// Unspecified destination.
+    Unspecified,
+    /// Cloud metadata destination.
+    Metadata,
+    /// The provider attempted a redirect.
+    Redirect,
+    /// The provider or endpoint change requires a fresh key.
+    KeyRequired,
+}
+
 /// One per-field problem from a validation failure, as the cloud gateway's
 /// RFC 9457 body reports them in `errors[]`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,6 +82,32 @@ pub struct HttpErrorMetadata {
 }
 
 impl BrainHttpError {
+    /// Decode an HTTP 422 provider URL problem into its known reason.
+    pub fn llm_credential_base_url_problem(&self) -> Option<LlmCredentialBaseUrlProblem> {
+        use LlmCredentialBaseUrlProblem as Problem;
+        if self.status != 422 {
+            return None;
+        }
+        Some(match self.code.strip_prefix("llm_credential.base_url_")? {
+            "invalid" => Problem::Invalid,
+            "scheme" => Problem::Scheme,
+            "userinfo" => Problem::Userinfo,
+            "fragment" => Problem::Fragment,
+            "query" => Problem::Query,
+            "path" => Problem::Path,
+            "loopback" => Problem::Loopback,
+            "private" => Problem::Private,
+            "link_local" => Problem::LinkLocal,
+            "cgnat" => Problem::Cgnat,
+            "multicast" => Problem::Multicast,
+            "unspecified" => Problem::Unspecified,
+            "metadata" => Problem::Metadata,
+            "redirect" => Problem::Redirect,
+            "key_required" => Problem::KeyRequired,
+            _ => return None,
+        })
+    }
+
     /// Brain-assigned request identity.
     #[must_use]
     pub fn server_request_id(&self) -> Option<crate::ServerRequestId> {

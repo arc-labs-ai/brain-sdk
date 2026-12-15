@@ -1,6 +1,27 @@
 import type { HttpReceipt } from "./types.js";
 import { INSECURE_TRANSPORT_MESSAGE } from "../credential-transport.js";
 
+const llmCredentialBaseUrlProblems = [
+  "llm_credential.base_url_invalid",
+  "llm_credential.base_url_scheme",
+  "llm_credential.base_url_userinfo",
+  "llm_credential.base_url_fragment",
+  "llm_credential.base_url_query",
+  "llm_credential.base_url_path",
+  "llm_credential.base_url_loopback",
+  "llm_credential.base_url_private",
+  "llm_credential.base_url_link_local",
+  "llm_credential.base_url_cgnat",
+  "llm_credential.base_url_multicast",
+  "llm_credential.base_url_unspecified",
+  "llm_credential.base_url_metadata",
+  "llm_credential.base_url_redirect",
+  "llm_credential.base_url_key_required",
+] as const;
+
+/** Known HTTP problem codes for refused provider endpoints. */
+export type LlmCredentialBaseUrlProblem = typeof llmCredentialBaseUrlProblems[number];
+
 /**
  * The base error type the HTTP client raises. Mirrors the Rust `BrainHttpError`
  * and the Python `BrainHttpError`: `status` + `code` + `message`.
@@ -26,6 +47,13 @@ export class BrainHttpError extends Error {
   /** The server's id for the failed request (the problem document's
    * `trace_id`): quote it to an operator to find the request in the logs. */
   readonly traceId: string | undefined;
+
+  /** A typed provider URL problem, when this is a known HTTP 422 refusal. */
+  get llmCredentialBaseUrlProblem(): LlmCredentialBaseUrlProblem | undefined {
+    return this.status === 422
+      ? llmCredentialBaseUrlProblems.find((code) => code === this.code)
+      : undefined;
+  }
 
   constructor(
     status: number,

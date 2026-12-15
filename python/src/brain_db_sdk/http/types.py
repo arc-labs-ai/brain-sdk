@@ -3337,14 +3337,10 @@ class QueryTraceResult(HttpMetadata):
 class LlmCredential(HttpMetadata):
     provider: str
     model: str
-    #: The endpoint this key is sent to, as registered — the host root, with
-    #: Brain appending the provider's own request path.
-    #:
-    #: Reported because a credential names its host and this surface does not
-    #: let a caller choose one: registration uses the provider's public
-    #: endpoint, which is also the one the key was probed against. Reading it
-    #: back is how a caller confirms which host a write will bill.
+    #: Effective provider API prefix.
     base_url: str
+    #: Whether the stored URL passes the deployment's current policy.
+    base_url_allowed: bool
     #: The ``…`` plus last four characters of the provider key. This is a small
     #: amount of key material, not an opaque identifier, and must be treated as
     #: sensitive even though it cannot reconstruct the full key.
@@ -3359,6 +3355,7 @@ class LlmCredential(HttpMetadata):
             provider=d["provider"],
             model=d["model"],
             base_url=d["base_url"],
+            base_url_allowed=d["base_url_allowed"],
             fingerprint=d["fingerprint"],
             created_at_unix_nanos=d["created_at_unix_nanos"],
         )
@@ -3415,18 +3412,24 @@ class LlmCredentialDeleted(HttpMetadata):
         return cls(**result_metadata(d), deleted=d["deleted"])
 
 
+class LlmCredentialVerifyOutcome(str, Enum):
+    """Outcome of the provider check."""
+
+    OK = "ok"
+    UNAUTHORIZED = "unauthorized"
+    NOT_FOUND = "not_found"
+    UNREACHABLE = "unreachable"
+    REFUSED_BY_POLICY = "refused_by_policy"
+    TLS_ERROR = "tls_error"
+    TIMEOUT = "timeout"
+    RATE_LIMITED = "rate_limited"
+
+
 @dataclass
 class LlmCredentialCheck(HttpMetadata):
-    """What a provider said about a key.
+    """Result of checking a provider credential."""
 
-    Three outcomes, not a boolean: "the provider rejected this key" and "I
-    could not reach the provider" demand opposite responses. On
-    ``unreachable``, :attr:`valid` is ``None`` — the probe learned nothing
-    about the key, and reporting ``False`` would read as a rejection.
-    """
-
-    #: ``valid`` | ``rejected`` | ``unreachable``.
-    status: str
+    status: LlmCredentialVerifyOutcome
     valid: Optional[bool]
     reason: Optional[str]
     provider: str
@@ -3435,7 +3438,7 @@ class LlmCredentialCheck(HttpMetadata):
     def from_dict(cls, d: dict[str, Any]) -> LlmCredentialCheck:
         return cls(
             **result_metadata(d),
-            status=d["status"],
+            status=LlmCredentialVerifyOutcome(d["status"]),
             valid=d.get("valid"),
             reason=d.get("reason"),
             provider=d["provider"],

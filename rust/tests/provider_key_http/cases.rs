@@ -13,7 +13,8 @@ async fn check_put(base: &str, allows_keys: bool) {
         .put_llm_credential(&PutLlmCredentialInput {
             provider: "openai".into(),
             model: Some("test".into()),
-            api_key: KEY.into(),
+            base_url: None,
+            api_key: Some(KEY.into()),
         })
         .await
         .unwrap_err();
@@ -71,7 +72,8 @@ async fn an_unset_model_is_omitted_from_the_body() {
         .put_llm_credential(&PutLlmCredentialInput {
             provider: "openai".into(),
             model: None,
-            api_key: KEY.into(),
+            base_url: None,
+            api_key: Some(KEY.into()),
         })
         .await;
     let requests = requests.lock().unwrap();

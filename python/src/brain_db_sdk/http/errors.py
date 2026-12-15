@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from enum import Enum
 from typing import Optional
 
 from brain_db_sdk.errors import (
@@ -16,6 +17,26 @@ from .metadata import HttpReceipt
 
 #: The engine-code slug the edge sends for wire ``InvalidArgument`` (``0x0040``).
 ENGINE_INVALID_ARGUMENT = "invalid_argument"
+
+
+class LlmCredentialBaseUrlProblem(str, Enum):
+    """Known HTTP problems for a refused provider endpoint."""
+
+    INVALID = "llm_credential.base_url_invalid"
+    SCHEME = "llm_credential.base_url_scheme"
+    USERINFO = "llm_credential.base_url_userinfo"
+    FRAGMENT = "llm_credential.base_url_fragment"
+    QUERY = "llm_credential.base_url_query"
+    PATH = "llm_credential.base_url_path"
+    LOOPBACK = "llm_credential.base_url_loopback"
+    PRIVATE = "llm_credential.base_url_private"
+    LINK_LOCAL = "llm_credential.base_url_link_local"
+    CGNAT = "llm_credential.base_url_cgnat"
+    MULTICAST = "llm_credential.base_url_multicast"
+    UNSPECIFIED = "llm_credential.base_url_unspecified"
+    METADATA = "llm_credential.base_url_metadata"
+    REDIRECT = "llm_credential.base_url_redirect"
+    KEY_REQUIRED = "llm_credential.base_url_key_required"
 
 
 @dataclass(frozen=True)
@@ -70,6 +91,17 @@ class BrainHttpError(Exception):
         # would fail. Rust and TypeScript spell the same hint `retry_after_ms`
         # in milliseconds; seconds is what `time.sleep` takes.
         self.retry_after: float | None = None
+
+
+    @property
+    def llm_credential_base_url_problem(self) -> LlmCredentialBaseUrlProblem | None:
+        """Decode a known HTTP 422 provider URL problem."""
+        if self.status == 422:
+            try:
+                return LlmCredentialBaseUrlProblem(self.code)
+            except ValueError:
+                pass
+        return None
 
 
 class InsecureTransport(_InsecureTransport, BrainHttpError):

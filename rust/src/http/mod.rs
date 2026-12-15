@@ -12,7 +12,7 @@ pub mod sse;
 pub mod types;
 
 pub use client::{BrainHttpClient, BrainHttpClientConfig, DEFAULT_BASE_URL, DEFAULT_TIMEOUT};
-pub use error::{BrainHttpError, FieldError};
+pub use error::{BrainHttpError, FieldError, LlmCredentialBaseUrlProblem};
 pub use retry::HttpRetryPolicy;
 pub use types::{
     Capabilities, ClaimState, Coverage, CreateEntityInput, CreateEntityResult, CreateRelationInput,
@@ -29,21 +29,21 @@ pub use types::{
     ListRelationsResult, ListSchemasQuery, ListSchemasResult, ListSessionsQuery,
     ListSessionsResult, ListSpacesQuery, ListSpacesResult, ListStatementsQuery,
     ListStatementsResult, LlmCredential, LlmCredentialCheck, LlmCredentialDeleted,
-    LlmProviderDefaults, MatchedStatement, MaterializeProceduralInput, MaterializeProceduralResult,
-    MemoryEdge, MemoryInspect, MemoryInspectQuery, MemoryKind, MemoryListItem, MemoryListPage,
-    MemoryListQuery, MemoryListSort, MemoryListTimeAxis, MemoryResult, MemoryState,
-    MergeEntitiesInput, MergeEntitiesResult, Permissions, PlanInput, PlanResult, PlanStep,
-    ProjectorDropCause, PutLlmCredentialInput, PutLlmCredentialResult, QueryExplainResult,
-    QueryInput, QueryTraceResult, ReadStrategy, ReasonInput, ReasonResult, RecallCell, RecallClaim,
-    RecallEdge, RecallGraph, RecallInput, RecallResult, RecallScope, RecallTrace,
-    RecallTraceAssembly, RecallTraceCandidate, RecallTraceDiagnostics, RecallTraceEmbed,
-    RecallTraceFilterChain, RecallTraceFusion, RecallTraceFusionItem, RecallTraceGap,
-    RecallTraceProjectorDrop, RecallTraceRerank, RecallTraceResolution, RecallTraceRetriever,
-    RecallTraceScore, RecallTraceScorerPromotion, RecallTraceSpaceRead, RecallTraceSpaceTip,
-    RecallTraceStatementSource, RelationDetail, RelationIdentity, RenameEntityInput,
-    ResolutionOutcome, ResolutionTier, ResolveEntityInput, ResolveEntityResult, RetireReason,
-    RetireStatementQuery, RetractStatementResult, RetrieverName, RetrieverStatus, Schema,
-    SchemaDeclKind, SchemaDropTarget, SchemaError, SchemaGetQuery, SchemaReplaceInput,
+    LlmCredentialVerifyOutcome, LlmProviderDefaults, MatchedStatement, MaterializeProceduralInput,
+    MaterializeProceduralResult, MemoryEdge, MemoryInspect, MemoryInspectQuery, MemoryKind,
+    MemoryListItem, MemoryListPage, MemoryListQuery, MemoryListSort, MemoryListTimeAxis,
+    MemoryResult, MemoryState, MergeEntitiesInput, MergeEntitiesResult, Permissions, PlanInput,
+    PlanResult, PlanStep, ProjectorDropCause, PutLlmCredentialInput, PutLlmCredentialResult,
+    QueryExplainResult, QueryInput, QueryTraceResult, ReadStrategy, ReasonInput, ReasonResult,
+    RecallCell, RecallClaim, RecallEdge, RecallGraph, RecallInput, RecallResult, RecallScope,
+    RecallTrace, RecallTraceAssembly, RecallTraceCandidate, RecallTraceDiagnostics,
+    RecallTraceEmbed, RecallTraceFilterChain, RecallTraceFusion, RecallTraceFusionItem,
+    RecallTraceGap, RecallTraceProjectorDrop, RecallTraceRerank, RecallTraceResolution,
+    RecallTraceRetriever, RecallTraceScore, RecallTraceScorerPromotion, RecallTraceSpaceRead,
+    RecallTraceSpaceTip, RecallTraceStatementSource, RelationDetail, RelationIdentity,
+    RenameEntityInput, ResolutionOutcome, ResolutionTier, ResolveEntityInput, ResolveEntityResult,
+    RetireReason, RetireStatementQuery, RetractStatementResult, RetrieverName, RetrieverStatus,
+    Schema, SchemaDeclKind, SchemaDropTarget, SchemaError, SchemaGetQuery, SchemaReplaceInput,
     SchemaReplaceResult, SchemaSeverity, SchemaUploadInput, SchemaUploadResult,
     SchemaValidateInput, SchemaValidateResult, SchemaVersion, SessionErased, SessionProvision,
     SessionSummary, ShapeDisposition, SpaceCounts, SpaceErased, SpaceProvision, SpaceState,

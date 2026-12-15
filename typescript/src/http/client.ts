@@ -1309,8 +1309,8 @@ export class BrainHttpClient {
   /**
    * Register (or replace) this tenant's provider key.
    *
-   * The edge verifies the key with the provider before storing it, and seals
-   * it on arrival; it is never returned.
+   * Supply a provider API prefix to select a compatible endpoint. A new
+   * key with no prefix uses the official provider endpoint.
    * The SDK refuses before sending unless the base URL uses HTTPS or HTTP
    * with a loopback host. Redirects are refused to keep the key on that connection.
    */

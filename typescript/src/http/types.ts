@@ -2423,8 +2423,10 @@ export interface PutLlmCredentialInput {
    * values with `GET /v1/llm-credential/defaults`.
    */
   model?: string;
-  /** Sealed by the edge on arrival; never returned. */
-  apiKey: string;
+  /** API prefix. A new key with no URL uses the official provider endpoint. */
+  baseUrl?: string;
+  /** A fresh key, required for registration or an endpoint change. */
+  apiKey?: string;
 }
 /** The credential `PUT /v1/llm-credential` registered. */
 export interface PutLlmCredentialResult extends HttpMetadata {
@@ -2440,16 +2442,10 @@ export interface PutLlmCredentialResult extends HttpMetadata {
 export interface LlmCredential extends HttpMetadata {
   provider: string;
   model: string;
-  /**
-   * The endpoint this key is sent to, as registered — the host root, with
-   * Brain appending the provider's own request path.
-   *
-   * Reported because a credential names its host and this surface does not let
-   * a caller choose one: registration uses the provider's public endpoint,
-   * which is also the one the key was probed against. Reading it back is how a
-   * caller confirms which host a write will bill.
-   */
+  /** Effective provider API prefix. */
   baseUrl: string;
+  /** Whether the stored URL passes the deployment's current policy. */
+  baseUrlAllowed: boolean;
   /**
    * Last-four display suffix of the provider key. This is a small amount of
    * key material, so treat it as sensitive rather than as an opaque identifier.
@@ -2470,17 +2466,20 @@ export interface LlmCredentialDeleted extends HttpMetadata {
    */
   deleted: boolean;
 }
-/**
- * What a provider said about a key.
- *
- * Three outcomes, not a boolean: "the provider rejected this key" and "I
- * could not reach the provider" demand opposite responses. On `unreachable`,
- * `valid` is absent — the probe learned nothing about the key, and reporting
- * `false` would read as a rejection.
- */
+/** Outcome of a provider credential check. */
+export type LlmCredentialVerifyOutcome =
+  | "ok"
+  | "unauthorized"
+  | "not_found"
+  | "unreachable"
+  | "refused_by_policy"
+  | "tls_error"
+  | "timeout"
+  | "rate_limited";
+
+/** Result of checking a provider credential. */
 export interface LlmCredentialCheck extends HttpMetadata {
-  /** `valid` | `rejected` | `unreachable`. */
-  status: string;
+  status: LlmCredentialVerifyOutcome;
   valid?: boolean;
   reason?: string;
   provider: string;

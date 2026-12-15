@@ -22,3 +22,5 @@ export {
 } from "./errors.js";
 export { decodeSpaceStatus, decodeSubscriptionItem, HttpSettlementFailed } from "./types.js";
 export type * from "./types.js";
+
+export type { LlmCredentialBaseUrlProblem } from "./errors.js";

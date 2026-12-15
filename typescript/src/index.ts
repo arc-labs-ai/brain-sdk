@@ -85,6 +85,7 @@ export type {
   RequestOptions,
   StreamOptions,
 } from "./http/client.js";
+export type { LlmCredentialBaseUrlProblem } from "./http/errors.js";
 export * as http from "./http/types.js";
 
 /**

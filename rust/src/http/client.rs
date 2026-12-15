@@ -1427,10 +1427,9 @@ impl BrainHttpClient {
 
     /// Register (or replace) this tenant's provider key.
     ///
-    /// The edge verifies the key with the provider before storing it and
-    /// seals it on arrival; it is never returned.
-    /// The SDK refuses this request before sending unless the base URL uses
-    /// HTTPS or points to a loopback host.
+    /// Supply the provider API prefix in `input.base_url`. A new key without
+    /// a prefix uses the official provider endpoint.
+    /// The SDK requires an HTTPS or loopback connection to the Brain API.
     pub async fn put_llm_credential(
         &self,
         input: &PutLlmCredentialInput,

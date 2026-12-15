@@ -2343,7 +2343,7 @@
     {
      "name": "status",
      "serde": {},
-     "shape": "string"
+     "shape": "LlmCredentialVerifyOutcome"
     },
     {
      "name": "valid",
@@ -2382,6 +2382,11 @@
      "name": "base_url",
      "serde": {},
      "shape": "string"
+    },
+    {
+     "name": "base_url_allowed",
+     "serde": {},
+     "shape": "bool"
     },
     {
      "name": "fingerprint",
@@ -3295,9 +3300,14 @@
      "shape": "opt(string)"
     },
     {
+     "name": "base_url",
+     "serde": {},
+     "shape": "opt(string)"
+    },
+    {
      "name": "api_key",
      "serde": {},
-     "shape": "string"
+     "shape": "opt(string)"
     }
    ]
   },
@@ -8060,6 +8070,37 @@
     },
     {
      "name": "Supports"
+    }
+   ]
+  },
+  "LlmCredentialVerifyOutcome": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Ok"
+    },
+    {
+     "name": "Unauthorized"
+    },
+    {
+     "name": "NotFound"
+    },
+    {
+     "name": "Unreachable"
+    },
+    {
+     "name": "RefusedByPolicy"
+    },
+    {
+     "name": "TlsError"
+    },
+    {
+     "name": "Timeout"
+    },
+    {
+     "name": "RateLimited"
     }
    ]
   },

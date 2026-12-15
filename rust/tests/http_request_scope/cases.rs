@@ -142,7 +142,8 @@ async fn provider_credential_calls_never_send_the_space() {
         .put_llm_credential(&PutLlmCredentialInput {
             provider: "openai".into(),
             model: Some("test".into()),
-            api_key: "sk-test".into(),
+            base_url: None,
+            api_key: Some("sk-test".into()),
         })
         .await;
     let _ = scoped.get_llm_credential().await;

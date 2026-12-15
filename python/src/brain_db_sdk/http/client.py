@@ -1657,7 +1657,12 @@ class BrainHttpClient:
     # ``X-Brain-Space``, even from a client with a space.
 
     def put_llm_credential(
-        self, provider: str, api_key: str, model: Optional[str] = None
+        self,
+        provider: str,
+        api_key: str | None = None,
+        model: str | None = None,
+        *,
+        base_url: str | None = None,
     ) -> PutLlmCredentialResult:
         """Register (or replace) this tenant's provider key.
 
@@ -1665,10 +1670,10 @@ class BrainHttpClient:
         model for the provider applies. The built-ins are ``gpt-6.2-sol`` for
         OpenAI and ``claude-haiku-4-5`` for Anthropic. Deployments can
         override either default. Read the resolved values with
-        ``GET /v1/llm-credential/defaults``. The edge verifies the key with the
-        provider before storing it, and seals it on arrival; it is never
-        returned. The SDK raises ``InsecureTransport`` before sending unless
-        the base URL uses HTTPS or has a loopback host.
+        ``GET /v1/llm-credential/defaults``. ``base_url`` selects the provider
+        API prefix. A new key with no URL uses the official provider endpoint.
+        Registration and endpoint changes require a fresh key. The SDK raises
+        ``InsecureTransport`` unless the connection to Brain uses HTTPS or loopback.
         """
         if not self._allows_provider_keys:
             raise InsecureTransport
@@ -1676,7 +1681,14 @@ class BrainHttpClient:
             self._namespace_request(
                 "PUT",
                 "/v1/llm-credential",
-                _compact({"provider": provider, "model": model, "api_key": api_key}),
+                _compact(
+                    {
+                        "provider": provider,
+                        "model": model,
+                        "api_key": api_key,
+                        "base_url": base_url,
+                    }
+                ),
                 carries_key=True,
             )
         )

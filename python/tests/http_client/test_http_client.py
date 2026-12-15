@@ -498,9 +498,32 @@ def test_put_llm_credential_omits_a_model_it_was_not_given(edge) -> None:
     assert rec.requests[0]["body"] == {"provider": "openai", "api_key": "sk-test"}
     assert (out.model, out.created_at_unix_nanos) == ("gpt-4o-mini", 1)
 
-    rec.responses = [(200, put_llm_credential_response(model="gpt-4o"), {})]
-    assert client.put_llm_credential("openai", "sk-test", model="gpt-4o").model == "gpt-4o"
-    assert rec.requests[1]["body"]["model"] == "gpt-4o"
+    rec.responses = [(200, put_llm_credential_response(
+        model="gpt-4o", base_url="https://proxy.example/v1",
+    ), {})]
+    custom = client.put_llm_credential(
+        "openai", "sk-test", model="gpt-4o", base_url="HTTPS://proxy.example:443/v1/",
+    )
+    assert custom.model == "gpt-4o"
+    assert custom.base_url == "https://proxy.example/v1"
+    assert rec.requests[1]["body"]["base_url"] == "HTTPS://proxy.example:443/v1/"
+
+
+def test_credential_outcome_and_key_reentry_are_typed(edge) -> None:
+    from brain_db_sdk.http import LlmCredentialBaseUrlProblem, LlmCredentialVerifyOutcome
+
+    client, rec = edge
+    rec.responses = [
+        (422, {"code": "llm_credential.base_url_key_required", "detail": "re-enter the key"}, {}),
+        (200, {"status": "rate_limited", "provider": "openai"}, {}),
+    ]
+    with pytest.raises(BrainHttpError) as error:
+        client.put_llm_credential("openai", base_url="https://another.example/v1")
+    assert error.value.llm_credential_base_url_problem is LlmCredentialBaseUrlProblem.KEY_REQUIRED
+    assert rec.requests[0]["body"] == {"provider": "openai", "base_url": "https://another.example/v1"}
+    result = client.verify_llm_credential()
+    assert result.status is LlmCredentialVerifyOutcome.RATE_LIMITED
+    assert result.valid is None
 
 
 @pytest.mark.parametrize(
@@ -2472,6 +2495,7 @@ _CREDENTIAL = {
     "provider": "openai",
     "model": "gpt-4o",
     "base_url": "https://api.openai.com/v1",
+    "base_url_allowed": True,
     "fingerprint": "abcd",
     "created_at_unix_nanos": 1,
 }
@@ -2621,8 +2645,14 @@ def test_a_whoami_without_a_slug_names_the_space_by_its_id(edge) -> None:
 
 def test_the_credential_timestamp_is_unix_nanos(edge) -> None:
     client, rec = edge
-    rec.responses = [(200, _CREDENTIAL | {"created_at_unix_nanos": 1_765_000_000_000_000_000}, {})]
-    assert client.get_llm_credential().created_at_unix_nanos == 1_765_000_000_000_000_000
+    rec.responses = [(200, _CREDENTIAL | {
+        "created_at_unix_nanos": 1_765_000_000_000_000_000,
+        "base_url_allowed": False,
+    }, {})]
+    credential = client.get_llm_credential()
+    assert credential.created_at_unix_nanos == 1_765_000_000_000_000_000
+    assert credential.base_url == _CREDENTIAL["base_url"]
+    assert credential.base_url_allowed is False
 
 
 def test_retire_reasons_are_sent_as_names_and_omitted_by_default(edge) -> None:

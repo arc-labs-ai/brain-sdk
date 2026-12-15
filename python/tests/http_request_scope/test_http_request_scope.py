@@ -195,6 +195,7 @@ def test_provider_credential_calls_never_send_the_space(
     rec.reply = {
         **put_llm_credential_response(),
         "created_at_unix_nanos": 1,
+        "base_url_allowed": True,
         "deleted": True,
         "status": "ok",
     }

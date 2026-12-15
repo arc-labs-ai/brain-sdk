@@ -2687,22 +2687,51 @@ async fn llm_credential_defaults_reads_deployment_models_and_propagates_auth_err
 
 /// A provider credential's timestamp is unix nanoseconds on both GET and PUT.
 #[tokio::test]
-async fn credential_timestamps_are_unix_nanos() {
-    let stored = r#"{"provider":"openai","model":"gpt-4o","base_url":"https://api.openai.com",
-        "fingerprint":"abcd","created_at_unix_nanos":1794490715610387801}"#;
-    let edge = mock_edge(vec![(200, stored), (200, stored)]).await;
+async fn credential_base_url_and_outcome_use_the_http_contract() {
+    use brain_db_sdk::http::{
+        LlmCredentialBaseUrlProblem, LlmCredentialVerifyOutcome, PutLlmCredentialInput,
+    };
+    let stored = r#"{"provider":"openai","model":"gpt-4o","base_url":"https://proxy.example/v1",
+        "base_url_allowed":false,"fingerprint":"abcd","created_at_unix_nanos":1794490715610387801}"#;
+    let edge = mock_edge(vec![
+        (200, stored),
+        (200, stored),
+        (
+            422,
+            r#"{"code":"llm_credential.base_url_key_required","detail":"re-enter the key"}"#,
+        ),
+        (200, r#"{"provider":"openai","status":"refused_by_policy"}"#),
+    ])
+    .await;
     let c = client(&edge);
-    let got = c.get_llm_credential().await.expect("get_llm_credential");
+    let got = c.get_llm_credential().await.unwrap();
+    assert!(!got.base_url_allowed);
+    assert_eq!(got.base_url, "https://proxy.example/v1");
     assert_eq!(got.created_at_unix_nanos, 1_794_490_715_610_387_801);
-    let put = c
-        .put_llm_credential(&brain_db_sdk::http::PutLlmCredentialInput {
-            provider: "openai".into(),
-            model: None,
-            api_key: "sk-test".into(),
-        })
-        .await
-        .expect("put_llm_credential");
-    assert_eq!(put.created_at_unix_nanos, 1_794_490_715_610_387_801);
+    let mut input = PutLlmCredentialInput {
+        provider: "openai".into(),
+        model: None,
+        base_url: Some("HTTPS://proxy.example:443/v1/".into()),
+        api_key: Some("sk-test".into()),
+    };
+    let put = c.put_llm_credential(&input).await.unwrap();
+    assert_eq!(put.base_url, got.base_url);
+    assert_eq!(put.created_at_unix_nanos, got.created_at_unix_nanos);
+    input.api_key = None;
+    let refused = c.put_llm_credential(&input).await.unwrap_err();
+    assert_eq!(
+        refused.llm_credential_base_url_problem(),
+        Some(LlmCredentialBaseUrlProblem::KeyRequired)
+    );
+    let checked = c.verify_llm_credential().await.unwrap();
+    assert_eq!(checked.status, LlmCredentialVerifyOutcome::RefusedByPolicy);
+    let requests = edge.seen();
+    let with_key: serde_json::Value = serde_json::from_str(&requests[1].body).unwrap();
+    let without_key: serde_json::Value = serde_json::from_str(&requests[2].body).unwrap();
+    assert_eq!(with_key["base_url"], "HTTPS://proxy.example:443/v1/");
+    assert_eq!(with_key["api_key"], "sk-test");
+    assert!(without_key.get("api_key").is_none());
+    assert_eq!(with_key["base_url"], without_key["base_url"]);
 }
 
 /// A retirement reason travels as its name, and an omitted one is absent so

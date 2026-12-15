@@ -112,6 +112,48 @@ Every SDK can reach Brain two ways, and which you want depends on where Brain is
 
 **The HTTP tier** — JSON over HTTP to a Brain HTTP edge: `brain-edge` self-hosted, or the Arc cloud gateway. Server-Sent Events carry the change feed. Same verb names and field names in all three languages, against one contract ([`contract/http-routes.json`](contract/http-routes.json)). Use it when Brain sits behind a gateway rather than on a socket you can open, and you authenticate with an API key.
 
+
+### Custom provider API prefix over HTTP
+
+Set the Base URL when registering a provider key for a compatible endpoint.
+Omit it for the official provider endpoint. A changed endpoint requires a
+fresh API key. Read the effective URL with the credential view and use the
+view's policy flag to identify older endpoints that need replacement.
+
+```rust
+client.put_llm_credential(&PutLlmCredentialInput {
+    provider: "openai".into(),
+    base_url: Some("https://proxy.example/inference/v1".into()),
+    api_key: Some(provider_key),
+    ..Default::default()
+}).await?;
+```
+
+```python
+client.put_llm_credential(
+    "openai", provider_key, base_url="https://proxy.example/inference/v1"
+)
+```
+
+```typescript
+await client.putLlmCredential({
+  provider: "openai",
+  apiKey: providerKey,
+  baseUrl: "https://proxy.example/inference/v1",
+});
+```
+
+Under decisions-v2, HTTPS is required in hosted mode. Canonical URLs use
+a lowercase scheme and IDNA ASCII host, omit the DNS root dot and default
+port, and keep the API path prefix without trailing slashes. Userinfo,
+queries and fragments are refused. Official API hosts require a path prefix.
+Hosted destinations exclude IPv4 0/8, 127/8, RFC1918, 169.254/16, 100.64/10,
+224/4 and limited broadcast, plus IPv6 ::/96, ::1, fc00::/7, fe80::/10 and
+ff00::/8. IPv4-mapped IPv6 uses the IPv4 rules. Localhost names are loopback
+and mDNS names are refused. Metadata addresses 169.254.169.254,
+100.100.100.200 and fd00:ec2::254 are always refused. Development mode can
+allow HTTP, loopback and RFC1918/ULA.
+
 ## What they do
 
 The surface is the same in all three, in each language's own casing:

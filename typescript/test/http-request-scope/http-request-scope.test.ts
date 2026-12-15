@@ -187,6 +187,35 @@ describe("space and subject headers", () => {
     expect(sent[4]!.headers["x-brain-space"]).toBe("work-notes");
   });
 
+  it("maps the provider URL, optional key, and typed verify outcome", async () => {
+    const { client, sent } = recording({
+      provider: "openai",
+      base_url: "https://proxy.example/v1",
+      base_url_allowed: false,
+      status: "tls_error",
+      created_at_unix_nanos: 1,
+    });
+    const stored = await client.putLlmCredential({
+      provider: "openai",
+      baseUrl: "HTTPS://proxy.example:443/v1/",
+    });
+    expect(stored.baseUrl).toBe("https://proxy.example/v1");
+    expect((await client.getLlmCredential()).baseUrlAllowed).toBe(false);
+    expect((await client.verifyLlmCredential()).status).toBe("tls_error");
+    expect(sent[0]!.body).toEqual({
+      provider: "openai",
+      base_url: "HTTPS://proxy.example:443/v1/",
+    });
+    const refusal = recording(
+      { code: "llm_credential.base_url_key_required", detail: "re-enter the key" },
+      {},
+      422,
+    );
+    await expect(refusal.client.putLlmCredential({ provider: "openai" })).rejects.toMatchObject({
+      llmCredentialBaseUrlProblem: "llm_credential.base_url_key_required",
+    });
+  });
+
   it("getLlmCredentialDefaults reads both deployment models before key registration", async () => {
     const defaults: LlmProviderDefaults = {
       openai: "openai-deployment-model",

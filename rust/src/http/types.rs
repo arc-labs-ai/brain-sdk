@@ -4237,8 +4237,12 @@ pub struct PutLlmCredentialInput {
     /// `GET /v1/llm-credential/defaults`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// The provider key. Sealed by the edge on arrival; never returned.
-    pub api_key: String,
+    /// API prefix. A new key with no URL uses the official provider endpoint.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    /// A fresh provider key, required for registration or an endpoint change.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
 }
 
 /// Redacting `Debug`, written by hand rather than derived.
@@ -4252,6 +4256,7 @@ impl core::fmt::Debug for PutLlmCredentialInput {
         f.debug_struct("PutLlmCredentialInput")
             .field("provider", &self.provider)
             .field("model", &self.model)
+            .field("base_url", &self.base_url.as_ref().map(|_| "[redacted]"))
             .field("api_key", &"[redacted]")
             .finish()
     }
@@ -4271,14 +4276,10 @@ pub struct LlmCredential {
     pub receipt: Option<HttpReceipt>,
     pub provider: String,
     pub model: String,
-    /// The endpoint this key is sent to, as registered — the host root, with
-    /// Brain appending the provider's own request path.
-    ///
-    /// Reported because a credential names its host and this surface does not
-    /// let a caller choose one: registration uses the provider's public
-    /// endpoint, which is also the one the key was probed against. Reading it
-    /// back is how a caller confirms which host a write will bill.
+    /// Effective provider API prefix.
     pub base_url: String,
+    /// Whether the stored URL passes the deployment's current URL policy.
+    pub base_url_allowed: bool,
     /// The provider key's last four characters, verbatim. This is a small
     /// amount of real key material, not an opaque or display-safe identifier;
     /// treat it as sensitive.
@@ -4327,11 +4328,29 @@ pub struct LlmCredentialDeleted {
     pub deleted: bool,
 }
 
-/// What a provider said about a key.
-///
-/// Three outcomes, not a boolean: "the provider rejected this key" and "I
-/// could not reach the provider" demand opposite responses. On `unreachable`,
-/// `valid` is `None` — the probe learned nothing about the key.
+/// The outcome of a provider credential check.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LlmCredentialVerifyOutcome {
+    /// Provider accepted the check.
+    Ok,
+    /// Provider declined the credential.
+    Unauthorized,
+    /// Provider route or selected model was unavailable.
+    NotFound,
+    /// The connection or upstream failed.
+    Unreachable,
+    /// The deployment destination policy refused the request.
+    RefusedByPolicy,
+    /// TLS negotiation or authentication failed.
+    TlsError,
+    /// The check deadline expired.
+    Timeout,
+    /// The provider rate limited the check.
+    RateLimited,
+}
+
+/// The result of checking a provider credential.
 #[derive(Clone, Debug, Deserialize)]
 pub struct LlmCredentialCheck {
     /// Brain-assigned request identifier from the response header.
@@ -4340,8 +4359,7 @@ pub struct LlmCredentialCheck {
     /// Accounting facts supplied by Brain when it answered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receipt: Option<HttpReceipt>,
-    /// `valid` | `rejected` | `unreachable`.
-    pub status: String,
+    pub status: LlmCredentialVerifyOutcome,
     pub valid: Option<bool>,
     pub reason: Option<String>,
     pub provider: String,
@@ -4643,7 +4661,8 @@ mod credential_redaction_tests {
         let input = PutLlmCredentialInput {
             provider: "openai".into(),
             model: Some("gpt-4o".into()),
-            api_key: "sk-live-DO-NOT-LOG".into(),
+            api_key: Some("sk-live-DO-NOT-LOG".into()),
+            base_url: None,
         };
         let shown = format!("{input:?}");
         assert!(!shown.contains("sk-live-DO-NOT-LOG"), "{shown}");
