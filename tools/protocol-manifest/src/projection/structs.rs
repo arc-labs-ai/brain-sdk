@@ -65,6 +65,7 @@ fn validate_read_helper<'a>(
     let mut write_attrs = field_attrs.to_vec();
     for attrs in read_attrs.iter_mut().chain(&mut write_attrs) {
         attrs.remove("serialize_with");
+        attrs.remove("skip_serializing_if");
     }
     let same_fields = fields.named.len() == read_fields.named.len()
         && fields

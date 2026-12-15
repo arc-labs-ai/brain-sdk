@@ -39,6 +39,7 @@ from brain_db_sdk.client import (
     tls_context,
 )
 from brain_db_sdk.errors import BrainTimeout, ProtocolError
+from brain_db_sdk.inspect_paging import InspectRead, InspectReadState
 from brain_db_sdk.wire.envelope import (
     DEFAULT_CALL_OPTIONS,
     Answered,
@@ -107,6 +108,7 @@ from brain_db_sdk.wire.types import (
     LlmCredentialVerifyResponse,
     MaterializeProceduralRequest,
     MaterializeProceduralResponse,
+    InspectCollection,
     MemoryInspectRequest,
     MemoryInspectResponse,
     MemoryListItem,
@@ -448,6 +450,20 @@ class AsyncBrainClient:
             request,
             options,
         )
+
+    async def memory_inspect_all(
+        self,
+        request: MemoryInspectRequest,
+        options: CallOptions = DEFAULT_CALL_OPTIONS,
+        *,
+        collections: tuple[InspectCollection, ...] = ("assertions",),
+    ) -> InspectRead:
+        """Read all rows of the selected collections from their first pages."""
+        read = InspectReadState(request, collections)
+        page = read.request
+        while page is not None:
+            page = read.accept((await self.memory_inspect(page, options)).value)
+        return read.result()
 
     async def graph_fetch(
         self, request: GraphFetchRequest, options: CallOptions = DEFAULT_CALL_OPTIONS

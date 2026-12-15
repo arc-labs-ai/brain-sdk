@@ -23,6 +23,7 @@ from .errors import BrainError, BrainTimeout, ProtocolError
 from .mux import HandshakeOutcome, MuxConnection, Subscription
 from .retry import RetryPolicy, is_overloaded
 from .wire.cbor import CborError
+from .inspect_paging import InspectRead, InspectReadState
 from .wire.envelope import (
     DEFAULT_CALL_OPTIONS,
     Answered,
@@ -95,6 +96,7 @@ from .wire.types import (
     LlmCredentialVerifyResponse,
     MaterializeProceduralRequest,
     MaterializeProceduralResponse,
+    InspectCollection,
     MemoryInspectRequest,
     MemoryInspectResponse,
     MemoryListItem,
@@ -694,6 +696,20 @@ class BrainClient:
             request,
             options,
         )
+
+    def memory_inspect_all(
+        self,
+        request: MemoryInspectRequest,
+        options: CallOptions = DEFAULT_CALL_OPTIONS,
+        *,
+        collections: tuple[InspectCollection, ...] = ("assertions",),
+    ) -> InspectRead:
+        """Read all rows of the selected collections from their first pages."""
+        read = InspectReadState(request, collections)
+        page = read.request
+        while page is not None:
+            page = read.accept(self.memory_inspect(page, options).value)
+        return read.result()
 
     def graph_fetch(
         self, request: GraphFetchRequest, options: CallOptions = DEFAULT_CALL_OPTIONS

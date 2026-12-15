@@ -1015,9 +1015,9 @@ describe("write assertion contracts", () => {
       links: [],
       nested: false,
     };
-    const empty = { rows: [], total: 0, returned: 0 };
+    const empty = { rows: [], total: 0 };
     const assertionInspect = {
-      assertions: [
+      assertions: { rows: [
         {
           ...common,
           assertion_id: wireId(1),
@@ -1064,7 +1064,7 @@ describe("write assertion contracts", () => {
           ],
           fallback: { unstructured: { created_at: civilMinute } },
         },
-      ],
+      ], total: 4, next: "next_assertions" },
       receipt: {
         schema_generation_id: generationHex,
         detect: { completed: { findings: empty } },
@@ -1081,7 +1081,7 @@ describe("write assertion contracts", () => {
                 },
               ],
               total: 5,
-              returned: 4,
+              next: "next_compose",
             },
           },
         },
@@ -1096,7 +1096,6 @@ describe("write assertion contracts", () => {
                 { ordinal: 5, disposition: { dropped: { compose_rejected: "invalid_edtf" } } },
               ],
               total: 5,
-              returned: 5,
             },
             downgrades: empty,
             diagnostics: {
@@ -1105,13 +1104,10 @@ describe("write assertion contracts", () => {
                 { ordinal: 5, kind: "quote_normalized", path: "facts[4].quote" },
               ],
               total: 2,
-              returned: 2,
             },
           },
         },
       },
-      total_assertions: 4,
-      truncated: true,
     };
     const response = {
       memory_id: memoryId,
@@ -1138,10 +1134,10 @@ describe("write assertion contracts", () => {
     };
     replies = [[200, response]];
 
-    const inspection = await client.memoryInspect(memoryId, { trace: true });
+    const inspection = await client.memoryInspect(memoryId, { trace: true, limit: 4, cursors: { compose_used: "abc" } });
     expect(seen[0]).toMatchObject({
       method: "GET",
-      path: `/v1/memories/${memoryId}/inspect?trace=true`,
+      path: `/v1/memories/${memoryId}/inspect?compose_used=abc&trace=true&limit=4`,
     });
     expect(inspection).toMatchObject({
       memoryId,
@@ -1150,9 +1146,7 @@ describe("write assertion contracts", () => {
       artifact: { record: { memoryId, createdAt: civilMinute, ingestedAt } },
     });
     expect(inspection.assertionInspect).toMatchObject({
-      totalAssertions: 4,
-      truncated: true,
-      assertions: [
+      assertions: { rows: [
         {
           assertionId: assertionId(1),
           schemaGenerationId,
@@ -1198,7 +1192,7 @@ describe("write assertion contracts", () => {
           circumstances: [],
           fallback: { unstructured: { createdAt: civilMinute } },
         },
-      ],
+      ], total: 4, next: "next_assertions" },
       receipt: {
         schemaGenerationId,
         compose: {
@@ -1212,7 +1206,7 @@ describe("write assertion contracts", () => {
                 },
               ],
               total: 5,
-              returned: 4,
+              next: "next_compose",
             },
           },
         },
@@ -1224,7 +1218,6 @@ describe("write assertion contracts", () => {
                 { ordinal: 5, kind: "quote_normalized", path: "facts[4].quote" },
               ],
               total: 2,
-              returned: 2,
             },
             outcomes: {
               rows: [
@@ -1235,7 +1228,6 @@ describe("write assertion contracts", () => {
                 { ordinal: 5, disposition: { dropped: { composeRejected: "invalid_edtf" } } },
               ],
               total: 5,
-              returned: 5,
             },
           },
         },

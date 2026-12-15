@@ -241,7 +241,7 @@ Every verb that streams has a `*Frames()` sibling handing back raw frames instea
 | **Schema** | `uploadSchema` · `getSchema` · `listSchemas` · `validateSchema` · `replaceSchema` · `dropSchema` · `materializeProcedural` |
 | **Transactions** | `txnBegin` · `txnCommit` · `txnAbort` |
 | **Change feed** | `subscribe` → an async-iterable `Subscription` · `cancelStream` |
-| **Inspect** | `memoryList` · `memoryInspect` · `graphFetch` · `capabilities` · `entityTypeList` · `extractorList` · `ping` |
+| **Inspect** | `memoryList` · `memoryInspect` · `memoryInspectAll` · `graphFetch` · `capabilities` · `entityTypeList` · `extractorList` · `ping` |
 | **Spaces & sessions** | `createSpace` / `listSpaces` / `deleteSpace` · `createSession` / `listSessions` / `deleteSession` |
 | **Provider keys** | `putLlmCredential` / `getLlmCredential` / `deleteLlmCredential` / `verifyLlmCredential` · `putEmbedCredential` / `getEmbedCredential` / `deleteEmbedCredential` — two separate keys: extraction bills to the first, every write and every semantic read to the second |
 
@@ -391,7 +391,7 @@ for (const memory of answer.memories) {
 }
 const inspected = await brain.memoryInspect(stored.memoryId, { trace: true });
 if (inspected.assertionInspect) {
-  for (const row of inspected.assertionInspect.assertions) {
+  for (const row of inspected.assertionInspect.assertions.rows) {
     console.log(row.text, row.span, row.fallback);
     if (row.predicate) {
       console.log(row.predicate.baseForm, row.predicate.definition);
@@ -403,7 +403,11 @@ if (inspected.assertionInspect) {
 HTTP memory IDs such as `stored.memoryId` are strings. Pass them directly to
 HTTP reads that take a memory ID.
 
-Traced inspect returns a bounded assertion set and receipt. Each row's `span`
+Traced HTTP inspect returns a page of assertions and one page for each
+completed receipt collection. To resume an HTTP collection, pass its `next`
+token under the matching key in `cursors`. On a native `BrainClient`, call
+`memoryInspectAll({ memoryId }, "assertions")` for every assertion row or
+choose a receipt collection such as `"compose_outcomes"`. Each row's `span`
 cites a half-open UTF-8 byte range in the memory text. A declared predicate
 resolves to an active schema ID. An open predicate keeps its base form,
 definition and structural slots. An unstructured row has no predicate and

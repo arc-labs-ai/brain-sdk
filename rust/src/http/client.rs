@@ -32,14 +32,14 @@ use super::types::{
     ListSessionsResult, ListSpacesQuery, ListSpacesResult, ListStatementsQuery,
     ListStatementsResult, LlmCredential, LlmCredentialCheck, LlmCredentialDeleted,
     LlmProviderDefaults, MaterializeProceduralInput, MaterializeProceduralResult, MemoryInspect,
-    MemoryListPage, MemoryListQuery, MergeEntitiesInput, MergeEntitiesResult, PlanInput,
-    PlanResult, PutLlmCredentialInput, PutLlmCredentialResult, QueryExplainResult, QueryInput,
-    QueryTraceResult, ReasonInput, ReasonResult, RecallInput, RecallResult, RelationDetail,
-    RenameEntityInput, ResolveEntityInput, ResolveEntityResult, RetireStatementQuery,
-    RetractStatementResult, Schema, SchemaGetQuery, SchemaReplaceInput, SchemaReplaceResult,
-    SchemaUploadInput, SchemaUploadResult, SchemaValidateInput, SchemaValidateResult,
-    SessionErased, SessionProvision, SpaceErased, SpaceProvision, SpaceState, SpaceStatus,
-    StatementDetail, StatementHistoryQuery, StatementHistoryResult, SubscribeQuery,
+    MemoryInspectQuery, MemoryListPage, MemoryListQuery, MergeEntitiesInput, MergeEntitiesResult,
+    PlanInput, PlanResult, PutLlmCredentialInput, PutLlmCredentialResult, QueryExplainResult,
+    QueryInput, QueryTraceResult, ReasonInput, ReasonResult, RecallInput, RecallResult,
+    RelationDetail, RenameEntityInput, ResolveEntityInput, ResolveEntityResult,
+    RetireStatementQuery, RetractStatementResult, Schema, SchemaGetQuery, SchemaReplaceInput,
+    SchemaReplaceResult, SchemaUploadInput, SchemaUploadResult, SchemaValidateInput,
+    SchemaValidateResult, SessionErased, SessionProvision, SpaceErased, SpaceProvision, SpaceState,
+    SpaceStatus, StatementDetail, StatementHistoryQuery, StatementHistoryResult, SubscribeQuery,
     SupersedeRelationResult, SupersedeStatementResult, TombstoneEntityQuery,
     TombstoneRelationQuery, TombstoneResult, TraverseInput, TraverseResult, UnlinkInput,
     UnlinkResult, UnmergeEntityResult, UpdateEntityInput, WaitSettledError, Whoami,
@@ -629,10 +629,21 @@ impl BrainHttpClient {
     /// Everything the encode pipeline produced for one memory: the vector, the
     /// persisted row, the extracted graph.
     pub async fn memory_inspect(&self, memory_id: &str) -> Result<MemoryInspect, BrainHttpError> {
+        self.memory_inspect_with_query(memory_id, &MemoryInspectQuery::default())
+            .await
+    }
+
+    /// Inspect one memory with trace paging options.
+    pub async fn memory_inspect_with_query(
+        &self,
+        memory_id: &str,
+        query: &MemoryInspectQuery,
+    ) -> Result<MemoryInspect, BrainHttpError> {
         let id = segment(memory_id);
-        self.send::<(), _>(
+        self.send_with_query::<(), _, _>(
             reqwest::Method::GET,
             &format!("/v1/memories/{id}/inspect"),
+            Some(query),
             None,
             true,
         )

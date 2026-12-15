@@ -19,6 +19,7 @@ def _stage_gate(staged):
         "conformance/protocol.json",
         "rust/src/assertion_values.rs",
         "rust/src/assertion_values/fact_field_path.rs",
+        "rust/src/assertion_values/inspect_paging.rs",
         "python/src/brain_db_sdk/_assertion_receipt.py",
         "typescript/src/assertion-receipt.ts",
         "tools/protocol-manifest/Cargo.toml",

@@ -318,6 +318,8 @@ fn registry() -> BTreeMap<&'static str, Checker> {
     payload!("req_memory_list", MemoryListRequest);
     payload!("resp_memory_list", MemoryListResponseFrame);
     payload!("req_memory_inspect", MemoryInspectRequest);
+    payload!("req_memory_inspect_page", MemoryInspectRequest);
+    payload!("resp_memory_inspect_page", MemoryInspectResponse);
     m.insert("resp_memory_inspect", Box::new(check_inspection_generation));
     m.insert(
         "resp_memory_inspect_truncated",
@@ -901,7 +903,9 @@ fn check_inspection_generation(name: &str) {
     let receipt = cbor_field(inspect, "receipt");
     let generation = cbor_field(receipt, "schema_generation_id");
     assert_eq!(generation.as_bytes().unwrap().as_slice(), &[0x66; 32]);
-    let rows = cbor_field(inspect, "assertions").as_array().unwrap();
+    let rows = cbor_field(cbor_field(inspect, "assertions"), "rows")
+        .as_array()
+        .unwrap();
     let expected_rows = usize::from(name == "resp_memory_inspect");
     assert_eq!(rows.len(), expected_rows);
     for row in rows {
@@ -916,11 +920,11 @@ fn check_inspection_generation(name: &str) {
     assert_eq!(record.created_at, source.created_at);
     let inspect = decoded.assertion_inspect.expect("traced assertion view");
     assert_eq!(
-        inspect.total_assertions(),
+        inspect.assertions.total(),
         u32::try_from(expected_rows).expect("fixture row count fits the wire field")
     );
-    assert!(!inspect.truncated());
-    if let [row] = inspect.assertions() {
+    assert!(inspect.assertions.next().is_none());
+    if let [row] = inspect.assertions.rows() {
         assert_eq!(
             row.assertion_id.memory_id,
             554_597_137_599_862_185_103_829_696_512
@@ -960,6 +964,89 @@ fn check_inspection_generation(name: &str) {
 }
 
 #[test]
+fn inspect_cursors_round_trip_as_opaque_bytes_for_each_collection() {
+    check_payload::<MemoryInspectRequest>("req_memory_inspect_page");
+    check_payload::<MemoryInspectResponse>("resp_memory_inspect_page");
+    let request: MemoryInspectRequest =
+        from_cbor_bytes(&read_bin("req_memory_inspect_page")).unwrap();
+    let response: MemoryInspectResponse =
+        from_cbor_bytes(&read_bin("resp_memory_inspect_page")).unwrap();
+    let view = response.assertion_inspect.unwrap();
+    let cursors = request.cursors.unwrap();
+    assert_eq!(request.limit, Some(2));
+    assert_eq!(
+        view.assertions.next(),
+        Some(cursors[&InspectCollectionKey::Assertions])
+    );
+    let ComposeReceiptView::Completed {
+        outcomes, unused, ..
+    } = view.receipt.unwrap().compose
+    else {
+        panic!("expected completed compose");
+    };
+    assert_eq!(
+        outcomes.next(),
+        Some(cursors[&InspectCollectionKey::ComposeOutcomes])
+    );
+    assert!(unused.next().is_none());
+}
+
+#[test]
+fn inspect_continuation_refuses_a_cbor_array_and_a_short_byte_string() {
+    let mut request: ciborium::value::Value =
+        from_cbor_bytes(&read_bin("req_memory_inspect_page")).unwrap();
+    let cursor = cbor_field_mut(cbor_field_mut(&mut request, "cursors"), "assertions");
+    let invalid = [
+        ciborium::value::Value::Array(vec![ciborium::value::Value::from(1_u8); 52]),
+        ciborium::value::Value::Bytes(vec![1; 51]),
+    ];
+    for invalid_cursor in invalid {
+        *cursor = invalid_cursor;
+        assert!(from_cbor_bytes::<InspectCursor>(&to_cbor_bytes(cursor)).is_err());
+    }
+}
+
+#[test]
+fn inspect_error_discriminants_keep_their_category_and_field() {
+    for (code, number, category) in [
+        (
+            ErrorCodeWire::InspectRowTooLarge,
+            0x0043,
+            ErrorCategoryWire::Validation,
+        ),
+        (
+            ErrorCodeWire::InvalidInspectCursor,
+            0x004f,
+            ErrorCategoryWire::Validation,
+        ),
+        (
+            ErrorCodeWire::StaleInspectCursor,
+            0x0067,
+            ErrorCategoryWire::Conflict,
+        ),
+    ] {
+        assert_eq!(code as u16, number);
+        let decoded = from_cbor_bytes::<ErrorResponse>(&to_cbor_bytes(&ErrorResponse {
+            code,
+            category,
+            message: "inspect refused".into(),
+            details: Some(ErrorDetails {
+                field: Some("cursors.assertions".into()),
+                expected: None,
+                actual: None,
+            }),
+            retry_after_ms: None,
+        }))
+        .unwrap();
+        let error = brain_db_sdk::BrainError::from_server(decoded);
+        assert!(
+            matches!(error, brain_db_sdk::BrainError::Server { code: actual, category: kind, response, .. }
+            if actual == code && kind == category && response.details.as_ref().and_then(|details| details.field.as_deref()) == Some("cursors.assertions"))
+        );
+    }
+}
+
+#[test]
 fn native_receipts_keep_refusals_and_repeated_repairs_in_inspect_and_derived_encode() {
     let inspected_bytes = include_bytes!("../../../conformance/write-receipt-inspect.bin");
     let encoded_bytes = include_bytes!("../../../conformance/write-receipt-derived-encode.bin");
@@ -977,10 +1064,25 @@ fn native_receipts_keep_refusals_and_repeated_repairs_in_inspect_and_derived_enc
         .iter()
         .find(|stage| stage.name == "extractor")
         .unwrap();
+    let encoded_receipt = extractor
+        .artifact
+        .as_ref()
+        .unwrap()
+        .receipt
+        .as_ref()
+        .unwrap();
     assert_eq!(
-        extractor.artifact.as_ref().unwrap().receipt.as_ref(),
-        Some(receipt)
+        encoded_receipt.schema_generation_id,
+        receipt.schema_generation_id
     );
+    let AdmitReceiptView::Completed {
+        diagnostics: encoded_diagnostics,
+        ..
+    } = &encoded_receipt.admit
+    else {
+        panic!("expected a derived encode admission receipt");
+    };
+    assert_eq!(encoded_diagnostics.returned(), 3);
     assert_eq!(
         receipt.detect,
         DetectReceiptView::Failed(DetectFailure::Deferred)
@@ -996,6 +1098,7 @@ fn native_receipts_keep_refusals_and_repeated_repairs_in_inspect_and_derived_enc
     let AdmitReceiptView::Completed { diagnostics, .. } = &receipt.admit else {
         panic!("expected completed admission");
     };
+    assert_eq!(diagnostics.rows(), encoded_diagnostics.rows());
     let [owner, repaired, repeated] = diagnostics.rows() else {
         panic!("expected an owner diagnostic and two repairs");
     };
@@ -1006,7 +1109,7 @@ fn native_receipts_keep_refusals_and_repeated_repairs_in_inspect_and_derived_enc
     );
     assert_eq!(repaired.path().unwrap().as_str(), "facts[1].time");
     assert_eq!(repaired, repeated);
-    let assertion = &inspection.assertions()[0];
+    let assertion = &inspection.assertions.rows()[0];
     assert_eq!(assertion.modality, Modality::Recommended);
     assert_eq!(assertion.attribution()[0].basis, AttributionBasis::Stated);
     let time = assertion.time().unwrap();
@@ -1052,9 +1155,12 @@ fn native_assertions_keep_nested_content_ordered_attribution_and_anchored_time()
     use ciborium::value::Value;
 
     let raw: Value = from_cbor_bytes(&read_bin("resp_memory_inspect")).expect("inspect body");
-    let mut row = cbor_field(cbor_field(&raw, "assertion_inspect"), "assertions")
-        .as_array()
-        .expect("assertion rows")[0]
+    let mut row = cbor_field(
+        cbor_field(cbor_field(&raw, "assertion_inspect"), "assertions"),
+        "rows",
+    )
+    .as_array()
+    .expect("assertion rows")[0]
         .clone();
     let id: AssertionId = from_cbor_bytes(&to_cbor_bytes(cbor_field(&row, "assertion_id")))
         .expect("corpus assertion ID");
@@ -1353,7 +1459,7 @@ fn multihop_native_wire_vectors() {
             assert!(
                 error
                     .to_string()
-                    .contains("returned count differs from the read slice length"),
+                    .contains("read slice has more rows than its total"),
                 "{name}: {error}"
             );
             continue;

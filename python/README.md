@@ -55,12 +55,14 @@ with BrainClient.connect("127.0.0.1", 9090, Auth.token(b"brain_...")) as client:
         if memory.promoted_assertion is not None:
             print(memory.promoted_assertion.time)
 
-    inspected = client.memory_inspect(MemoryInspectRequest(stored.memory_id, trace=True)).value
-    if inspected.assertion_inspect is not None:
-        for row in inspected.assertion_inspect.assertions:
-            print(row.text, row.span, row.fallback)
-            if row.predicate is not None:
-                print(row.predicate["base_form"], row.predicate["definition"])
+    inspected = client.memory_inspect_all(
+        MemoryInspectRequest(stored.memory_id, limit=32),
+        collections=("assertions", "compose_outcomes"),
+    )
+    for row in inspected.rows["assertions"]:
+        print(row.text, row.span, row.fallback)
+        if row.predicate is not None:
+            print(row.predicate["base_form"], row.predicate["definition"])
 
     # Reuse the same idempotency key for retries of this forget.
     req = ForgetBuilder(stored.memory_id).build()
@@ -70,8 +72,8 @@ with BrainClient.connect("127.0.0.1", 9090, Auth.token(b"brain_...")) as client:
 `created_at` carries the source clock when known. Brain assigns `ingested_at`
 in Unix nanoseconds. A promoted recall hit or exchange member carries the
 selected assertion's qualified ID and optional `promoted_assertion.time`.
-Traced inspect includes the extraction receipt and reports whether its rows are
-truncated. The row's `span` cites a half-open UTF-8 byte range in the memory
+Traced inspect returns assertion and receipt pages with optional continuations.
+The row's `span` cites a half-open UTF-8 byte range in the memory
 text. A declared predicate resolves to an active schema ID. An open predicate
 keeps its base form, definition and structural slots. An unstructured row has
 no predicate and keeps cited content, references when present and optional
@@ -149,7 +151,7 @@ its host, port, and `Auth`/`ClientConfig`; use `BrainUrl` for configuration.
 | **Schema** | `upload_schema` · `validate_schema` · `replace_schema` · `drop_schema` · `materialize_procedural` |
 | **Transactions** | `txn_begin` · `txn_commit` · `txn_abort` |
 | **Change feed** | `subscribe` → `Subscription` · `cancel_stream` |
-| **Inspect** | `memory_list` · `memory_inspect` · `graph_fetch` · `capabilities` · `extractor_list` · `entity_type_list` · `ping` |
+| **Inspect** | `memory_list` · `memory_inspect` · `memory_inspect_all` · `graph_fetch` · `capabilities` · `extractor_list` · `entity_type_list` · `ping` |
 | **Spaces & sessions** | `create_space` / `list_spaces` / `delete_space` · `create_session` / `list_sessions` / `delete_session` |
 
 A **space** is the per-request isolation unit and a **session** groups a conversation; a trusted principal targets either with `act_as`. A space must be created with `create_space` before anything is read from or written to it; memory list and the statement, entity, graph and relation reads answer from the caller's space only.

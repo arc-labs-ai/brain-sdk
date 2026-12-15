@@ -251,6 +251,7 @@ class ErrorCode:
     # The write's namespace has no usable LLM provider credential. Terminal:
     # retrying cannot create a key, the tenant must register one.
     LLM_CREDENTIAL_MISSING = 0x0066
+    STALE_INSPECT_CURSOR = 0x0067
     # The namespace's credential could not be resolved right now: the sealed
     # credential store could not be read, or opening the sealed secret failed
     # transiently. Retryable.
@@ -278,9 +279,11 @@ class ErrorCode:
     # ``errors.is_space_not_found``).
     # ``brain_db_sdk.errors.invalid_field`` lists the field names.
     INVALID_ARGUMENT = 0x0040
+    INSPECT_ROW_TOO_LARGE = 0x0043
     OVERLOADED = 0x0091
     SPACE_REQUIRED = 0x004D
     EXACT_SPACE_UNSUPPORTED = 0x004E
+    INVALID_INSPECT_CURSOR = 0x004F
     BAD_MAGIC = 0x0001
     BAD_HEADER_CRC = 0x0002
     BAD_PAYLOAD_CRC = 0x0003
@@ -2849,6 +2852,8 @@ AdmitReceiptView = Literal["not_run"] | _AdmitFailedStage | _AdmitCompletedStage
 def _decode_receipt_stage(
     value: object,
     failure_reasons: tuple[str, ...],
+    *,
+    page_decoder: Callable[[object, Callable[[object], object]], object] = _decode_receipt_rows,
     **row_decoders: Callable[[object], object],
 ) -> object:
     if value == "not_run":
@@ -2861,7 +2866,7 @@ def _decode_receipt_stage(
         _closed_map(m, *row_decoders)
         return {
             "completed": {
-                name: _decode_receipt_rows(m[name], decode) for name, decode in row_decoders.items()
+                name: page_decoder(m[name], decode) for name, decode in row_decoders.items()
             }
         }
     raise ValueError("unknown derivation stage variant")
@@ -2940,48 +2945,175 @@ class DerivationReceiptView:
         )
 
 
-@dataclass
-class AssertionInspectView:
-    """The bounded assertion rows and extraction receipt for one memory."""
+InspectCollection = Literal[
+    "assertions", "detect_findings", "compose_used", "compose_unused", "compose_outcomes",
+    "admit_outcomes", "admit_downgrades", "admit_diagnostics",
+]
+INSPECT_COLLECTIONS: tuple[InspectCollection, ...] = get_args(InspectCollection)
 
-    assertions: list[AssertionInspectRow]
-    receipt: DerivationReceiptView | None
-    total_assertions: int
-    truncated: bool
+
+def _inspect_cursor(value: object) -> bytes:
+    if not isinstance(value, bytes) or len(value) != 52:
+        raise ValueError("inspect cursor must be a 52-byte string")
+    return value
+
+
+def _inspect_cursors(value: object) -> dict[InspectCollection, bytes]:
+    m = _as_map(value)
+    _closed_map(m, *INSPECT_COLLECTIONS)
+    return {key: _inspect_cursor(m[key]) for key in INSPECT_COLLECTIONS if key in m}
+
+
+_InspectRow = TypeVar("_InspectRow")
+
+
+@dataclass(frozen=True)
+class InspectPage(Generic[_InspectRow]):
+    """One bounded page of an inspected collection."""
+
+    rows: list[_InspectRow]
+    total: int
+    next: bytes | None = None
+
+    def to_map(self, encode: Callable[[_InspectRow], object] | None = None) -> dict[str, Any]:
+        result: dict[str, Any] = {
+            "rows": self.rows if encode is None else [encode(row) for row in self.rows],
+            "total": self.total,
+        }
+        if self.next is not None:
+            result["next"] = self.next
+        return result
+
+
+def _decode_inspect_page(
+    value: object, decode: Callable[[object], _InspectRow]
+) -> InspectPage[_InspectRow]:
+    m = _as_map(value)
+    _closed_map(m, "rows", "total", "next")
+    rows = _event_array(m["rows"])
+    total = _wire_uint(m["total"], "total", 32)
+    if len(rows) > 64 or len(rows) > total or (not rows and total):
+        raise ValueError("invalid inspect page counts")
+    next_cursor = None
+    if "next" in m:
+        if len(rows) == total:
+            raise ValueError("inspect continuation requires a partial page")
+        next_cursor = _inspect_cursor(m["next"])
+    return InspectPage(rows=[decode(row) for row in rows], total=total, next=next_cursor)
+
+
+def _inspect_stage_map(stage: Any, **row_encoders: Callable[..., object]) -> object:
+    if isinstance(stage, dict) and "completed" in stage:
+        return {
+            "completed": {
+                name: page.to_map(row_encoders.get(name))
+                for name, page in stage["completed"].items()
+            }
+        }
+    return stage
+
+
+class _InspectDetectCompleted(TypedDict):
+    findings: InspectPage[DetectedSpanView]
+
+
+class _InspectDetectStage(TypedDict):
+    completed: _InspectDetectCompleted
+
+
+class _InspectComposeCompleted(TypedDict):
+    used: InspectPage[int]
+    unused: InspectPage[int]
+    outcomes: InspectPage[ComposeReceiptRowView]
+
+
+class _InspectComposeStage(TypedDict):
+    completed: _InspectComposeCompleted
+
+
+class _InspectAdmitCompleted(TypedDict):
+    outcomes: InspectPage[AdmitReceiptRowView]
+    downgrades: InspectPage[SlotDowngradeView]
+    diagnostics: InspectPage[AdmissionDiagnosticView]
+
+
+class _InspectAdmitStage(TypedDict):
+    completed: _InspectAdmitCompleted
+
+
+InspectDetectReceipt = Literal["not_run"] | _ModelStageFailed | _InspectDetectStage
+InspectComposeReceipt = Literal["not_run"] | _ModelStageFailed | _InspectComposeStage
+InspectAdmitReceipt = Literal["not_run"] | _AdmitFailedStage | _InspectAdmitStage
+
+
+@dataclass(frozen=True)
+class InspectReceiptView:
+    schema_generation_id: bytes
+    detect: InspectDetectReceipt
+    compose: InspectComposeReceipt
+    admit: InspectAdmitReceipt
 
     def to_map(self) -> dict[str, Any]:
         return {
-            "assertions": [row.to_map() for row in self.assertions],
+            "schema_generation_id": self.schema_generation_id,
+            "detect": _inspect_stage_map(
+                self.detect, findings=lambda row: {**row, "score": round_f32(row["score"])}
+            ),
+            "compose": _inspect_stage_map(self.compose),
+            "admit": _inspect_stage_map(self.admit),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> InspectReceiptView:
+        return cls(
+            _schema_generation_id(m["schema_generation_id"]),
+            cast("InspectDetectReceipt", _decode_receipt_stage(
+                m["detect"], _MODEL_STAGE_FAILURES,
+                page_decoder=_decode_inspect_page, findings=_decode_detected_span,
+            )),
+            cast("InspectComposeReceipt", _decode_receipt_stage(
+                m["compose"], _MODEL_STAGE_FAILURES, page_decoder=_decode_inspect_page,
+                used=_decode_finding_id, unused=_decode_finding_id, outcomes=_decode_compose_row,
+            )),
+            cast("InspectAdmitReceipt", _decode_receipt_stage(
+                m["admit"], _ADMIT_STAGE_FAILURES, page_decoder=_decode_inspect_page,
+                outcomes=_decode_admit_row, downgrades=_decode_slot_downgrade,
+                diagnostics=_decode_admission_diagnostic,
+            )),
+        )
+
+
+@dataclass
+class AssertionInspectView:
+    """The current pages of a memory's assertions and receipt collections."""
+
+    assertions: InspectPage[AssertionInspectRow]
+    receipt: InspectReceiptView | None
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "assertions": self.assertions.to_map(AssertionInspectRow.to_map),
             "receipt": _optional_map(self.receipt),
-            "total_assertions": self.total_assertions,
-            "truncated": self.truncated,
         }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> AssertionInspectView:
-        rows = _event_array(m["assertions"])
-        total = _wire_uint(m["total_assertions"], "total_assertions", 32)
-        truncated = _wire_bool(m["truncated"])
-        if len(rows) > 64 or len(rows) > total or truncated != (len(rows) < total):
-            raise ValueError("assertion slice counts disagree")
+        _closed_map(m, "assertions", "receipt")
         return cls(
-            [AssertionInspectRow.from_map(_as_map(row)) for row in rows],
-            _optional_from_map(m.get("receipt"), DerivationReceiptView.from_map),
-            total,
-            truncated,
+            _decode_inspect_page(m["assertions"], lambda row: AssertionInspectRow.from_map(_as_map(row))),
+            _optional_from_map(m.get("receipt"), InspectReceiptView.from_map),
         )
 
 
 @dataclass
 class MemoryInspectRequest:
-    """MEMORY_INSPECT (``0x0028``). Fetch the durable write-artifact bundle for
-    one memory. Single-shot (not paginated)."""
+    """MEMORY_INSPECT (``0x0028``). Fetch a memory's durable write artifacts and optional trace."""
 
     memory_id: int  # u128
-    # Effective identity this inspect runs as. Omitted from the CBOR map when
-    # None so the common single-tenant path stays byte-identical.
     act_as: Optional[ActAs] = None
     trace: bool = False
+    limit: int | None = None
+    cursors: dict[InspectCollection, bytes] | None = None
 
     def to_map(self) -> dict[str, Any]:
         m: dict[str, Any] = {"memory_id": self.memory_id}
@@ -2989,15 +3121,22 @@ class MemoryInspectRequest:
             m["act_as"] = self.act_as.to_map()
         if self.trace:
             m["trace"] = self.trace
+        if self.limit is not None:
+            m["limit"] = _wire_uint(self.limit, "limit", 32)
+        if self.cursors is not None:
+            m["cursors"] = _inspect_cursors(self.cursors)
         return m
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> MemoryInspectRequest:
-        act_as = m.get("act_as")
+        _closed_map(m, "memory_id", "act_as", "trace", "limit", "cursors")
+        act_as, limit, cursors = m.get("act_as"), m.get("limit"), m.get("cursors")
         return cls(
             m["memory_id"],
             None if act_as is None else ActAs.from_map(act_as),
-            m.get("trace", False),
+            _wire_bool(m.get("trace", False)),
+            None if limit is None else _wire_uint(limit, "limit", 32),
+            None if cursors is None else _inspect_cursors(cursors),
         )
 
 
@@ -5200,11 +5339,13 @@ _ERROR_CODES = frozenset(
         0x0032,
         0x0033,
         0x0040,
+        0x0043,
         0x0044,
         0x004B,
         0x004C,
         0x004D,
         0x004E,
+        0x004F,
         0x0050,
         0x0051,
         0x0052,
@@ -5217,6 +5358,7 @@ _ERROR_CODES = frozenset(
         0x0064,
         0x0065,
         0x0066,
+        0x0067,
         0x0070,
         0x0071,
         0x0072,

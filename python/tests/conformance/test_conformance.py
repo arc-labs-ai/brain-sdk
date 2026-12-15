@@ -62,6 +62,8 @@ PAYLOAD_TYPES = {
     "req_memory_list": t.MemoryListRequest,
     "resp_memory_list": t.MemoryListResponseFrame,
     "req_memory_inspect": t.MemoryInspectRequest,
+    "req_memory_inspect_page": t.MemoryInspectRequest,
+    "resp_memory_inspect_page": t.MemoryInspectResponse,
     "resp_memory_inspect": t.MemoryInspectResponse,
     "resp_memory_inspect_truncated": t.MemoryInspectResponse,
     "req_graph_fetch": t.GraphFetchRequest,
@@ -443,7 +445,7 @@ def test_conformance_encode_source_context(name: str) -> None:
 def test_conformance_inspect_assertion_ids_and_receipt() -> None:
     full = decode_payload(t.MemoryInspectResponse, _read_bin("resp_memory_inspect")).to_map()
     view = full["assertion_inspect"]
-    (row,) = view["assertions"]
+    (row,) = view["assertions"]["rows"]
     memory_id = 554_597_137_599_862_185_103_829_696_512
     assertion_id = {"memory_id": memory_id, "generation": 5, "ordinal": 1}
     assert full["memory_id"] == memory_id
@@ -464,14 +466,13 @@ def test_conformance_inspect_assertion_ids_and_receipt() -> None:
     assert receipt["admit"]["completed"]["outcomes"] == {
         "rows": [{"ordinal": 1, "disposition": {"admitted": assertion_id}}],
         "total": 1,
-        "returned": 1,
     }
     empty = decode_payload(
         t.MemoryInspectResponse, _read_bin("resp_memory_inspect_truncated")
     ).to_map()
     assert empty["edges_truncated"] is True
     view = empty["assertion_inspect"]
-    assert (view["assertions"], view["total_assertions"], view["truncated"]) == ([], 0, False)
+    assert view["assertions"] == {"rows": [], "total": 0}
     assert view["receipt"]["schema_generation_id"] == row["schema_generation_id"]
 
 
@@ -485,21 +486,26 @@ def test_write_receipts_keep_refusals_and_repeated_repairs_in_inspect_and_derive
     view = inspected.assertion_inspect
     assert view is not None and view.receipt is not None and encoded.trace is not None
     extractor = next(stage for stage in encoded.trace.stages if stage.name == "extractor")
-    assert extractor.artifact is not None and extractor.artifact.receipt == view.receipt
+    assert extractor.artifact is not None and extractor.artifact.receipt is not None
+    encoded_receipt = extractor.artifact.receipt
+    assert encoded_receipt.schema_generation_id == view.receipt.schema_generation_id
+    assert isinstance(encoded_receipt.admit, dict) and "completed" in encoded_receipt.admit
     receipt = view.receipt
     assert receipt.detect == {"failed": "deferred"}
     assert isinstance(receipt.compose, dict) and "completed" in receipt.compose
-    assert receipt.compose["completed"]["outcomes"]["rows"][1]["outcome"] == {
+    assert receipt.compose["completed"]["outcomes"].rows[1]["outcome"] == {
         "rejected": {"reason": "invalid_edtf", "path": "facts[1].time.value"}
     }
     assert isinstance(receipt.admit, dict) and "completed" in receipt.admit
-    owner, *repairs = receipt.admit["completed"]["diagnostics"]["rows"]
+    diagnostics = receipt.admit["completed"]["diagnostics"]
+    assert encoded_receipt.admit["completed"]["diagnostics"] == {**diagnostics.to_map(), "returned": 3}
+    owner, *repairs = diagnostics.rows
     assert owner["path"] is None
     assert (
         repairs
         == [{"ordinal": 2, "kind": "stringified_field_repaired", "path": "facts[1].time"}] * 2
     )
-    [assertion] = view.assertions
+    [assertion] = view.assertions.rows
     assert assertion.modality == "recommended"
     assert assertion.attribution[0]["basis"] == "stated"
     [filler] = assertion.circumstances
@@ -659,7 +665,7 @@ def test_multihop_native_wire_vectors(name: str) -> None:
         with pytest.raises(ProtocolError, match="invalid MemoryInspectResponse body") as error:
             decode_payload(t.MemoryInspectResponse, raw)
         cause = error.value.__cause__
-        assert isinstance(cause, ValueError) and "receipt row counts disagree" in str(cause)
+        assert isinstance(cause, ValueError) and "invalid inspect page counts" in str(cause)
         return
     if name.startswith("bad_resp_"):
         with pytest.raises(ProtocolError, match="invalid RecallResponseFrame body") as error:
@@ -693,3 +699,84 @@ def test_multihop_native_wire_vectors(name: str) -> None:
         else:
             assert frame.event_result is not None
         assert encode_payload(frame) == raw
+
+
+def test_inspect_pages_roundtrip_opaque_cursors_for_two_collections() -> None:
+    request = decode_payload(t.MemoryInspectRequest, _read_bin("req_memory_inspect_page"))
+    response = decode_payload(t.MemoryInspectResponse, _read_bin("resp_memory_inspect_page"))
+    assert request.limit == 2 and request.cursors is not None
+    view = response.to_map()["assertion_inspect"]
+    assert view["assertions"]["next"] == request.cursors["assertions"]
+    compose = view["receipt"]["compose"]["completed"]
+    assert compose["outcomes"]["next"] == request.cursors["compose_outcomes"]
+    assert "next" not in compose["unused"]
+
+
+@pytest.mark.parametrize(("code", "number", "category"), [
+    (t.ErrorCode.INSPECT_ROW_TOO_LARGE, 0x0043, t.ErrorCategory.VALIDATION),
+    (t.ErrorCode.INVALID_INSPECT_CURSOR, 0x004F, t.ErrorCategory.VALIDATION),
+    (t.ErrorCode.STALE_INSPECT_CURSOR, 0x0067, t.ErrorCategory.CONFLICT),
+])
+def test_inspect_error_keeps_its_code_and_field(code, number, category) -> None:
+    from brain_db_sdk.errors import ServerError
+
+    assert code == number
+    error = t.ErrorResponse(code, category, "inspect refused", t.ErrorDetails("cursors.assertions", None, None), None)
+    refusal = ServerError.from_response(decode_payload(t.ErrorResponse, encode_payload(error)))
+    assert refusal.code == code and refusal.category == category
+    assert refusal.response.details.field == "cursors.assertions"
+
+
+def _inspect_page_sequence(repeat=False):
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    initial = decode_payload(t.MemoryInspectResponse, _read_bin("resp_memory_inspect_page"))
+    view = initial.assertion_inspect
+    assert view is not None and view.receipt is not None
+    row = view.assertions.rows[0]
+    receipt_pages = (
+        t.InspectPage([0], 2, b"r" * 52),
+        t.InspectPage([1], 2),
+        t.InspectPage([0], 2, b"r" * 52),
+    )
+    for position, used in enumerate(receipt_pages):
+        next_cursor = bytes([0 if repeat else position]) * 52 if position < 2 else None
+        receipt = replace(view.receipt, compose={"completed": {
+            "used": used, "unused": t.InspectPage([], 0), "outcomes": t.InspectPage([], 0),
+        }})
+        yield SimpleNamespace(value=replace(initial, assertion_inspect=replace(
+            view, assertions=t.InspectPage([row], 3, next_cursor), receipt=receipt,
+        )))
+
+
+def test_read_all_keeps_assertions_and_receipts_separate_as_they_finish() -> None:
+    from unittest.mock import Mock
+    from brain_db_sdk import BrainClient
+
+    sequence = list(_inspect_page_sequence())
+    memory_id = sequence[0].value.memory_id
+    client = Mock()
+    client.memory_inspect.side_effect = sequence
+    read = BrainClient.memory_inspect_all(
+        client, t.MemoryInspectRequest(memory_id, limit=1), collections=("assertions", "compose_used"),
+    )
+    assert len(read.rows["assertions"]) == 3
+    assert read.rows["compose_used"] == [0, 1]
+    requests = [call.args[0] for call in client.memory_inspect.call_args_list]
+    assert all(request.trace and request.limit == 1 for request in requests)
+    assert [request.cursors for request in requests] == [
+        None, {"assertions": bytes(52), "compose_used": b"r" * 52}, {"assertions": b"\x01" * 52},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_async_read_all_refuses_a_repeated_cursor_without_requesting_more() -> None:
+    from unittest.mock import AsyncMock, Mock
+    from brain_db_sdk.aio import AsyncBrainClient
+
+    first, repeated, _ = _inspect_page_sequence(repeat=True)
+    client = Mock(memory_inspect=AsyncMock(side_effect=[first, repeated]))
+    with pytest.raises(ProtocolError, match="no progress"):
+        await AsyncBrainClient.memory_inspect_all(client, t.MemoryInspectRequest(first.value.memory_id))
+    assert client.memory_inspect.await_count == 2

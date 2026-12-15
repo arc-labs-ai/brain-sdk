@@ -150,17 +150,17 @@
       {
        "name": "outcomes",
        "serde": {},
-       "type": "ReceiptRows<AdmitReceiptRowView>"
+       "type": "Outcomes"
       },
       {
        "name": "downgrades",
        "serde": {},
-       "type": "ReceiptRows<SlotDowngradeView>"
+       "type": "Downgrades"
       },
       {
        "name": "diagnostics",
        "serde": {},
-       "type": "ReceiptRows<AdmissionDiagnosticView>"
+       "type": "Diagnostics"
       }
      ]
     }
@@ -305,7 +305,7 @@
      "name": "Returned"
     },
     {
-     "name": "Truncation"
+     "name": "Page"
     }
    ]
   },
@@ -786,17 +786,17 @@
       {
        "name": "used",
        "serde": {},
-       "type": "ReceiptRows<u32>"
+       "type": "Spans"
       },
       {
        "name": "unused",
        "serde": {},
-       "type": "ReceiptRows<u32>"
+       "type": "Spans"
       },
       {
        "name": "outcomes",
        "serde": {},
-       "type": "ReceiptRows<ComposeReceiptRowView>"
+       "type": "Outcomes"
       }
      ]
     }
@@ -984,7 +984,7 @@
       {
        "name": "findings",
        "serde": {},
-       "type": "ReceiptRows<DetectedSpanView>"
+       "type": "Findings"
       }
      ]
     }
@@ -1268,6 +1268,12 @@
      "name": "InvalidArgument"
     },
     {
+     "name": "InvalidInspectCursor"
+    },
+    {
+     "name": "InspectRowTooLarge"
+    },
+    {
      "name": "BadSessionId"
     },
     {
@@ -1299,6 +1305,9 @@
     },
     {
      "name": "IdempotencyConflict"
+    },
+    {
+     "name": "StaleInspectCursor"
     },
     {
      "name": "TransactionConflict"
@@ -1497,6 +1506,10 @@
      "name": "InvalidArgument"
     },
     {
+     "discriminant": 67,
+     "name": "InspectRowTooLarge"
+    },
+    {
      "discriminant": 68,
      "name": "BadSessionId"
     },
@@ -1515,6 +1528,10 @@
     {
      "discriminant": 78,
      "name": "ExactSpaceUnsupported"
+    },
+    {
+     "discriminant": 79,
+     "name": "InvalidInspectCursor"
     },
     {
      "discriminant": 80,
@@ -1563,6 +1580,10 @@
     {
      "discriminant": 102,
      "name": "LlmCredentialMissing"
+    },
+    {
+     "discriminant": 103,
+     "name": "StaleInspectCursor"
     },
     {
      "discriminant": 112,
@@ -2573,6 +2594,45 @@
     {
      "name": "Other",
      "payload": "String"
+    }
+   ]
+  },
+  "InspectCollection": {
+   "encoding": "tagged",
+   "repr": "u8",
+   "serde": {},
+   "variants": [
+    {
+     "discriminant": 0,
+     "name": "Assertions"
+    },
+    {
+     "discriminant": 1,
+     "name": "DetectFindings"
+    },
+    {
+     "discriminant": 2,
+     "name": "ComposeUsed"
+    },
+    {
+     "discriminant": 3,
+     "name": "ComposeUnused"
+    },
+    {
+     "discriminant": 4,
+     "name": "ComposeOutcomes"
+    },
+    {
+     "discriminant": 5,
+     "name": "AdmitOutcomes"
+    },
+    {
+     "discriminant": 6,
+     "name": "AdmitDowngrades"
+    },
+    {
+     "discriminant": 7,
+     "name": "AdmitDiagnostics"
     }
    ]
   },
@@ -7510,27 +7570,15 @@
     {
      "name": "assertions",
      "serde": {},
-     "type": "BoundedRows<AssertionInspectRow, ASSERTION_INSPECT_MAX_ROWS>"
+     "type": "InspectPage<AssertionInspectRow>"
     },
     {
      "name": "receipt",
      "serde": {},
-     "type": "Option<DerivationReceiptView>"
-    },
-    {
-     "name": "total_assertions",
-     "serde": {},
-     "type": "u32"
-    },
-    {
-     "name": "truncated",
-     "serde": {},
-     "type": "bool"
+     "type": "Option<InspectReceiptView>"
     }
    ],
-   "serde": {
-    "try_from": "AssertionInspectFields"
-   }
+   "serde": {}
   },
   "AssertionLinkView": {
    "fields": [
@@ -8160,17 +8208,17 @@
     {
      "name": "detect",
      "serde": {},
-     "type": "DetectReceiptView"
+     "type": "Detect"
     },
     {
      "name": "compose",
      "serde": {},
-     "type": "ComposeReceiptView"
+     "type": "Compose"
     },
     {
      "name": "admit",
      "serde": {},
-     "type": "AdmitReceiptView"
+     "type": "Admit"
     }
    ],
    "serde": {}
@@ -10937,6 +10985,75 @@
    ],
    "serde": {}
   },
+  "InspectCursors": {
+   "fields": [
+    {
+     "name": "assertions",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<InspectCursor>"
+    },
+    {
+     "name": "detect_findings",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<InspectCursor>"
+    },
+    {
+     "name": "compose_used",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<InspectCursor>"
+    },
+    {
+     "name": "compose_unused",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<InspectCursor>"
+    },
+    {
+     "name": "compose_outcomes",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<InspectCursor>"
+    },
+    {
+     "name": "admit_outcomes",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<InspectCursor>"
+    },
+    {
+     "name": "admit_downgrades",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<InspectCursor>"
+    },
+    {
+     "name": "admit_diagnostics",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<InspectCursor>"
+    }
+   ],
+   "serde": {}
+  },
   "InspectMention": {
    "fields": [
     {
@@ -11052,6 +11169,30 @@
     }
    ],
    "serde": {}
+  },
+  "InspectPage": {
+   "fields": [
+    {
+     "name": "rows",
+     "serde": {},
+     "type": "BoundedRows<T, ASSERTION_INSPECT_MAX_ROWS>"
+    },
+    {
+     "name": "total",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "next",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<InspectCursor>"
+    }
+   ],
+   "serde": {
+    "try_from": "PageFields<T>"
+   }
   },
   "InspectPostingMembership": {
    "fields": [
@@ -11897,6 +12038,22 @@
       "skip_serializing_if": "is_false"
      },
      "type": "bool"
+    },
+    {
+     "name": "limit",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<u32>"
+    },
+    {
+     "name": "cursors",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<Box<InspectCursors>>"
     }
    ],
    "serde": {}

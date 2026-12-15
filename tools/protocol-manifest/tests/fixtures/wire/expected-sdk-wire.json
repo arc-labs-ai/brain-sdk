@@ -356,6 +356,10 @@
      "name": "InvalidArgument"
     },
     {
+     "discriminant": 67,
+     "name": "InspectRowTooLarge"
+    },
+    {
      "discriminant": 68,
      "name": "BadSessionId"
     },
@@ -374,6 +378,10 @@
     {
      "discriminant": 78,
      "name": "ExactSpaceUnsupported"
+    },
+    {
+     "discriminant": 79,
+     "name": "InvalidInspectCursor"
     },
     {
      "discriminant": 80,
@@ -422,6 +430,10 @@
     {
      "discriminant": 102,
      "name": "LlmCredentialMissing"
+    },
+    {
+     "discriminant": 103,
+     "name": "StaleInspectCursor"
     },
     {
      "discriminant": 112,
@@ -7796,6 +7808,22 @@
       "skip_serializing_if": "is_false"
      },
      "type": "bool"
+    },
+    {
+     "name": "limit",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<u32>"
+    },
+    {
+     "name": "cursors",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<InspectCursors>"
     }
    ],
    "serde": {}

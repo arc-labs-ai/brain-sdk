@@ -231,6 +231,9 @@ import {
   type LlmCredentialVerifyResponse,
   type MaterializeProceduralRequest,
   type MaterializeProceduralResponse,
+  type InspectCollection,
+  type InspectRows,
+  inspectCollectionPage,
   type MemoryInspectRequest,
   type MemoryInspectResponse,
   type MemoryListItem,
@@ -735,6 +738,43 @@ export class BrainClient {
     this.expect(frame.opcode, Opcode.MemoryInspectResp, "MEMORY_INSPECT_RESP");
     return decodeAnswered(frame.payload, decodeMemoryInspectResponse);
   }
+
+  /** Read every row of the selected traced collection from its first page. */
+  async memoryInspectAll<K extends InspectCollection>(
+    request: MemoryInspectRequest,
+    collection: K,
+    options?: CallOptions,
+  ): Promise<InspectRows[K][]> {
+    if (Object.keys(request.cursors ?? {}).length > 0) {
+      throw new ProtocolError("inspect read-all requires the first page");
+    }
+    const pageRequest = { ...request, trace: true };
+    const rows: InspectRows[K][] = [];
+    const seen = new Set<string>();
+    let total: number | undefined;
+    for (;;) {
+      const { value } = await this.memoryInspect(pageRequest, options);
+      if (value.memoryId !== request.memoryId) throw new ProtocolError("inspect returned another memory");
+      const page = inspectCollectionPage(value.assertionInspect, collection);
+      if (page === undefined) {
+        if (total === undefined) return rows;
+        throw new ProtocolError("inspect collection disappeared during paging");
+      }
+      total ??= page.total;
+      const count = rows.length + page.rows.length;
+      const next = page.next;
+      const cursor = next === undefined ? "" : Buffer.from(next).toString("hex");
+      if (page.total !== total ||
+        (next === undefined ? count !== total : !page.rows.length || count >= total || seen.has(cursor))) {
+        throw new ProtocolError("inspect page made no progress or changed its total");
+      }
+      rows.push(...page.rows);
+      if (next === undefined) return rows;
+      seen.add(cursor);
+      pageRequest.cursors = { [collection]: next };
+    }
+  }
+
 
   /**
    * Provision the caller's effective space (SPACE_CREATE), creating its

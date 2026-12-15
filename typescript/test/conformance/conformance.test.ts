@@ -17,7 +17,9 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+
+import { BrainClient } from "../../src/client.js";
 
 import { parseJsonWithBigInts } from "../../src/http/json.js";
 import { fromCbor, toCbor } from "../../src/wire/cbor.js";
@@ -43,7 +45,9 @@ import {
   decodeEncodeVectorDirect,
   decodeError,
   decodeGraphFetchResponse,
+  decodeMemoryInspect,
   decodeMemoryInspectResponse,
+  ErrorCategoryWire,
   decodeMemoryListResponse,
   decodeRecall,
   decodeRecallResponse,
@@ -309,9 +313,9 @@ it("reads and re-encodes a complete cited assertion under its stored schema gene
     nested: false,
     fallback: { kind: "open" },
   };
-  const empty = { rows: [], total: 0, returned: 0 };
+  const empty = { rows: [], total: 0 };
   const assertionInspect = {
-    assertions: [assertion],
+    assertions: { rows: [assertion], total: 1 },
     receipt: {
       schemaGenerationId,
       detect: { kind: "completed", findings: empty },
@@ -322,7 +326,6 @@ it("reads and re-encodes a complete cited assertion under its stored schema gene
         outcomes: {
           rows: [{ ordinal: 1, outcome: { kind: "decoded" } }],
           total: 1,
-          returned: 1,
         },
       },
       admit: {
@@ -330,14 +333,11 @@ it("reads and re-encodes a complete cited assertion under its stored schema gene
         outcomes: {
           rows: [{ ordinal: 1, disposition: { kind: "admitted", assertionId } }],
           total: 1,
-          returned: 1,
         },
         downgrades: empty,
         diagnostics: empty,
       },
     },
-    totalAssertions: 1,
-    truncated: false,
   } satisfies AssertionInspectView;
   expect(inspection).toMatchObject({
     memoryId,
@@ -354,9 +354,7 @@ it("retains the generation receipt for an empty assertion set when edges are tru
     edgesTruncated: true,
     artifact: { record: { createdAt: civilMinute, ingestedAt } },
     assertionInspect: {
-      assertions: [],
-      totalAssertions: 0,
-      truncated: false,
+      assertions: { rows: [], total: 0 },
       receipt: { schemaGenerationId: new Uint8Array(32).fill(0x66) },
     },
   });
@@ -371,7 +369,12 @@ it("keeps refusal paths and repeated repairs in inspect and derived encode recei
   expectBytesEqual(encodeEncodeResponse(encoded), encodeBytes, "derived encode write receipt");
   const receipt = inspected.assertionInspect?.receipt;
   const extractor = encoded.trace?.stages.find((stage) => stage.name === "extractor");
-  expect(extractor?.artifact?.receipt).toEqual(receipt);
+  const encodedReceipt = extractor?.artifact?.receipt;
+  expect(encodedReceipt?.schemaGenerationId).toEqual(receipt?.schemaGenerationId);
+  if (receipt?.admit.kind !== "completed" || encodedReceipt?.admit.kind !== "completed") {
+    throw new Error("expected completed admission receipts");
+  }
+  expect(encodedReceipt.admit.diagnostics).toEqual({ ...receipt.admit.diagnostics, returned: 3 });
   const repair = { ordinal: 2, kind: "stringified_field_repaired", path: "facts[1].time" };
   expect(receipt).toMatchObject({
     detect: { kind: "failed", reason: "deferred" },
@@ -394,7 +397,7 @@ it("keeps refusal paths and repeated repairs in inspect and derived encode recei
       },
     },
   });
-  expect(inspected.assertionInspect?.assertions[0]).toMatchObject({
+  expect(inspected.assertionInspect?.assertions.rows[0]).toMatchObject({
     modality: "recommended",
     attribution: [{ basis: "stated" }],
     circumstances: [
@@ -646,7 +649,7 @@ it.each(Object.entries(multihopVectors))("multihop native body %s", (name, vecto
   if (name.startsWith("bad_req_")) {
     expect(() => decodeRecall(bytes)).toThrow();
   } else if (name.startsWith("bad_resp_inspect_")) {
-    expect(() => decodeMemoryInspectResponse(bytes)).toThrow("receipt row counts disagree");
+    expect(() => decodeMemoryInspectResponse(bytes)).toThrow("invalid inspect page counts");
   } else if (name.startsWith("bad_resp_")) {
     expect(() => decodeRecallResponse(bytes)).toThrow();
   } else if (name.startsWith("req_")) {
@@ -668,4 +671,85 @@ it.each(Object.entries(multihopVectors))("multihop native body %s", (name, vecto
     }
     expect(encodeRecallResponse(response)).toEqual(bytes);
   }
+});
+
+
+it("preserves opaque cursors for distinct inspect collections", () => {
+  const request = decodeMemoryInspect(readBin("req_memory_inspect_page"));
+  const view = decodeMemoryInspectResponse(readBin("resp_memory_inspect_page")).assertionInspect;
+  expect(request.limit).toBe(2);
+  expect(view?.assertions.next).toEqual(request.cursors?.assertions);
+  if (view?.receipt?.compose.kind !== "completed") throw new Error("expected completed compose");
+  expect(view.receipt.compose.outcomes.next).toEqual(request.cursors?.compose_outcomes);
+  expect(view.receipt.compose.unused.next).toBeUndefined();
+});
+
+it.each([
+  [WireErrorCode.InspectRowTooLarge, 0x0043, ErrorCategoryWire.Validation],
+  [WireErrorCode.InvalidInspectCursor, 0x004f, ErrorCategoryWire.Validation],
+  [WireErrorCode.StaleInspectCursor, 0x0067, ErrorCategoryWire.Conflict],
+])("keeps the inspect error code %s and collection field", (code, number, category) => {
+  expect(code).toBe(number);
+  const error = {
+    code, category, message: "inspect refused",
+    details: { field: "cursors.assertions", expected: null, actual: null },
+    retryAfterMs: null,
+  };
+  expect(decodeError(encodeError(error))).toEqual(error);
+});
+
+it.each([false, true])("follows every page of the chosen inspect collection (assertions = %s)", async (assertions) => {
+  const prototype = decodeMemoryInspectResponse(readBin("resp_memory_inspect_page"));
+  const envelope = {
+    serverRequestId: 1n,
+    receipt: { op: 0x28, serverRequestId: 1n, replayed: false, stagesUs: new Map(),
+               totalUs: 0n, outcome: { kind: "ok" as const } },
+  };
+  const view = prototype.assertionInspect!;
+  const row = view.assertions.rows[0]!;
+  const receipt = view.receipt!;
+  const member = assertions ? "assertions" : "compose_used";
+  const cursors: unknown[] = [];
+  const client = Object.create(BrainClient.prototype) as BrainClient;
+  client.memoryInspect = vi.fn(async (request) => {
+    const ordinal = cursors.length;
+    expect(request.trace).toBe(true);
+    expect(request.limit).toBe(1);
+    cursors.push(request.cursors);
+    const next = ordinal < 2 ? { next: new Uint8Array(52).fill(ordinal + 1) } : {};
+    const unused = { rows: [], total: 0 };
+    return {
+      ...envelope,
+      value: {
+        ...prototype,
+        assertionInspect: {
+          assertions: { rows: [{ ...row, assertionId: { ...row.assertionId, ordinal } }], total: 3, ...next },
+          receipt: { ...receipt, compose: {
+            kind: "completed", used: { rows: [ordinal], total: 3, ...next }, unused, outcomes: unused,
+          } },
+        },
+      },
+    } satisfies Awaited<ReturnType<BrainClient["memoryInspect"]>>;
+  });
+  const rows = await client.memoryInspectAll({ memoryId: prototype.memoryId, limit: 1 }, member);
+  expect(rows.map((row) => typeof row === "number" ? row : row.assertionId.ordinal)).toEqual([0, 1, 2]);
+  expect(cursors).toEqual([undefined, { [member]: new Uint8Array(52).fill(1) }, { [member]: new Uint8Array(52).fill(2) }]);
+});
+
+it("refuses repeated inspect cursors before requesting another page", async () => {
+  const prototype = decodeMemoryInspectResponse(readBin("resp_memory_inspect_page"));
+  const envelope = {
+    serverRequestId: 1n,
+    receipt: { op: 0x28, serverRequestId: 1n, replayed: false, stagesUs: new Map(),
+               totalUs: 0n, outcome: { kind: "ok" as const } },
+  };
+  const client = Object.create(BrainClient.prototype) as BrainClient;
+  client.memoryInspect = vi.fn(async () => ({
+    ...envelope,
+    value: { ...prototype, assertionInspect: {
+      ...prototype.assertionInspect!, assertions: { ...prototype.assertionInspect!.assertions, total: 3 },
+    } },
+  } satisfies Awaited<ReturnType<BrainClient["memoryInspect"]>>));
+  await expect(client.memoryInspectAll({ memoryId: prototype.memoryId }, "assertions")).rejects.toThrow("no progress");
+  expect(client.memoryInspect).toHaveBeenCalledTimes(2);
 });

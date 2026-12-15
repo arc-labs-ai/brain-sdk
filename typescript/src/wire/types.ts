@@ -357,10 +357,12 @@ export enum WireErrorCode {
    * the message prefix `"space not found"`.
    */
   InvalidArgument = 0x0040,
+  InspectRowTooLarge = 0x0043,
   /** The request requires a space and did not specify one. */
   SpaceRequired = 0x004d,
   /** The requested operation is unavailable on an exact space. */
   ExactSpaceUnsupported = 0x004e,
+  InvalidInspectCursor = 0x004f,
   PermissionDenied = 0x0030,
   AdminPermissionRequired = 0x0031,
   WrongShard = 0x0032,
@@ -371,6 +373,7 @@ export enum WireErrorCode {
    * Category `Conflict`, so it is not retryable.
    */
   LlmCredentialMissing = 0x0066,
+  StaleInspectCursor = 0x0067,
   /**
    * The namespace's LLM credential could not be resolved right now: the
    * sealed credential store could not be read, or opening the sealed secret
@@ -3299,10 +3302,8 @@ export interface AssertionInspectRow {
 }
 
 export interface AssertionInspectView {
-  assertions: AssertionInspectRow[];
-  receipt: DerivationReceiptView | null;
-  totalAssertions: number;
-  truncated: boolean;
+  assertions: InspectPage<AssertionInspectRow>;
+  receipt?: InspectReceiptView | null;
 }
 
 function encodeAssertionPredicate(value: AssertionPredicate): Map<string, unknown> {
@@ -3739,33 +3740,41 @@ type StageReceipt<T, F> =
   | { kind: "failed"; reason: F }
   | ({ kind: "completed" } & T);
 
-export type DetectReceiptView = StageReceipt<
-  { findings: ReceiptRows<DetectedSpanView> },
+export type DetectReceiptView<Findings = ReceiptRows<DetectedSpanView>> = StageReceipt<
+  { findings: Findings },
   (typeof modelStageFailures)[number]
 >;
-export type ComposeReceiptView = StageReceipt<
+export type ComposeReceiptView<Spans = ReceiptRows<number>, Outcomes = ReceiptRows<ComposeReceiptRowView>> = StageReceipt<
   {
-    used: ReceiptRows<number>;
-    unused: ReceiptRows<number>;
-    outcomes: ReceiptRows<ComposeReceiptRowView>;
+    used: Spans;
+    unused: Spans;
+    outcomes: Outcomes;
   },
   (typeof modelStageFailures)[number]
 >;
-export type AdmitReceiptView = StageReceipt<
+export type AdmitReceiptView<
+  Outcomes = ReceiptRows<AdmitReceiptRowView>,
+  Downgrades = ReceiptRows<SlotDowngradeView>,
+  Diagnostics = ReceiptRows<AdmissionDiagnosticView>,
+> = StageReceipt<
   {
-    outcomes: ReceiptRows<AdmitReceiptRowView>;
-    downgrades: ReceiptRows<SlotDowngradeView>;
-    diagnostics: ReceiptRows<AdmissionDiagnosticView>;
+    outcomes: Outcomes;
+    downgrades: Downgrades;
+    diagnostics: Diagnostics;
   },
   (typeof admitFailures)[number]
 >;
 
 /** Stage outcomes for the published assertion set, including a successful empty set. */
-export interface DerivationReceiptView {
+export interface DerivationReceiptView<
+  Detect = DetectReceiptView,
+  Compose = ComposeReceiptView,
+  Admit = AdmitReceiptView,
+> {
   schemaGenerationId: SchemaGenerationId;
-  detect: DetectReceiptView;
-  compose: ComposeReceiptView;
-  admit: AdmitReceiptView;
+  detect: Detect;
+  compose: Compose;
+  admit: Admit;
 }
 
 function encodeReceiptRows<T>(
@@ -3992,58 +4001,204 @@ function decodeDerivationReceipt(value: unknown): DerivationReceiptView {
   };
 }
 
+export interface InspectPage<T> {
+  rows: T[];
+  total: number;
+  /** Opaque continuation from Brain. */
+  next?: Uint8Array;
+}
+
+export type InspectReceiptView = DerivationReceiptView<
+  DetectReceiptView<InspectPage<DetectedSpanView>>,
+  ComposeReceiptView<InspectPage<number>, InspectPage<ComposeReceiptRowView>>,
+  AdmitReceiptView<
+    InspectPage<AdmitReceiptRowView>,
+    InspectPage<SlotDowngradeView>,
+    InspectPage<AdmissionDiagnosticView>
+  >
+>;
+
+function inspectCursor(value: unknown): Uint8Array {
+  const bytes = asBytes(value);
+  if (bytes.length !== 52) throw new CborError("inspect cursor must be a 52-byte string");
+  return bytes;
+}
+
+function encodeInspectPage<T>(
+  page: InspectPage<T>,
+  encode: (row: T) => unknown,
+): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["rows", page.rows.map(encode)],
+    ["total", page.total],
+    ...optionalField("next", page.next, inspectCursor),
+  ]);
+}
+
+function decodeInspectPage<T>(value: unknown, decode: (row: unknown) => T): InspectPage<T> {
+  const map = closedMap(value, ["rows", "total", "next"]);
+  const rows = boundedArray(field(map, "rows"), 64);
+  const total = asEventNumber(field(map, "total"), 32);
+  const next = map.has("next") ? inspectCursor(map.get("next")) : undefined;
+  if (rows.length > total || (!rows.length && total !== 0) ||
+      (next !== undefined && rows.length === total)) {
+    throw new CborError("invalid inspect page counts");
+  }
+  return { rows: rows.map(decode), total, ...(next === undefined ? {} : { next }) };
+}
+
+function encodeInspectReceipt(value: InspectReceiptView): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["schema_generation_id", checkedSchemaGenerationId(value.schemaGenerationId)],
+    [
+      "detect",
+      encodeStageReceipt(
+        value.detect,
+        (completed) =>
+          new Map([["findings", encodeInspectPage(completed.findings, encodeDetectedSpan)]]),
+      ),
+    ],
+    [
+      "compose",
+      encodeStageReceipt(
+        value.compose,
+        (completed) =>
+          new Map([
+            ["used", encodeInspectPage(completed.used, (id) => id)],
+            ["unused", encodeInspectPage(completed.unused, (id) => id)],
+            ["outcomes", encodeInspectPage(completed.outcomes, encodeComposeReceiptRow)],
+          ]),
+      ),
+    ],
+    [
+      "admit",
+      encodeStageReceipt(
+        value.admit,
+        (completed) =>
+          new Map([
+            ["outcomes", encodeInspectPage(completed.outcomes, encodeAdmitReceiptRow)],
+            ["downgrades", encodeInspectPage(completed.downgrades, encodeSlotDowngrade)],
+            ["diagnostics", encodeInspectPage(completed.diagnostics, encodeAdmissionDiagnostic)],
+          ]),
+      ),
+    ],
+  ]);
+}
+
+function decodeInspectReceipt(value: unknown): InspectReceiptView {
+  const m = asMap(value);
+  return {
+    schemaGenerationId: asSchemaGenerationId(field(m, "schema_generation_id")),
+    detect: decodeStageReceipt(field(m, "detect"), modelStageFailures, (completed) => ({
+      findings: decodeInspectPage(field(completed, "findings"), decodeDetectedSpan),
+    })),
+    compose: decodeStageReceipt(field(m, "compose"), modelStageFailures, (completed) => ({
+      used: decodeInspectPage(field(completed, "used"), (id) => asEventNumber(id, 32)),
+      unused: decodeInspectPage(field(completed, "unused"), (id) => asEventNumber(id, 32)),
+      outcomes: decodeInspectPage(field(completed, "outcomes"), decodeComposeReceiptRow),
+    })),
+    admit: decodeStageReceipt(field(m, "admit"), admitFailures, (completed) => ({
+      outcomes: decodeInspectPage(field(completed, "outcomes"), decodeAdmitReceiptRow),
+      downgrades: decodeInspectPage(field(completed, "downgrades"), decodeSlotDowngrade),
+      diagnostics: decodeInspectPage(field(completed, "diagnostics"), decodeAdmissionDiagnostic),
+    })),
+  };
+}
+
 function encodeAssertionInspect(value: AssertionInspectView): Map<string, unknown> {
   return new Map<string, unknown>([
-    ["assertions", value.assertions.map(encodeAssertionInspectRow)],
-    ["receipt", value.receipt == null ? null : encodeDerivationReceipt(value.receipt)],
-    ["total_assertions", value.totalAssertions],
-    ["truncated", value.truncated],
+    ["assertions", encodeInspectPage(value.assertions, encodeAssertionInspectRow)],
+    ["receipt", value.receipt == null ? null : encodeInspectReceipt(value.receipt)],
   ]);
 }
 
 function decodeAssertionInspect(value: unknown): AssertionInspectView {
-  const map = asMap(value);
-  const rows = boundedArray(field(map, "assertions"), 64);
-  const total = asEventNumber(field(map, "total_assertions"), 32);
-  const truncated = asBool(field(map, "truncated"));
-  const hasOmittedRows = rows.length < total;
-  if (rows.length > total || truncated !== hasOmittedRows) {
-    throw new CborError("assertion slice counts disagree");
-  }
+  const map = closedMap(value, ["assertions", "receipt"]);
   return {
-    assertions: rows.map(decodeAssertionInspectRow),
-    receipt: asOpt(map.get("receipt"), decodeDerivationReceipt),
-    totalAssertions: total,
-    truncated,
+    assertions: decodeInspectPage(field(map, "assertions"), decodeAssertionInspectRow),
+    receipt: asOpt(map.get("receipt"), decodeInspectReceipt),
   };
 }
 
-/** MEMORY_INSPECT (`0x0028`): fetch the durable write-artifact bundle for one
- * memory. Single-shot — the reply carries the whole bundle. */
+const inspectCollections = [
+  "assertions", "detect_findings", "compose_used", "compose_unused", "compose_outcomes",
+  "admit_outcomes", "admit_downgrades", "admit_diagnostics",
+] as const;
+
+export type InspectCollection = (typeof inspectCollections)[number];
+export type InspectCursors = Partial<Record<InspectCollection, Uint8Array>>;
+
+export interface InspectRows {
+  assertions: AssertionInspectRow;
+  detect_findings: DetectedSpanView;
+  compose_used: number;
+  compose_unused: number;
+  compose_outcomes: ComposeReceiptRowView;
+  admit_outcomes: AdmitReceiptRowView;
+  admit_downgrades: SlotDowngradeView;
+  admit_diagnostics: AdmissionDiagnosticView;
+}
+
+export function inspectCollectionPage<K extends InspectCollection>(
+  view: AssertionInspectView | null | undefined,
+  collection: K,
+): InspectPage<InspectRows[K]> | undefined {
+  const { detect, compose, admit } = view?.receipt ?? {};
+  const pages: { [P in InspectCollection]: InspectPage<InspectRows[P]> | undefined } = {
+    assertions: view?.assertions,
+    detect_findings: detect?.kind === "completed" ? detect.findings : undefined,
+    compose_used: compose?.kind === "completed" ? compose.used : undefined,
+    compose_unused: compose?.kind === "completed" ? compose.unused : undefined,
+    compose_outcomes: compose?.kind === "completed" ? compose.outcomes : undefined,
+    admit_outcomes: admit?.kind === "completed" ? admit.outcomes : undefined,
+    admit_downgrades: admit?.kind === "completed" ? admit.downgrades : undefined,
+    admit_diagnostics: admit?.kind === "completed" ? admit.diagnostics : undefined,
+  };
+  return pages[collection];
+}
+
+/** Fetch a memory's durable write artifacts and optional paged trace. */
 export interface MemoryInspectRequest {
   memoryId: bigint;
-  /** Effective identity this read runs as. `null` (CBOR-omitted) runs as the
-   * connection's own key-bound identity. */
   actAs?: ActAs | null;
-  /** Include source context, assertions, and diagnostic projections. */
   trace?: boolean;
+  limit?: number;
+  cursors?: InspectCursors;
 }
 
 /** Encode a MEMORY_INSPECT (`0x0028`) request. */
 export function encodeMemoryInspect(p: MemoryInspectRequest): Uint8Array {
   const m = requestMapWithActAs([["memory_id", p.memoryId]], p.actAs);
   if (p.trace) m.set("trace", true);
+  if (p.limit !== undefined) m.set("limit", asEventNumber(p.limit, 32));
+  if (p.cursors !== undefined) {
+    const cursors = new Map<string, Uint8Array>();
+    for (const key of inspectCollections) {
+      const cursor = p.cursors[key];
+      if (cursor !== undefined) cursors.set(key, inspectCursor(cursor));
+    }
+    m.set("cursors", cursors);
+  }
   return toCbor(m);
 }
 
 /** Decode a MEMORY_INSPECT (`0x0028`) request payload. */
 export function decodeMemoryInspect(bytes: Uint8Array): MemoryInspectRequest {
-  const m = asMap(fromCbor(bytes));
-  return {
+  const m = closedMap(fromCbor(bytes), ["memory_id", "act_as", "trace", "limit", "cursors"]);
+  const result: MemoryInspectRequest = {
     memoryId: asBig(field(m, "memory_id")),
     actAs: decodeOptActAs(m),
     trace: m.has("trace") ? asBool(field(m, "trace")) : false,
   };
+  if (m.get("limit") != null) result.limit = asEventNumber(field(m, "limit"), 32);
+  if (m.get("cursors") != null) {
+    const cursors = closedMap(m.get("cursors"), inspectCollections);
+    result.cursors = {};
+    for (const key of inspectCollections) {
+      if (cursors.has(key)) result.cursors[key] = inspectCursor(cursors.get(key));
+    }
+  }
+  return result;
 }
 
 /** MEMORY_INSPECT_RESP (`0x00A8`): the durable per-memory artifact bundle —
@@ -6048,8 +6203,8 @@ export function encodeError(p: ErrorResponse): Uint8Array {
 /** Decode an ERROR (`0x00FF`) frame payload. */
 const ERROR_CODES = new Set([
   0x0001, 0x0002, 0x0003, 0x0004, 0x0006, 0x0007, 0x0008, 0x000a, 0x0021, 0x0022, 0x0023, 0x0024,
-  0x0025, 0x0030, 0x0031, 0x0032, 0x0033, 0x0040, 0x0044, 0x004b, 0x004c, 0x004d, 0x004e, 0x0050,
-  0x0051, 0x0052, 0x0053, 0x0054, 0x0060, 0x0061, 0x0062, 0x0063, 0x0064, 0x0065, 0x0066, 0x0070,
+  0x0025, 0x0030, 0x0031, 0x0032, 0x0033, 0x0040, 0x0043, 0x0044, 0x004b, 0x004c, 0x004d, 0x004e, 0x004f, 0x0050,
+  0x0051, 0x0052, 0x0053, 0x0054, 0x0060, 0x0061, 0x0062, 0x0063, 0x0064, 0x0065, 0x0066, 0x0067, 0x0070,
   0x0071, 0x0072, 0x0073, 0x0074, 0x0076, 0x0077, 0x0080, 0x0081, 0x0082, 0x0083, 0x0084, 0x0085,
   0x0090, 0x0091, 0x0092, 0x0093, 0x0094, 0x0095, 0x00a0, 0x00a1, 0x0130, 0x0131, 0x0132, 0x0133,
   0x0140, 0x0141, 0x0142, 0x0160, 0x0161, 0x0170, 0x0171, 0x0172,

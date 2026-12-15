@@ -1227,40 +1227,63 @@ export interface AdmissionDiagnostic {
 type StageReceipt<T, Failure> = "not_run" | { failed: Failure } | { completed: T };
 type ExtractionFailure = "deferred" | "deadline" | "provider" | "invalid_output" | "limit_exceeded";
 
-export type DetectReceiptView = StageReceipt<
-  { findings: ReceiptRows<DetectedSpanView> },
+export type DetectReceiptView<Findings = ReceiptRows<DetectedSpanView>> = StageReceipt<
+  { findings: Findings },
   ExtractionFailure
 >;
-export type ComposeReceiptView = StageReceipt<
+export type ComposeReceiptView<Spans = ReceiptRows<number>, Outcomes = ReceiptRows<ComposeReceiptRowView>> = StageReceipt<
   {
-    used: ReceiptRows<number>;
-    unused: ReceiptRows<number>;
-    outcomes: ReceiptRows<ComposeReceiptRowView>;
+    used: Spans;
+    unused: Spans;
+    outcomes: Outcomes;
   },
   ExtractionFailure
 >;
-export type AdmitReceiptView = StageReceipt<
+export type AdmitReceiptView<
+  Outcomes = ReceiptRows<AdmitReceiptRowView>,
+  Downgrades = ReceiptRows<SlotDowngradeView>,
+  Diagnostics = ReceiptRows<AdmissionDiagnostic>,
+> = StageReceipt<
   {
-    outcomes: ReceiptRows<AdmitReceiptRowView>;
-    downgrades: ReceiptRows<SlotDowngradeView>;
-    diagnostics: ReceiptRows<AdmissionDiagnostic>;
+    outcomes: Outcomes;
+    downgrades: Downgrades;
+    diagnostics: Diagnostics;
   },
   "deferred" | "deadline" | "stale_attempt" | "owner_refused"
 >;
 
-export interface DerivationReceiptView {
+export interface DerivationReceiptView<
+  Detect = DetectReceiptView,
+  Compose = ComposeReceiptView,
+  Admit = AdmitReceiptView,
+> {
   schemaGenerationId: SchemaGenerationId;
-  detect: DetectReceiptView;
-  compose: ComposeReceiptView;
-  admit: AdmitReceiptView;
+  detect: Detect;
+  compose: Compose;
+  admit: Admit;
 }
 
-export interface AssertionInspectView {
-  assertions: AssertionInspectRow[];
-  receipt?: DerivationReceiptView | null;
-  totalAssertions: number;
-  truncated: boolean;
+export interface InspectPage<T> {
+  rows: T[];
+  total: number;
+  next?: string;
 }
+
+export type InspectReceiptView = DerivationReceiptView<
+  DetectReceiptView<InspectPage<DetectedSpanView>>,
+  ComposeReceiptView<InspectPage<number>, InspectPage<ComposeReceiptRowView>>,
+  AdmitReceiptView<
+    InspectPage<AdmitReceiptRowView>,
+    InspectPage<SlotDowngradeView>,
+    InspectPage<AdmissionDiagnostic>
+  >
+>;
+
+export interface AssertionInspectView {
+  assertions: InspectPage<AssertionInspectRow>;
+  receipt?: InspectReceiptView | null;
+}
+
 /** One memory↔memory edge, as returned by `memoryInspect`. */
 export interface MemoryEdge {
   /** Snake-case kind name — the same vocabulary `link` accepts. */

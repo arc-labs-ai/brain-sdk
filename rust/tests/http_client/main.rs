@@ -719,7 +719,7 @@ fn reported_memory_inspect() -> Value {
         json!({"ordinal": 3, "disposition": {"dropped": {"compose_rejected": "invalid_edtf"}}}),
     );
     body["assertion_inspect"] = json!({
-        "assertions": [{
+        "assertions": {"rows": [{
             "assertion_id": report_id, "schema_generation_id": generation,
             "kind": "event", "text": text, "span": {"start": 0, "end": 42},
             "predicate": {
@@ -768,26 +768,24 @@ fn reported_memory_inspect() -> Value {
             "predicate": null, "roles": [], "circumstances": [], "polarity": "positive",
             "modality": "actual", "recurrence": "single", "attribution": [], "links": [], "nested": false,
             "fallback": {"unstructured": {"created_at": created_at}}
-        }],
+        }], "total": 4, "next": "next_assertions"},
         "receipt": {
             "schema_generation_id": generation,
-            "detect": {"completed": {"findings": {"rows": [], "total": 0, "returned": 0}}},
+            "detect": {"completed": {"findings": {"rows": [], "total": 0}}},
             "compose": {"completed": {
-                "used": {"rows": [], "total": 0, "returned": 0},
-                "unused": {"rows": [], "total": 0, "returned": 0},
-                "outcomes": {"rows": composed, "total": 4, "returned": 4}
+                "used": {"rows": [], "total": 0},
+                "unused": {"rows": [], "total": 0},
+                "outcomes": {"rows": composed, "total": 4}
             }},
             "admit": {"completed": {
-                "outcomes": {"rows": admitted, "total": 4, "returned": 4},
-                "downgrades": {"rows": [], "total": 0, "returned": 0},
+                "outcomes": {"rows": admitted, "total": 4},
+                "downgrades": {"rows": [], "total": 0},
                 "diagnostics": {"rows": [
                     {"ordinal": 3, "kind": "quote_normalized", "path": "facts[3].quote"},
                     {"ordinal": 3, "kind": "quote_normalized", "path": "facts[3].quote"}
-                ], "total": 2, "returned": 2}
+                ], "total": 2}
             }}
-        },
-        "total_assertions": 3,
-        "truncated": false
+        }
     });
     body
 }
@@ -799,13 +797,21 @@ async fn memory_http_roundtrip_preserves_assertions_and_independent_clocks() {
     let edge = mock_edge(vec![(200, &reply)]).await;
     let out = client(&edge)
         .with_retry_policy(HttpRetryPolicy::none())
-        .memory_inspect(REPORTED_MEMORY_ID)
+        .memory_inspect_with_query(
+            REPORTED_MEMORY_ID,
+            &brain_db_sdk::http::MemoryInspectQuery {
+                trace: Some(true),
+                limit: Some(4),
+                compose_outcomes: Some("continue_compose".into()),
+                ..Default::default()
+            },
+        )
         .await
         .expect("inspect");
     assert_route(
         &edge,
         "GET",
-        &format!("/v1/memories/{REPORTED_MEMORY_ID}/inspect"),
+        &format!("/v1/memories/{REPORTED_MEMORY_ID}/inspect?trace=true&limit=4&compose_outcomes=continue_compose"),
     );
     assert_eq!(out.memory_id, REPORTED_MEMORY_ID);
     assert_eq!(out.text, body["text"].as_str().unwrap());
@@ -829,12 +835,12 @@ async fn memory_http_roundtrip_preserves_assertions_and_independent_clocks() {
     assert_eq!(record.ingested_at, REPORT_INGESTED_AT);
 
     let inspect = out.assertion_inspect.expect("assertion inspection");
-    let [report, content, mention] = inspect.assertions() else {
+    let [report, content, mention] = inspect.assertions.rows.as_slice() else {
         panic!("expected a report, its nested content, and an unstructured mention");
     };
-    assert_eq!(inspect.total_assertions(), 3);
-    assert!(!inspect.truncated());
-    for row in inspect.assertions() {
+    assert_eq!(inspect.assertions.total, 4);
+    assert_eq!(inspect.assertions.next.as_deref(), Some("next_assertions"));
+    for row in inspect.assertions.rows.as_slice() {
         assert_eq!(row.assertion_id.memory_id, REPORTED_MEMORY_ID);
         assert_eq!(row.assertion_id.generation, REPORT_GENERATION);
         assert_eq!(row.schema_generation_id, [0xab; 32]);
@@ -922,7 +928,7 @@ async fn memory_http_roundtrip_preserves_assertions_and_independent_clocks() {
     let ComposeReceiptView::Completed { outcomes, .. } = &receipt.compose else {
         panic!("expected completed composition");
     };
-    let ComposeDisposition::Rejected(refusal) = &outcomes.rows()[3].outcome else {
+    let ComposeDisposition::Rejected(refusal) = &outcomes.rows[3].outcome else {
         panic!("expected a rejected fact");
     };
     assert_eq!(refusal.reason, ComposeReason::InvalidEdtf);
@@ -935,13 +941,13 @@ async fn memory_http_roundtrip_preserves_assertions_and_independent_clocks() {
     else {
         panic!("expected completed admission");
     };
-    assert_eq!((outcomes.total(), outcomes.returned()), (4, 4));
+    assert_eq!((outcomes.total, outcomes.rows.len()), (4, 4));
     assert_eq!(
-        diagnostics.rows()[0].path().unwrap().as_str(),
+        diagnostics.rows[0].path().unwrap().as_str(),
         "facts[3].quote"
     );
-    assert_eq!(diagnostics.rows()[0], diagnostics.rows()[1]);
-    for (outcome, row) in outcomes.rows().iter().zip(inspect.assertions()) {
+    assert_eq!(diagnostics.rows[0], diagnostics.rows[1]);
+    for (outcome, row) in outcomes.rows.iter().zip(inspect.assertions.rows.as_slice()) {
         assert_eq!(outcome.ordinal, row.assertion_id.ordinal);
         assert_eq!(
             outcome.disposition,
@@ -982,26 +988,29 @@ async fn memory_http_roundtrip_rejects_invalid_assertions_and_clocks() {
     let body = reported_memory_inspect();
     for (field, invalid) in [
         (
-            "/assertion_inspect/assertions/0/roles/1/value",
+            "/assertion_inspect/assertions/rows/0/roles/1/value",
             json!({"unsupported": "shipment"}),
         ),
         (
-            "/assertion_inspect/assertions/2/fallback",
+            "/assertion_inspect/assertions/rows/2/fallback",
             json!("unsupported"),
         ),
         (
-            "/assertion_inspect/assertions/1/time/anchor/target/generation",
+            "/assertion_inspect/assertions/rows/1/time/anchor/target/generation",
             json!("0"),
         ),
         (
-            "/assertion_inspect/assertions/0/assertion_id/memory_id",
+            "/assertion_inspect/assertions/rows/0/assertion_id/memory_id",
             json!("340282366920938463463374607431768211456"),
         ),
         (
-            "/assertion_inspect/assertions/1/circumstances/0/value/quantity/value/value",
+            "/assertion_inspect/assertions/rows/1/circumstances/0/value/quantity/value/value",
             json!("2e3"),
         ),
-        ("/assertion_inspect/assertions/1/time/span/end", json!(30)),
+        (
+            "/assertion_inspect/assertions/rows/1/time/span/end",
+            json!(30),
+        ),
         (
             "/assertion_inspect/receipt/compose/completed/outcomes/rows/3/outcome/rejected",
             json!("invalid_edtf"),
@@ -1010,7 +1019,7 @@ async fn memory_http_roundtrip_rejects_invalid_assertions_and_clocks() {
             "/assertion_inspect/receipt/admit/completed/diagnostics/rows/0/path",
             Value::Null,
         ),
-        ("/assertion_inspect/truncated", json!(true)),
+        ("/assertion_inspect/assertions/total", json!(2)),
         ("/source_context/created_at/zone", json!("floating")),
         (
             "/source_context/created_at/precision",

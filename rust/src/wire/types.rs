@@ -1048,6 +1048,10 @@ pub struct MemoryInspectRequest {
     pub act_as: Option<ActAs>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub trace: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursors: Option<InspectCursors>,
 }
 
 /// `MEMORY_INSPECT_RESP` — the durable per-memory artifact bundle plus text.
@@ -3017,6 +3021,7 @@ pub enum ErrorCodeWire {
     /// An over-cap RECALL `max_results` is not a refusal at all: the server
     /// clamps it. See [`RecallRequest::max_results`].
     InvalidArgument = 0x0040,
+    InspectRowTooLarge = 0x0043,
     BadSessionId = 0x0044,
     PredicateNotInSchema = 0x004B,
     RelationTypeNotInSchema = 0x004C,
@@ -3024,6 +3029,7 @@ pub enum ErrorCodeWire {
     SpaceRequired = 0x004D,
     /// The command is unsupported on an exact space.
     ExactSpaceUnsupported = 0x004E,
+    InvalidInspectCursor = 0x004F,
     // Not found.
     MemoryNotFound = 0x0050,
     ContextNotFound = 0x0051,
@@ -3040,6 +3046,7 @@ pub enum ErrorCodeWire {
     /// The write's namespace has no usable LLM provider credential.
     /// **Terminal** — do not retry; the tenant must register a key.
     LlmCredentialMissing = 0x0066,
+    StaleInspectCursor = 0x0067,
     // Resource exhausted.
     OutOfSlots = 0x0070,
     OutOfDisk = 0x0071,

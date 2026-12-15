@@ -415,6 +415,8 @@ async fn reads_and_admin_verbs_over_connection() {
                 memory_id: MEMORY_ID,
                 act_as: None,
                 trace: false,
+                limit: None,
+                cursors: None,
             },
             &brain_db_sdk::CallOptions::default(),
         )
@@ -461,4 +463,126 @@ async fn reads_and_admin_verbs_over_connection() {
 
     client.close().await.expect("bye");
     server.await.expect("server task");
+}
+
+async fn inspect_pages(repeat: bool, assertions: bool) -> brain_db_sdk::Result<Vec<u32>> {
+    use brain_db_sdk::wire::types::{
+        AdmitReceiptView, AssertionInspectView, ComposeReceiptView, DetectReceiptView,
+        InspectCollection, InspectCollectionKey, InspectCursor, InspectPage, InspectReceiptView,
+    };
+
+    let mut fixture =
+        include_bytes!("../../../conformance/corpus/resp_memory_inspect_page.bin").as_slice();
+    fixture = brain_db_sdk::ResponseEnvelope::decode_prefix(fixture)
+        .unwrap()
+        .1;
+    let prototype: MemoryInspectResponse = from_cbor_bytes(fixture).unwrap();
+    let prototype_row = prototype.assertion_inspect.unwrap().assertions.rows()[0].clone();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = Vec::new();
+        handshake(&mut sock, &mut buf).await;
+        for ordinal in 0_u8..if repeat { 2 } else { 3 } {
+            let frame = read_frame(&mut sock, &mut buf).await.unwrap();
+            let request: MemoryInspectRequest = operation::request_body(&frame);
+            let key = if assertions {
+                InspectCollectionKey::Assertions
+            } else {
+                InspectCollectionKey::ComposeUsed
+            };
+            assert!(request.trace);
+            assert_eq!(request.limit, Some(1));
+            if ordinal != 0 {
+                let cursors = request.cursors.unwrap();
+                assert_eq!(cursors.len(), 1);
+                assert_eq!(cursors[&key], InspectCursor::new([ordinal; 52]));
+            } else {
+                assert!(request.cursors.is_none());
+            }
+            let next = (ordinal < 2)
+                .then(|| InspectCursor::new([if repeat { 1 } else { ordinal + 1 }; 52]));
+            let mut row = prototype_row.clone();
+            row.assertion_id.ordinal = u32::from(ordinal);
+            let empty_assertions = InspectPage::new(Vec::new(), 0, None).unwrap();
+            let assertion_inspect = if assertions {
+                AssertionInspectView {
+                    assertions: InspectPage::new(vec![row], 3, next).unwrap(),
+                    receipt: None,
+                }
+            } else {
+                AssertionInspectView {
+                    assertions: empty_assertions,
+                    receipt: Some(InspectReceiptView {
+                        schema_generation_id: [1; 32],
+                        detect: DetectReceiptView::NotRun,
+                        compose: ComposeReceiptView::Completed {
+                            used: InspectPage::new(vec![u32::from(ordinal)], 3, next).unwrap(),
+                            unused: InspectPage::new(Vec::new(), 0, None).unwrap(),
+                            outcomes: InspectPage::new(Vec::new(), 0, None).unwrap(),
+                        },
+                        admit: AdmitReceiptView::NotRun,
+                    }),
+                }
+            };
+            operation::write_reply(
+                &mut sock,
+                &frame,
+                Opcode::MemoryInspectResp,
+                &MemoryInspectResponse {
+                    memory_id: MEMORY_ID,
+                    text: "the kettle is on".into(),
+                    artifact: EncodeStageArtifact::default(),
+                    edges: Vec::new(),
+                    edge_total_count: None,
+                    edges_truncated: false,
+                    source_context: None,
+                    assertion_inspect: Some(assertion_inspect),
+                    diagnostics: None,
+                },
+            )
+            .await;
+        }
+    });
+    let client = BrainClient::connect(addr, Auth::Token(b"test-token".to_vec()))
+        .await
+        .unwrap();
+    let request = MemoryInspectRequest {
+        memory_id: MEMORY_ID,
+        act_as: None,
+        trace: false,
+        limit: Some(1),
+        cursors: None,
+    };
+    let options = brain_db_sdk::CallOptions::default();
+    let result = if assertions {
+        client
+            .memory_inspect_all(&request, InspectCollection::ASSERTIONS, &options)
+            .await
+            .map(|rows| {
+                rows.into_iter()
+                    .map(|row| row.assertion_id.ordinal)
+                    .collect()
+            })
+    } else {
+        client
+            .memory_inspect_all(&request, InspectCollection::COMPOSE_USED, &options)
+            .await
+    };
+    server.await.unwrap();
+    result
+}
+
+#[tokio::test]
+async fn memory_inspect_reads_every_assertion_and_selected_receipt_row_in_order() {
+    assert_eq!(inspect_pages(false, true).await.unwrap(), [0, 1, 2]);
+    assert_eq!(inspect_pages(false, false).await.unwrap(), [0, 1, 2]);
+}
+
+#[tokio::test]
+async fn memory_inspect_refuses_a_repeated_cursor() {
+    assert!(
+        matches!(inspect_pages(true, true).await, Err(brain_db_sdk::BrainError::Protocol(message)) if message.contains("no progress"))
+    );
 }

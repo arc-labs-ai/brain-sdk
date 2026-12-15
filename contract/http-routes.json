@@ -109,22 +109,12 @@
     {
      "name": "assertions",
      "serde": {},
-     "shape": "list(AssertionInspectRowDto)"
+     "shape": "InspectPageDto<AssertionInspectRowDto>"
     },
     {
      "name": "receipt",
      "serde": {},
-     "shape": "opt(DerivationReceiptDto)"
-    },
-    {
-     "name": "total_assertions",
-     "serde": {},
-     "shape": "int"
-    },
-    {
-     "name": "truncated",
-     "serde": {},
-     "shape": "bool"
+     "shape": "opt(InspectReceiptDto)"
     }
    ]
   },
@@ -806,12 +796,12 @@
     {
      "name": "detect",
      "serde": {},
-     "shape": "DetectReceiptView"
+     "shape": "DetectReceiptDto"
     },
     {
      "name": "compose",
      "serde": {},
-     "shape": "ComposeReceiptView"
+     "shape": "ComposeReceiptDto"
     },
     {
      "name": "admit",
@@ -1702,6 +1692,177 @@
     }
    ]
   },
+  "InspectPageDto<AdmissionDiagnostic>": {
+   "fields": [
+    {
+     "name": "rows",
+     "serde": {},
+     "shape": "list(AdmissionDiagnostic)"
+    },
+    {
+     "name": "total",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "next",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(string)"
+    }
+   ]
+  },
+  "InspectPageDto<AdmitReceiptRowDto>": {
+   "fields": [
+    {
+     "name": "rows",
+     "serde": {},
+     "shape": "list(AdmitReceiptRowDto)"
+    },
+    {
+     "name": "total",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "next",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(string)"
+    }
+   ]
+  },
+  "InspectPageDto<AssertionInspectRowDto>": {
+   "fields": [
+    {
+     "name": "rows",
+     "serde": {},
+     "shape": "list(AssertionInspectRowDto)"
+    },
+    {
+     "name": "total",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "next",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(string)"
+    }
+   ]
+  },
+  "InspectPageDto<ComposeReceiptRowView>": {
+   "fields": [
+    {
+     "name": "rows",
+     "serde": {},
+     "shape": "list(ComposeReceiptRowView)"
+    },
+    {
+     "name": "total",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "next",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(string)"
+    }
+   ]
+  },
+  "InspectPageDto<DetectedSpanView>": {
+   "fields": [
+    {
+     "name": "rows",
+     "serde": {},
+     "shape": "list(DetectedSpanView)"
+    },
+    {
+     "name": "total",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "next",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(string)"
+    }
+   ]
+  },
+  "InspectPageDto<SlotDowngradeView>": {
+   "fields": [
+    {
+     "name": "rows",
+     "serde": {},
+     "shape": "list(SlotDowngradeView)"
+    },
+    {
+     "name": "total",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "next",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(string)"
+    }
+   ]
+  },
+  "InspectPageDto<int>": {
+   "fields": [
+    {
+     "name": "rows",
+     "serde": {},
+     "shape": "list(int)"
+    },
+    {
+     "name": "total",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "next",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(string)"
+    }
+   ]
+  },
+  "InspectReceiptDto": {
+   "fields": [
+    {
+     "name": "schema_generation_id",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "detect",
+     "serde": {},
+     "shape": "InspectDetectReceiptDto"
+    },
+    {
+     "name": "compose",
+     "serde": {},
+     "shape": "InspectComposeReceiptDto"
+    },
+    {
+     "name": "admit",
+     "serde": {},
+     "shape": "InspectAdmitReceiptDto"
+    }
+   ]
+  },
   "LaggedEventDto": {
    "fields": [
     {
@@ -2560,8 +2721,56 @@
       "default": true
      },
      "shape": "bool"
+    },
+    {
+     "name": "limit",
+     "serde": {},
+     "shape": "opt(int)"
+    },
+    {
+     "name": "assertions",
+     "serde": {},
+     "shape": "opt(string)"
+    },
+    {
+     "name": "detect_findings",
+     "serde": {},
+     "shape": "opt(string)"
+    },
+    {
+     "name": "compose_used",
+     "serde": {},
+     "shape": "opt(string)"
+    },
+    {
+     "name": "compose_unused",
+     "serde": {},
+     "shape": "opt(string)"
+    },
+    {
+     "name": "compose_outcomes",
+     "serde": {},
+     "shape": "opt(string)"
+    },
+    {
+     "name": "admit_outcomes",
+     "serde": {},
+     "shape": "opt(string)"
+    },
+    {
+     "name": "admit_downgrades",
+     "serde": {},
+     "shape": "opt(string)"
+    },
+    {
+     "name": "admit_diagnostics",
+     "serde": {},
+     "shape": "opt(string)"
     }
-   ]
+   ],
+   "serde": {
+    "deny_unknown_fields": true
+   }
   },
   "MemoryListItemDto": {
    "fields": [
@@ -7001,7 +7210,7 @@
     }
    ]
   },
-  "ComposeReceiptView": {
+  "ComposeReceiptDto": {
    "serde": {
     "rename_all": "snake_case"
    },
@@ -7079,7 +7288,7 @@
     }
    ]
   },
-  "DetectReceiptView": {
+  "DetectReceiptDto": {
    "serde": {
     "rename_all": "snake_case"
    },
@@ -7533,6 +7742,98 @@
       }
      ],
      "name": "SchemaUpdated"
+    }
+   ]
+  },
+  "InspectAdmitReceiptDto": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "NotRun"
+    },
+    {
+     "name": "Failed",
+     "payload": "AdmitFailure"
+    },
+    {
+     "fields": [
+      {
+       "name": "outcomes",
+       "serde": {},
+       "shape": "InspectPageDto<AdmitReceiptRowDto>"
+      },
+      {
+       "name": "downgrades",
+       "serde": {},
+       "shape": "InspectPageDto<SlotDowngradeView>"
+      },
+      {
+       "name": "diagnostics",
+       "serde": {},
+       "shape": "InspectPageDto<AdmissionDiagnostic>"
+      }
+     ],
+     "name": "Completed"
+    }
+   ]
+  },
+  "InspectComposeReceiptDto": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "NotRun"
+    },
+    {
+     "name": "Failed",
+     "payload": "ComposeFailure"
+    },
+    {
+     "fields": [
+      {
+       "name": "used",
+       "serde": {},
+       "shape": "InspectPageDto<int>"
+      },
+      {
+       "name": "unused",
+       "serde": {},
+       "shape": "InspectPageDto<int>"
+      },
+      {
+       "name": "outcomes",
+       "serde": {},
+       "shape": "InspectPageDto<ComposeReceiptRowView>"
+      }
+     ],
+     "name": "Completed"
+    }
+   ]
+  },
+  "InspectDetectReceiptDto": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "NotRun"
+    },
+    {
+     "name": "Failed",
+     "payload": "DetectFailure"
+    },
+    {
+     "fields": [
+      {
+       "name": "findings",
+       "serde": {},
+       "shape": "InspectPageDto<DetectedSpanView>"
+      }
+     ],
+     "name": "Completed"
     }
    ]
   },

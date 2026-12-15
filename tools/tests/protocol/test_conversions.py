@@ -79,6 +79,30 @@ pub enum BoundError {
             ],
         )
 
+    def test_read_conversion_can_omit_serialization_only_attributes(self):
+        manifest = parse_source(
+            """
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "PageFields<T>")]
+pub struct Page<T> {
+    rows: Vec<T>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next: Option<Cursor>,
+}
+
+#[derive(serde::Deserialize)]
+struct PageFields<T> {
+    rows: Vec<T>,
+    next: Option<Cursor>,
+}
+"""
+        )
+        self.assertEqual(manifest["unparsed"], [])
+        self.assertEqual(
+            manifest["structs"]["Page"]["fields"][1]["serde"],
+            {"skip_serializing_if": "Option::is_none"},
+        )
+
     def test_refuses_an_unresolved_conversion_struct(self):
         manifest = parse_source(
             """

@@ -9,10 +9,11 @@
 //! with one logical call to reuse its idempotency key.
 
 use crate::wire::types::{
-    ReceiptLookupRequest, ReceiptLookupResponse, SpaceStateRequest, SpaceStateResponse,
-    SpaceStatusRequest, SpaceStatusResponse,
+    InspectCollection, ReceiptLookupRequest, ReceiptLookupResponse, SpaceStateRequest,
+    SpaceStateResponse, SpaceStatusRequest, SpaceStatusResponse,
 };
 use crate::{Answered, CallOptions, ResponseEnvelope};
+use std::collections::{BTreeMap, HashSet};
 use std::io::Cursor;
 use std::net::SocketAddr;
 use std::sync::{Arc, Once};
@@ -1282,6 +1283,65 @@ impl BrainClient {
             options,
         )
         .await
+    }
+
+    /// Read every row of one traced collection from its first page.
+    /// An unavailable assertion set or receipt stage yields an empty vector.
+    pub async fn memory_inspect_all<T>(
+        &self,
+        request: &MemoryInspectRequest,
+        collection: InspectCollection<T>,
+        options: &CallOptions,
+    ) -> Result<Vec<T>> {
+        if request
+            .cursors
+            .as_ref()
+            .is_some_and(|cursors| !cursors.is_empty())
+        {
+            return Err(BrainError::Protocol(
+                "inspect read-all requires the first page".into(),
+            ));
+        }
+        let mut request = request.clone();
+        request.trace = true;
+        let mut rows = Vec::new();
+        let mut seen = HashSet::new();
+        let mut total = None;
+        loop {
+            let response = self.memory_inspect(&request, options).await?.value;
+            if response.memory_id != request.memory_id {
+                return Err(BrainError::Protocol(
+                    "inspect returned another memory".into(),
+                ));
+            }
+            let page = response
+                .assertion_inspect
+                .and_then(|view| collection.take_page(view));
+            let Some(page) = page else {
+                return if total.is_none() {
+                    Ok(rows)
+                } else {
+                    Err(BrainError::Protocol(
+                        "inspect collection disappeared during paging".into(),
+                    ))
+                };
+            };
+            let next = page.next();
+            let count = rows.len() + page.rows().len();
+            let page_total = page.total();
+            let expected = *total.get_or_insert(page_total);
+            if page_total != expected
+                || (next.is_none() && count != expected as usize)
+                || next.is_some_and(|cursor| count >= expected as usize || !seen.insert(cursor))
+            {
+                return Err(BrainError::Protocol(
+                    "inspect page made no progress or changed its total".into(),
+                ));
+            }
+            rows.extend(page.into_rows());
+            let Some(cursor) = next else { return Ok(rows) };
+            request.cursors = Some(BTreeMap::from([(collection.key(), cursor)]));
+        }
     }
 
     /// Resolve a candidate name to an entity (ENTITY_RESOLVE). The server

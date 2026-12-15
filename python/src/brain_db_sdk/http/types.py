@@ -2272,28 +2272,115 @@ class DerivationReceiptView:
 
 
 @dataclass(frozen=True)
+class InspectPage(Generic[_Value]):
+    rows: list[_Value]
+    total: int
+    next: str | None
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any], read: Callable[[Any], _Value]) -> InspectPage[_Value]:
+        rows = d["rows"]
+        total = _uint(d["total"], 32, "inspect total")
+        next_cursor = d.get("next")
+        if (
+            set(d) - {"rows", "total", "next"}
+            or not isinstance(rows, list)
+            or len(rows) > min(total, 64)
+            or (not rows and total)
+            or ("next" in d and (
+                len(rows) == total or not isinstance(next_cursor, str)
+                or re.fullmatch(r"[A-Za-z0-9_-]+", next_cursor) is None
+            ))
+        ):
+            raise ValueError("invalid HTTP inspect page")
+        return cls([read(row) for row in rows], total, next_cursor)
+
+
+@dataclass(frozen=True)
+class InspectDetectReceipt:
+    findings: InspectPage[DetectedSpan]
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> InspectDetectReceipt:
+        return cls(InspectPage.from_dict(d["findings"], DetectedSpan.from_dict))
+
+
+@dataclass(frozen=True)
+class InspectComposeReceipt:
+    used: InspectPage[int]
+    unused: InspectPage[int]
+    outcomes: InspectPage[ComposeReceiptRow]
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> InspectComposeReceipt:
+        return cls(
+            used=InspectPage.from_dict(d["used"], lambda id_: _uint(id_, 32, "finding id")),
+            unused=InspectPage.from_dict(d["unused"], lambda id_: _uint(id_, 32, "finding id")),
+            outcomes=InspectPage.from_dict(d["outcomes"], ComposeReceiptRow.from_dict),
+        )
+
+
+@dataclass(frozen=True)
+class InspectAdmitReceipt:
+    outcomes: InspectPage[AdmitReceiptRow]
+    downgrades: InspectPage[SlotDowngrade]
+    diagnostics: InspectPage[AdmissionDiagnostic]
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> InspectAdmitReceipt:
+        return cls(
+            outcomes=InspectPage.from_dict(d["outcomes"], AdmitReceiptRow.from_dict),
+            downgrades=InspectPage.from_dict(d["downgrades"], lambda row: SlotDowngrade(**row)),
+            diagnostics=InspectPage.from_dict(d["diagnostics"], AdmissionDiagnostic.from_dict),
+        )
+
+
+class InspectDetectStageCompleted(TypedDict):
+    completed: InspectDetectReceipt
+
+
+class InspectComposeStageCompleted(TypedDict):
+    completed: InspectComposeReceipt
+
+
+class InspectAdmitStageCompleted(TypedDict):
+    completed: InspectAdmitReceipt
+
+
+InspectDetectReceiptView = Literal["not_run"] | ExtractionStageFailed | InspectDetectStageCompleted
+InspectComposeReceiptView = Literal["not_run"] | ExtractionStageFailed | InspectComposeStageCompleted
+InspectAdmitReceiptView = Literal["not_run"] | AdmitStageFailed | InspectAdmitStageCompleted
+
+
+@dataclass(frozen=True)
+class InspectReceiptView:
+    schema_generation_id: bytes
+    detect: InspectDetectReceiptView
+    compose: InspectComposeReceiptView
+    admit: InspectAdmitReceiptView
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> InspectReceiptView:
+        return cls(
+            schema_generation_id=_schema_generation_id(d["schema_generation_id"]),
+            detect=cast("InspectDetectReceiptView", _receipt_stage(d["detect"], InspectDetectReceipt.from_dict)),
+            compose=cast(
+                "InspectComposeReceiptView", _receipt_stage(d["compose"], InspectComposeReceipt.from_dict)
+            ),
+            admit=cast("InspectAdmitReceiptView", _receipt_stage(d["admit"], InspectAdmitReceipt.from_dict)),
+        )
+
+
+@dataclass(frozen=True)
 class AssertionInspectView:
-    assertions: list[AssertionInspectRow]
-    receipt: DerivationReceiptView | None
-    total_assertions: int
-    truncated: bool
+    assertions: InspectPage[AssertionInspectRow]
+    receipt: InspectReceiptView | None
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> AssertionInspectView:
-        rows = d["assertions"]
-        total = _uint(d["total_assertions"], 32, "total_assertions")
-        truncated = d["truncated"]
-        if (
-            not isinstance(rows, list)
-            or len(rows) > min(total, 64)
-            or truncated is not (len(rows) < total)
-        ):
-            raise ValueError("assertion rows and their bounded counts disagree")
         return cls(
-            assertions=[AssertionInspectRow.from_dict(row) for row in rows],
-            receipt=_optional(d, "receipt", DerivationReceiptView.from_dict),
-            total_assertions=total,
-            truncated=truncated,
+            assertions=InspectPage.from_dict(d["assertions"], AssertionInspectRow.from_dict),
+            receipt=_optional(d, "receipt", InspectReceiptView.from_dict),
         )
 
 

@@ -19,7 +19,7 @@ def rust_shape(ty: str) -> str:
     if m:
         inner = m.group(1).strip()
         return "blob" if inner == "u8" else f"list({rust_shape(inner)})"
-    if ty in {"EventEntityIdWire", "ServerRequestId", "SchemaGenerationId"}:
+    if ty in {"EventEntityIdWire", "InspectCursor", "ServerRequestId", "SchemaGenerationId"}:
         return "blob"
     if re.match(r"^\[u8; ?\d+\]$", ty):
         return "blob"

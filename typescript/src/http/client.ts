@@ -1,3 +1,4 @@
+import type { InspectCollection } from "../wire/types.js";
 import {
   admissionDiagnosticKinds,
   composeReasons,
@@ -50,6 +51,8 @@ import type {
   CreateStatementResult,
   DeleteSessionQuery,
   DerivationReceiptView,
+  InspectPage,
+  InspectReceiptView,
   DropSchemaQuery,
   DropSchemaResult,
   EncodeInput,
@@ -247,8 +250,10 @@ export interface RequestOptions {
 }
 
 export interface MemoryInspectOptions extends RequestOptions {
-  /** Include bounded assertion rows and their stage receipts. */
+  /** Include paged assertion rows and stage receipts. */
   trace?: boolean;
+  limit?: number;
+  cursors?: Partial<Record<InspectCollection, string>>;
 }
 
 /** What one route call sends, besides its method and path. */
@@ -601,7 +606,10 @@ export class BrainHttpClient {
     const result = await this.requestWithRetry<MemoryInspect>(
       "GET",
       `/v1/memories/${pathId(memoryId)}/inspect`,
-      { query: { trace: options?.trace }, names: RESULT_NAMES.memoryInspect },
+      {
+        query: { ...options?.cursors, trace: options?.trace, limit: options?.limit },
+        names: RESULT_NAMES.memoryInspect,
+      },
       options,
     );
     checkStageArtifact(result.artifact);
@@ -1691,13 +1699,25 @@ function checkReceiptRows({ rows, total, returned }: ReceiptRows<unknown>): void
   }
 }
 
-function checkDerivationReceipt({ detect, compose, admit }: DerivationReceiptView): void {
+function checkInspectPage({ rows, total, next }: InspectPage<unknown>): void {
+  if (!Array.isArray(rows) || rows.length > 64 || !isU32(total) ||
+    rows.length > total || (!rows.length && total !== 0) ||
+    (next !== undefined && (rows.length === total || typeof next !== "string" ||
+      !/^[A-Za-z0-9_-]+$/.test(next)))) {
+    throw new SyntaxError("invalid HTTP inspect page");
+  }
+}
+
+function checkDerivationReceipt(
+  { detect, compose, admit }: DerivationReceiptView | InspectReceiptView,
+  checkPage: (page: ReceiptRows<unknown> | InspectPage<unknown>) => void,
+): void {
   if (typeof detect === "object" && "completed" in detect) {
-    checkReceiptRows(detect.completed.findings);
+    checkPage(detect.completed.findings);
   }
   if (typeof compose === "object" && "completed" in compose) {
     const { used, unused, outcomes } = compose.completed;
-    [used, unused, outcomes].forEach(checkReceiptRows);
+    [used, unused, outcomes].forEach(checkPage);
     for (const row of outcomes.rows) {
       if (Object.keys(row).length !== 2 || !isU32(row.ordinal)) {
         throw new SyntaxError("invalid HTTP compose receipt row");
@@ -1718,7 +1738,7 @@ function checkDerivationReceipt({ detect, compose, admit }: DerivationReceiptVie
   }
   if (typeof admit === "object" && "completed" in admit) {
     const { outcomes, downgrades, diagnostics } = admit.completed;
-    [outcomes, downgrades, diagnostics].forEach(checkReceiptRows);
+    [outcomes, downgrades, diagnostics].forEach(checkPage);
     for (const { disposition } of outcomes.rows) {
       if (
         "dropped" in disposition &&
@@ -1742,31 +1762,21 @@ function checkDerivationReceipt({ detect, compose, admit }: DerivationReceiptVie
   }
 }
 
-function checkAssertionInspect({
-  assertions,
-  totalAssertions,
-  truncated,
-  receipt,
-}: AssertionInspectView): void {
-  if (
-    !Array.isArray(assertions) ||
-    assertions.length > 64 ||
-    !isU32(totalAssertions) ||
-    assertions.length > totalAssertions ||
-    truncated !== assertions.length < totalAssertions
-  ) {
-    throw new SyntaxError("invalid HTTP assertion inspect counts");
-  }
-  for (const assertion of assertions) {
+function checkAssertionInspect({ assertions, receipt }: AssertionInspectView): void {
+  checkInspectPage(assertions);
+  for (const assertion of assertions.rows) {
     checkRelationQualifiers(assertion);
     checkRecurrence(assertion.recurrence);
   }
-  if (receipt != null) checkDerivationReceipt(receipt);
+  if (receipt != null) checkDerivationReceipt(receipt, checkInspectPage);
 }
 
 function checkStageArtifact(artifact?: StageArtifact): void {
   if (artifact?.record != null) checkIngestionClock(artifact.record);
-  if (artifact?.receipt != null) checkDerivationReceipt(artifact.receipt);
+  if (artifact?.receipt != null) checkDerivationReceipt(artifact.receipt, (page) => {
+    if (!("returned" in page)) throw new SyntaxError("missing HTTP receipt returned count");
+    checkReceiptRows(page);
+  });
   artifact?.graph?.edges.forEach(checkGraphEdgeQualifiers);
 }
 

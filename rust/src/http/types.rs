@@ -2023,71 +2023,108 @@ pub struct AssertionInspectRow {
     pub time: Option<AssertionTime>,
 }
 
+/// Query options for traced MEMORY_INSPECT pages.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct MemoryInspectQuery {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trace: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assertions: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detect_findings: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compose_used: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compose_unused: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compose_outcomes: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub admit_outcomes: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub admit_downgrades: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub admit_diagnostics: Option<String>,
+}
+
 const ASSERTION_INSPECT_MAX_ROWS: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(try_from = "AssertionInspectFields")]
+#[serde(deny_unknown_fields)]
 pub struct AssertionInspectView {
-    assertions: Vec<AssertionInspectRow>,
-    pub receipt: Option<DerivationReceiptView>,
-    total_assertions: u32,
-    truncated: bool,
+    pub assertions: InspectPage<AssertionInspectRow>,
+    pub receipt: Option<InspectReceiptView>,
 }
 
-impl AssertionInspectView {
-    #[must_use]
-    pub fn assertions(&self) -> &[AssertionInspectRow] {
-        &self.assertions
-    }
-
-    #[must_use]
-    pub const fn total_assertions(&self) -> u32 {
-        self.total_assertions
-    }
-
-    #[must_use]
-    pub const fn truncated(&self) -> bool {
-        self.truncated
-    }
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+#[serde(
+    try_from = "InspectPageFields<T>",
+    bound(deserialize = "T: Deserialize<'de>")
+)]
+pub struct InspectPage<T> {
+    pub rows: Vec<T>,
+    pub total: u32,
+    pub next: Option<String>,
 }
 
 #[derive(Deserialize)]
-struct AssertionInspectFields {
+#[serde(deny_unknown_fields, bound(deserialize = "T: Deserialize<'de>"))]
+struct InspectPageFields<T> {
     #[serde(deserialize_with = "deserialize_bounded_rows::<_, _, ASSERTION_INSPECT_MAX_ROWS>")]
-    assertions: Vec<AssertionInspectRow>,
-    receipt: Option<DerivationReceiptView>,
-    total_assertions: u32,
-    truncated: bool,
+    rows: Vec<T>,
+    total: u32,
+    next: Option<String>,
 }
 
-impl TryFrom<AssertionInspectFields> for AssertionInspectView {
+impl<T> TryFrom<InspectPageFields<T>> for InspectPage<T> {
     type Error = &'static str;
 
-    fn try_from(fields: AssertionInspectFields) -> Result<Self, Self::Error> {
-        let returned = u32::try_from(fields.assertions.len())
-            .map_err(|_| "assertion row count exceeds its wire field")?;
-        if returned > fields.total_assertions
-            || fields.truncated != (returned < fields.total_assertions)
+    fn try_from(fields: InspectPageFields<T>) -> Result<Self, Self::Error> {
+        let n = fields.rows.len();
+        let total = fields.total as usize;
+        if n > total
+            || (n == 0 && total != 0)
+            || fields.next.as_ref().is_some_and(|next| {
+                n == total
+                    || next.is_empty()
+                    || !next
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            })
         {
-            return Err("assertion rows and their truncation metadata disagree");
+            return Err("invalid HTTP inspect page");
         }
         Ok(Self {
-            assertions: fields.assertions,
-            receipt: fields.receipt,
-            total_assertions: fields.total_assertions,
-            truncated: fields.truncated,
+            rows: fields.rows,
+            total: fields.total,
+            next: fields.next,
         })
     }
 }
 
+pub type InspectReceiptView = DerivationReceiptView<
+    DetectReceiptView<InspectPage<DetectedSpanView>>,
+    ComposeReceiptView<InspectPage<u32>, InspectPage<ComposeReceiptRowView>>,
+    AdmitReceiptView<
+        InspectPage<AdmitReceiptRowView>,
+        InspectPage<SlotDowngradeView>,
+        InspectPage<AdmissionDiagnostic>,
+    >,
+>;
+
 #[derive(Clone, Debug, PartialEq, Deserialize)]
-pub struct DerivationReceiptView {
+pub struct DerivationReceiptView<
+    Detect = DetectReceiptView,
+    Compose = ComposeReceiptView,
+    Admit = AdmitReceiptView,
+> {
     /// Schema identity of the settled set, including when it has no assertions.
     #[serde(deserialize_with = "schema_generation_hex")]
     pub schema_generation_id: SchemaGenerationId,
-    pub detect: DetectReceiptView,
-    pub compose: ComposeReceiptView,
-    pub admit: AdmitReceiptView,
+    pub detect: Detect,
+    pub compose: Compose,
+    pub admit: Admit,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -2105,13 +2142,17 @@ pub struct AdmitReceiptRowView {
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum AdmitReceiptView {
+pub enum AdmitReceiptView<
+    Outcomes = ReceiptRows<AdmitReceiptRowView>,
+    Downgrades = ReceiptRows<SlotDowngradeView>,
+    Diagnostics = ReceiptRows<AdmissionDiagnostic>,
+> {
     NotRun,
     Failed(AdmitFailure),
     Completed {
-        outcomes: ReceiptRows<AdmitReceiptRowView>,
-        downgrades: ReceiptRows<SlotDowngradeView>,
-        diagnostics: ReceiptRows<AdmissionDiagnostic>,
+        outcomes: Outcomes,
+        downgrades: Downgrades,
+        diagnostics: Diagnostics,
     },
 }
 

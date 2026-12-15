@@ -49,6 +49,7 @@ from .names import (
 )
 from .retry import HttpRetryPolicy
 from .sse import Subscription
+from ..wire.types import InspectCollection
 from .types import (
     Capabilities,
     CreateEntityResult,
@@ -576,13 +577,29 @@ class BrainHttpClient:
             self._request("GET", "/v1/memories", query=query, idempotent=True)
         )
 
-    def memory_inspect(self, memory_id: str, *, trace: bool = False) -> MemoryInspect:
-        """Read one memory's write artifacts and opt in to bounded assertion inspection."""
+    def memory_inspect(
+        self, memory_id: str, *, trace: bool = False, limit: int | None = None,
+        cursors: Mapping[InspectCollection, str] | None = None,
+    ) -> MemoryInspect:
+        """Read one memory's write artifacts and optional assertion and receipt pages."""
+        cursors = cursors or {}
+        query = _compact({
+            "assertions": cursors.get("assertions"),
+            "detect_findings": cursors.get("detect_findings"),
+            "compose_used": cursors.get("compose_used"),
+            "compose_unused": cursors.get("compose_unused"),
+            "compose_outcomes": cursors.get("compose_outcomes"),
+            "admit_outcomes": cursors.get("admit_outcomes"),
+            "admit_downgrades": cursors.get("admit_downgrades"),
+            "admit_diagnostics": cursors.get("admit_diagnostics"),
+            "trace": True if trace else None,
+            "limit": limit,
+        })
         return MemoryInspect.from_dict(
             self._request(
                 "GET",
                 f"/v1/memories/{_seg(memory_id)}/inspect",
-                query={"trace": True} if trace else None,
+                query=query,
                 idempotent=True,
             )
         )

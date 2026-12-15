@@ -23,6 +23,7 @@ MANIFEST = Path("conformance/protocol.json")
 SOURCE = Path("conformance/SOURCE.txt")
 RUST_WIRE = Path("rust/src/wire")
 RUST_VALUES = Path("rust/src/assertion_values.rs")
+_RUST_INSPECT_PAGE = Path("rust/src/assertion_values/inspect_paging.rs")
 _RUST_PATH = Path("rust/src/assertion_values/fact_field_path.rs")
 
 _PYTHON_WIRE = (
@@ -66,6 +67,7 @@ def rust_declarations(root: Path) -> tuple[int, dict]:
         (RUST_WIRE, "manifest", ()),
         (RUST_VALUES, "assertion values", ()),
         (_RUST_PATH, "assertion path", ("FactFieldPath",)),
+        (_RUST_INSPECT_PAGE, "inspect page", ("InspectPage",)),
     ):
         generated = generate(root, source, select=select)
         if generated.returncode:

@@ -1204,7 +1204,7 @@ def test_memory_http_roundtrip(edge: tuple[BrainHttpClient, _Recorder], case: st
         kind="state",
         fallback={"unstructured": {"created_at": source_json.get("created_at")}},
     )
-    empty = {"rows": [], "total": 0, "returned": 0}
+    empty = {"rows": [], "total": 0}
     receipt_outcomes = [{"ordinal": i, "disposition": {"admitted": scoped_id(i)}} for i in range(4)]
     receipt_outcomes.append(
         {"ordinal": 4, "disposition": {"dropped": {"compose_rejected": "invalid_edtf"}}}
@@ -1223,18 +1223,17 @@ def test_memory_http_roundtrip(edge: tuple[BrainHttpClient, _Recorder], case: st
             "completed": {
                 "used": empty,
                 "unused": empty,
-                "outcomes": {"rows": compose_outcomes, "total": 5, "returned": 5},
+                "outcomes": {"rows": compose_outcomes, "total": 5},
             }
         },
         "admit": {
             "completed": {
-                "outcomes": {"rows": receipt_outcomes, "total": 5, "returned": 5},
+                "outcomes": {"rows": receipt_outcomes, "total": 5},
                 "downgrades": empty,
                 "diagnostics": {
                     "rows": [{"ordinal": 4, "kind": "quote_normalized", "path": "facts[4].quote"}]
                     * 2,
                     "total": 2,
-                    "returned": 2,
                 },
             }
         },
@@ -1244,10 +1243,8 @@ def test_memory_http_roundtrip(edge: tuple[BrainHttpClient, _Recorder], case: st
         text,
         source_json,
         assertion_inspect={
-            "assertions": [total, part, report, unstructured],
+            "assertions": {"rows": [total, part, report, unstructured], "total": 5, "next": "next_assertions"},
             "receipt": receipt,
-            "total_assertions": 4,
-            "truncated": False,
         },
     )
     if case == "retired_clock":
@@ -1271,8 +1268,8 @@ def test_memory_http_roundtrip(edge: tuple[BrainHttpClient, _Recorder], case: st
             client.memory_inspect(memory_id, trace=True)
         return
 
-    inspected = client.memory_inspect(memory_id, trace=True)
-    assert rec.requests[-1]["path"] == f"/v1/memories/{memory_id}/inspect?trace=true"
+    inspected = client.memory_inspect(memory_id, trace=True, limit=4, cursors={"compose_used": "abc"})
+    assert rec.requests[-1]["path"] == f"/v1/memories/{memory_id}/inspect?compose_used=abc&trace=true&limit=4"
     assert (inspected.memory_id, inspected.text, inspected.source_context) == (
         memory_id,
         text,
@@ -1284,11 +1281,11 @@ def test_memory_http_roundtrip(edge: tuple[BrainHttpClient, _Recorder], case: st
     assert record.ingested_at == INGESTED_AT
     view = inspected.assertion_inspect
     assert view is not None
-    assert (view.total_assertions, view.truncated) == (4, False)
-    total_row, part_row, report_row, unstructured_row = view.assertions
+    assert (view.assertions.total, view.assertions.next) == (5, "next_assertions")
+    total_row, part_row, report_row, unstructured_row = view.assertions.rows
     ids = [AssertionId(memory_id, generation, i) for i in range(4)]
-    assert [item.assertion_id for item in view.assertions] == ids
-    assert all(item.schema_generation_id == schema_generation for item in view.assertions)
+    assert [item.assertion_id for item in view.assertions.rows] == ids
+    assert all(item.schema_generation_id == schema_generation for item in view.assertions.rows)
     assert total_row.fallback == "declared"
     assert total_row.predicate is not None and total_row.predicate.resolution == {"declared": 1}
     assert total_row.circumstances[0].value["quantity"].value == {"value": total_value}
@@ -1346,7 +1343,7 @@ def test_memory_http_roundtrip(edge: tuple[BrainHttpClient, _Recorder], case: st
     assert unstructured_row.fallback["unstructured"].created_at == source.created_at
     assert view.receipt is not None and view.receipt.schema_generation_id == schema_generation
     compose = view.receipt.compose["completed"].outcomes
-    assert (compose.total, compose.returned) == (5, 5)
+    assert (compose.total, len(compose.rows)) == (5, 5)
     assert [item.outcome for item in compose.rows] == ["decoded"] * 4 + [
         {"rejected": {"reason": "invalid_edtf", "path": "facts[4].time.value"}},
     ]
@@ -1354,7 +1351,7 @@ def test_memory_http_roundtrip(edge: tuple[BrainHttpClient, _Recorder], case: st
     assert diagnostics.rows[0] == diagnostics.rows[1]
     assert diagnostics.rows[0].path == "facts[4].quote"
     outcomes = view.receipt.admit["completed"].outcomes
-    assert (outcomes.total, outcomes.returned) == (5, 5)
+    assert (outcomes.total, len(outcomes.rows)) == (5, 5)
     assert [item.disposition for item in outcomes.rows] == [
         *({"admitted": assertion_id} for assertion_id in ids),
         {"dropped": {"compose_rejected": "invalid_edtf"}},

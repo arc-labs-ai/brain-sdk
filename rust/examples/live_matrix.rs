@@ -165,6 +165,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     memory_id: a,
                     act_as: None,
                     trace: false,
+                    limit: None,
+                    cursors: None,
                 },
                 &brain_db_sdk::CallOptions::default(),
             )
@@ -196,6 +198,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     memory_id: a,
                     act_as: None,
                     trace: false,
+                    limit: None,
+                    cursors: None,
                 },
                 &brain_db_sdk::CallOptions::default(),
             )
@@ -240,6 +244,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 memory_id: 12345,
                 act_as: None,
                 trace: false,
+                limit: None,
+                cursors: None,
             },
             &brain_db_sdk::CallOptions::default(),
         )

@@ -14,7 +14,7 @@ MSRV 1.75, edition 2021, no cargo features — everything below builds unconditi
 ## Quickstart
 
 ```rust
-use brain_db_sdk::wire::types::{MemoryInspectRequest, SpaceCreateRequest};
+use brain_db_sdk::wire::types::{InspectCollection, MemoryInspectRequest, SpaceCreateRequest};
 use brain_db_sdk::{Auth, BrainClient, CallOptions, EncodeBuilder, ForgetBuilder, RecallBuilder};
 
 // Auth is mandatory — there is no anonymous mode.
@@ -41,14 +41,20 @@ for hit in &answer.memories {
     }
 }
 
-let request = MemoryInspectRequest { memory_id: stored.memory_id, act_as: None, trace: true };
-let inspected = client.memory_inspect(&request, &options).await?.value;
-if let Some(view) = inspected.assertion_inspect {
-    for row in &view.assertions {
-        println!("{} {:?} {:?}", row.text, row.span, row.fallback);
-        if let Some(predicate) = &row.predicate {
-            println!("{} — {}", predicate.base_form, predicate.definition);
-        }
+let request = MemoryInspectRequest {
+    memory_id: stored.memory_id,
+    act_as: None,
+    trace: true,
+    limit: Some(32),
+    cursors: None,
+};
+let rows = client
+    .memory_inspect_all(&request, InspectCollection::ASSERTIONS, &options)
+    .await?;
+for row in rows {
+    println!("{} {:?} {:?}", row.text, row.span, row.fallback);
+    if let Some(predicate) = &row.predicate {
+        println!("{} — {}", predicate.base_form, predicate.definition);
     }
 }
 
@@ -124,7 +130,7 @@ Attach native provenance with `EncodeBuilder::source_context`. `created_at`
 carries the source clock when known. Brain assigns `ingested_at` in Unix
 nanoseconds. A promoted native hit or exchange member carries the selected
 assertion's qualified ID and optional `promoted_assertion.time`. Traced
-inspect returns a bounded assertion set and receipt. Each row's `span` cites a
+inspect returns assertion and receipt pages with optional continuations. Each row's `span` cites a
 half-open UTF-8 byte range in the memory text. A declared predicate resolves
 to an active schema ID. An open predicate keeps its base form, definition and
 structural slots. An unstructured row has no predicate and keeps cited
@@ -189,7 +195,7 @@ configuration.
 | **Schema** | `upload_schema` · `get_schema` · `list_schemas` · `validate_schema` · `replace_schema` · `drop_schema` · `materialize_procedural` |
 | **Transactions** | `txn_begin` · `txn_commit` · `txn_abort` |
 | **Change feed** | `subscribe` → [`Subscription`] |
-| **Inspect** | `memory_list` · `memory_inspect` · `graph_fetch` · `capabilities` · `extractor_list` · `ping` |
+| **Inspect** | `memory_list` · `memory_inspect` · `memory_inspect_all` · `graph_fetch` · `capabilities` · `extractor_list` · `ping` |
 | **Spaces & sessions** | `create_space` / `list_spaces` / `delete_space` · `create_session` / `list_sessions` / `delete_session` |
 | **Provider keys** | `put_llm_credential` / `get_llm_credential` / `delete_llm_credential` / `verify_llm_credential` · `put_embed_credential` / `get_embed_credential` / `delete_embed_credential` — two separate keys: extraction bills to the first, every write and every semantic read to the second |
 

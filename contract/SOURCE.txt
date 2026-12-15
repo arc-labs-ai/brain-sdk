@@ -3,19 +3,21 @@ http-routes.json vendored from arc-labs-ai/brain-edge
 Extracted from the committed Brain Edge src, tools/http_manifest.py, and
 tools/http_borrowed_wire.json archived together at the revision below.
 
-commit: 377e4b6b22e58d75947507f419e5b60741990bdc
+commit: 84ea91e98549dd89e8c781007ca48a8d739398f1
 date: 2026-12-15
-http-routes.json sha256: 0ddf2a6d9ab2bb530b8feed2632065b94e73e6e9973f643438fa430ba4b95f2f
-tools/http_manifest.py sha256: 76ef1e7d1b930c69c7559eff7f2b34cf14f8d4eaf182790a59cd91e72bd2f46d
-tools/http_borrowed_wire.json sha256: 2def7ba50deb8a856fa692f206a04cb5d711b229cbc295b421d92427cb7f67de
+http-routes.json sha256: 6aacc955fafe7b18f8d5651a069ce27473129edb0caac622def6e490d4e93e24
+tools/http_manifest.py sha256: ace40b66c660d8adc5162558964620f91545022d60bdd3d5375b15b139b90da1
+tools/http_borrowed_wire.json sha256: 39b162bfc9b3c394351bc45e0e72becfc9a32d4265be15cbc90151e865703811
 
-The borrowed wire refresh follows Brain DB assertion codecs at
-010484ea405b0d72b3ae1194fbab313d4caf5895 and SDK Rust declarations at
-da6eed7b10c725940925f5dd8da5f922f41d3c67. It uses the SDK
-conformance/protocol.json refreshed from that Brain DB commit.
-conformance/protocol.json sha256: 8fc5aa0e887c23864da7687a7be586cf6079d2132fdcfa98bb8335d1041147d1
+The borrowed assertion read declarations follow Brain DB at
+9dc8a17aede887398482fe77cecb34ec080a2710. The assertion path and relation
+declarations follow Brain DB at 010484ea405b0d72b3ae1194fbab313d4caf5895.
+The SDK Rust wire source recorded by the borrowed manifest is
+da6eed7b10c725940925f5dd8da5f922f41d3c67. The SDK conformance manifest
+is pinned to the same Brain DB revision as the assertion read declarations.
+conformance/protocol.json sha256: e74066842c71b31a2d4448ae07e796967a9ccd4b688cb746a1401256065db6f9
 
-The manifest records 60 tenant routes, 218 DTOs and 79 enums.
+The manifest records 60 tenant routes, 226 DTOs and 82 enums.
 GET /v1/subscribe streams Server-Sent Events. The settlement status DTOs refer
 to native LifecycleStage and LifecycleFailureCause, declared in the SDK wire types.
 For a refresh, archive src, tools/http_manifest.py, and

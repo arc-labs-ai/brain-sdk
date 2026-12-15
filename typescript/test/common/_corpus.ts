@@ -131,6 +131,8 @@ export const codecs: Record<string, Codec> = {
   resp_memory_list: payloadRoundTrip(t.decodeMemoryListResponse, t.encodeMemoryListResponse),
 
   req_memory_inspect: payloadRoundTrip(t.decodeMemoryInspect, t.encodeMemoryInspect),
+  req_memory_inspect_page: payloadRoundTrip(t.decodeMemoryInspect, t.encodeMemoryInspect),
+  resp_memory_inspect_page: payloadRoundTrip(t.decodeMemoryInspectResponse, t.encodeMemoryInspectResponse),
   resp_memory_inspect: payloadRoundTrip(
     t.decodeMemoryInspectResponse,
     t.encodeMemoryInspectResponse,
