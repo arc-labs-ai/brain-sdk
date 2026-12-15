@@ -1,17 +1,25 @@
 http-routes.json vendored from arc-labs-ai/brain-edge
 
-Extracted from the committed Edge route, DTO and extractor sources at the
-revision recorded below.
+Extracted from the committed Brain Edge src, tools/http_manifest.py, and
+tools/http_borrowed_wire.json archived together at the revision below.
 
-commit: 6d263b6f4e292df5fd646e36c68f4ca8e499ee43
+commit: 377e4b6b22e58d75947507f419e5b60741990bdc
 date: 2026-12-15
-http-routes.json sha256: 5a1173b28d72ea50e5456d31e51f649a42563e6e9539c8a2927e843ec7dab25d
+http-routes.json sha256: 0ddf2a6d9ab2bb530b8feed2632065b94e73e6e9973f643438fa430ba4b95f2f
 tools/http_manifest.py sha256: 76ef1e7d1b930c69c7559eff7f2b34cf14f8d4eaf182790a59cd91e72bd2f46d
-tools/http_borrowed_wire.json sha256: 4e129a2e527456f381f0904a8a21676366d9e904a183027a3b502abb24291870
+tools/http_borrowed_wire.json sha256: 2def7ba50deb8a856fa692f206a04cb5d711b229cbc295b421d92427cb7f67de
 
-The manifest records 60 tenant routes and 216 DTOs. GET /v1/subscribe
-streams Server-Sent Events. The settlement status DTOs refer to native
-LifecycleStage and LifecycleFailureCause, declared in the SDK wire types.
-For a refresh, run from the SDK root with the intended edge checkout:
+The borrowed wire refresh follows Brain DB assertion codecs at
+010484ea405b0d72b3ae1194fbab313d4caf5895 and SDK Rust declarations at
+da6eed7b10c725940925f5dd8da5f922f41d3c67. It uses the SDK
+conformance/protocol.json refreshed from that Brain DB commit.
+conformance/protocol.json sha256: 8fc5aa0e887c23864da7687a7be586cf6079d2132fdcfa98bb8335d1041147d1
 
-    python3.12 -B <brain-edge>/tools/http_manifest.py <brain-edge>/src > contract/http-routes.json
+The manifest records 60 tenant routes, 218 DTOs and 79 enums.
+GET /v1/subscribe streams Server-Sent Events. The settlement status DTOs refer
+to native LifecycleStage and LifecycleFailureCause, declared in the SDK wire types.
+For a refresh, archive src, tools/http_manifest.py, and
+tools/http_borrowed_wire.json from the same Edge commit. Run from the SDK root
+with the extracted archive:
+
+    python3.12 -B <extracted-edge>/tools/http_manifest.py <extracted-edge>/src > contract/http-routes.json

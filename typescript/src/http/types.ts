@@ -1,9 +1,10 @@
 import type {
   AdmissionDiagnosticKind,
   ComposeReason,
+  ComposeRefusal,
   FactFieldPath,
 } from "../assertion-receipt.js";
-export type { ComposeReason, FactFieldPath } from "../assertion-receipt.js";
+export type { ComposeReason, ComposeRefusal, FactFieldPath } from "../assertion-receipt.js";
 import { LifecycleFailureCause, LifecycleStage } from "../wire/lifecycle.js";
 import { BrainHttpError } from "./errors.js";
 import { decimalU64 as parseDecimalU64 } from "./json.js";
@@ -1187,7 +1188,7 @@ export interface DetectedSpanView {
 
 export interface ComposeReceiptRowView {
   ordinal: number;
-  outcome: "decoded" | { rejected: { reason: ComposeReason; path: FactFieldPath } };
+  outcome: "decoded" | { rejected: ComposeRefusal };
 }
 
 export type AdmissionReason =

@@ -68,8 +68,8 @@ LANGUAGE_LOCAL = {
 }
 
 
-def rust_methods(text: str, impl_for: str) -> set[str]:
-    """`pub fn` / `pub async fn` inside `impl <impl_for> {`.
+def rust_impl_body(text: str, impl_for: str) -> str:
+    """Body of the inherent impl for a Rust type.
 
     The impl block is found by brace balance rather than a non-greedy match: a
     lookahead to the next `impl` runs past the closing brace on any block that
@@ -77,7 +77,7 @@ def rust_methods(text: str, impl_for: str) -> set[str]:
     """
     m = re.search(rf"^impl {re.escape(impl_for)}\s*\{{", text, re.M)
     if m is None:
-        return set()
+        return ""
     depth = 0
     for j in range(m.end() - 1, len(text)):
         if text[j] == "{":
@@ -86,8 +86,11 @@ def rust_methods(text: str, impl_for: str) -> set[str]:
             depth -= 1
             if depth == 0:
                 break
-    body = text[m.end() : j]
-    return {n for n in re.findall(r"\bpub (?:async )?fn (\w+)", body)}
+    return text[m.end() : j]
+
+
+def rust_methods(text: str, impl_for: str) -> set[str]:
+    return set(re.findall(r"\bpub (?:async )?fn (\w+)", rust_impl_body(text, impl_for)))
 
 
 def python_methods(text: str, cls: str) -> set[str]:
@@ -200,10 +203,14 @@ MINIMUM_SHARED_DTOS = 25
 
 
 def rust_struct_fields(text: str) -> dict[str, set[str]]:
-    return {
-        m.group(1): set(re.findall(r"^\s*pub (\w+):", m.group(2), re.M))
-        for m in re.finditer(r"pub struct (\w+)\s*\{(.*?)\n\}", text, re.S)
-    }
+    fields = {}
+    getter = r"\bpub (?:const )?fn (\w+)\(&self\)\s*->[^{}]+\{\s*&?self\.\1\s*\}"
+    for name, body in re.findall(r"pub struct (\w+)\s*\{(.*?)\n\}", text, re.S):
+        public = set(re.findall(r"^\s*pub (\w+):", body, re.M))
+        private = set(re.findall(r"^\s*(\w+):", body, re.M))
+        getters = set(re.findall(getter, rust_impl_body(text, name)))
+        fields[name] = public | (private & getters)
+    return fields
 
 
 def python_dataclass_fields(text: str) -> dict[str, set[str]]:

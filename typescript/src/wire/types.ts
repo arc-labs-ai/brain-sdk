@@ -1,13 +1,14 @@
 import {
   type AdmissionDiagnosticKind,
   type ComposeReason,
+  type ComposeRefusal,
   type FactFieldPath,
   admissionDiagnosticKinds,
   composeReasons,
   isDiagnosticPath,
   isFactFieldPath,
 } from "../assertion-receipt.js";
-export type { ComposeReason, FactFieldPath } from "../assertion-receipt.js";
+export type { ComposeReason, ComposeRefusal, FactFieldPath } from "../assertion-receipt.js";
 import { LifecycleFailureCause, LifecycleStage } from "./lifecycle.js";
 /**
  * Typed wire payloads for the handshake, the cognitive verbs, and the typed-graph ops
@@ -3107,6 +3108,7 @@ const modalities = [
   "expected",
   "required",
   "counterfactual",
+  "recommended",
 ] as const;
 export type Polarity = (typeof polarities)[number];
 export type Modality = (typeof modalities)[number];
@@ -3709,7 +3711,7 @@ export type DowngradeReason = (typeof downgradeReasons)[number];
 
 export interface ComposeReceiptRowView {
   ordinal: number;
-  outcome: { kind: "decoded" } | { kind: "rejected"; reason: ComposeReason; path: FactFieldPath };
+  outcome: { kind: "decoded" } | ({ kind: "rejected" } & ComposeRefusal);
 }
 
 export interface AdmitReceiptRowView {

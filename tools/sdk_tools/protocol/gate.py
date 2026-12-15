@@ -23,13 +23,16 @@ MANIFEST = Path("conformance/protocol.json")
 SOURCE = Path("conformance/SOURCE.txt")
 RUST_WIRE = Path("rust/src/wire")
 RUST_VALUES = Path("rust/src/assertion_values.rs")
+_RUST_PATH = Path("rust/src/assertion_values/fact_field_path.rs")
 
 _PYTHON_WIRE = (
+    "python/src/brain_db_sdk/_assertion_receipt.py",
     "python/src/brain_db_sdk/wire/types.py",
     "python/src/brain_db_sdk/wire/opcode.py",
     "python/src/brain_db_sdk/wire/frame.py",
 )
 _TYPESCRIPT_WIRE = (
+    "typescript/src/assertion-receipt.ts",
     "typescript/src/wire/types.ts",
     "typescript/src/wire/lifecycle.ts",
     "typescript/src/wire/opcode.ts",
@@ -59,8 +62,12 @@ def generate(root: Path, *sources: Path, select: tuple[str, ...] = ()) -> subpro
 
 def rust_declarations(root: Path) -> tuple[int, dict]:
     combined: dict = {"structs": {}, "enums": {}, "opcodes": {}}
-    for source, label in ((RUST_WIRE, "manifest"), (RUST_VALUES, "assertion values")):
-        generated = generate(root, source)
+    for source, label, select in (
+        (RUST_WIRE, "manifest", ()),
+        (RUST_VALUES, "assertion values", ()),
+        (_RUST_PATH, "assertion path", ("FactFieldPath",)),
+    ):
+        generated = generate(root, source, select=select)
         if generated.returncode:
             return generated.returncode, {}
         step = f"Rust SDK {label}"
@@ -79,6 +86,8 @@ def rust_declarations(root: Path) -> tuple[int, dict]:
                 if overlap := entries.keys() & incoming.keys():
                     raise ValueError(f"duplicate {kind} in {source}: {', '.join(sorted(overlap))}")
                 entries.update(incoming)
+            if select and set(declarations["structs"]) != set(select):
+                raise ValueError(f"expected declarations in {source}: {', '.join(select)}")
         except (AttributeError, LookupError, TypeError, ValueError, RecursionError) as error:
             return diagnose(f"protocol: {step}", error), {}
     aliases = {}

@@ -6,7 +6,9 @@
 bytes under `pinned-brain-protocol/`. Members are sorted by name and use the
 fixed timestamp `1980-01-01 00:00:00`.
 
-Run this command from the work-tree root to regenerate the fixture.
+This fixture and the frozen manifest in `tools/protocol-manifest/tests/fixtures/wire/`
+pin the historical parser regression cases independently of `conformance/SOURCE.txt`.
+Run this command from the work-tree root to reproduce the fixture.
 
 ```sh
 python3 -B - <<'PY'

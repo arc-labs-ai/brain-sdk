@@ -15,10 +15,12 @@ from .process import capture, diagnose, pipeline
 
 _PROTOCOL_SOURCE = "crates/brain-protocol/src"
 _CORE_SOURCE = "crates/brain-core/src"
-_CORE_FILES = ("time/mod.rs", "nodes/source_context.rs", "nodes/relation.rs", "nodes/assertion.rs")
-_TIME_PATH_SOURCE = "nodes/assertion_derivation/time_path.rs"
-_ARCHIVE_SOURCES = (_PROTOCOL_SOURCE, *(f"{_CORE_SOURCE}/{path}" for path in (*_CORE_FILES, _TIME_PATH_SOURCE)))
-_CORE_STRUCTS = ("CivilDateTime", "OpenRelationLabel", "SourceIdentity", "Span", "ZoneOffset")
+_CORE_FILES = (
+    "time/mod.rs", "nodes/source_context.rs", "nodes/relation.rs", "nodes/assertion.rs",
+    "nodes/assertion_derivation/field_path.rs",
+)
+_ARCHIVE_SOURCES = (_PROTOCOL_SOURCE, *(f"{_CORE_SOURCE}/{path}" for path in _CORE_FILES))
+_CORE_STRUCTS = ("CivilDateTime", "FactFieldPath", "OpenRelationLabel", "SourceIdentity", "Span", "ZoneOffset")
 _CORE_ENUMS = ("GenericRelationSlot", "Modality", "Polarity", "TimePoint", "TimePrecision")
 
 
@@ -83,17 +85,6 @@ def generate_committed_manifest(root: Path, archive: Path, generate: Callable) -
             raise ValueError(f"unexpected core {kind} from the producer: {sorted(actual)}")
         manifest[kind].update(actual)
 
-    paths_file = (core / _TIME_PATH_SOURCE).read_text()
-    paths = re.search(r"^const FIELDS: &\[&str\] = &\[(.*?)^\];", paths_file, re.MULTILINE | re.DOTALL)
-    if paths is None:
-        raise ValueError("time rejection path declaration is missing")
-    fields = json.loads(f'[{paths[1].strip().removesuffix(",")}]')
-    if not fields or fields[0] != "" or len(fields) != len(set(fields)):
-        raise ValueError("invalid producer time rejection paths")
-    manifest["enums"]["TimeRejectionPath"] = {
-        "encoding": "tagged", "repr": None, "serde": {},
-        "variants": [{"name": f"time.{field}" if field else "time"} for field in fields],
-    }
     return 0, (json.dumps(manifest, ensure_ascii=False, indent=1, sort_keys=True) + "\n").encode()
 
 

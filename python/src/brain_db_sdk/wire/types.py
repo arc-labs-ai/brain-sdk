@@ -1019,6 +1019,7 @@ _StageModality = Literal[
     "expected",
     "required",
     "counterfactual",
+    "recommended",
 ]
 
 

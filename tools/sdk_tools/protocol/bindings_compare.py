@@ -9,7 +9,6 @@ from .binding_sources import (
     extract_python,
     extract_typescript,
     leaf_agnostic,
-    rust_shape,
     shapes_compatible,
 )
 from .rust_compare import ENVELOPE_TYPES
@@ -156,7 +155,7 @@ def compare(ref: dict, other: dict, lang: str) -> tuple[list[str], int]:
                 got = got[4:-1]
             if not shapes_compatible(want, got):
                 problems.append(
-                    f"{name}.{f['name']}: SHAPE rust={rust_shape(f['type'])} {lang}={g['shape']}"
+                    f"{name}.{f['name']}: SHAPE rust={enum_aware_shape(f['type'], ref)} {lang}={g['shape']}"
                 )
 
     for name, r_def in sorted(ref["enums"].items()):

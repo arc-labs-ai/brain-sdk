@@ -9,6 +9,24 @@
    },
    "variants": [
     {
+     "name": "StringifiedFieldRepaired"
+    },
+    {
+     "name": "QuoteNormalized"
+    },
+    {
+     "name": "MissingFactLink"
+    },
+    {
+     "name": "AmbiguousFactLink"
+    },
+    {
+     "name": "SelfFactLink"
+    },
+    {
+     "name": "InvalidFactLink"
+    },
+    {
      "name": "DeclaredRoleMismatch"
     },
     {
@@ -441,6 +459,9 @@
    },
    "variants": [
     {
+     "name": "Stated"
+    },
+    {
      "name": "Observed"
     },
     {
@@ -632,7 +653,17 @@
     },
     {
      "name": "Rejected",
-     "payload": "#[serde(with = \"ComposeReasonCodec\")] ComposeReason"
+     "payload": "ComposeReason",
+     "serde": {
+      "skip": true
+     }
+    },
+    {
+     "name": "Refused",
+     "payload": "#[serde(with = \"ComposeRefusalCodec\")] ComposeRefusal",
+     "serde": {
+      "rename": "rejected"
+     }
     }
    ]
   },
@@ -670,6 +701,36 @@
    },
    "variants": [
     {
+     "name": "QuoteNotFound"
+    },
+    {
+     "name": "QuoteAmbiguous"
+    },
+    {
+     "name": "InvalidPredicate"
+    },
+    {
+     "name": "InvalidSource"
+    },
+    {
+     "name": "InvalidFactTime"
+    },
+    {
+     "name": "InvalidEdtf"
+    },
+    {
+     "name": "DurationRangeMismatch"
+    },
+    {
+     "name": "ActualAfterCreatedAt"
+    },
+    {
+     "name": "UnsplitTimeRange"
+    },
+    {
+     "name": "InvalidSchema"
+    },
+    {
      "name": "MalformedCandidate"
     },
     {
@@ -680,7 +741,7 @@
     },
     {
      "name": "MalformedTimeAt",
-     "payload": "TimeRejectionPath",
+     "payload": "FactFieldPath",
      "serde": {
       "skip": true
      }
@@ -3249,6 +3310,9 @@
     },
     {
      "name": "Counterfactual"
+    },
+    {
+     "name": "Recommended"
     }
    ]
   },
@@ -3286,6 +3350,9 @@
     },
     {
      "name": "Counterfactual"
+    },
+    {
+     "name": "Recommended"
     }
    ]
   },
@@ -6582,46 +6649,12 @@
     },
     {
      "name": "Nanos"
-    }
-   ]
-  },
-  "TimeRejectionPath": {
-   "encoding": "tagged",
-   "repr": null,
-   "serde": {},
-   "variants": [
-    {
-     "name": "time"
     },
     {
-     "name": "time.text"
+     "name": "Unknown"
     },
     {
-     "name": "time.value"
-    },
-    {
-     "name": "time.span"
-    },
-    {
-     "name": "time.precision"
-    },
-    {
-     "name": "time.zone"
-    },
-    {
-     "name": "time.approximate"
-    },
-    {
-     "name": "time.anchor"
-    },
-    {
-     "name": "time.anchor.target"
-    },
-    {
-     "name": "time.anchor.relation"
-    },
-    {
-     "name": "time.anchor.offset"
+     "name": "UnknownWithinRange"
     }
    ]
   },
@@ -7271,7 +7304,7 @@
    ],
    "serde": {}
   },
-  "AdmissionDiagnosticCodec": {
+  "AdmissionDiagnosticView": {
    "fields": [
     {
      "name": "ordinal",
@@ -7284,11 +7317,14 @@
       "with": "AdmissionDiagnosticKindCodec"
      },
      "type": "AdmissionDiagnosticKind"
+    },
+    {
+     "name": "path",
+     "serde": {},
+     "type": "Option<FactFieldPath>"
     }
    ],
-   "serde": {
-    "remote": "AdmissionDiagnostic"
-   }
+   "serde": {}
   },
   "AdmitReceiptRowView": {
    "fields": [
@@ -7576,6 +7612,21 @@
    ],
    "serde": {}
   },
+  "AssertionTimeExplanationView": {
+   "fields": [
+    {
+     "name": "precision",
+     "serde": {},
+     "type": "Box<str>"
+    },
+    {
+     "name": "anchor",
+     "serde": {},
+     "type": "Option<Box<str>>"
+    }
+   ],
+   "serde": {}
+  },
   "AssertionTimeView": {
    "fields": [
     {
@@ -7614,6 +7665,14 @@
      "name": "anchor",
      "serde": {},
      "type": "Option<AssertionTimeAnchorView>"
+    },
+    {
+     "name": "explanation",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<AssertionTimeExplanationView>"
     }
    ],
    "serde": {}
@@ -7972,13 +8031,31 @@
     {
      "name": "time_path",
      "serde": {
-      "default": true,
-      "skip_serializing_if": "Option::is_none"
+      "skip": true
      },
-     "type": "Option<TimeRejectionPath>"
+     "type": "Option<FactFieldPath>"
     }
    ],
    "serde": {}
+  },
+  "ComposeRefusalCodec": {
+   "fields": [
+    {
+     "name": "reason",
+     "serde": {
+      "with": "ComposeReasonCodec"
+     },
+     "type": "ComposeReason"
+    },
+    {
+     "name": "path",
+     "serde": {},
+     "type": "FactFieldPath"
+    }
+   ],
+   "serde": {
+    "remote": "ComposeRefusal"
+   }
   },
   "ContradictionAuditView": {
    "fields": [
@@ -10297,6 +10374,11 @@
      "type": "bool"
     }
    ],
+   "serde": {}
+  },
+  "FactFieldPath": {
+   "fields": [],
+   "newtype": "String",
    "serde": {}
   },
   "ForgetRequest": {

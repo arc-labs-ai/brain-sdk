@@ -48,6 +48,11 @@ export const composeReasons = [
 
 export type ComposeReason = (typeof composeReasons)[number];
 
+export interface ComposeRefusal {
+  reason: ComposeReason;
+  path: FactFieldPath;
+}
+
 export const admissionDiagnosticKinds = [
   "stringified_field_repaired",
   "quote_normalized",

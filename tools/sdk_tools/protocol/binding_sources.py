@@ -112,7 +112,13 @@ def extract_python(text: str) -> dict:
     for statement in statements:
         if not isinstance(statement, ast.Assign):
             continue
-        if _string_literals(ast.unparse(statement.value).replace("'", '"')):
+        value = statement.value
+        if _string_literals(ast.unparse(value).replace("'", '"')) or (
+            isinstance(value, ast.Call)
+            and isinstance(value.func, ast.Name) and value.func.id == "NewType"
+            and len(value.args) == 2 and isinstance(value.args[1], ast.Name)
+            and value.args[1].id == "str"
+        ):
             strings.update(target.id for target in statement.targets if isinstance(target, ast.Name))
     typed_dicts: dict[str, list[dict]] = {}
     for cls in statements:
@@ -186,11 +192,22 @@ def extract_typescript(text: str) -> dict:
     # enum; it is a string on the wire.
     for m in re.finditer(r'^export type (\w+) =((?:\s*\|?\s*"[^"]+")+);', text, re.MULTILINE):
         aliases[m.group(1)] = "string"
+    for name in re.findall(r"^export type (\w+) = `[^`\n]*`;", text, re.MULTILINE):
+        aliases[name] = "string"
 
     # A const array of text literals also defines a tagged unit enum.
-    text_arrays = set(re.findall(
-        r'^(?:export )?const (\w+) = \[(?:\s*"[^"]+"\s*,?)+\s*\] as const;', text, re.MULTILINE
-    ))
+    text_arrays = set()
+    element = r'"[^"]*"|\.\.\.\w+'
+    literal_array = rf"\s*(?:(?:{element})\s*,\s*)*(?:{element})?\s*"
+    for name, body in re.findall(
+        r"^(?:export )?const (\w+) = \[([^;]*?)\] as const;", text, re.MULTILINE
+    ):
+        if not body.strip() or not re.fullmatch(literal_array, body):
+            continue
+        spreads = [value[3:] for value in re.findall(element, body) if value.startswith("...")]
+        if all(array in text_arrays for array in spreads):
+            text_arrays.add(name)
+            aliases[f"(typeof {name})[number]"] = "string"
     for name, array in re.findall(
         r"^(?:export )?type (\w+) = \(typeof (\w+)\)\[number\];", text, re.MULTILINE
     ):

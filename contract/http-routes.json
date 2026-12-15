@@ -11,6 +11,13 @@
      "name": "kind",
      "serde": {},
      "shape": "AdmissionDiagnosticKind"
+    },
+    {
+     "name": "path",
+     "serde": {
+      "deserialize_with": "diagnostic_path"
+     },
+     "shape": "opt(string)"
     }
    ],
    "serde": {
@@ -313,6 +320,27 @@
      "name": "anchor",
      "serde": {},
      "shape": "opt(AssertionTimeAnchorDto)"
+    },
+    {
+     "name": "explanation",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(AssertionTimeExplanationDto)"
+    }
+   ]
+  },
+  "AssertionTimeExplanationDto": {
+   "fields": [
+    {
+     "name": "precision",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "anchor",
+     "serde": {},
+     "shape": "opt(string)"
     }
    ]
   },
@@ -457,16 +485,28 @@
      "name": "outcome",
      "serde": {},
      "shape": "ComposeDisposition"
+    }
+   ],
+   "serde": {
+    "deny_unknown_fields": true
+   }
+  },
+  "ComposeRefusal": {
+   "fields": [
+    {
+     "name": "reason",
+     "serde": {},
+     "shape": "ComposeReason"
     },
     {
-     "name": "time_path",
-     "serde": {
-      "default": true,
-      "skip_serializing_if": "Option::is_none"
-     },
-     "shape": "opt(TimeRejectionPath)"
+     "name": "path",
+     "serde": {},
+     "shape": "string"
     }
-   ]
+   ],
+   "serde": {
+    "deny_unknown_fields": true
+   }
   },
   "CreateEntityBody": {
    "fields": [
@@ -6470,6 +6510,24 @@
    },
    "variants": [
     {
+     "name": "StringifiedFieldRepaired"
+    },
+    {
+     "name": "QuoteNormalized"
+    },
+    {
+     "name": "MissingFactLink"
+    },
+    {
+     "name": "AmbiguousFactLink"
+    },
+    {
+     "name": "SelfFactLink"
+    },
+    {
+     "name": "InvalidFactLink"
+    },
+    {
      "name": "DeclaredRoleMismatch"
     },
     {
@@ -6776,6 +6834,9 @@
    },
    "variants": [
     {
+     "name": "Stated"
+    },
+    {
      "name": "Observed"
     },
     {
@@ -6850,7 +6911,7 @@
     },
     {
      "name": "Rejected",
-     "payload": "ComposeReason"
+     "payload": "ComposeRefusal"
     }
    ]
   },
@@ -6881,6 +6942,36 @@
     "rename_all": "snake_case"
    },
    "variants": [
+    {
+     "name": "QuoteNotFound"
+    },
+    {
+     "name": "QuoteAmbiguous"
+    },
+    {
+     "name": "InvalidPredicate"
+    },
+    {
+     "name": "InvalidSource"
+    },
+    {
+     "name": "InvalidFactTime"
+    },
+    {
+     "name": "InvalidEdtf"
+    },
+    {
+     "name": "DurationRangeMismatch"
+    },
+    {
+     "name": "ActualAfterCreatedAt"
+    },
+    {
+     "name": "UnsplitTimeRange"
+    },
+    {
+     "name": "InvalidSchema"
+    },
     {
      "name": "MalformedCandidate"
     },
@@ -7769,6 +7860,9 @@
     },
     {
      "name": "Counterfactual"
+    },
+    {
+     "name": "Recommended"
     }
    ]
   },
@@ -8526,77 +8620,12 @@
     },
     {
      "name": "Nanos"
-    }
-   ]
-  },
-  "TimeRejectionPath": {
-   "serde": {},
-   "variants": [
-    {
-     "name": "Time",
-     "serde": {
-      "rename": "time"
-     }
     },
     {
-     "name": "Text",
-     "serde": {
-      "rename": "time.text"
-     }
+     "name": "Unknown"
     },
     {
-     "name": "Value",
-     "serde": {
-      "rename": "time.value"
-     }
-    },
-    {
-     "name": "Span",
-     "serde": {
-      "rename": "time.span"
-     }
-    },
-    {
-     "name": "Precision",
-     "serde": {
-      "rename": "time.precision"
-     }
-    },
-    {
-     "name": "Zone",
-     "serde": {
-      "rename": "time.zone"
-     }
-    },
-    {
-     "name": "Approximate",
-     "serde": {
-      "rename": "time.approximate"
-     }
-    },
-    {
-     "name": "Anchor",
-     "serde": {
-      "rename": "time.anchor"
-     }
-    },
-    {
-     "name": "AnchorTarget",
-     "serde": {
-      "rename": "time.anchor.target"
-     }
-    },
-    {
-     "name": "AnchorRelation",
-     "serde": {
-      "rename": "time.anchor.relation"
-     }
-    },
-    {
-     "name": "AnchorOffset",
-     "serde": {
-      "rename": "time.anchor.offset"
-     }
+     "name": "UnknownWithinRange"
     }
    ]
   },

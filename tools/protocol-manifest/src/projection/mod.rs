@@ -1,6 +1,7 @@
 mod attributes;
 mod conversions;
 mod enums;
+mod manual_strings;
 mod opcodes;
 mod structs;
 mod types;
@@ -92,7 +93,7 @@ pub fn project_file(
     let mut helpers = attributes::SerdeProjection::new(&serde);
     let requested =
         |ident: &syn::Ident| selected.is_empty() || selected.iter().any(|name| ident == name);
-    for item in items {
+    for &item in &items {
         match item {
             Item::Struct(item)
                 if requested(&item.ident)
@@ -102,7 +103,9 @@ pub fn project_file(
                                 || item.ident.to_string().ends_with("View")
                                 || item.ident == "GenericRelationIdentityFields")) =>
             {
-                structs::project_struct(item, &structs, &serde, &mut result)
+                if selected.is_empty() || !manual_strings::project(item, &items, &mut result) {
+                    structs::project_struct(item, &structs, &serde, &mut result);
+                }
             }
             Item::Enum(item)
                 if requested(&item.ident)

@@ -9,6 +9,7 @@ Fixture names describe the expected projection or refusal. A control ends in
 | `comments/` | Comment delimiters around declarations, attributes and opcodes | `test_comments.py` |
 | `conversions/` | Supported metadata and refused public or nested Serde conversions | `test_conversions.py` |
 | `declarations/` | Empty input and inline struct fields | `test_traversal.py` |
+| `declarations/*manual*.rs` | Selected shared types with manual Serde codecs | `tests/cli.rs` in the Rust manifest crate |
 | `literals/` | Strings, byte and character literals, labels and lifetimes | `test_literals.py` |
 | `malformed/` | Syntax refusals and the valid companion used to check file isolation | `test_malformed.py`, `test_serde_isolation.py`, `test_traversal.py` |
 | `wire/` | SDK wire oracle and pinned protocol projection | `test_pin.py` |
@@ -23,6 +24,7 @@ collection and its input.
 
 | Fixture | Probe |
 | --- | --- |
+| `declarations/kept-manual-string.rs`, `declarations/refused-manual-numeric.rs` | Task 321 / selected string codec and numeric refusal |
 | `attributes/kept-field-rename-with-derive-control.rs` | changu round 4 / lexer-probe / realistic-control.rs |
 | `attributes/kept-separated-rename-metadata.rs` | combined round 4 / scanner-edge-fixtures / separated-metadata.rs |
 | `attributes/refused-helper-from-separated.rs` | combined round 4 / scanner-edge-fixtures / separated-helper.rs |

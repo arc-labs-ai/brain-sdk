@@ -853,6 +853,7 @@ pub enum TraceModality {
     Expected,
     Required,
     Counterfactual,
+    Recommended,
 }
 
 impl TraceModality {
@@ -870,6 +871,7 @@ impl TraceModality {
             Self::Required => Modality::Required,
             Self::Permitted => Modality::Permitted,
             Self::Counterfactual => Modality::Counterfactual,
+            Self::Recommended => Modality::Recommended,
         };
         (modality, Recurrence::Single)
     }
