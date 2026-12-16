@@ -11,7 +11,7 @@ mod common;
 use brain_db_sdk::wire::types::{
     EntityCreateRequest, EvidenceRefWire, RelationCreateRequest, RelationGetRequest,
     RelationIdentity, RelationSupersedeRequest, RelationTombstoneRequest, RelationTraverseRequest,
-    RelationView, WireUuid,
+    RelationView, ValidityFilterWire, WireUuid,
 };
 use brain_db_sdk::{memory_id_bytes, BrainClient, EncodeBuilder};
 
@@ -213,7 +213,8 @@ async fn traverse_from_entity() {
                 direction: 0,
                 max_depth: 3,
                 max_nodes: 100,
-                time_at_unix_nanos: 0,
+                labels: Vec::new(),
+                validity: ValidityFilterWire::Any,
                 include_superseded: false,
                 act_as: None,
             },

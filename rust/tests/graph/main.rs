@@ -18,7 +18,7 @@ use brain_db_sdk::wire::types::{
     RelationCreateRequest, RelationCreateResponse, SchemaScope, SchemaUploadRequest,
     SchemaUploadResponse, ServerFeatures, SpacePermissions, StatementCreateRequest,
     StatementCreateResponse, StatementKindWire, StatementObjectWire, StatementValueWire,
-    WelcomePayload,
+    ValidityFilterWire, WelcomePayload,
 };
 use brain_db_sdk::wire::{Modality, Polarity};
 use brain_db_sdk::{Auth, BrainClient};
@@ -468,6 +468,7 @@ fn read_side_types_round_trip() {
     round_trip(&EntityListRequest {
         entity_type_id: 1,
         name_prefix: "ali".to_string(),
+        kind: String::new(),
         mention_count_min: 0,
         include_tombstoned: false,
         include_merged: false,
@@ -540,8 +541,8 @@ fn read_side_types_round_trip() {
     round_trip(&RelationListFromRequest {
         from_entity: id(50),
         relation_type_filter: "test:knows".to_string(),
-        time_range_start_unix_nanos: 1,
-        time_range_end_unix_nanos: 100,
+        label_filter: String::new(),
+        validity: ValidityFilterWire::Any,
         include_superseded: false,
         include_tombstoned: false,
         limit: 100,
@@ -557,8 +558,8 @@ fn read_side_types_round_trip() {
     round_trip(&RelationListToRequest {
         to_entity: id(60),
         relation_type_filter: String::new(),
-        time_range_start_unix_nanos: 0,
-        time_range_end_unix_nanos: 0,
+        label_filter: String::new(),
+        validity: ValidityFilterWire::Any,
         include_superseded: false,
         include_tombstoned: false,
         limit: 100,
@@ -969,6 +970,7 @@ async fn read_side_verbs_over_connection() {
             &EntityListRequest {
                 entity_type_id: 0,
                 name_prefix: String::new(),
+                kind: String::new(),
                 mention_count_min: 0,
                 include_tombstoned: false,
                 include_merged: false,
@@ -1008,8 +1010,8 @@ async fn read_side_verbs_over_connection() {
             &RelationListFromRequest {
                 from_entity: id(11),
                 relation_type_filter: String::new(),
-                time_range_start_unix_nanos: 0,
-                time_range_end_unix_nanos: 0,
+                label_filter: String::new(),
+                validity: ValidityFilterWire::Any,
                 include_superseded: false,
                 include_tombstoned: false,
                 limit: 100,
@@ -1027,8 +1029,8 @@ async fn read_side_verbs_over_connection() {
             &RelationListToRequest {
                 to_entity: id(12),
                 relation_type_filter: String::new(),
-                time_range_start_unix_nanos: 0,
-                time_range_end_unix_nanos: 0,
+                label_filter: String::new(),
+                validity: ValidityFilterWire::Any,
                 include_superseded: false,
                 include_tombstoned: false,
                 limit: 100,
