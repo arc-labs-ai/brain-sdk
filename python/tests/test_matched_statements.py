@@ -1,8 +1,10 @@
 """Recall response contracts for matched statements in CBOR and JSON."""
 
 import json
+from pathlib import Path
 
 import pytest
+from corpus_fixtures import read_body_fixture
 from http_responses import memory_hit, recall_response
 
 from brain_db_sdk.http.types import MatchedStatement as HttpMatchedStatement
@@ -23,7 +25,9 @@ FACTS = [
 
 
 def test_wire_recall_matched_statements() -> None:
-    hit = memory_hit(memory_id=1, kind=0, space_id=bytes(16), graph=None)
+    corpus = Path(__file__).resolve().parents[2] / "conformance" / "corpus"
+    fixture = from_cbor(read_body_fixture(corpus, "resp_recall"))
+    hit = {**fixture["memories"][0], "memory_id": 1}
     hit["exchange"] = [
         {
             "memory_id": 2**100,
@@ -74,7 +78,7 @@ def test_wire_recall_matched_statements() -> None:
     assert encoded[1]["matched_statements"] == []
     keys = list(encoded[0])
     assert keys[keys.index("text") + 1] == "matched_statements"
-    assert keys[keys.index("matched_statements") + 1] == "exchange"
+    assert keys[keys.index("matched_question") + 1] == "exchange"
     assert [turn.matched for turn in matched.exchange] == [False, True]
     assert matched.exchange[1].memory_id == matched.memory_id
     assert matched.exchange[0].said_at is None

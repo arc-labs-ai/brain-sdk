@@ -26,8 +26,14 @@ from brain_db_sdk.wire.types import (
     ForgetRequest,
     ForgetResponse,
     HelloPayload,
+    Known,
+    MatchedQuestion,
     MemoryKind,
+    MemoryLifecycle,
+    MemoryLifecycleState,
+    MemoryPipeline,
     MemoryResult,
+    MemoryRowCounts,
     RecallRequest,
     RecallResponseFrame,
     ResolvedCell,
@@ -38,6 +44,12 @@ from brain_db_sdk.wire.types import (
     decode_payload,
     encode_payload,
 )
+
+
+def test_memory_lifecycle_decodes_known_state_and_rejects_unknown_state() -> None:
+    assert MemoryLifecycle.from_map({"state": "current"}).state is MemoryLifecycleState.CURRENT
+    with pytest.raises(ValueError, match="not a valid MemoryLifecycleState"):
+        MemoryLifecycle.from_map({"state": "archived"})
 
 
 def _write(
@@ -57,22 +69,25 @@ def _sample_result(tag: int, text: str) -> MemoryResult:
         text=text,
         similarity_score=0.9,
         confidence=0.8,
-        salience=0.5,
+        salience_now=0.5,
         kind=MemoryKind.SEMANTIC,
         space_id=bytes([tag]) * 16,
         session_id=0,
-        created_at_unix_nanos=1,
-        last_accessed_at_unix_nanos=1,
+        session_ordinal=None,
+        lifecycle=MemoryLifecycle(MemoryLifecycleState.CURRENT),
+        counts=Known.exact(MemoryRowCounts(0, 3, people=3, relations=0, links_in=0, links_out=0)),
+        pipeline=MemoryPipeline("settled"),
+        ingested_at=1,
         edges=None,
         contributing_retrievers=[],
         matched_statements=[],
+        matched_question=MatchedQuestion(0, "hyde", "What changed?"),
         exchange=[
             ExchangeMember(
                 memory_id=tag,
                 text=text,
-                said_at=None,
-                event_time=None,
-                created_at_unix_nanos=1,
+                created_at=None,
+                ingested_at=1,
                 speaker=None,
                 matched=True,
             )
@@ -80,12 +95,10 @@ def _sample_result(tag: int, text: str) -> MemoryResult:
         fused_score=0.7,
         rerank_score=None,
         salience_initial=0.5,
-        access_count=0,
         lsn=1,
         flags=0,
         consolidated_at_unix_nanos=None,
-        said_at=None,
-        event_time=None,
+        created_at=None,
         edges_out_count=0,
         edges_in_count=0,
         graph=None,
@@ -191,8 +204,10 @@ def test_recall_streams_and_flattens_then_forget() -> None:
         answer = client.recall(RecallBuilder("dark mode").limit(5).build()).value
         assert answer.shape == AnswerShapeWire.PASSAGES
         assert len(answer.memories) == 2
+        assert [m.counts.value.people for m in answer.memories] == [3, 3]
         assert answer.memories[0].text == "first hit"
         assert answer.memories[1].text == "second hit"
+        assert answer.memories[0].matched_question == MatchedQuestion(0, "hyde", "What changed?")
 
         resp = client.forget(ForgetBuilder(0xAA).build()).value
         assert resp.memory_id == 0xAA

@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from copy import deepcopy
 
+from .binding_sources import is_validated_string
+
 
 def type_parts(text: str) -> list[str]:
     """Split Rust generic arguments or tuple members at their outer commas."""
@@ -167,11 +169,18 @@ def view_names(declared: dict, counterpart: dict) -> dict:
     }
 
 
+def _string_newtype(entry: dict) -> str:
+    """The encoded type of a newtype; a validated String newtype is a String."""
+    if is_validated_string(entry):
+        return "String"
+    return entry["newtype"]
+
+
 def server_wire_projection(server: dict, sdk: dict) -> dict:
     manifest = deepcopy(server)
     structs, enums = manifest["structs"], manifest["enums"]
     manifest["aliases"] = {
-        "SourceIdentity": structs["SourceIdentity"]["newtype"],
+        "SourceIdentity": _string_newtype(structs["SourceIdentity"]),
         "PredicateId": "u32",
     }
     for kind in ("Polarity", "Modality"):

@@ -109,7 +109,7 @@ describe("recall scores", () => {
           confidence: 0.9,
           salience: 0.5,
           kind: "episodic",
-          created_at_unix_nanos: 7,
+          ingested_at: "7",
         },
       ],
     });
@@ -134,7 +134,7 @@ describe("recall scores", () => {
           confidence: 0.9,
           salience: 0.5,
           kind: "episodic",
-          created_at_unix_nanos: 7,
+          ingested_at: "7",
         },
       ],
     });

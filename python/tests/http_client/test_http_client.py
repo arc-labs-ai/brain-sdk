@@ -23,16 +23,26 @@ from http.client import HTTPMessage
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import BytesIO
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from http_responses import (
     INGESTED_AT,
     encode_response,
+    forget_response,
+    memory_detail_response,
+    memory_history_response,
     memory_hit,
     memory_inspect_response,
+    memory_reextract_response,
+    memory_related_response,
+    memory_restore_response,
+    memory_similar_response,
+    memory_supersede_response,
     put_llm_credential_response,
     recall_response,
     space_status_response,
+    session_detail_response,
 )
 
 from brain_db_sdk.http import (
@@ -49,6 +59,9 @@ from brain_db_sdk.http import (
     Modality,
     OpenRelationLabel,
     Polarity,
+    MemoryListTotal,
+    MemoryListTotalExactness,
+    MemoryRelatedMeta,
     RecallCell,
     RecallEdge,
     RecallTraceEmbed,
@@ -66,6 +79,25 @@ from brain_db_sdk.http import (
 from brain_db_sdk.http.client import _SameOriginAuthRedirect
 from brain_db_sdk.http.metadata import parse_receipt
 from brain_db_sdk.http.retry import HttpRetryPolicy
+from brain_db_sdk.http.sse import SubscriptionDecodeError
+from brain_db_sdk.http.types import (
+    CountUnindexed,
+    ForgottenEvent,
+    KnownExact,
+    LifecycleEvent,
+    LifecycleObligation,
+    LifecycleStateKind,
+    MemoryHistoryChange,
+    MemoryKindCounts,
+    MemoryReextractOutcome,
+    MemoryRelatedGroupKind,
+    MemoryRestoreOutcome,
+    RestoredEvent,
+    SpaceCounts,
+    StoreClassBytes,
+    SupersededEvent,
+)
+from brain_db_sdk.wire.types import ExtractionMode, LifecycleStage
 
 API_KEY = "brain_test-key"
 
@@ -143,9 +175,8 @@ def _serve(rec: _Recorder):
             )
             payload = (body if isinstance(body, str) else json.dumps(body)).encode()
             self.send_response(status)
-            self.send_header("content-type", "application/json")
             self.send_header("content-length", str(len(payload)))
-            for k, v in extra.items():
+            for k, v in ({"content-type": "application/json"} | extra).items():
                 self.send_header(k, v)
             self.end_headers()
             self.wfile.write(payload)
@@ -240,9 +271,14 @@ def test_encode_sends_wait_and_allow_duplicates_and_reads_the_trace(edge) -> Non
         "total_latency_us": 9,
     }
     rec.responses = [(200, encode_response(pending_stages=[], trace=trace), {})]
-    out = client.encode("x", wait="derived", allow_duplicates=True)
+    out = client.encode("x", wait="derived", allow_duplicates=True, client_request_id="r1")
 
-    assert rec.requests[0]["body"] == {"text": "x", "wait": "derived", "allow_duplicates": True}
+    assert rec.requests[0]["body"] == {
+        "text": "x",
+        "wait": "derived",
+        "allow_duplicates": True,
+        "client_request_id": "r1",
+    }
     assert out.pending_stages == []
     assert out.trace is not None
     assert out.trace.stages[0].name == "embed"
@@ -262,10 +298,13 @@ def test_recall_sends_the_declared_cell_and_filters(edge) -> None:
         resolved_cell=cell,
         claims_cursor="0102",
         confidence_threshold=0.5,
-        session_filter=[3],
+        session_filter=[8],
         age_bound_unix_nanos=10,
         as_of_record_time_unix_nanos=20,
-        kind_filter=["semantic"],
+        kinds=["episodic"],
+        speaker="Ada",
+        entity=cell.subject,
+        state="current",
         salience_floor=0.25,
     )
     assert rec.requests[0]["body"] == {
@@ -276,10 +315,13 @@ def test_recall_sends_the_declared_cell_and_filters(edge) -> None:
         "resolved_cell": {"subject": cell.subject, "predicate": "lives_in"},
         "claims_cursor": "0102",
         "confidence_threshold": 0.5,
-        "session_filter": [3],
+        "session_filter": ["8"],
         "age_bound_unix_nanos": 10,
         "as_of_record_time_unix_nanos": 20,
-        "kind_filter": ["semantic"],
+        "kinds": ["episodic"],
+        "speaker": "Ada",
+        "entity": cell.subject,
+        "state": "current",
         "salience_floor": 0.25,
     }
 
@@ -367,6 +409,7 @@ def test_write_assertion_contract_recall_decodes_claims_edges_and_promoted_time(
     assert (out.is_final, out.cumulative_count, out.estimated_remaining) == (True, 1, 0)
     assert (out.empty_reason, out.emptied_by_state) == (None, None)
     memory = out.memories[0]
+    assert memory.session_id == 0
     assert memory.edges == [RecallEdge(target="43", kind="supports", weight=0.5)]
     assert memory.contributing_retrievers == ["semantic", "lexical"]
     assert memory.kind == "episodic"
@@ -395,6 +438,14 @@ def test_write_assertion_contract_recall_decodes_claims_edges_and_promoted_time(
     )
 
 
+@pytest.mark.parametrize("session_id", [3, "3a"])
+def test_recall_refuses_a_malformed_hit_session_id(edge, session_id) -> None:
+    client, rec = edge
+    rec.responses = [(200, recall_response(memories=[memory_hit(session_id=session_id)]), {})]
+    with pytest.raises(ValueError, match="session_id"):
+        client.recall("query")
+
+
 def test_an_empty_cell_names_its_reason_and_state(edge) -> None:
     client, rec = edge
     rec.responses = [
@@ -415,54 +466,203 @@ def test_an_empty_cell_names_its_reason_and_state(edge) -> None:
     assert out.memories == []
 
 
-def test_write_assertion_contract_memory_list_sends_filters_and_preserves_absent_time(
-    edge: tuple[BrainHttpClient, _Recorder],
-) -> None:
-    client, rec = edge
-    item = {
+@pytest.fixture
+def memory_list_row():
+    return {
         "memory_id": "42",
         "text": "t",
         "kind": "episodic",
-        "state": "active",
-        "ingested_at": str(INGESTED_AT),
-        "last_accessed_at_unix_nanos": 1,
-        "salience": 0.5,
-        "access_count": 0,
-        "statement_count": 0,
-        "entity_count": 0,
-        "relation_count": 0,
+        "speaker": "Ada",
         "space_id": "00000000-0000-0000-0000-000000000001",
-        "session_id": 3,
-        "source_request_id": "ab" * 16,
+        "session_id": "9007199254740993",
+        "session_ordinal": 7,
+        "lifecycle": {"state": "forgotten", "forgotten_at": 20, "restore_until": 30},
+        "ingested_at": str(INGESTED_AT),
+        "salience_now": 0.5,
+        "salience_initial": 0.75,
+        "counts": {
+            "state": "exact",
+            "value": {
+                "statements": 1,
+                "entities": 2,
+                "people": 6,
+                "relations": 3,
+                "links_in": 4,
+                "links_out": 5,
+            },
+        },
+        "pipeline": {"state": "failed", "stage": "extraction", "cause": "retry_exhausted"},
+    }
+
+
+def test_memory_list_sends_its_filters_as_query_params(edge) -> None:
+    client, rec = edge
+    rec.responses = [(200, {"data": [], "meta": {"total": {"exactness": "unknown"}}}, {})]
+    client.memory_list(
+        state="forgotten",
+        session=9007199254740993,
+        ids=["1", "2"],
+        ingested_from=1765000000000000000,
+    )
+    target = urlsplit(rec.requests[0]["path"])
+    assert target.path == "/v1/memories"
+    assert parse_qs(target.query) == {
+        "state": ["forgotten"],
+        "session": ["9007199254740993"],
+        "ids": ["1,2"],
+        "ingested_from": ["1765000000000000000"],
+    }
+
+
+def test_memory_list_sends_search_and_upper_creation_bound(edge) -> None:
+    client, rec = edge
+    rec.responses = [(200, {"data": [], "meta": {"total": {"exactness": "unknown"}}}, {})]
+    entity = "00000000-0000-0000-0000-00000000000a"
+    ids = [str(n) for n in range(1, 101)]
+    client.memory_list(
+        sort="created",
+        q="sky & sea",
+        kinds=["episodic", "semantic"],
+        pipeline="failed",
+        speaker="Ada",
+        entity=entity,
+        ids=ids,
+        ingested_from=0,
+        ingested_to=(1 << 64) - 1,
+    )
+    assert parse_qs(urlsplit(rec.requests[0]["path"]).query) == {
+        "sort": ["created"],
+        "q": ["sky & sea"],
+        "kinds": ["episodic,semantic"],
+        "pipeline": ["failed"],
+        "speaker": ["Ada"],
+        "entity": [entity],
+        "ids": [",".join(ids)],
+        "ingested_from": ["0"],
+        "ingested_to": ["18446744073709551615"],
+    }
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "field"),
+    [
+        ({"ingested_from": -1}, "ingested_from"),
+        ({"ingested_to": 1 << 64}, "ingested_to"),
+        ({"ids": ["1"] * 101}, "ids"),
+    ],
+)
+def test_memory_list_refuses_out_of_bounds_filters(edge, kwargs, field) -> None:
+    client, rec = edge
+    rec.responses = [(200, {"data": [], "meta": {"total": {"exactness": "unknown"}}}, {})]
+    with pytest.raises(BrainHttpError, match=field) as exc:
+        client.memory_list(**kwargs)
+    assert exc.value.code == "config"
+    assert rec.requests == []
+
+
+def test_memory_list_decodes_an_edge_row(edge, memory_list_row) -> None:
+    client, rec = edge
+    other = {
+        **memory_list_row,
+        "memory_id": "43",
+        "speaker": None,
+        "session_ordinal": None,
+        "lifecycle": {"state": "superseded", "superseded_by": "42"},
+        "counts": {"state": "unknown", "reason": "rebuilding"},
+        "pipeline": {"state": "unknown", "reason": "unavailable"},
+        "source": {
+            "client_request_id": "ab" * 16,
+            "key_id": "00000000-0000-0000-0000-000000000002",
+        },
     }
     rec.responses = [
-        (200, {"items": [item], "cumulative_count": 1, "is_final": True}, {}),
+        (
+            200,
+            {
+                "data": [memory_list_row, other],
+                "meta": {"total": {"exactness": "exact", "value": 2}},
+            },
+            {},
+        ),
     ]
-    page = client.memory_list(
-        sort="salience",
-        kinds=["episodic", "semantic"],
-        time_axis="occurred",
-        from_unix_nanos=10,
-        to_unix_nanos=20,
-        salience_min=0.25,
-        salience_max=0.75,
-        text_contains="sky",
+    page = client.memory_list()
+    assert page.meta.total == MemoryListTotal(MemoryListTotalExactness.EXACT, 2)
+    assert page.meta.next_cursor is None
+    assert page.meta.scanned_through is None
+    row, attributed = page.data
+    assert (row.memory_id, row.text, row.kind, row.speaker) == ("42", "t", "episodic", "Ada")
+    assert row.space_id == memory_list_row["space_id"]
+    assert (row.session_id, row.session_ordinal) == (9007199254740993, 7)
+    assert (row.salience_now, row.salience_initial) == (0.5, 0.75)
+    assert (row.lifecycle.state, row.lifecycle.forgotten_at, row.lifecycle.restore_until) == (
+        "forgotten",
+        20,
+        30,
     )
-    assert rec.requests[0]["path"] == (
-        "/v1/memories?sort=salience&kinds=episodic%2Csemantic&time_axis=occurred&from_unix_nanos=10&to_unix_nanos=20"
-        "&salience_min=0.25&salience_max=0.75&text_contains=sky"
+    assert isinstance(row.counts, KnownExact)
+    counts = row.counts.value
+    assert (
+        counts.statements,
+        counts.entities,
+        counts.relations,
+        counts.links_in,
+        counts.links_out,
+        counts.people,
+    ) == (1, 2, 3, 4, 5, 6)
+    assert (row.pipeline.state, row.pipeline.stage, row.pipeline.cause) == (
+        "failed",
+        "extraction",
+        "retry_exhausted",
     )
-    assert (page.cumulative_count, page.is_final, page.next_cursor) == (1, True, None)
-    assert (page.items[0].session_id, page.items[0].source_request_id) == (3, "ab" * 16)
-    assert (page.items[0].kind, page.items[0].state) == ("episodic", "active")
-    assert page.items[0].created_at is None
-    assert page.items[0].ingested_at == INGESTED_AT
+    assert row.created_at is None
+    assert row.ingested_at == INGESTED_AT
+    assert row.source is None
+    assert attributed.speaker is None
+    assert attributed.session_ordinal is None
+    assert (attributed.lifecycle.state, attributed.lifecycle.superseded_by) == ("superseded", "42")
+    assert attributed.counts == KnownUnknown("rebuilding")
+    assert (attributed.pipeline.state, attributed.pipeline.reason) == ("unknown", "unavailable")
+    assert attributed.source is not None
+    assert attributed.source.client_request_id == "ab" * 16
+    assert attributed.source.key_id == other["source"]["key_id"]
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        ("speaker", 2),
+        ("session_id", 3),
+        ("session_id", "3a"),
+        ("session_ordinal", True),
+        ("lifecycle.state", "active"),
+        ("lifecycle.forgotten_at", "20"),
+        ("salience_now", True),
+        ("salience_initial", "0.75"),
+        ("counts.value.links_out", -1),
+        ("counts.value.people", -1),
+        ("pipeline.stage", "bad_stage"),
+        ("pipeline.cause", None),
+        ("source", "ab"),
+    ],
+)
+def test_memory_list_refuses_a_malformed_row(edge, memory_list_row, path, value) -> None:
+    client, rec = edge
+    target = memory_list_row
+    *parents, key = path.split(".")
+    for parent in parents:
+        target = target[parent]
+    target[key] = value
+    rec.responses = [
+        (200, {"data": [memory_list_row], "meta": {"total": {"exactness": "unknown"}}}, {})
+    ]
+    with pytest.raises(ValueError, match=path.replace(".", r"\.")):
+        client.memory_list()
 
 
 def test_memory_list_omits_an_empty_kinds_filter(edge) -> None:
     client, rec = edge
-    rec.responses = [(200, {"items": [], "cumulative_count": 0, "is_final": True}, {})]
-    client.memory_list(kinds=[])
+    rec.responses = [(200, {"data": [], "meta": {"total": {"exactness": "unknown"}}}, {})]
+    client.memory_list(kinds=[], ids=[])
     assert rec.requests[0]["path"] == "/v1/memories"
 
 
@@ -487,6 +687,75 @@ def test_llm_credential_defaults_reads_deployment_models_and_propagates_auth_err
         assert request["auth"] == f"Bearer {API_KEY}"
         assert request["space"] is None
         assert request["body"] is None
+
+
+@pytest.mark.parametrize(
+    ("total", "expected"),
+    [
+        ({"exactness": "exact", "value": 11}, MemoryListTotal(MemoryListTotalExactness.EXACT, 11)),
+        (
+            {"exactness": "estimate", "value": 20},
+            MemoryListTotal(MemoryListTotalExactness.ESTIMATE, 20),
+        ),
+        ({"exactness": "unknown"}, MemoryListTotal(MemoryListTotalExactness.UNKNOWN, None)),
+    ],
+)
+def test_memory_list_decodes_total_and_scan_metadata(edge, total, expected) -> None:
+    client, rec = edge
+    rec.responses = [
+        (
+            200,
+            {"data": [], "meta": {"total": total, "next_cursor": "a1", "scanned_through": 17}},
+            {},
+        ),
+    ]
+    page = client.memory_list()
+    assert page.data == []
+    assert page.meta.total == expected
+    assert page.meta.next_cursor == "a1"
+    assert page.meta.scanned_through == 17
+
+
+@pytest.mark.parametrize(
+    ("body", "field"),
+    [
+        ({"items": [], "cumulative_count": 0, "is_final": True}, "data"),
+        ({"data": []}, "meta"),
+        ({"data": [], "meta": {}}, r"meta\.total"),
+        (
+            {"data": [], "meta": {"total": {"exactness": "unknown"}, "next_cursor": 1}},
+            r"meta\.next_cursor",
+        ),
+        (
+            {"data": [], "meta": {"total": {"exactness": "unknown"}, "scanned_through": True}},
+            r"meta\.scanned_through",
+        ),
+    ],
+)
+def test_memory_list_refuses_a_malformed_envelope(edge, body, field) -> None:
+    client, rec = edge
+    rec.responses = [(200, body, {})]
+    with pytest.raises(ValueError, match=field):
+        client.memory_list()
+
+
+@pytest.mark.parametrize(
+    ("total", "field"),
+    [
+        ({"exactness": "exact", "value": "1"}, "value"),
+        ({"exactness": "estimate", "value": True}, "value"),
+        ({"exactness": "exact", "value": -1}, "value"),
+        ({"exactness": "estimate"}, "value"),
+        ({"exactness": "unknown", "value": None}, "value"),
+        ({"exactness": "approximate", "value": 1}, "exactness"),
+        ({"value": 1}, "exactness"),
+    ],
+)
+def test_memory_list_refuses_a_malformed_total(edge, total, field) -> None:
+    client, rec = edge
+    rec.responses = [(200, {"data": [], "meta": {"total": total}}, {})]
+    with pytest.raises(ValueError, match=rf"meta\.total\.{field}"):
+        client.memory_list()
 
 
 def test_put_llm_credential_omits_a_model_it_was_not_given(edge) -> None:
@@ -562,10 +831,10 @@ def test_every_verb_hits_its_documented_route(edge, call, method, path) -> None:
 # (`relation_type` -> `type`).
 READ_SIDE_ROUTES = [
     (
-        lambda c: c.memory_list(limit=2, cursor="c1", dir="desc", include_tombstoned=False),
+        lambda c: c.memory_list(limit=2, cursor="c1", dir="desc"),
         "GET",
         "/v1/memories",
-        "limit=2&cursor=c1&dir=desc&include_tombstoned=false",
+        "limit=2&cursor=c1&dir=desc",
     ),
     (
         lambda c: c.memory_inspect("mem-1"),
@@ -702,7 +971,12 @@ def test_read_side_routes_match_the_edge_contract(edge, call, method, path, quer
     end to end. The client and the edge were independent hand transcriptions of
     the same JSON, so the request line is what is asserted."""
     client, rec = edge
-    rec.responses = [(200, {}, {})]
+    body = {}
+    if path == "/v1/memories":
+        body = {"data": [], "meta": {"total": {"exactness": "unknown"}}}
+    elif path == "/v1/statements/stmt-1":
+        body = _statement_with({"kind": "entity", "id": "ent-2"})
+    rec.responses = [(200, body, {})]
     # An empty body will not populate the result type; the assertion here is
     # about the request, not the response shape.
     with contextlib.suppress(KeyError, TypeError):
@@ -997,11 +1271,11 @@ def test_write_assertion_contract_graph_qualifies_only_relation_edges(
     assert (mention.polarity, mention.modality) == (None, None)
 
 
-def test_write_assertion_contract_inspect_preserves_absent_artifacts(
+def test_write_assertion_contract_inspect_reads_untraced_sections(
     edge: tuple[BrainHttpClient, _Recorder],
 ) -> None:
-    """`record` and `graph` are `Option` on the edge — an artifact captured
-    before those stages ran has neither."""
+    """An untraced inspect carries the anatomy sections and no source context
+    or assertion pages."""
     client, rec = edge
     rec.responses = [
         (
@@ -1009,22 +1283,179 @@ def test_write_assertion_contract_inspect_preserves_absent_artifacts(
             {
                 "memory_id": "mem-1",
                 "text": "the sky is teal",
-                "artifact": {
-                    "vector": [0.5, 0.25],
-                    "record": None,
-                    "keyword_fields": [{"field": "body", "terms": ["sky", "teal"]}],
-                    "graph": None,
-                },
-                "edges": [],
+                "sections": {"links": {"items": [], "total": 0, "truncated": False}},
+                "pending": ["statements"],
             },
             {},
         )
     ]
     out = client.memory_inspect("mem-1")
     assert out.memory_id == "mem-1"
-    assert out.artifact.record is None and out.artifact.graph is None
-    assert out.artifact.keyword_fields[0].terms == ["sky", "teal"]
+    assert out.pending == ["statements"]
+    assert out.sections.statements is None
     assert out.source_context is None and out.assertion_inspect is None
+
+
+@pytest.mark.parametrize("section_limit", [1, 200])
+def test_memory_inspect_sends_options(edge, section_limit) -> None:
+    client, rec = edge
+    rec.responses = [
+        (
+            200,
+            {
+                "memory_id": "1",
+                "text": "the sky is teal",
+                "sections": {"links": {"items": [], "total": 0, "truncated": False}},
+                "pending": [],
+                "vector": [0.5],
+            },
+            {},
+        )
+    ]
+    as_of = 1_765_000_000_000_000_001
+
+    out = client.memory_inspect("1", section_limit=section_limit, include="vector", as_of=as_of)
+
+    assert out.vector == [0.5]
+    assert len(rec.requests) == 1
+    assert rec.requests[0]["path"] == (
+        f"/v1/memories/1/inspect?section_limit={section_limit}&include=vector&as_of={as_of}"
+    )
+
+
+@pytest.mark.parametrize("section_limit", [0, 201, 1.5, True])
+def test_memory_inspect_refuses_invalid_section_limit_without_sending(edge, section_limit) -> None:
+    client, rec = edge
+
+    with pytest.raises(BrainHttpError, match=r"\bsection_limit\b") as exc:
+        client.memory_inspect("1", section_limit=section_limit)
+
+    assert exc.value.code == "config"
+    assert not rec.requests
+
+
+def test_memory_inspect_decodes_sections_and_pending(edge) -> None:
+    client, rec = edge
+    section_items = {
+        "links": [
+            {
+                "kind": "related_to",
+                "direction": direction,
+                "peer": "2",
+                "weight": 0.8,
+                "created_at_unix_nanos": 4,
+            }
+            for direction in ("incoming", "outgoing")
+        ],
+        "statements": [
+            {
+                "id": "statement-1",
+                "subject": "entity-1",
+                "predicate": "color",
+                "object": {"kind": "entity", "id": "entity-2"},
+                "kind": "fact",
+                "confidence": 0.9,
+                "state": "current",
+                "valid_from": 4,
+                "valid_to": None,
+                "superseded_by": None,
+                "templated_questions": ["What color is the sky?"],
+            }
+        ],
+        "entities": [{"id": "entity-1", "name": None, "type_qname": "sky", "aliases": []}],
+        "relations": [
+            {
+                "id": "relation-1",
+                "subject": "entity-1",
+                "predicate": "color",
+                "object": "entity-2",
+                "valid_from": 4,
+                "valid_to": None,
+                "state": "active",
+            }
+        ],
+        "questions": [
+            {
+                "ordinal": 0,
+                "text": "What color is the sky?",
+                "source": "hyde",
+                "answer_range": {"start": 11, "end": 15},
+            }
+        ],
+        "keywords": [{"field": "body", "term": "sky", "ranges": [{"start": 4, "end": 7}]}],
+        "indexing": [{"index": "relationship_search", "state": "processing", "at": None}],
+    }
+    sections = {
+        name: {"items": items, "total": len(items), "truncated": False}
+        for name, items in section_items.items()
+    }
+    sections["links"] = {"items": section_items["links"], "total": None, "truncated": True}
+    rec.responses = [
+        (
+            200,
+            {
+                "memory_id": "1",
+                "text": "the sky is teal",
+                "sections": sections,
+                "pending": ["exchange"],
+            },
+            {},
+        )
+    ]
+
+    out = client.memory_inspect("1")
+
+    assert out.memory_id == "1"
+    assert out.text == "the sky is teal"
+    assert out.pending == ["exchange"]
+    assert out.vector is None
+    assert out.sections.exchange is None
+    assert out.sections.links.total is None
+    assert out.sections.links.truncated is True
+    assert [link.direction for link in out.sections.links.items] == ["incoming", "outgoing"]
+    assert out.sections.statements is not None
+    statement = out.sections.statements.items[0]
+    assert statement.object.id == "entity-2"
+    assert statement.templated_questions == ["What color is the sky?"]
+    assert out.sections.entities is not None
+    assert out.sections.entities.items[0].name is None
+    assert out.sections.relations is not None
+    assert out.sections.relations.items[0].state == "active"
+    assert out.sections.questions is not None
+    question = out.sections.questions.items[0]
+    assert question.source == "hyde"
+    assert question.answer_range is not None
+    assert (question.answer_range.start, question.answer_range.end) == (11, 15)
+    assert out.sections.keywords is not None
+    assert out.sections.keywords.items[0].ranges[0].start == 4
+    assert out.sections.indexing is not None
+    assert out.sections.indexing.items[0].index == "relationship_search"
+
+
+@pytest.mark.parametrize(
+    ("section", "field"),
+    [
+        ({"items": [], "total": None}, "truncated"),
+        ({"items": [], "total": "1", "truncated": False}, "total"),
+    ],
+)
+def test_memory_inspect_refuses_malformed_section(edge, section, field) -> None:
+    client, rec = edge
+    rec.responses = [
+        (
+            200,
+            {
+                "memory_id": "1",
+                "text": "the sky is teal",
+                "sections": {"links": section},
+                "pending": [],
+            },
+            {},
+        )
+    ]
+
+    with pytest.raises(ValueError, match=rf"sections\.links\.{field}\b"):
+        client.memory_inspect("1")
 
 
 @pytest.mark.parametrize(
@@ -1270,11 +1701,7 @@ def test_memory_http_roundtrip(edge: tuple[BrainHttpClient, _Recorder], case: st
             "receipt": receipt,
         },
     )
-    if case == "retired_clock":
-        record = response["artifact"]["record"]
-        del record["ingested_at"]
-        record["created_at_unix_nanos"] = INGESTED_AT
-    elif case == "retired_text":
+    if case == "retired_text":
         part["fact_text"] = part.pop("text")
     elif case == "float_quantity":
         part_quantity["value"]["quantity"]["value"]["range"]["low"] = float(low)
@@ -1285,6 +1712,13 @@ def test_memory_http_roundtrip(edge: tuple[BrainHttpClient, _Recorder], case: st
         "retired_text": (KeyError, "text"),
         "float_quantity": (ValueError, "exact decimal string"),
     }
+    if case == "retired_clock":
+        retired = encode_response(memory_id=memory_id, created_at_unix_nanos=INGESTED_AT)
+        del retired["ingested_at"]
+        rec.responses = [(200, retired, {})]
+        with pytest.raises(KeyError, match="ingested_at"):
+            client.encode(text, source_context=source)
+        return
     if case in rejected:
         error, message = rejected[case]
         with pytest.raises(error, match=message):
@@ -1298,10 +1732,6 @@ def test_memory_http_roundtrip(edge: tuple[BrainHttpClient, _Recorder], case: st
         text,
         source,
     )
-    record = inspected.artifact.record
-    assert record is not None
-    assert record.created_at == source.created_at
-    assert record.ingested_at == INGESTED_AT
     view = inspected.assertion_inspect
     assert view is not None
     assert (view.assertions.total, view.assertions.next) == (5, "next_assertions")
@@ -1485,6 +1915,7 @@ def _statement_with(obj: dict) -> dict:
         "subject": "ent-1",
         "predicate": "born_in",
         "object": obj,
+        "evidence": [],
         "confidence": 0.9,
         "state": "current",
         "event_at_unix_nanos": 1,
@@ -1492,6 +1923,37 @@ def _statement_with(obj: dict) -> dict:
         "valid_to_unix_nanos": 3,
         "tombstoned": False,
     }
+
+
+def test_statement_detail_preserves_decimal_evidence(edge) -> None:
+    client, rec = edge
+    memory_id = "340282366920938463463374607431768211455"
+    statement = _statement_with({"kind": "entity", "id": "ent-2"})
+    rec.responses = [(200, statement | {"evidence": [memory_id]}, {})]
+
+    assert client.get_statement("stmt-1").evidence == [memory_id]
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {},
+        {"evidence": None},
+        {"evidence": "42"},
+        {"evidence": [42]},
+        {"evidence": [""]},
+        {"evidence": ["-42"]},
+        {"evidence": ["\uff14\uff12"]},
+    ],
+)
+def test_statement_detail_refuses_malformed_evidence(edge, fields) -> None:
+    client, rec = edge
+    statement = _statement_with({"kind": "entity", "id": "ent-2"})
+    del statement["evidence"]
+    rec.responses = [(200, statement | fields, {})]
+
+    with pytest.raises(ValueError, match="evidence"):
+        client.get_statement("stmt-1")
 
 
 def test_a_literal_statement_object_is_decoded_through_both_tags(edge) -> None:
@@ -1711,7 +2173,7 @@ def _minimal_body_for(path: str) -> dict:
     if path == "/v1/recall":
         return recall_response()
     if path == "/v1/memories":
-        return {"memory_id": "1", "was_already_forgotten": False, "edges_removed": 0}
+        return forget_response()
     if path == "/v1/links":
         return {
             "source": "1",
@@ -1741,6 +2203,23 @@ def _minimal_body_for(path: str) -> dict:
 
 
 # --- error mapping ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("deadline", [1765000000000000000, None])
+def test_forget_decodes_restore_until(edge, deadline) -> None:
+    client, rec = edge
+    rec.responses = [(200, forget_response(restore_until=deadline), {})]
+
+    assert client.forget("1").restore_until == deadline
+
+
+@pytest.mark.parametrize("deadline", ["1765000000000000000", -1, True, 1.5])
+def test_forget_refuses_invalid_restore_until(edge, deadline) -> None:
+    client, rec = edge
+    rec.responses = [(200, forget_response(restore_until=deadline), {})]
+
+    with pytest.raises(ValueError, match="restore_until"):
+        client.forget("1")
 
 
 def test_error_body_becomes_a_structured_error(edge) -> None:
@@ -2000,18 +2479,31 @@ def test_a_server_retry_after_overrides_the_computed_backoff() -> None:
     assert policy.backoff(1, 900.0) == 30.0, "but is still capped by max_delay"
 
 
-def test_recall_sends_a_scope_only_when_one_is_asked_for(edge) -> None:
-    """An omitted ``scope`` is what asks for the edge's own default (the
-    caller's own space); sending ``"space"`` anyway would be the SDK deciding.
-    ``"namespace"`` fans the read out across every space in the namespace."""
+def test_recall_omits_empty_kinds(edge) -> None:
     client, rec = edge
     rec.responses = [(200, recall_response(), {})]
-    client.recall("anything")
-    assert "scope" not in rec.requests[0]["body"]
+    client.recall("anything", kinds=[])
+    assert rec.requests[0]["body"] == {"query": "anything"}
 
-    rec.responses = [(200, recall_response(), {})]
-    client.recall("anything", scope="namespace")
-    assert rec.requests[1]["body"]["scope"] == "namespace"
+
+@pytest.mark.parametrize(
+    ("call", "keyword"),
+    [
+        (lambda c: c.recall("anything", scope="namespace"), "scope"),
+        (lambda c: c.memory_list(include_tombstoned=False), "include_tombstoned"),
+    ],
+)
+def test_removed_memory_keywords_are_refused_before_transport(edge, call, keyword) -> None:
+    client, rec = edge
+    body = (
+        recall_response()
+        if keyword == "scope"
+        else {"data": [], "meta": {"total": {"exactness": "unknown"}}}
+    )
+    rec.responses = [(200, body, {})]
+    with pytest.raises(TypeError, match=keyword):
+        call(client)
+    assert rec.requests == []
 
 
 def test_recall_omits_include_trace_unless_asked(edge) -> None:
@@ -2201,6 +2693,46 @@ def test_recall_trace_is_none_when_the_server_omits_it(edge) -> None:
     assert client.recall("x", include_trace=True).trace is None
 
 
+def test_create_session_round_trips_the_maximum_u64(edge) -> None:
+    client, rec = edge
+    session_id = (1 << 64) - 1
+    rec.responses = [
+        (
+            200,
+            {
+                "space_id": "s",
+                "session_id": "18446744073709551615",
+                "created": True,
+                "created_at_unix_nanos": 0,
+                "last_active_unix_nanos": 0,
+                "memory_count": 0,
+            },
+            {},
+        )
+    ]
+
+    assert client.create_session(session_id).session_id == session_id
+    assert rec.requests[0]["body"] == {"session_id": "18446744073709551615"}
+
+
+@pytest.mark.parametrize("session_id", [-1, 1 << 64])
+def test_create_session_refuses_out_of_range_ids_before_transport(edge, session_id) -> None:
+    client, rec = edge
+
+    with pytest.raises(ValueError, match="session_id"):
+        client.create_session(session_id)
+    assert rec.requests == []
+
+
+@pytest.mark.parametrize(("field", "value"), [("session_id", "08"), ("lsn", 7)])
+def test_encode_refuses_malformed_decimal_fields(edge, field, value) -> None:
+    client, rec = edge
+    rec.responses = [(200, encode_response(**{field: value}), {})]
+
+    with pytest.raises(ValueError, match=field):
+        client.encode("x")
+
+
 def test_whoami_and_session_results_name_the_space_by_the_deployment_id(edge) -> None:
     """The whoami and session results name the space by the deployment's id;
     Brain's storage id never appears."""
@@ -2212,7 +2744,7 @@ def test_whoami_and_session_results_name_the_space_by_the_deployment_id(edge) ->
             200,
             {
                 **ids,
-                "session_id": 7,
+                "session_id": "7",
                 "created": True,
                 "created_at_unix_nanos": 0,
                 "last_active_unix_nanos": 0,
@@ -2221,7 +2753,7 @@ def test_whoami_and_session_results_name_the_space_by_the_deployment_id(edge) ->
             {},
         ),
         (200, {**ids, "sessions": []}, {}),
-        (200, {**ids, "session_id": 7, "existed": True, "memories_forgotten": 0}, {}),
+        (200, {**ids, "session_id": "7", "existed": True, "memories_forgotten": 0}, {}),
     ]
     me = client.whoami()
     assert (me.space_id, me.space) == ("s", "notes")
@@ -2621,8 +3153,10 @@ def test_space_results_name_the_space_by_space_id(edge) -> None:
             200,
             {
                 "counts": {"state": "unknown", "reason": "rebuilding"},
+                "by_kind": {"state": "unknown", "reason": "rebuilding"},
                 "stored_bytes": {"state": "unknown", "reason": "compacting"},
                 "stats_epoch": 9,
+                "extraction": "enabled",
             },
             {},
         ),
@@ -2632,7 +3166,180 @@ def test_space_results_name_the_space_by_space_id(edge) -> None:
     assert client.delete_space().space_id == "s"
     state = client.space_state("s")
     assert state.counts == KnownUnknown("rebuilding")
+    assert state.by_kind == KnownUnknown("rebuilding")
     assert state.stored_bytes == KnownUnknown("unknown")
+    assert state.extraction is ExtractionMode.ENABLED
+
+
+@pytest.fixture
+def exact_space_state() -> dict:
+    return {
+        "counts": {
+            "state": "exact",
+            "value": {
+                "memories": {"exactness": "exact", "value": 12},
+                "entities": {"exactness": "unindexed"},
+                "relations": {"exactness": "unindexed"},
+                "sessions": {"exactness": "exact", "value": 0},
+                "statements": {"exactness": "exact", "value": 3},
+                "forgotten": {"exactness": "exact", "value": 2},
+            },
+        },
+        "by_kind": {
+            "state": "exact",
+            "value": {
+                "episodic": {"exactness": "exact", "value": 12},
+                "semantic": {"exactness": "exact", "value": 0},
+                "consolidated": {"exactness": "unindexed"},
+            },
+        },
+        "stored_bytes": {
+            "state": "exact",
+            "value": {"records": 400, "vectors": 6144, "lexical": 90, "graph": 30},
+        },
+        "stats_epoch": 9,
+        "extraction": "disabled",
+    }
+
+
+def test_space_state_decodes_exact_and_unindexed_counts(edge, exact_space_state) -> None:
+    client, rec = edge
+    rec.responses = [(200, exact_space_state, {})]
+
+    state = client.space_state("s")
+
+    assert state.counts == KnownExact(
+        SpaceCounts(
+            memories=KnownExact(12),
+            entities=CountUnindexed(),
+            relations=CountUnindexed(),
+            sessions=KnownExact(0),
+            statements=KnownExact(3),
+            forgotten=KnownExact(2),
+        )
+    )
+    assert state.by_kind == KnownExact(
+        MemoryKindCounts(KnownExact(12), KnownExact(0), CountUnindexed())
+    )
+    assert state.stored_bytes == KnownExact(
+        StoreClassBytes(records=400, vectors=6144, lexical=90, graph=30)
+    )
+    assert state.stats_epoch == 9
+    assert state.extraction is ExtractionMode.DISABLED
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        12,
+        "12",
+        {},
+        {"exactness": "unknown"},
+        {"state": "exact", "value": 12},
+        {"state": "unindexed"},
+        {"exactness": "exact"},
+        {"exactness": "exact", "value": "12"},
+        {"exactness": "exact", "value": 12.0},
+        {"exactness": "exact", "value": True},
+        {"exactness": "exact", "value": -1},
+        {"exactness": "unindexed", "value": 0},
+    ],
+)
+def test_space_state_rejects_invalid_counts(edge, exact_space_state, invalid) -> None:
+    client, rec = edge
+    exact_space_state["counts"]["value"]["memories"] = invalid
+    rec.responses = [(200, exact_space_state, {})]
+
+    with pytest.raises(ValueError, match=r"counts\.memories"):
+        client.space_state("s")
+
+
+@pytest.mark.parametrize("field", ["stored_bytes.records", "stats_epoch"])
+def test_space_state_rejects_string_metrics(edge, exact_space_state, field) -> None:
+    client, rec = edge
+    if field == "stored_bytes.records":
+        exact_space_state["stored_bytes"]["value"]["records"] = "400"
+    else:
+        exact_space_state["stats_epoch"] = "9"
+    rec.responses = [(200, exact_space_state, {})]
+
+    with pytest.raises(ValueError, match=rf"^{field} must"):
+        client.space_state("s")
+
+
+@pytest.mark.parametrize("value", [None, "paused"], ids=["missing", "paused"])
+def test_space_state_rejects_invalid_extraction(edge, exact_space_state, value) -> None:
+    client, rec = edge
+    if value is None:
+        del exact_space_state["extraction"]
+    else:
+        exact_space_state["extraction"] = value
+    rec.responses = [(200, exact_space_state, {})]
+
+    with pytest.raises(ValueError, match=r"^extraction must"):
+        client.space_state("s")
+
+
+def test_subscribe_decodes_skipped_lifecycle_obligation(edge) -> None:
+    client, rec = edge
+    payload = {
+        "position": "1",
+        "write_lsn": "2",
+        "member": 0,
+        "attempt": "0",
+        "state": {
+            "state": "skipped",
+            "obligation": {"stage": 2, "item": "statement", "token": "3"},
+        },
+    }
+    frame = f"event: lifecycle\nid: skipped-cursor\ndata: {json.dumps(payload)}\n\n"
+    rec.responses = [(200, frame, {"content-type": "text/event-stream"})]
+
+    with client.subscribe() as feed:
+        event = next(feed)
+
+    assert isinstance(event, LifecycleEvent)
+    assert event.cursor == "skipped-cursor"
+    assert event.state.state is LifecycleStateKind.SKIPPED
+    assert event.state.obligation == LifecycleObligation(
+        LifecycleStage.STATEMENT_INDEXING, "statement", 3
+    )
+
+
+def test_subscribe_decodes_named_journal_frames(edge) -> None:
+    client, rec = edge
+    memory_id = "340282366920938463463374607431768211455"
+    headers = {"content-type": "text/event-stream"}
+
+    def frame(name: str, payload: dict[str, str], cursor: str | None) -> str:
+        event_id = f"id: {cursor}\n" if cursor is not None else ""
+        return f"event: {name}\n{event_id}data: {json.dumps(payload)}\n\n"
+
+    memory = {"memory_id": memory_id}
+    restored = frame("restored", memory, "cursor-2")
+    frames = [
+        frame("superseded", memory | {"superseded_by": "42"}, "cursor-1"),
+        restored,
+        frame("forgotten", memory | {"mode": "soft"}, "cursor-3"),
+    ]
+    rec.responses = [(200, "".join(frames), headers)]
+
+    with client.subscribe() as feed:
+        assert list(feed) == [
+            SupersededEvent("cursor-1", memory_id, "42"),
+            RestoredEvent("cursor-2", memory_id),
+            ForgottenEvent("cursor-3", memory_id, "soft"),
+        ]
+        assert feed.last_event_id == "cursor-3"
+
+    for mode, cursor, field in [("purge", "cursor-3", "mode"), ("hard", None, "cursor")]:
+        invalid = frame("forgotten", memory | {"mode": mode}, cursor)
+        rec.responses = [(200, restored + invalid, headers)]
+        with client.subscribe() as feed:
+            assert next(feed) == RestoredEvent("cursor-2", memory_id)
+            with pytest.raises(SubscriptionDecodeError, match=rf"forgotten: .*{field}"):
+                next(feed)
+            assert feed.last_event_id == "cursor-2"
 
 
 def test_a_whoami_without_a_slug_names_the_space_by_its_id(edge) -> None:
@@ -2728,3 +3435,252 @@ def test_a_receipt_reads_by_name() -> None:
     assert later.schema_decl.kind == "unknown"
     assert later.outcome.kind == "unknown"
     assert later.provider_usage == []
+
+
+def test_memory_reextract(edge) -> None:
+    client, rec = edge
+    rec.responses = [
+        (200, memory_reextract_response(), {}),
+        (200, memory_reextract_response(outcome="already_extracted"), {}),
+        (200, memory_reextract_response(write_lsn=7), {}),
+        (200, memory_reextract_response(outcome="unknown"), {}),
+    ]
+
+    queued = client.memory_reextract("42/43")
+    assert rec.requests[0]["method"] == "POST"
+    assert rec.requests[0]["path"] == "/v1/memories/42%2F43/reextract"
+    assert rec.requests[0]["body"] is None
+    assert (queued.memory_id, queued.outcome, queued.write_lsn) == (
+        "42",
+        MemoryReextractOutcome.QUEUED,
+        7,
+    )
+    assert queued.outcome is MemoryReextractOutcome.QUEUED
+    assert client.memory_reextract("42").outcome is MemoryReextractOutcome.ALREADY_EXTRACTED
+    with pytest.raises(ValueError, match="write_lsn"):
+        client.memory_reextract("42")
+    with pytest.raises(ValueError, match="unknown"):
+        client.memory_reextract("42")
+
+
+def test_memory_restore(edge) -> None:
+    client, rec = edge
+    rec.responses = [
+        (200, memory_restore_response(), {}),
+        (200, memory_restore_response(outcome="already_active"), {}),
+        (200, memory_restore_response(outcome="unknown"), {}),
+        (
+            404,
+            {
+                "type": "https://errors.arc-labs.ai/resource/not-found",
+                "title": "Not Found",
+                "status": 404,
+                "code": "resource.not_found",
+                "detail": "no such memory",
+                "instance": "/v1/memories/42/restore",
+                "trace_id": "trace-1",
+            },
+            {"content-type": "application/problem+json"},
+        ),
+    ]
+
+    restored = client.memory_restore("42/43")
+    assert rec.requests[0]["method"] == "POST"
+    assert rec.requests[0]["path"] == "/v1/memories/42%2F43/restore"
+    assert rec.requests[0]["body"] is None
+    assert restored.memory_id == "42"
+    assert restored.outcome is MemoryRestoreOutcome.RESTORED
+    assert client.memory_restore("42").outcome is MemoryRestoreOutcome.ALREADY_ACTIVE
+    with pytest.raises(ValueError, match="unknown"):
+        client.memory_restore("42")
+    with pytest.raises(BrainHttpError) as exc:
+        client.memory_restore("42")
+    assert (exc.value.status, exc.value.code) == (404, "resource.not_found")
+
+
+def test_memory_supersede(edge) -> None:
+    client, rec = edge
+    rec.responses = [
+        (200, memory_supersede_response(), {}),
+        (200, memory_supersede_response(lsn="08"), {}),
+        (
+            409,
+            {
+                "type": "https://errors.arc-labs.ai/memory/already-superseded",
+                "title": "Conflict",
+                "status": 409,
+                "code": "memory.already_superseded",
+                "detail": "memory is already superseded",
+                "instance": "/v1/memories/42/supersede",
+                "trace_id": "trace-1",
+            },
+            {"content-type": "application/problem+json"},
+        ),
+    ]
+
+    result = client.memory_supersede(
+        "42/43",
+        "replacement",
+        session=9007199254740993,
+        source_context=SourceContext(creator="Ada"),
+        client_request_id="request-1",
+    )
+    assert rec.requests[0]["method"] == "POST"
+    assert rec.requests[0]["path"] == "/v1/memories/42%2F43/supersede"
+    assert rec.requests[0]["body"] == {
+        "text": "replacement",
+        "session": "9007199254740993",
+        "source_context": {"creator": "Ada"},
+        "client_request_id": "request-1",
+    }
+    assert (result.memory_id, result.superseded_id, result.lsn) == ("43", "42", 9007199254740993)
+    assert result.pending_stages == ["extractor"]
+
+    with pytest.raises(ValueError, match="lsn"):
+        client.memory_supersede("42", "replacement")
+    assert rec.requests[1]["body"] == {"text": "replacement"}
+    with pytest.raises(BrainHttpError) as exc:
+        client.memory_supersede("42", "replacement")
+    assert (exc.value.status, exc.value.code) == (409, "memory.already_superseded")
+
+
+def test_memory_get_reads_detail_and_refuses_invalid_responses(edge, memory_list_row) -> None:
+    client, rec = edge
+    rec.responses = [
+        (200, memory_detail_response(memory_list_row), {}),
+        (200, memory_detail_response(memory_list_row, pipeline=None), {}),
+        (200, memory_detail_response(memory_list_row, lsn=7), {}),
+        (200, memory_detail_response(memory_list_row, session_id="08"), {}),
+        (
+            404,
+            {
+                "type": "https://errors.arc-labs.ai/resource/not-found",
+                "title": "Not Found",
+                "status": 404,
+                "code": "resource.not_found",
+                "detail": "no such memory",
+                "instance": "/v1/memories/42",
+                "trace_id": "trace-1",
+            },
+            {"content-type": "application/problem+json"},
+        ),
+    ]
+
+    detail = client.memory_get("42/43")
+    assert rec.requests[0]["method"] == "GET"
+    assert rec.requests[0]["path"] == "/v1/memories/42%2F43"
+    assert detail.memory_id == "42"
+    assert detail.session_id == 9007199254740993
+    assert detail.lsn == 18446744073709551615
+    assert detail.lifecycle.restore_until == detail.restore_until == 30
+    assert detail.counts.value.links_out == 5
+    assert detail.counts.value.people == 6
+    assert detail.source.client_request_id == "request-1"
+    assert detail.pipeline.settled is False
+    assert detail.pipeline.stages[0].cause == "retry_exhausted"
+    assert client.memory_get("42").pipeline is None
+
+    with pytest.raises(ValueError, match="lsn"):
+        client.memory_get("42")
+    with pytest.raises(ValueError, match="session_id"):
+        client.memory_get("42")
+    with pytest.raises(BrainHttpError) as exc:
+        client.memory_get("42")
+    assert exc.value.status == 404
+    assert exc.value.code == "resource.not_found"
+
+
+@pytest.mark.parametrize(
+    ("method", "args"),
+    [
+        ("memory_list", ()),
+        ("memory_history", ("42",)),
+        ("memory_related", ("42",)),
+        ("memory_similar", ("42",)),
+    ],
+)
+@pytest.mark.parametrize("fields", [{}, {"meta": []}])
+def test_memory_pages_require_a_meta_object(edge, method, args, fields) -> None:
+    client, rec = edge
+    rec.responses = [(200, {"data": [], **fields}, {})]
+
+    with pytest.raises(ValueError, match=r"^meta must be an object$"):
+        getattr(client, method)(*args)
+
+
+def test_memory_similar_reads_scored_rows(edge, memory_list_row) -> None:
+    client, rec = edge
+    rec.responses = [(200, memory_similar_response(memory_list_row), {})]
+
+    result = client.memory_similar("42/43", limit=2, min_score=0.7, same_speaker=False)
+    assert rec.requests[0]["method"] == "GET"
+    assert rec.requests[0]["path"] == (
+        "/v1/memories/42%2F43/similar?limit=2&min_score=0.7&same_speaker=false"
+    )
+    assert result.meta.incomplete is True
+    assert [(row.memory_id, row.score) for row in result.data] == [("42", 0.9), ("43", 0.8)]
+    assert all(row.session_id == 9007199254740993 for row in result.data)
+
+
+def test_memory_history_reads_a_page_and_refuses_unknown_changes(edge) -> None:
+    client, rec = edge
+    rec.responses = [
+        (200, memory_history_response(), {}),
+        (200, memory_history_response("future_change"), {}),
+    ]
+
+    result = client.memory_history("42/43", limit=2, cursor="old/history+")
+    assert rec.requests[0]["method"] == "GET"
+    assert rec.requests[0]["path"] == "/v1/memories/42%2F43/history?limit=2&cursor=old%2Fhistory%2B"
+    assert result.meta.next_cursor == "next/history+"
+    assert result.meta.truncated_before == 1
+    assert result.data[0].change is MemoryHistoryChange.FACT_RETRACTED
+    assert result.data[0].object_id == "fact-1"
+    assert result.data[0].by_memory == "42"
+    assert result.data[0].actor is None
+    with pytest.raises(ValueError, match="future_change"):
+        client.memory_history("42")
+    assert rec.requests[1]["path"] == "/v1/memories/42/history"
+
+
+def test_memory_related_reads_groups_and_refuses_unknown_groups(edge, memory_list_row) -> None:
+    client, rec = edge
+    rec.responses = [
+        (200, memory_related_response(memory_list_row), {}),
+        (200, memory_related_response(memory_list_row, group="future_group"), {}),
+    ]
+
+    result = client.memory_related(
+        "42/43", group=MemoryRelatedGroupKind.SHARED_ENTITY, limit=2, cursor="old/related+"
+    )
+    assert rec.requests[0]["method"] == "GET"
+    assert rec.requests[0]["path"] == (
+        "/v1/memories/42%2F43/related?group=shared_entity&limit=2&cursor=old%2Frelated%2B"
+    )
+    assert result.meta == MemoryRelatedMeta()
+    group = result.data[0]
+    assert group.group is MemoryRelatedGroupKind.SHARED_ENTITY
+    assert group.count == 2
+    assert group.next_cursor == "next/related+"
+    assert group.items[0].session_id == 9007199254740993
+    assert group.items[0].via == "entity-1"
+    with pytest.raises(ValueError, match="future_group"):
+        client.memory_related("42")
+    assert rec.requests[1]["path"] == "/v1/memories/42/related"
+
+
+def test_get_session_reads_detail_and_requires_canonical_id(edge) -> None:
+    client, rec = edge
+    rec.responses = [
+        (200, session_detail_response(), {}),
+        (200, session_detail_response(session_id="08"), {}),
+    ]
+
+    result = client.get_session(9007199254740993)
+    assert rec.requests[0]["method"] == "GET"
+    assert rec.requests[0]["path"] == "/v1/sessions/9007199254740993"
+    assert result.session_id == 9007199254740993
+    assert result.title == "Example"
+    assert (result.memory_count, result.created_at, result.last_active) == (2, 1, 10)
+    with pytest.raises(ValueError, match="session_id"):
+        client.get_session(8)

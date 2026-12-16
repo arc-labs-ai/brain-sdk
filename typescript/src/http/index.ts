@@ -5,7 +5,6 @@ export { BrainHttpClient, DEFAULT_HTTP_RETRY, NO_HTTP_RETRY } from "./client.js"
 export type {
   BrainHttpClientOptions,
   HttpRetryPolicy,
-  MemoryInspectOptions,
   RequestOptions,
   StreamOptions,
 } from "./client.js";
@@ -20,7 +19,6 @@ export {
   isSpaceRequired,
   isUnsupportedOnExactSpace,
 } from "./errors.js";
-export { decodeSpaceStatus, decodeSubscriptionItem, HttpSettlementFailed } from "./types.js";
-export type * from "./types.js";
+export * from "./types.js";
 
 export type { LlmCredentialBaseUrlProblem } from "./errors.js";

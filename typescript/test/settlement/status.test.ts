@@ -72,14 +72,49 @@ function snapshot(poll: number, failed = false): SpaceStatusResponse {
   };
 }
 
+const DECIMAL_LSN_FIELDS = new Set(["acceptedWriteLsn", "settledThroughLsn", "writeLsn"]);
+const DECIMAL_FIELDS = new Set([
+  ...DECIMAL_LSN_FIELDS,
+  "examined",
+  "replaced",
+  "skipped",
+  "pending",
+  "failed",
+]);
+
+const HTTP_FAILURE_NAMES: Record<string, readonly string[]> = {
+  stage: [
+    "extraction",
+    "entity_resolution",
+    "statement_indexing",
+    "lexical_publication",
+    "statement_vectors",
+    "auto_edges",
+    "temporal_edges",
+  ],
+  cause: ["permanent_provider_failure", "retry_exhausted", "publication_failed", "invalid_data"],
+};
+
 function statusJson(status: SpaceStatusResponse): string {
   const jsonStatus = {
     ...status,
     schemaRederivation: { ...status.schemaRederivation, schemaGenerationId: "ab".repeat(32) },
   };
-  return JSON.stringify(jsonStatus, (_key, value) =>
-    typeof value === "bigint" ? value.toString() : value,
-  ).replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
+  return JSON.stringify(jsonStatus, (key, value) => {
+    const names = HTTP_FAILURE_NAMES[key];
+    if (names && typeof value === "number") return names[value];
+    if (typeof value !== "bigint") return value;
+    return DECIMAL_FIELDS.has(key) ? value.toString() : Number(value);
+  }).replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
+}
+
+function httpStatus(status: SpaceStatusResponse): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(status).map(([key, value]) => [
+      key,
+      typeof value === "bigint" && !DECIMAL_LSN_FIELDS.has(key) ? Number(value) : value,
+    ]),
+  );
 }
 
 it.each(["capture", "explicit", "failure", "refusal", "deadline", "cancel", "malformed"])(
@@ -128,7 +163,7 @@ it.each(["capture", "explicit", "failure", "refusal", "deadline", "cancel", "mal
         code: { deadline: "timeout", malformed: "protocol", cancel: "aborted" }[mode],
       });
     } else {
-      await expect(wait).resolves.toMatchObject(snapshot(2));
+      await expect(wait).resolves.toMatchObject(httpStatus(snapshot(2)));
     }
     expect(polls).toBe(["capture", "explicit"].includes(mode) ? 2 : 1);
   },

@@ -37,6 +37,7 @@ import {
   f32ToLeBytes,
   leBytesToF32,
   CborError,
+  IndefiniteMap,
 } from "./cbor.js";
 import {
   decodeReceipt,
@@ -1140,6 +1141,8 @@ function decodeSpaceView(value: unknown): SpaceView {
   };
 }
 
+export type ExtractionMode = "enabled" | "disabled";
+
 /** SPACE_CREATE (`0x0070`): explicitly provision the caller's effective space;
  * idempotent (a create for an existing space returns the existing row). */
 export interface SpaceCreateRequest {
@@ -1149,13 +1152,19 @@ export interface SpaceCreateRequest {
   /** Effective identity this create runs as. `null` (CBOR-omitted) runs as
    * the connection's own key-bound identity. */
   actAs?: ActAs | null;
+  /** Extraction mode for the space. Defaults to `enabled`. */
+  extraction?: ExtractionMode;
 }
 
 /** Encode a SPACE_CREATE (`0x0070`) request. */
 export function encodeSpaceCreate(p: SpaceCreateRequest): Uint8Array {
   const entries: [string, unknown][] = [];
   if (p.metadata !== null) entries.push(["metadata", Array.from(p.metadata)]);
-  return toCbor(requestMapWithActAs(entries, p.actAs));
+  const m = requestMapWithActAs(entries, p.actAs);
+  if (p.extraction !== undefined && p.extraction !== "enabled") {
+    m.set("extraction", p.extraction);
+  }
+  return toCbor(m);
 }
 
 /** Decode a SPACE_CREATE (`0x0070`) request payload. */
@@ -1164,6 +1173,9 @@ export function decodeSpaceCreate(bytes: Uint8Array): SpaceCreateRequest {
   return {
     metadata: m.has("metadata") ? Uint8Array.from(asArray(field(m, "metadata")).map(asNum)) : null,
     actAs: decodeOptActAs(m),
+    ...(m.has("extraction")
+      ? { extraction: asTextVariant(field(m, "extraction"), ["enabled", "disabled"]) }
+      : {}),
   };
 }
 
@@ -1394,6 +1406,10 @@ export interface SpaceStatusFailure {
   member: number;
   stage: LifecycleStage;
   cause: LifecycleFailureCause;
+  /** When the failure was recorded, if known. */
+  atUnixNanos?: bigint;
+  /** The memory the failed member wrote, if known. */
+  memoryId?: bigint;
 }
 
 function encodeStatusFailure(failure: SpaceStatusFailure): Map<string, unknown> {
@@ -1402,6 +1418,8 @@ function encodeStatusFailure(failure: SpaceStatusFailure): Map<string, unknown> 
     ["member", failure.member],
     ["stage", failure.stage],
     ["cause", failure.cause],
+    ...optionalField("at_unix_nanos", failure.atUnixNanos, (at) => at),
+    ...optionalField("memory_id", failure.memoryId, (id) => id),
   ]);
 }
 
@@ -1409,9 +1427,11 @@ function decodeStatusFailure(value: unknown): SpaceStatusFailure {
   const m = asMap(value);
   return {
     writeLsn: asU64(field(m, "write_lsn")),
-    member: asLifecycleMember(field(m, "member")),
+    member: asU32(field(m, "member")),
     stage: decodeLifecycleStage(field(m, "stage")),
     cause: decodeLifecycleCause(field(m, "cause")),
+    ...(m.get("at_unix_nanos") != null ? { atUnixNanos: asU64(field(m, "at_unix_nanos")) } : {}),
+    ...(m.get("memory_id") != null ? { memoryId: asMemoryId(field(m, "memory_id")) } : {}),
   };
 }
 
@@ -1481,30 +1501,6 @@ export type UnknownReason = "rebuilding" | "unavailable";
 /** A statistic that is exact, or unknown for a reason. */
 export type Known<T> = { state: "exact"; value: T } | { state: "unknown"; reason: UnknownReason };
 
-/** Live rows of each kind in a space. */
-export interface SpaceCounts {
-  memories: bigint;
-  entities: bigint;
-  relations: bigint;
-  sessions: bigint;
-}
-
-/** Logical bytes a space stores in each store class. */
-export interface StoreClassBytes {
-  records: bigint;
-  vectors: bigint;
-  lexical: bigint;
-  graph: bigint;
-}
-
-/** SPACE_STATE_RESP (`0x00FD`). `statsEpoch` advances whenever a statistic
- * changes. */
-export interface SpaceStateResponse {
-  counts: Known<SpaceCounts>;
-  storedBytes: Known<StoreClassBytes>;
-  statsEpoch: bigint;
-}
-
 function encodeKnown<T>(known: Known<T>, value: (v: T) => Map<string, unknown>): unknown {
   return known.state === "exact"
     ? new Map<string, unknown>([
@@ -1531,58 +1527,127 @@ function decodeKnown<T>(raw: unknown, value: (m: Map<string, unknown>) => T): Kn
   throw new CborError(`unknown statistic state: ${state}`);
 }
 
-/** Encode a SPACE_STATE_RESP (`0x00FD`) payload. */
-export function encodeSpaceStateResponse(p: SpaceStateResponse): Uint8Array {
-  return toCbor(
-    new Map<string, unknown>([
-      [
-        "counts",
-        encodeKnown(
-          p.counts,
-          (c) =>
-            new Map<string, unknown>([
-              ["memories", c.memories],
-              ["entities", c.entities],
-              ["relations", c.relations],
-              ["sessions", c.sessions],
-            ]),
-        ),
-      ],
-      [
-        "stored_bytes",
-        encodeKnown(
-          p.storedBytes,
-          (b) =>
-            new Map<string, unknown>([
-              ["records", b.records],
-              ["vectors", b.vectors],
-              ["lexical", b.lexical],
-              ["graph", b.graph],
-            ]),
-        ),
-      ],
-      ["stats_epoch", p.statsEpoch],
-    ]),
-  );
+export type Count = { state: "exact"; value: bigint } | { state: "unindexed" };
+
+function encodeCount(p: Count): Map<string, unknown> {
+  const m = new Map<string, unknown>([["state", p.state]]);
+  if (p.state === "exact") m.set("value", p.value);
+  return m;
 }
 
-/** Decode a SPACE_STATE_RESP (`0x00FD`) payload. */
+function decodeCount(value: unknown): Count {
+  const m = asMap(value);
+  const state = asTextVariant(field(m, "state"), ["exact", "unindexed"]);
+  return state === "exact" ? { state, value: asU64(field(m, "value")) } : { state };
+}
+
+export interface SpaceCounts {
+  memories: Count;
+  entities: Count;
+  relations: Count;
+  sessions: Count;
+  statements: Count;
+  forgotten: Count;
+}
+
+function encodeSpaceCounts(p: SpaceCounts): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["memories", encodeCount(p.memories)],
+    ["entities", encodeCount(p.entities)],
+    ["relations", encodeCount(p.relations)],
+    ["sessions", encodeCount(p.sessions)],
+    ["statements", encodeCount(p.statements)],
+    ["forgotten", encodeCount(p.forgotten)],
+  ]);
+}
+
+function decodeSpaceCounts(value: unknown): SpaceCounts {
+  const m = asMap(value);
+  return {
+    memories: decodeCount(field(m, "memories")),
+    entities: decodeCount(field(m, "entities")),
+    relations: decodeCount(field(m, "relations")),
+    sessions: decodeCount(field(m, "sessions")),
+    statements: decodeCount(field(m, "statements")),
+    forgotten: decodeCount(field(m, "forgotten")),
+  };
+}
+
+export interface MemoryKindCounts {
+  episodic: Count;
+  semantic: Count;
+  consolidated: Count;
+}
+
+function encodeMemoryKindCounts(p: MemoryKindCounts): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["episodic", encodeCount(p.episodic)],
+    ["semantic", encodeCount(p.semantic)],
+    ["consolidated", encodeCount(p.consolidated)],
+  ]);
+}
+
+function decodeMemoryKindCounts(value: unknown): MemoryKindCounts {
+  const m = asMap(value);
+  return {
+    episodic: decodeCount(field(m, "episodic")),
+    semantic: decodeCount(field(m, "semantic")),
+    consolidated: decodeCount(field(m, "consolidated")),
+  };
+}
+
+export interface StoreClassBytes {
+  records: bigint;
+  vectors: bigint;
+  lexical: bigint;
+  graph: bigint;
+}
+
+function encodeStoreClassBytes(p: StoreClassBytes): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["records", p.records],
+    ["vectors", p.vectors],
+    ["lexical", p.lexical],
+    ["graph", p.graph],
+  ]);
+}
+
+function decodeStoreClassBytes(value: unknown): StoreClassBytes {
+  const m = asMap(value);
+  return {
+    records: asU64(field(m, "records")),
+    vectors: asU64(field(m, "vectors")),
+    lexical: asU64(field(m, "lexical")),
+    graph: asU64(field(m, "graph")),
+  };
+}
+
+export interface SpaceStateResponse {
+  counts: Known<SpaceCounts>;
+  byKind: Known<MemoryKindCounts>;
+  storedBytes: Known<StoreClassBytes>;
+  statsEpoch: bigint;
+  extraction: ExtractionMode;
+}
+
+export function encodeSpaceStateResponse(p: SpaceStateResponse): Uint8Array {
+  const m = new Map<string, unknown>();
+  m.set("counts", encodeKnown(p.counts, encodeSpaceCounts));
+  m.set("by_kind", encodeKnown(p.byKind, encodeMemoryKindCounts));
+  m.set("stored_bytes", encodeKnown(p.storedBytes, encodeStoreClassBytes));
+  m.set("stats_epoch", p.statsEpoch);
+  m.set("extraction", p.extraction);
+  return toCbor(m);
+}
+
 export function decodeSpaceStateResponse(bytes: Uint8Array): SpaceStateResponse {
   const m = asMap(fromCbor(bytes));
   return {
-    counts: decodeKnown(field(m, "counts"), (c) => ({
-      memories: asBig(field(c, "memories")),
-      entities: asBig(field(c, "entities")),
-      relations: asBig(field(c, "relations")),
-      sessions: asBig(field(c, "sessions")),
-    })),
-    storedBytes: decodeKnown(field(m, "stored_bytes"), (b) => ({
-      records: asBig(field(b, "records")),
-      vectors: asBig(field(b, "vectors")),
-      lexical: asBig(field(b, "lexical")),
-      graph: asBig(field(b, "graph")),
-    })),
-    statsEpoch: asBig(field(m, "stats_epoch")),
+    counts: decodeKnown(field(m, "counts"), decodeSpaceCounts),
+    byKind: decodeKnown(field(m, "by_kind"), decodeMemoryKindCounts),
+    storedBytes: decodeKnown(field(m, "stored_bytes"), decodeStoreClassBytes),
+    statsEpoch: asU64(field(m, "stats_epoch")),
+    extraction: asTextVariant(field(m, "extraction"), ["enabled", "disabled"]),
   };
 }
 
@@ -1685,11 +1750,11 @@ function encodeSessionView(v: SessionView): Map<string, unknown> {
 function decodeSessionView(value: unknown): SessionView {
   const m = asMap(value);
   return {
-    sessionId: asBig(field(m, "session_id")),
-    createdAtUnixNanos: asBig(field(m, "created_at_unix_nanos")),
-    lastActiveUnixNanos: asBig(field(m, "last_active_unix_nanos")),
-    title: m.has("title") ? asStr(field(m, "title")) : null,
-    memoryCount: asNum(field(m, "memory_count")),
+    sessionId: asU64(field(m, "session_id")),
+    createdAtUnixNanos: asU64(field(m, "created_at_unix_nanos")),
+    lastActiveUnixNanos: asU64(field(m, "last_active_unix_nanos")),
+    title: asOpt(m.get("title"), asStr),
+    memoryCount: asU32(field(m, "memory_count")),
   };
 }
 
@@ -1807,6 +1872,34 @@ export function decodeSessionListResponse(bytes: Uint8Array): SessionListRespons
     spaceId: asBytes(field(m, "space_id")),
     sessions: asArray(field(m, "sessions")).map(decodeSessionView),
   };
+}
+
+export interface SessionGetRequest {
+  sessionId: bigint;
+  actAs?: ActAs | null;
+}
+
+export function encodeSessionGet(p: SessionGetRequest): Uint8Array {
+  const m = new Map<string, unknown>();
+  m.set("session_id", p.sessionId);
+  if (p.actAs != null) m.set("act_as", encodeActAs(p.actAs));
+  return toCbor(m);
+}
+
+export function decodeSessionGet(bytes: Uint8Array): SessionGetRequest {
+  const m = closedMap(fromCbor(bytes), ["session_id", "act_as"]);
+  return {
+    sessionId: asU64(field(m, "session_id")),
+    ...(m.get("act_as") != null ? { actAs: decodeActAs(field(m, "act_as")) } : {}),
+  };
+}
+
+export function encodeSessionGetResponse(p: SessionView): Uint8Array {
+  return toCbor(encodeSessionView(p));
+}
+
+export function decodeSessionGetResponse(bytes: Uint8Array): SessionView {
+  return decodeSessionView(fromCbor(bytes));
 }
 
 /** SESSION_DELETE (`0x0075`): remove a session's memories + graph rows. Defaults
@@ -3368,7 +3461,7 @@ function decodeAssertionValue(value: unknown): AssertionValue {
   switch (kind) {
     case "entity": {
       const m = closedMap(raw, ["id", "text"]);
-      return { kind, id: asLifecycleUuid(field(m, "id")), text: asOpt(m.get("text"), asStr) };
+      return { kind, id: asUuidBytes(field(m, "id")), text: asOpt(m.get("text"), asStr) };
     }
     case "literal":
       return { kind, text: asStr(raw) };
@@ -3469,7 +3562,7 @@ function decodeAssertionQuantity(value: unknown): AssertionQuantity {
     property: asStr(field(m, "property")),
     of: asOpt(m.get("of"), (entry) => {
       const [kind, raw] = asTagged(entry);
-      if (kind === "entity") return { kind, id: asLifecycleUuid(raw) };
+      if (kind === "entity") return { kind, id: asUuidBytes(raw) };
       if (kind === "role") return { kind, role: asStr(raw) };
       throw new CborError("unknown quantity target variant");
     }),
@@ -3564,7 +3657,7 @@ function encodeAssertionAttribution(value: AssertionAttribution): Map<string, un
 function decodeAttributionAgent(value: unknown): AssertionAttribution["agent"] {
   if (typeof value === "string") return { kind: asTextEnum(value, sourceAgents) };
   const [kind, raw] = asTagged(value);
-  if (kind === "entity") return { kind, id: asLifecycleUuid(raw) };
+  if (kind === "entity") return { kind, id: asUuidBytes(raw) };
   if (kind === "literal") return { kind, text: asStr(raw) };
   throw new CborError("unknown attribution agent variant");
 }
@@ -4160,9 +4253,368 @@ export function inspectCollectionPage<K extends InspectCollection>(
   return pages[collection];
 }
 
-/** Fetch a memory's durable write artifacts and optional paged trace. */
+export type MatchedQuestionSource = "hyde" | "turn";
+
+function decodeMatchedQuestionSource(value: unknown): MatchedQuestionSource {
+  return asTextVariant(value, ["hyde", "turn"]);
+}
+
+export type InspectRelationState = "active" | "superseded" | "tombstoned";
+
+function decodeInspectRelationState(value: unknown): InspectRelationState {
+  return asTextVariant(value, ["active", "superseded", "tombstoned"]);
+}
+
+export type InspectIndexName = "text" | "meaning" | "question" | "graph" | "relationship_search";
+
+function decodeInspectIndexName(value: unknown): InspectIndexName {
+  return asTextVariant(value, ["text", "meaning", "question", "graph", "relationship_search"]);
+}
+
+export type MemoryInspectInclude = "vector";
+
+function decodeMemoryInspectInclude(value: unknown): MemoryInspectInclude {
+  return asTextVariant(value, ["vector"]);
+}
+
+export type MemoryInspectSectionName =
+  | "statements"
+  | "entities"
+  | "relations"
+  | "links"
+  | "questions"
+  | "keywords"
+  | "indexing"
+  | "exchange";
+
+function decodeMemoryInspectSectionName(value: unknown): MemoryInspectSectionName {
+  return asTextVariant(value, [
+    "statements",
+    "entities",
+    "relations",
+    "links",
+    "questions",
+    "keywords",
+    "indexing",
+    "exchange",
+  ]);
+}
+
+/** Rows returned, available total, and whether the section was truncated. */
+export interface MemoryInspectSection<T> {
+  rows: T[];
+  total: bigint | null;
+  truncated: boolean;
+}
+
+function encodeInspectSection<T>(
+  p: MemoryInspectSection<T>,
+  encode: (row: T) => unknown,
+): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["rows", p.rows.map(encode)],
+    ["total", p.total],
+    ["truncated", p.truncated],
+  ]);
+}
+
+function decodeInspectSection<T>(
+  value: unknown,
+  decode: (row: unknown) => T,
+): MemoryInspectSection<T> {
+  const m = closedMap(value, ["rows", "total", "truncated"]);
+  return {
+    rows: asArray(field(m, "rows")).map(decode),
+    total: asOpt(field(m, "total"), asU64),
+    truncated: asBool(field(m, "truncated")),
+  };
+}
+
+export interface MatchedQuestion {
+  ordinal: number;
+  source: MatchedQuestionSource;
+  text: string;
+}
+
+function encodeMatchedQuestion(p: MatchedQuestion): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["ordinal", p.ordinal],
+    ["source", p.source],
+    ["text", p.text],
+  ]);
+}
+
+function decodeMatchedQuestion(value: unknown): MatchedQuestion {
+  const m = closedMap(value, ["ordinal", "source", "text"]);
+  return {
+    ordinal: asU32(field(m, "ordinal")),
+    source: decodeMatchedQuestionSource(field(m, "source")),
+    text: asStr(field(m, "text")),
+  };
+}
+
+export interface InspectTextRange {
+  start: number;
+  end: number;
+}
+
+function encodeInspectTextRange(p: InspectTextRange): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["start", p.start],
+    ["end", p.end],
+  ]);
+}
+
+function decodeInspectTextRange(value: unknown): InspectTextRange {
+  const m = closedMap(value, ["start", "end"]);
+  return {
+    start: asU32(field(m, "start")),
+    end: asU32(field(m, "end")),
+  };
+}
+
+export interface InspectStatement {
+  id: WireUuid;
+  subject: WireUuid;
+  predicate: string;
+  object: StatementObjectWire;
+  kind: StatementKindWire;
+  confidence: number;
+  state: ClaimStateWire;
+  validFrom: bigint;
+  validTo: bigint | null;
+  supersededBy: WireUuid | null;
+  templatedQuestions: string[];
+}
+
+function encodeInspectStatement(p: InspectStatement): Map<string, unknown> {
+  const m = new Map<string, unknown>();
+  m.set("id", p.id);
+  m.set("subject", p.subject);
+  m.set("predicate", p.predicate);
+  m.set("object", encodeStatementObject(p.object));
+  m.set("kind", encodeStatementKind(p.kind));
+  m.set("confidence", f32(p.confidence));
+  m.set("state", p.state);
+  m.set("valid_from", p.validFrom);
+  m.set("valid_to", p.validTo);
+  m.set("superseded_by", p.supersededBy);
+  m.set("templated_questions", p.templatedQuestions);
+  return m;
+}
+
+function decodeInspectStatement(value: unknown): InspectStatement {
+  const m = closedMap(value, [
+    "id",
+    "subject",
+    "predicate",
+    "object",
+    "kind",
+    "confidence",
+    "state",
+    "valid_from",
+    "valid_to",
+    "superseded_by",
+    "templated_questions",
+  ]);
+  return {
+    id: asUuidBytes(field(m, "id")),
+    subject: asUuidBytes(field(m, "subject")),
+    predicate: asStr(field(m, "predicate")),
+    object: decodeStatementObject(field(m, "object")),
+    kind: decodeStatementKind(field(m, "kind")),
+    confidence: asNum(field(m, "confidence")),
+    state: asWireEnum(field(m, "state"), ClaimStateWire) as ClaimStateWire,
+    validFrom: asU64(field(m, "valid_from")),
+    validTo: asOpt(field(m, "valid_to"), asU64),
+    supersededBy: asOpt(field(m, "superseded_by"), asUuidBytes),
+    templatedQuestions: asArray(field(m, "templated_questions")).map(asStr),
+  };
+}
+
+export interface InspectEntity {
+  id: WireUuid;
+  name: string | null;
+  typeQname: string;
+  aliases: string[];
+}
+
+function encodeInspectEntity(p: InspectEntity): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["id", p.id],
+    ["name", p.name],
+    ["type_qname", p.typeQname],
+    ["aliases", p.aliases],
+  ]);
+}
+
+function decodeInspectEntity(value: unknown): InspectEntity {
+  const m = closedMap(value, ["id", "name", "type_qname", "aliases"]);
+  return {
+    id: asUuidBytes(field(m, "id")),
+    name: asOpt(field(m, "name"), asStr),
+    typeQname: asStr(field(m, "type_qname")),
+    aliases: asArray(field(m, "aliases")).map(asStr),
+  };
+}
+
+export interface InspectRelation {
+  id: WireUuid;
+  subject: WireUuid;
+  predicate: string;
+  object: WireUuid;
+  validFrom: bigint;
+  validTo: bigint | null;
+  state: InspectRelationState;
+}
+
+function encodeInspectRelation(p: InspectRelation): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["id", p.id],
+    ["subject", p.subject],
+    ["predicate", p.predicate],
+    ["object", p.object],
+    ["valid_from", p.validFrom],
+    ["valid_to", p.validTo],
+    ["state", p.state],
+  ]);
+}
+
+function decodeInspectRelation(value: unknown): InspectRelation {
+  const m = closedMap(value, [
+    "id",
+    "subject",
+    "predicate",
+    "object",
+    "valid_from",
+    "valid_to",
+    "state",
+  ]);
+  return {
+    id: asUuidBytes(field(m, "id")),
+    subject: asUuidBytes(field(m, "subject")),
+    predicate: asStr(field(m, "predicate")),
+    object: asUuidBytes(field(m, "object")),
+    validFrom: asU64(field(m, "valid_from")),
+    validTo: asOpt(field(m, "valid_to"), asU64),
+    state: decodeInspectRelationState(field(m, "state")),
+  };
+}
+
+export interface InspectQuestion {
+  ordinal: number;
+  text: string;
+  source: MatchedQuestionSource;
+  answerRange?: InspectTextRange;
+}
+
+function encodeInspectQuestion(p: InspectQuestion): Map<string, unknown> {
+  const m = new Map<string, unknown>();
+  m.set("ordinal", p.ordinal);
+  m.set("text", p.text);
+  m.set("source", p.source);
+  if (p.answerRange != null) m.set("answer_range", encodeInspectTextRange(p.answerRange));
+  return m;
+}
+
+function decodeInspectQuestion(value: unknown): InspectQuestion {
+  const m = closedMap(value, ["ordinal", "text", "source", "answer_range"]);
+  return {
+    ordinal: asU32(field(m, "ordinal")),
+    text: asStr(field(m, "text")),
+    source: decodeMatchedQuestionSource(field(m, "source")),
+    ...(m.get("answer_range") != null
+      ? { answerRange: decodeInspectTextRange(field(m, "answer_range")) }
+      : {}),
+  };
+}
+
+export interface InspectKeyword {
+  field: string;
+  term: string;
+  ranges: InspectTextRange[];
+}
+
+function encodeInspectKeyword(p: InspectKeyword): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["field", p.field],
+    ["term", p.term],
+    ["ranges", p.ranges.map(encodeInspectTextRange)],
+  ]);
+}
+
+function decodeInspectKeyword(value: unknown): InspectKeyword {
+  const m = closedMap(value, ["field", "term", "ranges"]);
+  return {
+    field: asStr(field(m, "field")),
+    term: asStr(field(m, "term")),
+    ranges: asArray(field(m, "ranges")).map(decodeInspectTextRange),
+  };
+}
+
+export interface InspectIndex {
+  index: InspectIndexName;
+  state: MemoryPipeline;
+  at: bigint | null;
+}
+
+function encodeInspectIndex(p: InspectIndex): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["index", p.index],
+    ["state", encodeMemoryPipeline(p.state)],
+    ["at", p.at],
+  ]);
+}
+
+function decodeInspectIndex(value: unknown): InspectIndex {
+  const m = closedMap(value, ["index", "state", "at"]);
+  return {
+    index: decodeInspectIndexName(field(m, "index")),
+    state: decodeMemoryPipeline(field(m, "state")),
+    at: asOpt(field(m, "at"), asU64),
+  };
+}
+
+function encodeExchangeMember(p: ExchangeMember): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["memory_id", p.memoryId],
+    ["text", p.text],
+    ...optionalField("created_at", p.createdAt, encodeCreatedAt),
+    ...optionalField("promoted_assertion", p.promotedAssertion, encodePromotedAssertion),
+    ["ingested_at", p.ingestedAt],
+    ["speaker", p.speaker],
+    ["matched", p.matched],
+  ]);
+}
+
+function decodeExchangeMember(value: unknown): ExchangeMember {
+  const m = closedMap(value, [
+    "memory_id",
+    "text",
+    "created_at",
+    "promoted_assertion",
+    "ingested_at",
+    "speaker",
+    "matched",
+  ]);
+  return {
+    memoryId: asMemoryId(field(m, "memory_id")),
+    text: asStr(field(m, "text")),
+    createdAt: asOpt(m.get("created_at"), decodeCreatedAt),
+    promotedAssertion: asOpt(m.get("promoted_assertion"), decodePromotedAssertion),
+    ingestedAt: asU64(field(m, "ingested_at")),
+    speaker: asOpt(field(m, "speaker"), asStr),
+    matched: asBool(field(m, "matched")),
+  };
+}
+
+/** Read available anatomy. Include vector to request the stored embedding;
+ * set `trace` for the source context, paged assertion rows and stage receipts. */
 export interface MemoryInspectRequest {
   memoryId: bigint;
+  sectionLimit?: number;
+  asOf?: bigint;
+  include?: MemoryInspectInclude[];
   actAs?: ActAs | null;
   trace?: boolean;
   limit?: number;
@@ -4171,7 +4623,12 @@ export interface MemoryInspectRequest {
 
 /** Encode a MEMORY_INSPECT (`0x0028`) request. */
 export function encodeMemoryInspect(p: MemoryInspectRequest): Uint8Array {
-  const m = requestMapWithActAs([["memory_id", p.memoryId]], p.actAs);
+  const m = new Map<string, unknown>();
+  m.set("memory_id", p.memoryId);
+  if (p.sectionLimit != null) m.set("section_limit", p.sectionLimit);
+  if (p.asOf != null) m.set("as_of", p.asOf);
+  if (p.include != null && p.include.length > 0) m.set("include", p.include);
+  if (p.actAs != null) m.set("act_as", encodeActAs(p.actAs));
   if (p.trace) m.set("trace", true);
   if (p.limit !== undefined) m.set("limit", asEventNumber(p.limit, 32));
   if (p.cursors !== undefined) {
@@ -4187,11 +4644,25 @@ export function encodeMemoryInspect(p: MemoryInspectRequest): Uint8Array {
 
 /** Decode a MEMORY_INSPECT (`0x0028`) request payload. */
 export function decodeMemoryInspect(bytes: Uint8Array): MemoryInspectRequest {
-  const m = closedMap(fromCbor(bytes), ["memory_id", "act_as", "trace", "limit", "cursors"]);
+  const m = closedMap(fromCbor(bytes), [
+    "memory_id",
+    "section_limit",
+    "as_of",
+    "include",
+    "act_as",
+    "trace",
+    "limit",
+    "cursors",
+  ]);
   const result: MemoryInspectRequest = {
-    memoryId: asBig(field(m, "memory_id")),
-    actAs: decodeOptActAs(m),
-    trace: m.has("trace") ? asBool(field(m, "trace")) : false,
+    memoryId: asMemoryId(field(m, "memory_id")),
+    ...(m.get("section_limit") != null ? { sectionLimit: asU32(field(m, "section_limit")) } : {}),
+    ...(m.get("as_of") != null ? { asOf: asU64(field(m, "as_of")) } : {}),
+    ...(m.get("include") != null
+      ? { include: asArray(field(m, "include")).map(decodeMemoryInspectInclude) }
+      : {}),
+    ...(m.get("act_as") != null ? { actAs: decodeActAs(field(m, "act_as")) } : {}),
+    ...(m.has("trace") ? { trace: asBool(field(m, "trace")) } : {}),
   };
   if (m.get("limit") != null) result.limit = asEventNumber(field(m, "limit"), 32);
   if (m.get("cursors") != null) {
@@ -4204,168 +4675,144 @@ export function decodeMemoryInspect(bytes: Uint8Array): MemoryInspectRequest {
   return result;
 }
 
-/** MEMORY_INSPECT_RESP (`0x00A8`): the durable per-memory artifact bundle —
- * what each write stage produced (embedding vector, redb record, keyword terms,
- * extracted graph) plus the memory text.
- *
- * There is no `found` flag. An id with no memory behind it — or one owned by
- * another `(namespace, space)`, which is deliberately indistinguishable — is
- * answered with `MemoryNotFound` in the `NotFound` category, like every
- * sibling read. A memory that exists but whose bundle has not been written yet
- * is still a success, with an empty `artifact`. */
-export interface MemoryInspectResponse {
-  memoryId: bigint;
-  text: string;
-  artifact: EncodeStageArtifact;
-  /**
-   * Memory-to-memory edges anchored at this memory, both directions.
-   *
-   * NOT the same as `artifact.graph`, which is the extractor's write-time
-   * knowledge graph — an edge asserted later with LINK never appears there.
-   *
-   * **Bounded.** The server returns at most 256 edges *per direction*, so this
-   * array is not necessarily the whole set. Check
-   * {@link memoryInspectEdgesAreComplete} before treating it as an
-   * enumeration.
-   */
-  edges: MemoryEdge[];
-  /**
-   * How many edges are anchored at this memory, both directions, counted
-   * **before** the per-direction cap is applied.
-   *
-   * `edges.length` is smaller than this when the view was cut, so prefer this
-   * for anything a user sees as a count. A server that does not provide a
-   * count decodes as `null` or `undefined`, which is why
-   * {@link memoryInspectEdgesAreComplete} consults the flag and the length
-   * rather than trusting this alone.
-   */
-  edgeTotalCount?: number | null | undefined;
-  /**
-   * True when `edges` carries only part of the set, because at least one
-   * direction holds more edges than this verb returns.
-   *
-   * A caller that needs the complete enumeration reads it from GRAPH_FETCH,
-   * which paginates; MEMORY_INSPECT is a single-shot diagnostic and answers
-   * with a bounded view plus the count it did not show.
-   */
-  edgesTruncated: boolean;
-  sourceContext?: SourceContext | null;
-  assertionInspect?: AssertionInspectView | null;
-  /** Additional trace sections from the authorized inspection. */
-  diagnostics?: MemoryInspectDiagnostics | null;
-}
-
-/**
- * Whether a MEMORY_INSPECT response's `edges` is the full set rather than a
- * capped view.
- *
- * False when the server set `edgesTruncated`, and also when `edgeTotalCount`
- * exceeds the number of edges actually returned. When no total is provided,
- * the truncation flag is authoritative. Use GRAPH_FETCH when this is `false`
- * and the full set is needed.
- */
-export function memoryInspectEdgesAreComplete(r: MemoryInspectResponse): boolean {
-  return !r.edgesTruncated && (r.edgeTotalCount == null || r.edgeTotalCount <= r.edges.length);
-}
-
-/**
- * How many edges the server counted but did not return, or `0` when the view
- * is complete. Useful for an "… and N more" affordance.
- */
-export function memoryInspectEdgesOmitted(r: MemoryInspectResponse): number {
-  return r.edgeTotalCount == null ? 0 : Math.max(0, r.edgeTotalCount - r.edges.length);
-}
-
-/** Which way an edge points relative to the memory being inspected. */
+/** Direction relative to the inspected memory. */
 export enum EdgeDirectionWire {
   Outgoing = 0,
   Incoming = 1,
 }
 
-/**
- * One memory-to-memory edge from MEMORY_INSPECT.
- *
- * `direction` is relative to the inspected memory, which `peer` alone cannot
- * express: without it "this caused that" and "that caused this" are the same
- * row.
- */
+function decodeEdgeDirection(value: unknown): EdgeDirectionWire {
+  return asWireEnum(value, EdgeDirectionWire) as EdgeDirectionWire;
+}
+
+function decodeEdgeKind(value: unknown): EdgeKindWire {
+  return asWireEnum(value, EdgeKindWire) as EdgeKindWire;
+}
 export interface MemoryEdge {
   kind: EdgeKindWire;
   direction: EdgeDirectionWire;
-  /** The memory at the other end, as the 128-bit id. */
   peer: bigint;
   weight: number;
   createdAtUnixNanos: bigint;
   annotation: string | null;
 }
 
-/** Encode a MEMORY_INSPECT_RESP (`0x00A8`) payload. */
-export function encodeMemoryInspectResponse(p: MemoryInspectResponse): Uint8Array {
-  return toCbor(
-    new Map<string, unknown>([
-      ["memory_id", p.memoryId],
-      ["text", p.text],
-      ["artifact", encodeStageArtifact(p.artifact)],
-      [
-        "edges",
-        p.edges.map(
-          (e) =>
-            new Map<string, unknown>([
-              ["kind", e.kind],
-              ["direction", e.direction],
-              ["peer", e.peer],
-              ["weight", f32(e.weight)],
-              ["created_at_unix_nanos", e.createdAtUnixNanos],
-              ["annotation", e.annotation],
-            ]),
-        ),
-      ],
-      ["edge_total_count", p.edgeTotalCount ?? null],
-      ["edges_truncated", p.edgesTruncated],
-      ...optionalField("source_context", p.sourceContext, encodeSourceContext),
-      ...optionalField("assertion_inspect", p.assertionInspect, encodeAssertionInspect),
-      ...optionalField("diagnostics", p.diagnostics, encodeMemoryInspectDiagnostics),
-    ]),
-  );
+function encodeMemoryEdge(p: MemoryEdge): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["kind", p.kind],
+    ["direction", p.direction],
+    ["peer", p.peer],
+    ["weight", f32(p.weight)],
+    ["created_at_unix_nanos", p.createdAtUnixNanos],
+    ["annotation", p.annotation],
+  ]);
 }
 
-/** Decode a MEMORY_INSPECT_RESP (`0x00A8`) payload. */
+function decodeMemoryEdge(value: unknown): MemoryEdge {
+  const m = asMap(value);
+  return {
+    kind: decodeEdgeKind(field(m, "kind")),
+    direction: decodeEdgeDirection(field(m, "direction")),
+    peer: asMemoryId(field(m, "peer")),
+    weight: asNum(field(m, "weight")),
+    createdAtUnixNanos: asU64(field(m, "created_at_unix_nanos")),
+    annotation: m.get("annotation") == null ? null : asStr(m.get("annotation")),
+  };
+}
+
+export interface MemoryInspectResponse {
+  memoryId: bigint;
+  text: string;
+  artifact: EncodeStageArtifact;
+  links: MemoryInspectSection<MemoryEdge>;
+  statements?: MemoryInspectSection<InspectStatement>;
+  entities?: MemoryInspectSection<InspectEntity>;
+  relations?: MemoryInspectSection<InspectRelation>;
+  questions?: MemoryInspectSection<InspectQuestion>;
+  keywords?: MemoryInspectSection<InspectKeyword>;
+  indexing?: MemoryInspectSection<InspectIndex>;
+  exchange?: MemoryInspectSection<ExchangeMember>;
+  pending: MemoryInspectSectionName[];
+  /** Source metadata, on traced reads. */
+  sourceContext?: SourceContext | null;
+  /** Assertion and receipt pages of the published derivation, on traced reads. */
+  assertionInspect?: AssertionInspectView | null;
+  /** Additional trace sections from the authorized inspection. */
+  diagnostics?: MemoryInspectDiagnostics | null;
+}
+
+export function encodeMemoryInspectResponse(p: MemoryInspectResponse): Uint8Array {
+  const m = new Map<string, unknown>();
+  m.set("memory_id", p.memoryId);
+  m.set("text", p.text);
+  m.set("artifact", encodeStageArtifact(p.artifact));
+  m.set("links", encodeInspectSection(p.links, encodeMemoryEdge));
+  if (p.statements != null)
+    m.set("statements", encodeInspectSection(p.statements, encodeInspectStatement));
+  if (p.entities != null) m.set("entities", encodeInspectSection(p.entities, encodeInspectEntity));
+  if (p.relations != null)
+    m.set("relations", encodeInspectSection(p.relations, encodeInspectRelation));
+  if (p.questions != null)
+    m.set("questions", encodeInspectSection(p.questions, encodeInspectQuestion));
+  if (p.keywords != null) m.set("keywords", encodeInspectSection(p.keywords, encodeInspectKeyword));
+  if (p.indexing != null) m.set("indexing", encodeInspectSection(p.indexing, encodeInspectIndex));
+  if (p.exchange != null) m.set("exchange", encodeInspectSection(p.exchange, encodeExchangeMember));
+  m.set("pending", p.pending);
+  if (p.sourceContext != null) m.set("source_context", encodeSourceContext(p.sourceContext));
+  if (p.assertionInspect != null)
+    m.set("assertion_inspect", encodeAssertionInspect(p.assertionInspect));
+  if (p.diagnostics != null) m.set("diagnostics", encodeMemoryInspectDiagnostics(p.diagnostics));
+  return toCbor(m);
+}
+
 export function decodeMemoryInspectResponse(bytes: Uint8Array): MemoryInspectResponse {
   const m = closedMap(fromCbor(bytes), [
     "memory_id",
     "text",
     "artifact",
-    "edges",
-    "edge_total_count",
-    "edges_truncated",
+    "links",
+    "statements",
+    "entities",
+    "relations",
+    "questions",
+    "keywords",
+    "indexing",
+    "exchange",
+    "pending",
     "source_context",
     "assertion_inspect",
     "diagnostics",
   ]);
   return {
-    memoryId: asEventBig(field(m, "memory_id"), 128),
+    memoryId: asMemoryId(field(m, "memory_id")),
     text: asStr(field(m, "text")),
     artifact: decodeStageArtifact(field(m, "artifact")),
-    edges: asArray(field(m, "edges")).map(decodeMemoryEdge),
-    // An unreported total leaves the truncation flag authoritative.
-    edgeTotalCount: m.has("edge_total_count") ? asOpt(m.get("edge_total_count"), asNum) : undefined,
-    edgesTruncated: asBool(field(m, "edges_truncated")),
+    links: decodeInspectSection(field(m, "links"), decodeMemoryEdge),
+    ...(m.get("statements") != null
+      ? { statements: decodeInspectSection(field(m, "statements"), decodeInspectStatement) }
+      : {}),
+    ...(m.get("entities") != null
+      ? { entities: decodeInspectSection(field(m, "entities"), decodeInspectEntity) }
+      : {}),
+    ...(m.get("relations") != null
+      ? { relations: decodeInspectSection(field(m, "relations"), decodeInspectRelation) }
+      : {}),
+    ...(m.get("questions") != null
+      ? { questions: decodeInspectSection(field(m, "questions"), decodeInspectQuestion) }
+      : {}),
+    ...(m.get("keywords") != null
+      ? { keywords: decodeInspectSection(field(m, "keywords"), decodeInspectKeyword) }
+      : {}),
+    ...(m.get("indexing") != null
+      ? { indexing: decodeInspectSection(field(m, "indexing"), decodeInspectIndex) }
+      : {}),
+    ...(m.get("exchange") != null
+      ? { exchange: decodeInspectSection(field(m, "exchange"), decodeExchangeMember) }
+      : {}),
+    pending: asArray(field(m, "pending")).map(decodeMemoryInspectSectionName),
     sourceContext: asOpt(m.get("source_context"), decodeSourceContext),
     assertionInspect: asOpt(m.get("assertion_inspect"), decodeAssertionInspect),
     diagnostics: asOpt(m.get("diagnostics"), decodeMemoryInspectDiagnostics),
-  };
-}
-
-function decodeMemoryEdge(value: unknown): MemoryEdge {
-  const m = asMap(value);
-  const annotation = m.get("annotation");
-  return {
-    kind: asNum(field(m, "kind")) as EdgeKindWire,
-    direction: asWireEnum(field(m, "direction"), EdgeDirectionWire) as EdgeDirectionWire,
-    peer: asBig(field(m, "peer")),
-    weight: asNum(field(m, "weight")),
-    createdAtUnixNanos: asBig(field(m, "created_at_unix_nanos")),
-    annotation: typeof annotation === "string" ? annotation : null,
   };
 }
 
@@ -4609,16 +5056,7 @@ function decodeClaimView(value: unknown): ClaimView {
   };
 }
 
-/**
- * RECALL scope selector. `Space` (default) serves the caller's single
- * `(namespace, space)` on its shard; `Namespace` spans every space in the
- * caller's namespace via the server's cross-shard fan-out + global merge, and
- * never crosses namespaces. Mirrors the server's `RecallScopeWire`.
- *
- * Encoded as the variant-name text string (`"Space"` / `"Namespace"`), matching
- * the server. `RecallRequest.scope` is always present on the wire, exactly as
- * the server serializes it — a plain recall carries `"Space"`.
- */
+/** Native scope tags. RECALL accepts Space (brain-db/crates/brain-ops/src/handlers/recall.rs:133). */
 export type RecallScopeWire = "Space" | "Namespace";
 
 /** RECALL (`0x0021`): retrieve memories by cue, with subject, filters (kind/session/confidence/salience/time), and graph/text toggles. */
@@ -4630,7 +5068,10 @@ export interface RecallRequest {
   sessionFilter: bigint[] | null;
   ageBoundUnixNanos: bigint | null;
   asOfRecordTimeUnixNanos: bigint | null;
-  kindFilter: MemoryKindWire[] | null;
+  kinds?: MemoryKindWire[];
+  speaker?: string;
+  entity?: WireUuid;
+  state?: MemoryListState;
   salienceFloor: number;
   includeEdges: boolean;
   includeGraph: boolean;
@@ -4644,10 +5085,7 @@ export interface RecallRequest {
   /** Effective identity this recall runs as. `null` (CBOR-omitted) runs as
    * the connection's own key-bound identity. */
   actAs?: ActAs | null;
-  /** Recall scope: the caller's single space (`"Space"`, default) or every
-   * space in its namespace (`"Namespace"`). Always serialized, exactly as the
-   * server does — a plain recall carries `"Space"`. Positioned after
-   * `act_as`. */
+  /** Effective-space scope. Defaults to Space. */
   scope: RecallScopeWire;
   /**
    * The shape the caller asks the answer to take.
@@ -4698,7 +5136,10 @@ export function encodeRecall(p: RecallRequest): Uint8Array {
       ["session_filter", p.sessionFilter === null ? null : p.sessionFilter],
       ["age_bound_unix_nanos", p.ageBoundUnixNanos],
       ["as_of_record_time_unix_nanos", p.asOfRecordTimeUnixNanos],
-      ["kind_filter", p.kindFilter === null ? null : p.kindFilter.map((k) => k)],
+      ["kinds", p.kinds ?? []],
+      ...(p.speaker == null ? [] : [["speaker", p.speaker] as [string, unknown]]),
+      ...(p.entity == null ? [] : [["entity", p.entity] as [string, unknown]]),
+      ["state", p.state ?? "current"],
       ["salience_floor", f32(p.salienceFloor)],
       ["include_edges", p.includeEdges],
       ["include_graph", p.includeGraph],
@@ -4732,7 +5173,10 @@ export function decodeRecall(bytes: Uint8Array): RecallRequest {
     "session_filter",
     "age_bound_unix_nanos",
     "as_of_record_time_unix_nanos",
-    "kind_filter",
+    "kinds",
+    "speaker",
+    "entity",
+    "state",
     "salience_floor",
     "include_edges",
     "include_graph",
@@ -4754,7 +5198,10 @@ export function decodeRecall(bytes: Uint8Array): RecallRequest {
     sessionFilter: asOpt(field(m, "session_filter"), (v) => asArray(v).map(asBig)),
     ageBoundUnixNanos: asOpt(field(m, "age_bound_unix_nanos"), asBig),
     asOfRecordTimeUnixNanos: asOpt(field(m, "as_of_record_time_unix_nanos"), asBig),
-    kindFilter: asOpt(field(m, "kind_filter"), (v) => asArray(v).map((k) => asNum(k))),
+    kinds: m.has("kinds") ? asArray(field(m, "kinds")).map(decodeKind) : [],
+    ...(m.get("speaker") != null ? { speaker: asStr(field(m, "speaker")) } : {}),
+    ...(m.get("entity") != null ? { entity: asUuidBytes(field(m, "entity")) } : {}),
+    state: m.has("state") ? decodeMemoryListState(field(m, "state")) : "current",
     salienceFloor: asNum(field(m, "salience_floor")),
     includeEdges: asBool(field(m, "include_edges")),
     includeGraph: m.has("include_graph") ? asBool(field(m, "include_graph")) : true,
@@ -4762,7 +5209,7 @@ export function decodeRecall(bytes: Uint8Array): RecallRequest {
     txnId: asOptBytes(field(m, "txn_id")),
     trace: m.has("trace") ? asBool(field(m, "trace")) : false,
     actAs: decodeOptActAs(m),
-    scope: m.has("scope") ? (asStr(field(m, "scope")) as RecallScopeWire) : "Space",
+    scope: m.has("scope") ? asTextVariant(field(m, "scope"), ["Space", "Namespace"]) : "Space",
     want: m.has("want")
       ? (asOpt(field(m, "want"), (v) => asWireEnum(v, WantWire)) as WantWire | null)
       : null,
@@ -4770,7 +5217,7 @@ export function decodeRecall(bytes: Uint8Array): RecallRequest {
       ? asOpt(field(m, "resolved_cell"), decodeResolvedCell)
       : null,
     claimsCursor: m.has("claims_cursor")
-      ? Uint8Array.from(asArray(field(m, "claims_cursor")).map(asNum))
+      ? decodeByteArray(field(m, "claims_cursor"))
       : new Uint8Array(),
     eventOperator: asOpt(m.get("event_operator"), decodeEventOperator),
   };
@@ -4920,22 +5367,25 @@ export interface MemoryResult {
   memoryId: bigint;
   text: string;
   matchedStatements: MatchedStatement[];
+  matchedQuestion: MatchedQuestion | null;
   exchange: ExchangeMember[];
   similarityScore: number;
   confidence: number;
-  salience: number;
+  salienceNow: number;
   kind: MemoryKindWire;
   /** 16-byte resolved space id echo (CBOR byte string). */
   spaceId: WireUuid;
   sessionId: bigint;
+  sessionOrdinal: bigint | null;
+  lifecycle: MemoryLifecycle;
+  counts: Known<MemoryRowCounts>;
+  pipeline: MemoryPipeline;
   ingestedAt: bigint;
-  lastAccessedAtUnixNanos: bigint;
   edges: EdgeView[] | null;
   contributingRetrievers: RetrieverNameWire[];
   fusedScore: number;
   rerankScore: number | null;
   salienceInitial: number;
-  accessCount: number;
   lsn: bigint;
   flags: number;
   consolidatedAtUnixNanos: bigint | null;
@@ -4963,38 +5413,26 @@ function encodeMemoryResult(r: MemoryResult): Map<string, unknown> {
       ),
     ],
     [
-      "exchange",
-      r.exchange.map(
-        (member) =>
-          new Map<string, unknown>([
-            ["memory_id", member.memoryId],
-            ["text", member.text],
-            ...optionalField("created_at", member.createdAt, encodeCreatedAt),
-            ...optionalField(
-              "promoted_assertion",
-              member.promotedAssertion,
-              encodePromotedAssertion,
-            ),
-            ["ingested_at", member.ingestedAt],
-            ["speaker", member.speaker],
-            ["matched", member.matched],
-          ]),
-      ),
+      "matched_question",
+      r.matchedQuestion == null ? null : encodeMatchedQuestion(r.matchedQuestion),
     ],
+    ["exchange", r.exchange.map(encodeExchangeMember)],
     ["similarity_score", f32(r.similarityScore)],
     ["confidence", f32(r.confidence)],
-    ["salience", f32(r.salience)],
+    ["salience_now", f32(r.salienceNow)],
     ["kind", r.kind],
     ["space_id", r.spaceId],
     ["session_id", r.sessionId],
+    ["session_ordinal", r.sessionOrdinal],
+    ["lifecycle", encodeMemoryLifecycle(r.lifecycle)],
+    ["counts", encodeKnown(r.counts, encodeMemoryRowCounts)],
+    ["pipeline", encodeMemoryPipeline(r.pipeline)],
     ["ingested_at", r.ingestedAt],
-    ["last_accessed_at_unix_nanos", r.lastAccessedAtUnixNanos],
     ["edges", r.edges === null ? null : r.edges.map(encodeEdgeView)],
     ["contributing_retrievers", r.contributingRetrievers.map((x) => x)],
     ["fused_score", f32(r.fusedScore)],
     ["rerank_score", r.rerankScore === null ? null : f32(r.rerankScore)],
     ["salience_initial", f32(r.salienceInitial)],
-    ["access_count", r.accessCount],
     ["lsn", r.lsn],
     ["flags", r.flags],
     ["consolidated_at_unix_nanos", r.consolidatedAtUnixNanos],
@@ -5068,26 +5506,19 @@ function decodeMemoryResult(value: unknown): MemoryResult {
         eventAtUnixNanos: asOpt(field(statement, "event_at_unix_nanos"), asU64),
       };
     }),
-    exchange: asArray(field(m, "exchange")).map((item) => {
-      const member = asMap(item);
-      return {
-        memoryId: asEventBig(field(member, "memory_id"), 128),
-        text: asStr(field(member, "text")),
-        createdAt: asOpt(member.get("created_at"), decodeCreatedAt),
-        promotedAssertion: asOpt(member.get("promoted_assertion"), decodePromotedAssertion),
-        ingestedAt: asU64(field(member, "ingested_at")),
-        speaker: asOpt(field(member, "speaker"), asStr),
-        matched: asBool(field(member, "matched")),
-      };
-    }),
+    matchedQuestion: asOpt(field(m, "matched_question"), decodeMatchedQuestion),
+    exchange: asArray(field(m, "exchange")).map(decodeExchangeMember),
     similarityScore: asNum(field(m, "similarity_score")),
     confidence: asNum(field(m, "confidence")),
-    salience: asNum(field(m, "salience")),
+    salienceNow: asNum(field(m, "salience_now")),
     kind: asWireEnum(field(m, "kind"), MemoryKindWire) as MemoryKindWire,
     spaceId: asBytes(field(m, "space_id")),
     sessionId: asU64(field(m, "session_id")),
+    sessionOrdinal: asOpt(field(m, "session_ordinal"), asU64),
+    lifecycle: decodeMemoryLifecycle(field(m, "lifecycle")),
+    counts: decodeKnown(field(m, "counts"), decodeMemoryRowCounts),
+    pipeline: decodeMemoryPipeline(field(m, "pipeline")),
     ingestedAt: asU64(field(m, "ingested_at")),
-    lastAccessedAtUnixNanos: asU64(field(m, "last_accessed_at_unix_nanos")),
     edges: asOpt(field(m, "edges"), (v) => asArray(v).map(decodeEdgeView)),
     contributingRetrievers: asArray(field(m, "contributing_retrievers")).map(
       (x) => asWireEnum(x, RetrieverNameWire) as RetrieverNameWire,
@@ -5095,8 +5526,7 @@ function decodeMemoryResult(value: unknown): MemoryResult {
     fusedScore: asNum(field(m, "fused_score")),
     rerankScore: asOpt(field(m, "rerank_score"), asNum),
     salienceInitial: asNum(field(m, "salience_initial")),
-    accessCount: asNum(field(m, "access_count")),
-    lsn: asU64(field(m, "lsn")),
+    lsn: asBig(field(m, "lsn")),
     flags: asNum(field(m, "flags")),
     consolidatedAtUnixNanos: asOpt(field(m, "consolidated_at_unix_nanos"), asU64),
     createdAt: asOpt(m.get("created_at"), decodeCreatedAt),
@@ -6136,6 +6566,8 @@ export interface ForgetResponse {
   memoryId: bigint;
   wasAlreadyForgotten: boolean;
   edgesRemoved: number;
+  /** Unix nanosecond restore deadline for a soft forget. */
+  restoreUntil: bigint | null;
 }
 
 /** Encode a FORGET_RESP (`0x00A4`) payload. */
@@ -6145,6 +6577,7 @@ export function encodeForgetResponse(p: ForgetResponse): Uint8Array {
       ["memory_id", p.memoryId],
       ["was_already_forgotten", p.wasAlreadyForgotten],
       ["edges_removed", p.edgesRemoved],
+      ["restore_until", p.restoreUntil],
     ]),
   );
 }
@@ -6156,6 +6589,7 @@ export function decodeForgetResponse(bytes: Uint8Array): ForgetResponse {
     memoryId: asBig(field(m, "memory_id")),
     wasAlreadyForgotten: asBool(field(m, "was_already_forgotten")),
     edgesRemoved: asNum(field(m, "edges_removed")),
+    restoreUntil: asOpt(field(m, "restore_until"), asU64),
   };
 }
 
@@ -6163,13 +6597,19 @@ export function decodeForgetResponse(bytes: Uint8Array): ForgetResponse {
 // ERROR.
 // ---------------------------------------------------------------------------
 
-/** Structured detail sidecar on an ERROR frame: which input was rejected, and
- * the expected and actual values when the refusal knows them. Every member is
- * nullable; the retry hint is `retryAfterMs` on the frame itself. */
+export type MemoryLifecycleReason =
+  | "already_superseded"
+  | "forgotten"
+  | "hard_forgotten"
+  | "restore_window_closed";
+
+/** Structured details on an ERROR frame. Input details are nullable.
+ * Lifecycle conflicts can carry a reason. The retry hint is on the frame. */
 export interface ErrorDetails {
   field: string | null;
   expected: string | null;
   actual: string | null;
+  lifecycleReason?: MemoryLifecycleReason;
 }
 
 /** ERROR (`0x00FF`): the server's structured failure frame — category, code, message, and optional retry-after. */
@@ -6183,6 +6623,7 @@ export interface ErrorResponse {
 
 /** Encode an ERROR (`0x00FF`) frame. */
 export function encodeError(p: ErrorResponse): Uint8Array {
+  const reason = p.details?.lifecycleReason;
   return toCbor(
     new Map<string, unknown>([
       ["code", p.code],
@@ -6196,6 +6637,7 @@ export function encodeError(p: ErrorResponse): Uint8Array {
               ["field", p.details.field],
               ["expected", p.details.expected],
               ["actual", p.details.actual],
+              ...(reason === undefined ? [] : [["lifecycle_reason", reason] as const]),
             ]),
       ],
       ["retry_after_ms", p.retryAfterMs],
@@ -6229,11 +6671,18 @@ export function decodeError(bytes: Uint8Array): ErrorResponse {
     message: asStr(field(m, "message")),
     details: asOpt(field(m, "details"), (v) => {
       const d = asMap(v);
-      return {
+      const details: ErrorDetails = {
         field: asOpt(field(d, "field"), asStr),
         expected: asOpt(field(d, "expected"), asStr),
         actual: asOpt(field(d, "actual"), asStr),
       };
+      if (d.has("lifecycle_reason")) {
+        details.lifecycleReason = asTextVariant<MemoryLifecycleReason>(
+          field(d, "lifecycle_reason"),
+          ["already_superseded", "forgotten", "hard_forgotten", "restore_window_closed"],
+        );
+      }
+      return details;
     }),
     retryAfterMs: asOpt(field(m, "retry_after_ms"), asNum),
   };
@@ -7435,214 +7884,1023 @@ export function decodeUnlinkResponse(bytes: Uint8Array): UnlinkResponse {
 // MEMORY_LIST.
 // ---------------------------------------------------------------------------
 
-/** Sort axis for MEMORY_LIST. Integer discriminant on the wire. Brain supports
- * only `Created` end-to-end; the others are reserved wire values. */
-export enum MemoryListSort {
-  Created = 0,
-  Salience = 1,
-  Occurred = 2,
-  LastAccessed = 3,
+function asU32(value: unknown): number {
+  const n = asU64(value);
+  if (n > 0xffff_ffffn) throw new CborError("expected a u32");
+  return Number(n);
 }
 
-/** Sort direction for MEMORY_LIST. Integer discriminant on the wire. */
+function asMemoryId(value: unknown): bigint {
+  if (typeof value === "number" && !Number.isSafeInteger(value))
+    throw new CborError("expected an exact memory id");
+  const n = asBig(value);
+  if (n < 0n || n >= 1n << 128n) throw new CborError("expected a u128 memory id");
+  return n;
+}
+
+function asTextVariant<T extends string>(value: unknown, variants: readonly T[]): T {
+  for (const variant of variants) if (variant === value) return variant;
+  throw new CborError("unknown text enum variant");
+}
+
+function asU8(value: unknown): number {
+  const n = asU32(value);
+  if (n > 255) throw new CborError("expected a u8");
+  return n;
+}
+
+function decodeByteArray(value: unknown): Uint8Array {
+  return Uint8Array.from(asArray(value), asU8);
+}
+
+function decodeUuidArray(value: unknown): WireUuid {
+  const id = decodeByteArray(value);
+  if (id.length !== 16) throw new CborError("expected a 16-byte identifier");
+  return id;
+}
+
+function decodeKind(value: unknown): MemoryKindWire {
+  return asWireEnum(value, MemoryKindWire) as MemoryKindWire;
+}
+
+export enum MemoryListSort {
+  Created = 0,
+}
 export enum MemoryListDir {
   Asc = 0,
   Desc = 1,
 }
 
-/** Which time field a MEMORY_LIST `from`/`to` range filters on. Integer
- * discriminant on the wire. Brain supports only `Created`. */
-export enum MemoryListTimeAxis {
-  Created = 0,
-  Occurred = 1,
+function decodeMemoryListSort(value: unknown): MemoryListSort {
+  return asWireEnum(value, MemoryListSort) as MemoryListSort;
 }
 
-/**
- * MEMORY_LIST (`0x0027`): a paginated keyset enumeration of the caller's
- * `(namespace, space)` memories. Not RECALL — no query, no ranking. It walks
- * the tenant timeline in a stable order and returns a page plus an opaque
- * keyset cursor. Brain supports only `sort = Created` with either direction;
- * other sort axes are reserved wire values and are rejected. Empty `kinds`
- * and `textContains` mean no filter, and a zero
- * time bound means no bound. Salience bounds are always inclusive, so an
- * unbounded salience window is `0.0..=1.0`, not `0.0..=0.0`. `limit = 0` is
- * rejected rather than treated as unlimited. `timeAxis` is a selector (`0`
- * means `Created`; `Occurred` is currently rejected), not an unset filter.
- */
+function decodeMemoryListDir(value: unknown): MemoryListDir {
+  return asWireEnum(value, MemoryListDir) as MemoryListDir;
+}
+export type MemoryListState = "current" | "superseded" | "forgotten";
+
+function decodeMemoryListState(value: unknown): MemoryListState {
+  return asTextVariant(value, ["current", "superseded", "forgotten"]);
+}
+
+export type MemoryListPipeline = "settled" | "processing" | "failed";
+
+function decodeMemoryListPipeline(value: unknown): MemoryListPipeline {
+  return asTextVariant(value, ["settled", "processing", "failed"]);
+}
+
+export type MemoryPipelineStage =
+  | "extraction"
+  | "entity_resolution"
+  | "statement_indexing"
+  | "lexical_publication"
+  | "statement_vectors"
+  | "auto_edges"
+  | "temporal_edges";
+
+function decodeMemoryPipelineStage(value: unknown): MemoryPipelineStage {
+  return asTextVariant(value, [
+    "extraction",
+    "entity_resolution",
+    "statement_indexing",
+    "lexical_publication",
+    "statement_vectors",
+    "auto_edges",
+    "temporal_edges",
+  ]);
+}
+
+export type MemoryPipelineCause =
+  | "permanent_provider_failure"
+  | "retry_exhausted"
+  | "publication_failed"
+  | "invalid_data";
+
+function decodeMemoryPipelineCause(value: unknown): MemoryPipelineCause {
+  return asTextVariant(value, [
+    "permanent_provider_failure",
+    "retry_exhausted",
+    "publication_failed",
+    "invalid_data",
+  ]);
+}
+
+export type MemoryLifecycle =
+  | { state: "current" }
+  | { state: "superseded"; supersededBy: bigint }
+  | { state: "forgotten"; forgottenAt: bigint; restoreUntil?: bigint };
+
+function encodeMemoryLifecycle(p: MemoryLifecycle): Map<string, unknown> {
+  const m = new Map<string, unknown>([["state", p.state]]);
+  if (p.state === "superseded") m.set("superseded_by", p.supersededBy);
+  if (p.state === "forgotten") {
+    m.set("forgotten_at", p.forgottenAt);
+    if (p.restoreUntil !== undefined) m.set("restore_until", p.restoreUntil);
+  }
+  return m;
+}
+
+function decodeMemoryLifecycle(value: unknown): MemoryLifecycle {
+  const m = asMap(value);
+  const state = decodeMemoryListState(field(m, "state"));
+  const supersededBy = asOpt(m.get("superseded_by"), asMemoryId);
+  const forgottenAt = asOpt(m.get("forgotten_at"), asU64);
+  const restoreUntil = asOpt(m.get("restore_until"), asU64);
+  if (state === "current" && supersededBy === null && forgottenAt === null && restoreUntil === null)
+    return { state };
+  if (
+    state === "superseded" &&
+    supersededBy !== null &&
+    forgottenAt === null &&
+    restoreUntil === null
+  )
+    return { state, supersededBy };
+  if (state === "forgotten" && supersededBy === null && forgottenAt !== null) {
+    return { state, forgottenAt, ...(restoreUntil === null ? {} : { restoreUntil }) };
+  }
+  throw new CborError("memory lifecycle fields do not match state");
+}
+
+export type MemoryPipeline =
+  | { state: "settled" }
+  | { state: "processing"; stage?: MemoryPipelineStage }
+  | { state: "failed"; stage: MemoryPipelineStage; cause: MemoryPipelineCause }
+  | { state: "unknown"; reason: UnknownReason };
+
+function encodeMemoryPipeline(p: MemoryPipeline): Map<string, unknown> {
+  const m = new Map<string, unknown>([["state", p.state]]);
+  if ("stage" in p && p.stage !== undefined) m.set("stage", p.stage);
+  if (p.state === "failed") m.set("cause", p.cause);
+  if (p.state === "unknown") m.set("reason", p.reason);
+  return m;
+}
+
+function decodeMemoryPipeline(value: unknown): MemoryPipeline {
+  const m = asMap(value);
+  const state = asTextVariant(field(m, "state"), ["settled", "processing", "failed", "unknown"]);
+  switch (state) {
+    case "settled":
+      return { state };
+    case "processing": {
+      const stage = asOpt(m.get("stage"), decodeMemoryPipelineStage);
+      return stage === null ? { state } : { state, stage };
+    }
+    case "failed":
+      return {
+        state,
+        stage: decodeMemoryPipelineStage(field(m, "stage")),
+        cause: decodeMemoryPipelineCause(field(m, "cause")),
+      };
+    case "unknown":
+      return { state, reason: asTextVariant(field(m, "reason"), ["rebuilding", "unavailable"]) };
+  }
+}
+
+export type MemoryListTotal =
+  | { exactness: "exact" | "estimate"; value: bigint }
+  | { exactness: "unknown" };
+
+function encodeMemoryListTotal(p: MemoryListTotal): Map<string, unknown> {
+  const m = new Map<string, unknown>([["exactness", p.exactness]]);
+  if (p.exactness !== "unknown") m.set("value", p.value);
+  return m;
+}
+
+function decodeMemoryListTotal(value: unknown): MemoryListTotal {
+  const m = asMap(value);
+  const exactness = asTextVariant(field(m, "exactness"), ["exact", "estimate", "unknown"]);
+  return exactness === "unknown" ? { exactness } : { exactness, value: asU64(field(m, "value")) };
+}
+
+export type MemoryPipelineStageRecord = {
+  stage: MemoryPipelineStage;
+  attempt: bigint;
+  at: bigint | null;
+} & (
+  | { state: "queued" | "started" | "retrying" | "completed" | "skipped" }
+  | { state: "failed"; cause: MemoryPipelineCause }
+);
+
+function encodeMemoryPipelineStageRecord(p: MemoryPipelineStageRecord): IndefiniteMap {
+  const m = new IndefiniteMap([
+    ["stage", p.stage],
+    ["state", p.state],
+  ]);
+  if (p.state === "failed") m.set("cause", p.cause);
+  m.set("attempt", p.attempt);
+  m.set("at", p.at);
+  return m;
+}
+
+function decodeMemoryPipelineStageRecord(value: unknown): MemoryPipelineStageRecord {
+  const m = asMap(value);
+  const state = asTextVariant(field(m, "state"), [
+    "queued",
+    "started",
+    "retrying",
+    "completed",
+    "failed",
+    "skipped",
+  ]);
+  const common = {
+    stage: decodeMemoryPipelineStage(field(m, "stage")),
+    attempt: asU64(field(m, "attempt")),
+    at: asOpt(field(m, "at"), asU64),
+  };
+  return state === "failed"
+    ? { ...common, state, cause: decodeMemoryPipelineCause(field(m, "cause")) }
+    : { ...common, state };
+}
+/** Apply filters in the effective space. To continue, reuse the filters and supply the prior nextCursor. */
 export interface MemoryListRequest {
   sort: MemoryListSort;
   dir: MemoryListDir;
-  /** Page size, validated server-side to `1..=100`; `0` is rejected. */
   limit: number;
-  /** Empty on first page; opaque continuation token otherwise. */
   cursor: Uint8Array;
-  /** Empty = all kinds; otherwise only these memory kinds are returned. */
   kinds: MemoryKindWire[];
-  /** When false, tombstoned memories are excluded; when true, both active and
-   * tombstoned rows are enumerated. */
-  includeTombstoned: boolean;
-  /** Which time field the `from`/`to` bounds apply to. */
-  timeAxis: MemoryListTimeAxis;
-  /** Inclusive lower time bound in unix-nanos; `0` = no lower bound. */
-  fromUnixNanos: bigint;
-  /** Inclusive upper time bound in unix-nanos; `0` = no upper bound. */
-  toUnixNanos: bigint;
-  /** Inclusive salience floor in `[0, 1]`; this is always a bound. */
-  salienceMin: number;
-  /** Inclusive salience ceiling in `[0, 1]`; use `1.0` for no upper bound. */
-  salienceMax: number;
-  /**
-   * Substring/token filter over memory text; empty = no filter.
-   * Only the empty value is served: a non-empty filter is refused
-   * rather than answered by scanning every text body. RECALL is the
-   * supported way to find memories by their content.
-   */
-  textContains: string;
-  /** Effective identity this list runs as. `null` (CBOR-omitted) runs as the
-   * connection's own key-bound identity. */
+  q?: string;
+  state?: MemoryListState;
+  pipeline?: MemoryListPipeline;
+  speaker?: string;
+  entity?: WireUuid;
+  session?: bigint;
+  ids?: bigint[];
+  ingestedFrom?: bigint;
+  ingestedTo?: bigint;
   actAs?: ActAs | null;
 }
 
-/** Encode a MEMORY_LIST (`0x0027`) request. `act_as` trails when present. */
 export function encodeMemoryList(p: MemoryListRequest): Uint8Array {
-  return toCbor(
-    requestMapWithActAs(
-      [
-        ["sort", p.sort],
-        ["dir", p.dir],
-        ["limit", p.limit],
-        // `cursor` is `Vec<u8>` without serde_bytes server-side → a CBOR array
-        // of ints, not a byte string (matches statement/relation/entity list).
-        ["cursor", Array.from(p.cursor)],
-        ["kinds", p.kinds.map((k) => k)],
-        ["include_tombstoned", p.includeTombstoned],
-        ["time_axis", p.timeAxis],
-        ["from_unix_nanos", p.fromUnixNanos],
-        ["to_unix_nanos", p.toUnixNanos],
-        ["salience_min", f32(p.salienceMin)],
-        ["salience_max", f32(p.salienceMax)],
-        ["text_contains", p.textContains],
-      ],
-      p.actAs,
-    ),
-  );
+  const m = new Map<string, unknown>();
+  m.set("sort", p.sort);
+  m.set("dir", p.dir);
+  m.set("limit", p.limit);
+  m.set("cursor", Array.from(p.cursor));
+  m.set("kinds", p.kinds);
+  if (p.q != null) m.set("q", p.q);
+  m.set("state", p.state ?? "current");
+  if (p.pipeline != null) m.set("pipeline", p.pipeline);
+  if (p.speaker != null) m.set("speaker", p.speaker);
+  if (p.entity != null) m.set("entity", Array.from(p.entity));
+  if (p.session != null) m.set("session", p.session);
+  if (p.ids != null && p.ids.length > 0) m.set("ids", p.ids);
+  if (p.ingestedFrom != null) m.set("ingested_from", p.ingestedFrom);
+  if (p.ingestedTo != null) m.set("ingested_to", p.ingestedTo);
+  if (p.actAs != null) m.set("act_as", encodeActAs(p.actAs));
+  return toCbor(m);
 }
 
-/** Decode a MEMORY_LIST (`0x0027`) request payload. */
 export function decodeMemoryList(bytes: Uint8Array): MemoryListRequest {
-  const m = asMap(fromCbor(bytes));
+  const m = closedMap(fromCbor(bytes), [
+    "sort",
+    "dir",
+    "limit",
+    "cursor",
+    "kinds",
+    "q",
+    "state",
+    "pipeline",
+    "speaker",
+    "entity",
+    "session",
+    "ids",
+    "ingested_from",
+    "ingested_to",
+    "act_as",
+  ]);
   return {
-    sort: asNum(field(m, "sort")),
-    dir: asNum(field(m, "dir")),
-    limit: asNum(field(m, "limit")),
-    cursor: Uint8Array.from(asArray(field(m, "cursor")).map(asNum)),
-    kinds: asArray(field(m, "kinds")).map((k) => asNum(k)),
-    includeTombstoned: asBool(field(m, "include_tombstoned")),
-    timeAxis: asNum(field(m, "time_axis")),
-    fromUnixNanos: asBig(field(m, "from_unix_nanos")),
-    toUnixNanos: asBig(field(m, "to_unix_nanos")),
-    salienceMin: asNum(field(m, "salience_min")),
-    salienceMax: asNum(field(m, "salience_max")),
-    textContains: asStr(field(m, "text_contains")),
-    actAs: decodeOptActAs(m),
+    sort: decodeMemoryListSort(field(m, "sort")),
+    dir: decodeMemoryListDir(field(m, "dir")),
+    limit: asU32(field(m, "limit")),
+    cursor: decodeByteArray(field(m, "cursor")),
+    kinds: asArray(field(m, "kinds")).map(decodeKind),
+    ...(m.get("q") != null ? { q: asStr(field(m, "q")) } : {}),
+    state: m.has("state") ? decodeMemoryListState(field(m, "state")) : "current",
+    ...(m.get("pipeline") != null
+      ? { pipeline: decodeMemoryListPipeline(field(m, "pipeline")) }
+      : {}),
+    ...(m.get("speaker") != null ? { speaker: asStr(field(m, "speaker")) } : {}),
+    ...(m.get("entity") != null ? { entity: decodeUuidArray(field(m, "entity")) } : {}),
+    ...(m.get("session") != null ? { session: asU64(field(m, "session")) } : {}),
+    ...(m.get("ids") != null ? { ids: asArray(field(m, "ids")).map(asMemoryId) } : {}),
+    ...(m.get("ingested_from") != null ? { ingestedFrom: asU64(field(m, "ingested_from")) } : {}),
+    ...(m.get("ingested_to") != null ? { ingestedTo: asU64(field(m, "ingested_to")) } : {}),
+    ...(m.get("act_as") != null ? { actAs: decodeActAs(field(m, "act_as")) } : {}),
   };
 }
 
-/** One memory in a MEMORY_LIST response batch: the enumeration-relevant fields
- * plus relationship-handle counts. */
-export interface MemoryListItem {
-  memoryId: bigint;
-  /** 16-byte resolved space id echo (CBOR byte string). */
-  spaceId: WireUuid;
-  sessionId: bigint;
-  text: string;
-  /** Raw memory-kind byte (0 = Episodic, 1 = Semantic, 2 = Consolidated). */
-  kind: number;
-  /** Lifecycle state byte (0 = active, 1 = tombstoned). */
-  state: number;
-  ingestedAt: bigint;
-  createdAt: CreatedAt | null;
-  lastAccessedAtUnixNanos: bigint;
-  /** Point-in-time salience snapshot (it decays). */
-  salience: number;
-  accessCount: number;
-  sourceRequestId: Uint8Array;
-  statementCount: number;
-  entityCount: number;
-  relationCount: number;
+export interface MemoryRowCounts {
+  statements: bigint;
+  entities: bigint;
+  people: bigint;
+  relations: bigint;
+  linksIn: bigint;
+  linksOut: bigint;
 }
 
-function encodeMemoryListItem(i: MemoryListItem): Map<string, unknown> {
+function encodeMemoryRowCounts(p: MemoryRowCounts): Map<string, unknown> {
   return new Map<string, unknown>([
-    ["memory_id", i.memoryId],
-    ["space_id", i.spaceId],
-    ["session_id", i.sessionId],
-    ["text", i.text],
-    ["kind", i.kind],
-    ["state", i.state],
-    ["ingested_at", i.ingestedAt],
-    ...optionalField("created_at", i.createdAt, encodeCreatedAt),
-    ["last_accessed_at_unix_nanos", i.lastAccessedAtUnixNanos],
-    ["salience", f32(i.salience)],
-    ["access_count", i.accessCount],
-    ["source_request_id", i.sourceRequestId],
-    ["statement_count", i.statementCount],
-    ["entity_count", i.entityCount],
-    ["relation_count", i.relationCount],
+    ["statements", p.statements],
+    ["entities", p.entities],
+    ["people", p.people],
+    ["relations", p.relations],
+    ["links_in", p.linksIn],
+    ["links_out", p.linksOut],
   ]);
+}
+
+function decodeMemoryRowCounts(value: unknown): MemoryRowCounts {
+  const m = asMap(value);
+  return {
+    statements: asU64(field(m, "statements")),
+    entities: asU64(field(m, "entities")),
+    people: asU64(field(m, "people")),
+    relations: asU64(field(m, "relations")),
+    linksIn: asU64(field(m, "links_in")),
+    linksOut: asU64(field(m, "links_out")),
+  };
+}
+
+export interface MemoryListItem {
+  memoryId: bigint;
+  spaceId: WireUuid;
+  sessionId: bigint;
+  sessionOrdinal: bigint | null;
+  speaker: string | null;
+  text: string;
+  kind: number;
+  lifecycle: MemoryLifecycle;
+  ingestedAt: bigint;
+  createdAt: CreatedAt | null;
+  salienceNow: number;
+  salienceInitial: number;
+  counts: Known<MemoryRowCounts>;
+  pipeline: MemoryPipeline;
+  source?: MemorySource;
+}
+
+function encodeMemoryListItem(p: MemoryListItem): Map<string, unknown> {
+  const m = new Map<string, unknown>([
+    ["memory_id", p.memoryId],
+    ["space_id", p.spaceId],
+    ["session_id", p.sessionId],
+    ["session_ordinal", p.sessionOrdinal],
+    ["speaker", p.speaker],
+    ["text", p.text],
+    ["kind", p.kind],
+    ["lifecycle", encodeMemoryLifecycle(p.lifecycle)],
+    ["ingested_at", p.ingestedAt],
+    ...optionalField("created_at", p.createdAt, encodeCreatedAt),
+    ["salience_now", f32(p.salienceNow)],
+    ["salience_initial", f32(p.salienceInitial)],
+    ["counts", encodeKnown(p.counts, encodeMemoryRowCounts)],
+    ["pipeline", encodeMemoryPipeline(p.pipeline)],
+  ]);
+  if (p.source !== undefined) m.set("source", encodeMemorySource(p.source));
+  return m;
 }
 
 function decodeMemoryListItem(value: unknown): MemoryListItem {
   const m = asMap(value);
   return {
-    memoryId: asEventBig(field(m, "memory_id"), 128),
-    spaceId: asBytes(field(m, "space_id")),
+    memoryId: asMemoryId(field(m, "memory_id")),
+    spaceId: asUuidBytes(field(m, "space_id")),
     sessionId: asU64(field(m, "session_id")),
+    sessionOrdinal: asOpt(field(m, "session_ordinal"), asU64),
+    speaker: asOpt(field(m, "speaker"), asStr),
     text: asStr(field(m, "text")),
-    kind: asNum(field(m, "kind")),
-    state: asNum(field(m, "state")),
+    kind: asU8(field(m, "kind")),
+    lifecycle: decodeMemoryLifecycle(field(m, "lifecycle")),
     ingestedAt: asU64(field(m, "ingested_at")),
     createdAt: asOpt(m.get("created_at"), decodeCreatedAt),
-    lastAccessedAtUnixNanos: asU64(field(m, "last_accessed_at_unix_nanos")),
-    salience: asNum(field(m, "salience")),
-    accessCount: asNum(field(m, "access_count")),
-    sourceRequestId: asBytes(field(m, "source_request_id")),
-    statementCount: asNum(field(m, "statement_count")),
-    entityCount: asNum(field(m, "entity_count")),
-    relationCount: asNum(field(m, "relation_count")),
+    salienceNow: asNum(field(m, "salience_now")),
+    salienceInitial: asNum(field(m, "salience_initial")),
+    counts: decodeKnown(field(m, "counts"), decodeMemoryRowCounts),
+    pipeline: decodeMemoryPipeline(field(m, "pipeline")),
+    ...(m.get("source") == null ? {} : { source: decodeMemorySource(field(m, "source")) }),
   };
 }
 
-/** One streamed MEMORY_LIST_RESP (`0x00A7`) frame. The last frame carries
- * `isFinal = true`; a non-empty `nextCursor` means more pages remain. */
-export interface MemoryListResponseFrame {
+/** A nonempty nextCursor signals more work, including when the current page is empty. */
+export interface MemoryListResponse {
   items: MemoryListItem[];
   nextCursor: Uint8Array;
-  cumulativeCount: number;
-  isFinal: boolean;
+  total: MemoryListTotal;
+  scannedThrough?: bigint;
 }
 
-/** Encode one MEMORY_LIST_RESP (`0x00A7`) streamed frame. */
-export function encodeMemoryListResponse(p: MemoryListResponseFrame): Uint8Array {
+export function encodeMemoryListResponse(p: MemoryListResponse): Uint8Array {
+  const m = new Map<string, unknown>();
+  m.set("items", p.items.map(encodeMemoryListItem));
+  m.set("next_cursor", Array.from(p.nextCursor));
+  m.set("total", encodeMemoryListTotal(p.total));
+  if (p.scannedThrough != null) m.set("scanned_through", p.scannedThrough);
+  return toCbor(m);
+}
+
+export function decodeMemoryListResponse(bytes: Uint8Array): MemoryListResponse {
+  const m = asMap(fromCbor(bytes));
+  return {
+    items: asArray(field(m, "items")).map(decodeMemoryListItem),
+    nextCursor: decodeByteArray(field(m, "next_cursor")),
+    total: decodeMemoryListTotal(field(m, "total")),
+    ...(m.get("scanned_through") != null
+      ? { scannedThrough: asU64(field(m, "scanned_through")) }
+      : {}),
+  };
+}
+
+export interface MemoryGetRequest {
+  memoryId: bigint;
+  actAs?: ActAs | null;
+}
+
+export function encodeMemoryGet(p: MemoryGetRequest): Uint8Array {
+  const m = new Map<string, unknown>();
+  m.set("memory_id", p.memoryId);
+  if (p.actAs != null) m.set("act_as", encodeActAs(p.actAs));
+  return toCbor(m);
+}
+
+export function decodeMemoryGet(bytes: Uint8Array): MemoryGetRequest {
+  const m = closedMap(fromCbor(bytes), ["memory_id", "act_as"]);
+  return {
+    memoryId: asMemoryId(field(m, "memory_id")),
+    ...(m.get("act_as") != null ? { actAs: decodeActAs(field(m, "act_as")) } : {}),
+  };
+}
+
+export interface MemoryPipelineDetail {
+  settled: boolean;
+  stages: MemoryPipelineStageRecord[];
+}
+
+function encodeMemoryPipelineDetail(p: MemoryPipelineDetail): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["settled", p.settled],
+    ["stages", p.stages.map(encodeMemoryPipelineStageRecord)],
+  ]);
+}
+
+function decodeMemoryPipelineDetail(value: unknown): MemoryPipelineDetail {
+  const m = asMap(value);
+  return {
+    settled: asBool(field(m, "settled")),
+    stages: asArray(field(m, "stages")).map(decodeMemoryPipelineStageRecord),
+  };
+}
+
+/** Optional attribution on a stored memory. */
+export interface MemorySource {
+  clientRequestId?: string;
+  keyId?: WireUuid;
+}
+
+const clientRequestIdEncoder = new TextEncoder();
+
+function decodeMemorySource(value: unknown): MemorySource {
+  const m = closedMap(value, ["client_request_id", "key_id"]);
+  const clientRequestId = asOpt(m.get("client_request_id"), asStr);
+  const keyId = asOpt(m.get("key_id"), asUuidBytes);
+  if (clientRequestId !== null) {
+    const length = clientRequestIdEncoder.encode(clientRequestId).byteLength;
+    if (length < 1 || length > 128) throw new CborError("invalid client request id length");
+  }
+  return {
+    ...(clientRequestId === null ? {} : { clientRequestId }),
+    ...(keyId === null ? {} : { keyId }),
+  };
+}
+
+function encodeMemorySource(p: MemorySource): Map<string, unknown> {
+  const m = new Map<string, unknown>();
+  if (p.clientRequestId !== undefined) m.set("client_request_id", p.clientRequestId);
+  if (p.keyId !== undefined) m.set("key_id", p.keyId);
+  return m;
+}
+
+export interface MemoryGetResponse {
+  memory: MemoryListItem;
+  textLen: number;
+  lsn: bigint;
+  /** Brain ingestion time of the stored memory. */
+  storedAt: bigint;
+  supersedes?: bigint;
+  supersededBy?: bigint;
+  pipeline: Known<MemoryPipelineDetail>;
+}
+
+export function encodeMemoryGetResponse(p: MemoryGetResponse): Uint8Array {
+  const m = new Map<string, unknown>();
+  m.set("memory", encodeMemoryListItem(p.memory));
+  m.set("text_len", p.textLen);
+  m.set("lsn", p.lsn);
+  m.set("stored_at", p.storedAt);
+  if (p.supersedes != null) m.set("supersedes", p.supersedes);
+  if (p.supersededBy != null) m.set("superseded_by", p.supersededBy);
+  m.set("pipeline", encodeKnown(p.pipeline, encodeMemoryPipelineDetail));
+  return toCbor(m);
+}
+
+export function decodeMemoryGetResponse(bytes: Uint8Array): MemoryGetResponse {
+  const m = asMap(fromCbor(bytes));
+  return {
+    memory: decodeMemoryListItem(field(m, "memory")),
+    textLen: asU32(field(m, "text_len")),
+    lsn: asU64(field(m, "lsn")),
+    storedAt: asU64(field(m, "stored_at")),
+    ...(m.get("supersedes") != null ? { supersedes: asMemoryId(field(m, "supersedes")) } : {}),
+    ...(m.get("superseded_by") != null
+      ? { supersededBy: asMemoryId(field(m, "superseded_by")) }
+      : {}),
+    pipeline: decodeKnown(field(m, "pipeline"), decodeMemoryPipelineDetail),
+  };
+}
+
+interface MemoryLifecycleTarget {
+  memoryId: bigint;
+  actAs?: ActAs;
+}
+
+function decodeLifecycleMemoryId(value: unknown): bigint {
+  const id = asMemoryId(value);
+  if ((id & 0xffffn) !== 0n || ((id >> 16n) & 0xffff_ffffn) === 0n) {
+    throw new CborError("invalid memory_id");
+  }
+  return id;
+}
+
+function decodeLifecycleTarget(m: Map<string, unknown>): MemoryLifecycleTarget {
+  const actAs = asOpt(m.get("act_as"), decodeActAs);
+  return {
+    memoryId: decodeLifecycleMemoryId(field(m, "memory_id")),
+    ...(actAs === null ? {} : { actAs }),
+  };
+}
+
+function encodeLifecycleTarget(
+  p: MemoryLifecycleTarget,
+  fields: [string, unknown][] = [],
+): Uint8Array {
+  const m = new Map<string, unknown>([
+    ["memory_id", decodeLifecycleMemoryId(p.memoryId)],
+    ...fields,
+  ]);
+  if (p.actAs !== undefined) m.set("act_as", encodeActAs(p.actAs));
+  return toCbor(m);
+}
+
+function lifecyclePageLimit(value: unknown): number {
+  const limit = asU32(value);
+  if (limit < 1 || limit > 100) throw new CborError("limit must be between 1 and 100");
+  return limit;
+}
+
+function readLifecycleCursor(m: Map<string, unknown>, key: string): Uint8Array {
+  return m.has(key) ? decodeByteArray(field(m, key)) : new Uint8Array();
+}
+
+function writeLifecycleCursor(m: Map<string, unknown>, key: string, cursor?: Uint8Array): void {
+  if (cursor?.length) m.set(key, Array.from(cursor));
+}
+
+export interface MemoryHistoryRequest {
+  memoryId: bigint;
+  limit?: number;
+  cursor?: Uint8Array;
+  actAs?: ActAs;
+}
+
+export type MemoryHistoryKind =
+  | "stored"
+  | "fact_added"
+  | "fact_superseded"
+  | "fact_retracted"
+  | "relation_added"
+  | "relation_superseded"
+  | "linked"
+  | "unlinked"
+  | "superseded"
+  | "forgotten"
+  | "restored"
+  | "reextracted";
+
+const historyChanges: readonly MemoryHistoryKind[] = [
+  "stored",
+  "fact_added",
+  "fact_superseded",
+  "fact_retracted",
+  "relation_added",
+  "relation_superseded",
+  "linked",
+  "unlinked",
+  "superseded",
+  "forgotten",
+  "restored",
+  "reextracted",
+];
+
+export interface MemoryHistoryEntry {
+  at: bigint;
+  change: MemoryHistoryKind;
+  objectId?: WireUuid;
+  byMemory?: bigint;
+  actor?: WireUuid;
+}
+
+export interface MemoryHistoryResponse {
+  items: MemoryHistoryEntry[];
+  nextCursor: Uint8Array;
+  truncatedBefore?: bigint;
+}
+
+export function encodeMemoryHistory(p: MemoryHistoryRequest): Uint8Array {
+  const fields = new Map<string, unknown>([["limit", lifecyclePageLimit(p.limit ?? 50)]]);
+  writeLifecycleCursor(fields, "cursor", p.cursor);
+  return encodeLifecycleTarget(p, [...fields]);
+}
+
+export function decodeMemoryHistory(bytes: Uint8Array): MemoryHistoryRequest {
+  const m = closedMap(fromCbor(bytes), ["memory_id", "limit", "cursor", "act_as"]);
+  return {
+    ...decodeLifecycleTarget(m),
+    limit: m.has("limit") ? lifecyclePageLimit(field(m, "limit")) : 50,
+    cursor: readLifecycleCursor(m, "cursor"),
+  };
+}
+
+function encodeMemoryHistoryEntry(p: MemoryHistoryEntry): Map<string, unknown> {
+  const m = new Map<string, unknown>([
+    ["at", p.at],
+    ["change", p.change],
+  ]);
+  if (p.objectId !== undefined) m.set("object_id", p.objectId);
+  if (p.byMemory !== undefined) m.set("by_memory", p.byMemory);
+  if (p.actor !== undefined) m.set("actor", p.actor);
+  return m;
+}
+
+function decodeMemoryHistoryEntry(value: unknown): MemoryHistoryEntry {
+  const m = asMap(value);
+  const objectId = asOpt(m.get("object_id"), asUuidBytes);
+  const byMemory = asOpt(m.get("by_memory"), asMemoryId);
+  const actor = asOpt(m.get("actor"), asUuidBytes);
+  return {
+    at: asU64(field(m, "at")),
+    change: asTextVariant(field(m, "change"), historyChanges),
+    ...(objectId === null ? {} : { objectId }),
+    ...(byMemory === null ? {} : { byMemory }),
+    ...(actor === null ? {} : { actor }),
+  };
+}
+
+export function encodeMemoryHistoryResponse(p: MemoryHistoryResponse): Uint8Array {
+  const m = new Map<string, unknown>([["items", p.items.map(encodeMemoryHistoryEntry)]]);
+  writeLifecycleCursor(m, "next_cursor", p.nextCursor);
+  if (p.truncatedBefore !== undefined) m.set("truncated_before", p.truncatedBefore);
+  return toCbor(m);
+}
+
+export function decodeMemoryHistoryResponse(bytes: Uint8Array): MemoryHistoryResponse {
+  const m = asMap(fromCbor(bytes));
+  const truncatedBefore = asOpt(m.get("truncated_before"), asU64);
+  return {
+    items: asArray(field(m, "items")).map(decodeMemoryHistoryEntry),
+    nextCursor: readLifecycleCursor(m, "next_cursor"),
+    ...(truncatedBefore === null ? {} : { truncatedBefore }),
+  };
+}
+
+export type MemoryRelatedGroupKind =
+  | "shared_entity"
+  | "shared_relation"
+  | "contradicts"
+  | "supersedes"
+  | "superseded_by"
+  | "same_exchange";
+
+const relatedGroups: readonly MemoryRelatedGroupKind[] = [
+  "shared_entity",
+  "shared_relation",
+  "contradicts",
+  "supersedes",
+  "superseded_by",
+  "same_exchange",
+];
+
+export interface MemoryRelatedRequest {
+  memoryId: bigint;
+  limit: number;
+  group?: MemoryRelatedGroupKind;
+  cursor?: Uint8Array;
+  actAs?: ActAs;
+}
+
+export interface MemoryRelatedItem {
+  memory: MemoryListItem;
+  via?: WireUuid;
+}
+
+export interface MemoryRelatedGroup {
+  group: MemoryRelatedGroupKind;
+  count: bigint;
+  items: MemoryRelatedItem[];
+  nextCursor: Uint8Array;
+}
+
+export interface MemoryRelatedResponse {
+  groups: MemoryRelatedGroup[];
+}
+
+function checkRelatedCursor(group?: MemoryRelatedGroupKind, cursor?: Uint8Array): void {
+  if (group === undefined && cursor?.length) throw new CborError("cursor requires a related group");
+}
+
+export function encodeMemoryRelated(p: MemoryRelatedRequest): Uint8Array {
+  checkRelatedCursor(p.group, p.cursor);
+  const fields = new Map<string, unknown>([["limit", lifecyclePageLimit(p.limit)]]);
+  if (p.group !== undefined) fields.set("group", p.group);
+  writeLifecycleCursor(fields, "cursor", p.cursor);
+  return encodeLifecycleTarget(p, [...fields]);
+}
+
+export function decodeMemoryRelated(bytes: Uint8Array): MemoryRelatedRequest {
+  const m = closedMap(fromCbor(bytes), ["memory_id", "limit", "group", "cursor", "act_as"]);
+  const cursor = readLifecycleCursor(m, "cursor");
+  const group = asOpt(m.get("group"), (v) => asTextVariant(v, relatedGroups)) ?? undefined;
+  checkRelatedCursor(group, cursor);
+  return {
+    ...decodeLifecycleTarget(m),
+    limit: m.has("limit") ? lifecyclePageLimit(field(m, "limit")) : 5,
+    ...(group === undefined ? {} : { group }),
+    cursor,
+  };
+}
+
+function encodeMemoryRelatedItem(p: MemoryRelatedItem): Map<string, unknown> {
+  const m = new Map<string, unknown>([["memory", encodeMemoryListItem(p.memory)]]);
+  if (p.via !== undefined) m.set("via", p.via);
+  return m;
+}
+
+function decodeMemoryRelatedItem(value: unknown): MemoryRelatedItem {
+  const m = asMap(value);
+  const via = asOpt(m.get("via"), asUuidBytes);
+  return {
+    memory: decodeMemoryListItem(field(m, "memory")),
+    ...(via === null ? {} : { via }),
+  };
+}
+
+function encodeMemoryRelatedGroup(p: MemoryRelatedGroup): Map<string, unknown> {
+  const m = new Map<string, unknown>([
+    ["group", p.group],
+    ["count", p.count],
+    ["items", p.items.map(encodeMemoryRelatedItem)],
+  ]);
+  writeLifecycleCursor(m, "next_cursor", p.nextCursor);
+  return m;
+}
+
+function decodeMemoryRelatedGroup(value: unknown): MemoryRelatedGroup {
+  const m = asMap(value);
+  return {
+    group: asTextVariant(field(m, "group"), relatedGroups),
+    count: asU64(field(m, "count")),
+    items: asArray(field(m, "items")).map(decodeMemoryRelatedItem),
+    nextCursor: readLifecycleCursor(m, "next_cursor"),
+  };
+}
+
+export function encodeMemoryRelatedResponse(p: MemoryRelatedResponse): Uint8Array {
+  return toCbor(new Map([["groups", p.groups.map(encodeMemoryRelatedGroup)]]));
+}
+
+export function decodeMemoryRelatedResponse(bytes: Uint8Array): MemoryRelatedResponse {
+  const m = asMap(fromCbor(bytes));
+  return { groups: asArray(field(m, "groups")).map(decodeMemoryRelatedGroup) };
+}
+
+export interface MemorySupersedeRequest {
+  memoryId: bigint;
+  text: string;
+  sessionId: bigint;
+  /** Source metadata for the replacement, supplied separately from its text. */
+  sourceContext?: SourceContext;
+  actAs?: ActAs;
+}
+
+export interface MemorySupersedeResponse {
+  memoryId: bigint;
+  supersededId: bigint;
+  lsn: bigint;
+  pendingStages: StageKind[];
+}
+
+export function encodeMemorySupersede(p: MemorySupersedeRequest): Uint8Array {
+  const fields: [string, unknown][] = [
+    ["text", p.text],
+    ["session_id", p.sessionId],
+    ...optionalField("source_context", p.sourceContext, encodeSourceContext),
+  ];
+  return encodeLifecycleTarget(p, fields);
+}
+
+export function decodeMemorySupersede(bytes: Uint8Array): MemorySupersedeRequest {
+  const m = closedMap(fromCbor(bytes), [
+    "memory_id",
+    "text",
+    "session_id",
+    "source_context",
+    "act_as",
+  ]);
+  const sourceContext = asOpt(m.get("source_context"), decodeSourceContext);
+  return {
+    ...decodeLifecycleTarget(m),
+    text: asStr(field(m, "text")),
+    sessionId: asU64(field(m, "session_id")),
+    ...(sourceContext === null ? {} : { sourceContext }),
+  };
+}
+
+export function encodeMemorySupersedeResponse(p: MemorySupersedeResponse): Uint8Array {
   return toCbor(
     new Map<string, unknown>([
-      ["items", p.items.map(encodeMemoryListItem)],
-      // `next_cursor` is `Vec<u8>` without serde_bytes → CBOR array of ints.
-      ["next_cursor", Array.from(p.nextCursor)],
-      ["cumulative_count", p.cumulativeCount],
-      ["is_final", p.isFinal],
+      ["memory_id", p.memoryId],
+      ["superseded_id", p.supersededId],
+      ["lsn", p.lsn],
+      ["pending_stages", p.pendingStages],
     ]),
   );
 }
 
-/** Decode one MEMORY_LIST_RESP (`0x00A7`) streamed frame. */
-export function decodeMemoryListResponse(bytes: Uint8Array): MemoryListResponseFrame {
+export function decodeMemorySupersedeResponse(bytes: Uint8Array): MemorySupersedeResponse {
   const m = asMap(fromCbor(bytes));
   return {
-    items: asArray(field(m, "items")).map(decodeMemoryListItem),
-    nextCursor: Uint8Array.from(asArray(field(m, "next_cursor")).map(asNum)),
-    cumulativeCount: asNum(field(m, "cumulative_count")),
-    isFinal: asBool(field(m, "is_final")),
+    memoryId: asMemoryId(field(m, "memory_id")),
+    supersededId: asMemoryId(field(m, "superseded_id")),
+    lsn: asU64(field(m, "lsn")),
+    pendingStages: asArray(field(m, "pending_stages")).map(
+      (v) => asWireEnum(v, StageKind) as StageKind,
+    ),
+  };
+}
+
+export interface RestoreRequest {
+  memoryId: bigint;
+  actAs?: ActAs;
+}
+
+export interface ReextractRequest {
+  memoryId: bigint;
+  actAs?: ActAs;
+}
+
+export type RestoreOutcome = "restored" | "already_active";
+export type ReextractOutcome = "queued" | "already_extracted";
+
+const restoreOutcomes: readonly RestoreOutcome[] = ["restored", "already_active"];
+const reextractOutcomes: readonly ReextractOutcome[] = ["queued", "already_extracted"];
+
+export interface RestoreResponse {
+  memoryId: bigint;
+  outcome: RestoreOutcome;
+}
+
+export interface ReextractResponse {
+  memoryId: bigint;
+  outcome: ReextractOutcome;
+  writeLsn: bigint;
+}
+
+export function encodeRestore(p: RestoreRequest): Uint8Array {
+  return encodeLifecycleTarget(p);
+}
+
+export function decodeRestore(bytes: Uint8Array): RestoreRequest {
+  return decodeLifecycleTarget(closedMap(fromCbor(bytes), ["memory_id", "act_as"]));
+}
+
+export function encodeRestoreResponse(p: RestoreResponse): Uint8Array {
+  return toCbor(
+    new Map<string, unknown>([
+      ["memory_id", p.memoryId],
+      ["outcome", p.outcome],
+    ]),
+  );
+}
+
+export function decodeRestoreResponse(bytes: Uint8Array): RestoreResponse {
+  const m = asMap(fromCbor(bytes));
+  return {
+    memoryId: asMemoryId(field(m, "memory_id")),
+    outcome: asTextVariant(field(m, "outcome"), restoreOutcomes),
+  };
+}
+
+export function encodeReextract(p: ReextractRequest): Uint8Array {
+  return encodeLifecycleTarget(p);
+}
+
+export function decodeReextract(bytes: Uint8Array): ReextractRequest {
+  return decodeLifecycleTarget(closedMap(fromCbor(bytes), ["memory_id", "act_as"]));
+}
+
+export function encodeReextractResponse(p: ReextractResponse): Uint8Array {
+  return toCbor(
+    new Map<string, unknown>([
+      ["memory_id", p.memoryId],
+      ["outcome", p.outcome],
+      ["write_lsn", p.writeLsn],
+    ]),
+  );
+}
+
+export function decodeReextractResponse(bytes: Uint8Array): ReextractResponse {
+  const m = asMap(fromCbor(bytes));
+  return {
+    memoryId: asMemoryId(field(m, "memory_id")),
+    outcome: asTextVariant(field(m, "outcome"), reextractOutcomes),
+    writeLsn: asU64(field(m, "write_lsn")),
+  };
+}
+
+/** Find similar memories in the effective space using the source memory embedding. */
+export interface MemorySimilarRequest {
+  memoryId: bigint;
+  limit?: number;
+  minScore?: number;
+  sameSpeaker?: boolean;
+  actAs?: ActAs | null;
+}
+
+export function encodeMemorySimilar(p: MemorySimilarRequest): Uint8Array {
+  const m = new Map<string, unknown>();
+  m.set("memory_id", p.memoryId);
+  if (p.limit != null) m.set("limit", p.limit);
+  if (p.minScore != null) m.set("min_score", f32(p.minScore));
+  m.set("same_speaker", p.sameSpeaker ?? false);
+  if (p.actAs != null) m.set("act_as", encodeActAs(p.actAs));
+  return toCbor(m);
+}
+
+export function decodeMemorySimilar(bytes: Uint8Array): MemorySimilarRequest {
+  const m = closedMap(fromCbor(bytes), [
+    "memory_id",
+    "limit",
+    "min_score",
+    "same_speaker",
+    "act_as",
+  ]);
+  return {
+    memoryId: asMemoryId(field(m, "memory_id")),
+    ...(m.get("limit") != null ? { limit: asU32(field(m, "limit")) } : {}),
+    ...(m.get("min_score") != null ? { minScore: asNum(field(m, "min_score")) } : {}),
+    sameSpeaker: m.has("same_speaker") ? asBool(field(m, "same_speaker")) : false,
+    ...(m.get("act_as") != null ? { actAs: decodeActAs(field(m, "act_as")) } : {}),
+  };
+}
+
+export interface MemorySimilarItem {
+  memory: MemoryListItem;
+  score: number;
+}
+
+function encodeMemorySimilarItem(p: MemorySimilarItem): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["memory", encodeMemoryListItem(p.memory)],
+    ["score", f32(p.score)],
+  ]);
+}
+
+function decodeMemorySimilarItem(value: unknown): MemorySimilarItem {
+  const m = asMap(value);
+  return {
+    memory: decodeMemoryListItem(field(m, "memory")),
+    score: asNum(field(m, "score")),
+  };
+}
+
+export interface MemorySimilarResponse {
+  items: MemorySimilarItem[];
+  incomplete: boolean;
+}
+
+export function encodeMemorySimilarResponse(p: MemorySimilarResponse): Uint8Array {
+  return toCbor(
+    new Map<string, unknown>([
+      ["items", p.items.map(encodeMemorySimilarItem)],
+      ["incomplete", p.incomplete],
+    ]),
+  );
+}
+
+export function decodeMemorySimilarResponse(bytes: Uint8Array): MemorySimilarResponse {
+  const m = asMap(fromCbor(bytes));
+  return {
+    items: asArray(field(m, "items")).map(decodeMemorySimilarItem),
+    incomplete: asBool(field(m, "incomplete")),
   };
 }
 
@@ -10681,6 +11939,8 @@ export enum EventType {
   EdgeSuperseded = 33,
   Lifecycle = 34,
   Lagged = 35,
+  Superseded = 36,
+  Restored = 37,
 }
 
 /** Outcome of a completed write-pipeline stage carried on a StageCompleted event (ok, empty, failed). */
@@ -10813,7 +12073,7 @@ export interface SubscriptionFilter {
   similarTo: SimilarityFilter | null;
   /** The space whose events the subscriber wants, named by its resolved id. The server accepts only the caller's effective space (the `actAs` target when the subscription carries one) and refuses `null`, an empty list, or any other id: a shard is multi-tenant, so an unfiltered feed would carry other tenants' events. Resolve the id with `deriveSpaceId`. */
   spaces: WireUuid[] | null;
-  /** Filters ordinary events by memory. Lifecycle and lag cover the entire authorized space. */
+  /** Filters business and memory-scoped journal events. Lag covers the authorized space. */
   memoryIds: bigint[] | null;
 }
 
@@ -10868,13 +12128,7 @@ function asU64(value: unknown): bigint {
   return integer;
 }
 
-function asLifecycleMember(value: unknown): number {
-  const member = asU64(value);
-  if (member > 0xffff_ffffn) throw new CborError("expected a u32 member");
-  return Number(member);
-}
-
-function asLifecycleUuid(value: unknown): WireUuid {
+function asUuidBytes(value: unknown): WireUuid {
   const bytes = asBytes(value);
   if (bytes.length !== 16) throw new CborError("expected a 16-byte identifier");
   return bytes;
@@ -10882,7 +12136,7 @@ function asLifecycleUuid(value: unknown): WireUuid {
 
 function encodeSubscriptionCursor(cursor: SubscriptionCursor): Map<string, unknown> {
   return new Map<string, unknown>([
-    ["generation", asLifecycleUuid(cursor.generation)],
+    ["generation", asUuidBytes(cursor.generation)],
     ["position", asU64(cursor.position)],
   ]);
 }
@@ -10890,7 +12144,7 @@ function encodeSubscriptionCursor(cursor: SubscriptionCursor): Map<string, unkno
 function decodeSubscriptionCursor(value: unknown): SubscriptionCursor {
   const m = asMap(value);
   return {
-    generation: asLifecycleUuid(field(m, "generation")),
+    generation: asUuidBytes(field(m, "generation")),
     position: asU64(field(m, "position")),
   };
 }
@@ -11369,13 +12623,14 @@ export interface LifecycleObligation {
 
 export type LifecycleState =
   | { state: "accepted" | "repair_started" | "settled" }
-  | { state: "queued" | "started" | "retrying"; obligation: LifecycleObligation }
+  | { state: "queued" | "started" | "retrying" | "skipped"; obligation: LifecycleObligation }
   | { state: "completed"; obligation: LifecycleObligation; count: bigint }
   | { state: "replaced"; obligation: LifecycleObligation; replacement: LifecycleObligation }
   | { state: "failed"; stage: LifecycleStage; cause: LifecycleFailureCause };
 
 export interface LifecycleEvent {
   cursor: SubscriptionCursor;
+  memoryId?: bigint;
   writeLsn: bigint;
   member: number;
   attempt: bigint;
@@ -11388,9 +12643,29 @@ export interface LaggedEvent {
   lastMissed: bigint;
 }
 
+export interface SupersededEvent {
+  cursor: SubscriptionCursor;
+  memoryId: bigint;
+  supersededBy: bigint;
+}
+
+export interface RestoredEvent {
+  cursor: SubscriptionCursor;
+  memoryId: bigint;
+}
+
+export interface ForgottenEvent {
+  cursor: SubscriptionCursor;
+  memoryId: bigint;
+  mode: ForgetMode;
+}
+
 export type SubscriptionJournalEvent =
   | { type: "lifecycle"; data: LifecycleEvent }
-  | { type: "lagged"; data: LaggedEvent };
+  | { type: "lagged"; data: LaggedEvent }
+  | { type: "superseded"; data: SupersededEvent }
+  | { type: "restored"; data: RestoredEvent }
+  | { type: "forgotten"; data: ForgottenEvent };
 
 function encodeLifecycleObligation(value: LifecycleObligation): Map<string, unknown> {
   return new Map<string, unknown>([
@@ -11404,7 +12679,7 @@ function decodeLifecycleObligation(value: unknown): LifecycleObligation {
   const m = asMap(value);
   return {
     stage: decodeLifecycleStage(field(m, "stage")),
-    item: asLifecycleUuid(field(m, "item")),
+    item: asUuidBytes(field(m, "item")),
     token: asU64(field(m, "token")),
   };
 }
@@ -11438,6 +12713,7 @@ function decodeLifecycleState(value: unknown): LifecycleState {
     case "queued":
     case "started":
     case "retrying":
+    case "skipped":
       return { state, obligation: decodeLifecycleObligation(field(m, "obligation")) };
     case "completed":
       return {
@@ -11464,14 +12740,29 @@ function decodeLifecycleState(value: unknown): LifecycleState {
 
 function encodeJournalEvent(event: SubscriptionJournalEvent): Map<string, unknown> {
   const data = new Map<string, unknown>([["cursor", encodeSubscriptionCursor(event.data.cursor)]]);
-  if (event.type === "lifecycle") {
-    data.set("write_lsn", event.data.writeLsn);
-    data.set("member", event.data.member);
-    data.set("attempt", event.data.attempt);
-    data.set("state", encodeLifecycleState(event.data.state));
-  } else {
-    data.set("first_missed", event.data.firstMissed);
-    data.set("last_missed", event.data.lastMissed);
+  switch (event.type) {
+    case "lifecycle":
+      if (event.data.memoryId !== undefined) data.set("memory_id", event.data.memoryId);
+      data.set("write_lsn", event.data.writeLsn);
+      data.set("member", event.data.member);
+      data.set("attempt", event.data.attempt);
+      data.set("state", encodeLifecycleState(event.data.state));
+      break;
+    case "lagged":
+      data.set("first_missed", event.data.firstMissed);
+      data.set("last_missed", event.data.lastMissed);
+      break;
+    case "superseded":
+      data.set("memory_id", event.data.memoryId);
+      data.set("superseded_by", event.data.supersededBy);
+      break;
+    case "restored":
+      data.set("memory_id", event.data.memoryId);
+      break;
+    case "forgotten":
+      data.set("memory_id", event.data.memoryId);
+      data.set("mode", event.data.mode);
+      break;
   }
   return new Map<string, unknown>([
     ["type", event.type],
@@ -11490,8 +12781,9 @@ function decodeJournalEvent(value: unknown): SubscriptionJournalEvent {
         type,
         data: {
           cursor,
+          ...decodeJournalMemoryId(data),
           writeLsn: asU64(field(data, "write_lsn")),
-          member: asLifecycleMember(field(data, "member")),
+          member: asU32(field(data, "member")),
           attempt: asU64(field(data, "attempt")),
           state: decodeLifecycleState(field(data, "state")),
         },
@@ -11505,15 +12797,48 @@ function decodeJournalEvent(value: unknown): SubscriptionJournalEvent {
           lastMissed: asU64(field(data, "last_missed")),
         },
       };
+    case "superseded":
+      return {
+        type,
+        data: {
+          cursor,
+          memoryId: asMemoryId(field(data, "memory_id")),
+          supersededBy: asMemoryId(field(data, "superseded_by")),
+        },
+      };
+    case "restored":
+      return { type, data: { cursor, memoryId: asMemoryId(field(data, "memory_id")) } };
+    case "forgotten":
+      return {
+        type,
+        data: {
+          cursor,
+          memoryId: asMemoryId(field(data, "memory_id")),
+          mode: asWireEnum(field(data, "mode"), ForgetMode) as ForgetMode,
+        },
+      };
     default:
       throw new CborError("unknown subscription journal event");
   }
 }
 
+function decodeJournalMemoryId(m: Map<string, unknown>): { memoryId?: bigint } {
+  const memoryId = asOpt(m.get("memory_id"), asMemoryId);
+  return memoryId === null ? {} : { memoryId };
+}
+
+const journalEventTypes: Record<SubscriptionJournalEvent["type"], EventType> = {
+  lifecycle: EventType.Lifecycle,
+  lagged: EventType.Lagged,
+  superseded: EventType.Superseded,
+  restored: EventType.Restored,
+  forgotten: EventType.Forgotten,
+};
+
 /** SUBSCRIBE_EVENT (`0x00B0`): the decoded change pushed on a subscription, tagged by event type with its variant payload. */
 export interface SubscriptionEvent {
   eventType: EventType;
-  memoryId: bigint;
+  memoryId?: bigint;
   sessionId: bigint;
   text: string;
   kind: MemoryKindWire;
@@ -11532,7 +12857,7 @@ export interface SubscriptionEvent {
 export function encodeSubscriptionEvent(p: SubscriptionEvent): Uint8Array {
   const fields = new Map<string, unknown>([
     ["event_type", p.eventType],
-    ["memory_id", p.memoryId],
+    ...(p.memoryId === undefined ? [] : [["memory_id", p.memoryId] as const]),
     ["session_id", p.sessionId],
     ["text", p.text],
     ["kind", p.kind],
@@ -11555,15 +12880,16 @@ export function decodeSubscriptionEvent(bytes: Uint8Array): SubscriptionEvent {
   const eventType = asWireEnum(field(m, "event_type"), EventType) as EventType;
   const journal = asOpt(m.get("journal"), decodeJournalEvent);
   if (
-    (eventType === EventType.Lifecycle) !== (journal?.type === "lifecycle") ||
-    (eventType === EventType.Lagged) !== (journal?.type === "lagged")
+    journal === null
+      ? Object.values(journalEventTypes).includes(eventType)
+      : journalEventTypes[journal.type] !== eventType
   ) {
     throw new CborError("subscription event type does not match its journal payload");
   }
   return {
     eventType,
     ...(journal === null ? {} : { journal }),
-    memoryId: asBig(field(m, "memory_id")),
+    ...decodeJournalMemoryId(m),
     sessionId: asU64(field(m, "session_id")),
     text: asStr(field(m, "text")),
     kind: asNum(field(m, "kind")),
@@ -13526,12 +14852,12 @@ function encodeEventValue(value: EventValue): Map<string, unknown> {
     case "event_id":
       return new Map<string, unknown>([
         ["kind", "event_id"],
-        ["event_id", asLifecycleUuid(value.eventId)],
+        ["event_id", asUuidBytes(value.eventId)],
       ]);
     case "entity":
       return new Map<string, unknown>([
         ["kind", "entity"],
-        ["entity_id", asLifecycleUuid(value.entityId)],
+        ["entity_id", asUuidBytes(value.entityId)],
       ]);
     case "scalar":
       return new Map<string, unknown>([
@@ -13546,11 +14872,11 @@ function decodeEventValue(value: unknown): EventValue {
   switch (field(map, "kind")) {
     case "event_id": {
       closedMap(map, ["kind", "event_id"]);
-      return { kind: "event_id", eventId: asLifecycleUuid(field(map, "event_id")) };
+      return { kind: "event_id", eventId: asUuidBytes(field(map, "event_id")) };
     }
     case "entity": {
       closedMap(map, ["kind", "entity_id"]);
-      return { kind: "entity", entityId: asLifecycleUuid(field(map, "entity_id")) };
+      return { kind: "entity", entityId: asUuidBytes(field(map, "entity_id")) };
     }
     case "scalar": {
       closedMap(map, ["kind", "value"]);
@@ -13580,7 +14906,7 @@ function encodeRecallTraceSlot(value: RecallTraceSlot): Map<string, unknown> {
         ["kind", "subject"],
         ["operand", value.operand],
         ...optionalField("direction", value.direction, (entry) => entry),
-        ["resolution", encodeRecallTraceSlotResolution(value.resolution, asLifecycleUuid)],
+        ["resolution", encodeRecallTraceSlotResolution(value.resolution, asUuidBytes)],
       ]);
     case "relation":
       return new Map<string, unknown>([
@@ -13622,7 +14948,7 @@ function decodeRecallTraceSlot(value: unknown): RecallTraceSlot {
           (entry) => asWireEnum(entry, EdgeDirectionWire) as EdgeDirectionWire,
         ),
         resolution: decodeRecallTraceSlotResolution(field(map, "resolution"), (entry) =>
-          asLifecycleUuid(entry),
+          asUuidBytes(entry),
         ),
       };
     }
@@ -13864,7 +15190,7 @@ function decodeTraceEvidenceId(value: unknown): TraceEvidenceId {
     case "fact":
     case "event":
     case "episode":
-      return { kind, id: asLifecycleUuid(id) };
+      return { kind, id: asUuidBytes(id) };
     default:
       throw new CborError("unknown evidence ID variant");
   }
@@ -14097,7 +15423,7 @@ function encodeInspectPostingKey(value: InspectPostingKey): Map<string, unknown>
       return new Map<string, unknown>([
         ["kind", "entity"],
         ["field", value.field],
-        ["entity_id", asLifecycleUuid(value.entityId)],
+        ["entity_id", asUuidBytes(value.entityId)],
       ]);
     case "predicate":
       return new Map<string, unknown>([
@@ -14108,7 +15434,7 @@ function encodeInspectPostingKey(value: InspectPostingKey): Map<string, unknown>
       return new Map<string, unknown>([
         ["kind", "role"],
         ["role", value.role],
-        ["entity_id", asLifecycleUuid(value.entityId)],
+        ["entity_id", asUuidBytes(value.entityId)],
       ]);
   }
 }
@@ -14130,7 +15456,7 @@ function decodeInspectPostingKey(value: unknown): InspectPostingKey {
       return {
         kind: "entity",
         field: asTextEnum(field(map, "field"), tracePostingFieldValues),
-        entityId: asLifecycleUuid(field(map, "entity_id")),
+        entityId: asUuidBytes(field(map, "entity_id")),
       };
     }
     case "predicate": {
@@ -14140,7 +15466,7 @@ function decodeInspectPostingKey(value: unknown): InspectPostingKey {
       return {
         kind: "role",
         role: asTextEnum(field(map, "role"), inspectOccurrenceRoleValues),
-        entityId: asLifecycleUuid(field(map, "entity_id")),
+        entityId: asUuidBytes(field(map, "entity_id")),
       };
     }
     default:
@@ -14259,7 +15585,7 @@ export interface EventOperand {
 
 function encodeEventOperand(value: EventOperand): Map<string, unknown> {
   return new Map<string, unknown>([
-    ["entity_ids", distinctEventEntities(value.entityIds.map(asLifecycleUuid))],
+    ["entity_ids", distinctEventEntities(value.entityIds.map(asUuidBytes))],
     ["predicate_ids", distinctEventPredicates(value.predicateIds)],
   ]);
 }
@@ -14269,7 +15595,7 @@ function decodeEventOperand(value: unknown): EventOperand {
   return {
     entityIds: distinctEventEntities(
       asArray(map.get("entity_ids") === undefined ? [] : field(map, "entity_ids")).map(
-        asLifecycleUuid,
+        asUuidBytes,
       ),
     ),
     predicateIds: distinctEventPredicates(
@@ -14309,7 +15635,7 @@ export interface EventWitness {
 
 function encodeEventWitness(value: EventWitness): Map<string, unknown> {
   return new Map<string, unknown>([
-    ["memory_id", asLifecycleUuid(value.memoryId)],
+    ["memory_id", asUuidBytes(value.memoryId)],
     ["span", encodeTraceSpan(value.span)],
   ]);
 }
@@ -14317,7 +15643,7 @@ function encodeEventWitness(value: EventWitness): Map<string, unknown> {
 function decodeEventWitness(value: unknown): EventWitness {
   const map = closedMap(value, ["memory_id", "span"]);
   return {
-    memoryId: asLifecycleUuid(field(map, "memory_id")),
+    memoryId: asUuidBytes(field(map, "memory_id")),
     span: decodeTraceSpan(field(map, "span")),
   };
 }
@@ -14403,10 +15729,10 @@ export interface RecallTraceIdentity {
 function encodeRecallTraceIdentity(value: RecallTraceIdentity): Map<string, unknown> {
   return new Map<string, unknown>([
     ["build_id", value.buildId],
-    ["query_id", asLifecycleUuid(value.queryId)],
-    ["namespace_id", asLifecycleUuid(value.namespaceId)],
-    ["space_id", asLifecycleUuid(value.spaceId)],
-    ["generation_id", asLifecycleUuid(value.generationId)],
+    ["query_id", asUuidBytes(value.queryId)],
+    ["namespace_id", asUuidBytes(value.namespaceId)],
+    ["space_id", asUuidBytes(value.spaceId)],
+    ["generation_id", asUuidBytes(value.generationId)],
     ["records_frontier", value.recordsFrontier],
     ...optionalField("overlay", value.overlay, encodeRecallTraceOverlay),
   ]);
@@ -14416,10 +15742,10 @@ function decodeRecallTraceIdentity(value: unknown): RecallTraceIdentity {
   const map = asMap(value);
   return {
     buildId: asStr(field(map, "build_id")),
-    queryId: asLifecycleUuid(field(map, "query_id")),
-    namespaceId: asLifecycleUuid(field(map, "namespace_id")),
-    spaceId: asLifecycleUuid(field(map, "space_id")),
-    generationId: asLifecycleUuid(field(map, "generation_id")),
+    queryId: asUuidBytes(field(map, "query_id")),
+    namespaceId: asUuidBytes(field(map, "namespace_id")),
+    spaceId: asUuidBytes(field(map, "space_id")),
+    generationId: asUuidBytes(field(map, "generation_id")),
     recordsFrontier: asEventBig(field(map, "records_frontier"), 64),
     overlay: asOpt(map.get("overlay"), decodeRecallTraceOverlay),
   };
@@ -14432,7 +15758,7 @@ export interface RecallTraceOverlay {
 
 function encodeRecallTraceOverlay(value: RecallTraceOverlay): Map<string, unknown> {
   return new Map<string, unknown>([
-    ["transaction_id", asLifecycleUuid(value.transactionId)],
+    ["transaction_id", asUuidBytes(value.transactionId)],
     ["frontier", value.frontier],
   ]);
 }
@@ -14440,7 +15766,7 @@ function encodeRecallTraceOverlay(value: RecallTraceOverlay): Map<string, unknow
 function decodeRecallTraceOverlay(value: unknown): RecallTraceOverlay {
   const map = asMap(value);
   return {
-    transactionId: asLifecycleUuid(field(map, "transaction_id")),
+    transactionId: asUuidBytes(field(map, "transaction_id")),
     frontier: asEventBig(field(map, "frontier"), 64),
   };
 }
@@ -14614,7 +15940,7 @@ function encodeRecallTraceDisposition(value: RecallTraceDisposition): Map<string
     ["admission", encodeRecallTraceAdmission(value.admission)],
     ["count", value.count],
     ...optionalField("source_memory_id", value.sourceMemoryId, (entry) => entry),
-    ...optionalField("document_id", value.documentId, asLifecycleUuid),
+    ...optionalField("document_id", value.documentId, asUuidBytes),
     ...optionalField("document_kind", value.documentKind, (entry) => entry),
     ...optionalField("evidence", value.evidence, encodeTraceEvidenceId),
   ]);
@@ -14627,7 +15953,7 @@ function decodeRecallTraceDisposition(value: unknown): RecallTraceDisposition {
     admission: decodeRecallTraceAdmission(field(map, "admission")),
     count: asEventBig(field(map, "count"), 64),
     sourceMemoryId: asOpt(map.get("source_memory_id"), (entry) => asEventBig(entry, 128)),
-    documentId: asOpt(map.get("document_id"), asLifecycleUuid),
+    documentId: asOpt(map.get("document_id"), asUuidBytes),
     documentKind: asOpt(map.get("document_kind"), (entry) =>
       asTextEnum(entry, traceDocumentKindValues),
     ),
@@ -14924,7 +16250,7 @@ function encodeInspectOccurrence(value: InspectOccurrence): Map<string, unknown>
     ["citation", encodeTraceCitation(value.citation)],
     ["local_id", value.localId],
     ["canonical_id", encodeTraceOccurrenceId(value.canonicalId)],
-    ...optionalField("event_id", value.eventId, asLifecycleUuid),
+    ...optionalField("event_id", value.eventId, asUuidBytes),
     ["kind", value.kind],
     ...optionalField("predicate_id", value.predicateId, (entry) => entry),
     ...optionalField("created_at", value.createdAt, encodeCreatedAt),
@@ -14941,7 +16267,7 @@ function decodeInspectOccurrence(value: unknown): InspectOccurrence {
     citation: decodeTraceCitation(field(map, "citation")),
     localId: asEventNumber(field(map, "local_id"), 16),
     canonicalId: decodeTraceOccurrenceId(field(map, "canonical_id")),
-    eventId: asOpt(map.get("event_id"), asLifecycleUuid),
+    eventId: asOpt(map.get("event_id"), asUuidBytes),
     kind: asTextEnum(field(map, "kind"), inspectOccurrenceKindValues),
     predicateId: asOpt(map.get("predicate_id"), (entry) => asEventNumber(entry, 32)),
     createdAt: asOpt(map.get("created_at"), decodeCreatedAt),
@@ -14961,7 +16287,7 @@ export interface InspectMention {
 
 function encodeInspectMention(value: InspectMention): Map<string, unknown> {
   return new Map<string, unknown>([
-    ["entity_id", asLifecycleUuid(value.entityId)],
+    ["entity_id", asUuidBytes(value.entityId)],
     ["role", value.role],
     ["span", encodeTraceSpan(value.span)],
     ...optionalField("extractor_id", value.extractorId, (entry) => entry),
@@ -14971,7 +16297,7 @@ function encodeInspectMention(value: InspectMention): Map<string, unknown> {
 function decodeInspectMention(value: unknown): InspectMention {
   const map = asMap(value);
   return {
-    entityId: asLifecycleUuid(field(map, "entity_id")),
+    entityId: asUuidBytes(field(map, "entity_id")),
     role: asTextEnum(field(map, "role"), inspectOccurrenceRoleValues),
     span: decodeTraceSpan(field(map, "span")),
     extractorId: asOpt(map.get("extractor_id"), (entry) => asEventNumber(entry, 32)),
@@ -14994,11 +16320,11 @@ function encodeInspectRelationshipDocument(
   value: InspectRelationshipDocument,
 ): Map<string, unknown> {
   return new Map<string, unknown>([
-    ["document_id", asLifecycleUuid(value.documentId)],
+    ["document_id", asUuidBytes(value.documentId)],
     ["citation", encodeTraceCitation(value.citation)],
-    ["subject_id", asLifecycleUuid(value.subjectId)],
+    ["subject_id", asUuidBytes(value.subjectId)],
     ["predicate_id", value.predicateId],
-    ["object_id", asLifecycleUuid(value.objectId)],
+    ["object_id", asUuidBytes(value.objectId)],
     ["polarity", value.polarity],
     ["modality", value.modality],
     ["recurrence", value.recurrence],
@@ -15009,11 +16335,11 @@ function encodeInspectRelationshipDocument(
 function decodeInspectRelationshipDocument(value: unknown): InspectRelationshipDocument {
   const map = asMap(value);
   return {
-    documentId: asLifecycleUuid(field(map, "document_id")),
+    documentId: asUuidBytes(field(map, "document_id")),
     citation: decodeTraceCitation(field(map, "citation")),
-    subjectId: asLifecycleUuid(field(map, "subject_id")),
+    subjectId: asUuidBytes(field(map, "subject_id")),
     predicateId: asEventNumber(field(map, "predicate_id"), 32),
-    objectId: asLifecycleUuid(field(map, "object_id")),
+    objectId: asUuidBytes(field(map, "object_id")),
     polarity: asTextEnum(field(map, "polarity"), assertionPolarities),
     modality: asTextEnum(field(map, "modality"), assertionModalities),
     recurrence: asTextEnum(field(map, "recurrence"), recurrences),
@@ -15088,10 +16414,10 @@ function encodeInspectReaderParity(value: InspectReaderParity): Map<string, unkn
     ["backend", value.backend],
     ["index", value.index],
     ["state", value.state],
-    ["generation_id", asLifecycleUuid(value.generationId)],
+    ["generation_id", asUuidBytes(value.generationId)],
     ["records_frontier", value.recordsFrontier],
     ...optionalField("reader_generation_id", value.readerGenerationId, (entry) =>
-      asLifecycleUuid(entry),
+      asUuidBytes(entry),
     ),
     ...optionalField("reader_frontier", value.readerFrontier, (entry) => entry),
   ]);
@@ -15103,9 +16429,9 @@ function decodeInspectReaderParity(value: unknown): InspectReaderParity {
     backend: asTextEnum(field(map, "backend"), traceReadBackendValues),
     index: asTextEnum(field(map, "index"), inspectReaderIndexValues),
     state: asTextEnum(field(map, "state"), inspectReaderStateValues),
-    generationId: asLifecycleUuid(field(map, "generation_id")),
+    generationId: asUuidBytes(field(map, "generation_id")),
     recordsFrontier: asEventBig(field(map, "records_frontier"), 64),
-    readerGenerationId: asOpt(map.get("reader_generation_id"), asLifecycleUuid),
+    readerGenerationId: asOpt(map.get("reader_generation_id"), asUuidBytes),
     readerFrontier: asOpt(map.get("reader_frontier"), (entry) => asEventBig(entry, 64)),
   };
 }
@@ -15197,7 +16523,7 @@ export interface ExtractionCandidateView {
 
 function encodeExtractionCandidateView(value: ExtractionCandidateView): Map<string, unknown> {
   return new Map<string, unknown>([
-    ["candidate_id", asLifecycleUuid(value.candidateId)],
+    ["candidate_id", asUuidBytes(value.candidateId)],
     ["disposition", encodeExtractionCandidateDisposition(value.disposition)],
   ]);
 }
@@ -15205,7 +16531,7 @@ function encodeExtractionCandidateView(value: ExtractionCandidateView): Map<stri
 function decodeExtractionCandidateView(value: unknown): ExtractionCandidateView {
   const map = asMap(value);
   return {
-    candidateId: asLifecycleUuid(field(map, "candidate_id")),
+    candidateId: asUuidBytes(field(map, "candidate_id")),
     disposition: decodeExtractionCandidateDisposition(field(map, "disposition")),
   };
 }

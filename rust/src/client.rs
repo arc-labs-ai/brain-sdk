@@ -51,21 +51,25 @@ use crate::wire::types::{
     LlmCredentialDeleteRequest, LlmCredentialDeleteResponse, LlmCredentialGetRequest,
     LlmCredentialGetResponse, LlmCredentialPutRequest, LlmCredentialPutResponse,
     LlmCredentialVerifyRequest, LlmCredentialVerifyResponse, MaterializeProceduralRequest,
-    MaterializeProceduralResponse, MemoryInspectRequest, MemoryInspectResponse, MemoryListItem,
-    MemoryListRequest, MemoryListResponseFrame, MemoryResult, MtlsClaim, PingRequest, PlanRequest,
-    PlanResponseFrame, PlanStep, PongResponse, QueryExplainRequest, QueryExplainResponse,
-    QueryTraceRequest, QueryTraceResponse, ReasonRequest, ReasonResponseFrame, RecallRequest,
-    RecallResponseFrame, RelationCreateRequest, RelationCreateResponse, RelationGetRequest,
+    MaterializeProceduralResponse, MemoryGetRequest, MemoryGetResponse, MemoryHistoryRequest,
+    MemoryHistoryResponse, MemoryInspectRequest, MemoryInspectResponse, MemoryListRequest,
+    MemoryListResponseFrame, MemoryRelatedRequest, MemoryRelatedResponse, MemoryResult,
+    MemorySimilarRequest, MemorySimilarResponse, MemorySupersedeRequest, MemorySupersedeResponse,
+    MtlsClaim, PingRequest, PlanRequest, PlanResponseFrame, PlanStep, PongResponse,
+    QueryExplainRequest, QueryExplainResponse, QueryTraceRequest, QueryTraceResponse,
+    ReasonRequest, ReasonResponseFrame, RecallRequest, RecallResponseFrame, ReextractRequest,
+    ReextractResponse, RelationCreateRequest, RelationCreateResponse, RelationGetRequest,
     RelationGetResponse, RelationListFromRequest, RelationListFromResponseFrame,
     RelationListToRequest, RelationListToResponseFrame, RelationSupersedeRequest,
     RelationSupersedeResponse, RelationTombstoneRequest, RelationTombstoneResponse,
-    RelationTraverseRequest, RelationTraverseResponseFrame, RelationView, SchemaDropRequest,
-    SchemaDropResponse, SchemaGetRequest, SchemaGetResponse, SchemaListItemWire, SchemaListRequest,
-    SchemaListResponseFrame, SchemaReplaceRequest, SchemaReplaceResponse, SchemaUploadRequest,
-    SchemaUploadResponse, SchemaValidateRequest, SchemaValidateResponse, ServerFeatures,
-    SessionCreateRequest, SessionCreateResponse, SessionDeleteRequest, SessionDeleteResponse,
-    SessionListRequest, SessionListResponse, SpaceCreateRequest, SpaceCreateResponse,
-    SpaceDeleteRequest, SpaceDeleteResponse, SpaceListRequest, SpaceListResponse, SpacePermissions,
+    RelationTraverseRequest, RelationTraverseResponseFrame, RelationView, RestoreRequest,
+    RestoreResponse, SchemaDropRequest, SchemaDropResponse, SchemaGetRequest, SchemaGetResponse,
+    SchemaListItemWire, SchemaListRequest, SchemaListResponseFrame, SchemaReplaceRequest,
+    SchemaReplaceResponse, SchemaUploadRequest, SchemaUploadResponse, SchemaValidateRequest,
+    SchemaValidateResponse, ServerFeatures, SessionCreateRequest, SessionCreateResponse,
+    SessionDeleteRequest, SessionDeleteResponse, SessionGetRequest, SessionListRequest,
+    SessionListResponse, SessionView, SpaceCreateRequest, SpaceCreateResponse, SpaceDeleteRequest,
+    SpaceDeleteResponse, SpaceListRequest, SpaceListResponse, SpacePermissions,
     StatementCreateRequest, StatementCreateResponse, StatementGetRequest, StatementGetResponse,
     StatementHistoryRequest, StatementHistoryResponseFrame, StatementListRequest,
     StatementListResponseFrame, StatementResolveConflictRequest, StatementResolveConflictResponse,
@@ -1267,9 +1271,10 @@ impl BrainClient {
         .await
     }
 
-    /// Inspect one memory's durable write artifacts (MEMORY_INSPECT).
-    /// A traced read includes scoped source context, assertion rows and
-    /// derivation receipts when available.
+    /// Read the available anatomy of one memory in the effective space.
+    /// Request the vector explicitly. A traced read includes scoped source
+    /// context, assertion pages and derivation receipts when available.
+    /// Missing and foreign memories return NotFound.
     pub async fn memory_inspect(
         &self,
         request: &MemoryInspectRequest,
@@ -1746,37 +1751,129 @@ impl BrainClient {
         .await
     }
 
-    /// List memories (MEMORY_LIST), flattening every streamed frame's `items`
-    /// into one ordered list. This is a pure paginated enumeration of the
-    /// caller's `(namespace, space)` memories — no query, no ranking. For the
-    /// raw streamed frames (cursors, cumulative counts, `is_final`), use
-    /// [`Self::memory_list_frames`].
+    /// Search memories in the effective space in creation order.
+    /// Resume with the returned cursor even when the page contains no items.
     pub async fn memory_list(
         &self,
         request: &MemoryListRequest,
         options: &CallOptions,
-    ) -> Result<Answered<Vec<MemoryListItem>>> {
-        let frames = self.memory_list_frames(request, options).await?;
-        Ok(frames.map(|frames| {
-            let mut items = Vec::new();
-            for frame in frames {
-                items.extend(frame.items);
-            }
-            items
-        }))
-    }
-
-    /// List memories, returning each decoded MEMORY_LIST_RESP frame as streamed
-    /// (preserving `next_cursor`, `cumulative_count`, `is_final`).
-    pub async fn memory_list_frames(
-        &self,
-        request: &MemoryListRequest,
-        options: &CallOptions,
-    ) -> Result<Answered<Vec<MemoryListResponseFrame>>> {
-        self.streamed(
+    ) -> Result<Answered<MemoryListResponseFrame>> {
+        self.unary(
             Opcode::MemoryListReq,
             Opcode::MemoryListResp,
             "MEMORY_LIST_RESP",
+            request,
+            options,
+        )
+        .await
+    }
+
+    /// Read one memory and its durable pipeline in the effective space.
+    pub async fn memory_get(
+        &self,
+        request: &MemoryGetRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<MemoryGetResponse>> {
+        self.unary(
+            Opcode::MemoryGetReq,
+            Opcode::MemoryGetResp,
+            "MEMORY_GET_RESP",
+            request,
+            options,
+        )
+        .await
+    }
+
+    /// Find similar memories in the effective space using the target's stored embedding.
+    pub async fn memory_similar(
+        &self,
+        request: &MemorySimilarRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<MemorySimilarResponse>> {
+        self.unary(
+            Opcode::MemorySimilarReq,
+            Opcode::MemorySimilarResp,
+            "MEMORY_SIMILAR_RESP",
+            request,
+            options,
+        )
+        .await
+    }
+
+    /// Read a page of durable changes to a memory in the effective space.
+    pub async fn memory_history(
+        &self,
+        request: &MemoryHistoryRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<MemoryHistoryResponse>> {
+        self.unary(
+            Opcode::MemoryHistoryReq,
+            Opcode::MemoryHistoryResp,
+            "MEMORY_HISTORY_RESP",
+            request,
+            options,
+        )
+        .await
+    }
+
+    /// Read grouped related memories in the effective space.
+    pub async fn memory_related(
+        &self,
+        request: &MemoryRelatedRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<MemoryRelatedResponse>> {
+        self.unary(
+            Opcode::MemoryRelatedReq,
+            Opcode::MemoryRelatedResp,
+            "MEMORY_RELATED_RESP",
+            request,
+            options,
+        )
+        .await
+    }
+
+    /// Replace a memory in the effective space with a new memory.
+    pub async fn memory_supersede(
+        &self,
+        request: &MemorySupersedeRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<MemorySupersedeResponse>> {
+        self.unary(
+            Opcode::MemorySupersedeReq,
+            Opcode::MemorySupersedeResp,
+            "MEMORY_SUPERSEDE_RESP",
+            request,
+            options,
+        )
+        .await
+    }
+
+    /// Restore a soft-forgotten memory in the effective space.
+    pub async fn restore(
+        &self,
+        request: &RestoreRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<RestoreResponse>> {
+        self.unary(
+            Opcode::RestoreReq,
+            Opcode::RestoreResp,
+            "RESTORE_RESP",
+            request,
+            options,
+        )
+        .await
+    }
+
+    /// Request extraction for one memory in the effective space.
+    pub async fn reextract(
+        &self,
+        request: &ReextractRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<ReextractResponse>> {
+        self.unary(
+            Opcode::ReextractReq,
+            Opcode::ReextractResp,
+            "REEXTRACT_RESP",
             request,
             options,
         )
@@ -2250,6 +2347,22 @@ impl BrainClient {
             Opcode::SessionCreateReq,
             Opcode::SessionCreateResp,
             "SESSION_CREATE_RESP",
+            request,
+            options,
+        )
+        .await
+    }
+
+    /// Read one session in the effective space.
+    pub async fn session_get(
+        &self,
+        request: &SessionGetRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<SessionView>> {
+        self.unary(
+            Opcode::SessionGetReq,
+            Opcode::SessionGetResp,
+            "SESSION_GET_RESP",
             request,
             options,
         )

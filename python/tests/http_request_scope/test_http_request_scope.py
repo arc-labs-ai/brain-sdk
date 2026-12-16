@@ -18,6 +18,7 @@ from brain_db_sdk.http import (
     KnownExact,
     KnownUnknown,
     MemoryHit,
+    MemoryKindCounts,
     SpaceCounts,
     SpaceState,
     StoreClassBytes,
@@ -28,6 +29,7 @@ from brain_db_sdk.http import (
     is_space_not_found,
     is_space_required,
 )
+from brain_db_sdk.wire.types import LifecycleFailureCause, LifecycleStage
 
 EMPTY_RECALL = recall_response()
 
@@ -214,6 +216,92 @@ def test_provider_credential_calls_never_send_the_space(
     assert rec.requests[4]["headers"]["x-brain-space"] == "work-notes"
 
 
+@pytest.fixture
+def status_counts() -> dict[str, int]:
+    return {
+        "extraction_pending": 1,
+        "entity_resolution_pending": 2,
+        "statement_indexing_pending": 3,
+        "lexical_publication_pending": 4,
+        "statement_vectors_queued": 5,
+        "statement_vectors_in_flight": 6,
+        "auto_edges_pending": 7,
+        "temporal_edges_pending": 0,
+        "failed_writes": 1,
+    }
+
+
+@pytest.fixture
+def status_reply(status_counts: dict[str, int]) -> dict:
+    failure = {
+        "write_lsn": "9007199254740993",
+        "member": 0,
+        "stage": "extraction",
+        "cause": "permanent_provider_failure",
+    }
+    return {
+        **status_counts,
+        "accepted_write_lsn": "9007199254740994",
+        "settled_through_lsn": "9007199254740992",
+        "settled": False,
+        "first_failure": failure,
+        "latest_failure": failure,
+    }
+
+
+def test_space_status_decodes_numeric_counts_and_decimal_lsns(
+    served: tuple[_Recorder, str], status_reply: dict, status_counts: dict[str, int]
+) -> None:
+    rec, base = served
+    rec.reply = status_reply
+    status = BrainHttpClient("brain_test", base).space_status("work-notes")
+
+    assert rec.requests[0]["path"] == "/v1/spaces/work-notes/status"
+    for field, expected in status_counts.items():
+        count = getattr(status, field)
+        assert type(count) is int
+        assert count == expected
+    assert status.accepted_write_lsn == 9007199254740994
+    assert status.settled_through_lsn == 9007199254740992
+    for failure in (status.first_failure, status.latest_failure):
+        assert failure is not None
+        assert failure.write_lsn == 9007199254740993
+        assert failure.stage is LifecycleStage.EXTRACTION
+        assert failure.cause is LifecycleFailureCause.PERMANENT_PROVIDER_FAILURE
+
+
+@pytest.mark.parametrize("failure_key", ["first_failure", "latest_failure"])
+@pytest.mark.parametrize("field", ["stage", "cause"])
+@pytest.mark.parametrize("invalid", [0, "unknown_name"])
+def test_space_status_rejects_invalid_failure_names(
+    served: tuple[_Recorder, str], status_reply: dict, failure_key: str, field: str, invalid: object
+) -> None:
+    rec, base = served
+    rec.reply = {**status_reply, failure_key: {**status_reply[failure_key], field: invalid}}
+
+    with pytest.raises(BrainHttpError) as caught:
+        BrainHttpClient("brain_test", base).space_status("work-notes")
+
+    assert (caught.value.status, caught.value.code) == (0, "protocol")
+    assert isinstance(caught.value.__cause__, ValueError)
+    assert str(caught.value.__cause__) == f"{field} must be a known lifecycle name"
+
+
+@pytest.mark.parametrize("invalid", ["1", True, 1.0, -1, 1 << 64])
+def test_space_status_rejects_invalid_count(
+    served: tuple[_Recorder, str], status_reply: dict, invalid: object
+) -> None:
+    rec, base = served
+    rec.reply = {**status_reply, "extraction_pending": invalid}
+
+    with pytest.raises(BrainHttpError) as caught:
+        BrainHttpClient("brain_test", base).space_status("work-notes")
+
+    assert (caught.value.status, caught.value.code) == (0, "protocol")
+    assert isinstance(caught.value.__cause__, ValueError)
+    assert str(caught.value.__cause__) == "extraction_pending must be an unsigned 64-bit integer"
+
+
 # --- space state ----------------------------------------------------------
 
 
@@ -224,13 +312,29 @@ def test_space_state_addresses_the_named_space_and_decodes_exact_figures(
     rec.reply = {
         "counts": {
             "state": "exact",
-            "value": {"memories": 12, "entities": 3, "relations": 2, "sessions": 1},
+            "value": {
+                "memories": {"exactness": "exact", "value": 12},
+                "entities": {"exactness": "exact", "value": 3},
+                "relations": {"exactness": "exact", "value": 2},
+                "sessions": {"exactness": "exact", "value": 1},
+                "statements": {"exactness": "exact", "value": 4},
+                "forgotten": {"exactness": "exact", "value": 0},
+            },
+        },
+        "by_kind": {
+            "state": "exact",
+            "value": {
+                "episodic": {"exactness": "exact", "value": 10},
+                "semantic": {"exactness": "exact", "value": 2},
+                "consolidated": {"exactness": "exact", "value": 0},
+            },
         },
         "stored_bytes": {
             "state": "exact",
             "value": {"records": 400, "vectors": 6144, "lexical": 90, "graph": 30},
         },
         "stats_epoch": 5,
+        "extraction": "enabled",
     }
     state = BrainHttpClient("brain_test", base, space="work-notes").space_state("work-notes")
 
@@ -238,7 +342,19 @@ def test_space_state_addresses_the_named_space_and_decodes_exact_figures(
     assert sent["path"] == "/v1/spaces/work-notes/state"
     assert sent["headers"]["x-brain-space"] == "work-notes"
     assert sent["body"] is None
-    assert state.counts == KnownExact(SpaceCounts(memories=12, entities=3, relations=2, sessions=1))
+    assert state.counts == KnownExact(
+        SpaceCounts(
+            memories=KnownExact(12),
+            entities=KnownExact(3),
+            relations=KnownExact(2),
+            sessions=KnownExact(1),
+            statements=KnownExact(4),
+            forgotten=KnownExact(0),
+        )
+    )
+    assert state.by_kind == KnownExact(
+        MemoryKindCounts(KnownExact(10), KnownExact(2), KnownExact(0))
+    )
     assert state.stored_bytes == KnownExact(
         StoreClassBytes(records=400, vectors=6144, lexical=90, graph=30)
     )
@@ -251,13 +367,16 @@ def test_space_state_reports_an_unknown_figure_as_unknown_not_zero(
     rec, base = served
     rec.reply = {
         "counts": {"state": "unknown", "reason": "rebuilding"},
+        "by_kind": {"state": "unknown", "reason": "rebuilding"},
         "stored_bytes": {"state": "unknown", "reason": "unavailable"},
         "stats_epoch": 0,
+        "extraction": "enabled",
     }
     state = BrainHttpClient("brain_test", base).space_state("a/b")
 
     assert rec.requests[0]["path"] == "/v1/spaces/a%2Fb/state"
     assert state.counts == KnownUnknown("rebuilding")
+    assert state.by_kind == KnownUnknown("rebuilding")
     assert state.stored_bytes == KnownUnknown("unavailable")
 
 
@@ -266,8 +385,10 @@ def test_space_state_refuses_a_figure_state_it_cannot_name() -> None:
         SpaceState.from_dict(
             {
                 "counts": {"state": "approximate", "value": {}},
+                "by_kind": {"state": "unknown", "reason": "rebuilding"},
                 "stored_bytes": {"state": "unknown", "reason": "rebuilding"},
                 "stats_epoch": 0,
+                "extraction": "enabled",
             }
         )
 

@@ -8,6 +8,7 @@ use serde::{ser::SerializeMap, Deserialize, Deserializer, Serialize, Serializer}
 use super::{
     cbor::{from_cbor_prefix, CborError},
     opcode::Opcode,
+    types::ClientRequestId,
 };
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -299,6 +300,9 @@ pub struct CallOptions {
     pub trace_context: Option<TraceContext>,
     #[serde(default, skip_serializing_if = "Option::is_none", with = "optional_id")]
     pub idempotency_key: Option<[u8; 16]>,
+    /// Caller-supplied correlation ID for memory writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_request_id: Option<ClientRequestId>,
 }
 
 pub type RequestEnvelope = CallOptions;
@@ -353,6 +357,7 @@ impl CallOptions {
         Self {
             idempotency_key: Some(*uuid::Uuid::new_v4().as_bytes()),
             trace_context: crate::otel::current_context(),
+            client_request_id: None,
         }
     }
 
@@ -372,6 +377,7 @@ impl CallOptions {
         }
         let envelope = Self {
             trace_context,
+            client_request_id: self.client_request_id.clone(),
             idempotency_key: self
                 .idempotency_key
                 .or_else(|| is_mutating(opcode, &body).then(|| *uuid::Uuid::new_v4().as_bytes())),

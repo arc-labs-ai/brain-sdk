@@ -1,13 +1,13 @@
 Corpus vendored from arc-labs-ai/brain-db
-commit: 38e8c4feec6e5dcadd4b8a6a0d887ac03c799903
+commit: f8b138d29eead759b27069692ade812f2f5706c9
 date: 2026-12-16
-crates/brain-protocol/tests/conformance.rs sha256: 99d56b7006bd19ed0615d55b13b46d73e9ffb25f17c7a29c1f8cbc94ce5868b4
+crates/brain-protocol/tests/conformance.rs sha256: 9c178e9a2e596f007844c5b51786a3be618aca37e69c88151e1b96c14d0cf002
 crates/brain-protocol/examples/write_conformance_corpus.rs sha256: f44e29e0158ed2b04edebb1cb83d2906f06a9f4903eca8e42d1a3afbd706dfd2
-index.json sha256: 81e3364043bb0ce2e3f8e1146318bc11900dedcc7484e60023d544b64bd8760d
-artifact inventory sha256: e8dd734d7d06078c8cbab2166461e0b927e2379eef77f5baaf1fba49cc8fe9bb
+index.json sha256: 40298c3642ff71ed52263f68ec402b8f7442d5d5f434b060aa3e80d86440a0c0
+artifact inventory sha256: a4dadd58b566d6d384aa7cc172d20156db4fb504a6a8ebba94ebcf719da1c735
 
 The .bin and .json case files match crates/brain-protocol/tests/conformance/corpus
-generated from the committed producer recorded above. The inventory lists 449 artifacts across 224 cases.
+generated from the committed producer recorded above. The inventory lists 505 artifacts across 252 cases.
 Framed HELLO and WELCOME lengths include the frame header.
 
 Each case is a `.bin` holding the exact CBOR payload and a `.json` holding
@@ -68,6 +68,21 @@ both arms of a statistic, exact and unknown, and req/resp_receipt_lookup
 answers.
 
 req_subscribe pins the resume cursor and resp_unsubscribe pins the final cursor.
+
+resp_memory_lifecycle_event and resp_memory_lagged_event pin the memory
+lifecycle event and the lagged notice a subscriber receives when it falls
+behind the event stream; the lagged notice carries a cursor at last_missed.
+The resp_memory_{forgotten,superseded,restored}_event cases pin the native
+journal notices.
+
+req_space_status and resp_space_status pin the settlement status operation
+(0x0060 / 0x00E0). The four resp_error_lifecycle_* cases pin the typed
+reasons carried by TransactionConflict error responses.
+
+The memory read and lifecycle operations are pinned request and response:
+memory_get, memory_history, memory_related, memory_similar,
+memory_supersede (which takes a source_context), memory_restore,
+memory_reextract and session_get.
 
 The inventory digest uses lexicographically ordered lines of `sha256  filename`
 (two spaces and a newline) for every .bin, .json and index.json artifact.

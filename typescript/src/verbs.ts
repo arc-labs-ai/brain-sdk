@@ -16,6 +16,7 @@ import {
   ForgetMode,
   type ForgetRequest,
   type MemoryKindWire,
+  type MemoryListState,
   Permissions,
   type RecallRequest,
   type RecallScopeWire,
@@ -95,7 +96,10 @@ export class RecallBuilder {
   private sessionFilter: bigint[] | null = null;
   private ageBoundUnixNanos: bigint | null = null;
   private asOfRecordTimeUnixNanos: bigint | null = null;
-  private kindFilter: MemoryKindWire[] | null = null;
+  private kindsValue: MemoryKindWire[] = [];
+  private speakerValue?: string;
+  private entityValue?: WireUuid;
+  private stateValue: MemoryListState = "current";
   private salienceFloor = 0;
   private includeEdges = true;
   private includeGraph = true;
@@ -138,7 +142,22 @@ export class RecallBuilder {
   }
 
   kinds(kinds: MemoryKindWire[]): this {
-    this.kindFilter = kinds;
+    this.kindsValue = kinds;
+    return this;
+  }
+
+  speaker(speaker: string): this {
+    this.speakerValue = speaker;
+    return this;
+  }
+
+  entity(entity: WireUuid): this {
+    this.entityValue = entity;
+    return this;
+  }
+
+  state(state: MemoryListState): this {
+    this.stateValue = state;
     return this;
   }
 
@@ -206,9 +225,7 @@ export class RecallBuilder {
     return this;
   }
 
-  /** Set the recall scope. `"Space"` (default) searches the caller's own space;
-   * `"Namespace"` fans out across every space in the caller's namespace (never
-   * crossing namespaces). */
+  /** Set the native scope tag. Brain accepts Space for this read. */
   scope(scope: RecallScopeWire): this {
     this.scopeValue = scope;
     return this;
@@ -267,7 +284,10 @@ export class RecallBuilder {
       sessionFilter: this.sessionFilter,
       ageBoundUnixNanos: this.ageBoundUnixNanos,
       asOfRecordTimeUnixNanos: this.asOfRecordTimeUnixNanos,
-      kindFilter: this.kindFilter,
+      kinds: this.kindsValue,
+      ...(this.speakerValue === undefined ? {} : { speaker: this.speakerValue }),
+      ...(this.entityValue === undefined ? {} : { entity: this.entityValue }),
+      state: this.stateValue,
       salienceFloor: this.salienceFloor,
       includeEdges: this.includeEdges,
       includeGraph: this.includeGraph,

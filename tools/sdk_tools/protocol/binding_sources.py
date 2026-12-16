@@ -6,24 +6,33 @@ import ast
 import re
 
 
-def rust_shape(ty: str) -> str:
+def is_validated_string(definition: dict) -> bool:
+    return (
+        definition.get("kind") == "validated_string_newtype"
+        and definition.get("serde", {}).get("try_from") == "String"
+    )
+
+
+def rust_shape(ty: str, ref: dict) -> str:
     """Reduce a Rust wire type to `opt`/`list`/`scalar` structure."""
     ty = ty.strip()
     m = re.match(r"^Option<(.+)>$", ty)
     if m:
-        return f"opt({rust_shape(m.group(1))})"
+        return f"opt({rust_shape(m.group(1), ref)})"
     m = re.match(r"^BoundedRows<(.+), [A-Z_]+>$", ty)
     if m:
-        return f"list({rust_shape(m.group(1))})"
+        return f"list({rust_shape(m.group(1), ref)})"
     m = re.match(r"^Vec<(.+)>$", ty)
     if m:
         inner = m.group(1).strip()
-        return "blob" if inner == "u8" else f"list({rust_shape(inner)})"
+        return "blob" if inner == "u8" else f"list({rust_shape(inner, ref)})"
     if ty in {"EventEntityIdWire", "InspectCursor", "ServerRequestId", "SchemaGenerationId"}:
         return "blob"
     if re.match(r"^\[u8; ?\d+\]$", ty):
         return "blob"
-    if ty in ("String", "str", "&str"):
+    if ty in ("String", "str", "&str") or is_validated_string(
+        ref["structs"].get(ty, {})
+    ):
         return "str"
     if ty == "bool":
         return "bool"
@@ -37,6 +46,8 @@ def _py_shape(ty: str, strings: set[str]) -> str:
     # Strip bracketed arguments before looking for a top-level None arm.
     if ty.endswith(" | None") and _top_level_none(ty):
         return f"opt({_py_shape(ty.removesuffix(' | None'), strings)})"
+    if ty.startswith("None | "):
+        return f"opt({_py_shape(ty.removeprefix('None | '), strings)})"
     m = re.match(r"^Optional\[(.+)\]$", ty)
     if m:
         return f"opt({_py_shape(m.group(1), strings)})"
@@ -120,6 +131,12 @@ def extract_python(text: str) -> dict:
             and value.args[1].id == "str"
         ):
             strings.update(target.id for target in statement.targets if isinstance(target, ast.Name))
+    strings.update(
+        cls.name
+        for cls in statements
+        if isinstance(cls, ast.ClassDef)
+        and [ast.unparse(base) for base in cls.bases] == ["str", "Enum"]
+    )
     typed_dicts: dict[str, list[dict]] = {}
     for cls in statements:
         if not isinstance(cls, ast.ClassDef):
@@ -144,6 +161,8 @@ def extract_python(text: str) -> dict:
                 annotation = field.annotation
                 if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
                     annotation = ast.parse(annotation.value, mode="eval").body
+                if re.match(r"(?:typing\.)?ClassVar\s*\[", ast.unparse(annotation)):
+                    continue
                 optional = is_typed_dict and not total
                 if (
                     isinstance(annotation, ast.Subscript)
@@ -177,6 +196,50 @@ def extract_python(text: str) -> dict:
             if variants:
                 enums[cls.name] = {"variants": variants}
     return {"structs": structs, "enums": enums}
+
+
+def _ts_fields(body: str, aliases: dict[str, str]) -> list[dict]:
+    fields = []
+    for match in re.finditer(r"^\s{2}(\w+)(\??)\s*:\s*([^;]+);", body, re.MULTILINE):
+        name, optional, annotation = match.groups()
+        shape = _ts_shape(annotation, aliases)
+        field = {"name": name, "shape": shape}
+        if optional and not shape.startswith("opt("):
+            field.update(shape=f"opt({shape})", optional_key=True)
+        fields.append(field)
+    return fields
+
+
+def _ts_variant_fields(body: str, aliases: dict[str, str]) -> list[dict]:
+    """Project the keys of an intersection's inline object union."""
+    variants = re.findall(r"\|\s*\{([^{}]*)\}", body)
+    if not variants or re.sub(r"\|\s*\{[^{}]*\}", "", body).strip():
+        return []
+    by_key: dict[str, list[str]] = {}
+    for variant in variants:
+        for declaration in variant.strip().split(";"):
+            if not declaration.strip():
+                continue
+            match = re.fullmatch(r"\s*(\w+)(\??)\s*:\s*(.+?)\s*", declaration)
+            if not match:
+                return []
+            name, optional, annotation = match.groups()
+            if re.fullmatch(r'"[^"]+"(?:\s*\|\s*"[^"]+")*', annotation):
+                annotation = "string"
+            shape = _ts_shape(annotation, aliases)
+            if optional and not shape.startswith("opt("):
+                shape = f"opt({shape})"
+            by_key.setdefault(name, []).append(shape)
+
+    fields = []
+    for name, shapes in by_key.items():
+        shape = (
+            shapes[0] if len(set(shapes)) == 1 else "union(" + ",".join(shapes) + ")"
+        )
+        if len(shapes) < len(variants) and not shape.startswith("opt("):
+            shape = f"opt({shape})"
+        fields.append({"name": name, "shape": shape, "unordered": True})
+    return fields
 
 
 def extract_typescript(text: str) -> dict:
@@ -214,7 +277,7 @@ def extract_typescript(text: str) -> dict:
         if array in text_arrays:
             aliases[name] = "string"
 
-    for m in re.finditer(r"export interface (\w+)(?:<[^>]+>)?\s*\{", text):
+    for m in re.finditer(r"^export interface (\w+)(?:<[^>]+>)?\s*\{", text, re.MULTILINE):
         name = m.group(1)
         depth = 0
         for j in range(m.end() - 1, len(text)):
@@ -228,12 +291,7 @@ def extract_typescript(text: str) -> dict:
         # Drop comments so a `//` or `/** */` cannot look like a property.
         body = re.sub(r"/\*.*?\*/", "", body, flags=re.DOTALL)
         body = re.sub(r"//[^\n]*", "", body)
-        fields = []
-        for fm in re.finditer(r"^\s{2}(\w+)(\??)\s*:\s*([^;]+);", body, re.MULTILINE):
-            shape = _ts_shape(fm.group(3), aliases)
-            if fm.group(2) == "?" and not shape.startswith("opt("):
-                shape = f"opt({shape})"
-            fields.append({"name": fm.group(1), "shape": shape})
+        fields = _ts_fields(body, aliases)
         structs[name] = {"fields": fields}
 
     # Object-shaped `export type` aliases are equivalent to interfaces.  The
@@ -253,12 +311,10 @@ def extract_typescript(text: str) -> dict:
         body = text[m.end() : j]
         body = re.sub(r"/\*.*?\*/", "", body, flags=re.DOTALL)
         body = re.sub(r"//[^\n]*", "", body)
-        fields = []
-        for fm in re.finditer(r"^\s{2}(\w+)(\??)\s*:\s*([^;]+);", body, re.MULTILINE):
-            shape = _ts_shape(fm.group(3), aliases)
-            if fm.group(2) == "?" and not shape.startswith("opt("):
-                shape = f"opt({shape})"
-            fields.append({"name": fm.group(1), "shape": shape})
+        fields = _ts_fields(body, aliases)
+        variants = re.match(r"\s*&\s*\(([^()]*)\);", text[j + 1 :])
+        if variants:
+            fields.extend(_ts_variant_fields(variants.group(1), aliases))
         structs[name] = {"fields": fields}
 
     # Record<string, never> represents a request body with no fields.
@@ -331,7 +387,7 @@ def enum_aware_shape(ty: str, ref: dict) -> str:
         has_payload = any("payload" in v or "struct" in v for v in e["variants"])
         return "str_or_map" if has_payload else "str"
     newtype = ref["structs"].get(ty, {}).get("newtype")
-    return enum_aware_shape(newtype, ref) if newtype else rust_shape(ty)
+    return enum_aware_shape(newtype, ref) if newtype else rust_shape(ty, ref)
 
 
 def shapes_compatible(want: str, got: str) -> bool:

@@ -31,18 +31,21 @@ use super::types::{
     ListRelationsResult, ListSchemasQuery, ListSchemasResult, ListSessionsQuery,
     ListSessionsResult, ListSpacesQuery, ListSpacesResult, ListStatementsQuery,
     ListStatementsResult, LlmCredential, LlmCredentialCheck, LlmCredentialDeleted,
-    LlmProviderDefaults, MaterializeProceduralInput, MaterializeProceduralResult, MemoryInspect,
-    MemoryInspectQuery, MemoryListPage, MemoryListQuery, MergeEntitiesInput, MergeEntitiesResult,
-    PlanInput, PlanResult, PutLlmCredentialInput, PutLlmCredentialResult, QueryExplainResult,
-    QueryInput, QueryTraceResult, ReasonInput, ReasonResult, RecallInput, RecallResult,
-    RelationDetail, RenameEntityInput, ResolveEntityInput, ResolveEntityResult,
+    LlmProviderDefaults, MaterializeProceduralInput, MaterializeProceduralResult, MemoryDetail,
+    MemoryHistoryPage, MemoryHistoryQuery, MemoryInspect, MemoryInspectQuery, MemoryListPage,
+    MemoryListQuery, MemoryReextractResult, MemoryRelatedPage, MemoryRelatedQuery,
+    MemoryRestoreResult, MemorySupersedeInput, MemorySupersedeResult, MergeEntitiesInput,
+    MergeEntitiesResult, PlanInput, PlanResult, PutLlmCredentialInput, PutLlmCredentialResult,
+    QueryExplainResult, QueryInput, QueryTraceResult, ReasonInput, ReasonResult, RecallInput,
+    RecallResult, RelationDetail, RenameEntityInput, ResolveEntityInput, ResolveEntityResult,
     RetireStatementQuery, RetractStatementResult, Schema, SchemaGetQuery, SchemaReplaceInput,
     SchemaReplaceResult, SchemaUploadInput, SchemaUploadResult, SchemaValidateInput,
-    SchemaValidateResult, SessionErased, SessionProvision, SpaceErased, SpaceProvision, SpaceState,
-    SpaceStatus, StatementDetail, StatementHistoryQuery, StatementHistoryResult, SubscribeQuery,
-    SupersedeRelationResult, SupersedeStatementResult, TombstoneEntityQuery,
-    TombstoneRelationQuery, TombstoneResult, TraverseInput, TraverseResult, UnlinkInput,
-    UnlinkResult, UnmergeEntityResult, UpdateEntityInput, WaitSettledError, Whoami,
+    SchemaValidateResult, SessionDetail, SessionErased, SessionProvision, SimilarPage,
+    SimilarQuery, SpaceErased, SpaceProvision, SpaceState, SpaceStatus, StatementDetail,
+    StatementHistoryQuery, StatementHistoryResult, SubscribeQuery, SupersedeRelationResult,
+    SupersedeStatementResult, TombstoneEntityQuery, TombstoneRelationQuery, TombstoneResult,
+    TraverseInput, TraverseResult, UnlinkInput, UnlinkResult, UnmergeEntityResult,
+    UpdateEntityInput, WaitSettledError, Whoami,
 };
 
 /// The default edge base URL (self-host).
@@ -610,8 +613,8 @@ impl BrainHttpClient {
     // through `segment`, so an id carrying a slash or a query marker addresses
     // a row rather than reshaping the route.
 
-    /// A page of the space's memories. This is not a recall: no cue, no
-    /// ranking, just the timeline in a stable order plus a cursor.
+    /// Search the selected space's memories in creation order.
+    /// Continue with the same filters and the cursor from the page metadata.
     pub async fn memory_list(
         &self,
         query: &MemoryListQuery,
@@ -626,19 +629,131 @@ impl BrainHttpClient {
         .await
     }
 
-    /// Everything the encode pipeline produced for one memory: the vector, the
-    /// persisted row, the extracted graph.
-    pub async fn memory_inspect(&self, memory_id: &str) -> Result<MemoryInspect, BrainHttpError> {
-        self.memory_inspect_with_query(memory_id, &MemoryInspectQuery::default())
-            .await
+    /// Read one memory in the selected space.
+    pub async fn memory_get(&self, memory_id: &str) -> Result<MemoryDetail, BrainHttpError> {
+        let id = segment(memory_id);
+        self.send::<(), _>(
+            reqwest::Method::GET,
+            &format!("/v1/memories/{id}"),
+            None,
+            true,
+        )
+        .await
     }
 
-    /// Inspect one memory with trace paging options.
-    pub async fn memory_inspect_with_query(
+    /// Queue extraction for a memory.
+    pub async fn memory_reextract(
+        &self,
+        memory_id: &str,
+    ) -> Result<MemoryReextractResult, BrainHttpError> {
+        let id = segment(memory_id);
+        self.send::<(), _>(
+            reqwest::Method::POST,
+            &format!("/v1/memories/{id}/reextract"),
+            None,
+            true,
+        )
+        .await
+    }
+
+    /// Restore a forgotten memory to the active set.
+    pub async fn memory_restore(
+        &self,
+        memory_id: &str,
+    ) -> Result<MemoryRestoreResult, BrainHttpError> {
+        let id = segment(memory_id);
+        self.send::<(), _>(
+            reqwest::Method::POST,
+            &format!("/v1/memories/{id}/restore"),
+            None,
+            true,
+        )
+        .await
+    }
+
+    /// Replace a memory with revised text and keep its predecessor in history.
+    pub async fn memory_supersede(
+        &self,
+        memory_id: &str,
+        input: &MemorySupersedeInput,
+    ) -> Result<MemorySupersedeResult, BrainHttpError> {
+        let id = segment(memory_id);
+        self.send(
+            reqwest::Method::POST,
+            &format!("/v1/memories/{id}/supersede"),
+            Some(input),
+            true,
+        )
+        .await
+    }
+
+    /// Read a page of changes to one memory.
+    pub async fn memory_history(
+        &self,
+        memory_id: &str,
+        query: &MemoryHistoryQuery,
+    ) -> Result<MemoryHistoryPage, BrainHttpError> {
+        let id = segment(memory_id);
+        self.send_with_query::<(), _, _>(
+            reqwest::Method::GET,
+            &format!("/v1/memories/{id}/history"),
+            Some(query),
+            None,
+            true,
+        )
+        .await
+    }
+
+    /// Read related memories grouped by relationship.
+    pub async fn memory_related(
+        &self,
+        memory_id: &str,
+        query: &MemoryRelatedQuery,
+    ) -> Result<MemoryRelatedPage, BrainHttpError> {
+        let id = segment(memory_id);
+        self.send_with_query::<(), _, _>(
+            reqwest::Method::GET,
+            &format!("/v1/memories/{id}/related"),
+            Some(query),
+            None,
+            true,
+        )
+        .await
+    }
+
+    /// Find similar memories in the selected space.
+    ///
+    /// # Errors
+    ///
+    /// Returns a configuration error for a limit outside 1–100 or a minimum
+    /// score outside 0–1, and propagates HTTP and decoding errors.
+    pub async fn memory_similar(
+        &self,
+        memory_id: &str,
+        query: &SimilarQuery,
+    ) -> Result<SimilarPage, BrainHttpError> {
+        query.validate()?;
+        let id = segment(memory_id);
+        self.send_with_query::<(), _, _>(
+            reqwest::Method::GET,
+            &format!("/v1/memories/{id}/similar"),
+            Some(query),
+            None,
+            true,
+        )
+        .await
+    }
+
+    /// Read the available statements, entities, relations, links, questions,
+    /// keywords, indexing, and exchange sections of one memory.
+    /// Each returned section describes its total and truncation. The response
+    /// also lists pending sections and includes the vector when requested.
+    pub async fn memory_inspect(
         &self,
         memory_id: &str,
         query: &MemoryInspectQuery,
     ) -> Result<MemoryInspect, BrainHttpError> {
+        query.validate()?;
         let id = segment(memory_id);
         self.send_with_query::<(), _, _>(
             reqwest::Method::GET,
@@ -1041,6 +1156,18 @@ impl BrainHttpClient {
             reqwest::Method::GET,
             "/v1/sessions",
             Some(query),
+            None,
+            true,
+        )
+        .await
+    }
+
+    /// Read one session in the selected space.
+    pub async fn get_session(&self, session_id: u64) -> Result<SessionDetail, BrainHttpError> {
+        let id = segment(&session_id.to_string());
+        self.send::<(), _>(
+            reqwest::Method::GET,
+            &format!("/v1/sessions/{id}"),
             None,
             true,
         )
@@ -1701,6 +1828,7 @@ impl BrainHttpClient {
                         || (err.status == 503 && err.engine_code.as_deref() == Some("overloaded"));
                     if (write && key.as_deref().map_or(true, str::is_empty))
                         || !(idempotent || refused_before_execution)
+                        || err.code == "protocol"
                         || !self.retry.should_retry(attempt, &err, retry_after)
                     {
                         return Err(*err);
@@ -1807,11 +1935,7 @@ impl BrainHttpClient {
         };
         decoded.map_err(|e| {
             let message = format!("decode {url} response: {e}");
-            let error = if headers.strict_response {
-                protocol_error(message).with_request_id(server_request_id)
-            } else {
-                BrainHttpError::transport(message)
-            };
+            let error = protocol_error(message).with_request_id(server_request_id);
             (Box::new(error), None)
         })
     }

@@ -171,21 +171,24 @@ function isUnsafeInteger(literal: string): boolean {
 }
 
 /**
- * Serialize a request body, writing `bigint` as a JSON integer.
- *
- * `JSON.stringify` throws on a `bigint` outright, and a `toJSON` or a replacer
- * can only put one back as a string — which the edge's serde would reject for
- * an integer field. A session id is written as a JSON integer with all its digits.
- *
- * Only what `toSnakeKeys` produces reaches here: strings, numbers, bigints,
- * booleans, null, arrays and plain objects.
+ * Serialize session IDs as decimal JSON strings and other bigints, including
+ * nanosecond timestamps, as JSON integers.
  */
 export function stringifyJsonWithBigInts(value: unknown): string {
-  if (typeof value === "bigint") return value.toString();
+  return stringifyValue(value);
+}
+
+const DECIMAL_REQUEST_KEYS = new Set(["session", "session_id", "session_filter", "sessions"]);
+
+function stringifyValue(value: unknown, decimal = false): string {
+  if (typeof value === "bigint") {
+    const digits = value.toString();
+    return decimal ? JSON.stringify(digits) : digits;
+  }
   if (Array.isArray(value)) {
     // A hole or an `undefined` element is `null` in JSON, as `JSON.stringify`
     // has it.
-    return `[${value.map((v) => (v === undefined ? "null" : stringifyJsonWithBigInts(v))).join(",")}]`;
+    return `[${value.map((v) => (v === undefined ? "null" : stringifyValue(v, decimal))).join(",")}]`;
   }
   if (value !== null && typeof value === "object") {
     const parts: string[] = [];
@@ -193,7 +196,7 @@ export function stringifyJsonWithBigInts(value: unknown): string {
       // An omitted optional field must be absent, not `null`: the edge defaults
       // what is missing and validates what is present.
       if (v === undefined) continue;
-      parts.push(`${JSON.stringify(k)}:${stringifyJsonWithBigInts(v)}`);
+      parts.push(`${JSON.stringify(k)}:${stringifyValue(v, DECIMAL_REQUEST_KEYS.has(k))}`);
     }
     return `{${parts.join(",")}}`;
   }
@@ -378,29 +381,17 @@ function decodeQuantity(value: unknown): unknown {
   return toCamelRecord(quantity);
 }
 
-/**
- * Fields this SDK types as `bigint`, named rather than inferred from the value.
- *
- * {@link parseJsonWithBigInts} decides by magnitude, which is what stops an
- * unknown field from ever losing digits — but it means a field's runtime type
- * would otherwise follow the value: `lsn: 7` a `number`, `lsn: 2n ** 60n` a
- * `bigint`. Two representations for one field is a trap for `===`, for a `Map`
- * key and for arithmetic, so a field declared `bigint` is widened here however
- * small the value arrived.
- *
- * A rule rather than a list for the timestamps, because the field that caused
- * this is the field nobody listed: a `*_unix_nanos` the edge adds tomorrow is
- * covered the day it ships.
- *
- * What is deliberately NOT here: `memory_count`, `memories_forgotten`,
- * `grace_period_seconds` and `*_unix_ms`. The edge
- * stores those in 64 bits, but 2^53 of anything countable is not reachable and
- * 2^53 milliseconds is the year 287396 — so they stay `number`, where callers
- * can do arithmetic on them. The line is whether a value can exceed
- * `Number.MAX_SAFE_INTEGER`, not how wide the server's integer type is.
- */
+/** Fields that carry integer tokens and always decode as bigint. */
 function isWideField(key: string): boolean {
-  return key.endsWith("UnixNanos") || key === "sessionId" || key === "session" || key === "lsn";
+  return key.endsWith("UnixNanos") || key === "session";
+}
+
+function decodeDecimalId(value: unknown, field: string): bigint {
+  if (typeof value === "string" && /^(0|[1-9][0-9]{0,19})$/.test(value)) {
+    const id = BigInt(value);
+    if (id <= 0xffff_ffff_ffff_ffffn) return id;
+  }
+  throw new SyntaxError(`invalid ${field}: expected an unsigned 64-bit decimal string`);
 }
 
 /**
@@ -420,6 +411,8 @@ function widen(value: unknown): unknown {
   return typeof value === "number" && Number.isInteger(value) ? BigInt(value) : value;
 }
 
+const DECIMAL_RESPONSE_KEYS = new Set(["sessionId", "lsn"]);
+
 /** Convert the edge's snake_case keys to the camelCase this SDK speaks. */
 export function toCamelKeys(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(toCamelKeys);
@@ -431,7 +424,10 @@ function toCamelRecord(value: Record<string, unknown>): Record<string, unknown> 
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value)) {
     const key = k.replace(/_([a-z0-9])/g, (_m, c: string) => c.toUpperCase());
-    if (key === "createdAt") {
+    if (DECIMAL_RESPONSE_KEYS.has(key)) {
+      out[key] = decodeDecimalId(v, snakeCase(key));
+    } else if (key === "createdAt" && typeof v !== "number") {
+      // A session's `created_at` is a plain timestamp; a memory's is a source clock.
       out[key] = decodeCreatedAt(v);
     } else if (key === "ingestedAt") {
       out[key] = decimalU64(v, key);

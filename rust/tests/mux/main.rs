@@ -318,9 +318,9 @@ async fn two_requests_in_flight_route_back_correctly() {
 // ===========================================================================
 
 use brain_db_sdk::wire::types::{
-    EventType, LifecycleEvent, LifecycleState, SubscribeRequest, SubscriptionCursor,
-    SubscriptionEvent, SubscriptionFilter, SubscriptionJournalEvent, UnsubscribeRequest,
-    UnsubscribeResponse,
+    EventType, LifecycleEvent, LifecycleState, RestoredEvent, SubscribeRequest, SubscriptionCursor,
+    SubscriptionEvent, SubscriptionFilter, SubscriptionJournalEvent, SupersededEvent,
+    UnsubscribeRequest, UnsubscribeResponse,
 };
 
 fn sample_cursor(position: u64) -> SubscriptionCursor {
@@ -333,7 +333,7 @@ fn sample_cursor(position: u64) -> SubscriptionCursor {
 fn sample_event(lsn: u64) -> SubscriptionEvent {
     SubscriptionEvent {
         event_type: EventType::Lifecycle,
-        memory_id: 0,
+        memory_id: None,
         session_id: 0,
         text: String::new(),
         kind: MemoryKindWire::Episodic,
@@ -348,6 +348,7 @@ fn sample_event(lsn: u64) -> SubscriptionEvent {
         journal: Some(Box::new(SubscriptionJournalEvent::Lifecycle(
             LifecycleEvent {
                 cursor: sample_cursor(lsn),
+                memory_id: None,
                 write_lsn: lsn,
                 member: 0,
                 attempt: 0,
@@ -357,7 +358,7 @@ fn sample_event(lsn: u64) -> SubscriptionEvent {
     }
 }
 
-async fn serve_subscription(mut sock: TcpStream) {
+async fn serve_subscription(mut sock: TcpStream, events: Vec<Vec<u8>>) {
     let mut buf = Vec::new();
 
     // Handshake.
@@ -414,14 +415,9 @@ async fn serve_subscription(mut sock: TcpStream) {
         .await
         .expect("write subscription opening");
 
-    // Two events, pushed without EOS (the stream stays open).
-    for lsn in 1..=2 {
-        let ev = Frame::new(
-            Opcode::SubscribeEvent.as_u16(),
-            0,
-            sub_stream,
-            to_cbor_bytes(&sample_event(lsn)),
-        );
+    // Push events without EOS so the stream stays open.
+    for payload in events {
+        let ev = Frame::new(Opcode::SubscribeEvent.as_u16(), 0, sub_stream, payload);
         write_frame(&mut sock, &ev).await.expect("write event");
     }
 
@@ -565,7 +561,14 @@ async fn subscription_drains_events_unsubscribes_and_leaks_no_route() {
     let addr = listener.local_addr().expect("addr");
     let server = tokio::spawn(async move {
         let (sock, _peer) = listener.accept().await.expect("accept");
-        serve_subscription(sock).await;
+        serve_subscription(
+            sock,
+            vec![
+                to_cbor_bytes(&sample_event(1)),
+                to_cbor_bytes(&sample_event(2)),
+            ],
+        )
+        .await;
     });
 
     let stream = TcpStream::connect(addr).await.expect("connect");
@@ -650,6 +653,216 @@ async fn subscription_drains_events_unsubscribes_and_leaks_no_route() {
 
     conn.send_bye().await.expect("bye");
     server.await.expect("server task");
+}
+
+#[tokio::test]
+async fn memories_mux_lifecycle_events() {
+    use brain_db_sdk::wire::cbor::CborError;
+    use brain_db_sdk::BrainError;
+
+    let superseded = SubscriptionEvent {
+        event_type: EventType::Superseded,
+        memory_id: Some(41),
+        journal: Some(Box::new(SubscriptionJournalEvent::Superseded(
+            SupersededEvent {
+                cursor: sample_cursor(1),
+                memory_id: 41,
+                superseded_by: 42,
+            },
+        ))),
+        ..sample_event(1)
+    };
+    let restored = SubscriptionEvent {
+        event_type: EventType::Restored,
+        memory_id: Some(42),
+        journal: Some(Box::new(SubscriptionJournalEvent::Restored(
+            RestoredEvent {
+                cursor: sample_cursor(2),
+                memory_id: 42,
+            },
+        ))),
+        ..sample_event(2)
+    };
+    let mismatched = SubscriptionEvent {
+        event_type: EventType::Restored,
+        ..sample_event(3)
+    };
+
+    let mut unknown_kind = to_cbor_bytes(&sample_event(3));
+    let kind = b"lifecycle";
+    let offset = unknown_kind
+        .windows(kind.len())
+        .position(|bytes| bytes == kind)
+        .expect("journal kind");
+    unknown_kind[offset..offset + kind.len()].copy_from_slice(b"undefined");
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let payloads = vec![
+        to_cbor_bytes(&superseded),
+        to_cbor_bytes(&restored),
+        to_cbor_bytes(&mismatched),
+        unknown_kind,
+    ];
+    let server = tokio::spawn(async move {
+        let (sock, _) = listener.accept().await.expect("accept");
+        serve_subscription(sock, payloads).await;
+    });
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let client = BrainClient::connect(addr, Auth::Token(b"test-token".to_vec()))
+            .await
+            .expect("connect");
+        let options = brain_db_sdk::CallOptions::default();
+        let mut sub = client
+            .subscribe(
+                &SubscribeRequest {
+                    filter: SubscriptionFilter {
+                        session_filter: None,
+                        kinds: None,
+                        similar_to: None,
+                        spaces: None,
+                        memory_ids: None,
+                    },
+                    include_history: false,
+                    from_cursor: None,
+                    max_inflight: 8,
+                    act_as: None,
+                },
+                &options,
+            )
+            .await
+            .expect("subscribe")
+            .value;
+
+        for (expected, position) in [(superseded, 1), (restored, 2)] {
+            assert_eq!(
+                sub.next()
+                    .await
+                    .expect("journal event")
+                    .expect("decode event"),
+                expected
+            );
+            assert_eq!(sub.last_cursor(), Some(sample_cursor(position)));
+        }
+        assert!(matches!(
+            sub.next().await,
+            Some(Err(BrainError::Protocol(_)))
+        ));
+        assert_eq!(sub.last_cursor(), Some(sample_cursor(2)));
+        assert!(matches!(
+            sub.next().await,
+            Some(Err(BrainError::Cbor(CborError::Decode(_))))
+        ));
+        assert_eq!(sub.last_cursor(), Some(sample_cursor(2)));
+        sub.unsubscribe(&options).await.expect("unsubscribe");
+        client.close().await.expect("close");
+        server.await.expect("server task");
+    })
+    .await
+    .expect("subscription exchange timed out");
+}
+
+#[tokio::test]
+async fn memories_mux_forgotten_advances_cursor() {
+    use brain_db_sdk::wire::types::{ForgetMode, ForgottenEvent};
+    use brain_db_sdk::BrainError;
+
+    let cursor = sample_cursor(2);
+    let forgotten = SubscriptionEvent {
+        event_type: EventType::Forgotten,
+        memory_id: Some(41),
+        journal: Some(Box::new(SubscriptionJournalEvent::Forgotten(
+            ForgottenEvent {
+                cursor,
+                memory_id: 41,
+                mode: ForgetMode::Soft,
+            },
+        ))),
+        ..sample_event(2)
+    };
+    let mismatched = SubscriptionEvent {
+        event_type: EventType::Forgotten,
+        memory_id: Some(41),
+        journal: Some(Box::new(SubscriptionJournalEvent::Restored(
+            RestoredEvent {
+                cursor: sample_cursor(3),
+                memory_id: 41,
+            },
+        ))),
+        ..sample_event(3)
+    };
+    let missing = SubscriptionEvent {
+        event_type: EventType::Forgotten,
+        memory_id: Some(41),
+        journal: None,
+        ..sample_event(4)
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let payloads = vec![
+        to_cbor_bytes(&forgotten),
+        to_cbor_bytes(&mismatched),
+        to_cbor_bytes(&missing),
+    ];
+    let server = tokio::spawn(async move {
+        let (sock, _) = listener.accept().await.expect("accept");
+        serve_subscription(sock, payloads).await;
+    });
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let client = BrainClient::connect(addr, Auth::Token(b"test-token".to_vec()))
+            .await
+            .expect("connect");
+        let options = brain_db_sdk::CallOptions::default();
+        let mut sub = client
+            .subscribe(
+                &SubscribeRequest {
+                    filter: SubscriptionFilter {
+                        session_filter: None,
+                        kinds: None,
+                        similar_to: None,
+                        spaces: None,
+                        memory_ids: None,
+                    },
+                    include_history: false,
+                    from_cursor: None,
+                    max_inflight: 8,
+                    act_as: None,
+                },
+                &options,
+            )
+            .await
+            .expect("subscribe")
+            .value;
+
+        assert_eq!(
+            sub.next()
+                .await
+                .expect("forgotten event")
+                .expect("decode forgotten event"),
+            forgotten
+        );
+        assert_eq!(sub.last_cursor(), Some(cursor));
+
+        for invalid_body in ["mismatched journal", "missing journal"] {
+            assert!(
+                matches!(
+                    sub.next().await,
+                    Some(Err(BrainError::Protocol(message)))
+                        if message == "invalid SUBSCRIBE_EVENT journal payload"
+                ),
+                "{invalid_body} must produce a protocol error"
+            );
+            assert_eq!(sub.last_cursor(), Some(cursor));
+        }
+        sub.unsubscribe(&options).await.expect("unsubscribe");
+        client.close().await.expect("close");
+        server.await.expect("server task");
+    })
+    .await
+    .expect("subscription exchange timed out");
 }
 
 // ===========================================================================

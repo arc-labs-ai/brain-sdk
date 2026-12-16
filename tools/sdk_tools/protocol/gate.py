@@ -146,10 +146,13 @@ def _compare_binding(sdk: dict, language: str, source: bytes) -> int:
         binding = extract(stream.read())
     sdk = wire_projection(sdk, {}, keep_skipped=True)
     views = view_names(sdk["structs"], binding["structs"])
-    reference = {
-        **sdk,
-        "structs": {views.get(name, name): entry for name, entry in sdk["structs"].items()},
-    }
+    reference = bindings_compare.with_flatten_metadata(
+        {
+            **sdk,
+            "structs": {views.get(name, name): entry for name, entry in sdk["structs"].items()},
+        },
+        (SDK_ROOT / "rust/src/wire/types.rs").read_text(),
+    )
     problems, compared = bindings_compare.compare(reference, binding, language)
     print(
         f"{language}: extracted {len(binding['structs'])} types / {len(binding['enums'])} enums; "

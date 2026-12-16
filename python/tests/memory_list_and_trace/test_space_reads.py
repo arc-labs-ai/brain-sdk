@@ -1,4 +1,4 @@
-"""Per-space recall attribution, using the engine corpus as a frame template."""
+"""Space state and per-space recall attribution."""
 
 import json
 import re
@@ -7,18 +7,46 @@ from pathlib import Path
 import pytest
 from corpus_fixtures import read_body_fixture
 
+from brain_db_sdk.errors import ProtocolError
 from brain_db_sdk.wire.cbor import from_cbor, to_cbor
 from brain_db_sdk.wire.types import (
+    Count,
+    ExtractionMode,
+    Known,
     RecallResponseFrame,
     RecallTraceCoverage,
     RecallTraceReadStrategy,
     RecallTraceSpaceRead,
     RecallTraceSpaceTip,
+    SpaceCounts,
+    SpaceStateResponse,
     decode_payload,
     encode_payload,
 )
 
 CORPUS = Path(__file__).resolve().parents[3] / "conformance" / "corpus"
+
+
+def test_space_state_distinguishes_zero_unindexed_and_unknown() -> None:
+    zero = Count("exact", 0)
+    unindexed = Count("unindexed")
+    response = SpaceStateResponse(
+        counts=Known.exact(SpaceCounts(zero, unindexed, zero, zero, zero, zero)),
+        by_kind=Known.unknown("rebuilding"),
+        stored_bytes=Known.unknown("unavailable"),
+        stats_epoch=7,
+        extraction=ExtractionMode.DISABLED,
+    )
+
+    wire = encode_payload(response)
+    raw = from_cbor(wire)
+    assert raw["counts"]["value"]["memories"] == {"state": "exact", "value": 0}
+    assert raw["counts"]["value"]["entities"] == {"state": "unindexed"}
+    assert raw["by_kind"] == {"state": "unknown", "reason": "rebuilding"}
+    assert raw["extraction"] == "disabled"
+    decoded = decode_payload(SpaceStateResponse, wire)
+    assert decoded.extraction is ExtractionMode.DISABLED
+    assert decoded == response
 
 
 def space_reads() -> list[RecallTraceSpaceRead]:
@@ -96,18 +124,28 @@ def test_trace_requires_space_reads(present: bool) -> None:
         assert decode_payload(RecallResponseFrame, to_cbor(raw)).trace.space_reads == []
     else:
         del trace["space_reads"]
-        with pytest.raises(KeyError, match="space_reads"):
+        with pytest.raises(ProtocolError, match="invalid RecallResponseFrame body") as refusal:
             decode_payload(RecallResponseFrame, to_cbor(raw))
+        cause = refusal.value.__cause__
+        assert isinstance(cause, KeyError)
+        assert cause.args == ("space_reads",)
 
 
-@pytest.mark.parametrize("field", ["coverage", "strategy"])
-def test_space_read_rejects_unknown_enum(field: str) -> None:
+@pytest.mark.parametrize(
+    ("field", "enum_name"),
+    [("coverage", "RecallTraceCoverage"), ("strategy", "RecallTraceReadStrategy")],
+    ids=["coverage", "strategy"],
+)
+def test_space_read_rejects_unknown_enum(field: str, enum_name: str) -> None:
     raw = from_cbor(read_body_fixture(CORPUS, "resp_recall_trace"))
     read = space_reads()[0].to_map()
     read[field] = 42
     raw["trace"]["space_reads"] = [read]
-    with pytest.raises(ValueError, match="discriminant"):
+    with pytest.raises(ProtocolError, match="invalid RecallResponseFrame body") as refusal:
         decode_payload(RecallResponseFrame, to_cbor(raw))
+    cause = refusal.value.__cause__
+    assert isinstance(cause, ValueError)
+    assert str(cause) == f"unknown {enum_name} discriminant: 42"
 
 
 def test_coverage_discriminants_round_trip() -> None:

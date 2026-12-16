@@ -32,10 +32,16 @@ from pathlib import Path
 import pytest
 from corpus_fixtures import frame_body, read_body_fixture, read_mirror
 
-from brain_db_sdk.errors import ProtocolError
+from brain_db_sdk.client import BrainClient
+from brain_db_sdk.errors import ProtocolError, ServerError
+from brain_db_sdk.mux import MuxConnection
+from brain_db_sdk.retry import RetryPolicy
+from brain_db_sdk.verbs import RecallBuilder
 from brain_db_sdk.wire import types as t
-from brain_db_sdk.wire.cbor import _FloatField, from_cbor, to_cbor
-from brain_db_sdk.wire.frame import decode_frame, encode_frame
+from brain_db_sdk.wire.cbor import _FloatField, from_cbor, round_f32, to_cbor
+from brain_db_sdk.wire.envelope import Receipt, ReceiptOutcome, ResponseEnvelope
+from brain_db_sdk.wire.frame import FLAG_EOS, decode_frame, encode_frame
+from brain_db_sdk.wire.opcode import Opcode
 from brain_db_sdk.wire.types import decode_payload, encode_payload
 
 CORPUS = Path(__file__).resolve().parents[3] / "conformance" / "corpus"
@@ -59,8 +65,29 @@ PAYLOAD_TYPES = {
     "resp_recall_trace": t.RecallResponseFrame,
     "resp_recall_contested": t.RecallResponseFrame,
     "resp_recall_empty": t.RecallResponseFrame,
+    "req_memory_history": t.MemoryHistoryRequest,
+    "resp_memory_history": t.MemoryHistoryResponse,
+    "req_memory_related": t.MemoryRelatedRequest,
+    "resp_memory_related": t.MemoryRelatedResponse,
+    "req_memory_supersede": t.MemorySupersedeRequest,
+    "resp_memory_supersede": t.MemorySupersedeResponse,
+    "req_memory_restore": t.RestoreRequest,
+    "resp_memory_restore": t.RestoreResponse,
+    "req_memory_reextract": t.ReextractRequest,
+    "resp_memory_reextract": t.ReextractResponse,
+    "resp_memory_lifecycle_event": t.SubscriptionEvent,
+    "resp_memory_lagged_event": t.SubscriptionEvent,
+    "resp_memory_forgotten_event": t.SubscriptionEvent,
+    "resp_memory_superseded_event": t.SubscriptionEvent,
+    "resp_memory_restored_event": t.SubscriptionEvent,
     "req_memory_list": t.MemoryListRequest,
     "resp_memory_list": t.MemoryListResponseFrame,
+    "req_memory_get": t.MemoryGetRequest,
+    "resp_memory_get": t.MemoryGetResponse,
+    "req_memory_similar": t.MemorySimilarRequest,
+    "resp_memory_similar": t.MemorySimilarResponse,
+    "req_session_get": t.SessionGetRequest,
+    "resp_session_get": t.SessionView,
     "req_memory_inspect": t.MemoryInspectRequest,
     "req_memory_inspect_page": t.MemoryInspectRequest,
     "resp_memory_inspect_page": t.MemoryInspectResponse,
@@ -209,6 +236,7 @@ PAYLOAD_TYPES = {
     "resp_extractor_list": t.ExtractorListResponseFrame,
     # Space registry.
     "req_space_create": t.SpaceCreateRequest,
+    "req_space_create_extraction_disabled": t.SpaceCreateRequest,
     "resp_space_create": t.SpaceCreateResponse,
     "req_space_list": t.SpaceListRequest,
     "resp_space_list": t.SpaceListResponse,
@@ -218,6 +246,8 @@ PAYLOAD_TYPES = {
     "resp_space_state": t.SpaceStateResponse,
     "resp_space_state_bytes": t.SpaceStateResponse,
     "resp_space_status_schema_rederivation": t.SpaceStatusResponse,
+    "req_space_status": t.SpaceStatusRequest,
+    "resp_space_status": t.SpaceStatusResponse,
     "req_receipt_lookup": t.ReceiptLookupRequest,
     "req_receipt_lookup_by_request_id": t.ReceiptLookupRequest,
     "resp_receipt_lookup_found": t.ReceiptLookupResponse,
@@ -279,6 +309,10 @@ PAYLOAD_TYPES = {
     "resp_error_validation": t.ErrorResponse,
     "resp_error_not_found": t.ErrorResponse,
     "resp_error_conflict": t.ErrorResponse,
+    "resp_error_lifecycle_already_superseded": t.ErrorResponse,
+    "resp_error_lifecycle_forgotten": t.ErrorResponse,
+    "resp_error_lifecycle_hard_forgotten": t.ErrorResponse,
+    "resp_error_lifecycle_restore_window_closed": t.ErrorResponse,
     "resp_error_resource_exhausted": t.ErrorResponse,
     "resp_error_internal": t.ErrorResponse,
     "resp_error_unavailable": t.ErrorResponse,
@@ -371,10 +405,25 @@ def _frame_cases():
 
 @pytest.mark.parametrize("name", _payload_cases())
 def test_payload_round_trip(name):
+    _assert_payload_round_trip(name)
+
+
+def test_forgotten_event_rejects_unknown_mode():
+    payload = _read_bin("resp_memory_forgotten_event")
+    assert payload.endswith(b"\x64mode\x00")
+    with pytest.raises(ProtocolError, match="invalid SubscriptionEvent body") as refusal:
+        decode_payload(t.SubscriptionEvent, payload[:-1] + b"\x02")
+    assert isinstance(refusal.value.__cause__, ValueError)
+    assert "2 is not a valid ForgetMode" in str(refusal.value.__cause__)
+
+
+def _assert_payload_round_trip(name):
     payload_type = PAYLOAD_TYPES[name]
     bin_ = _read_bin(name)
 
     value = decode_payload(payload_type, bin_)
+    if name == "req_space_create_extraction_disabled":
+        assert value.extraction is t.ExtractionMode.DISABLED
 
     mirror = _read_json(name)
     got = _to_mirror(value)
@@ -480,7 +529,8 @@ def test_conformance_inspect_assertion_ids_and_receipt() -> None:
     empty = decode_payload(
         t.MemoryInspectResponse, _read_bin("resp_memory_inspect_truncated")
     ).to_map()
-    assert empty["edges_truncated"] is True
+    assert empty["links"]["truncated"] is True
+    assert empty["links"]["total"] == 517
     view = empty["assertion_inspect"]
     assert view["assertions"] == {"rows": [], "total": 0}
     assert view["receipt"]["schema_generation_id"] == row["schema_generation_id"]
@@ -684,8 +734,10 @@ def test_multihop_native_wire_vectors(name: str) -> None:
         assert isinstance(cause, TypeError) and "CBOR byte string" in str(cause)
         return
     if name.startswith("bad_req_"):
-        with pytest.raises(TypeError, match="CBOR byte string"):
+        with pytest.raises(ProtocolError, match="invalid RecallRequest body") as error:
             decode_payload(t.RecallRequest, raw)
+        cause = error.value.__cause__
+        assert isinstance(cause, TypeError) and "CBOR byte string" in str(cause)
         return
     if name.startswith("req_"):
         request = decode_payload(t.RecallRequest, raw)
@@ -790,3 +842,352 @@ async def test_async_read_all_refuses_a_repeated_cursor_without_requesting_more(
     with pytest.raises(ProtocolError, match="no progress"):
         await AsyncBrainClient.memory_inspect_all(client, t.MemoryInspectRequest(first.value.memory_id))
     assert client.memory_inspect.await_count == 2
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "req_memory_list",
+        "resp_memory_list",
+        "req_memory_get",
+        "resp_memory_get",
+        "req_memory_inspect",
+        "resp_memory_inspect",
+        "resp_memory_inspect_truncated",
+        "req_memory_similar",
+        "resp_memory_similar",
+        "req_session_get",
+        "resp_session_get",
+        "req_recall",
+        "req_recall_act_as",
+        "resp_recall",
+        "resp_recall_trace",
+        "resp_recall_contested",
+        "resp_recall_empty",
+        "req_space_state",
+        "resp_space_state",
+        "resp_space_state_bytes",
+    ],
+)
+def test_memories_read_wire_corpus(name):
+    _assert_payload_round_trip(name)
+
+
+def test_memories_read_wire_partial_page(monkeypatch):
+    body = to_cbor(
+        {
+            "items": [],
+            "next_cursor": [1, 255],
+            "total": {"exactness": "unknown"},
+            "scanned_through": 37,
+        }
+    )
+    request = t.MemoryListRequest(t.MemoryListSort.CREATED, t.MemoryListDir.DESC, 2, b"", [])
+
+    def read(_client, req_op, resp_op, payload_type, payload, _options):
+        assert req_op == Opcode.MEMORY_LIST_REQ
+        assert resp_op == Opcode.MEMORY_LIST_RESP
+        assert payload is request
+        receipt = Receipt(int(req_op), 1, False, {}, 0, ReceiptOutcome("ok"))
+        return ResponseEnvelope(1, receipt).answer(decode_payload(payload_type, body))
+
+    monkeypatch.setattr(BrainClient, "_unary", read)
+    page = BrainClient.__new__(BrainClient).memory_list(request).value
+    assert page.items == []
+    assert page.next_cursor == b"\x01\xff"
+    assert page.total.exactness == "unknown"
+    assert page.scanned_through == 37
+    assert encode_payload(page) == body
+
+
+@pytest.mark.parametrize(
+    ("payload_type", "body"),
+    [
+        (t.MemoryListRequest, {"sort": 3, "dir": 1, "limit": 2, "cursor": [], "kinds": []}),
+        (
+            t.MemoryListResponseFrame,
+            {"items": [], "next_cursor": [], "total": {"exactness": "exact"}},
+        ),
+        (
+            t.MemoryListResponseFrame,
+            {"items": [], "next_cursor": [], "total": {"exactness": "invalid"}},
+        ),
+        (t.MemoryGetRequest, {}),
+        (t.SessionGetRequest, {}),
+        (t.MemorySimilarResponse, {"items": []}),
+    ],
+)
+def test_memories_read_wire_invalid(payload_type, body):
+    with pytest.raises(ProtocolError, match=f"invalid {payload_type.__name__} body"):
+        decode_payload(payload_type, to_cbor(body))
+
+
+def test_memories_read_wire_skipped():
+    obligation = {"stage": int(t.LifecycleStage.EXTRACTION), "item": bytes(16), "token": 7}
+    body = {
+        "cursor": {"generation": bytes(16), "position": 9},
+        "write_lsn": 7,
+        "member": 0,
+        "attempt": 1,
+        "state": {"state": "skipped", "obligation": obligation},
+    }
+    event = t.LifecycleEvent.from_map(body)
+    assert event.state.obligation == t.LifecycleObligation.from_map(obligation)
+    assert to_cbor(event.to_map()) == to_cbor(body)
+    with pytest.raises(ProtocolError, match="invalid LifecycleEvent body"):
+        decode_payload(t.LifecycleEvent, to_cbor({**body, "state": {"state": "skipped"}}))
+
+
+def test_memories_read_wire_recall_builder():
+    entity = bytes(range(16))
+    request = (
+        RecallBuilder("cue")
+        .kinds([t.MemoryKind.EPISODIC])
+        .speaker("Ada")
+        .entity(entity)
+        .state(t.MemoryLifecycleState.FORGOTTEN)
+        .build()
+    )
+    body = encode_payload(request)
+    decoded = decode_payload(t.RecallRequest, body)
+    assert decoded.kinds == [t.MemoryKind.EPISODIC]
+    assert decoded.speaker == "Ada"
+    assert decoded.entity == entity
+    assert decoded.state is t.MemoryLifecycleState.FORGOTTEN
+    assert encode_payload(decoded) == body
+
+
+def _lifecycle_round_trip(payload_type, body):
+    encoded = to_cbor(body)
+    payload = payload_type.from_map(body)
+    assert payload.to_map() == body
+    assert decode_payload(payload_type, encoded) == payload
+    assert encode_payload(payload) == encoded
+    return payload
+
+
+def test_memories_lifecycle_wire():
+    memory_id = (7 << 96) | (5 << 48) | (1 << 16)
+    replacement = memory_id + (1 << 48)
+    ident = bytes(range(16))
+    act_as = {"namespace": "example", "space": "notes"}
+    request = {"memory_id": memory_id}
+    memory = {
+        "memory_id": memory_id,
+        "space_id": ident,
+        "session_id": 1,
+        "session_ordinal": None,
+        "speaker": None,
+        "text": "Clouds scatter light",
+        "kind": 0,
+        "lifecycle": {"state": "current"},
+        "ingested_at": 20,
+        "salience_now": round_f32(0.5),
+        "salience_initial": round_f32(0.5),
+        "counts": {
+            "state": "exact",
+            "value": {
+                "statements": 0,
+                "entities": 0,
+                "people": 2,
+                "relations": 0,
+                "links_in": 0,
+                "links_out": 0,
+            },
+        },
+        "pipeline": {"state": "settled"},
+    }
+    source = {"client_request_id": "write-1", "key_id": ident}
+    sourced_memory = {**memory, "source": source}
+    _lifecycle_round_trip(t.MemorySourceWire, {})
+    _lifecycle_round_trip(t.MemoryListItem, memory)
+    row = _lifecycle_round_trip(t.MemoryListItem, sourced_memory)
+    assert row.counts.value.people == 2
+    assert row.source == t.MemorySourceWire("write-1", ident)
+    assert "key_id" not in repr(row.source)
+
+    _lifecycle_round_trip(t.MemoryHistoryRequest, {**request, "limit": 50})
+    _lifecycle_round_trip(
+        t.MemoryHistoryRequest, {**request, "limit": 3, "cursor": [0, 255], "act_as": act_as}
+    )
+    history_entry = {
+        "at": 34,
+        "change": "superseded",
+        "object_id": ident,
+        "by_memory": replacement,
+        "actor": ident,
+    }
+    page = _lifecycle_round_trip(
+        t.MemoryHistoryResponse,
+        {"items": [history_entry], "next_cursor": [42], "truncated_before": 8},
+    )
+    assert page.items[0].change is t.MemoryHistoryKind.SUPERSEDED
+    _lifecycle_round_trip(t.MemoryHistoryResponse, {"items": [{"at": 20, "change": "stored"}]})
+    assert t.MemoryHistoryRequest.from_map(request).limit == 50
+
+    _lifecycle_round_trip(t.MemoryRelatedRequest, {**request, "limit": 5})
+    _lifecycle_round_trip(
+        t.MemoryRelatedRequest,
+        {**request, "limit": 1, "group": "shared_entity", "cursor": [42]},
+    )
+    related = _lifecycle_round_trip(
+        t.MemoryRelatedResponse,
+        {
+            "groups": [
+                {
+                    "group": "shared_entity",
+                    "count": 2,
+                    "items": [{"memory": sourced_memory, "via": ident}],
+                    "next_cursor": [42],
+                },
+                {"group": "same_exchange", "count": 1, "items": [{"memory": memory}]},
+            ]
+        },
+    )
+    assert related.groups[0].group is t.MemoryRelatedGroupKind.SHARED_ENTITY
+    assert t.MemoryRelatedRequest.from_map(request).limit == 5
+    with pytest.raises(ValueError, match="cursor requires a related group"):
+        t.MemoryRelatedRequest(memory_id, cursor=b"\x2a")
+    with pytest.raises(ValueError, match="cursor requires a related group"):
+        t.MemoryRelatedRequest.from_map({**request, "cursor": [42]})
+
+    _lifecycle_round_trip(
+        t.MemorySupersedeRequest,
+        {
+            **request,
+            "text": "Clouds scatter sunlight",
+            "session_id": 1,
+            "act_as": act_as,
+        },
+    )
+    _lifecycle_round_trip(
+        t.MemorySupersedeResponse,
+        {"memory_id": replacement, "superseded_id": memory_id, "lsn": 11, "pending_stages": [2]},
+    )
+    _lifecycle_round_trip(t.RestoreRequest, request)
+    _lifecycle_round_trip(t.ReextractRequest, {**request, "act_as": act_as})
+    for outcome in t.RestoreOutcome:
+        restored = _lifecycle_round_trip(t.RestoreResponse, {**request, "outcome": outcome.value})
+        assert restored.outcome is outcome
+    for outcome in t.ReextractOutcome:
+        reextracted = _lifecycle_round_trip(
+            t.ReextractResponse, {**request, "outcome": outcome.value, "write_lsn": 12}
+        )
+        assert reextracted.outcome is outcome
+    for deadline in (100, None):
+        _lifecycle_round_trip(
+            t.ForgetResponse,
+            {
+                **request,
+                "was_already_forgotten": False,
+                "edges_removed": 0,
+                "restore_until": deadline,
+            },
+        )
+
+    for payload_type, bad_body in (
+        (t.MemoryHistoryResponse, {"items": [{**history_entry, "change": "future"}]}),
+        (t.MemoryRelatedRequest, {**request, "group": "future"}),
+        (t.RestoreResponse, {**request, "outcome": "future"}),
+        (t.ReextractResponse, {**request, "outcome": "future", "write_lsn": 12}),
+    ):
+        with pytest.raises(ValueError, match="future"):
+            decode_payload(payload_type, to_cbor(bad_body))
+
+
+def test_memories_lifecycle_wire_events():
+    memory_id = (7 << 96) | (5 << 48) | (1 << 16)
+    replacement = memory_id + (1 << 48)
+    cursor = {"generation": bytes(16), "position": 9}
+    lifecycle_tail = {
+        "write_lsn": 7,
+        "member": 0,
+        "attempt": 1,
+        "state": {"state": "history_changed", "ordinal": 0},
+    }
+    lifecycle = {"cursor": cursor, "memory_id": memory_id, **lifecycle_tail}
+    unknown_memory = {"cursor": cursor, **lifecycle_tail}
+    superseded = {"cursor": cursor, "memory_id": memory_id, "superseded_by": replacement}
+    restored = {"cursor": cursor, "memory_id": memory_id}
+    lagged = {"cursor": cursor, "first_missed": 8, "last_missed": 9}
+    for payload_type, body in (
+        (t.LifecycleEvent, lifecycle),
+        (t.LifecycleEvent, unknown_memory),
+        (t.SupersededEvent, superseded),
+        (t.RestoredEvent, restored),
+        (t.LaggedEvent, lagged),
+    ):
+        _lifecycle_round_trip(payload_type, body)
+
+    envelope_fields = {
+        "session_id": 0,
+        "text": "",
+        "kind": 0,
+        "salience": round_f32(0.0),
+        "timestamp_unix_nanos": 0,
+        "lsn": 0,
+        "graph_payload": None,
+        "edge_payload": None,
+        "stage_kind": None,
+        "stage_outcome": None,
+        "stage_payload": None,
+    }
+    for event_type, tag, data in (
+        (34, "lifecycle", lifecycle),
+        (34, "lifecycle", unknown_memory),
+        (35, "lagged", lagged),
+        (36, "superseded", superseded),
+        (37, "restored", restored),
+    ):
+        body: dict[str, object] = {"event_type": event_type}
+        if "memory_id" in data:
+            body["memory_id"] = data["memory_id"]
+        body.update(envelope_fields)
+        body["journal"] = {"type": tag, "data": data}
+        _lifecycle_round_trip(t.SubscriptionEvent, body)
+
+    with pytest.raises(ProtocolError, match="invalid SubscriptionEvent body") as refusal:
+        decode_payload(t.SubscriptionEvent, to_cbor({"event_type": 255, **envelope_fields}))
+    assert isinstance(refusal.value.__cause__, ValueError)
+    bad_journal = {"event_type": 37, **envelope_fields, "journal": {"type": "future", "data": {}}}
+    with pytest.raises(ProtocolError, match="invalid SubscriptionEvent body") as refusal:
+        decode_payload(t.SubscriptionEvent, to_cbor(bad_journal))
+    assert isinstance(refusal.value.__cause__, ValueError)
+
+
+@pytest.mark.parametrize("reason", list(t.MemoryLifecycleReason))
+def test_memories_lifecycle_wire_error(monkeypatch, reason):
+    name = f"resp_error_lifecycle_{reason.value}"
+    body = _read_bin(name)
+    response = decode_payload(t.ErrorResponse, body)
+    assert response.code == t.ErrorCode.TRANSACTION_CONFLICT
+    assert response.category == t.ErrorCategory.CONFLICT
+    assert response.message == "memory lifecycle conflict"
+    assert response.retry_after_ms is None
+    assert response.details is not None
+    assert response.details.lifecycle_reason is reason
+    assert encode_payload(response) == body
+
+    error = response.to_map()
+    malformed = {**error, "details": {**error["details"], "lifecycle_reason": "future"}}
+    with pytest.raises(ValueError, match="future"):
+        decode_payload(t.ErrorResponse, to_cbor(malformed))
+
+    raw = (CORPUS / f"{name}.bin").read_bytes()
+    frame, rest = decode_frame(encode_frame(Opcode.ERROR, 1, FLAG_EOS, raw))
+    assert rest == b""
+    conn = MuxConnection.__new__(MuxConnection)
+    conn._retry = RetryPolicy()
+    writes = []
+    monkeypatch.setattr(conn, "_take_stream_id", lambda: 1)
+    monkeypatch.setattr(conn, "_register", lambda _stream_id: None)
+    monkeypatch.setattr(conn, "_write", lambda op, _stream_id, _payload: writes.append(op))
+    monkeypatch.setattr(conn, "_next", lambda _queue, _timeout: frame)
+    monkeypatch.setattr(conn, "_deregister", lambda _stream_id: None)
+    client = BrainClient.__new__(BrainClient)
+    client._conn = conn
+
+    with pytest.raises(ServerError) as refusal:
+        client.restore(t.RestoreRequest((7 << 96) | (5 << 48) | (1 << 16)))
+    assert writes == [0x0038]
+    assert refusal.value.response == response

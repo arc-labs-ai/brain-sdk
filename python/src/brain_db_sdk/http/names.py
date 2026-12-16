@@ -18,7 +18,9 @@ StageKind = Literal["auto_edge", "temporal_edge", "extractor", "unknown"]
 WaitMode = Literal["ack", "derived"]
 Want = Literal["singular", "set", "scalar", "passages"]
 RecallScope = Literal["space", "namespace"]
-MemoryListSort = Literal["created", "salience", "occurred", "last_accessed"]
+MemoryListSort = Literal["created"]
+MemoryPipelineFilter = Literal["settled", "processing", "failed"]
+MemoryStateFilter = Literal["current", "superseded", "forgotten"]
 MemoryListTimeAxis = Literal["created", "occurred"]
 RetireReason = Literal[
     "source_memory_forgotten", "user_request", "schema_invalidation", "extractor_retraction"

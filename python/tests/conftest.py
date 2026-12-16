@@ -138,7 +138,12 @@ class It:
         return self.connect_as(agent, create=create), agent
 
     async def connect_as_async(
-        self, space_id: bytes, namespace: Optional[str] = None, *, create: bool = True
+        self,
+        space_id: bytes,
+        namespace: Optional[str] = None,
+        *,
+        create: bool = True,
+        permissions: tuple[str, ...] = ("FULL",),
     ) -> AsyncBrainClient:
         """The asyncio twin of :meth:`connect_as`.
 
@@ -147,7 +152,7 @@ class It:
         same thing a real caller would have to do with any synchronous
         provisioning step.
         """
-        token = await asyncio.to_thread(self.mint, space_id, namespace)
+        token = await asyncio.to_thread(self.mint, space_id, namespace, permissions=permissions)
         client = await AsyncBrainClient.connect(
             self.data_host, self.data_port, Auth.token(token.encode())
         )

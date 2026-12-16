@@ -1,5 +1,5 @@
 /**
- * Enumerated response fields: a name this build does not know becomes
+ * Open enumerated response fields: a name this build does not know becomes
  * `"unknown"`.
  *
  * The edge sends every enumeration as a lowercase name, and Brain gains kinds,
@@ -23,8 +23,11 @@ import type {
   EdgeOrigin,
   EmptyReason,
   ExtractorKind,
+  MemoryHistoryEntry,
   MemoryKind,
-  MemoryState,
+  MemoryReextractResult,
+  MemoryRelatedGroup,
+  MemoryRestoreResult,
   Named,
   ProjectorDropCause,
   ReadStrategy,
@@ -72,7 +75,6 @@ export interface NameSpec {
 }
 
 const MEMORY_KIND = names<MemoryKind>({ episodic: true, semantic: true, consolidated: true });
-const MEMORY_STATE = names<MemoryState>({ active: true, tombstoned: true });
 const STAGE_KIND = names<StageKind>({ auto_edge: true, temporal_edge: true, extractor: true });
 const ANSWER_SHAPE = names<AnswerShape>({
   singular: true,
@@ -252,8 +254,54 @@ export const RESULT_NAMES = {
     claims: { state: CLAIM_STATE, tier: TRUST_TIER },
     trace: RECALL_TRACE,
   },
-  memoryList: { items: { kind: MEMORY_KIND, state: MEMORY_STATE } },
-  memoryInspect: { artifact: STAGE_ARTIFACT },
+  memoryList: { data: { kind: MEMORY_KIND } },
+  memoryReextract: {
+    outcome: names<MemoryReextractResult["outcome"]>(
+      { queued: true, already_extracted: true },
+      true,
+    ),
+  },
+  memoryRestore: {
+    outcome: names<MemoryRestoreResult["outcome"]>({ restored: true, already_active: true }, true),
+  },
+  memorySupersede: { pendingStages: STAGE_KIND },
+  memoryHistory: {
+    data: {
+      change: names<MemoryHistoryEntry["change"]>(
+        {
+          stored: true,
+          fact_added: true,
+          fact_superseded: true,
+          fact_retracted: true,
+          relation_added: true,
+          relation_superseded: true,
+          linked: true,
+          unlinked: true,
+          superseded: true,
+          forgotten: true,
+          restored: true,
+          reextracted: true,
+        },
+        true,
+      ),
+    },
+  },
+  memoryRelated: {
+    data: {
+      group: names<MemoryRelatedGroup["group"]>(
+        {
+          shared_entity: true,
+          shared_relation: true,
+          contradicts: true,
+          supersedes: true,
+          superseded_by: true,
+          same_exchange: true,
+        },
+        true,
+      ),
+      items: { kind: MEMORY_KIND },
+    },
+  },
   resolveEntity: { tier: RESOLUTION_TIER },
   statement: STATEMENT,
   statements: { statements: STATEMENT },

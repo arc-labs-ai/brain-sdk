@@ -204,15 +204,15 @@ def http_snapshot(accepted=TARGET, frontier=TARGET - 1, failure=None):
         "accepted_write_lsn": str(accepted),
         "settled_through_lsn": str(frontier),
         "settled": accepted == frontier,
-        "extraction_pending": str(int(accepted != frontier and failure is None)),
-        "entity_resolution_pending": "0",
-        "statement_indexing_pending": "0",
-        "lexical_publication_pending": "0",
-        "statement_vectors_queued": "0",
-        "statement_vectors_in_flight": "0",
-        "auto_edges_pending": "0",
-        "temporal_edges_pending": "0",
-        "failed_writes": str(int(failure is not None)),
+        "extraction_pending": int(accepted != frontier and failure is None),
+        "entity_resolution_pending": 0,
+        "statement_indexing_pending": 0,
+        "lexical_publication_pending": 0,
+        "statement_vectors_queued": 0,
+        "statement_vectors_in_flight": 0,
+        "auto_edges_pending": 0,
+        "temporal_edges_pending": 0,
+        "failed_writes": int(failure is not None),
         "first_failure": failure,
         "latest_failure": failure,
         "schema_rederivation": {
@@ -232,8 +232,8 @@ def http_failure(lsn):
     return {
         "write_lsn": str(lsn),
         "member": FAILURE.member,
-        "stage": int(FAILURE.stage),
-        "cause": int(FAILURE.cause),
+        "stage": "extraction",
+        "cause": "permanent_provider_failure",
     }
 
 
@@ -397,18 +397,18 @@ def test_wait_settled_http_clips_request_and_sleep_to_deadline(settlement_http):
 @pytest.mark.parametrize(
     ("timeout", "target", "message"),
     [
-        (float("inf"), None, "^timeout must be finite and nonnegative$"),
-        (-1, None, "^timeout must be finite and nonnegative$"),
-        (1, True, "^target_lsn must be an unsigned 64-bit integer$"),
-        (1, -1, "^target_lsn must be an unsigned 64-bit integer$"),
-        (1, 2**64, "^target_lsn must be an unsigned 64-bit integer$"),
+        (float("inf"), None, "timeout must be finite and nonnegative"),
+        (-1, None, "timeout must be finite and nonnegative"),
+        (1, True, "target_lsn must be an unsigned 64-bit integer"),
+        (1, -1, "target_lsn must be an unsigned 64-bit integer"),
+        (1, 2**64, "target_lsn must be an unsigned 64-bit integer"),
     ],
 )
 def test_wait_settled_http_refuses_invalid_inputs_before_request(
     settlement_http, timeout, target, message
 ):
     client, requests, _ = settlement_http
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(ValueError, match=rf"\A{message}\Z"):
         client.wait_settled("selected/space", timeout, target_lsn=target)
     assert requests == []
 

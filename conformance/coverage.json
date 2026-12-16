@@ -8,10 +8,6 @@
     "each SDK's conformance case table.",
     ""
   ],
-  "uncovered": [
-    "SpaceStatusReq"
-  ],
-  "opcode_values": {
-    "SpaceStatusReq": "0x0060"
-  }
+  "uncovered": [],
+  "opcode_values": {}
 }

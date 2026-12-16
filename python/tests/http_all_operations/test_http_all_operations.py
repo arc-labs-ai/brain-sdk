@@ -191,7 +191,7 @@ def test_encode_recall_inspect_list_forget(client: BrainHttpClient, stored) -> N
     assert inspected.memory_id == result.memory_id
 
     page = client.memory_list(limit=100)
-    assert any(m.memory_id == result.memory_id for m in page.items)
+    assert any(m.memory_id == result.memory_id for m in page.data)
 
 
 def test_recall_returns_the_pipeline_trace_when_asked(client: BrainHttpClient, stored) -> None:

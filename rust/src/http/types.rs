@@ -154,32 +154,35 @@ pub enum Want {
     Passages,
 }
 
-/// How wide a recall reads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RecallScope {
-    /// The caller's own space.
-    Space,
-    /// Every space in the caller's namespace, merged.
-    Namespace,
-}
-
 /// The order key of a memory listing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryListSort {
     Created,
-    Salience,
-    Occurred,
-    LastAccessed,
 }
 
-/// The timestamp a memory listing's time window bounds.
+/// The direction of a memory listing's creation order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum MemoryListTimeAxis {
-    Created,
-    Occurred,
+pub enum MemoryListDir {
+    Asc,
+    Desc,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryListState {
+    Current,
+    Superseded,
+    Forgotten,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryListPipeline {
+    Settled,
+    Processing,
+    Failed,
 }
 
 /// The audit reason a caller gives for retiring a statement or relation.
@@ -988,11 +991,74 @@ fn decimal_i128<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<i128, D:
     value.parse().map_err(serde::de::Error::custom)
 }
 
+/// Result of requesting extraction for an existing memory.
+#[derive(Clone, Debug, Deserialize)]
+pub struct MemoryReextractResult {
+    pub memory_id: String,
+    pub outcome: MemoryReextractOutcome,
+    #[serde(deserialize_with = "decimal_u64")]
+    pub write_lsn: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryReextractOutcome {
+    Queued,
+    AlreadyExtracted,
+}
+
+/// Result of restoring a forgotten memory.
+#[derive(Clone, Debug, Deserialize)]
+pub struct MemoryRestoreResult {
+    pub memory_id: String,
+    pub outcome: MemoryRestoreOutcome,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryRestoreOutcome {
+    Restored,
+    AlreadyActive,
+}
+
+/// Replacement memory submitted to `memory_supersede`.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct MemorySupersedeInput {
+    pub text: String,
+    /// Canonical decimal string on the wire.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "as_decimal_opt"
+    )]
+    pub session: Option<u64>,
+    /// Source metadata for the replacement, supplied separately from its text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_context: Option<SourceContext>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_request_id: Option<String>,
+}
+
+/// Replacement memory and the write that superseded its predecessor.
+#[derive(Clone, Debug, Deserialize)]
+pub struct MemorySupersedeResult {
+    pub memory_id: String,
+    pub superseded_id: String,
+    #[serde(deserialize_with = "decimal_u64")]
+    pub lsn: u64,
+    pub pending_stages: Vec<StageKind>,
+}
+
 /// `encode` input.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct EncodeInput {
-    pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_request_id: Option<String>,
+    pub text: String,
+    /// Canonical decimal string on the wire.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "as_decimal_opt"
+    )]
     pub session: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_context: Option<SourceContext>,
@@ -1029,8 +1095,12 @@ pub struct EncodeResult {
     pub auto_edges_added: u32,
     /// The write's position in the space's change feed; pass it to
     /// `subscribe` to follow the background stages it queued.
+    /// Canonical decimal string on the wire.
+    #[serde(deserialize_with = "decimal_u64")]
     pub lsn: u64,
     pub space_id: String,
+    /// Canonical decimal string on the wire.
+    #[serde(deserialize_with = "decimal_u64")]
     pub session_id: u64,
     pub edges_out_count: u32,
     /// The embedding model's 16-byte fingerprint as lowercase hex.
@@ -1057,10 +1127,6 @@ pub struct RecallInput {
     pub max_results: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
-    /// Recall reads exactly one space. [`RecallScope::Space`] is the default.
-    /// The server rejects [`RecallScope::Namespace`].
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub scope: Option<RecallScope>,
     /// Return Brain's read-pipeline trace as [`RecallResult::trace`] — which
     /// retrievers ran, how they were fused, what the filter chain dropped,
     /// what the reranker moved.
@@ -1099,7 +1165,11 @@ pub struct RecallInput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub confidence_threshold: Option<f32>,
     /// Sessions to read from. `None` reads every session in the space.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Each session ID is a canonical decimal string on the wire.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "as_decimal_vec_opt"
+    )]
     pub session_filter: Option<Vec<u64>>,
     /// Only memories created at or after this instant, unix nanoseconds.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1107,9 +1177,15 @@ pub struct RecallInput {
     /// Read the space as it was recorded at this instant, unix nanoseconds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub as_of_record_time_unix_nanos: Option<u64>,
-    /// Memory kinds to read. `None` reads every kind.
+    /// Memory kinds to read. An empty list reads every kind.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub kinds: Vec<MemoryKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub kind_filter: Option<Vec<MemoryKind>>,
+    pub speaker: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entity: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<MemoryListState>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub salience_floor: Option<f32>,
 }
@@ -1242,6 +1318,8 @@ pub struct MemoryResult {
     /// with; `None` for a namespace-scoped hit whose space has no name the
     /// caller can use.
     pub space_id: Option<String>,
+    /// Canonical decimal string on the wire.
+    #[serde(deserialize_with = "decimal_u64")]
     pub session_id: u64,
     pub last_accessed_at_unix_nanos: u64,
     /// Outgoing memory edges; `None` unless the request set
@@ -1255,6 +1333,8 @@ pub struct MemoryResult {
     pub exchange: Vec<ExchangeMember>,
     pub salience_initial: f32,
     pub access_count: u32,
+    /// Canonical decimal string on the wire.
+    #[serde(deserialize_with = "decimal_u64")]
     pub lsn: u64,
     pub flags: u32,
     pub consolidated_at_unix_nanos: Option<u64>,
@@ -1340,6 +1420,8 @@ pub struct ForgetResult {
     pub memory_id: String,
     pub was_already_forgotten: bool,
     pub edges_removed: u32,
+    /// Restore deadline in Unix nanoseconds, when the memory can be restored.
+    pub restore_until: Option<u64>,
 }
 
 // --- link / unlink ---------------------------------------------------------
@@ -1607,39 +1689,111 @@ pub struct Capabilities {
 // cannot send `false` cannot ask those questions at all. One rule for all
 // query fields is cheaper to hold than a per-field one.
 
-/// `memory_list` query — a page of the space's memories.
+/// Filters for a page of memories in the selected space.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct MemoryListQuery {
+    /// Page size from 1 to 100. Defaults to 50.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// Opaque continuation from a page with the same filters and sort.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub dir: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub include_tombstoned: Option<bool>,
-    /// The order key. The edge orders by ingestion time when omitted.
+    pub dir: Option<MemoryListDir>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sort: Option<MemoryListSort>,
-    /// Comma-separated memory kind names (`episodic`, `semantic`,
-    /// `consolidated`). Every kind when omitted.
+    /// Literal lexical search, including the speaker field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub q: Option<String>,
+    /// Comma-separated memory kind names.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kinds: Option<String>,
-    /// The timestamp `from_unix_nanos` and `to_unix_nanos` bound.
-    /// The default bounds ingestion time.
+    /// Defaults to current memories.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub time_axis: Option<MemoryListTimeAxis>,
+    pub state: Option<MemoryListState>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub from_unix_nanos: Option<u64>,
+    pub pipeline: Option<MemoryListPipeline>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub to_unix_nanos: Option<u64>,
+    pub speaker: Option<String>,
+    /// Entity UUID.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub salience_min: Option<f32>,
+    pub entity: Option<String>,
+    /// Canonical decimal string on the wire.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "as_decimal_opt"
+    )]
+    pub session: Option<u64>,
+    /// Comma-separated decimal memory IDs, up to 100.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub salience_max: Option<f32>,
-    /// Only memories whose text contains this substring.
+    pub ids: Option<String>,
+    /// Lower ingestion-time bound in Unix nanoseconds.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub text_contains: Option<String>,
+    pub ingested_from: Option<u64>,
+    /// Upper ingestion-time bound in Unix nanoseconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ingested_to: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum MemoryLifecycle {
+    Current,
+    Superseded {
+        superseded_by: String,
+    },
+    Forgotten {
+        forgotten_at: u64,
+        restore_until: Option<u64>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryPipelineStage {
+    Extraction,
+    EntityResolution,
+    StatementIndexing,
+    LexicalPublication,
+    StatementVectors,
+    AutoEdges,
+    TemporalEdges,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryPipelineFailureCause {
+    PermanentProviderFailure,
+    RetryExhausted,
+    PublicationFailed,
+    InvalidData,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum MemoryPipelineSummary {
+    Settled,
+    Processing {
+        stage: Option<MemoryPipelineStage>,
+    },
+    Failed {
+        stage: MemoryPipelineStage,
+        cause: MemoryPipelineFailureCause,
+    },
+    Unknown {
+        reason: UnknownReason,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct MemoryRowCounts {
+    pub statements: u64,
+    pub entities: u64,
+    /// Number of Person entities the memory produced.
+    pub people: u64,
+    pub relations: u64,
+    pub links_in: u64,
+    pub links_out: u64,
 }
 
 /// One memory in a `memory_list` page.
@@ -1648,35 +1802,310 @@ pub struct MemoryListItem {
     pub memory_id: String,
     pub text: String,
     pub kind: MemoryKind,
-    pub state: MemoryState,
+    pub speaker: Option<String>,
+    pub space_id: String,
+    /// Canonical decimal string on the wire.
+    #[serde(deserialize_with = "decimal_u64")]
+    pub session_id: u64,
+    pub session_ordinal: Option<u64>,
+    pub lifecycle: MemoryLifecycle,
     #[serde(deserialize_with = "ingested_at_nanos")]
     pub ingested_at: u64,
+    /// Source creation time at its stated precision.
+    #[serde(default)]
     pub created_at: Option<CreatedAt>,
-    pub last_accessed_at_unix_nanos: u64,
-    pub salience: f32,
-    pub access_count: u32,
-    pub statement_count: u32,
-    pub entity_count: u32,
-    pub relation_count: u32,
-    pub space_id: String,
-    pub session_id: u64,
-    /// The id of the request that wrote this memory, lowercase hex.
-    pub source_request_id: String,
+    pub salience_now: f32,
+    pub salience_initial: f32,
+    pub counts: Known<MemoryRowCounts>,
+    pub pipeline: MemoryPipelineSummary,
+    #[serde(default)]
+    pub source: Option<MemorySource>,
 }
 
-/// `memory_list` result. `next_cursor` is absent on the last page.
+/// Attribution stored with a memory.
+#[derive(Clone, Deserialize)]
+pub struct MemorySource {
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+    #[serde(default)]
+    pub key_id: Option<String>,
+}
+
+impl std::fmt::Debug for MemorySource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MemorySource")
+            .field("client_request_id", &self.client_request_id)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "exactness", rename_all = "snake_case")]
+pub enum MemoryTotal {
+    Exact {
+        #[serde(deserialize_with = "deserialize_memory_total_value")]
+        value: u64,
+    },
+    Estimate {
+        #[serde(deserialize_with = "deserialize_memory_total_value")]
+        value: u64,
+    },
+    Unknown,
+}
+
+fn deserialize_memory_total_value<'de, D: serde::Deserializer<'de>>(
+    decoder: D,
+) -> Result<u64, D::Error> {
+    u64::deserialize(decoder)
+        .map_err(|error| serde::de::Error::custom(format!("meta.total.value: {error}")))
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct MemoryListMeta {
+    /// An empty page may still carry a continuation.
+    pub next_cursor: Option<String>,
+    pub total: MemoryTotal,
+    /// Creation time reached when the page's scan budget ran out.
+    pub scanned_through: Option<u64>,
+}
+
+/// One cursor page of memories.
 #[derive(Clone, Debug, Deserialize)]
 pub struct MemoryListPage {
     /// Brain-assigned request identifier from the response header.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_request_id: Option<crate::ServerRequestId>,
     /// Accounting facts supplied by Brain when it answered.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receipt: Option<HttpReceipt>,
-    pub items: Vec<MemoryListItem>,
-    pub cumulative_count: u32,
-    pub is_final: bool,
+    pub data: Vec<MemoryListItem>,
+    pub meta: MemoryListMeta,
+}
+
+/// The stored detail of one memory in the selected space.
+#[derive(Clone, Debug, Deserialize)]
+pub struct MemoryDetail {
+    /// Canonical decimal string on the wire.
+    pub memory_id: String,
+    pub text: String,
+    pub kind: MemoryKind,
+    pub speaker: Option<String>,
+    pub space_id: String,
+    /// Canonical decimal string on the wire.
+    #[serde(deserialize_with = "decimal_u64")]
+    pub session_id: u64,
+    pub session_ordinal: Option<u64>,
+    pub lifecycle: MemoryLifecycle,
+    #[serde(deserialize_with = "ingested_at_nanos")]
+    pub ingested_at: u64,
+    /// Source creation time at its stated precision.
+    #[serde(default)]
+    pub created_at: Option<CreatedAt>,
+    pub salience_now: f32,
+    pub salience_initial: f32,
+    pub counts: Known<MemoryRowCounts>,
+    pub text_len: u32,
+    /// Canonical decimal string on the wire.
+    #[serde(deserialize_with = "decimal_u64")]
+    pub lsn: u64,
+    pub stored_at: u64,
+    /// Canonical decimal string on the wire when present.
+    pub supersedes: Option<String>,
+    /// Canonical decimal string on the wire when present.
+    pub superseded_by: Option<String>,
+    pub restore_until: Option<u64>,
+    pub pipeline: Option<MemoryPipelineDetail>,
+    pub source: Option<MemorySource>,
+}
+
+/// Stage progress for one memory.
+#[derive(Clone, Debug, Deserialize)]
+pub struct MemoryPipelineDetail {
+    pub settled: bool,
+    pub stages: Vec<MemoryPipelineStageRecord>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct MemoryPipelineStageRecord {
+    pub stage: MemoryPipelineStage,
+    #[serde(flatten)]
+    pub state: MemoryPipelineStageState,
+    pub attempt: u64,
+    pub at: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum MemoryPipelineStageState {
+    Queued,
+    Started,
+    Retrying,
+    Completed,
+    Failed { cause: MemoryPipelineFailureCause },
+    Skipped,
+}
+
+/// Pagination for the history of one memory.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct MemoryHistoryQuery {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct MemoryHistoryPage {
+    pub data: Vec<MemoryHistoryEntry>,
+    pub meta: MemoryHistoryMeta,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct MemoryHistoryEntry {
+    pub at: u64,
+    pub change: MemoryHistoryChange,
+    /// Identifier of the changed object.
+    pub object_id: Option<String>,
+    /// Canonical decimal string on the wire when present.
+    pub by_memory: Option<String>,
+    pub actor: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryHistoryChange {
+    Stored,
+    FactAdded,
+    FactSuperseded,
+    FactRetracted,
+    RelationAdded,
+    RelationSuperseded,
+    Linked,
+    Unlinked,
+    Superseded,
+    Forgotten,
+    Restored,
+    Reextracted,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct MemoryHistoryMeta {
     pub next_cursor: Option<String>,
+    pub truncated_before: Option<u64>,
+}
+
+/// Group selection and pagination for related memories.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct MemoryRelatedQuery {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<MemoryRelatedGroupKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryRelatedGroupKind {
+    SharedEntity,
+    SharedRelation,
+    Contradicts,
+    Supersedes,
+    SupersededBy,
+    SameExchange,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct MemoryRelatedPage {
+    pub data: Vec<MemoryRelatedGroup>,
+    pub meta: MemoryRelatedMeta,
+}
+
+/// The related-memory envelope has no page-wide pagination fields.
+#[derive(Clone, Debug, Deserialize)]
+pub struct MemoryRelatedMeta {}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct MemoryRelatedGroup {
+    pub group: MemoryRelatedGroupKind,
+    pub count: u64,
+    pub items: Vec<MemoryRelatedItem>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct MemoryRelatedItem {
+    #[serde(flatten)]
+    pub memory: MemoryListItem,
+    pub via: Option<String>,
+}
+
+/// Filters for similar memories in the selected space.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct SimilarQuery {
+    /// Maximum results, from 1 to 100.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// Minimum similarity score, from 0 to 1 inclusive.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_score: Option<f64>,
+    /// When true, only memories with the seed memory's speaker are returned;
+    /// a seed without a speaker matches only memories without one. Unset or
+    /// false returns memories from every speaker.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub same_speaker: Option<bool>,
+}
+
+impl SimilarQuery {
+    /// Validate the limits and score bounds before sending a request.
+    ///
+    /// # Errors
+    ///
+    /// Returns a configuration error for an out-of-range limit or score.
+    pub fn validate(&self) -> Result<(), super::BrainHttpError> {
+        if self.limit.is_some_and(|limit| !(1..=100).contains(&limit)) {
+            return Err(super::BrainHttpError::config("limit must be in 1..=100"));
+        }
+        if self
+            .min_score
+            .is_some_and(|score| !(0.0..=1.0).contains(&score))
+        {
+            return Err(super::BrainHttpError::config(
+                "min_score must be finite and in 0..=1",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// One memory similar to the seed memory, with the same fields as a memory
+/// list row.
+#[derive(Clone, Debug, Deserialize)]
+pub struct SimilarItem {
+    #[serde(flatten)]
+    pub memory: MemoryListItem,
+    /// Cosine similarity to the seed memory's stored embedding: above 0, at
+    /// most 1, and never below the query's `min_score`.
+    pub score: f32,
+}
+
+/// Facts about how complete a similar-memories answer is.
+#[derive(Clone, Debug, Deserialize)]
+pub struct SimilarMeta {
+    /// True when the search budget stopped the scan before it covered the
+    /// whole space, so a closer memory may be missing from the page.
+    pub incomplete: bool,
+}
+
+/// The memories most similar to one seed memory in the selected space,
+/// highest score first. The seed itself is never listed.
+#[derive(Clone, Debug, Deserialize)]
+pub struct SimilarPage {
+    /// Brain-assigned request identifier from the response header.
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    pub receipt: Option<HttpReceipt>,
+    pub data: Vec<SimilarItem>,
+    pub meta: SimilarMeta,
 }
 
 /// The durable metadata row an encode wrote.
@@ -1690,6 +2119,8 @@ pub struct StageRecord {
     pub created_at: Option<CreatedAt>,
     pub vector_dim: u32,
     pub text_len: u32,
+    /// Canonical decimal string on the wire.
+    #[serde(deserialize_with = "decimal_u64")]
     pub lsn: u64,
 }
 
@@ -1763,6 +2194,87 @@ pub struct StageArtifact {
     pub receipt: Option<DerivationReceiptView>,
 }
 
+/// Options for reading the available sections of one memory. Paging
+/// options and cursors apply to traced reads only.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct MemoryInspectQuery {
+    /// Record time in Unix nanoseconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub as_of: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include: Option<MemoryInspectInclude>,
+    /// Rows per section, from 1 to 200. The server default applies when omitted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub section_limit: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trace: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assertions: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detect_findings: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compose_used: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compose_unused: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compose_outcomes: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub admit_outcomes: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub admit_downgrades: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub admit_diagnostics: Option<String>,
+}
+
+/// Optional payloads that can be included in a memory inspection.
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryInspectInclude {
+    Vector,
+}
+
+impl MemoryInspectQuery {
+    /// Build an inspect query. `as_of` is record time in Unix nanoseconds.
+    /// An omitted section limit uses the server default.
+    ///
+    /// # Errors
+    ///
+    /// Returns a configuration error when the section limit is outside 1–200.
+    pub fn new(
+        as_of: Option<u64>,
+        include: Option<MemoryInspectInclude>,
+        section_limit: Option<u32>,
+    ) -> Result<Self, super::BrainHttpError> {
+        let query = Self {
+            as_of,
+            include,
+            section_limit,
+            ..Self::default()
+        };
+        query.validate()?;
+        Ok(query)
+    }
+
+    /// Check the section limit before the request is sent.
+    ///
+    /// # Errors
+    ///
+    /// Returns a configuration error when the section limit is outside 1–200.
+    pub fn validate(&self) -> Result<(), super::BrainHttpError> {
+        if self
+            .section_limit
+            .is_some_and(|limit| !(1..=200).contains(&limit))
+        {
+            return Err(super::BrainHttpError::config(
+                "section_limit must be an integer from 1 to 200",
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// `memory_inspect` result.
 ///
 /// There is no `found` flag: the edge answers an unknown (or another
@@ -1777,23 +2289,91 @@ pub struct MemoryInspect {
     pub receipt: Option<HttpReceipt>,
     pub memory_id: String,
     pub text: String,
-    pub artifact: StageArtifact,
-    /// Source metadata and assertion rows are scoped to the inspected memory.
+    /// Source metadata, on traced reads.
+    #[serde(default)]
     pub source_context: Option<SourceContext>,
+    /// Assertion and receipt pages of the memory's published derivation, on
+    /// traced reads.
+    #[serde(default)]
     pub assertion_inspect: Option<AssertionInspectView>,
-    /// Memory↔memory edges anchored at this memory, both directions.
-    ///
-    /// The read side of [`crate::http::BrainHttpClient::link`]. Distinct from
-    /// `artifact.graph`, which is the extractor's write-time knowledge graph
-    /// and never contains an edge asserted through `link`.
-    #[serde(default)]
-    pub edges: Vec<MemoryEdge>,
-    /// How many edges are anchored at this memory before the per-direction cap; show this to users instead of `edges.len()`.
-    #[serde(default)]
-    pub edge_total_count: Option<u32>,
-    /// True when `edges` is only part of the set; code that treats `edges` as complete without reading this is wrong.
-    #[serde(default)]
-    pub edges_truncated: bool,
+    pub sections: MemoryInspectSections,
+    pub pending: Vec<MemoryInspectSectionName>,
+    pub vector: Option<Vec<f32>>,
+}
+
+pub use crate::wire::types::{
+    InspectIndexNameWire as InspectIndexName, InspectKeywordWire as InspectKeyword,
+    InspectQuestionWire as InspectQuestion, InspectRelationStateWire as InspectRelationState,
+    InspectTextRangeWire as InspectTextRange, MatchedQuestionSourceWire as InspectQuestionSource,
+    MemoryInspectSectionName,
+};
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct MemoryInspectSections {
+    pub statements: Option<InspectSection<InspectStatement>>,
+    pub entities: Option<InspectSection<InspectEntity>>,
+    pub relations: Option<InspectSection<InspectRelation>>,
+    pub links: InspectSection<MemoryEdge>,
+    pub questions: Option<InspectSection<InspectQuestion>>,
+    pub keywords: Option<InspectSection<InspectKeyword>>,
+    pub indexing: Option<InspectSection<InspectIndex>>,
+    pub exchange: Option<InspectSection<ExchangeMember>>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct InspectSection<T> {
+    pub items: Vec<T>,
+    #[serde(deserialize_with = "deserialize_inspect_total")]
+    pub total: Option<u64>,
+    pub truncated: bool,
+}
+
+fn deserialize_inspect_total<'de, D: serde::Deserializer<'de>>(
+    decoder: D,
+) -> Result<Option<u64>, D::Error> {
+    Option::<u64>::deserialize(decoder)
+        .map_err(|error| serde::de::Error::custom(format!("total: {error}")))
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct InspectStatement {
+    pub id: String,
+    pub subject: String,
+    pub predicate: String,
+    pub object: StatementObject,
+    pub kind: String,
+    pub confidence: f32,
+    pub state: ClaimState,
+    pub valid_from: u64,
+    pub valid_to: Option<u64>,
+    pub superseded_by: Option<String>,
+    pub templated_questions: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct InspectEntity {
+    pub id: String,
+    pub name: Option<String>,
+    pub type_qname: String,
+    pub aliases: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct InspectRelation {
+    pub id: String,
+    pub subject: String,
+    pub predicate: String,
+    pub object: String,
+    pub valid_from: u64,
+    pub valid_to: Option<u64>,
+    pub state: InspectRelationState,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct InspectIndex {
+    pub index: InspectIndexName,
+    pub state: String,
+    pub at: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -2021,31 +2601,6 @@ pub struct AssertionInspectRow {
     pub nested: bool,
     pub fallback: AssertionFallback,
     pub time: Option<AssertionTime>,
-}
-
-/// Query options for traced MEMORY_INSPECT pages.
-#[derive(Clone, Debug, Default, Serialize)]
-pub struct MemoryInspectQuery {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub trace: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub limit: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub assertions: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub detect_findings: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub compose_used: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub compose_unused: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub compose_outcomes: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub admit_outcomes: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub admit_downgrades: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub admit_diagnostics: Option<String>,
 }
 
 const ASSERTION_INSPECT_MAX_ROWS: usize = 64;
@@ -2757,6 +3312,8 @@ pub struct StatementDetail {
     pub valid_from_unix_nanos: u64,
     pub valid_to_unix_nanos: u64,
     pub tombstoned: bool,
+    /// Evidence memory IDs as decimal strings.
+    pub evidence: Vec<String>,
 
     // --- supersession + provenance ----------------------------------------
     //
@@ -3107,8 +3664,8 @@ pub struct SchemaReplaceResult {
 #[cfg(test)]
 mod recall_trace_tests {
     use super::{
-        ClaimState, Coverage, HttpReceiptOutcome, MemoryKind, ReadStrategy, RecallInput,
-        RecallResult, RecallScope, RecallTraceEmbed, ResolutionOutcome, RetrieverName,
+        ClaimState, Coverage, HttpReceiptOutcome, MemoryKind, MemoryListState, ReadStrategy,
+        RecallInput, RecallResult, RecallTraceEmbed, ResolutionOutcome, RetrieverName,
         ShapeDisposition, TraceItemKind, TrustTier, Want,
     };
 
@@ -3218,15 +3775,19 @@ mod recall_trace_tests {
             query: "x".into(),
             claims_cursor: result.claims_next_cursor,
             want: Some(Want::Set),
-            scope: Some(RecallScope::Namespace),
-            kind_filter: Some(vec![MemoryKind::Episodic]),
+            kinds: vec![MemoryKind::Episodic],
+            speaker: Some("Ada".into()),
+            entity: Some("e1".into()),
+            state: Some(MemoryListState::Superseded),
             ..Default::default()
         })
         .expect("serialize");
         assert_eq!(body["claims_cursor"], "0aff");
         assert_eq!(body["want"], "set");
-        assert_eq!(body["scope"], "namespace");
-        assert_eq!(body["kind_filter"], serde_json::json!(["episodic"]));
+        assert_eq!(body["kinds"], serde_json::json!(["episodic"]));
+        assert_eq!(body["speaker"], "Ada");
+        assert_eq!(body["entity"], "e1");
+        assert_eq!(body["state"], "superseded");
     }
 
     /// A name this build was not made with decodes to `Unknown` rather than
@@ -3390,9 +3951,9 @@ pub struct SpaceErased {
 
 /// `space_state` result: a space's current counts and logical stored bytes.
 ///
-/// Each figure is either exact or explicitly unknown with a reason, never an
-/// estimate. `stats_epoch` changes whenever the figures are recomputed, so two
-/// reads with the same epoch report the same statistics.
+/// A group of statistics can be unknown with a reason. Each available row
+/// count is exact or explicitly unindexed. Two reads with the same
+/// `stats_epoch` report the same statistics.
 #[derive(Clone, Debug, Deserialize)]
 pub struct SpaceState {
     /// Brain-assigned request identifier from the response header.
@@ -3401,14 +3962,20 @@ pub struct SpaceState {
     /// Accounting facts supplied by Brain when it answered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receipt: Option<HttpReceipt>,
+    /// The space's configured extraction mode.
+    pub extraction: ExtractionMode,
     pub counts: Known<SpaceCounts>,
+    pub by_kind: Known<MemoryKindCounts>,
     pub stored_bytes: Known<StoreClassBytes>,
     pub stats_epoch: u64,
 }
 
 fn decimal_u64<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<u64, D::Error> {
     let value = String::deserialize(decoder)?;
-    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+    if value.is_empty()
+        || (value.len() > 1 && value.starts_with('0'))
+        || !value.bytes().all(|byte| byte.is_ascii_digit())
+    {
         return Err(serde::de::Error::custom(
             "expected an unsigned decimal string",
         ));
@@ -3438,33 +4005,83 @@ fn schema_generation_hex<'de, D: serde::Deserializer<'de>>(
     Ok(id)
 }
 
+#[derive(Deserialize)]
+#[serde(transparent)]
+struct DecimalU64(#[serde(deserialize_with = "decimal_u64")] u64);
+
+impl Serialize for DecimalU64 {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        as_decimal(&self.0, serializer)
+    }
+}
+
+// The response models currently have only scalar decimal fields.
+#[allow(dead_code)]
+fn decimal_u64_opt<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<u64>, D::Error> {
+    Option::<DecimalU64>::deserialize(decoder).map(|value| value.map(|decimal| decimal.0))
+}
+
+#[allow(dead_code)]
+fn decimal_u64_vec<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Vec<u64>, D::Error> {
+    Vec::<DecimalU64>::deserialize(decoder)
+        .map(|values| values.into_iter().map(|decimal| decimal.0).collect())
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // Serde passes the field by reference.
+fn as_decimal<S: serde::Serializer>(value: &u64, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(value)
+}
+
+fn as_decimal_opt<S: serde::Serializer>(
+    value: &Option<u64>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    value.map(DecimalU64).serialize(serializer)
+}
+
+fn as_decimal_vec<S: serde::Serializer>(values: &[u64], serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(values.iter().copied().map(DecimalU64))
+}
+
+fn as_decimal_vec_opt<S: serde::Serializer>(
+    values: &Option<Vec<u64>>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match values {
+        Some(values) => as_decimal_vec(values, serializer),
+        None => serializer.serialize_none(),
+    }
+}
+
 /// Settlement snapshot for the addressed space.
 #[derive(Clone, Debug, Deserialize)]
 pub struct SpaceStatus {
     pub server_request_id: Option<crate::ServerRequestId>,
     pub receipt: Option<HttpReceipt>,
     pub settled: bool,
+    /// Canonical decimal string on the wire.
     #[serde(deserialize_with = "decimal_u64")]
     pub accepted_write_lsn: u64,
+    /// Canonical decimal string on the wire.
     #[serde(deserialize_with = "decimal_u64")]
     pub settled_through_lsn: u64,
-    #[serde(deserialize_with = "decimal_u64")]
+    #[serde(deserialize_with = "SpaceStatus::extraction_pending")]
     pub extraction_pending: u64,
-    #[serde(deserialize_with = "decimal_u64")]
+    #[serde(deserialize_with = "SpaceStatus::entity_resolution_pending")]
     pub entity_resolution_pending: u64,
-    #[serde(deserialize_with = "decimal_u64")]
+    #[serde(deserialize_with = "SpaceStatus::statement_indexing_pending")]
     pub statement_indexing_pending: u64,
-    #[serde(deserialize_with = "decimal_u64")]
+    #[serde(deserialize_with = "SpaceStatus::lexical_publication_pending")]
     pub lexical_publication_pending: u64,
-    #[serde(deserialize_with = "decimal_u64")]
+    #[serde(deserialize_with = "SpaceStatus::statement_vectors_queued")]
     pub statement_vectors_queued: u64,
-    #[serde(deserialize_with = "decimal_u64")]
+    #[serde(deserialize_with = "SpaceStatus::statement_vectors_in_flight")]
     pub statement_vectors_in_flight: u64,
-    #[serde(deserialize_with = "decimal_u64")]
+    #[serde(deserialize_with = "SpaceStatus::auto_edges_pending")]
     pub auto_edges_pending: u64,
-    #[serde(deserialize_with = "decimal_u64")]
+    #[serde(deserialize_with = "SpaceStatus::temporal_edges_pending")]
     pub temporal_edges_pending: u64,
-    #[serde(deserialize_with = "decimal_u64")]
+    #[serde(deserialize_with = "SpaceStatus::failed_writes")]
     pub failed_writes: u64,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub first_failure: Option<SpaceStatusFailure>,
@@ -3495,14 +4112,58 @@ pub struct SchemaRederivationStatus {
 /// An accepted write that cannot settle without repair.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
 pub struct SpaceStatusFailure {
+    /// Canonical decimal string on the wire.
     #[serde(deserialize_with = "decimal_u64")]
     pub write_lsn: u64,
     pub member: u32,
+    #[serde(deserialize_with = "SpaceStatusFailure::stage")]
     pub stage: LifecycleStage,
+    #[serde(deserialize_with = "SpaceStatusFailure::cause")]
     pub cause: LifecycleFailureCause,
+    /// When the failure was recorded, in Unix nanoseconds.
+    #[serde(default)]
+    pub at_unix_nanos: Option<u64>,
+    /// The memory whose derivation failed, when the failure names one.
+    #[serde(default)]
+    pub memory_id: Option<String>,
 }
 
-pub use crate::wire::types::{LifecycleFailureCause, LifecycleStage};
+pub use crate::wire::types::{ExtractionMode, LifecycleFailureCause, LifecycleStage};
+
+impl SpaceStatusFailure {
+    fn stage<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<LifecycleStage, D::Error> {
+        let name = String::deserialize(decoder)
+            .map_err(|error| serde::de::Error::custom(format_args!("stage: {error}")))?;
+        match name.as_str() {
+            "extraction" => Ok(LifecycleStage::Extraction),
+            "entity_resolution" => Ok(LifecycleStage::EntityResolution),
+            "statement_indexing" => Ok(LifecycleStage::StatementIndexing),
+            "lexical_publication" => Ok(LifecycleStage::LexicalPublication),
+            "statement_vectors" => Ok(LifecycleStage::StatementVectors),
+            "auto_edges" => Ok(LifecycleStage::AutoEdges),
+            "temporal_edges" => Ok(LifecycleStage::TemporalEdges),
+            _ => Err(serde::de::Error::custom(format_args!(
+                "stage: unknown lifecycle stage {name:?}"
+            ))),
+        }
+    }
+
+    fn cause<'de, D: serde::Deserializer<'de>>(
+        decoder: D,
+    ) -> Result<LifecycleFailureCause, D::Error> {
+        let name = String::deserialize(decoder)
+            .map_err(|error| serde::de::Error::custom(format_args!("cause: {error}")))?;
+        match name.as_str() {
+            "permanent_provider_failure" => Ok(LifecycleFailureCause::PermanentProviderFailure),
+            "retry_exhausted" => Ok(LifecycleFailureCause::RetryExhausted),
+            "publication_failed" => Ok(LifecycleFailureCause::PublicationFailed),
+            "invalid_data" => Ok(LifecycleFailureCause::InvalidData),
+            _ => Err(serde::de::Error::custom(format_args!(
+                "cause: unknown lifecycle failure cause {name:?}"
+            ))),
+        }
+    }
+}
 
 /// Outcome of waiting for an accepted-write watermark over HTTP.
 #[derive(Debug, thiserror::Error)]
@@ -3526,13 +4187,82 @@ pub enum Known<T> {
     Unknown { reason: UnknownReason },
 }
 
-/// A space's live row counts.
+/// An exact row count or an unindexed count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "exactness", rename_all = "snake_case")]
+pub enum Count {
+    Exact { value: u64 },
+    Unindexed,
+}
+
+/// A space's row counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 pub struct SpaceCounts {
-    pub memories: u64,
-    pub entities: u64,
-    pub relations: u64,
-    pub sessions: u64,
+    #[serde(deserialize_with = "Count::memories")]
+    pub memories: Count,
+    #[serde(deserialize_with = "Count::entities")]
+    pub entities: Count,
+    #[serde(deserialize_with = "Count::relations")]
+    pub relations: Count,
+    #[serde(deserialize_with = "Count::sessions")]
+    pub sessions: Count,
+    #[serde(deserialize_with = "Count::statements")]
+    pub statements: Count,
+    #[serde(deserialize_with = "Count::forgotten")]
+    pub forgotten: Count,
+}
+
+/// A space's memory counts by kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub struct MemoryKindCounts {
+    #[serde(deserialize_with = "Count::episodic")]
+    pub episodic: Count,
+    #[serde(deserialize_with = "Count::semantic")]
+    pub semantic: Count,
+    #[serde(deserialize_with = "Count::consolidated")]
+    pub consolidated: Count,
+}
+
+macro_rules! count_fields {
+    ($value:ty; $($field:ident),+ $(,)?) => {
+        $(
+            fn $field<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<$value, D::Error> {
+                <$value>::deserialize(decoder).map_err(|error| {
+                    serde::de::Error::custom(format_args!("{}: {error}", stringify!($field)))
+                })
+            }
+        )+
+    };
+}
+
+impl SpaceStatus {
+    count_fields!(
+        u64;
+        extraction_pending,
+        entity_resolution_pending,
+        statement_indexing_pending,
+        lexical_publication_pending,
+        statement_vectors_queued,
+        statement_vectors_in_flight,
+        auto_edges_pending,
+        temporal_edges_pending,
+        failed_writes,
+    );
+}
+
+impl Count {
+    count_fields!(
+        Self;
+        memories,
+        entities,
+        relations,
+        sessions,
+        statements,
+        forgotten,
+        episodic,
+        semantic,
+        consolidated,
+    );
 }
 
 /// A space's logical stored bytes per store class.
@@ -3550,6 +4280,8 @@ pub struct StoreClassBytes {
 /// conversation id can BE the session id rather than needing a mapping.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct CreateSessionInput {
+    /// Canonical decimal string on the wire.
+    #[serde(serialize_with = "as_decimal")]
     pub session_id: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -3567,6 +4299,8 @@ pub struct SessionProvision {
     /// The id the deployment names the space by; a request may send it back
     /// to address the same space.
     pub space_id: String,
+    /// Canonical decimal string on the wire.
+    #[serde(deserialize_with = "decimal_u64")]
     pub session_id: u64,
     /// Whether THIS call created it; the op is idempotent.
     pub created: bool,
@@ -3582,9 +4316,23 @@ pub struct ListSessionsQuery {
     pub limit: Option<u32>,
 }
 
+/// Detail of one session in the selected space.
+#[derive(Clone, Debug, Deserialize)]
+pub struct SessionDetail {
+    /// Canonical decimal string on the wire.
+    #[serde(deserialize_with = "decimal_u64")]
+    pub session_id: u64,
+    pub title: Option<String>,
+    pub memory_count: u32,
+    pub created_at: u64,
+    pub last_active: u64,
+}
+
 /// One row of a session listing.
 #[derive(Clone, Debug, Deserialize)]
 pub struct SessionSummary {
+    /// Canonical decimal string on the wire.
+    #[serde(deserialize_with = "decimal_u64")]
     pub session_id: u64,
     pub created_at_unix_nanos: u64,
     pub last_active_unix_nanos: u64,
@@ -3626,6 +4374,8 @@ pub struct SessionErased {
     /// The id the deployment names the space by; a request may send it back
     /// to address the same space.
     pub space_id: String,
+    /// Canonical decimal string on the wire.
+    #[serde(deserialize_with = "decimal_u64")]
     pub session_id: u64,
     pub existed: bool,
     pub memories_forgotten: u64,
@@ -3743,7 +4493,8 @@ pub struct CreateStatementInput {
     pub extractor_id: u32,
     #[serde(skip_serializing_if = "is_zero_u32")]
     pub schema_version: u32,
-    #[serde(skip_serializing_if = "is_zero_u64")]
+    /// Canonical decimal string on the wire.
+    #[serde(skip_serializing_if = "is_zero_u64", serialize_with = "as_decimal")]
     pub session_id: u64,
     /// Memory ids this claim rests on (128-bit decimal strings).
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -3873,7 +4624,8 @@ pub struct CreateRelationInput {
     pub valid_to_unix_nanos: u64,
     #[serde(skip_serializing_if = "is_zero_u32")]
     pub extractor_id: u32,
-    #[serde(skip_serializing_if = "is_zero_u64")]
+    /// Canonical decimal string on the wire.
+    #[serde(skip_serializing_if = "is_zero_u64", serialize_with = "as_decimal")]
     pub session_id: u64,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub evidence: Vec<String>,
@@ -4078,7 +4830,11 @@ pub struct EncodeVectorInput {
     pub vector: Vec<f32>,
     /// 16 bytes as lowercase hex (32 characters).
     pub model_fingerprint: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Canonical decimal string on the wire.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "as_decimal_opt"
+    )]
     pub session: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_context: Option<SourceContext>,
@@ -4116,7 +4872,11 @@ impl Default for EncodeVectorInput {
 /// `materialize_procedural` input.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct MaterializeProceduralInput {
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    /// Each session ID is a canonical decimal string on the wire.
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        serialize_with = "as_decimal_vec"
+    )]
     pub sessions: Vec<u64>,
     #[serde(skip_serializing_if = "is_zero_u32")]
     pub top_k: u32,
@@ -4173,7 +4933,11 @@ pub struct QueryInput {
     pub kinds: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub predicates: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    /// Each session ID is a canonical decimal string on the wire.
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        serialize_with = "as_decimal_vec"
+    )]
     pub sessions: Vec<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub time_range: Option<TimeRange>,
@@ -4495,6 +5259,7 @@ pub struct LifecycleEvent {
     cursor: String,
     #[serde(deserialize_with = "decimal_u64")]
     pub position: u64,
+    /// Canonical decimal string on the wire.
     #[serde(deserialize_with = "decimal_u64")]
     pub write_lsn: u64,
     pub member: u32,
@@ -4521,6 +5286,9 @@ pub enum LifecycleState {
         obligation: LifecycleObligation,
         #[serde(deserialize_with = "decimal_u64")]
         count: u64,
+    },
+    Skipped {
+        obligation: LifecycleObligation,
     },
     Replaced {
         obligation: LifecycleObligation,
@@ -4583,18 +5351,112 @@ impl LaggedEvent {
     }
 }
 
+/// A memory was superseded by another memory.
+#[derive(Clone, Debug, Deserialize)]
+pub struct SupersededEvent {
+    #[serde(skip)]
+    cursor: String,
+    #[serde(deserialize_with = "decimal_u128")]
+    pub memory_id: u128,
+    #[serde(deserialize_with = "decimal_u128")]
+    pub superseded_by: u128,
+}
+
+impl SupersededEvent {
+    #[must_use]
+    pub fn cursor(&self) -> &str {
+        &self.cursor
+    }
+
+    pub fn decode(data: &str, cursor: String) -> Result<Self, serde_json::Error> {
+        let mut event: Self = serde_json::from_str(data)?;
+        event.cursor = cursor;
+        Ok(event)
+    }
+}
+
+/// A forgotten memory was restored.
+#[derive(Clone, Debug, Deserialize)]
+pub struct RestoredEvent {
+    #[serde(skip)]
+    cursor: String,
+    #[serde(deserialize_with = "decimal_u128")]
+    pub memory_id: u128,
+}
+
+impl RestoredEvent {
+    #[must_use]
+    pub fn cursor(&self) -> &str {
+        &self.cursor
+    }
+
+    pub fn decode(data: &str, cursor: String) -> Result<Self, serde_json::Error> {
+        let mut event: Self = serde_json::from_str(data)?;
+        event.cursor = cursor;
+        Ok(event)
+    }
+}
+
+/// A memory was forgotten.
+#[derive(Clone, Debug, Deserialize)]
+pub struct ForgottenEvent {
+    #[serde(skip)]
+    cursor: String,
+    #[serde(deserialize_with = "decimal_u128")]
+    pub memory_id: u128,
+    pub mode: HttpForgetMode,
+}
+
+impl ForgottenEvent {
+    #[must_use]
+    pub fn cursor(&self) -> &str {
+        &self.cursor
+    }
+
+    pub fn decode(data: &str, cursor: String) -> Result<Self, serde_json::Error> {
+        let mut event: Self = serde_json::from_str(data)?;
+        event.cursor = cursor;
+        Ok(event)
+    }
+}
+
+/// The forget mode reported by a journal event.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HttpForgetMode {
+    Soft,
+    Hard,
+}
+
+fn decimal_u128<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<u128, D::Error> {
+    let value = String::deserialize(decoder)?;
+    if value.is_empty()
+        || (value.len() > 1 && value.starts_with('0'))
+        || !value.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return Err(serde::de::Error::custom(
+            "expected an unsigned decimal string",
+        ));
+    }
+    value.parse().map_err(serde::de::Error::custom)
+}
+
 /// One change-feed event.
 #[derive(Clone, Debug, Deserialize)]
 pub struct SubscriptionEvent {
     pub event_type: String,
     /// A 128-bit decimal string.
     pub memory_id: String,
+    /// Canonical decimal string on the wire.
+    #[serde(deserialize_with = "decimal_u64")]
     pub session_id: u64,
     pub text: String,
     pub kind: MemoryKind,
     pub salience: f32,
     pub timestamp_unix_nanos: u64,
     /// The WAL position of the business event.
+    /// Canonical decimal string on the wire.
+    #[serde(deserialize_with = "decimal_u64")]
     pub lsn: u64,
     pub graph: Option<GraphEvent>,
     pub edge: Option<EdgeEvent>,

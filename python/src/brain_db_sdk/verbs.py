@@ -20,6 +20,7 @@ from .wire.types import (
     EventOperator,
     ForgetMode,
     ForgetRequest,
+    MemoryLifecycleState,
     Permissions,
     RecallRequest,
     RecallScope,
@@ -121,7 +122,10 @@ class RecallBuilder:
     session_filter: Optional[list[int]] = None
     age_bound_unix_nanos: Optional[int] = None
     as_of_record_time_unix_nanos: Optional[int] = None
-    kind_filter: Optional[list[int]] = None
+    kind_filter: list[int] = field(default_factory=list)
+    speaker_filter: Optional[str] = None
+    entity_filter: Optional[bytes] = None
+    state_filter: MemoryLifecycleState = MemoryLifecycleState.CURRENT
     salience_floor: float = 0.0
     include_edges: bool = True
     include_graph: bool = True
@@ -195,6 +199,21 @@ class RecallBuilder:
     def kinds(self, kinds: list[int]) -> RecallBuilder:
         """Restrict recall to these memory kinds (integer discriminants)."""
         self.kind_filter = list(kinds)
+        return self
+
+    def speaker(self, speaker: str) -> RecallBuilder:
+        """Filter memories by speaker."""
+        self.speaker_filter = speaker
+        return self
+
+    def entity(self, entity: bytes) -> RecallBuilder:
+        """Filter memories by entity id."""
+        self.entity_filter = entity
+        return self
+
+    def state(self, state: MemoryLifecycleState) -> RecallBuilder:
+        """Select current, superseded or forgotten memories."""
+        self.state_filter = state
         return self
 
     def salience(self, floor: float) -> RecallBuilder:
@@ -286,7 +305,10 @@ class RecallBuilder:
             session_filter=self.session_filter,
             age_bound_unix_nanos=self.age_bound_unix_nanos,
             as_of_record_time_unix_nanos=self.as_of_record_time_unix_nanos,
-            kind_filter=self.kind_filter,
+            kinds=list(self.kind_filter),
+            speaker=self.speaker_filter,
+            entity=self.entity_filter,
+            state=self.state_filter,
             salience_floor=self.salience_floor,
             include_edges=self.include_edges,
             include_graph=self.include_graph,

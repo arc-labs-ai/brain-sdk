@@ -109,6 +109,7 @@ describe("the HTTP tier is standalone", () => {
     // small enough to stay reviewable.
     const outside = http.filter((f) => !f.startsWith("http/"));
     expect(outside).toEqual([
+      "assertion-receipt.ts",
       "credential-transport.ts",
       "describe.ts",
       "otel.ts",

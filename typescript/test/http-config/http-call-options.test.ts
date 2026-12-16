@@ -84,28 +84,83 @@ describe("call options", () => {
     }
   });
 
+  it("rejects an oversized receipt counter with its field name", async () => {
+    const { fetchMock } = recording(
+      () =>
+        new Response(`{
+          "receipt": {
+            "op": "recall",
+            "server_request_id": "0123456789abcdef0123456789abcdef",
+            "stages_us": {},
+            "total_us": 1,
+            "memories_read": 9007199254740993,
+            "outcome": { "kind": "ok" }
+          }
+        }`),
+    );
+    const client = new BrainHttpClient({ apiKey: "brain_a", baseUrl: BASE, fetch: fetchMock });
+    await expect(client.recall({ query: "notes" })).rejects.toMatchObject({
+      code: "protocol",
+      message: "invalid count field: receipt.memories_read",
+    });
+  });
+
+  it("rejects a non-numeric list total with its field name", async () => {
+    const { fetchMock } = recording(
+      () =>
+        new Response(
+          JSON.stringify({ data: [], meta: { total: { exactness: "exact", value: "3" } } }),
+        ),
+    );
+    const client = new BrainHttpClient({ apiKey: "brain_a", baseUrl: BASE, fetch: fetchMock });
+    await expect(client.memoryList()).rejects.toMatchObject({
+      code: "protocol",
+      message: "invalid count field: meta.total.value",
+    });
+  });
+
   it("spaceState reads the named space's state", async () => {
+    const counts = {
+      state: "exact",
+      value: {
+        memories: { exactness: "exact", value: 3 },
+        entities: { exactness: "exact", value: 2 },
+        relations: { exactness: "exact", value: 1 },
+        sessions: { exactness: "exact", value: 0 },
+        statements: { exactness: "unindexed" },
+        forgotten: { exactness: "exact", value: 0 },
+      },
+    };
+    const byKind = {
+      state: "exact",
+      value: {
+        episodic: { exactness: "exact", value: 2 },
+        semantic: { exactness: "exact", value: 1 },
+        consolidated: { exactness: "exact", value: 0 },
+      },
+    };
+    const storedBytes = {
+      state: "exact",
+      value: { records: 4096, vectors: 12288, lexical: 512, graph: 256 },
+    };
     const { sent, fetchMock } = recording(
       () =>
         new Response(
           JSON.stringify({
-            counts: {
-              state: "exact",
-              value: { memories: 3, entities: 2, relations: 1, sessions: 0 },
-            },
-            stored_bytes: { state: "unknown", reason: "rebuilding" },
+            counts,
+            by_kind: byKind,
+            stored_bytes: storedBytes,
             stats_epoch: 4,
+            extraction: "disabled",
           }),
         ),
     );
     const client = new BrainHttpClient({ apiKey: "brain_a", baseUrl: BASE, fetch: fetchMock });
     const state = await client.spaceState("work-notes");
     expect(sent[0]?.url).toBe(`${BASE}/v1/spaces/work-notes/state`);
-    expect(state.counts).toEqual({
-      state: "exact",
-      value: { memories: 3, entities: 2, relations: 1, sessions: 0 },
-    });
-    expect(state.storedBytes).toEqual({ state: "unknown", reason: "rebuilding" });
+    expect(state.counts).toEqual(counts);
+    expect(state.byKind).toEqual(byKind);
+    expect(state.storedBytes).toEqual(storedBytes);
     expect(state.statsEpoch).toBe(4);
   });
 

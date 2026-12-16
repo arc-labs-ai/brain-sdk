@@ -64,11 +64,30 @@ pub enum Opcode {
     EncodeVectorDirectReq = 0x002A,
     EncodeVectorDirectResp = 0x00AA,
 
+    MemoryGetReq = 0x002B,
+    MemoryGetResp = 0x00AB,
+    SessionGetReq = 0x002C,
+    SessionGetResp = 0x00AC,
+    MemorySimilarReq = 0x002D,
+    MemorySimilarResp = 0x00AD,
+
     // Subscriptions (server push).
     SubscribeReq = 0x0030,
     SubscribeEvent = 0x00B0,
     UnsubscribeReq = 0x0031,
     UnsubscribeResp = 0x00B1,
+
+    // Memory lifecycle (0x0035–0x0039 / 0x00B5–0x00B9)
+    MemoryHistoryReq = 0x0035,
+    MemoryHistoryResp = 0x00B5,
+    MemoryRelatedReq = 0x0036,
+    MemoryRelatedResp = 0x00B6,
+    MemorySupersedeReq = 0x0037,
+    MemorySupersedeResp = 0x00B7,
+    RestoreReq = 0x0038,
+    RestoreResp = 0x00B8,
+    ReextractReq = 0x0039,
+    ReextractResp = 0x00B9,
 
     // Transactions.
     TxnBegin = 0x0040,

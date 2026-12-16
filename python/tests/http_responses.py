@@ -20,13 +20,42 @@ def encode_response(**overrides: Any) -> dict[str, Any]:
         "kind": "episodic",
         "ingested_at": str(INGESTED_AT),
         "auto_edges_added": 0,
-        "lsn": 7,
+        "lsn": "7",
         "space_id": "00000000-0000-0000-0000-000000000001",
-        "session_id": 0,
+        "session_id": "0",
         "edges_out_count": 0,
         "embedding_model_fp": "00" * 16,
         "pending_stages": ["extractor"],
         "has_active_schema": False,
+        **overrides,
+    }
+
+
+def forget_response(**overrides: Any) -> dict[str, Any]:
+    """A `ForgetResponseDto` body."""
+    return {
+        "memory_id": "1",
+        "was_already_forgotten": False,
+        "edges_removed": 0,
+        "restore_until": None,
+        **overrides,
+    }
+
+
+def memory_reextract_response(**overrides: Any) -> dict[str, Any]:
+    return {"memory_id": "42", "outcome": "queued", "write_lsn": "7", **overrides}
+
+
+def memory_restore_response(**overrides: Any) -> dict[str, Any]:
+    return {"memory_id": "42", "outcome": "restored", **overrides}
+
+
+def memory_supersede_response(**overrides: Any) -> dict[str, Any]:
+    return {
+        "memory_id": "43",
+        "superseded_id": "42",
+        "lsn": "9007199254740993",
+        "pending_stages": ["extractor"],
         **overrides,
     }
 
@@ -47,7 +76,7 @@ def memory_hit(**overrides: Any) -> dict[str, Any]:
         "kind": "episodic",
         "ingested_at": ingested_at,
         "space_id": "00000000-0000-0000-0000-000000000001",
-        "session_id": 0,
+        "session_id": "0",
         "last_accessed_at_unix_nanos": 1,
         "edges": None,
         "contributing_retrievers": ["semantic"],
@@ -64,7 +93,7 @@ def memory_hit(**overrides: Any) -> dict[str, Any]:
         ],
         "salience_initial": 0.5,
         "access_count": 0,
-        "lsn": 7,
+        "lsn": "7",
         "flags": 0,
         "consolidated_at_unix_nanos": None,
         "edges_out_count": 0,
@@ -76,26 +105,13 @@ def memory_hit(**overrides: Any) -> dict[str, Any]:
 def memory_inspect_response(
     memory_id: str, text: str, source_context: dict[str, Any], **overrides: Any
 ) -> dict[str, Any]:
-    """A traced memory with an independent ingest clock and optional source time."""
-    record = {
-        "memory_id": memory_id,
-        "kind": 0,
-        "salience": 0.5,
-        "ingested_at": str(INGESTED_AT),
-        "vector_dim": 0,
-        "text_len": len(text.encode()),
-        "lsn": 7,
-    }
-    if "created_at" in source_context:
-        record["created_at"] = source_context["created_at"]
+    """A traced memory: its anatomy sections and its source context."""
     return {
         "memory_id": memory_id,
         "text": text,
+        "sections": {"links": {"items": [], "total": 0, "truncated": False}},
+        "pending": [],
         "source_context": source_context,
-        "artifact": {"vector": [], "record": record, "keyword_fields": [], "graph": None},
-        "edges": [],
-        "edge_total_count": 0,
-        "edges_truncated": False,
         **overrides,
     }
 
@@ -120,15 +136,15 @@ def space_status_response(**schema_rederivation: Any) -> dict[str, Any]:
         "accepted_write_lsn": "7",
         "settled_through_lsn": "7",
         "settled": True,
-        "extraction_pending": "0",
-        "entity_resolution_pending": "0",
-        "statement_indexing_pending": "0",
-        "lexical_publication_pending": "0",
-        "statement_vectors_queued": "0",
-        "statement_vectors_in_flight": "0",
-        "auto_edges_pending": "0",
-        "temporal_edges_pending": "0",
-        "failed_writes": "0",
+        "extraction_pending": 0,
+        "entity_resolution_pending": 0,
+        "statement_indexing_pending": 0,
+        "lexical_publication_pending": 0,
+        "statement_vectors_queued": 0,
+        "statement_vectors_in_flight": 0,
+        "auto_edges_pending": 0,
+        "temporal_edges_pending": 0,
+        "failed_writes": 0,
         "first_failure": None,
         "latest_failure": None,
         "schema_rederivation": schema_rederivation,
@@ -143,5 +159,68 @@ def put_llm_credential_response(**overrides: Any) -> dict[str, Any]:
         "base_url": "https://api.openai.com/v1",
         "fingerprint": "…abcd",
         "created_at_unix_nanos": 1,
+        **overrides,
+    }
+
+
+def memory_detail_response(row: dict[str, Any], **overrides: Any) -> dict[str, Any]:
+    return {
+        **row,
+        "text_len": len(row["text"]),
+        "lsn": "18446744073709551615",
+        "stored_at": 1,
+        "restore_until": 30,
+        "source": {"client_request_id": "request-1", "key_id": "key-1"},
+        "pipeline": {
+            "settled": False,
+            "stages": [
+                {
+                    "stage": "extraction",
+                    "state": "failed",
+                    "cause": "retry_exhausted",
+                    "attempt": 2,
+                    "at": 10,
+                }
+            ],
+        },
+        **overrides,
+    }
+
+
+def memory_similar_response(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "data": [{**row, "score": 0.9}, {**row, "memory_id": "43", "score": 0.8}],
+        "meta": {"incomplete": True},
+    }
+
+
+def memory_history_response(change: str = "fact_retracted") -> dict[str, Any]:
+    return {
+        "data": [{"at": 10, "change": change, "object_id": "fact-1", "by_memory": "42"}],
+        "meta": {"next_cursor": "next/history+", "truncated_before": 1},
+    }
+
+
+def memory_related_response(row: dict[str, Any], group: str = "shared_entity") -> dict[str, Any]:
+    return {
+        "data": [
+            {
+                "group": group,
+                "count": 2,
+                "items": [{**row, "via": "entity-1"}],
+                "next_cursor": "next/related+",
+            }
+        ],
+        "meta": {},
+    }
+
+
+def session_detail_response(**overrides: Any) -> dict[str, Any]:
+    return {
+        "session_id": "9007199254740993",
+        "title": "Example",
+        "memory_count": 2,
+        "created_at": 1,
+        "last_active": 10,
         **overrides,
     }

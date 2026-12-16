@@ -192,12 +192,13 @@ describe("structure", () => {
 });
 
 describe("serializing a request body", () => {
-  it("writes a bigint as a JSON integer, not a string", () => {
+  it("writes session IDs as strings and other bigints as integers", () => {
     expect(stringifyJsonWithBigInts({ session: 12n, at: NANOS })).toBe(
-      `{"session":12,"at":1792843455566064875}`,
+      `{"session":"12","at":1792843455566064875}`,
     );
-    // `JSON.stringify` is what the body used to go through, and this is why it
-    // no longer can.
+    expect(stringifyJsonWithBigInts({ sessions: [0n, 8n], session_filter: [12n] })).toBe(
+      `{"sessions":["0","8"],"session_filter":["12"]}`,
+    );
     expect(() => JSON.stringify({ at: NANOS })).toThrow(TypeError);
   });
 
@@ -260,13 +261,13 @@ describe("through BrainHttpClient", () => {
   it("sends a source timestamp back out unchanged", async () => {
     const ingestedAt = NANOS + 1n;
     const { out } = await withEdge(
-      `{"items":[{"memory_id":"1","ingested_at":"${ingestedAt}",` +
+      `{"data":[{"memory_id":"1","ingested_at":"${ingestedAt}",` +
         `"created_at":{"value":{"instant":"${NANOS}"},"precision":"nanos"}}],` +
-        `"is_final":true,"cumulative_count":1}`,
+        `"meta":{"total":{"exactness":"exact","value":1}}}`,
       (c) => c.memoryList(),
     );
-    expect(out.items[0]?.ingestedAt).toBe(ingestedAt);
-    const createdAt = out.items[0]?.createdAt;
+    expect(out.data[0]?.ingestedAt).toBe(ingestedAt);
+    const createdAt = out.data[0]?.createdAt;
     if (createdAt == null) throw new Error("expected source time");
     expect(createdAt).toEqual({ value: { instant: NANOS }, precision: "nanos" });
     const { sent } = await withEdge(`{"memory_id":"2","ingested_at":"${ingestedAt}"}`, (c) =>
@@ -284,7 +285,7 @@ describe("through BrainHttpClient", () => {
     // Otherwise one field has two runtime types depending on the value, and
     // `createdAtUnixNanos === someOtherTimestamp` is a coin flip.
     const { out } = await withEdge(
-      `{"space_id":"s","session_id":7,"created":true,"created_at_unix_nanos":0,` +
+      `{"space_id":"s","session_id":"7","created":true,"created_at_unix_nanos":0,` +
         `"last_active_unix_nanos":0,"memory_count":3}`,
       (c) => c.createSession({ sessionId: 7n }),
     );
@@ -296,7 +297,7 @@ describe("through BrainHttpClient", () => {
   it("carries a bigint session id into the request body and the path", async () => {
     const big = 18446744073709551615n;
     const { sent } = await withEdge(`{}`, (c) => c.createSession({ sessionId: big }));
-    expect(sent).toBe(`{"session_id":18446744073709551615}`);
+    expect(sent).toBe(`{"session_id":"18446744073709551615"}`);
 
     const { path } = await withEdge(`{}`, (c) => c.deleteSession(big, { hard: true }));
     expect(path).toBe("/v1/sessions/18446744073709551615?hard=true");
@@ -365,8 +366,8 @@ describe("through the SSE feed", () => {
 
   it("decodes an event's lsn and timestamp exactly", async () => {
     const feed = feedOf(
-      `event: message\ndata: {"event_type":"encoded","memory_id":"7","session_id":${NANOS},` +
-        `"text":"x","kind":"episodic","salience":0.5,"timestamp_unix_nanos":${NANOS},"lsn":9007199254740993}\n\n` +
+      `event: message\ndata: {"event_type":"encoded","memory_id":"7","session_id":"${NANOS}",` +
+        `"text":"x","kind":"episodic","salience":0.5,"timestamp_unix_nanos":${NANOS},"lsn":"9007199254740993"}\n\n` +
         `event: closed\ndata: {"final_cursor":"generation:9007199254740993","reason":"ended"}\n\n`,
     );
     const items = [];

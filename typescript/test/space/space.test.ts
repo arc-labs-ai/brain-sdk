@@ -27,7 +27,6 @@ import {
   type MemoryListRequest,
   MemoryListDir,
   MemoryListSort,
-  MemoryListTimeAxis,
 } from "../../src/wire/types.js";
 import { connectFresh, itTarget, rejectionOf } from "../common/harness.js";
 
@@ -47,13 +46,6 @@ function listRequest(): MemoryListRequest {
     limit: 100,
     cursor: new Uint8Array(),
     kinds: [],
-    includeTombstoned: false,
-    timeAxis: MemoryListTimeAxis.Created,
-    fromUnixNanos: 0n,
-    toUnixNanos: 0n,
-    salienceMin: 0,
-    salienceMax: 1,
-    textContains: "",
     actAs: null,
   };
 }
@@ -157,7 +149,8 @@ describe.skipIf(T === null)("space (integration)", () => {
       expect((foreign as ServerError).category).toBe(ErrorCategoryWire.NotFound);
 
       const listed = (await second.client.memoryList(listRequest())).value;
-      expect(listed.map((i) => i.memoryId)).not.toContain(written.memoryId);
+      expect(listed.items.map((item) => item.memoryId)).not.toContain(written.memoryId);
+      expect(listed.nextCursor).toHaveLength(0);
     } finally {
       await first.client.close();
       await second.client.close();

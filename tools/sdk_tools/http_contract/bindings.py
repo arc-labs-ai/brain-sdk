@@ -117,7 +117,7 @@ def rust_types(text: str) -> dict[str, dict[str, str]]:
         fields: dict[str, str] = {}
         for fm in re.finditer(
             r"^[ \t]*((?:#\[serde\([^\]]*\)\][ \t]*\n[ \t]*)*)"
-            r"(?:pub )?(\w+):(?!:)[ \t]*(.+?),?[ \t]*$",
+            r"(?:pub(?:\([^\n)]*\))?[ \t]+)?(\w+):(?!:)[ \t]*(.+?),?[ \t]*$",
             structs[name],
             re.MULTILINE,
         ):
@@ -134,11 +134,16 @@ def rust_types(text: str) -> dict[str, dict[str, str]]:
                 continue
             rename = re.search(r'rename\s*=\s*"([^"]+)"', attrs)
             decoder = re.search(r'deserialize_with\s*=\s*"([^"]+)"', attrs)
-            kind = (
-                "string"
-                if decoder and decoder[1] in {"decimal_u64", "ingested_at_nanos"}
-                else rust_kind(ty)
+            decimal = re.search(
+                r'\b(?:deserialize_with\s*=\s*"decimal_u64|'
+                r'serialize_with\s*=\s*"as_decimal)((?:_\w+)?)"',
+                attrs,
             )
+            kind = rust_kind(ty)
+            if decimal:
+                kind = "list" if "vec" in decimal.group(1).split("_") else "string"
+            elif decoder and decoder[1] == "ingested_at_nanos":
+                kind = "string"
             fields[rename[1] if rename else member] = kind
         return fields
 
@@ -164,7 +169,28 @@ def ts_kind(ty: str) -> str:
     return "?"
 
 
-def ts_types(text: str, json_decoder: str = "") -> dict[str, dict[str, str]]:
+def ts_decimal_keys(text: str, direction: str) -> frozenset[str]:
+    """Read a transport key set as snake_case wire names."""
+    name = f"DECIMAL_{direction.upper()}_KEYS"
+    literal = re.search(
+        rf"(?m)^const {name}\s*=\s*new Set\(\s*\[([^\]]*)\]\s*\);",
+        text,
+    )
+    if literal is None:
+        raise ValueError(f"missing {name} Set literal")
+    keys = ast.literal_eval(f"[{literal.group(1)}]")
+    if not all(isinstance(key, str) for key in keys):
+        raise ValueError(f"{name} must contain only string literals")
+    return frozenset(camel_to_snake(key) for key in keys)
+
+
+def ts_types(
+    text: str,
+    json_decoder: str = "",
+    decimal_keys: frozenset[str] = frozenset(),
+    *,
+    response: bool = True,
+) -> dict[str, dict[str, str]]:
     """`{type: {wire_name: kind}}`, TypeScript's camelCase undone.
 
     Collect top-level fields across interfaces and aliases composed from named
@@ -181,27 +207,42 @@ def ts_types(text: str, json_decoder: str = "") -> dict[str, dict[str, str]]:
             r'key === "(\w+)"\)\s*\{\s*out\[key\]\s*=\s*decimalU64\(v, key\);',
             json_decoder,
         )
-    )
+    ) if response else set()
+    # A record keyed by a union of wire names spreads those names into the query.
+    key_unions = {
+        name: re.findall(r'"(\w+)"', body)
+        for name, body in re.findall(
+            r'^export type (\w+)\s*=\s*((?:\s*\|?\s*"\w+")+)\s*;', text, re.M
+        )
+    }
     for m in re.finditer(r"^(?:export )?interface (\w+)(?: extends ([\w, ]+))?\s*\{", text, re.M):
         open_brace = text.index("{", m.end() - 1)
         body = text[open_brace + 1 : _match(text, open_brace, "{", "}")]
         fields: dict[str, str] = {}
         name = m.group(1)
         parents[name] = re.findall(r"\w+", m.group(2) or "")
-        decoder = decoders.get(f"decode{m.group(1)}", "")
+        decoder = decoders.get(f"decode{m.group(1)}", "") if response else ""
         decimal_fields = set(
             re.findall(r"\b(\w+):\s*decimalU64\(\s*\w+\.\1\b", decoder)
         ) | json_decimal_fields
         depth = 0
         for line in body.split("\n"):
             fm = re.match(r"\s*(\w+)\??\s*:\s*(.+?);?\s*$", line)
-            if fm and depth == 0 and fm.group(2).rstrip(";") != "never":
+            spread = fm and re.fullmatch(
+                r"Partial<Record<(\w+),\s*string>>", fm.group(2).rstrip(";")
+            )
+            if spread and depth == 0 and spread.group(1) in key_unions:
+                fields.update(dict.fromkeys(key_unions[spread.group(1)], "string"))
+            elif fm and depth == 0 and fm.group(2).rstrip(";") != "never":
                 # HTTP wire names also separate capitals after capitals or underscores.
                 member = re.sub(r"(?<=[^a-z0-9])(?=[A-Z])", "_", fm.group(1))
-                kind = (
-                    "string" if fm.group(1) in decimal_fields else ts_kind(fm.group(2))
-                )
-                fields[camel_to_snake(member)] = kind
+                wire = camel_to_snake(member)
+                kind = ts_kind(fm.group(2))
+                if fm.group(1) in decimal_fields or (
+                    wire in decimal_keys and kind != "list"
+                ):
+                    kind = "string"
+                fields[wire] = kind
             depth += line.count("{") + line.count("[") + line.count("(")
             depth -= line.count("}") + line.count("]") + line.count(")")
         out[name] = fields
@@ -277,7 +318,11 @@ def py_types(text: str) -> dict[str, dict[str, str]]:
                         value=ast.Call(
                             func=ast.Name(id="_decimal_uint"),
                             args=[
-                                ast.Subscript(slice=ast.Constant(value=wire)),
+                                ast.Subscript(slice=ast.Constant(value=wire))
+                                | ast.Call(
+                                    func=ast.Attribute(attr="get"),
+                                    args=[ast.Constant(value=wire), *_],
+                                ),
                                 *_,
                             ],
                         ),

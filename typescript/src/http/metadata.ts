@@ -1,8 +1,9 @@
-import type {
-  HttpProviderUsage,
-  HttpReceipt,
-  HttpReceiptOutcome,
-  SchemaDeclKind,
+import {
+  assertSafeCount,
+  type HttpProviderUsage,
+  type HttpReceipt,
+  type HttpReceiptOutcome,
+  type SchemaDeclKind,
 } from "./types.js";
 
 export interface HttpMetadata {
@@ -22,9 +23,8 @@ function object(value: unknown, what: string): Record<string, unknown> {
 }
 
 function count(value: unknown, field: string): number {
-  if (typeof value === "number" && Number.isInteger(value) && value >= 0) return value;
-  if (typeof value === "bigint" && value >= 0n) return Number(value);
-  throw new Error(`receipt ${field} must be a non-negative integer`);
+  assertSafeCount(value, `receipt.${field}`);
+  return value;
 }
 
 function text(value: unknown, field: string): string {

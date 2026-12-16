@@ -726,13 +726,30 @@ where
                     (EventType::Lifecycle, Some(SubscriptionJournalEvent::Lifecycle(body))) => {
                         self.last_cursor = Some(body.cursor);
                     }
+                    (EventType::Superseded, Some(SubscriptionJournalEvent::Superseded(body))) => {
+                        self.last_cursor = Some(body.cursor);
+                    }
+                    (EventType::Forgotten, Some(SubscriptionJournalEvent::Forgotten(body))) => {
+                        self.last_cursor = Some(body.cursor);
+                    }
+                    (EventType::Restored, Some(SubscriptionJournalEvent::Restored(body))) => {
+                        self.last_cursor = Some(body.cursor);
+                    }
                     (EventType::Lagged, Some(SubscriptionJournalEvent::Lagged(body)))
                         if body.first_missed <= body.last_missed
                             && body.last_missed == body.cursor.position =>
                     {
                         self.last_cursor = Some(body.cursor);
                     }
-                    (EventType::Lifecycle | EventType::Lagged, _) | (_, Some(_)) => {
+                    (
+                        EventType::Lifecycle
+                        | EventType::Lagged
+                        | EventType::Superseded
+                        | EventType::Forgotten
+                        | EventType::Restored,
+                        _,
+                    )
+                    | (_, Some(_)) => {
                         return Some(Err(BrainError::Protocol(
                             "invalid SUBSCRIBE_EVENT journal payload".into(),
                         )));

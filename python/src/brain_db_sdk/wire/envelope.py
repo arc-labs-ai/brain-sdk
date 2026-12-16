@@ -21,6 +21,7 @@ class CallOptions:
 
     idempotency_key: bytes | None = None
     trace_context: TraceContext | None = None
+    client_request_id: str | None = None
 
 
 DEFAULT_CALL_OPTIONS = CallOptions()
@@ -113,6 +114,9 @@ _MUTATING = frozenset(
         "ENCODE",
         "ENCODE_VECTOR_DIRECT",
         "FORGET",
+        "MEMORY_SUPERSEDE",
+        "RESTORE",
+        "REEXTRACT",
         "LINK",
         "UNLINK",
         "MEMORY_FEEDBACK",
@@ -186,7 +190,20 @@ def encode_request(opcode: Opcode, body: bytes, options: CallOptions) -> bytes:
         key = os.urandom(16)
     if key is not None:
         fields["idempotency_key"] = _id(key)
+    if options.client_request_id is not None:
+        fields["client_request_id"] = _client_request_id(options.client_request_id)
     return to_cbor(fields) + body
+
+
+def _client_request_id(value: object) -> str:
+    if isinstance(value, str):
+        try:
+            size = len(value.encode("utf-8"))
+        except UnicodeEncodeError as exc:
+            raise CborError("client_request_id must be valid UTF-8") from exc
+        if 1 <= size <= 128:
+            return value
+    raise CborError("client_request_id must contain 1 to 128 UTF-8 bytes")
 
 
 def _map(value: object) -> dict:
@@ -313,7 +330,10 @@ def decode_request(payload: bytes) -> tuple[CallOptions, bytes]:
             raise CborError("invalid tracestate")
         trace = TraceContext(parent, state)
     key = _id(fields["idempotency_key"]) if "idempotency_key" in fields else None
-    return CallOptions(key, trace), payload[consumed:]
+    request_id = fields.get("client_request_id")
+    if request_id is not None:
+        request_id = _client_request_id(request_id)
+    return CallOptions(key, trace, request_id), payload[consumed:]
 
 
 def encode_receipt(receipt: Receipt) -> dict[str, object]:

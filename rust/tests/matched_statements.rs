@@ -22,7 +22,7 @@ fn recall_fixture(retrievers: Value, matched_created_at: &Value) -> Value {
         "salience": 0.5,
         "kind": "semantic",
         "space_id": null,
-        "session_id": 0,
+        "session_id": "0",
         "ingested_at": "2",
         "creator": null,
         "created_at": matched_created_at,
@@ -30,7 +30,7 @@ fn recall_fixture(retrievers: Value, matched_created_at: &Value) -> Value {
         "contributing_retrievers": [],
         "salience_initial": 0.5,
         "access_count": 0,
-        "lsn": 1,
+        "lsn": "1",
         "flags": 0,
         "edges_out_count": 0,
         "edges_in_count": 0,
@@ -116,8 +116,27 @@ fn native_payload(mut fixture: Value) -> Vec<u8> {
     let memories = frame["memories"].as_array_mut().unwrap();
     for (index, memory) in memories.iter_mut().enumerate() {
         memory["memory_id"] = json!(index + 1);
+        memory["session_id"] = json!(memory["session_id"]
+            .as_str()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap());
+        memory["lsn"] = json!(memory["lsn"].as_str().unwrap().parse::<u64>().unwrap());
         memory["kind"] = json!(1);
         native_clocks(memory);
+        let fields = memory.as_object_mut().unwrap();
+        let salience = fields.remove("salience").unwrap();
+        fields.insert("salience_now".into(), salience);
+        fields.remove("access_count");
+        fields.remove("last_accessed_at_unix_nanos");
+        fields.insert("lifecycle".into(), json!({"state": "current"}));
+        fields.insert(
+            "counts".into(),
+            json!({"state": "exact", "value": {
+                "statements": 0, "entities": 0, "people": 0, "relations": 0, "links_in": 0, "links_out": 0
+            }}),
+        );
+        fields.insert("pipeline".into(), json!({"state": "settled"}));
         if let Some(exchange) = memory.get_mut("exchange") {
             for turn in exchange.as_array_mut().unwrap() {
                 native_clocks(turn);
@@ -145,7 +164,7 @@ fn native_payload(mut fixture: Value) -> Vec<u8> {
         for (key, value) in memory.as_map_mut().unwrap() {
             match key.as_text().unwrap() {
                 "space_id" => *value = CborValue::Bytes(vec![0; 16]),
-                name @ ("similarity_score" | "fused_score" | "confidence" | "salience"
+                name @ ("similarity_score" | "fused_score" | "confidence" | "salience_now"
                 | "salience_initial") => {
                     *value = CborValue::Float(source[name].as_f64().unwrap());
                 }

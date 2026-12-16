@@ -11,6 +11,7 @@ import re
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from enum import Enum
+from sys import float_info
 from typing import Any, Generic, Literal, Optional, TypedDict, TypeVar, Union, cast, get_args
 
 from brain_db_sdk._assertion_receipt import (
@@ -21,7 +22,7 @@ from brain_db_sdk._assertion_receipt import (
     decode_diagnostic_path,
     decode_fact_field_path,
 )
-from brain_db_sdk.wire.types import LifecycleFailureCause, LifecycleStage
+from brain_db_sdk.wire.types import ExtractionMode, LifecycleFailureCause, LifecycleStage
 
 from .metadata import HttpMetadata, result_metadata
 from .names import (
@@ -32,7 +33,6 @@ from .names import (
     EmptyReason,
     ExtractorKind,
     MemoryKind,
-    MemoryState,
     ProjectorDropCause,
     ReadStrategy,
     ResolutionOutcome,
@@ -477,14 +477,72 @@ class EncodeResult(HttpMetadata):
             kind=decode(MemoryKind, d["kind"]),
             ingested_at=_decimal_uint(d["ingested_at"], "ingested_at"),
             auto_edges_added=d["auto_edges_added"],
-            lsn=d["lsn"],
+            lsn=_decimal_uint(d.get("lsn"), "lsn"),
             space_id=d["space_id"],
-            session_id=d["session_id"],
+            session_id=_decimal_uint(d.get("session_id"), "session_id"),
             edges_out_count=d["edges_out_count"],
             embedding_model_fp=d["embedding_model_fp"],
             pending_stages=[decode(StageKind, k) for k in d["pending_stages"]],
             has_active_schema=d["has_active_schema"],
             trace=None if trace is None else EncodeTrace.from_dict(trace),
+        )
+
+
+class MemoryReextractOutcome(str, Enum):
+    QUEUED = "queued"
+    ALREADY_EXTRACTED = "already_extracted"
+
+
+@dataclass
+class MemoryReextractResult(HttpMetadata):
+    memory_id: str
+    outcome: MemoryReextractOutcome
+    write_lsn: int
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> MemoryReextractResult:
+        return cls(
+            **result_metadata(d),
+            memory_id=d["memory_id"],
+            outcome=MemoryReextractOutcome(d["outcome"]),
+            write_lsn=_decimal_uint(d["write_lsn"], "write_lsn"),
+        )
+
+
+class MemoryRestoreOutcome(str, Enum):
+    RESTORED = "restored"
+    ALREADY_ACTIVE = "already_active"
+
+
+@dataclass
+class MemoryRestoreResult(HttpMetadata):
+    memory_id: str
+    outcome: MemoryRestoreOutcome
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> MemoryRestoreResult:
+        return cls(
+            **result_metadata(d),
+            memory_id=d["memory_id"],
+            outcome=MemoryRestoreOutcome(d["outcome"]),
+        )
+
+
+@dataclass
+class MemorySupersedeResult(HttpMetadata):
+    memory_id: str
+    superseded_id: str
+    lsn: int
+    pending_stages: list[StageKind]
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> MemorySupersedeResult:
+        return cls(
+            **result_metadata(d),
+            memory_id=d["memory_id"],
+            superseded_id=d["superseded_id"],
+            lsn=_decimal_uint(d["lsn"], "lsn"),
+            pending_stages=[decode(StageKind, k) for k in d["pending_stages"]],
         )
 
 
@@ -695,7 +753,7 @@ class MemoryResult:
             kind=decode(MemoryKind, d["kind"]),
             ingested_at=_decimal_uint(d["ingested_at"], "ingested_at"),
             space_id=d.get("space_id"),
-            session_id=d["session_id"],
+            session_id=_decimal_uint(d.get("session_id"), "session_id"),
             last_accessed_at_unix_nanos=d["last_accessed_at_unix_nanos"],
             edges=None if edges is None else [RecallEdge.from_dict(e) for e in edges],
             contributing_retrievers=[
@@ -703,7 +761,7 @@ class MemoryResult:
             ],
             salience_initial=d["salience_initial"],
             access_count=d["access_count"],
-            lsn=d["lsn"],
+            lsn=_decimal_uint(d.get("lsn"), "lsn"),
             flags=d["flags"],
             consolidated_at_unix_nanos=d["consolidated_at_unix_nanos"],
             created_at=_optional(d, "created_at", CreatedAt.from_dict),
@@ -792,14 +850,19 @@ class ForgetResult(HttpMetadata):
     memory_id: str
     was_already_forgotten: bool
     edges_removed: int
+    restore_until: Optional[int]
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> ForgetResult:
+        restore_until = d.get("restore_until")
+        if restore_until is not None and (type(restore_until) is not int or restore_until < 0):
+            raise ValueError("restore_until must be a non-negative integer or null")
         return cls(
             **result_metadata(d),
             memory_id=d["memory_id"],
             was_already_forgotten=d["was_already_forgotten"],
             edges_removed=d["edges_removed"],
+            restore_until=restore_until,
         )
 
 
@@ -1434,6 +1497,7 @@ class StatementDetail(HttpMetadata):
     valid_from_unix_nanos: int
     valid_to_unix_nanos: int
     tombstoned: bool
+    evidence: list[str]
 
     # --- supersession + provenance -----------------------------------------
     #
@@ -1474,6 +1538,12 @@ class StatementDetail(HttpMetadata):
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> StatementDetail:
+        evidence = d.get("evidence")
+        if not isinstance(evidence, list) or any(
+            not isinstance(item, str) or not item.isascii() or not item.isdecimal()
+            for item in evidence
+        ):
+            raise ValueError("evidence must be a list of decimal memory ID strings")
         return cls(
             **result_metadata(d),
             statement_id=d["statement_id"],
@@ -1487,6 +1557,7 @@ class StatementDetail(HttpMetadata):
             valid_from_unix_nanos=d["valid_from_unix_nanos"],
             valid_to_unix_nanos=d["valid_to_unix_nanos"],
             tombstoned=d["tombstoned"],
+            evidence=evidence,
             version=d.get("version", 0),
             superseded_by=d.get("superseded_by"),
             supersedes=d.get("supersedes"),
@@ -1593,6 +1664,170 @@ class GraphPage(HttpMetadata):
         )
 
 
+def _list_object(value: object, name: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ValueError(f"{name} must be an object")  # noqa: TRY004 - malformed response field
+    return value
+
+
+def _list_string(value: object, name: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{name} must be a string")  # noqa: TRY004 - malformed response field
+    return value
+
+
+def _list_uint(value: object, name: str) -> int:
+    if type(value) is not int or not 0 <= value < 1 << 64:
+        raise ValueError(f"{name} must be an unsigned 64-bit integer")
+    return value
+
+
+def _list_salience(value: object, name: str) -> float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not -float_info.max <= value <= float_info.max
+    ):
+        raise ValueError(f"{name} must be a finite number")
+    return float(value)
+
+
+def _list_choice(value: object, name: str, choices: tuple[str, ...]) -> str:
+    if not isinstance(value, str) or value not in choices:
+        raise ValueError(f"{name} must be one of {', '.join(choices)}")
+    return value
+
+
+@dataclass(frozen=True)
+class MemoryListLifecycle:
+    state: str
+    superseded_by: Optional[str] = None
+    forgotten_at: Optional[int] = None
+    restore_until: Optional[int] = None
+
+    @classmethod
+    def from_dict(cls, value: object) -> MemoryListLifecycle:
+        d = _list_object(value, "lifecycle")
+        state = _list_choice(
+            d.get("state"), "lifecycle.state", ("current", "superseded", "forgotten")
+        )
+        if state == "superseded":
+            return cls(
+                state, superseded_by=_list_string(d.get("superseded_by"), "lifecycle.superseded_by")
+            )
+        if state == "forgotten":
+            return cls(
+                state,
+                forgotten_at=_list_uint(d.get("forgotten_at"), "lifecycle.forgotten_at"),
+                restore_until=_list_uint(d["restore_until"], "lifecycle.restore_until")
+                if "restore_until" in d
+                else None,
+            )
+        return cls(state)
+
+
+@dataclass(frozen=True)
+class MemoryRowCounts:
+    statements: int
+    entities: int
+    people: int
+    relations: int
+    links_in: int
+    links_out: int
+
+    @classmethod
+    def from_dict(cls, value: object) -> MemoryRowCounts:
+        d = _list_object(value, "counts.value")
+        return cls(
+            statements=_list_uint(d.get("statements"), "counts.value.statements"),
+            entities=_list_uint(d.get("entities"), "counts.value.entities"),
+            people=_list_uint(d.get("people"), "counts.value.people"),
+            relations=_list_uint(d.get("relations"), "counts.value.relations"),
+            links_in=_list_uint(d.get("links_in"), "counts.value.links_in"),
+            links_out=_list_uint(d.get("links_out"), "counts.value.links_out"),
+        )
+
+
+_MEMORY_LIST_PIPELINE_STAGES = (
+    "extraction",
+    "entity_resolution",
+    "statement_indexing",
+    "lexical_publication",
+    "statement_vectors",
+    "auto_edges",
+    "temporal_edges",
+)
+
+
+_MEMORY_LIST_PIPELINE_CAUSES = (
+    "permanent_provider_failure",
+    "retry_exhausted",
+    "publication_failed",
+    "invalid_data",
+)
+
+
+@dataclass(frozen=True)
+class MemoryListPipeline:
+    state: str
+    stage: Optional[str] = None
+    cause: Optional[str] = None
+    reason: Optional[UnknownReason] = None
+
+    @classmethod
+    def from_dict(cls, value: object) -> MemoryListPipeline:
+        d = _list_object(value, "pipeline")
+        state = _list_choice(
+            d.get("state"), "pipeline.state", ("settled", "processing", "failed", "unknown")
+        )
+        if state == "unknown":
+            return cls(state, reason=_list_unknown_reason(d.get("reason"), "pipeline.reason"))
+        stage = None
+        if state == "failed" or (state == "processing" and "stage" in d):
+            stage = _list_choice(d.get("stage"), "pipeline.stage", _MEMORY_LIST_PIPELINE_STAGES)
+        if state == "failed":
+            return cls(
+                state,
+                stage,
+                _list_choice(d.get("cause"), "pipeline.cause", _MEMORY_LIST_PIPELINE_CAUSES),
+            )
+        return cls(state, stage)
+
+
+def _list_unknown_reason(value: object, name: str) -> UnknownReason:
+    if value == "rebuilding":
+        return "rebuilding"
+    if value == "unavailable":
+        return "unavailable"
+    raise ValueError(f"{name} must be rebuilding or unavailable")
+
+
+@dataclass(frozen=True)
+class MemoryListSource:
+    client_request_id: Optional[str]
+    key_id: Optional[str]
+
+    @classmethod
+    def from_dict(cls, value: object) -> MemoryListSource:
+        d = _list_object(value, "source")
+        return cls(
+            client_request_id=_list_string(d["client_request_id"], "source.client_request_id")
+            if "client_request_id" in d
+            else None,
+            key_id=_list_string(d["key_id"], "source.key_id") if "key_id" in d else None,
+        )
+
+
+def _memory_row_counts(value: object) -> Known[MemoryRowCounts]:
+    counts = _list_object(value, "counts")
+    counts_state = _list_choice(counts.get("state"), "counts.state", ("exact", "unknown"))
+    return (
+        KnownExact(MemoryRowCounts.from_dict(counts.get("value")))
+        if counts_state == "exact"
+        else KnownUnknown(_list_unknown_reason(counts.get("reason"), "counts.reason"))
+    )
+
+
 # --- memory listing --------------------------------------------------------
 
 
@@ -1601,62 +1836,409 @@ class MemoryListItem:
     memory_id: str
     text: str
     kind: MemoryKind
-    state: MemoryState
-    ingested_at: int
-    created_at: CreatedAt | None
-    last_accessed_at_unix_nanos: int
-    salience: float
-    access_count: int
-    statement_count: int
-    entity_count: int
-    relation_count: int
-    #: The id the deployment names the memory's space by, as
-    #: ``Whoami.space_id``.
+    speaker: Optional[str]
     space_id: str
     session_id: int
-    #: The request that wrote the memory, lowercase hex.
-    source_request_id: str
+    session_ordinal: Optional[int]
+    lifecycle: MemoryListLifecycle
+    #: Brain ingestion time in Unix nanoseconds.
+    ingested_at: int
+    #: Source creation time at its stated precision, when known.
+    created_at: CreatedAt | None
+    salience_now: float
+    salience_initial: float
+    counts: Known[MemoryRowCounts]
+    pipeline: MemoryListPipeline
+    source: Optional[MemoryListSource] = None
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> MemoryListItem:
+    def from_dict(cls, value: object) -> MemoryListItem:
+        d = _list_object(value, "data item")
+        speaker = d.get("speaker")
+        ordinal = d.get("session_ordinal")
         return cls(
-            memory_id=d["memory_id"],
-            text=d["text"],
-            kind=decode(MemoryKind, d["kind"]),
-            state=decode(MemoryState, d["state"]),
-            ingested_at=_decimal_uint(d["ingested_at"], "ingested_at"),
+            memory_id=_list_string(d.get("memory_id"), "memory_id"),
+            text=_list_string(d.get("text"), "text"),
+            kind=decode(MemoryKind, _list_string(d.get("kind"), "kind")),
+            speaker=None if speaker is None else _list_string(speaker, "speaker"),
+            space_id=_list_string(d.get("space_id"), "space_id"),
+            session_id=_decimal_uint(d.get("session_id"), "session_id"),
+            session_ordinal=None if ordinal is None else _list_uint(ordinal, "session_ordinal"),
+            lifecycle=MemoryListLifecycle.from_dict(d.get("lifecycle")),
+            ingested_at=_decimal_uint(d.get("ingested_at"), "ingested_at"),
             created_at=_optional(d, "created_at", CreatedAt.from_dict),
-            last_accessed_at_unix_nanos=d["last_accessed_at_unix_nanos"],
-            salience=d["salience"],
-            access_count=d["access_count"],
-            statement_count=d["statement_count"],
-            entity_count=d["entity_count"],
-            relation_count=d["relation_count"],
-            space_id=d["space_id"],
-            session_id=d["session_id"],
-            source_request_id=d["source_request_id"],
+            salience_now=_list_salience(d.get("salience_now"), "salience_now"),
+            salience_initial=_list_salience(d.get("salience_initial"), "salience_initial"),
+            counts=_memory_row_counts(d.get("counts")),
+            pipeline=MemoryListPipeline.from_dict(d.get("pipeline")),
+            source=MemoryListSource.from_dict(d["source"]) if "source" in d else None,
+        )
+
+
+class MemoryListTotalExactness(str, Enum):
+    EXACT = "exact"
+    ESTIMATE = "estimate"
+    UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True)
+class MemoryListTotal:
+    exactness: MemoryListTotalExactness
+    value: Optional[int]
+
+    @classmethod
+    def from_dict(cls, d: object) -> MemoryListTotal:
+        if not isinstance(d, dict):
+            raise ValueError("meta.total must be an object")  # noqa: TRY004 - malformed response field
+        try:
+            exactness = MemoryListTotalExactness(d.get("exactness"))
+        except ValueError as exc:
+            raise ValueError("meta.total.exactness must be exact, estimate, or unknown") from exc
+        if exactness is MemoryListTotalExactness.UNKNOWN:
+            if "value" in d:
+                raise ValueError("meta.total.value must be absent for an unknown total")
+            return cls(exactness, None)
+
+        value = d.get("value")
+        if type(value) is not int or value < 0:
+            raise ValueError("meta.total.value must be a non-negative integer")
+        return cls(exactness, value)
+
+
+@dataclass
+class MemoryListMeta:
+    next_cursor: Optional[str]
+    total: MemoryListTotal
+    scanned_through: Optional[int]
+
+    @classmethod
+    def from_dict(cls, value: object) -> MemoryListMeta:
+        meta = _list_object(value, "meta")
+        return cls(
+            next_cursor=_list_string(meta["next_cursor"], "meta.next_cursor")
+            if "next_cursor" in meta
+            else None,
+            total=MemoryListTotal.from_dict(meta.get("total")),
+            scanned_through=_list_uint(meta["scanned_through"], "meta.scanned_through")
+            if "scanned_through" in meta
+            else None,
         )
 
 
 @dataclass
 class MemoryListPage(HttpMetadata):
-    items: list[MemoryListItem]
-    #: Memories enumerated so far across every page of this listing.
-    cumulative_count: int
-    #: ``True`` on the page that ends the enumeration.
-    is_final: bool
-    next_cursor: Optional[str]
+    data: list[MemoryListItem]
+    meta: MemoryListMeta
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> MemoryListPage:
+        data = d.get("data")
+        if not isinstance(data, list):
+            raise ValueError("data must be a list")  # noqa: TRY004 - malformed response field
+        meta = MemoryListMeta.from_dict(d.get("meta"))
         return cls(
             **result_metadata(d),
-            items=[MemoryListItem.from_dict(i) for i in d.get("items", [])],
-            cumulative_count=d["cumulative_count"],
-            is_final=d["is_final"],
-            # ``skip_serializing_if = Option::is_none`` — absent, not null, on
-            # the last page.
-            next_cursor=d.get("next_cursor"),
+            data=[MemoryListItem.from_dict(item) for item in data],
+            meta=meta,
+        )
+
+
+def _memory_read_items(value: object, name: str) -> list[Any]:
+    if not isinstance(value, list):
+        raise ValueError(f"{name} must be a list")  # noqa: TRY004 - malformed response field
+    return value
+
+
+@dataclass
+class MemoryPipelineStageRecord:
+    stage: str
+    state: str
+    attempt: int
+    at: Optional[int]
+    cause: Optional[str]
+
+    @classmethod
+    def from_dict(cls, value: object) -> MemoryPipelineStageRecord:
+        d = _list_object(value, "pipeline stage")
+        state = _list_choice(
+            d.get("state"),
+            "pipeline stage state",
+            ("queued", "started", "retrying", "completed", "failed", "skipped"),
+        )
+        at = d.get("at")
+        return cls(
+            stage=_list_choice(d.get("stage"), "pipeline stage", _MEMORY_LIST_PIPELINE_STAGES),
+            state=state,
+            attempt=_list_uint(d.get("attempt"), "pipeline stage attempt"),
+            at=None if at is None else _list_uint(at, "pipeline stage at"),
+            cause=_list_choice(d.get("cause"), "pipeline stage cause", _MEMORY_LIST_PIPELINE_CAUSES)
+            if state == "failed"
+            else None,
+        )
+
+
+@dataclass
+class MemoryPipelineDetail:
+    settled: bool
+    stages: list[MemoryPipelineStageRecord]
+
+    @classmethod
+    def from_dict(cls, value: object) -> MemoryPipelineDetail:
+        d = _list_object(value, "pipeline")
+        settled = d.get("settled")
+        if not isinstance(settled, bool):
+            raise ValueError("pipeline.settled must be a boolean")  # noqa: TRY004 - malformed response field
+        return cls(
+            settled=settled,
+            stages=[
+                MemoryPipelineStageRecord.from_dict(stage)
+                for stage in _memory_read_items(d.get("stages"), "pipeline.stages")
+            ],
+        )
+
+
+@dataclass
+class MemoryDetail:
+    memory_id: str
+    text: str
+    kind: MemoryKind
+    speaker: Optional[str]
+    space_id: str
+    session_id: int
+    session_ordinal: Optional[int]
+    lifecycle: MemoryListLifecycle
+    #: Brain ingestion time in Unix nanoseconds.
+    ingested_at: int
+    #: Source creation time at its stated precision, when known.
+    created_at: CreatedAt | None
+    salience_now: float
+    salience_initial: float
+    counts: Known[MemoryRowCounts]
+    text_len: int
+    lsn: int
+    stored_at: int
+    supersedes: Optional[str]
+    superseded_by: Optional[str]
+    restore_until: Optional[int]
+    pipeline: Optional[MemoryPipelineDetail]
+    source: Optional[MemoryListSource]
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> MemoryDetail:
+        speaker = d.get("speaker")
+        ordinal = d.get("session_ordinal")
+        pipeline = d.get("pipeline")
+        return cls(
+            memory_id=_list_string(d.get("memory_id"), "memory_id"),
+            text=_list_string(d.get("text"), "text"),
+            kind=decode(MemoryKind, _list_string(d.get("kind"), "kind")),
+            speaker=None if speaker is None else _list_string(speaker, "speaker"),
+            space_id=_list_string(d.get("space_id"), "space_id"),
+            session_id=_decimal_uint(d["session_id"], "session_id"),
+            session_ordinal=None if ordinal is None else _list_uint(ordinal, "session_ordinal"),
+            lifecycle=MemoryListLifecycle.from_dict(d.get("lifecycle")),
+            ingested_at=_decimal_uint(d.get("ingested_at"), "ingested_at"),
+            created_at=_optional(d, "created_at", CreatedAt.from_dict),
+            salience_now=_list_salience(d.get("salience_now"), "salience_now"),
+            salience_initial=_list_salience(d.get("salience_initial"), "salience_initial"),
+            counts=_memory_row_counts(d.get("counts")),
+            text_len=_list_uint(d.get("text_len"), "text_len"),
+            lsn=_decimal_uint(d["lsn"], "lsn"),
+            stored_at=_list_uint(d.get("stored_at"), "stored_at"),
+            supersedes=_list_string(d["supersedes"], "supersedes") if "supersedes" in d else None,
+            superseded_by=_list_string(d["superseded_by"], "superseded_by")
+            if "superseded_by" in d
+            else None,
+            restore_until=_list_uint(d["restore_until"], "restore_until")
+            if "restore_until" in d
+            else None,
+            pipeline=None if pipeline is None else MemoryPipelineDetail.from_dict(pipeline),
+            source=MemoryListSource.from_dict(d["source"]) if "source" in d else None,
+        )
+
+
+@dataclass(kw_only=True)
+class MemorySimilarItem(MemoryListItem):
+    score: float
+
+    @classmethod
+    def from_dict(cls, value: object) -> MemorySimilarItem:
+        d = _list_object(value, "similar item")
+        return cls(
+            **vars(MemoryListItem.from_dict(d)), score=_list_salience(d.get("score"), "score")
+        )
+
+
+@dataclass
+class MemorySimilarMeta:
+    incomplete: bool
+
+    @classmethod
+    def from_dict(cls, value: object) -> MemorySimilarMeta:
+        meta = _list_object(value, "meta")
+        incomplete = meta.get("incomplete")
+        if not isinstance(incomplete, bool):
+            raise ValueError("meta.incomplete must be a boolean")  # noqa: TRY004 - malformed response field
+        return cls(incomplete=incomplete)
+
+
+@dataclass
+class MemorySimilarResult(HttpMetadata):
+    data: list[MemorySimilarItem]
+    meta: MemorySimilarMeta
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> MemorySimilarResult:
+        meta = MemorySimilarMeta.from_dict(d.get("meta"))
+        return cls(
+            **result_metadata(d),
+            data=[
+                MemorySimilarItem.from_dict(item)
+                for item in _memory_read_items(d.get("data"), "data")
+            ],
+            meta=meta,
+        )
+
+
+class MemoryHistoryChange(str, Enum):
+    STORED = "stored"
+    FACT_ADDED = "fact_added"
+    FACT_SUPERSEDED = "fact_superseded"
+    FACT_RETRACTED = "fact_retracted"
+    RELATION_ADDED = "relation_added"
+    RELATION_SUPERSEDED = "relation_superseded"
+    LINKED = "linked"
+    UNLINKED = "unlinked"
+    SUPERSEDED = "superseded"
+    FORGOTTEN = "forgotten"
+    RESTORED = "restored"
+    REEXTRACTED = "reextracted"
+
+
+@dataclass
+class MemoryHistoryEntry:
+    at: int
+    change: MemoryHistoryChange
+    object_id: Optional[str]
+    by_memory: Optional[str]
+    actor: Optional[str]
+
+    @classmethod
+    def from_dict(cls, value: object) -> MemoryHistoryEntry:
+        d = _list_object(value, "history entry")
+        return cls(
+            at=_list_uint(d.get("at"), "history entry at"),
+            change=MemoryHistoryChange(d.get("change")),
+            object_id=_list_string(d["object_id"], "object_id") if "object_id" in d else None,
+            by_memory=_list_string(d["by_memory"], "by_memory") if "by_memory" in d else None,
+            actor=_list_string(d["actor"], "actor") if "actor" in d else None,
+        )
+
+
+@dataclass
+class MemoryHistoryMeta:
+    next_cursor: Optional[str]
+    truncated_before: Optional[int]
+
+    @classmethod
+    def from_dict(cls, value: object) -> MemoryHistoryMeta:
+        meta = _list_object(value, "meta")
+        return cls(
+            next_cursor=_list_string(meta["next_cursor"], "meta.next_cursor")
+            if "next_cursor" in meta
+            else None,
+            truncated_before=_list_uint(meta["truncated_before"], "meta.truncated_before")
+            if "truncated_before" in meta
+            else None,
+        )
+
+
+@dataclass
+class MemoryHistoryResult(HttpMetadata):
+    data: list[MemoryHistoryEntry]
+    meta: MemoryHistoryMeta
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> MemoryHistoryResult:
+        meta = MemoryHistoryMeta.from_dict(d.get("meta"))
+        return cls(
+            **result_metadata(d),
+            data=[
+                MemoryHistoryEntry.from_dict(item)
+                for item in _memory_read_items(d.get("data"), "data")
+            ],
+            meta=meta,
+        )
+
+
+class MemoryRelatedGroupKind(str, Enum):
+    SHARED_ENTITY = "shared_entity"
+    SHARED_RELATION = "shared_relation"
+    CONTRADICTS = "contradicts"
+    SUPERSEDES = "supersedes"
+    SUPERSEDED_BY = "superseded_by"
+    SAME_EXCHANGE = "same_exchange"
+
+
+@dataclass
+class MemoryRelatedItem(MemoryListItem):
+    via: Optional[str] = None
+
+    @classmethod
+    def from_dict(cls, value: object) -> MemoryRelatedItem:
+        d = _list_object(value, "related item")
+        return cls(
+            **vars(MemoryListItem.from_dict(d)),
+            via=_list_string(d["via"], "via") if "via" in d else None,
+        )
+
+
+@dataclass
+class MemoryRelatedGroup:
+    group: MemoryRelatedGroupKind
+    count: int
+    items: list[MemoryRelatedItem]
+    next_cursor: Optional[str]
+
+    @classmethod
+    def from_dict(cls, value: object) -> MemoryRelatedGroup:
+        d = _list_object(value, "related group")
+        return cls(
+            group=MemoryRelatedGroupKind(d.get("group")),
+            count=_list_uint(d.get("count"), "count"),
+            items=[
+                MemoryRelatedItem.from_dict(item)
+                for item in _memory_read_items(d.get("items"), "items")
+            ],
+            next_cursor=_list_string(d["next_cursor"], "next_cursor")
+            if "next_cursor" in d
+            else None,
+        )
+
+
+@dataclass
+class MemoryRelatedMeta:
+    @classmethod
+    def from_dict(cls, value: object) -> MemoryRelatedMeta:
+        _list_object(value, "meta")
+        return cls()
+
+
+@dataclass
+class MemoryRelatedResult(HttpMetadata):
+    data: list[MemoryRelatedGroup]
+    meta: MemoryRelatedMeta
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> MemoryRelatedResult:
+        meta = MemoryRelatedMeta.from_dict(d.get("meta"))
+        return cls(
+            **result_metadata(d),
+            data=[
+                MemoryRelatedGroup.from_dict(group)
+                for group in _memory_read_items(d.get("data"), "data")
+            ],
+            meta=meta,
         )
 
 
@@ -2405,7 +2987,7 @@ class StageRecord:
             created_at=_optional(d, "created_at", CreatedAt.from_dict),
             vector_dim=d["vector_dim"],
             text_len=d["text_len"],
-            lsn=d["lsn"],
+            lsn=_decimal_uint(d.get("lsn"), "lsn"),
         )
 
 
@@ -2506,7 +3088,7 @@ class MemoryEdge:
     #: Snake-case kind name -- the same vocabulary ``link`` accepts.
     kind: str
     #: ``"outgoing"`` when this memory is the edge's source, else ``"incoming"``.
-    direction: str
+    direction: Literal["incoming", "outgoing"]
     #: Decimal string of the memory at the other end.
     peer: str
     weight: float
@@ -2525,9 +3107,172 @@ class MemoryEdge:
         )
 
 
+InspectSectionName = Literal[
+    "statements", "entities", "relations", "links", "questions", "keywords", "indexing", "exchange"
+]
+
+
+InspectItem = TypeVar("InspectItem")
+
+
+@dataclass
+class InspectSection(Generic[InspectItem]):
+    items: list[InspectItem]
+    total: int | None
+    truncated: bool
+
+    @classmethod
+    def from_dict(
+        cls, d: object, name: InspectSectionName, decode_item: Callable[[Any], InspectItem]
+    ) -> InspectSection[InspectItem]:
+        path = f"sections.{name}"
+        if not isinstance(d, dict):
+            raise ValueError(f"{path} must be an object")  # noqa: TRY004 - malformed response field
+        items = d.get("items")
+        if not isinstance(items, list):
+            raise ValueError(f"{path}.items must be an array")  # noqa: TRY004 - malformed response field
+        total = d.get("total")
+        if "total" not in d or (total is not None and (type(total) is not int or total < 0)):
+            raise ValueError(f"{path}.total must be an unsigned integer or null")
+        truncated = d.get("truncated")
+        if not isinstance(truncated, bool):
+            raise ValueError(f"{path}.truncated must be a boolean")  # noqa: TRY004 - malformed response field
+        return cls(items=[decode_item(item) for item in items], total=total, truncated=truncated)
+
+
+@dataclass
+class InspectTextRange:
+    start: int
+    end: int
+
+
+@dataclass
+class InspectStatement:
+    id: str
+    subject: str
+    predicate: str
+    object: StatementObject
+    kind: str
+    confidence: float
+    state: ClaimState
+    valid_from: int
+    valid_to: int | None
+    superseded_by: str | None
+    templated_questions: list[str]
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> InspectStatement:
+        return cls(
+            id=d["id"],
+            subject=d["subject"],
+            predicate=d["predicate"],
+            object=StatementObject.from_dict(d["object"]),
+            kind=d["kind"],
+            confidence=d["confidence"],
+            state=decode(ClaimState, d["state"]),
+            valid_from=d["valid_from"],
+            valid_to=d["valid_to"],
+            superseded_by=d["superseded_by"],
+            templated_questions=d["templated_questions"],
+        )
+
+
+@dataclass
+class InspectEntity:
+    id: str
+    name: str | None
+    type_qname: str
+    aliases: list[str]
+
+
+@dataclass
+class InspectRelation:
+    id: str
+    subject: str
+    predicate: str
+    object: str
+    valid_from: int
+    valid_to: int | None
+    state: Literal["active", "superseded", "tombstoned"]
+
+
+@dataclass
+class InspectQuestion:
+    ordinal: int
+    text: str
+    source: Literal["hyde", "turn"]
+    answer_range: InspectTextRange | None
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> InspectQuestion:
+        answer_range = d.get("answer_range")
+        return cls(
+            ordinal=d["ordinal"],
+            text=d["text"],
+            source=d["source"],
+            answer_range=None if answer_range is None else InspectTextRange(**answer_range),
+        )
+
+
+@dataclass
+class InspectKeyword:
+    field: str
+    term: str
+    ranges: list[InspectTextRange]
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> InspectKeyword:
+        return cls(
+            field=d["field"],
+            term=d["term"],
+            ranges=[InspectTextRange(**span) for span in d["ranges"]],
+        )
+
+
+@dataclass
+class InspectIndex:
+    index: Literal["text", "meaning", "question", "graph", "relationship_search"]
+    state: Literal["settled", "processing", "failed", "unknown"]
+    at: int | None
+
+
+@dataclass
+class MemoryInspectSections:
+    links: InspectSection[MemoryEdge]
+    statements: InspectSection[InspectStatement] | None = None
+    entities: InspectSection[InspectEntity] | None = None
+    relations: InspectSection[InspectRelation] | None = None
+    questions: InspectSection[InspectQuestion] | None = None
+    keywords: InspectSection[InspectKeyword] | None = None
+    indexing: InspectSection[InspectIndex] | None = None
+    exchange: InspectSection[ExchangeMember] | None = None
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> MemoryInspectSections:
+        def optional_section(
+            name: InspectSectionName, decode_item: Callable[[Any], InspectItem]
+        ) -> InspectSection[InspectItem] | None:
+            if name not in d:
+                return None
+            return InspectSection.from_dict(d[name], name, decode_item)
+
+        return cls(
+            links=InspectSection.from_dict(d.get("links"), "links", MemoryEdge.from_dict),
+            statements=optional_section("statements", InspectStatement.from_dict),
+            entities=optional_section("entities", lambda row: InspectEntity(**row)),
+            relations=optional_section("relations", lambda row: InspectRelation(**row)),
+            questions=optional_section("questions", InspectQuestion.from_dict),
+            keywords=optional_section("keywords", InspectKeyword.from_dict),
+            indexing=optional_section("indexing", lambda row: InspectIndex(**row)),
+            exchange=optional_section("exchange", ExchangeMember.from_dict),
+        )
+
+
 @dataclass
 class MemoryInspect(HttpMetadata):
-    """``memory_inspect`` result.
+    """``memory_inspect`` result: the memory's available anatomy, the sections
+    still pending and, on traced reads, its source context and one page per
+    assertion and receipt collection.
 
     There is no ``found`` flag: the edge answers an unknown (or another
     tenant's) id with ``404``, which surfaces here as a ``BrainHttpError``.
@@ -2535,19 +3280,9 @@ class MemoryInspect(HttpMetadata):
 
     memory_id: str
     text: str
-    artifact: StageArtifact
-    #: Memory<->memory edges anchored at this memory, both directions.
-    #:
-    #: The read side of ``link``. Distinct from ``artifact.graph``, which is
-    #: the extractor's write-time knowledge graph and never contains an edge
-    #: asserted through ``link``.
-    edges: list[MemoryEdge] = field(default_factory=list)
-    #: Total edges anchored at this memory before the per-direction cap; use
-    #: this value for the user-visible total instead of ``len(edges)``.
-    edge_total_count: int | None = None
-    #: True when ``edges`` is only part of the set; treating it as complete is
-    #: incorrect when this flag is set.
-    edges_truncated: bool = False
+    sections: MemoryInspectSections
+    pending: list[InspectSectionName]
+    vector: list[float] | None = None
     source_context: SourceContext | None = None
     assertion_inspect: AssertionInspectView | None = None
 
@@ -2557,10 +3292,9 @@ class MemoryInspect(HttpMetadata):
             **result_metadata(d),
             memory_id=d["memory_id"],
             text=d["text"],
-            artifact=StageArtifact.from_dict(d["artifact"]),
-            edges=[MemoryEdge.from_dict(e) for e in d.get("edges", [])],
-            edge_total_count=d.get("edge_total_count"),
-            edges_truncated=d.get("edges_truncated", False),
+            sections=MemoryInspectSections.from_dict(d["sections"]),
+            pending=d["pending"],
+            vector=d.get("vector"),
             source_context=_optional(d, "source_context", SourceContext.from_dict),
             assertion_inspect=_optional(d, "assertion_inspect", AssertionInspectView.from_dict),
         )
@@ -2766,20 +3500,64 @@ def _known(d: dict[str, Any], value: Callable[[dict[str, Any]], T]) -> Known[T]:
     raise ValueError(f"unknown Known state {state!r}")
 
 
+@dataclass(frozen=True)
+class CountUnindexed:
+    """A count for which the space has no index."""
+
+
+Count = Union[KnownExact[int], CountUnindexed]
+
+
+def _census_uint(value: object, field: str) -> int:
+    if type(value) is not int or value < 0:
+        raise ValueError(f"{field} must be a non-negative integer")
+    return value
+
+
+def _count(data: dict[str, Any], key: str, group: str) -> Count:
+    count = data.get(key)
+    field = f"{group}.{key}"
+    if isinstance(count, dict):
+        if count.keys() == {"exactness", "value"} and count["exactness"] == "exact":
+            return KnownExact(_census_uint(count["value"], f"{field}.value"))
+        if count == {"exactness": "unindexed"}:
+            return CountUnindexed()
+    raise ValueError(f"{field}.exactness must be exact with a value or unindexed")
+
+
 @dataclass
 class SpaceCounts:
-    memories: int
-    entities: int
-    relations: int
-    sessions: int
+    memories: Count
+    entities: Count
+    relations: Count
+    sessions: Count
+    statements: Count
+    forgotten: Count
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> SpaceCounts:
         return cls(
-            memories=d["memories"],
-            entities=d["entities"],
-            relations=d["relations"],
-            sessions=d["sessions"],
+            memories=_count(d, "memories", "counts"),
+            entities=_count(d, "entities", "counts"),
+            relations=_count(d, "relations", "counts"),
+            sessions=_count(d, "sessions", "counts"),
+            statements=_count(d, "statements", "counts"),
+            forgotten=_count(d, "forgotten", "counts"),
+        )
+
+
+@dataclass
+class MemoryKindCounts:
+    episodic: Count
+    semantic: Count
+    consolidated: Count
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> MemoryKindCounts:
+        return cls(
+            episodic=_count(d, "episodic", "by_kind"),
+            semantic=_count(d, "semantic", "by_kind"),
+            consolidated=_count(d, "consolidated", "by_kind"),
         )
 
 
@@ -2795,38 +3573,58 @@ class StoreClassBytes:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> StoreClassBytes:
         return cls(
-            records=d["records"],
-            vectors=d["vectors"],
-            lexical=d["lexical"],
-            graph=d["graph"],
+            records=_census_uint(d.get("records"), "stored_bytes.records"),
+            vectors=_census_uint(d.get("vectors"), "stored_bytes.vectors"),
+            lexical=_census_uint(d.get("lexical"), "stored_bytes.lexical"),
+            graph=_census_uint(d.get("graph"), "stored_bytes.graph"),
         )
 
 
 @dataclass
 class SpaceState(HttpMetadata):
-    """A space's current counts and logical bytes."""
+    """A space's counts, logical bytes, and extraction mode."""
 
     counts: Known[SpaceCounts]
+    by_kind: Known[MemoryKindCounts]
     stored_bytes: Known[StoreClassBytes]
     #: Advances whenever the space's statistics are recomputed.
     stats_epoch: int
+    extraction: ExtractionMode
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> SpaceState:
+        try:
+            extraction = ExtractionMode(d.get("extraction"))
+        except ValueError as exc:
+            raise ValueError("extraction must be enabled or disabled") from exc
         return cls(
             **result_metadata(d),
             counts=_known(d["counts"], SpaceCounts.from_dict),
+            by_kind=_known(d["by_kind"], MemoryKindCounts.from_dict),
             stored_bytes=_known(d["stored_bytes"], StoreClassBytes.from_dict),
-            stats_epoch=d["stats_epoch"],
+            stats_epoch=_census_uint(d.get("stats_epoch"), "stats_epoch"),
+            extraction=extraction,
         )
+
+
+def _status_count(value: object, field_name: str) -> int:
+    if type(value) is not int or not 0 <= value < 1 << 64:
+        raise ValueError(f"{field_name} must be an unsigned 64-bit integer")
+    return value
 
 
 def _decimal_uint(value: object, field_name: str) -> int:
     if not isinstance(value, str) or not value.isascii() or not value.isdecimal():
         raise ValueError(f"{field_name} must be an unsigned decimal string")
+    if len(value) > 1 and value.startswith("0"):
+        raise ValueError(f"{field_name} must be a canonical decimal string")
     if len(value) > 20 or (number := int(value)) >= 1 << 64:
         raise ValueError(f"{field_name} exceeds its unsigned 64-bit range")
     return number
+
+
+def _decimal_out(value: int, field: str) -> str:
+    return str(_status_count(value, field))
 
 
 def _enum_code(value: object) -> int:
@@ -2841,6 +3639,21 @@ def _member(value: object) -> int:
     return value
 
 
+_LifecycleEnum = TypeVar("_LifecycleEnum", LifecycleStage, LifecycleFailureCause)
+
+
+_STATUS_STAGES = {stage.name.lower(): stage for stage in LifecycleStage}
+
+
+_STATUS_CAUSES = {cause.name.lower(): cause for cause in LifecycleFailureCause}
+
+
+def _lifecycle_name(names: dict[str, _LifecycleEnum], value: object, field: str) -> _LifecycleEnum:
+    if not isinstance(value, str) or value not in names:
+        raise ValueError(f"{field} must be a known lifecycle name")
+    return names[value]
+
+
 @dataclass(frozen=True)
 class SpaceStatusFailure:
     """An accepted write that blocks settlement until repaired."""
@@ -2849,14 +3662,22 @@ class SpaceStatusFailure:
     member: int
     stage: LifecycleStage
     cause: LifecycleFailureCause
+    #: When the derivation failed, in Unix nanoseconds, when Brain recorded it.
+    at_unix_nanos: int | None = None
+    #: The memory the failed derivation was deriving, as a decimal string.
+    memory_id: str | None = None
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> SpaceStatusFailure:
+        at = d.get("at_unix_nanos")
+        memory_id = d.get("memory_id")
         return cls(
             write_lsn=_decimal_uint(d["write_lsn"], "write_lsn"),
             member=_member(d["member"]),
-            stage=LifecycleStage(_enum_code(d["stage"])),
-            cause=LifecycleFailureCause(_enum_code(d["cause"])),
+            stage=_lifecycle_name(_STATUS_STAGES, d["stage"], "stage"),
+            cause=_lifecycle_name(_STATUS_CAUSES, d["cause"], "cause"),
+            at_unix_nanos=None if at is None else _status_count(at, "at_unix_nanos"),
+            memory_id=None if memory_id is None else _list_string(memory_id, "memory_id"),
         )
 
 
@@ -2929,27 +3750,27 @@ class SpaceStatus(HttpMetadata):
             accepted_write_lsn=_decimal_uint(d["accepted_write_lsn"], "accepted_write_lsn"),
             settled_through_lsn=_decimal_uint(d["settled_through_lsn"], "settled_through_lsn"),
             settled=settled,
-            extraction_pending=_decimal_uint(d["extraction_pending"], "extraction_pending"),
-            entity_resolution_pending=_decimal_uint(
+            extraction_pending=_status_count(d["extraction_pending"], "extraction_pending"),
+            entity_resolution_pending=_status_count(
                 d["entity_resolution_pending"], "entity_resolution_pending"
             ),
-            statement_indexing_pending=_decimal_uint(
+            statement_indexing_pending=_status_count(
                 d["statement_indexing_pending"], "statement_indexing_pending"
             ),
-            lexical_publication_pending=_decimal_uint(
+            lexical_publication_pending=_status_count(
                 d["lexical_publication_pending"], "lexical_publication_pending"
             ),
-            statement_vectors_queued=_decimal_uint(
+            statement_vectors_queued=_status_count(
                 d["statement_vectors_queued"], "statement_vectors_queued"
             ),
-            statement_vectors_in_flight=_decimal_uint(
+            statement_vectors_in_flight=_status_count(
                 d["statement_vectors_in_flight"], "statement_vectors_in_flight"
             ),
-            auto_edges_pending=_decimal_uint(d["auto_edges_pending"], "auto_edges_pending"),
-            temporal_edges_pending=_decimal_uint(
+            auto_edges_pending=_status_count(d["auto_edges_pending"], "auto_edges_pending"),
+            temporal_edges_pending=_status_count(
                 d["temporal_edges_pending"], "temporal_edges_pending"
             ),
-            failed_writes=_decimal_uint(d["failed_writes"], "failed_writes"),
+            failed_writes=_status_count(d["failed_writes"], "failed_writes"),
             first_failure=None if first is None else SpaceStatusFailure.from_dict(first),
             latest_failure=None if latest is None else SpaceStatusFailure.from_dict(latest),
             schema_rederivation=SchemaRederivationStatus.from_dict(d["schema_rederivation"]),
@@ -2994,7 +3815,7 @@ class SessionProvision(HttpMetadata):
         return cls(
             **result_metadata(d),
             space_id=d["space_id"],
-            session_id=d["session_id"],
+            session_id=_decimal_uint(d.get("session_id"), "session_id"),
             created=d["created"],
             created_at_unix_nanos=d["created_at_unix_nanos"],
             last_active_unix_nanos=d["last_active_unix_nanos"],
@@ -3013,7 +3834,7 @@ class SessionSummary:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> SessionSummary:
         return cls(
-            session_id=d["session_id"],
+            session_id=_decimal_uint(d.get("session_id"), "session_id"),
             created_at_unix_nanos=d["created_at_unix_nanos"],
             last_active_unix_nanos=d["last_active_unix_nanos"],
             title=d.get("title"),
@@ -3037,6 +3858,25 @@ class ListSessionsResult(HttpMetadata):
 
 
 @dataclass
+class SessionDetail:
+    session_id: int
+    title: Optional[str]
+    memory_count: int
+    created_at: int
+    last_active: int
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> SessionDetail:
+        return cls(
+            session_id=_decimal_uint(d["session_id"], "session_id"),
+            title=_list_string(d["title"], "title") if "title" in d else None,
+            memory_count=_list_uint(d.get("memory_count"), "memory_count"),
+            created_at=_list_uint(d.get("created_at"), "created_at"),
+            last_active=_list_uint(d.get("last_active"), "last_active"),
+        )
+
+
+@dataclass
 class SessionErased(HttpMetadata):
     #: The id the deployment names the space by, as ``Whoami.space_id``.
     space_id: str
@@ -3049,7 +3889,7 @@ class SessionErased(HttpMetadata):
         return cls(
             **result_metadata(d),
             space_id=d["space_id"],
-            session_id=d["session_id"],
+            session_id=_decimal_uint(d.get("session_id"), "session_id"),
             existed=d["existed"],
             memories_forgotten=d["memories_forgotten"],
         )
@@ -3474,12 +4314,12 @@ class SubscriptionEvent:
         return cls(
             event_type=d["event_type"],
             memory_id=d["memory_id"],
-            session_id=d["session_id"],
+            session_id=_decimal_uint(d.get("session_id"), "session_id"),
             text=d["text"],
             kind=decode(MemoryKind, d["kind"]),
             salience=d["salience"],
             timestamp_unix_nanos=d["timestamp_unix_nanos"],
-            lsn=d["lsn"],
+            lsn=_decimal_uint(d.get("lsn"), "lsn"),
             graph=d.get("graph"),
             edge=d.get("edge"),
             stage_kind=d.get("stage_kind"),
@@ -3497,6 +4337,7 @@ class LifecycleStateKind(str, Enum):
     COMPLETED = "completed"
     REPLACED = "replaced"
     FAILED = "failed"
+    SKIPPED = "skipped"
     SETTLED = "settled"
 
 
@@ -3582,6 +4423,58 @@ class LaggedEvent:
         if not 0 < first <= last:
             raise ValueError("invalid missed subscription positions")
         return cls(cursor, first, last)
+
+
+def _journal_memory_id(value: object, field: str) -> str:
+    if (
+        not isinstance(value, str)
+        or len(value) > 39
+        or not value.isascii()
+        or not value.isdecimal()
+        or (len(value) > 1 and value.startswith("0"))
+        or int(value) >= 1 << 128
+    ):
+        raise ValueError(f"{field} must be an unsigned 128-bit decimal string")
+    return value
+
+
+@dataclass(frozen=True)
+class SupersededEvent:
+    cursor: str
+    memory_id: str
+    superseded_by: str
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any], cursor: str) -> SupersededEvent:
+        return cls(
+            cursor,
+            _journal_memory_id(d.get("memory_id"), "memory_id"),
+            _journal_memory_id(d.get("superseded_by"), "superseded_by"),
+        )
+
+
+@dataclass(frozen=True)
+class RestoredEvent:
+    cursor: str
+    memory_id: str
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any], cursor: str) -> RestoredEvent:
+        return cls(cursor, _journal_memory_id(d.get("memory_id"), "memory_id"))
+
+
+@dataclass(frozen=True)
+class ForgottenEvent:
+    cursor: str
+    memory_id: str
+    mode: Literal["soft", "hard"]
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any], cursor: str) -> ForgottenEvent:
+        mode = d.get("mode")
+        if mode not in ("soft", "hard"):
+            raise ValueError("mode must be soft or hard")
+        return cls(cursor, _journal_memory_id(d.get("memory_id"), "memory_id"), mode)
 
 
 @dataclass

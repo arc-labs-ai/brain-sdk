@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
-from sdk_tools.shared import camel_to_snake, print_discrepancies
+import re
+
+from sdk_tools.shared import camel_to_snake
 
 from .binding_sources import (
     enum_aware_shape,
     extract_python,
     extract_typescript,
+    is_validated_string,
     leaf_agnostic,
     shapes_compatible,
 )
@@ -20,6 +23,8 @@ PY_ALIASES = {"from_": "from"}
 # The comparison checks each equivalence on every run.
 EQUIVALENT_TYPES: dict[str, dict[str, str]] = {
     "typescript": {
+        # The list codec uses the unwrapped response as its payload type.
+        "MemoryListResponseFrame": "MemoryListResponse",
         # One shared response/request type where the server names two.
         "EntityUpdateResponse": "EntityViewResponse",
         "EntityRenameResponse": "EntityViewResponse",
@@ -69,6 +74,83 @@ EQUIVALENT_ENUMS: dict[str, dict[str, str]] = {
     },
 }
 
+
+def with_flatten_metadata(ref: dict, source: str) -> dict:
+    """Read the flatten and internal tag attributes omitted by the manifest."""
+    structs = ref["structs"].copy()
+    enums = ref["enums"].copy()
+    for match in re.finditer(
+        r"^pub struct (\w+)[^\n]* \{\n(.*?)^}", source, re.M | re.S
+    ):
+        name, body = match.groups()
+        flattened = set(
+            re.findall(r"^    #\[serde\(flatten\)\]\n    pub (\w+):", body, re.M)
+        )
+        if flattened and name in structs:
+            record = structs[name]
+            structs[name] = {
+                **record,
+                "fields": [
+                    {**field, "serde": {**field.get("serde", {}), "flatten": True}}
+                    if field["name"] in flattened
+                    else field
+                    for field in record["fields"]
+                ],
+            }
+    for match in re.finditer(
+        r'^#\[serde\(tag = "(\w+)"(?:, rename_all = "[^"]+")?\)\]\n'
+        r"pub enum (\w+) \{",
+        source,
+        re.M,
+    ):
+        tag, name = match.groups()
+        if name in enums:
+            enums[name] = {
+                **enums[name],
+                "serde": {**enums[name].get("serde", {}), "tag": tag},
+            }
+    return {**ref, "structs": structs, "enums": enums}
+
+
+def _wire_fields(record: dict, ref: dict) -> list[dict]:
+    fields = []
+    for field in record["fields"]:
+        enum = ref["enums"].get(field["type"], {})
+        tag = enum.get("serde", {}).get("tag")
+        variants = enum.get("variants", [])
+        if not (
+            field.get("serde", {}).get("flatten")
+            and tag
+            and variants
+            and not any("payload" in variant and "struct" not in variant for variant in variants)
+        ):
+            fields.append(field)
+            continue
+
+        fields.append({"name": tag, "type": "String", "flattened": True})
+        payloads: dict[str, list[dict]] = {}
+        for variant in variants:
+            for payload in variant.get("struct", []):
+                name = payload.get("serde", {}).get("rename", payload["name"])
+                payloads.setdefault(name, []).append(payload)
+        for name, payload in payloads.items():
+            shapes = sorted({enum_aware_shape(item["type"], ref) for item in payload})
+            shape = shapes[0] if len(shapes) == 1 else f"union({','.join(shapes)})"
+            conditional = len(payload) < len(variants)
+            if conditional and not shape.startswith("opt("):
+                shape = f"opt({shape})"
+            fields.append(
+                {
+                    **payload[0],
+                    "name": name,
+                    "shape": shape,
+                    "flattened": True,
+                    "conditional": conditional,
+                }
+            )
+    return fields
+
+
 def compare(ref: dict, other: dict, lang: str) -> tuple[list[str], int]:
     problems: list[str] = []
     key = (lambda n: PY_ALIASES.get(n, n)) if lang == "python" else camel_to_snake
@@ -93,7 +175,7 @@ def compare(ref: dict, other: dict, lang: str) -> tuple[list[str], int]:
             continue
 
     for name, r_def in sorted(ref["structs"].items()):
-        if name in UNNAMED_TYPES.get(lang, {}) or "newtype" in r_def:
+        if is_validated_string(r_def) or name in UNNAMED_TYPES.get(lang, {}) or "newtype" in r_def:
             continue
         name = EQUIVALENT_TYPES.get(lang, {}).get(name, name)
         name = counterpart(name, other["structs"]) or name
@@ -103,7 +185,7 @@ def compare(ref: dict, other: dict, lang: str) -> tuple[list[str], int]:
             problems.append(f"MISSING TYPE {name}: no {lang} declaration")
             continue
         compared += 1
-        r_fields = [f for f in r_def["fields"]]
+        r_fields = _wire_fields(r_def, ref)
         o_fields = other["structs"][name]["fields"]
 
         r_names = [f["name"] for f in r_fields]
@@ -116,8 +198,15 @@ def compare(ref: dict, other: dict, lang: str) -> tuple[list[str], int]:
         if extra:
             problems.append(f"{name}: EXTRA fields {extra}")
 
-        shared_r = [n for n in r_names if n in o_names]
-        shared_o = [n for n in o_names if n in r_names]
+        unordered = {f["name"] for f in r_fields if f.get("conditional")}
+        flattened = {f["name"] for f in r_fields if f.get("flattened")}
+        unordered.update(
+            key(f["name"])
+            for f in o_fields
+            if f.get("unordered") and key(f["name"]) in flattened
+        )
+        shared_r = [n for n in r_names if n in o_names and n not in unordered]
+        shared_o = [n for n in o_names if n in r_names and n not in unordered]
         if shared_r != shared_o:
             defaulted = {
                 key(f["name"]) for f in o_fields if f.get("default")
@@ -137,15 +226,17 @@ def compare(ref: dict, other: dict, lang: str) -> tuple[list[str], int]:
             g = o_by.get(f["name"])
             if not g:
                 continue
-            want = leaf_agnostic(enum_aware_shape(f["type"], ref))
+            want = leaf_agnostic(f.get("shape") or enum_aware_shape(f["type"], ref))
             got = leaf_agnostic(g["shape"])
-            # `skip_serializing_if` on a NON-Option Rust field means "omit when
-            # it holds its default"; a binding spelling that as an optional
-            # property models the same thing. When the Rust field is already an
-            # Option the two `opt(...)`s must line up as usual.
+            # Optional keys can express encoder input defaults as well as
+            # wire omissions. A decode default allows an omitted key but
+            # does not make an explicit null a valid wire value.
+            serde = f.get("serde", {})
+            defaulted_key = serde.get("default") and g.get("optional_key")
             if (
                 (
-                    f.get("serde", {}).get("skip_serializing_if")
+                    serde.get("skip_serializing_if")
+                    or defaulted_key
                     or (lang == "typescript" and name == "SourceContext"
                         and f["name"] in {"audience", "attachments", "segments"})
                 )
@@ -154,8 +245,9 @@ def compare(ref: dict, other: dict, lang: str) -> tuple[list[str], int]:
             ):
                 got = got[4:-1]
             if not shapes_compatible(want, got):
+                wire_shape = f.get("shape") or enum_aware_shape(f["type"], ref)
                 problems.append(
-                    f"{name}.{f['name']}: SHAPE rust={enum_aware_shape(f['type'], ref)} {lang}={g['shape']}"
+                    f"{name}.{f['name']}: SHAPE rust={wire_shape} {lang}={g['shape']}"
                 )
 
     for name, r_def in sorted(ref["enums"].items()):
@@ -183,13 +275,3 @@ def compare(ref: dict, other: dict, lang: str) -> tuple[list[str], int]:
                 problems.append(f"ENUM {name}::{vn}: DISCRIMINANT rust={disc} {lang}={got}")
 
     return problems, compared
-
-
-def report(ref: dict, lang: str, text: str) -> int:
-    other = extract_python(text) if lang == "python" else extract_typescript(text)
-    found, compared = compare(ref, other, lang)
-    print(
-        f"{lang}: extracted {len(other['structs'])} types / {len(other['enums'])} enums; "
-        f"compared {compared} against the Rust reference"
-    )
-    return print_discrepancies(found)

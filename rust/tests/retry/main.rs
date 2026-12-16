@@ -101,6 +101,7 @@ async fn serve_forget_then_recover(mut sock: TcpStream) {
         memory_id: second_req.memory_id,
         was_already_forgotten: false,
         edges_removed: 1,
+        restore_until: Some(1_900_000_000_000_000_000),
     };
     operation::write_reply(&mut sock, &second, Opcode::ForgetResp, &resp).await;
 

@@ -1,5 +1,5 @@
 //! Enumeration, inspection, and schema-admin verbs against an in-process mock
-//! server: SCHEMA_DROP (unary), EXTRACTOR_LIST (unary), MEMORY_LIST (streamed),
+//! server: SCHEMA_DROP (unary), EXTRACTOR_LIST (unary), MEMORY_LIST (unary),
 //! MEMORY_INSPECT (unary), and GRAPH_FETCH (streamed).
 //!
 //! These ops have a wire type, a `BrainClient` method, and a conformance corpus
@@ -21,10 +21,11 @@ use brain_db_sdk::wire::opcode::Opcode;
 use brain_db_sdk::wire::types::{
     AuthOkPayload, AuthPayload, EncodeStageArtifact, EncodeStageGraph, EncodeStageKeywordField,
     EncodeStageRecord, ExtractorListItem, ExtractorListRequest, ExtractorListResponseFrame,
-    GraphEdge, GraphFetchRequest, GraphFetchResponseFrame, GraphNode, HelloPayload,
-    MemoryInspectRequest, MemoryInspectResponse, MemoryListDirWire, MemoryListItem,
-    MemoryListRequest, MemoryListResponseFrame, MemoryListSortWire, MemoryListTimeAxisWire,
-    PingRequest, PongResponse, SchemaDropRequest, SchemaDropResponse, SchemaScope, ServerFeatures,
+    GraphEdge, GraphFetchRequest, GraphFetchResponseFrame, GraphNode, HelloPayload, Known,
+    MemoryInspectRequest, MemoryInspectResponse, MemoryInspectSection, MemoryLifecycleWire,
+    MemoryListDirWire, MemoryListItem, MemoryListRequest, MemoryListResponseFrame,
+    MemoryListSortWire, MemoryListTotalWire, MemoryPipelineWire, MemoryRowCounts, PingRequest,
+    PongResponse, SchemaDropRequest, SchemaDropResponse, SchemaScope, ServerFeatures,
     SpacePermissions, WelcomePayload, WireMemoryId,
 };
 use brain_db_sdk::{Auth, BrainClient};
@@ -166,7 +167,7 @@ async fn serve(mut sock: TcpStream) {
     )
     .await;
 
-    // MEMORY_LIST (streamed): a single final frame with one item.
+    // MEMORY_LIST (unary): a page with one item.
     let f = read_frame(&mut sock, &mut buf).await.expect("memory list");
     assert_eq!(f.opcode, Opcode::MemoryListReq as u16);
     let req: MemoryListRequest = operation::request_body(&f);
@@ -181,22 +182,50 @@ async fn serve(mut sock: TcpStream) {
                 memory_id: MEMORY_ID,
                 space_id: SERVER_AGENT,
                 session_id: 0,
+                session_ordinal: None,
+                speaker: None,
                 text: "the kettle is on".to_string(),
                 kind: 0,
-                state: 0,
+                lifecycle: MemoryLifecycleWire::Current,
                 ingested_at: 100,
                 created_at: None,
-                last_accessed_at_unix_nanos: 100,
-                salience: 0.5,
-                access_count: 1,
-                source_request_id: REQUEST_ID,
-                statement_count: 1,
-                entity_count: 1,
-                relation_count: 0,
+                salience_now: 0.5,
+                salience_initial: 0.5,
+                counts: Known::Exact {
+                    value: MemoryRowCounts {
+                        statements: 1,
+                        entities: 1,
+                        people: 1,
+                        relations: 0,
+                        links_in: 0,
+                        links_out: 0,
+                    },
+                },
+                pipeline: MemoryPipelineWire::Settled,
+                source: None,
             }],
-            next_cursor: Vec::new(),
-            cumulative_count: 1,
-            is_final: true,
+            next_cursor: vec![17],
+            total: MemoryListTotalWire::Exact { value: 1 },
+            scanned_through: None,
+        },
+    )
+    .await;
+
+    let f = read_frame(&mut sock, &mut buf)
+        .await
+        .expect("next memory page");
+    assert_eq!(f.opcode, Opcode::MemoryListReq as u16);
+    let req: MemoryListRequest = operation::request_body(&f);
+    assert_eq!(req.cursor, [17]);
+    operation::write_reply(
+        &mut sock,
+        &f,
+        Opcode::MemoryListResp,
+        &MemoryListResponseFrame {
+            items: Vec::new(),
+            next_cursor: vec![42],
+            total: MemoryListTotalWire::Unknown,
+            scanned_through: Some(80),
         },
     )
     .await;
@@ -234,15 +263,19 @@ async fn serve(mut sock: TcpStream) {
                 graph: Some(EncodeStageGraph::default()),
                 ..Default::default()
             },
-            // No LINK-asserted edges in this fixture; the field is
-            // still carried so the golden pins its presence.
-            edges: Vec::new(),
-            // A complete view of an empty set: nothing was cut, so the
-            // count equals `edges.len()` and the flag is false. These two
-            // are what let a caller tell "no edges" apart from "edges, but
-            // more than this verb will return" — `edges` alone cannot.
-            edge_total_count: Some(0),
-            edges_truncated: false,
+            links: MemoryInspectSection {
+                rows: Vec::new(),
+                total: Some(0),
+                truncated: false,
+            },
+            statements: None,
+            entities: None,
+            relations: None,
+            questions: None,
+            keywords: None,
+            indexing: None,
+            exchange: None,
+            pending: Vec::new(),
             source_context: None,
             assertion_inspect: None,
             diagnostics: None,
@@ -308,13 +341,15 @@ fn memory_list_request() -> MemoryListRequest {
         limit: 50,
         cursor: Vec::new(),
         kinds: Vec::new(),
-        include_tombstoned: false,
-        time_axis: MemoryListTimeAxisWire::Created,
-        from_unix_nanos: 0,
-        to_unix_nanos: 0,
-        salience_min: 0.0,
-        salience_max: 1.0,
-        text_contains: String::new(),
+        q: None,
+        state: brain_db_sdk::wire::types::MemoryListStateWire::default(),
+        pipeline: None,
+        speaker: None,
+        entity: None,
+        session: None,
+        ids: Vec::new(),
+        ingested_from: None,
+        ingested_to: None,
         act_as: None,
     }
 }
@@ -394,7 +429,7 @@ async fn reads_and_admin_verbs_over_connection() {
     assert_eq!(extractors.value.items[0].name, "pattern");
     assert_eq!(extractors.value.items[1].kind, 1);
 
-    // MEMORY_LIST — flattened enumeration of the caller's memories.
+    // MEMORY_LIST — scoped page of the caller's memories.
     let memories = client
         .memory_list(
             &memory_list_request(),
@@ -402,17 +437,36 @@ async fn reads_and_admin_verbs_over_connection() {
         )
         .await
         .expect("memory_list");
-    assert_eq!(memories.value.len(), 1);
-    assert_eq!(memories.value[0].memory_id, MEMORY_ID);
-    assert_eq!(memories.value[0].text, "the kettle is on");
-    assert_eq!(memories.value[0].ingested_at, 100);
-    assert!(memories.value[0].created_at.is_none());
+    assert_eq!(memories.value.items.len(), 1);
+    assert_eq!(memories.value.items[0].memory_id, MEMORY_ID);
+    assert_eq!(memories.value.items[0].text, "the kettle is on");
+    assert!(matches!(
+        memories.value.items[0].counts,
+        Known::Exact {
+            value: MemoryRowCounts { people: 1, .. }
+        }
+    ));
+
+    let mut request = memory_list_request();
+    request.cursor = memories.value.next_cursor;
+    let partial = client
+        .memory_list(&request, &brain_db_sdk::CallOptions::default())
+        .await
+        .expect("next memory page");
+    assert_eq!(partial.value.items, []);
+    assert_eq!(partial.value.next_cursor, [42]);
+    assert_eq!(partial.value.scanned_through, Some(80));
+    assert_eq!(memories.value.items[0].ingested_at, 100);
+    assert!(memories.value.items[0].created_at.is_none());
 
     // MEMORY_INSPECT — the durable per-memory write-artifact bundle.
     let inspected = client
         .memory_inspect(
             &MemoryInspectRequest {
                 memory_id: MEMORY_ID,
+                section_limit: None,
+                as_of: None,
+                include: Vec::new(),
                 act_as: None,
                 trace: false,
                 limit: None,
@@ -534,9 +588,19 @@ async fn inspect_pages(repeat: bool, assertions: bool) -> brain_db_sdk::Result<V
                     memory_id: MEMORY_ID,
                     text: "the kettle is on".into(),
                     artifact: EncodeStageArtifact::default(),
-                    edges: Vec::new(),
-                    edge_total_count: None,
-                    edges_truncated: false,
+                    links: MemoryInspectSection {
+                        rows: Vec::new(),
+                        total: Some(0),
+                        truncated: false,
+                    },
+                    statements: None,
+                    entities: None,
+                    relations: None,
+                    questions: None,
+                    keywords: None,
+                    indexing: None,
+                    exchange: None,
+                    pending: Vec::new(),
                     source_context: None,
                     assertion_inspect: Some(assertion_inspect),
                     diagnostics: None,
@@ -550,6 +614,9 @@ async fn inspect_pages(repeat: bool, assertions: bool) -> brain_db_sdk::Result<V
         .unwrap();
     let request = MemoryInspectRequest {
         memory_id: MEMORY_ID,
+        section_limit: None,
+        as_of: None,
+        include: Vec::new(),
         act_as: None,
         trace: false,
         limit: Some(1),

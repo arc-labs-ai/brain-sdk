@@ -14,6 +14,8 @@ import * as net from "node:net";
 import { BrainClient } from "../../src/client.js";
 import { SERVER_AGENT_ID, TEST_AUTH } from "../common/_auth.js";
 import { MockFrames as FrameChannel } from "../common/mock-frames.js";
+import { fromCborPrefix, toCbor } from "../../src/wire/cbor.js";
+import { decodeRequest, encodeRequest } from "../../src/wire/envelope.js";
 import { FLAG_EOS } from "../../src/wire/frame.js";
 import { Opcode } from "../../src/wire/opcode.js";
 import {
@@ -379,6 +381,42 @@ async function serveSubscription(sock: net.Socket): Promise<void> {
   sock.end();
 }
 
+describe("native request envelope", () => {
+  it.each([Opcode.EncodeReq, Opcode.MemorySupersedeReq])(
+    "encodes a 128-byte client request id for opcode %i",
+    (opcode) => {
+      const clientRequestId = "é".repeat(64);
+      const payload = encodeRequest(opcode, toCbor(new Map()), { clientRequestId });
+      const { value } = fromCborPrefix(payload, true);
+      if (!(value instanceof Map)) throw new Error("expected a CBOR envelope map");
+      expect(value.get("client_request_id")).toBe(clientRequestId);
+      expect(decodeRequest(payload).options.clientRequestId).toBe(clientRequestId);
+    },
+  );
+
+  it.each([
+    ["empty", ""],
+    ["129-byte", `${"é".repeat(64)}x`],
+  ])("refuses a %s client request id", (_label, clientRequestId) => {
+    const message = "client_request_id must contain 1 to 128 UTF-8 bytes";
+    expect(() => encodeRequest(Opcode.EncodeReq, toCbor(new Map()), { clientRequestId })).toThrow(
+      message,
+    );
+    expect(() => decodeRequest(toCbor(new Map([["client_request_id", clientRequestId]])))).toThrow(
+      message,
+    );
+  });
+
+  it.each([Opcode.MemorySupersedeReq, Opcode.RestoreReq, Opcode.ReextractReq])(
+    "generates an idempotency key for opcode %i",
+    (opcode) => {
+      const payload = encodeRequest(opcode, toCbor(new Map()), {});
+      expect(decodeRequest(payload).options.idempotencyKey).toHaveLength(16);
+      expect(decodeRequest(payload).options.clientRequestId).toBeUndefined();
+    },
+  );
+});
+
 describe("parity verbs over a mock server", () => {
   it("unary + streamed verbs round-trip, all op streams non-zero + odd", async () => {
     seenStreamIds.length = 0;
@@ -489,9 +527,9 @@ describe("parity verbs over a mock server", () => {
 
       const first = await sub.nextEvent();
       expect(first).not.toBeNull();
-      expect(first!.memoryId).toBe(1n);
+      expect(first?.memoryId).toBe(1n);
       const second = await sub.nextEvent();
-      expect(second!.memoryId).toBe(2n);
+      expect(second?.memoryId).toBe(2n);
 
       const resp = await sub.unsubscribe();
       expect(resp.value.targetStreamId).toBe(sub.streamId);
@@ -527,7 +565,7 @@ describe("parity verbs over a mock server", () => {
         })
       ).value;
 
-      const drained: bigint[] = [];
+      const drained: (bigint | undefined)[] = [];
       // Drive unsubscribe out-of-band so the server EOS-closes after 2 events.
       const reader = (async () => {
         for await (const ev of sub) {

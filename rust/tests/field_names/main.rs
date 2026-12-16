@@ -51,9 +51,12 @@ fn annotates_enum(line: usize) -> bool {
 // row newtype is transparent, so the map keeps a plain CBOR array for rows.
 fn checked_read_attribute(name: &str, line: usize) -> bool {
     match (name, annotated_item(line)) {
+        // A client request ID is a nonempty string of at most 128 bytes; the
+        // check runs on decode and the bytes stay a plain CBOR text string.
         ("try_from", Some(item)) => {
             item.starts_with("pub struct AssertionInspectView ")
                 || item.starts_with("pub struct ReceiptRows<")
+                || item.starts_with("pub struct ClientRequestId(")
         }
         ("bound", Some(item)) => item.starts_with("pub struct ReceiptRows<"),
         ("remote", Some(item)) => {
@@ -61,6 +64,15 @@ fn checked_read_attribute(name: &str, line: usize) -> bool {
                 || item.starts_with("struct GraphEdgeFields ")
         }
         ("transparent", Some(item)) => item.starts_with("struct BoundedRows<"),
+        // Lifecycle requests refuse a memory ID outside the 128-bit range on
+        // decode; the encoded bytes are the ordinary memory ID.
+        ("deserialize_with", Some(item)) => {
+            item.starts_with("pub memory_id: WireMemoryId,")
+                || item.starts_with("memory_id: WireMemoryId,")
+        }
+        // A pipeline stage record carries its state's tag and cause beside
+        // the stage; resp_memory_get pins the bytes.
+        ("flatten", Some(item)) => item.starts_with("pub state: MemoryPipelineStageStateWire,"),
         _ => false,
     }
 }

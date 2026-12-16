@@ -22,7 +22,15 @@ from typing import Any, Optional, Union
 
 from .errors import BrainHttpError
 from .metadata import REQUEST_ID_HEADER, HttpReceipt, parse_receipt, parse_request_id
-from .types import LaggedEvent, LifecycleEvent, SubscriptionClosed, SubscriptionEvent
+from .types import (
+    ForgottenEvent,
+    LaggedEvent,
+    LifecycleEvent,
+    RestoredEvent,
+    SubscriptionClosed,
+    SubscriptionEvent,
+    SupersededEvent,
+)
 
 
 @dataclass(frozen=True)
@@ -41,8 +49,22 @@ class SubscriptionDecodeError(BrainHttpError):
 
 
 FeedItem = Union[
-    SubscriptionEvent, LifecycleEvent, LaggedEvent, SubscriptionClosed, SubscriptionReceipt
+    SubscriptionEvent,
+    LifecycleEvent,
+    LaggedEvent,
+    SupersededEvent,
+    RestoredEvent,
+    ForgottenEvent,
+    SubscriptionClosed,
+    SubscriptionReceipt,
 ]
+
+
+_MEMORY_JOURNAL_EVENTS = {
+    "superseded": SupersededEvent,
+    "restored": RestoredEvent,
+    "forgotten": ForgottenEvent,
+}
 
 
 @dataclass
@@ -176,4 +198,11 @@ class Subscription:
             if frame.event == "lifecycle":
                 return LifecycleEvent.from_dict(payload, frame.cursor)
             return LaggedEvent.from_dict(payload, frame.cursor)
+        if frame.event is not None and (decoder := _MEMORY_JOURNAL_EVENTS.get(frame.event)):
+            if not frame.cursor:
+                raise ValueError(f"{frame.event}: missing SSE cursor")
+            try:
+                return decoder.from_dict(payload, frame.cursor)
+            except ValueError as exc:
+                raise ValueError(f"{frame.event}: {exc}") from exc
         return SubscriptionEvent.from_dict(payload)

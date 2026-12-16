@@ -8,8 +8,9 @@
 //! accept either the builder (via `.build()`) or a hand-built wire struct.
 
 use crate::wire::types::{
-    permissions, ActAs, EncodeRequest, ForgetMode, ForgetRequest, MemoryKindWire, RecallRequest,
-    RecallScopeWire, ResolvedCell, SourceContext, WaitMode, WantWire, WireMemoryId, WireUuid,
+    permissions, ActAs, EncodeRequest, ForgetMode, ForgetRequest, MemoryKindWire,
+    MemoryListStateWire, RecallRequest, RecallScopeWire, ReextractRequest, ResolvedCell,
+    RestoreRequest, SourceContext, WaitMode, WantWire, WireMemoryId, WireUuid,
 };
 
 /// Builder for an ENCODE request. The default session is 0 and source
@@ -137,7 +138,10 @@ pub struct RecallBuilder {
     session_filter: Option<Vec<u64>>,
     age_bound_unix_nanos: Option<u64>,
     as_of_record_time_unix_nanos: Option<u64>,
-    kind_filter: Option<Vec<MemoryKindWire>>,
+    kinds: Vec<MemoryKindWire>,
+    speaker: Option<String>,
+    entity: Option<WireUuid>,
+    state: MemoryListStateWire,
     salience_floor: f32,
     include_edges: bool,
     include_graph: bool,
@@ -164,7 +168,10 @@ impl RecallBuilder {
             session_filter: None,
             age_bound_unix_nanos: None,
             as_of_record_time_unix_nanos: None,
-            kind_filter: None,
+            kinds: Vec::new(),
+            speaker: None,
+            entity: None,
+            state: MemoryListStateWire::Current,
             salience_floor: 0.0,
             include_edges: true,
             include_graph: true,
@@ -316,10 +323,31 @@ impl RecallBuilder {
         self
     }
 
-    /// Restrict to these memory kinds.
+    /// Restrict to these memory kinds. An empty list selects all kinds.
     #[must_use]
     pub fn kinds(mut self, kinds: Vec<MemoryKindWire>) -> Self {
-        self.kind_filter = Some(kinds);
+        self.kinds = kinds;
+        self
+    }
+
+    /// Restrict to memories attributed to this speaker.
+    #[must_use]
+    pub fn speaker(mut self, speaker: impl Into<String>) -> Self {
+        self.speaker = Some(speaker.into());
+        self
+    }
+
+    /// Restrict to memories associated with this entity.
+    #[must_use]
+    pub fn entity(mut self, entity: WireUuid) -> Self {
+        self.entity = Some(entity);
+        self
+    }
+
+    /// Select the memory lifecycle state. Defaults to current.
+    #[must_use]
+    pub fn state(mut self, state: MemoryListStateWire) -> Self {
+        self.state = state;
         self
     }
 
@@ -377,7 +405,10 @@ impl RecallBuilder {
             session_filter: self.session_filter,
             age_bound_unix_nanos: self.age_bound_unix_nanos,
             as_of_record_time_unix_nanos: self.as_of_record_time_unix_nanos,
-            kind_filter: self.kind_filter,
+            kinds: self.kinds,
+            speaker: self.speaker,
+            entity: self.entity,
+            state: self.state,
             salience_floor: self.salience_floor,
             include_edges: self.include_edges,
             include_graph: self.include_graph,
@@ -390,6 +421,28 @@ impl RecallBuilder {
             resolved_cell: self.resolved_cell,
             claims_cursor: self.claims_cursor,
             event_operator: self.event_operator,
+        }
+    }
+}
+
+impl RestoreRequest {
+    /// Restore a memory under the connection's identity.
+    #[must_use]
+    pub fn new(memory_id: WireMemoryId) -> Self {
+        Self {
+            memory_id,
+            act_as: None,
+        }
+    }
+}
+
+impl ReextractRequest {
+    /// Request extraction for a memory under the connection's identity.
+    #[must_use]
+    pub fn new(memory_id: WireMemoryId) -> Self {
+        Self {
+            memory_id,
+            act_as: None,
         }
     }
 }

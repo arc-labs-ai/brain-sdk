@@ -20,7 +20,9 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use brain_db_sdk::wire::types::{RecallRequest, SpaceCreateRequest, SpaceCreateResponse};
+use brain_db_sdk::wire::types::{
+    ExtractionMode, RecallRequest, SpaceCreateRequest, SpaceCreateResponse,
+};
 use brain_db_sdk::{memory_id_bytes, Auth, BrainClient, EncodeBuilder, RecallAnswer};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -181,6 +183,7 @@ pub async fn create_space(client: &BrainClient) -> SpaceCreateResponse {
             &SpaceCreateRequest {
                 metadata: None,
                 act_as: None,
+                extraction: ExtractionMode::Enabled,
             },
             &brain_db_sdk::CallOptions {
                 idempotency_key: Some(*uuid::Uuid::now_v7().as_bytes()),

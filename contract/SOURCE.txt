@@ -1,26 +1,24 @@
 http-routes.json vendored from arc-labs-ai/brain-edge
 
-Extracted from the committed Brain Edge src, tools/http_manifest.py, and
-tools/http_borrowed_wire.json archived together at the revision below.
+Extracted from the working tree of the brain-edge upstream merge over
+faba04cd4b95312a246f7f552117d63039ba1e48 (merging
+b15e92a0173dcc6e43cdac6da4d65c3d30940ffa), before that merge was committed.
 
-commit: faba04cd4b95312a246f7f552117d63039ba1e48
+source state: dirty (uncommitted merge of src/ and tools/)
+commit: uncommitted-faba04cd4b95312a246f7f552117d63039ba1e48
 date: 2026-12-16
-http-routes.json sha256: 27d2b7a5ba8f6d0f8ba371f39b9bb1b273d178bbc5346e7244b3aa0f8aa146c6
-tools/http_manifest.py sha256: ace40b66c660d8adc5162558964620f91545022d60bdd3d5375b15b139b90da1
-tools/http_borrowed_wire.json sha256: 1875bddb1ff582c211f5daab4fdf95f4f83826103b9111b1449ccf64ca0f863c
+http-routes.json sha256: bd3d9025b775df7b0d8dac088b1f334e8d0670d29094b1e60d69581e6c75d9fa
+tools/http_manifest.py sha256: 5688c8ac4f1980ab32556dca61ecab8d75e57b6cca6fa7e4a4d9613a6f8c2040
+tools/http_borrowed_wire.json sha256: 71cfcf98685c626e548eaba271f1fc2d58689f86d52089b1a8c5746c39d2323b
 
-The borrowed assertion read declarations follow Brain DB at
-38e8c4feec6e5dcadd4b8a6a0d887ac03c799903. The assertion path and relation
-declarations follow Brain DB at 010484ea405b0d72b3ae1194fbab313d4caf5895.
-The SDK Rust wire source recorded by the borrowed manifest is
-da6eed7b10c725940925f5dd8da5f922f41d3c67. The SDK conformance manifest
-is pinned to the same Brain DB revision as the assertion read declarations.
-conformance/protocol.json sha256: 40352c3ab68caf4b207d80d387d794165eab2acd0ff99d55dace5dcab42c455f
+The borrowed native declarations are compared against the SDK Rust wire
+types, which conformance/protocol.json pins to Brain DB at
+f8b138d29eead759b27069692ade812f2f5706c9.
 
-The manifest records 60 tenant routes, 226 DTOs and 83 enums.
+The manifest records 68 tenant routes, 272 DTOs and 96 enums.
 GET /v1/subscribe streams Server-Sent Events. The settlement status DTOs refer
 to native LifecycleStage and LifecycleFailureCause, declared in the SDK wire types.
-For a refresh, archive src, tools/http_manifest.py, and
+For a committed refresh, archive src, tools/http_manifest.py, and
 tools/http_borrowed_wire.json from the same Edge commit. Run from the SDK root
 with the extracted archive:
 

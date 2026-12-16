@@ -5,7 +5,7 @@ use super::{is_public, FileProjection, Object};
 use quote::ToTokens;
 use serde_json::json;
 use syn::punctuated::Punctuated;
-use syn::{Fields, FieldsNamed, ItemStruct, Path, Token, Type};
+use syn::{Fields, FieldsNamed, ItemStruct, MetaNameValue, Path, Token, Type};
 
 fn derives_serde(item: &ItemStruct) -> bool {
     item.attrs.iter().any(|attr| {
@@ -156,6 +156,25 @@ pub fn project_struct(
             result.diagnostic(format!("struct {name}: {reason}"));
             return;
         }
+        Conversion::ValidatedStringNewtype => {
+            if let Some(reason) = serde.refusal() {
+                result.diagnostic(format!("struct {name}: {reason}"));
+            } else if is_validated_string_newtype(item) {
+                result.record_struct(
+                    name,
+                    json!({
+                        "kind": "validated_string_newtype",
+                        "fields": [],
+                        "serde": metadata,
+                    }),
+                );
+            } else {
+                result.diagnostic(format!(
+                    "struct {name}: serde try_from String requires a plain String newtype"
+                ));
+            }
+            return;
+        }
         Conversion::LocalPair(target) => {
             let helper = index.get(target).copied().flatten();
             let Some((helper, fields)) = helper.and_then(|helper| match &helper.fields {
@@ -197,4 +216,24 @@ pub fn project_struct(
         }
     }
     result.record_struct(name, json!({ "fields": projected, "serde": metadata }));
+}
+
+fn is_validated_string_newtype(item: &ItemStruct) -> bool {
+    let Fields::Unnamed(fields) = &item.fields else {
+        return false;
+    };
+    let Some(field) = fields.unnamed.first() else {
+        return false;
+    };
+    item.generics.params.is_empty()
+        && fields.unnamed.len() == 1
+        && matches!(&field.ty, Type::Path(ty) if ty.qself.is_none() && ty.path.is_ident("String"))
+        && field.attrs.iter().all(|attr| attr.path().is_ident("doc"))
+        && item.attrs.iter().all(|attr| {
+            !attr.path().is_ident("cfg_attr")
+                && (!attr.path().is_ident("serde")
+                    || attr
+                        .parse_args::<MetaNameValue>()
+                        .is_ok_and(|argument| argument.path.is_ident("try_from")))
+        })
 }

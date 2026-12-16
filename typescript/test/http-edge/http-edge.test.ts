@@ -48,7 +48,7 @@ describe("live Brain HTTP edge", () => {
       const recalled = await client.recall({ query: text, maxResults: 5 });
       expect(Array.isArray(recalled.memories)).toBe(true);
       const page = await client.memoryList({ limit: 100 });
-      expect(page.items.some((item) => item.memoryId === encoded.memoryId)).toBe(true);
+      expect(page.data.some((item) => item.memoryId === encoded.memoryId)).toBe(true);
     } finally {
       const forgotten = await client.forget({ memoryId: encoded.memoryId });
       expect(forgotten.memoryId).toBe(encoded.memoryId);

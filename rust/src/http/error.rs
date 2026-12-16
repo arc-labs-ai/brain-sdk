@@ -85,6 +85,7 @@ pub struct HttpErrorMetadata {
 impl BrainHttpError {
     /// Decode a provider URL problem into its known reason: an HTTP 422 URL
     /// refusal, or the HTTP 409 refusal of a keyless provider or URL change.
+    #[must_use]
     pub fn llm_credential_base_url_problem(&self) -> Option<LlmCredentialBaseUrlProblem> {
         use LlmCredentialBaseUrlProblem as Problem;
         let reason = self.code.strip_prefix("llm_credential.base_url_")?;

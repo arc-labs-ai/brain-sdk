@@ -63,6 +63,12 @@ class Opcode(IntEnum):
     MEMORY_INSPECT_RESP = 0x00A8
     ENCODE_VECTOR_DIRECT_REQ = 0x002A
     ENCODE_VECTOR_DIRECT_RESP = 0x00AA
+    MEMORY_GET_REQ = 0x002B
+    MEMORY_GET_RESP = 0x00AB
+    SESSION_GET_REQ = 0x002C
+    SESSION_GET_RESP = 0x00AC
+    MEMORY_SIMILAR_REQ = 0x002D
+    MEMORY_SIMILAR_RESP = 0x00AD
 
     # Subscriptions (server push).
     SUBSCRIBE_REQ = 0x0030
@@ -73,6 +79,18 @@ class Opcode(IntEnum):
     # Capability introspection.
     GET_CAPABILITIES_REQ = 0x0032
     GET_CAPABILITIES_RESP = 0x00B2
+
+    # Memory lifecycle.
+    MEMORY_HISTORY_REQ = 0x0035
+    MEMORY_HISTORY_RESP = 0x00B5
+    MEMORY_RELATED_REQ = 0x0036
+    MEMORY_RELATED_RESP = 0x00B6
+    MEMORY_SUPERSEDE_REQ = 0x0037
+    MEMORY_SUPERSEDE_RESP = 0x00B7
+    RESTORE_REQ = 0x0038
+    RESTORE_RESP = 0x00B8
+    REEXTRACT_REQ = 0x0039
+    REEXTRACT_RESP = 0x00B9
 
     # Space registry (per-request isolation unit within a namespace).
     SPACE_CREATE_REQ = 0x0070

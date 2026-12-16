@@ -52,6 +52,10 @@ LANGUAGE_LOCAL = {
     # language, so this entry masks nothing there.
     "from_env",
     "from_url",
+    # Rust takes a cancellation token here; Python uses task cancellation and TypeScript uses AbortSignal.
+    "wait_settled_cancellable",
+    # Rust uses a resume method; Python and TypeScript take the last event ID on subscribe.
+    "subscribe_resuming",
     # Context-manager / disposal protocols, spelled differently per language.
     "enter",
     "exit",
@@ -195,6 +199,11 @@ FIELD_LOCAL = {
     # name is unaffected: `from_dict` reads `d["from"]`.
     ("TraversalStep", "from"),
     ("TraversalStep", "from_"),
+    ("ForgottenEvent", "cursor"),  # Rust offers cursor(); Python and TypeScript expose a field.
+    ("LaggedEvent", "cursor"),  # Rust offers cursor(); Python and TypeScript expose a field.
+    ("LifecycleEvent", "cursor"),  # Rust offers cursor(); Python and TypeScript expose a field.
+    ("RestoredEvent", "cursor"),  # Rust offers cursor(); Python and TypeScript expose a field.
+    ("SupersededEvent", "cursor"),  # Rust offers cursor(); Python and TypeScript expose a field.
 }
 
 # A floor, for the same reason MINIMUM exists above: an extractor that matches
