@@ -287,21 +287,37 @@ it("retains qualification in native relation and graph reads", () => {
   );
   expect(returnedViaSupersession).toBe(true);
   expect(relation).toMatchObject({
-    typed: { polarity: "positive", modality: "actual", recurrence: "single" },
+    polarity: "positive",
+    modality: "actual",
+    recurrence: "single",
+    identity: { symmetric: true, evidence: { count: 0, sources: [] } },
   });
 
-  const { edges } = decodeGraphFetchResponse(readBin("resp_graph_fetch"));
-  expect(edges).toHaveLength(5);
+  const { nodes, edges } = decodeGraphFetchResponse(readBin("resp_graph_fetch"));
+  expect(nodes[0]).toMatchObject({ typeQname: "org:Person", entityKind: "person", state: null });
+  expect(nodes[2]).toMatchObject({ kind: 1, typeQname: null, entityKind: null, state: 2 });
+  expect(edges).toHaveLength(7);
   expect(edges[0]).toMatchObject({
+    kind: 1,
+    statement: { predicate: "brain:works_at--0a1b2c3d4e5f6071" },
+  });
+  expect(edges[2]).toMatchObject({
     kind: 0,
     polarity: "negative",
     modality: "scheduled",
     recurrence: "single",
   });
-  expect(edges[1]?.relation).toHaveProperty("generic");
-  expect(edges[2]).toMatchObject({ kind: 3 });
-  expect(edges[2]?.polarity ?? null).toBeNull();
-  expect(edges[2]?.modality ?? null).toBeNull();
+  expect(edges[2]?.statement ?? null).toBeNull();
+  expect(edges[3]?.relation).toMatchObject({
+    relationType: "brain:related_to",
+    openLabel: { role: { slot: "qualifier", name: "project" }, predicate: 17 },
+    evidence: { count: 3 },
+  });
+  expect(edges[3]?.relation?.evidence.sources).toHaveLength(2);
+  expect(edges[3]?.relation?.evidence.sources[1]?.assertionId ?? null).toBeNull();
+  expect(edges[4]).toMatchObject({ kind: 3 });
+  expect(edges[4]?.polarity ?? null).toBeNull();
+  expect(edges[4]?.modality ?? null).toBeNull();
 });
 
 it("reads and re-encodes a complete cited assertion under its stored schema generation", () => {

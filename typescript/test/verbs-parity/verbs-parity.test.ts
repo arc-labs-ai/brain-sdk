@@ -467,6 +467,7 @@ describe("parity verbs over a mock server", () => {
         await client.listEntities({
           entityTypeId: 0,
           namePrefix: "",
+          kind: "",
           mentionCountMin: 0,
           includeTombstoned: false,
           includeMerged: false,

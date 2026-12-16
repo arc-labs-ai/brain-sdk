@@ -68,6 +68,7 @@ export const admissionDiagnosticKinds = [
   "time_actual_after_created_at",
   "time_unsplit_range",
   "time_year_from_reference",
+  "ungrounded_value",
 ] as const;
 
 const repairDiagnosticKinds: readonly AdmissionDiagnosticKind[] = [
@@ -81,6 +82,7 @@ const repairDiagnosticKinds: readonly AdmissionDiagnosticKind[] = [
   "time_actual_after_created_at",
   "time_unsplit_range",
   "time_year_from_reference",
+  "ungrounded_value",
 ];
 
 export type AdmissionDiagnosticKind = (typeof admissionDiagnosticKinds)[number];

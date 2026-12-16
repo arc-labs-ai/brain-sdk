@@ -24,8 +24,8 @@ from brain_db_sdk.wire.types import (
     RelationSupersedeRequest,
     RelationTombstoneRequest,
     RelationTraverseRequest,
-    TypedRelationIdentity,
-    TypedRelationView,
+    RelationView,
+    ValidityFilterAny,
 )
 
 # 2^64 - 1: "no end", the open-ended upper bound of a bitemporal validity range.
@@ -91,7 +91,7 @@ def test_create_with_evidence_then_get(it):
         got = client.get_relation(
             RelationGetRequest(relation_id=created.relation_id, follow_supersession=False)
         ).value
-        assert isinstance(got.relation, TypedRelationView)
+        assert isinstance(got.relation, RelationView)
         assert got.relation.identity.relation_id == created.relation_id
         assert got.relation.identity.relation_type == RELATION_TYPE
         assert got.relation.from_entity == a
@@ -149,7 +149,7 @@ def test_tombstone_updates_the_relation_and_properties_are_refused(it):
         got = client.get_relation(
             RelationGetRequest(relation_id=created.relation_id, follow_supersession=False)
         ).value.relation
-        assert isinstance(got, TypedRelationView)
+        assert isinstance(got, RelationView)
         assert got.tombstoned
         assert got.tombstoned_at_unix_nanos == tombstoned.tombstoned_at_unix_nanos > 0
         _refused(lambda: client.create_relation(_relation(a, b, evidence, b"since=1833")))
@@ -171,7 +171,8 @@ def test_traverse_finds_the_created_relation(it):
                 direction=0,  # outgoing
                 max_depth=2,
                 max_nodes=100,
-                time_at_unix_nanos=0,
+                labels=[],
+                validity=ValidityFilterAny(),
                 include_superseded=False,
             )
         ).value
@@ -179,14 +180,13 @@ def test_traverse_finds_the_created_relation(it):
             assert path.steps, "a returned path carries at least one hop"
             for depth, step in enumerate(path.steps, start=1):
                 assert step.depth == depth, "hops are depth-ordered from the anchor"
-                assert isinstance(step.identity, TypedRelationIdentity)
                 assert step.identity.relation_type == RELATION_TYPE
         first_hops = [path.steps[0] for path in paths]
         assert any(
-            isinstance(step.identity, TypedRelationIdentity)
-            and step.identity.relation_id == created.relation_id
+            step.identity.relation_id == created.relation_id
             and step.from_ == a
             and step.to == b
+            and step.direction == "forward"
             for step in first_hops
         ), "the relation just created is the first hop out of its anchor"
     finally:

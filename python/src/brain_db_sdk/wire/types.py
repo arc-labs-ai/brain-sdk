@@ -94,6 +94,8 @@ class EdgeKind:
     SUPPORTS = 5
     REFERENCES = 6
     PART_OF = 7
+    # The source states a newer value of a fact the target stated.
+    SUPERSEDES = 8
 
 
 class ForgetMode(IntEnum):
@@ -5871,29 +5873,38 @@ class MemoryRelatedRequest:
 
 @dataclass
 class MemoryRelatedItem:
+    """One related memory, listed once per group. ``via`` holds every entity
+    or relation-pair id the memory shares with the anchor memory in a shared
+    group; it is empty in the other groups."""
+
     memory: MemoryListItem
-    via: bytes | None = None
+    via: list[bytes] = field(default_factory=list)
 
     def to_map(self) -> dict[str, Any]:
         m: dict[str, Any] = {
             "memory": self.memory.to_map(),
         }
-        if self.via is not None:
-            m["via"] = self.via
+        if self.via:
+            m["via"] = list(self.via)
         return m
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> MemoryRelatedItem:
         return cls(
             memory=MemoryListItem.from_map(_as_map(m["memory"])),
-            via=None if m.get("via") is None else _wire_uuid(m["via"], "via"),
+            via=[_wire_uuid(shared, "via") for shared in m.get("via", [])],
         )
 
 
 @dataclass
 class MemoryRelatedGroup:
+    """One related group. ``count`` is the number of distinct related memories
+    when ``count_exact``; otherwise the group's evidence pair count, an upper
+    bound on them."""
+
     group: MemoryRelatedGroupKind
     count: int
+    count_exact: bool
     items: list[MemoryRelatedItem]
     next_cursor: bytes = b""
 
@@ -5901,6 +5912,7 @@ class MemoryRelatedGroup:
         m: dict[str, Any] = {
             "group": self.group.value,
             "count": self.count,
+            "count_exact": self.count_exact,
             "items": [item.to_map() for item in self.items],
         }
         if self.next_cursor:
@@ -5912,6 +5924,7 @@ class MemoryRelatedGroup:
         return cls(
             group=MemoryRelatedGroupKind(m["group"]),
             count=_wire_uint(m["count"], "count", 64),
+            count_exact=_wire_bool(m["count_exact"]),
             items=[MemoryRelatedItem.from_map(_as_map(item)) for item in m["items"]],
             next_cursor=bytes(
                 _wire_uint(byte, "next_cursor", 8) for byte in m.get("next_cursor", [])
@@ -6105,13 +6118,18 @@ class GraphNodeKindWire:
 class GraphNode:
     """One graph node in a GRAPH_FETCH export. ``id`` is the 16-byte entity /
     statement / memory id (a CBOR byte string); ``kind`` says which id-space it
-    is (0 = Entity, 1 = Statement, 2 = Memory). ``type_qname`` is the entity
-    type qname (e.g. ``brain:Person``), empty for non-entity nodes."""
+    is (0 = Entity, 1 = Statement, 2 = Memory). ``type_qname`` is an entity's
+    declared type qname (e.g. ``acme:Person``) and ``entity_kind`` its open
+    kind (``person``, ``organization``, …); ``state`` is a statement node's
+    claim state (a ``ClaimStateWire`` discriminant). Each is None where it does
+    not apply."""
 
     id: bytes  # 16-byte byte string
     kind: int  # 0 = Entity, 1 = Statement, 2 = Memory
     label: str
-    type_qname: str  # empty for non-entity nodes
+    type_qname: str | None = None
+    entity_kind: str | None = None
+    state: int | None = None
 
     def to_map(self) -> dict[str, Any]:
         return {
@@ -6119,11 +6137,48 @@ class GraphNode:
             "kind": self.kind,
             "label": self.label,
             "type_qname": self.type_qname,
+            "entity_kind": self.entity_kind,
+            "state": self.state,
         }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> GraphNode:
-        return cls(m["id"], _wire_enum(m["kind"], GraphNodeKindWire), m["label"], m["type_qname"])
+        state = m["state"]
+        return cls(
+            m["id"],
+            _wire_enum(m["kind"], GraphNodeKindWire),
+            m["label"],
+            _optional_text(m["type_qname"]),
+            _optional_text(m["entity_kind"]),
+            None if state is None else _wire_enum(state, ClaimStateWire),
+        )
+
+
+@dataclass(frozen=True)
+class GraphStatementRef:
+    """The statement a ``Fact`` or ``HasStatement`` edge projects: its id, the
+    predicate's registry qname and the claim's state (a ``ClaimStateWire``
+    discriminant)."""
+
+    statement_id: bytes
+    predicate: str
+    state: int
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "statement_id": self.statement_id,
+            "predicate": self.predicate,
+            "state": self.state,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> GraphStatementRef:
+        _closed_map(m, "statement_id", "predicate", "state")
+        return cls(
+            _wire_uuid(m["statement_id"], "statement_id"),
+            _event_text(m["predicate"]),
+            _wire_enum(m["state"], ClaimStateWire),
+        )
 
 
 class GraphEdgeKindWire:
@@ -6139,19 +6194,23 @@ class GraphEdgeKindWire:
     SUPPORTS = 9
     REFERENCES = 10
     PART_OF = 11
+    SUPERSEDES = 12
 
 
 @dataclass
 class GraphEdge:
     """One graph edge in a GRAPH_FETCH export. ``from_id`` / ``to_id`` are
     16-byte byte-string ids; ``kind`` is the edge kind (0 = Relation, 1 = Fact,
-    2 = HasStatement, 3 = Mentions). ``label`` is the predicate / relation-type
-    label, empty for ``Mentions``."""
+    2 = HasStatement, 3 = Mentions, 4..=12 the memory↔memory kinds). ``label``
+    is the readable predicate, open label or relation type, empty for
+    ``Mentions``. Relation edges carry their identity and all three
+    qualifiers; ``Fact`` and ``HasStatement`` edges carry their statement."""
 
     from_id: bytes  # 16-byte byte string
     to_id: bytes  # 16-byte byte string
-    kind: int  # 0 = Relation, 1 = Fact, 2 = HasStatement, 3 = Mentions
+    kind: int  # a GraphEdgeKindWire discriminant
     label: str  # empty for Mentions
+    statement: GraphStatementRef | None = None
     relation: RelationIdentity | None = None
     polarity: Polarity | None = None
     modality: Modality | None = None
@@ -6159,7 +6218,8 @@ class GraphEdge:
 
     def to_map(self) -> dict[str, Any]:
         fields = _present_fields(
-            relation=None if self.relation is None else _encode_relation_identity(self.relation),
+            statement=None if self.statement is None else self.statement.to_map(),
+            relation=None if self.relation is None else self.relation.to_map(),
             polarity=self.polarity,
             modality=self.modality,
             recurrence=self.recurrence,
@@ -6176,7 +6236,16 @@ class GraphEdge:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> GraphEdge:
         _closed_map(
-            m, "from_id", "to_id", "kind", "label", "relation", "polarity", "modality", "recurrence"
+            m,
+            "from_id",
+            "to_id",
+            "kind",
+            "label",
+            "statement",
+            "relation",
+            "polarity",
+            "modality",
+            "recurrence",
         )
         kind = _wire_enum(m["kind"], GraphEdgeKindWire)
         _check_graph_relation(kind, m)
@@ -6190,13 +6259,20 @@ class GraphEdge:
                 *endpoints,
                 kind,
                 label,
-                _decode_relation_identity(m["relation"]),
+                None,
+                RelationIdentity.from_map(_as_map(m["relation"])),
                 *_decode_relation_qualification(m),
             )
+        if "statement" in m:
+            return cls(*endpoints, kind, label, GraphStatementRef.from_map(_as_map(m["statement"])))
         return cls(*endpoints, kind, label)
 
 
 def _check_graph_relation(kind: int, m: dict[str, Any]) -> None:
+    if (kind in (GraphEdgeKindWire.FACT, GraphEdgeKindWire.HAS_STATEMENT)) != ("statement" in m):
+        raise ValueError(
+            "fact and has_statement graph edges carry their statement, and only they do"
+        )
     keys = {"relation", "polarity", "modality", "recurrence"}
     present = keys.intersection(m)
     if kind == GraphEdgeKindWire.RELATION:
@@ -6216,7 +6292,7 @@ class GraphFetchRequest:
     them. ``cursor`` / ``next_cursor`` are opaque byte blobs (CBOR arrays of
     ints on the wire, not byte strings)."""
 
-    limit: int  # u32, validated server-side to 1..=500
+    limit: int  # u32: most rows (nodes plus edges) on one page, in 1..=500
     cursor: bytes  # empty on first page; opaque continuation token otherwise
     include_statements: bool
     include_memories: bool
@@ -6225,6 +6301,9 @@ class GraphFetchRequest:
     # rejected, since the edges would have no rendered endpoints.
     include_memory_edges: bool
     include_tombstoned: bool
+    # Keep only relations and statements whose validity window passes this
+    # filter; entity and memory nodes are not filtered.
+    validity: ValidityFilterWire
     # Effective identity this export runs as. Omitted from the CBOR map when
     # None so the common single-tenant path stays byte-identical.
     act_as: Optional[ActAs] = None
@@ -6237,6 +6316,7 @@ class GraphFetchRequest:
             "include_memories": self.include_memories,
             "include_memory_edges": self.include_memory_edges,
             "include_tombstoned": self.include_tombstoned,
+            "validity": _encode_validity(self.validity),
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -6252,6 +6332,7 @@ class GraphFetchRequest:
             m["include_memories"],
             m["include_memory_edges"],
             m["include_tombstoned"],
+            _decode_validity(m["validity"]),
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -9697,6 +9778,9 @@ class EntityListRequest:
     # Pages are keyset-ordered and the cursor is bound to the space.
     entity_type_id: int
     name_prefix: str  # empty = no name filter
+    # Open kind to keep (``person``, ``organization``, … or a user detection
+    # label, with or without its schema namespace); empty = every kind.
+    kind: str
     mention_count_min: int  # 0 = no lower bound
     include_tombstoned: bool
     include_merged: bool
@@ -9710,6 +9794,7 @@ class EntityListRequest:
         m: dict[str, Any] = {
             "entity_type_id": self.entity_type_id,
             "name_prefix": self.name_prefix,
+            "kind": self.kind,
             "mention_count_min": self.mention_count_min,
             "include_tombstoned": self.include_tombstoned,
             "include_merged": self.include_merged,
@@ -9726,6 +9811,7 @@ class EntityListRequest:
         return cls(
             m["entity_type_id"],
             m["name_prefix"],
+            m["kind"],
             m["mention_count_min"],
             m["include_tombstoned"],
             m["include_merged"],
@@ -10127,29 +10213,91 @@ class OpenRelationLabel:
     # The part the target entity plays in the assertion that projects the edge;
     # None on an authored edge, whose target is the surface's object.
     role: RelationRole | None = None
+    # The canonical predicate id the edge states; two projected edges between
+    # the same endpoints stating the same predicate in the same role are one
+    # relation. None on an authored edge.
+    predicate: int | None = None
 
     def to_map(self) -> dict[str, Any]:
         return {
             "text": self.text,
             "definition": self.definition,
-            **_present_fields(role=None if self.role is None else self.role.to_map()),
+            **_present_fields(
+                role=None if self.role is None else self.role.to_map(),
+                predicate=self.predicate,
+            ),
         }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> OpenRelationLabel:
-        _closed_map(m, "text", "definition", "role")
+        _closed_map(m, "text", "definition", "role", "predicate")
         return cls(
             _event_text(m["text"]),
             _event_text(m["definition"]),
             None if "role" not in m else RelationRole.from_map(_as_map(m["role"])),
+            None if "predicate" not in m else _wire_uint(m["predicate"], "predicate", 32),
+        )
+
+
+MAX_RELATION_EVIDENCE_SOURCES = 32
+"""Upper bound on the sources one relation read lists; ``evidence.count``
+still counts every memory behind the relation."""
+
+
+@dataclass(frozen=True)
+class RelationSource:
+    """One memory, and the assertion of it when one projected the relation."""
+
+    memory_id: bytes
+    assertion_id: AssertionId | None = None
+
+    def to_map(self) -> dict[str, Any]:
+        return {"memory_id": self.memory_id, **_present_fields(assertion_id=self.assertion_id)}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RelationSource:
+        _closed_map(m, "memory_id", "assertion_id")
+        return cls(
+            _wire_uuid(m["memory_id"], "memory_id"),
+            None if "assertion_id" not in m else _decode_assertion_id(m["assertion_id"]),
         )
 
 
 @dataclass(frozen=True)
-class TypedRelationIdentity:
+class RelationEvidence:
+    """The memories and assertions behind a relation. ``count`` counts every
+    distinct memory; ``sources`` lists the first
+    ``MAX_RELATION_EVIDENCE_SOURCES`` in evidence order: each assertion that
+    projected the relation, or the memory alone when no assertion did."""
+
+    count: int
+    sources: list[RelationSource] = field(default_factory=list)
+
+    def to_map(self) -> dict[str, Any]:
+        return {"count": self.count, "sources": [source.to_map() for source in self.sources]}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RelationEvidence:
+        _closed_map(m, "count", "sources")
+        return cls(
+            _wire_uint(m["count"], "count", 32),
+            _decode_bounded_maps(
+                m["sources"], RelationSource.from_map, MAX_RELATION_EVIDENCE_SOURCES
+            ),
+        )
+
+
+@dataclass(frozen=True)
+class RelationIdentity:
+    """What every relation read names a relation by: list rows, RELATION_GET,
+    traversal steps and graph exports carry the same identity. A ``symmetric``
+    relation reads the same from either endpoint; a directed one only from
+    ``from`` to ``to``."""
+
     relation_id: bytes
     relation_type: str
-    assertion_id: AssertionId | None = None
+    symmetric: bool
+    evidence: RelationEvidence
     open_label: OpenRelationLabel | None = None
 
     def to_map(self) -> dict[str, Any]:
@@ -10157,80 +10305,22 @@ class TypedRelationIdentity:
             "relation_id": self.relation_id,
             "relation_type": self.relation_type,
             **_present_fields(
-                assertion_id=self.assertion_id,
-                open_label=None if self.open_label is None else self.open_label.to_map(),
+                open_label=None if self.open_label is None else self.open_label.to_map()
             ),
+            "symmetric": self.symmetric,
+            "evidence": self.evidence.to_map(),
         }
 
     @classmethod
-    def from_map(cls, m: dict[str, Any]) -> TypedRelationIdentity:
-        _closed_map(m, "relation_id", "relation_type", "assertion_id", "open_label")
+    def from_map(cls, m: dict[str, Any]) -> RelationIdentity:
+        _closed_map(m, "relation_id", "relation_type", "open_label", "symmetric", "evidence")
         return cls(
             _wire_uuid(m["relation_id"], "relation_id"),
             _event_text(m["relation_type"]),
-            None if "assertion_id" not in m else _decode_assertion_id(m["assertion_id"]),
-            None
-            if m.get("open_label") is None
-            else OpenRelationLabel.from_map(_as_map(m["open_label"])),
+            _wire_bool(m["symmetric"]),
+            RelationEvidence.from_map(_as_map(m["evidence"])),
+            None if "open_label" not in m else OpenRelationLabel.from_map(_as_map(m["open_label"])),
         )
-
-
-@dataclass(frozen=True)
-class GenericRelationIdentity:
-    assertion_id: AssertionId
-    ordinal: int
-    slot: GenericRelationSlot
-    base_form: str
-    definition: str
-    lang: str
-    # The role's name when one names it; always present for a ``qualifier``.
-    role: str | None = None
-
-    def to_map(self) -> dict[str, Any]:
-        return {
-            "assertion_id": self.assertion_id,
-            "ordinal": self.ordinal,
-            "slot": self.slot,
-            **_present_fields(role=self.role),
-            "base_form": self.base_form,
-            "definition": self.definition,
-            "lang": self.lang,
-        }
-
-    @classmethod
-    def from_map(cls, m: dict[str, Any]) -> GenericRelationIdentity:
-        _closed_map(m, "assertion_id", "ordinal", "slot", "role", "base_form", "definition", "lang")
-        slot = _event_variant(m["slot"], get_args(GenericRelationSlot))
-        role = None if "role" not in m else _event_text(m["role"])
-        if slot == "qualifier" and role is None:
-            raise ValueError("a qualifier role must be named")
-        return cls(
-            _decode_assertion_id(m["assertion_id"]),
-            _wire_uint(m["ordinal"], "ordinal", 32),
-            slot,
-            _event_text(m["base_form"]),
-            _event_text(m["definition"]),
-            _event_text(m["lang"]),
-            role,
-        )
-
-
-RelationIdentity = TypedRelationIdentity | GenericRelationIdentity
-
-
-def _encode_relation_identity(identity: RelationIdentity) -> dict[str, Any]:
-    tag = "typed" if isinstance(identity, TypedRelationIdentity) else "generic"
-    return {tag: identity.to_map()}
-
-
-def _decode_relation_identity(value: object) -> RelationIdentity:
-    m = _as_map(value)
-    if len(m) == 1:
-        if "typed" in m:
-            return TypedRelationIdentity.from_map(_as_map(m["typed"]))
-        if "generic" in m:
-            return GenericRelationIdentity.from_map(_as_map(m["generic"]))
-    raise ValueError("invalid relation identity")
 
 
 def _decode_relation_qualification(m: dict[str, Any]) -> tuple[Polarity, Modality, Recurrence]:
@@ -10241,41 +10331,36 @@ def _decode_relation_qualification(m: dict[str, Any]) -> tuple[Polarity, Modalit
     )
 
 
-@dataclass
-class GenericRelationView:
-    identity: GenericRelationIdentity
-    from_entity: bytes
-    to_entity: bytes
-    polarity: Polarity
-    modality: Modality
-    recurrence: Recurrence
-
-    def to_map(self) -> dict[str, Any]:
-        return {
-            "identity": self.identity.to_map(),
-            "from_entity": self.from_entity,
-            "to_entity": self.to_entity,
-            "polarity": self.polarity,
-            "modality": self.modality,
-            "recurrence": self.recurrence,
-        }
-
-    @classmethod
-    def from_map(cls, m: dict[str, Any]) -> GenericRelationView:
-        _closed_map(m, "identity", "from_entity", "to_entity", "polarity", "modality", "recurrence")
-        return cls(
-            GenericRelationIdentity.from_map(_as_map(m["identity"])),
-            _wire_uuid(m["from_entity"], "from_entity"),
-            _wire_uuid(m["to_entity"], "to_entity"),
-            *_decode_relation_qualification(m),
-        )
+_RELATION_VIEW_FIELDS = (
+    "identity",
+    "chain_root",
+    "polarity",
+    "modality",
+    "recurrence",
+    "from_entity",
+    "to_entity",
+    "properties_blob",
+    "extractor_id",
+    "extracted_at_unix_nanos",
+    "confidence",
+    "valid_from_unix_nanos",
+    "valid_to_unix_nanos",
+    "version",
+    "superseded_by",
+    "supersedes",
+    "tombstoned",
+    "tombstoned_at_unix_nanos",
+)
 
 
 @dataclass
-class TypedRelationView:
-    """The full stored view of a relation: type and endpoints, properties blob, evidence and confidence, validity window, supersession-chain links, and tombstone state."""
+class RelationView:
+    """An entity edge: its identity, qualification, endpoints in the direction
+    the fact reads, properties, confidence, validity window, supersession-chain
+    links and tombstone state. Optional supersession and validity fields use
+    zero sentinels."""
 
-    identity: TypedRelationIdentity
+    identity: RelationIdentity
     chain_root: bytes
     polarity: Polarity
     modality: Modality
@@ -10283,7 +10368,6 @@ class TypedRelationView:
     from_entity: bytes
     to_entity: bytes
     properties_blob: list[int]  # Vec<u8> -> array of ints
-    evidence: EvidenceRef
     extractor_id: int
     extracted_at_unix_nanos: int
     confidence: float  # f32
@@ -10294,7 +10378,6 @@ class TypedRelationView:
     supersedes: bytes
     tombstoned: bool
     tombstoned_at_unix_nanos: int
-    flags: int
 
     def to_map(self) -> dict[str, Any]:
         return {
@@ -10306,7 +10389,6 @@ class TypedRelationView:
             "from_entity": self.from_entity,
             "to_entity": self.to_entity,
             "properties_blob": list(self.properties_blob),
-            "evidence": self.evidence.to_cbor_value(),
             "extractor_id": self.extractor_id,
             "extracted_at_unix_nanos": self.extracted_at_unix_nanos,
             "confidence": round_f32(self.confidence),
@@ -10317,19 +10399,18 @@ class TypedRelationView:
             "supersedes": self.supersedes,
             "tombstoned": self.tombstoned,
             "tombstoned_at_unix_nanos": self.tombstoned_at_unix_nanos,
-            "flags": self.flags,
         }
 
     @classmethod
-    def from_map(cls, m: dict[str, Any]) -> TypedRelationView:
+    def from_map(cls, m: dict[str, Any]) -> RelationView:
+        _closed_map(m, *_RELATION_VIEW_FIELDS)
         return cls(
-            TypedRelationIdentity.from_map(_as_map(m["identity"])),
+            RelationIdentity.from_map(_as_map(m["identity"])),
             _wire_uuid(m["chain_root"], "chain_root"),
             *_decode_relation_qualification(m),
             _wire_uuid(m["from_entity"], "from_entity"),
             _wire_uuid(m["to_entity"], "to_entity"),
             list(m["properties_blob"]),
-            EvidenceRef.from_cbor_value(m["evidence"]),
             m["extractor_id"],
             m["extracted_at_unix_nanos"],
             m["confidence"],
@@ -10340,36 +10421,77 @@ class TypedRelationView:
             _wire_uuid(m["supersedes"], "supersedes"),
             m["tombstoned"],
             m["tombstoned_at_unix_nanos"],
-            m["flags"],
         )
 
 
-RelationView = TypedRelationView | GenericRelationView
+@dataclass(frozen=True)
+class ValidityFilterAny:
+    """Admit every validity window."""
 
 
-def _encode_relation_view(view: RelationView) -> dict[str, Any]:
-    tag = "typed" if isinstance(view, TypedRelationView) else "generic"
-    return {tag: view.to_map()}
+@dataclass(frozen=True)
+class ValidityFilterAsOf:
+    """Admit windows that hold at ``at_unix_nanos``."""
+
+    at_unix_nanos: int
 
 
-def _decode_relation_view(value: object) -> RelationView:
+@dataclass(frozen=True)
+class ValidityFilterWindow:
+    """Admit windows overlapping ``[from_unix_nanos, to_unix_nanos)``; at least
+    one bound, and ``from < to`` when both are present."""
+
+    from_unix_nanos: int | None = None
+    to_unix_nanos: int | None = None
+
+
+ValidityFilterWire = ValidityFilterAny | ValidityFilterAsOf | ValidityFilterWindow
+"""The validity windows a relation or graph read admits. A fact with no
+recorded validity holds at every time and passes every filter."""
+
+
+def _encode_validity(validity: ValidityFilterWire) -> object:
+    if isinstance(validity, ValidityFilterAsOf):
+        return {"as_of": {"at_unix_nanos": validity.at_unix_nanos}}
+    if isinstance(validity, ValidityFilterWindow):
+        return {
+            "window": _present_fields(
+                from_unix_nanos=validity.from_unix_nanos, to_unix_nanos=validity.to_unix_nanos
+            )
+        }
+    return "any"
+
+
+def _decode_validity(value: object) -> ValidityFilterWire:
+    if value == "any":
+        return ValidityFilterAny()
     m = _as_map(value)
-    if len(m) == 1:
-        if "typed" in m:
-            return TypedRelationView.from_map(_as_map(m["typed"]))
-        if "generic" in m:
-            return GenericRelationView.from_map(_as_map(m["generic"]))
-    raise ValueError("invalid relation view")
+    if len(m) == 1 and "as_of" in m:
+        bound = _as_map(m["as_of"])
+        _closed_map(bound, "at_unix_nanos")
+        return ValidityFilterAsOf(_wire_uint(bound["at_unix_nanos"], "at_unix_nanos"))
+    if len(m) == 1 and "window" in m:
+        bounds = _as_map(m["window"])
+        _closed_map(bounds, "from_unix_nanos", "to_unix_nanos")
+        return ValidityFilterWindow(
+            None
+            if "from_unix_nanos" not in bounds
+            else _wire_uint(bounds["from_unix_nanos"], "from_unix_nanos"),
+            None
+            if "to_unix_nanos" not in bounds
+            else _wire_uint(bounds["to_unix_nanos"], "to_unix_nanos"),
+        )
+    raise ValueError("invalid validity filter")
 
 
 @dataclass
 class RelationListFromRequest:
-    """RELATION_LIST_FROM (``0x0154``). Page relations outgoing from an entity under type/time filters, with superseded/tombstone toggles, a limit, and a cursor."""
+    """RELATION_LIST_FROM (``0x0154``). Page relations outgoing from an entity under type, open-label and validity filters, with superseded/tombstone toggles, a limit, and a cursor."""
 
     from_entity: bytes
     relation_type_filter: str  # "" = any type
-    time_range_start_unix_nanos: int
-    time_range_end_unix_nanos: int
+    label_filter: str  # "" = any open label; else the label's canonical form
+    validity: ValidityFilterWire
     include_superseded: bool
     include_tombstoned: bool
     limit: int
@@ -10382,8 +10504,8 @@ class RelationListFromRequest:
         m: dict[str, Any] = {
             "from_entity": self.from_entity,
             "relation_type_filter": self.relation_type_filter,
-            "time_range_start_unix_nanos": self.time_range_start_unix_nanos,
-            "time_range_end_unix_nanos": self.time_range_end_unix_nanos,
+            "label_filter": self.label_filter,
+            "validity": _encode_validity(self.validity),
             "include_superseded": self.include_superseded,
             "include_tombstoned": self.include_tombstoned,
             "limit": self.limit,
@@ -10399,8 +10521,8 @@ class RelationListFromRequest:
         return cls(
             m["from_entity"],
             m["relation_type_filter"],
-            m["time_range_start_unix_nanos"],
-            m["time_range_end_unix_nanos"],
+            m["label_filter"],
+            _decode_validity(m["validity"]),
             m["include_superseded"],
             m["include_tombstoned"],
             m["limit"],
@@ -10420,7 +10542,7 @@ class RelationListFromResponseFrame:
 
     def to_map(self) -> dict[str, Any]:
         return {
-            "items": [_encode_relation_view(i) for i in self.items],
+            "items": [i.to_map() for i in self.items],
             "next_cursor": list(self.next_cursor),
             "cumulative_count": self.cumulative_count,
             "is_final": self.is_final,
@@ -10429,7 +10551,7 @@ class RelationListFromResponseFrame:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> RelationListFromResponseFrame:
         return cls(
-            [_decode_relation_view(i) for i in m["items"]],
+            [RelationView.from_map(_as_map(i)) for i in m["items"]],
             list(m["next_cursor"]),
             m["cumulative_count"],
             m["is_final"],
@@ -10438,12 +10560,12 @@ class RelationListFromResponseFrame:
 
 @dataclass
 class RelationListToRequest:
-    """RELATION_LIST_TO (``0x0155``). Page relations incoming to an entity under type/time filters, with superseded/tombstone toggles, a limit, and a cursor."""
+    """RELATION_LIST_TO (``0x0155``). Page relations incoming to an entity under type, open-label and validity filters, with superseded/tombstone toggles, a limit, and a cursor."""
 
     to_entity: bytes
     relation_type_filter: str  # "" = any type
-    time_range_start_unix_nanos: int
-    time_range_end_unix_nanos: int
+    label_filter: str  # "" = any open label; else the label's canonical form
+    validity: ValidityFilterWire
     include_superseded: bool
     include_tombstoned: bool
     limit: int
@@ -10456,8 +10578,8 @@ class RelationListToRequest:
         m: dict[str, Any] = {
             "to_entity": self.to_entity,
             "relation_type_filter": self.relation_type_filter,
-            "time_range_start_unix_nanos": self.time_range_start_unix_nanos,
-            "time_range_end_unix_nanos": self.time_range_end_unix_nanos,
+            "label_filter": self.label_filter,
+            "validity": _encode_validity(self.validity),
             "include_superseded": self.include_superseded,
             "include_tombstoned": self.include_tombstoned,
             "limit": self.limit,
@@ -10473,8 +10595,8 @@ class RelationListToRequest:
         return cls(
             m["to_entity"],
             m["relation_type_filter"],
-            m["time_range_start_unix_nanos"],
-            m["time_range_end_unix_nanos"],
+            m["label_filter"],
+            _decode_validity(m["validity"]),
             m["include_superseded"],
             m["include_tombstoned"],
             m["limit"],
@@ -10494,7 +10616,7 @@ class RelationListToResponseFrame:
 
     def to_map(self) -> dict[str, Any]:
         return {
-            "items": [_encode_relation_view(i) for i in self.items],
+            "items": [i.to_map() for i in self.items],
             "next_cursor": list(self.next_cursor),
             "cumulative_count": self.cumulative_count,
             "is_final": self.is_final,
@@ -10503,7 +10625,7 @@ class RelationListToResponseFrame:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> RelationListToResponseFrame:
         return cls(
-            [_decode_relation_view(i) for i in m["items"]],
+            [RelationView.from_map(_as_map(i)) for i in m["items"]],
             list(m["next_cursor"]),
             m["cumulative_count"],
             m["is_final"],
@@ -11555,13 +11677,13 @@ class RelationGetResponse:
 
     def to_map(self) -> dict[str, Any]:
         return {
-            "relation": _encode_relation_view(self.relation),
+            "relation": self.relation.to_map(),
             "returned_via_supersession": self.returned_via_supersession,
         }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> RelationGetResponse:
-        return cls(_decode_relation_view(m["relation"]), m["returned_via_supersession"])
+        return cls(RelationView.from_map(_as_map(m["relation"])), m["returned_via_supersession"])
 
 
 @dataclass
@@ -11663,15 +11785,23 @@ class RelationTombstoneResponse:
         return cls(m["tombstoned_at_unix_nanos"])
 
 
+StepDirectionWire = Literal["forward", "reverse"]
+"""How a traversal step walked its edge: ``forward`` from the edge's stored
+source to its target, ``reverse`` from its stored target back to its source."""
+
+
 @dataclass
 class TraversalStepWire:
-    """One hop in a traversal path: the relation edge crossed and its endpoints.
+    """One hop in a traversal path, in walk order: ``from`` is the entity the
+    walk left and ``to`` the entity it reached, so each step's ``to`` is the
+    next step's ``from``; ``direction`` says how the walk followed the edge.
     The wire keys ``from`` / ``to`` map to the ``from_`` / ``to`` attributes
     (``from`` is a Python keyword)."""
 
     identity: RelationIdentity
     from_: bytes
     to: bytes
+    direction: StepDirectionWire
     polarity: Polarity
     modality: Modality
     recurrence: Recurrence
@@ -11679,9 +11809,10 @@ class TraversalStepWire:
 
     def to_map(self) -> dict[str, Any]:
         return {
-            "identity": _encode_relation_identity(self.identity),
+            "identity": self.identity.to_map(),
             "from": self.from_,
             "to": self.to,
+            "direction": self.direction,
             "polarity": self.polarity,
             "modality": self.modality,
             "recurrence": self.recurrence,
@@ -11690,10 +11821,22 @@ class TraversalStepWire:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> TraversalStepWire:
+        _closed_map(
+            m,
+            "identity",
+            "from",
+            "to",
+            "direction",
+            "polarity",
+            "modality",
+            "recurrence",
+            "depth",
+        )
         return cls(
-            _decode_relation_identity(m["identity"]),
+            RelationIdentity.from_map(_as_map(m["identity"])),
             _wire_uuid(m["from"], "from"),
             _wire_uuid(m["to"], "to"),
+            _event_variant(m["direction"], get_args(StepDirectionWire)),
             *_decode_relation_qualification(m),
             m["depth"],
         )
@@ -11716,16 +11859,18 @@ class TraversalPathWire:
 @dataclass
 class RelationTraverseRequest:
     """RELATION_TRAVERSE (``0x0156``). Multi-hop walk of the relation graph from
-    ``start_entity``. ``direction`` is outgoing/incoming/both; the bounds cap the
-    search; ``time_at_unix_nanos`` walks the graph as it stood at a record
-    time."""
+    ``start_entity``. ``direction`` is outgoing/incoming/both; ``max_depth`` is
+    in 1..=5 and ``max_nodes`` in 1..=1000 caps the entities reached besides
+    the start; ``relation_types`` and ``labels`` are each empty for any, and
+    ``validity`` admits only edges whose validity window passes it."""
 
     start_entity: bytes
     relation_types: list[str]
+    labels: list[str]
     direction: int  # u8
     max_depth: int
     max_nodes: int
-    time_at_unix_nanos: int
+    validity: ValidityFilterWire
     include_superseded: bool
     # Effective identity this traversal runs as. Omitted from the CBOR map when
     # None so the common single-tenant path stays byte-identical.
@@ -11735,10 +11880,11 @@ class RelationTraverseRequest:
         m: dict[str, Any] = {
             "start_entity": self.start_entity,
             "relation_types": list(self.relation_types),
+            "labels": list(self.labels),
             "direction": self.direction,
             "max_depth": self.max_depth,
             "max_nodes": self.max_nodes,
-            "time_at_unix_nanos": self.time_at_unix_nanos,
+            "validity": _encode_validity(self.validity),
             "include_superseded": self.include_superseded,
         }
         if self.act_as is not None:
@@ -11751,22 +11897,48 @@ class RelationTraverseRequest:
         return cls(
             m["start_entity"],
             list(m["relation_types"]),
+            list(m["labels"]),
             m["direction"],
             m["max_depth"],
             m["max_nodes"],
-            m["time_at_unix_nanos"],
+            _decode_validity(m["validity"]),
             m["include_superseded"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
 
+@dataclass(frozen=True)
+class TraversalNodeWire:
+    """One entity a traversal reached, or its start: its readable ``name`` and
+    open ``kind``, each None when unknown."""
+
+    entity_id: bytes
+    name: str | None = None
+    kind: str | None = None
+
+    def to_map(self) -> dict[str, Any]:
+        return {"entity_id": self.entity_id, "name": self.name, "kind": self.kind}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> TraversalNodeWire:
+        _closed_map(m, "entity_id", "name", "kind")
+        return cls(
+            _wire_uuid(m["entity_id"], "entity_id"),
+            _optional_text(m["name"]),
+            _optional_text(m["kind"]),
+        )
+
+
 @dataclass
 class RelationTraverseResponseFrame:
-    """RELATION_TRAVERSE_RESP (``0x01D6``), one streamed frame. ``is_final``
-    marks the last; ``truncated`` flags a bound was hit before the graph was
-    exhausted."""
+    """RELATION_TRAVERSE_RESP (``0x01D6``). The walk is breadth-first and
+    reaches each entity once; ``nodes`` holds the start and every entity a
+    returned path touches. ``truncated`` is true when ``max_nodes`` or an
+    expansion's row cap cut the walk short; ``total_paths`` equals
+    ``len(paths)`` and is a lower bound when truncated."""
 
     paths: list[TraversalPathWire]
+    nodes: list[TraversalNodeWire]
     total_paths: int
     truncated: bool
     is_final: bool
@@ -11774,6 +11946,7 @@ class RelationTraverseResponseFrame:
     def to_map(self) -> dict[str, Any]:
         return {
             "paths": [p.to_map() for p in self.paths],
+            "nodes": [n.to_map() for n in self.nodes],
             "total_paths": self.total_paths,
             "truncated": self.truncated,
             "is_final": self.is_final,
@@ -11783,6 +11956,7 @@ class RelationTraverseResponseFrame:
     def from_map(cls, m: dict[str, Any]) -> RelationTraverseResponseFrame:
         return cls(
             [TraversalPathWire.from_map(p) for p in m["paths"]],
+            [TraversalNodeWire.from_map(_as_map(n)) for n in m["nodes"]],
             m["total_paths"],
             m["truncated"],
             m["is_final"],

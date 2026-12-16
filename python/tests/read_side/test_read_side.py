@@ -53,10 +53,14 @@ from brain_db_sdk.wire.types import (
     ReasonRequest,
     ReasonResponseFrame,
     ReasonStatus,
+    RelationEvidence,
+    RelationIdentity,
     RelationListFromRequest,
     RelationListFromResponseFrame,
     RelationListToRequest,
     RelationListToResponseFrame,
+    RelationSource,
+    RelationView,
     ResolutionOutcome,
     SchemaDropRequest,
     SchemaGetRequest,
@@ -85,10 +89,11 @@ from brain_db_sdk.wire.types import (
     TxnBeginResponse,
     TxnCommitRequest,
     TxnCommitResponse,
-    TypedRelationIdentity,
-    TypedRelationView,
     UnlinkRequest,
     UnlinkResponse,
+    ValidityFilterAny,
+    ValidityFilterAsOf,
+    ValidityFilterWindow,
     WelcomePayload,
     decode_payload,
     encode_payload,
@@ -149,9 +154,14 @@ def _statement_view() -> StatementView:
     )
 
 
-def _relation_view() -> TypedRelationView:
-    return TypedRelationView(
-        identity=TypedRelationIdentity(RELATION_ID, "collaborated_with"),
+def _relation_view() -> RelationView:
+    return RelationView(
+        identity=RelationIdentity(
+            RELATION_ID,
+            "collaborated_with",
+            symmetric=True,
+            evidence=RelationEvidence(1, [RelationSource(b"\x44" * 16)]),
+        ),
         chain_root=RELATION_ID,
         polarity="positive",
         modality="actual",
@@ -159,7 +169,6 @@ def _relation_view() -> TypedRelationView:
         from_entity=ENTITY_ID,
         to_entity=b"\x55" * 16,
         properties_blob=[],
-        evidence=EvidenceRef.inline([]),
         extractor_id=0,
         extracted_at_unix_nanos=1,
         confidence=0.5,
@@ -170,7 +179,6 @@ def _relation_view() -> TypedRelationView:
         supersedes=b"\x00" * 16,
         tombstoned=False,
         tombstoned_at_unix_nanos=0,
-        flags=1,
     )
 
 
@@ -203,7 +211,7 @@ def test_read_side_types_round_trip() -> None:
         EntityGetResponse(_entity_view(), [bytes([7] * 16), bytes([8] * 16)], [bytes([9] * 16)]),
         EntityGetResponse,
     )
-    _round_trip(EntityListRequest(1, "Ad", 0, False, False, 100, []), EntityListRequest)
+    _round_trip(EntityListRequest(1, "Ad", "person", 0, False, False, 100, []), EntityListRequest)
     _round_trip(
         EntityListResponseFrame([EntityListItem(_entity_view())], [9], 1, True),
         EntityListResponseFrame,
@@ -244,7 +252,7 @@ def test_read_side_types_round_trip() -> None:
 
     # Relation list-from / list-to.
     _round_trip(
-        RelationListFromRequest(ENTITY_ID, "", 0, 0, False, False, 50, []),
+        RelationListFromRequest(ENTITY_ID, "", "", ValidityFilterAny(), False, False, 50, []),
         RelationListFromRequest,
     )
     _round_trip(
@@ -252,7 +260,16 @@ def test_read_side_types_round_trip() -> None:
         RelationListFromResponseFrame,
     )
     _round_trip(
-        RelationListToRequest(ENTITY_ID, "collaborated_with", 0, 0, False, False, 50, []),
+        RelationListToRequest(
+            ENTITY_ID,
+            "collaborated_with",
+            "mentor",
+            ValidityFilterWindow(from_unix_nanos=1, to_unix_nanos=9),
+            False,
+            False,
+            50,
+            [],
+        ),
         RelationListToRequest,
     )
     _round_trip(
@@ -657,7 +674,9 @@ def test_read_edge_cognitive_txn_verbs() -> None:
         aborted = client.txn_abort(TxnAbortRequest(TXN_ID)).value
         assert aborted.operations_discarded == 1
 
-        entities = client.list_entities(EntityListRequest(0, "", 0, False, False, 100, [])).value
+        entities = client.list_entities(
+            EntityListRequest(0, "", "", 0, False, False, 100, [])
+        ).value
         assert len(entities) == 2  # two streamed frames flattened
 
         statements = client.list_statements(
@@ -666,13 +685,13 @@ def test_read_edge_cognitive_txn_verbs() -> None:
         assert len(statements) == 1 and statements[0].statement_id == STATEMENT_ID
 
         rel_from = client.list_relations_from(
-            RelationListFromRequest(ENTITY_ID, "", 0, 0, False, False, 50, [])
+            RelationListFromRequest(ENTITY_ID, "", "", ValidityFilterAny(), False, False, 50, [])
         ).value
-        assert len(rel_from) == 1 and isinstance(rel_from[0], TypedRelationView)
+        assert len(rel_from) == 1 and isinstance(rel_from[0], RelationView)
         assert rel_from[0].identity.relation_id == RELATION_ID
 
         rel_to = client.list_relations_to(
-            RelationListToRequest(ENTITY_ID, "", 0, 0, False, False, 50, [])
+            RelationListToRequest(ENTITY_ID, "", "", ValidityFilterAsOf(5), False, False, 50, [])
         ).value
         assert len(rel_to) == 1
 

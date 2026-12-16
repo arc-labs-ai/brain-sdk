@@ -214,6 +214,8 @@ export enum EdgeKindWire {
   Supports = 5,
   References = 6,
   PartOf = 7,
+  /** The source states a newer value of a fact the target stated. */
+  Supersedes = 8,
 }
 
 /** FORGET disposition: a recoverable soft tombstone or an immediate hard zeroing of the slot. */
@@ -8677,14 +8679,20 @@ export interface MemoryRelatedRequest {
   actAs?: ActAs;
 }
 
+/** One related memory, listed once per group. */
 export interface MemoryRelatedItem {
   memory: MemoryListItem;
-  via?: WireUuid;
+  /** Every entity or relation-pair id the memory shares with the anchor
+   * memory in a shared group; empty in the other groups. */
+  via: WireUuid[];
 }
 
 export interface MemoryRelatedGroup {
   group: MemoryRelatedGroupKind;
+  /** Distinct related memories when `countExact`; otherwise the group's
+   * evidence pair count, an upper bound on them. */
   count: bigint;
+  countExact: boolean;
   items: MemoryRelatedItem[];
   nextCursor: Uint8Array;
 }
@@ -8720,16 +8728,15 @@ export function decodeMemoryRelated(bytes: Uint8Array): MemoryRelatedRequest {
 
 function encodeMemoryRelatedItem(p: MemoryRelatedItem): Map<string, unknown> {
   const m = new Map<string, unknown>([["memory", encodeMemoryListItem(p.memory)]]);
-  if (p.via !== undefined) m.set("via", p.via);
+  if (p.via.length > 0) m.set("via", p.via);
   return m;
 }
 
 function decodeMemoryRelatedItem(value: unknown): MemoryRelatedItem {
   const m = asMap(value);
-  const via = asOpt(m.get("via"), asUuidBytes);
   return {
     memory: decodeMemoryListItem(field(m, "memory")),
-    ...(via === null ? {} : { via }),
+    via: m.has("via") ? asArray(m.get("via")).map(asUuidBytes) : [],
   };
 }
 
@@ -8737,6 +8744,7 @@ function encodeMemoryRelatedGroup(p: MemoryRelatedGroup): Map<string, unknown> {
   const m = new Map<string, unknown>([
     ["group", p.group],
     ["count", p.count],
+    ["count_exact", p.countExact],
     ["items", p.items.map(encodeMemoryRelatedItem)],
   ]);
   writeLifecycleCursor(m, "next_cursor", p.nextCursor);
@@ -8748,6 +8756,7 @@ function decodeMemoryRelatedGroup(value: unknown): MemoryRelatedGroup {
   return {
     group: asTextVariant(field(m, "group"), relatedGroups),
     count: asU64(field(m, "count")),
+    countExact: asBool(field(m, "count_exact")),
     items: asArray(field(m, "items")).map(decodeMemoryRelatedItem),
     nextCursor: readLifecycleCursor(m, "next_cursor"),
   };
@@ -9000,8 +9009,14 @@ export interface GraphNode {
   id: Uint8Array;
   kind: number;
   label: string;
-  /** Entity type qname (e.g. `brain:Person`); empty for non-entity nodes. */
-  typeQname: string;
+  /** Declared entity type qname (e.g. `acme:Person`); `null` for an entity
+   * of open type and for every other node. */
+  typeQname: string | null;
+  /** Open entity kind (`person`, `organization`, …); `null` for an entity
+   * created without labelled evidence and for every other node. */
+  entityKind: string | null;
+  /** A statement node's claim state; `null` for every other node. */
+  state: ClaimStateWire | null;
 }
 
 function encodeGraphNode(n: GraphNode): Map<string, unknown> {
@@ -9010,6 +9025,8 @@ function encodeGraphNode(n: GraphNode): Map<string, unknown> {
     ["kind", n.kind],
     ["label", n.label],
     ["type_qname", n.typeQname],
+    ["entity_kind", n.entityKind],
+    ["state", n.state],
   ]);
 }
 
@@ -9019,11 +9036,39 @@ function decodeGraphNode(value: unknown): GraphNode {
     id: asBytes(field(m, "id")),
     kind: asWireEnum(field(m, "kind"), GraphNodeKindWire),
     label: asStr(field(m, "label")),
-    typeQname: asStr(field(m, "type_qname")),
+    typeQname: asOpt(field(m, "type_qname"), asStr),
+    entityKind: asOpt(field(m, "entity_kind"), asStr),
+    state: asOpt(field(m, "state"), (v) => asWireEnum(v, ClaimStateWire) as ClaimStateWire),
   };
 }
 
-/** One graph edge. `kind`: 0 = Relation, 1 = Fact, 2 = HasStatement, 3 = Mentions. */
+/** The statement a `Fact` or `HasStatement` edge projects. */
+export interface GraphStatementRef {
+  statementId: WireUuid;
+  /** The predicate's registry qname. */
+  predicate: string;
+  state: ClaimStateWire;
+}
+
+function encodeGraphStatementRef(r: GraphStatementRef): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["statement_id", r.statementId],
+    ["predicate", r.predicate],
+    ["state", r.state],
+  ]);
+}
+
+function decodeGraphStatementRef(value: unknown): GraphStatementRef {
+  const m = closedMap(value, ["statement_id", "predicate", "state"]);
+  return {
+    statementId: asRelationUuid(field(m, "statement_id")),
+    predicate: asStr(field(m, "predicate")),
+    state: asWireEnum(field(m, "state"), ClaimStateWire) as ClaimStateWire,
+  };
+}
+
+/** One graph edge. `kind`: 0 = Relation, 1 = Fact, 2 = HasStatement,
+ * 3 = Mentions, 4..=12 = the memory↔memory kinds (`4 + EdgeKindWire`). */
 export enum GraphEdgeKindWire {
   Relation = 0,
   Fact = 1,
@@ -9037,14 +9082,17 @@ export enum GraphEdgeKindWire {
   Supports = 9,
   References = 10,
   PartOf = 11,
+  Supersedes = 12,
 }
 
 export interface GraphEdge {
   fromId: Uint8Array;
   toId: Uint8Array;
   kind: number;
-  /** Predicate / relation-type label; empty for `Mentions`. */
+  /** Readable predicate, open label or relation type; empty for `Mentions`. */
   label: string;
+  /** The statement a `Fact` or `HasStatement` edge projects; only they carry one. */
+  statement?: GraphStatementRef | null;
   relation?: RelationIdentity | null;
   polarity?: AssertionPolarity | null;
   modality?: AssertionModality | null;
@@ -9058,6 +9106,14 @@ function encodeGraphEdge(e: GraphEdge): Map<string, unknown> {
     ["kind", e.kind],
     ["label", e.label],
   ]);
+  const isStatement =
+    e.kind === GraphEdgeKindWire.Fact || e.kind === GraphEdgeKindWire.HasStatement;
+  if (isStatement !== (e.statement != null)) {
+    throw new CborError(
+      "fact and has_statement graph edges carry their statement, and only they do",
+    );
+  }
+  if (e.statement != null) m.set("statement", encodeGraphStatementRef(e.statement));
   if (e.kind === GraphEdgeKindWire.Relation) {
     if (e.relation == null) throw new CborError("relation graph edges require an identity");
     m.set("relation", encodeRelationIdentity(e.relation));
@@ -9081,17 +9137,25 @@ function decodeGraphEdge(value: unknown): GraphEdge {
     "to_id",
     "kind",
     "label",
+    "statement",
     "relation",
     "polarity",
     "modality",
     "recurrence",
   ]);
   const kind = asWireEnum(field(m, "kind"), GraphEdgeKindWire);
-  const edge = {
+  const isStatement = kind === GraphEdgeKindWire.Fact || kind === GraphEdgeKindWire.HasStatement;
+  if (isStatement !== m.has("statement")) {
+    throw new CborError(
+      "fact and has_statement graph edges carry their statement, and only they do",
+    );
+  }
+  const edge: GraphEdge = {
     fromId: asRelationUuid(field(m, "from_id")),
     toId: asRelationUuid(field(m, "to_id")),
     kind,
     label: asStr(field(m, "label")),
+    ...(isStatement ? { statement: decodeGraphStatementRef(m.get("statement")) } : {}),
   };
   if (kind === GraphEdgeKindWire.Relation) {
     return {
@@ -9129,6 +9193,9 @@ export interface GraphFetchRequest {
   includeMemoryEdges: boolean;
   /** Include tombstoned statements/relations. Default false. */
   includeTombstoned: boolean;
+  /** Keep only relations and statements whose validity window passes this
+   * filter. Entity and memory nodes are not filtered. */
+  validity: ValidityFilterWire;
   /** Effective identity this export runs as. `null` (CBOR-omitted) runs as the
    * connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -9147,6 +9214,7 @@ export function encodeGraphFetch(p: GraphFetchRequest): Uint8Array {
         ["include_memories", p.includeMemories],
         ["include_memory_edges", p.includeMemoryEdges],
         ["include_tombstoned", p.includeTombstoned],
+        ["validity", encodeValidityFilter(p.validity)],
       ],
       p.actAs,
     ),
@@ -9163,12 +9231,13 @@ export function decodeGraphFetch(bytes: Uint8Array): GraphFetchRequest {
     includeMemories: asBool(field(m, "include_memories")),
     includeMemoryEdges: asBool(field(m, "include_memory_edges")),
     includeTombstoned: asBool(field(m, "include_tombstoned")),
+    validity: decodeValidityFilter(field(m, "validity")),
     actAs: decodeOptActAs(m),
   };
 }
 
-/** One streamed GRAPH_FETCH_RESP (`0x01E3`) frame. Nodes/edges may repeat
- * across pages (completeness, not disjointness) — dedup by id. The last frame
+/** One streamed GRAPH_FETCH_RESP (`0x01E3`) frame: at most `limit` nodes plus
+ * edges, no row on two pages; an edge may name a node of another page. The last frame
  * carries `isFinal = true`; a non-empty `nextCursor` means more pages remain. */
 export interface GraphFetchResponseFrame {
   nodes: GraphNode[];
@@ -10482,6 +10551,9 @@ export interface EntityListRequest {
   entityTypeId: number;
   /** Empty = no name filter. */
   namePrefix: string;
+  /** Open kind to keep (`person`, `organization`, …, or a user detection
+   * label, with or without its schema namespace); empty = every kind. */
+  kind: string;
   /** Minimum mention count; `0` = no lower bound. */
   mentionCountMin: number;
   includeTombstoned: boolean;
@@ -10503,6 +10575,7 @@ export function encodeEntityList(p: EntityListRequest): Uint8Array {
       [
         ["entity_type_id", p.entityTypeId],
         ["name_prefix", p.namePrefix],
+        ["kind", p.kind],
         ["mention_count_min", p.mentionCountMin],
         ["include_tombstoned", p.includeTombstoned],
         ["include_merged", p.includeMerged],
@@ -10520,6 +10593,7 @@ export function decodeEntityList(bytes: Uint8Array): EntityListRequest {
   return {
     entityTypeId: asNum(field(m, "entity_type_id")),
     namePrefix: asStr(field(m, "name_prefix")),
+    kind: asStr(field(m, "kind")),
     mentionCountMin: asNum(field(m, "mention_count_min")),
     includeTombstoned: asBool(field(m, "include_tombstoned")),
     includeMerged: asBool(field(m, "include_merged")),
@@ -10925,6 +10999,10 @@ export interface OpenRelationLabel {
   /** The part the target entity plays in the assertion that projects the
    * edge; absent on an authored edge, whose target is the surface's object. */
   role?: RelationRole;
+  /** The canonical predicate id the edge states; two projected edges between
+   * the same endpoints stating the same predicate in the same role are one
+   * relation. Absent on an authored edge. */
+  predicate?: number;
 }
 
 /** The participant slot an edge's target fills and, when one names it, the
@@ -10932,13 +11010,6 @@ export interface OpenRelationLabel {
 export interface RelationRole {
   slot: GenericRelationSlot;
   name?: string;
-}
-
-export interface TypedRelationIdentity {
-  relationId: WireUuid;
-  relationType: string;
-  assertionId?: AssertionId | null;
-  openLabel?: OpenRelationLabel | null;
 }
 
 const genericRelationSlots = [
@@ -10952,20 +11023,42 @@ const genericRelationSlots = [
 ] as const;
 export type GenericRelationSlot = (typeof genericRelationSlots)[number];
 
-export interface GenericRelationIdentity {
-  assertionId: AssertionId;
-  ordinal: number;
-  slot: GenericRelationSlot;
-  /** The role's name when one names it; always present for a `qualifier`. */
-  role?: string;
-  baseForm: string;
-  definition: string;
-  lang: string;
+/** Upper bound on the sources one relation read lists; `evidence.count` still
+ * counts every memory behind the relation. */
+export const MAX_RELATION_EVIDENCE_SOURCES = 32;
+
+/** One memory, and the assertion of it when one projected the relation. */
+export interface RelationSource {
+  memoryId: WireUuid;
+  assertionId?: AssertionId | null;
 }
 
-export type RelationIdentity =
-  | { typed: TypedRelationIdentity }
-  | { generic: GenericRelationIdentity };
+/** The memories and assertions behind a relation. */
+export interface RelationEvidence {
+  /** Every distinct memory evidencing the relation. */
+  count: number;
+  /** The first {@link MAX_RELATION_EVIDENCE_SOURCES} sources in evidence
+   * order: each assertion that projected the relation, or the memory alone
+   * when no assertion did. */
+  sources: RelationSource[];
+}
+
+/** What every relation read names a relation by: list rows, RELATION_GET,
+ * traversal steps and graph exports carry the same identity, direction rule
+ * and evidence. */
+export interface RelationIdentity {
+  relationId: WireUuid;
+  /** Canonical relation type, qualified by its schema namespace. */
+  relationType: string;
+  /** The predicate surface, sense, target role and canonical predicate of a
+   * `brain:related_to` edge. */
+  openLabel?: OpenRelationLabel | null;
+  /** Whether the relation reads the same from either endpoint. A symmetric
+   * relation is listed from both endpoints and traversed in either direction;
+   * a directed one only from `from` to `to`. */
+  symmetric: boolean;
+  evidence: RelationEvidence;
+}
 
 function asRelationUuid(value: unknown): WireUuid {
   const bytes = asBytes(value);
@@ -10973,29 +11066,45 @@ function asRelationUuid(value: unknown): WireUuid {
   return bytes;
 }
 
-function encodeTypedRelationIdentity(id: TypedRelationIdentity): Map<string, unknown> {
+function encodeOpenRelationLabel(label: OpenRelationLabel): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["text", label.text],
+    ["definition", label.definition],
+    ...optionalField(
+      "role",
+      label.role,
+      (role) =>
+        new Map<string, unknown>([
+          ["slot", role.slot],
+          ...optionalField("name", role.name, String),
+        ]),
+    ),
+    ...optionalField("predicate", label.predicate, Number),
+  ]);
+}
+
+function encodeRelationIdentity(id: RelationIdentity): Map<string, unknown> {
   return new Map<string, unknown>([
     ["relation_id", id.relationId],
     ["relation_type", id.relationType],
-    ...optionalField("assertion_id", id.assertionId, encodeAssertionId),
-    ...optionalField(
-      "open_label",
-      id.openLabel,
-      (label) =>
-        new Map<string, unknown>([
-          ["text", label.text],
-          ["definition", label.definition],
-          ...optionalField(
-            "role",
-            label.role,
-            (role) =>
+    ...optionalField("open_label", id.openLabel, encodeOpenRelationLabel),
+    ["symmetric", id.symmetric],
+    [
+      "evidence",
+      new Map<string, unknown>([
+        ["count", id.evidence.count],
+        [
+          "sources",
+          id.evidence.sources.map(
+            (source) =>
               new Map<string, unknown>([
-                ["slot", role.slot],
-                ...optionalField("name", role.name, String),
+                ["memory_id", source.memoryId],
+                ...optionalField("assertion_id", source.assertionId, encodeAssertionId),
               ]),
           ),
-        ]),
-    ),
+        ],
+      ]),
+    ],
   ]);
 }
 
@@ -11008,73 +11117,47 @@ function decodeRelationRole(value: unknown): RelationRole {
 }
 
 function decodeOpenRelationLabel(value: unknown): OpenRelationLabel {
-  const m = closedMap(value, ["text", "definition", "role"]);
+  const m = closedMap(value, ["text", "definition", "role", "predicate"]);
   return {
     text: asStr(field(m, "text")),
     definition: asStr(field(m, "definition")),
     ...(m.has("role") ? { role: decodeRelationRole(m.get("role")) } : {}),
+    ...(m.has("predicate") ? { predicate: asEventNumber(m.get("predicate"), 32) } : {}),
   };
 }
 
-function decodeTypedRelationIdentity(value: unknown): TypedRelationIdentity {
-  const m = closedMap(value, ["relation_id", "relation_type", "assertion_id", "open_label"]);
-  const assertionId = m.has("assertion_id") ? decodeAssertionId(m.get("assertion_id")) : null;
-  const openLabel = asOpt(m.get("open_label"), decodeOpenRelationLabel);
+function decodeRelationSource(value: unknown): RelationSource {
+  const m = closedMap(value, ["memory_id", "assertion_id"]);
   return {
-    relationId: asRelationUuid(field(m, "relation_id")),
-    relationType: asStr(field(m, "relation_type")),
-    ...(assertionId === null ? {} : { assertionId }),
-    ...(openLabel === null ? {} : { openLabel }),
+    memoryId: asRelationUuid(field(m, "memory_id")),
+    ...(m.has("assertion_id") ? { assertionId: decodeAssertionId(m.get("assertion_id")) } : {}),
   };
 }
 
-function encodeGenericRelationIdentity(id: GenericRelationIdentity): Map<string, unknown> {
-  return new Map<string, unknown>([
-    ["assertion_id", encodeAssertionId(id.assertionId)],
-    ["ordinal", id.ordinal],
-    ["slot", id.slot],
-    ...optionalField("role", id.role, String),
-    ["base_form", id.baseForm],
-    ["definition", id.definition],
-    ["lang", id.lang],
-  ]);
-}
-
-function decodeGenericRelationIdentity(value: unknown): GenericRelationIdentity {
-  const m = closedMap(value, [
-    "assertion_id",
-    "ordinal",
-    "slot",
-    "role",
-    "base_form",
-    "definition",
-    "lang",
-  ]);
-  const slot = asTextEnum(field(m, "slot"), genericRelationSlots);
-  const role = m.has("role") ? asStr(m.get("role")) : null;
-  if (slot === "qualifier" && role === null) throw new CborError("a qualifier role must be named");
+function decodeRelationEvidence(value: unknown): RelationEvidence {
+  const m = closedMap(value, ["count", "sources"]);
   return {
-    assertionId: decodeAssertionId(field(m, "assertion_id")),
-    ordinal: asEventNumber(field(m, "ordinal"), 32),
-    slot,
-    ...(role === null ? {} : { role }),
-    baseForm: asStr(field(m, "base_form")),
-    definition: asStr(field(m, "definition")),
-    lang: asStr(field(m, "lang")),
+    count: asEventNumber(field(m, "count"), 32),
+    sources: asArray(field(m, "sources")).map(decodeRelationSource),
   };
-}
-
-function encodeRelationIdentity(identity: RelationIdentity): Map<string, unknown> {
-  return "typed" in identity
-    ? new Map([["typed", encodeTypedRelationIdentity(identity.typed)]])
-    : new Map([["generic", encodeGenericRelationIdentity(identity.generic)]]);
 }
 
 function decodeRelationIdentity(value: unknown): RelationIdentity {
-  const [tag, body] = asTagged(value);
-  if (tag === "typed") return { typed: decodeTypedRelationIdentity(body) };
-  if (tag === "generic") return { generic: decodeGenericRelationIdentity(body) };
-  throw new CborError(`unknown relation identity: ${tag}`);
+  const m = closedMap(value, [
+    "relation_id",
+    "relation_type",
+    "open_label",
+    "symmetric",
+    "evidence",
+  ]);
+  const openLabel = m.has("open_label") ? decodeOpenRelationLabel(m.get("open_label")) : null;
+  return {
+    relationId: asRelationUuid(field(m, "relation_id")),
+    relationType: asStr(field(m, "relation_type")),
+    ...(openLabel === null ? {} : { openLabel }),
+    symmetric: asBool(field(m, "symmetric")),
+    evidence: decodeRelationEvidence(field(m, "evidence")),
+  };
 }
 
 function decodeAssertionRelationQualification(m: Map<string, unknown>) {
@@ -11085,46 +11168,11 @@ function decodeAssertionRelationQualification(m: Map<string, unknown>) {
   };
 }
 
-export interface GenericRelationView {
-  identity: GenericRelationIdentity;
-  fromEntity: WireUuid;
-  toEntity: WireUuid;
-  polarity: AssertionPolarity;
-  modality: AssertionModality;
-  recurrence: Recurrence;
-}
-
-function encodeGenericRelationView(r: GenericRelationView): Map<string, unknown> {
-  return new Map<string, unknown>([
-    ["identity", encodeGenericRelationIdentity(r.identity)],
-    ["from_entity", r.fromEntity],
-    ["to_entity", r.toEntity],
-    ["polarity", r.polarity],
-    ["modality", r.modality],
-    ["recurrence", r.recurrence],
-  ]);
-}
-
-function decodeGenericRelationView(value: unknown): GenericRelationView {
-  const m = closedMap(value, [
-    "identity",
-    "from_entity",
-    "to_entity",
-    "polarity",
-    "modality",
-    "recurrence",
-  ]);
-  return {
-    identity: decodeGenericRelationIdentity(field(m, "identity")),
-    fromEntity: asRelationUuid(field(m, "from_entity")),
-    toEntity: asRelationUuid(field(m, "to_entity")),
-    ...decodeAssertionRelationQualification(m),
-  };
-}
-
-/** A full relation row as returned by reads: type, endpoints, properties, evidence, confidence, bi-temporal window, and chain/tombstone state. */
-export interface TypedRelationView {
-  identity: TypedRelationIdentity;
+/** An entity edge: its identity, qualification, endpoints in the direction
+ * the fact reads, validity and history. Optional supersession and validity
+ * fields use zero sentinels. */
+export interface RelationView {
+  identity: RelationIdentity;
   chainRoot: WireUuid;
   polarity: AssertionPolarity;
   modality: AssertionModality;
@@ -11132,7 +11180,6 @@ export interface TypedRelationView {
   fromEntity: WireUuid;
   toEntity: WireUuid;
   propertiesBlob: Uint8Array;
-  evidence: EvidenceRefWire;
   extractorId: number;
   extractedAtUnixNanos: bigint;
   confidence: number;
@@ -11143,12 +11190,11 @@ export interface TypedRelationView {
   supersedes: WireUuid;
   tombstoned: boolean;
   tombstonedAtUnixNanos: bigint;
-  flags: number;
 }
 
-function encodeTypedRelationView(r: TypedRelationView): Map<string, unknown> {
+function encodeRelationView(r: RelationView): Map<string, unknown> {
   return new Map<string, unknown>([
-    ["identity", encodeTypedRelationIdentity(r.identity)],
+    ["identity", encodeRelationIdentity(r.identity)],
     ["chain_root", r.chainRoot],
     ["polarity", r.polarity],
     ["modality", r.modality],
@@ -11156,7 +11202,6 @@ function encodeTypedRelationView(r: TypedRelationView): Map<string, unknown> {
     ["from_entity", r.fromEntity],
     ["to_entity", r.toEntity],
     ["properties_blob", Array.from(r.propertiesBlob)],
-    ["evidence", encodeEvidence(r.evidence)],
     ["extractor_id", r.extractorId],
     ["extracted_at_unix_nanos", r.extractedAtUnixNanos],
     ["confidence", f32(r.confidence)],
@@ -11167,20 +11212,37 @@ function encodeTypedRelationView(r: TypedRelationView): Map<string, unknown> {
     ["supersedes", r.supersedes],
     ["tombstoned", r.tombstoned],
     ["tombstoned_at_unix_nanos", r.tombstonedAtUnixNanos],
-    ["flags", r.flags],
   ]);
 }
 
-function decodeTypedRelationView(value: unknown): TypedRelationView {
-  const m = asMap(value);
+function decodeRelationView(value: unknown): RelationView {
+  const m = closedMap(value, [
+    "identity",
+    "chain_root",
+    "polarity",
+    "modality",
+    "recurrence",
+    "from_entity",
+    "to_entity",
+    "properties_blob",
+    "extractor_id",
+    "extracted_at_unix_nanos",
+    "confidence",
+    "valid_from_unix_nanos",
+    "valid_to_unix_nanos",
+    "version",
+    "superseded_by",
+    "supersedes",
+    "tombstoned",
+    "tombstoned_at_unix_nanos",
+  ]);
   return {
-    identity: decodeTypedRelationIdentity(field(m, "identity")),
+    identity: decodeRelationIdentity(field(m, "identity")),
     chainRoot: asRelationUuid(field(m, "chain_root")),
     ...decodeAssertionRelationQualification(m),
     fromEntity: asRelationUuid(field(m, "from_entity")),
     toEntity: asRelationUuid(field(m, "to_entity")),
     propertiesBlob: Uint8Array.from(asArray(field(m, "properties_blob")).map(asNum)),
-    evidence: decodeEvidence(field(m, "evidence")),
     extractorId: asNum(field(m, "extractor_id")),
     extractedAtUnixNanos: asBig(field(m, "extracted_at_unix_nanos")),
     confidence: asNum(field(m, "confidence")),
@@ -11191,31 +11253,61 @@ function decodeTypedRelationView(value: unknown): TypedRelationView {
     supersedes: asRelationUuid(field(m, "supersedes")),
     tombstoned: asBool(field(m, "tombstoned")),
     tombstonedAtUnixNanos: asBig(field(m, "tombstoned_at_unix_nanos")),
-    flags: asNum(field(m, "flags")),
   };
 }
 
-export type RelationView = { typed: TypedRelationView } | { generic: GenericRelationView };
+/** The validity windows a relation or graph read admits: `"any"` admits every
+ * window; `asOf` the windows that hold at `atUnixNanos`; `window` those
+ * overlapping `[fromUnixNanos, toUnixNanos)` — at least one bound, and
+ * `from < to` when both are present. A fact with no recorded validity holds
+ * at every time and passes every filter. */
+export type ValidityFilterWire =
+  | "any"
+  | { asOf: { atUnixNanos: bigint } }
+  | { window: { fromUnixNanos?: bigint; toUnixNanos?: bigint } };
 
-function encodeRelationView(view: RelationView): Map<string, unknown> {
-  return "typed" in view
-    ? new Map([["typed", encodeTypedRelationView(view.typed)]])
-    : new Map([["generic", encodeGenericRelationView(view.generic)]]);
+function encodeValidityFilter(v: ValidityFilterWire): unknown {
+  if (v === "any") return "any";
+  if ("asOf" in v) {
+    return tagged("as_of", new Map<string, unknown>([["at_unix_nanos", v.asOf.atUnixNanos]]));
+  }
+  return tagged(
+    "window",
+    new Map<string, unknown>([
+      ...optionalField("from_unix_nanos", v.window.fromUnixNanos, (n) => n),
+      ...optionalField("to_unix_nanos", v.window.toUnixNanos, (n) => n),
+    ]),
+  );
 }
 
-function decodeRelationView(value: unknown): RelationView {
+function decodeValidityFilter(value: unknown): ValidityFilterWire {
+  if (value === "any") return "any";
   const [tag, body] = asTagged(value);
-  if (tag === "typed") return { typed: decodeTypedRelationView(body) };
-  if (tag === "generic") return { generic: decodeGenericRelationView(body) };
-  throw new CborError(`unknown relation view: ${tag}`);
+  if (tag === "as_of") {
+    const m = closedMap(body, ["at_unix_nanos"]);
+    return { asOf: { atUnixNanos: asBig(field(m, "at_unix_nanos")) } };
+  }
+  if (tag === "window") {
+    const m = closedMap(body, ["from_unix_nanos", "to_unix_nanos"]);
+    return {
+      window: {
+        ...(m.has("from_unix_nanos") ? { fromUnixNanos: asBig(m.get("from_unix_nanos")) } : {}),
+        ...(m.has("to_unix_nanos") ? { toUnixNanos: asBig(m.get("to_unix_nanos")) } : {}),
+      },
+    };
+  }
+  throw new CborError(`unknown validity filter: ${tag}`);
 }
 
-/** RELATION_LIST_FROM (`0x0154`): page through relations originating at an entity, with type/time filters and a cursor. */
+/** RELATION_LIST_FROM (`0x0154`): page through relations originating at an entity, with type/label/validity filters and a cursor. */
 export interface RelationListFromRequest {
   fromEntity: WireUuid;
   relationTypeFilter: string;
-  timeRangeStartUnixNanos: bigint;
-  timeRangeEndUnixNanos: bigint;
+  /** `""` = any open label; otherwise only edges whose open label has the
+   * same canonical form. */
+  labelFilter: string;
+  /** Keep the edges whose validity window passes this filter. */
+  validity: ValidityFilterWire;
   includeSuperseded: boolean;
   includeTombstoned: boolean;
   limit: number;
@@ -11232,8 +11324,8 @@ export function encodeRelationListFrom(p: RelationListFromRequest): Uint8Array {
       [
         ["from_entity", p.fromEntity],
         ["relation_type_filter", p.relationTypeFilter],
-        ["time_range_start_unix_nanos", p.timeRangeStartUnixNanos],
-        ["time_range_end_unix_nanos", p.timeRangeEndUnixNanos],
+        ["label_filter", p.labelFilter],
+        ["validity", encodeValidityFilter(p.validity)],
         ["include_superseded", p.includeSuperseded],
         ["include_tombstoned", p.includeTombstoned],
         ["limit", p.limit],
@@ -11250,8 +11342,8 @@ export function decodeRelationListFrom(bytes: Uint8Array): RelationListFromReque
   return {
     fromEntity: asBytes(field(m, "from_entity")),
     relationTypeFilter: asStr(field(m, "relation_type_filter")),
-    timeRangeStartUnixNanos: asBig(field(m, "time_range_start_unix_nanos")),
-    timeRangeEndUnixNanos: asBig(field(m, "time_range_end_unix_nanos")),
+    labelFilter: asStr(field(m, "label_filter")),
+    validity: decodeValidityFilter(field(m, "validity")),
     includeSuperseded: asBool(field(m, "include_superseded")),
     includeTombstoned: asBool(field(m, "include_tombstoned")),
     limit: asNum(field(m, "limit")),
@@ -11291,12 +11383,15 @@ export function decodeRelationListFromResponse(bytes: Uint8Array): RelationListF
   };
 }
 
-/** RELATION_LIST_TO (`0x0155`): page through relations pointing at an entity, with type/time filters and a cursor. */
+/** RELATION_LIST_TO (`0x0155`): page through relations pointing at an entity, with type/label/validity filters and a cursor. */
 export interface RelationListToRequest {
   toEntity: WireUuid;
   relationTypeFilter: string;
-  timeRangeStartUnixNanos: bigint;
-  timeRangeEndUnixNanos: bigint;
+  /** `""` = any open label; otherwise only edges whose open label has the
+   * same canonical form. */
+  labelFilter: string;
+  /** Keep the edges whose validity window passes this filter. */
+  validity: ValidityFilterWire;
   includeSuperseded: boolean;
   includeTombstoned: boolean;
   limit: number;
@@ -11313,8 +11408,8 @@ export function encodeRelationListTo(p: RelationListToRequest): Uint8Array {
       [
         ["to_entity", p.toEntity],
         ["relation_type_filter", p.relationTypeFilter],
-        ["time_range_start_unix_nanos", p.timeRangeStartUnixNanos],
-        ["time_range_end_unix_nanos", p.timeRangeEndUnixNanos],
+        ["label_filter", p.labelFilter],
+        ["validity", encodeValidityFilter(p.validity)],
         ["include_superseded", p.includeSuperseded],
         ["include_tombstoned", p.includeTombstoned],
         ["limit", p.limit],
@@ -11331,8 +11426,8 @@ export function decodeRelationListTo(bytes: Uint8Array): RelationListToRequest {
   return {
     toEntity: asBytes(field(m, "to_entity")),
     relationTypeFilter: asStr(field(m, "relation_type_filter")),
-    timeRangeStartUnixNanos: asBig(field(m, "time_range_start_unix_nanos")),
-    timeRangeEndUnixNanos: asBig(field(m, "time_range_end_unix_nanos")),
+    labelFilter: asStr(field(m, "label_filter")),
+    validity: decodeValidityFilter(field(m, "validity")),
     includeSuperseded: asBool(field(m, "include_superseded")),
     includeTombstoned: asBool(field(m, "include_tombstoned")),
     limit: asNum(field(m, "limit")),
@@ -11552,12 +11647,19 @@ export function decodeRelationTombstoneResponse(bytes: Uint8Array): RelationTomb
   return { tombstonedAtUnixNanos: asBig(field(m, "tombstoned_at_unix_nanos")) };
 }
 
-/** One hop in a traversal path: the relation edge crossed, its endpoints, the
- * relation type, and the hop depth from the start entity. */
+const stepDirections = ["forward", "reverse"] as const;
+/** How a traversal step walked its edge: `forward` from the edge's stored
+ * source to its target, `reverse` from its stored target back to its source. */
+export type StepDirectionWire = (typeof stepDirections)[number];
+
+/** One hop in a traversal path, in walk order: `from` is the entity the walk
+ * left, `to` the entity it reached, `direction` how it walked the edge, and
+ * `depth` the hop count from the start entity. */
 export interface TraversalStepWire {
   identity: RelationIdentity;
   from: WireUuid;
   to: WireUuid;
+  direction: StepDirectionWire;
   polarity: AssertionPolarity;
   modality: AssertionModality;
   recurrence: Recurrence;
@@ -11570,6 +11672,7 @@ function encodeTraversalStep(s: TraversalStepWire): Map<string, unknown> {
     ["identity", encodeRelationIdentity(s.identity)],
     ["from", s.from],
     ["to", s.to],
+    ["direction", s.direction],
     ["polarity", s.polarity],
     ["modality", s.modality],
     ["recurrence", s.recurrence],
@@ -11579,11 +11682,21 @@ function encodeTraversalStep(s: TraversalStepWire): Map<string, unknown> {
 
 /** Decode one {@link TraversalStepWire} from a CBOR map. */
 function decodeTraversalStep(value: unknown): TraversalStepWire {
-  const m = asMap(value);
+  const m = closedMap(value, [
+    "identity",
+    "from",
+    "to",
+    "direction",
+    "polarity",
+    "modality",
+    "recurrence",
+    "depth",
+  ]);
   return {
     identity: decodeRelationIdentity(field(m, "identity")),
     from: asRelationUuid(field(m, "from")),
     to: asRelationUuid(field(m, "to")),
+    direction: asTextEnum(field(m, "direction"), stepDirections),
     ...decodeAssertionRelationQualification(m),
     depth: asNum(field(m, "depth")),
   };
@@ -11606,15 +11719,18 @@ function decodeTraversalPath(value: unknown): TraversalPathWire {
 }
 
 /** RELATION_TRAVERSE (`0x0156`) request. Multi-hop walk of the relation graph
- * from `startEntity`; `direction` is outgoing/incoming/both, the bounds cap the
- * search, and `timeAtUnixNanos` walks the graph as it stood at a record time. */
+ * from `startEntity`; `direction` is outgoing/incoming/both, `maxDepth` in
+ * `1..=5`, `maxNodes` in `1..=1000` caps the entities reached besides the
+ * start; `relationTypes` and `labels` are each empty for any, and `validity`
+ * admits only edges whose validity window passes it. */
 export interface RelationTraverseRequest {
   startEntity: WireUuid;
   relationTypes: string[];
+  labels: string[];
   direction: number;
   maxDepth: number;
   maxNodes: number;
-  timeAtUnixNanos: bigint;
+  validity: ValidityFilterWire;
   includeSuperseded: boolean;
   /** Effective identity this traversal runs as, on behalf of the connection
    * principal. `null` (the common case, CBOR-omitted) runs as the connection's
@@ -11630,10 +11746,11 @@ export function encodeRelationTraverse(p: RelationTraverseRequest): Uint8Array {
       [
         ["start_entity", p.startEntity],
         ["relation_types", p.relationTypes],
+        ["labels", p.labels],
         ["direction", p.direction],
         ["max_depth", p.maxDepth],
         ["max_nodes", p.maxNodes],
-        ["time_at_unix_nanos", p.timeAtUnixNanos],
+        ["validity", encodeValidityFilter(p.validity)],
         ["include_superseded", p.includeSuperseded],
       ],
       p.actAs,
@@ -11647,19 +11764,50 @@ export function decodeRelationTraverse(bytes: Uint8Array): RelationTraverseReque
   return {
     startEntity: asBytes(field(m, "start_entity")),
     relationTypes: asArray(field(m, "relation_types")).map(asStr),
+    labels: asArray(field(m, "labels")).map(asStr),
     direction: asNum(field(m, "direction")),
     maxDepth: asNum(field(m, "max_depth")),
     maxNodes: asNum(field(m, "max_nodes")),
-    timeAtUnixNanos: asBig(field(m, "time_at_unix_nanos")),
+    validity: decodeValidityFilter(field(m, "validity")),
     includeSuperseded: asBool(field(m, "include_superseded")),
     actAs: decodeOptActAs(m),
   };
 }
 
-/** RELATION_TRAVERSE_RESP (`0x01D6`), one streamed frame. `isFinal` marks the
- * last; `truncated` flags a bound was hit before the graph was exhausted. */
+/** One entity a traversal reached, or its start. */
+export interface TraversalNodeWire {
+  entityId: WireUuid;
+  /** The entity's readable name; `null` when no readable mention names it. */
+  name: string | null;
+  /** The entity's open kind; `null` when no labelled evidence created it. */
+  kind: string | null;
+}
+
+function encodeTraversalNode(n: TraversalNodeWire): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["entity_id", n.entityId],
+    ["name", n.name],
+    ["kind", n.kind],
+  ]);
+}
+
+function decodeTraversalNode(value: unknown): TraversalNodeWire {
+  const m = closedMap(value, ["entity_id", "name", "kind"]);
+  return {
+    entityId: asRelationUuid(field(m, "entity_id")),
+    name: asOpt(field(m, "name"), asStr),
+    kind: asOpt(field(m, "kind"), asStr),
+  };
+}
+
+/** RELATION_TRAVERSE_RESP (`0x01D6`). The walk is breadth-first and reaches
+ * each entity once; `nodes` holds the start and every entity a returned path
+ * touches. `truncated` is true when `maxNodes` or an expansion's row cap cut
+ * the walk; `totalPaths` equals `paths.length` and is a lower bound when
+ * truncated. */
 export interface RelationTraverseResponseFrame {
   paths: TraversalPathWire[];
+  nodes: TraversalNodeWire[];
   totalPaths: number;
   truncated: boolean;
   isFinal: boolean;
@@ -11670,6 +11818,7 @@ export function encodeRelationTraverseResponse(p: RelationTraverseResponseFrame)
   return toCbor(
     new Map<string, unknown>([
       ["paths", p.paths.map(encodeTraversalPath)],
+      ["nodes", p.nodes.map(encodeTraversalNode)],
       ["total_paths", p.totalPaths],
       ["truncated", p.truncated],
       ["is_final", p.isFinal],
@@ -11682,6 +11831,7 @@ export function decodeRelationTraverseResponse(bytes: Uint8Array): RelationTrave
   const m = asMap(fromCbor(bytes));
   return {
     paths: asArray(field(m, "paths")).map(decodeTraversalPath),
+    nodes: asArray(field(m, "nodes")).map(decodeTraversalNode),
     totalPaths: asNum(field(m, "total_paths")),
     truncated: asBool(field(m, "truncated")),
     isFinal: asBool(field(m, "is_final")),

@@ -1055,10 +1055,16 @@ def test_memories_lifecycle_wire():
                 {
                     "group": "shared_entity",
                     "count": 2,
-                    "items": [{"memory": sourced_memory, "via": ident}],
+                    "count_exact": True,
+                    "items": [{"memory": sourced_memory, "via": [ident, ident]}],
                     "next_cursor": [42],
                 },
-                {"group": "same_exchange", "count": 1, "items": [{"memory": memory}]},
+                {
+                    "group": "same_exchange",
+                    "count": 1,
+                    "count_exact": False,
+                    "items": [{"memory": memory}],
+                },
             ]
         },
     )

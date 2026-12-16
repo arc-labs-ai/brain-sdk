@@ -112,7 +112,7 @@ import {
   encodeUnsubscribeResponse,
   ResolutionOutcomeWire,
   type EntityView,
-  type TypedRelationView,
+  type RelationView,
   type StatementView,
   type SubscriptionEvent,
 } from "../../src/wire/types.js";
@@ -168,8 +168,13 @@ const STATEMENT_VIEW: StatementView = {
   state: ClaimStateWire.Current,
 };
 
-const RELATION_VIEW: TypedRelationView = {
-  identity: { relationId: ID16(0x33), relationType: "collaborated_with" },
+const RELATION_VIEW: RelationView = {
+  identity: {
+    relationId: ID16(0x33),
+    relationType: "collaborated_with",
+    symmetric: true,
+    evidence: { count: 2, sources: [{ memoryId: ID16(0x66) }] },
+  },
   chainRoot: ID16(0x33),
   polarity: "positive",
   modality: "actual",
@@ -177,7 +182,6 @@ const RELATION_VIEW: TypedRelationView = {
   fromEntity: ID16(0x11),
   toEntity: ID16(0x55),
   propertiesBlob: new Uint8Array(0),
-  evidence: { kind: "Overflow", id: ID16(0x66) },
   extractorId: 1,
   extractedAtUnixNanos: 9n,
   confidence: 0.25,
@@ -188,7 +192,6 @@ const RELATION_VIEW: TypedRelationView = {
   supersedes: new Uint8Array(16),
   tombstoned: false,
   tombstonedAtUnixNanos: 0n,
-  flags: 1,
 };
 
 describe("LINK / UNLINK round-trip", () => {
@@ -363,6 +366,7 @@ describe("ENTITY read-side round-trip", () => {
     rt(encodeEntityList, decodeEntityList, {
       entityTypeId: 7,
       namePrefix: "Ada",
+      kind: "person",
       mentionCountMin: 1,
       includeTombstoned: false,
       includeMerged: false,
@@ -443,8 +447,8 @@ describe("RELATION read-side round-trip", () => {
     rt(encodeRelationListFrom, decodeRelationListFrom, {
       fromEntity: ID16(0x11),
       relationTypeFilter: "",
-      timeRangeStartUnixNanos: 0n,
-      timeRangeEndUnixNanos: 0n,
+      labelFilter: "",
+      validity: "any",
       includeSuperseded: false,
       includeTombstoned: false,
       limit: 25,
@@ -452,7 +456,7 @@ describe("RELATION read-side round-trip", () => {
       actAs: null,
     });
     rt(encodeRelationListFromResponse, decodeRelationListFromResponse, {
-      items: [{ typed: RELATION_VIEW }],
+      items: [RELATION_VIEW],
       nextCursor: new Uint8Array(0),
       cumulativeCount: 1,
       isFinal: true,
@@ -460,8 +464,8 @@ describe("RELATION read-side round-trip", () => {
     rt(encodeRelationListTo, decodeRelationListTo, {
       toEntity: ID16(0x55),
       relationTypeFilter: "collaborated_with",
-      timeRangeStartUnixNanos: 1n,
-      timeRangeEndUnixNanos: 2n,
+      labelFilter: "works with",
+      validity: { window: { fromUnixNanos: 1n, toUnixNanos: 2n } },
       includeSuperseded: true,
       includeTombstoned: true,
       limit: 25,

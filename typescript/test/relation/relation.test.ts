@@ -87,11 +87,9 @@ describe.skipIf(T === null)("relation (integration)", () => {
         })
       ).value;
       expect(got.relation).toMatchObject({
-        typed: {
-          identity: { relationId: created.relationId, relationType: "org:collaborated_with" },
-          fromEntity: a,
-          toEntity: b,
-        },
+        identity: { relationId: created.relationId, relationType: "org:collaborated_with" },
+        fromEntity: a,
+        toEntity: b,
       });
 
       const superseded = await rejectionOf(
@@ -158,7 +156,8 @@ describe.skipIf(T === null)("relation (integration)", () => {
           direction: 0, // outgoing
           maxDepth: 2,
           maxNodes: 100,
-          timeAtUnixNanos: 0n,
+          labels: [],
+          validity: "any",
           includeSuperseded: false,
           actAs: null,
         })
@@ -168,16 +167,12 @@ describe.skipIf(T === null)("relation (integration)", () => {
         expect(path.steps.length, "a returned path carries at least one hop").toBeGreaterThan(0);
         path.steps.forEach((step, i) => {
           expect(step.depth, "hops are depth-ordered from the anchor").toBe(i + 1);
-          expect(step.identity).toMatchObject({ typed: { relationType: "org:collaborated_with" } });
+          expect(step.identity).toMatchObject({ relationType: "org:collaborated_with" });
         });
       }
       const firstHops = paths.map((p) => p.steps[0]!);
       expect(
-        firstHops.some(
-          (s) =>
-            "typed" in s.identity &&
-            [...s.identity.typed.relationId].join() === [...created.relationId].join(),
-        ),
+        firstHops.some((s) => [...s.identity.relationId].join() === [...created.relationId].join()),
         "the walk from the anchor reaches the relation created in this space",
       ).toBe(true);
     } finally {
