@@ -1374,51 +1374,9 @@ def _relation_identity(d: dict[str, Any]) -> RelationIdentity:
 
 
 @dataclass
-class RelationDetail(HttpMetadata):
-    label: RelationLabel
-    relation_id: str | None
-    assertion_id: AssertionId | None
-    ordinal: int | None
-    from_entity: str
-    to_entity: str
-    polarity: Polarity
-    modality: Modality
-    recurrence: Recurrence
+class RelationRecord:
+    """The lifecycle of a stored relation row."""
 
-    @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> RelationDetail:
-        identity = _relation_identity(d)
-        fields = {
-            **result_metadata(d),
-            **identity,
-            "from_entity": d["from_entity"],
-            "to_entity": d["to_entity"],
-            "polarity": Polarity(d["polarity"]),
-            "modality": Modality(d["modality"]),
-            "recurrence": Recurrence(d["recurrence"]),
-        }
-        if "generic" in identity["label"]:
-            return cls(**fields)
-        return TypedRelationDetail(
-            **fields,
-            confidence=d["confidence"],
-            valid_from_unix_nanos=d["valid_from_unix_nanos"],
-            valid_to_unix_nanos=d["valid_to_unix_nanos"],
-            is_symmetric=d["is_symmetric"],
-            tombstoned=d["tombstoned"],
-            properties=d.get("properties"),
-            version=d["version"],
-            superseded_by=d.get("superseded_by"),
-            supersedes=d.get("supersedes"),
-            chain_root=d["chain_root"],
-            extractor_id=d["extractor_id"],
-            extracted_at_unix_nanos=d["extracted_at_unix_nanos"],
-            tombstoned_at_unix_nanos=d["tombstoned_at_unix_nanos"],
-        )
-
-
-@dataclass
-class TypedRelationDetail(RelationDetail):
     confidence: float
     valid_from_unix_nanos: int
     valid_to_unix_nanos: int
@@ -1429,9 +1387,62 @@ class TypedRelationDetail(RelationDetail):
     extractor_id: int
     extracted_at_unix_nanos: int
     tombstoned_at_unix_nanos: int
-    properties: str | None = None
-    superseded_by: str | None = None
-    supersedes: str | None = None
+    properties: str | None
+    superseded_by: str | None
+    supersedes: str | None
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RelationRecord:
+        return cls(
+            confidence=d["confidence"],
+            valid_from_unix_nanos=d["valid_from_unix_nanos"],
+            valid_to_unix_nanos=d["valid_to_unix_nanos"],
+            is_symmetric=d["is_symmetric"],
+            tombstoned=d["tombstoned"],
+            version=d["version"],
+            chain_root=d["chain_root"],
+            extractor_id=d["extractor_id"],
+            extracted_at_unix_nanos=d["extracted_at_unix_nanos"],
+            tombstoned_at_unix_nanos=d["tombstoned_at_unix_nanos"],
+            properties=d.get("properties"),
+            superseded_by=d.get("superseded_by"),
+            supersedes=d.get("supersedes"),
+        )
+
+
+@dataclass
+class RelationDetail(HttpMetadata):
+    """One relation row. Every row has this shape; ``record`` is the stored
+    relation's lifecycle and is ``None`` for an edge projected from an
+    assertion."""
+
+    label: RelationLabel
+    relation_id: str | None
+    assertion_id: AssertionId | None
+    ordinal: int | None
+    from_entity: str
+    to_entity: str
+    polarity: Polarity
+    modality: Modality
+    recurrence: Recurrence
+    record: RelationRecord | None
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RelationDetail:
+        identity = _relation_identity(d)
+        record = _optional(d, "record", RelationRecord.from_dict)
+        if ("typed" in identity["label"]) != (record is not None):
+            raise ValueError("relation record does not match its identity")
+        return cls(
+            **result_metadata(d),
+            **identity,
+            from_entity=d["from_entity"],
+            to_entity=d["to_entity"],
+            polarity=Polarity(d["polarity"]),
+            modality=Modality(d["modality"]),
+            recurrence=Recurrence(d["recurrence"]),
+            record=record,
+        )
 
 
 @dataclass

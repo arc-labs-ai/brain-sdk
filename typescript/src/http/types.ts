@@ -1859,8 +1859,9 @@ export interface TypedRelationIdentity {
     generic?: never;
   };
   relationId: string;
-  assertionId?: AssertionId;
-  ordinal?: never;
+  /** The assertion that projected this edge; `null` on an authored edge. */
+  assertionId: AssertionId | null;
+  ordinal: null;
 }
 
 export type GenericRelationSlot =
@@ -1901,7 +1902,7 @@ export interface GenericRelationIdentity {
   };
   assertionId: AssertionId;
   ordinal: number;
-  relationId?: never;
+  relationId: null;
 }
 
 export type RelationIdentity = TypedRelationIdentity | GenericRelationIdentity;
@@ -1915,17 +1916,18 @@ interface RelationEndpoints extends HttpMetadata {
   recurrence: Recurrence;
 }
 
-export interface TypedRelationDetail extends RelationEndpoints, TypedRelationIdentity {
+/** The lifecycle of a stored relation row. */
+export interface RelationRecord {
   confidence: number;
   validFromUnixNanos: bigint;
   /** `0n` = still valid. */
   validToUnixNanos: bigint;
   isSymmetric: boolean;
-  /** The opaque property blob as lowercase hex; absent when empty.
+  /** The opaque property blob as lowercase hex; `null` when empty.
    *
    * A supersede REPLACES the blob, so revising only a relation's validity
    * drops its properties unless the caller read them back first. */
-  properties?: string;
+  properties: string | null;
 
   // --- supersession + provenance ---------------------------------------
   //
@@ -1937,10 +1939,10 @@ export interface TypedRelationDetail extends RelationEndpoints, TypedRelationIde
 
   /** Position in the supersession chain, 1-based. */
   version: number;
-  /** The relation that replaced this one; absent while it is current. */
-  supersededBy?: string;
-  /** The relation this one replaced; absent if it is the first. */
-  supersedes?: string;
+  /** The relation that replaced this one; `null` while it is current. */
+  supersededBy: string | null;
+  /** The relation this one replaced; `null` if it is the first. */
+  supersedes: string | null;
   /** First relation in the chain — the edge's stable identity across every
    * revision of it, and so the key to group revisions by. `relationId`
    * changes on each supersede; this does not. */
@@ -1956,7 +1958,11 @@ export interface TypedRelationDetail extends RelationEndpoints, TypedRelationIde
   tombstoned: boolean;
 }
 
-export type RelationDetail = TypedRelationDetail | (RelationEndpoints & GenericRelationIdentity);
+/** One relation row. Every row has this shape: `record` is the stored
+ * relation's lifecycle, `null` for an edge projected from an assertion. */
+export type RelationDetail =
+  | (RelationEndpoints & TypedRelationIdentity & { record: RelationRecord })
+  | (RelationEndpoints & GenericRelationIdentity & { record: null });
 
 export interface ListRelationsResult extends HttpMetadata {
   relations: RelationDetail[];

@@ -964,7 +964,7 @@ export class BrainHttpClient {
       { query },
       options,
     );
-    result.relations.forEach(checkProjectedRelation);
+    result.relations.forEach(checkRelationDetail);
     return result;
   }
 
@@ -980,7 +980,7 @@ export class BrainHttpClient {
       { query },
       options,
     );
-    checkProjectedRelation(result);
+    checkRelationDetail(result);
     return result;
   }
 
@@ -1957,7 +1957,7 @@ function checkProjectedRelation(
     if (
       typeof row.label.typed.relationType === "string" &&
       typeof row.relationId === "string" &&
-      row.ordinal === undefined
+      row.ordinal === null
     )
       return;
   } else if (row.label?.generic != null && row.label.typed === undefined) {
@@ -1967,13 +1967,22 @@ function checkProjectedRelation(
       typeof baseForm === "string" &&
       typeof definition === "string" &&
       typeof lang === "string" &&
-      row.relationId === undefined &&
-      row.assertionId !== undefined &&
+      row.relationId === null &&
+      row.assertionId != null &&
       isU32(row.ordinal)
     )
       return;
   }
   throw new SyntaxError("invalid HTTP relation label or identity");
+}
+
+/** A stored relation carries its `record`; an assertion projection's is `null`. */
+function checkRelationDetail(row: RelationDetail): void {
+  checkProjectedRelation(row);
+  const stored = row.label.typed != null;
+  if (stored !== (row.record !== null && typeof row.record === "object")) {
+    throw new SyntaxError("invalid HTTP relation record");
+  }
 }
 
 function checkReceiptRows({ rows, total, returned }: ReceiptRows<unknown>): void {
