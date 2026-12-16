@@ -109,6 +109,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &EntityListRequest {
                 entity_type_id: 1,
                 name_prefix: String::new(),
+                kind: String::new(),
                 mention_count_min: 0,
                 include_tombstoned: false,
                 include_merged: false,

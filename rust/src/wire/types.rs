@@ -3068,8 +3068,25 @@ pub struct GraphNode {
     pub id: [u8; 16],
     pub kind: GraphNodeKindWire,
     pub label: String,
-    /// Entity type qname (e.g. `brain:Person`); empty for non-entity nodes.
-    pub type_qname: String,
+    /// Declared entity type qname (e.g. `acme:Person`); `None` for an entity
+    /// of open type and for every other node.
+    pub type_qname: Option<String>,
+    /// Open entity kind (`person`, `organization`, …); `None` for an entity
+    /// created without labelled evidence and for every other node.
+    pub entity_kind: Option<String>,
+    /// A statement node's claim state; `None` for every other node.
+    pub state: Option<ClaimStateWire>,
+}
+
+/// The statement a `Fact` or `HasStatement` edge projects.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GraphStatementRef {
+    #[serde(with = "crate::wire::cbor::byte_array16")]
+    pub statement_id: [u8; 16],
+    /// The predicate's registry qname.
+    pub predicate: String,
+    pub state: ClaimStateWire,
 }
 
 /// Classifier returned by GRAPH_FETCH.
@@ -3096,14 +3113,16 @@ pub enum GraphEdgeKindWire {
 /// 3 = Mentions, 4..=11 = the memory↔memory builtin kinds in `EdgeKind` order
 /// (`4 + EdgeKind as u8`), i.e. 4 = Caused, 5 = FollowedBy, 6 = DerivedFrom,
 /// 7 = SimilarTo, 8 = Contradicts, 9 = Supports, 10 = References, 11 = PartOf.
-/// Relation edges carry their projection identity and all three qualifiers.
+/// Relation edges carry their projection identity and all three qualifiers;
+/// `Fact` and `HasStatement` edges carry the statement they project.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GraphEdge {
     pub from_id: [u8; 16],
     pub to_id: [u8; 16],
     pub kind: GraphEdgeKindWire,
-    /// Predicate / relation-type label; empty for `Mentions`.
+    /// Readable predicate, open label or relation type; empty for `Mentions`.
     pub label: String,
+    pub statement: Option<GraphStatementRef>,
     pub relation: Option<RelationIdentity>,
     pub polarity: Option<Polarity>,
     pub modality: Option<Modality>,
@@ -3119,6 +3138,12 @@ struct GraphEdgeFields {
     to_id: [u8; 16],
     kind: GraphEdgeKindWire,
     label: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_qualifier"
+    )]
+    statement: Option<GraphStatementRef>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -3147,6 +3172,15 @@ struct GraphEdgeFields {
 
 impl GraphEdge {
     fn validate_qualifiers(&self) -> Result<(), &'static str> {
+        let is_statement = matches!(
+            self.kind,
+            GraphEdgeKindWire::Fact | GraphEdgeKindWire::HasStatement
+        );
+        if is_statement != self.statement.is_some() {
+            return Err(
+                "fact and has_statement graph edges carry their statement, and only they do",
+            );
+        }
         match (
             self.kind == GraphEdgeKindWire::Relation,
             &self.relation,
@@ -3185,10 +3219,12 @@ impl<'de> Deserialize<'de> for GraphEdge {
 /// concept map (entity nodes + Relation/Fact edges); `include_statements` adds
 /// value-object statement nodes, `include_memories` adds source-memory nodes,
 /// `include_memory_edges` adds the stored memory↔memory links between them.
-/// The cursor is opaque, signed over the layer toggles.
+/// The export is one ordered sequence of rows (nodes and edges); a page holds
+/// at most `limit` rows and no row appears on two pages. The cursor is opaque,
+/// bound to the layer toggles and the validity filter.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GraphFetchRequest {
-    /// Page size, validated server-side to `1..=500`.
+    /// Most rows (nodes + edges) per page, validated server-side to `1..=500`.
     pub limit: u32,
     /// Empty on first page; opaque continuation token otherwise.
     pub cursor: Vec<u8>,
@@ -3197,22 +3233,22 @@ pub struct GraphFetchRequest {
     /// Emit source memory nodes + their `Mentions` edges.
     pub include_memories: bool,
     /// Emit the stored memory↔memory edges (`SimilarTo`, `FollowedBy`, …)
-    /// incident to the page's memory nodes. Requires `include_memories` —
-    /// setting it alone is rejected, because the edges would have no rendered
-    /// endpoints. A far endpoint outside the page is emitted as a memory node
-    /// so no edge dangles.
+    /// of each memory, a symmetric kind once per pair. Requires
+    /// `include_memories`; setting it alone is rejected.
     pub include_memory_edges: bool,
     /// Include tombstoned statements/relations. Default false.
     pub include_tombstoned: bool,
+    /// Keep only relations and statements whose validity window passes.
+    pub validity: ValidityFilterWire,
     /// Effective identity this export runs as. `None` (omitted on the wire)
     /// runs as the connection's own key-bound identity.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub act_as: Option<ActAs>,
 }
 
-/// One streaming GRAPH_FETCH_RESP frame (`0x01E3`). Nodes/edges may repeat
-/// across pages (completeness, not disjointness) — dedup by id. Empty
-/// `next_cursor` means exhausted.
+/// One GRAPH_FETCH_RESP frame (`0x01E3`): at most `limit` rows, none repeated
+/// from another page; join edges to nodes by id. Empty `next_cursor` means
+/// exhausted.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GraphFetchResponseFrame {
     pub nodes: Vec<GraphNode>,
@@ -5615,6 +5651,8 @@ pub struct EntityListRequest {
     pub entity_type_id: u32,
     /// Empty = no name filter.
     pub name_prefix: String,
+    /// Open kind to keep (`person`, `organization`, …); empty = every kind.
+    pub kind: String,
     /// Minimum mention count; `0` = no lower bound.
     pub mention_count_min: u32,
     pub include_tombstoned: bool,
@@ -5950,14 +5988,15 @@ pub struct TypedRelationView {
 }
 
 /// RELATION_LIST_FROM (`0x0154`). `relation_type_filter == ""` → any type;
-/// `time_range_*_unix_nanos == 0` → no time bound.
+/// `label_filter == ""` → any open label; `validity` keeps the edges whose
+/// validity window passes it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RelationListFromRequest {
     #[serde(with = "serde_bytes")]
     pub from_entity: WireUuid,
     pub relation_type_filter: String,
-    pub time_range_start_unix_nanos: u64,
-    pub time_range_end_unix_nanos: u64,
+    pub label_filter: String,
+    pub validity: ValidityFilterWire,
     pub include_superseded: bool,
     pub include_tombstoned: bool,
     pub limit: u32,
@@ -5984,8 +6023,8 @@ pub struct RelationListToRequest {
     #[serde(with = "serde_bytes")]
     pub to_entity: WireUuid,
     pub relation_type_filter: String,
-    pub time_range_start_unix_nanos: u64,
-    pub time_range_end_unix_nanos: u64,
+    pub label_filter: String,
+    pub validity: ValidityFilterWire,
     pub include_superseded: bool,
     pub include_tombstoned: bool,
     pub limit: u32,
@@ -6212,7 +6251,37 @@ pub struct RelationTombstoneResponse {
     pub tombstoned_at_unix_nanos: u64,
 }
 
-/// One hop in a traversal path: the relation edge crossed and its endpoints.
+/// The validity windows a relation or graph read admits. A fact with no
+/// recorded validity passes every filter.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum ValidityFilterWire {
+    /// Every window.
+    #[default]
+    Any,
+    /// Windows that hold at this instant.
+    AsOf { at_unix_nanos: u64 },
+    /// Windows overlapping `[from, to)`; at least one bound, `from < to`.
+    Window {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_unix_nanos: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to_unix_nanos: Option<u64>,
+    },
+}
+
+/// How a traversal step walked its edge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepDirectionWire {
+    /// From the edge's stored source to its stored target.
+    Forward,
+    /// From the edge's stored target back to its stored source.
+    Reverse,
+}
+
+/// One hop in a traversal path, in walk order: `from` is the entity the walk
+/// left, `to` the entity it reached, `direction` how it walked the edge.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TraversalStepWire {
@@ -6221,6 +6290,7 @@ pub struct TraversalStepWire {
     pub from: WireUuid,
     #[serde(with = "crate::wire::cbor::byte_array16")]
     pub to: WireUuid,
+    pub direction: StepDirectionWire,
     pub polarity: Polarity,
     pub modality: Modality,
     pub recurrence: Recurrence,
@@ -6234,17 +6304,18 @@ pub struct TraversalPathWire {
 }
 
 /// RELATION_TRAVERSE (`0x0156`). Multi-hop walk of the relation graph from
-/// `start_entity`. `direction` is outgoing/incoming/both; the bounds cap the
-/// search; `time_at_unix_nanos` walks the graph as it stood at a record time.
+/// `start_entity`. `direction` is outgoing/incoming/both; `max_nodes` caps the
+/// entities reached; `relation_types`, `labels` and `validity` select edges.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RelationTraverseRequest {
     #[serde(with = "serde_bytes")]
     pub start_entity: WireUuid,
     pub relation_types: Vec<String>,
+    pub labels: Vec<String>,
     pub direction: u8,
     pub max_depth: u32,
     pub max_nodes: u32,
-    pub time_at_unix_nanos: u64,
+    pub validity: ValidityFilterWire,
     pub include_superseded: bool,
     /// Effective identity this traversal runs as. `None` (omitted on the wire)
     /// means the op runs as the connection's own key-bound identity. Honored
@@ -6254,11 +6325,23 @@ pub struct RelationTraverseRequest {
     pub act_as: Option<ActAs>,
 }
 
-/// RELATION_TRAVERSE_RESP (`0x01D6`), one streamed frame. `is_final` marks the
-/// last; `truncated` flags a bound was hit before the graph was exhausted.
+/// One entity a traversal reached, or its start.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TraversalNodeWire {
+    #[serde(with = "crate::wire::cbor::byte_array16")]
+    pub entity_id: WireUuid,
+    pub name: Option<String>,
+    pub kind: Option<String>,
+}
+
+/// RELATION_TRAVERSE_RESP (`0x01D6`). `truncated` is true when `max_nodes`
+/// or an expansion's row cap cut the walk; `total_paths` equals
+/// `paths.len()` and is a lower bound when truncated.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RelationTraverseResponseFrame {
     pub paths: Vec<TraversalPathWire>,
+    pub nodes: Vec<TraversalNodeWire>,
     pub total_paths: u32,
     pub truncated: bool,
     pub is_final: bool,
