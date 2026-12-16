@@ -6757,6 +6757,12 @@
     },
     {
      "name": "UnresolvedTimeAnchor"
+    },
+    {
+     "name": "SlotQuoteNotFound"
+    },
+    {
+     "name": "SlotQuoteAmbiguous"
     }
    ]
   },

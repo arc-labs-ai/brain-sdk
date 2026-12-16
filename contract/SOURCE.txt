@@ -3,19 +3,19 @@ http-routes.json vendored from arc-labs-ai/brain-edge
 Extracted from the committed Brain Edge src, tools/http_manifest.py, and
 tools/http_borrowed_wire.json archived together at the revision below.
 
-commit: fffed4cd468b6feab96565ca37ad45e3e81c3100
+commit: faba04cd4b95312a246f7f552117d63039ba1e48
 date: 2026-12-16
-http-routes.json sha256: ecab12a4a9612c0367aa015389146384adf04362897016fd55e869fa71a3aae2
+http-routes.json sha256: 27d2b7a5ba8f6d0f8ba371f39b9bb1b273d178bbc5346e7244b3aa0f8aa146c6
 tools/http_manifest.py sha256: ace40b66c660d8adc5162558964620f91545022d60bdd3d5375b15b139b90da1
-tools/http_borrowed_wire.json sha256: 39b162bfc9b3c394351bc45e0e72becfc9a32d4265be15cbc90151e865703811
+tools/http_borrowed_wire.json sha256: 1875bddb1ff582c211f5daab4fdf95f4f83826103b9111b1449ccf64ca0f863c
 
 The borrowed assertion read declarations follow Brain DB at
-9dc8a17aede887398482fe77cecb34ec080a2710. The assertion path and relation
+38e8c4feec6e5dcadd4b8a6a0d887ac03c799903. The assertion path and relation
 declarations follow Brain DB at 010484ea405b0d72b3ae1194fbab313d4caf5895.
 The SDK Rust wire source recorded by the borrowed manifest is
 da6eed7b10c725940925f5dd8da5f922f41d3c67. The SDK conformance manifest
 is pinned to the same Brain DB revision as the assertion read declarations.
-conformance/protocol.json sha256: e74066842c71b31a2d4448ae07e796967a9ccd4b688cb746a1401256065db6f9
+conformance/protocol.json sha256: 40352c3ab68caf4b207d80d387d794165eab2acd0ff99d55dace5dcab42c455f
 
 The manifest records 60 tenant routes, 226 DTOs and 83 enums.
 GET /v1/subscribe streams Server-Sent Events. The settlement status DTOs refer
