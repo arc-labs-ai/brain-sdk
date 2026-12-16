@@ -50,3 +50,10 @@ and stated attribution in a page. Its receipt collections use `rows` and
 entries in `multihop-vectors.json` use the same paging fields, with a malformed
 page total for the negative case. The committed engine corpus has its own
 source pin and is refreshed from an engine revision.
+
+`resp_recall_multihop_hype` in `multihop-vectors.json` is
+`resp_recall_multihop` with one lane, disposition and rank row of the
+answered-question lane (`hype`, generated-question bucket) added, encoded by
+the engine's own `brain-protocol` codec at the protocol pin above. Each SDK
+decodes the `hype` lane in all three row kinds and re-encodes the vector byte
+for byte.

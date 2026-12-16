@@ -666,6 +666,15 @@ it.each(Object.entries(multihopVectors))("multihop native body %s", (name, vecto
       const trace = response.trace?.diagnostics.multihop;
       expect(trace?.identity.overlay?.frontier).toBe(79n);
       expect(trace?.hydration?.truncated).toBe(true);
+    } else if (name === "resp_recall_multihop_hype") {
+      const trace = response.trace?.diagnostics.multihop;
+      const lane = trace?.lanes?.rows.find((row) => row.lane === "hype");
+      expect(lane?.statementBucket).toBe("generated_questions");
+      expect([lane?.work, lane?.consumed]).toEqual(["candidates", 2n]);
+      const disposition = trace?.dispositions?.rows.find((row) => row.lane === "hype");
+      expect(disposition?.admission).toEqual({ status: "admitted" });
+      expect(disposition?.documentKind).toBe("generated_question");
+      expect(trace?.ranks?.rows.some((row) => row.lane === "hype" && row.rawRank === 1)).toBe(true);
     } else {
       expect(response.eventResult).toBeTruthy();
     }
