@@ -81,6 +81,7 @@ describe("the package entry", () => {
     "ServerError",
     "isRetryable",
     "isActAsDenied",
+    "isLlmCredentialBaseUrlKeyRequired",
     "isLlmCredentialMissing",
     "isLlmCredentialUnavailable",
     "isSpaceNotFound",

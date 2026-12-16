@@ -89,6 +89,7 @@ async fn serve(mut stream: impl AsyncRead + AsyncWrite + Unpin, allows_keys: boo
                 from_cbor_bytes::<LlmCredentialPutRequest>(body)
                     .expect("LLM credential request")
                     .api_key
+                    .expect("registration carries a key")
             } else {
                 from_cbor_bytes::<EmbedCredentialPutRequest>(body)
                     .expect("embed credential request")
@@ -140,7 +141,7 @@ async fn check_calls(client: BrainClient, allows_keys: bool) {
                 provider: "test".into(),
                 base_url: "https://provider.example".into(),
                 model: "test".into(),
-                api_key: KEY.into(),
+                api_key: Some(KEY.into()),
                 act_as: None,
             },
             &crate::CallOptions {

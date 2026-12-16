@@ -1672,7 +1672,10 @@ class BrainHttpClient:
         override either default. Read the resolved values with
         ``GET /v1/llm-credential/defaults``. ``base_url`` selects the provider
         API prefix. A new key with no URL uses the official provider endpoint.
-        Registration and endpoint changes require a fresh key. The SDK raises
+        Registration and provider or endpoint changes require a fresh key;
+        omit ``api_key`` to change only the model of the installed credential.
+        A keyless change of provider or endpoint is refused with
+        ``409 llm_credential.base_url_key_required``. The SDK raises
         ``InsecureTransport`` unless the connection to Brain uses HTTPS or loopback.
         """
         if not self._allows_provider_keys:

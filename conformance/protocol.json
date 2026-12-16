@@ -37,6 +37,12 @@
     },
     {
      "name": "UnresolvedTimeAnchor"
+    },
+    {
+     "name": "SlotQuoteNotFound"
+    },
+    {
+     "name": "SlotQuoteAmbiguous"
     }
    ]
   },
@@ -1082,6 +1088,30 @@
     }
    ]
   },
+  "EmbedCredentialProbeOutcome": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Ok"
+    },
+    {
+     "name": "NoCredential"
+    },
+    {
+     "name": "Unauthorized"
+    },
+    {
+     "name": "ModelUnavailable"
+    },
+    {
+     "name": "Unreachable"
+    }
+   ]
+  },
   "EmptyReasonWire": {
    "encoding": "int",
    "repr": "u8",
@@ -1326,6 +1356,9 @@
     },
     {
      "name": "LlmCredentialMissing"
+    },
+    {
+     "name": "LlmCredentialBaseUrlKeyRequired"
     },
     {
      "name": "OutOfSlots"
@@ -1584,6 +1617,10 @@
     {
      "discriminant": 103,
      "name": "StaleInspectCursor"
+    },
+    {
+     "discriminant": 104,
+     "name": "LlmCredentialBaseUrlKeyRequired"
     },
     {
      "discriminant": 112,
@@ -6970,16 +7007,25 @@
      "name": "Ok"
     },
     {
-     "name": "NoCredential"
-    },
-    {
      "name": "Unauthorized"
     },
     {
-     "name": "ModelUnavailable"
+     "name": "NotFound"
     },
     {
      "name": "Unreachable"
+    },
+    {
+     "name": "RefusedByPolicy"
+    },
+    {
+     "name": "TlsError"
+    },
+    {
+     "name": "Timeout"
+    },
+    {
+     "name": "RateLimited"
     }
    ]
   },
@@ -8515,7 +8561,7 @@
     {
      "name": "probe",
      "serde": {},
-     "type": "VerifyOutcome"
+     "type": "EmbedCredentialProbeOutcome"
     }
    ],
    "serde": {}
@@ -10985,6 +11031,31 @@
    ],
    "serde": {}
   },
+  "InspectComposeUsage": {
+   "fields": [
+    {
+     "name": "input",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "cached_input",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "output",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "reasoning",
+     "serde": {},
+     "type": "u64"
+    }
+   ],
+   "serde": {}
+  },
   "InspectCursors": {
    "fields": [
     {
@@ -11050,6 +11121,44 @@
       "skip_serializing_if": "Option::is_none"
      },
      "type": "Option<InspectCursor>"
+    }
+   ],
+   "serde": {}
+  },
+  "InspectDerivationStage": {
+   "fields": [
+    {
+     "name": "stage",
+     "serde": {},
+     "type": "Stage"
+    },
+    {
+     "name": "outcome",
+     "serde": {},
+     "type": "Outcome"
+    },
+    {
+     "name": "elapsed_ns",
+     "serde": {},
+     "type": "u64"
+    }
+   ],
+   "serde": {}
+  },
+  "InspectDerivationTiming": {
+   "fields": [
+    {
+     "name": "stages",
+     "serde": {},
+     "type": "Vec<InspectDerivationStage>"
+    },
+    {
+     "name": "compose_usage",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<InspectComposeUsage>"
     }
    ],
    "serde": {}
@@ -11620,8 +11729,11 @@
     },
     {
      "name": "api_key",
-     "serde": {},
-     "type": "String"
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<String>"
     },
     {
      "name": "act_as",
@@ -11696,19 +11808,13 @@
     },
     {
      "name": "provider",
-     "serde": {
-      "default": true,
-      "skip_serializing_if": "Option::is_none"
-     },
-     "type": "Option<String>"
+     "serde": {},
+     "type": "String"
     },
     {
      "name": "model",
-     "serde": {
-      "default": true,
-      "skip_serializing_if": "Option::is_none"
-     },
-     "type": "Option<String>"
+     "serde": {},
+     "type": "String"
     },
     {
      "name": "detail",
@@ -12012,6 +12118,14 @@
       "skip_serializing_if": "Option::is_none"
      },
      "type": "Option<TraceSection<InspectNeighbour>>"
+    },
+    {
+     "name": "derivation_timing",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<InspectDerivationTiming>"
     }
    ],
    "serde": {}

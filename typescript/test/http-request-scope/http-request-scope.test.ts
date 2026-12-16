@@ -209,7 +209,7 @@ describe("space and subject headers", () => {
     const refusal = recording(
       { code: "llm_credential.base_url_key_required", detail: "re-enter the key" },
       {},
-      422,
+      409,
     );
     await expect(refusal.client.putLlmCredential({ provider: "openai" })).rejects.toMatchObject({
       llmCredentialBaseUrlProblem: "llm_credential.base_url_key_required",

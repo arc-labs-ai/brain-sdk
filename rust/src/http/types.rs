@@ -4240,7 +4240,10 @@ pub struct PutLlmCredentialInput {
     /// API prefix. A new key with no URL uses the official provider endpoint.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
-    /// A fresh provider key, required for registration or an endpoint change.
+    /// A fresh provider key, required for registration or a provider or
+    /// endpoint change. Omit it to change only the model of the installed
+    /// credential; a keyless change of provider or endpoint is refused with
+    /// `409 llm_credential.base_url_key_required`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
 }

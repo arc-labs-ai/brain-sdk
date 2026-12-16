@@ -21,11 +21,11 @@ use brain_db_sdk::wire::frame::{Frame, FLAG_EOS};
 use brain_db_sdk::wire::opcode::Opcode;
 use brain_db_sdk::wire::types::{
     AuthOkPayload, AuthPayload, EmbedCredentialDeleteRequest, EmbedCredentialDeleteResponse,
-    EmbedCredentialGetRequest, EmbedCredentialGetResponse, EmbedCredentialPutRequest,
-    EmbedCredentialPutResponse, EmbedCredentialView, HelloPayload, ServerFeatures,
-    SpacePermissions, StatementResolveConflictRequest, StatementResolveConflictResponse,
-    StatementRetierRequest, StatementRetierResponse, StatementVoidRequest, StatementVoidResponse,
-    VerifyOutcome, WelcomePayload,
+    EmbedCredentialGetRequest, EmbedCredentialGetResponse, EmbedCredentialProbeOutcome,
+    EmbedCredentialPutRequest, EmbedCredentialPutResponse, EmbedCredentialView, HelloPayload,
+    ServerFeatures, SpacePermissions, StatementResolveConflictRequest,
+    StatementResolveConflictResponse, StatementRetierRequest, StatementRetierResponse,
+    StatementVoidRequest, StatementVoidResponse, WelcomePayload,
 };
 use brain_db_sdk::{Auth, BrainClient};
 
@@ -155,7 +155,7 @@ async fn serve(mut sock: TcpStream) {
             fingerprint: "…0000".to_string(),
             created_at_unix_nanos: 1_700_000_000_000_000_003,
             replaced: false,
-            probe: VerifyOutcome::Ok,
+            probe: EmbedCredentialProbeOutcome::Ok,
         },
     )
     .await;
@@ -291,7 +291,7 @@ async fn currency_and_embedding_verbs_over_connection() {
         !put.value.replaced,
         "a first registration is not a rotation"
     );
-    assert_eq!(put.value.probe, VerifyOutcome::Ok);
+    assert_eq!(put.value.probe, EmbedCredentialProbeOutcome::Ok);
     assert_eq!(put.value.vector_space, "oai-3-small-1536");
 
     let got = client

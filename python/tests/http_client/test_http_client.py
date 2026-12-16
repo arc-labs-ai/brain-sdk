@@ -514,7 +514,7 @@ def test_credential_outcome_and_key_reentry_are_typed(edge) -> None:
 
     client, rec = edge
     rec.responses = [
-        (422, {"code": "llm_credential.base_url_key_required", "detail": "re-enter the key"}, {}),
+        (409, {"code": "llm_credential.base_url_key_required", "detail": "re-enter the key"}, {}),
         (200, {"status": "rate_limited", "provider": "openai"}, {}),
     ]
     with pytest.raises(BrainHttpError) as error:

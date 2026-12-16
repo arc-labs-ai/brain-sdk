@@ -216,6 +216,10 @@ export const codecs: Record<string, Codec> = {
     t.encodeSessionDeleteResponse,
   ),
   req_llm_credential_put: payloadRoundTrip(t.decodeLlmCredentialPut, t.encodeLlmCredentialPut),
+  req_llm_credential_put_model: payloadRoundTrip(
+    t.decodeLlmCredentialPut,
+    t.encodeLlmCredentialPut,
+  ),
   resp_llm_credential_put: payloadRoundTrip(
     t.decodeLlmCredentialPutResponse,
     t.encodeLlmCredentialPutResponse,
@@ -244,6 +248,34 @@ export const codecs: Record<string, Codec> = {
     t.encodeLlmCredentialVerify,
   ),
   resp_llm_credential_verify: payloadRoundTrip(
+    t.decodeLlmCredentialVerifyResponse,
+    t.encodeLlmCredentialVerifyResponse,
+  ),
+  resp_llm_credential_verify_ok: payloadRoundTrip(
+    t.decodeLlmCredentialVerifyResponse,
+    t.encodeLlmCredentialVerifyResponse,
+  ),
+  resp_llm_credential_verify_not_found: payloadRoundTrip(
+    t.decodeLlmCredentialVerifyResponse,
+    t.encodeLlmCredentialVerifyResponse,
+  ),
+  resp_llm_credential_verify_unreachable: payloadRoundTrip(
+    t.decodeLlmCredentialVerifyResponse,
+    t.encodeLlmCredentialVerifyResponse,
+  ),
+  resp_llm_credential_verify_refused_by_policy: payloadRoundTrip(
+    t.decodeLlmCredentialVerifyResponse,
+    t.encodeLlmCredentialVerifyResponse,
+  ),
+  resp_llm_credential_verify_tls_error: payloadRoundTrip(
+    t.decodeLlmCredentialVerifyResponse,
+    t.encodeLlmCredentialVerifyResponse,
+  ),
+  resp_llm_credential_verify_timeout: payloadRoundTrip(
+    t.decodeLlmCredentialVerifyResponse,
+    t.encodeLlmCredentialVerifyResponse,
+  ),
+  resp_llm_credential_verify_rate_limited: payloadRoundTrip(
     t.decodeLlmCredentialVerifyResponse,
     t.encodeLlmCredentialVerifyResponse,
   ),
@@ -477,6 +509,8 @@ export const codecs: Record<string, Codec> = {
   resp_error_space_required: payloadRoundTrip(t.decodeError, t.encodeError),
   resp_error_exact_space_unsupported: payloadRoundTrip(t.decodeError, t.encodeError),
   resp_error_encode_missing_subject: payloadRoundTrip(t.decodeError, t.encodeError),
+  resp_error_llm_credential_base_url_key_required: payloadRoundTrip(t.decodeError, t.encodeError),
+  resp_error_llm_credential_missing: payloadRoundTrip(t.decodeError, t.encodeError),
   resp_error_not_found: payloadRoundTrip(t.decodeError, t.encodeError),
   resp_error_conflict: payloadRoundTrip(t.decodeError, t.encodeError),
   resp_error_resource_exhausted: payloadRoundTrip(t.decodeError, t.encodeError),

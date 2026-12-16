@@ -401,6 +401,66 @@ pub struct MemoryInspectDiagnostics {
     pub reader_parity: Option<TraceSection<InspectReaderParity>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub neighbours: Option<TraceSection<InspectNeighbour>>,
+    /// Recent live timings for the inspected memory's source revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub derivation_timing: Option<InspectDerivationTiming>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InspectDerivationTiming {
+    pub stages: Vec<InspectDerivationStage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compose_usage: Option<InspectComposeUsage>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InspectDerivationStage {
+    pub stage: DerivationTimingStage,
+    pub outcome: DerivationTimingOutcome,
+    pub elapsed_ns: u64,
+}
+
+/// A write-time derivation stage whose latency Brain observes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DerivationTimingStage {
+    QueueWait,
+    Segment,
+    Detect,
+    HintWait,
+    Compose,
+    ComposeFirstByte,
+    LocateValidate,
+    SafetyNet,
+    Ground,
+    OrderedCommitWait,
+    AdmitCommit,
+    EntityResolution,
+    StatementIndexing,
+    LexicalPublication,
+    Consolidation,
+    EndToEnd,
+}
+
+/// How an observed derivation stage ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DerivationTimingOutcome {
+    Skipped,
+    Success,
+    Cancelled,
+    Deferred,
+    Deadline,
+    Failed,
+}
+
+/// Provider token usage of the inspected memory's compose call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InspectComposeUsage {
+    pub input: u64,
+    pub cached_input: u64,
+    pub output: u64,
+    pub reasoning: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

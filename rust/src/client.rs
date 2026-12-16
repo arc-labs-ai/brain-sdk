@@ -1475,6 +1475,9 @@ impl BrainClient {
     /// The SDK refuses this request before sending unless the connection uses
     /// TLS (including mTLS) or the connected peer is loopback. The server seals
     /// the key on arrival and returns a display fingerprint.
+    /// With `api_key` omitted only the model changes; a keyless request that
+    /// would register a credential or change its dialect, label or Base URL
+    /// fails with `LlmCredentialBaseUrlKeyRequired`.
     /// The HTTP credential-test route is an edge convenience; the wire
     /// protocol intentionally has no probe opcode.
     pub async fn put_llm_credential(
@@ -1541,6 +1544,7 @@ impl BrainClient {
     /// *successful* verification that says the key is bad. Worth calling right
     /// after registering one — the alternative first signal of a bad key is
     /// thin recall, several derivation stages later, where nobody is looking.
+    /// A namespace with no credential fails with `LlmCredentialMissing`.
     pub async fn verify_llm_credential(
         &self,
         request: &LlmCredentialVerifyRequest,

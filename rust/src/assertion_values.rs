@@ -608,6 +608,8 @@ impl AdmissionDiagnostic {
             kind,
             AdmissionDiagnosticKind::StringifiedFieldRepaired
                 | AdmissionDiagnosticKind::QuoteNormalized
+                | AdmissionDiagnosticKind::SlotQuoteNotFound
+                | AdmissionDiagnosticKind::SlotQuoteAmbiguous
         ) && path.is_none()
         {
             return Err("field repair has no path");
@@ -665,6 +667,8 @@ pub enum AdmissionDiagnosticKind {
     DeclaredValueMismatch,
     MissingTimeAnchor,
     UnresolvedTimeAnchor,
+    SlotQuoteNotFound,
+    SlotQuoteAmbiguous,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

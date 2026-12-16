@@ -247,6 +247,17 @@ impl BrainError {
         self.has_code(ErrorCodeWire::LlmCredentialMissing)
     }
 
+    /// Whether a keyless LLM credential update was refused because it would
+    /// register a credential or change its dialect, label or Base URL
+    /// ([`ErrorCodeWire::LlmCredentialBaseUrlKeyRequired`], `0x0068`).
+    ///
+    /// **Terminal** — a stored key is never sent to a new host, so the fix is
+    /// to resend the request with a provider key.
+    #[must_use]
+    pub fn is_llm_credential_base_url_key_required(&self) -> bool {
+        self.has_code(ErrorCodeWire::LlmCredentialBaseUrlKeyRequired)
+    }
+
     /// Whether the namespace's BYOK credential could not be resolved right now
     /// ([`ErrorCodeWire::LlmCredentialUnavailable`], `0x0095`) — the sealed
     /// credential store could not be read, or opening the sealed secret failed

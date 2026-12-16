@@ -48,11 +48,12 @@ export class BrainHttpError extends Error {
    * `trace_id`): quote it to an operator to find the request in the logs. */
   readonly traceId: string | undefined;
 
-  /** A typed provider URL problem, when this is a known HTTP 422 refusal. */
+  /** A typed provider URL problem: a known HTTP 422 URL refusal, or the
+   * HTTP 409 refusal of a keyless provider or URL change. */
   get llmCredentialBaseUrlProblem(): LlmCredentialBaseUrlProblem | undefined {
-    return this.status === 422
-      ? llmCredentialBaseUrlProblems.find((code) => code === this.code)
-      : undefined;
+    const problem = llmCredentialBaseUrlProblems.find((code) => code === this.code);
+    const expected = problem === "llm_credential.base_url_key_required" ? 409 : 422;
+    return this.status === expected ? problem : undefined;
   }
 
   constructor(

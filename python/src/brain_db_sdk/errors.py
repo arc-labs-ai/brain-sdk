@@ -137,6 +137,17 @@ class LlmCredentialMissing(ServerError):
     """
 
 
+class LlmCredentialBaseUrlKeyRequired(ServerError):
+    """A keyless LLM credential update was refused: there is no installed
+    credential, or the request names a different dialect, label or Base URL
+    (wire code ``0x0068``).
+
+    **Terminal.** A stored key is never sent to a new host; resend the request
+    with a provider key. Carries category ``Conflict``, so :func:`is_retryable`
+    returns ``False``.
+    """
+
+
 class ShardStorageFaulted(ServerError):
     """The shard's write-ahead log latched into a terminal faulted state
     (wire code ``0x00A0``, category ``OPERATOR_INTERVENTION``).
@@ -171,6 +182,7 @@ _CODE_TO_ERROR: dict[int, type[ServerError]] = {
     ErrorCode.ADMIN_PERMISSION_REQUIRED: AdminPermissionRequired,
     ErrorCode.ACT_AS_DENIED: ActAsDenied,
     ErrorCode.LLM_CREDENTIAL_MISSING: LlmCredentialMissing,
+    ErrorCode.LLM_CREDENTIAL_BASE_URL_KEY_REQUIRED: LlmCredentialBaseUrlKeyRequired,
     ErrorCode.LLM_CREDENTIAL_UNAVAILABLE: LlmCredentialUnavailable,
     ErrorCode.SHARD_STORAGE_FAULTED: ShardStorageFaulted,
 }
@@ -263,6 +275,7 @@ __all__ = [
     "ConnectionClosed",
     "ConnectionUrlError",
     "InsecureTransport",
+    "LlmCredentialBaseUrlKeyRequired",
     "LlmCredentialMissing",
     "LlmCredentialUnavailable",
     "ProtocolError",

@@ -173,6 +173,19 @@ export function isLlmCredentialMissing(err: unknown): boolean {
 }
 
 /**
+ * Whether a keyless LLM credential update was refused
+ * (`LlmCredentialBaseUrlKeyRequired`, `0x0068`): there is no installed
+ * credential, or the request names a different dialect, label or Base URL.
+ *
+ * **Never retryable** — a stored key is never sent to a new host, so resend
+ * the request with a provider key.
+ */
+export function isLlmCredentialBaseUrlKeyRequired(err: unknown): boolean {
+  // eslint-disable-next-line @typescript-eslint/no-unsafe-enum-comparison
+  return err instanceof ServerError && err.code === WireErrorCode.LlmCredentialBaseUrlKeyRequired;
+}
+
+/**
  * Whether the failure is a transient BYOK credential-resolution failure
  * (`LlmCredentialUnavailable`, `0x0095`): the sealed credential store could
  * not be read, or opening the sealed secret failed transiently.

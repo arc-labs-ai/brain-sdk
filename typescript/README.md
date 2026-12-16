@@ -292,6 +292,13 @@ Both credential writes carry a plaintext provider key, so both are refused on a
 connection the server does not judge confidential — TLS, mTLS, or loopback. And
 until an LLM credential is registered, `encode` is refused outright with
 `LlmCredentialMissing`; `isLlmCredentialMissing(err)` is the check for it.
+`verifyLlmCredential` is refused the same way when nothing is registered, and
+otherwise resolves with an outcome: `ok`, `unauthorized`, `not_found`,
+`unreachable`, `refused_by_policy`, `tls_error`, `timeout` or `rate_limited`.
+To change only the model, send the installed `kind`, `provider` and `baseUrl`
+without `apiKey`; a keyless request that would register a credential or change
+any of those three is refused, and `isLlmCredentialBaseUrlKeyRequired(err)` is
+the check for it.
 
 `encode`, `recall` and `forget` have ergonomic builders — `EncodeBuilder`,
 `RecallBuilder`, `ForgetBuilder`, the only three. Every other verb takes a wire

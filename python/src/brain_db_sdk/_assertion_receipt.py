@@ -72,11 +72,17 @@ AdmissionDiagnosticKind = Literal[
     "declared_value_mismatch",
     "missing_time_anchor",
     "unresolved_time_anchor",
+    "slot_quote_not_found",
+    "slot_quote_ambiguous",
 ]
+
+_REPAIR_DIAGNOSTIC_KINDS = frozenset(
+    {"stringified_field_repaired", "quote_normalized", "slot_quote_not_found", "slot_quote_ambiguous"}
+)
 
 
 def decode_diagnostic_path(kind: AdmissionDiagnosticKind, path: object) -> FactFieldPath | None:
     """Require a path for every repair diagnostic."""
-    if path is None and kind not in ("stringified_field_repaired", "quote_normalized"):
+    if path is None and kind not in _REPAIR_DIAGNOSTIC_KINDS:
         return None
     return decode_fact_field_path(path)

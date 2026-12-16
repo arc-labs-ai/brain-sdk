@@ -95,13 +95,14 @@ class BrainHttpError(Exception):
 
     @property
     def llm_credential_base_url_problem(self) -> LlmCredentialBaseUrlProblem | None:
-        """Decode a known HTTP 422 provider URL problem."""
-        if self.status == 422:
-            try:
-                return LlmCredentialBaseUrlProblem(self.code)
-            except ValueError:
-                pass
-        return None
+        """Decode a known provider URL problem: an HTTP 422 URL refusal, or the
+        HTTP 409 refusal of a keyless provider or URL change."""
+        try:
+            problem = LlmCredentialBaseUrlProblem(self.code)
+        except ValueError:
+            return None
+        expected = 409 if problem is LlmCredentialBaseUrlProblem.KEY_REQUIRED else 422
+        return problem if self.status == expected else None
 
 
 class InsecureTransport(_InsecureTransport, BrainHttpError):

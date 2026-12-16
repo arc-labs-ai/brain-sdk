@@ -374,6 +374,9 @@ export enum WireErrorCode {
    */
   LlmCredentialMissing = 0x0066,
   StaleInspectCursor = 0x0067,
+  /** A keyless LLM credential PUT named no installed credential, or a
+   * different dialect, label or Base URL. **Terminal** — resend with a key. */
+  LlmCredentialBaseUrlKeyRequired = 0x0068,
   /**
    * The namespace's LLM credential could not be resolved right now: the
    * sealed credential store could not be read, or opening the sealed secret
@@ -6204,7 +6207,7 @@ export function encodeError(p: ErrorResponse): Uint8Array {
 const ERROR_CODES = new Set([
   0x0001, 0x0002, 0x0003, 0x0004, 0x0006, 0x0007, 0x0008, 0x000a, 0x0021, 0x0022, 0x0023, 0x0024,
   0x0025, 0x0030, 0x0031, 0x0032, 0x0033, 0x0040, 0x0043, 0x0044, 0x004b, 0x004c, 0x004d, 0x004e, 0x004f, 0x0050,
-  0x0051, 0x0052, 0x0053, 0x0054, 0x0060, 0x0061, 0x0062, 0x0063, 0x0064, 0x0065, 0x0066, 0x0067, 0x0070,
+  0x0051, 0x0052, 0x0053, 0x0054, 0x0060, 0x0061, 0x0062, 0x0063, 0x0064, 0x0065, 0x0066, 0x0067, 0x0068, 0x0070,
   0x0071, 0x0072, 0x0073, 0x0074, 0x0076, 0x0077, 0x0080, 0x0081, 0x0082, 0x0083, 0x0084, 0x0085,
   0x0090, 0x0091, 0x0092, 0x0093, 0x0094, 0x0095, 0x00a0, 0x00a1, 0x0130, 0x0131, 0x0132, 0x0133,
   0x0140, 0x0141, 0x0142, 0x0160, 0x0161, 0x0170, 0x0171, 0x0172,
@@ -12376,7 +12379,8 @@ export const decodeStatementHistoryResponse = decodeStatementHistoryResponseFram
 /** How a registered credential fared against its provider.
  *
  * Every value is a *successful* verification: a key the provider rejects is an
- * answer, not an error.
+ * answer, not an error. A namespace with no credential is refused with
+ * `LlmCredentialMissing` instead.
  *
  * A string-literal union rather than a string `enum`, matching how this file
  * already spells a unit-only tagged enum (`StatementKindWire`,
@@ -12384,10 +12388,32 @@ export const decodeStatementHistoryResponse = decodeStatementHistoryResponseFram
  * says so. */
 export type VerifyOutcome =
   | "ok"
+  | "unauthorized"
+  | "not_found"
+  | "unreachable"
+  | "refused_by_policy"
+  | "tls_error"
+  | "timeout"
+  | "rate_limited";
+
+/** How an embedding credential fared during registration. */
+export type EmbedCredentialProbeOutcome =
+  | "ok"
   | "no_credential"
   | "unauthorized"
   | "model_unavailable"
   | "unreachable";
+
+const verifyOutcomes: readonly VerifyOutcome[] = [
+  "ok",
+  "unauthorized",
+  "not_found",
+  "unreachable",
+  "refused_by_policy",
+  "tls_error",
+  "timeout",
+  "rate_limited",
+];
 
 /** What a read reports about an installed credential. The fingerprint is the
  * last four characters of the provider key, verbatim: it is a small amount of
@@ -12408,7 +12434,14 @@ export interface LlmCredentialView {
   inherited: boolean;
 }
 
-/** LLM_CREDENTIAL_PUT (`0x0076`): register or replace this namespace's key.
+/** LLM_CREDENTIAL_PUT (`0x0076`): register or replace this namespace's key,
+ * or update the model of the installed credential.
+ *
+ * Omit `apiKey` to change only the model: `kind`, `provider` and `baseUrl`
+ * must then match the installed credential after URL normalisation, and the
+ * stored key, fingerprint and creation time are kept. A keyless request with
+ * no installed credential, or naming a different dialect, label or URL, is
+ * refused with `LlmCredentialBaseUrlKeyRequired` (`0x0068`).
  *
  * The only wire shape in the protocol that carries a plaintext provider key.
  * The server refuses it unless the connection is TLS, mTLS or loopback, seals
@@ -12422,13 +12455,13 @@ export interface LlmCredentialPutRequest {
    * them. */
   provider: string;
   /** Everything a request path is appended to, e.g.
-   * `https://acme-eu.openai.azure.example/openai/v1`. Required: there is no
-   * default host, so a tenant names their own endpoint — their Azure
-   * deployment, a VPC proxy, or a public endpoint. */
+   * `https://acme-eu.openai.azure.example/openai/v1`. A model-only update
+   * must name the installed endpoint. */
   baseUrl: string;
   model: string;
-  /** The provider key. Sealed on arrival and never returned. */
-  apiKey: string;
+  /** The provider key, sealed on arrival and never returned. Omit to change
+   * only the model; it is then absent from the wire. */
+  apiKey?: string | null;
   actAs?: ActAs | null;
 }
 
@@ -12440,7 +12473,7 @@ export function encodeLlmCredentialPut(p: LlmCredentialPutRequest): Uint8Array {
       ["provider", p.provider],
       ["base_url", p.baseUrl],
       ["model", p.model],
-      ["api_key", p.apiKey],
+      ...optionalField("api_key", p.apiKey, (key) => key),
     ],
     p.actAs ?? null,
   );
@@ -12455,7 +12488,7 @@ export function decodeLlmCredentialPut(bytes: Uint8Array): LlmCredentialPutReque
     provider: asStr(field(m, "provider")),
     baseUrl: asStr(field(m, "base_url")),
     model: asStr(field(m, "model")),
-    apiKey: asStr(field(m, "api_key")),
+    apiKey: m.has("api_key") ? asStr(field(m, "api_key")) : null,
     actAs: decodeOptActAs(m),
   };
 }
@@ -12630,21 +12663,22 @@ export function decodeLlmCredentialVerify(bytes: Uint8Array): LlmCredentialVerif
 /** LLM_CREDENTIAL_VERIFY_RESP (`0x00F9`). */
 export interface LlmCredentialVerifyResponse {
   outcome: VerifyOutcome;
-  /** The provider and model exercised. Absent when there was no credential. */
-  provider?: string | null;
-  model?: string | null;
-  /** The provider's own message on a failure. Never key material. */
+  /** The installed provider and model used for this check. */
+  provider: string;
+  model: string;
+  /** Brain's description of a failure, from a fixed set. Never the
+   * provider's words and never key material. */
   detail?: string | null;
 }
 
-/** Encode an LLM_CREDENTIAL_VERIFY_RESP (`0x00F9`) payload. The three optional
- * fields are omitted when absent, matching the server's
+/** Encode an LLM_CREDENTIAL_VERIFY_RESP (`0x00F9`) payload. `detail` is
+ * omitted when absent, matching the server's
  * `skip_serializing_if = "Option::is_none"`. */
 export function encodeLlmCredentialVerifyResponse(p: LlmCredentialVerifyResponse): Uint8Array {
   const map = new Map<string, unknown>();
   map.set("outcome", p.outcome);
-  if (p.provider !== null && p.provider !== undefined) map.set("provider", p.provider);
-  if (p.model !== null && p.model !== undefined) map.set("model", p.model);
+  map.set("provider", p.provider);
+  map.set("model", p.model);
   if (p.detail !== null && p.detail !== undefined) map.set("detail", p.detail);
   return toCbor(map);
 }
@@ -12653,9 +12687,9 @@ export function encodeLlmCredentialVerifyResponse(p: LlmCredentialVerifyResponse
 export function decodeLlmCredentialVerifyResponse(bytes: Uint8Array): LlmCredentialVerifyResponse {
   const m = asMap(fromCbor(bytes));
   return {
-    outcome: asStr(field(m, "outcome")) as VerifyOutcome,
-    provider: m.has("provider") ? asStr(field(m, "provider")) : null,
-    model: m.has("model") ? asStr(field(m, "model")) : null,
+    outcome: asTextEnum(field(m, "outcome"), verifyOutcomes),
+    provider: asStr(field(m, "provider")),
+    model: asStr(field(m, "model")),
     detail: m.has("detail") ? asStr(field(m, "detail")) : null,
   };
 }
@@ -12789,7 +12823,7 @@ export interface EmbedCredentialPutResponse {
    * provider that could not be reached measures nothing, so the request is
    * refused before a response exists. A tenant holding this response holds a
    * key the provider has proven. */
-  probe: VerifyOutcome;
+  probe: EmbedCredentialProbeOutcome;
 }
 
 /** Encode an EMBED_CREDENTIAL_PUT_RESP (`0x00FA`) payload. */
@@ -12817,7 +12851,7 @@ export function decodeEmbedCredentialPutResponse(bytes: Uint8Array): EmbedCreden
     fingerprint: asStr(field(m, "fingerprint")),
     createdAtUnixNanos: asBig(field(m, "created_at_unix_nanos")),
     replaced: asBool(field(m, "replaced")),
-    probe: asStr(field(m, "probe")) as VerifyOutcome,
+    probe: asStr(field(m, "probe")) as EmbedCredentialProbeOutcome,
   };
 }
 
@@ -14700,6 +14734,110 @@ export interface MemoryInspectDiagnostics {
   postingMembership?: TraceSection<InspectPostingMembership> | null;
   readerParity?: TraceSection<InspectReaderParity> | null;
   neighbours?: TraceSection<InspectNeighbour> | null;
+  /** Recent live timings for the inspected memory's source revision. */
+  derivationTiming?: InspectDerivationTiming | null;
+}
+
+const derivationTimingStages = [
+  "queue_wait",
+  "segment",
+  "detect",
+  "hint_wait",
+  "compose",
+  "compose_first_byte",
+  "locate_validate",
+  "safety_net",
+  "ground",
+  "ordered_commit_wait",
+  "admit_commit",
+  "entity_resolution",
+  "statement_indexing",
+  "lexical_publication",
+  "consolidation",
+  "end_to_end",
+] as const;
+
+/** A write-time derivation stage whose latency Brain observes. */
+export type DerivationTimingStage = (typeof derivationTimingStages)[number];
+
+const derivationTimingOutcomes = [
+  "skipped",
+  "success",
+  "cancelled",
+  "deferred",
+  "deadline",
+  "failed",
+] as const;
+
+/** How an observed derivation stage ended. */
+export type DerivationTimingOutcome = (typeof derivationTimingOutcomes)[number];
+
+export interface InspectDerivationTiming {
+  stages: InspectDerivationStage[];
+  composeUsage?: InspectComposeUsage | null;
+}
+
+export interface InspectDerivationStage {
+  stage: DerivationTimingStage;
+  outcome: DerivationTimingOutcome;
+  elapsedNs: bigint;
+}
+
+export interface InspectComposeUsage {
+  input: bigint;
+  cachedInput: bigint;
+  output: bigint;
+  reasoning: bigint;
+}
+
+function encodeInspectDerivationTiming(value: InspectDerivationTiming): Map<string, unknown> {
+  return new Map<string, unknown>([
+    [
+      "stages",
+      value.stages.map(
+        (stage) =>
+          new Map<string, unknown>([
+            ["stage", stage.stage],
+            ["outcome", stage.outcome],
+            ["elapsed_ns", stage.elapsedNs],
+          ]),
+      ),
+    ],
+    ...optionalField(
+      "compose_usage",
+      value.composeUsage,
+      (usage) =>
+        new Map<string, unknown>([
+          ["input", usage.input],
+          ["cached_input", usage.cachedInput],
+          ["output", usage.output],
+          ["reasoning", usage.reasoning],
+        ]),
+    ),
+  ]);
+}
+
+function decodeInspectDerivationTiming(value: unknown): InspectDerivationTiming {
+  const map = asMap(value);
+  return {
+    stages: asArray(field(map, "stages")).map((entry) => {
+      const stage = asMap(entry);
+      return {
+        stage: asTextEnum(field(stage, "stage"), derivationTimingStages),
+        outcome: asTextEnum(field(stage, "outcome"), derivationTimingOutcomes),
+        elapsedNs: asEventBig(field(stage, "elapsed_ns"), 64),
+      };
+    }),
+    composeUsage: asOpt(map.get("compose_usage"), (entry) => {
+      const usage = asMap(entry);
+      return {
+        input: asEventBig(field(usage, "input"), 64),
+        cachedInput: asEventBig(field(usage, "cached_input"), 64),
+        output: asEventBig(field(usage, "output"), 64),
+        reasoning: asEventBig(field(usage, "reasoning"), 64),
+      };
+    }),
+  };
 }
 
 function encodeMemoryInspectDiagnostics(value: MemoryInspectDiagnostics): Map<string, unknown> {
@@ -14722,6 +14860,7 @@ function encodeMemoryInspectDiagnostics(value: MemoryInspectDiagnostics): Map<st
     ...optionalField("neighbours", value.neighbours, (entry) =>
       encodeTraceSection(entry, encodeInspectNeighbour),
     ),
+    ...optionalField("derivation_timing", value.derivationTiming, encodeInspectDerivationTiming),
   ]);
 }
 
@@ -14744,6 +14883,7 @@ function decodeMemoryInspectDiagnostics(value: unknown): MemoryInspectDiagnostic
     neighbours: asOpt(map.get("neighbours"), (entry) =>
       decodeTraceSection(entry, decodeInspectNeighbour),
     ),
+    derivationTiming: asOpt(map.get("derivation_timing"), decodeInspectDerivationTiming),
   };
 }
 

@@ -252,6 +252,9 @@ class ErrorCode:
     # retrying cannot create a key, the tenant must register one.
     LLM_CREDENTIAL_MISSING = 0x0066
     STALE_INSPECT_CURSOR = 0x0067
+    # A keyless LLM credential PUT named no installed credential, or a
+    # different dialect, label or Base URL. Terminal: resend with a key.
+    LLM_CREDENTIAL_BASE_URL_KEY_REQUIRED = 0x0068
     # The namespace's credential could not be resolved right now: the sealed
     # credential store could not be read, or opening the sealed secret failed
     # transiently. Retryable.
@@ -5359,6 +5362,7 @@ _ERROR_CODES = frozenset(
         0x0065,
         0x0066,
         0x0067,
+        0x0068,
         0x0070,
         0x0071,
         0x0072,
@@ -11487,8 +11491,22 @@ class VerifyOutcome:
     """How a registered credential fared against its provider.
 
     Every value is a *successful* verification: a key the provider rejects is
-    an answer, not an error.
+    an answer, not an error. A namespace with no credential is refused with
+    :class:`~brain_db_sdk.errors.LlmCredentialMissing` instead.
     """
+
+    OK = "ok"
+    UNAUTHORIZED = "unauthorized"
+    NOT_FOUND = "not_found"
+    UNREACHABLE = "unreachable"
+    REFUSED_BY_POLICY = "refused_by_policy"
+    TLS_ERROR = "tls_error"
+    TIMEOUT = "timeout"
+    RATE_LIMITED = "rate_limited"
+
+
+class EmbedCredentialProbeOutcome:
+    """How an embedding credential fared during registration."""
 
     OK = "ok"
     NO_CREDENTIAL = "no_credential"
@@ -11500,7 +11518,14 @@ class VerifyOutcome:
 @dataclass
 class LlmCredentialPutRequest:
     """LLM_CREDENTIAL_PUT (``0x0076``). Register or replace this namespace's
-    provider key.
+    provider key, or update the model of the installed credential.
+
+    Omit ``api_key`` to change only the model: ``kind``, ``provider`` and
+    ``base_url`` must then match the installed credential after URL
+    normalisation, and the stored key, fingerprint and creation time are kept.
+    A keyless request with no installed credential, or naming a different
+    dialect, label or URL, raises
+    :class:`~brain_db_sdk.errors.LlmCredentialBaseUrlKeyRequired`.
 
     The only wire shape in the protocol that carries a plaintext provider key.
     The server refuses it unless the connection is TLS, mTLS or loopback, seals
@@ -11515,12 +11540,13 @@ class LlmCredentialPutRequest:
     #: them.
     provider: str
     #: Everything a request path is appended to, e.g.
-    #: "https://acme-eu.openai.azure.example/openai/v1". Required: there is no
-    #: default host, so a tenant names their own endpoint — their Azure
-    #: deployment, a VPC proxy, or a public endpoint.
+    #: "https://acme-eu.openai.azure.example/openai/v1". A model-only update
+    #: must name the installed endpoint.
     base_url: str
     model: str
-    api_key: str
+    #: The provider key; ``None`` changes only the model and is omitted on the
+    #: wire.
+    api_key: Optional[str] = None
     act_as: Optional[ActAs] = None
 
     def __repr__(self) -> str:
@@ -11528,7 +11554,8 @@ class LlmCredentialPutRequest:
         return (
             f"LlmCredentialPutRequest(kind={self.kind!r}, "
             f"provider={self.provider!r}, base_url={self.base_url!r}, "
-            f"model={self.model!r}, api_key='[redacted]')"
+            f"model={self.model!r}, "
+            f"api_key={None if self.api_key is None else '[redacted]'!r})"
         )
 
     def to_map(self) -> dict[str, Any]:
@@ -11537,8 +11564,9 @@ class LlmCredentialPutRequest:
             "provider": self.provider,
             "base_url": self.base_url,
             "model": self.model,
-            "api_key": self.api_key,
         }
+        if self.api_key is not None:
+            m["api_key"] = self.api_key
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
         return m
@@ -11551,7 +11579,7 @@ class LlmCredentialPutRequest:
             m["provider"],
             m["base_url"],
             m["model"],
-            m["api_key"],
+            m.get("api_key"),
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -11697,20 +11725,21 @@ class LlmCredentialVerifyRequest:
 @dataclass
 class LlmCredentialVerifyResponse:
     """LLM_CREDENTIAL_VERIFY_RESP (``0x00F9``). ``outcome`` is one of
-    :class:`VerifyOutcome`; ``detail`` carries the provider's own message on a
-    failure and never key material."""
+    :class:`VerifyOutcome`; ``provider`` and ``model`` name the installed
+    credential checked; ``detail`` is Brain's description of a failure from a
+    fixed set, never the provider's words and never key material."""
 
     outcome: str
-    provider: Optional[str] = None
-    model: Optional[str] = None
+    provider: str
+    model: str
     detail: Optional[str] = None
 
     def to_map(self) -> dict[str, Any]:
-        m: dict[str, Any] = {"outcome": self.outcome}
-        if self.provider is not None:
-            m["provider"] = self.provider
-        if self.model is not None:
-            m["model"] = self.model
+        m: dict[str, Any] = {
+            "outcome": self.outcome,
+            "provider": self.provider,
+            "model": self.model,
+        }
         if self.detail is not None:
             m["detail"] = self.detail
         return m
@@ -11719,8 +11748,8 @@ class LlmCredentialVerifyResponse:
     def from_map(cls, m: dict[str, Any]) -> LlmCredentialVerifyResponse:
         return cls(
             m["outcome"],
-            m.get("provider"),
-            m.get("model"),
+            m["provider"],
+            m["model"],
             m.get("detail"),
         )
 
@@ -11855,7 +11884,7 @@ class EmbedCredentialPutResponse:
     billed for. ``replaced`` distinguishes a first registration from a
     rotation.
 
-    ``probe`` is one of :class:`VerifyOutcome` and says how the key fared
+    ``probe`` is one of :class:`EmbedCredentialProbeOutcome` and says how the key fared
     against the provider at registration. Always ``OK``: registration measures
     the provider's vector space with the key, and a provider that could not be
     reached measures nothing, so the request is refused before a response
@@ -14127,6 +14156,8 @@ class MemoryInspectDiagnostics:
     posting_membership: TraceSection[InspectPostingMembership] | None = None
     reader_parity: TraceSection[InspectReaderParity] | None = None
     neighbours: TraceSection[InspectNeighbour] | None = None
+    #: Recent live timings for the inspected memory's source revision.
+    derivation_timing: InspectDerivationTiming | None = None
 
     def to_map(self) -> dict[str, Any]:
         return {
@@ -14159,6 +14190,11 @@ class MemoryInspectDiagnostics:
                 neighbours=None
                 if self.neighbours is None
                 else self.neighbours.to_map(lambda entry: entry.to_map())
+            ),
+            **_present_fields(
+                derivation_timing=None
+                if self.derivation_timing is None
+                else self.derivation_timing.to_map()
             ),
         }
 
@@ -14198,6 +14234,97 @@ class MemoryInspectDiagnostics:
             else TraceSection.from_map(
                 _as_map(m["neighbours"]), lambda entry: InspectNeighbour.from_map(_as_map(entry))
             ),
+            derivation_timing=None
+            if m.get("derivation_timing") is None
+            else InspectDerivationTiming.from_map(_as_map(m["derivation_timing"])),
+        )
+
+
+#: A write-time derivation stage whose latency Brain observes.
+DerivationTimingStage = Literal[
+    "queue_wait",
+    "segment",
+    "detect",
+    "hint_wait",
+    "compose",
+    "compose_first_byte",
+    "locate_validate",
+    "safety_net",
+    "ground",
+    "ordered_commit_wait",
+    "admit_commit",
+    "entity_resolution",
+    "statement_indexing",
+    "lexical_publication",
+    "consolidation",
+    "end_to_end",
+]
+
+#: How an observed derivation stage ended.
+DerivationTimingOutcome = Literal[
+    "skipped", "success", "cancelled", "deferred", "deadline", "failed"
+]
+
+
+@dataclass(frozen=True)
+class InspectDerivationStage:
+    stage: DerivationTimingStage
+    outcome: DerivationTimingOutcome
+    elapsed_ns: int
+
+    def to_map(self) -> dict[str, Any]:
+        return {"stage": self.stage, "outcome": self.outcome, "elapsed_ns": self.elapsed_ns}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> InspectDerivationStage:
+        return cls(
+            _event_variant(m["stage"], get_args(DerivationTimingStage)),
+            _event_variant(m["outcome"], get_args(DerivationTimingOutcome)),
+            int(m["elapsed_ns"]),
+        )
+
+
+@dataclass(frozen=True)
+class InspectComposeUsage:
+    input: int
+    cached_input: int
+    output: int
+    reasoning: int
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "input": self.input,
+            "cached_input": self.cached_input,
+            "output": self.output,
+            "reasoning": self.reasoning,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> InspectComposeUsage:
+        return cls(
+            int(m["input"]), int(m["cached_input"]), int(m["output"]), int(m["reasoning"])
+        )
+
+
+@dataclass
+class InspectDerivationTiming:
+    stages: list[InspectDerivationStage]
+    compose_usage: InspectComposeUsage | None = None
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "stages": [stage.to_map() for stage in self.stages],
+            **_present_fields(
+                compose_usage=None if self.compose_usage is None else self.compose_usage.to_map()
+            ),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> InspectDerivationTiming:
+        usage = m.get("compose_usage")
+        return cls(
+            [InspectDerivationStage.from_map(_as_map(stage)) for stage in m["stages"]],
+            None if usage is None else InspectComposeUsage.from_map(_as_map(usage)),
         )
 
 

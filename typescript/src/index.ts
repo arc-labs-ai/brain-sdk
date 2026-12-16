@@ -54,6 +54,7 @@ export {
   AdminPermissionRequired,
   isRetryable,
   isActAsDenied,
+  isLlmCredentialBaseUrlKeyRequired,
   isLlmCredentialMissing,
   isLlmCredentialUnavailable,
   isShardStorageFaulted,

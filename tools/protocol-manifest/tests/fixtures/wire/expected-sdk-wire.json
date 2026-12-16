@@ -135,6 +135,90 @@
     }
    ]
   },
+  "DerivationTimingOutcome": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Skipped"
+    },
+    {
+     "name": "Success"
+    },
+    {
+     "name": "Cancelled"
+    },
+    {
+     "name": "Deferred"
+    },
+    {
+     "name": "Deadline"
+    },
+    {
+     "name": "Failed"
+    }
+   ]
+  },
+  "DerivationTimingStage": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "QueueWait"
+    },
+    {
+     "name": "Segment"
+    },
+    {
+     "name": "Detect"
+    },
+    {
+     "name": "HintWait"
+    },
+    {
+     "name": "Compose"
+    },
+    {
+     "name": "ComposeFirstByte"
+    },
+    {
+     "name": "LocateValidate"
+    },
+    {
+     "name": "SafetyNet"
+    },
+    {
+     "name": "Ground"
+    },
+    {
+     "name": "OrderedCommitWait"
+    },
+    {
+     "name": "AdmitCommit"
+    },
+    {
+     "name": "EntityResolution"
+    },
+    {
+     "name": "StatementIndexing"
+    },
+    {
+     "name": "LexicalPublication"
+    },
+    {
+     "name": "Consolidation"
+    },
+    {
+     "name": "EndToEnd"
+    }
+   ]
+  },
   "EdgeDirectionWire": {
    "encoding": "int",
    "repr": "u8",
@@ -186,6 +270,30 @@
     {
      "discriminant": 7,
      "name": "PartOf"
+    }
+   ]
+  },
+  "EmbedCredentialProbeOutcome": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Ok"
+    },
+    {
+     "name": "NoCredential"
+    },
+    {
+     "name": "Unauthorized"
+    },
+    {
+     "name": "ModelUnavailable"
+    },
+    {
+     "name": "Unreachable"
     }
    ]
   },
@@ -434,6 +542,10 @@
     {
      "discriminant": 103,
      "name": "StaleInspectCursor"
+    },
+    {
+     "discriminant": 104,
+     "name": "LlmCredentialBaseUrlKeyRequired"
     },
     {
      "discriminant": 112,
@@ -3940,16 +4052,25 @@
      "name": "Ok"
     },
     {
-     "name": "NoCredential"
-    },
-    {
      "name": "Unauthorized"
     },
     {
-     "name": "ModelUnavailable"
+     "name": "NotFound"
     },
     {
      "name": "Unreachable"
+    },
+    {
+     "name": "RefusedByPolicy"
+    },
+    {
+     "name": "TlsError"
+    },
+    {
+     "name": "Timeout"
+    },
+    {
+     "name": "RateLimited"
     }
    ]
   },
@@ -4778,7 +4899,7 @@
     {
      "name": "probe",
      "serde": {},
-     "type": "VerifyOutcome"
+     "type": "EmbedCredentialProbeOutcome"
     }
    ],
    "serde": {}
@@ -6975,6 +7096,69 @@
    ],
    "serde": {}
   },
+  "InspectComposeUsage": {
+   "fields": [
+    {
+     "name": "input",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "cached_input",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "output",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "reasoning",
+     "serde": {},
+     "type": "u64"
+    }
+   ],
+   "serde": {}
+  },
+  "InspectDerivationStage": {
+   "fields": [
+    {
+     "name": "stage",
+     "serde": {},
+     "type": "DerivationTimingStage"
+    },
+    {
+     "name": "outcome",
+     "serde": {},
+     "type": "DerivationTimingOutcome"
+    },
+    {
+     "name": "elapsed_ns",
+     "serde": {},
+     "type": "u64"
+    }
+   ],
+   "serde": {}
+  },
+  "InspectDerivationTiming": {
+   "fields": [
+    {
+     "name": "stages",
+     "serde": {},
+     "type": "Vec<InspectDerivationStage>"
+    },
+    {
+     "name": "compose_usage",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<InspectComposeUsage>"
+    }
+   ],
+   "serde": {}
+  },
   "InspectMention": {
    "fields": [
     {
@@ -7468,8 +7652,11 @@
     },
     {
      "name": "api_key",
-     "serde": {},
-     "type": "String"
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<String>"
     },
     {
      "name": "act_as",
@@ -7544,19 +7731,13 @@
     },
     {
      "name": "provider",
-     "serde": {
-      "default": true,
-      "skip_serializing_if": "Option::is_none"
-     },
-     "type": "Option<String>"
+     "serde": {},
+     "type": "String"
     },
     {
      "name": "model",
-     "serde": {
-      "default": true,
-      "skip_serializing_if": "Option::is_none"
-     },
-     "type": "Option<String>"
+     "serde": {},
+     "type": "String"
     },
     {
      "name": "detail",
@@ -7782,6 +7963,14 @@
       "skip_serializing_if": "Option::is_none"
      },
      "type": "Option<TraceSection<InspectNeighbour>>"
+    },
+    {
+     "name": "derivation_timing",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<InspectDerivationTiming>"
     }
    ],
    "serde": {}

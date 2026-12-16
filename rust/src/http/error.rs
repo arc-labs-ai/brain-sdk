@@ -33,7 +33,8 @@ pub enum LlmCredentialBaseUrlProblem {
     Metadata,
     /// The provider attempted a redirect.
     Redirect,
-    /// The provider or endpoint change requires a fresh key.
+    /// A keyless update would register a credential or change its provider
+    /// or endpoint, which requires a fresh key (HTTP 409).
     KeyRequired,
 }
 
@@ -82,13 +83,18 @@ pub struct HttpErrorMetadata {
 }
 
 impl BrainHttpError {
-    /// Decode an HTTP 422 provider URL problem into its known reason.
+    /// Decode a provider URL problem into its known reason: an HTTP 422 URL
+    /// refusal, or the HTTP 409 refusal of a keyless provider or URL change.
     pub fn llm_credential_base_url_problem(&self) -> Option<LlmCredentialBaseUrlProblem> {
         use LlmCredentialBaseUrlProblem as Problem;
+        let reason = self.code.strip_prefix("llm_credential.base_url_")?;
+        if reason == "key_required" {
+            return (self.status == 409).then_some(Problem::KeyRequired);
+        }
         if self.status != 422 {
             return None;
         }
-        Some(match self.code.strip_prefix("llm_credential.base_url_")? {
+        Some(match reason {
             "invalid" => Problem::Invalid,
             "scheme" => Problem::Scheme,
             "userinfo" => Problem::Userinfo,
@@ -103,7 +109,6 @@ impl BrainHttpError {
             "unspecified" => Problem::Unspecified,
             "metadata" => Problem::Metadata,
             "redirect" => Problem::Redirect,
-            "key_required" => Problem::KeyRequired,
             _ => return None,
         })
     }

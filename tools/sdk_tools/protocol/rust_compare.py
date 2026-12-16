@@ -16,6 +16,11 @@ KNOWN_LOCAL_VARIANTS: dict[tuple[str, str], str] = {}
 KNOWN_LOCAL_FIELD_TYPES: dict[tuple[str, str], tuple[str, str]] = {
     ("GraphNode", "kind"): ("u8", "GraphNodeKindWire"),
     ("GraphEdge", "kind"): ("u8", "GraphEdgeKindWire"),
+    # brain-core's derivation_timing enums are referenced by bare name and are
+    # outside the vendored core files; the server's own `Stage` is the receipt
+    # stage, a different enum.
+    ("InspectDerivationStage", "stage"): ("Stage", "DerivationTimingStage"),
+    ("InspectDerivationStage", "outcome"): ("Outcome", "DerivationTimingOutcome"),
 }
 
 # SDK-local types that happen to share a name with a server type but are not the
@@ -27,6 +32,10 @@ SDK_LOCAL_TYPES: dict[str, str] = {
     "31 bytes — the corpus `frame_*` cases pin the bytes themselves.",
     "FrameError": "SDK-local error taxonomy, never serialized",
     "CborError": "SDK-local error taxonomy, never serialized",
+    "DerivationTimingStage": "brain-core derivation_timing::Stage, outside the vendored "
+    "core files; renamed because the protocol's `Stage` is the receipt stage",
+    "DerivationTimingOutcome": "brain-core derivation_timing::Outcome, outside the vendored "
+    "core files; named to pair with DerivationTimingStage",
 }
 
 # The operation envelope each SDK hand-codes: its value types carry SDK-local

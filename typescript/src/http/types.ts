@@ -2425,7 +2425,10 @@ export interface PutLlmCredentialInput {
   model?: string;
   /** API prefix. A new key with no URL uses the official provider endpoint. */
   baseUrl?: string;
-  /** A fresh key, required for registration or an endpoint change. */
+  /** A fresh key, required for registration or a provider or endpoint
+   * change. Omit it to change only the model of the installed credential; a
+   * keyless change of provider or endpoint is refused with `409
+   * llm_credential.base_url_key_required`. */
   apiKey?: string;
 }
 /** The credential `PUT /v1/llm-credential` registered. */

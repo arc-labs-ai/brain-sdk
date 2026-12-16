@@ -116,8 +116,10 @@ Every SDK can reach Brain two ways, and which you want depends on where Brain is
 ### Custom provider API prefix over HTTP
 
 Set the Base URL when registering a provider key for a compatible endpoint.
-Omit it for the official provider endpoint. A changed endpoint requires a
-fresh API key. Read the effective URL with the credential view and use the
+Omit it for the official provider endpoint. A changed provider or endpoint
+requires a fresh API key, and a keyless request for one is refused with
+`409 llm_credential.base_url_key_required`. Omit the key to change only the
+model of the installed credential. Read the effective URL with the credential view and use the
 view's policy flag to identify older endpoints that need replacement.
 
 ```rust

@@ -389,6 +389,7 @@ fn registry() -> BTreeMap<&'static str, Checker> {
     payload!("resp_session_list", SessionListResponse);
     payload!("resp_session_delete", SessionDeleteResponse);
     payload!("req_llm_credential_put", LlmCredentialPutRequest);
+    payload!("req_llm_credential_put_model", LlmCredentialPutRequest);
     payload!("resp_llm_credential_put", LlmCredentialPutResponse);
     payload!("req_llm_credential_get", LlmCredentialGetRequest);
     payload!("resp_llm_credential_get", LlmCredentialGetResponse);
@@ -399,6 +400,31 @@ fn registry() -> BTreeMap<&'static str, Checker> {
     payload!("resp_llm_credential_delete", LlmCredentialDeleteResponse);
     payload!("req_llm_credential_verify", LlmCredentialVerifyRequest);
     payload!("resp_llm_credential_verify", LlmCredentialVerifyResponse);
+    payload!("resp_llm_credential_verify_ok", LlmCredentialVerifyResponse);
+    payload!(
+        "resp_llm_credential_verify_not_found",
+        LlmCredentialVerifyResponse
+    );
+    payload!(
+        "resp_llm_credential_verify_unreachable",
+        LlmCredentialVerifyResponse
+    );
+    payload!(
+        "resp_llm_credential_verify_refused_by_policy",
+        LlmCredentialVerifyResponse
+    );
+    payload!(
+        "resp_llm_credential_verify_tls_error",
+        LlmCredentialVerifyResponse
+    );
+    payload!(
+        "resp_llm_credential_verify_timeout",
+        LlmCredentialVerifyResponse
+    );
+    payload!(
+        "resp_llm_credential_verify_rate_limited",
+        LlmCredentialVerifyResponse
+    );
 
     payload!("req_embed_credential_put", EmbedCredentialPutRequest);
     payload!("resp_embed_credential_put", EmbedCredentialPutResponse);
@@ -547,6 +573,11 @@ fn registry() -> BTreeMap<&'static str, Checker> {
     payload!("resp_error_space_required", ErrorResponse);
     payload!("resp_error_exact_space_unsupported", ErrorResponse);
     payload!("resp_error_encode_missing_subject", ErrorResponse);
+    payload!(
+        "resp_error_llm_credential_base_url_key_required",
+        ErrorResponse
+    );
+    payload!("resp_error_llm_credential_missing", ErrorResponse);
 
     // Full-frame cases: 31-byte header + payload.
     m.insert("frame_hello", Box::new(check_frame) as Checker);

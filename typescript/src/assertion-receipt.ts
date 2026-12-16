@@ -64,7 +64,16 @@ export const admissionDiagnosticKinds = [
   "declared_value_mismatch",
   "missing_time_anchor",
   "unresolved_time_anchor",
+  "slot_quote_not_found",
+  "slot_quote_ambiguous",
 ] as const;
+
+const repairDiagnosticKinds: readonly AdmissionDiagnosticKind[] = [
+  "stringified_field_repaired",
+  "quote_normalized",
+  "slot_quote_not_found",
+  "slot_quote_ambiguous",
+];
 
 export type AdmissionDiagnosticKind = (typeof admissionDiagnosticKinds)[number];
 
@@ -72,6 +81,6 @@ export function isDiagnosticPath(
   kind: AdmissionDiagnosticKind,
   value: unknown,
 ): value is FactFieldPath | null {
-  if (value === null) return kind !== "stringified_field_repaired" && kind !== "quote_normalized";
+  if (value === null) return !repairDiagnosticKinds.includes(kind);
   return isFactFieldPath(value);
 }

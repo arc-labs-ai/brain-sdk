@@ -67,7 +67,7 @@ async fn credential_wire_round_trip_is_sealed_and_reversible() {
                 provider: PROVIDER.to_string(),
                 base_url: BASE_URL.to_string(),
                 model: MODEL.to_string(),
-                api_key: FAKE_KEY.to_string(),
+                api_key: Some(FAKE_KEY.to_string()),
                 act_as: None,
             },
             &brain_db_sdk::CallOptions::default(),

@@ -51,6 +51,7 @@ EXPECTED_CALLABLES = [
     "ProtocolError",
     "ServerError",
     "ActAsDenied",
+    "LlmCredentialBaseUrlKeyRequired",
     "LlmCredentialMissing",
     "LlmCredentialUnavailable",
     "is_space_not_found",
@@ -89,6 +90,7 @@ def test_the_credential_errors_are_the_ones_the_client_raises() -> None:
 
     assert entry.LlmCredentialMissing is errors.LlmCredentialMissing
     assert entry.LlmCredentialUnavailable is errors.LlmCredentialUnavailable
+    assert entry.LlmCredentialBaseUrlKeyRequired is errors.LlmCredentialBaseUrlKeyRequired
     # Both are catchable as the base error, which is how a caller that does
     # not care about the distinction writes the handler.
     assert issubclass(entry.LlmCredentialMissing, entry.ServerError)

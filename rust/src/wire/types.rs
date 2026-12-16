@@ -3047,6 +3047,9 @@ pub enum ErrorCodeWire {
     /// **Terminal** — do not retry; the tenant must register a key.
     LlmCredentialMissing = 0x0066,
     StaleInspectCursor = 0x0067,
+    /// A keyless LLM credential PUT named no installed credential, or a
+    /// different dialect, label or Base URL. **Terminal** — resend with a key.
+    LlmCredentialBaseUrlKeyRequired = 0x0068,
     // Resource exhausted.
     OutOfSlots = 0x0070,
     OutOfDisk = 0x0071,
@@ -5548,20 +5551,27 @@ mod error_code_tests {
 /// How a registered credential fared against its provider.
 ///
 /// Every variant is a *successful* verification: a key the provider rejects is
-/// an answer, not an error.
+/// an answer, not an error. A namespace with no credential is refused with
+/// [`ErrorCodeWire::LlmCredentialMissing`] instead of an outcome.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VerifyOutcome {
-    /// The provider accepted the key and serves the registered model.
+    /// The provider accepted the models request or the fallback completion.
     Ok,
-    /// The namespace has no credential to verify.
-    NoCredential,
     /// The provider rejected the key. Register a new one.
     Unauthorized,
-    /// The key authenticated but the registered model is not available to it.
-    ModelUnavailable,
+    /// The provider endpoint or the registered model was not found.
+    NotFound,
     /// The provider could not be reached. Says nothing about the key.
     Unreachable,
+    /// The provider destination or a redirect was refused by egress policy.
+    RefusedByPolicy,
+    /// The TLS connection to the provider failed.
+    TlsError,
+    /// The check did not finish within its deadline.
+    Timeout,
+    /// The provider rate limited the check.
+    RateLimited,
 }
 
 impl VerifyOutcome {
@@ -5569,10 +5579,13 @@ impl VerifyOutcome {
     ///
     const WIRE: &'static [(VerifyOutcome, &'static str)] = &[
         (VerifyOutcome::Ok, "ok"),
-        (VerifyOutcome::NoCredential, "no_credential"),
         (VerifyOutcome::Unauthorized, "unauthorized"),
-        (VerifyOutcome::ModelUnavailable, "model_unavailable"),
+        (VerifyOutcome::NotFound, "not_found"),
         (VerifyOutcome::Unreachable, "unreachable"),
+        (VerifyOutcome::RefusedByPolicy, "refused_by_policy"),
+        (VerifyOutcome::TlsError, "tls_error"),
+        (VerifyOutcome::Timeout, "timeout"),
+        (VerifyOutcome::RateLimited, "rate_limited"),
     ];
 
     /// The wire string for this outcome.
@@ -5616,11 +5629,18 @@ pub struct LlmCredentialView {
 }
 
 /// LLM_CREDENTIAL_PUT (`0x0076`). Registers or replaces the authenticated
-/// namespace's key.
+/// namespace's key, or updates the model of the installed credential.
 ///
 /// The only wire shape that carries a plaintext provider key. The server
 /// refuses it unless the connection is TLS, mTLS or loopback, seals it on
 /// arrival bound to the namespace and provider, and never returns it.
+///
+/// Omitting `api_key` changes only the model: `kind`, `provider` and
+/// `base_url` must then match the installed credential after URL
+/// normalisation, and the stored key, fingerprint and creation time are kept.
+/// A keyless request with no installed credential, or naming a different
+/// dialect, label or URL, is refused with
+/// [`ErrorCodeWire::LlmCredentialBaseUrlKeyRequired`].
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LlmCredentialPutRequest {
     /// The wire dialect this endpoint speaks: `"openai"` or `"anthropic"`.
@@ -5631,14 +5651,16 @@ pub struct LlmCredentialPutRequest {
     /// them.
     pub provider: String,
     /// Everything a request path is appended to, e.g.
-    /// `https://acme-eu.openai.azure.example/openai/v1`. Required: there is
-    /// no default host, so a tenant names their own endpoint — their Azure
-    /// deployment, a VPC proxy, or a public endpoint.
+    /// `https://acme-eu.openai.azure.example/openai/v1`. A model-only update
+    /// must name the installed endpoint.
     pub base_url: String,
     /// Model this key should serve.
     pub model: String,
-    /// The provider key. Sealed on arrival and never returned.
-    pub api_key: String,
+    /// The provider key. Omit to change only the model of the matching
+    /// installed credential. A supplied key is sealed on arrival and never
+    /// returned.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub api_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub act_as: Option<ActAs>,
 }
@@ -5655,7 +5677,7 @@ impl core::fmt::Debug for LlmCredentialPutRequest {
             .field("provider", &self.provider)
             .field("base_url", &self.base_url)
             .field("model", &self.model)
-            .field("api_key", &"[redacted]")
+            .field("api_key", &self.api_key.as_ref().map(|_| "[redacted]"))
             .finish_non_exhaustive()
     }
 }
@@ -5674,8 +5696,8 @@ pub struct LlmCredentialPutResponse {
     /// sensitive key material rather than an opaque identifier.
     pub fingerprint: String,
     pub created_at_unix_nanos: u64,
-    /// `true` when this displaced a key already registered for this namespace,
-    /// so a caller can tell a first registration from a rotation.
+    /// `true` when an installed credential was rotated or its model updated,
+    /// so a caller can tell a first registration from a change.
     pub replaced: bool,
 }
 
@@ -5711,7 +5733,8 @@ pub struct LlmCredentialDeleteResponse {
 }
 
 /// LLM_CREDENTIAL_VERIFY (`0x0079`). Exercises the registered key against its
-/// provider with the cheapest call that proves it works.
+/// provider's models endpoint, with a minimal completion as fallback. Refused
+/// with [`ErrorCodeWire::LlmCredentialMissing`] when nothing is registered.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LlmCredentialVerifyRequest {
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -5722,12 +5745,11 @@ pub struct LlmCredentialVerifyRequest {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LlmCredentialVerifyResponse {
     pub outcome: VerifyOutcome,
-    /// The provider and model exercised. `None` when there was no credential.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub provider: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub model: Option<String>,
-    /// The provider's own message on a failure. Never key material.
+    /// The installed provider and model used for this check.
+    pub provider: String,
+    pub model: String,
+    /// Brain's description of the failure, drawn from a fixed set. Never the
+    /// provider's words and never key material.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub detail: Option<String>,
 }
@@ -5839,11 +5861,22 @@ pub struct EmbedCredentialPutResponse {
     /// namespace, so a caller can tell a first registration from a rotation.
     pub replaced: bool,
     /// How the key fared against the provider at registration. Always
-    /// [`VerifyOutcome::Ok`]: registration measures the provider's vector
+    /// [`EmbedCredentialProbeOutcome::Ok`]: registration measures the provider's vector
     /// space with the key, and a provider that could not be reached measures
     /// nothing, so the request is refused before a response exists. A tenant
     /// holding this response holds a key the provider has proven.
-    pub probe: VerifyOutcome,
+    pub probe: EmbedCredentialProbeOutcome,
+}
+
+/// How an embedding credential fared during registration.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EmbedCredentialProbeOutcome {
+    Ok,
+    NoCredential,
+    Unauthorized,
+    ModelUnavailable,
+    Unreachable,
 }
 
 /// EMBED_CREDENTIAL_GET (`0x007B`). Reports the embedding credential the

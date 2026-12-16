@@ -2697,7 +2697,7 @@ async fn credential_base_url_and_outcome_use_the_http_contract() {
         (200, stored),
         (200, stored),
         (
-            422,
+            409,
             r#"{"code":"llm_credential.base_url_key_required","detail":"re-enter the key"}"#,
         ),
         (200, r#"{"provider":"openai","status":"refused_by_policy"}"#),

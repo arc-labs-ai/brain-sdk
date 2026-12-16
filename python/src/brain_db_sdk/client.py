@@ -1455,6 +1455,10 @@ class BrainClient:
         makes that stage able to run -- and until one is registered, ENCODE
         is refused with ``LlmCredentialMissing``.
 
+        With ``api_key`` omitted only the model changes; a keyless request
+        that would register a credential or change its dialect, label or
+        Base URL raises ``LlmCredentialBaseUrlKeyRequired``.
+
         The SDK raises ``InsecureTransport`` before sending unless the
         connection uses TLS (including mTLS) or its peer is loopback.
         The key is sealed on arrival and never returned in full: the
@@ -1514,6 +1518,7 @@ class BrainClient:
         *successful* verification that says the key is bad. Worth calling right
         after registering one -- the alternative first signal of a bad key is
         thin recall, several derivation stages later, where nobody is looking.
+        A namespace with no credential raises ``LlmCredentialMissing``.
         """
         return self._unary(
             Opcode.LLM_CREDENTIAL_VERIFY_REQ,
