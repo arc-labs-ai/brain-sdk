@@ -1,10 +1,10 @@
 Corpus vendored from arc-labs-ai/brain-db
-commit: 2c5f3e76a1b17b58e372868982d0ed6416ca1350
+commit: b530f72308e6c2f0be3882cd47ddddedc6c7b187
 date: 2026-12-17
-crates/brain-protocol/tests/conformance.rs sha256: 376a05e94a2f7bc931f2087522d62bf18044b012da2bd4194f885ac69b0064be
+crates/brain-protocol/tests/conformance.rs sha256: 97266ed250a5506cc6d160bcb5278f98384f50f1b7f5ab17a5551f980203dc59
 crates/brain-protocol/examples/write_conformance_corpus.rs sha256: f44e29e0158ed2b04edebb1cb83d2906f06a9f4903eca8e42d1a3afbd706dfd2
-index.json sha256: e9aef443a4b7c8b4451374326243e4f0e2fc96f9469ca0832f9bea0d4092978a
-artifact inventory sha256: 92b5d9c9a2821944b272f6014f058686ed82d9c00468e32c3ffc7ce4c409aacc
+index.json sha256: f3f6b155062320d0e86f14fb405d8ca9b2986a475ee71a5d55d00e72e7623936
+artifact inventory sha256: f493113ffa91999235417e1b73272eebc5b51cbca5ee0c580fe35666f3b94522
 
 The .bin and .json case files match crates/brain-protocol/tests/conformance/corpus
 generated from the committed producer recorded above. The inventory lists 505 artifacts across 252 cases.
@@ -46,9 +46,14 @@ a log line.
 resp_statement_get, resp_statement_list and resp_statement_history re-pin
 StatementView now that it carries `state`; resp_auth_ok and
 resp_auth_ok_act_as re-pin SpacePermissions now that it carries
-`can_resolve`; resp_relation_get and resp_relation_list_to re-pin an
-evidence reference in its `Inline` form, EvidenceRefWire having lost
-`Overflow`.
+`can_resolve`. The relation reads (resp_relation_get, _get_open, _list,
+_list_to, resp_relation_traverse, resp_graph_fetch) pin one RelationIdentity:
+relation id, type, open label with its role and predicate, `symmetric`, and
+`evidence {count, sources}` naming each memory and, when one projected the
+relation, its assertion. Traversal steps carry their walk `direction` and the
+reply its reached `nodes`; graph export nodes carry `type_qname`,
+`entity_kind` and `state`, and fact edges their `statement`.
+resp_memory_related pins `via` as a list and each group's `count_exact`.
 
 ../SOURCE.txt records the brain-db revision used for the protocol declarations.
 

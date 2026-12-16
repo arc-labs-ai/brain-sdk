@@ -100,8 +100,7 @@ pub fn project_file(
                     && (is_public(&item.vis)
                         || wire_helpers
                             && (helpers.metadata(&item.attrs).contains_key("remote")
-                                || item.ident.to_string().ends_with("View")
-                                || item.ident == "GenericRelationIdentityFields")) =>
+                                || item.ident.to_string().ends_with("View"))) =>
             {
                 if selected.is_empty() || !manual_strings::project(item, &items, &mut result) {
                     structs::project_struct(item, &structs, &serde, &mut result);

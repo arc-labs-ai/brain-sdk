@@ -190,10 +190,6 @@ def server_wire_projection(server: dict, sdk: dict) -> dict:
         for owner in ("EncodeTraceRelation", "EncodeGraphEdgeFields", "EnrichedRelation"):
             for field in structs[owner]["fields"]:
                 field["type"] = re.sub(rf"\b{kind}\b", f"Trace{kind}", field["type"])
-    identity = structs.pop("GenericRelationIdentityFields")
-    for field in identity["fields"]:
-        field["type"] = re.sub(r"\bT\b", "String", field["type"])
-    structs["GenericRelationIdentity"] = identity
 
     views = view_names(structs | enums, sdk["structs"] | sdk["enums"])
     views["AdmissionDiagnosticView"] = "AdmissionDiagnostic"

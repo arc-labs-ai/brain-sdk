@@ -645,6 +645,7 @@ impl AdmissionDiagnostic {
                 | AdmissionDiagnosticKind::TimeActualAfterCreatedAt
                 | AdmissionDiagnosticKind::TimeUnsplitRange
                 | AdmissionDiagnosticKind::TimeYearFromReference
+                | AdmissionDiagnosticKind::UngroundedValue
         ) && path.is_none()
         {
             return Err("field repair has no path");
@@ -710,6 +711,9 @@ pub enum AdmissionDiagnosticKind {
     TimeActualAfterCreatedAt,
     TimeUnsplitRange,
     TimeYearFromReference,
+    /// A participant value supplied without a quote names nothing the memory
+    /// or its source says; the fact keeps its other fillers and omits it.
+    UngroundedValue,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

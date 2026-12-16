@@ -149,6 +149,8 @@ pub enum EdgeKindWire {
     Supports = 5,
     References = 6,
     PartOf = 7,
+    /// The source states a newer value of a fact the target stated.
+    Supersedes = 8,
 }
 
 /// Soft tombstone vs. hard erase. Integer discriminant on the wire.
@@ -2872,21 +2874,27 @@ impl<'de> Deserialize<'de> for MemoryRelatedRequest {
     }
 }
 
+/// One related memory, listed once per group.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MemoryRelatedItem {
     pub memory: MemoryListItem,
+    /// Every entity or relation-pair id the memory shares with the anchor
+    /// memory in a shared group; empty in the other groups.
     #[serde(
         default,
-        skip_serializing_if = "Option::is_none",
-        with = "crate::wire::cbor::opt_byte_array16"
+        skip_serializing_if = "Vec::is_empty",
+        with = "crate::wire::cbor::vec_byte_array16"
     )]
-    pub via: Option<WireUuid>,
+    pub via: Vec<WireUuid>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MemoryRelatedGroup {
     pub group: MemoryRelatedGroupKind,
+    /// Distinct related memories when `count_exact`; otherwise the group's
+    /// evidence pair count, an upper bound on them.
     pub count: u64,
+    pub count_exact: bool,
     /// Items in descending strength order.
     pub items: Vec<MemoryRelatedItem>,
     /// Empty when the page exhausts the results.
@@ -3107,12 +3115,14 @@ pub enum GraphEdgeKindWire {
     Supports = 9,
     References = 10,
     PartOf = 11,
+    Supersedes = 12,
 }
 
 /// One graph edge. `kind`: 0 = Relation, 1 = Fact, 2 = HasStatement,
-/// 3 = Mentions, 4..=11 = the memory↔memory builtin kinds in `EdgeKind` order
+/// 3 = Mentions, 4..=12 = the memory↔memory builtin kinds in `EdgeKind` order
 /// (`4 + EdgeKind as u8`), i.e. 4 = Caused, 5 = FollowedBy, 6 = DerivedFrom,
-/// 7 = SimilarTo, 8 = Contradicts, 9 = Supports, 10 = References, 11 = PartOf.
+/// 7 = SimilarTo, 8 = Contradicts, 9 = Supports, 10 = References, 11 = PartOf,
+/// 12 = Supersedes.
 /// Relation edges carry their projection identity and all three qualifiers;
 /// `Fact` and `HasStatement` edges carry the statement they project.
 #[derive(Clone, Debug, PartialEq)]
@@ -5861,36 +5871,55 @@ pub struct StatementListResponseFrame {
 // RELATION_LIST_FROM / RELATION_LIST_TO.
 // ===========================================================================
 
-/// Read-side projection of a typed or generic edge.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RelationView {
-    Typed(TypedRelationView),
-    Generic(GenericRelationView),
-}
+/// Upper bound on the sources one relation read lists; `evidence.count` still
+/// counts every memory behind the relation.
+pub const MAX_RELATION_EVIDENCE_SOURCES: usize = 32;
 
-/// Projection identity carried by graph exports and traversal steps.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RelationIdentity {
-    Typed(TypedRelationIdentity),
-    Generic(GenericRelationIdentity),
-}
-
+/// What every relation read names a relation by: list rows, RELATION_GET,
+/// traversal steps and graph exports carry the same identity, direction rule
+/// and evidence.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct TypedRelationIdentity {
+pub struct RelationIdentity {
     #[serde(with = "crate::wire::cbor::byte_array16")]
     pub relation_id: WireUuid,
+    /// Canonical relation type, qualified by its schema namespace.
     pub relation_type: String,
+    /// The predicate surface, sense, target role and canonical predicate of
+    /// a `brain:related_to` edge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_label: Option<OpenRelationLabel>,
+    /// Whether the relation reads the same from either endpoint. A symmetric
+    /// relation is listed from both endpoints and traversed in either
+    /// direction; a directed one only from `from` to `to`.
+    pub symmetric: bool,
+    pub evidence: RelationEvidence,
+}
+
+/// The memories and assertions behind a relation.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RelationEvidence {
+    /// Every distinct memory evidencing the relation.
+    pub count: u32,
+    /// The first [`MAX_RELATION_EVIDENCE_SOURCES`] sources in evidence order:
+    /// each assertion that projected the relation, or the memory alone when
+    /// no assertion did.
+    pub sources: Vec<RelationSource>,
+}
+
+/// One memory, and the assertion of it when one projected the relation.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RelationSource {
+    #[serde(with = "crate::wire::cbor::byte_array16")]
+    pub memory_id: WireUuid,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_qualifier"
     )]
     pub assertion_id: Option<AssertionId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub open_label: Option<OpenRelationLabel>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -5902,6 +5931,11 @@ pub struct OpenRelationLabel {
     /// edge; `None` on an authored edge, whose target is the surface's object.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<RelationRole>,
+    /// The canonical predicate id the edge states; two projected edges between
+    /// the same endpoints stating the same predicate in the same role are one
+    /// relation. `None` on an authored edge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub predicate: Option<u32>,
 }
 
 /// The participant slot an edge's target fills and, when one names it, the
@@ -5929,38 +5963,13 @@ pub enum GenericRelationSlot {
     Qualifier = 6,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct GenericRelationIdentity {
-    pub assertion_id: AssertionId,
-    pub ordinal: u32,
-    pub slot: GenericRelationSlot,
-    /// The role's name when one names it; always present for a `qualifier`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub role: Option<String>,
-    pub base_form: String,
-    pub definition: String,
-    pub lang: String,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct GenericRelationView {
-    pub identity: GenericRelationIdentity,
-    #[serde(with = "crate::wire::cbor::byte_array16")]
-    pub from_entity: WireUuid,
-    #[serde(with = "crate::wire::cbor::byte_array16")]
-    pub to_entity: WireUuid,
-    pub polarity: Polarity,
-    pub modality: Modality,
-    pub recurrence: Recurrence,
-}
-
-/// Read-side projection of a typed relation. `flags` bit 0 = `is_symmetric`.
+/// An entity edge: its identity, qualification, endpoints in the direction
+/// the fact reads, validity and history. Optional supersession and validity
+/// fields use zero sentinels.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct TypedRelationView {
-    pub identity: TypedRelationIdentity,
+pub struct RelationView {
+    pub identity: RelationIdentity,
     #[serde(with = "crate::wire::cbor::byte_array16")]
     pub chain_root: WireUuid,
     pub polarity: Polarity,
@@ -5971,7 +5980,6 @@ pub struct TypedRelationView {
     #[serde(with = "crate::wire::cbor::byte_array16")]
     pub to_entity: WireUuid,
     pub properties_blob: Vec<u8>,
-    pub evidence: EvidenceRefWire,
     pub extractor_id: u32,
     pub extracted_at_unix_nanos: u64,
     pub confidence: f32,
@@ -5984,7 +5992,6 @@ pub struct TypedRelationView {
     pub supersedes: WireUuid,
     pub tombstoned: bool,
     pub tombstoned_at_unix_nanos: u64,
-    pub flags: u32,
 }
 
 /// RELATION_LIST_FROM (`0x0154`). `relation_type_filter == ""` → any type;

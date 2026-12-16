@@ -61,6 +61,9 @@
     },
     {
      "name": "TimeYearFromReference"
+    },
+    {
+     "name": "UngroundedValue"
     }
    ]
   },
@@ -1134,6 +1137,10 @@
     {
      "discriminant": 7,
      "name": "PartOf"
+    },
+    {
+     "discriminant": 8,
+     "name": "Supersedes"
     }
    ]
   },
@@ -2599,6 +2606,10 @@
     {
      "discriminant": 11,
      "name": "PartOf"
+    },
+    {
+     "discriminant": 12,
+     "name": "Supersedes"
     }
    ]
   },
@@ -6059,40 +6070,6 @@
     }
    ]
   },
-  "RelationIdentity": {
-   "encoding": "tagged",
-   "repr": null,
-   "serde": {
-    "rename_all": "snake_case"
-   },
-   "variants": [
-    {
-     "name": "Typed",
-     "payload": "TypedRelationIdentity"
-    },
-    {
-     "name": "Generic",
-     "payload": "GenericRelationIdentity"
-    }
-   ]
-  },
-  "RelationView": {
-   "encoding": "tagged",
-   "repr": null,
-   "serde": {
-    "rename_all": "snake_case"
-   },
-   "variants": [
-    {
-     "name": "Typed",
-     "payload": "TypedRelationView"
-    },
-    {
-     "name": "Generic",
-     "payload": "GenericRelationView"
-    }
-   ]
-  },
   "RequestBody": {
    "encoding": "tagged",
    "repr": null,
@@ -7300,6 +7277,21 @@
     }
    ]
   },
+  "StepDirectionWire": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Forward"
+    },
+    {
+     "name": "Reverse"
+    }
+   ]
+  },
   "StructuralSlotCodec": {
    "encoding": "tagged",
    "repr": null,
@@ -7718,6 +7710,49 @@
     },
     {
      "name": "SchemaNameConflict"
+    }
+   ]
+  },
+  "ValidityFilterWire": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Any"
+    },
+    {
+     "name": "AsOf",
+     "struct": [
+      {
+       "name": "at_unix_nanos",
+       "serde": {},
+       "type": "u64"
+      }
+     ]
+    },
+    {
+     "name": "Window",
+     "struct": [
+      {
+       "name": "from_unix_nanos",
+       "serde": {
+        "default": true,
+        "skip_serializing_if": "Option::is_none"
+       },
+       "type": "Option<u64>"
+      },
+      {
+       "name": "to_unix_nanos",
+       "serde": {
+        "default": true,
+        "skip_serializing_if": "Option::is_none"
+       },
+       "type": "Option<u64>"
+      }
+     ]
     }
    ]
   },
@@ -10284,6 +10319,11 @@
      "type": "String"
     },
     {
+     "name": "kind",
+     "serde": {},
+     "type": "String"
+    },
+    {
      "name": "mention_count_min",
      "serde": {},
      "type": "u32"
@@ -11381,116 +11421,6 @@
    ],
    "serde": {}
   },
-  "GenericRelationIdentity": {
-   "fields": [
-    {
-     "name": "assertion_id",
-     "serde": {},
-     "type": "AssertionId"
-    },
-    {
-     "name": "ordinal",
-     "serde": {},
-     "type": "u32"
-    },
-    {
-     "name": "label",
-     "serde": {},
-     "type": "GenericRelationLabel"
-    }
-   ],
-   "serde": {}
-  },
-  "GenericRelationIdentityFields": {
-   "fields": [
-    {
-     "name": "assertion_id",
-     "serde": {
-      "with": "assertion_id"
-     },
-     "type": "AssertionId"
-    },
-    {
-     "name": "ordinal",
-     "serde": {},
-     "type": "u32"
-    },
-    {
-     "name": "slot",
-     "serde": {},
-     "type": "GenericRelationSlot"
-    },
-    {
-     "name": "role",
-     "serde": {
-      "default": true,
-      "skip_serializing_if": "Option::is_none"
-     },
-     "type": "Option<T>"
-    },
-    {
-     "name": "base_form",
-     "serde": {},
-     "type": "T"
-    },
-    {
-     "name": "definition",
-     "serde": {},
-     "type": "T"
-    },
-    {
-     "name": "lang",
-     "serde": {},
-     "type": "T"
-    }
-   ],
-   "serde": {}
-  },
-  "GenericRelationView": {
-   "fields": [
-    {
-     "name": "identity",
-     "serde": {},
-     "type": "GenericRelationIdentity"
-    },
-    {
-     "name": "from_entity",
-     "serde": {
-      "with": "byte_array16"
-     },
-     "type": "[u8; 16]"
-    },
-    {
-     "name": "to_entity",
-     "serde": {
-      "with": "byte_array16"
-     },
-     "type": "[u8; 16]"
-    },
-    {
-     "name": "polarity",
-     "serde": {
-      "with": "PolarityCodec"
-     },
-     "type": "Polarity"
-    },
-    {
-     "name": "modality",
-     "serde": {
-      "with": "ModalityCodec"
-     },
-     "type": "Modality"
-    },
-    {
-     "name": "recurrence",
-     "serde": {
-      "with": "RecurrenceCodec"
-     },
-     "type": "Recurrence"
-    }
-   ],
-   "serde": {}
-  },
   "GetCapabilitiesRequest": {
    "fields": [
     {
@@ -11535,6 +11465,11 @@
      "name": "label",
      "serde": {},
      "type": "String"
+    },
+    {
+     "name": "statement",
+     "serde": {},
+     "type": "Option<GraphStatementRef>"
     },
     {
      "name": "relation",
@@ -11584,6 +11519,14 @@
      "name": "label",
      "serde": {},
      "type": "String"
+    },
+    {
+     "name": "statement",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<GraphStatementRef>"
     },
     {
      "name": "relation",
@@ -11678,6 +11621,11 @@
      "type": "bool"
     },
     {
+     "name": "validity",
+     "serde": {},
+     "type": "ValidityFilterWire"
+    },
+    {
      "name": "act_as",
      "serde": {
       "default": true,
@@ -11735,7 +11683,39 @@
     {
      "name": "type_qname",
      "serde": {},
+     "type": "Option<String>"
+    },
+    {
+     "name": "entity_kind",
+     "serde": {},
+     "type": "Option<String>"
+    },
+    {
+     "name": "state",
+     "serde": {},
+     "type": "Option<ClaimStateWire>"
+    }
+   ],
+   "serde": {}
+  },
+  "GraphStatementRef": {
+   "fields": [
+    {
+     "name": "statement_id",
+     "serde": {
+      "with": "byte_array16"
+     },
+     "type": "[u8; 16]"
+    },
+    {
+     "name": "predicate",
+     "serde": {},
      "type": "String"
+    },
+    {
+     "name": "state",
+     "serde": {},
+     "type": "ClaimStateWire"
     }
    ],
    "serde": {}
@@ -13872,6 +13852,11 @@
      "type": "u64"
     },
     {
+     "name": "count_exact",
+     "serde": {},
+     "type": "bool"
+    },
+    {
      "name": "items",
      "serde": {},
      "type": "Vec<MemoryRelatedItem>"
@@ -13898,10 +13883,10 @@
      "name": "via",
      "serde": {
       "default": true,
-      "skip_serializing_if": "Option::is_none",
-      "with": "opt_byte_array16"
+      "skip_serializing_if": "Vec::is_empty",
+      "with": "vec_byte_array16"
      },
-     "type": "Option<[u8; 16]>"
+     "type": "Vec<[u8; 16]>"
     }
    ],
    "serde": {}
@@ -14467,6 +14452,14 @@
       "skip_serializing_if": "Option::is_none"
      },
      "type": "Option<RelationRole>"
+    },
+    {
+     "name": "predicate",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<PredicateId>"
     }
    ],
    "serde": {}
@@ -17035,6 +17028,21 @@
    ],
    "serde": {}
   },
+  "RelationEvidence": {
+   "fields": [
+    {
+     "name": "count",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "sources",
+     "serde": {},
+     "type": "Vec<RelationSource>"
+    }
+   ],
+   "serde": {}
+  },
   "RelationGetRequest": {
    "fields": [
     {
@@ -17075,6 +17083,41 @@
    ],
    "serde": {}
   },
+  "RelationIdentity": {
+   "fields": [
+    {
+     "name": "relation_id",
+     "serde": {
+      "with": "byte_array16"
+     },
+     "type": "[u8; 16]"
+    },
+    {
+     "name": "relation_type",
+     "serde": {},
+     "type": "String"
+    },
+    {
+     "name": "open_label",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<Box<OpenRelationLabel>>"
+    },
+    {
+     "name": "symmetric",
+     "serde": {},
+     "type": "bool"
+    },
+    {
+     "name": "evidence",
+     "serde": {},
+     "type": "RelationEvidence"
+    }
+   ],
+   "serde": {}
+  },
   "RelationListFromRequest": {
    "fields": [
     {
@@ -17090,14 +17133,14 @@
      "type": "String"
     },
     {
-     "name": "time_range_start_unix_nanos",
+     "name": "label_filter",
      "serde": {},
-     "type": "u64"
+     "type": "String"
     },
     {
-     "name": "time_range_end_unix_nanos",
+     "name": "validity",
      "serde": {},
-     "type": "u64"
+     "type": "ValidityFilterWire"
     },
     {
      "name": "include_superseded",
@@ -17170,14 +17213,14 @@
      "type": "String"
     },
     {
-     "name": "time_range_start_unix_nanos",
+     "name": "label_filter",
      "serde": {},
-     "type": "u64"
+     "type": "String"
     },
     {
-     "name": "time_range_end_unix_nanos",
+     "name": "validity",
      "serde": {},
-     "type": "u64"
+     "type": "ValidityFilterWire"
     },
     {
      "name": "include_superseded",
@@ -17249,6 +17292,27 @@
       "skip_serializing_if": "Option::is_none"
      },
      "type": "Option<Box<str>>"
+    }
+   ],
+   "serde": {}
+  },
+  "RelationSource": {
+   "fields": [
+    {
+     "name": "memory_id",
+     "serde": {
+      "with": "byte_array16"
+     },
+     "type": "[u8; 16]"
+    },
+    {
+     "name": "assertion_id",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none",
+      "with": "optional"
+     },
+     "type": "Option<AssertionId>"
     }
    ],
    "serde": {}
@@ -17386,6 +17450,11 @@
      "type": "Vec<String>"
     },
     {
+     "name": "labels",
+     "serde": {},
+     "type": "Vec<String>"
+    },
+    {
      "name": "direction",
      "serde": {},
      "type": "u8"
@@ -17401,9 +17470,9 @@
      "type": "u32"
     },
     {
-     "name": "time_at_unix_nanos",
+     "name": "validity",
      "serde": {},
-     "type": "u64"
+     "type": "ValidityFilterWire"
     },
     {
      "name": "include_superseded",
@@ -17427,6 +17496,11 @@
      "name": "paths",
      "serde": {},
      "type": "Vec<TraversalPathWire>"
+    },
+    {
+     "name": "nodes",
+     "serde": {},
+     "type": "Vec<TraversalNodeWire>"
     },
     {
      "name": "total_paths",
@@ -17497,6 +17571,117 @@
       "skip_serializing_if": "Option::is_none"
      },
      "type": "Option<String>"
+    }
+   ],
+   "serde": {}
+  },
+  "RelationView": {
+   "fields": [
+    {
+     "name": "identity",
+     "serde": {},
+     "type": "RelationIdentity"
+    },
+    {
+     "name": "chain_root",
+     "serde": {
+      "with": "byte_array16"
+     },
+     "type": "[u8; 16]"
+    },
+    {
+     "name": "polarity",
+     "serde": {
+      "with": "PolarityCodec"
+     },
+     "type": "Polarity"
+    },
+    {
+     "name": "modality",
+     "serde": {
+      "with": "ModalityCodec"
+     },
+     "type": "Modality"
+    },
+    {
+     "name": "recurrence",
+     "serde": {
+      "with": "RecurrenceCodec"
+     },
+     "type": "Recurrence"
+    },
+    {
+     "name": "from_entity",
+     "serde": {
+      "with": "byte_array16"
+     },
+     "type": "[u8; 16]"
+    },
+    {
+     "name": "to_entity",
+     "serde": {
+      "with": "byte_array16"
+     },
+     "type": "[u8; 16]"
+    },
+    {
+     "name": "properties_blob",
+     "serde": {},
+     "type": "Vec<u8>"
+    },
+    {
+     "name": "extractor_id",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "extracted_at_unix_nanos",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "confidence",
+     "serde": {},
+     "type": "f32"
+    },
+    {
+     "name": "valid_from_unix_nanos",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "valid_to_unix_nanos",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "version",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "superseded_by",
+     "serde": {
+      "with": "byte_array16"
+     },
+     "type": "[u8; 16]"
+    },
+    {
+     "name": "supersedes",
+     "serde": {
+      "with": "byte_array16"
+     },
+     "type": "[u8; 16]"
+    },
+    {
+     "name": "tombstoned",
+     "serde": {},
+     "type": "bool"
+    },
+    {
+     "name": "tombstoned_at_unix_nanos",
+     "serde": {},
+     "type": "u64"
     }
    ],
    "serde": {}
@@ -20188,6 +20373,28 @@
    ],
    "serde": {}
   },
+  "TraversalNodeWire": {
+   "fields": [
+    {
+     "name": "entity_id",
+     "serde": {
+      "with": "byte_array16"
+     },
+     "type": "[u8; 16]"
+    },
+    {
+     "name": "name",
+     "serde": {},
+     "type": "Option<String>"
+    },
+    {
+     "name": "kind",
+     "serde": {},
+     "type": "Option<String>"
+    }
+   ],
+   "serde": {}
+  },
   "TraversalPathWire": {
    "fields": [
     {
@@ -20218,6 +20425,11 @@
       "with": "byte_array16"
      },
      "type": "[u8; 16]"
+    },
+    {
+     "name": "direction",
+     "serde": {},
+     "type": "StepDirectionWire"
     },
     {
      "name": "polarity",
@@ -20352,161 +20564,6 @@
     },
     {
      "name": "operations_applied",
-     "serde": {},
-     "type": "u32"
-    }
-   ],
-   "serde": {}
-  },
-  "TypedRelationIdentity": {
-   "fields": [
-    {
-     "name": "relation_id",
-     "serde": {
-      "with": "byte_array16"
-     },
-     "type": "[u8; 16]"
-    },
-    {
-     "name": "relation_type",
-     "serde": {},
-     "type": "String"
-    },
-    {
-     "name": "assertion_id",
-     "serde": {
-      "default": true,
-      "skip_serializing_if": "Option::is_none",
-      "with": "optional"
-     },
-     "type": "Option<AssertionId>"
-    },
-    {
-     "name": "open_label",
-     "serde": {
-      "default": true,
-      "skip_serializing_if": "Option::is_none"
-     },
-     "type": "Option<Box<OpenRelationLabel>>"
-    }
-   ],
-   "serde": {}
-  },
-  "TypedRelationView": {
-   "fields": [
-    {
-     "name": "identity",
-     "serde": {},
-     "type": "TypedRelationIdentity"
-    },
-    {
-     "name": "chain_root",
-     "serde": {
-      "with": "byte_array16"
-     },
-     "type": "[u8; 16]"
-    },
-    {
-     "name": "polarity",
-     "serde": {
-      "with": "PolarityCodec"
-     },
-     "type": "Polarity"
-    },
-    {
-     "name": "modality",
-     "serde": {
-      "with": "ModalityCodec"
-     },
-     "type": "Modality"
-    },
-    {
-     "name": "recurrence",
-     "serde": {
-      "with": "RecurrenceCodec"
-     },
-     "type": "Recurrence"
-    },
-    {
-     "name": "from_entity",
-     "serde": {
-      "with": "byte_array16"
-     },
-     "type": "[u8; 16]"
-    },
-    {
-     "name": "to_entity",
-     "serde": {
-      "with": "byte_array16"
-     },
-     "type": "[u8; 16]"
-    },
-    {
-     "name": "properties_blob",
-     "serde": {},
-     "type": "Vec<u8>"
-    },
-    {
-     "name": "evidence",
-     "serde": {},
-     "type": "EvidenceRefWire"
-    },
-    {
-     "name": "extractor_id",
-     "serde": {},
-     "type": "u32"
-    },
-    {
-     "name": "extracted_at_unix_nanos",
-     "serde": {},
-     "type": "u64"
-    },
-    {
-     "name": "confidence",
-     "serde": {},
-     "type": "f32"
-    },
-    {
-     "name": "valid_from_unix_nanos",
-     "serde": {},
-     "type": "u64"
-    },
-    {
-     "name": "valid_to_unix_nanos",
-     "serde": {},
-     "type": "u64"
-    },
-    {
-     "name": "version",
-     "serde": {},
-     "type": "u32"
-    },
-    {
-     "name": "superseded_by",
-     "serde": {
-      "with": "byte_array16"
-     },
-     "type": "[u8; 16]"
-    },
-    {
-     "name": "supersedes",
-     "serde": {
-      "with": "byte_array16"
-     },
-     "type": "[u8; 16]"
-    },
-    {
-     "name": "tombstoned",
-     "serde": {},
-     "type": "bool"
-    },
-    {
-     "name": "tombstoned_at_unix_nanos",
-     "serde": {},
-     "type": "u64"
-    },
-    {
-     "name": "flags",
      "serde": {},
      "type": "u32"
     }

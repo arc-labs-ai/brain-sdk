@@ -300,13 +300,13 @@ async fn typed_graph_verbs_round_trip() {
 use brain_db_sdk::wire::types::{
     Capabilities, ClaimStateWire, EntityGetRequest, EntityGetResponse, EntityListItem,
     EntityListRequest, EntityListResponseFrame, EntityResolveRequest, EntityResolveResponse,
-    EntityView, GetCapabilitiesRequest, GetCapabilitiesResponse, Recurrence,
-    RelationListFromRequest, RelationListFromResponseFrame, RelationListToRequest,
-    RelationListToResponseFrame, RelationView, ResolutionOutcomeWire, SchemaGetRequest,
-    SchemaGetResponse, SchemaListItemWire, SchemaListRequest, SchemaListResponseFrame,
-    SchemaValidateRequest, SchemaValidateResponse, SchemaValidationErrorWire, StatementGetRequest,
-    StatementGetResponse, StatementListRequest, StatementListResponseFrame, StatementView,
-    TypedRelationIdentity, TypedRelationView,
+    EntityView, GetCapabilitiesRequest, GetCapabilitiesResponse, Recurrence, RelationEvidence,
+    RelationIdentity, RelationListFromRequest, RelationListFromResponseFrame,
+    RelationListToRequest, RelationListToResponseFrame, RelationSource, RelationView,
+    ResolutionOutcomeWire, SchemaGetRequest, SchemaGetResponse, SchemaListItemWire,
+    SchemaListRequest, SchemaListResponseFrame, SchemaValidateRequest, SchemaValidateResponse,
+    SchemaValidationErrorWire, StatementGetRequest, StatementGetResponse, StatementListRequest,
+    StatementListResponseFrame, StatementView,
 };
 
 fn id(seed: u8) -> [u8; 16] {
@@ -404,12 +404,19 @@ fn sample_statement_view() -> StatementView {
 }
 
 fn sample_relation_view() -> RelationView {
-    RelationView::Typed(TypedRelationView {
-        identity: TypedRelationIdentity {
+    RelationView {
+        identity: RelationIdentity {
             relation_id: id(10),
             relation_type: "test:knows".to_string(),
-            assertion_id: None,
             open_label: None,
+            symmetric: false,
+            evidence: RelationEvidence {
+                count: 1,
+                sources: vec![RelationSource {
+                    memory_id: [5u8; 16],
+                    assertion_id: None,
+                }],
+            },
         },
         chain_root: id(10),
         polarity: Polarity::Positive,
@@ -418,7 +425,6 @@ fn sample_relation_view() -> RelationView {
         from_entity: id(11),
         to_entity: id(12),
         properties_blob: Vec::new(),
-        evidence: EvidenceRefWire::Inline(vec![[5u8; 16]]),
         extractor_id: 0,
         extracted_at_unix_nanos: 1_700_000_000_000_000_000,
         confidence: 0.9,
@@ -429,8 +435,7 @@ fn sample_relation_view() -> RelationView {
         supersedes: [0; 16],
         tombstoned: false,
         tombstoned_at_unix_nanos: 0,
-        flags: 0,
-    })
+    }
 }
 
 fn round_trip<T>(value: &T)
