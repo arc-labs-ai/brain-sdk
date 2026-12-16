@@ -29,6 +29,29 @@ class TestBorrowedShapes(unittest.TestCase):
         sdk["structs"]["ZoneOffset"]["newtype"] = "String"
         self.assertIn("Zone.offset", _compare_borrowed(manifest, sdk, {})[1][0])
 
+    def test_a_name_encoded_enum_ignores_its_native_discriminants(self):
+        manifest = {"enums": {"GenericRelationSlot": {
+            "serde": {"rename_all": "snake_case"},
+            "variants": [{"name": "Object"}, {"name": "Qualifier"}],
+        }}}
+        sdk = {
+            "structs": {},
+            "enums": {"GenericRelationSlot": {
+                "encoding": "tagged",
+                "repr": "u8",
+                "serde": {"rename_all": "snake_case"},
+                "variants": [
+                    {"name": "Object", "discriminant": 0},
+                    {"name": "Qualifier", "discriminant": 6},
+                ],
+            }},
+        }
+        self.assertEqual((1, []), _compare_borrowed(manifest, sdk, {}))
+        sdk["enums"]["GenericRelationSlot"]["variants"].pop()
+        self.assertIn(
+            "GenericRelationSlot.qualifier", _compare_borrowed(manifest, sdk, {})[1][0]
+        )
+
 
 class TestBorrowedWireTypes(unittest.TestCase):
     def setUp(self) -> None:

@@ -108,7 +108,10 @@ def _variants(entry: dict, sdk_shape: Callable[[str], str] | None = None) -> dic
                 args = [sdk_shape(tuple_member(member)[0]) for member in type_parts(variant["payload"])]
                 payload = args[0] if len(args) == 1 else f"tuple({', '.join(args)})"
             fields = _fields({"fields": variant.get("struct", [])}, lambda f: sdk_shape(f["type"]))
-            shape = (variant.get("discriminant"), payload, fields)
+            # A name-encoded enum carries its variant names on the JSON wire;
+            # its Rust discriminants are native storage tags the JSON never sees.
+            number = variant.get("discriminant") if entry.get("encoding") == "int" else None
+            shape = (number, payload, fields)
         variants[name] = shape
     return variants
 

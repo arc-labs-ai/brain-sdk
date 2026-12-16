@@ -176,6 +176,11 @@
      "shape": "Recurrence"
     },
     {
+     "name": "property",
+     "serde": {},
+     "shape": "opt(AssertionProperty)"
+    },
+    {
      "name": "attribution",
      "serde": {},
      "shape": "list(AttributionDto)"
@@ -247,6 +252,23 @@
      "name": "resolution",
      "serde": {},
      "shape": "PredicateResolution"
+    }
+   ],
+   "serde": {
+    "deny_unknown_fields": true
+   }
+  },
+  "AssertionProperty": {
+   "fields": [
+    {
+     "name": "name",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "values",
+     "serde": {},
+     "shape": "PropertyValues"
     }
    ],
    "serde": {
@@ -331,6 +353,11 @@
      "name": "anchor",
      "serde": {},
      "shape": "opt(string)"
+    },
+    {
+     "name": "reference",
+     "serde": {},
+     "shape": "opt(ReferenceBasis)"
     }
    ]
   },
@@ -1297,6 +1324,11 @@
      "shape": "int"
     },
     {
+     "name": "kind",
+     "serde": {},
+     "shape": "opt(string)"
+    },
+    {
      "name": "canonical_name",
      "serde": {},
      "shape": "opt(string)"
@@ -1734,6 +1766,11 @@
      "name": "type_qname",
      "serde": {},
      "shape": "string"
+    },
+    {
+     "name": "kind",
+     "serde": {},
+     "shape": "opt(string)"
     },
     {
      "name": "aliases",
@@ -2825,6 +2862,11 @@
      "name": "text",
      "serde": {},
      "shape": "string"
+    },
+    {
+     "name": "answer_range",
+     "serde": {},
+     "shape": "InspectTextRangeWire"
     }
    ],
    "serde": {
@@ -4073,6 +4115,14 @@
      "name": "definition",
      "serde": {},
      "shape": "string"
+    },
+    {
+     "name": "role",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(RelationRole)"
     }
    ],
    "serde": {
@@ -5253,6 +5303,11 @@
      "shape": "int"
     },
     {
+     "name": "after_salience",
+     "serde": {},
+     "shape": "int"
+    },
+    {
      "name": "after_type",
      "serde": {},
      "shape": "int"
@@ -5283,9 +5338,19 @@
      "shape": "int"
     },
     {
+     "name": "after_summary",
+     "serde": {},
+     "shape": "int"
+    },
+    {
      "name": "after_limit",
      "serde": {},
      "shape": "int"
+    },
+    {
+     "name": "dropped_by_salience",
+     "serde": {},
+     "shape": "list(TraceItemDto)"
     },
     {
      "name": "dropped_by_type",
@@ -5314,6 +5379,11 @@
     },
     {
      "name": "dropped_by_as_of",
+     "serde": {},
+     "shape": "list(TraceItemDto)"
+    },
+    {
+     "name": "dropped_by_summary",
      "serde": {},
      "shape": "list(TraceItemDto)"
     },
@@ -5467,6 +5537,11 @@
      "name": "name",
      "serde": {},
      "shape": "RetrieverNameDto"
+    },
+    {
+     "name": "lane",
+     "serde": {},
+     "shape": "RecallTraceLane"
     },
     {
      "name": "status",
@@ -5942,6 +6017,26 @@
      "shape": "opt(int)"
     }
    ]
+  },
+  "RelationRole": {
+   "fields": [
+    {
+     "name": "slot",
+     "serde": {},
+     "shape": "GenericRelationSlot"
+    },
+    {
+     "name": "name",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(string)"
+    }
+   ],
+   "serde": {
+    "deny_unknown_fields": true
+   }
   },
   "RenameEntityBody": {
    "fields": [
@@ -7943,6 +8038,24 @@
     },
     {
      "name": "SlotQuoteAmbiguous"
+    },
+    {
+     "name": "TimeInvalidEdtf"
+    },
+    {
+     "name": "TimePrecisionMismatch"
+    },
+    {
+     "name": "TimeDurationMismatch"
+    },
+    {
+     "name": "TimeActualAfterCreatedAt"
+    },
+    {
+     "name": "TimeUnsplitRange"
+    },
+    {
+     "name": "TimeYearFromReference"
     }
    ]
   },
@@ -8360,21 +8473,6 @@
      "name": "InvalidSource"
     },
     {
-     "name": "InvalidFactTime"
-    },
-    {
-     "name": "InvalidEdtf"
-    },
-    {
-     "name": "DurationRangeMismatch"
-    },
-    {
-     "name": "ActualAfterCreatedAt"
-    },
-    {
-     "name": "UnsplitTimeRange"
-    },
-    {
      "name": "InvalidSchema"
     },
     {
@@ -8403,6 +8501,9 @@
     },
     {
      "name": "DuplicateIdentity"
+    },
+    {
+     "name": "NounPhraseDecomposition"
     }
    ]
   },
@@ -8650,6 +8751,12 @@
     },
     {
      "name": "Location"
+    },
+    {
+     "name": "Origin"
+    },
+    {
+     "name": "Qualifier"
     }
    ]
   },
@@ -9829,6 +9936,19 @@
     }
    ]
   },
+  "PropertyValues": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "One"
+    },
+    {
+     "name": "Many"
+    }
+   ]
+  },
   "QuantityOfDto": {
    "serde": {
     "rename_all": "snake_case"
@@ -9906,6 +10026,46 @@
     }
    ]
   },
+  "RecallTraceLane": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Semantic"
+    },
+    {
+     "name": "MemoryLexical"
+    },
+    {
+     "name": "StatementLexical"
+    },
+    {
+     "name": "StatementVector"
+    },
+    {
+     "name": "Hype"
+    },
+    {
+     "name": "StatementSubject"
+    },
+    {
+     "name": "ReverseIndex"
+    },
+    {
+     "name": "TypedGraph"
+    },
+    {
+     "name": "OccurrenceWalk"
+    },
+    {
+     "name": "Coverage"
+    },
+    {
+     "name": "Hydration"
+    }
+   ]
+  },
   "RecallTraceOccurrenceCapDto": {
    "serde": {
     "rename_all": "snake_case"
@@ -9975,6 +10135,19 @@
     }
    ]
   },
+  "ReferenceBasis": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "SaidAt"
+    },
+    {
+     "name": "IngestedAt"
+    }
+   ]
+  },
   "RelationLabelDto": {
    "serde": {
     "rename_all": "snake_case"
@@ -10003,6 +10176,13 @@
        "name": "slot",
        "serde": {},
        "shape": "GenericRelationSlot"
+      },
+      {
+       "name": "role",
+       "serde": {
+        "skip_serializing_if": "Option::is_none"
+       },
+       "shape": "opt(string)"
       },
       {
        "name": "base_form",
