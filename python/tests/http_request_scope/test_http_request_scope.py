@@ -17,7 +17,7 @@ from brain_db_sdk.http import (
     BrainHttpError,
     KnownExact,
     KnownUnknown,
-    MemoryHit,
+    MemoryResult,
     MemoryKindCounts,
     SpaceCounts,
     SpaceState,
@@ -130,19 +130,19 @@ def _hit(**scores: object) -> dict:
 
 
 def test_a_recall_hit_decodes_fused_and_rerank_scores() -> None:
-    hit = MemoryHit.from_dict(_hit(similarity_score=0.0, fused_score=0.031, rerank_score=0.88))
+    hit = MemoryResult.from_dict(_hit(similarity_score=0.0, fused_score=0.031, rerank_score=0.88))
     assert (hit.similarity_score, hit.fused_score, hit.rerank_score) == (0.0, 0.031, 0.88)
 
 
 def test_a_null_rerank_score_decodes_to_none() -> None:
-    hit = MemoryHit.from_dict(_hit(similarity_score=0.7, fused_score=0.5, rerank_score=None))
+    hit = MemoryResult.from_dict(_hit(similarity_score=0.7, fused_score=0.5, rerank_score=None))
     assert hit.fused_score == 0.5
     assert hit.rerank_score is None
 
 
 def test_a_recall_hit_without_fused_score_is_refused() -> None:
     with pytest.raises(KeyError):
-        MemoryHit.from_dict(_hit(similarity_score=0.7, rerank_score=None))
+        MemoryResult.from_dict(_hit(similarity_score=0.7, rerank_score=None))
 
 
 def test_recall_returns_the_scores(served: tuple[_Recorder, str]) -> None:
@@ -246,6 +246,16 @@ def status_reply(status_counts: dict[str, int]) -> dict:
         "settled": False,
         "first_failure": failure,
         "latest_failure": failure,
+        "schema_rederivation": {
+            "schema_generation_id": bytes(range(32)).hex(),
+            "state": "complete",
+            "scan_complete": True,
+            "examined": "0",
+            "replaced": "0",
+            "skipped": "0",
+            "pending": "0",
+            "failed": "0",
+        },
     }
 
 

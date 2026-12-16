@@ -717,6 +717,20 @@ def test_c1_response_envelope(name, op, outcome):
 _MULTIHOP_VECTORS = json.loads((CORPUS.parent / "multihop-vectors.json").read_text())
 
 
+def _assert_answered_question_lane(trace: t.MultihopRecallTrace) -> None:
+    """The answered-question (HyPE) lane is its own trace lane over the
+    generated-question bucket in lane, disposition and rank rows."""
+    assert trace.lanes is not None and trace.dispositions is not None
+    assert trace.ranks is not None
+    lane = next(row for row in trace.lanes.rows if row.lane == "hype")
+    assert lane.statement_bucket == "generated_questions"
+    assert (lane.work, lane.consumed) == ("candidates", 2)
+    disposition = next(row for row in trace.dispositions.rows if row.lane == "hype")
+    assert disposition.admission == {"status": "admitted"}
+    assert disposition.document_kind == "generated_question"
+    assert any(row.lane == "hype" and row.raw_rank == 1 for row in trace.ranks.rows)
+
+
 @pytest.mark.parametrize("name", _MULTIHOP_VECTORS)
 def test_multihop_native_wire_vectors(name: str) -> None:
     """Exercise the committed engine's multihop native contract vectors."""
@@ -758,6 +772,9 @@ def test_multihop_native_wire_vectors(name: str) -> None:
             assert trace.identity.overlay is not None
             assert trace.identity.overlay.frontier == 79
             assert trace.hydration is not None and trace.hydration.truncated
+        elif name == "resp_recall_multihop_hype":
+            assert frame.trace is not None and frame.trace.diagnostics.multihop is not None
+            _assert_answered_question_lane(frame.trace.diagnostics.multihop)
         else:
             assert frame.event_result is not None
         assert encode_payload(frame) == raw

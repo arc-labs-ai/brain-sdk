@@ -1506,6 +1506,44 @@ fn c1_envelopes_match_the_plan_vectors() {
     }
 }
 
+/// The answered-question (HyPE) lane is its own trace lane, reported over the
+/// generated-question bucket in lane, disposition and rank rows.
+fn assert_answered_question_lane(trace: &MultihopRecallTrace) {
+    let lane = trace
+        .lanes
+        .as_ref()
+        .unwrap()
+        .rows
+        .iter()
+        .find(|row| row.lane == RecallTraceLane::Hype)
+        .expect("a hype lane row");
+    assert_eq!(
+        lane.statement_bucket,
+        Some(RecallTraceStatementBucket::GeneratedQuestions)
+    );
+    assert_eq!((lane.work, lane.consumed), (RecallTraceWork::Candidates, 2));
+    let disposition = trace
+        .dispositions
+        .as_ref()
+        .unwrap()
+        .rows
+        .iter()
+        .find(|row| row.lane == RecallTraceLane::Hype)
+        .expect("a hype disposition row");
+    assert_eq!(disposition.admission, RecallTraceAdmission::Admitted);
+    assert_eq!(
+        disposition.document_kind,
+        Some(TraceDocumentKind::GeneratedQuestion)
+    );
+    assert!(trace
+        .ranks
+        .as_ref()
+        .unwrap()
+        .rows
+        .iter()
+        .any(|row| row.lane == Some(RecallTraceLane::Hype) && row.raw_rank == Some(1)));
+}
+
 /// Body vectors from the engine's `multihop_native_contract_roundtrip`.
 #[test]
 fn multihop_native_wire_vectors() {
@@ -1561,6 +1599,16 @@ fn multihop_native_wire_vectors() {
                     .unwrap();
                 assert_eq!(trace.identity.overlay.unwrap().frontier, 79);
                 assert!(trace.hydration.as_ref().unwrap().truncated);
+            } else if name == "resp_recall_multihop_hype" {
+                let trace = frame
+                    .trace
+                    .as_ref()
+                    .unwrap()
+                    .diagnostics
+                    .multihop
+                    .as_ref()
+                    .unwrap();
+                assert_answered_question_lane(trace);
             } else {
                 assert!(frame.event_result.is_some(), "{name}");
             }

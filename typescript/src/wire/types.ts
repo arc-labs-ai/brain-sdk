@@ -15079,6 +15079,7 @@ export type RecallTraceLane =
   | "memory_lexical"
   | "statement_lexical"
   | "statement_vector"
+  | "hype"
   | "statement_subject"
   | "reverse_index"
   | "typed_graph"
@@ -15090,6 +15091,7 @@ const recallTraceLaneValues = [
   "memory_lexical",
   "statement_lexical",
   "statement_vector",
+  "hype",
   "statement_subject",
   "reverse_index",
   "typed_graph",

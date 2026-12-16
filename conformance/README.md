@@ -42,11 +42,18 @@ payload itself.
 
 `write-receipt-inspect.bin` and `write-receipt-derived-encode.bin` are SDK-owned
 payload fixtures. They extend the corresponding vendored inspect and encode
-body maps with the receipt fields defined by Brain's working-tree protocol
-encoder for task 321. Each SDK decodes and re-encodes both vectors byte for
+body maps with the receipt fields, encoded by Brain DB's `brain-protocol`
+codec at the protocol pin in `SOURCE.txt`. Each SDK decodes and re-encodes both vectors byte for
 byte. The inspect fixture carries the assertion's cited time, precision explanation,
 and stated attribution in a page. Its receipt collections use `rows` and
 `total`. Derived encode receipt collections include `returned`. The inspect
 entries in `multihop-vectors.json` use the same paging fields, with a malformed
 page total for the negative case. The committed engine corpus has its own
 source pin and is refreshed from an engine revision.
+
+`resp_recall_multihop_hype` in `multihop-vectors.json` is
+`resp_recall_multihop` with one lane, disposition and rank row of the
+answered-question lane (`hype`, generated-question bucket) added, encoded by
+the engine's own `brain-protocol` codec at the protocol pin above. Each SDK
+decodes the `hype` lane in all three row kinds and re-encodes the vector byte
+for byte.

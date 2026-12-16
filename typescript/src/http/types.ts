@@ -1516,16 +1516,6 @@ export interface MemoryTextRange {
   end: number;
 }
 
-export interface MemoryInspectOccurrence {
-  kind: string;
-  actor?: string | null;
-  object?: string | null;
-  place?: string | null;
-  time?: { value?: MemoryTimestamp | null; precision: string; raw?: string | null } | null;
-  reporter?: string | null;
-  roleRanges: Record<string, MemoryTextRange[]>;
-}
-
 export interface MemoryInspectSection<T> {
   items: T[];
   total: number | null;
@@ -1544,7 +1534,6 @@ export interface InspectStatement {
   validTo: MemoryTimestamp | null;
   supersededBy: string | null;
   templatedQuestions: string[];
-  occurrence?: MemoryInspectOccurrence;
 }
 
 export interface InspectEntity {
