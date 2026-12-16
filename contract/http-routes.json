@@ -5979,12 +5979,9 @@
      "shape": "string"
     },
     {
-     "name": "typed",
-     "serde": {
-      "flatten": true,
-      "skip_serializing_if": "Option::is_none"
-     },
-     "shape": "opt(TypedRelationDetailsDto)"
+     "name": "record",
+     "serde": {},
+     "shape": "opt(RelationRecordDto)"
     }
    ]
   },
@@ -5997,24 +5994,87 @@
     },
     {
      "name": "relation_id",
-     "serde": {
-      "skip_serializing_if": "Option::is_none"
-     },
+     "serde": {},
      "shape": "opt(string)"
     },
     {
      "name": "assertion_id",
-     "serde": {
-      "skip_serializing_if": "Option::is_none"
-     },
+     "serde": {},
      "shape": "opt(AssertionIdDto)"
     },
     {
      "name": "ordinal",
-     "serde": {
-      "skip_serializing_if": "Option::is_none"
-     },
+     "serde": {},
      "shape": "opt(int)"
+    }
+   ]
+  },
+  "RelationRecordDto": {
+   "fields": [
+    {
+     "name": "confidence",
+     "serde": {},
+     "shape": "float"
+    },
+    {
+     "name": "valid_from_unix_nanos",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "valid_to_unix_nanos",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "is_symmetric",
+     "serde": {},
+     "shape": "bool"
+    },
+    {
+     "name": "properties",
+     "serde": {},
+     "shape": "opt(string)"
+    },
+    {
+     "name": "version",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "superseded_by",
+     "serde": {},
+     "shape": "opt(string)"
+    },
+    {
+     "name": "supersedes",
+     "serde": {},
+     "shape": "opt(string)"
+    },
+    {
+     "name": "chain_root",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "extractor_id",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "extracted_at_unix_nanos",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "tombstoned_at_unix_nanos",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "tombstoned",
+     "serde": {},
+     "shape": "bool"
     }
    ]
   },
@@ -7817,81 +7877,6 @@
     },
     {
      "name": "truncated",
-     "serde": {},
-     "shape": "bool"
-    }
-   ]
-  },
-  "TypedRelationDetailsDto": {
-   "fields": [
-    {
-     "name": "confidence",
-     "serde": {},
-     "shape": "float"
-    },
-    {
-     "name": "valid_from_unix_nanos",
-     "serde": {},
-     "shape": "int"
-    },
-    {
-     "name": "valid_to_unix_nanos",
-     "serde": {},
-     "shape": "int"
-    },
-    {
-     "name": "is_symmetric",
-     "serde": {},
-     "shape": "bool"
-    },
-    {
-     "name": "properties",
-     "serde": {
-      "skip_serializing_if": "Option::is_none"
-     },
-     "shape": "opt(string)"
-    },
-    {
-     "name": "version",
-     "serde": {},
-     "shape": "int"
-    },
-    {
-     "name": "superseded_by",
-     "serde": {
-      "skip_serializing_if": "Option::is_none"
-     },
-     "shape": "opt(string)"
-    },
-    {
-     "name": "supersedes",
-     "serde": {
-      "skip_serializing_if": "Option::is_none"
-     },
-     "shape": "opt(string)"
-    },
-    {
-     "name": "chain_root",
-     "serde": {},
-     "shape": "string"
-    },
-    {
-     "name": "extractor_id",
-     "serde": {},
-     "shape": "int"
-    },
-    {
-     "name": "extracted_at_unix_nanos",
-     "serde": {},
-     "shape": "int"
-    },
-    {
-     "name": "tombstoned_at_unix_nanos",
-     "serde": {},
-     "shape": "int"
-    },
-    {
-     "name": "tombstoned",
      "serde": {},
      "shape": "bool"
     }

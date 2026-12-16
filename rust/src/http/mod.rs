@@ -43,10 +43,10 @@ pub use types::{
     RecallTraceGap, RecallTraceProjectorDrop, RecallTraceRerank, RecallTraceResolution,
     RecallTraceRetriever, RecallTraceScore, RecallTraceScorerPromotion, RecallTraceSpaceRead,
     RecallTraceSpaceTip, RecallTraceStatementSource, RelationDetail, RelationIdentity,
-    RenameEntityInput, ResolutionOutcome, ResolutionTier, ResolveEntityInput, ResolveEntityResult,
-    RetireReason, RetireStatementQuery, RetractStatementResult, RetrieverName, RetrieverStatus,
-    Schema, SchemaDeclKind, SchemaDropTarget, SchemaError, SchemaGetQuery, SchemaReplaceInput,
-    SchemaReplaceResult, SchemaSeverity, SchemaUploadInput, SchemaUploadResult,
+    RelationRecord, RenameEntityInput, ResolutionOutcome, ResolutionTier, ResolveEntityInput,
+    ResolveEntityResult, RetireReason, RetireStatementQuery, RetractStatementResult, RetrieverName,
+    RetrieverStatus, Schema, SchemaDeclKind, SchemaDropTarget, SchemaError, SchemaGetQuery,
+    SchemaReplaceInput, SchemaReplaceResult, SchemaSeverity, SchemaUploadInput, SchemaUploadResult,
     SchemaValidateInput, SchemaValidateResult, SchemaVersion, SessionErased, SessionProvision,
     SessionSummary, ShapeDisposition, SimilarItem, SimilarMeta, SimilarPage, SimilarQuery,
     SpaceCounts, SpaceErased, SpaceProvision, SpaceState, SpaceSummary, StageArtifact, StageEvent,
@@ -56,8 +56,8 @@ pub use types::{
     SupersedeRelationResult, SupersedeStatementResult, TimeRange, TombstoneEntityQuery,
     TombstoneReason, TombstoneRelationQuery, TombstoneResult, TraceItem, TraceItemKind,
     TraceStatus, TraversalPath, TraversalStep, TraverseInput, TraverseResult, TrustTier,
-    TypedRelationDetails, UnknownReason, UnlinkInput, UnlinkResult, UnmergeEntityResult,
-    UpdateEntityInput, WaitMode, Want, Whoami,
+    UnknownReason, UnlinkInput, UnlinkResult, UnmergeEntityResult, UpdateEntityInput, WaitMode,
+    Want, Whoami,
 };
 
 pub use sse::{FeedItem, Subscription};

@@ -333,11 +333,12 @@ const ENTITIES: &str = r#"{"entities":[{"entity_id":"e1","entity_type_id":7,
   "canonical_name":"Ada Lovelace","aliases":["Ada"],"mention_count":3,
   "created_at_unix_nanos":1,"updated_at_unix_nanos":2,"merged_into":null}],"count":1}"#;
 
-const RELATION: &str = r#"{"relation_id":"r1","label":{"typed":{"relation_type":"works_at"}},
-  "from_entity":"e1","to_entity":"e2","confidence":0.9,"valid_from_unix_nanos":1,
-  "valid_to_unix_nanos":0,"is_symmetric":false,"tombstoned":false,
-  "version":1,"chain_root":"r1","extractor_id":4,"extracted_at_unix_nanos":77,
-  "tombstoned_at_unix_nanos":0,
+const RELATION: &str = r#"{"relation_id":"r1","assertion_id":null,"ordinal":null,
+  "label":{"typed":{"relation_type":"works_at"}},"from_entity":"e1","to_entity":"e2",
+  "record":{"confidence":0.9,"valid_from_unix_nanos":1,
+  "valid_to_unix_nanos":0,"is_symmetric":false,"tombstoned":false,"properties":null,
+  "version":1,"superseded_by":null,"supersedes":null,"chain_root":"r1","extractor_id":4,
+  "extracted_at_unix_nanos":77,"tombstoned_at_unix_nanos":0},
   "polarity":"negative","modality":"scheduled","recurrence":"single"}"#;
 
 const STATEMENT: &str = r#"{"statement_id":"s1","kind":"Fact","subject":"e1",
@@ -361,12 +362,13 @@ const ENTITY_REDIRECTED: &str = r#"{"entity_id":"e9","entity_type_id":7,
   "mention_count":3,"created_at_unix_nanos":1,"updated_at_unix_nanos":2,
   "merged_into":null,"resolved_from":["e1","e5"],"duplicate_candidates":["e3"]}"#;
 
-const RELATION_SUCCESSOR: &str = r#"{"relation_id":"r2","label":{"typed":{"relation_type":"works_at"}},
-  "from_entity":"e1","to_entity":"e2","confidence":0.9,"valid_from_unix_nanos":1,
+const RELATION_SUCCESSOR: &str = r#"{"relation_id":"r2","assertion_id":null,"ordinal":null,
+  "label":{"typed":{"relation_type":"works_at"}},"from_entity":"e1","to_entity":"e2",
+  "record":{"confidence":0.9,"valid_from_unix_nanos":1,
   "valid_to_unix_nanos":0,"is_symmetric":false,"properties":"0badc0de",
   "version":2,"superseded_by":null,"supersedes":"r1","chain_root":"r1",
   "extractor_id":4,"extracted_at_unix_nanos":77,"tombstoned_at_unix_nanos":0,
-  "tombstoned":false,"polarity":"negative","modality":"permitted","recurrence":"single"}"#;
+  "tombstoned":false},"polarity":"negative","modality":"permitted","recurrence":"single"}"#;
 
 const STATEMENT_SUCCESSOR: &str = r#"{"statement_id":"s2","kind":"Fact","subject":"e1",
   "predicate":"knows","object":{"kind":"entity","id":"e2"},"confidence":0.9,
@@ -1975,7 +1977,7 @@ async fn write_assertion_contract_statement_and_relation_reads_hit_their_routes(
         matches!(&out.identity, RelationIdentity::Typed { relation_id, relation_type, .. }
         if relation_id == "r1" && relation_type == "works_at")
     );
-    let typed = out.typed().expect("typed relation");
+    let typed = out.record().expect("stored relation");
     assert!((typed.confidence - 0.9).abs() < f32::EPSILON);
     assert!(!typed.is_symmetric);
     assert_eq!(
@@ -2016,7 +2018,7 @@ async fn a_read_carries_the_supersession_chain_and_its_provenance() {
         .await
         .expect("get_relation");
     // The blob a supersede would otherwise drop, read back as hex.
-    let typed = out.typed().expect("typed relation");
+    let typed = out.record().expect("stored relation");
     assert_eq!(typed.properties.as_deref(), Some("0badc0de"));
     assert_eq!(typed.version, 2);
     assert_eq!(typed.supersedes.as_deref(), Some("r1"));
@@ -2037,8 +2039,9 @@ async fn relation_list_preserves_fractional_confidence_and_assertion_projection(
         r#"{{"relations":[{RELATION},{{
             "label":{{"generic":{{"slot":"qualifier","role":"organization","base_form":"send",
                 "definition":"cause to be delivered","lang":"en"}}}},
+            "relation_id":null,
             "assertion_id":{{"memory_id":"42","generation":"9007199254740993","ordinal":2}},
-            "ordinal":0,"from_entity":"e1","to_entity":"e2",
+            "ordinal":0,"from_entity":"e1","to_entity":"e2","record":null,
             "polarity":"negative","modality":"possible","recurrence":"single"
         }}],"count":2}}"#
     );
@@ -2051,8 +2054,8 @@ async fn relation_list_preserves_fractional_confidence_and_assertion_projection(
     let [typed, projected] = list.relations.as_slice() else {
         panic!("expected a typed relation and an assertion projection");
     };
-    assert!((typed.typed().unwrap().confidence - 0.9).abs() < f32::EPSILON);
-    assert!(projected.typed().is_none());
+    assert!((typed.record().unwrap().confidence - 0.9).abs() < f32::EPSILON);
+    assert!(projected.record().is_none());
     assert!(matches!(
         &projected.identity,
         RelationIdentity::Generic {
@@ -2089,7 +2092,7 @@ async fn an_edge_that_omits_the_provenance_fields_still_decodes() {
         .get_relation("r1", &GetRelationQuery::default())
         .await
         .expect("get_relation");
-    let typed = out.typed().expect("typed relation");
+    let typed = out.record().expect("stored relation");
     assert_eq!((typed.version, typed.chain_root.as_str()), (1, "r1"));
     assert_eq!(
         (typed.properties.as_deref(), typed.superseded_by.as_deref()),

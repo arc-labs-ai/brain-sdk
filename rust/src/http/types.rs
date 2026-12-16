@@ -3094,7 +3094,9 @@ impl TryFrom<RelationIdentityFields> for RelationIdentity {
     }
 }
 
-/// One relation and its qualifiers.
+/// One relation and its qualifiers. Every row has this one shape; `record`
+/// is the stored relation's lifecycle, absent for an edge projected from an
+/// assertion.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(try_from = "RelationDetailFields")]
 pub struct RelationDetail {
@@ -3106,13 +3108,14 @@ pub struct RelationDetail {
     pub polarity: Polarity,
     pub modality: Modality,
     pub recurrence: Recurrence,
-    typed: Option<TypedRelationDetails>,
+    record: Option<RelationRecord>,
 }
 
 impl RelationDetail {
+    /// The stored relation's lifecycle; `None` for an assertion projection.
     #[must_use]
-    pub const fn typed(&self) -> Option<&TypedRelationDetails> {
-        self.typed.as_ref()
+    pub const fn record(&self) -> Option<&RelationRecord> {
+        self.record.as_ref()
     }
 }
 
@@ -3127,16 +3130,15 @@ struct RelationDetailFields {
     recurrence: Recurrence,
     #[serde(flatten)]
     identity: RelationIdentity,
-    #[serde(flatten)]
-    typed: Option<TypedRelationDetails>,
+    record: Option<RelationRecord>,
 }
 
 impl TryFrom<RelationDetailFields> for RelationDetail {
     type Error = &'static str;
 
     fn try_from(fields: RelationDetailFields) -> Result<Self, Self::Error> {
-        if matches!(fields.identity, RelationIdentity::Typed { .. }) != fields.typed.is_some() {
-            return Err("relation details do not match their identity");
+        if matches!(fields.identity, RelationIdentity::Typed { .. }) != fields.record.is_some() {
+            return Err("relation record does not match its identity");
         }
         Ok(Self {
             server_request_id: fields.server_request_id,
@@ -3147,13 +3149,14 @@ impl TryFrom<RelationDetailFields> for RelationDetail {
             polarity: fields.polarity,
             modality: fields.modality,
             recurrence: fields.recurrence,
-            typed: fields.typed,
+            record: fields.record,
         })
     }
 }
 
+/// The lifecycle of a stored relation row.
 #[derive(Clone, Debug, Deserialize)]
-pub struct TypedRelationDetails {
+pub struct RelationRecord {
     #[serde(deserialize_with = "de_f32")]
     pub confidence: f32,
     pub valid_from_unix_nanos: u64,
@@ -3163,16 +3166,13 @@ pub struct TypedRelationDetails {
     ///
     /// A supersede REPLACES the blob, so revising only a relation's validity
     /// drops its properties unless the caller read them back first.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub properties: Option<String>,
 
     /// Position in the supersession chain, 1-based.
     pub version: u32,
     /// The relation that replaced this one; `None` while it is current.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub superseded_by: Option<String>,
     /// The relation this one replaced; `None` if it is the first.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supersedes: Option<String>,
     /// First relation in the chain — the edge's stable identity across every
     /// revision of it, and so the key to group revisions by. `relation_id`

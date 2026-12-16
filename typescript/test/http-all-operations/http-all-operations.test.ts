@@ -213,12 +213,12 @@ describe.skipIf(!configured)("every HTTP operation, live", () => {
 
       const relations = await c.listRelations(entityId, { limit: 5 });
       expect(Array.isArray(relations.relations)).toBe(true);
-      const typed = relations.relations.find((relation) => relation.relationId !== undefined);
+      const typed = relations.relations.find((relation) => relation.relationId !== null);
       if (typed !== undefined) {
         expect((await c.getRelation(typed.relationId)).relationId).toBe(typed.relationId);
       }
       for (const relation of relations.relations) {
-        if (relation.relationId === undefined) {
+        if (relation.relationId === null) {
           expect(relation.assertionId).toBeDefined();
           expect(relation.ordinal).toBeGreaterThanOrEqual(0);
         }

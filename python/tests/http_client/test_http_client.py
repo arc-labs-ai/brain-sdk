@@ -2063,22 +2063,27 @@ def test_write_assertion_contract_read_carries_qualifiers_and_supersession_prove
             200,
             {
                 "relation_id": "rel-2",
+                "assertion_id": None,
+                "ordinal": None,
                 "label": {"typed": {"relation_type": "works_at"}},
                 "from_entity": "ent-1",
                 "to_entity": "ent-2",
-                "confidence": 0.9,
-                "valid_from_unix_nanos": 1,
-                "valid_to_unix_nanos": 0,
-                "is_symmetric": False,
-                "tombstoned": False,
-                # The blob a supersede would otherwise drop, read back as hex.
-                "properties": "0badc0de",
-                "version": 2,
-                "supersedes": "rel-1",
-                "chain_root": "rel-1",
-                "extractor_id": 4,
-                "extracted_at_unix_nanos": 77,
-                "tombstoned_at_unix_nanos": 0,
+                "record": {
+                    "confidence": 0.9,
+                    "valid_from_unix_nanos": 1,
+                    "valid_to_unix_nanos": 0,
+                    "is_symmetric": False,
+                    "tombstoned": False,
+                    # The blob a supersede would otherwise drop, read back as hex.
+                    "properties": "0badc0de",
+                    "version": 2,
+                    "superseded_by": None,
+                    "supersedes": "rel-1",
+                    "chain_root": "rel-1",
+                    "extractor_id": 4,
+                    "extracted_at_unix_nanos": 77,
+                    "tombstoned_at_unix_nanos": 0,
+                },
                 "polarity": "negative",
                 "modality": "scheduled",
                 "recurrence": "single",
@@ -2087,11 +2092,13 @@ def test_write_assertion_contract_read_carries_qualifiers_and_supersession_prove
         )
     ]
     rel = client.get_relation("rel-2")
-    assert rel.properties == "0badc0de"
-    assert (rel.version, rel.supersedes, rel.superseded_by) == (2, "rel-1", None)
-    assert rel.chain_root == "rel-1"
-    assert (rel.extractor_id, rel.extracted_at_unix_nanos) == (4, 77)
-    assert rel.tombstoned_at_unix_nanos == 0
+    record = rel.record
+    assert record is not None
+    assert record.properties == "0badc0de"
+    assert (record.version, record.supersedes, record.superseded_by) == (2, "rel-1", None)
+    assert record.chain_root == "rel-1"
+    assert (record.extractor_id, record.extracted_at_unix_nanos) == (4, 77)
+    assert record.tombstoned_at_unix_nanos == 0
     assert (rel.polarity, rel.modality) == (Polarity.NEGATIVE, Modality.SCHEDULED)
 
 
@@ -3696,3 +3703,65 @@ def test_get_session_reads_detail_and_requires_canonical_id(edge) -> None:
     assert (result.memory_count, result.created_at, result.last_active) == (2, 1, 10)
     with pytest.raises(ValueError, match="session_id"):
         client.get_session(8)
+
+
+def test_relation_list_rows_share_one_shape(edge) -> None:
+    """A stored relation and an assertion projection decode from one row shape:
+    the projection's ``record`` and ``relation_id`` are null, never absent."""
+    client, rec = edge
+    typed = {
+        "relation_id": "rel-1",
+        "assertion_id": None,
+        "ordinal": None,
+        "label": {"typed": {"relation_type": "works_at"}},
+        "from_entity": "ent-1",
+        "to_entity": "ent-2",
+        "polarity": "positive",
+        "modality": "actual",
+        "recurrence": "single",
+        "record": {
+            "confidence": 0.5,
+            "valid_from_unix_nanos": 0,
+            "valid_to_unix_nanos": 0,
+            "is_symmetric": False,
+            "tombstoned": False,
+            "properties": None,
+            "version": 1,
+            "superseded_by": None,
+            "supersedes": None,
+            "chain_root": "rel-1",
+            "extractor_id": 0,
+            "extracted_at_unix_nanos": 1,
+            "tombstoned_at_unix_nanos": 0,
+        },
+    }
+    projected = {
+        "relation_id": None,
+        "assertion_id": {"memory_id": "42", "generation": "1", "ordinal": 2},
+        "ordinal": 0,
+        "label": {
+            "generic": {
+                "slot": "participant",
+                "base_form": "work alongside",
+                "definition": "collaborate with on assigned work",
+                "lang": "en",
+            }
+        },
+        "from_entity": "ent-1",
+        "to_entity": "ent-3",
+        "polarity": "positive",
+        "modality": "actual",
+        "recurrence": "recurring",
+        "record": None,
+    }
+    assert typed.keys() == projected.keys()
+    rec.responses = [(200, {"relations": [typed, projected], "count": 2}, {})]
+    stored, generic = client.list_relations("ent-1").relations
+    assert stored.record is not None and stored.record.chain_root == "rel-1"
+    assert generic.record is None and generic.relation_id is None and generic.ordinal == 0
+
+    rec.responses = [
+        (200, {"relations": [projected | {"record": typed["record"]}], "count": 1}, {})
+    ]
+    with pytest.raises(ValueError, match="record does not match"):
+        client.list_relations("ent-1")

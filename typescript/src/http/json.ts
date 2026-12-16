@@ -431,6 +431,8 @@ function toCamelRecord(value: Record<string, unknown>): Record<string, unknown> 
       out[key] = decodeCreatedAt(v);
     } else if (key === "ingestedAt") {
       out[key] = decimalU64(v, key);
+    } else if (key === "assertionId" && v === null) {
+      out[key] = null;
     } else if (key === "assertionId" || key === "admitted") {
       out[key] = decodeAssertionId(v);
     } else if (key === "assertion") {

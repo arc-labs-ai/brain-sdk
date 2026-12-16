@@ -382,7 +382,9 @@ describe("read-side, entity, graph and schema routes", () => {
       definition: "cause to be delivered",
       lang: "en",
     });
-    expect(projected!.relationId).toBeUndefined();
+    expect(declared!.assertionId).toBeNull();
+    expect(declared!.ordinal).toBeNull();
+    expect(projected!.relationId).toBeNull();
     expect(projected!.assertionId).toEqual({
       memoryId: "170141183460469231731687303715884105728",
       generation: 9007199254740993n,
@@ -735,39 +737,102 @@ describe("supersession, provenance and merge redirects", () => {
         200,
         {
           relation_id: "r2",
+          assertion_id: null,
+          ordinal: null,
           label: { typed: { relation_type: "org:works_at" } },
           from_entity: "e1",
           to_entity: "e2",
           polarity: "negative",
           modality: "intended",
           recurrence: "single",
-          confidence: 0.9,
-          valid_from_unix_nanos: 1,
-          valid_to_unix_nanos: 0,
-          is_symmetric: false,
-          tombstoned: false,
-          properties: "0badc0de",
-          version: 2,
-          supersedes: "r1",
-          chain_root: "r1",
-          extractor_id: 4,
-          extracted_at_unix_nanos: 77,
-          tombstoned_at_unix_nanos: 0,
+          record: {
+            confidence: 0.9,
+            valid_from_unix_nanos: 1,
+            valid_to_unix_nanos: 0,
+            is_symmetric: false,
+            tombstoned: false,
+            properties: "0badc0de",
+            version: 2,
+            superseded_by: null,
+            supersedes: "r1",
+            chain_root: "r1",
+            extractor_id: 4,
+            extracted_at_unix_nanos: 77,
+            tombstoned_at_unix_nanos: 0,
+          },
         },
       ],
     ];
     const out = await client.getRelation("r2");
     expect(out).toMatchObject({ polarity: "negative", modality: "intended", recurrence: "single" });
     if (out.relationId !== "r2") throw new Error("expected typed relation r2");
+    const record = out.record;
     // The blob a supersede would otherwise drop, read back as hex.
-    expect(out.properties).toBe("0badc0de");
-    expect(out.version).toBe(2);
-    expect(out.supersedes).toBe("r1");
-    expect(out.supersededBy).toBeUndefined();
-    expect(out.chainRoot).toBe("r1");
-    expect(out.extractorId).toBe(4);
-    expect(out.extractedAtUnixNanos).toBe(77n);
-    expect(out.tombstonedAtUnixNanos).toBe(0n);
+    expect(record.properties).toBe("0badc0de");
+    expect(record.version).toBe(2);
+    expect(record.supersedes).toBe("r1");
+    expect(record.supersededBy).toBeNull();
+    expect(record.chainRoot).toBe("r1");
+    expect(record.extractorId).toBe(4);
+    expect(record.extractedAtUnixNanos).toBe(77n);
+    expect(record.tombstonedAtUnixNanos).toBe(0n);
+  });
+
+  it("decodes stored and assertion-projected relation rows from one shape", async () => {
+    const stored = {
+      relation_id: "r1",
+      assertion_id: null,
+      ordinal: null,
+      label: { typed: { relation_type: "org:works_at" } },
+      from_entity: "e1",
+      to_entity: "e2",
+      polarity: "positive",
+      modality: "actual",
+      recurrence: "single",
+      record: {
+        confidence: 0.5,
+        valid_from_unix_nanos: 0,
+        valid_to_unix_nanos: 0,
+        is_symmetric: false,
+        tombstoned: false,
+        properties: null,
+        version: 1,
+        superseded_by: null,
+        supersedes: null,
+        chain_root: "r1",
+        extractor_id: 0,
+        extracted_at_unix_nanos: 1,
+        tombstoned_at_unix_nanos: 0,
+      },
+    };
+    const projected = {
+      relation_id: null,
+      assertion_id: { memory_id: "42", generation: "1", ordinal: 2 },
+      ordinal: 0,
+      label: {
+        generic: {
+          slot: "participant",
+          base_form: "work alongside",
+          definition: "collaborate with on assigned work",
+          lang: "en",
+        },
+      },
+      from_entity: "e1",
+      to_entity: "e3",
+      polarity: "positive",
+      modality: "actual",
+      recurrence: "recurring",
+      record: null,
+    };
+    expect(Object.keys(stored).sort()).toEqual(Object.keys(projected).sort());
+    replies = [[200, { relations: [stored, projected], count: 2 }]];
+    const [typed, generic] = (await client.listRelations("e1")).relations;
+    expect(typed!.record?.chainRoot).toBe("r1");
+    expect(generic!.record).toBeNull();
+    expect(generic!.relationId).toBeNull();
+
+    replies = [[200, { relations: [{ ...projected, record: stored.record }], count: 1 }]];
+    await expect(client.listRelations("e1")).rejects.toThrow("invalid HTTP relation record");
   });
 
   it("discloses a merged-away id through resolvedFrom", async () => {
@@ -998,6 +1063,8 @@ describe("write assertion contracts", () => {
               kind: "relation",
               label: { typed: { relation_type: "org:works_at" } },
               relation_id: "r2",
+              assertion_id: null,
+              ordinal: null,
               polarity: "negative",
               modality: "permitted",
               recurrence: "single",
