@@ -3009,6 +3009,23 @@ export interface AssertionTime {
 export interface AssertionTimeExplanation {
   precision: string;
   anchor: string | null;
+  /** The clock relative expressions resolved against: the source said-at, or
+   * Brain's ingestion time when the source states none. `null` when the cited
+   * segments state different said-at times. */
+  reference: ReferenceBasis | null;
+}
+
+const referenceBases = ["said_at", "ingested_at"] as const;
+export type ReferenceBasis = (typeof referenceBases)[number];
+
+const propertyValues = ["one", "many"] as const;
+/** `one`: a later value replaces an earlier one. `many`: values accumulate. */
+export type PropertyValues = (typeof propertyValues)[number];
+
+/** The stated property: its normalized name and how its values combine. */
+export interface AssertionProperty {
+  name: string;
+  values: PropertyValues;
 }
 
 const unboundedTimeKinds = ["open", "unknown", "unresolved"] as const;
@@ -3101,6 +3118,7 @@ function encodeAssertionTime(value: AssertionTime): Map<string, unknown> {
         new Map<string, unknown>([
           ["precision", entry.precision],
           ["anchor", entry.anchor],
+          ["reference", entry.reference],
         ]),
     ),
   ]);
@@ -3118,10 +3136,11 @@ function decodeAssertionTime(value: unknown): AssertionTime {
     "explanation",
   ]);
   const explanation = asOpt(m.get("explanation"), (value) => {
-    const entry = closedMap(value, ["precision", "anchor"]);
+    const entry = closedMap(value, ["precision", "anchor", "reference"]);
     return {
       precision: asStr(field(entry, "precision")),
       anchor: asOpt(entry.get("anchor"), asStr),
+      reference: asOpt(entry.get("reference"), (raw) => asTextEnum(raw, referenceBases)),
     };
   });
   return {
@@ -3391,6 +3410,9 @@ export interface AssertionInspectRow {
   polarity: AssertionPolarity;
   modality: AssertionModality;
   recurrence: Recurrence;
+  /** The property of the subject whose value the object states; absent when
+   * the assertion states none. */
+  property?: AssertionProperty;
   attribution: AssertionAttribution[];
   links: AssertionLink[];
   nested: boolean;
@@ -3715,6 +3737,15 @@ function encodeAssertionInspectRow(value: AssertionInspectRow): Map<string, unkn
     ["polarity", value.polarity],
     ["modality", value.modality],
     ["recurrence", value.recurrence],
+    ...optionalField(
+      "property",
+      value.property,
+      (property) =>
+        new Map<string, unknown>([
+          ["name", property.name],
+          ["values", property.values],
+        ]),
+    ),
     ["attribution", value.attribution.map(encodeAssertionAttribution)],
     ["links", value.links.map(encodeAssertionLink)],
     ["nested", value.nested],
@@ -3735,11 +3766,19 @@ function decodeAssertionInspectRow(value: unknown): AssertionInspectRow {
     "polarity",
     "modality",
     "recurrence",
+    "property",
     "attribution",
     "links",
     "nested",
     "fallback",
   ]);
+  const property = asOpt(m.get("property"), (raw) => {
+    const entry = closedMap(raw, ["name", "values"]);
+    return {
+      name: asStr(field(entry, "name")),
+      values: asTextEnum(field(entry, "values"), propertyValues),
+    };
+  });
   return {
     assertionId: decodeAssertionId(field(m, "assertion_id")),
     schemaGenerationId: asSchemaGenerationId(field(m, "schema_generation_id")),
@@ -3752,6 +3791,7 @@ function decodeAssertionInspectRow(value: unknown): AssertionInspectRow {
     polarity: asTextEnum(field(m, "polarity"), assertionPolarities),
     modality: asTextEnum(field(m, "modality"), assertionModalities),
     recurrence: asTextEnum(field(m, "recurrence"), recurrences),
+    ...(property === null ? {} : { property }),
     attribution: boundedArray(field(m, "attribution"), 16).map(decodeAssertionAttribution),
     links: boundedArray(field(m, "links"), 32).map(decodeAssertionLink),
     nested: asBool(field(m, "nested")),
@@ -4330,10 +4370,14 @@ function decodeInspectSection<T>(
   };
 }
 
+/** The stored answered question that matched a recalled memory. */
 export interface MatchedQuestion {
+  /** Position among the memory's stored questions, as MEMORY_INSPECT lists them. */
   ordinal: number;
   source: MatchedQuestionSource;
   text: string;
+  /** The bytes of the memory's text that answer the question. */
+  answerRange: InspectTextRange;
 }
 
 function encodeMatchedQuestion(p: MatchedQuestion): Map<string, unknown> {
@@ -4341,15 +4385,17 @@ function encodeMatchedQuestion(p: MatchedQuestion): Map<string, unknown> {
     ["ordinal", p.ordinal],
     ["source", p.source],
     ["text", p.text],
+    ["answer_range", encodeInspectTextRange(p.answerRange)],
   ]);
 }
 
 function decodeMatchedQuestion(value: unknown): MatchedQuestion {
-  const m = closedMap(value, ["ordinal", "source", "text"]);
+  const m = closedMap(value, ["ordinal", "source", "text", "answer_range"]);
   return {
     ordinal: asU32(field(m, "ordinal")),
     source: decodeMatchedQuestionSource(field(m, "source")),
     text: asStr(field(m, "text")),
+    answerRange: decodeInspectTextRange(field(m, "answer_range")),
   };
 }
 
@@ -4436,6 +4482,9 @@ export interface InspectEntity {
   id: WireUuid;
   name: string | null;
   typeQname: string;
+  /** The entity's open kind (`person`, `organization`, `place`, `thing` or a
+   * user detection label); `null` when no labelled evidence named it. */
+  kind: string | null;
   aliases: string[];
 }
 
@@ -4444,16 +4493,18 @@ function encodeInspectEntity(p: InspectEntity): Map<string, unknown> {
     ["id", p.id],
     ["name", p.name],
     ["type_qname", p.typeQname],
+    ["kind", p.kind],
     ["aliases", p.aliases],
   ]);
 }
 
 function decodeInspectEntity(value: unknown): InspectEntity {
-  const m = closedMap(value, ["id", "name", "type_qname", "aliases"]);
+  const m = closedMap(value, ["id", "name", "type_qname", "kind", "aliases"]);
   return {
     id: asUuidBytes(field(m, "id")),
     name: asOpt(field(m, "name"), asStr),
     typeQname: asStr(field(m, "type_qname")),
+    kind: asOpt(field(m, "kind"), asStr),
     aliases: asArray(field(m, "aliases")).map(asStr),
   };
 }
@@ -5790,6 +5841,10 @@ export enum RecallTraceRetrieverStatus {
 /** What one retriever lane did during a traced RECALL. */
 export interface RecallTraceRetriever {
   name: RetrieverNameWire;
+  /** The lane this entry reports. Several statement lanes share the
+   * `Statement` name; the lane tells them apart (`hype` for answered
+   * questions). */
+  lane: RecallTraceLane;
   status: RecallTraceRetrieverStatus;
   /** Skip reason for `Skipped`, error message for `Failure`; empty otherwise. */
   statusDetail: string;
@@ -5843,16 +5898,28 @@ export interface RecallTraceDroppedId {
   id: bigint;
 }
 
-/** Filter-chain survivor counts after each step of a traced RECALL. */
+/** Filter-chain survivor counts after each step of a traced RECALL. `before`
+ * counts every fused candidate; each one is either returned or named in
+ * exactly one `droppedBy*` list (each list holds at most 64 ids; the counts
+ * are exact). */
 export interface RecallTraceFilterChain {
   before: number;
+  /** Candidates whose salience at the read time reaches the recall's
+   * `salienceFloor`. */
+  afterSalience: number;
   afterType: number;
   afterTemporal: number;
   afterConfidence: number;
   afterTombstone: number;
   afterSupersession: number;
   afterAsOf: number;
+  /** Candidates left once every `Consolidated` memory whose sources all rank
+   * ahead of it is withheld. */
+  afterSummary: number;
   afterLimit: number;
+  /** Only populated in full-detail mode: the memories under the recall's
+   * salience floor (empty = nothing dropped here). */
+  droppedBySalience: RecallTraceDroppedId[];
   /** Only populated in full-detail mode: which memory ids were removed by
    * this specific filter step (empty = nothing dropped here). This step only
    * ever drops `Memory` items in practice, so it stays a plain id list. */
@@ -5868,6 +5935,9 @@ export interface RecallTraceFilterChain {
    * filter removed, kind-tagged since this step drops `Statement` items
    * (empty = nothing dropped here). */
   droppedByAsOf: RecallTraceDroppedId[];
+  /** Only populated in full-detail mode: the `Consolidated` memories withheld
+   * because every source they derive from ranks ahead of them. */
+  droppedBySummary: RecallTraceDroppedId[];
   /** Only populated in full-detail mode: which ids the final `limit`
    * truncation removed, kind-tagged since the truncated tail can contain any
    * item kind (empty = nothing dropped here). */
@@ -6370,6 +6440,7 @@ function encodeRecallTrace(t: RecallTrace): Map<string, unknown> {
         (r) =>
           new Map<string, unknown>([
             ["name", r.name],
+            ["lane", r.lane],
             ["status", r.status],
             ["status_detail", r.statusDetail],
             ["latency_ms", f64(r.latencyMs)],
@@ -6383,13 +6454,16 @@ function encodeRecallTrace(t: RecallTrace): Map<string, unknown> {
       "filter_chain",
       new Map<string, unknown>([
         ["before", t.filterChain.before],
+        ["after_salience", t.filterChain.afterSalience],
         ["after_type", t.filterChain.afterType],
         ["after_temporal", t.filterChain.afterTemporal],
         ["after_confidence", t.filterChain.afterConfidence],
         ["after_tombstone", t.filterChain.afterTombstone],
         ["after_supersession", t.filterChain.afterSupersession],
         ["after_as_of", t.filterChain.afterAsOf],
+        ["after_summary", t.filterChain.afterSummary],
         ["after_limit", t.filterChain.afterLimit],
+        ["dropped_by_salience", t.filterChain.droppedBySalience.map(encodeRecallTraceDroppedId)],
         ["dropped_by_type", t.filterChain.droppedByType],
         ["dropped_by_temporal", t.filterChain.droppedByTemporal],
         ["dropped_by_confidence", t.filterChain.droppedByConfidence],
@@ -6399,6 +6473,7 @@ function encodeRecallTrace(t: RecallTrace): Map<string, unknown> {
           t.filterChain.droppedBySupersession.map(encodeRecallTraceDroppedId),
         ],
         ["dropped_by_as_of", t.filterChain.droppedByAsOf.map(encodeRecallTraceDroppedId)],
+        ["dropped_by_summary", t.filterChain.droppedBySummary.map(encodeRecallTraceDroppedId)],
         ["dropped_by_limit", t.filterChain.droppedByLimit.map(encodeRecallTraceDroppedId)],
       ]),
     ],
@@ -6456,6 +6531,7 @@ function decodeRecallTrace(value: unknown): RecallTrace {
       const r = asMap(v);
       return {
         name: asWireEnum(field(r, "name"), RetrieverNameWire) as RetrieverNameWire,
+        lane: asTextEnum(field(r, "lane"), recallTraceLaneValues),
         status: asWireEnum(
           field(r, "status"),
           RecallTraceRetrieverStatus,
@@ -6469,13 +6545,16 @@ function decodeRecallTrace(value: unknown): RecallTrace {
     spaceReads: asArray(field(m, "space_reads")).map(decodeRecallTraceSpaceRead),
     filterChain: {
       before: asNum(field(fc, "before")),
+      afterSalience: asNum(field(fc, "after_salience")),
       afterType: asNum(field(fc, "after_type")),
       afterTemporal: asNum(field(fc, "after_temporal")),
       afterConfidence: asNum(field(fc, "after_confidence")),
       afterTombstone: asNum(field(fc, "after_tombstone")),
       afterSupersession: asNum(field(fc, "after_supersession")),
       afterAsOf: asNum(field(fc, "after_as_of")),
+      afterSummary: asNum(field(fc, "after_summary")),
       afterLimit: asNum(field(fc, "after_limit")),
+      droppedBySalience: asArray(field(fc, "dropped_by_salience")).map(decodeRecallTraceDroppedId),
       droppedByType: asArray(field(fc, "dropped_by_type")).map(asBig),
       droppedByTemporal: asArray(field(fc, "dropped_by_temporal")).map(asBig),
       droppedByConfidence: asArray(field(fc, "dropped_by_confidence")).map(asBig),
@@ -6484,6 +6563,7 @@ function decodeRecallTrace(value: unknown): RecallTrace {
         decodeRecallTraceDroppedId,
       ),
       droppedByAsOf: asArray(field(fc, "dropped_by_as_of")).map(decodeRecallTraceDroppedId),
+      droppedBySummary: asArray(field(fc, "dropped_by_summary")).map(decodeRecallTraceDroppedId),
       droppedByLimit: asArray(field(fc, "dropped_by_limit")).map(decodeRecallTraceDroppedId),
     },
     rerank: asOpt(field(m, "rerank"), (v) => {
@@ -10257,6 +10337,10 @@ export function decodeExtractorListResponse(bytes: Uint8Array): ExtractorListRes
 export interface EntityView {
   entityId: WireUuid;
   entityTypeId: number;
+  /** The entity's open, coarse kind: the detection label key of the evidence
+   * that created it (`person`, `organization`, `place`, `thing` or a user
+   * label). `null` when no labelled evidence created it. */
+  kind: string | null;
   /** The entity's canonical name, or `null` when no readable spelling is left:
    * the name lives on the mentions that supplied it, and every contributing
    * subject has been erased. The row still exists, still has its type, its
@@ -10287,6 +10371,7 @@ function encodeEntityView(e: EntityView): Map<string, unknown> {
   return new Map<string, unknown>([
     ["entity_id", e.entityId],
     ["entity_type_id", e.entityTypeId],
+    ["kind", e.kind],
     ["canonical_name", e.canonicalName],
     ["normalized_name", e.normalizedName],
     ["aliases", e.aliases],
@@ -10305,6 +10390,7 @@ function decodeEntityView(value: unknown): EntityView {
   return {
     entityId: asBytes(field(m, "entity_id")),
     entityTypeId: asNum(field(m, "entity_type_id")),
+    kind: asOpt(field(m, "kind"), asStr),
     canonicalName: asOpt(field(m, "canonical_name"), asStr),
     normalizedName: asOpt(field(m, "normalized_name"), asStr),
     aliases: asArray(field(m, "aliases")).map(asStr),
@@ -10385,13 +10471,13 @@ export function decodeEntityGetResponse(bytes: Uint8Array): EntityGetResponse {
 
 /** ENTITY_LIST (`0x0137`): page through entities with optional name-prefix and
  * mention-count filters and a cursor. An empty `namePrefix` and
- * `mentionCountMin = 0` mean no filter. `entityTypeId` is a required
- * selector: `0` is invalid, not unset. `limit = 0` is rejected rather than
- * treated as unlimited. */
+ * `mentionCountMin = 0` mean no filter. `entityTypeId = 0` enumerates every
+ * type of the space. `limit = 0` is rejected rather than treated as
+ * unlimited. */
 export interface EntityListRequest {
   /**
-   * The entity type id to enumerate. Required: listing every type at once
-   * is not offered by Brain, and `0` is refused as an invalid request.
+   * The entity type id to enumerate; `0` enumerates every type of the space.
+   * Pages are keyset-ordered and the cursor is bound to the space.
    */
   entityTypeId: number;
   /** Empty = no name filter. */
@@ -10836,6 +10922,16 @@ export function decodeStatementListResponse(bytes: Uint8Array): StatementListRes
 export interface OpenRelationLabel {
   text: string;
   definition: string;
+  /** The part the target entity plays in the assertion that projects the
+   * edge; absent on an authored edge, whose target is the surface's object. */
+  role?: RelationRole;
+}
+
+/** The participant slot an edge's target fills and, when one names it, the
+ * role's name. A `qualifier` role always carries its name. */
+export interface RelationRole {
+  slot: GenericRelationSlot;
+  name?: string;
 }
 
 export interface TypedRelationIdentity {
@@ -10851,6 +10947,8 @@ const genericRelationSlots = [
   "participant",
   "destination",
   "location",
+  "origin",
+  "qualifier",
 ] as const;
 export type GenericRelationSlot = (typeof genericRelationSlots)[number];
 
@@ -10858,6 +10956,8 @@ export interface GenericRelationIdentity {
   assertionId: AssertionId;
   ordinal: number;
   slot: GenericRelationSlot;
+  /** The role's name when one names it; always present for a `qualifier`. */
+  role?: string;
   baseForm: string;
   definition: string;
   lang: string;
@@ -10882,17 +10982,38 @@ function encodeTypedRelationIdentity(id: TypedRelationIdentity): Map<string, unk
       "open_label",
       id.openLabel,
       (label) =>
-        new Map([
+        new Map<string, unknown>([
           ["text", label.text],
           ["definition", label.definition],
+          ...optionalField(
+            "role",
+            label.role,
+            (role) =>
+              new Map<string, unknown>([
+                ["slot", role.slot],
+                ...optionalField("name", role.name, String),
+              ]),
+          ),
         ]),
     ),
   ]);
 }
 
+function decodeRelationRole(value: unknown): RelationRole {
+  const m = closedMap(value, ["slot", "name"]);
+  const slot = asTextEnum(field(m, "slot"), genericRelationSlots);
+  const name = m.has("name") ? asStr(m.get("name")) : null;
+  if (slot === "qualifier" && name === null) throw new CborError("a qualifier role must be named");
+  return name === null ? { slot } : { slot, name };
+}
+
 function decodeOpenRelationLabel(value: unknown): OpenRelationLabel {
-  const m = closedMap(value, ["text", "definition"]);
-  return { text: asStr(field(m, "text")), definition: asStr(field(m, "definition")) };
+  const m = closedMap(value, ["text", "definition", "role"]);
+  return {
+    text: asStr(field(m, "text")),
+    definition: asStr(field(m, "definition")),
+    ...(m.has("role") ? { role: decodeRelationRole(m.get("role")) } : {}),
+  };
 }
 
 function decodeTypedRelationIdentity(value: unknown): TypedRelationIdentity {
@@ -10912,6 +11033,7 @@ function encodeGenericRelationIdentity(id: GenericRelationIdentity): Map<string,
     ["assertion_id", encodeAssertionId(id.assertionId)],
     ["ordinal", id.ordinal],
     ["slot", id.slot],
+    ...optionalField("role", id.role, String),
     ["base_form", id.baseForm],
     ["definition", id.definition],
     ["lang", id.lang],
@@ -10923,14 +11045,19 @@ function decodeGenericRelationIdentity(value: unknown): GenericRelationIdentity 
     "assertion_id",
     "ordinal",
     "slot",
+    "role",
     "base_form",
     "definition",
     "lang",
   ]);
+  const slot = asTextEnum(field(m, "slot"), genericRelationSlots);
+  const role = m.has("role") ? asStr(m.get("role")) : null;
+  if (slot === "qualifier" && role === null) throw new CborError("a qualifier role must be named");
   return {
     assertionId: decodeAssertionId(field(m, "assertion_id")),
     ordinal: asEventNumber(field(m, "ordinal"), 32),
-    slot: asTextEnum(field(m, "slot"), genericRelationSlots),
+    slot,
+    ...(role === null ? {} : { role }),
     baseForm: asStr(field(m, "base_form")),
     definition: asStr(field(m, "definition")),
     lang: asStr(field(m, "lang")),

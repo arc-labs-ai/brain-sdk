@@ -26,6 +26,7 @@ from brain_db_sdk.wire.types import (
     ForgetRequest,
     ForgetResponse,
     HelloPayload,
+    InspectTextRange,
     Known,
     MatchedQuestion,
     MemoryKind,
@@ -81,7 +82,7 @@ def _sample_result(tag: int, text: str) -> MemoryResult:
         edges=None,
         contributing_retrievers=[],
         matched_statements=[],
-        matched_question=MatchedQuestion(0, "hyde", "What changed?"),
+        matched_question=MatchedQuestion(0, "hyde", "What changed?", InspectTextRange(0, 12)),
         exchange=[
             ExchangeMember(
                 memory_id=tag,
@@ -207,7 +208,9 @@ def test_recall_streams_and_flattens_then_forget() -> None:
         assert [m.counts.value.people for m in answer.memories] == [3, 3]
         assert answer.memories[0].text == "first hit"
         assert answer.memories[1].text == "second hit"
-        assert answer.memories[0].matched_question == MatchedQuestion(0, "hyde", "What changed?")
+        assert answer.memories[0].matched_question == MatchedQuestion(
+            0, "hyde", "What changed?", InspectTextRange(0, 12)
+        )
 
         resp = client.forget(ForgetBuilder(0xAA).build()).value
         assert resp.memory_id == 0xAA

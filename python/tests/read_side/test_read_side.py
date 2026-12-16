@@ -107,6 +107,7 @@ def _entity_view() -> EntityView:
     return EntityView(
         entity_id=ENTITY_ID,
         entity_type_id=1,
+        kind="person",
         canonical_name="Ada Lovelace",
         normalized_name="ada lovelace",
         aliases=["Ada"],

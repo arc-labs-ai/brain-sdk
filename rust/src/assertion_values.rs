@@ -163,6 +163,10 @@ pub struct AssertionInspectRow {
     pub polarity: Polarity,
     pub modality: Modality,
     pub recurrence: Recurrence,
+    /// The property of the subject whose value the object states; absent
+    /// when the assertion states none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub property: Option<AssertionProperty>,
     attribution: BoundedRows<AttributionView, MAX_ATTRIBUTION>,
     links: BoundedRows<AssertionLinkView, MAX_LINKS>,
     pub nested: bool,
@@ -296,6 +300,35 @@ pub struct AssertionTimeView {
 pub struct AssertionTimeExplanation {
     pub precision: Box<str>,
     pub anchor: Option<Box<str>>,
+    /// The clock relative expressions resolved against: the source said-at, or
+    /// Brain's ingestion time when the source states none. `None` when the
+    /// cited segments state different said-at times.
+    pub reference: Option<ReferenceBasis>,
+}
+
+/// The clock an assertion's relative time expressions resolved against.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReferenceBasis {
+    SaidAt,
+    IngestedAt,
+}
+
+/// The stated property: its normalized name, and whether the subject holds
+/// one value of it at a time or accumulates many.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssertionProperty {
+    pub name: Box<str>,
+    pub values: PropertyValues,
+}
+
+/// `One`: a later value replaces an earlier one. `Many`: values accumulate.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PropertyValues {
+    One,
+    Many,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -382,11 +415,6 @@ pub enum ComposeReason {
     QuoteAmbiguous,
     InvalidPredicate,
     InvalidSource,
-    InvalidFactTime,
-    InvalidEdtf,
-    DurationRangeMismatch,
-    ActualAfterCreatedAt,
-    UnsplitTimeRange,
     InvalidSchema,
     MalformedCandidate,
     MalformedCitation,
@@ -397,6 +425,7 @@ pub enum ComposeReason {
     InvalidSlot,
     InvalidReference,
     DuplicateIdentity,
+    NounPhraseDecomposition,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -610,6 +639,12 @@ impl AdmissionDiagnostic {
                 | AdmissionDiagnosticKind::QuoteNormalized
                 | AdmissionDiagnosticKind::SlotQuoteNotFound
                 | AdmissionDiagnosticKind::SlotQuoteAmbiguous
+                | AdmissionDiagnosticKind::TimeInvalidEdtf
+                | AdmissionDiagnosticKind::TimePrecisionMismatch
+                | AdmissionDiagnosticKind::TimeDurationMismatch
+                | AdmissionDiagnosticKind::TimeActualAfterCreatedAt
+                | AdmissionDiagnosticKind::TimeUnsplitRange
+                | AdmissionDiagnosticKind::TimeYearFromReference
         ) && path.is_none()
         {
             return Err("field repair has no path");
@@ -669,6 +704,12 @@ pub enum AdmissionDiagnosticKind {
     UnresolvedTimeAnchor,
     SlotQuoteNotFound,
     SlotQuoteAmbiguous,
+    TimeInvalidEdtf,
+    TimePrecisionMismatch,
+    TimeDurationMismatch,
+    TimeActualAfterCreatedAt,
+    TimeUnsplitRange,
+    TimeYearFromReference,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

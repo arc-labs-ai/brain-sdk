@@ -29,11 +29,6 @@ export const composeReasons = [
   "quote_ambiguous",
   "invalid_predicate",
   "invalid_source",
-  "invalid_fact_time",
-  "invalid_edtf",
-  "duration_range_mismatch",
-  "actual_after_created_at",
-  "unsplit_time_range",
   "invalid_schema",
   "malformed_candidate",
   "malformed_citation",
@@ -44,6 +39,7 @@ export const composeReasons = [
   "invalid_slot",
   "invalid_reference",
   "duplicate_identity",
+  "noun_phrase_decomposition",
 ] as const;
 
 export type ComposeReason = (typeof composeReasons)[number];
@@ -66,6 +62,12 @@ export const admissionDiagnosticKinds = [
   "unresolved_time_anchor",
   "slot_quote_not_found",
   "slot_quote_ambiguous",
+  "time_invalid_edtf",
+  "time_precision_mismatch",
+  "time_duration_mismatch",
+  "time_actual_after_created_at",
+  "time_unsplit_range",
+  "time_year_from_reference",
 ] as const;
 
 const repairDiagnosticKinds: readonly AdmissionDiagnosticKind[] = [
@@ -73,6 +75,12 @@ const repairDiagnosticKinds: readonly AdmissionDiagnosticKind[] = [
   "quote_normalized",
   "slot_quote_not_found",
   "slot_quote_ambiguous",
+  "time_invalid_edtf",
+  "time_precision_mismatch",
+  "time_duration_mismatch",
+  "time_actual_after_created_at",
+  "time_unsplit_range",
+  "time_year_from_reference",
 ];
 
 export type AdmissionDiagnosticKind = (typeof admissionDiagnosticKinds)[number];

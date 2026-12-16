@@ -6,6 +6,8 @@ import type {
 } from "../assertion-receipt.js";
 export type { ComposeReason, ComposeRefusal, FactFieldPath } from "../assertion-receipt.js";
 import { LifecycleFailureCause, LifecycleStage } from "../wire/lifecycle.js";
+import type { RecallTraceLane } from "../wire/types.js";
+export type { RecallTraceLane } from "../wire/types.js";
 import { BrainHttpError } from "./errors.js";
 import { decimalU64 as parseDecimalU64 } from "./json.js";
 import type { HttpMetadata } from "./metadata.js";
@@ -608,6 +610,8 @@ export interface MatchedQuestion {
   ordinal: number;
   source: "hyde" | "turn";
   text: string;
+  /** The bytes of the memory's text that answer the question. */
+  answerRange: { start: number; end: number };
 }
 
 // --- recall trace ---------------------------------------------------------
@@ -663,6 +667,9 @@ export interface RecallTrace {
 }
 export interface RecallTraceRetriever {
   name: RetrieverName;
+  /** The lane this entry reports: several statement lanes share the
+   * `statement` name, and `hype` is the answered-question lane. */
+  lane: RecallTraceLane;
   status: RetrieverStatus;
   statusDetail: string;
   latencyMs: number;
@@ -691,21 +698,31 @@ export interface RecallTraceSpaceTip {
   frames: number;
   rows: number;
 }
+/** `before` counts every fused candidate; each one is either returned or
+ * named in exactly one `droppedBy*` list (each list holds at most 64 ids; the
+ * counts are exact). */
 export interface RecallTraceFilterChain {
   before: number;
+  /** Candidates whose salience at the read time reaches the recall's floor. */
+  afterSalience: number;
   afterType: number;
   afterTemporal: number;
   afterConfidence: number;
   afterTombstone: number;
   afterSupersession: number;
   afterAsOf: number;
+  /** Candidates left once every consolidated memory whose sources all rank
+   * ahead of it is withheld. */
+  afterSummary: number;
   afterLimit: number;
+  droppedBySalience: TraceItem[];
   droppedByType: string[];
   droppedByTemporal: string[];
   droppedByConfidence: string[];
   droppedByTombstone: string[];
   droppedBySupersession: TraceItem[];
   droppedByAsOf: TraceItem[];
+  droppedBySummary: TraceItem[];
   droppedByLimit: TraceItem[];
 }
 export interface RecallTraceRerank {
@@ -1317,6 +1334,16 @@ export interface AssertionTime {
 export interface AssertionTimeExplanation {
   precision: string;
   anchor: string | null;
+  /** The clock relative expressions resolved against; `null` when the cited
+   * segments state different said-at times. */
+  reference: "said_at" | "ingested_at" | null;
+}
+
+/** The stated property of an assertion's subject: `one` when a later value
+ * replaces an earlier one, `many` when values accumulate. */
+export interface AssertionProperty {
+  name: string;
+  values: "one" | "many";
 }
 
 export type AssertionFallback =
@@ -1356,6 +1383,9 @@ export interface AssertionInspectRow {
   polarity: Polarity;
   modality: Modality;
   recurrence: Recurrence;
+  /** The property of the subject whose value the object states; `null` when
+   * the assertion states none. */
+  property: AssertionProperty | null;
   attribution: Attribution[];
   links: AssertionLink[];
   nested: boolean;
@@ -1540,6 +1570,9 @@ export interface InspectEntity {
   id: string;
   name: string | null;
   typeQname: string;
+  /** The entity's open kind (`person`, `organization`, `place`, `thing` or a
+   * user detection label); `null` when no labelled evidence named it. */
+  kind: string | null;
   aliases: string[];
 }
 
@@ -1647,7 +1680,7 @@ export function decodeMemoryInspect(value: unknown): MemoryInspect {
 export interface ListEntitiesQuery {
   /**
    * The entity type to list, sent as `type_id`: an `EntityType.entityTypeId`
-   * from `listEntityTypes`. Brain refuses a listing without it with a `400`.
+   * from `listEntityTypes`. Omitted, every type of the space is listed.
    */
   typeId?: number;
   /** Canonical-name prefix filter. */
@@ -1667,6 +1700,10 @@ export interface ListEntitiesQuery {
 export interface EntityDetail extends HttpMetadata {
   entityId: string;
   entityTypeId: number;
+  /** The entity's open, coarse kind (`person`, `organization`, `place`,
+   * `thing` or a user detection label), taken from the labelled evidence that
+   * created it; `null` when no labelled evidence created it. */
+  kind: string | null;
   /**
    * Canonical display name, or `null` when no readable spelling is left.
    *
@@ -1818,7 +1855,7 @@ export interface GetRelationQuery {
 }
 export interface TypedRelationIdentity {
   label: {
-    typed: { relationType: string; openLabel?: { text: string; definition: string } };
+    typed: { relationType: string; openLabel?: OpenRelationLabel };
     generic?: never;
   };
   relationId: string;
@@ -1826,11 +1863,37 @@ export interface TypedRelationIdentity {
   ordinal?: never;
 }
 
+export type GenericRelationSlot =
+  | "object"
+  | "recipient"
+  | "participant"
+  | "destination"
+  | "location"
+  | "origin"
+  | "qualifier";
+
+/** The participant slot an edge's target fills and, when one names it, the
+ * role's name. A `qualifier` role always carries its name. */
+export interface RelationRole {
+  slot: GenericRelationSlot;
+  name?: string;
+}
+
+/** The surface and sense of an open edge; `role` names the part the target
+ * plays in the assertion that projects the edge, absent on an authored edge. */
+export interface OpenRelationLabel {
+  text: string;
+  definition: string;
+  role?: RelationRole;
+}
+
 export interface GenericRelationIdentity {
   label: {
     typed?: never;
     generic: {
-      slot: "object" | "recipient" | "participant" | "destination" | "location";
+      slot: GenericRelationSlot;
+      /** The role's name when one names it; always present for a `qualifier`. */
+      role?: string;
       baseForm: string;
       definition: string;
       lang: string;

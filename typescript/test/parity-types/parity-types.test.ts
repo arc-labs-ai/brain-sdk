@@ -128,6 +128,7 @@ function rt<T>(encode: (v: T) => Uint8Array, decode: (b: Uint8Array) => T, value
 const ENTITY_VIEW: EntityView = {
   entityId: ID16(0x11),
   entityTypeId: 7,
+  kind: "person",
   canonicalName: "Ada Lovelace",
   normalizedName: "ada lovelace",
   aliases: ["Ada"],

@@ -145,6 +145,7 @@ async function serveUnaryAndStreamed(sock: net.Socket): Promise<void> {
       entity: {
         entityId: ENTITY_ID,
         entityTypeId: 7,
+        kind: "person",
         canonicalName: "Ada Lovelace",
         normalizedName: "ada lovelace",
         aliases: [],
@@ -229,6 +230,7 @@ async function serveUnaryAndStreamed(sock: net.Socket): Promise<void> {
     entity: {
       entityId: new Uint8Array(16).fill(b),
       entityTypeId: 7,
+      kind: "person",
       canonicalName: `e${b}`,
       normalizedName: `e${b}`,
       aliases: [],

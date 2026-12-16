@@ -20,7 +20,10 @@ _CORE_FILES = (
     "nodes/assertion_derivation/field_path.rs",
 )
 _ARCHIVE_SOURCES = (_PROTOCOL_SOURCE, *(f"{_CORE_SOURCE}/{path}" for path in _CORE_FILES))
-_CORE_STRUCTS = ("CivilDateTime", "FactFieldPath", "OpenRelationLabel", "SourceIdentity", "Span", "ZoneOffset")
+_CORE_STRUCTS = (
+    "CivilDateTime", "FactFieldPath", "OpenRelationLabel", "RelationRole", "SourceIdentity", "Span",
+    "ZoneOffset",
+)
 _CORE_ENUMS = ("GenericRelationSlot", "Modality", "Polarity", "TimePoint", "TimePrecision")
 
 

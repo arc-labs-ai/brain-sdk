@@ -321,6 +321,7 @@ fn sample_entity_view() -> EntityView {
     EntityView {
         entity_id: id(7),
         entity_type_id: 1,
+        kind: Some("person".to_string()),
         canonical_name: Some("Alice".to_string()),
         normalized_name: Some("alice".to_string()),
         aliases: vec!["A.".to_string()],

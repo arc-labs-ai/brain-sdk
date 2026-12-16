@@ -2094,9 +2094,16 @@ def _decode_time_anchor(value: object) -> AssertionTimeAnchor:
     )
 
 
+ReferenceBasis = Literal["said_at", "ingested_at"]
+"""The clock relative time expressions resolved against: the source said-at, or
+Brain's ingestion time when the source states none."""
+
+
 class AssertionTimeExplanation(TypedDict):
     precision: str
     anchor: str | None
+    # None when the cited segments state different said-at times.
+    reference: ReferenceBasis | None
 
 
 class _AssertionTimeOptions(TypedDict, total=False):
@@ -2132,10 +2139,14 @@ def _decode_assertion_time(value: object) -> AssertionTime:
 
     if m.get("explanation") is not None:
         explanation = _as_map(m["explanation"])
-        _closed_map(explanation, "precision", "anchor")
+        _closed_map(explanation, "precision", "anchor", "reference")
         time["explanation"] = AssertionTimeExplanation(
             precision=_event_text(explanation["precision"]),
             anchor=_optional_text(explanation.get("anchor")),
+            reference=_optional_value(
+                explanation.get("reference"),
+                lambda value: _event_variant(value, get_args(ReferenceBasis)),
+            ),
         )
     return time
 
@@ -2568,6 +2579,26 @@ def _schema_generation_id(value: object) -> bytes:
     return value
 
 
+PropertyValues = Literal["one", "many"]
+"""``one``: a later value replaces an earlier one. ``many``: values accumulate."""
+
+
+class AssertionProperty(TypedDict):
+    """The stated property: its normalized name and how its values combine."""
+
+    name: str
+    values: PropertyValues
+
+
+def _decode_assertion_property(value: object) -> AssertionProperty:
+    m = _as_map(value)
+    _closed_map(m, "name", "values")
+    return AssertionProperty(
+        name=_event_text(m["name"]),
+        values=_event_variant(m["values"], get_args(PropertyValues)),
+    )
+
+
 @dataclass(frozen=True)
 class AssertionInspectRow:
     """One published assertion and the schema generation that defines its slots and predicate."""
@@ -2583,13 +2614,20 @@ class AssertionInspectRow:
     polarity: Polarity
     modality: Modality
     recurrence: Recurrence
+    # The property of the subject whose value the object states; None when the
+    # assertion states none, and then omitted from the wire.
+    property: AssertionProperty | None
     attribution: list[AssertionAttribution]
     links: list[AssertionLink]
     nested: bool
     fallback: AssertionFallback
 
     def to_map(self) -> dict[str, Any]:
-        return {entry.name: getattr(self, entry.name) for entry in fields(self)}
+        return {
+            entry.name: getattr(self, entry.name)
+            for entry in fields(self)
+            if entry.name != "property" or self.property is not None
+        }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> AssertionInspectRow:
@@ -2606,6 +2644,7 @@ class AssertionInspectRow:
             polarity=_event_variant(m["polarity"], _polarity_values),
             modality=_event_variant(m["modality"], _modality_values),
             recurrence=_event_variant(m["recurrence"], get_args(Recurrence)),
+            property=_optional_value(m.get("property"), _decode_assertion_property),
             attribution=_decode_bounded_maps(m["attribution"], _decode_assertion_attribution, 16),
             links=_decode_bounded_maps(m["links"], _decode_assertion_link, 32),
             nested=_wire_bool(m["nested"]),
@@ -3979,24 +4018,31 @@ class ExchangeMember:
 
 @dataclass
 class MatchedQuestion:
+    """The stored answered question that matched a recalled memory."""
+
+    # Position among the memory's stored questions, as MEMORY_INSPECT lists them.
     ordinal: int
     source: str
     text: str
+    # The bytes of the memory's text that answer the question.
+    answer_range: InspectTextRange
 
     def to_map(self) -> dict[str, Any]:
         return {
             "ordinal": self.ordinal,
             "source": self.source,
             "text": self.text,
+            "answer_range": self.answer_range.to_map(),
         }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> MatchedQuestion:
-        _closed_map(m, "ordinal", "source", "text")
+        _closed_map(m, "ordinal", "source", "text", "answer_range")
         return cls(
             ordinal=m["ordinal"],
             source=_wire_choice(m["source"], ("hyde", "turn")),
             text=m["text"],
+            answer_range=InspectTextRange.from_map(_as_map(m["answer_range"])),
         )
 
 
@@ -4367,6 +4413,10 @@ class RecallTraceRetriever:
     """What one retriever lane did during a traced RECALL: its name (a ``RetrieverName`` int), terminal status, a status detail string, latency (ms), and candidate count."""
 
     name: int
+    # The lane this entry reports. Several statement lanes share the
+    # ``Statement`` name; the lane tells them apart (``hype`` for answered
+    # questions).
+    lane: RecallTraceLane
     status: int
     status_detail: str
     latency_ms: float  # f64
@@ -4379,6 +4429,7 @@ class RecallTraceRetriever:
     def to_map(self) -> dict[str, Any]:
         return {
             "name": self.name,
+            "lane": self.lane,
             "status": self.status,
             "status_detail": self.status_detail,
             "latency_ms": mark_f64(self.latency_ms),
@@ -4390,6 +4441,7 @@ class RecallTraceRetriever:
     def from_map(cls, m: dict[str, Any]) -> RecallTraceRetriever:
         return cls(
             _wire_enum(m["name"], RetrieverName),
+            _decode_recall_trace_lane(m["lane"]),
             _wire_enum(m["status"], RecallTraceRetrieverStatus),
             m["status_detail"],
             m["latency_ms"],
@@ -4458,16 +4510,28 @@ class RecallTraceDroppedId:
 
 @dataclass
 class RecallTraceFilterChain:
-    """Survivor counts after each step of the RECALL filter chain."""
+    """Survivor counts after each step of the RECALL filter chain. ``before``
+    counts every fused candidate; each one is either returned or named in
+    exactly one ``dropped_by_*`` list (each list holds at most 64 ids; the
+    counts are exact)."""
 
     before: int
+    # Candidates whose salience at the read time reaches the recall's
+    # ``salience_floor``.
+    after_salience: int
     after_type: int
     after_temporal: int
     after_confidence: int
     after_tombstone: int
     after_supersession: int
     after_as_of: int
+    # Candidates left once every ``Consolidated`` memory whose sources all rank
+    # ahead of it is withheld.
+    after_summary: int
     after_limit: int
+    # Only populated in full-detail mode: the memories under the recall's
+    # salience floor (empty = nothing dropped here).
+    dropped_by_salience: list[RecallTraceDroppedId] = field(default_factory=list)
     # Only populated in full-detail mode (``trace = True``): which memory
     # ids were removed by this specific filter step (empty = nothing
     # dropped here, or the connected server predates this field). These
@@ -4483,24 +4547,31 @@ class RecallTraceFilterChain:
     # ``Memory`` ones (empty = nothing dropped here).
     dropped_by_supersession: list[RecallTraceDroppedId] = field(default_factory=list)
     dropped_by_as_of: list[RecallTraceDroppedId] = field(default_factory=list)
+    # Only populated in full-detail mode: the ``Consolidated`` memories withheld
+    # because every source they derive from ranks ahead of them.
+    dropped_by_summary: list[RecallTraceDroppedId] = field(default_factory=list)
     dropped_by_limit: list[RecallTraceDroppedId] = field(default_factory=list)
 
     def to_map(self) -> dict[str, Any]:
         return {
             "before": self.before,
+            "after_salience": self.after_salience,
             "after_type": self.after_type,
             "after_temporal": self.after_temporal,
             "after_confidence": self.after_confidence,
             "after_tombstone": self.after_tombstone,
             "after_supersession": self.after_supersession,
             "after_as_of": self.after_as_of,
+            "after_summary": self.after_summary,
             "after_limit": self.after_limit,
+            "dropped_by_salience": [d.to_map() for d in self.dropped_by_salience],
             "dropped_by_type": list(self.dropped_by_type),
             "dropped_by_temporal": list(self.dropped_by_temporal),
             "dropped_by_confidence": list(self.dropped_by_confidence),
             "dropped_by_tombstone": list(self.dropped_by_tombstone),
             "dropped_by_supersession": [d.to_map() for d in self.dropped_by_supersession],
             "dropped_by_as_of": [d.to_map() for d in self.dropped_by_as_of],
+            "dropped_by_summary": [d.to_map() for d in self.dropped_by_summary],
             "dropped_by_limit": [d.to_map() for d in self.dropped_by_limit],
         }
 
@@ -4508,19 +4579,23 @@ class RecallTraceFilterChain:
     def from_map(cls, m: dict[str, Any]) -> RecallTraceFilterChain:
         return cls(
             m["before"],
+            m["after_salience"],
             m["after_type"],
             m["after_temporal"],
             m["after_confidence"],
             m["after_tombstone"],
             m["after_supersession"],
             m["after_as_of"],
+            m["after_summary"],
             m["after_limit"],
+            [RecallTraceDroppedId.from_map(d) for d in m["dropped_by_salience"]],
             list(m.get("dropped_by_type", [])),
             list(m.get("dropped_by_temporal", [])),
             list(m.get("dropped_by_confidence", [])),
             list(m.get("dropped_by_tombstone", [])),
             [RecallTraceDroppedId.from_map(d) for d in m.get("dropped_by_supersession", [])],
             [RecallTraceDroppedId.from_map(d) for d in m.get("dropped_by_as_of", [])],
+            [RecallTraceDroppedId.from_map(d) for d in m["dropped_by_summary"]],
             [RecallTraceDroppedId.from_map(d) for d in m.get("dropped_by_limit", [])],
         )
 
@@ -9487,6 +9562,10 @@ class EntityView:
 
     entity_id: bytes
     entity_type_id: int
+    # The entity's open, coarse kind: the detection label key of the evidence
+    # that created it (``person``, ``organization``, ``place``, ``thing`` or a
+    # user label). None when no labelled evidence created it.
+    kind: Optional[str]
     # The entity's canonical name, or None when no readable spelling is left:
     # the name lives on the mentions that supplied it, and every contributing
     # subject has been erased. The row still exists, still has its type, its
@@ -9514,6 +9593,7 @@ class EntityView:
         return {
             "entity_id": self.entity_id,
             "entity_type_id": self.entity_type_id,
+            "kind": self.kind,
             "canonical_name": self.canonical_name,
             "normalized_name": self.normalized_name,
             "aliases": list(self.aliases),
@@ -9531,6 +9611,7 @@ class EntityView:
         return cls(
             m["entity_id"],
             m["entity_type_id"],
+            m.get("kind"),
             m.get("canonical_name"),
             m.get("normalized_name"),
             list(m["aliases"]),
@@ -9610,10 +9691,10 @@ class EntityGetResponse:
 
 @dataclass
 class EntityListRequest:
-    """ENTITY_LIST (``0x0137``). Page through entities under optional name-prefix and mention-count filters, with tombstone and merge inclusion, a limit, and a cursor. An empty ``name_prefix`` and ``mention_count_min = 0`` mean no filter. ``entity_type_id`` is a required selector: ``0`` is invalid, not unset. ``limit = 0`` is rejected rather than treated as unlimited."""
+    """ENTITY_LIST (``0x0137``). Page through entities under optional name-prefix and mention-count filters, with tombstone and merge inclusion, a limit, and a cursor. An empty ``name_prefix`` and ``mention_count_min = 0`` mean no filter. ``entity_type_id = 0`` enumerates every type of the space. ``limit = 0`` is rejected rather than treated as unlimited."""
 
-    # The entity type id to enumerate. Required: listing every type at once
-    # is not offered by Brain, and 0 is refused as an invalid request.
+    # The entity type id to enumerate; 0 enumerates every type of the space.
+    # Pages are keyset-ordered and the cursor is bound to the space.
     entity_type_id: int
     name_prefix: str  # empty = no name filter
     mention_count_min: int  # 0 = no lower bound
@@ -10012,18 +10093,56 @@ class StatementListResponseFrame:
 # ===========================================================================
 
 
+GenericRelationSlot = Literal[
+    "object", "recipient", "participant", "destination", "location", "origin", "qualifier"
+]
+"""The structural slot of an edge's target in the assertion that projects it."""
+
+
+@dataclass(frozen=True)
+class RelationRole:
+    """The participant slot an edge's target fills and, when one names it, the
+    role's name. A ``qualifier`` role always carries its name."""
+
+    slot: GenericRelationSlot
+    name: str | None = None
+
+    def to_map(self) -> dict[str, Any]:
+        return {"slot": self.slot, **_present_fields(name=self.name)}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RelationRole:
+        _closed_map(m, "slot", "name")
+        slot = _event_variant(m["slot"], get_args(GenericRelationSlot))
+        name = None if "name" not in m else _event_text(m["name"])
+        if slot == "qualifier" and name is None:
+            raise ValueError("a qualifier role must be named")
+        return cls(slot, name)
+
+
 @dataclass(frozen=True)
 class OpenRelationLabel:
     text: str
     definition: str
+    # The part the target entity plays in the assertion that projects the edge;
+    # None on an authored edge, whose target is the surface's object.
+    role: RelationRole | None = None
 
     def to_map(self) -> dict[str, Any]:
-        return {"text": self.text, "definition": self.definition}
+        return {
+            "text": self.text,
+            "definition": self.definition,
+            **_present_fields(role=None if self.role is None else self.role.to_map()),
+        }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> OpenRelationLabel:
-        _closed_map(m, "text", "definition")
-        return cls(_event_text(m["text"]), _event_text(m["definition"]))
+        _closed_map(m, "text", "definition", "role")
+        return cls(
+            _event_text(m["text"]),
+            _event_text(m["definition"]),
+            None if "role" not in m else RelationRole.from_map(_as_map(m["role"])),
+        )
 
 
 @dataclass(frozen=True)
@@ -10056,9 +10175,6 @@ class TypedRelationIdentity:
         )
 
 
-GenericRelationSlot = Literal["object", "recipient", "participant", "destination", "location"]
-
-
 @dataclass(frozen=True)
 class GenericRelationIdentity:
     assertion_id: AssertionId
@@ -10067,12 +10183,15 @@ class GenericRelationIdentity:
     base_form: str
     definition: str
     lang: str
+    # The role's name when one names it; always present for a ``qualifier``.
+    role: str | None = None
 
     def to_map(self) -> dict[str, Any]:
         return {
             "assertion_id": self.assertion_id,
             "ordinal": self.ordinal,
             "slot": self.slot,
+            **_present_fields(role=self.role),
             "base_form": self.base_form,
             "definition": self.definition,
             "lang": self.lang,
@@ -10080,14 +10199,19 @@ class GenericRelationIdentity:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> GenericRelationIdentity:
-        _closed_map(m, "assertion_id", "ordinal", "slot", "base_form", "definition", "lang")
+        _closed_map(m, "assertion_id", "ordinal", "slot", "role", "base_form", "definition", "lang")
+        slot = _event_variant(m["slot"], get_args(GenericRelationSlot))
+        role = None if "role" not in m else _event_text(m["role"])
+        if slot == "qualifier" and role is None:
+            raise ValueError("a qualifier role must be named")
         return cls(
             _decode_assertion_id(m["assertion_id"]),
             _wire_uint(m["ordinal"], "ordinal", 32),
-            _event_variant(m["slot"], get_args(GenericRelationSlot)),
+            slot,
             _event_text(m["base_form"]),
             _event_text(m["definition"]),
             _event_text(m["lang"]),
+            role,
         )
 
 
@@ -15668,6 +15792,9 @@ class InspectEntity:
     id: bytes
     name: Optional[str]
     type_qname: str
+    # The entity's open kind (``person``, ``organization``, ``place``, ``thing``
+    # or a user detection label); None when no labelled evidence named it.
+    kind: Optional[str]
     aliases: list[str]
 
     def to_map(self) -> dict[str, Any]:
@@ -15675,16 +15802,18 @@ class InspectEntity:
             "id": self.id,
             "name": self.name,
             "type_qname": self.type_qname,
+            "kind": self.kind,
             "aliases": list(self.aliases),
         }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> InspectEntity:
-        _closed_map(m, "id", "name", "type_qname", "aliases")
+        _closed_map(m, "id", "name", "type_qname", "kind", "aliases")
         return cls(
             id=_wire_uuid(m["id"], "id"),
             name=m.get("name"),
             type_qname=m["type_qname"],
+            kind=_optional_text(m.get("kind")),
             aliases=list(m["aliases"]),
         )
 

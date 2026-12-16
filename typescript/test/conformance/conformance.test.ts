@@ -417,7 +417,7 @@ it("keeps refusal paths and repeated repairs in inspect and derived encode recei
           { ordinal: 1, outcome: { kind: "decoded" } },
           {
             ordinal: 2,
-            outcome: { kind: "rejected", reason: "invalid_edtf", path: "facts[1].time.value" },
+            outcome: { kind: "rejected", reason: "malformed_time", path: "facts[1].time.value" },
           },
         ],
       },
@@ -439,7 +439,11 @@ it("keeps refusal paths and repeated repairs in inspect and derived encode recei
           time: {
             text: "2022",
             precision: "UnknownWithinRange",
-            explanation: { precision: "The quote only bounds the fact to the year.", anchor: null },
+            explanation: {
+              precision: "The quote only bounds the fact to the year.",
+              anchor: null,
+              reference: "said_at",
+            },
           },
         },
       },
@@ -453,7 +457,7 @@ it.each([
     "compose",
     "outcomes",
     1,
-    { ordinal: 2, outcome: { rejected: "invalid_edtf" } },
+    { ordinal: 2, outcome: { rejected: "malformed_time" } },
   ],
   [
     "the old path field",
@@ -469,7 +473,7 @@ it.each([
     1,
     {
       ordinal: 2,
-      outcome: { rejected: { reason: "invalid_edtf", path: "facts[1].roles[65536].quote" } },
+      outcome: { rejected: { reason: "malformed_time", path: "facts[1].roles[65536].quote" } },
     },
   ],
   [
@@ -1287,7 +1291,12 @@ describe("Memories read wire", () => {
       memory_id: memoryId,
       text: "Tuesday",
       matched_statements: [],
-      matched_question: { ordinal: 3, source: "hyde", text: "When is the launch?" },
+      matched_question: {
+        ordinal: 3,
+        source: "hyde",
+        text: "When is the launch?",
+        answer_range: { start: 0, end: 6 },
+      },
       exchange: [],
       similarity_score: 0.75,
       confidence: 0.5,
@@ -1329,7 +1338,12 @@ describe("Memories read wire", () => {
       {
         memoryId,
         salienceNow: 0.25,
-        matchedQuestion: { ordinal: 3, source: "hyde", text: "When is the launch?" },
+        matchedQuestion: {
+          ordinal: 3,
+          source: "hyde",
+          text: "When is the launch?",
+          answerRange: { start: 0, end: 6 },
+        },
       },
       { memoryId: memoryId + 1n, matchedQuestion: null },
     ]);

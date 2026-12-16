@@ -79,6 +79,7 @@ const TRACE = {
   retrievers: [
     {
       name: "lexical",
+      lane: "memory_lexical",
       status: "success",
       status_detail: "",
       latency_ms: 0.5,
@@ -100,20 +101,24 @@ const TRACE = {
     },
   ],
   filter_chain: {
-    before: 1,
+    before: 2,
+    after_salience: 1,
     after_type: 1,
     after_temporal: 1,
     after_confidence: 1,
     after_tombstone: 1,
     after_supersession: 1,
     after_as_of: 1,
+    after_summary: 1,
     after_limit: 1,
+    dropped_by_salience: [{ kind: "memory", id: "8" }],
     dropped_by_type: [],
     dropped_by_temporal: [],
     dropped_by_confidence: [],
     dropped_by_tombstone: [],
     dropped_by_supersession: [{ kind: "statement", id: "00000000-0000-0000-0000-000000000001" }],
     dropped_by_as_of: [],
+    dropped_by_summary: [],
     dropped_by_limit: [],
   },
   rerank: null,
@@ -291,6 +296,9 @@ describe("recall trace", () => {
     expect(trace.diagnostics.graphSeedIds).toEqual(["340282366920938463463374607431768211455"]);
     expect(trace.diagnostics.scores[0]?.afterWeight).toBe(0.25);
     expect(trace.retrievers[0]?.name).toBe("lexical");
+    expect(trace.retrievers[0]?.lane).toBe("memory_lexical");
+    expect(trace.filterChain.afterSalience).toBe(1);
+    expect(trace.filterChain.droppedBySalience).toEqual([{ kind: "memory", id: "8" }]);
     expect(trace.retrievers[0]?.candidates[0]).toEqual({
       kind: "memory",
       id: "7",

@@ -22,7 +22,15 @@ from brain_db_sdk._assertion_receipt import (
     decode_diagnostic_path,
     decode_fact_field_path,
 )
-from brain_db_sdk.wire.types import ExtractionMode, LifecycleFailureCause, LifecycleStage
+from brain_db_sdk.wire.types import (
+    AssertionProperty,
+    ExtractionMode,
+    GenericRelationSlot,
+    LifecycleFailureCause,
+    LifecycleStage,
+    RecallTraceLane,
+    ReferenceBasis,
+)
 
 from .metadata import HttpMetadata, result_metadata
 from .names import (
@@ -1073,6 +1081,10 @@ class Capabilities(HttpMetadata):
 class EntityDetail(HttpMetadata):
     entity_id: str
     entity_type_id: int
+    #: The entity's open, coarse kind (``person``, ``organization``, ``place``,
+    #: ``thing`` or a user detection label), taken from the labelled evidence
+    #: that created it; ``None`` when no labelled evidence created it.
+    kind: Optional[str]
     #: Canonical display name, or ``None`` when no readable spelling is left.
     #:
     #: An entity row holds no name of its own: the spelling lives on the
@@ -1133,6 +1145,7 @@ class EntityDetail(HttpMetadata):
             **result_metadata(d),
             entity_id=d["entity_id"],
             entity_type_id=d["entity_type_id"],
+            kind=d.get("kind"),
             canonical_name=d["canonical_name"],
             aliases=list(d.get("aliases", [])),
             mention_count=d["mention_count"],
@@ -1260,9 +1273,33 @@ class TraverseResult(HttpMetadata):
 
 
 @dataclass(frozen=True)
+class RelationRole:
+    """The participant slot an edge's target fills and, when one names it, the
+    role's name. A ``qualifier`` role always carries its name."""
+
+    slot: GenericRelationSlot
+    name: str | None = None
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RelationRole:
+        slot = d["slot"]
+        name = d.get("name")
+        if slot == "qualifier" and name is None:
+            raise ValueError("a qualifier role must be named")
+        return cls(slot, name)
+
+
+@dataclass(frozen=True)
 class OpenRelationLabel:
     text: str
     definition: str
+    #: The part the target entity plays in the assertion that projects the
+    #: edge; ``None`` on an authored edge.
+    role: RelationRole | None = None
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> OpenRelationLabel:
+        return cls(d["text"], d["definition"], _optional(d, "role", RelationRole.from_dict))
 
 
 @dataclass(frozen=True)
@@ -1273,10 +1310,20 @@ class TypedRelationLabel:
 
 @dataclass(frozen=True)
 class GenericRelationLabel:
-    slot: str
+    slot: GenericRelationSlot
     base_form: str
     definition: str
     lang: str
+    #: The role's name when one names it; always present for a ``qualifier``.
+    role: str | None = None
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> GenericRelationLabel:
+        slot = d["slot"]
+        role = d.get("role")
+        if slot == "qualifier" and role is None:
+            raise ValueError("a qualifier role must be named")
+        return cls(slot, d["base_form"], d["definition"], d["lang"], role)
 
 
 class TypedLabel(TypedDict):
@@ -1307,7 +1354,7 @@ def _relation_identity(d: dict[str, Any]) -> RelationIdentity:
             "label": {
                 "typed": TypedRelationLabel(
                     typed["relation_type"],
-                    _optional(typed, "open_label", lambda item: OpenRelationLabel(**item)),
+                    _optional(typed, "open_label", OpenRelationLabel.from_dict),
                 )
             },
             "relation_id": d["relation_id"],
@@ -1318,7 +1365,7 @@ def _relation_identity(d: dict[str, Any]) -> RelationIdentity:
         if d.get("relation_id") is not None:
             raise ValueError("generic relation uses its assertion id and projection ordinal")
         return {
-            "label": {"generic": GenericRelationLabel(**label["generic"])},
+            "label": {"generic": GenericRelationLabel.from_dict(label["generic"])},
             "relation_id": None,
             "assertion_id": AssertionId.from_dict(d["assertion_id"]),
             "ordinal": _uint(d["ordinal"], 32, "projection ordinal"),
@@ -2291,6 +2338,9 @@ class AssertionPredicate:
 class AssertionTimeExplanation:
     precision: str
     anchor: str | None
+    #: The clock relative expressions resolved against; ``None`` when the
+    #: cited segments state different said-at times.
+    reference: ReferenceBasis | None = None
 
 
 @dataclass(frozen=True)
@@ -2568,6 +2618,10 @@ class AssertionLink:
         return cls(d["kind"], AssertionId.from_dict(d["target"]))
 
 
+def _assertion_property(d: dict[str, Any]) -> AssertionProperty:
+    return AssertionProperty(name=d["name"], values=d["values"])
+
+
 @dataclass(frozen=True)
 class AssertionInspectRow:
     assertion_id: AssertionId
@@ -2581,6 +2635,9 @@ class AssertionInspectRow:
     polarity: Polarity
     modality: Modality
     recurrence: Recurrence
+    #: The property of the subject whose value the object states; ``None``
+    #: when the assertion states none.
+    property: AssertionProperty | None
     attribution: list[Attribution]
     links: list[AssertionLink]
     nested: bool
@@ -2601,6 +2658,7 @@ class AssertionInspectRow:
             polarity=Polarity(d["polarity"]),
             modality=Modality(d["modality"]),
             recurrence=Recurrence(d["recurrence"]),
+            property=_optional(d, "property", _assertion_property),
             attribution=[Attribution.from_dict(item) for item in d["attribution"]],
             links=[AssertionLink.from_dict(link) for link in d["links"]],
             nested=d["nested"],
@@ -3182,6 +3240,10 @@ class InspectEntity:
     id: str
     name: str | None
     type_qname: str
+    #: The entity's open kind (``person``, ``organization``, ``place``,
+    #: ``thing`` or a user detection label); ``None`` when no labelled
+    #: evidence named it.
+    kind: str | None
     aliases: list[str]
 
 
@@ -4573,6 +4635,9 @@ class RecallTraceRetriever:
     """One retriever lane: how it ran and every candidate it considered."""
 
     name: RetrieverName
+    #: The lane this entry reports: several statement lanes share the
+    #: ``statement`` name, and ``hype`` is the answered-question lane.
+    lane: RecallTraceLane
     status: RetrieverStatus
     status_detail: str
     latency_ms: float
@@ -4583,6 +4648,7 @@ class RecallTraceRetriever:
     def from_dict(cls, d: dict[str, Any]) -> RecallTraceRetriever:
         return cls(
             name=decode(RetrieverName, d["name"]),
+            lane=d["lane"],
             status=decode(RetrieverStatus, d["status"]),
             status_detail=d["status_detail"],
             latency_ms=d["latency_ms"],
@@ -4635,22 +4701,32 @@ class RecallTraceSpaceRead:
 
 @dataclass
 class RecallTraceFilterChain:
-    """Candidate counts after each filter, and what each one dropped."""
+    """Candidate counts after each filter, and what each one dropped. ``before``
+    counts every fused candidate; each one is either returned or named in
+    exactly one ``dropped_by_*`` list (each list holds at most 64 ids; the
+    counts are exact)."""
 
     before: int
+    #: Candidates whose salience at the read time reaches the recall's floor.
+    after_salience: int
     after_type: int
     after_temporal: int
     after_confidence: int
     after_tombstone: int
     after_supersession: int
     after_as_of: int
+    #: Candidates left once every consolidated memory whose sources all rank
+    #: ahead of it is withheld.
+    after_summary: int
     after_limit: int
+    dropped_by_salience: list[TraceItem]
     dropped_by_type: list[str]
     dropped_by_temporal: list[str]
     dropped_by_confidence: list[str]
     dropped_by_tombstone: list[str]
     dropped_by_supersession: list[TraceItem]
     dropped_by_as_of: list[TraceItem]
+    dropped_by_summary: list[TraceItem]
     dropped_by_limit: list[TraceItem]
 
     @classmethod
@@ -4660,19 +4736,23 @@ class RecallTraceFilterChain:
 
         return cls(
             before=d["before"],
+            after_salience=d["after_salience"],
             after_type=d["after_type"],
             after_temporal=d["after_temporal"],
             after_confidence=d["after_confidence"],
             after_tombstone=d["after_tombstone"],
             after_supersession=d["after_supersession"],
             after_as_of=d["after_as_of"],
+            after_summary=d["after_summary"],
             after_limit=d["after_limit"],
+            dropped_by_salience=[TraceItem.from_dict(i) for i in d["dropped_by_salience"]],
             dropped_by_type=list(d.get("dropped_by_type", [])),
             dropped_by_temporal=list(d.get("dropped_by_temporal", [])),
             dropped_by_confidence=list(d.get("dropped_by_confidence", [])),
             dropped_by_tombstone=list(d.get("dropped_by_tombstone", [])),
             dropped_by_supersession=items("dropped_by_supersession"),
             dropped_by_as_of=items("dropped_by_as_of"),
+            dropped_by_summary=[TraceItem.from_dict(i) for i in d["dropped_by_summary"]],
             dropped_by_limit=items("dropped_by_limit"),
         )
 

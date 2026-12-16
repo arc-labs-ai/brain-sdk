@@ -764,8 +764,8 @@ class BrainHttpClient:
         """Entities in the space, filtered.
 
         ``type_id`` is the entity type to list, sent as the ``type_id`` query
-        parameter: an :attr:`EntityType.entity_type_id`. Brain refuses a
-        listing without it with a ``400``.
+        parameter: an :attr:`EntityType.entity_type_id`. Omitted, every type
+        of the space is listed.
 
         ``cursor`` resumes after a previous page's ``next_cursor``; keep the
         other filters identical across pages, because the cursor is bound to

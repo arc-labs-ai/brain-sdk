@@ -1362,7 +1362,9 @@ def test_memory_inspect_decodes_sections_and_pending(edge) -> None:
                 "templated_questions": ["What color is the sky?"],
             }
         ],
-        "entities": [{"id": "entity-1", "name": None, "type_qname": "sky", "aliases": []}],
+        "entities": [
+            {"id": "entity-1", "name": None, "type_qname": "sky", "kind": "thing", "aliases": []}
+        ],
         "relations": [
             {
                 "id": "relation-1",
@@ -1419,6 +1421,7 @@ def test_memory_inspect_decodes_sections_and_pending(edge) -> None:
     assert statement.templated_questions == ["What color is the sky?"]
     assert out.sections.entities is not None
     assert out.sections.entities.items[0].name is None
+    assert out.sections.entities.items[0].kind == "thing"
     assert out.sections.relations is not None
     assert out.sections.relations.items[0].state == "active"
     assert out.sections.questions is not None
@@ -1661,13 +1664,13 @@ def test_memory_http_roundtrip(edge: tuple[BrainHttpClient, _Recorder], case: st
     empty = {"rows": [], "total": 0}
     receipt_outcomes = [{"ordinal": i, "disposition": {"admitted": scoped_id(i)}} for i in range(4)]
     receipt_outcomes.append(
-        {"ordinal": 4, "disposition": {"dropped": {"compose_rejected": "invalid_edtf"}}}
+        {"ordinal": 4, "disposition": {"dropped": {"compose_rejected": "malformed_time"}}}
     )
     compose_outcomes = [{"ordinal": i, "outcome": "decoded"} for i in range(4)]
     compose_outcomes.append(
         {
             "ordinal": 4,
-            "outcome": {"rejected": {"reason": "invalid_edtf", "path": "facts[4].time.value"}},
+            "outcome": {"rejected": {"reason": "malformed_time", "path": "facts[4].time.value"}},
         }
     )
     receipt = {
@@ -1798,7 +1801,7 @@ def test_memory_http_roundtrip(edge: tuple[BrainHttpClient, _Recorder], case: st
     compose = view.receipt.compose["completed"].outcomes
     assert (compose.total, len(compose.rows)) == (5, 5)
     assert [item.outcome for item in compose.rows] == ["decoded"] * 4 + [
-        {"rejected": {"reason": "invalid_edtf", "path": "facts[4].time.value"}},
+        {"rejected": {"reason": "malformed_time", "path": "facts[4].time.value"}},
     ]
     diagnostics = view.receipt.admit["completed"].diagnostics
     assert diagnostics.rows[0] == diagnostics.rows[1]
@@ -1807,7 +1810,7 @@ def test_memory_http_roundtrip(edge: tuple[BrainHttpClient, _Recorder], case: st
     assert (outcomes.total, len(outcomes.rows)) == (5, 5)
     assert [item.disposition for item in outcomes.rows] == [
         *({"admitted": assertion_id} for assertion_id in ids),
-        {"dropped": {"compose_rejected": "invalid_edtf"}},
+        {"dropped": {"compose_rejected": "malformed_time"}},
     ]
 
 
@@ -2528,6 +2531,7 @@ def test_recall_sends_include_trace_and_reads_the_trace_back(edge) -> None:
                     "retrievers": [
                         {
                             "name": "semantic",
+                            "lane": "semantic",
                             "status": "success",
                             "status_detail": "",
                             "latency_ms": 0.5,
@@ -2538,6 +2542,7 @@ def test_recall_sends_include_trace_and_reads_the_trace_back(edge) -> None:
                         },
                         {
                             "name": "telepathy",
+                            "lane": "hype",
                             "status": "success",
                             "status_detail": "",
                             "latency_ms": 0.1,
@@ -2559,20 +2564,24 @@ def test_recall_sends_include_trace_and_reads_the_trace_back(edge) -> None:
                         }
                     ],
                     "filter_chain": {
-                        "before": 1,
-                        "after_type": 1,
-                        "after_temporal": 1,
-                        "after_confidence": 1,
-                        "after_tombstone": 1,
+                        "before": 3,
+                        "after_salience": 2,
+                        "after_type": 2,
+                        "after_temporal": 2,
+                        "after_confidence": 2,
+                        "after_tombstone": 2,
                         "after_supersession": 1,
                         "after_as_of": 1,
+                        "after_summary": 1,
                         "after_limit": 1,
+                        "dropped_by_salience": [{"kind": "memory", "id": "9"}],
                         "dropped_by_type": [],
                         "dropped_by_temporal": [],
                         "dropped_by_confidence": [],
                         "dropped_by_tombstone": [],
                         "dropped_by_supersession": [item],
                         "dropped_by_as_of": [],
+                        "dropped_by_summary": [],
                         "dropped_by_limit": [],
                     },
                     "rerank": None,
@@ -2653,6 +2662,9 @@ def test_recall_sends_include_trace_and_reads_the_trace_back(edge) -> None:
         "resident_hnsw",
     )
     assert trace.filter_chain.after_limit == 1
+    assert trace.filter_chain.after_salience == 2
+    assert trace.filter_chain.dropped_by_salience[0].id == "9"
+    assert [retriever.lane for retriever in trace.retrievers] == ["semantic", "hype"]
     assert trace.filter_chain.dropped_by_supersession[0].kind == "statement"
     assert trace.fusion is not None
     assert trace.fusion.items[0].memory_id == str(2**128 - 1)

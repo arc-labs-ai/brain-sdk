@@ -18,13 +18,14 @@ use std::collections::BTreeMap;
 
 pub use crate::wire::types::{
     AdmissionDiagnostic, AdmissionDiagnosticKind, AdmissionReason, AdmitFailure, AnchorOffsetView,
-    AnchorRelation, AssertionKind, AssertionPredicateView, AssertionTimeExplanation,
-    AttributionBasis, Citation, CivilDateTime, ComposeDisposition, ComposeFailure, ComposeReason,
-    ComposeReceiptRowView, ComposeReceiptView, ComposeRefusal, DetectFailure, DetectReceiptView,
-    DetectedSpanView, DowngradeReason, FactFieldPath, LinkKind, Modality, Polarity,
-    PredicateResolution, QuantitySpans, QuantityUnit, QuestionView, ReceiptRows, Recurrence,
-    SchemaGenerationId, SchemaRederivationState, SlotDowngradeView, Span, StructuralSlot, Zone,
-    ZoneOffset,
+    AnchorRelation, AssertionKind, AssertionPredicateView, AssertionProperty,
+    AssertionTimeExplanation, AttributionBasis, Citation, CivilDateTime, ComposeDisposition,
+    ComposeFailure, ComposeReason, ComposeReceiptRowView, ComposeReceiptView, ComposeRefusal,
+    DetectFailure, DetectReceiptView, DetectedSpanView, DowngradeReason, FactFieldPath,
+    GenericRelationSlot, LinkKind, Modality, Polarity, PredicateResolution, PropertyValues,
+    QuantitySpans, QuantityUnit, QuestionView, RecallTraceLane, ReceiptRows, Recurrence,
+    ReferenceBasis, RelationRole, SchemaGenerationId, SchemaRederivationState, SlotDowngradeView,
+    Span, StructuralSlot, Zone, ZoneOffset,
 };
 
 fn deserialize_bounded_rows<'de, D, T, const LIMIT: usize>(decoder: D) -> Result<Vec<T>, D::Error>
@@ -606,6 +607,9 @@ pub struct RecallTrace {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct RecallTraceRetriever {
     pub name: RetrieverName,
+    /// The lane this entry reports: several statement lanes share the
+    /// `statement` name, and `hype` is the answered-question lane.
+    pub lane: RecallTraceLane,
     pub status: RetrieverStatus,
     pub status_detail: String,
     pub latency_ms: f64,
@@ -645,23 +649,33 @@ pub struct RecallTraceSpaceTip {
     pub rows: u64,
 }
 
-/// Candidate counts after each filter, and what each filter dropped.
+/// Candidate counts after each filter, and what each filter dropped. `before`
+/// counts every fused candidate; each one is either returned or named in
+/// exactly one `dropped_by_*` list (each list holds at most 64 ids; the
+/// counts are exact).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct RecallTraceFilterChain {
     pub before: u32,
+    /// Candidates whose salience at the read time reaches the recall's floor.
+    pub after_salience: u32,
     pub after_type: u32,
     pub after_temporal: u32,
     pub after_confidence: u32,
     pub after_tombstone: u32,
     pub after_supersession: u32,
     pub after_as_of: u32,
+    /// Candidates left once every consolidated memory whose sources all rank
+    /// ahead of it is withheld.
+    pub after_summary: u32,
     pub after_limit: u32,
+    pub dropped_by_salience: Vec<TraceItem>,
     pub dropped_by_type: Vec<String>,
     pub dropped_by_temporal: Vec<String>,
     pub dropped_by_confidence: Vec<String>,
     pub dropped_by_tombstone: Vec<String>,
     pub dropped_by_supersession: Vec<TraceItem>,
     pub dropped_by_as_of: Vec<TraceItem>,
+    pub dropped_by_summary: Vec<TraceItem>,
     pub dropped_by_limit: Vec<TraceItem>,
 }
 
@@ -2355,6 +2369,9 @@ pub struct InspectEntity {
     pub id: String,
     pub name: Option<String>,
     pub type_qname: String,
+    /// The entity's open kind (`person`, `organization`, `place`, `thing` or
+    /// a user detection label); `None` when no labelled evidence named it.
+    pub kind: Option<String>,
     pub aliases: Vec<String>,
 }
 
@@ -2594,6 +2611,9 @@ pub struct AssertionInspectRow {
     pub polarity: Polarity,
     pub modality: Modality,
     pub recurrence: Recurrence,
+    /// The property of the subject whose value the object states; `None`
+    /// when the assertion states none.
+    pub property: Option<AssertionProperty>,
     #[serde(deserialize_with = "deserialize_bounded_rows::<_, _, 16>")]
     pub attribution: Vec<Attribution>,
     #[serde(deserialize_with = "deserialize_bounded_rows::<_, _, 32>")]
@@ -2732,8 +2752,8 @@ pub struct MemoryEdge {
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct ListEntitiesQuery {
     /// The entity type to list, sent as `type_id`: an
-    /// [`EntityType::entity_type_id`]. Brain refuses a listing without it
-    /// with a 400.
+    /// [`EntityType::entity_type_id`]. Omitted, every type of the space is
+    /// listed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub type_id: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2763,6 +2783,10 @@ pub struct EntityDetail {
     pub receipt: Option<HttpReceipt>,
     pub entity_id: String,
     pub entity_type_id: u32,
+    /// The entity's open, coarse kind (`person`, `organization`, `place`,
+    /// `thing` or a user detection label), taken from the labelled evidence
+    /// that created it; `None` when no labelled evidence created it.
+    pub kind: Option<String>,
     /// Canonical display name, or `None` when no readable spelling is left.
     ///
     /// An entity row holds no name of its own: the spelling lives on the
@@ -2976,7 +3000,10 @@ pub enum RelationIdentity {
     Generic {
         assertion_id: AssertionId,
         ordinal: u32,
-        slot: StructuralSlot,
+        slot: GenericRelationSlot,
+        /// The role's name when one names it; always present for a
+        /// `qualifier`.
+        role: Option<String>,
         base_form: String,
         definition: String,
         lang: String,
@@ -2987,6 +3014,10 @@ pub enum RelationIdentity {
 pub struct OpenRelationLabel {
     pub text: String,
     pub definition: String,
+    /// The part the target entity plays in the assertion that projects the
+    /// edge; `None` on an authored edge.
+    #[serde(default)]
+    pub role: Option<RelationRole>,
 }
 
 #[derive(Deserialize)]
@@ -3005,7 +3036,9 @@ enum RelationLabel {
         open_label: Option<OpenRelationLabel>,
     },
     Generic {
-        slot: StructuralSlot,
+        slot: GenericRelationSlot,
+        #[serde(default)]
+        role: Option<String>,
         base_form: String,
         definition: String,
         lang: String,
@@ -3039,6 +3072,7 @@ impl TryFrom<RelationIdentityFields> for RelationIdentity {
             (
                 RelationLabel::Generic {
                     slot,
+                    role,
                     base_form,
                     definition,
                     lang,
@@ -3046,10 +3080,11 @@ impl TryFrom<RelationIdentityFields> for RelationIdentity {
                 None,
                 Some(assertion_id),
                 Some(ordinal),
-            ) => Ok(Self::Generic {
+            ) if slot != GenericRelationSlot::Qualifier || role.is_some() => Ok(Self::Generic {
                 assertion_id,
                 ordinal,
                 slot,
+                role,
                 base_form,
                 definition,
                 lang,

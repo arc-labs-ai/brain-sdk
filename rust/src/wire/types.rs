@@ -1148,6 +1148,9 @@ pub struct InspectEntityWire {
     pub id: WireUuid,
     pub name: Option<String>,
     pub type_qname: String,
+    /// The entity's open kind (`person`, `organization`, `place`, `thing`
+    /// or a user detection label); `None` when no labelled evidence named it.
+    pub kind: Option<String>,
     pub aliases: Vec<String>,
 }
 
@@ -1848,6 +1851,10 @@ pub enum RecallTraceReadStrategy {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RecallTraceRetriever {
     pub name: RetrieverNameWire,
+    /// The lane this entry reports. Several statement lanes share the
+    /// `Statement` name; the lane tells them apart (`hype` for answered
+    /// questions).
+    pub lane: RecallTraceLane,
     pub status: RecallTraceRetrieverStatus,
     /// Skip reason for `Skipped`, error message for `Failure`; empty otherwise.
     pub status_detail: String,
@@ -1928,17 +1935,28 @@ pub struct RecallTraceDroppedId {
     pub id: u128,
 }
 
-/// Filter-chain survivor counts after each step.
+/// Filter-chain survivor counts after each step. `before` counts every fused
+/// candidate; each one is either returned or named in exactly one
+/// `dropped_by_*` list (each list is capped at 64 ids; the counts are exact).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RecallTraceFilterChain {
     pub before: u32,
+    /// Candidates whose salience at the read time reaches the recall's
+    /// `salience_floor`.
+    pub after_salience: u32,
     pub after_type: u32,
     pub after_temporal: u32,
     pub after_confidence: u32,
     pub after_tombstone: u32,
     pub after_supersession: u32,
     pub after_as_of: u32,
+    /// Candidates left once every `Consolidated` memory whose sources all
+    /// rank ahead of it is withheld.
+    pub after_summary: u32,
     pub after_limit: u32,
+    /// Only populated in full-detail mode: the memories under the recall's
+    /// salience floor (empty = nothing dropped here).
+    pub dropped_by_salience: Vec<RecallTraceDroppedId>,
     /// Only populated in full-detail mode: which memory ids were removed
     /// by this specific filter step (empty = nothing dropped here).
     pub dropped_by_type: Vec<WireMemoryId>,
@@ -1960,6 +1978,10 @@ pub struct RecallTraceFilterChain {
     /// as-of filter removed, kind-tagged since this step drops `Statement`
     /// items (empty = nothing dropped here).
     pub dropped_by_as_of: Vec<RecallTraceDroppedId>,
+    /// Only populated in full-detail mode: the `Consolidated` memories
+    /// withheld because every source they derive from ranks ahead of them
+    /// (empty = nothing dropped here).
+    pub dropped_by_summary: Vec<RecallTraceDroppedId>,
     /// Only populated in full-detail mode: which ids the final `limit`
     /// truncation removed, kind-tagged since the truncated tail can
     /// contain any item kind (empty = nothing dropped here).
@@ -2162,13 +2184,16 @@ pub struct ExchangeMember {
     pub matched: bool,
 }
 
-/// The indexed question that matched a recalled memory.
+/// The stored answered question that matched a recalled memory.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MatchedQuestion {
+    /// Position among the memory's stored questions, as MEMORY_INSPECT lists them.
     pub ordinal: u32,
     pub source: MatchedQuestionSourceWire,
     pub text: String,
+    /// The bytes of the memory's text that answer the question.
+    pub answer_range: InspectTextRangeWire,
 }
 
 /// A single recalled memory.
@@ -2529,7 +2554,8 @@ impl TryFrom<MemoryLifecycleFields> for MemoryLifecycleWire {
 pub struct MemoryRowCounts {
     pub statements: u64,
     pub entities: u64,
-    /// Entities of the built-in Person type, included in `entities`.
+    /// Entities of the built-in Person type or of the `person` kind,
+    /// included in `entities`.
     pub people: u64,
     pub relations: u64,
     pub links_in: u64,
@@ -5514,6 +5540,10 @@ pub struct EntityView {
     #[serde(with = "serde_bytes")]
     pub entity_id: WireUuid,
     pub entity_type_id: u32,
+    /// The entity's open, coarse kind: the detection label key of the
+    /// evidence that created it (`person`, `organization`, `place`, `thing`
+    /// or a user label). `None` when no labelled evidence created it.
+    pub kind: Option<String>,
     /// The entity's canonical name, or `None` when no readable spelling is
     /// left: the name lives on the mentions that supplied it, and every
     /// contributing subject has been erased. The row still exists, still has
@@ -5575,13 +5605,13 @@ pub struct EntityGetResponse {
 }
 
 /// ENTITY_LIST (`0x0137`). An empty `name_prefix` means no name filter, and
-/// `mention_count_min = 0` means no lower bound. `entity_type_id` is a
-/// required selector, not an unset filter: `0` is invalid. `limit = 0` is
-/// rejected rather than treated as unlimited.
+/// `mention_count_min = 0` means no lower bound. `entity_type_id = 0`
+/// enumerates every type of the space. `limit = 0` is rejected rather than
+/// treated as unlimited.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EntityListRequest {
-    /// The entity type id to enumerate. Required: listing every type at
-    /// once is not offered by Brain, and `0` is refused as an invalid request.
+    /// The entity type id to enumerate; `0` enumerates every type of the
+    /// space. Pages are keyset-ordered and the cursor is bound to the space.
     pub entity_type_id: u32,
     /// Empty = no name filter.
     pub name_prefix: String,
@@ -5830,16 +5860,35 @@ pub struct TypedRelationIdentity {
 pub struct OpenRelationLabel {
     pub text: String,
     pub definition: String,
+    /// The part the target entity plays in the assertion that projects the
+    /// edge; `None` on an authored edge, whose target is the surface's object.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<RelationRole>,
 }
 
+/// The participant slot an edge's target fills and, when one names it, the
+/// role's name. A `qualifier` role always carries its name.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RelationRole {
+    pub slot: GenericRelationSlot,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// The structural slot of an edge's target in the assertion that projects it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[repr(u8)]
 pub enum GenericRelationSlot {
-    Object,
-    Recipient,
-    Participant,
-    Destination,
-    Location,
+    Object = 0,
+    Recipient = 1,
+    Participant = 2,
+    Destination = 3,
+    Location = 4,
+    Origin = 5,
+    /// A labelled qualifier; its role name labels it.
+    Qualifier = 6,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -5848,6 +5897,9 @@ pub struct GenericRelationIdentity {
     pub assertion_id: AssertionId,
     pub ordinal: u32,
     pub slot: GenericRelationSlot,
+    /// The role's name when one names it; always present for a `qualifier`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
     pub base_form: String,
     pub definition: String,
     pub lang: String,

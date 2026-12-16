@@ -195,7 +195,7 @@
     "name": "resp_recall",
     "opcode": "0x00A1",
     "kind": "response",
-    "payload_len": 1934
+    "payload_len": 1960
   },
   {
     "name": "resp_recall_empty",
@@ -213,7 +213,7 @@
     "name": "resp_recall_trace",
     "opcode": "0x00A1",
     "kind": "response",
-    "payload_len": 3277
+    "payload_len": 3450
   },
   {
     "name": "resp_forget",
@@ -273,13 +273,13 @@
     "name": "resp_entity_get",
     "opcode": "0x01B1",
     "kind": "response",
-    "payload_len": 530
+    "payload_len": 542
   },
   {
     "name": "resp_entity_list",
     "opcode": "0x01B7",
     "kind": "response",
-    "payload_len": 491
+    "payload_len": 503
   },
   {
     "name": "resp_entity_resolve",
@@ -303,7 +303,7 @@
     "name": "resp_relation_list",
     "opcode": "0x01D4",
     "kind": "response",
-    "payload_len": 994
+    "payload_len": 1005
   },
   {
     "name": "resp_memory_list",
@@ -333,7 +333,7 @@
     "name": "resp_graph_fetch",
     "opcode": "0x01E3",
     "kind": "response",
-    "payload_len": 1288
+    "payload_len": 1299
   },
   {
     "name": "resp_plan",
@@ -957,13 +957,13 @@
     "name": "resp_entity_update",
     "opcode": "0x01B2",
     "kind": "response",
-    "payload_len": 550
+    "payload_len": 556
   },
   {
     "name": "resp_entity_rename",
     "opcode": "0x01B3",
     "kind": "response",
-    "payload_len": 571
+    "payload_len": 577
   },
   {
     "name": "resp_entity_merge",
@@ -987,7 +987,7 @@
     "name": "resp_entity_get_merged",
     "opcode": "0x01B1",
     "kind": "response",
-    "payload_len": 511
+    "payload_len": 517
   },
   {
     "name": "req_relation_get",
@@ -1035,7 +1035,7 @@
     "name": "resp_relation_get_open",
     "opcode": "0x01D1",
     "kind": "response",
-    "payload_len": 796
+    "payload_len": 817
   },
   {
     "name": "resp_relation_supersede",
@@ -1059,7 +1059,7 @@
     "name": "resp_relation_traverse",
     "opcode": "0x01D6",
     "kind": "response",
-    "payload_len": 914
+    "payload_len": 925
   },
   {
     "name": "req_statement_get",

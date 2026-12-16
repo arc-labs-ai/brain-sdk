@@ -903,8 +903,8 @@ export class BrainHttpClient {
   /**
    * A page of entities matching the filters. Idempotent GET — retried.
    *
-   * `typeId` is sent as the `type_id` query parameter. Brain refuses a listing
-   * without it with a `400`.
+   * `typeId` is sent as the `type_id` query parameter; omitted, every type of
+   * the space is listed.
    */
   listEntities(query?: ListEntitiesQuery, options?: RequestOptions): Promise<ListEntitiesResult> {
     return this.requestWithRetry("GET", "/v1/entities", { query }, options);

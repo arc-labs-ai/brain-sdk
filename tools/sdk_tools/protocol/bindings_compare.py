@@ -66,11 +66,15 @@ EQUIVALENT_ENUMS: dict[str, dict[str, str]] = {
         # A string on the wire, so TypeScript spells it as a string-literal
         # union rather than a numeric enum.
         "RetrieverWire": None,
+        # A string on the wire; its discriminants are the stored slot tags.
+        "GenericRelationSlot": None,
     },
     "python": {
         "RecallCandidateKind": "RankedItemKindWire",
         # Modelled as the `Retriever` string-constant class, not an int enum.
         "RetrieverWire": None,
+        # A string on the wire; its discriminants are the stored slot tags.
+        "GenericRelationSlot": None,
     },
 }
 

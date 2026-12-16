@@ -43,6 +43,24 @@
     },
     {
      "name": "SlotQuoteAmbiguous"
+    },
+    {
+     "name": "TimeInvalidEdtf"
+    },
+    {
+     "name": "TimePrecisionMismatch"
+    },
+    {
+     "name": "TimeDurationMismatch"
+    },
+    {
+     "name": "TimeActualAfterCreatedAt"
+    },
+    {
+     "name": "TimeUnsplitRange"
+    },
+    {
+     "name": "TimeYearFromReference"
     }
    ]
   },
@@ -739,21 +757,6 @@
      "name": "InvalidSource"
     },
     {
-     "name": "InvalidFactTime"
-    },
-    {
-     "name": "InvalidEdtf"
-    },
-    {
-     "name": "DurationRangeMismatch"
-    },
-    {
-     "name": "ActualAfterCreatedAt"
-    },
-    {
-     "name": "UnsplitTimeRange"
-    },
-    {
      "name": "InvalidSchema"
     },
     {
@@ -789,6 +792,9 @@
     },
     {
      "name": "DuplicateIdentity"
+    },
+    {
+     "name": "NounPhraseDecomposition"
     }
    ]
   },
@@ -2506,25 +2512,38 @@
   },
   "GenericRelationSlot": {
    "encoding": "tagged",
-   "repr": null,
+   "repr": "u8",
    "serde": {
     "rename_all": "snake_case"
    },
    "variants": [
     {
+     "discriminant": 0,
      "name": "Object"
     },
     {
+     "discriminant": 1,
      "name": "Recipient"
     },
     {
+     "discriminant": 2,
      "name": "Participant"
     },
     {
+     "discriminant": 3,
      "name": "Destination"
     },
     {
+     "discriminant": 4,
      "name": "Location"
+    },
+    {
+     "discriminant": 5,
+     "name": "Origin"
+    },
+    {
+     "discriminant": 6,
+     "name": "Qualifier"
     }
    ]
   },
@@ -5058,6 +5077,22 @@
     }
    ]
   },
+  "PropertyValuesCodec": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "remote": "PropertyValues",
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "One"
+    },
+    {
+     "name": "Many"
+    }
+   ]
+  },
   "ProtocolError": {
    "encoding": "tagged",
    "repr": null,
@@ -6006,6 +6041,21 @@
     },
     {
      "name": "AlreadyExtracted"
+    }
+   ]
+  },
+  "ReferenceBasisView": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "SaidAt"
+    },
+    {
+     "name": "IngestedAt"
     }
    ]
   },
@@ -8280,6 +8330,14 @@
      "type": "Recurrence"
     },
     {
+     "name": "property",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<AssertionPropertyView>"
+    },
+    {
      "name": "attribution",
      "serde": {},
      "type": "BoundedRows<AttributionView, MAX_ATTRIBUTION>"
@@ -8373,6 +8431,23 @@
    ],
    "serde": {}
   },
+  "AssertionPropertyView": {
+   "fields": [
+    {
+     "name": "name",
+     "serde": {},
+     "type": "Box<str>"
+    },
+    {
+     "name": "values",
+     "serde": {
+      "with": "PropertyValuesCodec"
+     },
+     "type": "PropertyValues"
+    }
+   ],
+   "serde": {}
+  },
   "AssertionTimeAnchorView": {
    "fields": [
     {
@@ -8408,6 +8483,11 @@
      "name": "anchor",
      "serde": {},
      "type": "Option<Box<str>>"
+    },
+    {
+     "name": "reference",
+     "serde": {},
+     "type": "Option<ReferenceBasisView>"
     }
    ],
    "serde": {}
@@ -10767,6 +10847,11 @@
      "type": "u32"
     },
     {
+     "name": "kind",
+     "serde": {},
+     "type": "Option<String>"
+    },
+    {
      "name": "canonical_name",
      "serde": {},
      "type": "Option<String>"
@@ -11334,6 +11419,14 @@
      "name": "slot",
      "serde": {},
      "type": "GenericRelationSlot"
+    },
+    {
+     "name": "role",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<T>"
     },
     {
      "name": "base_form",
@@ -11912,6 +12005,11 @@
      "name": "type_qname",
      "serde": {},
      "type": "String"
+    },
+    {
+     "name": "kind",
+     "serde": {},
+     "type": "Option<String>"
     },
     {
      "name": "aliases",
@@ -12844,6 +12942,11 @@
      "name": "text",
      "serde": {},
      "type": "String"
+    },
+    {
+     "name": "answer_range",
+     "serde": {},
+     "type": "InspectTextRangeWire"
     }
    ],
    "serde": {}
@@ -14356,6 +14459,14 @@
      "name": "definition",
      "serde": {},
      "type": "String"
+    },
+    {
+     "name": "role",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<RelationRole>"
     }
    ],
    "serde": {}
@@ -15977,6 +16088,11 @@
      "type": "u32"
     },
     {
+     "name": "after_salience",
+     "serde": {},
+     "type": "u32"
+    },
+    {
      "name": "after_type",
      "serde": {},
      "type": "u32"
@@ -16007,9 +16123,19 @@
      "type": "u32"
     },
     {
+     "name": "after_summary",
+     "serde": {},
+     "type": "u32"
+    },
+    {
      "name": "after_limit",
      "serde": {},
      "type": "u32"
+    },
+    {
+     "name": "dropped_by_salience",
+     "serde": {},
+     "type": "Vec<RecallTraceDroppedId>"
     },
     {
      "name": "dropped_by_type",
@@ -16038,6 +16164,11 @@
     },
     {
      "name": "dropped_by_as_of",
+     "serde": {},
+     "type": "Vec<RecallTraceDroppedId>"
+    },
+    {
+     "name": "dropped_by_summary",
      "serde": {},
      "type": "Vec<RecallTraceDroppedId>"
     },
@@ -16386,6 +16517,11 @@
      "name": "name",
      "serde": {},
      "type": "RetrieverNameWire"
+    },
+    {
+     "name": "lane",
+     "serde": {},
+     "type": "RecallTraceLane"
     },
     {
      "name": "status",
@@ -17095,6 +17231,24 @@
      "name": "is_final",
      "serde": {},
      "type": "bool"
+    }
+   ],
+   "serde": {}
+  },
+  "RelationRole": {
+   "fields": [
+    {
+     "name": "slot",
+     "serde": {},
+     "type": "GenericRelationSlot"
+    },
+    {
+     "name": "name",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<Box<str>>"
     }
    ],
    "serde": {}

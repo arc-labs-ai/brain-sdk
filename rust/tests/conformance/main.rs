@@ -1159,7 +1159,7 @@ fn native_receipts_keep_refusals_and_repeated_repairs_in_inspect_and_derived_enc
     let ComposeDisposition::Rejected(refusal) = &outcomes.rows()[1].outcome else {
         panic!("expected a compose refusal");
     };
-    assert_eq!(refusal.reason, ComposeReason::InvalidEdtf);
+    assert_eq!(refusal.reason, ComposeReason::MalformedTime);
     assert_eq!(refusal.path.as_str(), "facts[1].time.value");
     let AdmitReceiptView::Completed { diagnostics, .. } = &receipt.admit else {
         panic!("expected completed admission");
@@ -1185,6 +1185,10 @@ fn native_receipts_keep_refusals_and_repeated_repairs_in_inspect_and_derived_enc
         time.explanation.as_ref().unwrap().precision.as_ref(),
         "The quote only bounds the fact to the year."
     );
+    assert_eq!(
+        time.explanation.as_ref().unwrap().reference,
+        Some(ReferenceBasis::SaidAt)
+    );
 }
 
 #[test]
@@ -1192,11 +1196,11 @@ fn native_receipts_reject_legacy_rows_and_invalid_field_paths() {
     use serde_json::json;
 
     for invalid in [
-        json!({"ordinal": 2, "outcome": {"rejected": "invalid_edtf"}}),
+        json!({"ordinal": 2, "outcome": {"rejected": "malformed_time"}}),
         json!({"ordinal": 2, "outcome": "decoded", "time_path": null}),
-        json!({"ordinal": 2, "outcome": {"rejected": {"reason": "invalid_edtf", "path": "facts[512].time.value"}}}),
-        json!({"ordinal": 2, "outcome": {"rejected": {"reason": "invalid_edtf", "path": "facts[0].roles[65536].quote"}}}),
-        json!({"ordinal": 2, "outcome": {"rejected": {"reason": "invalid_edtf", "path": "facts[0].source.quote"}}}),
+        json!({"ordinal": 2, "outcome": {"rejected": {"reason": "malformed_time", "path": "facts[512].time.value"}}}),
+        json!({"ordinal": 2, "outcome": {"rejected": {"reason": "malformed_time", "path": "facts[0].roles[65536].quote"}}}),
+        json!({"ordinal": 2, "outcome": {"rejected": {"reason": "malformed_time", "path": "facts[0].source.quote"}}}),
     ] {
         assert!(
             from_cbor_bytes::<ComposeReceiptRowView>(&to_cbor_bytes(&invalid)).is_err(),
@@ -1257,6 +1261,7 @@ fn native_assertions_keep_nested_content_ordered_attribution_and_anchored_time()
         explanation: Some(AssertionTimeExplanation {
             precision: "Only a range is stated".into(),
             anchor: Some("Relative to the first fact".into()),
+            reference: Some(ReferenceBasis::SaidAt),
         }),
     };
     let content = AssertionFillerView {
@@ -1788,7 +1793,10 @@ fn memories_read_wire_recall_filters() {
     let row = serde_json::json!({
         "memory_id": 17, "speaker": "Alice", "text": "Visited the museum",
         "matched_statements": [],
-        "matched_question": {"ordinal": 2, "source": "hyde", "text": "Who visited the museum?"},
+        "matched_question": {
+            "ordinal": 2, "source": "hyde", "text": "Who visited the museum?",
+            "answer_range": {"start": 0, "end": 18}
+        },
         "exchange": [{
             "memory_id": 17, "text": "Visited the museum",
             "ingested_at": 11, "speaker": "Alice", "matched": true

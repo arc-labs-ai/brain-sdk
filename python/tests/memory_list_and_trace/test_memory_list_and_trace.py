@@ -291,10 +291,12 @@ def test_recall_trace_round_trips_via_frame() -> None:
         fusion=None,
         diagnostics=RecallTraceDiagnostics(["kettl"], [], [], [7], [9], 1),
         retrievers=[
-            RecallTraceRetriever(0, RecallTraceRetrieverStatus.SUCCESS, "", 1.5, 12),
-            RecallTraceRetriever(2, RecallTraceRetrieverStatus.SKIPPED, "no anchor", 0.0, 0),
+            RecallTraceRetriever(0, "semantic", RecallTraceRetrieverStatus.SUCCESS, "", 1.5, 12),
+            RecallTraceRetriever(
+                2, "typed_graph", RecallTraceRetrieverStatus.SKIPPED, "no anchor", 0.0, 0
+            ),
         ],
-        filter_chain=RecallTraceFilterChain(12, 12, 10, 8, 8, 7, 7, 5),
+        filter_chain=RecallTraceFilterChain(13, 12, 12, 10, 8, 8, 7, 7, 6, 5),
         rerank=RecallTraceRerank(True, 5, 2.25),
         total_latency_ms=4.75,
         assembly=RecallTraceAssembly(

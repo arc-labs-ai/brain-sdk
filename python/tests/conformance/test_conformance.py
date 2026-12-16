@@ -554,7 +554,7 @@ def test_write_receipts_keep_refusals_and_repeated_repairs_in_inspect_and_derive
     assert receipt.detect == {"failed": "deferred"}
     assert isinstance(receipt.compose, dict) and "completed" in receipt.compose
     assert receipt.compose["completed"]["outcomes"].rows[1]["outcome"] == {
-        "rejected": {"reason": "invalid_edtf", "path": "facts[1].time.value"}
+        "rejected": {"reason": "malformed_time", "path": "facts[1].time.value"}
     }
     assert isinstance(receipt.admit, dict) and "completed" in receipt.admit
     diagnostics = receipt.admit["completed"]["diagnostics"]
@@ -573,12 +573,13 @@ def test_write_receipts_keep_refusals_and_repeated_repairs_in_inspect_and_derive
     assert time["precision"] == "UnknownWithinRange"
     assert time["text"] == "2022"
     assert time["explanation"]["precision"] == "The quote only bounds the fact to the year."
+    assert time["explanation"]["reference"] == "said_at"
 
 
 @pytest.mark.parametrize(
     ("stage", "section", "index", "row"),
     [
-        ("compose", "outcomes", 1, {"ordinal": 2, "outcome": {"rejected": "invalid_edtf"}}),
+        ("compose", "outcomes", 1, {"ordinal": 2, "outcome": {"rejected": "malformed_time"}}),
         ("compose", "outcomes", 1, {"ordinal": 2, "outcome": "decoded", "time_path": None}),
         (
             "compose",
@@ -586,7 +587,7 @@ def test_write_receipts_keep_refusals_and_repeated_repairs_in_inspect_and_derive
             1,
             {
                 "ordinal": 2,
-                "outcome": {"rejected": {"reason": "invalid_edtf", "path": "facts[00].time"}},
+                "outcome": {"rejected": {"reason": "malformed_time", "path": "facts[00].time"}},
             },
         ),
         ("admit", "diagnostics", 0, {"ordinal": 1, "kind": "declared_role_mismatch"}),

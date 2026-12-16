@@ -29,18 +29,18 @@ use brain_db_sdk::http::{
     BrainHttpClient, Citation, CivilDateTime, ClaimState, ComposeDisposition, ComposeReason,
     ComposeReceiptView, CreateEntityInput, CreateRelationInput, CreateSessionInput, CreatedAt,
     DeleteSessionQuery, EdgeKind, EncodeVectorInput, ExtractionMode, FeedItem, ForgetInput,
-    GetRelationQuery, GetStatementQuery, GraphEdgeLabel, GraphFetchQuery, HttpRetryPolicy, Known,
-    LifecycleStage, LifecycleState, LinkKind, ListEntitiesQuery, ListRelationsQuery,
-    ListSessionsQuery, ListStatementsQuery, MatchedStatement, MemoryKind, MemoryLifecycle,
-    MemoryListDir, MemoryListPipeline, MemoryListQuery, MemoryListSort, MemoryListState,
-    MemoryPipelineFailureCause, MemoryPipelineStage, MemoryPipelineSummary, MemoryTotal, Modality,
-    OpenRelationLabel, Polarity, PredicateResolution, QuantityValue, QuestionView, RecallCell,
-    RecallInput, Recurrence, RelationIdentity, ResolveEntityInput, RetrieverName, SchemaGetQuery,
-    SchemaRederivationState, SchemaReplaceInput, SchemaUploadInput, SchemaValidateInput,
-    ShapeDisposition, SimilarQuery, Source, SourceAttachment, SourceContext, SourceSegment,
-    SpaceCounts, Span, StageKind, StatementObject, StatementValue, StructuralSlot, SubscribeQuery,
-    TimeBound, TimePoint, TimePrecision, TombstoneReason, TraverseInput, TrustTier, UnknownReason,
-    WaitMode, Want, Zone, ZoneOffset,
+    GenericRelationSlot, GetRelationQuery, GetStatementQuery, GraphEdgeLabel, GraphFetchQuery,
+    HttpRetryPolicy, Known, LifecycleStage, LifecycleState, LinkKind, ListEntitiesQuery,
+    ListRelationsQuery, ListSessionsQuery, ListStatementsQuery, MatchedStatement, MemoryKind,
+    MemoryLifecycle, MemoryListDir, MemoryListPipeline, MemoryListQuery, MemoryListSort,
+    MemoryListState, MemoryPipelineFailureCause, MemoryPipelineStage, MemoryPipelineSummary,
+    MemoryTotal, Modality, OpenRelationLabel, Polarity, PredicateResolution, QuantityValue,
+    QuestionView, RecallCell, RecallInput, Recurrence, RelationIdentity, ResolveEntityInput,
+    RetrieverName, SchemaGetQuery, SchemaRederivationState, SchemaReplaceInput, SchemaUploadInput,
+    SchemaValidateInput, ShapeDisposition, SimilarQuery, Source, SourceAttachment, SourceContext,
+    SourceSegment, SpaceCounts, Span, StageKind, StatementObject, StatementValue, StructuralSlot,
+    SubscribeQuery, TimeBound, TimePoint, TimePrecision, TombstoneReason, TraverseInput, TrustTier,
+    UnknownReason, WaitMode, Want, Zone, ZoneOffset,
 };
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -313,7 +313,7 @@ const INSPECT: &str = r#"{"memory_id":"1","text":"the kettle whistled",
     "statements":{"items":[{"id":"s1","subject":"e1","predicate":"whistled",
       "object":{"kind":"entity","id":"e2"},"kind":"event","confidence":0.9,"state":"current",
       "valid_from":3,"valid_to":null,"superseded_by":null,"templated_questions":["What whistled?"]}],"total":1,"truncated":false},
-    "entities":{"items":[{"id":"e1","name":"kettle","type_qname":"brain:Thing","aliases":[]}],
+    "entities":{"items":[{"id":"e1","name":"kettle","type_qname":"brain:Thing","kind":"thing","aliases":[]}],
       "total":1,"truncated":false},
     "questions":{"items":[{"ordinal":0,"text":"What whistled?","source":"hyde",
       "answer_range":{"start":0,"end":10}},{"ordinal":1,"text":"When?","source":"turn"}],
@@ -1370,7 +1370,9 @@ async fn memories_http_inspect_sections_decode() {
     let answer = questions.items[0].answer_range.expect("answer range");
     assert_eq!((answer.start, answer.end), (0, 10));
     assert_eq!(questions.items[1].answer_range, None);
-    assert_eq!(sections.entities.expect("entities").items[0].id, "e1");
+    let entity = &sections.entities.expect("entities").items[0];
+    assert_eq!(entity.id, "e1");
+    assert_eq!(entity.kind.as_deref(), Some("thing"));
     assert_eq!(sections.keywords.expect("keywords").items[0].term, "kettle");
     assert_eq!(
         sections.indexing.expect("indexing").items[0].state,
@@ -1488,11 +1490,11 @@ fn reported_memory_inspect() -> Value {
     let mut composed = Vec::from(composed);
     composed.push(json!({
         "ordinal": 3,
-        "outcome": {"rejected": {"reason": "invalid_edtf", "path": "facts[3].time.value"}}
+        "outcome": {"rejected": {"reason": "malformed_time", "path": "facts[3].time.value"}}
     }));
     let mut admitted = Vec::from(admitted);
     admitted.push(
-        json!({"ordinal": 3, "disposition": {"dropped": {"compose_rejected": "invalid_edtf"}}}),
+        json!({"ordinal": 3, "disposition": {"dropped": {"compose_rejected": "malformed_time"}}}),
     );
     body["assertion_inspect"] = json!({
         "assertions": {"rows": [{
@@ -1703,7 +1705,7 @@ async fn memory_http_roundtrip_preserves_assertions_and_independent_clocks() {
     let ComposeDisposition::Rejected(refusal) = &outcomes.rows[3].outcome else {
         panic!("expected a rejected fact");
     };
-    assert_eq!(refusal.reason, ComposeReason::InvalidEdtf);
+    assert_eq!(refusal.reason, ComposeReason::MalformedTime);
     assert_eq!(refusal.path.as_str(), "facts[3].time.value");
     let AdmitReceiptView::Completed {
         outcomes,
@@ -1780,7 +1782,7 @@ async fn memory_http_roundtrip_rejects_invalid_assertions_and_clocks() {
         ),
         (
             "/assertion_inspect/receipt/compose/completed/outcomes/rows/3/outcome/rejected",
-            json!("invalid_edtf"),
+            json!("malformed_time"),
         ),
         (
             "/assertion_inspect/receipt/admit/completed/diagnostics/rows/0/path",
@@ -2033,7 +2035,7 @@ async fn a_read_carries_the_supersession_chain_and_its_provenance() {
 async fn relation_list_preserves_fractional_confidence_and_assertion_projection() {
     let body = format!(
         r#"{{"relations":[{RELATION},{{
-            "label":{{"generic":{{"slot":"recipient","base_form":"send",
+            "label":{{"generic":{{"slot":"qualifier","role":"organization","base_form":"send",
                 "definition":"cause to be delivered","lang":"en"}}}},
             "assertion_id":{{"memory_id":"42","generation":"9007199254740993","ordinal":2}},
             "ordinal":0,"from_entity":"e1","to_entity":"e2",
@@ -2053,8 +2055,9 @@ async fn relation_list_preserves_fractional_confidence_and_assertion_projection(
     assert!(projected.typed().is_none());
     assert!(matches!(
         &projected.identity,
-        RelationIdentity::Generic { assertion_id, ordinal: 0, slot: StructuralSlot::Recipient, .. }
-            if assertion_id.generation == 9_007_199_254_740_993
+        RelationIdentity::Generic {
+            assertion_id, ordinal: 0, slot: GenericRelationSlot::Qualifier, role: Some(role), ..
+        } if assertion_id.generation == 9_007_199_254_740_993 && role == "organization"
     ));
 }
 
@@ -2774,6 +2777,7 @@ async fn traversal_preserves_declared_open_and_assertion_projected_relations() {
             open_label: Some(OpenRelationLabel {
                 text: "coaches".into(),
                 definition: "provides regular training".into(),
+                role: None,
             }),
         }
     );
@@ -2781,6 +2785,7 @@ async fn traversal_preserves_declared_open_and_assertion_projected_relations() {
         assertion_id,
         ordinal,
         slot,
+        role: None,
         base_form,
         definition,
         lang,
@@ -2795,7 +2800,7 @@ async fn traversal_preserves_declared_open_and_assertion_projected_relations() {
     assert_eq!(assertion_id.generation, 9_007_199_254_740_993);
     assert_eq!(
         (assertion_id.ordinal, *ordinal, *slot),
-        (2, 0, StructuralSlot::Recipient)
+        (2, 0, GenericRelationSlot::Recipient)
     );
     assert_eq!(
         (base_form.as_str(), definition.as_str(), lang.as_str()),

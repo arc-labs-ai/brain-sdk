@@ -192,8 +192,7 @@ def server_wire_projection(server: dict, sdk: dict) -> dict:
                 field["type"] = re.sub(rf"\b{kind}\b", f"Trace{kind}", field["type"])
     identity = structs.pop("GenericRelationIdentityFields")
     for field in identity["fields"]:
-        if field["type"] == "T":
-            field["type"] = "String"
+        field["type"] = re.sub(r"\bT\b", "String", field["type"])
     structs["GenericRelationIdentity"] = identity
 
     views = view_names(structs | enums, sdk["structs"] | sdk["enums"])
