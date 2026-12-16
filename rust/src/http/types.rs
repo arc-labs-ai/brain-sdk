@@ -269,6 +269,8 @@ pub enum EdgeKind {
     Supports,
     References,
     PartOf,
+    /// The source states a newer value of a fact the target stated.
+    Supersedes,
     #[serde(other)]
     Unknown,
 }
@@ -2041,16 +2043,22 @@ pub struct MemoryRelatedMeta {}
 #[derive(Clone, Debug, Deserialize)]
 pub struct MemoryRelatedGroup {
     pub group: MemoryRelatedGroupKind,
+    /// Distinct related memories when `count_exact`; otherwise the group's
+    /// evidence pair count, an upper bound on them.
     pub count: u64,
+    pub count_exact: bool,
     pub items: Vec<MemoryRelatedItem>,
     pub next_cursor: Option<String>,
 }
 
+/// One related memory, listed once per group.
 #[derive(Clone, Debug, Deserialize)]
 pub struct MemoryRelatedItem {
     #[serde(flatten)]
     pub memory: MemoryListItem,
-    pub via: Option<String>,
+    /// Every entity or relation-pair id (UUID) the memory shares with the
+    /// anchor memory in a shared group; empty in the other groups.
+    pub via: Vec<String>,
 }
 
 /// Filters for similar memories in the selected space.
@@ -2756,6 +2764,10 @@ pub struct ListEntitiesQuery {
     /// listed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub type_id: Option<u32>,
+    /// The open kind to keep (`person`, `organization`, … or a detection
+    /// label, with or without its schema namespace). Omitted, every kind.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prefix: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2920,23 +2932,50 @@ pub struct TraverseInput {
     /// `outgoing` (the default when empty), `incoming` or `both`.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub direction: String,
+    /// Relation types to follow; empty follows every type.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub relation_types: Vec<String>,
+    /// Open labels to follow; empty follows every label.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
+    /// `1..=5`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_depth: Option<u32>,
+    /// `1..=1000`: the most entities the walk reaches besides the start.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_nodes: Option<u32>,
+    /// Follow only edges valid at this instant. Excludes the window bounds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub as_of_unix_nanos: Option<u64>,
+    /// Follow only edges valid at some time in `[valid_from, valid_to)`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub valid_from_unix_nanos: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub valid_to_unix_nanos: Option<u64>,
     #[serde(skip_serializing_if = "is_false")]
     pub include_superseded: bool,
 }
 
-/// One hop of a traversal.
+/// How a traversal step walked its relation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepDirection {
+    /// From the relation's `from` entity to its `to` entity.
+    Forward,
+    /// From the relation's `to` entity back to its `from` entity.
+    Reverse,
+}
+
+/// One hop of a traversal, in walk order: `from` is the entity the walk left
+/// and `to` the entity it reached; `direction` says how it walked the
+/// relation.
 #[derive(Clone, Debug, Deserialize)]
 pub struct TraversalStep {
     #[serde(flatten)]
     pub identity: RelationIdentity,
     pub from: String,
     pub to: String,
+    pub direction: StepDirection,
     pub depth: u32,
     pub polarity: Polarity,
     pub modality: Modality,
@@ -2949,7 +2988,19 @@ pub struct TraversalPath {
     pub steps: Vec<TraversalStep>,
 }
 
-/// `traverse_relations` result. `truncated` means a bound cut the walk short.
+/// One entity a traversal reached, or its start.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct TraversalNode {
+    pub entity_id: String,
+    /// The entity's readable name; `None` when no readable mention names it.
+    pub name: Option<String>,
+    /// The entity's open kind; `None` when no labelled evidence created it.
+    pub kind: Option<String>,
+}
+
+/// `traverse_relations` result. `nodes` holds the start and every entity a
+/// path touches. `truncated` means a bound cut the walk short; `total_paths`
+/// is then a lower bound.
 #[derive(Clone, Debug, Deserialize)]
 pub struct TraverseResult {
     /// Brain-assigned request identifier from the response header.
@@ -2959,6 +3010,7 @@ pub struct TraverseResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receipt: Option<HttpReceipt>,
     pub paths: Vec<TraversalPath>,
+    pub nodes: Vec<TraversalNode>,
     pub total_paths: u32,
     pub truncated: bool,
 }
@@ -2975,6 +3027,17 @@ pub struct ListRelationsQuery {
     /// parameter the edge reads (`relation_type` would be silently ignored).
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     pub relation_type: Option<String>,
+    /// The open label to keep, matched by canonical form.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Keep relations valid at this instant. Excludes the window bounds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub as_of_unix_nanos: Option<u64>,
+    /// Keep relations valid at some time in `[valid_from, valid_to)`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub valid_from_unix_nanos: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub valid_to_unix_nanos: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub include_superseded: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2987,181 +3050,76 @@ pub struct ListRelationsQuery {
     pub cursor: Option<String>,
 }
 
-/// A relation identity reported by either a typed or generic projection.
+/// What every relation read names a relation by: list rows, detail,
+/// traversal steps and graph relation edges.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(try_from = "RelationIdentityFields")]
-pub enum RelationIdentity {
-    Typed {
-        relation_id: String,
-        relation_type: String,
-        assertion_id: Option<AssertionId>,
-        open_label: Option<OpenRelationLabel>,
-    },
-    Generic {
-        assertion_id: AssertionId,
-        ordinal: u32,
-        slot: GenericRelationSlot,
-        /// The role's name when one names it; always present for a
-        /// `qualifier`.
-        role: Option<String>,
-        base_form: String,
-        definition: String,
-        lang: String,
-    },
+pub struct RelationIdentity {
+    pub relation_id: String,
+    /// Canonical relation type, `namespace:name`.
+    pub relation_type: String,
+    /// The wording, sense, target role and canonical predicate of a
+    /// `brain:related_to` relation; `None` on a declared relation type.
+    pub open_label: Option<OpenRelationLabel>,
+    /// Whether the relation reads the same from either endpoint: listed from
+    /// both and traversed either way.
+    pub symmetric: bool,
+    pub evidence: RelationEvidence,
 }
 
+/// The open label of a `brain:related_to` relation.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct OpenRelationLabel {
     pub text: String,
     pub definition: String,
-    /// The part the target entity plays in the assertion that projects the
-    /// edge; `None` on an authored edge.
-    #[serde(default)]
+    /// The part the target entity plays in the fact that projected the
+    /// relation; `None` on a directly written relation.
     pub role: Option<RelationRole>,
+    /// The canonical predicate the relation states; `None` on a directly
+    /// written relation.
+    pub predicate_id: Option<u32>,
 }
 
-#[derive(Deserialize)]
-struct RelationIdentityFields {
-    label: RelationLabel,
-    relation_id: Option<String>,
-    assertion_id: Option<AssertionId>,
-    ordinal: Option<u32>,
+/// The memories behind a relation: `count` distinct memories, of which the
+/// first 32 in evidence order are listed in `sources`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct RelationEvidence {
+    pub count: u32,
+    pub sources: Vec<RelationSource>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum RelationLabel {
-    Typed {
-        relation_type: String,
-        open_label: Option<OpenRelationLabel>,
-    },
-    Generic {
-        slot: GenericRelationSlot,
-        #[serde(default)]
-        role: Option<String>,
-        base_form: String,
-        definition: String,
-        lang: String,
-    },
+/// One evidencing memory (decimal id) and, when one projected the relation,
+/// the assertion of it that did.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct RelationSource {
+    pub memory_id: String,
+    pub assertion_id: Option<AssertionId>,
 }
 
-impl TryFrom<RelationIdentityFields> for RelationIdentity {
-    type Error = &'static str;
-
-    fn try_from(fields: RelationIdentityFields) -> Result<Self, Self::Error> {
-        match (
-            fields.label,
-            fields.relation_id,
-            fields.assertion_id,
-            fields.ordinal,
-        ) {
-            (
-                RelationLabel::Typed {
-                    relation_type,
-                    open_label,
-                },
-                Some(relation_id),
-                assertion_id,
-                None,
-            ) => Ok(Self::Typed {
-                relation_id,
-                relation_type,
-                assertion_id,
-                open_label,
-            }),
-            (
-                RelationLabel::Generic {
-                    slot,
-                    role,
-                    base_form,
-                    definition,
-                    lang,
-                },
-                None,
-                Some(assertion_id),
-                Some(ordinal),
-            ) if slot != GenericRelationSlot::Qualifier || role.is_some() => Ok(Self::Generic {
-                assertion_id,
-                ordinal,
-                slot,
-                role,
-                base_form,
-                definition,
-                lang,
-            }),
-            _ => Err("relation identity does not match its label"),
-        }
-    }
-}
-
-/// One relation and its qualifiers. Every row has this one shape; `record`
-/// is the stored relation's lifecycle, absent for an edge projected from an
-/// assertion.
+/// One relation: its identity, qualifiers, endpoints in the direction the
+/// fact reads, and `record` — its validity and history.
 #[derive(Clone, Debug, Deserialize)]
-#[serde(try_from = "RelationDetailFields")]
 pub struct RelationDetail {
+    #[serde(default)]
     pub server_request_id: Option<crate::ServerRequestId>,
+    #[serde(default)]
     pub receipt: Option<HttpReceipt>,
+    #[serde(flatten)]
     pub identity: RelationIdentity,
     pub from_entity: String,
     pub to_entity: String,
     pub polarity: Polarity,
     pub modality: Modality,
     pub recurrence: Recurrence,
-    record: Option<RelationRecord>,
+    pub record: RelationRecord,
 }
 
-impl RelationDetail {
-    /// The stored relation's lifecycle; `None` for an assertion projection.
-    #[must_use]
-    pub const fn record(&self) -> Option<&RelationRecord> {
-        self.record.as_ref()
-    }
-}
-
-#[derive(Deserialize)]
-struct RelationDetailFields {
-    server_request_id: Option<crate::ServerRequestId>,
-    receipt: Option<HttpReceipt>,
-    from_entity: String,
-    to_entity: String,
-    polarity: Polarity,
-    modality: Modality,
-    recurrence: Recurrence,
-    #[serde(flatten)]
-    identity: RelationIdentity,
-    record: Option<RelationRecord>,
-}
-
-impl TryFrom<RelationDetailFields> for RelationDetail {
-    type Error = &'static str;
-
-    fn try_from(fields: RelationDetailFields) -> Result<Self, Self::Error> {
-        if matches!(fields.identity, RelationIdentity::Typed { .. }) != fields.record.is_some() {
-            return Err("relation record does not match its identity");
-        }
-        Ok(Self {
-            server_request_id: fields.server_request_id,
-            receipt: fields.receipt,
-            identity: fields.identity,
-            from_entity: fields.from_entity,
-            to_entity: fields.to_entity,
-            polarity: fields.polarity,
-            modality: fields.modality,
-            recurrence: fields.recurrence,
-            record: fields.record,
-        })
-    }
-}
-
-/// The lifecycle of a stored relation row.
+/// The validity, version chain and lifecycle of a relation.
 #[derive(Clone, Debug, Deserialize)]
 pub struct RelationRecord {
     #[serde(deserialize_with = "de_f32")]
     pub confidence: f32,
     pub valid_from_unix_nanos: u64,
     pub valid_to_unix_nanos: u64,
-    pub is_symmetric: bool,
     /// The opaque property blob as lowercase hex; `None` when empty.
     ///
     /// A supersede REPLACES the blob, so revising only a relation's validity
@@ -3439,6 +3397,16 @@ pub struct GraphFetchQuery {
     pub include_memory_edges: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub include_tombstoned: Option<bool>,
+    /// Keep relations and statements valid at this instant. Excludes the
+    /// window bounds. Entity and memory nodes are not filtered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub as_of_unix_nanos: Option<u64>,
+    /// Keep relations and statements valid at some time in
+    /// `[valid_from, valid_to)`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub valid_from_unix_nanos: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub valid_to_unix_nanos: Option<u64>,
 }
 
 /// One node of the typed graph.
@@ -3447,16 +3415,35 @@ pub struct GraphNode {
     pub id: String,
     pub kind: String,
     pub label: String,
-    pub type_qname: String,
+    /// An entity's declared type qname; `None` for an entity of open type and
+    /// every other node.
+    pub type_qname: Option<String>,
+    /// An entity's open kind; `None` for an entity created without labelled
+    /// evidence and every other node.
+    pub entity_kind: Option<String>,
+    /// A statement node's claim state; `None` for every other node.
+    #[serde(default)]
+    pub state: Option<ClaimState>,
 }
 
-/// One edge of the typed graph.
+/// The statement a `fact` or `has_statement` edge projects.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct GraphStatement {
+    pub statement_id: String,
+    /// The predicate's registry qname.
+    pub predicate: String,
+    pub state: ClaimState,
+}
+
+/// One edge of the typed graph. `fact` and `has_statement` edges carry the
+/// statement they project, and only they do.
 #[derive(Clone, Debug)]
 pub struct GraphEdge {
     pub from_id: String,
     pub to_id: String,
     pub kind: String,
     pub label: GraphEdgeLabel,
+    pub statement: Option<GraphStatement>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3475,8 +3462,13 @@ struct GraphEdgeFields {
     from_id: String,
     to_id: String,
     kind: String,
+    #[serde(default)]
+    statement: Option<GraphStatement>,
+    #[serde(default)]
     polarity: Option<Polarity>,
+    #[serde(default)]
     modality: Option<Modality>,
+    #[serde(default)]
     recurrence: Option<Recurrence>,
     #[serde(flatten)]
     label: GraphEdgeLabelFields,
@@ -3492,6 +3484,11 @@ enum GraphEdgeLabelFields {
 impl<'de> Deserialize<'de> for GraphEdge {
     fn deserialize<D: serde::Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
         let edge = GraphEdgeFields::deserialize(decoder)?;
+        if matches!(edge.kind.as_str(), "fact" | "has_statement") != edge.statement.is_some() {
+            return Err(serde::de::Error::custom(
+                "fact and has_statement graph edges carry their statement, and only they do",
+            ));
+        }
         let label = match (
             edge.kind.as_str(),
             edge.label,
@@ -3527,6 +3524,7 @@ impl<'de> Deserialize<'de> for GraphEdge {
             to_id: edge.to_id,
             kind: edge.kind,
             label,
+            statement: edge.statement,
         })
     }
 }

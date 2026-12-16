@@ -1321,7 +1321,7 @@
     {
      "name": "entity_type_id",
      "serde": {},
-     "shape": "int"
+     "shape": "opt(int)"
     },
     {
      "name": "kind",
@@ -1603,6 +1603,13 @@
      "shape": "GraphEdgeIdentityDto"
     },
     {
+     "name": "statement",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(GraphStatementDto)"
+    },
+    {
      "name": "polarity",
      "serde": {
       "skip_serializing_if": "Option::is_none"
@@ -1668,8 +1675,32 @@
       "default": true
      },
      "shape": "opt(bool)"
+    },
+    {
+     "name": "as_of_unix_nanos",
+     "serde": {
+      "default": true
+     },
+     "shape": "opt(int)"
+    },
+    {
+     "name": "valid_from_unix_nanos",
+     "serde": {
+      "default": true
+     },
+     "shape": "opt(int)"
+    },
+    {
+     "name": "valid_to_unix_nanos",
+     "serde": {
+      "default": true
+     },
+     "shape": "opt(int)"
     }
-   ]
+   ],
+   "serde": {
+    "deny_unknown_fields": true
+   }
   },
   "GraphNodeDto": {
    "fields": [
@@ -1691,7 +1722,19 @@
     {
      "name": "type_qname",
      "serde": {},
-     "shape": "string"
+     "shape": "opt(string)"
+    },
+    {
+     "name": "entity_kind",
+     "serde": {},
+     "shape": "opt(string)"
+    },
+    {
+     "name": "state",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(ClaimStateDto)"
     }
    ]
   },
@@ -1713,6 +1756,25 @@
       "skip_serializing_if": "Option::is_none"
      },
      "shape": "opt(string)"
+    }
+   ]
+  },
+  "GraphStatementDto": {
+   "fields": [
+    {
+     "name": "statement_id",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "predicate",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "state",
+     "serde": {},
+     "shape": "ClaimStateDto"
     }
    ]
   },
@@ -2441,6 +2503,13 @@
      "shape": "int"
     },
     {
+     "name": "kind",
+     "serde": {
+      "default": true
+     },
+     "shape": "string"
+    },
+    {
      "name": "prefix",
      "serde": {
       "default": true
@@ -2480,7 +2549,10 @@
      },
      "shape": "opt(string)"
     }
-   ]
+   ],
+   "serde": {
+    "deny_unknown_fields": true
+   }
   },
   "ListEntitiesResponseDto": {
    "fields": [
@@ -2549,6 +2621,34 @@
      "shape": "string"
     },
     {
+     "name": "label",
+     "serde": {
+      "default": true
+     },
+     "shape": "string"
+    },
+    {
+     "name": "as_of_unix_nanos",
+     "serde": {
+      "default": true
+     },
+     "shape": "opt(int)"
+    },
+    {
+     "name": "valid_from_unix_nanos",
+     "serde": {
+      "default": true
+     },
+     "shape": "opt(int)"
+    },
+    {
+     "name": "valid_to_unix_nanos",
+     "serde": {
+      "default": true
+     },
+     "shape": "opt(int)"
+    },
+    {
      "name": "include_superseded",
      "serde": {
       "default": true
@@ -2574,7 +2674,10 @@
      },
      "shape": "opt(string)"
     }
-   ]
+   ],
+   "serde": {
+    "deny_unknown_fields": true
+   }
   },
   "ListRelationsResponseDto": {
    "fields": [
@@ -3817,6 +3920,11 @@
      "shape": "int"
     },
     {
+     "name": "count_exact",
+     "serde": {},
+     "shape": "bool"
+    },
+    {
      "name": "items",
      "serde": {},
      "shape": "list(MemoryRelatedItemDto)"
@@ -3841,10 +3949,8 @@
     },
     {
      "name": "via",
-     "serde": {
-      "skip_serializing_if": "Option::is_none"
-     },
-     "shape": "opt(string)"
+     "serde": {},
+     "shape": "list(string)"
     }
    ]
   },
@@ -4104,7 +4210,7 @@
     }
    ]
   },
-  "OpenRelationLabel": {
+  "OpenRelationLabelDto": {
    "fields": [
     {
      "name": "text",
@@ -4118,16 +4224,15 @@
     },
     {
      "name": "role",
-     "serde": {
-      "default": true,
-      "skip_serializing_if": "Option::is_none"
-     },
+     "serde": {},
      "shape": "opt(RelationRole)"
+    },
+    {
+     "name": "predicate_id",
+     "serde": {},
+     "shape": "opt(int)"
     }
-   ],
-   "serde": {
-    "deny_unknown_fields": true
-   }
+   ]
   },
   "PermissionsDto": {
    "fields": [
@@ -5981,31 +6086,50 @@
     {
      "name": "record",
      "serde": {},
-     "shape": "opt(RelationRecordDto)"
+     "shape": "RelationRecordDto"
+    }
+   ]
+  },
+  "RelationEvidenceDto": {
+   "fields": [
+    {
+     "name": "count",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "sources",
+     "serde": {},
+     "shape": "list(RelationSourceDto)"
     }
    ]
   },
   "RelationIdentityDto": {
    "fields": [
     {
-     "name": "label",
-     "serde": {},
-     "shape": "RelationLabelDto"
-    },
-    {
      "name": "relation_id",
      "serde": {},
-     "shape": "opt(string)"
+     "shape": "string"
     },
     {
-     "name": "assertion_id",
+     "name": "relation_type",
      "serde": {},
-     "shape": "opt(AssertionIdDto)"
+     "shape": "string"
     },
     {
-     "name": "ordinal",
+     "name": "open_label",
      "serde": {},
-     "shape": "opt(int)"
+     "shape": "opt(OpenRelationLabelDto)"
+    },
+    {
+     "name": "symmetric",
+     "serde": {},
+     "shape": "bool"
+    },
+    {
+     "name": "evidence",
+     "serde": {},
+     "shape": "RelationEvidenceDto"
     }
    ]
   },
@@ -6025,11 +6149,6 @@
      "name": "valid_to_unix_nanos",
      "serde": {},
      "shape": "int"
-    },
-    {
-     "name": "is_symmetric",
-     "serde": {},
-     "shape": "bool"
     },
     {
      "name": "properties",
@@ -6097,6 +6216,20 @@
    "serde": {
     "deny_unknown_fields": true
    }
+  },
+  "RelationSourceDto": {
+   "fields": [
+    {
+     "name": "memory_id",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "assertion_id",
+     "serde": {},
+     "shape": "opt(AssertionIdDto)"
+    }
+   ]
   },
   "RenameEntityBody": {
    "fields": [
@@ -7774,6 +7907,25 @@
     }
    ]
   },
+  "TraversalNodeDto": {
+   "fields": [
+    {
+     "name": "entity_id",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "name",
+     "serde": {},
+     "shape": "opt(string)"
+    },
+    {
+     "name": "kind",
+     "serde": {},
+     "shape": "opt(string)"
+    }
+   ]
+  },
   "TraversalPathDto": {
    "fields": [
     {
@@ -7801,6 +7953,11 @@
      "name": "to",
      "serde": {},
      "shape": "string"
+    },
+    {
+     "name": "direction",
+     "serde": {},
+     "shape": "StepDirectionDto"
     },
     {
      "name": "depth",
@@ -7841,6 +7998,13 @@
      "shape": "list(string)"
     },
     {
+     "name": "labels",
+     "serde": {
+      "default": true
+     },
+     "shape": "list(string)"
+    },
+    {
      "name": "max_depth",
      "serde": {
       "default": true
@@ -7855,13 +8019,37 @@
      "shape": "opt(int)"
     },
     {
+     "name": "as_of_unix_nanos",
+     "serde": {
+      "default": true
+     },
+     "shape": "opt(int)"
+    },
+    {
+     "name": "valid_from_unix_nanos",
+     "serde": {
+      "default": true
+     },
+     "shape": "opt(int)"
+    },
+    {
+     "name": "valid_to_unix_nanos",
+     "serde": {
+      "default": true
+     },
+     "shape": "opt(int)"
+    },
+    {
      "name": "include_superseded",
      "serde": {
       "default": true
      },
      "shape": "bool"
     }
-   ]
+   ],
+   "serde": {
+    "deny_unknown_fields": true
+   }
   },
   "TraverseResponseDto": {
    "fields": [
@@ -7869,6 +8057,11 @@
      "name": "paths",
      "serde": {},
      "shape": "list(TraversalPathDto)"
+    },
+    {
+     "name": "nodes",
+     "serde": {},
+     "shape": "list(TraversalNodeDto)"
     },
     {
      "name": "total_paths",
@@ -8041,6 +8234,9 @@
     },
     {
      "name": "TimeYearFromReference"
+    },
+    {
+     "name": "UngroundedValue"
     }
    ]
   },
@@ -10133,62 +10329,6 @@
     }
    ]
   },
-  "RelationLabelDto": {
-   "serde": {
-    "rename_all": "snake_case"
-   },
-   "variants": [
-    {
-     "fields": [
-      {
-       "name": "relation_type",
-       "serde": {},
-       "shape": "string"
-      },
-      {
-       "name": "open_label",
-       "serde": {
-        "skip_serializing_if": "Option::is_none"
-       },
-       "shape": "opt(OpenRelationLabel)"
-      }
-     ],
-     "name": "Typed"
-    },
-    {
-     "fields": [
-      {
-       "name": "slot",
-       "serde": {},
-       "shape": "GenericRelationSlot"
-      },
-      {
-       "name": "role",
-       "serde": {
-        "skip_serializing_if": "Option::is_none"
-       },
-       "shape": "opt(string)"
-      },
-      {
-       "name": "base_form",
-       "serde": {},
-       "shape": "string"
-      },
-      {
-       "name": "definition",
-       "serde": {},
-       "shape": "string"
-      },
-      {
-       "name": "lang",
-       "serde": {},
-       "shape": "string"
-      }
-     ],
-     "name": "Generic"
-    }
-   ]
-  },
   "ResolutionOutcomeDto": {
    "serde": {
     "rename_all": "snake_case"
@@ -10570,6 +10710,19 @@
       }
      ],
      "name": "Blob"
+    }
+   ]
+  },
+  "StepDirectionDto": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Forward"
+    },
+    {
+     "name": "Reverse"
     }
    ]
   },

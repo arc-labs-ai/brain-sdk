@@ -16,6 +16,7 @@
 import type {
   AnswerShape,
   ClaimState,
+  StepDirection,
   Coverage,
   DropReason,
   EdgeEndKind,
@@ -128,6 +129,7 @@ const EDGE_KIND = names<EdgeKind | "unknown">({
   supports: true,
   references: true,
   part_of: true,
+  supersedes: true,
 });
 const RESOLUTION_TIER = names<ResolutionTier>({
   none: true,
@@ -301,6 +303,13 @@ export const RESULT_NAMES = {
       ),
       items: { kind: MEMORY_KIND },
     },
+  },
+  graph: {
+    nodes: { state: CLAIM_STATE },
+    edges: { statement: { state: CLAIM_STATE } },
+  },
+  traverse: {
+    paths: { steps: { direction: names<StepDirection>({ forward: true, reverse: true }, true) } },
   },
   resolveEntity: { tier: RESOLUTION_TIER },
   statement: STATEMENT,

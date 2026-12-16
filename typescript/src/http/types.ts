@@ -60,7 +60,8 @@ export type EdgeKind =
   | "contradicts"
   | "supports"
   | "references"
-  | "part_of";
+  | "part_of"
+  | "supersedes";
 
 /**
  * The shape of an answer: what kind of thing the engine found, not how much of
@@ -1175,8 +1176,11 @@ export interface MemoryRelatedQuery {
   cursor?: string;
 }
 
+/** One related memory, listed once per group. */
 export interface MemoryRelatedItem extends MemoryListItem {
-  via?: string;
+  /** Every entity or relation-pair id (UUID) the memory shares with the
+   * anchor memory in a shared group; empty in the other groups. */
+  via: string[];
 }
 
 export interface MemoryRelatedGroup {
@@ -1187,7 +1191,10 @@ export interface MemoryRelatedGroup {
     | "supersedes"
     | "superseded_by"
     | "same_exchange";
+  /** Distinct related memories when `countExact`; otherwise the group's
+   * evidence pair count, an upper bound on them. */
   count: number;
+  countExact: boolean;
   items: MemoryRelatedItem[];
   nextCursor?: string;
 }
@@ -1683,6 +1690,9 @@ export interface ListEntitiesQuery {
    * from `listEntityTypes`. Omitted, every type of the space is listed.
    */
   typeId?: number;
+  /** Open kind to keep (`person`, `organization`, … or a user detection
+   * label, with or without its schema namespace); omitted = every kind. */
+  kind?: string;
   /** Canonical-name prefix filter. */
   prefix?: string;
   /** Minimum mention count (`0`/omitted = no floor). */
@@ -1699,7 +1709,8 @@ export interface ListEntitiesQuery {
 }
 export interface EntityDetail extends HttpMetadata {
   entityId: string;
-  entityTypeId: number;
+  /** The declared entity type; `null` for an entity of open type. */
+  entityTypeId: number | null;
   /** The entity's open, coarse kind (`person`, `organization`, `place`,
    * `thing` or a user detection label), taken from the labelled evidence that
    * created it; `null` when no labelled evidence created it. */
@@ -1801,27 +1812,53 @@ export interface TraverseInput {
   direction?: "outgoing" | "incoming" | "both";
   /** Relation types to follow (empty/omitted = every type). */
   relationTypes?: string[];
-  /** Max hop depth; omitted → 3, clamped to `1..=5`. */
+  /** Open labels to follow (empty/omitted = every label). */
+  labels?: string[];
+  /** Max hop depth; omitted → 3, in `1..=5`. */
   maxDepth?: number;
-  /** Max nodes to visit; omitted → 100, clamped to `1..=1000`. */
+  /** Max entities to reach besides the start; omitted → 100, in `1..=1000`. */
   maxNodes?: number;
+  /** Keep only relations valid at this instant. Not with the window bounds. */
+  asOfUnixNanos?: bigint;
+  /** Keep only relations whose validity overlaps `[validFrom, validTo)`;
+   * either bound may be omitted. Not with `asOfUnixNanos`. */
+  validFromUnixNanos?: bigint;
+  validToUnixNanos?: bigint;
   /** Include superseded relations (default false). */
   includeSuperseded?: boolean;
 }
-export type TraversalStep = RelationIdentity & {
+/** How a step walked its relation: `forward` from the relation's `from`
+ * endpoint to its `to`, `reverse` against it. */
+export type StepDirection = "forward" | "reverse";
+/** One hop in walk order: `from` is the entity the walk left, `to` the one it
+ * reached, so each step's `to` is the next step's `from`. */
+export interface TraversalStep extends RelationIdentity {
   from: string;
   to: string;
+  direction: StepDirection;
   depth: number;
   polarity: Polarity;
   modality: Modality;
   recurrence: Recurrence;
-};
+}
 export interface TraversalPath {
   steps: TraversalStep[];
 }
+/** The start, or an entity a returned path reached. */
+export interface TraversalNode {
+  entityId: string;
+  /** Readable name; `null` when no readable mention names it. */
+  name: string | null;
+  /** Open kind; `null` when no labelled evidence created the entity. */
+  kind: string | null;
+}
 export interface TraverseResult {
   paths: TraversalPath[];
+  /** The start and every entity a returned path touches. */
+  nodes: TraversalNode[];
+  /** Equals `paths.length`; a lower bound when `truncated`. */
   totalPaths: number;
+  /** A bound cut the walk short. */
   truncated: boolean;
 }
 
@@ -1838,6 +1875,14 @@ export interface ListRelationsQuery {
    * `#[serde(rename = "type")]`, so the manifest's JSON name is what counts.
    */
   type?: string;
+  /** Open-label filter; omitted = any label. */
+  label?: string;
+  /** Keep only relations valid at this instant. Not with the window bounds. */
+  asOfUnixNanos?: bigint;
+  /** Keep only relations whose validity overlaps `[validFrom, validTo)`;
+   * either bound may be omitted. Not with `asOfUnixNanos`. */
+  validFromUnixNanos?: bigint;
+  validToUnixNanos?: bigint;
   /** Include superseded relations (default false). */
   includeSuperseded?: boolean;
   /** Include tombstoned relations (default false). */
@@ -1853,17 +1898,6 @@ export interface GetRelationQuery {
   /** Follow supersession to the current chain head (default true). */
   followSupersession?: boolean;
 }
-export interface TypedRelationIdentity {
-  label: {
-    typed: { relationType: string; openLabel?: OpenRelationLabel };
-    generic?: never;
-  };
-  relationId: string;
-  /** The assertion that projected this edge; `null` on an authored edge. */
-  assertionId: AssertionId | null;
-  ordinal: null;
-}
-
 export type GenericRelationSlot =
   | "object"
   | "recipient"
@@ -1880,33 +1914,48 @@ export interface RelationRole {
   name?: string;
 }
 
-/** The surface and sense of an open edge; `role` names the part the target
- * plays in the assertion that projects the edge, absent on an authored edge. */
+/** The open label of a `brain:related_to` relation. */
 export interface OpenRelationLabel {
+  /** The predicate surface as stated. */
   text: string;
+  /** The sense of the surface. */
   definition: string;
-  role?: RelationRole;
+  /** The part the target entity plays in the fact that projected the
+   * relation; `null` on a directly written relation. */
+  role: RelationRole | null;
+  /** The canonical predicate the relation states; `null` on a directly
+   * written relation. */
+  predicateId: number | null;
 }
 
-export interface GenericRelationIdentity {
-  label: {
-    typed?: never;
-    generic: {
-      slot: GenericRelationSlot;
-      /** The role's name when one names it; always present for a `qualifier`. */
-      role?: string;
-      baseForm: string;
-      definition: string;
-      lang: string;
-    };
-  };
-  assertionId: AssertionId;
-  ordinal: number;
-  relationId: null;
+/** One evidencing memory and, when one projected the relation, its assertion. */
+export interface RelationSource {
+  /** The memory (decimal string). */
+  memoryId: string;
+  /** `null` for a directly written relation. */
+  assertionId: AssertionId | null;
 }
 
-export type RelationIdentity = TypedRelationIdentity | GenericRelationIdentity;
-export type RelationLabel = RelationIdentity["label"];
+/** The memories behind a relation: `count` distinct memories, of which the
+ * first 32 in evidence order are listed in `sources`. */
+export interface RelationEvidence {
+  count: number;
+  sources: RelationSource[];
+}
+
+/** The identity every relation read names a relation by: list rows, detail,
+ * traversal steps and graph-export relation edges. */
+export interface RelationIdentity {
+  relationId: string;
+  /** Canonical relation type, `namespace:name`. */
+  relationType: string;
+  /** `null` on a declared relation type. */
+  openLabel: OpenRelationLabel | null;
+  /** The relation reads the same from either endpoint: listed from both and
+   * traversed either way. */
+  symmetric: boolean;
+  evidence: RelationEvidence;
+}
 
 interface RelationEndpoints extends HttpMetadata {
   fromEntity: string;
@@ -1916,13 +1965,12 @@ interface RelationEndpoints extends HttpMetadata {
   recurrence: Recurrence;
 }
 
-/** The lifecycle of a stored relation row. */
+/** The validity, version chain and lifecycle of a relation. */
 export interface RelationRecord {
   confidence: number;
   validFromUnixNanos: bigint;
   /** `0n` = still valid. */
   validToUnixNanos: bigint;
-  isSymmetric: boolean;
   /** The opaque property blob as lowercase hex; `null` when empty.
    *
    * A supersede REPLACES the blob, so revising only a relation's validity
@@ -1958,11 +2006,11 @@ export interface RelationRecord {
   tombstoned: boolean;
 }
 
-/** One relation row. Every row has this shape: `record` is the stored
- * relation's lifecycle, `null` for an edge projected from an assertion. */
-export type RelationDetail =
-  | (RelationEndpoints & TypedRelationIdentity & { record: RelationRecord })
-  | (RelationEndpoints & GenericRelationIdentity & { record: null });
+/** A relation as detail and both list directions return it: its identity,
+ * qualification, endpoints in the direction the fact reads, and `record`. */
+export interface RelationDetail extends RelationEndpoints, RelationIdentity {
+  record: RelationRecord;
+}
 
 export interface ListRelationsResult extends HttpMetadata {
   relations: RelationDetail[];
@@ -2111,12 +2159,31 @@ export interface GraphFetchQuery {
   includeMemoryEdges?: boolean;
   /** Include tombstoned statements/relations (default false). */
   includeTombstoned?: boolean;
+  /** Keep only relations and statements valid at this instant. Not with the window bounds. */
+  asOfUnixNanos?: bigint;
+  /** Keep only relations whose validity overlaps `[validFrom, validTo)`;
+   * either bound may be omitted. Not with `asOfUnixNanos`. */
+  validFromUnixNanos?: bigint;
+  validToUnixNanos?: bigint;
 }
 export interface GraphNode {
   id: string;
   kind: string;
   label: string;
-  typeQname: string;
+  /** An entity's declared type qname; `null` for an open-type entity and
+   * every other node. */
+  typeQname: string | null;
+  /** An entity's open kind; `null` when unknown and for every other node. */
+  entityKind: string | null;
+  /** A statement node's claim state; absent on every other node. */
+  state?: ClaimState;
+}
+/** The statement a `fact` or `has_statement` edge projects. */
+export interface GraphStatement {
+  statementId: string;
+  /** The predicate's registry qname. */
+  predicate: string;
+  state: ClaimState;
 }
 interface GraphEdgeEndpoints {
   fromId: string;
@@ -2127,13 +2194,23 @@ export type GraphEdge = GraphEdgeEndpoints &
   (
     | ({
         kind: "relation";
+        statement?: never;
         polarity: Polarity;
         modality: Modality;
         recurrence: Recurrence;
       } & RelationIdentity)
     | {
-        kind: EdgeKind | "fact" | "has_statement" | "mentions";
+        kind: "fact" | "has_statement";
         label: string;
+        statement: GraphStatement;
+        polarity?: never;
+        modality?: never;
+        recurrence?: never;
+      }
+    | {
+        kind: EdgeKind | "mentions";
+        label: string;
+        statement?: never;
         polarity?: never;
         modality?: never;
         recurrence?: never;

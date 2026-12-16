@@ -151,6 +151,7 @@ import type {
   TombstoneEntityQuery,
   TombstoneRelationQuery,
   TombstoneResult,
+  TraversalNode,
   TraverseInput,
   TraverseResult,
   UnlinkInput,
@@ -863,6 +864,7 @@ export class BrainHttpClient {
         typeof group.count !== "number" ||
         !Number.isSafeInteger(group.count) ||
         group.count < 0 ||
+        typeof group.countExact !== "boolean" ||
         !Array.isArray(group.items) ||
         (group.nextCursor !== undefined && typeof group.nextCursor !== "string")
       ) {
@@ -872,7 +874,7 @@ export class BrainHttpClient {
         if (!isRecord(item) || !isDecimalMemoryId(item.memoryId)) {
           throw new BrainHttpError(0, "transport", "decode memories related: invalid memoryId");
         }
-        if (item.via !== undefined && typeof item.via !== "string") {
+        if (!Array.isArray(item.via) || !item.via.every((id) => typeof id === "string")) {
           throw new BrainHttpError(0, "transport", "decode memories related: invalid via");
         }
       }
@@ -945,10 +947,11 @@ export class BrainHttpClient {
     const result = await this.requestWithRetry<TraverseResult>(
       "POST",
       `/v1/entities/${pathId(entityId)}/traverse`,
-      { body: input },
+      { body: input, names: RESULT_NAMES.traverse },
       options,
     );
     for (const path of result.paths) path.steps.forEach(checkProjectedRelation);
+    result.nodes.forEach(checkTraversalNode);
     return result;
   }
 
@@ -1013,9 +1016,18 @@ export class BrainHttpClient {
 
   /** A page of the typed graph (nodes + edges). Idempotent GET — retried. */
   async graphFetch(query?: GraphFetchQuery, options?: RequestOptions): Promise<GraphPage> {
-    const result = await this.requestWithRetry<GraphPage>("GET", "/v1/graph", { query }, options);
+    const result = await this.requestWithRetry<GraphPage>(
+      "GET",
+      "/v1/graph",
+      { query, names: RESULT_NAMES.graph },
+      options,
+    );
     for (const edge of result.edges) {
       checkGraphEdgeQualifiers(edge);
+      const statement = edge.kind === "fact" || edge.kind === "has_statement";
+      if (statement !== (edge.statement !== undefined)) {
+        throw new SyntaxError("invalid HTTP graph edge statement");
+      }
       if (edge.kind === "relation") checkProjectedRelation(edge);
       else if (typeof edge.label !== "string" || edge.recurrence !== undefined) {
         throw new SyntaxError("invalid HTTP graph edge label or recurrence");
@@ -1953,35 +1965,39 @@ function checkProjectedRelation(
 ): void {
   checkRelationQualifiers(row);
   checkRecurrence(row.recurrence);
-  if (row.label?.typed != null && row.label.generic === undefined) {
-    if (
-      typeof row.label.typed.relationType === "string" &&
-      typeof row.relationId === "string" &&
-      row.ordinal === null
-    )
-      return;
-  } else if (row.label?.generic != null && row.label.typed === undefined) {
-    const { slot, baseForm, definition, lang } = row.label.generic;
-    if (
-      typeof slot === "string" &&
-      typeof baseForm === "string" &&
-      typeof definition === "string" &&
-      typeof lang === "string" &&
-      row.relationId === null &&
-      row.assertionId != null &&
-      isU32(row.ordinal)
-    )
-      return;
+  const { evidence, openLabel } = row;
+  if (
+    typeof row.relationId !== "string" ||
+    typeof row.relationType !== "string" ||
+    typeof row.symmetric !== "boolean" ||
+    (openLabel !== null &&
+      (typeof openLabel?.text !== "string" ||
+        typeof openLabel.definition !== "string" ||
+        (openLabel.predicateId !== null && !isU32(openLabel.predicateId)))) ||
+    !isU32(evidence?.count) ||
+    !Array.isArray(evidence.sources) ||
+    evidence.sources.length > 32 ||
+    !evidence.sources.every((source) => isDecimalMemoryId(source?.memoryId))
+  ) {
+    throw new SyntaxError("invalid HTTP relation identity");
   }
-  throw new SyntaxError("invalid HTTP relation label or identity");
 }
 
-/** A stored relation carries its `record`; an assertion projection's is `null`. */
+/** Every relation row carries its `record`. */
 function checkRelationDetail(row: RelationDetail): void {
   checkProjectedRelation(row);
-  const stored = row.label.typed != null;
-  if (stored !== (row.record !== null && typeof row.record === "object")) {
+  if (row.record === null || typeof row.record !== "object") {
     throw new SyntaxError("invalid HTTP relation record");
+  }
+}
+
+function checkTraversalNode(node: TraversalNode): void {
+  if (
+    typeof node.entityId !== "string" ||
+    (node.name !== null && typeof node.name !== "string") ||
+    (node.kind !== null && typeof node.kind !== "string")
+  ) {
+    throw new SyntaxError("invalid HTTP traversal node");
   }
 }
 

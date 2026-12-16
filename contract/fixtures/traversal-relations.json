@@ -3,52 +3,67 @@
     {
       "steps": [
         {
-          "label": { "typed": { "relation_type": "org:works_at" } },
           "relation_id": "00000000-0000-0000-0000-000000000011",
-          "assertion_id": null,
-          "ordinal": null,
+          "relation_type": "org:works_at",
+          "open_label": null,
+          "symmetric": false,
+          "evidence": {
+            "count": 1,
+            "sources": [{ "memory_id": "42", "assertion_id": null }]
+          },
           "from": "00000000-0000-0000-0000-000000000001",
           "to": "00000000-0000-0000-0000-000000000002",
+          "direction": "forward",
           "depth": 1,
           "polarity": "positive",
           "modality": "actual",
           "recurrence": "recurring"
         },
         {
-          "label": {
-            "typed": {
-              "relation_type": "brain:related_to",
-              "open_label": { "text": "coaches", "definition": "provides regular training" }
-            }
-          },
           "relation_id": "00000000-0000-0000-0000-000000000012",
-          "assertion_id": null,
-          "ordinal": null,
+          "relation_type": "brain:related_to",
+          "open_label": {
+            "text": "coaches",
+            "definition": "provides regular training",
+            "role": null,
+            "predicate_id": null
+          },
+          "symmetric": true,
+          "evidence": { "count": 0, "sources": [] },
           "from": "00000000-0000-0000-0000-000000000002",
           "to": "00000000-0000-0000-0000-000000000003",
+          "direction": "reverse",
           "depth": 2,
           "polarity": "positive",
           "modality": "actual",
           "recurrence": "recurring"
         },
         {
-          "label": {
-            "generic": {
-              "slot": "recipient",
-              "base_form": "send",
-              "definition": "cause to be delivered",
-              "lang": "en"
-            }
+          "relation_id": "00000000-0000-0000-0000-000000000013",
+          "relation_type": "brain:related_to",
+          "open_label": {
+            "text": "sent",
+            "definition": "cause to be delivered",
+            "role": { "slot": "recipient" },
+            "predicate_id": 17
           },
-          "relation_id": null,
-          "assertion_id": {
-            "memory_id": "170141183460469231731687303715884105728",
-            "generation": "9007199254740993",
-            "ordinal": 2
+          "symmetric": false,
+          "evidence": {
+            "count": 3,
+            "sources": [
+              {
+                "memory_id": "170141183460469231731687303715884105728",
+                "assertion_id": {
+                  "memory_id": "170141183460469231731687303715884105728",
+                  "generation": "9007199254740993",
+                  "ordinal": 2
+                }
+              }
+            ]
           },
-          "ordinal": 0,
           "from": "00000000-0000-0000-0000-000000000003",
           "to": "00000000-0000-0000-0000-000000000004",
+          "direction": "forward",
           "depth": 3,
           "polarity": "negative",
           "modality": "possible",
@@ -56,6 +71,12 @@
         }
       ]
     }
+  ],
+  "nodes": [
+    { "entity_id": "00000000-0000-0000-0000-000000000001", "name": "Ada", "kind": "person" },
+    { "entity_id": "00000000-0000-0000-0000-000000000002", "name": "Acme", "kind": "organization" },
+    { "entity_id": "00000000-0000-0000-0000-000000000003", "name": null, "kind": null },
+    { "entity_id": "00000000-0000-0000-0000-000000000004", "name": "Lima", "kind": "place" }
   ],
   "total_paths": 1,
   "truncated": false

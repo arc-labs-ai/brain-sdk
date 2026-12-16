@@ -1210,65 +1210,6 @@ class ResolveEntityResult(HttpMetadata):
         )
 
 
-# --- traversal -------------------------------------------------------------
-
-
-@dataclass
-class TraversalStep:
-    """One hop of a traversal path.
-
-    ``from_`` carries the JSON key ``"from"``.
-    """
-
-    label: RelationLabel
-    relation_id: str | None
-    assertion_id: AssertionId | None
-    ordinal: int | None
-    from_: str
-    to: str
-    depth: int
-    polarity: Polarity
-    modality: Modality
-    recurrence: Recurrence
-
-    @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> TraversalStep:
-        return cls(
-            **_relation_identity(d),
-            from_=d["from"],
-            to=d["to"],
-            depth=d["depth"],
-            polarity=Polarity(d["polarity"]),
-            modality=Modality(d["modality"]),
-            recurrence=Recurrence(d["recurrence"]),
-        )
-
-
-@dataclass
-class TraversalPath:
-    steps: list[TraversalStep]
-
-    @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> TraversalPath:
-        return cls(steps=[TraversalStep.from_dict(s) for s in d.get("steps", [])])
-
-
-@dataclass
-class TraverseResult(HttpMetadata):
-    paths: list[TraversalPath]
-    total_paths: int
-    truncated: bool
-
-    @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> TraverseResult:
-        return cls(
-            **result_metadata(d),
-            paths=[TraversalPath.from_dict(p) for p in d.get("paths", [])],
-            total_paths=d["total_paths"],
-            truncated=d["truncated"],
-        )
-
-
 # --- relations -------------------------------------------------------------
 
 
@@ -1291,96 +1232,207 @@ class RelationRole:
 
 @dataclass(frozen=True)
 class OpenRelationLabel:
+    """The open label of a ``brain:related_to`` relation."""
+
     text: str
     definition: str
-    #: The part the target entity plays in the assertion that projects the
-    #: edge; ``None`` on an authored edge.
+    #: The part the target entity plays in the fact that projected the
+    #: relation; ``None`` on a directly written relation.
     role: RelationRole | None = None
+    #: The canonical predicate the relation states; projected relations
+    #: between the same endpoints stating the same predicate in the same role
+    #: are one relation. ``None`` on a directly written relation.
+    predicate_id: int | None = None
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> OpenRelationLabel:
-        return cls(d["text"], d["definition"], _optional(d, "role", RelationRole.from_dict))
+        predicate_id = d.get("predicate_id")
+        return cls(
+            d["text"],
+            d["definition"],
+            _optional(d, "role", RelationRole.from_dict),
+            None if predicate_id is None else _uint(predicate_id, 32, "predicate_id"),
+        )
 
 
 @dataclass(frozen=True)
-class TypedRelationLabel:
-    relation_type: str
-    open_label: OpenRelationLabel | None
+class RelationSource:
+    """One evidencing memory and, when one projected the relation, the
+    assertion of it that did; ``assertion_id`` is ``None`` for a directly
+    written relation."""
 
-
-@dataclass(frozen=True)
-class GenericRelationLabel:
-    slot: GenericRelationSlot
-    base_form: str
-    definition: str
-    lang: str
-    #: The role's name when one names it; always present for a ``qualifier``.
-    role: str | None = None
+    memory_id: str
+    assertion_id: AssertionId | None = None
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> GenericRelationLabel:
-        slot = d["slot"]
-        role = d.get("role")
-        if slot == "qualifier" and role is None:
-            raise ValueError("a qualifier role must be named")
-        return cls(slot, d["base_form"], d["definition"], d["lang"], role)
+    def from_dict(cls, d: dict[str, Any]) -> RelationSource:
+        return cls(d["memory_id"], _optional(d, "assertion_id", AssertionId.from_dict))
 
 
-class TypedLabel(TypedDict):
-    typed: TypedRelationLabel
+#: The most sources one relation read lists; ``evidence.count`` still counts
+#: every memory behind the relation.
+MAX_RELATION_EVIDENCE_SOURCES = 32
 
 
-class GenericLabel(TypedDict):
-    generic: GenericRelationLabel
+@dataclass(frozen=True)
+class RelationEvidence:
+    """The memories behind a relation: ``count`` distinct memories, of which
+    the first 32 in evidence order are listed in ``sources``."""
+
+    count: int
+    sources: list[RelationSource]
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RelationEvidence:
+        sources = d["sources"]
+        if not isinstance(sources, list) or len(sources) > MAX_RELATION_EVIDENCE_SOURCES:
+            raise ValueError("relation evidence lists at most 32 sources")
+        return cls(
+            _uint(d["count"], 32, "evidence count"),
+            [RelationSource.from_dict(source) for source in sources],
+        )
 
 
-RelationLabel = TypedLabel | GenericLabel
+@dataclass(frozen=True)
+class RelationIdentity:
+    """What every relation read names a relation by: list rows, detail,
+    traversal steps and graph-export relation edges.
+
+    A ``symmetric`` relation reads the same from either endpoint: it is listed
+    from both and traversed either way. A directed relation is listed from its
+    ``from_entity`` and arrives at its ``to_entity``.
+    """
+
+    relation_id: str
+    #: Canonical relation type, ``namespace:name``.
+    relation_type: str
+    #: ``None`` on a declared relation type.
+    open_label: OpenRelationLabel | None
+    symmetric: bool
+    evidence: RelationEvidence
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RelationIdentity:
+        symmetric = d["symmetric"]
+        if not isinstance(symmetric, bool):
+            raise ValueError("symmetric must be a boolean")  # noqa: TRY004 - malformed response field
+        return cls(
+            relation_id=d["relation_id"],
+            relation_type=d["relation_type"],
+            open_label=_optional(d, "open_label", OpenRelationLabel.from_dict),
+            symmetric=symmetric,
+            evidence=RelationEvidence.from_dict(d["evidence"]),
+        )
 
 
-class RelationIdentity(TypedDict):
-    label: RelationLabel
-    relation_id: str | None
-    assertion_id: AssertionId | None
-    ordinal: int | None
+def _relation_identity(d: dict[str, Any]) -> dict[str, Any]:
+    return vars(RelationIdentity.from_dict(d))
 
 
-def _relation_identity(d: dict[str, Any]) -> RelationIdentity:
-    label = d["label"]
-    if isinstance(label, dict) and label.keys() == {"typed"}:
-        typed = label["typed"]
-        if d.get("ordinal") is not None or not isinstance(d["relation_id"], str):
-            raise ValueError("typed relation requires a relation id and no projection ordinal")
-        return {
-            "label": {
-                "typed": TypedRelationLabel(
-                    typed["relation_type"],
-                    _optional(typed, "open_label", OpenRelationLabel.from_dict),
-                )
-            },
-            "relation_id": d["relation_id"],
-            "assertion_id": _optional(d, "assertion_id", AssertionId.from_dict),
-            "ordinal": None,
-        }
-    if isinstance(label, dict) and label.keys() == {"generic"}:
-        if d.get("relation_id") is not None:
-            raise ValueError("generic relation uses its assertion id and projection ordinal")
-        return {
-            "label": {"generic": GenericRelationLabel.from_dict(label["generic"])},
-            "relation_id": None,
-            "assertion_id": AssertionId.from_dict(d["assertion_id"]),
-            "ordinal": _uint(d["ordinal"], 32, "projection ordinal"),
-        }
-    raise ValueError("relation label requires one typed or generic variant")
+# --- traversal -------------------------------------------------------------
+
+#: How a traversal step walked its relation: ``forward`` from the relation's
+#: ``from`` endpoint to its ``to``, ``reverse`` against it.
+StepDirection = Literal["forward", "reverse"]
+
+
+@dataclass
+class TraversalStep:
+    """One hop of a traversal path, in walk order: ``from_`` is the entity the
+    walk left and ``to`` the entity it reached, so each step's ``to`` is the
+    next step's ``from_``. ``direction`` says whether the walk followed the
+    relation as it reads (``forward``) or against it (``reverse``).
+
+    ``from_`` carries the JSON key ``"from"``.
+    """
+
+    relation_id: str
+    relation_type: str
+    open_label: OpenRelationLabel | None
+    symmetric: bool
+    evidence: RelationEvidence
+    from_: str
+    to: str
+    direction: StepDirection
+    depth: int
+    polarity: Polarity
+    modality: Modality
+    recurrence: Recurrence
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> TraversalStep:
+        direction = d["direction"]
+        if direction not in get_args(StepDirection):
+            raise ValueError(f"unknown traversal step direction: {direction!r}")
+        return cls(
+            **_relation_identity(d),
+            from_=d["from"],
+            to=d["to"],
+            direction=direction,
+            depth=d["depth"],
+            polarity=Polarity(d["polarity"]),
+            modality=Modality(d["modality"]),
+            recurrence=Recurrence(d["recurrence"]),
+        )
+
+
+@dataclass
+class TraversalPath:
+    steps: list[TraversalStep]
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> TraversalPath:
+        return cls(steps=[TraversalStep.from_dict(s) for s in d.get("steps", [])])
+
+
+@dataclass(frozen=True)
+class TraversalNode:
+    """One entity a traversal touched: the start or the end of a path."""
+
+    entity_id: str
+    #: Readable name; ``None`` when no readable mention names it.
+    name: str | None
+    #: Open kind (``person``, ``organization``, …); ``None`` when no labelled
+    #: evidence created the entity.
+    kind: str | None
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> TraversalNode:
+        return cls(d["entity_id"], d.get("name"), d.get("kind"))
+
+
+@dataclass
+class TraverseResult(HttpMetadata):
+    """Paths from the start entity; each reached entity ends exactly one path.
+
+    ``nodes`` holds the start and every entity a path touches. ``truncated``
+    is true when a bound cut the walk short; ``total_paths`` is then a lower
+    bound.
+    """
+
+    paths: list[TraversalPath]
+    nodes: list[TraversalNode]
+    total_paths: int
+    truncated: bool
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> TraverseResult:
+        return cls(
+            **result_metadata(d),
+            paths=[TraversalPath.from_dict(p) for p in d.get("paths", [])],
+            nodes=[TraversalNode.from_dict(n) for n in d["nodes"]],
+            total_paths=d["total_paths"],
+            truncated=d["truncated"],
+        )
 
 
 @dataclass
 class RelationRecord:
-    """The lifecycle of a stored relation row."""
+    """The validity, version chain and lifecycle of a relation."""
 
     confidence: float
     valid_from_unix_nanos: int
     valid_to_unix_nanos: int
-    is_symmetric: bool
     tombstoned: bool
     version: int
     chain_root: str
@@ -1397,7 +1449,6 @@ class RelationRecord:
             confidence=d["confidence"],
             valid_from_unix_nanos=d["valid_from_unix_nanos"],
             valid_to_unix_nanos=d["valid_to_unix_nanos"],
-            is_symmetric=d["is_symmetric"],
             tombstoned=d["tombstoned"],
             version=d["version"],
             chain_root=d["chain_root"],
@@ -1412,30 +1463,27 @@ class RelationRecord:
 
 @dataclass
 class RelationDetail(HttpMetadata):
-    """One relation row. Every row has this shape; ``record`` is the stored
-    relation's lifecycle and is ``None`` for an edge projected from an
-    assertion."""
+    """One relation: its identity, qualification, endpoints in the direction
+    the fact reads, and ``record``, its validity and history."""
 
-    label: RelationLabel
-    relation_id: str | None
-    assertion_id: AssertionId | None
-    ordinal: int | None
+    relation_id: str
+    relation_type: str
+    open_label: OpenRelationLabel | None
+    symmetric: bool
+    evidence: RelationEvidence
     from_entity: str
     to_entity: str
     polarity: Polarity
     modality: Modality
     recurrence: Recurrence
-    record: RelationRecord | None
+    record: RelationRecord
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> RelationDetail:
-        identity = _relation_identity(d)
-        record = _optional(d, "record", RelationRecord.from_dict)
-        if ("typed" in identity["label"]) != (record is not None):
-            raise ValueError("relation record does not match its identity")
+        record = RelationRecord.from_dict(d["record"])
         return cls(
             **result_metadata(d),
-            **identity,
+            **_relation_identity(d),
             from_entity=d["from_entity"],
             to_entity=d["to_entity"],
             polarity=Polarity(d["polarity"]),
@@ -1653,10 +1701,17 @@ class ListStatementsResult(HttpMetadata):
 
 @dataclass
 class GraphNode:
+    """One graph node. ``type_qname`` is an entity's declared type and
+    ``entity_kind`` its open kind, each ``None`` where it has none and on every
+    other node; ``state`` is a statement node's claim state and ``None`` on
+    every other node."""
+
     id: str
     kind: str
     label: str
-    type_qname: str
+    type_qname: str | None
+    entity_kind: str | None
+    state: ClaimState | None = None
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> GraphNode:
@@ -1664,26 +1719,55 @@ class GraphNode:
             id=d["id"],
             kind=d["kind"],
             label=d["label"],
-            type_qname=d["type_qname"],
+            type_qname=d.get("type_qname"),
+            entity_kind=d.get("entity_kind"),
+            state=_optional(d, "state", lambda state: decode(ClaimState, state)),
         )
+
+
+@dataclass(frozen=True)
+class GraphStatement:
+    """The statement a ``fact`` or ``has_statement`` edge projects."""
+
+    statement_id: str
+    #: The predicate's registry qname.
+    predicate: str
+    state: ClaimState
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> GraphStatement:
+        return cls(d["statement_id"], d["predicate"], decode(ClaimState, d["state"]))
 
 
 @dataclass
 class GraphEdge:
+    """One graph edge. A ``relation`` edge carries the relation's identity
+    (``relation_id`` … ``evidence``) and its three qualifiers; every other edge
+    carries a display ``label``. ``fact`` and ``has_statement`` edges also name
+    their ``statement``."""
+
     from_id: str
     to_id: str
     kind: str
-    label: str | RelationLabel
-    polarity: Polarity | None
-    modality: Modality | None
-    recurrence: Recurrence | None = None
+    label: str | None = None
     relation_id: str | None = None
-    assertion_id: AssertionId | None = None
-    ordinal: int | None = None
+    relation_type: str | None = None
+    open_label: OpenRelationLabel | None = None
+    symmetric: bool | None = None
+    evidence: RelationEvidence | None = None
+    statement: GraphStatement | None = None
+    polarity: Polarity | None = None
+    modality: Modality | None = None
+    recurrence: Recurrence | None = None
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> GraphEdge:
         polarity, modality = _graph_qualifiers(d)
+        statement = _optional(d, "statement", GraphStatement.from_dict)
+        if (d["kind"] in ("fact", "has_statement")) != (statement is not None):
+            raise ValueError(
+                "fact and has_statement graph edges carry their statement, and only they do"
+            )
         if d["kind"] == "relation":
             return cls(
                 from_id=d["from_id"],
@@ -1699,8 +1783,7 @@ class GraphEdge:
             to_id=d["to_id"],
             kind=d["kind"],
             label=d["label"],
-            polarity=None,
-            modality=None,
+            statement=statement,
         )
 
 
@@ -1731,6 +1814,12 @@ def _list_object(value: object, name: str) -> dict[str, Any]:
 def _list_string(value: object, name: str) -> str:
     if not isinstance(value, str):
         raise ValueError(f"{name} must be a string")  # noqa: TRY004 - malformed response field
+    return value
+
+
+def _list_bool(value: object, name: str) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError(f"{name} must be a boolean")  # noqa: TRY004 - malformed response field
     return value
 
 
@@ -2240,21 +2329,33 @@ class MemoryRelatedGroupKind(str, Enum):
 
 @dataclass
 class MemoryRelatedItem(MemoryListItem):
-    via: Optional[str] = None
+    """One related memory, listed once per group. ``via`` holds every entity or
+    relation-pair id the memory shares with the anchor memory in a shared
+    group; it is empty in the other groups."""
+
+    via: list[str] = field(default_factory=list)
 
     @classmethod
     def from_dict(cls, value: object) -> MemoryRelatedItem:
         d = _list_object(value, "related item")
+        via = d.get("via")
+        if not isinstance(via, list):
+            raise ValueError("via must be a list")  # noqa: TRY004 - malformed response field
         return cls(
             **vars(MemoryListItem.from_dict(d)),
-            via=_list_string(d["via"], "via") if "via" in d else None,
+            via=[_list_string(shared, "via") for shared in via],
         )
 
 
 @dataclass
 class MemoryRelatedGroup:
+    """One related group. ``count`` counts distinct related memories when
+    ``count_exact``; otherwise it is the group's evidence pair count, an upper
+    bound on them."""
+
     group: MemoryRelatedGroupKind
     count: int
+    count_exact: bool
     items: list[MemoryRelatedItem]
     next_cursor: Optional[str]
 
@@ -2264,6 +2365,7 @@ class MemoryRelatedGroup:
         return cls(
             group=MemoryRelatedGroupKind(d.get("group")),
             count=_list_uint(d.get("count"), "count"),
+            count_exact=_list_bool(d.get("count_exact"), "count_exact"),
             items=[
                 MemoryRelatedItem.from_dict(item)
                 for item in _memory_read_items(d.get("items"), "items")

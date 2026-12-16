@@ -493,14 +493,16 @@ describe("scoped Memories HTTP reads", () => {
   it("reads grouped related memories and rejects invalid related responses", async () => {
     const path = `/v1/memories/${memoryId}/related`;
     const via = "2d82d33f-740f-4441-99a0-2f52f961f17c";
+    const otherVia = "5a3c1f0e-1d2b-4c3d-8e4f-5a6b7c8d9e0f";
     const items = Array.from({ length: 5 }, (_, i) => ({
       ...memory,
       memory_id: (BigInt(peerId) + BigInt(i)).toString(),
-      via,
+      via: [via, otherVia],
     }));
     const group = {
       group: "shared_entity",
       count: 6,
+      count_exact: false,
       items,
       next_cursor: "next/related",
     };
@@ -508,6 +510,8 @@ describe("scoped Memories HTTP reads", () => {
       Response.json({ data: [group], meta: {} }),
       Response.json({ data: [{ ...group, group: "unknown_group", items: [] }], meta: {} }),
       Response.json({ data: [{ ...group, items: [{ ...memory, memory_id: 123 }] }], meta: {} }),
+      Response.json({ data: [{ ...group, items: [{ ...items[0], via }] }], meta: {} }),
+      Response.json({ data: [{ ...group, count_exact: undefined }], meta: {} }),
       Response.json({ data: [], meta: [] }),
       memoryReadProblem(path),
     );
@@ -530,12 +534,17 @@ describe("scoped Memories HTTP reads", () => {
     expect(result.data[0]).toMatchObject({
       group: "shared_entity",
       count: 6,
+      countExact: false,
       nextCursor: "next/related",
     });
     expect(result.data[0]!.items.map((item) => item.memoryId)).toEqual(
       items.map((item) => item.memory_id),
     );
-    expect(result.data[0]!.items[0]).toMatchObject({ via, kind: "episodic", sessionId: 8n });
+    expect(result.data[0]!.items[0]).toMatchObject({
+      via: [via, otherVia],
+      kind: "episodic",
+      sessionId: 8n,
+    });
 
     const unknownGroup = client.memoryRelated(memoryId);
     await expect(unknownGroup).rejects.toBeInstanceOf(BrainHttpError);
@@ -550,6 +559,12 @@ describe("scoped Memories HTTP reads", () => {
       status: 0,
       code: "transport",
       message: "decode memories related: invalid memoryId",
+    });
+    await expect(client.memoryRelated(memoryId)).rejects.toMatchObject({
+      message: "decode memories related: invalid via",
+    });
+    await expect(client.memoryRelated(memoryId)).rejects.toMatchObject({
+      message: "decode memories related: invalid group",
     });
     await expect(client.memoryRelated(memoryId)).rejects.toMatchObject({
       status: 0,

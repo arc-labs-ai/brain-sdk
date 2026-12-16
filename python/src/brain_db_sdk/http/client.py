@@ -755,6 +755,7 @@ class BrainHttpClient:
         self,
         type_id: Optional[int] = None,
         prefix: Optional[str] = None,
+        kind: Optional[str] = None,
         mention_count_min: Optional[int] = None,
         include_tombstoned: Optional[bool] = None,
         include_merged: Optional[bool] = None,
@@ -767,6 +768,11 @@ class BrainHttpClient:
         parameter: an :attr:`EntityType.entity_type_id`. Omitted, every type
         of the space is listed.
 
+        ``kind`` keeps entities of one open kind (``person``,
+        ``organization``, … or a detection label, with or without its schema
+        namespace); an entity created without labelled evidence has no kind
+        and is listed only without this filter.
+
         ``cursor`` resumes after a previous page's ``next_cursor``; keep the
         other filters identical across pages, because the cursor is bound to
         them.
@@ -775,6 +781,7 @@ class BrainHttpClient:
             {
                 "type_id": type_id,
                 "prefix": prefix,
+                "kind": kind,
                 "mention_count_min": mention_count_min,
                 "include_tombstoned": include_tombstoned,
                 "include_merged": include_merged,
@@ -839,21 +846,36 @@ class BrainHttpClient:
         entity_id: str,
         direction: Optional[str] = None,
         relation_types: Optional[Sequence[str]] = None,
+        labels: Optional[Sequence[str]] = None,
         max_depth: Optional[int] = None,
         max_nodes: Optional[int] = None,
+        as_of_unix_nanos: Optional[int] = None,
+        valid_from_unix_nanos: Optional[int] = None,
+        valid_to_unix_nanos: Optional[int] = None,
         include_superseded: Optional[bool] = None,
     ) -> TraverseResult:
         """Walk the relation graph outward from one entity.
 
         ``direction`` is ``"outgoing"`` (the default), ``"incoming"`` or
-        ``"both"``.
+        ``"both"``. ``relation_types`` and ``labels`` (open labels) each admit
+        a relation matching one entry; empty or omitted admits any.
+
+        ``as_of_unix_nanos`` keeps relations valid at that instant;
+        ``valid_from_unix_nanos`` / ``valid_to_unix_nanos`` keep relations
+        whose validity overlaps ``[valid_from, valid_to)``, either bound
+        optional. ``as_of_unix_nanos`` and a window are exclusive. A relation
+        with no recorded validity passes every filter.
         """
         body = _compact(
             {
                 "direction": direction,
                 "relation_types": (list(relation_types) if relation_types is not None else None),
+                "labels": list(labels) if labels is not None else None,
                 "max_depth": max_depth,
                 "max_nodes": max_nodes,
+                "as_of_unix_nanos": as_of_unix_nanos,
+                "valid_from_unix_nanos": valid_from_unix_nanos,
+                "valid_to_unix_nanos": valid_to_unix_nanos,
                 "include_superseded": include_superseded,
             }
         )
@@ -873,6 +895,10 @@ class BrainHttpClient:
         entity_id: str,
         direction: Optional[str] = None,
         relation_type: Optional[str] = None,
+        label: Optional[str] = None,
+        as_of_unix_nanos: Optional[int] = None,
+        valid_from_unix_nanos: Optional[int] = None,
+        valid_to_unix_nanos: Optional[int] = None,
         include_superseded: Optional[bool] = None,
         include_tombstoned: Optional[bool] = None,
         limit: Optional[int] = None,
@@ -885,7 +911,14 @@ class BrainHttpClient:
 
         ``relation_type`` goes on the wire as ``type`` — the edge's query struct
         renames it, because ``type`` is a Rust keyword there just as it is a
-        builtin here.
+        builtin here. ``label`` keeps relations whose open label has the same
+        canonical form.
+
+        ``as_of_unix_nanos`` keeps relations valid at that instant;
+        ``valid_from_unix_nanos`` / ``valid_to_unix_nanos`` keep relations
+        whose validity overlaps ``[valid_from, valid_to)``, either bound
+        optional. ``as_of_unix_nanos`` and a window are exclusive. A relation
+        with no recorded validity passes every filter.
 
         ``cursor`` resumes after a previous page's ``next_cursor``; keep the
         other filters identical across pages, because the cursor is bound to
@@ -895,6 +928,10 @@ class BrainHttpClient:
             {
                 "direction": direction,
                 "type": relation_type,
+                "label": label,
+                "as_of_unix_nanos": as_of_unix_nanos,
+                "valid_from_unix_nanos": valid_from_unix_nanos,
+                "valid_to_unix_nanos": valid_to_unix_nanos,
                 "include_superseded": include_superseded,
                 "include_tombstoned": include_tombstoned,
                 "limit": limit,
@@ -981,8 +1018,21 @@ class BrainHttpClient:
         include_memories: Optional[bool] = None,
         include_memory_edges: Optional[bool] = None,
         include_tombstoned: Optional[bool] = None,
+        as_of_unix_nanos: Optional[int] = None,
+        valid_from_unix_nanos: Optional[int] = None,
+        valid_to_unix_nanos: Optional[int] = None,
     ) -> GraphPage:
-        """A page of the typed graph: nodes, edges, and a cursor."""
+        """A page of the typed graph: at most ``limit`` rows (nodes plus
+        edges), each on exactly one page, and a cursor.
+
+        The validity filters keep only relations and statements; entity and
+        memory nodes are not filtered.
+        ``as_of_unix_nanos`` keeps rows valid at that instant;
+        ``valid_from_unix_nanos`` / ``valid_to_unix_nanos`` keep rows
+        whose validity overlaps ``[valid_from, valid_to)``, either bound
+        optional. ``as_of_unix_nanos`` and a window are exclusive. A relation
+        with no recorded validity passes every filter.
+        """
         query = _compact(
             {
                 "limit": limit,
@@ -991,6 +1041,9 @@ class BrainHttpClient:
                 "include_memories": include_memories,
                 "include_memory_edges": include_memory_edges,
                 "include_tombstoned": include_tombstoned,
+                "as_of_unix_nanos": as_of_unix_nanos,
+                "valid_from_unix_nanos": valid_from_unix_nanos,
+                "valid_to_unix_nanos": valid_to_unix_nanos,
             }
         )
         return GraphPage.from_dict(self._request("GET", "/v1/graph", query=query, idempotent=True))

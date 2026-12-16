@@ -52,12 +52,16 @@ from brain_db_sdk.http import (
     BrainHttpError,
     CreatedAt,
     EntityDetail,
-    GenericRelationLabel,
     InstantTimePoint,
     KnownUnknown,
     LlmProviderDefaults,
     Modality,
     OpenRelationLabel,
+    RelationEvidence,
+    RelationRole,
+    RelationSource,
+    TraversalNode,
+    GraphStatement,
     Polarity,
     MemoryListTotal,
     MemoryListTotalExactness,
@@ -74,7 +78,6 @@ from brain_db_sdk.http import (
     StatementObject,
     StatementValue,
     TimePrecision,
-    TypedRelationLabel,
 )
 from brain_db_sdk.http.client import _SameOriginAuthRedirect
 from brain_db_sdk.http.metadata import parse_receipt
@@ -1154,7 +1157,7 @@ def _traversal_relations() -> dict:
     return json.loads(fixture.read_text(encoding="utf-8"))
 
 
-def test_traversal_preserves_declared_open_and_assertion_projected_relations(
+def test_traversal_steps_follow_walk_order_and_name_each_relation(
     edge: tuple[BrainHttpClient, _Recorder],
 ) -> None:
     client, rec = edge
@@ -1167,42 +1170,84 @@ def test_traversal_preserves_declared_open_and_assertion_projected_relations(
     assert declared.to == opened.from_
     assert opened.to == projected.from_
     assert [declared.depth, opened.depth, projected.depth] == [1, 2, 3]
+    assert [declared.direction, opened.direction, projected.direction] == [
+        "forward",
+        "reverse",
+        "forward",
+    ]
     assert declared.relation_id == "00000000-0000-0000-0000-000000000011"
-    assert declared.label == {"typed": TypedRelationLabel("org:works_at", None)}
-    assert declared.assertion_id is None and declared.ordinal is None
+    assert (declared.relation_type, declared.open_label) == ("org:works_at", None)
+    assert declared.symmetric is False
+    assert declared.evidence == RelationEvidence(1, [RelationSource("42", None)])
     assert declared.recurrence == Recurrence.RECURRING
-    assert opened.relation_id == "00000000-0000-0000-0000-000000000012"
-    assert opened.label == {
-        "typed": TypedRelationLabel(
-            "brain:related_to", OpenRelationLabel("coaches", "provides regular training")
-        )
-    }
-    assert projected.label == {
-        "generic": GenericRelationLabel("recipient", "send", "cause to be delivered", "en")
-    }
-    assert projected.relation_id is None
-    assert projected.assertion_id == AssertionId(
+    assert opened.symmetric is True
+    assert opened.open_label == OpenRelationLabel("coaches", "provides regular training")
+    assert projected.open_label == OpenRelationLabel(
+        "sent", "cause to be delivered", RelationRole("recipient"), 17
+    )
+    assert projected.evidence.count == 3
+    assert projected.evidence.sources[0].assertion_id == AssertionId(
         "170141183460469231731687303715884105728", 9_007_199_254_740_993, 2
     )
-    assert projected.ordinal == 0
     assert (projected.polarity, projected.modality, projected.recurrence) == (
         Polarity.NEGATIVE,
         Modality.POSSIBLE,
         Recurrence.SINGLE,
     )
+    assert out.nodes[0] == TraversalNode(start, "Ada", "person")
+    assert out.nodes[2] == TraversalNode("00000000-0000-0000-0000-000000000003", None, None)
 
 
-def test_traversal_rejects_a_step_without_a_relation_label(
+def test_traversal_refuses_an_unknown_step_direction(
     edge: tuple[BrainHttpClient, _Recorder],
 ) -> None:
     client, rec = edge
     response = _traversal_relations()
-    step = response["paths"][0]["steps"][0]
-    del step["label"]
-    step["relation_type"] = "org:works_at"
+    response["paths"][0]["steps"][0]["direction"] = "sideways"
     rec.responses = [(200, response, {})]
-    with pytest.raises(KeyError, match="label"):
+    with pytest.raises(ValueError, match="direction"):
         client.traverse_relations("ent-1")
+
+
+def test_traversal_refuses_more_evidence_sources_than_a_read_lists(
+    edge: tuple[BrainHttpClient, _Recorder],
+) -> None:
+    client, rec = edge
+    response = _traversal_relations()
+    evidence = response["paths"][0]["steps"][0]["evidence"]
+    evidence["sources"] = evidence["sources"] * 33
+    rec.responses = [(200, response, {})]
+    with pytest.raises(ValueError, match="at most 32 sources"):
+        client.traverse_relations("ent-1")
+
+
+def test_graph_relation_and_traversal_reads_send_their_label_and_validity_filters(
+    edge: tuple[BrainHttpClient, _Recorder],
+) -> None:
+    client, rec = edge
+    rec.responses = [
+        (200, _traversal_relations(), {}),
+        (200, {"relations": [], "count": 0}, {}),
+        (200, {"nodes": [], "edges": []}, {}),
+        (200, {"entities": [], "count": 0}, {}),
+    ]
+    client.traverse_relations(
+        "ent-1", relation_types=["org:works_at"], labels=["coaches"], as_of_unix_nanos=5
+    )
+    client.list_relations("ent-1", label="moved to", valid_from_unix_nanos=100)
+    client.graph_fetch(valid_from_unix_nanos=1, valid_to_unix_nanos=9)
+    client.list_entities(kind="person")
+    traverse, relations, graph, entities = rec.requests
+    assert traverse["body"] == {
+        "relation_types": ["org:works_at"],
+        "labels": ["coaches"],
+        "as_of_unix_nanos": 5,
+    }
+    assert relations["path"] == (
+        "/v1/entities/ent-1/relations?label=moved+to&valid_from_unix_nanos=100"
+    )
+    assert graph["path"] == "/v1/graph?valid_from_unix_nanos=1&valid_to_unix_nanos=9"
+    assert entities["path"] == "/v1/entities?kind=person"
 
 
 def test_relation_writes_send_open_wording_and_omit_an_unspecified_definition(
@@ -1252,12 +1297,27 @@ def test_write_assertion_contract_graph_qualifies_only_relation_edges(
                         "to_id": "ent-2",
                         "kind": "relation",
                         "relation_id": "rel-1",
-                        "label": {"typed": {"relation_type": "knows"}},
+                        "relation_type": "knows",
+                        "open_label": None,
+                        "symmetric": True,
+                        "evidence": {"count": 2, "sources": []},
                         "polarity": "negative",
                         "modality": "permitted",
                         "recurrence": "single",
                     },
                     {"from_id": "42", "to_id": "ent-2", "kind": "mentions", "label": ""},
+                    {
+                        "from_id": "ent-1",
+                        "to_id": "stmt-1",
+                        "kind": "has_statement",
+                        "label": "salary",
+                        "statement": {
+                            "statement_id": "stmt-1",
+                            "predicate": "brain:salary--1a2b3c4d5e6f7081",
+                            "state": "contested",
+                        },
+                    },
+                    {"from_id": "43", "to_id": "42", "kind": "supersedes", "label": "supersedes"},
                 ],
             },
             {},
@@ -1265,10 +1325,83 @@ def test_write_assertion_contract_graph_qualifies_only_relation_edges(
     ]
     page = client.graph_fetch()
     assert page.next_cursor is None
-    relation, mention = page.edges
+    relation, mention, has_statement, supersedes = page.edges
     assert (relation.from_id, relation.to_id) == ("ent-1", "ent-2")
     assert (relation.polarity, relation.modality) == (Polarity.NEGATIVE, Modality.PERMITTED)
-    assert (mention.polarity, mention.modality) == (None, None)
+    assert (relation.relation_type, relation.symmetric, relation.label) == ("knows", True, None)
+    assert relation.evidence == RelationEvidence(2, [])
+    assert (mention.polarity, mention.modality, mention.statement) == (None, None, None)
+    assert has_statement.statement == GraphStatement(
+        "stmt-1", "brain:salary--1a2b3c4d5e6f7081", "contested"
+    )
+    assert (supersedes.kind, supersedes.label) == ("supersedes", "supersedes")
+
+
+def test_graph_nodes_carry_declared_type_open_kind_and_statement_state(
+    edge: tuple[BrainHttpClient, _Recorder],
+) -> None:
+    client, rec = edge
+    rec.responses = [
+        (
+            200,
+            {
+                "nodes": [
+                    {
+                        "id": "ent-1",
+                        "kind": "entity",
+                        "label": "Sarah Chen",
+                        "type_qname": "org:Person",
+                        "entity_kind": "person",
+                    },
+                    {
+                        "id": "ent-2",
+                        "kind": "entity",
+                        "label": "Aurora",
+                        "type_qname": None,
+                        "entity_kind": None,
+                    },
+                    {
+                        "id": "stmt-1",
+                        "kind": "statement",
+                        "label": "salary: 120000",
+                        "type_qname": None,
+                        "entity_kind": None,
+                        "state": "contested",
+                    },
+                ],
+                "edges": [],
+            },
+            {},
+        )
+    ]
+    declared, open_type, statement = client.graph_fetch().nodes
+    assert (declared.type_qname, declared.entity_kind, declared.state) == (
+        "org:Person",
+        "person",
+        None,
+    )
+    assert (open_type.type_qname, open_type.entity_kind) == (None, None)
+    assert statement.state == "contested"
+
+
+def test_graph_refuses_a_fact_edge_without_its_statement(
+    edge: tuple[BrainHttpClient, _Recorder],
+) -> None:
+    client, rec = edge
+    rec.responses = [
+        (
+            200,
+            {
+                "nodes": [],
+                "edges": [
+                    {"from_id": "ent-1", "to_id": "ent-2", "kind": "fact", "label": "works_at"}
+                ],
+            },
+            {},
+        )
+    ]
+    with pytest.raises(ValueError, match="statement"):
+        client.graph_fetch()
 
 
 def test_write_assertion_contract_inspect_reads_untraced_sections(
@@ -2063,16 +2196,16 @@ def test_write_assertion_contract_read_carries_qualifiers_and_supersession_prove
             200,
             {
                 "relation_id": "rel-2",
-                "assertion_id": None,
-                "ordinal": None,
-                "label": {"typed": {"relation_type": "works_at"}},
+                "relation_type": "works_at",
+                "open_label": None,
+                "symmetric": False,
+                "evidence": {"count": 1, "sources": [{"memory_id": "42", "assertion_id": None}]},
                 "from_entity": "ent-1",
                 "to_entity": "ent-2",
                 "record": {
                     "confidence": 0.9,
                     "valid_from_unix_nanos": 1,
                     "valid_to_unix_nanos": 0,
-                    "is_symmetric": False,
                     "tombstoned": False,
                     # The blob a supersede would otherwise drop, read back as hex.
                     "properties": "0badc0de",
@@ -2093,7 +2226,7 @@ def test_write_assertion_contract_read_carries_qualifiers_and_supersession_prove
     ]
     rel = client.get_relation("rel-2")
     record = rel.record
-    assert record is not None
+    assert rel.evidence == RelationEvidence(1, [RelationSource("42", None)])
     assert record.properties == "0badc0de"
     assert (record.version, record.supersedes, record.superseded_by) == (2, "rel-1", None)
     assert record.chain_root == "rel-1"
@@ -3679,10 +3812,10 @@ def test_memory_related_reads_groups_and_refuses_unknown_groups(edge, memory_lis
     assert result.meta == MemoryRelatedMeta()
     group = result.data[0]
     assert group.group is MemoryRelatedGroupKind.SHARED_ENTITY
-    assert group.count == 2
+    assert (group.count, group.count_exact) == (2, True)
     assert group.next_cursor == "next/related+"
     assert group.items[0].session_id == 9007199254740993
-    assert group.items[0].via == "entity-1"
+    assert group.items[0].via == ["entity-1", "pair-2"]
     with pytest.raises(ValueError, match="future_group"):
         client.memory_related("42")
     assert rec.requests[1]["path"] == "/v1/memories/42/related"
@@ -3706,62 +3839,77 @@ def test_get_session_reads_detail_and_requires_canonical_id(edge) -> None:
 
 
 def test_relation_list_rows_share_one_shape(edge) -> None:
-    """A stored relation and an assertion projection decode from one row shape:
-    the projection's ``record`` and ``relation_id`` are null, never absent."""
+    """A directly written relation and one projected from assertions decode
+    from one row shape: identity, evidence and record are always present."""
     client, rec = edge
-    typed = {
+    record = {
+        "confidence": 0.5,
+        "valid_from_unix_nanos": 0,
+        "valid_to_unix_nanos": 0,
+        "tombstoned": False,
+        "properties": None,
+        "version": 1,
+        "superseded_by": None,
+        "supersedes": None,
+        "chain_root": "rel-1",
+        "extractor_id": 0,
+        "extracted_at_unix_nanos": 1,
+        "tombstoned_at_unix_nanos": 0,
+    }
+    written = {
         "relation_id": "rel-1",
-        "assertion_id": None,
-        "ordinal": None,
-        "label": {"typed": {"relation_type": "works_at"}},
+        "relation_type": "works_at",
+        "open_label": None,
+        "symmetric": False,
+        "evidence": {"count": 1, "sources": [{"memory_id": "41", "assertion_id": None}]},
         "from_entity": "ent-1",
         "to_entity": "ent-2",
         "polarity": "positive",
         "modality": "actual",
         "recurrence": "single",
-        "record": {
-            "confidence": 0.5,
-            "valid_from_unix_nanos": 0,
-            "valid_to_unix_nanos": 0,
-            "is_symmetric": False,
-            "tombstoned": False,
-            "properties": None,
-            "version": 1,
-            "superseded_by": None,
-            "supersedes": None,
-            "chain_root": "rel-1",
-            "extractor_id": 0,
-            "extracted_at_unix_nanos": 1,
-            "tombstoned_at_unix_nanos": 0,
-        },
+        "record": record,
     }
     projected = {
-        "relation_id": None,
-        "assertion_id": {"memory_id": "42", "generation": "1", "ordinal": 2},
-        "ordinal": 0,
-        "label": {
-            "generic": {
-                "slot": "participant",
-                "base_form": "work alongside",
-                "definition": "collaborate with on assigned work",
-                "lang": "en",
-            }
+        "relation_id": "rel-2",
+        "relation_type": "brain:related_to",
+        "open_label": {
+            "text": "works alongside",
+            "definition": "collaborate with on assigned work",
+            "role": {"slot": "participant"},
+            "predicate_id": 9,
+        },
+        "symmetric": True,
+        "evidence": {
+            "count": 4,
+            "sources": [
+                {
+                    "memory_id": "42",
+                    "assertion_id": {"memory_id": "42", "generation": "1", "ordinal": 2},
+                },
+                {"memory_id": "43", "assertion_id": None},
+            ],
         },
         "from_entity": "ent-1",
         "to_entity": "ent-3",
         "polarity": "positive",
         "modality": "actual",
         "recurrence": "recurring",
-        "record": None,
+        "record": record | {"chain_root": "rel-2"},
     }
-    assert typed.keys() == projected.keys()
-    rec.responses = [(200, {"relations": [typed, projected], "count": 2}, {})]
-    stored, generic = client.list_relations("ent-1").relations
-    assert stored.record is not None and stored.record.chain_root == "rel-1"
-    assert generic.record is None and generic.relation_id is None and generic.ordinal == 0
-
-    rec.responses = [
-        (200, {"relations": [projected | {"record": typed["record"]}], "count": 1}, {})
+    assert written.keys() == projected.keys()
+    rec.responses = [(200, {"relations": [written, projected], "count": 2}, {})]
+    stored, open_relation = client.list_relations("ent-1").relations
+    assert stored.record.chain_root == "rel-1" and stored.symmetric is False
+    assert open_relation.symmetric is True
+    assert open_relation.open_label == OpenRelationLabel(
+        "works alongside", "collaborate with on assigned work", RelationRole("participant"), 9
+    )
+    assert open_relation.evidence.count == 4
+    assert [source.assertion_id for source in open_relation.evidence.sources] == [
+        AssertionId("42", 1, 2),
+        None,
     ]
-    with pytest.raises(ValueError, match="record does not match"):
+
+    rec.responses = [(200, {"relations": [projected | {"record": None}], "count": 1}, {})]
+    with pytest.raises((TypeError, AttributeError, KeyError)):
         client.list_relations("ent-1")

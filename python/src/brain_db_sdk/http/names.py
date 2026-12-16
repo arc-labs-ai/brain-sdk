@@ -48,6 +48,7 @@ EdgeKind = Literal[
     "supports",
     "references",
     "part_of",
+    "supersedes",
     "unknown",
 ]
 ResolutionTier = Literal[

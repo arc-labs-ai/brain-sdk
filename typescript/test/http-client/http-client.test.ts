@@ -356,7 +356,7 @@ describe("read-side, entity, graph and schema routes", () => {
     });
   }
 
-  it("traversal preserves declared, open, and assertion-projected relations", async () => {
+  it("traversal carries relation identity, walk direction and the reached nodes", async () => {
     replies = [[200, readFileSync(TRAVERSAL_RELATIONS, "utf8")]];
     const start = "00000000-0000-0000-0000-000000000001";
     const result = await client.traverseRelations(start, { maxDepth: 3 });
@@ -365,48 +365,76 @@ describe("read-side, entity, graph and schema routes", () => {
     const steps = result.paths[0]!.steps;
     const [declared, open, projected] = steps;
     expect(steps.map((step) => step.depth)).toEqual([1, 2, 3]);
+    expect(steps.map((step) => step.direction)).toEqual(["forward", "reverse", "forward"]);
     expect(declared!.from).toBe(start);
     expect(declared!.to).toBe(open!.from);
     expect(open!.to).toBe(projected!.from);
-    expect(declared!.relationId).toBe("00000000-0000-0000-0000-000000000011");
-    expect(declared!.label.typed).toEqual({ relationType: "org:works_at" });
-    expect(declared!.recurrence).toBe("recurring");
-    expect(open!.relationId).toBe("00000000-0000-0000-0000-000000000012");
-    expect(open!.label.typed).toEqual({
-      relationType: "brain:related_to",
-      openLabel: { text: "coaches", definition: "provides regular training" },
+    expect(declared).toMatchObject({
+      relationId: "00000000-0000-0000-0000-000000000011",
+      relationType: "org:works_at",
+      openLabel: null,
+      symmetric: false,
+      evidence: { count: 1, sources: [{ memoryId: "42", assertionId: null }] },
+      recurrence: "recurring",
     });
-    expect(projected!.label.generic).toEqual({
-      slot: "recipient",
-      baseForm: "send",
+    expect(open!.symmetric).toBe(true);
+    expect(open!.openLabel).toEqual({
+      text: "coaches",
+      definition: "provides regular training",
+      role: null,
+      predicateId: null,
+    });
+    expect(projected!.openLabel).toEqual({
+      text: "sent",
       definition: "cause to be delivered",
-      lang: "en",
+      role: { slot: "recipient" },
+      predicateId: 17,
     });
-    expect(declared!.assertionId).toBeNull();
-    expect(declared!.ordinal).toBeNull();
-    expect(projected!.relationId).toBeNull();
-    expect(projected!.assertionId).toEqual({
+    expect(projected!.evidence.count).toBe(3);
+    expect(projected!.evidence.sources[0]!.assertionId).toEqual({
       memoryId: "170141183460469231731687303715884105728",
       generation: 9007199254740993n,
       ordinal: 2,
     });
-    expect(projected!.ordinal).toBe(0);
     expect(projected).toMatchObject({
       polarity: "negative",
       modality: "possible",
       recurrence: "single",
     });
+    expect(result.nodes).toEqual([
+      { entityId: start, name: "Ada", kind: "person" },
+      { entityId: "00000000-0000-0000-0000-000000000002", name: "Acme", kind: "organization" },
+      { entityId: "00000000-0000-0000-0000-000000000003", name: null, kind: null },
+      { entityId: "00000000-0000-0000-0000-000000000004", name: "Lima", kind: "place" },
+    ]);
   });
 
-  it("traversal rejects a step without a relation label", async () => {
+  it("traversal rejects a step without its relation identity", async () => {
     const response = JSON.parse(readFileSync(TRAVERSAL_RELATIONS, "utf8"));
-    const step = response.paths[0].steps[0];
-    delete step.label;
-    step.relation_type = "org:works_at";
+    delete response.paths[0].steps[0].evidence;
     replies = [[200, response]];
-    await expect(client.traverseRelations("e1")).rejects.toThrow(
-      "invalid HTTP relation label or identity",
-    );
+    await expect(client.traverseRelations("e1")).rejects.toThrow("invalid HTTP relation identity");
+  });
+
+  it("traversal rejects an unknown walk direction", async () => {
+    const response = JSON.parse(readFileSync(TRAVERSAL_RELATIONS, "utf8"));
+    response.paths[0].steps[0].direction = "sideways";
+    replies = [[200, response]];
+    await expect(client.traverseRelations("e1")).rejects.toThrow();
+  });
+
+  it("traversal sends labels and validity bounds in its body", async () => {
+    replies = [[200, { paths: [], nodes: [], total_paths: 0, truncated: false }]];
+    await client.traverseRelations("e1", {
+      labels: ["coaches"],
+      validFromUnixNanos: 10n,
+      validToUnixNanos: 20n,
+    });
+    expect(seen[0]!.body).toEqual({
+      labels: ["coaches"],
+      valid_from_unix_nanos: 10,
+      valid_to_unix_nanos: 20,
+    });
   });
 
   it("relation writes send open wording and omit an unspecified definition", async () => {
@@ -534,6 +562,7 @@ describe("query parameters", () => {
     replies = [[200, { entities: [], count: 0 }]];
     await client.listEntities({
       typeId: 3,
+      kind: "person",
       prefix: "Ada",
       mentionCountMin: 2,
       includeTombstoned: true,
@@ -541,7 +570,7 @@ describe("query parameters", () => {
       limit: 10,
     });
     expect(seen[0]!.path).toBe(
-      "/v1/entities?type_id=3&prefix=Ada&mention_count_min=2" +
+      "/v1/entities?type_id=3&kind=person&prefix=Ada&mention_count_min=2" +
         "&include_tombstoned=true&include_merged=false&limit=10",
     );
   });
@@ -576,6 +605,14 @@ describe("query parameters", () => {
       [
         () => client.listRelations("e1", { includeSuperseded: true }),
         "/v1/entities/e1/relations?include_superseded=true",
+      ],
+      [
+        () => client.listRelations("e1", { label: "coaches", asOfUnixNanos: 5n }),
+        "/v1/entities/e1/relations?label=coaches&as_of_unix_nanos=5",
+      ],
+      [
+        () => client.graphFetch({ validFromUnixNanos: 1n, validToUnixNanos: 9n }),
+        "/v1/graph?valid_from_unix_nanos=1&valid_to_unix_nanos=9",
       ],
     ];
     for (const [call, expected, body = {}] of cases) {
@@ -737,9 +774,10 @@ describe("supersession, provenance and merge redirects", () => {
         200,
         {
           relation_id: "r2",
-          assertion_id: null,
-          ordinal: null,
-          label: { typed: { relation_type: "org:works_at" } },
+          relation_type: "org:works_at",
+          open_label: null,
+          symmetric: false,
+          evidence: { count: 2, sources: [{ memory_id: "42", assertion_id: null }] },
           from_entity: "e1",
           to_entity: "e2",
           polarity: "negative",
@@ -749,7 +787,6 @@ describe("supersession, provenance and merge redirects", () => {
             confidence: 0.9,
             valid_from_unix_nanos: 1,
             valid_to_unix_nanos: 0,
-            is_symmetric: false,
             tombstoned: false,
             properties: "0badc0de",
             version: 2,
@@ -765,7 +802,8 @@ describe("supersession, provenance and merge redirects", () => {
     ];
     const out = await client.getRelation("r2");
     expect(out).toMatchObject({ polarity: "negative", modality: "intended", recurrence: "single" });
-    if (out.relationId !== "r2") throw new Error("expected typed relation r2");
+    expect(out.relationId).toBe("r2");
+    expect(out.evidence).toEqual({ count: 2, sources: [{ memoryId: "42", assertionId: null }] });
     const record = out.record;
     // The blob a supersede would otherwise drop, read back as hex.
     expect(record.properties).toBe("0badc0de");
@@ -778,61 +816,75 @@ describe("supersession, provenance and merge redirects", () => {
     expect(record.tombstonedAtUnixNanos).toBe(0n);
   });
 
-  it("decodes stored and assertion-projected relation rows from one shape", async () => {
-    const stored = {
+  it("decodes declared and open relation rows from one shape", async () => {
+    const record = {
+      confidence: 0.5,
+      valid_from_unix_nanos: 0,
+      valid_to_unix_nanos: 0,
+      tombstoned: false,
+      properties: null,
+      version: 1,
+      superseded_by: null,
+      supersedes: null,
+      chain_root: "r1",
+      extractor_id: 0,
+      extracted_at_unix_nanos: 1,
+      tombstoned_at_unix_nanos: 0,
+    };
+    const declared = {
       relation_id: "r1",
-      assertion_id: null,
-      ordinal: null,
-      label: { typed: { relation_type: "org:works_at" } },
+      relation_type: "org:works_at",
+      open_label: null,
+      symmetric: false,
+      evidence: { count: 1, sources: [{ memory_id: "7", assertion_id: null }] },
       from_entity: "e1",
       to_entity: "e2",
       polarity: "positive",
       modality: "actual",
       recurrence: "single",
-      record: {
-        confidence: 0.5,
-        valid_from_unix_nanos: 0,
-        valid_to_unix_nanos: 0,
-        is_symmetric: false,
-        tombstoned: false,
-        properties: null,
-        version: 1,
-        superseded_by: null,
-        supersedes: null,
-        chain_root: "r1",
-        extractor_id: 0,
-        extracted_at_unix_nanos: 1,
-        tombstoned_at_unix_nanos: 0,
-      },
+      record,
     };
-    const projected = {
-      relation_id: null,
-      assertion_id: { memory_id: "42", generation: "1", ordinal: 2 },
-      ordinal: 0,
-      label: {
-        generic: {
-          slot: "participant",
-          base_form: "work alongside",
-          definition: "collaborate with on assigned work",
-          lang: "en",
-        },
+    const open = {
+      ...declared,
+      relation_id: "r3",
+      relation_type: "brain:related_to",
+      open_label: {
+        text: "works alongside",
+        definition: "collaborate with on assigned work",
+        role: { slot: "participant" },
+        predicate_id: 9,
       },
-      from_entity: "e1",
+      symmetric: true,
+      evidence: {
+        count: 40,
+        sources: [
+          { memory_id: "42", assertion_id: { memory_id: "42", generation: "1", ordinal: 2 } },
+        ],
+      },
       to_entity: "e3",
-      polarity: "positive",
-      modality: "actual",
       recurrence: "recurring",
-      record: null,
     };
-    expect(Object.keys(stored).sort()).toEqual(Object.keys(projected).sort());
-    replies = [[200, { relations: [stored, projected], count: 2 }]];
-    const [typed, generic] = (await client.listRelations("e1")).relations;
-    expect(typed!.record?.chainRoot).toBe("r1");
-    expect(generic!.record).toBeNull();
-    expect(generic!.relationId).toBeNull();
+    replies = [[200, { relations: [declared, open], count: 2 }]];
+    const [typed, projected] = (await client.listRelations("e1")).relations;
+    expect(typed!.record.chainRoot).toBe("r1");
+    expect(typed!.symmetric).toBe(false);
+    expect(projected!.symmetric).toBe(true);
+    expect(projected!.openLabel?.predicateId).toBe(9);
+    expect(projected!.evidence.count).toBe(40);
+    expect(projected!.evidence.sources[0]!.assertionId).toEqual({
+      memoryId: "42",
+      generation: 1n,
+      ordinal: 2,
+    });
 
-    replies = [[200, { relations: [{ ...projected, record: stored.record }], count: 1 }]];
+    replies = [[200, { relations: [{ ...open, record: null }], count: 1 }]];
     await expect(client.listRelations("e1")).rejects.toThrow("invalid HTTP relation record");
+
+    const tooMany = Array.from({ length: 33 }, () => ({ memory_id: "1", assertion_id: null }));
+    replies = [
+      [200, { relations: [{ ...open, evidence: { count: 33, sources: tooMany } }], count: 1 }],
+    ];
+    await expect(client.listRelations("e1")).rejects.toThrow("invalid HTTP relation identity");
   });
 
   it("discloses a merged-away id through resolvedFrom", async () => {
@@ -1061,10 +1113,11 @@ describe("write assertion contracts", () => {
               from_id: "e1",
               to_id: "e2",
               kind: "relation",
-              label: { typed: { relation_type: "org:works_at" } },
               relation_id: "r2",
-              assertion_id: null,
-              ordinal: null,
+              relation_type: "org:works_at",
+              open_label: null,
+              symmetric: false,
+              evidence: { count: 1, sources: [] },
               polarity: "negative",
               modality: "permitted",
               recurrence: "single",
@@ -1090,6 +1143,90 @@ describe("write assertion contracts", () => {
     expect(mention?.polarity ?? null).toBeNull();
     expect(mention?.modality ?? null).toBeNull();
     expect(mention?.recurrence ?? null).toBeNull();
+  });
+
+  it("reads graph statement edges, node kinds and states, and supersedes links", async () => {
+    const statement = (state: string) => ({
+      statement_id: "s1",
+      predicate: "brain:works_at--0a1b2c3d4e5f6071",
+      state,
+    });
+    replies = [
+      [
+        200,
+        {
+          nodes: [
+            { id: "e1", kind: "entity", label: "Ada", type_qname: null, entity_kind: "person" },
+            {
+              id: "s1",
+              kind: "statement",
+              label: "salary: 1",
+              type_qname: null,
+              entity_kind: null,
+              state: "contested",
+            },
+          ],
+          edges: [
+            {
+              from_id: "e1",
+              to_id: "e2",
+              kind: "fact",
+              label: "works at",
+              statement: statement("current"),
+            },
+            {
+              from_id: "e1",
+              to_id: "s1",
+              kind: "has_statement",
+              label: "salary",
+              statement: statement("contested"),
+            },
+            { from_id: "7", to_id: "6", kind: "supersedes", label: "supersedes" },
+          ],
+        },
+      ],
+    ];
+    const page = await client.graphFetch();
+    expect(page.nodes[0]).toEqual({
+      id: "e1",
+      kind: "entity",
+      label: "Ada",
+      typeQname: null,
+      entityKind: "person",
+    });
+    expect(page.nodes[1]!.state).toBe("contested");
+    expect(page.edges[0]).toMatchObject({
+      kind: "fact",
+      statement: {
+        statementId: "s1",
+        predicate: "brain:works_at--0a1b2c3d4e5f6071",
+        state: "current",
+      },
+    });
+    expect(page.edges[2]).toMatchObject({ kind: "supersedes", fromId: "7", toId: "6" });
+
+    replies = [
+      [200, { nodes: [], edges: [{ from_id: "e1", to_id: "e2", kind: "fact", label: "x" }] }],
+    ];
+    await expect(client.graphFetch()).rejects.toThrow("invalid HTTP graph edge statement");
+    replies = [
+      [
+        200,
+        {
+          nodes: [],
+          edges: [
+            {
+              from_id: "1",
+              to_id: "2",
+              kind: "mentions",
+              label: "",
+              statement: statement("current"),
+            },
+          ],
+        },
+      ],
+    ];
+    await expect(client.graphFetch()).rejects.toThrow("invalid HTTP graph edge statement");
   });
 
   it("preserves cited assertion fallbacks, references and clocks in memory inspection", async () => {

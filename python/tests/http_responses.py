@@ -207,7 +207,8 @@ def memory_related_response(row: dict[str, Any], group: str = "shared_entity") -
             {
                 "group": group,
                 "count": 2,
-                "items": [{**row, "via": "entity-1"}],
+                "count_exact": True,
+                "items": [{**row, "via": ["entity-1", "pair-2"]}],
                 "next_cursor": "next/related+",
             }
         ],

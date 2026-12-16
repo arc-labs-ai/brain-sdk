@@ -35,12 +35,12 @@ use brain_db_sdk::http::{
     MemoryLifecycle, MemoryListDir, MemoryListPipeline, MemoryListQuery, MemoryListSort,
     MemoryListState, MemoryPipelineFailureCause, MemoryPipelineStage, MemoryPipelineSummary,
     MemoryTotal, Modality, OpenRelationLabel, Polarity, PredicateResolution, QuantityValue,
-    QuestionView, RecallCell, RecallInput, Recurrence, RelationIdentity, ResolveEntityInput,
-    RetrieverName, SchemaGetQuery, SchemaRederivationState, SchemaReplaceInput, SchemaUploadInput,
+    QuestionView, RecallCell, RecallInput, Recurrence, ResolveEntityInput, RetrieverName,
+    SchemaGetQuery, SchemaRederivationState, SchemaReplaceInput, SchemaUploadInput,
     SchemaValidateInput, ShapeDisposition, SimilarQuery, Source, SourceAttachment, SourceContext,
-    SourceSegment, SpaceCounts, Span, StageKind, StatementObject, StatementValue, StructuralSlot,
-    SubscribeQuery, TimeBound, TimePoint, TimePrecision, TombstoneReason, TraverseInput, TrustTier,
-    UnknownReason, WaitMode, Want, Zone, ZoneOffset,
+    SourceSegment, SpaceCounts, Span, StageKind, StatementObject, StatementValue, StepDirection,
+    StructuralSlot, SubscribeQuery, TimeBound, TimePoint, TimePrecision, TombstoneReason,
+    TraverseInput, TrustTier, UnknownReason, WaitMode, Want, Zone, ZoneOffset,
 };
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -333,10 +333,11 @@ const ENTITIES: &str = r#"{"entities":[{"entity_id":"e1","entity_type_id":7,
   "canonical_name":"Ada Lovelace","aliases":["Ada"],"mention_count":3,
   "created_at_unix_nanos":1,"updated_at_unix_nanos":2,"merged_into":null}],"count":1}"#;
 
-const RELATION: &str = r#"{"relation_id":"r1","assertion_id":null,"ordinal":null,
-  "label":{"typed":{"relation_type":"works_at"}},"from_entity":"e1","to_entity":"e2",
+const RELATION: &str = r#"{"relation_id":"r1","relation_type":"works_at","open_label":null,
+  "symmetric":false,"evidence":{"count":1,"sources":[{"memory_id":"42","assertion_id":null}]},
+  "from_entity":"e1","to_entity":"e2",
   "record":{"confidence":0.9,"valid_from_unix_nanos":1,
-  "valid_to_unix_nanos":0,"is_symmetric":false,"tombstoned":false,"properties":null,
+  "valid_to_unix_nanos":0,"tombstoned":false,"properties":null,
   "version":1,"superseded_by":null,"supersedes":null,"chain_root":"r1","extractor_id":4,
   "extracted_at_unix_nanos":77,"tombstoned_at_unix_nanos":0},
   "polarity":"negative","modality":"scheduled","recurrence":"single"}"#;
@@ -362,10 +363,11 @@ const ENTITY_REDIRECTED: &str = r#"{"entity_id":"e9","entity_type_id":7,
   "mention_count":3,"created_at_unix_nanos":1,"updated_at_unix_nanos":2,
   "merged_into":null,"resolved_from":["e1","e5"],"duplicate_candidates":["e3"]}"#;
 
-const RELATION_SUCCESSOR: &str = r#"{"relation_id":"r2","assertion_id":null,"ordinal":null,
-  "label":{"typed":{"relation_type":"works_at"}},"from_entity":"e1","to_entity":"e2",
+const RELATION_SUCCESSOR: &str = r#"{"relation_id":"r2","relation_type":"works_at",
+  "open_label":null,"symmetric":false,"evidence":{"count":0,"sources":[]},
+  "from_entity":"e1","to_entity":"e2",
   "record":{"confidence":0.9,"valid_from_unix_nanos":1,
-  "valid_to_unix_nanos":0,"is_symmetric":false,"properties":"0badc0de",
+  "valid_to_unix_nanos":0,"properties":"0badc0de",
   "version":2,"superseded_by":null,"supersedes":"r1","chain_root":"r1",
   "extractor_id":4,"extracted_at_unix_nanos":77,"tombstoned_at_unix_nanos":0,
   "tombstoned":false},"polarity":"negative","modality":"permitted","recurrence":"single"}"#;
@@ -1042,8 +1044,8 @@ async fn memories_http_related() {
             "lifecycle":{"state":"current"},"ingested_at":"12",
             "salience_now":0.25,"salience_initial":0.5,
             "counts":{"state":"exact","value":{"statements":0,"entities":0,"people":0,"relations":0,"links_in":0,"links_out":0}},
-            "pipeline":{"state":"settled"},"via":"exchange-a"
-        }]}],"meta":{}}"#),
+            "pipeline":{"state":"settled"},"via":["exchange-a","exchange-b"]
+        }],"count_exact":true}],"meta":{}}"#),
         (200, r#"{"data":[],"meta":{}}"#),
     ]).await;
     let client = client(&edge);
@@ -1064,7 +1066,8 @@ async fn memories_http_related() {
     assert_eq!(group.items.len(), 1);
     assert_eq!(group.items[0].memory.memory_id, u128::MAX.to_string());
     assert_eq!(group.items[0].memory.session_id, 9_007_199_254_740_993);
-    assert_eq!(group.items[0].via.as_deref(), Some("exchange-a"));
+    assert_eq!(group.items[0].via, ["exchange-a", "exchange-b"]);
+    assert!(group.count_exact);
 
     let page = client
         .memory_related("42", &MemoryRelatedQuery::default())
@@ -1973,13 +1976,18 @@ async fn write_assertion_contract_statement_and_relation_reads_hit_their_routes(
         .await
         .expect("get_relation");
     assert_route(&edge, "GET", "/v1/relations/r1");
-    assert!(
-        matches!(&out.identity, RelationIdentity::Typed { relation_id, relation_type, .. }
-        if relation_id == "r1" && relation_type == "works_at")
+    assert_eq!(
+        (
+            out.identity.relation_id.as_str(),
+            out.identity.relation_type.as_str()
+        ),
+        ("r1", "works_at")
     );
-    let typed = out.record().expect("stored relation");
-    assert!((typed.confidence - 0.9).abs() < f32::EPSILON);
-    assert!(!typed.is_symmetric);
+    assert!(!out.identity.symmetric);
+    assert_eq!(out.identity.evidence.count, 1);
+    assert_eq!(out.identity.evidence.sources[0].memory_id, "42");
+    assert_eq!(out.identity.evidence.sources[0].assertion_id, None);
+    assert!((out.record.confidence - 0.9).abs() < f32::EPSILON);
     assert_eq!(
         (out.polarity, out.modality),
         (Polarity::Negative, Modality::Scheduled)
@@ -2018,7 +2026,7 @@ async fn a_read_carries_the_supersession_chain_and_its_provenance() {
         .await
         .expect("get_relation");
     // The blob a supersede would otherwise drop, read back as hex.
-    let typed = out.record().expect("stored relation");
+    let typed = &out.record;
     assert_eq!(typed.properties.as_deref(), Some("0badc0de"));
     assert_eq!(typed.version, 2);
     assert_eq!(typed.supersedes.as_deref(), Some("r1"));
@@ -2034,34 +2042,68 @@ async fn a_read_carries_the_supersession_chain_and_its_provenance() {
 }
 
 #[tokio::test]
-async fn relation_list_preserves_fractional_confidence_and_assertion_projection() {
+async fn relation_list_carries_the_projected_label_predicate_symmetry_and_sources() {
     let body = format!(
         r#"{{"relations":[{RELATION},{{
-            "label":{{"generic":{{"slot":"qualifier","role":"organization","base_form":"send",
-                "definition":"cause to be delivered","lang":"en"}}}},
-            "relation_id":null,
-            "assertion_id":{{"memory_id":"42","generation":"9007199254740993","ordinal":2}},
-            "ordinal":0,"from_entity":"e1","to_entity":"e2","record":null,
+            "relation_id":"r7","relation_type":"brain:related_to",
+            "open_label":{{"text":"is the lead at","definition":"holds a leading position",
+                "role":{{"slot":"qualifier","name":"organization"}},"predicate_id":9}},
+            "symmetric":true,
+            "evidence":{{"count":40,"sources":[
+                {{"memory_id":"42","assertion_id":{{"memory_id":"42","generation":"9007199254740993","ordinal":2}}}},
+                {{"memory_id":"43","assertion_id":null}}]}},
+            "from_entity":"e1","to_entity":"e2",
+            "record":{{"confidence":0.5,"valid_from_unix_nanos":0,"valid_to_unix_nanos":0,
+                "tombstoned":false,"properties":null,"version":1,"superseded_by":null,
+                "supersedes":null,"chain_root":"r7","extractor_id":0,
+                "extracted_at_unix_nanos":1,"tombstoned_at_unix_nanos":0}},
             "polarity":"negative","modality":"possible","recurrence":"single"
         }}],"count":2}}"#
     );
     let edge = mock_edge(vec![(200, &body)]).await;
     let list = client(&edge)
-        .list_relations("e1", &ListRelationsQuery::default())
+        .list_relations(
+            "e1",
+            &ListRelationsQuery {
+                label: Some("is the lead at".into()),
+                as_of_unix_nanos: Some(5),
+                ..ListRelationsQuery::default()
+            },
+        )
         .await
         .expect("list relations");
-    assert_route(&edge, "GET", "/v1/entities/e1/relations");
+    assert_route(
+        &edge,
+        "GET",
+        "/v1/entities/e1/relations?label=is+the+lead+at&as_of_unix_nanos=5",
+    );
     let [typed, projected] = list.relations.as_slice() else {
-        panic!("expected a typed relation and an assertion projection");
+        panic!("expected a declared relation and a projected one");
     };
-    assert!((typed.record().unwrap().confidence - 0.9).abs() < f32::EPSILON);
-    assert!(projected.record().is_none());
-    assert!(matches!(
-        &projected.identity,
-        RelationIdentity::Generic {
-            assertion_id, ordinal: 0, slot: GenericRelationSlot::Qualifier, role: Some(role), ..
-        } if assertion_id.generation == 9_007_199_254_740_993 && role == "organization"
-    ));
+    assert!((typed.record.confidence - 0.9).abs() < f32::EPSILON);
+    assert!(projected.identity.symmetric);
+    let label = projected.identity.open_label.as_ref().expect("open label");
+    assert_eq!(label.predicate_id, Some(9));
+    assert_eq!(
+        label
+            .role
+            .as_ref()
+            .map(|role| (role.slot, role.name.as_deref())),
+        Some((GenericRelationSlot::Qualifier, Some("organization")))
+    );
+    let evidence = &projected.identity.evidence;
+    assert_eq!(
+        evidence.count, 40,
+        "the count is not bounded by the listed sources"
+    );
+    assert_eq!(
+        evidence.sources[0]
+            .assertion_id
+            .as_ref()
+            .map(|id| id.generation),
+        Some(9_007_199_254_740_993)
+    );
+    assert_eq!(evidence.sources[1].assertion_id, None);
 }
 
 #[tokio::test]
@@ -2092,7 +2134,7 @@ async fn an_edge_that_omits_the_provenance_fields_still_decodes() {
         .get_relation("r1", &GetRelationQuery::default())
         .await
         .expect("get_relation");
-    let typed = out.record().expect("stored relation");
+    let typed = &out.record;
     assert_eq!((typed.version, typed.chain_root.as_str()), (1, "r1"));
     assert_eq!(
         (typed.properties.as_deref(), typed.superseded_by.as_deref()),
@@ -2653,46 +2695,86 @@ async fn a_statement_object_is_internally_tagged() {
 }
 
 #[tokio::test]
-async fn write_assertion_contract_graph_fetch_keeps_qualification() {
+async fn graph_fetch_keeps_relation_identity_statements_and_node_kinds() {
     let edge = mock_edge(vec![(
         200,
-        r#"{"nodes":[{"id":"n1","kind":"entity","label":"Ada","type_qname":"brain:Person"}],
+        r#"{"nodes":[{"id":"n1","kind":"entity","label":"Ada","type_qname":"brain:Person",
+              "entity_kind":"person"},
+             {"id":"n3","kind":"statement","label":"salary: 1","type_qname":null,
+              "entity_kind":null,"state":"contested"}],
             "edges":[{"from_id":"n1","to_id":"n2","kind":"relation","relation_id":"r1",
-              "label":{"typed":{"relation_type":"knows"}},
+              "relation_type":"knows","open_label":null,"symmetric":true,
+              "evidence":{"count":2,"sources":[]},
               "polarity":"negative","modality":"permitted","recurrence":"single"},
-              {"from_id":"n1","to_id":"n3","kind":"statement","label":"describes"}]}"#,
+              {"from_id":"n1","to_id":"n3","kind":"has_statement","label":"salary",
+               "statement":{"statement_id":"n3","predicate":"brain:salary--01","state":"contested"}},
+              {"from_id":"m1","to_id":"m2","kind":"supersedes","label":"supersedes"}]}"#,
     )])
     .await;
     let out = client(&edge)
         .graph_fetch(&GraphFetchQuery {
             limit: Some(10),
             include_statements: Some(true),
+            as_of_unix_nanos: Some(7),
             ..Default::default()
         })
         .await
         .expect("graph_fetch");
-    assert_route(&edge, "GET", "/v1/graph?limit=10&include_statements=true");
-    assert_eq!(out.nodes[0].type_qname, "brain:Person");
-    assert_eq!(
-        out.edges[0].label,
-        GraphEdgeLabel::Relation {
-            identity: RelationIdentity::Typed {
-                relation_id: "r1".into(),
-                relation_type: "knows".into(),
-                assertion_id: None,
-                open_label: None,
-            },
-            polarity: Polarity::Negative,
-            modality: Modality::Permitted,
-            recurrence: Recurrence::Single,
-        }
+    assert_route(
+        &edge,
+        "GET",
+        "/v1/graph?limit=10&include_statements=true&as_of_unix_nanos=7",
     );
+    assert_eq!(out.nodes[0].type_qname.as_deref(), Some("brain:Person"));
+    assert_eq!(out.nodes[0].entity_kind.as_deref(), Some("person"));
+    assert_eq!(out.nodes[0].state, None);
+    assert_eq!(out.nodes[1].type_qname, None);
+    assert_eq!(out.nodes[1].state, Some(ClaimState::Contested));
+    let GraphEdgeLabel::Relation {
+        identity,
+        polarity,
+        modality,
+        recurrence,
+    } = &out.edges[0].label
+    else {
+        panic!("a relation edge carries its identity");
+    };
     assert_eq!(
-        out.edges[1].label,
-        GraphEdgeLabel::Display("describes".into())
+        (
+            identity.relation_id.as_str(),
+            identity.relation_type.as_str()
+        ),
+        ("r1", "knows")
     );
+    assert!(identity.symmetric);
+    assert_eq!(identity.evidence.count, 2);
+    assert_eq!(
+        (*polarity, *modality, *recurrence),
+        (Polarity::Negative, Modality::Permitted, Recurrence::Single)
+    );
+    assert_eq!(out.edges[0].statement, None);
+    assert_eq!(out.edges[1].label, GraphEdgeLabel::Display("salary".into()));
+    let statement = out.edges[1].statement.as_ref().expect("statement edge");
+    assert_eq!(
+        (statement.predicate.as_str(), statement.state),
+        ("brain:salary--01", ClaimState::Contested)
+    );
+    assert_eq!(out.edges[2].kind, "supersedes");
     // Absent on the last page, and absent is not an error.
     assert_eq!(out.next_cursor, None);
+}
+
+#[tokio::test]
+async fn graph_fetch_refuses_a_fact_edge_without_its_statement() {
+    let edge = mock_edge(vec![(
+        200,
+        r#"{"nodes":[],"edges":[{"from_id":"n1","to_id":"n2","kind":"fact","label":"knows"}]}"#,
+    )])
+    .await;
+    assert!(client(&edge)
+        .graph_fetch(&GraphFetchQuery::default())
+        .await
+        .is_err());
 }
 
 #[tokio::test]
@@ -2737,21 +2819,30 @@ const TRAVERSAL_RELATIONS: &str =
     include_str!("../../../contract/fixtures/traversal-relations.json");
 
 #[tokio::test]
-async fn traversal_preserves_declared_open_and_assertion_projected_relations() {
+async fn traversal_walks_in_step_order_with_identity_direction_and_reached_nodes() {
     let edge = mock_edge(vec![(200, TRAVERSAL_RELATIONS)]).await;
     let start = "00000000-0000-0000-0000-000000000001";
     let out = client(&edge)
         .traverse_relations(
             start,
             &TraverseInput {
-                direction: "outgoing".to_string(),
+                direction: "both".to_string(),
+                labels: vec!["coaches".into()],
                 max_depth: Some(3),
+                valid_from_unix_nanos: Some(10),
+                valid_to_unix_nanos: Some(20),
                 ..Default::default()
             },
         )
         .await
         .expect("traverse_relations");
     assert_route(&edge, "POST", &format!("/v1/entities/{start}/traverse"));
+    let sent: Value = serde_json::from_str(&edge.seen()[0].body).unwrap();
+    assert_eq!(
+        sent,
+        json!({"direction": "both", "labels": ["coaches"], "max_depth": 3,
+            "valid_from_unix_nanos": 10, "valid_to_unix_nanos": 20})
+    );
     assert_eq!(out.total_paths, 1);
     assert!(!out.truncated);
     let [declared, open, projected] = out.paths[0].steps.as_slice() else {
@@ -2761,71 +2852,67 @@ async fn traversal_preserves_declared_open_and_assertion_projected_relations() {
     assert_eq!(declared.to, open.from);
     assert_eq!(open.to, projected.from);
     assert_eq!([declared.depth, open.depth, projected.depth], [1, 2, 3]);
+    assert_eq!(
+        [declared.direction, open.direction, projected.direction],
+        [
+            StepDirection::Forward,
+            StepDirection::Reverse,
+            StepDirection::Forward
+        ]
+    );
     assert_eq!(declared.recurrence, Recurrence::Recurring);
+    assert_eq!(declared.identity.relation_type, "org:works_at");
+    assert_eq!(declared.identity.open_label, None);
+    assert_eq!(declared.identity.evidence.sources[0].memory_id, "42");
+    assert!(open.identity.symmetric);
     assert_eq!(
-        declared.identity,
-        RelationIdentity::Typed {
-            relation_id: "00000000-0000-0000-0000-000000000011".into(),
-            relation_type: "org:works_at".into(),
-            assertion_id: None,
-            open_label: None,
-        }
+        open.identity.open_label,
+        Some(OpenRelationLabel {
+            text: "coaches".into(),
+            definition: "provides regular training".into(),
+            role: None,
+            predicate_id: None,
+        })
     );
+    let label = projected.identity.open_label.as_ref().expect("open label");
+    assert_eq!(label.predicate_id, Some(17));
     assert_eq!(
-        open.identity,
-        RelationIdentity::Typed {
-            relation_id: "00000000-0000-0000-0000-000000000012".into(),
-            relation_type: "brain:related_to".into(),
-            assertion_id: None,
-            open_label: Some(OpenRelationLabel {
-                text: "coaches".into(),
-                definition: "provides regular training".into(),
-                role: None,
-            }),
-        }
+        label.role.as_ref().map(|role| role.slot),
+        Some(GenericRelationSlot::Recipient)
     );
-    let RelationIdentity::Generic {
-        assertion_id,
-        ordinal,
-        slot,
-        role: None,
-        base_form,
-        definition,
-        lang,
-    } = &projected.identity
-    else {
-        panic!("expected an assertion-projected relation");
-    };
-    assert_eq!(
-        assertion_id.memory_id,
-        "170141183460469231731687303715884105728"
-    );
+    let source = &projected.identity.evidence.sources[0];
+    let assertion_id = source.assertion_id.as_ref().expect("projecting assertion");
     assert_eq!(assertion_id.generation, 9_007_199_254_740_993);
-    assert_eq!(
-        (assertion_id.ordinal, *ordinal, *slot),
-        (2, 0, GenericRelationSlot::Recipient)
-    );
-    assert_eq!(
-        (base_form.as_str(), definition.as_str(), lang.as_str()),
-        ("send", "cause to be delivered", "en")
-    );
+    assert_eq!(assertion_id.ordinal, 2);
+    assert_eq!(projected.identity.evidence.count, 3);
     assert_eq!(projected.polarity, Polarity::Negative);
     assert_eq!(projected.modality, Modality::Possible);
-    assert_eq!(projected.recurrence, Recurrence::Single);
+    assert_eq!(out.nodes.len(), 4);
+    assert_eq!(
+        (out.nodes[0].name.as_deref(), out.nodes[0].kind.as_deref()),
+        (Some("Ada"), Some("person"))
+    );
+    assert_eq!((&out.nodes[2].name, &out.nodes[2].kind), (&None, &None));
 }
 
 #[tokio::test]
-async fn traversal_rejects_a_step_without_a_relation_label() {
-    let mut response: Value = serde_json::from_str(TRAVERSAL_RELATIONS).unwrap();
-    let step = response["paths"][0]["steps"][0].as_object_mut().unwrap();
-    step.remove("label");
-    step.insert("relation_type".into(), json!("org:works_at"));
-    let body = response.to_string();
-    let edge = mock_edge(vec![(200, &body)]).await;
-    assert!(client(&edge)
-        .traverse_relations("e1", &TraverseInput::default())
-        .await
-        .is_err());
+async fn traversal_rejects_a_step_without_its_direction_or_evidence() {
+    for field in ["direction", "evidence"] {
+        let mut response: Value = serde_json::from_str(TRAVERSAL_RELATIONS).unwrap();
+        response["paths"][0]["steps"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+        let body = response.to_string();
+        let edge = mock_edge(vec![(200, &body)]).await;
+        assert!(
+            client(&edge)
+                .traverse_relations("e1", &TraverseInput::default())
+                .await
+                .is_err(),
+            "a step without {field} is refused"
+        );
+    }
 }
 
 #[tokio::test]
