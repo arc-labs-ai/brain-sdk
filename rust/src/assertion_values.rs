@@ -428,6 +428,7 @@ pub enum ComposeReason {
     InvalidReference,
     DuplicateIdentity,
     NounPhraseDecomposition,
+    UnsourcedDenial,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

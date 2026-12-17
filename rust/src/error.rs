@@ -273,12 +273,13 @@ impl BrainError {
     }
 
     /// Whether the shard's write-ahead log has latched into a terminal
-    /// faulted state ([`ErrorCodeWire::ShardStorageFaulted`], `0x00A0`,
-    /// category [`ErrorCategoryWire::OperatorIntervention`]).
+    /// faulted state, or the space's storage failed its repair check
+    /// ([`ErrorCodeWire::ShardStorageFaulted`], `0x00A0`, category
+    /// [`ErrorCategoryWire::OperatorIntervention`]).
     ///
-    /// **Terminal, and not transient.** The shard keeps answering this way
-    /// until its process is restarted, so retrying cannot make progress — only
-    /// operator action clears it. [`Self::is_retryable`] already returns
+    /// **Terminal, and not transient.** Every caller, the first included,
+    /// gets this answer until an operator restarts the shard, so retrying
+    /// cannot make progress — only operator action clears it. [`Self::is_retryable`] already returns
     /// `false` for it.
     ///
     /// Deliberately distinct from `ShardUnavailable` / `Restarting` /

@@ -6,8 +6,8 @@ use brain_db_sdk::http::types::{
 };
 use brain_db_sdk::wire::cbor::{from_cbor_bytes, to_cbor_bytes, CborError};
 use brain_db_sdk::wire::types::{
-    AnswerShapeWire, CreatedAt, RecallResponseFrame, RetrieverNameWire, ShapeDispositionWire,
-    TimePoint, TimePrecision,
+    AnswerShapeWire, CreatedAt, Polarity, RecallResponseFrame, RetrieverNameWire,
+    ShapeDispositionWire, TimePoint, TimePrecision,
 };
 use ciborium::Value as CborValue;
 use serde_json::{json, Value};
@@ -49,8 +49,8 @@ fn recall_fixture(retrievers: Value, matched_created_at: &Value) -> Value {
     let mut populated = hit.clone();
     populated["contributing_retrievers"] = retrievers;
     populated["matched_statements"] = json!([
-        {"text": "Ana likes tea", "subject": "Ana", "event_at_unix_nanos": null},
-        {"text": "Ana visited Pune", "subject": "Ana", "event_at_unix_nanos": 9_007_199_254_740_993_u64}
+        {"text": "Ana likes tea", "subject": "Ana", "event_at_unix_nanos": null, "polarity": "negative"},
+        {"text": "Ana visited Pune", "subject": "Ana", "event_at_unix_nanos": 9_007_199_254_740_993_u64, "polarity": "positive"}
     ]);
     let mut empty = hit;
     empty["memory_id"] = json!("2");
@@ -213,6 +213,11 @@ fn native_recall_decodes_matched_statements() {
             first.event_at_unix_nanos
         ),
         ("Ana likes tea", "Ana", None)
+    );
+    assert_eq!(
+        (first.polarity, second.polarity),
+        (Polarity::Negative, Polarity::Positive),
+        "a denied statement is read as negative"
     );
     assert_eq!(
         (

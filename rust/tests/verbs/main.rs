@@ -138,6 +138,7 @@ fn sample_result(tag: u8, text: &str) -> MemoryResult {
             text: "Alice visited the museum".into(),
             subject: "Alice".into(),
             event_at_unix_nanos: Some(1_700_000_000_000_000_000),
+            polarity: brain_db_sdk::wire::types::Polarity::Positive,
         }],
         matched_question: None,
         exchange: vec![brain_db_sdk::wire::types::ExchangeMember {
@@ -276,6 +277,7 @@ async fn recall_streams_and_flattens_then_forget() {
             text: "Alice visited the museum".into(),
             subject: "Alice".into(),
             event_at_unix_nanos: Some(1_700_000_000_000_000_000),
+            polarity: brain_db_sdk::wire::types::Polarity::Positive,
         }]
     );
 

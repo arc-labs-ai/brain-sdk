@@ -49,6 +49,8 @@ from brain_db_sdk.wire.types import (
     RecallTraceEmbed,
     RecallTraceFilterChain,
     RecallTraceGap,
+    RecallTraceHop,
+    RecallTraceHopPath,
     RecallTraceOccurrence,
     RecallTraceRerank,
     RecallTraceResolution,
@@ -286,7 +288,19 @@ def test_encode_trace_round_trips_via_response() -> None:
 
 def test_recall_trace_round_trips_via_frame() -> None:
     trace = RecallTrace(
-        occurrence=RecallTraceOccurrence(2, 1, 9, "peers"),
+        occurrence=RecallTraceOccurrence(
+            2,
+            1,
+            3,
+            9,
+            "peers",
+            RecallTraceHop(
+                4,
+                0,
+                1,
+                [RecallTraceHopPath(7, bytes([7] * 16), bytes([8] * 16), None, 8, 0.25, 2, True)],
+            ),
+        ),
         space_reads=[],
         fusion=None,
         diagnostics=RecallTraceDiagnostics(["kettl"], [], [], [7], [9], 1),

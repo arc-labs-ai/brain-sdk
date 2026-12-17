@@ -12,7 +12,16 @@ import threading
 import pytest
 from mock_frames import read_frame, write_frame
 
-from brain_db_sdk import Auth, BrainClient, ForgetBuilder, RetryPolicy, ServerError, with_retry
+from brain_db_sdk import (
+    Auth,
+    BrainClient,
+    ForgetBuilder,
+    RetryPolicy,
+    ServerError,
+    ShardStorageFaulted,
+    is_retryable,
+    with_retry,
+)
 from brain_db_sdk.wire.envelope import decode_request
 from brain_db_sdk.wire.frame import FLAG_EOS, Frame
 from brain_db_sdk.wire.opcode import Opcode
@@ -199,6 +208,42 @@ def test_with_retry_gives_up_and_surfaces_server_error() -> None:
     finally:
         listener.close()
         thread.join(timeout=5)
+
+
+def _serve_space_repair_faulted(sock: socket.socket) -> None:
+    buf = bytearray()
+    _handshake(sock, buf)
+    frame = read_frame(sock, buf)
+    assert frame.opcode == Opcode.FORGET_REQ
+    err = ErrorResponse(
+        code=0x00A0,  # ShardStorageFaulted
+        category=ErrorCategory.OPERATOR_INTERVENTION,
+        message=(
+            "this space's storage failed its repair check; every operation in it is refused "
+            "until an operator restarts its shard; retrying will not help"
+        ),
+        details=None,
+        retry_after_ms=None,
+    )
+    _write(sock, Opcode.ERROR, frame.stream_id, encode_payload(err))
+    after = read_frame(sock, buf)
+    assert after.opcode == Opcode.BYE, "no second attempt"
+
+
+def test_a_space_that_failed_its_repair_check_is_not_retried_from_the_first_call() -> None:
+    host, port, thread, listener = _spawn(_serve_space_repair_faulted)
+    try:
+        client = BrainClient.connect(host, port, Auth.token(b"opaque-token"))
+        req = ForgetBuilder(1).build()
+        policy = RetryPolicy(max_attempts=3, base_delay=0.0, max_delay=0.0)
+        with pytest.raises(ShardStorageFaulted) as excinfo:
+            with_retry(lambda options: client.forget(req, options), policy)
+        assert not is_retryable(excinfo.value)
+        client.close()
+    finally:
+        listener.close()
+        thread.join(timeout=5)
+    assert not thread.is_alive()
 
 
 # ---------------------------------------------------------------------------

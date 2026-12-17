@@ -272,9 +272,10 @@ class ErrorCode:
     # transiently. Retryable.
     LLM_CREDENTIAL_UNAVAILABLE = 0x0095
 
-    # The shard's write-ahead log latched into a terminal faulted state
-    # (category OPERATOR_INTERVENTION). Terminal and NOT transient: the shard
-    # keeps answering this way until its process is restarted, so retrying
+    # The shard's write-ahead log latched into a terminal faulted state, or the
+    # space's storage failed its repair check (category OPERATOR_INTERVENTION).
+    # Terminal and NOT transient: every caller, the first included, gets this
+    # answer until an operator restarts the shard, so retrying
     # cannot make progress. Distinct from SHARD_UNAVAILABLE / RESTARTING /
     # MAINTENANCE, which do clear on their own -- surface this one as an
     # outage needing operator attention, not as a blip.
@@ -3003,8 +3004,14 @@ class DerivationReceiptView:
 
 
 InspectCollection = Literal[
-    "assertions", "detect_findings", "compose_used", "compose_unused", "compose_outcomes",
-    "admit_outcomes", "admit_downgrades", "admit_diagnostics",
+    "assertions",
+    "detect_findings",
+    "compose_used",
+    "compose_unused",
+    "compose_outcomes",
+    "admit_outcomes",
+    "admit_downgrades",
+    "admit_diagnostics",
 ]
 INSPECT_COLLECTIONS: tuple[InspectCollection, ...] = get_args(InspectCollection)
 
@@ -3150,19 +3157,37 @@ class InspectReceiptView:
     def from_map(cls, m: dict[str, Any]) -> InspectReceiptView:
         return cls(
             _schema_generation_id(m["schema_generation_id"]),
-            cast("InspectDetectReceipt", _decode_receipt_stage(
-                m["detect"], _MODEL_STAGE_FAILURES,
-                page_decoder=_decode_inspect_page, findings=_decode_detected_span,
-            )),
-            cast("InspectComposeReceipt", _decode_receipt_stage(
-                m["compose"], _MODEL_STAGE_FAILURES, page_decoder=_decode_inspect_page,
-                used=_decode_finding_id, unused=_decode_finding_id, outcomes=_decode_compose_row,
-            )),
-            cast("InspectAdmitReceipt", _decode_receipt_stage(
-                m["admit"], _ADMIT_STAGE_FAILURES, page_decoder=_decode_inspect_page,
-                outcomes=_decode_admit_row, downgrades=_decode_slot_downgrade,
-                diagnostics=_decode_admission_diagnostic,
-            )),
+            cast(
+                "InspectDetectReceipt",
+                _decode_receipt_stage(
+                    m["detect"],
+                    _MODEL_STAGE_FAILURES,
+                    page_decoder=_decode_inspect_page,
+                    findings=_decode_detected_span,
+                ),
+            ),
+            cast(
+                "InspectComposeReceipt",
+                _decode_receipt_stage(
+                    m["compose"],
+                    _MODEL_STAGE_FAILURES,
+                    page_decoder=_decode_inspect_page,
+                    used=_decode_finding_id,
+                    unused=_decode_finding_id,
+                    outcomes=_decode_compose_row,
+                ),
+            ),
+            cast(
+                "InspectAdmitReceipt",
+                _decode_receipt_stage(
+                    m["admit"],
+                    _ADMIT_STAGE_FAILURES,
+                    page_decoder=_decode_inspect_page,
+                    outcomes=_decode_admit_row,
+                    downgrades=_decode_slot_downgrade,
+                    diagnostics=_decode_admission_diagnostic,
+                ),
+            ),
         )
 
 
@@ -3183,7 +3208,9 @@ class AssertionInspectView:
     def from_map(cls, m: dict[str, Any]) -> AssertionInspectView:
         _closed_map(m, "assertions", "receipt")
         return cls(
-            _decode_inspect_page(m["assertions"], lambda row: AssertionInspectRow.from_map(_as_map(row))),
+            _decode_inspect_page(
+                m["assertions"], lambda row: AssertionInspectRow.from_map(_as_map(row))
+            ),
             _optional_from_map(m.get("receipt"), InspectReceiptView.from_map),
         )
 
@@ -3223,7 +3250,14 @@ class MemoryInspectRequest:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> MemoryInspectRequest:
         _closed_map(
-            m, "memory_id", "section_limit", "as_of", "include", "act_as", "trace", "limit",
+            m,
+            "memory_id",
+            "section_limit",
+            "as_of",
+            "include",
+            "act_as",
+            "trace",
+            "limit",
             "cursors",
         )
         act_as, limit, cursors = m.get("act_as"), m.get("limit"), m.get("cursors")
@@ -3401,9 +3435,7 @@ class MemoryInspectResponse:
             assertion_inspect=_optional_from_map(
                 m.get("assertion_inspect"), AssertionInspectView.from_map
             ),
-            diagnostics=_optional_from_map(
-                m.get("diagnostics"), MemoryInspectDiagnostics.from_map
-            ),
+            diagnostics=_optional_from_map(m.get("diagnostics"), MemoryInspectDiagnostics.from_map),
         )
 
 
@@ -3599,6 +3631,10 @@ class ClaimView:
     # ``CONTESTED`` on every claim of a contested cell; ``CURRENT`` on a
     # ``SINGULAR`` or ``SET`` member.
     state: int
+    # Whether the source affirms the value or denies it. A "negative" claim says
+    # what the subject does not hold: it is never a value of its cell, so render
+    # it as "not X" or hide it, never as the value held.
+    polarity: Polarity
     # The claim's trust tier: 0 Reported, 1 Observed, 2 Asserted, 3 Curated.
     # Every operation that moves a claim's currency requires the highest tier
     # present in the cell, so a caller reads these to know whether it may
@@ -3627,6 +3663,7 @@ class ClaimView:
             "object_label": self.object_label,
             "object_entity_id": self.object_entity_id,
             "state": self.state,
+            "polarity": self.polarity,
             "tier": self.tier,
             "confidence": round_f32(self.confidence),
             "valid_from_unix_nanos": self.valid_from_unix_nanos,
@@ -3641,6 +3678,7 @@ class ClaimView:
             m["object_label"],
             m.get("object_entity_id"),
             m.get("state", ClaimStateWire.UNSPECIFIED),
+            _event_variant(m["polarity"], _polarity_values),
             m["tier"],
             m["confidence"],
             m["valid_from_unix_nanos"],
@@ -3867,6 +3905,9 @@ class EnrichedStatement:
     # erased — a literal always has its text.
     object_label: Optional[str]
     confidence: float  # f32
+    # Whether the source affirms the statement or denies it. A "negative"
+    # statement says what its subject does not hold.
+    polarity: Polarity
     # When the statement's EVENT happened, in unix nanos. Omitted from the
     # wire map for a statement with no event time.
     event_at_unix_nanos: Optional[int] = None
@@ -3884,6 +3925,7 @@ class EnrichedStatement:
             "predicate": self.predicate,
             "object_label": self.object_label,
             "confidence": round_f32(self.confidence),
+            "polarity": self.polarity,
         }
         if self.event_at_unix_nanos is not None:
             m["event_at_unix_nanos"] = self.event_at_unix_nanos
@@ -3899,6 +3941,7 @@ class EnrichedStatement:
             m["predicate"],
             m.get("object_label"),
             m["confidence"],
+            _event_variant(m["polarity"], _polarity_values),
             m.get("event_at_unix_nanos"),
             m.get("object_entity_id"),
         )
@@ -3969,17 +4012,25 @@ class MatchedStatement:
     text: str
     subject: str
     event_at_unix_nanos: Optional[int]
+    # Whether the statement affirms or denies what ``text`` renders.
+    polarity: Polarity
 
     def to_map(self) -> dict[str, Any]:
         return {
             "text": self.text,
             "subject": self.subject,
             "event_at_unix_nanos": self.event_at_unix_nanos,
+            "polarity": self.polarity,
         }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> MatchedStatement:
-        return cls(m["text"], m["subject"], m.get("event_at_unix_nanos"))
+        return cls(
+            m["text"],
+            m["subject"],
+            m.get("event_at_unix_nanos"),
+            _event_variant(m["polarity"], _polarity_values),
+        )
 
 
 @dataclass
@@ -4951,22 +5002,120 @@ class RecallTraceDiagnostics:
 
 
 @dataclass
+class RecallTraceHopPath:
+    """How one memory was reached: ``seed -[r1]-> entity -[r2]-> target``."""
+
+    seed: int  # u128
+    # The seed's statement binding the entity; None when the seed binds it by
+    # mention only.
+    r1: Optional[bytes]  # [u8; 16] without serde_bytes -> CBOR array of ints
+    entity: bytes  # [u8; 16] without serde_bytes -> CBOR array of ints
+    # The target's statement binding the entity; None when the target is
+    # reached through a mention or a witnessed spelling.
+    r2: Optional[bytes]
+    target: int  # u128
+    # The seed's fused score times the cue's similarity to the target's evidence.
+    path_score: float
+    # Edges from the seed: always 2.
+    depth: int
+    # Whether the target entered the ranking through this path; False when a
+    # direct lane had already found it.
+    admitted: bool
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RecallTraceHopPath:
+        _closed_map(m, "seed", "r1", "entity", "r2", "target", "path_score", "depth", "admitted")
+        r1, r2 = m.get("r1"), m.get("r2")
+        return cls(
+            m["seed"],
+            None if r1 is None else bytes(r1),
+            bytes(m["entity"]),
+            None if r2 is None else bytes(r2),
+            m["target"],
+            m["path_score"],
+            m["depth"],
+            m["admitted"],
+        )
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "seed": self.seed,
+            "r1": None if self.r1 is None else list(self.r1),
+            "entity": list(self.entity),
+            "r2": None if self.r2 is None else list(self.r2),
+            "target": self.target,
+            "path_score": mark_f64(self.path_score),
+            "depth": self.depth,
+            "admitted": self.admitted,
+        }
+
+
+@dataclass
+class RecallTraceHop:
+    """The second hop: seed memory, bridge entity, target memory."""
+
+    # Index reads spent; never more than the hop's fixed bound.
+    reads: int
+    # Bridges skipped because more memories mention them than one bridge may reach.
+    hubs_skipped: int
+    # Steps refused because the target's text does not witness a spelling
+    # consistent with the seed's.
+    steps_rejected_by_witness: int
+    # One path per reached memory, strongest first.
+    paths: list[RecallTraceHopPath]
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RecallTraceHop:
+        _closed_map(m, "reads", "hubs_skipped", "steps_rejected_by_witness", "paths")
+        return cls(
+            m["reads"],
+            m["hubs_skipped"],
+            m["steps_rejected_by_witness"],
+            [RecallTraceHopPath.from_map(p) for p in m["paths"]],
+        )
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "reads": self.reads,
+            "hubs_skipped": self.hubs_skipped,
+            "steps_rejected_by_witness": self.steps_rejected_by_witness,
+            "paths": [p.to_map() for p in self.paths],
+        }
+
+
+@dataclass
 class RecallTraceOccurrence:
+    """Work performed by the occurrence walk and the second hop."""
+
     seeds: int
+    # Reached memories no direct lane found, admitted below every lane candidate.
     admissions: int
+    # Distinct memories the walk and the hop reached, lane-found ones included.
+    reached: int
     visited: int
     cap: Optional[str]
+    hop: RecallTraceHop
 
     @classmethod
     def from_map(cls, data: dict[str, Any]) -> RecallTraceOccurrence:
-        return cls(data["seeds"], data["admissions"], data["visited"], data["cap"])
+        _closed_map(data, "seeds", "admissions", "reached", "visited", "cap", "hop")
+        return cls(
+            data["seeds"],
+            data["admissions"],
+            data["reached"],
+            data["visited"],
+            data["cap"],
+            RecallTraceHop.from_map(data["hop"]),
+        )
 
     def to_map(self) -> dict[str, Any]:
         return {
             "seeds": self.seeds,
             "admissions": self.admissions,
+            "reached": self.reached,
             "visited": self.visited,
             "cap": self.cap,
+            "hop": self.hop.to_map(),
         }
 
 
@@ -5296,8 +5445,6 @@ class MemoryRowCounts:
             links_in=m["links_in"],
             links_out=m["links_out"],
         )
-
-
 
 
 @dataclass
@@ -6160,27 +6307,32 @@ class GraphNode:
 @dataclass(frozen=True)
 class GraphStatementRef:
     """The statement a ``Fact`` or ``HasStatement`` edge projects: its id, the
-    predicate's registry qname and the claim's state (a ``ClaimStateWire``
-    discriminant)."""
+    predicate's registry qname, the claim's state (a ``ClaimStateWire``
+    discriminant) and its polarity."""
 
     statement_id: bytes
     predicate: str
     state: int
+    # Whether the source affirms the claim or denies it; a denied claim is never
+    # a value of its subject.
+    polarity: Polarity
 
     def to_map(self) -> dict[str, Any]:
         return {
             "statement_id": self.statement_id,
             "predicate": self.predicate,
             "state": self.state,
+            "polarity": self.polarity,
         }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> GraphStatementRef:
-        _closed_map(m, "statement_id", "predicate", "state")
+        _closed_map(m, "statement_id", "predicate", "state", "polarity")
         return cls(
             _wire_uuid(m["statement_id"], "statement_id"),
             _event_text(m["predicate"]),
             _wire_enum(m["state"], ClaimStateWire),
+            _event_variant(m["polarity"], _polarity_values),
         )
 
 
@@ -9192,13 +9344,15 @@ class EntityTombstonedEvent:
 
 @dataclass
 class StatementCreatedEvent:
-    """Graph event body for a statement creation: id, kind, subject, predicate, and confidence."""
+    """Graph event body for a statement creation: id, kind, subject, predicate, confidence, and polarity."""
 
     statement_id: bytes
     kind: int  # 1=Fact, 2=Preference, 3=Event
     subject: bytes
     predicate: str
     confidence: float  # f32
+    # Whether the source affirms the statement or denies it.
+    polarity: Polarity
 
     def to_map(self) -> dict[str, Any]:
         return {
@@ -9207,11 +9361,19 @@ class StatementCreatedEvent:
             "subject": self.subject,
             "predicate": self.predicate,
             "confidence": round_f32(self.confidence),
+            "polarity": self.polarity,
         }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> StatementCreatedEvent:
-        return cls(m["statement_id"], m["kind"], m["subject"], m["predicate"], m["confidence"])
+        return cls(
+            m["statement_id"],
+            m["kind"],
+            m["subject"],
+            m["predicate"],
+            m["confidence"],
+            _event_variant(m["polarity"], _polarity_values),
+        )
 
 
 @dataclass
@@ -15804,9 +15966,7 @@ class InspectComposeUsage:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> InspectComposeUsage:
-        return cls(
-            int(m["input"]), int(m["cached_input"]), int(m["output"]), int(m["reasoning"])
-        )
+        return cls(int(m["input"]), int(m["cached_input"]), int(m["output"]), int(m["reasoning"]))
 
 
 @dataclass
@@ -16022,6 +16182,8 @@ class InspectRelation:
     valid_from: int
     valid_to: Optional[int]
     state: str
+    # Whether the source affirms the relation or denies it.
+    polarity: Polarity
 
     def to_map(self) -> dict[str, Any]:
         return {
@@ -16032,11 +16194,14 @@ class InspectRelation:
             "valid_from": self.valid_from,
             "valid_to": self.valid_to,
             "state": self.state,
+            "polarity": self.polarity,
         }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> InspectRelation:
-        _closed_map(m, "id", "subject", "predicate", "object", "valid_from", "valid_to", "state")
+        _closed_map(
+            m, "id", "subject", "predicate", "object", "valid_from", "valid_to", "state", "polarity"
+        )
         return cls(
             id=_wire_uuid(m["id"], "id"),
             subject=_wire_uuid(m["subject"], "subject"),
@@ -16045,6 +16210,7 @@ class InspectRelation:
             valid_from=m["valid_from"],
             valid_to=m.get("valid_to"),
             state=_wire_choice(m["state"], ("active", "superseded", "tombstoned")),
+            polarity=_event_variant(m["polarity"], _polarity_values),
         )
 
 

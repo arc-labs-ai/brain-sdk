@@ -28,6 +28,7 @@ from __future__ import annotations
 import json
 import struct
 from pathlib import Path
+from typing import get_args
 
 import pytest
 from corpus_fixtures import frame_body, read_body_fixture, read_mirror
@@ -558,7 +559,10 @@ def test_write_receipts_keep_refusals_and_repeated_repairs_in_inspect_and_derive
     }
     assert isinstance(receipt.admit, dict) and "completed" in receipt.admit
     diagnostics = receipt.admit["completed"]["diagnostics"]
-    assert encoded_receipt.admit["completed"]["diagnostics"] == {**diagnostics.to_map(), "returned": 3}
+    assert encoded_receipt.admit["completed"]["diagnostics"] == {
+        **diagnostics.to_map(),
+        "returned": 3,
+    }
     owner, *repairs = diagnostics.rows
     assert owner["path"] is None
     assert (
@@ -624,6 +628,40 @@ def test_a_replaced_value_kept_denied_is_reported_at_the_fact_polarity() -> None
     inspected = decode_payload(t.MemoryInspectResponse, to_cbor(payload))
     receipt = inspected.assertion_inspect.receipt
     assert receipt.admit["completed"]["diagnostics"].rows[1] == reported
+
+
+def test_recall_trace_names_every_second_hop_path_it_reached() -> None:
+    frame = decode_payload(t.RecallResponseFrame, _read_bin("resp_recall_trace"))
+    occurrence = frame.trace.occurrence
+    assert (occurrence.admissions, occurrence.reached) == (1, 3)
+    hop = occurrence.hop
+    assert (hop.reads, hop.hubs_skipped, hop.steps_rejected_by_witness) == (4, 0, 1)
+    (path,) = hop.paths
+    assert path.r1 == bytes([7] * 16)
+    assert path.entity == bytes([8] * 16)
+    assert path.r2 is None, "a target reached by mention has no r2"
+    assert path.target == path.seed + 1
+    assert (path.path_score, path.depth, path.admitted) == (0.25, 2, True)
+    assert encode_payload(frame) == _read_bin("resp_recall_trace")
+
+
+def test_a_denied_claim_is_read_with_negative_polarity() -> None:
+    payload = from_cbor(_read_bin("resp_recall_contested"))
+    assert [c.polarity for c in decode_payload(t.RecallResponseFrame, to_cbor(payload)).claims] == [
+        "positive",
+        "positive",
+    ]
+    payload["claims"][0]["polarity"] = "negative"
+    assert decode_payload(t.RecallResponseFrame, to_cbor(payload)).claims[0].polarity == "negative"
+    del payload["claims"][0]["polarity"]
+    with pytest.raises(ProtocolError):
+        decode_payload(t.RecallResponseFrame, to_cbor(payload))
+
+
+def test_a_compose_refusal_names_an_unsourced_denial() -> None:
+    from brain_db_sdk._assertion_receipt import ComposeReason
+
+    assert "unsourced_denial" in get_args(ComposeReason)
 
 
 def test_conformance_recall_preserves_independent_clocks() -> None:
@@ -810,16 +848,21 @@ def test_inspect_pages_roundtrip_opaque_cursors_for_two_collections() -> None:
     assert "next" not in compose["unused"]
 
 
-@pytest.mark.parametrize(("code", "number", "category"), [
-    (t.ErrorCode.INSPECT_ROW_TOO_LARGE, 0x0043, t.ErrorCategory.VALIDATION),
-    (t.ErrorCode.INVALID_INSPECT_CURSOR, 0x004F, t.ErrorCategory.VALIDATION),
-    (t.ErrorCode.STALE_INSPECT_CURSOR, 0x0067, t.ErrorCategory.CONFLICT),
-])
+@pytest.mark.parametrize(
+    ("code", "number", "category"),
+    [
+        (t.ErrorCode.INSPECT_ROW_TOO_LARGE, 0x0043, t.ErrorCategory.VALIDATION),
+        (t.ErrorCode.INVALID_INSPECT_CURSOR, 0x004F, t.ErrorCategory.VALIDATION),
+        (t.ErrorCode.STALE_INSPECT_CURSOR, 0x0067, t.ErrorCategory.CONFLICT),
+    ],
+)
 def test_inspect_error_keeps_its_code_and_field(code, number, category) -> None:
     from brain_db_sdk.errors import ServerError
 
     assert code == number
-    error = t.ErrorResponse(code, category, "inspect refused", t.ErrorDetails("cursors.assertions", None, None), None)
+    error = t.ErrorResponse(
+        code, category, "inspect refused", t.ErrorDetails("cursors.assertions", None, None), None
+    )
     refusal = ServerError.from_response(decode_payload(t.ErrorResponse, encode_payload(error)))
     assert refusal.code == code and refusal.category == category
     assert refusal.response.details.field == "cursors.assertions"
@@ -840,12 +883,26 @@ def _inspect_page_sequence(repeat=False):
     )
     for position, used in enumerate(receipt_pages):
         next_cursor = bytes([0 if repeat else position]) * 52 if position < 2 else None
-        receipt = replace(view.receipt, compose={"completed": {
-            "used": used, "unused": t.InspectPage([], 0), "outcomes": t.InspectPage([], 0),
-        }})
-        yield SimpleNamespace(value=replace(initial, assertion_inspect=replace(
-            view, assertions=t.InspectPage([row], 3, next_cursor), receipt=receipt,
-        )))
+        receipt = replace(
+            view.receipt,
+            compose={
+                "completed": {
+                    "used": used,
+                    "unused": t.InspectPage([], 0),
+                    "outcomes": t.InspectPage([], 0),
+                }
+            },
+        )
+        yield SimpleNamespace(
+            value=replace(
+                initial,
+                assertion_inspect=replace(
+                    view,
+                    assertions=t.InspectPage([row], 3, next_cursor),
+                    receipt=receipt,
+                ),
+            )
+        )
 
 
 def test_read_all_keeps_assertions_and_receipts_separate_as_they_finish() -> None:
@@ -857,14 +914,18 @@ def test_read_all_keeps_assertions_and_receipts_separate_as_they_finish() -> Non
     client = Mock()
     client.memory_inspect.side_effect = sequence
     read = BrainClient.memory_inspect_all(
-        client, t.MemoryInspectRequest(memory_id, limit=1), collections=("assertions", "compose_used"),
+        client,
+        t.MemoryInspectRequest(memory_id, limit=1),
+        collections=("assertions", "compose_used"),
     )
     assert len(read.rows["assertions"]) == 3
     assert read.rows["compose_used"] == [0, 1]
     requests = [call.args[0] for call in client.memory_inspect.call_args_list]
     assert all(request.trace and request.limit == 1 for request in requests)
     assert [request.cursors for request in requests] == [
-        None, {"assertions": bytes(52), "compose_used": b"r" * 52}, {"assertions": b"\x01" * 52},
+        None,
+        {"assertions": bytes(52), "compose_used": b"r" * 52},
+        {"assertions": b"\x01" * 52},
     ]
 
 
@@ -876,7 +937,9 @@ async def test_async_read_all_refuses_a_repeated_cursor_without_requesting_more(
     first, repeated, _ = _inspect_page_sequence(repeat=True)
     client = Mock(memory_inspect=AsyncMock(side_effect=[first, repeated]))
     with pytest.raises(ProtocolError, match="no progress"):
-        await AsyncBrainClient.memory_inspect_all(client, t.MemoryInspectRequest(first.value.memory_id))
+        await AsyncBrainClient.memory_inspect_all(
+            client, t.MemoryInspectRequest(first.value.memory_id)
+        )
     assert client.memory_inspect.await_count == 2
 
 

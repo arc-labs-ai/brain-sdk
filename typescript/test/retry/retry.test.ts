@@ -10,7 +10,7 @@ import * as net from "node:net";
 
 import { BrainClient } from "../../src/client.js";
 import { SERVER_AGENT_ID, TEST_AUTH } from "../common/_auth.js";
-import { ServerError } from "../../src/errors.js";
+import { isRetryable, isShardStorageFaulted, ServerError } from "../../src/errors.js";
 import { ForgetBuilder } from "../../src/verbs.js";
 import { backoffMs, NO_RETRY, withRetry, type RetryPolicy } from "../../src/retry.js";
 import { MockFrames as FrameChannel } from "../common/mock-frames.js";
@@ -22,6 +22,7 @@ import {
   type ErrorResponse,
   type ForgetResponse,
   type WelcomePayload,
+  WireErrorCode,
   decodeAuth,
   decodeForget,
   decodeHello,
@@ -215,6 +216,57 @@ describe("withRetry integration", () => {
       expect(caught).toBeInstanceOf(ServerError);
       expect((caught as ServerError).category).toBe(ErrorCategoryWire.Unavailable);
       await client.close();
+    } finally {
+      server.close();
+    }
+  });
+
+  it("does not retry a space that failed its repair check, from the first call", async () => {
+    const attempts: number[] = [];
+    const { server, port } = await startServer(async (sock) => {
+      const chan = new FrameChannel(sock);
+      await handshake(chan);
+      for (;;) {
+        let frame: Frame;
+        try {
+          frame = await chan.read();
+        } catch {
+          return;
+        }
+        if (frame.opcode === Opcode.Bye) return;
+        attempts.push(frame.opcode);
+        const err: ErrorResponse = {
+          code: WireErrorCode.ShardStorageFaulted,
+          category: ErrorCategoryWire.OperatorIntervention,
+          message:
+            "this space's storage failed its repair check; every operation in it is refused " +
+            "until an operator restarts its shard; retrying will not help",
+          details: null,
+          retryAfterMs: null,
+        };
+        await chan.write({
+          opcode: Opcode.Error,
+          flags: FLAG_EOS,
+          streamId: frame.streamId,
+          payload: encodeError(err),
+        });
+      }
+    });
+
+    try {
+      const client = await BrainClient.connect("127.0.0.1", port, { auth: TEST_AUTH });
+      const req = new ForgetBuilder(1n).build();
+      const policy: RetryPolicy = { maxAttempts: 3, baseDelayMs: 0, maxDelayMs: 0 };
+      let caught: unknown;
+      try {
+        (await withRetry((options) => client.forget(req, options), policy)).value;
+      } catch (e) {
+        caught = e;
+      }
+      expect(isShardStorageFaulted(caught)).toBe(true);
+      expect(isRetryable(caught)).toBe(false);
+      await client.close();
+      expect(attempts).toEqual([Opcode.ForgetReq]);
     } finally {
       server.close();
     }

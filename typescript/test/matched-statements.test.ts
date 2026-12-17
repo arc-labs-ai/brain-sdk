@@ -15,8 +15,8 @@ import {
 
 const eventAtUnixNanos = 9_007_199_254_740_993n;
 const facts = [
-  { text: "Ana moved to Pune", subject: "Ana", eventAtUnixNanos },
-  { text: "Ana likes tea", subject: "Ana", eventAtUnixNanos: null },
+  { text: "Ana moved to Pune", subject: "Ana", eventAtUnixNanos, polarity: "positive" as const },
+  { text: "Ana likes tea", subject: "Ana", eventAtUnixNanos: null, polarity: "negative" as const },
 ];
 
 const hit: MemoryResult = {
@@ -118,8 +118,18 @@ it("round-trips native recall facts with exact bigint and null timestamps", () =
           },
         ],
         matched_statements: [
-          { text: "Ana moved to Pune", subject: "Ana", event_at_unix_nanos: eventAtUnixNanos },
-          { text: "Ana likes tea", subject: "Ana", event_at_unix_nanos: null },
+          {
+            text: "Ana moved to Pune",
+            subject: "Ana",
+            event_at_unix_nanos: eventAtUnixNanos,
+            polarity: "positive",
+          },
+          {
+            text: "Ana likes tea",
+            subject: "Ana",
+            event_at_unix_nanos: null,
+            polarity: "negative",
+          },
         ],
       },
     ],
@@ -178,8 +188,8 @@ it("reads HTTP recall facts with exact bigint and null timestamps", async () => 
       {"memory_id":"1","text":null,"creator":null,"ingested_at":"2","matched":true,
        "created_at":${createdAt}}
     ],"matched_statements":[
-      {"text":"Ana moved to Pune","subject":"Ana","event_at_unix_nanos":${eventAtUnixNanos}},
-      {"text":"Ana likes tea","subject":"Ana","event_at_unix_nanos":null}
+      {"text":"Ana moved to Pune","subject":"Ana","event_at_unix_nanos":${eventAtUnixNanos},"polarity":"positive"},
+      {"text":"Ana likes tea","subject":"Ana","event_at_unix_nanos":null,"polarity":"negative"}
     ]},
     {"memory_id":"2","creator":null,"ingested_at":"3","contributing_retrievers":[],"exchange":[],"matched_statements":[]}
   ]}`);

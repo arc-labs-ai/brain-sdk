@@ -124,6 +124,43 @@ async fn write_operation_error(sock: &mut TcpStream, request: &Frame, error: &Er
         .expect("write operation error");
 }
 
+async fn accept_session(sock: &mut TcpStream, buf: &mut Vec<u8>) {
+    let hello_frame = read_frame(sock, buf).await.expect("hello");
+    let hello: HelloPayload = from_cbor_bytes(&hello_frame.payload).expect("decode hello");
+    let welcome = WelcomePayload {
+        server_id: "mock-brain".to_string(),
+        connection_id: [0u8; 16],
+        capabilities: hello.capabilities,
+        server_features: ServerFeatures {
+            max_payload_size: 0,
+            max_concurrent_streams: 0,
+            idle_timeout_seconds: 0,
+            auth_methods: vec![],
+        },
+    };
+    write_one(sock, Opcode::Welcome, 0, &welcome).await;
+    let auth_frame = read_frame(sock, buf).await.expect("auth");
+    let _auth: AuthPayload = from_cbor_bytes(&auth_frame.payload).expect("decode auth");
+    let auth_ok = AuthOkPayload {
+        space_id: SERVER_AGENT,
+        space_name: None,
+        bound_shard_id: 0,
+        permissions: SpacePermissions {
+            can_act_as: false,
+            can_resolve: false,
+            can_encode: true,
+            can_recall: true,
+            can_plan: true,
+            can_reason: true,
+            can_forget: true,
+            can_admin: false,
+        },
+        namespace: String::new(),
+        server_time_unix_nanos: 1,
+    };
+    write_one(sock, Opcode::AuthOk, 0, &auth_ok).await;
+}
+
 #[tokio::test]
 async fn with_retry_recovers_a_resource_exhausted_forget() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -161,40 +198,7 @@ async fn with_retry_gives_up_and_surfaces_the_server_error() {
         let (mut sock, _peer) = listener.accept().await.expect("accept");
         let mut buf = Vec::new();
 
-        let hello_frame = read_frame(&mut sock, &mut buf).await.expect("hello");
-        let hello: HelloPayload = from_cbor_bytes(&hello_frame.payload).expect("decode hello");
-        let welcome = WelcomePayload {
-            server_id: "mock-brain".to_string(),
-            connection_id: [0u8; 16],
-            capabilities: hello.capabilities,
-            server_features: ServerFeatures {
-                max_payload_size: 0,
-                max_concurrent_streams: 0,
-                idle_timeout_seconds: 0,
-                auth_methods: vec![],
-            },
-        };
-        write_one(&mut sock, Opcode::Welcome, 0, &welcome).await;
-        let auth_frame = read_frame(&mut sock, &mut buf).await.expect("auth");
-        let _auth: AuthPayload = from_cbor_bytes(&auth_frame.payload).expect("decode auth");
-        let auth_ok = AuthOkPayload {
-            space_id: SERVER_AGENT,
-            space_name: None,
-            bound_shard_id: 0,
-            permissions: SpacePermissions {
-                can_act_as: false,
-                can_resolve: false,
-                can_encode: true,
-                can_recall: true,
-                can_plan: true,
-                can_reason: true,
-                can_forget: true,
-                can_admin: false,
-            },
-            namespace: String::new(),
-            server_time_unix_nanos: 1,
-        };
-        write_one(&mut sock, Opcode::AuthOk, 0, &auth_ok).await;
+        accept_session(&mut sock, &mut buf).await;
 
         for attempt in 1..=2 {
             let frame = read_frame(&mut sock, &mut buf)
@@ -240,6 +244,51 @@ async fn with_retry_gives_up_and_surfaces_the_server_error() {
         ),
         "after exhausting attempts the last server error surfaces"
     );
+
+    client.close().await.expect("bye");
+    server.await.expect("server task");
+}
+
+#[tokio::test]
+async fn a_space_that_failed_its_repair_check_is_not_retried_from_the_first_call() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = tokio::spawn(async move {
+        let (mut sock, _peer) = listener.accept().await.expect("accept");
+        let mut buf = Vec::new();
+        accept_session(&mut sock, &mut buf).await;
+        let frame = read_frame(&mut sock, &mut buf).await.expect("forget");
+        assert_eq!(frame.opcode, Opcode::ForgetReq.as_u16());
+        let err = ErrorResponse {
+            code: ErrorCodeWire::ShardStorageFaulted,
+            category: ErrorCategoryWire::OperatorIntervention,
+            message: "this space's storage failed its repair check; every operation in it is \
+                      refused until an operator restarts its shard; retrying will not help"
+                .into(),
+            details: None,
+            retry_after_ms: None,
+        };
+        write_operation_error(&mut sock, &frame, &err).await;
+        let bye = read_frame(&mut sock, &mut buf)
+            .await
+            .expect("bye after one attempt");
+        assert_eq!(bye.opcode, Opcode::Bye.as_u16(), "no second attempt");
+    });
+
+    let client = BrainClient::connect(addr, Auth::Token(b"test-token".to_vec()))
+        .await
+        .expect("connect");
+    let req = ForgetBuilder::new(1).build();
+    let policy = RetryPolicy::new(3, std::time::Duration::ZERO, std::time::Duration::ZERO);
+    let result = with_retry(&policy, |options| {
+        let client = &client;
+        let req = &req;
+        async move { client.forget(req, &options).await }
+    })
+    .await;
+    let error = result.expect_err("a repair-faulted space refuses the call");
+    assert!(error.is_shard_storage_faulted());
+    assert!(!error.is_retryable());
 
     client.close().await.expect("bye");
     server.await.expect("server task");

@@ -801,6 +801,9 @@
     },
     {
      "name": "NounPhraseDecomposition"
+    },
+    {
+     "name": "UnsourcedDenial"
     }
    ]
   },
@@ -8880,6 +8883,13 @@
      "type": "ClaimStateWire"
     },
     {
+     "name": "polarity",
+     "serde": {
+      "with": "PolarityCodec"
+     },
+     "type": "Polarity"
+    },
+    {
      "name": "tier",
      "serde": {},
      "type": "u8"
@@ -10178,6 +10188,13 @@
      "name": "confidence",
      "serde": {},
      "type": "f32"
+    },
+    {
+     "name": "polarity",
+     "serde": {
+      "with": "PolarityCodec"
+     },
+     "type": "Polarity"
     },
     {
      "name": "event_at_unix_nanos",
@@ -11724,6 +11741,13 @@
      "name": "state",
      "serde": {},
      "type": "ClaimStateWire"
+    },
+    {
+     "name": "polarity",
+     "serde": {
+      "with": "PolarityCodec"
+     },
+     "type": "Polarity"
     }
    ],
    "serde": {}
@@ -12339,6 +12363,13 @@
      "name": "state",
      "serde": {},
      "type": "InspectRelationStateWire"
+    },
+    {
+     "name": "polarity",
+     "serde": {
+      "with": "PolarityCodec"
+     },
+     "type": "Polarity"
     }
    ],
    "serde": {}
@@ -12962,6 +12993,13 @@
      "name": "event_at_unix_nanos",
      "serde": {},
      "type": "Option<u64>"
+    },
+    {
+     "name": "polarity",
+     "serde": {
+      "with": "PolarityCodec"
+     },
+     "type": "Polarity"
     }
    ],
    "serde": {}
@@ -16233,6 +16271,76 @@
    ],
    "serde": {}
   },
+  "RecallTraceHop": {
+   "fields": [
+    {
+     "name": "reads",
+     "serde": {},
+     "type": "usize"
+    },
+    {
+     "name": "hubs_skipped",
+     "serde": {},
+     "type": "usize"
+    },
+    {
+     "name": "steps_rejected_by_witness",
+     "serde": {},
+     "type": "usize"
+    },
+    {
+     "name": "paths",
+     "serde": {},
+     "type": "Vec<RecallTraceHopPath>"
+    }
+   ],
+   "serde": {}
+  },
+  "RecallTraceHopPath": {
+   "fields": [
+    {
+     "name": "seed",
+     "serde": {},
+     "type": "u128"
+    },
+    {
+     "name": "r1",
+     "serde": {},
+     "type": "Option<[u8; 16]>"
+    },
+    {
+     "name": "entity",
+     "serde": {},
+     "type": "[u8; 16]"
+    },
+    {
+     "name": "r2",
+     "serde": {},
+     "type": "Option<[u8; 16]>"
+    },
+    {
+     "name": "target",
+     "serde": {},
+     "type": "u128"
+    },
+    {
+     "name": "path_score",
+     "serde": {},
+     "type": "f64"
+    },
+    {
+     "name": "depth",
+     "serde": {},
+     "type": "u8"
+    },
+    {
+     "name": "admitted",
+     "serde": {},
+     "type": "bool"
+    }
+   ],
+   "serde": {}
+  },
   "RecallTraceHydration": {
    "fields": [
     {
@@ -16380,6 +16488,11 @@
      "type": "usize"
     },
     {
+     "name": "reached",
+     "serde": {},
+     "type": "usize"
+    },
+    {
      "name": "visited",
      "serde": {},
      "type": "usize"
@@ -16388,6 +16501,11 @@
      "name": "cap",
      "serde": {},
      "type": "Option<RecallTraceOccurrenceCap>"
+    },
+    {
+     "name": "hop",
+     "serde": {},
+     "type": "RecallTraceHop"
     }
    ],
    "serde": {}
@@ -19421,6 +19539,13 @@
      "name": "confidence",
      "serde": {},
      "type": "f32"
+    },
+    {
+     "name": "polarity",
+     "serde": {
+      "with": "PolarityCodec"
+     },
+     "type": "Polarity"
     }
    ],
    "serde": {}

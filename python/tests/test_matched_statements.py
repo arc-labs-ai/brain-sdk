@@ -8,7 +8,7 @@ from corpus_fixtures import read_body_fixture
 from http_responses import memory_hit, recall_response
 
 from brain_db_sdk.http.types import MatchedStatement as HttpMatchedStatement
-from brain_db_sdk.http.types import RecallResult
+from brain_db_sdk.http.types import Polarity, RecallResult
 from brain_db_sdk.wire.cbor import from_cbor, to_cbor
 from brain_db_sdk.wire.types import (
     MatchedStatement,
@@ -19,8 +19,18 @@ from brain_db_sdk.wire.types import (
 
 EVENT_TIME = 1_800_000_000_000_000_001
 FACTS = [
-    {"text": "Ana likes tea", "subject": "Ana", "event_at_unix_nanos": EVENT_TIME},
-    {"text": "Ana does not like coffee", "subject": "Ana", "event_at_unix_nanos": None},
+    {
+        "text": "Ana likes tea",
+        "subject": "Ana",
+        "event_at_unix_nanos": EVENT_TIME,
+        "polarity": "positive",
+    },
+    {
+        "text": "Ana does not like coffee",
+        "subject": "Ana",
+        "event_at_unix_nanos": None,
+        "polarity": "negative",
+    },
 ]
 
 
@@ -62,8 +72,8 @@ def test_wire_recall_matched_statements() -> None:
     response = decode_payload(RecallResponseFrame, to_cbor(body))
     matched, empty = response.memories
     assert matched.matched_statements == [
-        MatchedStatement("Ana likes tea", "Ana", EVENT_TIME),
-        MatchedStatement("Ana does not like coffee", "Ana", None),
+        MatchedStatement("Ana likes tea", "Ana", EVENT_TIME, "positive"),
+        MatchedStatement("Ana does not like coffee", "Ana", None, "negative"),
     ]
     assert type(matched.matched_statements[0].event_at_unix_nanos) is int
     assert RetrieverName.STATEMENT == 3
@@ -99,8 +109,8 @@ def test_http_recall_matched_statements() -> None:
     response = RecallResult.from_dict(json.loads(json.dumps(body)))
     matched, empty = response.memories
     assert matched.matched_statements == [
-        HttpMatchedStatement("Ana likes tea", "Ana", EVENT_TIME),
-        HttpMatchedStatement("Ana does not like coffee", "Ana", None),
+        HttpMatchedStatement("Ana likes tea", "Ana", EVENT_TIME, Polarity.POSITIVE),
+        HttpMatchedStatement("Ana does not like coffee", "Ana", None, Polarity.NEGATIVE),
     ]
     assert type(matched.matched_statements[0].event_at_unix_nanos) is int
     assert matched.contributing_retrievers == [

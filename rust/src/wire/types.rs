@@ -1172,6 +1172,8 @@ pub struct InspectRelationWire {
     pub valid_from: u64,
     pub valid_to: Option<u64>,
     pub state: InspectRelationStateWire,
+    /// Whether the source affirms the relation or denies it.
+    pub polarity: Polarity,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1479,6 +1481,10 @@ pub struct ClaimView {
     /// The claim's stored state. `Contested` on every claim of a contested
     /// cell; `Current` on a `Singular` or `Set` member.
     pub state: ClaimStateWire,
+    /// Whether the source affirms the value or denies it. A `Negative` claim
+    /// says what the subject does not hold: it is never a value of its cell,
+    /// so render it as "not X" or hide it, never as the value held.
+    pub polarity: Polarity,
     /// The claim's trust tier: `0` Reported, `1` Observed, `2` Asserted,
     /// `3` Curated. Every operation that moves a claim's currency requires
     /// the highest tier present in the cell, so a caller reads these to know
@@ -1744,13 +1750,59 @@ pub struct RecallTrace {
     pub diagnostics: RecallTraceDiagnostics,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Work performed by the occurrence walk and the second hop.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecallTraceOccurrence {
     pub seeds: usize,
+    /// Reached memories no direct lane found, admitted below every lane
+    /// candidate.
     pub admissions: usize,
+    /// Distinct memories the walk and the hop reached, lane-found ones
+    /// included.
+    pub reached: usize,
     pub visited: usize,
     pub cap: Option<RecallTraceOccurrenceCap>,
+    pub hop: RecallTraceHop,
+}
+
+/// The second hop: seed memory, bridge entity, target memory.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecallTraceHop {
+    /// Index reads spent; never more than the hop's fixed bound.
+    pub reads: usize,
+    /// Bridges skipped because more memories mention them than one bridge
+    /// may reach.
+    pub hubs_skipped: usize,
+    /// Steps refused because the target's text does not witness a spelling
+    /// consistent with the seed's.
+    pub steps_rejected_by_witness: usize,
+    /// One path per reached memory, strongest first.
+    pub paths: Vec<RecallTraceHopPath>,
+}
+
+/// How one memory was reached: `seed -[r1]-> entity -[r2]-> target`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecallTraceHopPath {
+    pub seed: WireMemoryId,
+    /// The seed's statement binding the entity; `None` when the seed binds it
+    /// by mention only.
+    pub r1: Option<WireUuid>,
+    pub entity: WireUuid,
+    /// The target's statement binding the entity; `None` when the target is
+    /// reached through a mention or a witnessed spelling.
+    pub r2: Option<WireUuid>,
+    pub target: WireMemoryId,
+    /// The seed's fused score times the cue's similarity to the target's
+    /// evidence.
+    pub path_score: f64,
+    /// Edges from the seed: always 2.
+    pub depth: u8,
+    /// Whether the target entered the ranking through this path; `false`
+    /// when a direct lane had already found it.
+    pub admitted: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2172,6 +2224,8 @@ pub struct MatchedStatement {
     pub subject: String,
     /// Absolute event time when the statement supplies one.
     pub event_at_unix_nanos: Option<u64>,
+    /// Whether the statement affirms or denies what `text` renders.
+    pub polarity: Polarity,
 }
 
 /// One source turn in a recalled exchange, in session apply order.
@@ -2303,6 +2357,9 @@ pub struct EnrichedStatement {
     #[serde(with = "crate::wire::cbor::opt_byte_array16")]
     pub object_entity_id: Option<[u8; 16]>,
     pub confidence: f32,
+    /// Whether the source affirms the statement or denies it. A `Negative`
+    /// statement says what its subject does not hold.
+    pub polarity: Polarity,
     /// When the statement's EVENT happened, in unix nanos — the reified
     /// Time slot of an Event-kind statement. Absent from the wire map for
     /// a statement with no event time.
@@ -3098,6 +3155,9 @@ pub struct GraphStatementRef {
     /// The predicate's registry qname.
     pub predicate: String,
     pub state: ClaimStateWire,
+    /// Whether the source affirms the claim or denies it; a denied claim is
+    /// never a value of its subject.
+    pub polarity: Polarity,
 }
 
 /// Classifier returned by GRAPH_FETCH.
@@ -3792,7 +3852,10 @@ pub enum ErrorCodeWire {
     /// failed transiently. **Retryable.**
     LlmCredentialUnavailable = 0x0095,
     // Operator intervention.
-    /// The shard's write-ahead log latched into a terminal faulted state.
+    /// The shard's write-ahead log latched into a terminal faulted state, or
+    /// the space's storage failed its repair check: every operation in the
+    /// space is refused, from the first caller on, until an operator
+    /// restarts its shard.
     ///
     /// Category [`ErrorCategoryWire::OperatorIntervention`], and
     /// **deliberately not retryable**: the shard will keep answering this way
@@ -5436,6 +5499,8 @@ pub struct StatementCreatedEvent {
     pub subject: WireUuid,
     pub predicate: String,
     pub confidence: f32,
+    /// Whether the source affirms the statement or denies it.
+    pub polarity: Polarity,
 }
 
 /// [`GraphEventPayload::StatementSuperseded`] body: `new_statement_id` replaced

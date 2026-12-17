@@ -161,12 +161,13 @@ class LlmCredentialBaseUrlKeyRequired(ServerError):
 
 
 class ShardStorageFaulted(ServerError):
-    """The shard's write-ahead log latched into a terminal faulted state
-    (wire code ``0x00A0``, category ``OPERATOR_INTERVENTION``).
+    """The shard's write-ahead log latched into a terminal faulted state, or
+    the space's storage failed its repair check (wire code ``0x00A0``,
+    category ``OPERATOR_INTERVENTION``).
 
-    **Terminal, and not transient.** The shard keeps answering this way until
-    its process is restarted, so retrying cannot make progress -- only
-    operator action clears it. :func:`is_retryable` returns ``False``.
+    **Terminal, and not transient.** Every caller, the first included, gets
+    this answer until an operator restarts the shard, so retrying cannot make
+    progress -- only operator action clears it. :func:`is_retryable` returns ``False``.
 
     Deliberately distinct from the ``Unavailable``-category shard errors
     (``ShardUnavailable`` / ``Restarting`` / ``Maintenance``), which *do* clear

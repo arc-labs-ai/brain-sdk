@@ -1424,6 +1424,63 @@ fn recall_trace_keeps_two_spaces() {
 }
 
 #[test]
+fn recall_trace_names_every_second_hop_path_it_reached() {
+    let frame: RecallResponseFrame = from_cbor_bytes(&read_bin("resp_recall_trace")).unwrap();
+    let occurrence = &frame.trace.as_ref().unwrap().occurrence;
+    assert_eq!((occurrence.admissions, occurrence.reached), (1, 3));
+    let hop = &occurrence.hop;
+    assert_eq!(
+        (hop.reads, hop.hubs_skipped, hop.steps_rejected_by_witness),
+        (4, 0, 1)
+    );
+    let [path] = hop.paths.as_slice() else {
+        panic!("one hop path: {:?}", hop.paths)
+    };
+    assert_eq!(path.r1, Some([7; 16]));
+    assert_eq!(path.entity, [8; 16]);
+    assert_eq!(path.r2, None, "a target reached by mention has no r2");
+    assert_eq!(path.target, path.seed + 1);
+    assert_eq!((path.depth, path.admitted), (2, true));
+    assert!((path.path_score - 0.25).abs() < f64::EPSILON);
+}
+
+#[test]
+fn a_denied_claim_is_read_with_negative_polarity() {
+    let frame: RecallResponseFrame = from_cbor_bytes(&read_bin("resp_recall_contested")).unwrap();
+    assert!(frame
+        .claims
+        .iter()
+        .all(|claim| claim.polarity == Polarity::Positive));
+    let mut raw: ciborium::value::Value =
+        from_cbor_bytes(&read_bin("resp_recall_contested")).unwrap();
+    let claim = &mut cbor_field_mut(&mut raw, "claims").as_array_mut().unwrap()[0];
+    *cbor_field_mut(claim, "polarity") = ciborium::value::Value::Text("negative".into());
+    let denied: RecallResponseFrame = from_cbor_bytes(&to_cbor_bytes(&raw)).unwrap();
+    assert_eq!(denied.claims[0].polarity, Polarity::Negative);
+    claim_without_polarity_is_refused(raw);
+}
+
+fn claim_without_polarity_is_refused(mut raw: ciborium::value::Value) {
+    let claim = &mut cbor_field_mut(&mut raw, "claims").as_array_mut().unwrap()[0];
+    claim
+        .as_map_mut()
+        .unwrap()
+        .retain(|(k, _)| k.as_text() != Some("polarity"));
+    assert!(from_cbor_bytes::<RecallResponseFrame>(&to_cbor_bytes(&raw)).is_err());
+}
+
+#[test]
+fn a_compose_refusal_names_an_unsourced_denial() {
+    let refusal: ComposeRefusal = serde_json::from_value(serde_json::json!({
+        "reason": "unsourced_denial",
+        "path": "facts[0].polarity"
+    }))
+    .unwrap();
+    assert_eq!(refusal.reason, ComposeReason::UnsourcedDenial);
+    assert_eq!(refusal.path.as_str(), "facts[0].polarity");
+}
+
+#[test]
 fn recall_trace_requires_space_reads() {
     for present in [false, true] {
         let mut raw: ciborium::value::Value =

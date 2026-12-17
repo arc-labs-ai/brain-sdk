@@ -391,11 +391,11 @@ export enum WireErrorCode {
    */
   LlmCredentialUnavailable = 0x0095,
   /**
-   * The shard's write-ahead log latched into a terminal faulted state.
-   * Category `OperatorIntervention`.
+   * The shard's write-ahead log latched into a terminal faulted state, or the
+   * space's storage failed its repair check. Category `OperatorIntervention`.
    *
-   * **Terminal, and not transient.** The shard keeps answering this way until
-   * its process is restarted, so retrying cannot make progress — only
+   * **Terminal, and not transient.** Every caller, the first included, gets
+   * this answer until an operator restarts the shard, so retrying cannot make progress — only
    * operator action clears it. Deliberately distinct from the
    * `Unavailable`-category shard errors, which do clear on their own: surface
    * this one as an outage needing attention, not as a blip.
@@ -3896,7 +3896,10 @@ export type DetectReceiptView<Findings = ReceiptRows<DetectedSpanView>> = StageR
   { findings: Findings },
   (typeof modelStageFailures)[number]
 >;
-export type ComposeReceiptView<Spans = ReceiptRows<number>, Outcomes = ReceiptRows<ComposeReceiptRowView>> = StageReceipt<
+export type ComposeReceiptView<
+  Spans = ReceiptRows<number>,
+  Outcomes = ReceiptRows<ComposeReceiptRowView>,
+> = StageReceipt<
   {
     used: Spans;
     unused: Spans;
@@ -4192,8 +4195,11 @@ function decodeInspectPage<T>(value: unknown, decode: (row: unknown) => T): Insp
   const rows = boundedArray(field(map, "rows"), 64);
   const total = asEventNumber(field(map, "total"), 32);
   const next = map.has("next") ? inspectCursor(map.get("next")) : undefined;
-  if (rows.length > total || (!rows.length && total !== 0) ||
-      (next !== undefined && rows.length === total)) {
+  if (
+    rows.length > total ||
+    (!rows.length && total !== 0) ||
+    (next !== undefined && rows.length === total)
+  ) {
     throw new CborError("invalid inspect page counts");
   }
   return { rows: rows.map(decode), total, ...(next === undefined ? {} : { next }) };
@@ -4273,8 +4279,14 @@ function decodeAssertionInspect(value: unknown): AssertionInspectView {
 }
 
 const inspectCollections = [
-  "assertions", "detect_findings", "compose_used", "compose_unused", "compose_outcomes",
-  "admit_outcomes", "admit_downgrades", "admit_diagnostics",
+  "assertions",
+  "detect_findings",
+  "compose_used",
+  "compose_unused",
+  "compose_outcomes",
+  "admit_outcomes",
+  "admit_downgrades",
+  "admit_diagnostics",
 ] as const;
 
 export type InspectCollection = (typeof inspectCollections)[number];
@@ -4539,6 +4551,8 @@ export interface InspectRelation {
   validFrom: bigint;
   validTo: bigint | null;
   state: InspectRelationState;
+  /** Whether the source affirms the relation or denies it. */
+  polarity: AssertionPolarity;
 }
 
 function encodeInspectRelation(p: InspectRelation): Map<string, unknown> {
@@ -4550,6 +4564,7 @@ function encodeInspectRelation(p: InspectRelation): Map<string, unknown> {
     ["valid_from", p.validFrom],
     ["valid_to", p.validTo],
     ["state", p.state],
+    ["polarity", p.polarity],
   ]);
 }
 
@@ -4562,6 +4577,7 @@ function decodeInspectRelation(value: unknown): InspectRelation {
     "valid_from",
     "valid_to",
     "state",
+    "polarity",
   ]);
   return {
     id: asUuidBytes(field(m, "id")),
@@ -4571,6 +4587,7 @@ function decodeInspectRelation(value: unknown): InspectRelation {
     validFrom: asU64(field(m, "valid_from")),
     validTo: asOpt(field(m, "valid_to"), asU64),
     state: decodeInspectRelationState(field(m, "state")),
+    polarity: asTextEnum(field(m, "polarity"), assertionPolarities),
   };
 }
 
@@ -5075,6 +5092,10 @@ export interface ClaimView {
   /** The claim's stored state. `Contested` on every claim of a contested cell;
    * `Current` on a `Singular` or `Set` member. */
   state: ClaimStateWire;
+  /** Whether the source affirms the value or denies it. A `negative` claim
+   * says what the subject does not hold: it is never a value of its cell, so
+   * render it as "not X" or hide it, never as the value held. */
+  polarity: AssertionPolarity;
   /** The claim's trust tier: `0` Reported, `1` Observed, `2` Asserted, `3`
    * Curated. Every operation that moves a claim's currency requires the highest
    * tier present in the cell, so a caller reads these to know whether it may
@@ -5104,6 +5125,7 @@ function encodeClaimView(c: ClaimView): Map<string, unknown> {
     ["object_label", c.objectLabel],
     ["object_entity_id", c.objectEntityId],
     ["state", c.state],
+    ["polarity", c.polarity],
     ["tier", c.tier],
     ["confidence", f32(c.confidence)],
     ["valid_from_unix_nanos", c.validFromUnixNanos],
@@ -5121,6 +5143,7 @@ function decodeClaimView(value: unknown): ClaimView {
     state: m.has("state")
       ? (asWireEnum(field(m, "state"), ClaimStateWire) as ClaimStateWire)
       : ClaimStateWire.Unspecified,
+    polarity: asTextEnum(field(m, "polarity"), assertionPolarities),
     tier: asNum(field(m, "tier")),
     confidence: asNum(field(m, "confidence")),
     validFromUnixNanos: asBig(field(m, "valid_from_unix_nanos")),
@@ -5335,6 +5358,9 @@ export interface EnrichedStatement {
    * "no entity object". */
   objectEntityId: Uint8Array | null;
   confidence: number;
+  /** Whether the source affirms the statement or denies it. A `negative`
+   * statement says what its subject does not hold. */
+  polarity: AssertionPolarity;
   /** When the statement's EVENT happened, in unix nanos — the reified Time
    * slot of an Event-kind statement. `null` when the statement has no event
    * time (and then absent from the wire map). */
@@ -5393,6 +5419,7 @@ function encodeGraph(g: GraphEnrichment): Map<string, unknown> {
           ["predicate", s.predicate],
           ["object_label", s.objectLabel],
           ["confidence", f32(s.confidence)],
+          ["polarity", s.polarity],
         ]);
         if (s.eventAtUnixNanos != null) sm.set("event_at_unix_nanos", s.eventAtUnixNanos);
         // Omitted when null, matching the server's `skip_serializing_if`: a
@@ -5421,6 +5448,8 @@ export interface MatchedStatement {
   text: string;
   subject: string;
   eventAtUnixNanos: bigint | null;
+  /** Whether the statement affirms or denies what `text` renders. */
+  polarity: AssertionPolarity;
 }
 
 /** One source turn in session apply order. */
@@ -5482,6 +5511,7 @@ function encodeMemoryResult(r: MemoryResult): Map<string, unknown> {
             ["text", statement.text],
             ["subject", statement.subject],
             ["event_at_unix_nanos", statement.eventAtUnixNanos],
+            ["polarity", statement.polarity],
           ]),
       ),
     ],
@@ -5545,6 +5575,7 @@ function decodeGraph(value: unknown): GraphEnrichment {
         predicate: asStr(field(s, "predicate")),
         objectLabel: asOpt(field(s, "object_label"), asStr),
         confidence: asNum(field(s, "confidence")),
+        polarity: asTextEnum(field(s, "polarity"), assertionPolarities),
         eventAtUnixNanos: s.has("event_at_unix_nanos")
           ? asBig(field(s, "event_at_unix_nanos"))
           : null,
@@ -5577,6 +5608,7 @@ function decodeMemoryResult(value: unknown): MemoryResult {
         text: asStr(field(statement, "text")),
         subject: asStr(field(statement, "subject")),
         eventAtUnixNanos: asOpt(field(statement, "event_at_unix_nanos"), asU64),
+        polarity: asTextEnum(field(statement, "polarity"), assertionPolarities),
       };
     }),
     matchedQuestion: asOpt(field(m, "matched_question"), decodeMatchedQuestion),
@@ -6156,11 +6188,109 @@ function occurrenceCap(value: unknown): RecallTraceOccurrenceCap {
   return result;
 }
 
+/** How one memory was reached: `seed -[r1]-> entity -[r2]-> target`. */
+export interface RecallTraceHopPath {
+  seed: bigint;
+  /** The seed's statement binding the entity; `null` when the seed binds it by
+   * mention only. Plain `[u8; 16]` on the engine: a CBOR array. */
+  r1: Uint8Array | null;
+  /** Plain `[u8; 16]` on the engine: a CBOR array. */
+  entity: Uint8Array;
+  /** The target's statement binding the entity; `null` when the target is
+   * reached through a mention or a witnessed spelling. */
+  r2: Uint8Array | null;
+  target: bigint;
+  /** The seed's fused score times the cue's similarity to the target's evidence. */
+  pathScore: number;
+  /** Edges from the seed: always 2. */
+  depth: number;
+  /** Whether the target entered the ranking through this path; `false` when a
+   * direct lane had already found it. */
+  admitted: boolean;
+}
+
+/** The second hop: seed memory, bridge entity, target memory. */
+export interface RecallTraceHop {
+  /** Index reads spent; never more than the hop's fixed bound. */
+  reads: number;
+  /** Bridges skipped because more memories mention them than one bridge may reach. */
+  hubsSkipped: number;
+  /** Steps refused because the target's text does not witness a spelling
+   * consistent with the seed's. */
+  stepsRejectedByWitness: number;
+  /** One path per reached memory, strongest first. */
+  paths: RecallTraceHopPath[];
+}
+
+/** Work performed by the occurrence walk and the second hop. */
 export interface RecallTraceOccurrence {
   seeds: number;
+  /** Reached memories no direct lane found, admitted below every lane candidate. */
   admissions: number;
+  /** Distinct memories the walk and the hop reached, lane-found ones included. */
+  reached: number;
   visited: number;
   cap: RecallTraceOccurrenceCap | null;
+  hop: RecallTraceHop;
+}
+
+function encodeRecallTraceHop(h: RecallTraceHop): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["reads", h.reads],
+    ["hubs_skipped", h.hubsSkipped],
+    ["steps_rejected_by_witness", h.stepsRejectedByWitness],
+    [
+      "paths",
+      h.paths.map(
+        (path) =>
+          new Map<string, unknown>([
+            ["seed", path.seed],
+            ["r1", path.r1 === null ? null : Array.from(path.r1)],
+            ["entity", Array.from(path.entity)],
+            ["r2", path.r2 === null ? null : Array.from(path.r2)],
+            ["target", path.target],
+            ["path_score", f64(path.pathScore)],
+            ["depth", path.depth],
+            ["admitted", path.admitted],
+          ]),
+      ),
+    ],
+  ]);
+}
+
+function decodeFixedUuid(value: unknown): Uint8Array {
+  return Uint8Array.from(asArray(value).map(asNum));
+}
+
+function decodeRecallTraceHop(value: unknown): RecallTraceHop {
+  const m = closedMap(value, ["reads", "hubs_skipped", "steps_rejected_by_witness", "paths"]);
+  return {
+    reads: asNum(field(m, "reads")),
+    hubsSkipped: asNum(field(m, "hubs_skipped")),
+    stepsRejectedByWitness: asNum(field(m, "steps_rejected_by_witness")),
+    paths: asArray(field(m, "paths")).map((item) => {
+      const path = closedMap(item, [
+        "seed",
+        "r1",
+        "entity",
+        "r2",
+        "target",
+        "path_score",
+        "depth",
+        "admitted",
+      ]);
+      return {
+        seed: asEventBig(field(path, "seed"), 128),
+        r1: asOpt(field(path, "r1"), decodeFixedUuid),
+        entity: decodeFixedUuid(field(path, "entity")),
+        r2: asOpt(field(path, "r2"), decodeFixedUuid),
+        target: asEventBig(field(path, "target"), 128),
+        pathScore: asNum(field(path, "path_score")),
+        depth: asNum(field(path, "depth")),
+        admitted: asBool(field(path, "admitted")),
+      };
+    }),
+  };
 }
 
 /** Per-stage observability for one traced RECALL. */
@@ -6452,8 +6582,10 @@ function encodeRecallTrace(t: RecallTrace): Map<string, unknown> {
       new Map<string, unknown>([
         ["seeds", t.occurrence.seeds],
         ["admissions", t.occurrence.admissions],
+        ["reached", t.occurrence.reached],
         ["visited", t.occurrence.visited],
         ["cap", t.occurrence.cap],
+        ["hop", encodeRecallTraceHop(t.occurrence.hop)],
       ]),
     ],
     [
@@ -6540,13 +6672,22 @@ function encodeRecallTrace(t: RecallTrace): Map<string, unknown> {
 function decodeRecallTrace(value: unknown): RecallTrace {
   const m = asMap(value);
   const fc = asMap(field(m, "filter_chain"));
-  const occurrence = asMap(field(m, "occurrence"));
+  const occurrence = closedMap(field(m, "occurrence"), [
+    "seeds",
+    "admissions",
+    "reached",
+    "visited",
+    "cap",
+    "hop",
+  ]);
   return {
     occurrence: {
       seeds: asNum(field(occurrence, "seeds")),
       admissions: asNum(field(occurrence, "admissions")),
+      reached: asNum(field(occurrence, "reached")),
       visited: asNum(field(occurrence, "visited")),
       cap: asOpt(field(occurrence, "cap"), occurrenceCap),
+      hop: decodeRecallTraceHop(field(occurrence, "hop")),
     },
     diagnostics: decodeRecallTraceDiagnostics(field(m, "diagnostics")),
     retrievers: asArray(field(m, "retrievers")).map((v) => {
@@ -6750,11 +6891,11 @@ export function encodeError(p: ErrorResponse): Uint8Array {
 /** Decode an ERROR (`0x00FF`) frame payload. */
 const ERROR_CODES = new Set([
   0x0001, 0x0002, 0x0003, 0x0004, 0x0006, 0x0007, 0x0008, 0x000a, 0x0021, 0x0022, 0x0023, 0x0024,
-  0x0025, 0x0030, 0x0031, 0x0032, 0x0033, 0x0040, 0x0043, 0x0044, 0x004b, 0x004c, 0x004d, 0x004e, 0x004f, 0x0050,
-  0x0051, 0x0052, 0x0053, 0x0054, 0x0060, 0x0061, 0x0062, 0x0063, 0x0064, 0x0065, 0x0066, 0x0067, 0x0068, 0x0070,
-  0x0071, 0x0072, 0x0073, 0x0074, 0x0076, 0x0077, 0x0080, 0x0081, 0x0082, 0x0083, 0x0084, 0x0085,
-  0x0090, 0x0091, 0x0092, 0x0093, 0x0094, 0x0095, 0x00a0, 0x00a1, 0x0130, 0x0131, 0x0132, 0x0133,
-  0x0140, 0x0141, 0x0142, 0x0160, 0x0161, 0x0170, 0x0171, 0x0172,
+  0x0025, 0x0030, 0x0031, 0x0032, 0x0033, 0x0040, 0x0043, 0x0044, 0x004b, 0x004c, 0x004d, 0x004e,
+  0x004f, 0x0050, 0x0051, 0x0052, 0x0053, 0x0054, 0x0060, 0x0061, 0x0062, 0x0063, 0x0064, 0x0065,
+  0x0066, 0x0067, 0x0068, 0x0070, 0x0071, 0x0072, 0x0073, 0x0074, 0x0076, 0x0077, 0x0080, 0x0081,
+  0x0082, 0x0083, 0x0084, 0x0085, 0x0090, 0x0091, 0x0092, 0x0093, 0x0094, 0x0095, 0x00a0, 0x00a1,
+  0x0130, 0x0131, 0x0132, 0x0133, 0x0140, 0x0141, 0x0142, 0x0160, 0x0161, 0x0170, 0x0171, 0x0172,
 ]);
 
 export function decodeError(bytes: Uint8Array): ErrorResponse {
@@ -9068,6 +9209,9 @@ export interface GraphStatementRef {
   /** The predicate's registry qname. */
   predicate: string;
   state: ClaimStateWire;
+  /** Whether the source affirms the claim or denies it; a denied claim is
+   * never a value of its subject. */
+  polarity: AssertionPolarity;
 }
 
 function encodeGraphStatementRef(r: GraphStatementRef): Map<string, unknown> {
@@ -9075,15 +9219,17 @@ function encodeGraphStatementRef(r: GraphStatementRef): Map<string, unknown> {
     ["statement_id", r.statementId],
     ["predicate", r.predicate],
     ["state", r.state],
+    ["polarity", r.polarity],
   ]);
 }
 
 function decodeGraphStatementRef(value: unknown): GraphStatementRef {
-  const m = closedMap(value, ["statement_id", "predicate", "state"]);
+  const m = closedMap(value, ["statement_id", "predicate", "state", "polarity"]);
   return {
     statementId: asRelationUuid(field(m, "statement_id")),
     predicate: asStr(field(m, "predicate")),
     state: asWireEnum(field(m, "state"), ClaimStateWire) as ClaimStateWire,
+    polarity: asTextEnum(field(m, "polarity"), assertionPolarities),
   };
 }
 
@@ -12613,6 +12759,8 @@ export interface StatementCreatedEvent {
   subject: WireUuid;
   predicate: string;
   confidence: number;
+  /** Whether the source affirms the statement or denies it. */
+  polarity: AssertionPolarity;
 }
 
 /** SUBSCRIBE_EVENT detail: a statement was superseded by a revision. */
@@ -12727,6 +12875,7 @@ function encodeGraphEventPayload(g: GraphEventPayload): unknown {
         ["subject", g.value.subject],
         ["predicate", g.value.predicate],
         ["confidence", f32(g.value.confidence)],
+        ["polarity", g.value.polarity],
       ]);
       break;
     case "StatementSuperseded":
@@ -12852,6 +13001,7 @@ function decodeGraphEventPayload(value: unknown): GraphEventPayload {
         subject: asBytes(field(e, "subject")),
         predicate: asStr(field(e, "predicate")),
         confidence: asNum(field(e, "confidence")),
+        polarity: asTextEnum(field(e, "polarity"), assertionPolarities),
       },
     };
   }
@@ -15893,9 +16043,7 @@ function decodeEventOperand(value: unknown): EventOperand {
   const map = closedMap(value, ["entity_ids", "predicate_ids"]);
   return {
     entityIds: distinctEventEntities(
-      asArray(map.get("entity_ids") === undefined ? [] : field(map, "entity_ids")).map(
-        asUuidBytes,
-      ),
+      asArray(map.get("entity_ids") === undefined ? [] : field(map, "entity_ids")).map(asUuidBytes),
     ),
     predicateIds: distinctEventPredicates(
       asArray(map.get("predicate_ids") === undefined ? [] : field(map, "predicate_ids")).map(

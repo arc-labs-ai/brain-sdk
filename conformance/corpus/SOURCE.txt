@@ -1,10 +1,10 @@
 Corpus vendored from arc-labs-ai/brain-db
-commit: 33b96c75399f06298c44208e6b2a178c7f7fcec4
-date: 2026-12-17
-crates/brain-protocol/tests/conformance.rs sha256: 3f7e1a6fa4d1183585acd2093df7887dd82e8252377fa455d6d72e3845eb13fc
+commit: 71ee8e66e2f4c6f252d88177fe7f82ffb09dbd26
+date: 2026-12-18
+crates/brain-protocol/tests/conformance.rs sha256: b41d7b6c1b411f1e3d5c99c6e6e3be9e4aa9968c22d175770ccb78887503ce91
 crates/brain-protocol/examples/write_conformance_corpus.rs sha256: f44e29e0158ed2b04edebb1cb83d2906f06a9f4903eca8e42d1a3afbd706dfd2
-index.json sha256: 6de08b3a5d17e6e63b1f294504f646eb4013c3b1bcd65e705e46c1b9422a25f2
-artifact inventory sha256: f1c5287f58bbe1b13e4d64d348054501c70b054a4a4add25def65f5a1326e9dd
+index.json sha256: 3a3b289d471ec64de5b6ffbedca34de7d62879e6dd27c6b08bb55e4032ad3712
+artifact inventory sha256: da3eda2866b47dc244ec676ccabc5a6b9c7dec02a18627f7f166ea04d0c752ff
 
 The .bin and .json case files match crates/brain-protocol/tests/conformance/corpus
 generated from the committed producer recorded above. The inventory lists 505 artifacts across 252 cases.

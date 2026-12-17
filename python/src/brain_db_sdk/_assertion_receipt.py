@@ -47,6 +47,7 @@ ComposeReason = Literal[
     "invalid_reference",
     "duplicate_identity",
     "noun_phrase_decomposition",
+    "unsourced_denial",
 ]
 
 

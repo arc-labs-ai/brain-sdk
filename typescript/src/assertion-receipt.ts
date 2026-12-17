@@ -40,6 +40,7 @@ export const composeReasons = [
   "invalid_reference",
   "duplicate_identity",
   "noun_phrase_decomposition",
+  "unsourced_denial",
 ] as const;
 
 export type ComposeReason = (typeof composeReasons)[number];
