@@ -214,6 +214,8 @@ pub struct AssertionPredicateView {
     pub span: Option<Span>,
     pub lang: Box<str>,
     pub resolution: PredicateResolution,
+    /// Whether the relation holds the same with its participants swapped.
+    pub symmetric: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -646,6 +648,7 @@ impl AdmissionDiagnostic {
                 | AdmissionDiagnosticKind::TimeUnsplitRange
                 | AdmissionDiagnosticKind::TimeYearFromReference
                 | AdmissionDiagnosticKind::UngroundedValue
+                | AdmissionDiagnosticKind::ReplacedValueDenied
         ) && path.is_none()
         {
             return Err("field repair has no path");
@@ -714,6 +717,9 @@ pub enum AdmissionDiagnosticKind {
     /// A participant value supplied without a quote names nothing the memory
     /// or its source says; the fact keeps its other fillers and omits it.
     UngroundedValue,
+    /// A value the memory replaces or rules out is kept as a denied claim and
+    /// never contests the value that holds; the path names the fact's polarity.
+    ReplacedValueDenied,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -1133,6 +1133,9 @@ pub struct InspectStatementWire {
     pub subject: WireUuid,
     pub predicate: String,
     pub object: StatementObjectWire,
+    /// `negative` for a value the memory denies or replaces: the subject does
+    /// not hold it.
+    pub polarity: Polarity,
     pub kind: StatementKindWire,
     pub confidence: f32,
     pub state: ClaimStateWire,
@@ -5769,6 +5772,9 @@ pub struct StatementView {
     pub subject_pending_audit_id: WireUuid,
     pub predicate: String,
     pub object: StatementObjectWire,
+    /// Whether the claim affirms its object (`positive`) or denies it
+    /// (`negative`): a denied value is one the subject does not hold.
+    pub polarity: Polarity,
     pub confidence: f32,
     pub evidence: EvidenceRefWire,
     pub extractor_id: u32,
@@ -6324,6 +6330,11 @@ pub struct RelationTraverseRequest {
     pub max_nodes: u32,
     pub validity: ValidityFilterWire,
     pub include_superseded: bool,
+    /// Follow every relation whatever its polarity and modality. Without it
+    /// the walk follows affirmed actual or habitual relations, and affirmed
+    /// planned or scheduled ones whose stated start has come by the `as_of`
+    /// instant, else by the time of the read.
+    pub include_qualified: bool,
     /// Effective identity this traversal runs as. `None` (omitted on the wire)
     /// means the op runs as the connection's own key-bound identity. Honored
     /// only when the connection principal holds the `ACT_AS` grant and the

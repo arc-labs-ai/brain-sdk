@@ -64,6 +64,9 @@
     },
     {
      "name": "UngroundedValue"
+    },
+    {
+     "name": "ReplacedValueDenied"
     }
    ]
   },
@@ -8462,6 +8465,11 @@
       "with": "PredicateResolutionCodec"
      },
      "type": "PredicateResolution"
+    },
+    {
+     "name": "symmetric",
+     "serde": {},
+     "type": "bool"
     }
    ],
    "serde": {}
@@ -12445,6 +12453,13 @@
      "name": "object",
      "serde": {},
      "type": "StatementObjectWire"
+    },
+    {
+     "name": "polarity",
+     "serde": {
+      "with": "PolarityCodec"
+     },
+     "type": "Polarity"
     },
     {
      "name": "kind",
@@ -17480,6 +17495,11 @@
      "type": "bool"
     },
     {
+     "name": "include_qualified",
+     "serde": {},
+     "type": "bool"
+    },
+    {
      "name": "act_as",
      "serde": {
       "default": true,
@@ -19901,6 +19921,13 @@
      "name": "object",
      "serde": {},
      "type": "StatementObjectWire"
+    },
+    {
+     "name": "polarity",
+     "serde": {
+      "with": "PolarityCodec"
+     },
+     "type": "Polarity"
     },
     {
      "name": "confidence",

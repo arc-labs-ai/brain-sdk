@@ -214,6 +214,7 @@ async fn traverse_from_entity() {
                 labels: Vec::new(),
                 validity: ValidityFilterWire::Any,
                 include_superseded: false,
+                include_qualified: false,
                 act_as: None,
             },
             &brain_db_sdk::CallOptions {

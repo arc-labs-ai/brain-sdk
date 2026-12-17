@@ -311,7 +311,7 @@ const INSPECT: &str = r#"{"memory_id":"1","text":"the kettle whistled",
       {"kind":"caused","direction":"incoming","peer":"3","weight":0.7,"created_at_unix_nanos":4,"annotation":"earlier"}],
       "total":null,"truncated":true},
     "statements":{"items":[{"id":"s1","subject":"e1","predicate":"whistled",
-      "object":{"kind":"entity","id":"e2"},"kind":"event","confidence":0.9,"state":"current",
+      "object":{"kind":"entity","id":"e2"},"polarity":"positive","kind":"event","confidence":0.9,"state":"current",
       "valid_from":3,"valid_to":null,"superseded_by":null,"templated_questions":["What whistled?"]}],"total":1,"truncated":false},
     "entities":{"items":[{"id":"e1","name":"kettle","type_qname":"brain:Thing","kind":"thing","aliases":[]}],
       "total":1,"truncated":false},
@@ -343,18 +343,18 @@ const RELATION: &str = r#"{"relation_id":"r1","relation_type":"works_at","open_l
   "polarity":"negative","modality":"scheduled","recurrence":"single"}"#;
 
 const STATEMENT: &str = r#"{"statement_id":"s1","kind":"Fact","subject":"e1",
-  "predicate":"knows","object":{"kind":"entity","id":"e2"},"confidence":0.9,
+  "predicate":"knows","object":{"kind":"entity","id":"e2"},"polarity":"negative","confidence":0.9,
   "state":"current","event_at_unix_nanos":1,"valid_from_unix_nanos":2,"valid_to_unix_nanos":0,
   "evidence":["340282366920938463463374607431768211455"],
   "tombstoned":false}"#;
 
 const STATEMENTS: &str = r#"{"statements":[
   {"statement_id":"s1","kind":"Fact","subject":"e1","predicate":"knows",
-   "object":{"kind":"entity","id":"e2"},"confidence":0.9,"state":"current",
+   "object":{"kind":"entity","id":"e2"},"polarity":"positive","confidence":0.9,"state":"current",
    "evidence":["42"],"event_at_unix_nanos":1,
    "valid_from_unix_nanos":2,"valid_to_unix_nanos":0,"tombstoned":false},
   {"statement_id":"s2","kind":"Preference","subject":"e1","predicate":"drinks",
-   "object":{"kind":"value","value":{"type":"text","value":"tea"}},"confidence":0.8,
+   "object":{"kind":"value","value":{"type":"text","value":"tea"}},"polarity":"positive","confidence":0.8,
    "state":"superseded","evidence":[],"event_at_unix_nanos":1,"valid_from_unix_nanos":2,"valid_to_unix_nanos":0,
    "tombstoned":false}],"count":2}"#;
 
@@ -373,7 +373,7 @@ const RELATION_SUCCESSOR: &str = r#"{"relation_id":"r2","relation_type":"works_a
   "tombstoned":false},"polarity":"negative","modality":"permitted","recurrence":"single"}"#;
 
 const STATEMENT_SUCCESSOR: &str = r#"{"statement_id":"s2","kind":"Fact","subject":"e1",
-  "predicate":"knows","object":{"kind":"entity","id":"e2"},"confidence":0.9,
+  "predicate":"knows","object":{"kind":"entity","id":"e2"},"polarity":"positive","confidence":0.9,
   "state":"current","event_at_unix_nanos":1,"valid_from_unix_nanos":2,"valid_to_unix_nanos":0,
   "evidence":[],
   "tombstoned":false,"version":2,"superseded_by":null,"supersedes":"s1",
@@ -1508,7 +1508,7 @@ fn reported_memory_inspect() -> Value {
             "predicate": {
                 "base_form": "ask", "definition": "request information",
                 "text": "asks", "span": {"start": 4, "end": 8}, "lang": "en",
-                "resolution": {"declared": 29}
+                "resolution": {"declared": 29}, "symmetric": false
             },
             "roles": [{
                 "slot": "subject", "value": {"entity": {"id": "44".repeat(16), "text": "Ada"}},
@@ -1525,7 +1525,8 @@ fn reported_memory_inspect() -> Value {
             "kind": "event", "text": "2 kg shipped after pickup", "span": {"start": 17, "end": 42},
             "predicate": {
                 "base_form": "ship", "definition": "send a shipment",
-                "text": "shipped", "span": {"start": 22, "end": 29}, "lang": "en", "resolution": "open"
+                "text": "shipped", "span": {"start": 22, "end": 29}, "lang": "en", "resolution": "open",
+                "symmetric": false
             },
             "roles": [],
             "circumstances": [{
@@ -1890,6 +1891,7 @@ async fn statement_detail_preserves_decimal_evidence_ids() {
         .await
         .expect("get_statement");
     assert_eq!(out.evidence, ["340282366920938463463374607431768211455"]);
+    assert_eq!(out.polarity, Polarity::Negative);
 }
 
 #[tokio::test]
@@ -2831,6 +2833,7 @@ async fn traversal_walks_in_step_order_with_identity_direction_and_reached_nodes
                 max_depth: Some(3),
                 valid_from_unix_nanos: Some(10),
                 valid_to_unix_nanos: Some(20),
+                include_qualified: true,
                 ..Default::default()
             },
         )
@@ -2841,7 +2844,7 @@ async fn traversal_walks_in_step_order_with_identity_direction_and_reached_nodes
     assert_eq!(
         sent,
         json!({"direction": "both", "labels": ["coaches"], "max_depth": 3,
-            "valid_from_unix_nanos": 10, "valid_to_unix_nanos": 20})
+            "valid_from_unix_nanos": 10, "valid_to_unix_nanos": 20, "include_qualified": true})
     );
     assert_eq!(out.total_paths, 1);
     assert!(!out.truncated);

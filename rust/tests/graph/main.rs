@@ -382,6 +382,7 @@ fn sample_statement_view() -> StatementView {
         subject_pending_audit_id: [0; 16],
         predicate: "test:role".to_string(),
         object: StatementObjectWire::EntityRef(id(5)),
+        polarity: Polarity::Positive,
         confidence: 0.85,
         evidence: EvidenceRefWire::Inline(vec![[7u8; 16]]),
         extractor_id: 0,

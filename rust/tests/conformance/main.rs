@@ -1221,6 +1221,33 @@ fn native_receipts_reject_legacy_rows_and_invalid_field_paths() {
 }
 
 #[test]
+fn a_replaced_value_kept_denied_is_reported_at_the_fact_polarity() {
+    use ciborium::value::Value;
+
+    let diagnostic_map = |path: Value| {
+        to_cbor_bytes(&Value::Map(vec![
+            (Value::Text("ordinal".into()), Value::Integer(2.into())),
+            (
+                Value::Text("kind".into()),
+                Value::Text("replaced_value_denied".into()),
+            ),
+            (Value::Text("path".into()), path),
+        ]))
+    };
+    let diagnostic: AdmissionDiagnostic =
+        from_cbor_bytes(&diagnostic_map(Value::Text("facts[1].polarity".into()))).unwrap();
+    assert_eq!(
+        diagnostic.kind(),
+        AdmissionDiagnosticKind::ReplacedValueDenied
+    );
+    assert_eq!(
+        diagnostic.path().map(FactFieldPath::as_str),
+        Some("facts[1].polarity")
+    );
+    assert!(from_cbor_bytes::<AdmissionDiagnostic>(&diagnostic_map(Value::Null)).is_err());
+}
+
+#[test]
 fn native_assertions_keep_nested_content_ordered_attribution_and_anchored_time() {
     use ciborium::value::Value;
 

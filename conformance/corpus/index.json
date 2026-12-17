@@ -291,13 +291,13 @@
     "name": "resp_statement_get",
     "opcode": "0x01C1",
     "kind": "response",
-    "payload_len": 725
+    "payload_len": 743
   },
   {
     "name": "resp_statement_list",
     "opcode": "0x01C6",
     "kind": "response",
-    "payload_len": 735
+    "payload_len": 753
   },
   {
     "name": "resp_relation_list",
@@ -315,13 +315,13 @@
     "name": "resp_memory_inspect",
     "opcode": "0x00A8",
     "kind": "response",
-    "payload_len": 2449
+    "payload_len": 2460
   },
   {
     "name": "resp_memory_inspect_page",
     "opcode": "0x00A8",
     "kind": "response",
-    "payload_len": 2567
+    "payload_len": 2578
   },
   {
     "name": "resp_memory_inspect_truncated",
@@ -1023,7 +1023,7 @@
     "name": "req_relation_traverse",
     "opcode": "0x0156",
     "kind": "request",
-    "payload_len": 248
+    "payload_len": 267
   },
   {
     "name": "resp_relation_get",
@@ -1155,7 +1155,7 @@
     "name": "resp_statement_history",
     "opcode": "0x01C5",
     "kind": "response",
-    "payload_len": 1913
+    "payload_len": 1967
   },
   {
     "name": "req_schema_get",

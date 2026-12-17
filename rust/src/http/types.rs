@@ -2363,6 +2363,9 @@ pub struct InspectStatement {
     pub subject: String,
     pub predicate: String,
     pub object: StatementObject,
+    /// `negative` for a value the memory denies or replaces: the subject does
+    /// not hold it.
+    pub polarity: Polarity,
     pub kind: String,
     pub confidence: f32,
     pub state: ClaimState,
@@ -2954,6 +2957,12 @@ pub struct TraverseInput {
     pub valid_to_unix_nanos: Option<u64>,
     #[serde(skip_serializing_if = "is_false")]
     pub include_superseded: bool,
+    /// Follow every relation whatever its polarity and modality. Without it
+    /// the walk follows affirmed actual or habitual relations, and affirmed
+    /// intended or scheduled ones whose `valid_from` has come by
+    /// `as_of_unix_nanos` when given, else by the time of the read.
+    #[serde(skip_serializing_if = "is_false")]
+    pub include_qualified: bool,
 }
 
 /// How a traversal step walked its relation.
@@ -3288,6 +3297,10 @@ pub struct StatementDetail {
     pub subject: String,
     pub predicate: String,
     pub object: StatementObject,
+    /// `positive` when the claim affirms its object; `negative` when it
+    /// denies it: a value the subject does not hold (a replaced or ruled-out
+    /// value), never to be read as the value the subject has.
+    pub polarity: Polarity,
     pub confidence: f32,
     /// The claim's stored state: `current`, `superseded`, `contested`,
     /// `stale`, `unsupported`, `retracted`, `voided`, or `unspecified`.
