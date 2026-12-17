@@ -3852,10 +3852,7 @@ pub enum ErrorCodeWire {
     /// failed transiently. **Retryable.**
     LlmCredentialUnavailable = 0x0095,
     // Operator intervention.
-    /// The shard's write-ahead log latched into a terminal faulted state, or
-    /// the space's storage failed its repair check: every operation in the
-    /// space is refused, from the first caller on, until an operator
-    /// restarts its shard.
+    /// The shard's write-ahead log latched into a terminal faulted state.
     ///
     /// Category [`ErrorCategoryWire::OperatorIntervention`], and
     /// **deliberately not retryable**: the shard will keep answering this way
@@ -3864,7 +3861,9 @@ pub enum ErrorCodeWire {
     /// fold it in with [`Self::ShardUnavailable`] or [`Self::Restarting`],
     /// which do clear on their own.
     ShardStorageFaulted = 0x00A0,
-    /// An internal failure the shard cannot recover from. Like
+    /// An internal failure the shard cannot recover from, and the answer
+    /// every caller of a space whose storage failed its repair check gets,
+    /// the first included, until an operator restarts its shard. Like
     /// [`Self::ShardStorageFaulted`], this needs operator action and must not
     /// be retried.
     UnrecoverableInternal = 0x00A1,

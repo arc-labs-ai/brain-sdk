@@ -3,7 +3,7 @@ http-routes.json vendored from arc-labs-ai/brain-edge
 Extracted from the committed Brain Edge src, tools/http_manifest.py, and
 tools/http_borrowed_wire.json archived together at the revision below.
 
-commit: 899eac989e8b0b60fd648e25afc2266223376257
+commit: 4e2fc13d0c3321200bcbe3d72dee95e1b742b16b
 date: 2026-12-18
 http-routes.json sha256: 7701d20947af05320f3939bcdae994c92e7b8fb87ca5191857964a66ea1b8a14
 tools/http_manifest.py sha256: 5688c8ac4f1980ab32556dca61ecab8d75e57b6cca6fa7e4a4d9613a6f8c2040

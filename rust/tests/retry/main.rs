@@ -260,7 +260,7 @@ async fn a_space_that_failed_its_repair_check_is_not_retried_from_the_first_call
         let frame = read_frame(&mut sock, &mut buf).await.expect("forget");
         assert_eq!(frame.opcode, Opcode::ForgetReq.as_u16());
         let err = ErrorResponse {
-            code: ErrorCodeWire::ShardStorageFaulted,
+            code: ErrorCodeWire::UnrecoverableInternal,
             category: ErrorCategoryWire::OperatorIntervention,
             message: "this space's storage failed its repair check; every operation in it is \
                       refused until an operator restarts its shard; retrying will not help"
@@ -287,7 +287,14 @@ async fn a_space_that_failed_its_repair_check_is_not_retried_from_the_first_call
     })
     .await;
     let error = result.expect_err("a repair-faulted space refuses the call");
-    assert!(error.is_shard_storage_faulted());
+    assert!(matches!(
+        error,
+        BrainError::Server {
+            code: ErrorCodeWire::UnrecoverableInternal,
+            category: ErrorCategoryWire::OperatorIntervention,
+            ..
+        }
+    ));
     assert!(!error.is_retryable());
 
     client.close().await.expect("bye");

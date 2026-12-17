@@ -272,14 +272,17 @@ class ErrorCode:
     # transiently. Retryable.
     LLM_CREDENTIAL_UNAVAILABLE = 0x0095
 
-    # The shard's write-ahead log latched into a terminal faulted state, or the
-    # space's storage failed its repair check (category OPERATOR_INTERVENTION).
-    # Terminal and NOT transient: every caller, the first included, gets this
-    # answer until an operator restarts the shard, so retrying
+    # The shard's write-ahead log latched into a terminal faulted state
+    # (category OPERATOR_INTERVENTION). Terminal and NOT transient: the shard
+    # keeps answering this way until its process is restarted, so retrying
     # cannot make progress. Distinct from SHARD_UNAVAILABLE / RESTARTING /
     # MAINTENANCE, which do clear on their own -- surface this one as an
     # outage needing operator attention, not as a blip.
     SHARD_STORAGE_FAULTED = 0x00A0
+    # An internal failure the shard cannot recover from, and the answer every
+    # caller of a space whose storage failed its repair check gets, the first
+    # included, until an operator restarts its shard (category
+    # OPERATOR_INTERVENTION). Terminal: never retried.
     UNRECOVERABLE_INTERNAL = 0x00A1
 
     # Validation. The ONLY code for a field-level refusal: which field, and

@@ -201,12 +201,11 @@ export function isLlmCredentialUnavailable(err: unknown): boolean {
 
 /**
  * Whether the shard's write-ahead log has latched into a terminal faulted
- * state, or the space's storage failed its repair check
- * (`ShardStorageFaulted`, `0x00A0`, category `OperatorIntervention`).
+ * state (`ShardStorageFaulted`, `0x00A0`, category `OperatorIntervention`).
  *
- * **Terminal, and not transient.** Every caller, the first included, gets
- * this answer until an operator restarts the shard, so retrying cannot make
- * progress — only operator action clears it. {@link isRetryable} already returns `false` for it,
+ * **Terminal, and not transient.** The shard keeps answering this way until
+ * its process is restarted, so retrying cannot make progress — only operator
+ * action clears it. {@link isRetryable} already returns `false` for it,
  * because that function is an allowlist over `ResourceExhausted` and
  * `Unavailable`.
  *

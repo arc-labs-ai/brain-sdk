@@ -10,7 +10,7 @@ import * as net from "node:net";
 
 import { BrainClient } from "../../src/client.js";
 import { SERVER_AGENT_ID, TEST_AUTH } from "../common/_auth.js";
-import { isRetryable, isShardStorageFaulted, ServerError } from "../../src/errors.js";
+import { isRetryable, ServerError } from "../../src/errors.js";
 import { ForgetBuilder } from "../../src/verbs.js";
 import { backoffMs, NO_RETRY, withRetry, type RetryPolicy } from "../../src/retry.js";
 import { MockFrames as FrameChannel } from "../common/mock-frames.js";
@@ -236,7 +236,7 @@ describe("withRetry integration", () => {
         if (frame.opcode === Opcode.Bye) return;
         attempts.push(frame.opcode);
         const err: ErrorResponse = {
-          code: WireErrorCode.ShardStorageFaulted,
+          code: WireErrorCode.UnrecoverableInternal,
           category: ErrorCategoryWire.OperatorIntervention,
           message:
             "this space's storage failed its repair check; every operation in it is refused " +
@@ -263,7 +263,9 @@ describe("withRetry integration", () => {
       } catch (e) {
         caught = e;
       }
-      expect(isShardStorageFaulted(caught)).toBe(true);
+      expect(caught).toBeInstanceOf(ServerError);
+      expect((caught as ServerError).code).toBe(WireErrorCode.UnrecoverableInternal);
+      expect((caught as ServerError).category).toBe(ErrorCategoryWire.OperatorIntervention);
       expect(isRetryable(caught)).toBe(false);
       await client.close();
       expect(attempts).toEqual([Opcode.ForgetReq]);

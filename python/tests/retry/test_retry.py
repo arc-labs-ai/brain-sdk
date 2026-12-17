@@ -18,7 +18,6 @@ from brain_db_sdk import (
     ForgetBuilder,
     RetryPolicy,
     ServerError,
-    ShardStorageFaulted,
     is_retryable,
     with_retry,
 )
@@ -216,7 +215,7 @@ def _serve_space_repair_faulted(sock: socket.socket) -> None:
     frame = read_frame(sock, buf)
     assert frame.opcode == Opcode.FORGET_REQ
     err = ErrorResponse(
-        code=0x00A0,  # ShardStorageFaulted
+        code=0x00A1,  # UnrecoverableInternal
         category=ErrorCategory.OPERATOR_INTERVENTION,
         message=(
             "this space's storage failed its repair check; every operation in it is refused "
@@ -236,8 +235,10 @@ def test_a_space_that_failed_its_repair_check_is_not_retried_from_the_first_call
         client = BrainClient.connect(host, port, Auth.token(b"opaque-token"))
         req = ForgetBuilder(1).build()
         policy = RetryPolicy(max_attempts=3, base_delay=0.0, max_delay=0.0)
-        with pytest.raises(ShardStorageFaulted) as excinfo:
+        with pytest.raises(ServerError) as excinfo:
             with_retry(lambda options: client.forget(req, options), policy)
+        assert excinfo.value.code == 0x00A1
+        assert excinfo.value.category == ErrorCategory.OPERATOR_INTERVENTION
         assert not is_retryable(excinfo.value)
         client.close()
     finally:

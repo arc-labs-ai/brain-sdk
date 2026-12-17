@@ -391,16 +391,22 @@ export enum WireErrorCode {
    */
   LlmCredentialUnavailable = 0x0095,
   /**
-   * The shard's write-ahead log latched into a terminal faulted state, or the
-   * space's storage failed its repair check. Category `OperatorIntervention`.
+   * The shard's write-ahead log latched into a terminal faulted state.
+   * Category `OperatorIntervention`.
    *
-   * **Terminal, and not transient.** Every caller, the first included, gets
-   * this answer until an operator restarts the shard, so retrying cannot make progress — only
+   * **Terminal, and not transient.** The shard keeps answering this way until
+   * its process is restarted, so retrying cannot make progress — only
    * operator action clears it. Deliberately distinct from the
    * `Unavailable`-category shard errors, which do clear on their own: surface
    * this one as an outage needing attention, not as a blip.
    */
   ShardStorageFaulted = 0x00a0,
+  /**
+   * An internal failure the shard cannot recover from, and the answer every
+   * caller of a space whose storage failed its repair check gets, the first
+   * included, until an operator restarts its shard. Category
+   * `OperatorIntervention`: terminal, never retried.
+   */
   UnrecoverableInternal = 0x00a1,
   BadMagic = 0x0001,
   BadHeaderCrc = 0x0002,
