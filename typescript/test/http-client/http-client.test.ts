@@ -956,7 +956,11 @@ describe("supersession, provenance and merge redirects", () => {
                     "rerank": null,
                     "total_latency_ms": 1.5,
                     "fusion": {"items":[{"memory_id":"340282366920938463463374607431768211455","rrf_score":0.5,"lane_scores":[{"retriever":"lexical","score":0.5}]}]},
-                    "occurrence": {"seeds": 2, "admissions": 1, "visited": 9, "cap": "peers"},
+                    "occurrence": {"seeds": 2, "admissions": 1, "reached": 3, "visited": 9, "cap": "peers",
+                      "hop": {"reads": 4, "hubs_skipped": 0, "steps_rejected_by_witness": 1, "paths": [
+                        {"seed": "7", "r1": "07070707-0707-0707-0707-070707070707",
+                         "entity": "08080808-0808-0808-0808-080808080808", "r2": null, "target": "8",
+                         "path_score": 0.25, "depth": 2, "admitted": true}]}},
                     "diagnostics": {"lexical_terms":["kettl"],"scorer_promotions":[{"scorer":"claim:lexical","memory_ids":["340282366920938463463374607431768211455"]}],"scores":[{"memory_id":"340282366920938463463374607431768211455","before_weight":0.5,"after_weight":0.25,"rank_before_diversity":0,"rank_after_diversity":1}],"graph_seed_ids":["340282366920938463463374607431768211455"],"graph_peer_ids":["340282366920938463463374607431768211455"],"graph_truncations":1},
                     "assembly": {"graph_only":[],"statement_sourced":[],"projector_dropped":[],"order_into_resolution":[]},
                     "resolution": {"outcome":"not_declared","gaps":[]},
@@ -969,6 +973,18 @@ describe("supersession, provenance and merge redirects", () => {
     const out = await client.recall({ query: "kettle", includeTrace: true });
     expect(seen[0]!.body).toEqual({ query: "kettle", include_trace: true });
     expect(out.trace?.filterChain.afterLimit).toBe(1);
+    expect(out.trace?.occurrence).toMatchObject({ admissions: 1, reached: 3 });
+    expect(out.trace?.occurrence.hop.stepsRejectedByWitness).toBe(1);
+    expect(out.trace?.occurrence.hop.paths[0]).toEqual({
+      seed: "7",
+      r1: "07070707-0707-0707-0707-070707070707",
+      entity: "08080808-0808-0808-0808-080808080808",
+      r2: null,
+      target: "8",
+      pathScore: 0.25,
+      depth: 2,
+      admitted: true,
+    });
     expect(out.trace?.fusion?.items[0]?.memoryId).toBe("340282366920938463463374607431768211455");
     expect(out.trace?.fusion?.items[0]?.laneScores[0]?.retriever).toBe("lexical");
     expect(out.trace?.resolution.outcome).toBe("not_declared");
@@ -1152,6 +1168,7 @@ describe("write assertion contracts", () => {
       statement_id: "s1",
       predicate: "brain:works_at--0a1b2c3d4e5f6071",
       state,
+      polarity: "negative",
     });
     replies = [
       [
@@ -1203,6 +1220,7 @@ describe("write assertion contracts", () => {
         statementId: "s1",
         predicate: "brain:works_at--0a1b2c3d4e5f6071",
         state: "current",
+        polarity: "negative",
       },
     });
     expect(page.edges[2]).toMatchObject({ kind: "supersedes", fromId: "7", toId: "6" });
@@ -1286,56 +1304,60 @@ describe("write assertion contracts", () => {
     };
     const empty = { rows: [], total: 0 };
     const assertionInspect = {
-      assertions: { rows: [
-        {
-          ...common,
-          assertion_id: wireId(1),
-          text: "calibration",
-          span: cite("calibration"),
-          kind: "event",
-          predicate: {
-            base_form: "calibrate",
-            definition: "Adjust an instrument to a reference standard",
+      assertions: {
+        rows: [
+          {
+            ...common,
+            assertion_id: wireId(1),
             text: "calibration",
             span: cite("calibration"),
-            lang: "en",
-            resolution: { declared: 7 },
-            symmetric: false,
+            kind: "event",
+            predicate: {
+              base_form: "calibrate",
+              definition: "Adjust an instrument to a reference standard",
+              text: "calibration",
+              span: cite("calibration"),
+              lang: "en",
+              resolution: { declared: 7 },
+              symmetric: false,
+            },
+            fallback: "declared",
           },
-          fallback: "declared",
-        },
-        {
-          ...common,
-          assertion_id: wireId(2),
-          text: observationText,
-          span: cite(observationText),
-          predicate: {
-            base_form: "hold",
-            definition: "Maintain pressure",
-            text: "held",
-            span: cite("held"),
-            lang: "en",
-            resolution: "open",
-            symmetric: false,
+          {
+            ...common,
+            assertion_id: wireId(2),
+            text: observationText,
+            span: cite(observationText),
+            predicate: {
+              base_form: "hold",
+              definition: "Maintain pressure",
+              text: "held",
+              span: cite("held"),
+              lang: "en",
+              resolution: "open",
+              symmetric: false,
+            },
+            circumstances: [
+              { slot: "quantity", value: { quantity }, citation: { span: cite(rangeText) } },
+              { slot: "time", value: { time: anchoredTime }, citation: { span: cite(quote) } },
+            ],
+            fallback: "open",
           },
-          circumstances: [
-            { slot: "quantity", value: { quantity }, citation: { span: cite(rangeText) } },
-            { slot: "time", value: { time: anchoredTime }, citation: { span: cite(quote) } },
-          ],
-          fallback: "open",
-        },
-        {
-          ...common,
-          assertion_id: wireId(3),
-          text: fragment,
-          span: cite(fragment),
-          predicate: null,
-          roles: [
-            { slot: "content", value: { literal: fragment }, citation: { span: cite(fragment) } },
-          ],
-          fallback: { unstructured: { created_at: civilMinute } },
-        },
-      ], total: 4, next: "next_assertions" },
+          {
+            ...common,
+            assertion_id: wireId(3),
+            text: fragment,
+            span: cite(fragment),
+            predicate: null,
+            roles: [
+              { slot: "content", value: { literal: fragment }, citation: { span: cite(fragment) } },
+            ],
+            fallback: { unstructured: { created_at: civilMinute } },
+          },
+        ],
+        total: 4,
+        next: "next_assertions",
+      },
       receipt: {
         schema_generation_id: generationHex,
         detect: { completed: { findings: empty } },
@@ -1390,7 +1412,11 @@ describe("write assertion contracts", () => {
     };
     replies = [[200, response]];
 
-    const inspection = await client.memoryInspect(memoryId, { trace: true, limit: 4, cursors: { compose_used: "abc" } });
+    const inspection = await client.memoryInspect(memoryId, {
+      trace: true,
+      limit: 4,
+      cursors: { compose_used: "abc" },
+    });
     expect(seen[0]).toMatchObject({
       method: "GET",
       path: `/v1/memories/${memoryId}/inspect?compose_used=abc&trace=true&limit=4`,
@@ -1403,53 +1429,57 @@ describe("write assertion contracts", () => {
       pending: [],
     });
     expect(inspection.assertionInspect).toMatchObject({
-      assertions: { rows: [
-        {
-          assertionId: assertionId(1),
-          schemaGenerationId,
-          kind: "event",
-          predicate: { baseForm: "calibrate", resolution: { declared: 7 } },
-          fallback: "declared",
-        },
-        {
-          assertionId: assertionId(2),
-          schemaGenerationId,
-          predicate: { baseForm: "hold", resolution: "open" },
-          fallback: "open",
-          circumstances: [
-            {
-              slot: "quantity",
-              value: { quantity: { ...quantity, value: { range: { low, high } } } },
-              citation: { span: cite(rangeText) },
-            },
-            {
-              slot: "time",
-              value: {
-                time: {
-                  ...anchoredTime,
-                  anchor: {
-                    target: assertionId(1),
-                    relation: "after",
-                    offset: { atMost: "PT48H" },
+      assertions: {
+        rows: [
+          {
+            assertionId: assertionId(1),
+            schemaGenerationId,
+            kind: "event",
+            predicate: { baseForm: "calibrate", resolution: { declared: 7 } },
+            fallback: "declared",
+          },
+          {
+            assertionId: assertionId(2),
+            schemaGenerationId,
+            predicate: { baseForm: "hold", resolution: "open" },
+            fallback: "open",
+            circumstances: [
+              {
+                slot: "quantity",
+                value: { quantity: { ...quantity, value: { range: { low, high } } } },
+                citation: { span: cite(rangeText) },
+              },
+              {
+                slot: "time",
+                value: {
+                  time: {
+                    ...anchoredTime,
+                    anchor: {
+                      target: assertionId(1),
+                      relation: "after",
+                      offset: { atMost: "PT48H" },
+                    },
                   },
                 },
+                citation: { span: cite(quote) },
               },
-              citation: { span: cite(quote) },
-            },
-          ],
-        },
-        {
-          assertionId: assertionId(3),
-          schemaGenerationId,
-          text: fragment,
-          predicate: null,
-          roles: [
-            { slot: "content", value: { literal: fragment }, citation: { span: cite(fragment) } },
-          ],
-          circumstances: [],
-          fallback: { unstructured: { createdAt: civilMinute } },
-        },
-      ], total: 4, next: "next_assertions" },
+            ],
+          },
+          {
+            assertionId: assertionId(3),
+            schemaGenerationId,
+            text: fragment,
+            predicate: null,
+            roles: [
+              { slot: "content", value: { literal: fragment }, citation: { span: cite(fragment) } },
+            ],
+            circumstances: [],
+            fallback: { unstructured: { createdAt: civilMinute } },
+          },
+        ],
+        total: 4,
+        next: "next_assertions",
+      },
       receipt: {
         schemaGenerationId,
         compose: {

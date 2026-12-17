@@ -337,6 +337,7 @@ def test_write_assertion_contract_recall_decodes_claims_edges_and_promoted_time(
         "statement_id": "00000000-0000-0000-0000-0000000000c1",
         "object_label": "London",
         "state": "current",
+        "polarity": "positive",
         "tier": "observed",
         "confidence": 0.9,
         "valid_from_unix_nanos": 1,
@@ -404,6 +405,7 @@ def test_write_assertion_contract_recall_decodes_claims_edges_and_promoted_time(
 
     assert out.shape_disposition == "honoured"
     assert (out.claims[0].state, out.claims[0].tier) == ("current", "observed")
+    assert out.claims[0].polarity is Polarity.POSITIVE
     assert out.cell == RecallCell("00000000-0000-0000-0000-00000000000a", "lives_in")
     assert out.claims[0].object_label == "London"
     assert out.claims[0].object_entity_id is None
@@ -770,11 +772,21 @@ def test_put_llm_credential_omits_a_model_it_was_not_given(edge) -> None:
     assert rec.requests[0]["body"] == {"provider": "openai", "api_key": "sk-test"}
     assert (out.model, out.created_at_unix_nanos) == ("gpt-4o-mini", 1)
 
-    rec.responses = [(200, put_llm_credential_response(
-        model="gpt-4o", base_url="https://proxy.example/v1",
-    ), {})]
+    rec.responses = [
+        (
+            200,
+            put_llm_credential_response(
+                model="gpt-4o",
+                base_url="https://proxy.example/v1",
+            ),
+            {},
+        )
+    ]
     custom = client.put_llm_credential(
-        "openai", "sk-test", model="gpt-4o", base_url="HTTPS://proxy.example:443/v1/",
+        "openai",
+        "sk-test",
+        model="gpt-4o",
+        base_url="HTTPS://proxy.example:443/v1/",
     )
     assert custom.model == "gpt-4o"
     assert custom.base_url == "https://proxy.example/v1"
@@ -792,7 +804,10 @@ def test_credential_outcome_and_key_reentry_are_typed(edge) -> None:
     with pytest.raises(BrainHttpError) as error:
         client.put_llm_credential("openai", base_url="https://another.example/v1")
     assert error.value.llm_credential_base_url_problem is LlmCredentialBaseUrlProblem.KEY_REQUIRED
-    assert rec.requests[0]["body"] == {"provider": "openai", "base_url": "https://another.example/v1"}
+    assert rec.requests[0]["body"] == {
+        "provider": "openai",
+        "base_url": "https://another.example/v1",
+    }
     result = client.verify_llm_credential()
     assert result.status is LlmCredentialVerifyOutcome.RATE_LIMITED
     assert result.valid is None
@@ -1320,6 +1335,7 @@ def test_write_assertion_contract_graph_qualifies_only_relation_edges(
                             "statement_id": "stmt-1",
                             "predicate": "brain:salary--1a2b3c4d5e6f7081",
                             "state": "contested",
+                            "polarity": "negative",
                         },
                     },
                     {"from_id": "43", "to_id": "42", "kind": "supersedes", "label": "supersedes"},
@@ -1337,7 +1353,7 @@ def test_write_assertion_contract_graph_qualifies_only_relation_edges(
     assert relation.evidence == RelationEvidence(2, [])
     assert (mention.polarity, mention.modality, mention.statement) == (None, None, None)
     assert has_statement.statement == GraphStatement(
-        "stmt-1", "brain:salary--1a2b3c4d5e6f7081", "contested"
+        "stmt-1", "brain:salary--1a2b3c4d5e6f7081", "contested", Polarity.NEGATIVE
     )
     assert (supersedes.kind, supersedes.label) == ("supersedes", "supersedes")
 
@@ -1513,6 +1529,7 @@ def test_memory_inspect_decodes_sections_and_pending(edge) -> None:
                 "valid_from": 4,
                 "valid_to": None,
                 "state": "active",
+                "polarity": "negative",
             }
         ],
         "questions": [
@@ -1563,6 +1580,7 @@ def test_memory_inspect_decodes_sections_and_pending(edge) -> None:
     assert out.sections.entities.items[0].kind == "thing"
     assert out.sections.relations is not None
     assert out.sections.relations.items[0].state == "active"
+    assert out.sections.relations.items[0].polarity is Polarity.NEGATIVE
     assert out.sections.questions is not None
     question = out.sections.questions.items[0]
     assert question.source == "hyde"
@@ -1842,7 +1860,11 @@ def test_memory_http_roundtrip(edge: tuple[BrainHttpClient, _Recorder], case: st
         text,
         source_json,
         assertion_inspect={
-            "assertions": {"rows": [total, part, report, unstructured], "total": 5, "next": "next_assertions"},
+            "assertions": {
+                "rows": [total, part, report, unstructured],
+                "total": 5,
+                "next": "next_assertions",
+            },
             "receipt": receipt,
         },
     )
@@ -1870,8 +1892,13 @@ def test_memory_http_roundtrip(edge: tuple[BrainHttpClient, _Recorder], case: st
             client.memory_inspect(memory_id, trace=True)
         return
 
-    inspected = client.memory_inspect(memory_id, trace=True, limit=4, cursors={"compose_used": "abc"})
-    assert rec.requests[-1]["path"] == f"/v1/memories/{memory_id}/inspect?compose_used=abc&trace=true&limit=4"
+    inspected = client.memory_inspect(
+        memory_id, trace=True, limit=4, cursors={"compose_used": "abc"}
+    )
+    assert (
+        rec.requests[-1]["path"]
+        == f"/v1/memories/{memory_id}/inspect?compose_used=abc&trace=true&limit=4"
+    )
     assert (inspected.memory_id, inspected.text, inspected.source_context) == (
         memory_id,
         text,
@@ -2745,7 +2772,30 @@ def test_recall_sends_include_trace_and_reads_the_trace_back(edge) -> None:
                             }
                         ],
                     },
-                    "occurrence": {"seeds": 2, "admissions": 1, "visited": 9, "cap": "peers"},
+                    "occurrence": {
+                        "seeds": 2,
+                        "admissions": 1,
+                        "reached": 3,
+                        "visited": 9,
+                        "cap": "peers",
+                        "hop": {
+                            "reads": 4,
+                            "hubs_skipped": 0,
+                            "steps_rejected_by_witness": 1,
+                            "paths": [
+                                {
+                                    "seed": "7",
+                                    "r1": "07070707-0707-0707-0707-070707070707",
+                                    "entity": "08080808-0808-0808-0808-080808080808",
+                                    "r2": None,
+                                    "target": "8",
+                                    "path_score": 0.25,
+                                    "depth": 2,
+                                    "admitted": True,
+                                }
+                            ],
+                        },
+                    },
                     "diagnostics": {
                         "lexical_terms": ["kettl"],
                         "scorer_promotions": [
@@ -2799,6 +2849,10 @@ def test_recall_sends_include_trace_and_reads_the_trace_back(edge) -> None:
     out = client.recall("what colour", include_trace=True)
     assert out.trace is not None
     assert out.trace.diagnostics.graph_seed_ids == ["340282366920938463463374607431768211455"]
+    occurrence = out.trace.occurrence
+    assert (occurrence.admissions, occurrence.reached) == (1, 3)
+    (path,) = occurrence.hop.paths
+    assert (path.seed, path.target, path.r2, path.depth, path.admitted) == ("7", "8", None, 2, True)
     assert out.trace.diagnostics.scores[0].after_weight == 0.25
     assert rec.requests[0]["body"]["include_trace"] is True
     trace = out.trace
@@ -3514,10 +3568,17 @@ def test_a_whoami_without_a_slug_names_the_space_by_its_id(edge) -> None:
 
 def test_the_credential_timestamp_is_unix_nanos(edge) -> None:
     client, rec = edge
-    rec.responses = [(200, _CREDENTIAL | {
-        "created_at_unix_nanos": 1_765_000_000_000_000_000,
-        "base_url_allowed": False,
-    }, {})]
+    rec.responses = [
+        (
+            200,
+            _CREDENTIAL
+            | {
+                "created_at_unix_nanos": 1_765_000_000_000_000_000,
+                "base_url_allowed": False,
+            },
+            {},
+        )
+    ]
     credential = client.get_llm_credential()
     assert credential.created_at_unix_nanos == 1_765_000_000_000_000_000
     assert credential.base_url == _CREDENTIAL["base_url"]

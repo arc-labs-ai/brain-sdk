@@ -589,10 +589,63 @@ pub struct RecallTraceScore {
     pub rank_after_diversity: Option<u32>,
 }
 
+/// Work performed by the occurrence walk and the second hop.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct RecallTraceOccurrence {
+    pub seeds: u64,
+    /// Reached memories no direct lane found, admitted below every lane
+    /// candidate.
+    pub admissions: u64,
+    /// Distinct memories the walk and the hop reached, lane-found ones
+    /// included.
+    pub reached: u64,
+    pub visited: u64,
+    pub cap: Option<crate::wire::types::RecallTraceOccurrenceCap>,
+    pub hop: RecallTraceHop,
+}
+
+/// The second hop: seed memory, bridge entity, target memory.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct RecallTraceHop {
+    /// Index reads spent; never more than the hop's fixed bound.
+    pub reads: u64,
+    /// Bridges skipped because more memories mention them than one bridge
+    /// may reach.
+    pub hubs_skipped: u64,
+    /// Steps refused because the target's text does not witness a spelling
+    /// consistent with the seed's.
+    pub steps_rejected_by_witness: u64,
+    /// One path per reached memory, strongest first.
+    pub paths: Vec<RecallTraceHopPath>,
+}
+
+/// How one memory was reached: `seed -[r1]-> entity -[r2]-> target`.
+/// Memory ids are decimal strings; statement and entity ids are UUIDs.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct RecallTraceHopPath {
+    pub seed: String,
+    /// The seed's statement binding the entity; `None` when the seed binds it
+    /// by mention only.
+    pub r1: Option<String>,
+    pub entity: String,
+    /// The target's statement binding the entity; `None` when the target is
+    /// reached through a mention or a witnessed spelling.
+    pub r2: Option<String>,
+    pub target: String,
+    /// The seed's fused score times the cue's similarity to the target's
+    /// evidence.
+    pub path_score: f64,
+    /// Edges from the seed: always 2.
+    pub depth: u8,
+    /// Whether the target entered the ranking through this path; `false`
+    /// when a direct lane had already found it.
+    pub admitted: bool,
+}
+
 /// The read-pipeline trace of one recall.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct RecallTrace {
-    pub occurrence: crate::wire::types::RecallTraceOccurrence,
+    pub occurrence: RecallTraceOccurrence,
     pub diagnostics: RecallTraceDiagnostics,
     pub retrievers: Vec<RecallTraceRetriever>,
     pub space_reads: Vec<RecallTraceSpaceRead>,
@@ -1237,6 +1290,10 @@ pub struct RecallClaim {
     pub object_entity_id: Option<String>,
     /// A value is reported only from a `Current` claim.
     pub state: ClaimState,
+    /// `Negative`: the subject does not hold the value. A denied claim is
+    /// never a member of a `singular`, `set` or `contested` answer, so render
+    /// it as "not X" or hide it, never as the value held.
+    pub polarity: Polarity,
     pub tier: TrustTier,
     pub confidence: f32,
     pub valid_from_unix_nanos: u64,
@@ -1294,6 +1351,8 @@ pub struct MatchedStatement {
     pub subject: String,
     /// The statement's event time; `None` when it has none.
     pub event_at_unix_nanos: Option<u64>,
+    /// Whether the statement affirms or denies what `text` renders.
+    pub polarity: Polarity,
 }
 
 /// One recalled memory.
@@ -2395,6 +2454,8 @@ pub struct InspectRelation {
     pub valid_from: u64,
     pub valid_to: Option<u64>,
     pub state: InspectRelationState,
+    /// `Negative`: the source denies the relation.
+    pub polarity: Polarity,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -3446,6 +3507,9 @@ pub struct GraphStatement {
     /// The predicate's registry qname.
     pub predicate: String,
     pub state: ClaimState,
+    /// `Negative`: the source denies the claim; it is never a value of its
+    /// subject.
+    pub polarity: Polarity,
 }
 
 /// One edge of the typed graph. `fact` and `has_statement` edges carry the
@@ -5234,6 +5298,8 @@ pub enum GraphEvent {
         subject: String,
         predicate: String,
         confidence: f32,
+        /// Whether the source affirms the statement or denies it.
+        polarity: Polarity,
     },
     StatementSuperseded {
         old_statement_id: String,

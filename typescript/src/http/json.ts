@@ -433,7 +433,9 @@ function toCamelRecord(value: Record<string, unknown>): Record<string, unknown> 
       out[key] = decimalU64(v, key);
     } else if (key === "assertionId" && v === null) {
       out[key] = null;
-    } else if (key === "assertionId" || key === "admitted") {
+    } else if (key === "assertionId" || (key === "admitted" && typeof v !== "boolean")) {
+      // `admitted` names an assertion id on an admission row and is a flag on a
+      // recall trace hop path.
       out[key] = decodeAssertionId(v);
     } else if (key === "assertion") {
       out[key] = decodeAssertion(v);

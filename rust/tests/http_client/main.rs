@@ -2211,8 +2211,9 @@ async fn write_assertion_contract_shaped_recall_round_trips_claims_and_hit_detai
               "contributing_retrievers":["semantic","graph","statement","a_future_lane"],
               "exchange":[{"memory_id":"12","text":null,"ingested_at":"4","creator":null,"matched":false}],
               "matched_statements":[
-                {"text":"Ada lives in Lisbon","subject":"Ada","event_at_unix_nanos":1700000000000000000},
-                {"text":"Ada likes tea","subject":"Ada","event_at_unix_nanos":null}],
+                {"text":"Ada lives in Lisbon","subject":"Ada","event_at_unix_nanos":1700000000000000000,
+                 "polarity":"positive"},
+                {"text":"Ada likes tea","subject":"Ada","event_at_unix_nanos":null,"polarity":"negative"}],
               "salience_initial":0.4,
               "access_count":2,"lsn":"11","flags":1,"consolidated_at_unix_nanos":null,
               "created_at":{"value":{"civil":{"year":2022,"month":11,"day":11,"hour":0,"minute":6,
@@ -2229,7 +2230,7 @@ async fn write_assertion_contract_shaped_recall_round_trips_claims_and_hit_detai
             "shape_disposition":"honoured",
             "cell":{"subject":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7c","predicate":"app:lives_in"},
             "claims":[{"statement_id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7d",
-              "object_label":"Lisbon","state":"current","tier":"asserted","confidence":0.8,
+              "object_label":"Lisbon","state":"current","polarity":"positive","tier":"asserted","confidence":0.8,
               "valid_from_unix_nanos":1,"valid_to_unix_nanos":0,
               "evidence":["340282366920938463463374607431768211455"]}],
             "claims_next_cursor":"0aff","is_final":true,"cumulative_count":1,
@@ -2270,6 +2271,7 @@ async fn write_assertion_contract_shaped_recall_round_trips_claims_and_hit_detai
     assert_eq!(out.cell, Some(cell));
     assert_eq!(out.claims[0].state, ClaimState::Current);
     assert_eq!(out.claims[0].tier, TrustTier::Asserted);
+    assert_eq!(out.claims[0].polarity, Polarity::Positive);
     assert_eq!(out.claims_next_cursor.as_deref(), Some("0aff"));
     assert_eq!(out.claims[0].object_entity_id, None);
     assert_eq!(out.claims[0].evidence[0], out.memories[0].memory_id);
@@ -2292,11 +2294,13 @@ async fn write_assertion_contract_shaped_recall_round_trips_claims_and_hit_detai
                 text: "Ada lives in Lisbon".to_string(),
                 subject: "Ada".to_string(),
                 event_at_unix_nanos: Some(1_700_000_000_000_000_000),
+                polarity: Polarity::Positive,
             },
             MatchedStatement {
                 text: "Ada likes tea".to_string(),
                 subject: "Ada".to_string(),
                 event_at_unix_nanos: None,
+                polarity: Polarity::Negative,
             },
         ]
     );
@@ -2709,7 +2713,8 @@ async fn graph_fetch_keeps_relation_identity_statements_and_node_kinds() {
               "evidence":{"count":2,"sources":[]},
               "polarity":"negative","modality":"permitted","recurrence":"single"},
               {"from_id":"n1","to_id":"n3","kind":"has_statement","label":"salary",
-               "statement":{"statement_id":"n3","predicate":"brain:salary--01","state":"contested"}},
+               "statement":{"statement_id":"n3","predicate":"brain:salary--01","state":"contested",
+                 "polarity":"negative"}},
               {"from_id":"m1","to_id":"m2","kind":"supersedes","label":"supersedes"}]}"#,
     )])
     .await;
@@ -2758,8 +2763,16 @@ async fn graph_fetch_keeps_relation_identity_statements_and_node_kinds() {
     assert_eq!(out.edges[1].label, GraphEdgeLabel::Display("salary".into()));
     let statement = out.edges[1].statement.as_ref().expect("statement edge");
     assert_eq!(
-        (statement.predicate.as_str(), statement.state),
-        ("brain:salary--01", ClaimState::Contested)
+        (
+            statement.predicate.as_str(),
+            statement.state,
+            statement.polarity
+        ),
+        (
+            "brain:salary--01",
+            ClaimState::Contested,
+            Polarity::Negative
+        )
     );
     assert_eq!(out.edges[2].kind, "supersedes");
     // Absent on the last page, and absent is not an error.
@@ -3865,4 +3878,25 @@ fn an_edge_event_decodes_its_names() {
             EdgeOrigin::AutoDerived
         )
     );
+}
+
+#[test]
+fn a_recall_trace_names_each_second_hop_path_by_decimal_memory_ids() {
+    let occurrence: brain_db_sdk::http::types::RecallTraceOccurrence = serde_json::from_str(
+        r#"{"seeds":2,"admissions":1,"reached":3,"visited":9,"cap":"peers",
+            "hop":{"reads":4,"hubs_skipped":0,"steps_rejected_by_witness":1,"paths":[
+              {"seed":"340282366920938463463374607431768211454",
+               "r1":"07070707-0707-0707-0707-070707070707",
+               "entity":"08080808-0808-0808-0808-080808080808","r2":null,
+               "target":"340282366920938463463374607431768211455",
+               "path_score":0.25,"depth":2,"admitted":true}]}}"#,
+    )
+    .expect("decode the trace occurrence");
+    assert_eq!((occurrence.admissions, occurrence.reached), (1, 3));
+    let [path] = occurrence.hop.paths.as_slice() else {
+        panic!("one hop path")
+    };
+    assert_eq!(path.target, "340282366920938463463374607431768211455");
+    assert_eq!(path.r2, None, "a target reached by mention has no r2");
+    assert_eq!((path.depth, path.admitted), (2, true));
 }

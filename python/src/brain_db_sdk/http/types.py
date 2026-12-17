@@ -585,6 +585,10 @@ class RecallClaim:
     #: literal.
     object_entity_id: Optional[str]
     state: ClaimState
+    #: ``NEGATIVE``: the subject does not hold the value. A denied claim is
+    #: never a member of a singular, set or contested answer, so render it as
+    #: "not X" or hide it, never as the value held.
+    polarity: Polarity
     tier: TrustTier
     confidence: float
     valid_from_unix_nanos: int
@@ -599,6 +603,7 @@ class RecallClaim:
             object_label=d["object_label"],
             object_entity_id=d.get("object_entity_id"),
             state=decode(ClaimState, d["state"]),
+            polarity=Polarity(d["polarity"]),
             tier=decode(TrustTier, d["tier"]),
             confidence=d["confidence"],
             valid_from_unix_nanos=d["valid_from_unix_nanos"],
@@ -653,10 +658,12 @@ class MatchedStatement:
     text: str
     subject: str
     event_at_unix_nanos: Optional[int]
+    #: Whether the statement affirms or denies what ``text`` renders.
+    polarity: Polarity
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> MatchedStatement:
-        return cls(d["text"], d["subject"], d.get("event_at_unix_nanos"))
+        return cls(d["text"], d["subject"], d.get("event_at_unix_nanos"), Polarity(d["polarity"]))
 
 
 class RecallRelation(TypedDict):
@@ -1738,10 +1745,18 @@ class GraphStatement:
     #: The predicate's registry qname.
     predicate: str
     state: ClaimState
+    #: ``NEGATIVE``: the source denies the claim; it is never a value of its
+    #: subject.
+    polarity: Polarity
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> GraphStatement:
-        return cls(d["statement_id"], d["predicate"], decode(ClaimState, d["state"]))
+        return cls(
+            d["statement_id"],
+            d["predicate"],
+            decode(ClaimState, d["state"]),
+            Polarity(d["polarity"]),
+        )
 
 
 @dataclass
@@ -3048,10 +3063,14 @@ class InspectPage(Generic[_Value]):
             or not isinstance(rows, list)
             or len(rows) > min(total, 64)
             or (not rows and total)
-            or ("next" in d and (
-                len(rows) == total or not isinstance(next_cursor, str)
-                or re.fullmatch(r"[A-Za-z0-9_-]+", next_cursor) is None
-            ))
+            or (
+                "next" in d
+                and (
+                    len(rows) == total
+                    or not isinstance(next_cursor, str)
+                    or re.fullmatch(r"[A-Za-z0-9_-]+", next_cursor) is None
+                )
+            )
         ):
             raise ValueError("invalid HTTP inspect page")
         return cls([read(row) for row in rows], total, next_cursor)
@@ -3109,7 +3128,9 @@ class InspectAdmitStageCompleted(TypedDict):
 
 
 InspectDetectReceiptView = Literal["not_run"] | ExtractionStageFailed | InspectDetectStageCompleted
-InspectComposeReceiptView = Literal["not_run"] | ExtractionStageFailed | InspectComposeStageCompleted
+InspectComposeReceiptView = (
+    Literal["not_run"] | ExtractionStageFailed | InspectComposeStageCompleted
+)
 InspectAdmitReceiptView = Literal["not_run"] | AdmitStageFailed | InspectAdmitStageCompleted
 
 
@@ -3124,11 +3145,17 @@ class InspectReceiptView:
     def from_dict(cls, d: dict[str, Any]) -> InspectReceiptView:
         return cls(
             schema_generation_id=_schema_generation_id(d["schema_generation_id"]),
-            detect=cast("InspectDetectReceiptView", _receipt_stage(d["detect"], InspectDetectReceipt.from_dict)),
-            compose=cast(
-                "InspectComposeReceiptView", _receipt_stage(d["compose"], InspectComposeReceipt.from_dict)
+            detect=cast(
+                "InspectDetectReceiptView",
+                _receipt_stage(d["detect"], InspectDetectReceipt.from_dict),
             ),
-            admit=cast("InspectAdmitReceiptView", _receipt_stage(d["admit"], InspectAdmitReceipt.from_dict)),
+            compose=cast(
+                "InspectComposeReceiptView",
+                _receipt_stage(d["compose"], InspectComposeReceipt.from_dict),
+            ),
+            admit=cast(
+                "InspectAdmitReceiptView", _receipt_stage(d["admit"], InspectAdmitReceipt.from_dict)
+            ),
         )
 
 
@@ -3381,6 +3408,12 @@ class InspectRelation:
     valid_from: int
     valid_to: int | None
     state: Literal["active", "superseded", "tombstoned"]
+    #: ``NEGATIVE``: the source denies the relation.
+    polarity: Polarity
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> InspectRelation:
+        return cls(**{**d, "polarity": Polarity(d["polarity"])})
 
 
 @dataclass
@@ -3447,7 +3480,7 @@ class MemoryInspectSections:
             links=InspectSection.from_dict(d.get("links"), "links", MemoryEdge.from_dict),
             statements=optional_section("statements", InspectStatement.from_dict),
             entities=optional_section("entities", lambda row: InspectEntity(**row)),
-            relations=optional_section("relations", lambda row: InspectRelation(**row)),
+            relations=optional_section("relations", InspectRelation.from_dict),
             questions=optional_section("questions", InspectQuestion.from_dict),
             keywords=optional_section("keywords", InspectKeyword.from_dict),
             indexing=optional_section("indexing", lambda row: InspectIndex(**row)),
@@ -5077,15 +5110,92 @@ class RecallTraceDiagnostics:
 
 
 @dataclass
+class RecallTraceHopPath:
+    """How one memory was reached: ``seed -[r1]-> entity -[r2]-> target``.
+    Memory ids are decimal strings; statement and entity ids are UUIDs."""
+
+    seed: str
+    #: The seed's statement binding the entity; ``None`` when the seed binds
+    #: it by mention only.
+    r1: Optional[str]
+    entity: str
+    #: The target's statement binding the entity; ``None`` when the target is
+    #: reached through a mention or a witnessed spelling.
+    r2: Optional[str]
+    target: str
+    #: The seed's fused score times the cue's similarity to the target's
+    #: evidence.
+    path_score: float
+    #: Edges from the seed: always 2.
+    depth: int
+    #: Whether the target entered the ranking through this path; ``False``
+    #: when a direct lane had already found it.
+    admitted: bool
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallTraceHopPath:
+        return cls(
+            d["seed"],
+            d["r1"],
+            d["entity"],
+            d["r2"],
+            d["target"],
+            d["path_score"],
+            d["depth"],
+            d["admitted"],
+        )
+
+
+@dataclass
+class RecallTraceHop:
+    """The second hop: seed memory, bridge entity, target memory."""
+
+    #: Index reads spent; never more than the hop's fixed bound.
+    reads: int
+    #: Bridges skipped because more memories mention them than one bridge may
+    #: reach.
+    hubs_skipped: int
+    #: Steps refused because the target's text does not witness a spelling
+    #: consistent with the seed's.
+    steps_rejected_by_witness: int
+    #: One path per reached memory, strongest first.
+    paths: list[RecallTraceHopPath]
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallTraceHop:
+        return cls(
+            d["reads"],
+            d["hubs_skipped"],
+            d["steps_rejected_by_witness"],
+            [RecallTraceHopPath.from_dict(p) for p in d["paths"]],
+        )
+
+
+@dataclass
 class RecallTraceOccurrence:
+    """Work performed by the occurrence walk and the second hop."""
+
     seeds: int
+    #: Reached memories no direct lane found, admitted below every lane
+    #: candidate.
     admissions: int
+    #: Distinct memories the walk and the hop reached, lane-found ones
+    #: included.
+    reached: int
     visited: int
     cap: Optional[str]
+    hop: RecallTraceHop
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> RecallTraceOccurrence:
-        return cls(data["seeds"], data["admissions"], data["visited"], data["cap"])
+        return cls(
+            data["seeds"],
+            data["admissions"],
+            data["reached"],
+            data["visited"],
+            data["cap"],
+            RecallTraceHop.from_dict(data["hop"]),
+        )
 
 
 @dataclass

@@ -524,6 +524,10 @@ export interface RecallClaim {
   objectLabel: string;
   objectEntityId: string | null;
   state: ClaimState;
+  /** `negative`: the subject does not hold the value. A denied claim is never
+   * a member of a `singular`, `set` or `contested` answer, so render it as
+   * "not X" or hide it, never as the value held. */
+  polarity: Polarity;
   tier: TrustTier;
   confidence: number;
   validFromUnixNanos: bigint;
@@ -552,6 +556,8 @@ export interface MatchedStatement {
   text: string;
   subject: string;
   eventAtUnixNanos: bigint | null;
+  /** Whether the statement affirms or denies what `text` renders. */
+  polarity: Polarity;
 }
 export interface RecallRelation {
   fromName: string | null;
@@ -645,11 +651,50 @@ export interface RecallTraceDiagnostics {
   graphTruncations: number;
 }
 
+/** How one memory was reached: `seed -[r1]-> entity -[r2]-> target`.
+ * Memory ids are decimal strings; statement and entity ids are UUIDs. */
+export interface RecallTraceHopPath {
+  seed: string;
+  /** The seed's statement binding the entity; `null` when the seed binds it by
+   * mention only. */
+  r1: string | null;
+  entity: string;
+  /** The target's statement binding the entity; `null` when the target is
+   * reached through a mention or a witnessed spelling. */
+  r2: string | null;
+  target: string;
+  /** The seed's fused score times the cue's similarity to the target's evidence. */
+  pathScore: number;
+  /** Edges from the seed: always 2. */
+  depth: number;
+  /** Whether the target entered the ranking through this path; `false` when a
+   * direct lane had already found it. */
+  admitted: boolean;
+}
+
+/** The second hop: seed memory, bridge entity, target memory. */
+export interface RecallTraceHop {
+  /** Index reads spent; never more than the hop's fixed bound. */
+  reads: number;
+  /** Bridges skipped because more memories mention them than one bridge may reach. */
+  hubsSkipped: number;
+  /** Steps refused because the target's text does not witness a spelling
+   * consistent with the seed's. */
+  stepsRejectedByWitness: number;
+  /** One path per reached memory, strongest first. */
+  paths: RecallTraceHopPath[];
+}
+
+/** Work performed by the occurrence walk and the second hop. */
 export interface RecallTraceOccurrence {
   seeds: number;
+  /** Reached memories no direct lane found, admitted below every lane candidate. */
   admissions: number;
+  /** Distinct memories the walk and the hop reached, lane-found ones included. */
+  reached: number;
   visited: number;
   cap: "record_seeds" | "peers" | "visited" | "candidates" | "hydration" | "deadline" | null;
+  hop: RecallTraceHop;
 }
 
 /** Brain's read-pipeline trace, returned when `includeTrace` was set. */
@@ -1094,9 +1139,7 @@ export interface MemoryPipeline {
   stages: MemoryPipelineStep[];
 }
 
-export interface MemoryDetail
-  extends Omit<MemoryListItem, "counts" | "pipeline">,
-    HttpMetadata {
+export interface MemoryDetail extends Omit<MemoryListItem, "counts" | "pipeline">, HttpMetadata {
   textLen: number;
   lsn: string;
   counts: Record<keyof MemoryRowCounts, string>;
@@ -1461,7 +1504,10 @@ export type DetectReceiptView<Findings = ReceiptRows<DetectedSpanView>> = StageR
   { findings: Findings },
   ExtractionFailure
 >;
-export type ComposeReceiptView<Spans = ReceiptRows<number>, Outcomes = ReceiptRows<ComposeReceiptRowView>> = StageReceipt<
+export type ComposeReceiptView<
+  Spans = ReceiptRows<number>,
+  Outcomes = ReceiptRows<ComposeReceiptRowView>,
+> = StageReceipt<
   {
     used: Spans;
     unused: Spans;
@@ -1596,6 +1642,8 @@ export interface InspectRelation {
   validFrom: MemoryTimestamp;
   validTo: MemoryTimestamp | null;
   state: "active" | "superseded" | "tombstoned";
+  /** `negative`: the source denies the relation. */
+  polarity: Polarity;
 }
 
 export interface InspectQuestion {
@@ -2198,6 +2246,9 @@ export interface GraphStatement {
   /** The predicate's registry qname. */
   predicate: string;
   state: ClaimState;
+  /** `negative`: the source denies the claim; it is never a value of its
+   * subject. */
+  polarity: Polarity;
 }
 interface GraphEdgeEndpoints {
   fromId: string;

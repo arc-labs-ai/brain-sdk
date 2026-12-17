@@ -1780,6 +1780,11 @@
      "name": "state",
      "serde": {},
      "shape": "ClaimStateDto"
+    },
+    {
+     "name": "polarity",
+     "serde": {},
+     "shape": "Polarity"
     }
    ]
   },
@@ -2124,6 +2129,11 @@
      "name": "state",
      "serde": {},
      "shape": "InspectRelationStateWire"
+    },
+    {
+     "name": "polarity",
+     "serde": {},
+     "shape": "Polarity"
     }
    ]
   },
@@ -3002,6 +3012,11 @@
      "name": "event_at_unix_nanos",
      "serde": {},
      "shape": "opt(int)"
+    },
+    {
+     "name": "polarity",
+     "serde": {},
+     "shape": "Polarity"
     }
    ]
   },
@@ -4994,6 +5009,11 @@
      "shape": "ClaimStateDto"
     },
     {
+     "name": "polarity",
+     "serde": {},
+     "shape": "Polarity"
+    },
+    {
      "name": "tier",
      "serde": {},
      "shape": "TrustTierDto"
@@ -5225,6 +5245,11 @@
      "name": "confidence",
      "serde": {},
      "shape": "float"
+    },
+    {
+     "name": "polarity",
+     "serde": {},
+     "shape": "Polarity"
     },
     {
      "name": "event_at_unix_nanos",
@@ -5551,6 +5576,74 @@
     }
    ]
   },
+  "RecallTraceHopDto": {
+   "fields": [
+    {
+     "name": "reads",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "hubs_skipped",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "steps_rejected_by_witness",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "paths",
+     "serde": {},
+     "shape": "list(RecallTraceHopPathDto)"
+    }
+   ]
+  },
+  "RecallTraceHopPathDto": {
+   "fields": [
+    {
+     "name": "seed",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "r1",
+     "serde": {},
+     "shape": "opt(string)"
+    },
+    {
+     "name": "entity",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "r2",
+     "serde": {},
+     "shape": "opt(string)"
+    },
+    {
+     "name": "target",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "path_score",
+     "serde": {},
+     "shape": "float"
+    },
+    {
+     "name": "depth",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "admitted",
+     "serde": {},
+     "shape": "bool"
+    }
+   ]
+  },
   "RecallTraceMatchedQuestionDto": {
    "fields": [
     {
@@ -5578,6 +5671,11 @@
      "shape": "int"
     },
     {
+     "name": "reached",
+     "serde": {},
+     "shape": "int"
+    },
+    {
      "name": "visited",
      "serde": {},
      "shape": "int"
@@ -5586,6 +5684,11 @@
      "name": "cap",
      "serde": {},
      "shape": "opt(RecallTraceOccurrenceCapDto)"
+    },
+    {
+     "name": "hop",
+     "serde": {},
+     "shape": "RecallTraceHopDto"
     }
    ]
   },
@@ -8710,6 +8813,9 @@
     },
     {
      "name": "NounPhraseDecomposition"
+    },
+    {
+     "name": "UnsourcedDenial"
     }
    ]
   },
@@ -9159,6 +9265,11 @@
        "name": "confidence",
        "serde": {},
        "shape": "float"
+      },
+      {
+       "name": "polarity",
+       "serde": {},
+       "shape": "Polarity"
       }
      ],
      "name": "StatementCreated"
