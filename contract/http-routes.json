@@ -252,6 +252,11 @@
      "name": "resolution",
      "serde": {},
      "shape": "PredicateResolution"
+    },
+    {
+     "name": "symmetric",
+     "serde": {},
+     "shape": "bool"
     }
    ],
    "serde": {
@@ -2295,6 +2300,11 @@
      "name": "object",
      "serde": {},
      "shape": "StatementObjectDto"
+    },
+    {
+     "name": "polarity",
+     "serde": {},
+     "shape": "Polarity"
     },
     {
      "name": "kind",
@@ -7431,6 +7441,11 @@
      "shape": "StatementObjectDto"
     },
     {
+     "name": "polarity",
+     "serde": {},
+     "shape": "Polarity"
+    },
+    {
      "name": "evidence",
      "serde": {},
      "shape": "list(string)"
@@ -8045,6 +8060,13 @@
       "default": true
      },
      "shape": "bool"
+    },
+    {
+     "name": "include_qualified",
+     "serde": {
+      "default": true
+     },
+     "shape": "bool"
     }
    ],
    "serde": {
@@ -8237,6 +8259,9 @@
     },
     {
      "name": "UngroundedValue"
+    },
+    {
+     "name": "ReplacedValueDenied"
     }
    ]
   },
