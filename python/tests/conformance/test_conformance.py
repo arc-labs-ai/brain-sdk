@@ -592,8 +592,16 @@ def test_write_receipts_keep_refusals_and_repeated_repairs_in_inspect_and_derive
         ),
         ("admit", "diagnostics", 0, {"ordinal": 1, "kind": "declared_role_mismatch"}),
         ("admit", "diagnostics", 1, {"ordinal": 2, "kind": "quote_normalized", "path": None}),
+        ("admit", "diagnostics", 1, {"ordinal": 2, "kind": "replaced_value_denied", "path": None}),
     ],
-    ids=["old-reason", "old-field", "invalid-index", "missing-path", "null-repair-path"],
+    ids=[
+        "old-reason",
+        "old-field",
+        "invalid-index",
+        "missing-path",
+        "null-repair-path",
+        "null-replaced-value-path",
+    ],
 )
 def test_write_receipts_refuse_old_rows_and_invalid_paths(
     stage: str,
@@ -606,6 +614,16 @@ def test_write_receipts_refuse_old_rows_and_invalid_paths(
     receipt[stage]["completed"][section]["rows"][index] = row
     with pytest.raises(ProtocolError, match="invalid MemoryInspectResponse body"):
         decode_payload(t.MemoryInspectResponse, to_cbor(payload))
+
+
+def test_a_replaced_value_kept_denied_is_reported_at_the_fact_polarity() -> None:
+    payload = from_cbor((CORPUS.parent / "write-receipt-inspect.bin").read_bytes())
+    diagnostics = payload["assertion_inspect"]["receipt"]["admit"]["completed"]["diagnostics"]
+    reported = {"ordinal": 2, "kind": "replaced_value_denied", "path": "facts[1].polarity"}
+    diagnostics["rows"][1] = reported
+    inspected = decode_payload(t.MemoryInspectResponse, to_cbor(payload))
+    receipt = inspected.assertion_inspect.receipt
+    assert receipt.admit["completed"]["diagnostics"].rows[1] == reported
 
 
 def test_conformance_recall_preserves_independent_clocks() -> None:

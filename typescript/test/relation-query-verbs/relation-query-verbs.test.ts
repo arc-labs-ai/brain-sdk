@@ -401,6 +401,7 @@ describe("relation lifecycle + query variant verbs", () => {
           labels: [],
           validity: "any",
           includeSuperseded: false,
+          includeQualified: false,
           actAs: null,
         })
       ).value;

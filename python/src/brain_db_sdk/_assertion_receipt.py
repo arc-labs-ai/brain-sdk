@@ -77,6 +77,7 @@ AdmissionDiagnosticKind = Literal[
     "time_unsplit_range",
     "time_year_from_reference",
     "ungrounded_value",
+    "replaced_value_denied",
 ]
 
 _REPAIR_DIAGNOSTIC_KINDS = frozenset(
@@ -92,6 +93,7 @@ _REPAIR_DIAGNOSTIC_KINDS = frozenset(
         "time_unsplit_range",
         "time_year_from_reference",
         "ungrounded_value",
+        "replaced_value_denied",
     }
 )
 

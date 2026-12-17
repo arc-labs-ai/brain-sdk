@@ -340,6 +340,7 @@ it("reads and re-encodes a complete cited assertion under its stored schema gene
       span: { start: 6, end: 11 },
       lang: "en",
       resolution: { kind: "open" },
+      symmetric: false,
     },
     roles: [
       {
@@ -506,6 +507,13 @@ it.each([
     1,
     { ordinal: 2, kind: "quote_normalized", path: null },
   ],
+  [
+    "a null replaced-value path",
+    "admit",
+    "diagnostics",
+    1,
+    { ordinal: 2, kind: "replaced_value_denied", path: null },
+  ],
 ] as const)("rejects %s in a native receipt", (_label, stage, section, index, row) => {
   const bytes = readFileSync(join(corpusDir, "..", "write-receipt-inspect.bin"));
   const raw = fromCbor(bytes, true) as Map<string, unknown>;
@@ -516,6 +524,30 @@ it.each([
   const rows = completed.get(section) as Map<string, unknown>;
   (rows.get("rows") as unknown[])[index] = row;
   expect(() => decodeMemoryInspectResponse(toCbor(raw))).toThrow();
+});
+
+it("reports a replaced value kept denied at the fact's polarity", () => {
+  const bytes = readFileSync(join(corpusDir, "..", "write-receipt-inspect.bin"));
+  const raw = fromCbor(bytes, true) as Map<string, unknown>;
+  const rawInspect = raw.get("assertion_inspect") as Map<string, unknown>;
+  const rawReceipt = rawInspect.get("receipt") as Map<string, unknown>;
+  const admit = (rawReceipt.get("admit") as Map<string, unknown>).get("completed") as Map<
+    string,
+    unknown
+  >;
+  const rows = (admit.get("diagnostics") as Map<string, unknown>).get("rows") as unknown[];
+  rows[1] = new Map<string, unknown>([
+    ["ordinal", 2],
+    ["kind", "replaced_value_denied"],
+    ["path", "facts[1].polarity"],
+  ]);
+  const receipt = decodeMemoryInspectResponse(toCbor(raw)).assertionInspect?.receipt;
+  if (receipt?.admit.kind !== "completed") throw new Error("expected a completed admission");
+  expect(receipt.admit.diagnostics.rows[1]).toEqual({
+    ordinal: 2,
+    kind: "replaced_value_denied",
+    path: "facts[1].polarity",
+  });
 });
 
 it("decodes the user schema document and typed issue like the JSON mirrors", () => {

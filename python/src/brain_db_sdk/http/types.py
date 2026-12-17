@@ -1584,6 +1584,10 @@ class StatementDetail(HttpMetadata):
     subject: str
     predicate: str
     object: StatementObject
+    #: ``positive`` when the claim affirms its object; ``negative`` when it
+    #: denies it: a value the subject does not hold (a replaced or ruled-out
+    #: value), never to be read as the value the subject has.
+    polarity: Polarity
     confidence: float
     #: The claim's stored state: ``current``, ``superseded``, ``contested``,
     #: ``stale``, ``unsupported``, ``retracted``, ``voided``, or
@@ -1657,6 +1661,7 @@ class StatementDetail(HttpMetadata):
             subject=d["subject"],
             predicate=d["predicate"],
             object=StatementObject.from_dict(d["object"]),
+            polarity=Polarity(d["polarity"]),
             confidence=d["confidence"],
             state=d["state"],
             event_at_unix_nanos=d["event_at_unix_nanos"],
@@ -2425,6 +2430,8 @@ class AssertionPredicate:
     span: Span | None
     lang: str
     resolution: PredicateResolution
+    #: Whether the relation holds the same with its participants swapped.
+    symmetric: bool
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> AssertionPredicate:
@@ -2444,6 +2451,7 @@ class AssertionPredicate:
             span=_optional(d, "span", lambda span: Span(**span)),
             lang=d["lang"],
             resolution=resolution,
+            symmetric=_list_bool(d["symmetric"], "symmetric"),
         )
 
 
@@ -3323,6 +3331,9 @@ class InspectStatement:
     subject: str
     predicate: str
     object: StatementObject
+    #: ``negative`` for a value the memory denies or replaces: the subject
+    #: does not hold it.
+    polarity: Polarity
     kind: str
     confidence: float
     state: ClaimState
@@ -3338,6 +3349,7 @@ class InspectStatement:
             subject=d["subject"],
             predicate=d["predicate"],
             object=StatementObject.from_dict(d["object"]),
+            polarity=Polarity(d["polarity"]),
             kind=d["kind"],
             confidence=d["confidence"],
             state=decode(ClaimState, d["state"]),

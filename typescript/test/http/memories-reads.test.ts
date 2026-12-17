@@ -341,6 +341,7 @@ describe("scoped Memories HTTP reads", () => {
               subject: "Ada",
               predicate: "prefers",
               object: { kind: "value", value: { type: "text", value: "tea" } },
+              polarity: "negative",
               kind: "fact",
               confidence: 0.9,
               state: "active",
@@ -415,6 +416,7 @@ describe("scoped Memories HTTP reads", () => {
       },
     ]);
     expect(inspect.sections.statements?.items[0]).toMatchObject({
+      polarity: "negative",
       templatedQuestions: ["What does Ada prefer?"],
       occurrence: { kind: "preference", roleRanges: { actor: [{ start: 0, end: 3 }] } },
     });

@@ -853,6 +853,7 @@ class BrainHttpClient:
         valid_from_unix_nanos: Optional[int] = None,
         valid_to_unix_nanos: Optional[int] = None,
         include_superseded: Optional[bool] = None,
+        include_qualified: Optional[bool] = None,
     ) -> TraverseResult:
         """Walk the relation graph outward from one entity.
 
@@ -865,6 +866,12 @@ class BrainHttpClient:
         whose validity overlaps ``[valid_from, valid_to)``, either bound
         optional. ``as_of_unix_nanos`` and a window are exclusive. A relation
         with no recorded validity passes every filter.
+
+        Without ``include_qualified`` the walk follows affirmed actual or
+        habitual relations, and affirmed intended or scheduled ones whose
+        ``valid_from`` has come by ``as_of_unix_nanos`` when given, else by the
+        time of the read; with it, every relation whatever its polarity and
+        modality. Each step reports the relation's polarity and modality.
         """
         body = _compact(
             {
@@ -877,6 +884,7 @@ class BrainHttpClient:
                 "valid_from_unix_nanos": valid_from_unix_nanos,
                 "valid_to_unix_nanos": valid_to_unix_nanos,
                 "include_superseded": include_superseded,
+                "include_qualified": include_qualified,
             }
         )
         return TraverseResult.from_dict(

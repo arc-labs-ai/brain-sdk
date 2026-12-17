@@ -208,6 +208,7 @@ def test_relation_query_types_round_trip() -> None:
             100,
             ValidityFilterAsOf(7),
             False,
+            True,
         ),
         RelationTraverseRequest,
     )
@@ -449,6 +450,7 @@ def test_relation_query_verbs() -> None:
                 3,
                 100,
                 ValidityFilterAsOf(7),
+                False,
                 False,
             )
         ).value

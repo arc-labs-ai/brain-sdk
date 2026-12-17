@@ -423,17 +423,19 @@ describe("read-side, entity, graph and schema routes", () => {
     await expect(client.traverseRelations("e1")).rejects.toThrow();
   });
 
-  it("traversal sends labels and validity bounds in its body", async () => {
+  it("traversal sends labels, validity bounds and the qualified-walk flag in its body", async () => {
     replies = [[200, { paths: [], nodes: [], total_paths: 0, truncated: false }]];
     await client.traverseRelations("e1", {
       labels: ["coaches"],
       validFromUnixNanos: 10n,
       validToUnixNanos: 20n,
+      includeQualified: true,
     });
     expect(seen[0]!.body).toEqual({
       labels: ["coaches"],
       valid_from_unix_nanos: 10,
       valid_to_unix_nanos: 20,
+      include_qualified: true,
     });
   });
 
@@ -1298,6 +1300,7 @@ describe("write assertion contracts", () => {
             span: cite("calibration"),
             lang: "en",
             resolution: { declared: 7 },
+            symmetric: false,
           },
           fallback: "declared",
         },
@@ -1313,6 +1316,7 @@ describe("write assertion contracts", () => {
             span: cite("held"),
             lang: "en",
             resolution: "open",
+            symmetric: false,
           },
           circumstances: [
             { slot: "quantity", value: { quantity }, citation: { span: cite(rangeText) } },

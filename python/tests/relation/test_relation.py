@@ -174,6 +174,7 @@ def test_traverse_finds_the_created_relation(it):
                 labels=[],
                 validity=ValidityFilterAny(),
                 include_superseded=False,
+                include_qualified=False,
             )
         ).value
         for path in paths:

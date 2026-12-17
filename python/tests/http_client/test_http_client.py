@@ -1232,7 +1232,11 @@ def test_graph_relation_and_traversal_reads_send_their_label_and_validity_filter
         (200, {"entities": [], "count": 0}, {}),
     ]
     client.traverse_relations(
-        "ent-1", relation_types=["org:works_at"], labels=["coaches"], as_of_unix_nanos=5
+        "ent-1",
+        relation_types=["org:works_at"],
+        labels=["coaches"],
+        as_of_unix_nanos=5,
+        include_qualified=True,
     )
     client.list_relations("ent-1", label="moved to", valid_from_unix_nanos=100)
     client.graph_fetch(valid_from_unix_nanos=1, valid_to_unix_nanos=9)
@@ -1242,6 +1246,7 @@ def test_graph_relation_and_traversal_reads_send_their_label_and_validity_filter
         "relation_types": ["org:works_at"],
         "labels": ["coaches"],
         "as_of_unix_nanos": 5,
+        "include_qualified": True,
     }
     assert relations["path"] == (
         "/v1/entities/ent-1/relations?label=moved+to&valid_from_unix_nanos=100"
@@ -1486,6 +1491,7 @@ def test_memory_inspect_decodes_sections_and_pending(edge) -> None:
                 "subject": "entity-1",
                 "predicate": "color",
                 "object": {"kind": "entity", "id": "entity-2"},
+                "polarity": "positive",
                 "kind": "fact",
                 "confidence": 0.9,
                 "state": "current",
@@ -1747,6 +1753,7 @@ def test_memory_http_roundtrip(edge: tuple[BrainHttpClient, _Recorder], case: st
             "span": span("Measured"),
             "lang": "en",
             "resolution": {"declared": 1},
+            "symmetric": False,
         },
         circumstances=[total_quantity],
         fallback="declared",
@@ -1761,6 +1768,7 @@ def test_memory_http_roundtrip(edge: tuple[BrainHttpClient, _Recorder], case: st
             "span": span("changed"),
             "lang": "en",
             "resolution": "open",
+            "symmetric": False,
         },
         circumstances=circumstances,
         attribution=attribution,
@@ -1778,6 +1786,7 @@ def test_memory_http_roundtrip(edge: tuple[BrainHttpClient, _Recorder], case: st
             "span": span("asked"),
             "lang": "en",
             "resolution": "open",
+            "symmetric": False,
         },
         roles=[
             {
@@ -2051,6 +2060,7 @@ def _statement_with(obj: dict) -> dict:
         "subject": "ent-1",
         "predicate": "born_in",
         "object": obj,
+        "polarity": "positive",
         "evidence": [],
         "confidence": 0.9,
         "state": "current",

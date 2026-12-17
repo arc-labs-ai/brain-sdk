@@ -8301,6 +8301,11 @@
      "type": "StatementObjectWire"
     },
     {
+     "name": "polarity",
+     "serde": {},
+     "type": "Polarity"
+    },
+    {
      "name": "kind",
      "serde": {},
      "type": "StatementKindWire"
@@ -12858,6 +12863,11 @@
      "type": "bool"
     },
     {
+     "name": "include_qualified",
+     "serde": {},
+     "type": "bool"
+    },
+    {
      "name": "act_as",
      "serde": {
       "default": true,
@@ -14930,6 +14940,11 @@
      "name": "object",
      "serde": {},
      "type": "StatementObjectWire"
+    },
+    {
+     "name": "polarity",
+     "serde": {},
+     "type": "Polarity"
     },
     {
      "name": "confidence",

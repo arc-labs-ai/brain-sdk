@@ -134,6 +134,7 @@ def _statement_view() -> StatementView:
         subject_pending_audit_id=b"\x00" * 16,
         predicate="born_in",
         object=StatementObject("Value", StatementValue("Integer", 1815)),
+        polarity="negative",
         confidence=0.5,
         evidence=EvidenceRef.inline([]),
         extractor_id=0,

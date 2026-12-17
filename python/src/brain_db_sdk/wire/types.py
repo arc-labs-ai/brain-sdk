@@ -2223,6 +2223,8 @@ class AssertionPredicate(TypedDict):
     span: Span | None
     lang: str
     resolution: PredicateResolution
+    # Whether the relation holds the same with its participants swapped.
+    symmetric: bool
 
 
 def _decode_predicate_resolution(value: object) -> PredicateResolution:
@@ -2236,7 +2238,7 @@ def _decode_predicate_resolution(value: object) -> PredicateResolution:
 
 def _decode_assertion_predicate(value: object) -> AssertionPredicate:
     m = _as_map(value)
-    _closed_map(m, "base_form", "definition", "text", "span", "lang", "resolution")
+    _closed_map(m, "base_form", "definition", "text", "span", "lang", "resolution", "symmetric")
     return AssertionPredicate(
         base_form=_event_text(m["base_form"]),
         definition=_event_text(m["definition"]),
@@ -2244,6 +2246,7 @@ def _decode_assertion_predicate(value: object) -> AssertionPredicate:
         span=_optional_value(m.get("span"), _decode_span),
         lang=_event_text(m["lang"]),
         resolution=_decode_predicate_resolution(m["resolution"]),
+        symmetric=_wire_bool(m["symmetric"]),
     )
 
 
@@ -9960,6 +9963,9 @@ class StatementView:
     subject_pending_audit_id: bytes
     predicate: str
     object: StatementObject
+    # Whether the claim affirms its object ("positive") or denies it
+    # ("negative"): a denied value is one the subject does not hold.
+    polarity: Polarity
     confidence: float  # f32
     evidence: EvidenceRef
     extractor_id: int
@@ -9997,6 +10003,7 @@ class StatementView:
             "subject_pending_audit_id": self.subject_pending_audit_id,
             "predicate": self.predicate,
             "object": self.object.to_cbor_value(),
+            "polarity": self.polarity,
             "confidence": round_f32(self.confidence),
             "evidence": self.evidence.to_cbor_value(),
             "extractor_id": self.extractor_id,
@@ -10026,6 +10033,7 @@ class StatementView:
             m["subject_pending_audit_id"],
             m["predicate"],
             StatementObject.from_cbor_value(m["object"]),
+            _event_variant(m["polarity"], _polarity_values),
             m["confidence"],
             EvidenceRef.from_cbor_value(m["evidence"]),
             m["extractor_id"],
@@ -11872,6 +11880,11 @@ class RelationTraverseRequest:
     max_nodes: int
     validity: ValidityFilterWire
     include_superseded: bool
+    # Follow every relation whatever its polarity and modality. Without it the
+    # walk follows affirmed actual or habitual relations, and affirmed planned
+    # or scheduled ones whose stated start has come by the ``as_of`` instant,
+    # else by the time of the read.
+    include_qualified: bool
     # Effective identity this traversal runs as. Omitted from the CBOR map when
     # None so the common single-tenant path stays byte-identical.
     act_as: Optional[ActAs] = None
@@ -11886,6 +11899,7 @@ class RelationTraverseRequest:
             "max_nodes": self.max_nodes,
             "validity": _encode_validity(self.validity),
             "include_superseded": self.include_superseded,
+            "include_qualified": self.include_qualified,
         }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
@@ -11903,6 +11917,7 @@ class RelationTraverseRequest:
             m["max_nodes"],
             _decode_validity(m["validity"]),
             m["include_superseded"],
+            m["include_qualified"],
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -15904,6 +15919,9 @@ class InspectStatement:
     subject: bytes
     predicate: str
     object: StatementObject
+    # "negative" for a value the memory denies or replaces: the subject does
+    # not hold it.
+    polarity: Polarity
     kind: Union[str, dict[str, int]]
     confidence: float
     state: int
@@ -15918,6 +15936,7 @@ class InspectStatement:
         m["subject"] = self.subject
         m["predicate"] = self.predicate
         m["object"] = self.object.to_cbor_value()
+        m["polarity"] = self.polarity
         m["kind"] = self.kind
         m["confidence"] = round_f32(self.confidence)
         m["state"] = self.state
@@ -15935,6 +15954,7 @@ class InspectStatement:
             "subject",
             "predicate",
             "object",
+            "polarity",
             "kind",
             "confidence",
             "state",
@@ -15949,6 +15969,7 @@ class InspectStatement:
             subject=_wire_uuid(m["subject"], "subject"),
             predicate=m["predicate"],
             object=StatementObject.from_cbor_value(m["object"]),
+            polarity=_event_variant(m["polarity"], _polarity_values),
             kind=m["kind"],
             confidence=m["confidence"],
             state=_wire_enum(m["state"], ClaimStateWire),

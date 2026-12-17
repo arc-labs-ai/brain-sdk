@@ -148,6 +148,7 @@ const STATEMENT_VIEW: StatementView = {
   subjectPendingAuditId: new Uint8Array(16),
   predicate: "born_in",
   object: { kind: "Value", value: { kind: "Integer", value: 1815n } },
+  polarity: "negative",
   confidence: 0.75,
   evidence: { kind: "Inline", ids: [ID16(0x44)] },
   extractorId: 0,

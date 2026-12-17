@@ -10,6 +10,7 @@ import {
 } from "../assertion-receipt.js";
 export type { ComposeReason, ComposeRefusal, FactFieldPath } from "../assertion-receipt.js";
 import { LifecycleFailureCause, LifecycleStage } from "./lifecycle.js";
+import type { RecallTraceLane } from "./recall-trace-lane.js";
 /**
  * Typed wire payloads for the handshake, the cognitive verbs, and the typed-graph ops
  * the conformance corpus exercises.
@@ -55,6 +56,7 @@ import {
 export type WireUuid = Uint8Array;
 
 export { LifecycleFailureCause, LifecycleStage } from "./lifecycle.js";
+export type { RecallTraceLane } from "./recall-trace-lane.js";
 
 function field(map: Map<string, unknown>, name: string): unknown {
   if (!map.has(name)) throw new CborError(`missing field: ${name}`);
@@ -3310,6 +3312,8 @@ export interface AssertionPredicate {
   span: Span | null;
   lang: string;
   resolution: { kind: "declared"; id: number } | { kind: "open" };
+  /** Whether the relation holds the same with its participants swapped. */
+  symmetric: boolean;
 }
 
 const implicitCitations = ["creator", "primary_audience", "inferred"] as const;
@@ -3437,11 +3441,20 @@ function encodeAssertionPredicate(value: AssertionPredicate): Map<string, unknow
       "resolution",
       value.resolution.kind === "open" ? "open" : tagged("declared", value.resolution.id),
     ],
+    ["symmetric", value.symmetric],
   ]);
 }
 
 function decodeAssertionPredicate(value: unknown): AssertionPredicate {
-  const m = closedMap(value, ["base_form", "definition", "text", "span", "lang", "resolution"]);
+  const m = closedMap(value, [
+    "base_form",
+    "definition",
+    "text",
+    "span",
+    "lang",
+    "resolution",
+    "symmetric",
+  ]);
   const raw = field(m, "resolution");
   let resolution: AssertionPredicate["resolution"] = { kind: "open" };
   if (raw !== "open") {
@@ -3456,6 +3469,7 @@ function decodeAssertionPredicate(value: unknown): AssertionPredicate {
     span: asOpt(m.get("span"), decodeSpan),
     lang: asStr(field(m, "lang")),
     resolution,
+    symmetric: asBool(field(m, "symmetric")),
   };
 }
 
@@ -4426,6 +4440,9 @@ export interface InspectStatement {
   subject: WireUuid;
   predicate: string;
   object: StatementObjectWire;
+  /** `negative` for a value the memory denies or replaces: the subject does
+   * not hold it. */
+  polarity: AssertionPolarity;
   kind: StatementKindWire;
   confidence: number;
   state: ClaimStateWire;
@@ -4441,6 +4458,7 @@ function encodeInspectStatement(p: InspectStatement): Map<string, unknown> {
   m.set("subject", p.subject);
   m.set("predicate", p.predicate);
   m.set("object", encodeStatementObject(p.object));
+  m.set("polarity", p.polarity);
   m.set("kind", encodeStatementKind(p.kind));
   m.set("confidence", f32(p.confidence));
   m.set("state", p.state);
@@ -4457,6 +4475,7 @@ function decodeInspectStatement(value: unknown): InspectStatement {
     "subject",
     "predicate",
     "object",
+    "polarity",
     "kind",
     "confidence",
     "state",
@@ -4470,6 +4489,7 @@ function decodeInspectStatement(value: unknown): InspectStatement {
     subject: asUuidBytes(field(m, "subject")),
     predicate: asStr(field(m, "predicate")),
     object: decodeStatementObject(field(m, "object")),
+    polarity: asTextEnum(field(m, "polarity"), assertionPolarities),
     kind: decodeStatementKind(field(m, "kind")),
     confidence: asNum(field(m, "confidence")),
     state: asWireEnum(field(m, "state"), ClaimStateWire) as ClaimStateWire,
@@ -10742,6 +10762,9 @@ export interface StatementView {
   subjectPendingAuditId: WireUuid;
   predicate: string;
   object: StatementObjectWire;
+  /** Whether the claim affirms its object (`positive`) or denies it
+   * (`negative`): a denied value is one the subject does not hold. */
+  polarity: AssertionPolarity;
   confidence: number;
   evidence: EvidenceRefWire;
   extractorId: number;
@@ -10782,6 +10805,7 @@ function encodeStatementView(s: StatementView): Map<string, unknown> {
     ["subject_pending_audit_id", s.subjectPendingAuditId],
     ["predicate", s.predicate],
     ["object", encodeStatementObject(s.object)],
+    ["polarity", s.polarity],
     ["confidence", f32(s.confidence)],
     ["evidence", encodeEvidence(s.evidence)],
     ["extractor_id", s.extractorId],
@@ -10812,6 +10836,7 @@ function decodeStatementView(value: unknown): StatementView {
     subjectPendingAuditId: asBytes(field(m, "subject_pending_audit_id")),
     predicate: asStr(field(m, "predicate")),
     object: decodeStatementObject(field(m, "object")),
+    polarity: asTextEnum(field(m, "polarity"), assertionPolarities),
     confidence: asNum(field(m, "confidence")),
     evidence: decodeEvidence(field(m, "evidence")),
     extractorId: asNum(field(m, "extractor_id")),
@@ -11732,6 +11757,11 @@ export interface RelationTraverseRequest {
   maxNodes: number;
   validity: ValidityFilterWire;
   includeSuperseded: boolean;
+  /** Follow every relation whatever its polarity and modality. Without it the
+   * walk follows affirmed actual or habitual relations, and affirmed planned
+   * or scheduled ones whose stated start has come by the `asOf` instant, else
+   * by the time of the read. */
+  includeQualified: boolean;
   /** Effective identity this traversal runs as, on behalf of the connection
    * principal. `null` (the common case, CBOR-omitted) runs as the connection's
    * own key-bound identity. The walk is scoped to the effective
@@ -11752,6 +11782,7 @@ export function encodeRelationTraverse(p: RelationTraverseRequest): Uint8Array {
         ["max_nodes", p.maxNodes],
         ["validity", encodeValidityFilter(p.validity)],
         ["include_superseded", p.includeSuperseded],
+        ["include_qualified", p.includeQualified],
       ],
       p.actAs,
     ),
@@ -11770,6 +11801,7 @@ export function decodeRelationTraverse(bytes: Uint8Array): RelationTraverseReque
     maxNodes: asNum(field(m, "max_nodes")),
     validity: decodeValidityFilter(field(m, "validity")),
     includeSuperseded: asBool(field(m, "include_superseded")),
+    includeQualified: asBool(field(m, "include_qualified")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -15351,18 +15383,6 @@ function decodeRecallTraceClauseKind(value: unknown): RecallTraceClauseKind {
   }
 }
 
-export type RecallTraceLane =
-  | "semantic"
-  | "memory_lexical"
-  | "statement_lexical"
-  | "statement_vector"
-  | "hype"
-  | "statement_subject"
-  | "reverse_index"
-  | "typed_graph"
-  | "occurrence_walk"
-  | "coverage"
-  | "hydration";
 const recallTraceLaneValues = [
   "semantic",
   "memory_lexical",

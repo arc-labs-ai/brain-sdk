@@ -118,6 +118,7 @@ describe("the HTTP tier is standalone", () => {
       "wire/envelope.ts",
       "wire/lifecycle.ts",
       "wire/opcode.ts",
+      "wire/recall-trace-lane.ts",
     ]);
   });
 });

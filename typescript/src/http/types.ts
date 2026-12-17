@@ -6,8 +6,8 @@ import type {
 } from "../assertion-receipt.js";
 export type { ComposeReason, ComposeRefusal, FactFieldPath } from "../assertion-receipt.js";
 import { LifecycleFailureCause, LifecycleStage } from "../wire/lifecycle.js";
-import type { RecallTraceLane } from "../wire/types.js";
-export type { RecallTraceLane } from "../wire/types.js";
+import type { RecallTraceLane } from "../wire/recall-trace-lane.js";
+export type { RecallTraceLane } from "../wire/recall-trace-lane.js";
 import { BrainHttpError } from "./errors.js";
 import { decimalU64 as parseDecimalU64 } from "./json.js";
 import type { HttpMetadata } from "./metadata.js";
@@ -1284,6 +1284,8 @@ export interface AssertionPredicate {
   span?: Span | null;
   lang: string;
   resolution: "open" | { declared: number };
+  /** Whether the relation holds the same with its participants swapped. */
+  symmetric: boolean;
 }
 
 export interface QuantityReference {
@@ -1564,6 +1566,9 @@ export interface InspectStatement {
   subject: string;
   predicate: string;
   object: StatementObject;
+  /** `negative` for a value the memory denies or replaces: the subject does
+   * not hold it. */
+  polarity: Polarity;
   kind: string;
   confidence: number;
   state: ClaimState;
@@ -1826,6 +1831,11 @@ export interface TraverseInput {
   validToUnixNanos?: bigint;
   /** Include superseded relations (default false). */
   includeSuperseded?: boolean;
+  /** Follow every relation whatever its polarity and modality (default
+   * false). Without it the walk follows affirmed actual or habitual relations,
+   * and affirmed intended or scheduled ones whose `validFrom` has come by
+   * `asOfUnixNanos` when given, else by the time of the read. */
+  includeQualified?: boolean;
 }
 /** How a step walked its relation: `forward` from the relation's `from`
  * endpoint to its `to`, `reverse` against it. */
@@ -2079,6 +2089,10 @@ export interface StatementDetail extends HttpMetadata {
   subject: string;
   predicate: string;
   object: StatementObject;
+  /** `positive` when the claim affirms its object; `negative` when it denies
+   * it: a value the subject does not hold (a replaced or ruled-out value),
+   * never to be read as the value the subject has. */
+  polarity: Polarity;
   /** Supporting memory IDs as decimal strings. */
   evidence: string[];
   confidence: number;
