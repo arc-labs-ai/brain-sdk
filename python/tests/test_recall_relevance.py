@@ -1,0 +1,72 @@
+"""Recall response contract for the answer-level relevance verdict in CBOR."""
+
+import pytest
+
+from brain_db_sdk.errors import ProtocolError
+from brain_db_sdk.wire.cbor import from_cbor, to_cbor
+from brain_db_sdk.wire.types import (
+    RecallRelevanceWire,
+    RecallResponseFrame,
+    RecallTraceDiagnostics,
+    decode_payload,
+)
+
+
+def frame(**fields: object) -> dict[str, object]:
+    return {
+        "shape": 5,
+        "shape_disposition": 0,
+        "claims": [],
+        "claims_next_cursor": [],
+        "evidence_complete": True,
+        "memories": [],
+        "is_final": True,
+        "cumulative_count": 0,
+        "estimated_remaining": None,
+        **fields,
+    }
+
+
+def test_a_no_match_answer_decodes_with_its_verdict_and_judged_hits() -> None:
+    judged = {
+        "verdict": 2,
+        "memory_scale": {"answering": 40, "other": 900, "floor": 0.41},
+        "question_scale": None,
+        "hits": [
+            {
+                "memory_id": 7,
+                "cosine": 0.08,
+                "memory": 0.02,
+                "question_cosine": None,
+                "question": None,
+                "terms": 0.1,
+                "structured": False,
+                "confidence": 0.1,
+            }
+        ],
+    }
+    trace_diagnostics = {
+        "lexical_terms": [],
+        "scorer_promotions": [],
+        "scores": [],
+        "graph_seed_ids": [],
+        "graph_peer_ids": [],
+        "graph_truncations": 0,
+        "relevance": judged,
+    }
+    response = decode_payload(RecallResponseFrame, to_cbor(frame(relevance=2)))
+    assert response.relevance == RecallRelevanceWire.NO_MATCH
+    assert response.memories == []
+    assert from_cbor(to_cbor(response.to_map()))["relevance"] == 2
+
+    diagnostics = RecallTraceDiagnostics.from_map(trace_diagnostics)
+    assert diagnostics.relevance == judged
+    assert diagnostics.to_map()["relevance"] == judged
+
+
+def test_a_frame_without_a_verdict_is_unjudged_and_an_unknown_verdict_is_refused() -> None:
+    assert decode_payload(RecallResponseFrame, to_cbor(frame())).relevance == (
+        RecallRelevanceWire.UNJUDGED
+    )
+    with pytest.raises(ProtocolError):
+        decode_payload(RecallResponseFrame, to_cbor(frame(relevance=9)))
