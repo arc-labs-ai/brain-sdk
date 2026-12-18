@@ -3867,15 +3867,16 @@ mod recall_trace_tests {
                 "shape_disposition":"not_declared","relevance":"no_match","claims":[],
                 "is_final":true,"cumulative_count":0,
                 "trace":{
-                    "retrievers": [{"name":"semantic","status":"success","status_detail":"","latency_ms":0.5,"candidate_count":1,
+                    "retrievers": [{"name":"semantic","lane":"semantic","status":"success","status_detail":"","latency_ms":0.5,"candidate_count":1,
                         "candidates":[{"kind":"memory","id":"340282366920938463463374607431768211455","text":"t","score":0.9}]}],
                     "space_reads": [{"space_id":null,"tip":null,"coverage":"unavailable","strategy":"resident_hnsw",
                         "frames_opened":null,"rows_scored":3,"rows_dropped_dead":null,"hits":1,"latency_micros":40}],
-                    "filter_chain": {"before":1,"after_type":1,"after_temporal":1,"after_confidence":1,"after_tombstone":1,"after_supersession":1,"after_as_of":1,"after_limit":1,"dropped_by_type":[],"dropped_by_temporal":[],"dropped_by_confidence":[],"dropped_by_tombstone":[],"dropped_by_supersession":[],"dropped_by_as_of":[],"dropped_by_limit":[{"kind":"statement","id":"00000000-0000-0000-0000-000000000009"}]},
+                    "filter_chain": {"before":1,"after_salience":1,"after_type":1,"after_temporal":1,"after_confidence":1,"after_tombstone":1,"after_supersession":1,"after_as_of":1,"after_summary":1,"after_limit":1,"dropped_by_salience":[],"dropped_by_type":[],"dropped_by_temporal":[],"dropped_by_confidence":[],"dropped_by_tombstone":[],"dropped_by_supersession":[],"dropped_by_as_of":[],"dropped_by_summary":[],"dropped_by_limit":[{"kind":"statement","id":"00000000-0000-0000-0000-000000000009"}]},
                     "rerank": null,
                     "total_latency_ms": 1.5,
                     "fusion": {"items":[{"memory_id":"340282366920938463463374607431768211455","rrf_score":0.5,"lane_scores":[{"retriever":"lexical","score":0.25}]}]},
-                    "occurrence": {"seeds": 2, "admissions": 1, "visited": 9, "cap": "peers"},
+                    "occurrence": {"seeds": 2, "admissions": 1, "reached": 1, "visited": 9, "cap": "peers",
+                        "hop": {"reads": 0, "hubs_skipped": 0, "steps_rejected_by_witness": 0, "paths": []}},
                     "diagnostics": {"lexical_terms":["kettl"],"scorer_promotions":[{"scorer":"claim:lexical","memory_ids":["340282366920938463463374607431768211455"]}],"scores":[{"memory_id":"340282366920938463463374607431768211455","before_weight":0.5,"after_weight":0.25,"rank_before_diversity":0,"rank_after_diversity":1}],"graph_seed_ids":["340282366920938463463374607431768211455"],"graph_peer_ids":["340282366920938463463374607431768211455"],"graph_truncations":1},
                     "assembly": {"graph_only":[],"statement_sourced":[],"projector_dropped":[],"order_into_resolution":[]},
                     "resolution": {"outcome":"a_future_outcome","gaps":[]},
@@ -3931,8 +3932,8 @@ mod recall_trace_tests {
         let result: RecallResult = serde_json::from_str(
             r#"{"shape":"set","evidence_complete":true,"memories":[],
                 "shape_disposition":"honoured","relevance":"unjudged","claims":[{"statement_id":"s","object_label":"o",
-                "object_entity_id":null,"state":"unspecified","tier":"asserted","confidence":1.0,
-                "valid_from_unix_nanos":0,"valid_to_unix_nanos":0,"evidence":[]}],
+                "object_entity_id":null,"state":"unspecified","polarity":"positive","tier":"asserted",
+                "confidence":1.0,"valid_from_unix_nanos":0,"valid_to_unix_nanos":0,"evidence":[]}],
                 "claims_next_cursor":"0aff","is_final":false,"cumulative_count":1}"#,
         )
         .expect("decode recall");

@@ -2409,6 +2409,7 @@ def test_the_declared_tag_sets_match_the_contract() -> None:
         "bool",
         "unix_nanos",
         "blob",
+        "time",
     )
 
 

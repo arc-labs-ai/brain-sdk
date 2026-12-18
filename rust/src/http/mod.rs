@@ -81,6 +81,18 @@ pub use types::{
     TimeBound, TimePoint, TimePrecision, Zone, ZoneOffset,
 };
 pub use types::{
+    Count, ForgottenEvent, HttpForgetMode, InspectEntity, InspectIndex, InspectIndexName,
+    InspectKeyword, InspectQuestion, InspectQuestionSource, InspectRelation, InspectRelationState,
+    InspectSection, InspectStatement, InspectTextRange, MemoryDetail, MemoryHistoryChange,
+    MemoryHistoryEntry, MemoryHistoryMeta, MemoryHistoryPage, MemoryHistoryQuery,
+    MemoryInspectSectionName, MemoryInspectSections, MemoryKindCounts, MemoryPipelineDetail,
+    MemoryPipelineStageRecord, MemoryPipelineStageState, MemoryReextractOutcome,
+    MemoryReextractResult, MemoryRelatedGroup, MemoryRelatedGroupKind, MemoryRelatedItem,
+    MemoryRelatedMeta, MemoryRelatedPage, MemoryRelatedQuery, MemoryRestoreOutcome,
+    MemoryRestoreResult, MemorySource, MemorySupersedeInput, MemorySupersedeResult, RecallTraceHop,
+    RecallTraceHopPath, RecallTraceOccurrence, RestoredEvent, SessionDetail, SupersededEvent,
+};
+pub use types::{
     LaggedEvent, LifecycleEvent, LifecycleFailureCause, LifecycleObligation, LifecycleStage,
     LifecycleState, SpaceStatus, SpaceStatusFailure, WaitSettledError,
 };

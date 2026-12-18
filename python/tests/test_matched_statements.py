@@ -7,6 +7,7 @@ import pytest
 from corpus_fixtures import read_body_fixture
 from http_responses import memory_hit, recall_response
 
+from brain_db_sdk.errors import ProtocolError
 from brain_db_sdk.http.types import MatchedStatement as HttpMatchedStatement
 from brain_db_sdk.http.types import Polarity, RecallResult
 from brain_db_sdk.wire.cbor import from_cbor, to_cbor
@@ -38,23 +39,8 @@ def test_wire_recall_matched_statements() -> None:
     corpus = Path(__file__).resolve().parents[2] / "conformance" / "corpus"
     fixture = from_cbor(read_body_fixture(corpus, "resp_recall"))
     hit = {**fixture["memories"][0], "memory_id": 1}
-    hit["exchange"] = [
-        {
-            "memory_id": 2**100,
-            "text": "",
-            "created_at_unix_nanos": 1,
-            "speaker": None,
-            "matched": False,
-        },
-        {
-            "memory_id": 1,
-            "text": "Tea",
-            "said_at": {"Instant": {"nanos": EVENT_TIME, "precision": "Nanos", "zone": None}},
-            "created_at_unix_nanos": 2,
-            "speaker": None,
-            "matched": True,
-        },
-    ]
+    earlier, matched_turn = fixture["memories"][0]["exchange"]
+    hit["exchange"] = [earlier, {**matched_turn, "memory_id": 1}]
     body = {
         "shape": 5,
         "shape_disposition": 0,
@@ -91,7 +77,7 @@ def test_wire_recall_matched_statements() -> None:
     assert keys[keys.index("matched_question") + 1] == "exchange"
     assert [turn.matched for turn in matched.exchange] == [False, True]
     assert matched.exchange[1].memory_id == matched.memory_id
-    assert matched.exchange[0].said_at is None
+    assert matched.exchange[0].created_at is None
     assert encoded[0]["exchange"] == hit["exchange"]
 
 
@@ -125,14 +111,8 @@ def test_http_recall_matched_statements() -> None:
 
 @pytest.mark.parametrize("field", ["matched_statements", "exchange"])
 def test_wire_recall_requires_hit_arrays(field: str) -> None:
-    hit = memory_hit(
-        memory_id=1,
-        kind=0,
-        space_id=bytes(16),
-        graph=None,
-        contributing_retrievers=[0],
-        matched_statements=[],
-    )
+    corpus = Path(__file__).resolve().parents[2] / "conformance" / "corpus"
+    hit = dict(from_cbor(read_body_fixture(corpus, "resp_recall"))["memories"][0])
     del hit[field]
     body = {
         "shape": 5,
@@ -146,8 +126,10 @@ def test_wire_recall_requires_hit_arrays(field: str) -> None:
         "estimated_remaining": None,
     }
 
-    with pytest.raises(KeyError, match=rf"^'{field}'$"):
+    with pytest.raises(ProtocolError) as refused:
         decode_payload(RecallResponseFrame, to_cbor(body))
+    assert isinstance(refused.value.__cause__, KeyError)
+    assert refused.value.__cause__.args == (field,)
 
 
 def test_http_recall_requires_matched_statements() -> None:

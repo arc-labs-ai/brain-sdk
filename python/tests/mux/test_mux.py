@@ -69,7 +69,7 @@ def _response(req: EncodeRequest, space_id: bytes) -> EncodeResponse:
         space_id=space_id,
         session_id=req.session_id,
         kind=MemoryKind.SEMANTIC,
-        created_at_unix_nanos=1,
+        ingested_at=1,
         edges_out_count=0,
         embedding_model_fp=b"\x00" * 16,
         pending_stages=[],

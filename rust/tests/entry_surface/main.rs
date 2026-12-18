@@ -168,6 +168,7 @@ fn the_http_module_re_exports_every_type_it_defines() {
             .skip(1)
             .filter_map(|rest| rest.split_once("};").map(|(names, _)| names))
             .flat_map(|names| names.split(',').map(str::trim))
+            .map(|name| name.rsplit(" as ").next().unwrap_or(name))
             .filter(|name| !name.is_empty())
     }
 
@@ -176,6 +177,7 @@ fn the_http_module_re_exports_every_type_it_defines() {
         .filter_map(|l| {
             l.strip_prefix("pub struct ")
                 .or_else(|| l.strip_prefix("pub enum "))
+                .or_else(|| l.strip_prefix("pub type "))
         })
         .map(|rest| {
             rest.split([' ', '{', '(', '<', ';'])

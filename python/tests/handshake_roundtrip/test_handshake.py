@@ -107,7 +107,7 @@ def _serve_one(sock: socket.socket) -> None:
         space_id=SERVER_AGENT_ID,
         session_id=enc.session_id,
         kind=MemoryKind.SEMANTIC,
-        created_at_unix_nanos=1_700_000_000_000_000_001,
+        ingested_at=1_700_000_000_000_000_001,
         edges_out_count=0,
         embedding_model_fp=b"\x11\x22\x33\x44\x55\x66\x77\x88\x99\xaa\xbb\xcc\xdd\xee\xff\x00",
         pending_stages=[StageKind.AUTO_EDGE, StageKind.EXTRACTOR],

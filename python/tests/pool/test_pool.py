@@ -100,7 +100,7 @@ def _serve_member(sock: socket.socket, tag: int) -> None:
             space_id=SERVER_AGENT_ID,
             session_id=req.session_id,
             kind=MemoryKind.SEMANTIC,
-            created_at_unix_nanos=1,
+            ingested_at=1,
             edges_out_count=0,
             embedding_model_fp=b"\x00" * 16,
             pending_stages=[],

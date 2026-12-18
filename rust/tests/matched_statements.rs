@@ -77,10 +77,12 @@ fn native_recall_fixture() -> Value {
 }
 
 fn http_recall_fixture() -> Value {
-    recall_fixture(
+    let mut fixture = recall_fixture(
         json!(["statement", "future_retriever"]),
         &json!({"value": {"instant": "9007199254740993"}, "precision": "nanos"}),
-    )
+    );
+    fixture["relevance"] = json!("matched");
+    fixture
 }
 
 fn omit_matched_statements(fixture: &mut Value) {
