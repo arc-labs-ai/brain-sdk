@@ -2719,7 +2719,9 @@ class _DetectCompletedStage(TypedDict):
 
 
 class _ModelStageFailed(TypedDict):
-    failed: Literal["deferred", "deadline", "provider", "invalid_output", "limit_exceeded"]
+    failed: Literal[
+        "deferred", "deadline", "provider", "unavailable", "invalid_output", "limit_exceeded"
+    ]
 
 
 DetectReceiptView = Literal["not_run"] | _ModelStageFailed | _DetectCompletedStage
@@ -2937,7 +2939,14 @@ def _decode_finding_id(value: object) -> int:
     return _wire_uint(value, "finding id", 32)
 
 
-_MODEL_STAGE_FAILURES = ("deferred", "deadline", "provider", "invalid_output", "limit_exceeded")
+_MODEL_STAGE_FAILURES = (
+    "deferred",
+    "deadline",
+    "provider",
+    "unavailable",
+    "invalid_output",
+    "limit_exceeded",
+)
 _ADMIT_STAGE_FAILURES = ("deferred", "deadline", "stale_attempt", "owner_refused")
 
 
@@ -8877,6 +8886,73 @@ class LifecycleObligation:
 
 
 @dataclass(frozen=True)
+class DerivationUsage:
+    """Model tokens one derivation attempt spent, as its provider reported them.
+    ``prompt_tokens`` counts every input token, cached ones included;
+    ``cached_tokens`` the input tokens served from the provider's prompt cache."""
+
+    prompt_tokens: int
+    cached_tokens: int
+    completion_tokens: int
+    reasoning_tokens: int
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "prompt_tokens": self.prompt_tokens,
+            "cached_tokens": self.cached_tokens,
+            "completion_tokens": self.completion_tokens,
+            "reasoning_tokens": self.reasoning_tokens,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> DerivationUsage:
+        _closed_map(m, "prompt_tokens", "cached_tokens", "completion_tokens", "reasoning_tokens")
+        return cls(
+            _wire_uint(m["prompt_tokens"], "prompt_tokens"),
+            _wire_uint(m["cached_tokens"], "cached_tokens"),
+            _wire_uint(m["completion_tokens"], "completion_tokens"),
+            _wire_uint(m["reasoning_tokens"], "reasoning_tokens"),
+        )
+
+
+@dataclass(frozen=True)
+class ExtractionYield:
+    """What one extraction verdict derived from its memory. ``dropped`` counts
+    the extracted statements and relations the space's schema or merges left
+    out. ``usage`` is absent when no model call was made or the provider
+    reported no usage."""
+
+    entities: int
+    statements: int
+    relations: int
+    dropped: int
+    usage: DerivationUsage | None = None
+
+    def to_map(self) -> dict[str, Any]:
+        m: dict[str, Any] = {
+            "entities": self.entities,
+            "statements": self.statements,
+            "relations": self.relations,
+            "dropped": self.dropped,
+        }
+        if self.usage is not None:
+            m["usage"] = self.usage.to_map()
+        return m
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> ExtractionYield:
+        _closed_map(m, "entities", "statements", "relations", "dropped", "usage")
+        usage = m.get("usage")
+        return cls(
+            _wire_uint(m["entities"], "entities", 32),
+            _wire_uint(m["statements"], "statements", 32),
+            _wire_uint(m["relations"], "relations", 32),
+            _wire_uint(m["dropped"], "dropped", 32),
+            None if usage is None else DerivationUsage.from_map(_as_map(usage)),
+        )
+
+
+@dataclass(frozen=True)
 class LifecycleState:
     state: Literal[
         "accepted",
@@ -8897,6 +8973,9 @@ class LifecycleState:
     stage: LifecycleStage | None = None
     cause: LifecycleFailureCause | None = None
     ordinal: int | None = None
+    # What an extraction verdict derived; present only on an extraction
+    # completion. ``count`` stays the obligation's own count.
+    extracted: ExtractionYield | None = None
 
     def to_map(self) -> dict[str, Any]:
         m: dict[str, Any] = {"state": self.state}
@@ -8904,6 +8983,8 @@ class LifecycleState:
             m["obligation"] = self.obligation.to_map()
         if self.count is not None:
             m["count"] = self.count
+        if self.extracted is not None:
+            m["extracted"] = self.extracted.to_map()
         if self.replacement is not None:
             m["replacement"] = self.replacement.to_map()
         if self.stage is not None:
@@ -8930,7 +9011,15 @@ class LifecycleState:
         if state in ("queued", "started", "retrying", "completed", "skipped", "replaced"):
             obligation = LifecycleObligation.from_map(_as_map(m["obligation"]))
             if state == "completed":
-                return cls(state, obligation, count=_wire_uint(m["count"], "count"))
+                extracted = m.get("extracted")
+                return cls(
+                    state,
+                    obligation,
+                    count=_wire_uint(m["count"], "count"),
+                    extracted=None
+                    if extracted is None
+                    else ExtractionYield.from_map(_as_map(extracted)),
+                )
             if state == "replaced":
                 return cls(
                     state,
@@ -10089,6 +10178,10 @@ class EntityResolveResponse:
     resolved_entity: bytes  # all-zero for Ambiguous / NotFound
     candidate_ids: list[bytes]  # list of 16-byte byte strings; populated for Ambiguous
     audit_id: bytes
+    # True when the candidate matched as a short form: its words are a strict
+    # subset of a name or alias ("Acme" of "Acme Corp"). A short form reports
+    # confidence 0.9 times the share of the name's words it keeps.
+    short_form: bool
 
     def to_map(self) -> dict[str, Any]:
         return {
@@ -10098,6 +10191,7 @@ class EntityResolveResponse:
             "resolved_entity": self.resolved_entity,
             "candidate_ids": list(self.candidate_ids),
             "audit_id": self.audit_id,
+            "short_form": self.short_form,
         }
 
     @classmethod
@@ -10109,12 +10203,36 @@ class EntityResolveResponse:
             m["resolved_entity"],
             list(m["candidate_ids"]),
             m["audit_id"],
+            _wire_bool(m["short_form"]),
         )
 
 
 # ===========================================================================
 # STATEMENT_GET / STATEMENT_LIST.
 # ===========================================================================
+
+
+@dataclass(frozen=True)
+class EntityCaptionWire:
+    """An entity endpoint's readable name and open kind, as the read that
+    returned the row naming the entity saw them.
+
+    ``name`` is the entity's canonical name; ``None`` when no readable mention
+    names it or the entity row is gone. ``kind`` is its open kind (``person``,
+    ``organization``, ``place``, ``thing`` or a user detection label); ``None``
+    when no labelled evidence created it. Both ``None`` for an endpoint that is
+    not a readable entity."""
+
+    name: Optional[str] = None
+    kind: Optional[str] = None
+
+    def to_map(self) -> dict[str, Any]:
+        return {"name": self.name, "kind": self.kind}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> EntityCaptionWire:
+        _closed_map(m, "name", "kind")
+        return cls(_optional_text(m["name"]), _optional_text(m["kind"]))
 
 
 @dataclass
@@ -10128,6 +10246,12 @@ class StatementView:
     subject_pending_audit_id: bytes
     predicate: str
     object: StatementObject
+    # The entity subject's name and kind, read in the snapshot that read the
+    # claim; empty for a pending or memory subject.
+    subject_caption: EntityCaptionWire
+    # The entity object's name and kind, read in the snapshot that read the
+    # claim; empty for an object that is not an entity.
+    object_caption: EntityCaptionWire
     # Whether the claim affirms its object ("positive") or denies it
     # ("negative"): a denied value is one the subject does not hold.
     polarity: Polarity
@@ -10168,6 +10292,8 @@ class StatementView:
             "subject_pending_audit_id": self.subject_pending_audit_id,
             "predicate": self.predicate,
             "object": self.object.to_cbor_value(),
+            "subject_caption": self.subject_caption.to_map(),
+            "object_caption": self.object_caption.to_map(),
             "polarity": self.polarity,
             "confidence": round_f32(self.confidence),
             "evidence": self.evidence.to_cbor_value(),
@@ -10198,6 +10324,8 @@ class StatementView:
             m["subject_pending_audit_id"],
             m["predicate"],
             StatementObject.from_cbor_value(m["object"]),
+            EntityCaptionWire.from_map(_as_map(m["subject_caption"])),
+            EntityCaptionWire.from_map(_as_map(m["object_caption"])),
             _event_variant(m["polarity"], _polarity_values),
             m["confidence"],
             EvidenceRef.from_cbor_value(m["evidence"]),
@@ -10421,7 +10549,7 @@ still counts every memory behind the relation."""
 class RelationSource:
     """One memory, and the assertion of it when one projected the relation."""
 
-    memory_id: bytes
+    memory_id: int  # packed u128 memory id
     assertion_id: AssertionId | None = None
 
     def to_map(self) -> dict[str, Any]:
@@ -10431,7 +10559,7 @@ class RelationSource:
     def from_map(cls, m: dict[str, Any]) -> RelationSource:
         _closed_map(m, "memory_id", "assertion_id")
         return cls(
-            _wire_uuid(m["memory_id"], "memory_id"),
+            _wire_uint(m["memory_id"], "memory_id", 128),
             None if "assertion_id" not in m else _decode_assertion_id(m["assertion_id"]),
         )
 
@@ -10512,6 +10640,8 @@ _RELATION_VIEW_FIELDS = (
     "recurrence",
     "from_entity",
     "to_entity",
+    "from_caption",
+    "to_caption",
     "properties_blob",
     "extractor_id",
     "extracted_at_unix_nanos",
@@ -10540,6 +10670,10 @@ class RelationView:
     recurrence: Recurrence
     from_entity: bytes
     to_entity: bytes
+    # ``from_entity``'s name and kind, read in the snapshot that read the edge.
+    from_caption: EntityCaptionWire
+    # ``to_entity``'s name and kind, read in the snapshot that read the edge.
+    to_caption: EntityCaptionWire
     properties_blob: list[int]  # Vec<u8> -> array of ints
     extractor_id: int
     extracted_at_unix_nanos: int
@@ -10561,6 +10695,8 @@ class RelationView:
             "recurrence": self.recurrence,
             "from_entity": self.from_entity,
             "to_entity": self.to_entity,
+            "from_caption": self.from_caption.to_map(),
+            "to_caption": self.to_caption.to_map(),
             "properties_blob": list(self.properties_blob),
             "extractor_id": self.extractor_id,
             "extracted_at_unix_nanos": self.extracted_at_unix_nanos,
@@ -10583,6 +10719,8 @@ class RelationView:
             *_decode_relation_qualification(m),
             _wire_uuid(m["from_entity"], "from_entity"),
             _wire_uuid(m["to_entity"], "to_entity"),
+            EntityCaptionWire.from_map(_as_map(m["from_caption"])),
+            EntityCaptionWire.from_map(_as_map(m["to_caption"])),
             list(m["properties_blob"]),
             m["extractor_id"],
             m["extracted_at_unix_nanos"],
@@ -15332,12 +15470,12 @@ class EventPageValue:
 
 @dataclass
 class EventWitness:
-    memory_id: bytes
+    memory_id: int  # packed u128 memory id
     span: TraceSpan
 
     def to_map(self) -> dict[str, Any]:
         return {
-            "memory_id": _wire_uuid(self.memory_id, "[u8; 16]"),
+            "memory_id": _wire_uint(self.memory_id, "memory_id", 128),
             "span": self.span.to_map(),
         }
 
@@ -15345,7 +15483,7 @@ class EventWitness:
     def from_map(cls, m: dict[str, Any]) -> EventWitness:
         _closed_map(m, "memory_id", "span")
         return cls(
-            memory_id=_wire_uuid(m["memory_id"], "[u8; 16]"),
+            memory_id=_wire_uint(m["memory_id"], "memory_id", 128),
             span=TraceSpan.from_map(_as_map(m["span"])),
         )
 

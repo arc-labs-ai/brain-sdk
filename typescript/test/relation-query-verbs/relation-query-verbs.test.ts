@@ -71,6 +71,8 @@ const RELATION_VIEW: RelationView = {
   recurrence: "single",
   fromEntity: ENTITY_ID,
   toEntity: new Uint8Array(16).fill(0x66),
+  fromCaption: { name: null, kind: null },
+  toCaption: { name: null, kind: null },
   propertiesBlob: new Uint8Array(0),
   extractorId: 1,
   extractedAtUnixNanos: 9n,

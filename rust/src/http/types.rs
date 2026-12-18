@@ -2988,6 +2988,10 @@ pub struct ResolveEntityResult {
     pub confidence: f32,
     pub entity_id: Option<String>,
     pub candidate_ids: Vec<String>,
+    /// `true` when the candidate matched as a short form of a name or alias
+    /// ("Acme" of "Acme Corp"); its confidence is `0.9` times the share of the
+    /// name's words it keeps.
+    pub short_form: bool,
 }
 
 /// `traverse_relations` input: a multi-hop walk from one entity.
@@ -3176,7 +3180,15 @@ pub struct RelationDetail {
     #[serde(flatten)]
     pub identity: RelationIdentity,
     pub from_entity: String,
+    /// `from_entity`'s canonical name; `None` when unknown.
+    pub from_name: Option<String>,
+    /// `from_entity`'s open kind (`person`, `organization`, ...); `None` when unknown.
+    pub from_kind: Option<String>,
     pub to_entity: String,
+    /// `to_entity`'s canonical name; `None` when unknown.
+    pub to_name: Option<String>,
+    /// `to_entity`'s open kind; `None` when unknown.
+    pub to_kind: Option<String>,
     pub polarity: Polarity,
     pub modality: Modality,
     pub recurrence: Recurrence,
@@ -3356,8 +3368,18 @@ pub struct StatementDetail {
     /// `kind` tag inside [`StatementObject`], which discriminates the object.
     pub kind: String,
     pub subject: String,
+    /// The entity subject's canonical name; `None` for a pending or memory
+    /// subject, or when unknown.
+    pub subject_name: Option<String>,
+    /// The entity subject's open kind; `None` when unknown.
+    pub subject_kind: Option<String>,
     pub predicate: String,
     pub object: StatementObject,
+    /// The entity object's canonical name; `None` for an object that is not an
+    /// entity, or when unknown.
+    pub object_name: Option<String>,
+    /// The entity object's open kind; `None` when unknown.
+    pub object_kind: Option<String>,
     /// `positive` when the claim affirms its object; `negative` when it
     /// denies it: a value the subject does not hold (a replaced or ruled-out
     /// value), never to be read as the value the subject has.

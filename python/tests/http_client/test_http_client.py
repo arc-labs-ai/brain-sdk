@@ -2085,8 +2085,12 @@ def _statement_with(obj: dict) -> dict:
         "statement_id": "stmt-1",
         "kind": "fact",
         "subject": "ent-1",
+        "subject_name": "Ada Lovelace",
+        "subject_kind": "person",
         "predicate": "born_in",
         "object": obj,
+        "object_name": None,
+        "object_kind": None,
         "polarity": "positive",
         "evidence": [],
         "confidence": 0.9,
@@ -2096,6 +2100,59 @@ def _statement_with(obj: dict) -> dict:
         "valid_to_unix_nanos": 3,
         "tombstoned": False,
     }
+
+
+def test_statement_detail_names_its_entity_endpoints(edge) -> None:
+    client, rec = edge
+    statement = _statement_with({"kind": "entity", "id": "ent-2"}) | {
+        "object_name": "London",
+        "object_kind": "place",
+    }
+    rec.responses = [(200, statement, {}), (200, {"statements": [statement], "count": 1}, {})]
+
+    out = client.get_statement("stmt-1")
+    assert (out.subject_name, out.subject_kind) == ("Ada Lovelace", "person")
+    assert (out.object_name, out.object_kind) == ("London", "place")
+    listed = client.list_statements().statements[0]
+    assert (listed.subject_name, listed.object_name) == ("Ada Lovelace", "London")
+
+
+def test_statement_detail_reads_unknown_endpoint_names_as_none(edge) -> None:
+    client, rec = edge
+    statement = _statement_with({"kind": "value", "value": {"type": "integer", "value": 1815}})
+    rec.responses = [(200, statement | {"subject_name": None, "subject_kind": None}, {})]
+
+    out = client.get_statement("stmt-1")
+    assert (out.subject_name, out.subject_kind, out.object_name, out.object_kind) == (
+        None,
+        None,
+        None,
+        None,
+    )
+
+
+def _resolve_result(**overrides: object) -> dict:
+    return {
+        "outcome": "resolved",
+        "tier": "exact",
+        "confidence": 1.0,
+        "entity_id": "ent-1",
+        "candidate_ids": [],
+        "short_form": False,
+    } | overrides
+
+
+def test_resolve_entity_reports_a_short_form_match(edge) -> None:
+    client, rec = edge
+    rec.responses = [
+        (200, _resolve_result(), {}),
+        (200, _resolve_result(confidence=0.45, short_form=True), {}),
+    ]
+
+    exact = client.resolve_entity("Acme Corp")
+    assert exact.short_form is False and exact.confidence == 1.0
+    short = client.resolve_entity("Acme")
+    assert short.short_form is True and short.confidence == 0.45
 
 
 def test_statement_detail_preserves_decimal_evidence(edge) -> None:
@@ -2238,7 +2295,11 @@ def test_write_assertion_contract_read_carries_qualifiers_and_supersession_prove
                 "symmetric": False,
                 "evidence": {"count": 1, "sources": [{"memory_id": "42", "assertion_id": None}]},
                 "from_entity": "ent-1",
+                "from_name": "Ada Lovelace",
+                "from_kind": "person",
                 "to_entity": "ent-2",
+                "to_name": None,
+                "to_kind": None,
                 "record": {
                     "confidence": 0.9,
                     "valid_from_unix_nanos": 1,
@@ -2263,6 +2324,8 @@ def test_write_assertion_contract_read_carries_qualifiers_and_supersession_prove
     ]
     rel = client.get_relation("rel-2")
     record = rel.record
+    assert (rel.from_name, rel.from_kind) == ("Ada Lovelace", "person")
+    assert (rel.to_name, rel.to_kind) == (None, None)
     assert rel.evidence == RelationEvidence(1, [RelationSource("42", None)])
     assert record.properties == "0badc0de"
     assert (record.version, record.supersedes, record.superseded_by) == (2, "rel-1", None)
@@ -3934,7 +3997,11 @@ def test_relation_list_rows_share_one_shape(edge) -> None:
         "symmetric": False,
         "evidence": {"count": 1, "sources": [{"memory_id": "41", "assertion_id": None}]},
         "from_entity": "ent-1",
+        "from_name": "Ada Lovelace",
+        "from_kind": "person",
         "to_entity": "ent-2",
+        "to_name": "Analytical Engine",
+        "to_kind": None,
         "polarity": "positive",
         "modality": "actual",
         "recurrence": "single",
@@ -3961,7 +4028,11 @@ def test_relation_list_rows_share_one_shape(edge) -> None:
             ],
         },
         "from_entity": "ent-1",
+        "from_name": "Ada Lovelace",
+        "from_kind": "person",
         "to_entity": "ent-3",
+        "to_name": None,
+        "to_kind": None,
         "polarity": "positive",
         "modality": "actual",
         "recurrence": "recurring",
@@ -3970,6 +4041,8 @@ def test_relation_list_rows_share_one_shape(edge) -> None:
     assert written.keys() == projected.keys()
     rec.responses = [(200, {"relations": [written, projected], "count": 2}, {})]
     stored, open_relation = client.list_relations("ent-1").relations
+    assert (stored.to_name, stored.to_kind) == ("Analytical Engine", None)
+    assert (open_relation.from_name, open_relation.to_name) == ("Ada Lovelace", None)
     assert stored.record.chain_root == "rel-1" and stored.symmetric is False
     assert open_relation.symmetric is True
     assert open_relation.open_label == OpenRelationLabel(

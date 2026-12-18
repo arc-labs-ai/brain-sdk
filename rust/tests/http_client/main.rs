@@ -335,7 +335,8 @@ const ENTITIES: &str = r#"{"entities":[{"entity_id":"e1","entity_type_id":7,
 
 const RELATION: &str = r#"{"relation_id":"r1","relation_type":"works_at","open_label":null,
   "symmetric":false,"evidence":{"count":1,"sources":[{"memory_id":"42","assertion_id":null}]},
-  "from_entity":"e1","to_entity":"e2",
+  "from_entity":"e1","from_name":"Ada Lovelace","from_kind":"person",
+  "to_entity":"e2","to_name":null,"to_kind":null,
   "record":{"confidence":0.9,"valid_from_unix_nanos":1,
   "valid_to_unix_nanos":0,"tombstoned":false,"properties":null,
   "version":1,"superseded_by":null,"supersedes":null,"chain_root":"r1","extractor_id":4,
@@ -343,7 +344,9 @@ const RELATION: &str = r#"{"relation_id":"r1","relation_type":"works_at","open_l
   "polarity":"negative","modality":"scheduled","recurrence":"single"}"#;
 
 const STATEMENT: &str = r#"{"statement_id":"s1","kind":"Fact","subject":"e1",
-  "predicate":"knows","object":{"kind":"entity","id":"e2"},"polarity":"negative","confidence":0.9,
+  "subject_name":"Ada Lovelace","subject_kind":"person",
+  "predicate":"knows","object":{"kind":"entity","id":"e2"},"object_name":"Charles Babbage",
+  "object_kind":null,"polarity":"negative","confidence":0.9,
   "state":"current","event_at_unix_nanos":1,"valid_from_unix_nanos":2,"valid_to_unix_nanos":0,
   "evidence":["340282366920938463463374607431768211455"],
   "tombstoned":false}"#;
@@ -1892,6 +1895,20 @@ async fn statement_detail_preserves_decimal_evidence_ids() {
         .expect("get_statement");
     assert_eq!(out.evidence, ["340282366920938463463374607431768211455"]);
     assert_eq!(out.polarity, Polarity::Negative);
+    assert_eq!(
+        (
+            out.subject_name.as_deref(),
+            out.subject_kind.as_deref(),
+            out.object_name.as_deref(),
+            out.object_kind.as_deref()
+        ),
+        (
+            Some("Ada Lovelace"),
+            Some("person"),
+            Some("Charles Babbage"),
+            None
+        )
+    );
 }
 
 #[tokio::test]
@@ -1988,6 +2005,15 @@ async fn write_assertion_contract_statement_and_relation_reads_hit_their_routes(
     assert!(!out.identity.symmetric);
     assert_eq!(out.identity.evidence.count, 1);
     assert_eq!(out.identity.evidence.sources[0].memory_id, "42");
+    assert_eq!(
+        (
+            out.from_name.as_deref(),
+            out.from_kind.as_deref(),
+            out.to_name.as_deref(),
+            out.to_kind.as_deref()
+        ),
+        (Some("Ada Lovelace"), Some("person"), None, None)
+    );
     assert_eq!(out.identity.evidence.sources[0].assertion_id, None);
     assert!((out.record.confidence - 0.9).abs() < f32::EPSILON);
     assert_eq!(
@@ -2809,7 +2835,7 @@ async fn entity_writes_hit_their_routes() {
 
     let edge = mock_edge(vec![(
         200,
-        r#"{"outcome":"created","tier":"created","confidence":1.0,"entity_id":"e9","candidate_ids":[]}"#,
+        r#"{"outcome":"created","tier":"created","confidence":1.0,"entity_id":"e9","candidate_ids":[],"short_form":false}"#,
     )])
     .await;
     let out = client(&edge)
@@ -2828,6 +2854,7 @@ async fn entity_writes_hit_their_routes() {
     assert!(!body.contains("resolution_context"), "{body}");
     assert_eq!(out.entity_id.as_deref(), Some("e9"));
     assert_eq!(out.tier, brain_db_sdk::http::ResolutionTier::Created);
+    assert!(!out.short_form);
 }
 
 const TRAVERSAL_RELATIONS: &str =

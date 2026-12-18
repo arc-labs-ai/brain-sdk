@@ -26,6 +26,7 @@ from brain_db_sdk.wire.types import (
     AuthOkPayload,
     AuthPayload,
     Capabilities,
+    EntityCaptionWire,
     EntityGetRequest,
     EntityGetResponse,
     EntityListItem,
@@ -134,6 +135,8 @@ def _statement_view() -> StatementView:
         subject_pending_audit_id=b"\x00" * 16,
         predicate="born_in",
         object=StatementObject("Value", StatementValue("Integer", 1815)),
+        subject_caption=EntityCaptionWire("Ada Lovelace", "person"),
+        object_caption=EntityCaptionWire(),
         polarity="negative",
         confidence=0.5,
         evidence=EvidenceRef.inline([]),
@@ -161,7 +164,7 @@ def _relation_view() -> RelationView:
             RELATION_ID,
             "collaborated_with",
             symmetric=True,
-            evidence=RelationEvidence(1, [RelationSource(b"\x44" * 16)]),
+            evidence=RelationEvidence(1, [RelationSource((1 << 127) | 0x44)]),
         ),
         chain_root=RELATION_ID,
         polarity="positive",
@@ -169,6 +172,8 @@ def _relation_view() -> RelationView:
         recurrence="single",
         from_entity=ENTITY_ID,
         to_entity=b"\x55" * 16,
+        from_caption=EntityCaptionWire("Ada Lovelace", "person"),
+        to_caption=EntityCaptionWire("Charles Babbage", None),
         properties_blob=[],
         extractor_id=0,
         extracted_at_unix_nanos=1,
@@ -224,7 +229,9 @@ def test_read_side_types_round_trip() -> None:
         EntityResolveRequest,
     )
     _round_trip(
-        EntityResolveResponse(ResolutionOutcome.RESOLVED, 1, 1.0, ENTITY_ID, [], b"\x00" * 16),
+        EntityResolveResponse(
+            ResolutionOutcome.RESOLVED, 1, 1.0, ENTITY_ID, [], b"\x00" * 16, False
+        ),
         EntityResolveResponse,
     )
     _round_trip(
@@ -235,6 +242,7 @@ def test_read_side_types_round_trip() -> None:
             b"\x00" * 16,
             [ENTITY_ID, b"\x66" * 16],
             b"\x77" * 16,
+            True,
         ),
         EntityResolveResponse,
     )
@@ -448,7 +456,9 @@ def _serve_read_side(sock: socket.socket) -> None:
         Opcode.ENTITY_RESOLVE_RESP,
         f.stream_id,
         encode_payload(
-            EntityResolveResponse(ResolutionOutcome.RESOLVED, 1, 1.0, ENTITY_ID, [], b"\x00" * 16)
+            EntityResolveResponse(
+                ResolutionOutcome.RESOLVED, 1, 1.0, ENTITY_ID, [], b"\x00" * 16, False
+            )
         ),
     )
 

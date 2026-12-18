@@ -3835,10 +3835,20 @@ export interface DetectedSpanView {
   score: number;
 }
 
-const modelStageFailures = [
+const detectFailures = [
   "deferred",
   "deadline",
   "provider",
+  "invalid_output",
+  "limit_exceeded",
+] as const;
+/** `provider` is a permanent provider refusal, terminal on the first
+ * failure; `unavailable` is a transient provider failure that retries. */
+const composeFailures = [
+  "deferred",
+  "deadline",
+  "provider",
+  "unavailable",
   "invalid_output",
   "limit_exceeded",
 ] as const;
@@ -3900,7 +3910,7 @@ type StageReceipt<T, F> =
 
 export type DetectReceiptView<Findings = ReceiptRows<DetectedSpanView>> = StageReceipt<
   { findings: Findings },
-  (typeof modelStageFailures)[number]
+  (typeof detectFailures)[number]
 >;
 export type ComposeReceiptView<
   Spans = ReceiptRows<number>,
@@ -3911,7 +3921,7 @@ export type ComposeReceiptView<
     unused: Spans;
     outcomes: Outcomes;
   },
-  (typeof modelStageFailures)[number]
+  (typeof composeFailures)[number]
 >;
 export type AdmitReceiptView<
   Outcomes = ReceiptRows<AdmitReceiptRowView>,
@@ -4146,10 +4156,10 @@ function decodeDerivationReceipt(value: unknown): DerivationReceiptView {
   const m = asMap(value);
   return {
     schemaGenerationId: asSchemaGenerationId(field(m, "schema_generation_id")),
-    detect: decodeStageReceipt(field(m, "detect"), modelStageFailures, (completed) => ({
+    detect: decodeStageReceipt(field(m, "detect"), detectFailures, (completed) => ({
       findings: decodeReceiptRows(field(completed, "findings"), decodeDetectedSpan),
     })),
-    compose: decodeStageReceipt(field(m, "compose"), modelStageFailures, (completed) => ({
+    compose: decodeStageReceipt(field(m, "compose"), composeFailures, (completed) => ({
       used: decodeReceiptRows(field(completed, "used"), (id) => asEventNumber(id, 32)),
       unused: decodeReceiptRows(field(completed, "unused"), (id) => asEventNumber(id, 32)),
       outcomes: decodeReceiptRows(field(completed, "outcomes"), decodeComposeReceiptRow),
@@ -4253,10 +4263,10 @@ function decodeInspectReceipt(value: unknown): InspectReceiptView {
   const m = asMap(value);
   return {
     schemaGenerationId: asSchemaGenerationId(field(m, "schema_generation_id")),
-    detect: decodeStageReceipt(field(m, "detect"), modelStageFailures, (completed) => ({
+    detect: decodeStageReceipt(field(m, "detect"), detectFailures, (completed) => ({
       findings: decodeInspectPage(field(completed, "findings"), decodeDetectedSpan),
     })),
-    compose: decodeStageReceipt(field(m, "compose"), modelStageFailures, (completed) => ({
+    compose: decodeStageReceipt(field(m, "compose"), composeFailures, (completed) => ({
       used: decodeInspectPage(field(completed, "used"), (id) => asEventNumber(id, 32)),
       unused: decodeInspectPage(field(completed, "unused"), (id) => asEventNumber(id, 32)),
       outcomes: decodeInspectPage(field(completed, "outcomes"), decodeComposeReceiptRow),
@@ -10873,6 +10883,11 @@ export interface EntityResolveResponse {
   candidateIds: WireUuid[];
   /** All-zero (16 bytes) unless an ambiguity audit was written. */
   auditId: WireUuid;
+  /** `true` when the candidate matched as a short form: its words are a
+   * strict subset of a name or alias ("Acme" of "Acme Corp"). A short form
+   * reports confidence `0.9` times the share of the name's words it keeps,
+   * below every exact name or alias match. */
+  shortForm: boolean;
 }
 
 /** Encode an ENTITY_RESOLVE_RESP (`0x01B6`) payload. */
@@ -10885,6 +10900,7 @@ export function encodeEntityResolveResponse(p: EntityResolveResponse): Uint8Arra
       ["resolved_entity", p.resolvedEntity],
       ["candidate_ids", p.candidateIds],
       ["audit_id", p.auditId],
+      ["short_form", p.shortForm],
     ]),
   );
 }
@@ -10899,6 +10915,7 @@ export function decodeEntityResolveResponse(bytes: Uint8Array): EntityResolveRes
     resolvedEntity: asBytes(field(m, "resolved_entity")),
     candidateIds: asArray(field(m, "candidate_ids")).map(asBytes),
     auditId: asBytes(field(m, "audit_id")),
+    shortForm: asBool(field(m, "short_form")),
   };
 }
 
@@ -10914,6 +10931,12 @@ export interface StatementView {
   subjectPendingAuditId: WireUuid;
   predicate: string;
   object: StatementObjectWire;
+  /** The entity subject's name and kind, read in the snapshot that read the
+   * claim; empty for a pending or memory subject. */
+  subjectCaption: EntityCaptionWire;
+  /** The entity object's name and kind, read in the snapshot that read the
+   * claim; empty for an object that is not an entity. */
+  objectCaption: EntityCaptionWire;
   /** Whether the claim affirms its object (`positive`) or denies it
    * (`negative`): a denied value is one the subject does not hold. */
   polarity: AssertionPolarity;
@@ -10957,6 +10980,8 @@ function encodeStatementView(s: StatementView): Map<string, unknown> {
     ["subject_pending_audit_id", s.subjectPendingAuditId],
     ["predicate", s.predicate],
     ["object", encodeStatementObject(s.object)],
+    ["subject_caption", encodeEntityCaption(s.subjectCaption)],
+    ["object_caption", encodeEntityCaption(s.objectCaption)],
     ["polarity", s.polarity],
     ["confidence", f32(s.confidence)],
     ["evidence", encodeEvidence(s.evidence)],
@@ -10988,6 +11013,8 @@ function decodeStatementView(value: unknown): StatementView {
     subjectPendingAuditId: asBytes(field(m, "subject_pending_audit_id")),
     predicate: asStr(field(m, "predicate")),
     object: decodeStatementObject(field(m, "object")),
+    subjectCaption: decodeEntityCaption(field(m, "subject_caption")),
+    objectCaption: decodeEntityCaption(field(m, "object_caption")),
     polarity: asTextEnum(field(m, "polarity"), assertionPolarities),
     confidence: asNum(field(m, "confidence")),
     evidence: decodeEvidence(field(m, "evidence")),
@@ -11206,7 +11233,8 @@ export const MAX_RELATION_EVIDENCE_SOURCES = 32;
 
 /** One memory, and the assertion of it when one projected the relation. */
 export interface RelationSource {
-  memoryId: WireUuid;
+  /** The packed `u128` memory id, as every other memory id. */
+  memoryId: bigint;
   assertionId?: AssertionId | null;
 }
 
@@ -11306,7 +11334,7 @@ function decodeOpenRelationLabel(value: unknown): OpenRelationLabel {
 function decodeRelationSource(value: unknown): RelationSource {
   const m = closedMap(value, ["memory_id", "assertion_id"]);
   return {
-    memoryId: asRelationUuid(field(m, "memory_id")),
+    memoryId: asMemoryId(field(m, "memory_id")),
     ...(m.has("assertion_id") ? { assertionId: decodeAssertionId(m.get("assertion_id")) } : {}),
   };
 }
@@ -11356,6 +11384,10 @@ export interface RelationView {
   recurrence: Recurrence;
   fromEntity: WireUuid;
   toEntity: WireUuid;
+  /** `fromEntity`'s name and kind, read in the snapshot that read the edge. */
+  fromCaption: EntityCaptionWire;
+  /** `toEntity`'s name and kind, read in the snapshot that read the edge. */
+  toCaption: EntityCaptionWire;
   propertiesBlob: Uint8Array;
   extractorId: number;
   extractedAtUnixNanos: bigint;
@@ -11378,6 +11410,8 @@ function encodeRelationView(r: RelationView): Map<string, unknown> {
     ["recurrence", r.recurrence],
     ["from_entity", r.fromEntity],
     ["to_entity", r.toEntity],
+    ["from_caption", encodeEntityCaption(r.fromCaption)],
+    ["to_caption", encodeEntityCaption(r.toCaption)],
     ["properties_blob", Array.from(r.propertiesBlob)],
     ["extractor_id", r.extractorId],
     ["extracted_at_unix_nanos", r.extractedAtUnixNanos],
@@ -11401,6 +11435,8 @@ function decodeRelationView(value: unknown): RelationView {
     "recurrence",
     "from_entity",
     "to_entity",
+    "from_caption",
+    "to_caption",
     "properties_blob",
     "extractor_id",
     "extracted_at_unix_nanos",
@@ -11419,6 +11455,8 @@ function decodeRelationView(value: unknown): RelationView {
     ...decodeAssertionRelationQualification(m),
     fromEntity: asRelationUuid(field(m, "from_entity")),
     toEntity: asRelationUuid(field(m, "to_entity")),
+    fromCaption: decodeEntityCaption(field(m, "from_caption")),
+    toCaption: decodeEntityCaption(field(m, "to_caption")),
     propertiesBlob: Uint8Array.from(asArray(field(m, "properties_blob")).map(asNum)),
     extractorId: asNum(field(m, "extractor_id")),
     extractedAtUnixNanos: asBig(field(m, "extracted_at_unix_nanos")),
@@ -11430,6 +11468,34 @@ function decodeRelationView(value: unknown): RelationView {
     supersedes: asRelationUuid(field(m, "supersedes")),
     tombstoned: asBool(field(m, "tombstoned")),
     tombstonedAtUnixNanos: asBig(field(m, "tombstoned_at_unix_nanos")),
+  };
+}
+
+/** An entity endpoint's readable name and open kind, as the read that
+ * returned the row naming the entity saw them.
+ *
+ * `name` is the entity's canonical name; `null` when no readable mention
+ * names it or the entity row is gone. `kind` is its open kind (`person`,
+ * `organization`, `place`, `thing` or a user detection label); `null` when
+ * no labelled evidence created it. Both `null` for an endpoint that is not
+ * an entity or is unknown. */
+export interface EntityCaptionWire {
+  name: string | null;
+  kind: string | null;
+}
+
+function encodeEntityCaption(c: EntityCaptionWire): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["name", c.name],
+    ["kind", c.kind],
+  ]);
+}
+
+function decodeEntityCaption(value: unknown): EntityCaptionWire {
+  const m = closedMap(value, ["name", "kind"]);
+  return {
+    name: asOpt(field(m, "name"), asStr),
+    kind: asOpt(field(m, "kind"), asStr),
   };
 }
 
@@ -13089,9 +13155,80 @@ export interface LifecycleObligation {
 export type LifecycleState =
   | { state: "accepted" | "repair_started" | "settled" }
   | { state: "queued" | "started" | "retrying" | "skipped"; obligation: LifecycleObligation }
-  | { state: "completed"; obligation: LifecycleObligation; count: bigint }
+  | {
+      state: "completed";
+      obligation: LifecycleObligation;
+      count: bigint;
+      /** What an extraction verdict derived. Present only on an extraction
+       * completion; `count` stays the obligation's own count. */
+      extracted?: ExtractionYield;
+    }
   | { state: "replaced"; obligation: LifecycleObligation; replacement: LifecycleObligation }
   | { state: "failed"; stage: LifecycleStage; cause: LifecycleFailureCause };
+
+/** What one extraction verdict derived from its memory. */
+export interface ExtractionYield {
+  entities: number;
+  statements: number;
+  relations: number;
+  /** Extracted statements and relations the space's schema or merges left out. */
+  dropped: number;
+  /** Model tokens the verdict's compose attempt spent. Absent when no model
+   * call was made or the provider reported no usage. */
+  usage?: DerivationUsage;
+}
+
+/** Model tokens one derivation attempt spent, as its provider reported them. */
+export interface DerivationUsage {
+  /** Every input token, cached ones included. */
+  promptTokens: bigint;
+  /** The input tokens served from the provider's prompt cache. */
+  cachedTokens: bigint;
+  completionTokens: bigint;
+  reasoningTokens: bigint;
+}
+
+function encodeExtractionYield(value: ExtractionYield): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["entities", value.entities],
+    ["statements", value.statements],
+    ["relations", value.relations],
+    ["dropped", value.dropped],
+    ...optionalField(
+      "usage",
+      value.usage,
+      (usage) =>
+        new Map<string, unknown>([
+          ["prompt_tokens", usage.promptTokens],
+          ["cached_tokens", usage.cachedTokens],
+          ["completion_tokens", usage.completionTokens],
+          ["reasoning_tokens", usage.reasoningTokens],
+        ]),
+    ),
+  ]);
+}
+
+function decodeDerivationUsage(value: unknown): DerivationUsage {
+  const m = asMap(value);
+  return {
+    promptTokens: asU64(field(m, "prompt_tokens")),
+    cachedTokens: asU64(field(m, "cached_tokens")),
+    completionTokens: asU64(field(m, "completion_tokens")),
+    reasoningTokens: asU64(field(m, "reasoning_tokens")),
+  };
+}
+
+function decodeExtractionYield(value: unknown): ExtractionYield {
+  const m = asMap(value);
+  const usage = m.get("usage");
+  return {
+    entities: asU32(field(m, "entities")),
+    statements: asU32(field(m, "statements")),
+    relations: asU32(field(m, "relations")),
+    dropped: asU32(field(m, "dropped")),
+    ...(usage == null ? {} : { usage: decodeDerivationUsage(usage) }),
+  };
+}
 
 export interface LifecycleEvent {
   cursor: SubscriptionCursor;
@@ -13155,6 +13292,7 @@ function encodeLifecycleState(value: LifecycleState): Map<string, unknown> {
   switch (value.state) {
     case "completed":
       m.set("count", value.count);
+      if (value.extracted !== undefined) m.set("extracted", encodeExtractionYield(value.extracted));
       break;
     case "replaced":
       m.set("replacement", encodeLifecycleObligation(value.replacement));
@@ -13180,12 +13318,15 @@ function decodeLifecycleState(value: unknown): LifecycleState {
     case "retrying":
     case "skipped":
       return { state, obligation: decodeLifecycleObligation(field(m, "obligation")) };
-    case "completed":
+    case "completed": {
+      const extracted = m.get("extracted");
       return {
         state,
         obligation: decodeLifecycleObligation(field(m, "obligation")),
         count: asU64(field(m, "count")),
+        ...(extracted == null ? {} : { extracted: decodeExtractionYield(extracted) }),
       };
+    }
     case "replaced":
       return {
         state,
@@ -16082,13 +16223,14 @@ function decodeEventPageValue(value: unknown): EventPageValue {
 }
 
 export interface EventWitness {
-  memoryId: Uint8Array;
+  /** The packed `u128` memory id, as every other memory id. */
+  memoryId: bigint;
   span: TraceSpan;
 }
 
 function encodeEventWitness(value: EventWitness): Map<string, unknown> {
   return new Map<string, unknown>([
-    ["memory_id", asUuidBytes(value.memoryId)],
+    ["memory_id", value.memoryId],
     ["span", encodeTraceSpan(value.span)],
   ]);
 }
@@ -16096,7 +16238,7 @@ function encodeEventWitness(value: EventWitness): Map<string, unknown> {
 function decodeEventWitness(value: unknown): EventWitness {
   const map = closedMap(value, ["memory_id", "span"]);
   return {
-    memoryId: asUuidBytes(field(map, "memory_id")),
+    memoryId: asMemoryId(field(map, "memory_id")),
     span: decodeTraceSpan(field(map, "span")),
   };
 }

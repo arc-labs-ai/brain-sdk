@@ -1296,3 +1296,115 @@ def test_memories_lifecycle_wire_error(monkeypatch, reason):
         client.restore(t.RestoreRequest((7 << 96) | (5 << 48) | (1 << 16)))
     assert writes == [0x0038]
     assert refusal.value.response == response
+
+
+def test_statement_and_relation_reads_carry_endpoint_captions() -> None:
+    statement = decode_payload(t.StatementGetResponse, _read_bin("resp_statement_get")).statement
+    assert statement.subject_caption == t.EntityCaptionWire(None, None)
+    assert statement.object_caption == t.EntityCaptionWire(None, None)
+    relation = decode_payload(t.RelationGetResponse, _read_bin("resp_relation_get")).relation
+    assert (relation.from_caption, relation.to_caption) == (t.EntityCaptionWire(),) * 2
+
+    named = statement.to_map() | {
+        "subject_caption": {"name": "Ada Lovelace", "kind": "person"},
+        "object_caption": {"name": "London", "kind": None},
+    }
+    view = t.StatementView.from_map(from_cbor(to_cbor(named)))
+    assert view.subject_caption == t.EntityCaptionWire("Ada Lovelace", "person")
+    assert view.object_caption == t.EntityCaptionWire("London", None)
+    assert t.StatementView.from_map(from_cbor(to_cbor(view.to_map()))) == view
+
+    edge = relation.to_map() | {"from_caption": {"name": "Ada Lovelace", "kind": "person"}}
+    back = t.RelationView.from_map(from_cbor(to_cbor(edge)))
+    assert back.from_caption.name == "Ada Lovelace" and back.to_caption.name is None
+    with pytest.raises(ValueError, match="unknown field"):
+        t.EntityCaptionWire.from_map({"name": None, "kind": None, "label": "x"})
+
+
+def test_entity_resolve_reports_whether_it_matched_a_short_form() -> None:
+    resolved = decode_payload(t.EntityResolveResponse, _read_bin("resp_entity_resolve"))
+    assert resolved.short_form is False
+    short = t.EntityResolveResponse.from_map(resolved.to_map() | {"short_form": True})
+    assert short.short_form is True
+    assert decode_payload(t.EntityResolveResponse, encode_payload(short)) == short
+    without = resolved.to_map()
+    del without["short_form"]
+    with pytest.raises(KeyError, match="short_form"):
+        t.EntityResolveResponse.from_map(without)
+
+
+def test_relation_evidence_sources_name_memories_by_packed_u128_id() -> None:
+    frame = decode_payload(t.RelationListFromResponseFrame, _read_bin("resp_relation_list"))
+    ids = [s.memory_id for item in frame.items for s in item.identity.evidence.sources]
+    assert 554_597_137_599_862_185_103_829_696_512 in ids
+    assert all(type(memory_id) is int for memory_id in ids)
+    with pytest.raises(ValueError, match="memory_id"):
+        t.RelationSource.from_map({"memory_id": b"\x44" * 16})
+
+
+def test_event_count_witnesses_keep_full_width_u128_memory_ids() -> None:
+    raw = bytes.fromhex(_MULTIHOP_VECTORS["resp_event_count_18446744073709551615"])
+    frame = decode_payload(t.RecallResponseFrame, raw)
+    assert frame.event_result is not None
+    witnesses = frame.event_result["witnesses"]
+    assert any(witness.memory_id >= 1 << 64 for witness in witnesses)
+    assert encode_payload(frame) == raw
+    with pytest.raises(ValueError, match="memory_id"):
+        t.EventWitness.from_map({"memory_id": b"\x01" * 16, "span": {"start": 0, "end": 1}})
+
+
+def test_a_transient_provider_failure_reads_as_unavailable() -> None:
+    payload = from_cbor((CORPUS.parent / "write-receipt-inspect.bin").read_bytes())
+    payload["assertion_inspect"]["receipt"]["detect"] = {"failed": "unavailable"}
+    inspected = decode_payload(t.MemoryInspectResponse, to_cbor(payload))
+    assert inspected.assertion_inspect is not None
+    assert inspected.assertion_inspect.receipt is not None
+    assert inspected.assertion_inspect.receipt.detect == {"failed": "unavailable"}
+    assert decode_payload(t.MemoryInspectResponse, encode_payload(inspected)) == inspected
+
+
+def _completed_lifecycle(**extra: object) -> dict:
+    return {
+        "state": "completed",
+        "obligation": {"stage": 0, "item": bytes(range(16)), "token": 3},
+        "count": 2,
+        **extra,
+    }
+
+
+def test_completed_lifecycle_state_decodes_with_and_without_extraction_yield() -> None:
+    bare = t.LifecycleState.from_map(_completed_lifecycle())
+    assert bare.extracted is None
+    assert "extracted" not in bare.to_map()
+    assert to_cbor(bare.to_map()) == to_cbor(_completed_lifecycle())
+
+    usage = {
+        "prompt_tokens": 1200,
+        "cached_tokens": 800,
+        "completion_tokens": 90,
+        "reasoning_tokens": 0,
+    }
+    with_usage = _completed_lifecycle(
+        extracted={"entities": 2, "statements": 3, "relations": 1, "dropped": 0, "usage": usage}
+    )
+    state = t.LifecycleState.from_map(from_cbor(to_cbor(with_usage)))
+    assert state.count == 2
+    assert state.extracted == t.ExtractionYield(2, 3, 1, 0, t.DerivationUsage(1200, 800, 90, 0))
+    assert to_cbor(state.to_map()) == to_cbor(with_usage)
+
+    no_usage = _completed_lifecycle(
+        extracted={"entities": 0, "statements": 0, "relations": 0, "dropped": 4}
+    )
+    state = t.LifecycleState.from_map(no_usage)
+    assert state.extracted == t.ExtractionYield(0, 0, 0, 4)
+    assert "usage" not in state.to_map()["extracted"]
+    assert to_cbor(state.to_map()) == to_cbor(no_usage)
+
+    event = {
+        "cursor": {"generation": bytes(16), "position": 9},
+        "write_lsn": 7,
+        "member": 0,
+        "attempt": 1,
+        "state": with_usage,
+    }
+    _lifecycle_round_trip(t.LifecycleEvent, event)

@@ -740,8 +740,12 @@ describe("supersession, provenance and merge redirects", () => {
           statement_id: "s2",
           kind: "fact",
           subject: "e1",
+          subject_name: "Ada Lovelace",
+          subject_kind: "person",
           predicate: "knows",
           object: { kind: "entity", id: "e2" },
+          object_name: "Charles Babbage",
+          object_kind: null,
           confidence: 0.9,
           event_at_unix_nanos: 1,
           valid_from_unix_nanos: 2,
@@ -759,6 +763,12 @@ describe("supersession, provenance and merge redirects", () => {
       ],
     ];
     const out = await client.getStatement("s2");
+    expect(out).toMatchObject({
+      subjectName: "Ada Lovelace",
+      subjectKind: "person",
+      objectName: "Charles Babbage",
+      objectKind: null,
+    });
     expect(out.version).toBe(2);
     expect(out.supersedes).toBe("s1");
     expect(out.supersededBy, "nothing replaced it — it is the head").toBeUndefined();
@@ -781,7 +791,11 @@ describe("supersession, provenance and merge redirects", () => {
           symmetric: false,
           evidence: { count: 2, sources: [{ memory_id: "42", assertion_id: null }] },
           from_entity: "e1",
+          from_name: "Ada Lovelace",
+          from_kind: "person",
           to_entity: "e2",
+          to_name: null,
+          to_kind: null,
           polarity: "negative",
           modality: "intended",
           recurrence: "single",
@@ -804,6 +818,12 @@ describe("supersession, provenance and merge redirects", () => {
     ];
     const out = await client.getRelation("r2");
     expect(out).toMatchObject({ polarity: "negative", modality: "intended", recurrence: "single" });
+    expect(out).toMatchObject({
+      fromName: "Ada Lovelace",
+      fromKind: "person",
+      toName: null,
+      toKind: null,
+    });
     expect(out.relationId).toBe("r2");
     expect(out.evidence).toEqual({ count: 2, sources: [{ memoryId: "42", assertionId: null }] });
     const record = out.record;
@@ -840,7 +860,11 @@ describe("supersession, provenance and merge redirects", () => {
       symmetric: false,
       evidence: { count: 1, sources: [{ memory_id: "7", assertion_id: null }] },
       from_entity: "e1",
+      from_name: "Ada Lovelace",
+      from_kind: "person",
       to_entity: "e2",
+      to_name: "Analytical Engine",
+      to_kind: "thing",
       polarity: "positive",
       modality: "actual",
       recurrence: "single",
@@ -864,11 +888,15 @@ describe("supersession, provenance and merge redirects", () => {
         ],
       },
       to_entity: "e3",
+      to_name: null,
+      to_kind: null,
       recurrence: "recurring",
     };
     replies = [[200, { relations: [declared, open], count: 2 }]];
     const [typed, projected] = (await client.listRelations("e1")).relations;
     expect(typed!.record.chainRoot).toBe("r1");
+    expect(typed).toMatchObject({ toName: "Analytical Engine", toKind: "thing" });
+    expect(projected).toMatchObject({ fromName: "Ada Lovelace", toName: null, toKind: null });
     expect(typed!.symmetric).toBe(false);
     expect(projected!.symmetric).toBe(true);
     expect(projected!.openLabel?.predicateId).toBe(9);
@@ -878,6 +906,11 @@ describe("supersession, provenance and merge redirects", () => {
       generation: 1n,
       ordinal: 2,
     });
+
+    replies = [[200, { relations: [{ ...open, to_name: 7 }], count: 1 }]];
+    await expect(client.listRelations("e1")).rejects.toThrow(
+      "invalid HTTP relation endpoint caption",
+    );
 
     replies = [[200, { relations: [{ ...open, record: null }], count: 1 }]];
     await expect(client.listRelations("e1")).rejects.toThrow("invalid HTTP relation record");

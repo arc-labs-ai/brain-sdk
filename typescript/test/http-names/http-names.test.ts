@@ -201,7 +201,14 @@ describe("enumerations", () => {
         ],
         meta: { next_cursor: "next", total: { exactness: "exact", value: 3 } },
       },
-      { outcome: "resolved", tier: "fuzzy", confidence: 0.8, entity_id: null, candidate_ids: [] },
+      {
+        outcome: "resolved",
+        tier: "fuzzy",
+        confidence: 0.45,
+        entity_id: null,
+        candidate_ids: [],
+        short_form: true,
+      },
       { statements: [{ statement_id: "s", tombstone_reason: "retention_expired" }], count: 1 },
       {
         namespace: "ns",
@@ -226,7 +233,10 @@ describe("enumerations", () => {
     expect(page.data[0]?.lifecycle).toEqual({ state: "superseded", supersededBy: "2" });
     expect(page.meta.nextCursor).toBe("next");
     expect(page.meta.total).toEqual({ exactness: "exact", value: 3 });
-    expect((await client.resolveEntity({ candidateName: "Ada" })).tier).toBe("fuzzy");
+    expect(await client.resolveEntity({ candidateName: "Ada" })).toMatchObject({
+      tier: "fuzzy",
+      shortForm: true,
+    });
     expect((await client.listStatements()).statements[0]?.tombstoneReason).toBe(
       "retention_expired",
     );

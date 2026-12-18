@@ -177,6 +177,7 @@ async function serveUnaryAndStreamed(sock: net.Socket): Promise<void> {
       resolvedEntity: ENTITY_ID,
       candidateIds: [],
       auditId: new Uint8Array(16),
+      shortForm: false,
     }),
   });
 

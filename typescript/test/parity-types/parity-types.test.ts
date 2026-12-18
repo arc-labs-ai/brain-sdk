@@ -148,6 +148,8 @@ const STATEMENT_VIEW: StatementView = {
   subjectPendingAuditId: new Uint8Array(16),
   predicate: "born_in",
   object: { kind: "Value", value: { kind: "Integer", value: 1815n } },
+  subjectCaption: { name: "Ada Lovelace", kind: "person" },
+  objectCaption: { name: null, kind: null },
   polarity: "negative",
   confidence: 0.75,
   evidence: { kind: "Inline", ids: [ID16(0x44)] },
@@ -174,7 +176,7 @@ const RELATION_VIEW: RelationView = {
     relationId: ID16(0x33),
     relationType: "collaborated_with",
     symmetric: true,
-    evidence: { count: 2, sources: [{ memoryId: ID16(0x66) }] },
+    evidence: { count: 2, sources: [{ memoryId: (1n << 127n) | 0x66n }] },
   },
   chainRoot: ID16(0x33),
   polarity: "positive",
@@ -182,6 +184,8 @@ const RELATION_VIEW: RelationView = {
   recurrence: "single",
   fromEntity: ID16(0x11),
   toEntity: ID16(0x55),
+  fromCaption: { name: "Ada Lovelace", kind: "person" },
+  toCaption: { name: "Charles Babbage", kind: null },
   propertiesBlob: new Uint8Array(0),
   extractorId: 1,
   extractedAtUnixNanos: 9n,
@@ -398,6 +402,7 @@ describe("ENTITY read-side round-trip", () => {
       resolvedEntity: ID16(0x11),
       candidateIds: [],
       auditId: new Uint8Array(16),
+      shortForm: false,
     });
     rt(encodeEntityResolveResponse, decodeEntityResolveResponse, {
       outcome: ResolutionOutcomeWire.Ambiguous,
@@ -406,6 +411,7 @@ describe("ENTITY read-side round-trip", () => {
       resolvedEntity: new Uint8Array(16),
       candidateIds: [ID16(0x11), ID16(0x22)],
       auditId: ID16(0x33),
+      shortForm: true,
     });
   });
 });

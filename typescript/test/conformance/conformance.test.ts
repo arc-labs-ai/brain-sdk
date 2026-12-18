@@ -53,6 +53,10 @@ import {
   decodeRecall,
   decodeRecallResponse,
   decodeRelationGetResponse,
+  decodeRelationListFromResponse,
+  decodeStatementGetResponse,
+  decodeEntityResolveResponse,
+  encodeEntityResolveResponse,
   decodeSchemaUpload,
   decodeSchemaUploadResponse,
   decodeForgetResponse,
@@ -102,6 +106,7 @@ import {
   type AssertionInspectRow,
   type AssertionInspectView,
   type CreatedAt,
+  type MemoryInspectResponse,
   type PromotedAssertion,
   type SegmentSource,
   type SourceContext,
@@ -319,6 +324,82 @@ it("retains qualification in native relation and graph reads", () => {
   expect(edges[4]).toMatchObject({ kind: 3 });
   expect(edges[4]?.polarity ?? null).toBeNull();
   expect(edges[4]?.modality ?? null).toBeNull();
+});
+
+it("names statement and relation endpoints by caption and reads source ids as packed u128", () => {
+  const unknown = { name: null, kind: null };
+  const { statement } = decodeStatementGetResponse(readBin("resp_statement_get"));
+  expect(statement.subjectCaption).toEqual(unknown);
+  expect(statement.objectCaption).toEqual(unknown);
+
+  const { relation } = decodeRelationGetResponse(readBin("resp_relation_get"));
+  expect(relation.fromCaption).toEqual(unknown);
+  expect(relation.toCaption).toEqual(unknown);
+
+  const open = decodeRelationGetResponse(readBin("resp_relation_get_open")).relation;
+  expect(open.identity.evidence.sources).toEqual([{ memoryId: 33059591799037110662230n }]);
+  for (const row of decodeRelationListFromResponse(readBin("resp_relation_list")).items) {
+    for (const source of row.identity.evidence.sources) {
+      expect(typeof source.memoryId).toBe("bigint");
+    }
+  }
+  const { edges } = decodeGraphFetchResponse(readBin("resp_graph_fetch"));
+  for (const source of edges[3]?.relation?.evidence.sources ?? []) {
+    expect(typeof source.memoryId).toBe("bigint");
+  }
+});
+
+it("reports whether an entity resolved as a short form of its name", () => {
+  const exact = decodeEntityResolveResponse(readBin("resp_entity_resolve"));
+  expect(exact).toMatchObject({ tier: 2, shortForm: false });
+  for (const shortForm of [true, false]) {
+    const response = { ...exact, confidence: 0.5, shortForm };
+    expect(decodeEntityResolveResponse(encodeEntityResolveResponse(response))).toEqual(response);
+  }
+  expect(() =>
+    decodeEntityResolveResponse(
+      toCbor(
+        new Map(
+          [...(fromCbor(readBin("resp_entity_resolve"), true) as Map<string, unknown>)].filter(
+            ([key]) => key !== "short_form",
+          ),
+        ),
+      ),
+    ),
+  ).toThrow("missing field: short_form");
+});
+
+it("separates a transient compose failure from a permanent provider refusal", () => {
+  const inspected = decodeMemoryInspectResponse(
+    readFileSync(join(corpusDir, "..", "write-receipt-inspect.bin")),
+  );
+  const assertionInspect = inspected.assertionInspect;
+  const receipt = assertionInspect?.receipt;
+  if (assertionInspect == null || receipt == null) throw new Error("expected an inspect receipt");
+  for (const reason of ["unavailable", "provider"] as const) {
+    const failed: MemoryInspectResponse = {
+      ...inspected,
+      assertionInspect: {
+        ...assertionInspect,
+        receipt: { ...receipt, compose: { kind: "failed", reason } },
+      },
+    };
+    const decoded = decodeMemoryInspectResponse(encodeMemoryInspectResponse(failed));
+    expect(decoded.assertionInspect?.receipt?.compose).toEqual({ kind: "failed", reason });
+  }
+  const detectUnavailable: MemoryInspectResponse = {
+    ...inspected,
+    assertionInspect: {
+      ...assertionInspect,
+      receipt: {
+        ...receipt,
+        detect: { kind: "failed", reason: "unavailable" } as unknown as typeof receipt.detect,
+      },
+    },
+  };
+  expect(() =>
+    decodeMemoryInspectResponse(encodeMemoryInspectResponse(detectUnavailable)),
+  ).toThrow();
 });
 
 it("reads and re-encodes a complete cited assertion under its stored schema generation", () => {
@@ -797,6 +878,12 @@ it.each(Object.entries(multihopVectors))("multihop native body %s", (name, vecto
       expect(trace?.ranks?.rows.some((row) => row.lane === "hype" && row.rawRank === 1)).toBe(true);
     } else {
       expect(response.eventResult).toBeTruthy();
+    }
+    const result = response.eventResult;
+    if (name === "resp_event_count_18446744073709551615" && result?.status === "complete_count") {
+      expect(result.witnesses[1]?.memoryId).toBe(0x01010101010101010101010101010101n);
+    } else if (name === "resp_event_page" && result?.status === "complete_page") {
+      expect(result.values[0]?.witnesses[0]?.memoryId).toBe(0x7002a00000000123456n);
     }
     expect(encodeRecallResponse(response)).toEqual(bytes);
   }
@@ -1527,6 +1614,91 @@ describe("Memories read wire", () => {
     expect(state.byKind).toMatchObject({
       state: "exact",
       value: { episodic: { value: 12n }, semantic: unindexed },
+    });
+  });
+
+  it("carries the extraction yield on a completed extraction and omits it otherwise", () => {
+    const obligation = { stage: 0, item: spaceId, token: 5 };
+    const event = (state: Record<string, unknown>) =>
+      fixtureCbor({
+        event_type: EventType.Lifecycle,
+        memory_id: memoryId,
+        session_id: 1,
+        text: "",
+        kind: MemoryKindWire.Episodic,
+        salience: 0,
+        timestamp_unix_nanos: 2,
+        lsn: 3,
+        graph_payload: null,
+        edge_payload: null,
+        stage_kind: null,
+        stage_outcome: null,
+        stage_payload: null,
+        journal: {
+          type: "lifecycle",
+          data: {
+            cursor: { generation: spaceId, position: 4 },
+            write_lsn: 3,
+            member: 0,
+            attempt: 1,
+            state,
+          },
+        },
+      });
+    const usage = {
+      prompt_tokens: 120,
+      cached_tokens: 100,
+      completion_tokens: 30,
+      reasoning_tokens: 0,
+    };
+    const cases = [
+      { state: "completed", obligation, count: 1 },
+      {
+        state: "completed",
+        obligation,
+        count: 1,
+        extracted: { entities: 2, statements: 3, relations: 1, dropped: 0 },
+      },
+      {
+        state: "completed",
+        obligation,
+        count: 1,
+        extracted: { entities: 2, statements: 3, relations: 1, dropped: 1, usage },
+      },
+    ];
+    const decodedStates = cases.map((state) => {
+      const bytes = event(state);
+      const decoded = decodeSubscriptionEvent(bytes);
+      const reencoded = encodeSubscriptionEvent(decoded);
+      expect(decodeSubscriptionEvent(reencoded)).toEqual(decoded);
+      const wireState = (
+        fromCbor(reencoded, true) as Map<string, Map<string, Map<string, unknown>>>
+      )
+        .get("journal")
+        ?.get("data")
+        ?.get("state") as Map<string, unknown>;
+      expect(wireState.has("extracted")).toBe("extracted" in state);
+      const journal = decoded.journal;
+      if (journal?.type !== "lifecycle") throw new Error("expected a lifecycle journal");
+      return journal.data.state;
+    });
+    expect(decodedStates[0]).not.toHaveProperty("extracted");
+    expect(decodedStates[1]).toMatchObject({
+      state: "completed",
+      count: 1n,
+      extracted: { entities: 2, statements: 3, relations: 1, dropped: 0 },
+    });
+    expect(decodedStates[1]).not.toHaveProperty("extracted.usage");
+    expect(decodedStates[2]).toMatchObject({
+      extracted: {
+        dropped: 1,
+        usage: {
+          promptTokens: 120n,
+          cachedTokens: 100n,
+          completionTokens: 30n,
+          reasoningTokens: 0n,
+        },
+      },
     });
   });
 

@@ -1986,9 +1986,16 @@ function checkProjectedRelation(
 /** Every relation row carries its `record`. */
 function checkRelationDetail(row: RelationDetail): void {
   checkProjectedRelation(row);
+  if (![row.fromName, row.fromKind, row.toName, row.toKind].every(isNullableString)) {
+    throw new SyntaxError("invalid HTTP relation endpoint caption");
+  }
   if (row.record === null || typeof row.record !== "object") {
     throw new SyntaxError("invalid HTTP relation record");
   }
+}
+
+function isNullableString(value: unknown): boolean {
+  return value === null || typeof value === "string";
 }
 
 function checkTraversalNode(node: TraversalNode): void {

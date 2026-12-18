@@ -1498,11 +1498,20 @@ export interface AdmissionDiagnostic {
 }
 
 type StageReceipt<T, Failure> = "not_run" | { failed: Failure } | { completed: T };
-type ExtractionFailure = "deferred" | "deadline" | "provider" | "invalid_output" | "limit_exceeded";
+type DetectFailure = "deferred" | "deadline" | "provider" | "invalid_output" | "limit_exceeded";
+/** `provider` is a permanent provider refusal, terminal on the first failure;
+ * `unavailable` is a transient provider failure that retries. */
+type ComposeFailure =
+  | "deferred"
+  | "deadline"
+  | "provider"
+  | "unavailable"
+  | "invalid_output"
+  | "limit_exceeded";
 
 export type DetectReceiptView<Findings = ReceiptRows<DetectedSpanView>> = StageReceipt<
   { findings: Findings },
-  ExtractionFailure
+  DetectFailure
 >;
 export type ComposeReceiptView<
   Spans = ReceiptRows<number>,
@@ -1513,7 +1522,7 @@ export type ComposeReceiptView<
     unused: Spans;
     outcomes: Outcomes;
   },
-  ExtractionFailure
+  ComposeFailure
 >;
 export type AdmitReceiptView<
   Outcomes = ReceiptRows<AdmitReceiptRowView>,
@@ -1857,6 +1866,10 @@ export interface ResolveEntityResult extends HttpMetadata {
   /** The resolved entity, or `null` when nothing matched. */
   entityId: string | null;
   candidateIds: string[];
+  /** `true` when the candidate matched as a short form of a name or alias
+   * ("Acme" of "Acme Corp"); its confidence is `0.9` times the share of the
+   * name's words it keeps. */
+  shortForm: boolean;
 }
 
 // --- traversal -------------------------------------------------------------
@@ -2017,7 +2030,15 @@ export interface RelationIdentity {
 
 interface RelationEndpoints extends HttpMetadata {
   fromEntity: string;
+  /** `fromEntity`'s canonical name; `null` when unknown. */
+  fromName: string | null;
+  /** `fromEntity`'s open kind (`person`, `organization`, ...); `null` when unknown. */
+  fromKind: string | null;
   toEntity: string;
+  /** `toEntity`'s canonical name; `null` when unknown. */
+  toName: string | null;
+  /** `toEntity`'s open kind; `null` when unknown. */
+  toKind: string | null;
   polarity: Polarity;
   modality: Modality;
   recurrence: Recurrence;
@@ -2135,8 +2156,18 @@ export interface StatementDetail extends HttpMetadata {
   statementId: string;
   kind: string;
   subject: string;
+  /** The entity subject's canonical name; `null` for a pending or memory
+   * subject, or when unknown. */
+  subjectName: string | null;
+  /** The entity subject's open kind; `null` when unknown. */
+  subjectKind: string | null;
   predicate: string;
   object: StatementObject;
+  /** The entity object's canonical name; `null` for an object that is not an
+   * entity, or when unknown. */
+  objectName: string | null;
+  /** The entity object's open kind; `null` when unknown. */
+  objectKind: string | null;
   /** `positive` when the claim affirms its object; `negative` when it denies
    * it: a value the subject does not hold (a replaced or ruled-out value),
    * never to be read as the value the subject has. */

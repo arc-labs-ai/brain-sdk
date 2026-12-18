@@ -1204,6 +1204,10 @@ class ResolveEntityResult(HttpMetadata):
     confidence: float
     entity_id: Optional[str]
     candidate_ids: list[str]
+    #: True when the candidate matched as a short form of a name or alias
+    #: ("Acme" of "Acme Corp"); its confidence is ``0.9`` times the share of
+    #: the name's words it keeps.
+    short_form: bool
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> ResolveEntityResult:
@@ -1214,6 +1218,7 @@ class ResolveEntityResult(HttpMetadata):
             confidence=d["confidence"],
             entity_id=d.get("entity_id"),
             candidate_ids=list(d.get("candidate_ids", [])),
+            short_form=d["short_form"],
         )
 
 
@@ -1479,7 +1484,16 @@ class RelationDetail(HttpMetadata):
     symmetric: bool
     evidence: RelationEvidence
     from_entity: str
+    #: ``from_entity``'s canonical name; ``None`` when unknown.
+    from_name: Optional[str]
+    #: ``from_entity``'s open kind (``person``, ``organization``, ...);
+    #: ``None`` when unknown.
+    from_kind: Optional[str]
     to_entity: str
+    #: ``to_entity``'s canonical name; ``None`` when unknown.
+    to_name: Optional[str]
+    #: ``to_entity``'s open kind; ``None`` when unknown.
+    to_kind: Optional[str]
     polarity: Polarity
     modality: Modality
     recurrence: Recurrence
@@ -1492,7 +1506,11 @@ class RelationDetail(HttpMetadata):
             **result_metadata(d),
             **_relation_identity(d),
             from_entity=d["from_entity"],
+            from_name=d["from_name"],
+            from_kind=d["from_kind"],
             to_entity=d["to_entity"],
+            to_name=d["to_name"],
+            to_kind=d["to_kind"],
             polarity=Polarity(d["polarity"]),
             modality=Modality(d["modality"]),
             recurrence=Recurrence(d["recurrence"]),
@@ -1589,8 +1607,18 @@ class StatementDetail(HttpMetadata):
     statement_id: str
     kind: str
     subject: str
+    #: The entity subject's canonical name; ``None`` for a pending or memory
+    #: subject, or when unknown.
+    subject_name: Optional[str]
+    #: The entity subject's open kind; ``None`` when unknown.
+    subject_kind: Optional[str]
     predicate: str
     object: StatementObject
+    #: The entity object's canonical name; ``None`` for an object that is not
+    #: an entity, or when unknown.
+    object_name: Optional[str]
+    #: The entity object's open kind; ``None`` when unknown.
+    object_kind: Optional[str]
     #: ``positive`` when the claim affirms its object; ``negative`` when it
     #: denies it: a value the subject does not hold (a replaced or ruled-out
     #: value), never to be read as the value the subject has.
@@ -1666,8 +1694,12 @@ class StatementDetail(HttpMetadata):
             statement_id=d["statement_id"],
             kind=d["kind"],
             subject=d["subject"],
+            subject_name=d["subject_name"],
+            subject_kind=d["subject_kind"],
             predicate=d["predicate"],
             object=StatementObject.from_dict(d["object"]),
+            object_name=d["object_name"],
+            object_kind=d["object_kind"],
             polarity=Polarity(d["polarity"]),
             confidence=d["confidence"],
             state=d["state"],
@@ -2986,7 +3018,9 @@ class AdmitReceipt:
         )
 
 
-DetectionFailure = Literal["deferred", "deadline", "provider", "invalid_output", "limit_exceeded"]
+DetectionFailure = Literal[
+    "deferred", "deadline", "provider", "unavailable", "invalid_output", "limit_exceeded"
+]
 AdmitFailure = Literal["deferred", "deadline", "stale_attempt", "owner_refused"]
 
 

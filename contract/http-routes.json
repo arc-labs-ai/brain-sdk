@@ -1581,7 +1581,10 @@
      },
      "shape": "bool"
     }
-   ]
+   ],
+   "serde": {
+    "deny_unknown_fields": true
+   }
   },
   "GraphEdgeDto": {
    "fields": [
@@ -2870,7 +2873,10 @@
      },
      "shape": "opt(string)"
     }
-   ]
+   ],
+   "serde": {
+    "deny_unknown_fields": true
+   }
   },
   "ListStatementsResponseDto": {
    "fields": [
@@ -6192,9 +6198,29 @@
      "shape": "string"
     },
     {
+     "name": "from_name",
+     "serde": {},
+     "shape": "opt(string)"
+    },
+    {
+     "name": "from_kind",
+     "serde": {},
+     "shape": "opt(string)"
+    },
+    {
      "name": "to_entity",
      "serde": {},
      "shape": "string"
+    },
+    {
+     "name": "to_name",
+     "serde": {},
+     "shape": "opt(string)"
+    },
+    {
+     "name": "to_kind",
+     "serde": {},
+     "shape": "opt(string)"
     },
     {
      "name": "record",
@@ -6412,6 +6438,11 @@
      "name": "candidate_ids",
      "serde": {},
      "shape": "list(string)"
+    },
+    {
+     "name": "short_form",
+     "serde": {},
+     "shape": "bool"
     }
    ]
   },
@@ -7534,6 +7565,16 @@
      "shape": "string"
     },
     {
+     "name": "subject_name",
+     "serde": {},
+     "shape": "opt(string)"
+    },
+    {
+     "name": "subject_kind",
+     "serde": {},
+     "shape": "opt(string)"
+    },
+    {
      "name": "predicate",
      "serde": {},
      "shape": "string"
@@ -7542,6 +7583,16 @@
      "name": "object",
      "serde": {},
      "shape": "StatementObjectDto"
+    },
+    {
+     "name": "object_name",
+     "serde": {},
+     "shape": "opt(string)"
+    },
+    {
+     "name": "object_kind",
+     "serde": {},
+     "shape": "opt(string)"
     },
     {
      "name": "polarity",
@@ -7657,7 +7708,10 @@
      },
      "shape": "opt(string)"
     }
-   ]
+   ],
+   "serde": {
+    "deny_unknown_fields": true
+   }
   },
   "StatementHistoryResponseDto": {
    "fields": [
@@ -7701,7 +7755,10 @@
      },
      "shape": "opt(string)"
     }
-   ]
+   ],
+   "serde": {
+    "deny_unknown_fields": true
+   }
   },
   "StoreClassBytesDto": {
    "fields": [
@@ -8755,6 +8812,9 @@
     },
     {
      "name": "Provider"
+    },
+    {
+     "name": "Unavailable"
     },
     {
      "name": "InvalidOutput"

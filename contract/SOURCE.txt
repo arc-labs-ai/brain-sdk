@@ -3,15 +3,15 @@ http-routes.json vendored from arc-labs-ai/brain-edge
 Extracted from the committed Brain Edge src, tools/http_manifest.py, and
 tools/http_borrowed_wire.json archived together at the revision below.
 
-commit: 4e2fc13d0c3321200bcbe3d72dee95e1b742b16b
+commit: f3c8355711af404e983882097904c430233e6861
 date: 2026-12-18
-http-routes.json sha256: 7701d20947af05320f3939bcdae994c92e7b8fb87ca5191857964a66ea1b8a14
+http-routes.json sha256: 801d507302be8d5760afc0ef5a4811084676c178329e5953289af9705836172c
 tools/http_manifest.py sha256: 5688c8ac4f1980ab32556dca61ecab8d75e57b6cca6fa7e4a4d9613a6f8c2040
-tools/http_borrowed_wire.json sha256: e349189438e84904735cf6af5a2dbd0cf05e811c1165664a03a2e0a53814b805
+tools/http_borrowed_wire.json sha256: 15c1e4bbe47331aa61a35fc74911dc6e8663bf7910f2892f710f04d1262d0a14
 
 The borrowed native declarations are compared against the SDK Rust wire
 types, which conformance/protocol.json pins to Brain DB at
-71ee8e66e2f4c6f252d88177fe7f82ffb09dbd26.
+c3a8e7c036f85252d9820bc81c2a05e9105d461a.
 
 The manifest records 68 tenant routes, 280 DTOs and 99 enums.
 GET /v1/subscribe streams Server-Sent Events. The settlement status DTOs refer
