@@ -382,6 +382,8 @@ fn sample_statement_view() -> StatementView {
         subject_pending_audit_id: [0; 16],
         predicate: "test:role".to_string(),
         object: StatementObjectWire::EntityRef(id(5)),
+        subject_caption: brain_db_sdk::wire::types::EntityCaptionWire::default(),
+        object_caption: brain_db_sdk::wire::types::EntityCaptionWire::default(),
         polarity: Polarity::Positive,
         confidence: 0.85,
         evidence: EvidenceRefWire::Inline(vec![[7u8; 16]]),
@@ -425,6 +427,8 @@ fn sample_relation_view() -> RelationView {
         recurrence: Recurrence::Single,
         from_entity: id(11),
         to_entity: id(12),
+        from_caption: brain_db_sdk::wire::types::EntityCaptionWire::default(),
+        to_caption: brain_db_sdk::wire::types::EntityCaptionWire::default(),
         properties_blob: Vec::new(),
         extractor_id: 0,
         extracted_at_unix_nanos: 1_700_000_000_000_000_000,
@@ -505,6 +509,7 @@ fn read_side_types_round_trip() {
         resolved_entity: id(7),
         candidate_ids: Vec::new(),
         audit_id: [0; 16],
+        short_form: false,
     });
     round_trip(&EntityResolveResponse {
         outcome: ResolutionOutcomeWire::Ambiguous,
@@ -513,6 +518,7 @@ fn read_side_types_round_trip() {
         resolved_entity: [0; 16],
         candidate_ids: vec![id(7), id(8)],
         audit_id: id(9),
+        short_form: false,
     });
 
     round_trip(&StatementGetRequest {
@@ -717,6 +723,7 @@ async fn serve_read(mut sock: TcpStream) {
             resolved_entity: id(7),
             candidate_ids: Vec::new(),
             audit_id: [0; 16],
+            short_form: false,
         },
     )
     .await;
