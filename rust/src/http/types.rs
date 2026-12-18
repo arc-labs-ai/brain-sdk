@@ -3357,6 +3357,11 @@ pub enum StatementValue {
     Blob {
         value: String,
     },
+    /// A stated time in its single ISO 8601 / EDTF form (`"T09:30"`,
+    /// `"2026-12-21"`, `"T10:05/T10:19"`).
+    Time {
+        value: String,
+    },
 }
 
 /// What a statement points at. Internally tagged by `kind`, with snake_case tag

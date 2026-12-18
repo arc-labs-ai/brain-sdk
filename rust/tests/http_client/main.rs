@@ -2702,6 +2702,10 @@ async fn a_statement_object_is_internally_tagged() {
             r#"{"kind":"value","value":{"type":"blob","value":"0102ff"}}"#,
             "blob 0102ff",
         ),
+        (
+            r#"{"kind":"value","value":{"type":"time","value":"T09:30"}}"#,
+            "time T09:30",
+        ),
     ] {
         let body = STATEMENT.replace(r#"{"kind":"entity","id":"e2"}"#, object);
         let edge = mock_edge(vec![(200, &body)]).await;
@@ -2720,6 +2724,7 @@ async fn a_statement_object_is_internally_tagged() {
                 StatementValue::Bool { value } => format!("bool {value}"),
                 StatementValue::UnixNanos { value } => format!("unix_nanos {value}"),
                 StatementValue::Blob { value } => format!("blob {value}"),
+                StatementValue::Time { value } => format!("time {value}"),
             },
         };
         assert_eq!(got, expect);

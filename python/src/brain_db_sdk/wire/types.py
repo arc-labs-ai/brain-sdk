@@ -3686,9 +3686,12 @@ class ClaimView:
     # not show; ``evidence_complete`` is the engine's own verdict on the same
     # question.
     evidence: list[int]  # list of u128
+    # The typed literal the claim states ({"Time": "T09:30"}, {"Text": ...}, an
+    # amount), so a caller compares values by type; None for an entity object.
+    object_value: Optional[StatementValue] = None
 
     def to_map(self) -> dict[str, Any]:
-        return {
+        m: dict[str, Any] = {
             "statement_id": self.statement_id,
             "object_label": self.object_label,
             "object_entity_id": self.object_entity_id,
@@ -3700,6 +3703,9 @@ class ClaimView:
             "valid_to_unix_nanos": self.valid_to_unix_nanos,
             "evidence": list(self.evidence),
         }
+        if self.object_value is not None:
+            m["object_value"] = self.object_value.to_cbor_value()
+        return m
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> ClaimView:
@@ -3714,6 +3720,7 @@ class ClaimView:
             m["valid_from_unix_nanos"],
             m["valid_to_unix_nanos"],
             list(m["evidence"]),
+            StatementValue.from_cbor_value(m["object_value"]) if m.get("object_value") is not None else None,
         )
 
 
@@ -6782,7 +6789,9 @@ class StatementKind:
 class StatementValue:
     """Externally-tagged scalar object value: ``{"Text": "..."}``,
     ``{"Integer": n}``, ``{"Float": f}`` (f64), ``{"Bool": b}``,
-    ``{"UnixNanos": n}``, ``{"Blob": [bytes...]}`` (a Vec<u8> array).
+    ``{"UnixNanos": n}``, ``{"Blob": [bytes...]}`` (a Vec<u8> array),
+    ``{"Time": "T09:30"}`` (a stated time in its single ISO 8601 / EDTF form:
+    a time of day, date, date and time or period).
     """
 
     variant: str
@@ -10316,9 +10325,13 @@ class StatementView:
     # Distinct from ``flags``, which discriminates the subject's kind and
     # carries no currency.
     state: int = ClaimStateWire.UNSPECIFIED
+    # When an event happened as its source states it, in its single ISO 8601 /
+    # EDTF form ("T10:05", "T10:05/T10:19", "2026-12-21"), whether or not it
+    # names an instant; None for a claim that is no event or states no time.
+    event_time: Optional[str] = None
 
     def to_map(self) -> dict[str, Any]:
-        return {
+        m: dict[str, Any] = {
             "statement_id": self.statement_id,
             "kind": self.kind,
             "subject": self.subject,
@@ -10347,6 +10360,9 @@ class StatementView:
             "is_stateful": self.is_stateful,
             "state": self.state,
         }
+        if self.event_time is not None:
+            m["event_time"] = self.event_time
+        return m
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> StatementView:
@@ -10378,6 +10394,7 @@ class StatementView:
             m["flags"],
             m["is_stateful"],
             m.get("state", ClaimStateWire.UNSPECIFIED),
+            m.get("event_time"),
         )
 
 

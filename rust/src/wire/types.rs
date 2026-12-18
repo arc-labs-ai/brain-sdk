@@ -1505,6 +1505,11 @@ pub struct ClaimView {
     /// to equal an entity's name.
     #[serde(default, with = "crate::wire::cbor::opt_byte_array16")]
     pub object_entity_id: Option<WireUuid>,
+    /// The typed literal the claim states — a `Time` (`"T09:30"`), text, an
+    /// amount — so a caller compares values by type, never by the label;
+    /// `None` for an entity object.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object_value: Option<StatementValueWire>,
     /// The claim's stored state. `Contested` on every claim of a contested
     /// cell; `Current` on a `Singular` or `Set` member.
     pub state: ClaimStateWire,
@@ -4054,6 +4059,10 @@ pub enum StatementValueWire {
     Bool(bool),
     UnixNanos(u64),
     Blob(Vec<u8>),
+    /// A stated time in its single ISO 8601 / EDTF form: a time of day
+    /// (`"T09:30"`), a date (`"2026-12-21"`, `"XXXX-03-03"`), a date and time
+    /// or a period (`"T10:05/T10:19"`).
+    Time(String),
 }
 
 /// Statement object. Each id variant is a CBOR byte string.
@@ -5961,6 +5970,11 @@ pub struct StatementView {
     pub valid_from_unix_nanos: u64,
     pub valid_to_unix_nanos: u64,
     pub event_at_unix_nanos: u64,
+    /// When an event happened as its source states it (`"T10:05"`,
+    /// `"T10:05/T10:19"`, `"2026-12-21"`), whether or not it names an
+    /// instant; `None` for a claim that is no event or states no time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_time: Option<String>,
     pub version: u32,
     #[serde(with = "serde_bytes")]
     pub superseded_by: WireUuid,
