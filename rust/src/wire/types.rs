@@ -59,6 +59,9 @@ pub type WireUuid = [u8; 16];
 pub type WireSessionId = u64;
 /// Packed `MemoryId` — a `u128`.
 pub type WireMemoryId = u128;
+/// A time a source states, in its single ISO 8601 / EDTF form (`"T09:30"`,
+/// `"2026-12-21"`, `"XXXX-03-03"`, `"T10:05/T10:19"`); a CBOR text string.
+pub type StatedTime = String;
 
 /// The exact identity of an active schema generation.
 pub type SchemaGenerationId = [u8; 32];
@@ -4062,7 +4065,7 @@ pub enum StatementValueWire {
     /// A stated time in its single ISO 8601 / EDTF form: a time of day
     /// (`"T09:30"`), a date (`"2026-12-21"`, `"XXXX-03-03"`), a date and time
     /// or a period (`"T10:05/T10:19"`).
-    Time(String),
+    Time(StatedTime),
 }
 
 /// Statement object. Each id variant is a CBOR byte string.
@@ -5974,7 +5977,7 @@ pub struct StatementView {
     /// `"T10:05/T10:19"`, `"2026-12-21"`), whether or not it names an
     /// instant; `None` for a claim that is no event or states no time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub event_time: Option<String>,
+    pub event_time: Option<StatedTime>,
     pub version: u32,
     #[serde(with = "serde_bytes")]
     pub superseded_by: WireUuid,

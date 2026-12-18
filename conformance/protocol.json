@@ -5312,6 +5312,25 @@
     }
    ]
   },
+  "RecallRelevanceWire": {
+   "encoding": "int",
+   "repr": "u8",
+   "serde": {},
+   "variants": [
+    {
+     "discriminant": 0,
+     "name": "Unjudged"
+    },
+    {
+     "discriminant": 1,
+     "name": "Matched"
+    },
+    {
+     "discriminant": 2,
+     "name": "NoMatch"
+    }
+   ]
+  },
   "RecallScopeWire": {
    "encoding": "tagged",
    "repr": null,
@@ -7290,6 +7309,10 @@
     {
      "name": "Blob",
      "payload": "Vec<u8>"
+    },
+    {
+     "name": "Time",
+     "payload": "StatedTime"
     }
    ]
   },
@@ -8886,6 +8909,14 @@
       "with": "opt_byte_array16"
      },
      "type": "Option<[u8; 16]>"
+    },
+    {
+     "name": "object_value",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<StatementValueWire>"
     },
     {
      "name": "state",
@@ -15856,6 +15887,13 @@
      "type": "bool"
     },
     {
+     "name": "relevance",
+     "serde": {
+      "default": true
+     },
+     "type": "RecallRelevanceWire"
+    },
+    {
      "name": "memories",
      "serde": {},
      "type": "Vec<MemoryResult>"
@@ -16037,6 +16075,26 @@
    ],
    "serde": {}
   },
+  "RecallTraceCosineScale": {
+   "fields": [
+    {
+     "name": "answering",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "other",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "floor",
+     "serde": {},
+     "type": "Option<f32>"
+    }
+   ],
+   "serde": {}
+  },
   "RecallTraceCoverageRow": {
    "fields": [
     {
@@ -16104,6 +16162,14 @@
       "skip_serializing_if": "Option::is_none"
      },
      "type": "Option<MultihopRecallTrace>"
+    },
+    {
+     "name": "relevance",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<RecallTraceRelevance>"
     }
    ],
    "serde": {}
@@ -16353,6 +16419,51 @@
      "name": "reason",
      "serde": {},
      "type": "Option<RecallTraceDropReason>"
+    }
+   ],
+   "serde": {}
+  },
+  "RecallTraceHitEvidence": {
+   "fields": [
+    {
+     "name": "memory_id",
+     "serde": {},
+     "type": "u128"
+    },
+    {
+     "name": "cosine",
+     "serde": {},
+     "type": "Option<f32>"
+    },
+    {
+     "name": "memory",
+     "serde": {},
+     "type": "Option<f32>"
+    },
+    {
+     "name": "question_cosine",
+     "serde": {},
+     "type": "Option<f32>"
+    },
+    {
+     "name": "question",
+     "serde": {},
+     "type": "Option<f32>"
+    },
+    {
+     "name": "terms",
+     "serde": {},
+     "type": "Option<f32>"
+    },
+    {
+     "name": "structured",
+     "serde": {},
+     "type": "bool"
+    },
+    {
+     "name": "confidence",
+     "serde": {},
+     "type": "f32"
     }
    ],
    "serde": {}
@@ -16674,6 +16785,31 @@
       "skip_serializing_if": "Option::is_none"
      },
      "type": "Option<u32>"
+    }
+   ],
+   "serde": {}
+  },
+  "RecallTraceRelevance": {
+   "fields": [
+    {
+     "name": "verdict",
+     "serde": {},
+     "type": "RecallRelevanceWire"
+    },
+    {
+     "name": "memory_scale",
+     "serde": {},
+     "type": "Option<RecallTraceCosineScale>"
+    },
+    {
+     "name": "question_scale",
+     "serde": {},
+     "type": "Option<RecallTraceCosineScale>"
+    },
+    {
+     "name": "hits",
+     "serde": {},
+     "type": "Vec<RecallTraceHitEvidence>"
     }
    ],
    "serde": {}
@@ -20197,6 +20333,14 @@
      "name": "event_at_unix_nanos",
      "serde": {},
      "type": "u64"
+    },
+    {
+     "name": "event_time",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<StatedTime>"
     },
     {
      "name": "version",

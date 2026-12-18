@@ -181,6 +181,8 @@ def server_wire_projection(server: dict, sdk: dict) -> dict:
     structs, enums = manifest["structs"], manifest["enums"]
     manifest["aliases"] = {
         "SourceIdentity": _string_newtype(structs["SourceIdentity"]),
+        # brain-core's StatedTime serializes by hand as its ISO 8601 / EDTF text.
+        "StatedTime": "String",
         "PredicateId": "u32",
     }
     for kind in ("Polarity", "Modality"):

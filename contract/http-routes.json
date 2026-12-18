@@ -5010,6 +5010,13 @@
      "shape": "opt(string)"
     },
     {
+     "name": "object_value",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(StatementValueDto)"
+    },
+    {
      "name": "state",
      "serde": {},
      "shape": "ClaimStateDto"
@@ -7623,6 +7630,11 @@
      "name": "event_at_unix_nanos",
      "serde": {},
      "shape": "int"
+    },
+    {
+     "name": "event_time",
+     "serde": {},
+     "shape": "opt(string)"
     },
     {
      "name": "valid_from_unix_nanos",
@@ -10927,6 +10939,16 @@
       }
      ],
      "name": "Blob"
+    },
+    {
+     "fields": [
+      {
+       "name": "value",
+       "serde": {},
+       "shape": "string"
+      }
+     ],
+     "name": "Time"
     }
    ]
   },

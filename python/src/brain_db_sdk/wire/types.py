@@ -3720,7 +3720,9 @@ class ClaimView:
             m["valid_from_unix_nanos"],
             m["valid_to_unix_nanos"],
             list(m["evidence"]),
-            StatementValue.from_cbor_value(m["object_value"]) if m.get("object_value") is not None else None,
+            StatementValue.from_cbor_value(m["object_value"])
+            if m.get("object_value") is not None
+            else None,
         )
 
 
@@ -4995,6 +4997,104 @@ class RecallTraceScore:
     rank_after_diversity: Optional[int]
 
 
+def _optional_f32(value: Optional[float]) -> object:
+    return None if value is None else round_f32(value)
+
+
+@dataclass
+class RecallTraceCosineScale:
+    """Two measured cosine populations and the least measured cosine whose
+    confidence reaches one half (``floor``)."""
+
+    answering: int
+    other: int
+    floor: Optional[float]
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "answering": self.answering,
+            "other": self.other,
+            "floor": _optional_f32(self.floor),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RecallTraceCosineScale:
+        return cls(m["answering"], m["other"], m["floor"])
+
+
+@dataclass
+class RecallTraceHitEvidence:
+    """The evidence one judged hit held; each confidence is in ``[0, 1]``
+    with one half its decision point."""
+
+    memory_id: int  # u128
+    cosine: Optional[float]
+    memory: Optional[float]
+    question_cosine: Optional[float]
+    question: Optional[float]
+    terms: Optional[float]
+    structured: bool
+    confidence: float
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "memory_id": self.memory_id,
+            "cosine": _optional_f32(self.cosine),
+            "memory": _optional_f32(self.memory),
+            "question_cosine": _optional_f32(self.question_cosine),
+            "question": _optional_f32(self.question),
+            "terms": _optional_f32(self.terms),
+            "structured": self.structured,
+            "confidence": round_f32(self.confidence),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RecallTraceHitEvidence:
+        return cls(
+            m["memory_id"],
+            m["cosine"],
+            m["memory"],
+            m["question_cosine"],
+            m["question"],
+            m["terms"],
+            _wire_bool(m["structured"]),
+            m["confidence"],
+        )
+
+
+@dataclass
+class RecallTraceRelevance:
+    """The populations a passage recall measured from the space's answered
+    questions, and the evidence each judged hit held, in rank order
+    (including those a ``NO_MATCH`` answer did not return)."""
+
+    verdict: int  # RecallRelevanceWire
+    # Question-to-memory cosines: to the memory the question was generated
+    # from, and to other memories.
+    memory_scale: Optional[RecallTraceCosineScale]
+    # Question-to-question cosines: two questions of one memory, and
+    # questions of different memories.
+    question_scale: Optional[RecallTraceCosineScale]
+    hits: list[RecallTraceHitEvidence]
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "verdict": self.verdict,
+            "memory_scale": _optional_map(self.memory_scale),
+            "question_scale": _optional_map(self.question_scale),
+            "hits": [hit.to_map() for hit in self.hits],
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RecallTraceRelevance:
+        return cls(
+            _wire_enum(m["verdict"], RecallRelevanceWire),
+            _optional_from_map(m["memory_scale"], RecallTraceCosineScale.from_map),
+            _optional_from_map(m["question_scale"], RecallTraceCosineScale.from_map),
+            [RecallTraceHitEvidence.from_map(_as_map(hit)) for hit in m["hits"]],
+        )
+
+
 @dataclass
 class RecallTraceDiagnostics:
     lexical_terms: list[str]
@@ -5004,13 +5104,8 @@ class RecallTraceDiagnostics:
     graph_peer_ids: list[int]
     graph_truncations: int
     multihop: Optional[MultihopRecallTrace] = None
-    # How a passage recall judged whether it found anything: ``verdict``
-    # (a ``RecallRelevanceWire``), ``memory_scale`` and ``question_scale``
-    # (``answering``/``other`` population sizes and the ``floor`` cosine) and
-    # one ``hits`` row per judged candidate with its ``cosine``, ``memory``,
-    # ``question_cosine``, ``question``, ``terms``, ``structured`` and
-    # ``confidence``. Carried as the decoded map.
-    relevance: Optional[dict[str, Any]] = None
+    # How a passage recall judged whether it found anything.
+    relevance: Optional[RecallTraceRelevance] = None
 
     @classmethod
     def from_map(cls, data: dict[str, Any]) -> RecallTraceDiagnostics:
@@ -5024,7 +5119,7 @@ class RecallTraceDiagnostics:
             graph_peer_ids=list(data["graph_peer_ids"]),
             graph_truncations=data["graph_truncations"],
             multihop=_optional_from_map(data.get("multihop"), MultihopRecallTrace.from_map),
-            relevance=data.get("relevance"),
+            relevance=_optional_from_map(data.get("relevance"), RecallTraceRelevance.from_map),
         )
 
     def to_map(self) -> dict[str, Any]:
@@ -5049,7 +5144,9 @@ class RecallTraceDiagnostics:
             "graph_seed_ids": self.graph_seed_ids,
             "graph_peer_ids": self.graph_peer_ids,
             "graph_truncations": self.graph_truncations,
-            **_present_fields(multihop=_optional_map(self.multihop), relevance=self.relevance),
+            **_present_fields(
+                multihop=_optional_map(self.multihop), relevance=_optional_map(self.relevance)
+            ),
         }
 
 

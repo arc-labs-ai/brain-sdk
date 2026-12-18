@@ -1303,6 +1303,11 @@ pub struct RecallClaim {
     /// literal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub object_entity_id: Option<String>,
+    /// The typed literal the claim states (a `time` such as `"T09:30"`, text,
+    /// an amount), so a caller compares values by type, never by the label;
+    /// `None` for an entity object.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object_value: Option<StatementValue>,
     /// A value is reported only from a `Current` claim.
     pub state: ClaimState,
     /// `Negative`: the subject does not hold the value. A denied claim is
@@ -3422,6 +3427,11 @@ pub struct StatementDetail {
     /// Read `unspecified` as "this server said nothing", never as `current`.
     pub state: String,
     pub event_at_unix_nanos: u64,
+    /// When an event happened as its source states it (`"T10:05"`,
+    /// `"T10:05/T10:19"`, `"2026-12-21"`), whether or not it names an
+    /// instant; `None` for a claim that is no event or states no time.
+    #[serde(default)]
+    pub event_time: Option<String>,
     pub valid_from_unix_nanos: u64,
     pub valid_to_unix_nanos: u64,
     pub tombstoned: bool,
@@ -3821,7 +3831,7 @@ pub struct SchemaReplaceResult {
 mod recall_trace_tests {
     use super::{
         ClaimState, Coverage, HttpReceiptOutcome, MemoryKind, MemoryListState, ReadStrategy,
-        RecallInput, RecallResult, RecallTraceEmbed, ResolutionOutcome, RetrieverName,
+        RecallInput, RecallResult, RecallTraceEmbed, Relevance, ResolutionOutcome, RetrieverName,
         ShapeDisposition, TraceItemKind, TrustTier, Want,
     };
 

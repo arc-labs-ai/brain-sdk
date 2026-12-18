@@ -527,6 +527,10 @@ export interface RecallClaim {
   statementId: string;
   objectLabel: string;
   objectEntityId: string | null;
+  /** The typed literal the claim states (a `time` such as `"T09:30"`, text, an
+   * amount), so a caller compares values by type, never by the label; absent
+   * for an entity object. */
+  objectValue?: StatementValue | null;
   state: ClaimState;
   /** `negative`: the subject does not hold the value. A denied claim is never
    * a member of a `singular`, `set` or `contested` answer, so render it as
@@ -2199,6 +2203,10 @@ export interface StatementDetail extends HttpMetadata {
   state: string;
   /** When the content happened (`0n` = unset). */
   eventAtUnixNanos: bigint;
+  /** When an event happened as its source states it (`"T10:05"`,
+   * `"T10:05/T10:19"`, `"2026-12-21"`), whether or not it names an instant;
+   * `null` for a claim that is no event or states no time. */
+  eventTime: string | null;
   validFromUnixNanos: bigint;
   /** `0n` = still valid. */
   validToUnixNanos: bigint;

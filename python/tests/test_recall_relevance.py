@@ -60,8 +60,14 @@ def test_a_no_match_answer_decodes_with_its_verdict_and_judged_hits() -> None:
     assert from_cbor(to_cbor(response.to_map()))["relevance"] == 2
 
     diagnostics = RecallTraceDiagnostics.from_map(trace_diagnostics)
-    assert diagnostics.relevance == judged
-    assert diagnostics.to_map()["relevance"] == judged
+    assert diagnostics.relevance is not None
+    assert diagnostics.relevance.verdict == RecallRelevanceWire.NO_MATCH
+    assert diagnostics.relevance.memory_scale is not None
+    assert diagnostics.relevance.memory_scale.answering == 40
+    assert diagnostics.relevance.question_scale is None
+    assert diagnostics.relevance.hits[0].memory_id == 7
+    assert diagnostics.relevance.hits[0].question is None
+    assert from_cbor(to_cbor(diagnostics.to_map()))["relevance"]["hits"][0]["structured"] is False
 
 
 def test_a_frame_without_a_verdict_is_unjudged_and_an_unknown_verdict_is_refused() -> None:

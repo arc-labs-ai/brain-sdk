@@ -5119,6 +5119,10 @@ export interface ClaimView {
    * guessing from the label invents links for a literal whose text happens to
    * equal an entity's name. */
   objectEntityId: WireUuid | null;
+  /** The typed literal the claim states — a `Time` (`"T09:30"`), text, an
+   * amount — so a caller compares values by type, never by the label; absent
+   * for an entity object. */
+  objectValue?: StatementValueWire | null;
   /** The claim's stored state. `Contested` on every claim of a contested cell;
    * `Current` on a `Singular` or `Set` member. */
   state: ClaimStateWire;
@@ -5154,6 +5158,7 @@ function encodeClaimView(c: ClaimView): Map<string, unknown> {
     ["statement_id", c.statementId],
     ["object_label", c.objectLabel],
     ["object_entity_id", c.objectEntityId],
+    ...optionalField("object_value", c.objectValue, encodeStatementValue),
     ["state", c.state],
     ["polarity", c.polarity],
     ["tier", c.tier],
@@ -5170,6 +5175,9 @@ function decodeClaimView(value: unknown): ClaimView {
     statementId: asBytes(field(m, "statement_id")),
     objectLabel: asStr(field(m, "object_label")),
     objectEntityId: asOptBytes(field(m, "object_entity_id")),
+    ...(m.has("object_value")
+      ? { objectValue: asOpt(m.get("object_value"), decodeStatementValue) }
+      : {}),
     state: m.has("state")
       ? (asWireEnum(field(m, "state"), ClaimStateWire) as ClaimStateWire)
       : ClaimStateWire.Unspecified,
@@ -6200,6 +6208,115 @@ export interface RecallTraceDiagnostics {
   graphPeerIds: bigint[];
   graphTruncations: number;
   multihop?: MultihopRecallTrace | null;
+  /** How a passage recall judged whether it found anything. */
+  relevance?: RecallTraceRelevance | null;
+}
+
+/** The populations a passage recall measured from the space's answered
+ * questions, and the evidence each judged hit held. Cosines are at the
+ * statement-vector width. */
+export interface RecallTraceRelevance {
+  verdict: RecallRelevanceWire;
+  /** Question-to-memory cosines: to the memory the question was generated
+   * from, and to other memories. */
+  memoryScale: RecallTraceCosineScale | null;
+  /** Question-to-question cosines: two questions of one memory, and
+   * questions of different memories. */
+  questionScale: RecallTraceCosineScale | null;
+  /** Every judged candidate in rank order, including those a `NoMatch`
+   * answer did not return. */
+  hits: RecallTraceHitEvidence[];
+}
+
+/** Two measured cosine populations and the least measured cosine whose
+ * confidence reaches one half. */
+export interface RecallTraceCosineScale {
+  answering: number;
+  other: number;
+  floor: number | null;
+}
+
+/** The evidence one judged hit held; each confidence is in `[0, 1]` with one
+ * half its decision point. */
+export interface RecallTraceHitEvidence {
+  memoryId: bigint;
+  cosine: number | null;
+  memory: number | null;
+  questionCosine: number | null;
+  question: number | null;
+  terms: number | null;
+  structured: boolean;
+  confidence: number;
+}
+
+function optF32(value: number | null): unknown {
+  return value === null ? null : f32(value);
+}
+
+function encodeRecallTraceCosineScale(scale: RecallTraceCosineScale): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["answering", scale.answering],
+    ["other", scale.other],
+    ["floor", optF32(scale.floor)],
+  ]);
+}
+
+function decodeRecallTraceCosineScale(raw: unknown): RecallTraceCosineScale {
+  const m = asMap(raw);
+  return {
+    answering: asNum(field(m, "answering")),
+    other: asNum(field(m, "other")),
+    floor: asOpt(field(m, "floor"), asNum),
+  };
+}
+
+function encodeRecallTraceRelevance(r: RecallTraceRelevance): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["verdict", r.verdict],
+    ["memory_scale", r.memoryScale === null ? null : encodeRecallTraceCosineScale(r.memoryScale)],
+    [
+      "question_scale",
+      r.questionScale === null ? null : encodeRecallTraceCosineScale(r.questionScale),
+    ],
+    [
+      "hits",
+      r.hits.map(
+        (hit) =>
+          new Map<string, unknown>([
+            ["memory_id", hit.memoryId],
+            ["cosine", optF32(hit.cosine)],
+            ["memory", optF32(hit.memory)],
+            ["question_cosine", optF32(hit.questionCosine)],
+            ["question", optF32(hit.question)],
+            ["terms", optF32(hit.terms)],
+            ["structured", hit.structured],
+            ["confidence", f32(hit.confidence)],
+          ]),
+      ),
+    ],
+  ]);
+}
+
+function decodeRecallTraceRelevance(raw: unknown): RecallTraceRelevance {
+  const m = asMap(raw);
+  return {
+    verdict: asWireEnum(field(m, "verdict"), RecallRelevanceWire) as RecallRelevanceWire,
+    memoryScale: asOpt(field(m, "memory_scale"), decodeRecallTraceCosineScale),
+    questionScale: asOpt(field(m, "question_scale"), decodeRecallTraceCosineScale),
+    hits: asArray(field(m, "hits")).map((value) => {
+      const hit = asMap(value);
+      return {
+        memoryId: asBig(field(hit, "memory_id")),
+        cosine: asOpt(field(hit, "cosine"), asNum),
+        memory: asOpt(field(hit, "memory"), asNum),
+        questionCosine: asOpt(field(hit, "question_cosine"), asNum),
+        question: asOpt(field(hit, "question"), asNum),
+        terms: asOpt(field(hit, "terms"), asNum),
+        structured: asBool(field(hit, "structured")),
+        confidence: asNum(field(hit, "confidence")),
+      };
+    }),
+  };
 }
 
 export type RecallTraceOccurrenceCap =
@@ -6580,6 +6697,7 @@ function encodeRecallTraceDiagnostics(diagnostics: RecallTraceDiagnostics): Map<
     ["graph_peer_ids", diagnostics.graphPeerIds],
     ["graph_truncations", diagnostics.graphTruncations],
     ...optionalField("multihop", diagnostics.multihop, encodeMultihopRecallTrace),
+    ...optionalField("relevance", diagnostics.relevance, encodeRecallTraceRelevance),
   ]);
 }
 
@@ -6609,6 +6727,9 @@ function decodeRecallTraceDiagnostics(raw: unknown): RecallTraceDiagnostics {
     graphTruncations: asNum(field(diagnostics, "graph_truncations")),
     ...(diagnostics.has("multihop")
       ? { multihop: asOpt(diagnostics.get("multihop"), decodeMultihopRecallTrace) }
+      : {}),
+    ...(diagnostics.has("relevance")
+      ? { relevance: asOpt(diagnostics.get("relevance"), decodeRecallTraceRelevance) }
       : {}),
   };
 }
@@ -10975,6 +11096,10 @@ export interface StatementView {
   validFromUnixNanos: bigint;
   validToUnixNanos: bigint;
   eventAtUnixNanos: bigint;
+  /** When an event happened as its source states it (`"T10:05"`,
+   * `"T10:05/T10:19"`, `"2026-12-21"`), whether or not it names an instant;
+   * absent for a claim that is no event or states no time. */
+  eventTime?: string | null;
   version: number;
   supersededBy: WireUuid;
   supersedes: WireUuid;
@@ -11018,6 +11143,7 @@ function encodeStatementView(s: StatementView): Map<string, unknown> {
     ["valid_from_unix_nanos", s.validFromUnixNanos],
     ["valid_to_unix_nanos", s.validToUnixNanos],
     ["event_at_unix_nanos", s.eventAtUnixNanos],
+    ...optionalField("event_time", s.eventTime, (time) => time),
     ["version", s.version],
     ["superseded_by", s.supersededBy],
     ["supersedes", s.supersedes],
@@ -11051,6 +11177,7 @@ function decodeStatementView(value: unknown): StatementView {
     validFromUnixNanos: asBig(field(m, "valid_from_unix_nanos")),
     validToUnixNanos: asBig(field(m, "valid_to_unix_nanos")),
     eventAtUnixNanos: asBig(field(m, "event_at_unix_nanos")),
+    ...(m.has("event_time") ? { eventTime: asOpt(m.get("event_time"), asStr) } : {}),
     version: asNum(field(m, "version")),
     supersededBy: asBytes(field(m, "superseded_by")),
     supersedes: asBytes(field(m, "supersedes")),

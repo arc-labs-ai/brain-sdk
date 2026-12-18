@@ -585,6 +585,10 @@ class RecallClaim:
     #: The object's entity id when the object is an entity; ``None`` for a
     #: literal.
     object_entity_id: Optional[str]
+    #: The typed literal the claim states (a ``time`` such as ``"T09:30"``,
+    #: text, an amount), so a caller compares values by type, never by the
+    #: label; ``None`` for an entity object.
+    object_value: Optional[StatementValue]
     state: ClaimState
     #: ``NEGATIVE``: the subject does not hold the value. A denied claim is
     #: never a member of a singular, set or contested answer, so render it as
@@ -603,6 +607,9 @@ class RecallClaim:
             statement_id=d["statement_id"],
             object_label=d["object_label"],
             object_entity_id=d.get("object_entity_id"),
+            object_value=StatementValue.from_dict(d["object_value"])
+            if d.get("object_value") is not None
+            else None,
             state=decode(ClaimState, d["state"]),
             polarity=Polarity(d["polarity"]),
             tier=decode(TrustTier, d["tier"]),
@@ -1558,7 +1565,9 @@ class StatementValue:
 
     ``value``'s Python type follows the tag: ``text`` is ``str``, ``integer``
     and ``unix_nanos`` are ``int``, ``float`` is ``float``, ``bool`` is
-    ``bool``, and ``blob`` is a lowercase hex ``str``. Left as
+    ``bool``, ``blob`` is a lowercase hex ``str``, and ``time`` is a stated
+    time in its single ISO 8601 / EDTF form (``"T09:30"``, ``"2026-12-21"``,
+    ``"T10:05/T10:19"``). Left as
     :data:`~typing.Any` because the contract genuinely varies it — ``type`` is
     what tells you which you have.
     """
@@ -1567,7 +1576,7 @@ class StatementValue:
     value: Any
 
     #: Every tag the edge can emit, in contract order.
-    TYPES = ("text", "integer", "float", "bool", "unix_nanos", "blob")
+    TYPES = ("text", "integer", "float", "bool", "unix_nanos", "blob", "time")
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> StatementValue:
@@ -1645,6 +1654,10 @@ class StatementDetail(HttpMetadata):
     #: as ``current``.
     state: str
     event_at_unix_nanos: int
+    #: When an event happened as its source states it (``"T10:05"``,
+    #: ``"T10:05/T10:19"``, ``"2026-12-21"``), whether or not it names an
+    #: instant; ``None`` for a claim that is no event or states no time.
+    event_time: Optional[str]
     valid_from_unix_nanos: int
     valid_to_unix_nanos: int
     tombstoned: bool
@@ -1710,6 +1723,7 @@ class StatementDetail(HttpMetadata):
             confidence=d["confidence"],
             state=d["state"],
             event_at_unix_nanos=d["event_at_unix_nanos"],
+            event_time=d.get("event_time"),
             valid_from_unix_nanos=d["valid_from_unix_nanos"],
             valid_to_unix_nanos=d["valid_to_unix_nanos"],
             tombstoned=d["tombstoned"],
