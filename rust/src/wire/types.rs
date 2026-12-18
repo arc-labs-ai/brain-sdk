@@ -5816,6 +5816,11 @@ pub struct EntityResolveResponse {
     /// `[0; 16]` unless an ambiguity audit was written.
     #[serde(with = "serde_bytes")]
     pub audit_id: WireUuid,
+    /// `true` when the candidate matched as a short form: its words are a
+    /// strict subset of a name or alias ("Acme" of "Acme Corp"). A short form
+    /// reports confidence `0.9` times the share of the name's words it keeps,
+    /// below every exact name or alias match.
+    pub short_form: bool,
 }
 
 // ===========================================================================
@@ -5836,6 +5841,12 @@ pub struct StatementView {
     pub subject_pending_audit_id: WireUuid,
     pub predicate: String,
     pub object: StatementObjectWire,
+    /// The entity subject's name and kind, read in the snapshot that read
+    /// the claim; empty for a pending or memory subject.
+    pub subject_caption: EntityCaptionWire,
+    /// The entity object's name and kind, read in the snapshot that read the
+    /// claim; empty for an object that is not an entity.
+    pub object_caption: EntityCaptionWire,
     /// Whether the claim affirms its object (`positive`) or denies it
     /// (`negative`): a denied value is one the subject does not hold.
     pub polarity: Polarity,
@@ -6049,6 +6060,10 @@ pub struct RelationView {
     pub from_entity: WireUuid,
     #[serde(with = "crate::wire::cbor::byte_array16")]
     pub to_entity: WireUuid,
+    /// `from_entity`'s name and kind, read in the snapshot that read the edge.
+    pub from_caption: EntityCaptionWire,
+    /// `to_entity`'s name and kind, read in the snapshot that read the edge.
+    pub to_caption: EntityCaptionWire,
     pub properties_blob: Vec<u8>,
     pub extractor_id: u32,
     pub extracted_at_unix_nanos: u64,
@@ -6062,6 +6077,21 @@ pub struct RelationView {
     pub supersedes: WireUuid,
     pub tombstoned: bool,
     pub tombstoned_at_unix_nanos: u64,
+}
+
+/// An entity endpoint's readable name and open kind, as the read that
+/// returned the row naming the entity saw them. Mirrors the server's
+/// `EntityCaptionWire`.
+///
+/// `name` is the entity's canonical name; `None` when no readable mention
+/// names it or the entity row is gone. `kind` is its open kind (`person`,
+/// `organization`, `place`, `thing` or a user detection label); `None` when
+/// no labelled evidence created it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EntityCaptionWire {
+    pub name: Option<String>,
+    pub kind: Option<String>,
 }
 
 /// RELATION_LIST_FROM (`0x0154`). `relation_type_filter == ""` → any type;
