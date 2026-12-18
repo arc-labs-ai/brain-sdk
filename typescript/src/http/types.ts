@@ -2125,7 +2125,9 @@ export type StatementValue =
   | { type: "bool"; value: boolean }
   | { type: "unix_nanos"; value: bigint }
   /** Opaque bytes as a lowercase hex string. */
-  | { type: "blob"; value: string };
+  | { type: "blob"; value: string }
+  /** A stated time in its single ISO 8601 / EDTF form ("T09:30", "2026-12-21", "T10:05/T10:19"). */
+  | { type: "time"; value: string };
 
 /** `GET /v1/statements` filters. */
 export interface ListStatementsQuery {

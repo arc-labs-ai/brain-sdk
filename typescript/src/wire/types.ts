@@ -7001,7 +7001,9 @@ export type StatementValueWire =
   | { kind: "Float"; value: number }
   | { kind: "Bool"; value: boolean }
   | { kind: "UnixNanos"; value: bigint }
-  | { kind: "Blob"; value: Uint8Array };
+  | { kind: "Blob"; value: Uint8Array }
+  /** A stated time in its single ISO 8601 / EDTF form ("T09:30", "2026-12-21", "T10:05/T10:19"). */
+  | { kind: "Time"; value: string };
 
 function encodeStatementValue(v: StatementValueWire): Map<string, unknown> {
   switch (v.kind) {
@@ -7018,6 +7020,8 @@ function encodeStatementValue(v: StatementValueWire): Map<string, unknown> {
     case "Blob":
       // A Vec<u8> is a CBOR array of ints, matching serde's default.
       return new Map<string, unknown>([["Blob", Array.from(v.value)]]);
+    case "Time":
+      return new Map<string, unknown>([["Time", v.value]]);
   }
 }
 
@@ -7031,6 +7035,7 @@ function decodeStatementValue(value: unknown): StatementValueWire {
   if (m.has("Blob")) {
     return { kind: "Blob", value: Uint8Array.from(asArray(m.get("Blob")).map(asNum)) };
   }
+  if (m.has("Time")) return { kind: "Time", value: asStr(m.get("Time")) };
   throw new CborError("unknown StatementValue variant");
 }
 
