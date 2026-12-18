@@ -1,3 +1,16 @@
+import type {
+  AdmissionDiagnosticKind,
+  ComposeReason,
+  ComposeRefusal,
+  FactFieldPath,
+} from "../assertion-receipt.js";
+export type { ComposeReason, ComposeRefusal, FactFieldPath } from "../assertion-receipt.js";
+import { LifecycleFailureCause, LifecycleStage } from "../wire/lifecycle.js";
+import type { RecallTraceLane } from "../wire/recall-trace-lane.js";
+export type { RecallTraceLane } from "../wire/recall-trace-lane.js";
+import { BrainHttpError } from "./errors.js";
+import { decimalU64 as parseDecimalU64 } from "./json.js";
+import type { HttpMetadata } from "./metadata.js";
 /**
  * The Brain HTTP contract — request/response shapes for {@link BrainHttpClient}.
  *
@@ -18,14 +31,27 @@
  * JSON is parsed so that it does not. The same values are already `bigint` in
  * `src/wire/types.ts`, so the two tiers now agree on one representation.
  *
- * Counts and the coarser clocks the edge also stores in 64 bits
+ * Space-state cardinalities and memories-list totals use exact, non-negative
+ * safe integers. The client rejects values outside that range.
+ *
+ * Other counts and the coarser clocks the edge also stores in 64 bits
  * (`memoryCount`, `memoriesForgotten`, `gracePeriodSeconds`, `fromUnixMs` /
- * `toUnixMs`, `createdAtUnixSecs`) stay `number`: 2^53 of anything countable
+ * `toUnixMs`) stay `number`: 2^53 of anything countable
  * is unreachable and 2^53 milliseconds is the year 287396, so there is nothing
  * to lose and arithmetic on them stays ordinary.
+ *
+ * Every enumeration is a lowercase snake_case name, never a number. A request
+ * must send one of the documented names. A response may carry a name this
+ * build was not written with — Brain gains kinds, stages and states over time —
+ * so open enumerated response fields also admit `"unknown"`, which is what a
+ * name this build does not recognise decodes to; the response around it still
+ * decodes. Opaque bytes (cursors, fingerprints, blobs) are lowercase hex
+ * strings. Schema generation IDs expose their decoded bytes.
  */
 
-/** A directed memory-graph edge kind. */
+// --- enumerations ----------------------------------------------------------
+
+/** A directed memory-graph edge kind, as `link` and `unlink` take it. */
 export type EdgeKind =
   | "caused"
   | "followed_by"
@@ -34,24 +60,417 @@ export type EdgeKind =
   | "contradicts"
   | "supports"
   | "references"
-  | "part_of";
+  | "part_of"
+  | "supersedes";
 
-/** The shape a recall answer took. */
-export type AnswerKind = "single" | "many" | "none";
+/**
+ * The shape of an answer: what kind of thing the engine found, not how much of
+ * it there was.
+ */
+export type AnswerShape =
+  | "singular"
+  | "set"
+  | "contested"
+  | "scalar"
+  | "empty"
+  | "passages"
+  | "unknown";
+
+/** A memory's kind. Requests send one of the three named kinds. */
+export type MemoryKind = "episodic" | "semantic" | "consolidated" | "unknown";
+/** A derivation stage still to run for a fresh memory. */
+export type StageKind = "auto_edge" | "temporal_edge" | "extractor" | "unknown";
+/** How long a write waits: the durable ack, or the end of derivation. */
+export type WaitMode = "ack" | "derived";
+/** The answer shape a recall asks for. */
+export type Want = "singular" | "set" | "scalar" | "passages";
+/** The order of a memory listing. */
+export type MemoryListSort = "created";
+/** The audit reason a caller gives for retiring a statement or relation. */
+export type RetireReason =
+  | "source_memory_forgotten"
+  | "user_request"
+  | "schema_invalidation"
+  | "extractor_retraction";
+/** A claim's currency. */
+export type ClaimState =
+  | "current"
+  | "superseded"
+  | "contested"
+  | "stale"
+  | "unsupported"
+  | "retracted"
+  | "voided"
+  | "unspecified";
+/** How strongly a claim's source is trusted, weakest first. */
+export type TrustTier = "reported" | "observed" | "asserted" | "curated" | "unknown";
+/** Why a declared cell answered `"empty"`. */
+export type EmptyReason = "no_cell" | "no_current_claim" | "not_in_force" | "unknown";
+/** Whether a declared answer shape was honoured, displaced, or never declared. */
+export type ShapeDisposition = "not_declared" | "honoured" | "displaced" | "unknown";
+/** Whether a `"passages"` answer found anything that answers the query:
+ * `"no_match"` (no memories) is a different answer from an empty space,
+ * which is `"unjudged"`. */
+export type Relevance = "unjudged" | "matched" | "no_match" | "unknown";
+/** A retriever lane. */
+export type RetrieverName = "semantic" | "lexical" | "graph" | "statement" | "unknown";
+/** The resolver tier that decided an entity resolve; `none` when no tier matched. */
+export type ResolutionTier =
+  | "none"
+  | "exact"
+  | "fuzzy"
+  | "embedding"
+  | "disambiguated"
+  | "created"
+  | "unknown";
+/** How serious a schema finding is. */
+export type SchemaSeverity = "info" | "warning" | "error";
+/** How an extractor reads a memory. */
+export type ExtractorKind = "pattern" | "classifier" | "llm";
+/** The kind of declaration a schema drop named. */
+export type SchemaDropTarget = "predicate" | "relation_type";
+/** Why Brain tombstoned a statement or relation; `none` while it is live. */
+export type TombstoneReason =
+  | "none"
+  | "source_memory_forgotten"
+  | "user_request"
+  | "schema_invalidation"
+  | "extractor_retraction"
+  | "retract"
+  | "retention_expired"
+  | "unknown";
+/** What an end of a memory-graph edge is. */
+export type EdgeEndKind = "memory" | "entity" | "unknown";
+/** Whether a memory-graph edge was written by a caller or derived by Brain. */
+export type EdgeOrigin = "explicit" | "auto_derived" | "unknown";
+/** Why a space statistic is not reported right now. */
+export type UnknownReason = "rebuilding" | "unavailable" | "unknown";
+/** How a traced stage ended. */
+export type TraceStatus = "ok" | "skipped" | "failed" | "timeout" | "unknown";
+/** What a trace item id names. */
+export type TraceItemKind = "memory" | "statement" | "entity" | "relation" | "unknown";
+/** How a retriever lane ended. */
+export type RetrieverStatus = "success" | "skipped" | "timeout" | "failure" | "unknown";
+/** How far a space read's index covers its rows. */
+export type Coverage = "empty" | "covered" | "behind" | "diverged" | "unavailable";
+/** How a space read scored its rows. */
+export type ReadStrategy =
+  | "rescore"
+  | "codes_then_rescore"
+  | "resident_hnsw"
+  | "shared_hnsw"
+  | "mixed"
+  | "unknown";
+/** Why the statement projector removed a candidate. */
+export type ProjectorDropCause =
+  | "not_memory_backed"
+  | "statement_has_no_evidence_memory"
+  | "duplicate_memory"
+  | "memory_row_missing"
+  | "memory_tombstoned"
+  | "out_of_caller_scope"
+  | "unknown";
+/** How a recall's declared shape was resolved. */
+export type ResolutionOutcome =
+  | "not_declared"
+  | "honoured"
+  | "displaced_contested"
+  | "displaced_empty_no_cell"
+  | "displaced_empty_no_current_claim"
+  | "displaced_empty_not_in_force"
+  | "displaced_one_current_claim"
+  | "displaced_multi_valued"
+  | "unknown";
+/** Why evidence was left out of an answer. */
+export type DropReason =
+  | "filter"
+  | "exclude"
+  | "budget"
+  | "diversity"
+  | "lane_declined"
+  | "unknown";
+/** What kind of schema declaration a receipt names. */
+export type SchemaDeclKind = "entity_type" | "predicate" | "relation_type" | "unknown";
+
+/** A request value: any of an enumeration's names except `"unknown"`. */
+export type Named<T extends string> = Exclude<T, "unknown">;
+
+// --- receipt ---------------------------------------------------------------
+
+/** One model's share of the provider calls an operation made. */
+export interface HttpProviderUsage {
+  model: string;
+  calls: number;
+  promptTokens?: number;
+  completionTokens?: number;
+}
+
+/** The schema declaration an operation touched. */
+export interface HttpSchemaDecl {
+  kind: SchemaDeclKind;
+  id: number;
+}
+
+/**
+ * How an operation ended. A refusal or failure names Brain's error code; a
+ * kind this build does not know decodes as `"unknown"`.
+ */
+export type HttpReceiptOutcome =
+  | { kind: "ok" }
+  | { kind: "refused"; code: string }
+  | { kind: "failed"; code: string }
+  | { kind: "unknown" };
+
+/**
+ * The receipt Brain attaches to an answer, as the HTTP surface reports it.
+ *
+ * Accounting only: which operation ran (`op`, by name), where its time went
+ * (`stagesUs`, keyed by stage name), what it read and wrote, and how it ended.
+ * The identity it ran under is not repeated here — `whoami` reports that.
+ */
+export interface HttpReceipt {
+  /** The operation Brain ran, by name (`encode`, `recall`, ...). */
+  op: string;
+  /** Brain's id for this request, 32 lowercase hex digits. */
+  serverRequestId: string;
+  /** `true` when Brain answered from an earlier request with the same
+   * idempotency key rather than running the operation again. */
+  replayed: boolean;
+  /** Microseconds spent per pipeline stage, keyed by stage name. */
+  stagesUs: Record<string, number>;
+  totalUs: number;
+  memoriesRead?: number;
+  memoriesWritten?: number;
+  rowsScanned?: number;
+  bytesRead?: number;
+  bytesWritten?: number;
+  providerCalls?: number;
+  embedTokens?: number;
+  cacheHits?: number;
+  cacheMisses?: number;
+  providerUsage: HttpProviderUsage[];
+  schemaVersion?: number;
+  schemaDecl?: HttpSchemaDecl;
+  outcome: HttpReceiptOutcome;
+}
+
+// --- source context and assertion time -------------------------------------
+
+export type TimePrecision =
+  | "year"
+  | "season"
+  | "month"
+  | "week"
+  | "day"
+  | "part_of_day"
+  | "hour"
+  | "minute"
+  | "second"
+  | "nanos"
+  | "unknown"
+  | "unknown_within_range";
+
+export interface CivilDateTime {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  second: number;
+  nanosecond: number;
+}
+
+export type TimePoint =
+  | { civil: CivilDateTime; instant?: never }
+  | { instant: bigint; civil?: never };
+export type TimeZone = "floating" | { iana: string } | { offset: number };
+
+/** A wall clock with no known offset is civil. */
+export interface CreatedAt {
+  value: TimePoint;
+  precision: Exclude<TimePrecision, "unknown" | "unknown_within_range">;
+  zone?: TimeZone | null;
+}
+
+export interface Source {
+  id?: string;
+  title?: string;
+  partOf?: string;
+}
+
+export interface SourceAttachment {
+  text: string;
+  mediaType: string;
+}
+
+export interface AudienceMember {
+  agent: string;
+  primary: boolean;
+}
+
+export interface SourceSegment {
+  span: Span;
+  createdAt?: CreatedAt | null;
+  creator?: string;
+}
+
+/** Source metadata for the utterance. Citation offsets address the utterance bytes. */
+export interface SourceContext {
+  createdAt?: CreatedAt | null;
+  creator?: string;
+  submitter?: string;
+  audience?: AudienceMember[];
+  source?: Source;
+  attachments?: SourceAttachment[];
+  lang?: string;
+  region?: string;
+  segments?: SourceSegment[];
+}
+
+export interface Span {
+  start: number;
+  end: number;
+}
+
+export type TimeBound =
+  | "open"
+  | "unknown"
+  | "unresolved"
+  | { known: TimePoint }
+  | { uncertain: TimePoint };
+
+export interface TimeAnchor {
+  target: AssertionId;
+  relation: "before" | "after" | "during" | "starts" | "ends" | "until";
+  offset?: { exact: string } | { atMost: string } | null;
+}
+
+export interface AssertionId {
+  /** Memory ID as decimal text. */
+  memoryId: string;
+  generation: bigint;
+  ordinal: number;
+}
+
+/** The start is inclusive and the end is exclusive when those bounds are specified. */
+export interface PromotedTime {
+  start: TimeBound;
+  end: TimeBound;
+  precision: TimePrecision;
+  approximate: boolean;
+  span?: Span | null;
+  anchor?: TimeAnchor | null;
+  /** The cited expression, when the source text is visible. */
+  text?: string | null;
+}
+
+export interface PromotedAssertion {
+  id: AssertionId;
+  time: PromotedTime | null;
+}
+
+export type Polarity = "positive" | "negative";
+export type Modality =
+  | "actual"
+  | "possible"
+  | "expected"
+  | "intended"
+  | "scheduled"
+  | "desired"
+  | "required"
+  | "permitted"
+  | "counterfactual"
+  | "recommended";
+export type Recurrence = "single" | "recurring";
 
 // --- encode ---------------------------------------------------------------
 export interface EncodeInput {
   text: string;
   session?: bigint;
-  occurredAtUnixNanos?: bigint;
+  sourceContext?: SourceContext;
+  /** Caller-supplied request identifier. */
+  clientRequestId?: string;
+  /** `"ack"` (default) returns after the durable ack; `"derived"` waits for
+   * async derivation and returns its `trace`. */
+  wait?: WaitMode;
+  /** Store the text even when the same text is already stored in the space.
+   * Default false: a repeat returns the stored memory with `wasDeduplicated`. */
+  allowDuplicates?: boolean;
 }
-export interface EncodeResult {
+export interface EncodeResult extends HttpMetadata {
   memoryId: string;
   wasDeduplicated: boolean;
   salience: number;
-  kind: number;
-  createdAtUnixNanos: bigint;
+  kind: MemoryKind;
+  ingestedAt: bigint;
   autoEdgesAdded: number;
+  /** The log position the write committed at. */
+  lsn: bigint;
+  /** The id the deployment names the memory's space by. */
+  spaceId: string;
+  sessionId: bigint;
+  edgesOutCount: number;
+  /** Fingerprint of the embedding model that embedded the text, lowercase hex. */
+  embeddingModelFp: string;
+  /** Derivation stages still to run for this memory. */
+  pendingStages: StageKind[];
+  /** Whether the space had an active schema for extraction at write time. */
+  hasActiveSchema: boolean;
+  /** Present when `wait` was `"derived"`. */
+  trace?: EncodeTrace;
+}
+
+// --- encode trace ---------------------------------------------------------
+
+/** What derivation did for one write, returned when `wait` is `"derived"`. */
+export interface EncodeTrace {
+  stages: EncodeTraceStage[];
+  artifacts: EncodeTraceArtifacts;
+  totalLatencyUs: number;
+}
+export interface EncodeTraceStage {
+  name: string;
+  status: TraceStatus;
+  latencyUs: number;
+  detail: string;
+  artifact?: StageArtifact;
+}
+export interface EncodeTraceArtifacts {
+  entities: EncodeTraceEntity[];
+  statements: EncodeTraceStatement[];
+  relations: EncodeTraceRelation[];
+  indexes: EncodeTraceIndex[];
+  dedup: EncodeTraceDedup;
+}
+export interface EncodeTraceEntity {
+  id: string;
+  /** `null` when no readable spelling is left. */
+  name: string | null;
+  typeQname: string;
+}
+export interface EncodeTraceStatement {
+  id: string;
+  subjectName: string | null;
+  predicate: string;
+  objectName: string | null;
+  confidence: number;
+  eventAtUnixNanos?: bigint;
+}
+export interface EncodeTraceRelation {
+  sourceName: string | null;
+  predicate: string;
+  targetName: string | null;
+  polarity: Polarity;
+  modality: Modality;
+}
+export interface EncodeTraceIndex {
+  name: string;
+  status: TraceStatus;
+}
+export interface EncodeTraceDedup {
+  wasDeduplicated: boolean;
+  /** The memory the write collapsed onto (128-bit decimal string). */
+  matchedMemoryId: string | null;
 }
 
 // --- recall ---------------------------------------------------------------
@@ -60,11 +479,6 @@ export interface RecallInput {
   /** `1..=1000` (the server rejects anything outside it). */
   maxResults?: number;
   subject?: string;
-  /** How wide to read: `"space"` (the default — the caller's own space) or
-   * `"namespace"`, which fans out across every space in the caller's
-   * namespace and merges the hits. Case-insensitive; any other value is
-   * rejected rather than quietly narrowed to the default. */
-  scope?: string;
   /** Return Brain's read-pipeline trace as `RecallResult.trace`.
    *
    * It is large, and it does NOT scale with `maxResults`: the trace reports
@@ -74,37 +488,394 @@ export interface RecallInput {
    * when chasing a bad answer. Free when off — the server only builds the
    * trace when asked. */
   includeTrace?: boolean;
-  /** Attach each hit's typed-graph neighbourhood as `MemoryHit.graph`: the
-   * entities, statements and relations the extractor tied to that memory.
-   * Off by default and free when off. Costs a few point reads per hit and is
-   * capped per memory, so unlike `includeTrace` it does not grow with the
-   * size of the space. */
+  /** Enable one-hop graph scoring. Defaults to true. */
   includeGraph?: boolean;
+  /** Attach each hit's memory-to-memory links as `MemoryResult.edges`. */
+  includeEdges?: boolean;
+  /** Include each hit's text (default true). */
+  includeText?: boolean;
+  /** The answer shape the caller wants. */
+  want?: Want;
+  /** The `(subject, predicate)` cell the question is about. Declaring one is
+   * what makes a claim shape (`singular`, `set`, `scalar`, `empty`) reachable. */
+  resolvedCell?: RecallCell;
+  /** The hex cursor from a previous answer's `claimsNextCursor`, sent back exactly. */
+  claimsCursor?: string;
+  /** Floor a claim's confidence must clear, `[0, 1]`. */
+  confidenceThreshold?: number;
+  /** Only memories written in these sessions. */
+  sessionFilter?: bigint[];
+  /** Only memories newer than this unix-nanosecond instant. */
+  ageBoundUnixNanos?: bigint;
+  /** Read the space as it was recorded at this unix-nanosecond instant. */
+  asOfRecordTimeUnixNanos?: bigint;
+  /** Only memories of these kinds. */
+  kinds?: Named<MemoryKind>[];
+  speaker?: string;
+  entity?: string;
+  state?: MemoryStateFilter;
+  /** Floor a memory's salience must clear. */
+  salienceFloor?: number;
+}
+/** A `(subject, predicate)` cell a recall reads claims from. */
+export interface RecallCell {
+  subject: string;
+  predicate: string;
+}
+/** A claim in force (or displaced) for the cell a recall declared. */
+export interface RecallClaim {
+  statementId: string;
+  objectLabel: string;
+  objectEntityId: string | null;
+  /** The typed literal the claim states (a `time` such as `"T09:30"`, text, an
+   * amount), so a caller compares values by type, never by the label; absent
+   * for an entity object. */
+  objectValue?: StatementValue | null;
+  state: ClaimState;
+  /** `negative`: the subject does not hold the value. A denied claim is never
+   * a member of a `singular`, `set` or `contested` answer, so render it as
+   * "not X" or hide it, never as the value held. */
+  polarity: Polarity;
+  tier: TrustTier;
+  confidence: number;
+  validFromUnixNanos: bigint;
+  validToUnixNanos: bigint;
+  /** Memory ids the claim rests on (128-bit decimal strings). */
+  evidence: string[];
+}
+/** A memory-to-memory link on a recalled hit. */
+export interface RecallEdge {
+  /** The linked memory's id (128-bit decimal string). */
+  target: string;
+  kind: EdgeKind | "unknown";
+  weight: number;
+}
+export interface ExchangeMember {
+  memoryId: string;
+  text: string | null;
+  createdAt?: CreatedAt | null;
+  assertion?: PromotedAssertion | null;
+  ingestedAt: bigint;
+  creator: string | null;
+  matched: boolean;
+}
+
+export interface MatchedStatement {
+  text: string;
+  subject: string;
+  eventAtUnixNanos: bigint | null;
+  /** Whether the statement affirms or denies what `text` renders. */
+  polarity: Polarity;
+}
+export interface RecallRelation {
+  fromName: string | null;
+  predicate: string;
+  toName: string | null;
+  polarity: Polarity;
+  modality: Modality;
 }
 export interface RecallGraph {
   entities: unknown[];
   statements: unknown[];
-  relations: unknown[];
+  relations: RecallRelation[];
 }
-export interface MemoryHit {
-  memoryId: string;
+/** One recalled memory. `RecallResult.memories` keeps Brain's order:
+ * `fusedScore` descending leads it, but the reranker, a diversity pass for list
+ * questions and off-topic graph-only hits can reorder it, so `fusedScore` is
+ * not monotonic down the list. */
+export interface MemoryResult
+  extends Omit<MemoryListItem, "text" | "spaceId" | "speaker" | "source"> {
+  creator: string | null;
   text: string;
+  score: number;
+  matchedQuestion: MatchedQuestion | null;
+  /** Cosine similarity between the query and this memory from the semantic
+   * lane. `0` for a hit found without the semantic lane. It never decides
+   * the order. */
   similarityScore: number;
+  /** Reciprocal-rank fusion of every retriever lane that found the hit: the
+   * primary ranking score, higher first. An unbounded sum, not a probability.
+   * Always present. */
+  fusedScore: number;
+  /** The cross-encoder reranker's raw score for this hit; `null` when the
+   * reranker did not score it (it did not run, or the hit was outside its
+   * window). */
+  rerankScore: number | null;
   confidence: number;
-  salience: number;
-  kind: number;
-  createdAtUnixNanos: bigint;
   /** What this memory is connected to, when `includeGraph` was set. */
   graph?: RecallGraph;
+  /** The id the deployment names the memory's space by. */
+  spaceId: string | null;
+  /** Memory-to-memory links, when `includeEdges` was set; otherwise `null`. */
+  edges: RecallEdge[] | null;
+  /** The retriever lanes that found this hit. */
+  contributingRetrievers: RetrieverName[];
+  matchedStatements: MatchedStatement[];
+  exchange: ExchangeMember[];
+  lsn: bigint;
+  flags: number;
+  consolidatedAtUnixNanos: bigint | null;
+  createdAt?: CreatedAt | null;
+  assertion?: PromotedAssertion | null;
+  edgesOutCount: number;
+  edgesInCount: number;
 }
-export interface RecallResult {
-  answerKind: AnswerKind;
-  memories: MemoryHit[];
-  /** The read-pipeline trace as a JSON STRING (retrievers, fusion, filter
-   * chain, rerank), when `includeTrace` was set.
-   * A string because its ids are 128-bit integers a JSON number would round;
-   * parse with a big-integer-safe reader. */
-  trace?: string;
+
+export interface MatchedQuestion {
+  ordinal: number;
+  source: "hyde" | "turn";
+  text: string;
+  /** The bytes of the memory's text that answer the question. */
+  answerRange: { start: number; end: number };
+}
+
+// --- recall trace ---------------------------------------------------------
+
+/** An item a trace names: its kind, and its id (a decimal string for a
+ * memory, a UUID otherwise). */
+export interface TraceItem {
+  kind: TraceItemKind;
+  id: string;
+}
+export interface RecallTraceScorerPromotion {
+  scorer: string;
+  memoryIds: string[];
+}
+
+export interface RecallTraceScore {
+  memoryId: string;
+  beforeWeight: number;
+  afterWeight: number | null;
+  rankBeforeDiversity: number | null;
+  rankAfterDiversity: number | null;
+}
+
+export interface RecallTraceDiagnostics {
+  lexicalTerms: string[];
+  scorerPromotions: RecallTraceScorerPromotion[];
+  scores: RecallTraceScore[];
+  graphSeedIds: string[];
+  graphPeerIds: string[];
+  graphTruncations: number;
+}
+
+/** How one memory was reached: `seed -[r1]-> entity -[r2]-> target`.
+ * Memory ids are decimal strings; statement and entity ids are UUIDs. */
+export interface RecallTraceHopPath {
+  seed: string;
+  /** The seed's statement binding the entity; `null` when the seed binds it by
+   * mention only. */
+  r1: string | null;
+  entity: string;
+  /** The target's statement binding the entity; `null` when the target is
+   * reached through a mention or a witnessed spelling. */
+  r2: string | null;
+  target: string;
+  /** The seed's fused score times the cue's similarity to the target's evidence. */
+  pathScore: number;
+  /** Edges from the seed: always 2. */
+  depth: number;
+  /** Whether the target entered the ranking through this path; `false` when a
+   * direct lane had already found it. */
+  admitted: boolean;
+}
+
+/** The second hop: seed memory, bridge entity, target memory. */
+export interface RecallTraceHop {
+  /** Index reads spent; never more than the hop's fixed bound. */
+  reads: number;
+  /** Bridges skipped because more memories mention them than one bridge may reach. */
+  hubsSkipped: number;
+  /** Steps refused because the target's text does not witness a spelling
+   * consistent with the seed's. */
+  stepsRejectedByWitness: number;
+  /** One path per reached memory, strongest first. */
+  paths: RecallTraceHopPath[];
+}
+
+/** Work performed by the occurrence walk and the second hop. */
+export interface RecallTraceOccurrence {
+  seeds: number;
+  /** Reached memories no direct lane found, admitted below every lane candidate. */
+  admissions: number;
+  /** Distinct memories the walk and the hop reached, lane-found ones included. */
+  reached: number;
+  visited: number;
+  cap: "record_seeds" | "peers" | "visited" | "candidates" | "hydration" | "deadline" | null;
+  hop: RecallTraceHop;
+}
+
+/** Brain's read-pipeline trace, returned when `includeTrace` was set. */
+export interface RecallTrace {
+  occurrence: RecallTraceOccurrence;
+  diagnostics: RecallTraceDiagnostics;
+  retrievers: RecallTraceRetriever[];
+  spaceReads: RecallTraceSpaceRead[];
+  filterChain: RecallTraceFilterChain;
+  rerank: RecallTraceRerank | null;
+  totalLatencyMs: number;
+  fusion: RecallTraceFusion | null;
+  assembly: RecallTraceAssembly;
+  resolution: RecallTraceResolution;
+  embed: RecallTraceEmbed;
+}
+export interface RecallTraceRetriever {
+  name: RetrieverName;
+  /** The lane this entry reports: several statement lanes share the
+   * `statement` name, and `hype` is the answered-question lane. */
+  lane: RecallTraceLane;
+  status: RetrieverStatus;
+  statusDetail: string;
+  latencyMs: number;
+  candidateCount: number;
+  candidates: RecallTraceCandidate[];
+}
+export interface RecallTraceCandidate {
+  kind: TraceItemKind;
+  id: string;
+  text: string;
+  score: number;
+}
+export interface RecallTraceSpaceRead {
+  /** The id the deployment names the space by; `null` when it has no name to report. */
+  spaceId: string | null;
+  tip: RecallTraceSpaceTip | null;
+  coverage: Coverage;
+  strategy: ReadStrategy;
+  framesOpened: number | null;
+  rowsScored: number | null;
+  rowsDroppedDead: number | null;
+  hits: number;
+  latencyMicros: number;
+}
+export interface RecallTraceSpaceTip {
+  frames: number;
+  rows: number;
+}
+/** `before` counts every fused candidate; each one is either returned or
+ * named in exactly one `droppedBy*` list (each list holds at most 64 ids; the
+ * counts are exact). */
+export interface RecallTraceFilterChain {
+  before: number;
+  /** Candidates whose salience at the read time reaches the recall's floor. */
+  afterSalience: number;
+  afterType: number;
+  afterTemporal: number;
+  afterConfidence: number;
+  afterTombstone: number;
+  afterSupersession: number;
+  afterAsOf: number;
+  /** Candidates left once every consolidated memory whose sources all rank
+   * ahead of it is withheld. */
+  afterSummary: number;
+  afterLimit: number;
+  droppedBySalience: TraceItem[];
+  droppedByType: string[];
+  droppedByTemporal: string[];
+  droppedByConfidence: string[];
+  droppedByTombstone: string[];
+  droppedBySupersession: TraceItem[];
+  droppedByAsOf: TraceItem[];
+  droppedBySummary: TraceItem[];
+  droppedByLimit: TraceItem[];
+}
+export interface RecallTraceRerank {
+  applied: boolean;
+  candidates: number;
+  latencyMs: number;
+  beforeOrder: string[];
+  afterOrder: string[];
+}
+export interface RecallTraceFusion {
+  items: RecallTraceFusionItem[];
+}
+export interface RecallTraceFusionItem {
+  memoryId: string;
+  rrfScore: number;
+  laneScores: LaneScore[];
+}
+export interface LaneScore {
+  retriever: RetrieverName;
+  score: number;
+}
+export interface RecallTraceAssembly {
+  graphOnly: string[];
+  statementSourced: RecallTraceStatementSource[];
+  projectorDropped: RecallTraceProjectorDrop[];
+  orderIntoResolution: string[];
+}
+export interface RecallTraceStatementSource {
+  memoryId: string;
+  statementId: string;
+  fusedRank: number;
+  fusedScore: number;
+}
+export interface RecallTraceProjectorDrop {
+  item: TraceItem;
+  cause: ProjectorDropCause;
+}
+export interface RecallTraceResolution {
+  outcome: ResolutionOutcome;
+  gaps: RecallTraceGap[];
+}
+export interface RecallTraceGap {
+  item: TraceItem;
+  reason: DropReason | null;
+}
+export interface RecallTraceEmbed {
+  cueLatencyMs: number;
+  queryLatencyMs: number;
+  /** The query vector is the cue vector, so the query side embedded nothing. */
+  queryReusedCue: boolean;
+  /** The query-side embed was still open at the deployment's hedge delay and
+   * sent its one duplicate request; `queryLatencyMs` covers both. */
+  queryHedgeFired: boolean;
+  /** The query vector came from the hedge rather than the first request. */
+  queryHedgeWon: boolean;
+}
+
+export interface RecallResult extends HttpMetadata {
+  /**
+   * The shape of the answer.
+   *
+   * A claim shape is reachable only when the caller declares the
+   * `(subject, predicate)` cell the question is about
+   * ({@link RecallInput.resolvedCell}); without one the answer is
+   * `"passages"`. `"empty"` means a declared cell held no claim in force,
+   * which is a different answer from `"passages"` with no memories.
+   */
+  shape: AnswerShape;
+  /**
+   * Whether every memory the answer rests on is in `memories`.
+   *
+   * `false` means *this is the answer and it is not all of the evidence*: a
+   * filter, the result bound, the token budget or a declining retriever lane
+   * removed some. For a `"passages"` answer the returned set IS the evidence,
+   * so any drop makes it false — most often because `maxResults` cut a longer
+   * list. It never changes the shape.
+   */
+  evidenceComplete: boolean;
+  /** Whether a `"passages"` answer found anything that answers the query. */
+  relevance: Relevance;
+  memories: MemoryResult[];
+  /** Whether the declared shape was honoured, displaced, or never declared. */
+  shapeDisposition: ShapeDisposition;
+  /** Why a declared cell answered `"empty"`. */
+  emptyReason?: EmptyReason;
+  /** The state that removed the last claim in force, on an empty cell. */
+  emptiedByState?: ClaimState;
+  /** The cell the answer was read from. */
+  cell?: RecallCell;
+  /** The claims read from the declared cell. */
+  claims: RecallClaim[];
+  /** The hex cursor for the next page of claims; absent on the last page.
+   * Send it back as `claimsCursor`. */
+  claimsNextCursor?: string;
+  isFinal: boolean;
+  cumulativeCount: number;
+  estimatedRemaining?: number;
+  /** The read-pipeline trace, present when `includeTrace` was requested. */
+  trace?: RecallTrace;
 }
 
 // --- forget ---------------------------------------------------------------
@@ -112,10 +883,11 @@ export interface ForgetInput {
   memoryId: string;
   hard?: boolean;
 }
-export interface ForgetResult {
+export interface ForgetResult extends HttpMetadata {
   memoryId: string;
   wasAlreadyForgotten: boolean;
   edgesRemoved: number;
+  restoreUntil: MemoryTimestamp | null;
 }
 
 // --- link / unlink --------------------------------------------------------
@@ -125,7 +897,7 @@ export interface LinkInput {
   kind: EdgeKind;
   weight?: number;
 }
-export interface LinkResult {
+export interface LinkResult extends HttpMetadata {
   source: string;
   target: string;
   kind: EdgeKind;
@@ -138,7 +910,7 @@ export interface UnlinkInput {
   target: string;
   kind: EdgeKind;
 }
-export interface UnlinkResult {
+export interface UnlinkResult extends HttpMetadata {
   source: string;
   target: string;
   kind: EdgeKind;
@@ -159,7 +931,7 @@ export interface PlanInput {
   maxWallTimeMs?: number;
   /** Default 32; the cloud gateway accepts 1..=1024. */
   maxBranches?: number;
-  /** `auto` (default), `astar`, `mcts` or `attractor_rollout`. */
+  /** `auto` (default), `a_star`, `mcts` or `attractor_rollout`. */
   strategy?: string;
   /** Return the engine's search trace as `trace` on the result. Off by
    * default and free when off — the engine builds it only when asked.
@@ -175,7 +947,7 @@ export interface PlanStep {
   confidence: number;
   estimatedDistanceToGoal: number;
 }
-export interface PlanResult {
+export interface PlanResult extends HttpMetadata {
   steps: PlanStep[];
   /** How the search ended — goal reached, a budget exhausted, or nothing
    * found. A budget-limited result is a real answer rather than an error, so
@@ -210,7 +982,7 @@ export interface InferenceStep {
   confidence: number;
   inferenceKind: string;
 }
-export interface ReasonResult {
+export interface ReasonResult extends HttpMetadata {
   inferences: InferenceStep[];
   /** How the search ended — goal reached, a budget exhausted, or nothing
    * found. A budget-limited result is a real answer rather than an error, so
@@ -230,13 +1002,26 @@ export interface Permissions {
   canReason: boolean;
   canForget: boolean;
   canAdmin: boolean;
+  /**
+   * Authorizes the operations that move a claim's currency — on this surface,
+   * `retractStatement`.
+   *
+   * Necessary and not sufficient: each such operation also requires the acting
+   * identity's trust tier to be at least the highest tier present in the
+   * contest, which a connection-level flag cannot express. A caller holding
+   * this can still be refused a particular statement.
+   */
+  canResolve: boolean;
 }
-export interface Whoami {
+export interface Whoami extends HttpMetadata {
   namespace: string;
+  /** The id the deployment names the space by; a request may send it back to address the same space. */
   spaceId: string;
+  /** The space's human-readable name: its slug where the deployment has slugs, otherwise equal to `spaceId`. */
+  space: string;
   permissions: Permissions;
 }
-export interface Capabilities {
+export interface Capabilities extends HttpMetadata {
   rerank: boolean;
   llmExtractor: boolean;
   classifierExtractor: boolean;
@@ -248,43 +1033,253 @@ export interface Capabilities {
 // --- memory list / inspect -------------------------------------------------
 
 /** `GET /v1/memories` filters. Every field is optional; the edge defaults it. */
+export type MemoryStateFilter = "current" | "superseded" | "forgotten";
+export type MemoryPipelineFilter = "settled" | "processing" | "failed";
+
+/** A JSON nanosecond timestamp. Large integers are decoded losslessly. */
+export type MemoryTimestamp = number | bigint;
+
 export interface MemoryListQuery {
-  /** Page size, clamped to `1..=100` (default 50). */
+  /** Page size from 1 to 100 (default 50). */
   limit?: number;
-  /** Opaque keyset cursor from a previous page's `nextCursor`. */
+  /** Opaque continuation from the same filters and sort. */
   cursor?: string;
-  /** `desc` (default, newest first) or `asc`. */
-  dir?: string;
-  /** Include tombstoned memories (default false). */
-  includeTombstoned?: boolean;
+  dir?: "asc" | "desc";
+  sort?: MemoryListSort;
+  q?: string;
+  kinds?: readonly Named<MemoryKind>[];
+  state?: MemoryStateFilter;
+  pipeline?: MemoryPipelineFilter;
+  speaker?: string;
+  entity?: string;
+  session?: bigint;
+  /** Up to 100 decimal memory IDs. */
+  ids?: readonly string[];
+  ingestedFrom?: MemoryTimestamp;
+  ingestedTo?: MemoryTimestamp;
 }
+
+export type MemoryLifecycle =
+  | { state: "current" }
+  | { state: "superseded"; supersededBy: string }
+  | { state: "forgotten"; forgottenAt: MemoryTimestamp; restoreUntil?: MemoryTimestamp };
+
+export type MemoryPipelineStage =
+  | "extraction"
+  | "entity_resolution"
+  | "statement_indexing"
+  | "lexical_publication"
+  | "statement_vectors"
+  | "auto_edges"
+  | "temporal_edges";
+
+export type MemoryPipelineFailureCause =
+  | "permanent_provider_failure"
+  | "retry_exhausted"
+  | "publication_failed"
+  | "invalid_data";
+
+export type MemoryPipelineSummary =
+  | { state: "settled" }
+  | { state: "processing"; stage?: MemoryPipelineStage }
+  | { state: "failed"; stage: MemoryPipelineStage; cause: MemoryPipelineFailureCause }
+  | { state: "unknown"; reason: UnknownReason };
+
+export interface MemoryRowCounts {
+  statements: number;
+  entities: number;
+  people: number;
+  relations: number;
+  linksIn: number;
+  linksOut: number;
+}
+
+export interface MemorySource {
+  clientRequestId?: string;
+  keyId?: string;
+}
+
 export interface MemoryListItem {
   memoryId: string;
   text: string;
-  kind: number;
-  state: number;
-  createdAtUnixNanos: bigint;
-  occurredAtUnixNanos: bigint;
-  lastAccessedAtUnixNanos: bigint;
-  salience: number;
-  accessCount: number;
-  statementCount: number;
-  entityCount: number;
-  relationCount: number;
+  kind: MemoryKind;
+  speaker: string | null;
+  spaceId?: string;
+  sessionId: bigint;
+  sessionOrdinal: number | bigint | null;
+  lifecycle: MemoryLifecycle;
+  /** Brain ingestion time in Unix nanoseconds. */
+  ingestedAt: bigint;
+  /** Source creation time at its stated precision. */
+  createdAt?: CreatedAt | null;
+  salienceNow: number;
+  salienceInitial: number;
+  counts: Known<MemoryRowCounts>;
+  pipeline: MemoryPipelineSummary;
+  source?: MemorySource;
 }
-export interface MemoryListPage {
-  items: MemoryListItem[];
-  /** Absent on the last page. */
+
+export type MemoryTotal =
+  | { exactness: "exact" | "estimate"; value: number }
+  | { exactness: "unknown" };
+
+export interface MemoryListPage extends HttpMetadata {
+  data: MemoryListItem[];
+  meta: MemoryListMeta;
+}
+
+export interface MemoryListMeta {
+  /** May be present even when the page is empty. */
+  nextCursor?: string;
+  total: MemoryTotal;
+  scannedThrough?: MemoryTimestamp;
+}
+
+export type MemoryPipelineStep = {
+  stage: MemoryPipelineStage;
+  attempt: number;
+  at: MemoryTimestamp | null;
+} & (
+  | { state: "queued" | "started" | "retrying" | "completed" | "skipped" }
+  | { state: "failed"; cause: MemoryPipelineFailureCause }
+);
+
+export interface MemoryPipeline {
+  settled: boolean;
+  stages: MemoryPipelineStep[];
+}
+
+export interface MemoryDetail extends Omit<MemoryListItem, "counts" | "pipeline">, HttpMetadata {
+  textLen: number;
+  lsn: string;
+  counts: Record<keyof MemoryRowCounts, string>;
+  /** Brain ingestion time of the stored memory. */
+  storedAt: MemoryTimestamp;
+  supersedes?: string;
+  supersededBy?: string;
+  restoreUntil?: MemoryTimestamp;
+  pipeline: MemoryPipeline;
+}
+
+export interface MemoryReextractResult extends HttpMetadata {
+  memoryId: string;
+  outcome: "queued" | "already_extracted";
+  writeLsn: string;
+}
+
+export interface MemoryRestoreResult extends HttpMetadata {
+  memoryId: string;
+  outcome: "restored" | "already_active";
+}
+
+export interface MemorySupersedeInput {
+  text: string;
+  /** Serialized as a decimal string in the HTTP body. */
+  session?: bigint;
+  /** Source metadata for the replacement, supplied separately from its text. */
+  sourceContext?: SourceContext;
+  clientRequestId?: string;
+}
+
+export interface MemorySupersedeResult extends HttpMetadata {
+  memoryId: string;
+  supersededId: string;
+  lsn: string;
+  pendingStages: StageKind[];
+}
+
+export interface MemoryHistoryQuery {
+  limit?: number;
+  cursor?: string;
+}
+
+export interface MemoryHistoryEntry {
+  at: MemoryTimestamp;
+  change:
+    | "stored"
+    | "fact_added"
+    | "fact_superseded"
+    | "fact_retracted"
+    | "relation_added"
+    | "relation_superseded"
+    | "linked"
+    | "unlinked"
+    | "superseded"
+    | "forgotten"
+    | "restored"
+    | "reextracted";
+  objectId?: string;
+  byMemory?: string;
+  actor?: string;
+}
+
+export interface MemoryHistoryMeta {
+  nextCursor?: string;
+  truncatedBefore?: MemoryTimestamp;
+}
+
+export interface MemoryHistoryResult extends HttpMetadata {
+  data: MemoryHistoryEntry[];
+  meta: MemoryHistoryMeta;
+}
+
+export interface MemoryRelatedQuery {
+  group?: MemoryRelatedGroup["group"];
+  limit?: number;
+  cursor?: string;
+}
+
+/** One related memory, listed once per group. */
+export interface MemoryRelatedItem extends MemoryListItem {
+  /** Every entity or relation-pair id (UUID) the memory shares with the
+   * anchor memory in a shared group; empty in the other groups. */
+  via: string[];
+}
+
+export interface MemoryRelatedGroup {
+  group:
+    | "shared_entity"
+    | "shared_relation"
+    | "contradicts"
+    | "supersedes"
+    | "superseded_by"
+    | "same_exchange";
+  /** Distinct related memories when `countExact`; otherwise the group's
+   * evidence pair count, an upper bound on them. */
+  count: number;
+  countExact: boolean;
+  items: MemoryRelatedItem[];
   nextCursor?: string;
 }
 
-/** One extraction stage's record for `GET /v1/memories/{id}/inspect`. */
+export interface MemoryRelatedResult extends HttpMetadata {
+  data: MemoryRelatedGroup[];
+  meta: Record<string, never>;
+}
+
+export interface MemorySimilarQuery {
+  limit?: number;
+  minScore?: number;
+  sameSpeaker?: boolean;
+}
+
+export interface MemorySimilarResult extends HttpMetadata {
+  data: (MemoryListItem & { score: number })[];
+  meta: MemorySimilarMeta;
+}
+
+export interface MemorySimilarMeta {
+  /** True when the ranked list may omit peers because the search reached an engine bound. */
+  incomplete: boolean;
+}
+
+/** One extraction stage's record in an encode trace. */
 export interface StageRecord {
   memoryId: string;
-  kind: number;
+  kind: MemoryKind;
   salience: number;
-  createdAtUnixNanos: bigint;
-  occurredAtUnixNanos: bigint;
+  ingestedAt: bigint;
+  createdAt?: CreatedAt | null;
   vectorDim: number;
   textLen: number;
   lsn: bigint;
@@ -295,7 +1290,16 @@ export interface StageKeywordField {
 }
 export interface StageGraphNode {
   id: string;
-  name: string;
+  /**
+   * The node's display name, or `null` when no readable spelling is left.
+   *
+   * A name lives on the mentions that supplied it, sealed under each
+   * contributing subject's key; erase every one of those subjects and the name
+   * is unrecoverable while the node itself remains. `null` is an erased name,
+   * never an empty one — do not render it as `""`, and do not render it as the
+   * id either.
+   */
+  name: string | null;
   kind: string;
   typeQname: string;
 }
@@ -307,6 +1311,10 @@ export interface StageGraphEdge {
   confidence: number;
   /** Absent when the edge carries no event time. */
   eventAtUnixNanos?: bigint;
+  /** Present on relation edges. */
+  polarity?: Polarity;
+  /** Present on relation edges. */
+  modality?: Modality;
 }
 export interface StageGraph {
   nodes: StageGraphNode[];
@@ -315,16 +1323,266 @@ export interface StageGraph {
 export interface StageArtifact {
   vector: number[];
   record: StageRecord | null;
-  hypeQuestions: string[];
   keywordFields: StageKeywordField[];
   graph: StageGraph | null;
+  receipt?: DerivationReceiptView | null;
 }
-/** One memory↔memory edge, as returned by `memoryInspect`. */
+
+export type AssertionKind = "event" | "state";
+
+export interface AssertionPredicate {
+  baseForm: string;
+  definition: string;
+  text?: string | null;
+  span?: Span | null;
+  lang: string;
+  resolution: "open" | { declared: number };
+  /** Whether the relation holds the same with its participants swapped. */
+  symmetric: boolean;
+}
+
+export interface QuantityReference {
+  assertion: AssertionId;
+  ordinal: number;
+}
+
+/** Scalar and range endpoints retain their original decimal precision. */
+export type QuantityValue = { value: string } | { range: { low: string; high: string } };
+
+export interface Quantity {
+  value: QuantityValue;
+  unit: { text: string; code?: string | null };
+  property: string;
+  of?: { entity: string } | { role: string } | null;
+  approximate: boolean;
+  subsetOf?: QuantityReference | null;
+  inferred: boolean;
+  derived: boolean;
+  spans: { value?: Span | null; unit?: Span | null; of?: Span | null };
+}
+
+export type AssertionValue =
+  | { entity: { id: string; text?: string | null } }
+  | { literal: string }
+  | { quantity: Quantity }
+  | { time: AssertionTime }
+  | { assertion: AssertionId };
+
+export type AssertionCitation = "creator" | "primary_audience" | "inferred" | { span: Span };
+export type AssertionQuestion = "whether" | { which: string };
+
+export interface AssertionFiller {
+  slot: string;
+  value: AssertionValue;
+  citation: AssertionCitation;
+  schemaRole?: string | null;
+  label?: string | null;
+  question?: AssertionQuestion | null;
+  purpose?: boolean | null;
+}
+
+export interface AssertionTime {
+  text?: string | null;
+  span?: Span | null;
+  /** A normalized EDTF value. */
+  value?: string | null;
+  precision: TimePrecision;
+  zone: TimeZone;
+  approximate: boolean;
+  anchor?: TimeAnchor | null;
+  explanation?: AssertionTimeExplanation;
+}
+
+export interface AssertionTimeExplanation {
+  precision: string;
+  anchor: string | null;
+  /** The clock relative expressions resolved against; `null` when the cited
+   * segments state different said-at times. */
+  reference: "said_at" | "ingested_at" | null;
+}
+
+/** The stated property of an assertion's subject: `one` when a later value
+ * replaces an earlier one, `many` when values accumulate. */
+export interface AssertionProperty {
+  name: string;
+  values: "one" | "many";
+}
+
+export type AssertionFallback =
+  | "declared"
+  | "open"
+  | { unstructured: { createdAt?: CreatedAt | null } };
+
+export interface Attribution {
+  agent:
+    | "creator"
+    | "audience"
+    | "source"
+    | "segment_creator"
+    | { entity: string }
+    | { literal: string };
+  basis: "stated" | "observed" | "reported" | "recorded" | "inferred";
+  span?: Span | null;
+}
+
+export interface AssertionLink {
+  kind: "corrects" | "exception_to" | "instead_of" | "part_of" | "supports";
+  target: AssertionId;
+}
+
+/** The exact 32 bytes identifying a stored or active schema generation. */
+export type SchemaGenerationId = Uint8Array;
+
+export interface AssertionInspectRow {
+  assertionId: AssertionId;
+  schemaGenerationId: SchemaGenerationId;
+  text: string;
+  span: Span;
+  kind: AssertionKind;
+  predicate?: AssertionPredicate | null;
+  roles: AssertionFiller[];
+  circumstances: AssertionFiller[];
+  polarity: Polarity;
+  modality: Modality;
+  recurrence: Recurrence;
+  /** The property of the subject whose value the object states; `null` when
+   * the assertion states none. */
+  property: AssertionProperty | null;
+  attribution: Attribution[];
+  links: AssertionLink[];
+  nested: boolean;
+  fallback: AssertionFallback;
+  time?: AssertionTime | null;
+}
+
+export interface ReceiptRows<T> {
+  rows: T[];
+  total: number;
+  returned: number;
+}
+
+export interface DetectedSpanView {
+  id: number;
+  /** Label ordinal within the receipt's schema generation. */
+  label: number;
+  span: Span;
+  score: number;
+}
+
+export interface ComposeReceiptRowView {
+  ordinal: number;
+  outcome: "decoded" | { rejected: ComposeRefusal };
+}
+
+export type AdmissionReason =
+  | "invalid_citation"
+  | "invalid_reference"
+  | "cyclic_reference"
+  | "invalid_role_shape"
+  | "incompatible_value"
+  | "invalid_assertion"
+  | "duplicate_identity"
+  | "out_of_scope_reference"
+  | "stale_reference"
+  | "invalid_link"
+  | "invalid_time_anchor"
+  | "invalid_quantity_reference"
+  | { composeRejected: ComposeReason };
+
+export interface AdmitReceiptRowView {
+  ordinal: number;
+  disposition: { admitted: AssertionId } | { dropped: AdmissionReason };
+}
+
+export interface SlotDowngradeView {
+  ordinal: number;
+  slot: string;
+  filler: number;
+  reason: "missing_entity_evidence" | "incompatible_entity_evidence" | "unresolved_entity";
+}
+
+export interface AdmissionDiagnostic {
+  ordinal: number;
+  kind: AdmissionDiagnosticKind;
+  path: FactFieldPath | null;
+}
+
+type StageReceipt<T, Failure> = "not_run" | { failed: Failure } | { completed: T };
+type DetectFailure = "deferred" | "deadline" | "provider" | "invalid_output" | "limit_exceeded";
+/** `provider` is a permanent provider refusal, terminal on the first failure;
+ * `unavailable` is a transient provider failure that retries. */
+type ComposeFailure =
+  | "deferred"
+  | "deadline"
+  | "provider"
+  | "unavailable"
+  | "invalid_output"
+  | "limit_exceeded";
+
+export type DetectReceiptView<Findings = ReceiptRows<DetectedSpanView>> = StageReceipt<
+  { findings: Findings },
+  DetectFailure
+>;
+export type ComposeReceiptView<
+  Spans = ReceiptRows<number>,
+  Outcomes = ReceiptRows<ComposeReceiptRowView>,
+> = StageReceipt<
+  {
+    used: Spans;
+    unused: Spans;
+    outcomes: Outcomes;
+  },
+  ComposeFailure
+>;
+export type AdmitReceiptView<
+  Outcomes = ReceiptRows<AdmitReceiptRowView>,
+  Downgrades = ReceiptRows<SlotDowngradeView>,
+  Diagnostics = ReceiptRows<AdmissionDiagnostic>,
+> = StageReceipt<
+  {
+    outcomes: Outcomes;
+    downgrades: Downgrades;
+    diagnostics: Diagnostics;
+  },
+  "deferred" | "deadline" | "stale_attempt" | "owner_refused"
+>;
+
+export interface DerivationReceiptView<
+  Detect = DetectReceiptView,
+  Compose = ComposeReceiptView,
+  Admit = AdmitReceiptView,
+> {
+  schemaGenerationId: SchemaGenerationId;
+  detect: Detect;
+  compose: Compose;
+  admit: Admit;
+}
+
+export interface InspectPage<T> {
+  rows: T[];
+  total: number;
+  next?: string;
+}
+
+export type InspectReceiptView = DerivationReceiptView<
+  DetectReceiptView<InspectPage<DetectedSpanView>>,
+  ComposeReceiptView<InspectPage<number>, InspectPage<ComposeReceiptRowView>>,
+  AdmitReceiptView<
+    InspectPage<AdmitReceiptRowView>,
+    InspectPage<SlotDowngradeView>,
+    InspectPage<AdmissionDiagnostic>
+  >
+>;
+
+export interface AssertionInspectView {
+  assertions: InspectPage<AssertionInspectRow>;
+  receipt?: InspectReceiptView | null;
+}
+
+/** A link anchored at the inspected memory. */
 export interface MemoryEdge {
-  /** Snake-case kind name — the same vocabulary `link` accepts. */
   kind: string;
-  /** `"outgoing"` when this memory is the edge's source, else `"incoming"`. */
-  direction: string;
+  direction: "incoming" | "outgoing";
   /** Decimal string of the memory at the other end. */
   peer: string;
   weight: number;
@@ -332,28 +1590,167 @@ export interface MemoryEdge {
   annotation?: string | null;
 }
 
-/**
- * `memoryInspect` result.
- *
- * There is no `found` flag: the edge answers an unknown (or another tenant's)
- * id with `404`, which surfaces here as a thrown `BrainHttpError`.
- */
-export interface MemoryInspect {
+export interface MemoryInspectQuery {
+  asOf?: MemoryTimestamp;
+  include?: "vector";
+  /** Maximum rows per section and link direction, from 1 to 200 (default 50). */
+  sectionLimit?: number;
+  /** Include the source context and paged assertion rows and stage receipts. */
+  trace?: boolean;
+  /** Rows per traced collection page; requires `trace`. */
+  limit?: number;
+  /** Continuation tokens per traced collection; requires `trace`. */
+  cursors?: Partial<Record<InspectCollection, string>>;
+}
+
+/** A traced inspect collection that pages by its own continuation token. */
+export type InspectCollection =
+  | "assertions"
+  | "detect_findings"
+  | "compose_used"
+  | "compose_unused"
+  | "compose_outcomes"
+  | "admit_outcomes"
+  | "admit_downgrades"
+  | "admit_diagnostics";
+
+/** Half-open UTF-8 byte range. */
+export interface MemoryTextRange {
+  start: number;
+  end: number;
+}
+
+export interface MemoryInspectSection<T> {
+  items: T[];
+  total: number | null;
+  truncated: boolean;
+}
+
+export interface InspectStatement {
+  id: string;
+  subject: string;
+  predicate: string;
+  object: StatementObject;
+  /** `negative` for a value the memory denies or replaces: the subject does
+   * not hold it. */
+  polarity: Polarity;
+  kind: string;
+  confidence: number;
+  state: ClaimState;
+  validFrom: MemoryTimestamp;
+  validTo: MemoryTimestamp | null;
+  supersededBy: string | null;
+  templatedQuestions: string[];
+}
+
+export interface InspectEntity {
+  id: string;
+  name: string | null;
+  typeQname: string;
+  /** The entity's open kind (`person`, `organization`, `place`, `thing` or a
+   * user detection label); `null` when no labelled evidence named it. */
+  kind: string | null;
+  aliases: string[];
+}
+
+export interface InspectRelation {
+  id: string;
+  subject: string;
+  predicate: string;
+  object: string;
+  validFrom: MemoryTimestamp;
+  validTo: MemoryTimestamp | null;
+  state: "active" | "superseded" | "tombstoned";
+  /** `negative`: the source denies the relation. */
+  polarity: Polarity;
+}
+
+export interface InspectQuestion {
+  ordinal: number;
+  source: MatchedQuestion["source"];
+  text: string;
+  answerRange?: MemoryTextRange;
+}
+
+export interface InspectKeyword {
+  field: string;
+  term: string;
+  ranges: MemoryTextRange[];
+}
+
+export interface InspectIndex {
+  index: "text" | "meaning" | "question" | "graph" | "relationship_search";
+  state: MemoryPipelineSummary["state"];
+  at: MemoryTimestamp | null;
+}
+
+export interface MemoryInspectSections {
+  statements?: MemoryInspectSection<InspectStatement>;
+  entities?: MemoryInspectSection<InspectEntity>;
+  relations?: MemoryInspectSection<InspectRelation>;
+  links: MemoryInspectSection<MemoryEdge>;
+  questions?: MemoryInspectSection<InspectQuestion>;
+  keywords?: MemoryInspectSection<InspectKeyword>;
+  indexing?: MemoryInspectSection<InspectIndex>;
+  exchange?: MemoryInspectSection<ExchangeMember>;
+}
+
+export type MemoryInspectSectionName = keyof MemoryInspectSections;
+
+export interface MemoryInspect extends HttpMetadata {
   memoryId: string;
   text: string;
-  artifact: StageArtifact;
-  /**
-   * Memory↔memory edges anchored at this memory, both directions.
-   *
-   * The read side of `link`. Distinct from `artifact.graph`, which is the
-   * extractor's write-time knowledge graph and never contains an edge
-   * asserted through `link`.
-   */
-  edges: MemoryEdge[];
-  /** How many edges are anchored at this memory before the per-direction cap; show this to users instead of `edges.length`. */
-  edgeTotalCount?: number | null | undefined;
-  /** True when `edges` is only part of the set; code that treats `edges` as complete without reading this is wrong. */
-  edgesTruncated: boolean;
+  sections: MemoryInspectSections;
+  pending: MemoryInspectSectionName[];
+  vector?: number[];
+  /** Source metadata, on traced reads. */
+  sourceContext?: SourceContext | null;
+  /** Assertion and receipt pages of the published derivation, on traced reads. */
+  assertionInspect?: AssertionInspectView | null;
+}
+
+const memoryInspectSectionNames = [
+  "statements",
+  "entities",
+  "relations",
+  "links",
+  "questions",
+  "keywords",
+  "indexing",
+  "exchange",
+] satisfies MemoryInspectSectionName[];
+
+function invalidMemoryInspectField(field: string): BrainHttpError {
+  return new BrainHttpError(0, "protocol", `invalid memory inspect field: ${field}`);
+}
+
+function memoryInspectObject(value: unknown, field: string): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw invalidMemoryInspectField(field);
+  }
+  return value as Record<string, unknown>;
+}
+
+export function decodeMemoryInspect(value: unknown): MemoryInspect {
+  const inspect = memoryInspectObject(value, "body");
+  const sections = memoryInspectObject(inspect.sections, "sections");
+  for (const name of memoryInspectSectionNames) {
+    if (name !== "links" && !Object.hasOwn(sections, name)) continue;
+    const path = `sections.${name}`;
+    const section = memoryInspectObject(sections[name], path);
+    if (!Array.isArray(section.items)) throw invalidMemoryInspectField(`${path}.items`);
+    if (section.total !== null) assertSafeCount(section.total, `${path}.total`);
+    if (typeof section.truncated !== "boolean") {
+      throw invalidMemoryInspectField(`${path}.truncated`);
+    }
+  }
+  if (
+    !Array.isArray(inspect.pending) ||
+    !inspect.pending.every((name) => memoryInspectSectionNames.some((section) => section === name))
+  ) {
+    throw invalidMemoryInspectField("pending");
+  }
+  return value as MemoryInspect;
 }
 
 // --- entities --------------------------------------------------------------
@@ -361,11 +1758,13 @@ export interface MemoryInspect {
 /** `GET /v1/entities` filters. Omit a field to leave that filter off. */
 export interface ListEntitiesQuery {
   /**
-   * Entity-type filter. Effectively REQUIRED today: the edge and gateway pass
-   * `0`/omitted through as "every type", but Brain v1.0 rejects that with
-   * `400` ("entity_type_id filter is required"). Pass a real type id.
+   * The entity type to list, sent as `type_id`: an `EntityType.entityTypeId`
+   * from `listEntityTypes`. Omitted, every type of the space is listed.
    */
   typeId?: number;
+  /** Open kind to keep (`person`, `organization`, … or a user detection
+   * label, with or without its schema namespace); omitted = every kind. */
+  kind?: string;
   /** Canonical-name prefix filter. */
   prefix?: string;
   /** Minimum mention count (`0`/omitted = no floor). */
@@ -380,10 +1779,26 @@ export interface ListEntitiesQuery {
    * filters identical across pages — the cursor is bound to them. */
   cursor?: string;
 }
-export interface EntityDetail {
+export interface EntityDetail extends HttpMetadata {
   entityId: string;
-  entityTypeId: number;
-  canonicalName: string;
+  /** The declared entity type; `null` for an entity of open type. */
+  entityTypeId: number | null;
+  /** The entity's open, coarse kind (`person`, `organization`, `place`,
+   * `thing` or a user detection label), taken from the labelled evidence that
+   * created it; `null` when no labelled evidence created it. */
+  kind: string | null;
+  /**
+   * Canonical display name, or `null` when no readable spelling is left.
+   *
+   * An entity row holds no name of its own: the spelling lives on the mentions
+   * that supplied it, sealed under each contributing subject's key. Erase
+   * every one of those subjects and the name is unrecoverable while the entity
+   * itself remains — it keeps its type, its aliases, its edges and this id.
+   *
+   * `null` is an erased name, never an empty one. Do not substitute `""`: the
+   * two are different facts, and only one of them is recoverable by renaming.
+   */
+  canonicalName: string | null;
   aliases: string[];
   /** The opaque attribute blob as lowercase hex; absent when empty.
    *
@@ -392,8 +1807,19 @@ export interface EntityDetail {
    * saw. Reading it here is the only way to write it back. */
   attributes?: string;
   mentionCount: number;
-  createdAtUnixNanos: bigint;
-  updatedAtUnixNanos: bigint;
+  /**
+   * First-mention time, or `null` when none is readable.
+   *
+   * An entity row carries no time of its own; this is read from a readable
+   * mention, so it is gone for the same reason the name is. **Never render
+   * `null` as `0n`** — the entity was not first mentioned at the epoch, and a
+   * caller that substitutes one sorts it to the beginning of every list it
+   * appears in.
+   */
+  createdAtUnixNanos: bigint | null;
+  /** Last-mention time, or `null` when none is readable. Same rule as
+   * `createdAtUnixNanos`. */
+  updatedAtUnixNanos: bigint | null;
   /** The entity this one was merged into, or `null`. */
   mergedInto: string | null;
   /** The merge redirects `getEntity` followed to reach this entity, oldest
@@ -405,8 +1831,14 @@ export interface EntityDetail {
    * response says the id changed, so a caller that ignores this field
    * silently attributes `C`'s name, aliases and mentions to `A`. */
   resolvedFrom: string[];
+  /** Live entities in the same space that a merge proposal pairs with this
+   * one, on either side: at most 8, distinct, never this entity. A non-empty
+   * list invites `mergeEntities`; merging or deleting either side removes the
+   * pair. Filled only by `getEntity`; always empty on list, update and
+   * rename. */
+  duplicateCandidates: string[];
 }
-export interface ListEntitiesResult {
+export interface ListEntitiesResult extends HttpMetadata {
   entities: EntityDetail[];
   count: number;
   /** Present when more rows follow; pass it back as `cursor`. */
@@ -416,10 +1848,14 @@ export interface CreateEntityInput {
   /** `>= 1` — `0` is not a type and is rejected (`422`). */
   entityTypeId: number;
   canonicalName: string;
-  /** At most 64. */
+  /**
+   * Alternate names: at most 8, each non-blank and at most 256 bytes. Brain
+   * deduplicates them after normalising. A breach is a `400` whose
+   * `fieldErrors` name `aliases`.
+   */
   aliases?: string[];
 }
-export interface CreateEntityResult {
+export interface CreateEntityResult extends HttpMetadata {
   entityId: string;
 }
 export interface ResolveEntityInput {
@@ -431,47 +1867,79 @@ export interface ResolveEntityInput {
   /** Mint a new entity on a miss (default false — a pure read). */
   allowCreate?: boolean;
 }
-export interface ResolveEntityResult {
+export interface ResolveEntityResult extends HttpMetadata {
+  /** `"resolved"`, `"created"`, `"ambiguous"` or `"not_found"`. Any other
+   * value comes from a server newer than this build. */
   outcome: string;
-  tier: number;
+  tier: ResolutionTier;
   confidence: number;
   /** The resolved entity, or `null` when nothing matched. */
   entityId: string | null;
   candidateIds: string[];
+  /** `true` when the candidate matched as a short form of a name or alias
+   * ("Acme" of "Acme Corp"); its confidence is `0.9` times the share of the
+   * name's words it keeps. */
+  shortForm: boolean;
 }
 
 // --- traversal -------------------------------------------------------------
 export interface TraverseInput {
-  /** `outgoing` (default), `incoming`, or `both`. */
-  direction?: string;
+  /** `"outgoing"` (default), `"incoming"`, or `"both"`. */
+  direction?: "outgoing" | "incoming" | "both";
   /** Relation types to follow (empty/omitted = every type). */
   relationTypes?: string[];
-  /** Max hop depth; omitted → 3, clamped to `1..=5`. */
+  /** Open labels to follow (empty/omitted = every label). */
+  labels?: string[];
+  /** Max hop depth; omitted → 3, in `1..=5`. */
   maxDepth?: number;
-  /** Max nodes to visit; omitted → 100, clamped to `1..=1000`. */
+  /** Max entities to reach besides the start; omitted → 100, in `1..=1000`. */
   maxNodes?: number;
+  /** Keep only relations valid at this instant. Not with the window bounds. */
+  asOfUnixNanos?: bigint;
+  /** Keep only relations whose validity overlaps `[validFrom, validTo)`;
+   * either bound may be omitted. Not with `asOfUnixNanos`. */
+  validFromUnixNanos?: bigint;
+  validToUnixNanos?: bigint;
   /** Include superseded relations (default false). */
   includeSuperseded?: boolean;
+  /** Follow every relation whatever its polarity and modality (default
+   * false). Without it the walk follows affirmed actual or habitual relations,
+   * and affirmed intended or scheduled ones whose `validFrom` has come by
+   * `asOfUnixNanos` when given, else by the time of the read. */
+  includeQualified?: boolean;
 }
-export interface TraversalStep {
-  relationId: string;
+/** How a step walked its relation: `forward` from the relation's `from`
+ * endpoint to its `to`, `reverse` against it. */
+export type StepDirection = "forward" | "reverse";
+/** One hop in walk order: `from` is the entity the walk left, `to` the one it
+ * reached, so each step's `to` is the next step's `from`. */
+export interface TraversalStep extends RelationIdentity {
   from: string;
   to: string;
-  relationType: string;
+  direction: StepDirection;
   depth: number;
-  /** Display name of `from`; absent when it could not be resolved.
-   *
-   * The server resolves these so a caller does not have to; without them every consumer re-queries each id just to print a name. */
-  fromName?: string;
-  /** Display name of `to`; absent when it could not be resolved. */
-  toName?: string;
+  polarity: Polarity;
+  modality: Modality;
+  recurrence: Recurrence;
 }
 export interface TraversalPath {
   steps: TraversalStep[];
 }
+/** The start, or an entity a returned path reached. */
+export interface TraversalNode {
+  entityId: string;
+  /** Readable name; `null` when no readable mention names it. */
+  name: string | null;
+  /** Open kind; `null` when no labelled evidence created the entity. */
+  kind: string | null;
+}
 export interface TraverseResult {
   paths: TraversalPath[];
+  /** The start and every entity a returned path touches. */
+  nodes: TraversalNode[];
+  /** Equals `paths.length`; a lower bound when `truncated`. */
   totalPaths: number;
+  /** A bound cut the walk short. */
   truncated: boolean;
 }
 
@@ -479,15 +1947,23 @@ export interface TraverseResult {
 
 /** `GET /v1/entities/{id}/relations` filters; the anchor is the path id. */
 export interface ListRelationsQuery {
-  /** `from`/`outgoing`/`out` (default) or `to`/`incoming`/`in`. There is no
-   * `both` (`400`): list each direction and merge. */
-  direction?: string;
+  /** `"from"` (default) or `"to"`. There is no `both` (`400`): list each
+   * direction and merge. */
+  direction?: "from" | "to";
   /**
    * Relation-type filter; omitted = any type. Named `type` because that is the
    * query parameter the edge reads — its Rust field is `relation_type` with
    * `#[serde(rename = "type")]`, so the manifest's JSON name is what counts.
    */
   type?: string;
+  /** Open-label filter; omitted = any label. */
+  label?: string;
+  /** Keep only relations valid at this instant. Not with the window bounds. */
+  asOfUnixNanos?: bigint;
+  /** Keep only relations whose validity overlaps `[validFrom, validTo)`;
+   * either bound may be omitted. Not with `asOfUnixNanos`. */
+  validFromUnixNanos?: bigint;
+  validToUnixNanos?: bigint;
   /** Include superseded relations (default false). */
   includeSuperseded?: boolean;
   /** Include tombstoned relations (default false). */
@@ -503,21 +1979,92 @@ export interface GetRelationQuery {
   /** Follow supersession to the current chain head (default true). */
   followSupersession?: boolean;
 }
-export interface RelationDetail {
+export type GenericRelationSlot =
+  | "object"
+  | "recipient"
+  | "participant"
+  | "destination"
+  | "location"
+  | "origin"
+  | "qualifier";
+
+/** The participant slot an edge's target fills and, when one names it, the
+ * role's name. A `qualifier` role always carries its name. */
+export interface RelationRole {
+  slot: GenericRelationSlot;
+  name?: string;
+}
+
+/** The open label of a `brain:related_to` relation. */
+export interface OpenRelationLabel {
+  /** The predicate surface as stated. */
+  text: string;
+  /** The sense of the surface. */
+  definition: string;
+  /** The part the target entity plays in the fact that projected the
+   * relation; `null` on a directly written relation. */
+  role: RelationRole | null;
+  /** The canonical predicate the relation states; `null` on a directly
+   * written relation. */
+  predicateId: number | null;
+}
+
+/** One evidencing memory and, when one projected the relation, its assertion. */
+export interface RelationSource {
+  /** The memory (decimal string). */
+  memoryId: string;
+  /** `null` for a directly written relation. */
+  assertionId: AssertionId | null;
+}
+
+/** The memories behind a relation: `count` distinct memories, of which the
+ * first 32 in evidence order are listed in `sources`. */
+export interface RelationEvidence {
+  count: number;
+  sources: RelationSource[];
+}
+
+/** The identity every relation read names a relation by: list rows, detail,
+ * traversal steps and graph-export relation edges. */
+export interface RelationIdentity {
   relationId: string;
+  /** Canonical relation type, `namespace:name`. */
   relationType: string;
+  /** `null` on a declared relation type. */
+  openLabel: OpenRelationLabel | null;
+  /** The relation reads the same from either endpoint: listed from both and
+   * traversed either way. */
+  symmetric: boolean;
+  evidence: RelationEvidence;
+}
+
+interface RelationEndpoints extends HttpMetadata {
   fromEntity: string;
+  /** `fromEntity`'s canonical name; `null` when unknown. */
+  fromName: string | null;
+  /** `fromEntity`'s open kind (`person`, `organization`, ...); `null` when unknown. */
+  fromKind: string | null;
   toEntity: string;
+  /** `toEntity`'s canonical name; `null` when unknown. */
+  toName: string | null;
+  /** `toEntity`'s open kind; `null` when unknown. */
+  toKind: string | null;
+  polarity: Polarity;
+  modality: Modality;
+  recurrence: Recurrence;
+}
+
+/** The validity, version chain and lifecycle of a relation. */
+export interface RelationRecord {
   confidence: number;
   validFromUnixNanos: bigint;
   /** `0n` = still valid. */
   validToUnixNanos: bigint;
-  isSymmetric: boolean;
-  /** The opaque property blob as lowercase hex; absent when empty.
+  /** The opaque property blob as lowercase hex; `null` when empty.
    *
    * A supersede REPLACES the blob, so revising only a relation's validity
    * drops its properties unless the caller read them back first. */
-  properties?: string;
+  properties: string | null;
 
   // --- supersession + provenance ---------------------------------------
   //
@@ -529,10 +2076,10 @@ export interface RelationDetail {
 
   /** Position in the supersession chain, 1-based. */
   version: number;
-  /** The relation that replaced this one; absent while it is current. */
-  supersededBy?: string;
-  /** The relation this one replaced; absent if it is the first. */
-  supersedes?: string;
+  /** The relation that replaced this one; `null` while it is current. */
+  supersededBy: string | null;
+  /** The relation this one replaced; `null` if it is the first. */
+  supersedes: string | null;
   /** First relation in the chain — the edge's stable identity across every
    * revision of it, and so the key to group revisions by. `relationId`
    * changes on each supersede; this does not. */
@@ -546,14 +2093,15 @@ export interface RelationDetail {
    * whether; this says when. */
   tombstonedAtUnixNanos: bigint;
   tombstoned: boolean;
-  /** Display name of `fromEntity`; absent when it could not be resolved.
-   *
-   * The server resolves these so a caller does not have to; without them every consumer re-queries each id just to print a name. */
-  fromName?: string;
-  /** Display name of `toEntity`; absent when it could not be resolved. */
-  toName?: string;
 }
-export interface ListRelationsResult {
+
+/** A relation as detail and both list directions return it: its identity,
+ * qualification, endpoints in the direction the fact reads, and `record`. */
+export interface RelationDetail extends RelationEndpoints, RelationIdentity {
+  record: RelationRecord;
+}
+
+export interface ListRelationsResult extends HttpMetadata {
   relations: RelationDetail[];
   count: number;
   /** Present when more rows follow; pass it back as `cursor`. */
@@ -586,7 +2134,10 @@ export type StatementValue =
   | { type: "float"; value: number }
   | { type: "bool"; value: boolean }
   | { type: "unix_nanos"; value: bigint }
-  | { type: "blob"; value: number[] };
+  /** Opaque bytes as a lowercase hex string. */
+  | { type: "blob"; value: string }
+  /** A stated time in its single ISO 8601 / EDTF form ("T09:30", "2026-12-21", "T10:05/T10:19"). */
+  | { type: "time"; value: string };
 
 /** `GET /v1/statements` filters. */
 export interface ListStatementsQuery {
@@ -613,15 +2164,49 @@ export interface GetStatementQuery {
   /** Follow supersession to the current chain head (default true). */
   followSupersession?: boolean;
 }
-export interface StatementDetail {
+export interface StatementDetail extends HttpMetadata {
   statementId: string;
   kind: string;
   subject: string;
+  /** The entity subject's canonical name; `null` for a pending or memory
+   * subject, or when unknown. */
+  subjectName: string | null;
+  /** The entity subject's open kind; `null` when unknown. */
+  subjectKind: string | null;
   predicate: string;
   object: StatementObject;
+  /** The entity object's canonical name; `null` for an object that is not an
+   * entity, or when unknown. */
+  objectName: string | null;
+  /** The entity object's open kind; `null` when unknown. */
+  objectKind: string | null;
+  /** `positive` when the claim affirms its object; `negative` when it denies
+   * it: a value the subject does not hold (a replaced or ruled-out value),
+   * never to be read as the value the subject has. */
+  polarity: Polarity;
+  /** Supporting memory IDs as decimal strings. */
+  evidence: string[];
   confidence: number;
+  /**
+   * The claim's stored state: `current`, `superseded`, `contested`, `stale`,
+   * `unsupported`, `retracted`, `voided`, or `unspecified`.
+   *
+   * `contested` is the one that asks something of a caller: the cell's value
+   * is disputed, no claim in it is current, and every contesting claim carries
+   * it. Closing a contest means naming one of them as the survivor — never a
+   * choice the engine makes.
+   *
+   * Distinct from `tombstoned`, which is whether the row is deleted, and from
+   * `supersededBy`, which is one claim's link to its replacement. Read
+   * `unspecified` as "this server said nothing", never as `current`.
+   */
+  state: string;
   /** When the content happened (`0n` = unset). */
   eventAtUnixNanos: bigint;
+  /** When an event happened as its source states it (`"T10:05"`,
+   * `"T10:05/T10:19"`, `"2026-12-21"`), whether or not it names an instant;
+   * `null` for a claim that is no event or states no time. */
+  eventTime: string | null;
   validFromUnixNanos: bigint;
   /** `0n` = still valid. */
   validToUnixNanos: bigint;
@@ -656,17 +2241,11 @@ export interface StatementDetail {
   /** When it was tombstoned (`0n` = not tombstoned). `tombstoned` says
    * whether; this says when. */
   tombstonedAtUnixNanos: bigint;
-  /** Tombstone reason code (`0` = none) — why it was retired, where
-   * `tombstoned` only says that it was. */
-  tombstoneReason: number;
-  /** Display name of `subject`; absent when it could not be resolved.
-   *
-   * The server resolves these so a caller does not have to; without them every consumer re-queries each id just to print a name. */
-  subjectName?: string;
-  /** Display name of an entity object (absent for values); absent when it could not be resolved. */
-  objectName?: string;
+  /** Why it was retired (`"none"` while it is live), where `tombstoned`
+   * only says that it was. */
+  tombstoneReason: TombstoneReason;
 }
-export interface ListStatementsResult {
+export interface ListStatementsResult extends HttpMetadata {
   statements: StatementDetail[];
   count: number;
   /** Present when more rows follow; pass it back as `cursor`. */
@@ -689,20 +2268,67 @@ export interface GraphFetchQuery {
   includeMemoryEdges?: boolean;
   /** Include tombstoned statements/relations (default false). */
   includeTombstoned?: boolean;
+  /** Keep only relations and statements valid at this instant. Not with the window bounds. */
+  asOfUnixNanos?: bigint;
+  /** Keep only relations whose validity overlaps `[validFrom, validTo)`;
+   * either bound may be omitted. Not with `asOfUnixNanos`. */
+  validFromUnixNanos?: bigint;
+  validToUnixNanos?: bigint;
 }
 export interface GraphNode {
   id: string;
   kind: string;
   label: string;
-  typeQname: string;
+  /** An entity's declared type qname; `null` for an open-type entity and
+   * every other node. */
+  typeQname: string | null;
+  /** An entity's open kind; `null` when unknown and for every other node. */
+  entityKind: string | null;
+  /** A statement node's claim state; absent on every other node. */
+  state?: ClaimState;
 }
-export interface GraphEdge {
+/** The statement a `fact` or `has_statement` edge projects. */
+export interface GraphStatement {
+  statementId: string;
+  /** The predicate's registry qname. */
+  predicate: string;
+  state: ClaimState;
+  /** `negative`: the source denies the claim; it is never a value of its
+   * subject. */
+  polarity: Polarity;
+}
+interface GraphEdgeEndpoints {
   fromId: string;
   toId: string;
-  kind: string;
-  label: string;
 }
-export interface GraphPage {
+
+export type GraphEdge = GraphEdgeEndpoints &
+  (
+    | ({
+        kind: "relation";
+        statement?: never;
+        polarity: Polarity;
+        modality: Modality;
+        recurrence: Recurrence;
+      } & RelationIdentity)
+    | {
+        kind: "fact" | "has_statement";
+        label: string;
+        statement: GraphStatement;
+        polarity?: never;
+        modality?: never;
+        recurrence?: never;
+      }
+    | {
+        kind: EdgeKind | "mentions";
+        label: string;
+        statement?: never;
+        polarity?: never;
+        modality?: never;
+        recurrence?: never;
+      }
+  );
+export interface GraphPage extends HttpMetadata {
   nodes: GraphNode[];
   edges: GraphEdge[];
   /** Absent on the last page. */
@@ -718,40 +2344,38 @@ export interface SchemaGetQuery {
   /** Version; `0`/omitted = the current one. */
   version?: number;
 }
-export interface Schema {
+export interface Schema extends HttpMetadata {
   namespace: string;
   schemaVersion: number;
   schemaDocument: string;
   uploadedAtUnixNanos: bigint;
-  validatorVersion: number;
 }
 export interface SchemaError {
+  /** Stable schema validation issue code. */
   code: string;
   message: string;
   line: number;
   column: number;
   length: number;
-  severity: number;
+  severity: SchemaSeverity;
 }
 export interface SchemaUploadInput {
   schemaDocument: string;
   /** Validate without persisting (default false). */
   dryRun?: boolean;
   /** Accept a backward-incompatible change (default false). */
-  allowBreaking?: boolean;
   /** Where this document declares: `"namespace"` (the default — the tenant's
    * base, which every space resolves) or `"space"` (an overlay at the caller's
-   * effective space, which only that space resolves). Case-insensitive;
-   * anything else the edge refuses rather than narrowing to the base.
+   * effective space, which only that space resolves). Anything else the edge
+   * refuses rather than narrowing to the base.
    *
    * Omitted reads as the namespace base. It is NOT inferred from the
    * effective space, which almost every request names. */
   scope?: "namespace" | "space";
 }
-export interface SchemaUploadResult {
+export interface SchemaUploadResult extends HttpMetadata {
   namespace: string;
   schemaVersion: number;
-  backwardCompatible: boolean;
   validationErrors: SchemaError[];
 }
 export interface SchemaValidateInput {
@@ -762,7 +2386,7 @@ export interface SchemaValidateInput {
    * space; anything but those two values is rejected. */
   scope?: string;
 }
-export interface SchemaValidateResult {
+export interface SchemaValidateResult extends HttpMetadata {
   namespace: string;
   wouldBeVersion: number;
   validationErrors: SchemaError[];
@@ -777,7 +2401,7 @@ export interface SchemaReplaceInput {
    * space; anything but those two values is rejected. */
   scope?: string;
 }
-export interface SchemaReplaceResult {
+export interface SchemaReplaceResult extends HttpMetadata {
   namespace: string;
   schemaVersion: number;
   droppedCount: number;
@@ -793,8 +2417,9 @@ export interface CreateSpaceInput {
   /** Opaque caller metadata. Write-only: no op returns it. */
   metadata?: string;
 }
-export interface SpaceProvision {
-  space: string;
+export interface SpaceProvision extends HttpMetadata {
+  /** The id the deployment names the space by. */
+  spaceId: string;
   /**
    * Whether THIS call created it. The op is idempotent, so the rest of the
    * body is identical either way and this is the only thing that tells
@@ -810,13 +2435,14 @@ export interface ListSpacesQuery {
   limit?: number;
 }
 export interface SpaceSummary {
-  space: string;
+  /** The id the deployment names the space by. */
+  spaceId: string;
   createdAtUnixNanos: bigint;
   lastActiveUnixNanos: bigint;
   memoryCount: number;
   sessionCount: number;
 }
-export interface ListSpacesResult {
+export interface ListSpacesResult extends HttpMetadata {
   spaces: SpaceSummary[];
   /**
    * `false` when the listing covered only the caller's shard. Treat a `false`
@@ -825,8 +2451,327 @@ export interface ListSpacesResult {
    */
   crossShardComplete: boolean;
 }
-export interface SpaceErased {
-  space: string;
+/** A figure the engine reports exactly, or says it cannot report now. */
+export type Known<T> = { state: "exact"; value: T } | { state: "unknown"; reason: UnknownReason };
+export type SpaceCardinality = { exactness: "exact"; value: number } | { exactness: "unindexed" };
+
+export interface SpaceCounts {
+  memories: SpaceCardinality;
+  entities: SpaceCardinality;
+  relations: SpaceCardinality;
+  sessions: SpaceCardinality;
+  statements: SpaceCardinality;
+  forgotten: SpaceCardinality;
+}
+
+export interface MemoryKindCounts {
+  episodic: SpaceCardinality;
+  semantic: SpaceCardinality;
+  consolidated: SpaceCardinality;
+}
+/** Bytes stored per store class. */
+export interface StoreClassBytes {
+  records: number;
+  vectors: number;
+  lexical: number;
+  graph: number;
+}
+export type ExtractionMode = "enabled" | "disabled";
+
+/** `GET /v1/spaces/{space}/state`. */
+export interface SpaceState extends HttpMetadata {
+  extraction: ExtractionMode;
+  counts: Known<SpaceCounts>;
+  byKind: Known<MemoryKindCounts>;
+  storedBytes: Known<StoreClassBytes>;
+  /** Advances whenever the space's statistics are recomputed. */
+  statsEpoch: number;
+}
+
+export function assertSafeCount(value: unknown, field: string): asserts value is number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    throw new BrainHttpError(0, "protocol", `invalid count field: ${field}`);
+  }
+}
+
+function spaceStateObject(value: unknown, field: string): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new BrainHttpError(0, "protocol", `invalid space state field: ${field}`);
+  }
+  return value as Record<string, unknown>;
+}
+
+function spaceStateValues(value: unknown, group: string): Record<string, unknown> | undefined {
+  const figure = spaceStateObject(value, group);
+  if (figure.state === "unknown") return undefined;
+  if (figure.state !== "exact") {
+    throw new BrainHttpError(0, "protocol", `invalid space state field: ${group}.state`);
+  }
+  return spaceStateObject(figure.value, `${group}.value`);
+}
+
+function validateSpaceCounts(value: unknown, group: string, fields: readonly string[]): void {
+  const values = spaceStateValues(value, group);
+  if (values === undefined) return;
+  for (const field of fields) {
+    const path = `${group}.value.${field}`;
+    const count = spaceStateObject(values[field], path);
+    switch (count.exactness) {
+      case "unindexed":
+        break;
+      case "exact":
+        assertSafeCount(count.value, `${path}.value`);
+        break;
+      default:
+        throw new BrainHttpError(0, "protocol", `invalid space state field: ${path}.exactness`);
+    }
+  }
+}
+
+export function decodeSpaceState(value: unknown): SpaceState {
+  const state = spaceStateObject(value, "state");
+  if (state.extraction !== "enabled" && state.extraction !== "disabled") {
+    throw new BrainHttpError(0, "protocol", "invalid space state field: extraction");
+  }
+  validateSpaceCounts(state.counts, "counts", [
+    "memories",
+    "entities",
+    "relations",
+    "sessions",
+    "statements",
+    "forgotten",
+  ] satisfies (keyof SpaceCounts)[]);
+  validateSpaceCounts(state.byKind, "byKind", [
+    "episodic",
+    "semantic",
+    "consolidated",
+  ] satisfies (keyof MemoryKindCounts)[]);
+  const storedBytes = spaceStateValues(state.storedBytes, "storedBytes");
+  if (storedBytes !== undefined) {
+    for (const field of [
+      "records",
+      "vectors",
+      "lexical",
+      "graph",
+    ] satisfies (keyof StoreClassBytes)[]) {
+      assertSafeCount(storedBytes[field], `storedBytes.value.${field}`);
+    }
+  }
+  assertSafeCount(state.statsEpoch, "statsEpoch");
+  return value as SpaceState;
+}
+
+/** Options for waiting on an accepted-write watermark. */
+export interface HttpWaitSettledOptions {
+  timeoutMs: number;
+  acceptedWriteLsn?: bigint;
+  signal?: AbortSignal;
+}
+
+export interface SpaceStatusFailure {
+  writeLsn: bigint;
+  member: number;
+  stage: LifecycleStage;
+  cause: LifecycleFailureCause;
+  /** When the failure was recorded, if known. */
+  atUnixNanos: bigint | null;
+  /** Decimal ID of the memory the failed member wrote, if known. */
+  memoryId: string | null;
+}
+
+export type SchemaRederivationState = "idle" | "running" | "complete" | "failed";
+
+/** Background progress for the active schema generation. */
+export interface SchemaRederivationStatus {
+  schemaGenerationId: SchemaGenerationId;
+  state: SchemaRederivationState;
+  scanComplete: boolean;
+  examined: bigint;
+  replaced: bigint;
+  skipped: bigint;
+  pending: bigint;
+  failed: bigint;
+}
+
+/** Settlement snapshot for the addressed space. */
+export interface SpaceStatus extends HttpMetadata {
+  acceptedWriteLsn: bigint;
+  settledThroughLsn: bigint;
+  settled: boolean;
+  extractionPending: number;
+  entityResolutionPending: number;
+  statementIndexingPending: number;
+  lexicalPublicationPending: number;
+  statementVectorsQueued: number;
+  statementVectorsInFlight: number;
+  autoEdgesPending: number;
+  temporalEdgesPending: number;
+  failedWrites: number;
+  firstFailure: SpaceStatusFailure | null;
+  latestFailure: SpaceStatusFailure | null;
+  schemaRederivation: SchemaRederivationStatus;
+}
+
+export class HttpSettlementFailed extends BrainHttpError {
+  constructor(
+    public readonly targetLsn: bigint,
+    public readonly failure: SpaceStatusFailure,
+  ) {
+    super(
+      0,
+      "settlement_failed",
+      `write ${failure.writeLsn} member ${failure.member} blocks settlement through ${targetLsn}`,
+    );
+    this.name = "HttpSettlementFailed";
+  }
+}
+
+function invalidField(field: string): never {
+  throw new BrainHttpError(0, "protocol", `invalid settlement field: ${field}`);
+}
+
+function objectField(value: unknown, field: string): Record<string, unknown> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return invalidField(field);
+  }
+  return value as Record<string, unknown>;
+}
+
+function decimalU64(value: unknown, field: string): bigint {
+  return parseDecimalU64(value, field, invalidField);
+}
+
+function lifecycleStage(value: unknown): LifecycleStage {
+  if (typeof value === "number" && typeof LifecycleStage[value] === "string") {
+    return value as LifecycleStage;
+  }
+  return invalidField("stage");
+}
+
+function lifecycleFailureCause(value: unknown): LifecycleFailureCause {
+  if (typeof value === "number" && typeof LifecycleFailureCause[value] === "string") {
+    return value as LifecycleFailureCause;
+  }
+  return invalidField("cause");
+}
+
+function memberField(value: unknown): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 0xffff_ffff) {
+    return invalidField("member");
+  }
+  return value;
+}
+
+const statusFailureStages = new Map([
+  ["extraction", LifecycleStage.Extraction],
+  ["entity_resolution", LifecycleStage.EntityResolution],
+  ["statement_indexing", LifecycleStage.StatementIndexing],
+  ["lexical_publication", LifecycleStage.LexicalPublication],
+  ["statement_vectors", LifecycleStage.StatementVectors],
+  ["auto_edges", LifecycleStage.AutoEdges],
+  ["temporal_edges", LifecycleStage.TemporalEdges],
+]);
+
+const statusFailureCauses = new Map([
+  ["permanent_provider_failure", LifecycleFailureCause.PermanentProviderFailure],
+  ["retry_exhausted", LifecycleFailureCause.RetryExhausted],
+  ["publication_failed", LifecycleFailureCause.PublicationFailed],
+  ["invalid_data", LifecycleFailureCause.InvalidData],
+]);
+
+function namedEnumField<T>(value: unknown, names: ReadonlyMap<string, T>, field: string): T {
+  if (typeof value !== "string") return invalidField(field);
+  return names.get(value) ?? invalidField(field);
+}
+
+function failureFields(value: Record<string, unknown>) {
+  return {
+    stage: lifecycleStage(value.stage),
+    cause: lifecycleFailureCause(value.cause),
+  };
+}
+
+function optionalNanos(value: unknown): bigint | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "bigint") return value;
+  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return BigInt(value);
+  return invalidField("atUnixNanos");
+}
+
+function optionalMemoryId(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "string" && /^(?:0|[1-9][0-9]{0,38})$/.test(value)) return value;
+  return invalidField("memoryId");
+}
+
+function decodeFailure(value: unknown): SpaceStatusFailure | null {
+  if (value === null) return null;
+  const failure = objectField(value, "failure");
+  return {
+    writeLsn: decimalU64(failure.writeLsn, "writeLsn"),
+    member: memberField(failure.member),
+    stage: namedEnumField(failure.stage, statusFailureStages, "stage"),
+    cause: namedEnumField(failure.cause, statusFailureCauses, "cause"),
+    atUnixNanos: optionalNanos(failure.atUnixNanos),
+    memoryId: optionalMemoryId(failure.memoryId),
+  };
+}
+
+function decodeSchemaRederivation(value: unknown): SchemaRederivationStatus {
+  const progress = objectField(value, "schemaRederivation");
+  const { schemaGenerationId, state, scanComplete } = progress;
+  if (!(schemaGenerationId instanceof Uint8Array)) return invalidField("schemaGenerationId");
+  if (state !== "idle" && state !== "running" && state !== "complete" && state !== "failed") {
+    return invalidField("schemaRederivation.state");
+  }
+  if (typeof scanComplete !== "boolean") return invalidField("schemaRederivation.scanComplete");
+  return {
+    schemaGenerationId,
+    state,
+    scanComplete,
+    examined: decimalU64(progress.examined, "schemaRederivation.examined"),
+    replaced: decimalU64(progress.replaced, "schemaRederivation.replaced"),
+    skipped: decimalU64(progress.skipped, "schemaRederivation.skipped"),
+    pending: decimalU64(progress.pending, "schemaRederivation.pending"),
+    failed: decimalU64(progress.failed, "schemaRederivation.failed"),
+  };
+}
+
+export function decodeSpaceStatus(value: unknown): SpaceStatus {
+  const status = objectField(value, "spaceStatus");
+  if (typeof status.settled !== "boolean") return invalidField("settled");
+  assertSafeCount(status.extractionPending, "extractionPending");
+  assertSafeCount(status.entityResolutionPending, "entityResolutionPending");
+  assertSafeCount(status.statementIndexingPending, "statementIndexingPending");
+  assertSafeCount(status.lexicalPublicationPending, "lexicalPublicationPending");
+  assertSafeCount(status.statementVectorsQueued, "statementVectorsQueued");
+  assertSafeCount(status.statementVectorsInFlight, "statementVectorsInFlight");
+  assertSafeCount(status.autoEdgesPending, "autoEdgesPending");
+  assertSafeCount(status.temporalEdgesPending, "temporalEdgesPending");
+  assertSafeCount(status.failedWrites, "failedWrites");
+  return {
+    ...status,
+    acceptedWriteLsn: decimalU64(status.acceptedWriteLsn, "acceptedWriteLsn"),
+    settledThroughLsn: decimalU64(status.settledThroughLsn, "settledThroughLsn"),
+    settled: status.settled,
+    extractionPending: status.extractionPending,
+    entityResolutionPending: status.entityResolutionPending,
+    statementIndexingPending: status.statementIndexingPending,
+    lexicalPublicationPending: status.lexicalPublicationPending,
+    statementVectorsQueued: status.statementVectorsQueued,
+    statementVectorsInFlight: status.statementVectorsInFlight,
+    autoEdgesPending: status.autoEdgesPending,
+    temporalEdgesPending: status.temporalEdgesPending,
+    failedWrites: status.failedWrites,
+    firstFailure: decodeFailure(status.firstFailure),
+    latestFailure: decodeFailure(status.latestFailure),
+    schemaRederivation: decodeSchemaRederivation(status.schemaRederivation),
+  };
+}
+
+export interface SpaceErased extends HttpMetadata {
+  /** The id the deployment names the space by. */
+  spaceId: string;
   /** `false` when there was no registry row — already erased, or never written to. */
   existed: boolean;
   memoriesForgotten: number;
@@ -842,7 +2787,8 @@ export interface CreateSessionInput {
   sessionId: bigint;
   title?: string;
 }
-export interface SessionProvision {
+export interface SessionProvision extends HttpMetadata {
+  /** The id the deployment names the space by; a request may send it back to address the same space. */
   spaceId: string;
   sessionId: bigint;
   /** Whether THIS call created it; the op is idempotent. */
@@ -861,7 +2807,16 @@ export interface SessionSummary {
   title?: string;
   memoryCount: number;
 }
-export interface ListSessionsResult {
+export interface SessionDetail extends HttpMetadata {
+  sessionId: bigint;
+  title?: string;
+  memoryCount: number;
+  createdAt: MemoryTimestamp;
+  lastActive: MemoryTimestamp;
+}
+
+export interface ListSessionsResult extends HttpMetadata {
+  /** The id the deployment names the space by; a request may send it back to address the same space. */
   spaceId: string;
   sessions: SessionSummary[];
 }
@@ -869,7 +2824,8 @@ export interface DeleteSessionQuery {
   /** The irreversible form, which has to be asked for by name. */
   hard?: boolean;
 }
-export interface SessionErased {
+export interface SessionErased extends HttpMetadata {
+  /** The id the deployment names the space by; a request may send it back to address the same space. */
   spaceId: string;
   sessionId: bigint;
   existed: boolean;
@@ -891,11 +2847,6 @@ export interface UpdateEntityInput {
 }
 export interface RenameEntityInput {
   newCanonicalName: string;
-  /**
-   * Keep the old canonical name as an alias. Defaults to `true`: a name an
-   * entity was known by is how a later mention still resolves to it.
-   */
-  moveToAlias?: boolean;
 }
 export interface MergeEntitiesInput {
   /** The entity to fold into the survivor. */
@@ -903,18 +2854,18 @@ export interface MergeEntitiesInput {
   confidence?: number;
   reason?: string;
 }
-export interface MergeEntitiesResult {
+export interface MergeEntitiesResult extends HttpMetadata {
   auditId: string;
   /** How long the merge stays reversible. */
   gracePeriodSeconds: number;
 }
-export interface UnmergeEntityResult {
+export interface UnmergeEntityResult extends HttpMetadata {
   restoredEntityId: string;
 }
 export interface TombstoneEntityQuery {
   reason?: string;
 }
-export interface TombstoneResult {
+export interface TombstoneResult extends HttpMetadata {
   tombstonedAtUnixNanos: bigint;
 }
 
@@ -943,7 +2894,7 @@ export interface CreateStatementInput {
   /** Memory ids this claim rests on — 128-bit decimal strings. */
   evidence?: string[];
 }
-export interface CreateStatementResult {
+export interface CreateStatementResult extends HttpMetadata {
   statementId: string;
   /**
    * A statement this one automatically superseded, when Brain recognised it
@@ -953,16 +2904,17 @@ export interface CreateStatementResult {
   /** The chain this claim belongs to — its identity across revisions. */
   chainRoot: string;
 }
-export interface SupersedeStatementResult {
+export interface SupersedeStatementResult extends HttpMetadata {
   newStatementId: string;
   chainRoot: string;
   version: number;
 }
 export interface RetireStatementQuery {
-  reason?: number;
+  /** Why it is being retired; the edge reads an omitted reason as `"user_request"`. */
+  reason?: RetireReason;
   message?: string;
 }
-export interface RetractStatementResult {
+export interface RetractStatementResult extends HttpMetadata {
   retractedAtUnixNanos: bigint;
   /**
    * When the content itself is scheduled to be zeroed. A retraction is
@@ -975,7 +2927,7 @@ export interface StatementHistoryQuery {
   limit?: number;
   cursor?: string;
 }
-export interface StatementHistoryResult {
+export interface StatementHistoryResult extends HttpMetadata {
   items: StatementDetail[];
   chainRoot: string;
   totalVersions: number;
@@ -985,7 +2937,10 @@ export interface StatementHistoryResult {
 // --- relation authoring ----------------------------------------------------
 
 export interface CreateRelationInput {
+  /** A declared relation type or the wording of an open relation. */
   relationType: string;
+  /** Meaning of unmatched wording, stored on an open `brain:related_to` relation. */
+  definition?: string;
   fromEntity: string;
   toEntity: string;
   confidence?: number;
@@ -1000,18 +2955,17 @@ export interface CreateRelationInput {
    */
   properties?: string;
 }
-export interface CreateRelationResult {
+export interface CreateRelationResult extends HttpMetadata {
   relationId: string;
 }
-export interface SupersedeRelationResult {
+export interface SupersedeRelationResult extends HttpMetadata {
   newRelationId: string;
   version: number;
 }
 export interface TombstoneRelationQuery {
-  /** Why the edge is being retired, from Brain's closed audit set:
-   * `1` SourceMemoryForgotten, `2` UserRequest, `3` SchemaInvalidation,
-   * `4` ExtractorRetraction. Matches {@link RetireStatementQuery}. */
-  reason?: number;
+  /** Why the edge is being retired; the edge reads an omitted reason as
+   * `"user_request"`. Matches {@link RetireStatementQuery}. */
+  reason?: RetireReason;
   /** A human note kept alongside the code. */
   message?: string;
 }
@@ -1029,10 +2983,9 @@ export interface SchemaVersion {
    * Which validator accepted it — a document an older validator passed is not
    * necessarily one the current validator would.
    */
-  validatorVersion: number;
   hasSourceText: boolean;
 }
-export interface ListSchemasResult {
+export interface ListSchemasResult extends HttpMetadata {
   namespace: string;
   items: SchemaVersion[];
   total: number;
@@ -1043,12 +2996,11 @@ export interface Extractor {
   extractorId: number;
   namespace: string;
   name: string;
-  /** `0` = pattern, `1` = classifier, `2` = llm. */
-  kind: number;
+  kind: ExtractorKind;
   schemaVersion: number;
   createdAtUnixNanos: bigint;
 }
-export interface ListExtractorsResult {
+export interface ListExtractorsResult extends HttpMetadata {
   items: Extractor[];
   total: number;
 }
@@ -1065,11 +3017,11 @@ export interface DropSchemaQuery {
    * space; anything but those two values is rejected. */
   scope?: string;
 }
-export interface DropSchemaResult {
+export interface DropSchemaResult extends HttpMetadata {
   namespace: string;
   /** The new active version, or `0` when nothing was dropped. */
   schemaVersion: number;
-  targetKind: number;
+  targetKind: SchemaDropTarget;
   targetName: string;
   /**
    * `false` with `liveRows > 0` means the type is still in use and `force`
@@ -1090,12 +3042,21 @@ export interface DropSchemaResult {
  */
 export interface EncodeVectorInput {
   text: string;
+  sourceContext?: SourceContext;
   vector: number[];
   /** 16 bytes as lowercase hex (32 characters). */
   modelFingerprint: string;
   session?: bigint;
-  kind?: number;
+  kind?: Named<MemoryKind>;
   salienceHint?: number;
+  /**
+   * Collapse a repeat onto the memory it duplicates. `true` when left unset:
+   * Brain dedupes this route on `(spaceId, sessionId, BLAKE3(text))`, so
+   * re-sending the same text returns the existing `memoryId` with
+   * `wasDeduplicated` set and writes nothing new. Set `false` when the same
+   * text is a genuinely distinct observation that must coexist, and two
+   * memories are the intended outcome.
+   */
   deduplicate?: boolean;
 }
 export interface MaterializeProceduralInput {
@@ -1104,7 +3065,7 @@ export interface MaterializeProceduralInput {
   minConfidence?: number;
   categories?: string[];
 }
-export interface MaterializeProceduralResult {
+export interface MaterializeProceduralResult extends HttpMetadata {
   systemBlock: string;
   /** The statements it was rendered from, so a caller can show its work. */
   statementIds: string[];
@@ -1155,12 +3116,12 @@ export interface QueryInput {
   retrievers?: string[];
   fusion?: FusionConfig;
 }
-export interface QueryExplainResult {
+export interface QueryExplainResult extends HttpMetadata {
   planText: string;
   /** An estimate — nothing ran. For the real figure, trace it. */
   estimatedCostMs: number;
 }
-export interface QueryTraceResult {
+export interface QueryTraceResult extends HttpMetadata {
   traceText: string;
   /** A measurement — the query RAN to produce this. */
   totalLatencyMs: number;
@@ -1171,45 +3132,73 @@ export interface QueryTraceResult {
 export interface PutLlmCredentialInput {
   /** `openai` | `anthropic`. */
   provider: string;
-  model: string;
-  /** Sealed by the edge on arrival; never returned. */
-  apiKey: string;
+  /**
+   * Model override. Omission selects the deployment's model for the provider.
+   * The built-ins are `gpt-6.2-sol` for OpenAI and `claude-haiku-4-5` for
+   * Anthropic. Deployments can override either default. Read the resolved
+   * values with `GET /v1/llm-credential/defaults`.
+   */
+  model?: string;
+  /** API prefix. A new key with no URL uses the official provider endpoint. */
+  baseUrl?: string;
+  /** A fresh key, required for registration or a provider or endpoint
+   * change. Omit it to change only the model of the installed credential; a
+   * keyless change of provider or endpoint is refused with `409
+   * llm_credential.base_url_key_required`. */
+  apiKey?: string;
 }
-/** Probe a provider key without storing it; the probe is of the key itself and takes no model. */
-export interface TestLlmCredentialInput {
-  /** `openai` | `anthropic`. */
-  provider: string;
-  /** Sealed by the edge on arrival; never returned. */
-  apiKey: string;
-}
-export interface LlmCredential {
+/** The credential `PUT /v1/llm-credential` registered. */
+export interface PutLlmCredentialResult extends HttpMetadata {
   provider: string;
   model: string;
+  /** The endpoint this key is sent to, as registered. */
+  baseUrl: string;
+  /** Last-four display suffix of the provider key; treat it as sensitive. */
+  fingerprint: string;
+  /** Registration time. */
+  createdAtUnixNanos: bigint;
+}
+export interface LlmCredential extends HttpMetadata {
+  provider: string;
+  model: string;
+  /** Effective provider API prefix. */
+  baseUrl: string;
+  /** Whether the stored URL passes the deployment's current policy. */
+  baseUrlAllowed: boolean;
   /**
    * Last-four display suffix of the provider key. This is a small amount of
    * key material, so treat it as sensitive rather than as an opaque identifier.
    */
   fingerprint: string;
-  createdAtUnixSecs: number;
+  /** Registration time. */
+  createdAtUnixNanos: bigint;
 }
-export interface LlmCredentialDeleted {
+/** Resolved deployment model names for provider registration. */
+export interface LlmProviderDefaults {
+  openai: string;
+  anthropic: string;
+}
+export interface LlmCredentialDeleted extends HttpMetadata {
   /**
    * `false` when there was nothing to remove — which matters when the call is
    * part of an incident response.
    */
   deleted: boolean;
 }
-/**
- * What a provider said about a key.
- *
- * Three outcomes, not a boolean: "the provider rejected this key" and "I
- * could not reach the provider" demand opposite responses. On `unreachable`,
- * `valid` is absent — the probe learned nothing about the key, and reporting
- * `false` would read as a rejection.
- */
-export interface LlmCredentialCheck {
-  /** `valid` | `rejected` | `unreachable`. */
-  status: string;
+/** Outcome of a provider credential check. */
+export type LlmCredentialVerifyOutcome =
+  | "ok"
+  | "unauthorized"
+  | "not_found"
+  | "unreachable"
+  | "refused_by_policy"
+  | "tls_error"
+  | "timeout"
+  | "rate_limited";
+
+/** Result of checking a provider credential. */
+export interface LlmCredentialCheck extends HttpMetadata {
+  status: LlmCredentialVerifyOutcome;
   valid?: boolean;
   reason?: string;
   provider: string;
@@ -1219,11 +3208,11 @@ export interface LlmCredentialCheck {
 
 export interface SubscribeQuery {
   sessions?: bigint[];
-  kinds?: string[];
+  kinds?: Named<MemoryKind>[];
   memories?: string[];
   includeHistory?: boolean;
-  /** Resume after this feed position. */
-  fromLsn?: bigint;
+  /** Resume after this opaque SSE event ID. */
+  fromCursor?: string;
   maxInflight?: number;
 }
 export interface SubscriptionEvent {
@@ -1232,10 +3221,10 @@ export interface SubscriptionEvent {
   memoryId: string;
   sessionId: bigint;
   text: string;
-  kind: number;
+  kind: MemoryKind;
   salience: number;
   timestampUnixNanos: bigint;
-  /** The feed position. Pass the last one back as `fromLsn` to resume. */
+  /** The business event’s WAL position. */
   lsn: bigint;
   /**
    * Typed-graph detail, tagged by `type`. Left open: the 13 variants are a
@@ -1243,29 +3232,210 @@ export interface SubscriptionEvent {
    * on `type` reads the same either way.
    */
   graph?: { type: string } & Record<string, unknown>;
-  edge?: Record<string, unknown>;
+  edge?: EdgeEvent;
   stageKind?: string;
   stageOutcome?: string;
   stage?: { type: string } & Record<string, unknown>;
+}
+/** A memory-graph edge change on the feed. */
+export interface EdgeEvent {
+  fromKind: EdgeEndKind;
+  /** A decimal string for a memory end, a UUID for an entity end. */
+  fromId: string;
+  toKind: EdgeEndKind;
+  toId: string;
+  kind: EdgeKind | "unknown";
+  relationTypeId: number | null;
+  weight: number;
+  relationId: string | null;
+  supersededRelationId: string | null;
+  origin: EdgeOrigin;
 }
 /**
  * The terminal item on a feed. Carries where the feed got to, so the next
  * connection resumes exactly rather than replaying or skipping.
  */
 export interface SubscriptionClosed {
-  finalLsn: bigint;
+  finalCursor: string | null;
   /** `unsubscribed` | `ended` | `error`. */
   reason: string;
 }
-/** What arrives on the feed: a change, or the terminal close. */
+export interface LifecycleObligation {
+  stage: LifecycleStage;
+  item: string;
+  token: bigint;
+}
+
+export type LifecycleState =
+  | { state: "accepted" | "repair_started" | "settled" }
+  | { state: "queued" | "started" | "retrying" | "skipped"; obligation: LifecycleObligation }
+  | { state: "completed"; obligation: LifecycleObligation; count: bigint }
+  | { state: "replaced"; obligation: LifecycleObligation; replacement: LifecycleObligation }
+  | { state: "failed"; stage: LifecycleStage; cause: LifecycleFailureCause };
+
+export interface LifecycleEvent {
+  cursor: string;
+  position: bigint;
+  writeLsn: bigint;
+  member: number;
+  attempt: bigint;
+  state: LifecycleState;
+}
+
+export interface LaggedEvent {
+  cursor: string;
+  firstMissed: bigint;
+  lastMissed: bigint;
+}
+
+export interface SupersededEvent {
+  cursor: string;
+  memoryId: string;
+  supersededBy: string;
+}
+
+export interface RestoredEvent {
+  cursor: string;
+  memoryId: string;
+}
+
+export interface ForgottenEvent {
+  cursor: string;
+  memoryId: string;
+  mode: "soft" | "hard";
+}
+
+/** The receipt, a change, a journal event, a missed range, or closure. */
 export type FeedItem =
+  | { kind: "receipt"; receipt: HttpReceipt; serverRequestId: bigint | undefined }
   | { kind: "event"; event: SubscriptionEvent }
+  | { kind: "lifecycle"; event: LifecycleEvent }
+  | { kind: "lagged"; event: LaggedEvent }
+  | { kind: "superseded"; event: SupersededEvent }
+  | { kind: "restored"; event: RestoredEvent }
+  | { kind: "forgotten"; event: ForgottenEvent }
   | { kind: "closed"; closed: SubscriptionClosed };
 
-/** One entity type: the id every other entity call takes, its
- * `<namespace>:<Name>` qname, and whether a schema document declared it
- * (`false` when the extractor coined it from a write). */
+function eventCursor(cursor: string | undefined): string {
+  if (!cursor) return invalidField("cursor");
+  return cursor;
+}
+
+function invalidJournalField(field: string): never {
+  throw new BrainHttpError(0, "protocol", `invalid subscription frame field: ${field}`);
+}
+
+function journalMemoryId(value: unknown, field: string): string {
+  if (
+    typeof value !== "string" ||
+    !/^(?:0|[1-9][0-9]{0,38})$/.test(value) ||
+    BigInt(value) >= 1n << 128n
+  ) {
+    return invalidJournalField(field);
+  }
+  return value;
+}
+
+function decodeObligation(value: unknown): LifecycleObligation {
+  const obligation = objectField(value, "obligation");
+  if (typeof obligation.item !== "string") return invalidField("obligation.item");
+  return {
+    stage: lifecycleStage(obligation.stage),
+    item: obligation.item,
+    token: decimalU64(obligation.token, "obligation.token"),
+  };
+}
+
+function decodeLifecycleState(value: unknown): LifecycleState {
+  const payload = objectField(value, "state");
+  const { state } = payload;
+  switch (state) {
+    case "accepted":
+    case "repair_started":
+    case "settled":
+      return { state };
+    case "queued":
+    case "started":
+    case "retrying":
+    case "skipped":
+      return { state, obligation: decodeObligation(payload.obligation) };
+    case "completed":
+      return {
+        state,
+        obligation: decodeObligation(payload.obligation),
+        count: decimalU64(payload.count, "count"),
+      };
+    case "replaced":
+      return {
+        state,
+        obligation: decodeObligation(payload.obligation),
+        replacement: decodeObligation(payload.replacement),
+      };
+    case "failed":
+      return { state, ...failureFields(payload) };
+    default:
+      return invalidField("state");
+  }
+}
+
+export function decodeSubscriptionItem(
+  event: string | undefined,
+  body: unknown,
+  cursor: string | undefined,
+): FeedItem {
+  if (event === "closed") {
+    const { finalCursor, reason } = objectField(body, "closed");
+    if (finalCursor !== null && typeof finalCursor !== "string") return invalidField("finalCursor");
+    if (typeof reason !== "string") return invalidField("reason");
+    return { kind: "closed", closed: { finalCursor, reason } };
+  }
+  const payload = objectField(body, "subscription event");
+  if (event === "lagged") {
+    const firstMissed = decimalU64(payload.firstMissed, "firstMissed");
+    const lastMissed = decimalU64(payload.lastMissed, "lastMissed");
+    if (firstMissed === 0n || firstMissed > lastMissed) return invalidField("lagged range");
+    return { kind: "lagged", event: { cursor: eventCursor(cursor), firstMissed, lastMissed } };
+  }
+  if (event === "lifecycle") {
+    return {
+      kind: "lifecycle",
+      event: {
+        cursor: eventCursor(cursor),
+        position: decimalU64(payload.position, "position"),
+        writeLsn: decimalU64(payload.writeLsn, "writeLsn"),
+        member: memberField(payload.member),
+        attempt: decimalU64(payload.attempt, "attempt"),
+        state: decodeLifecycleState(payload.state),
+      },
+    };
+  }
+  if (event === "superseded" || event === "restored" || event === "forgotten") {
+    if (!cursor) return invalidJournalField(`${event}.cursor`);
+    const memoryId = journalMemoryId(payload.memoryId, `${event}.memoryId`);
+    if (event === "superseded") {
+      const supersededBy = journalMemoryId(payload.supersededBy, "superseded.supersededBy");
+      return { kind: event, event: { cursor, memoryId, supersededBy } };
+    }
+    if (event === "forgotten") {
+      const { mode } = payload;
+      if (mode !== "soft" && mode !== "hard") return invalidJournalField("forgotten.mode");
+      return { kind: event, event: { cursor, memoryId, mode } };
+    }
+    return { kind: event, event: { cursor, memoryId } };
+  }
+  const { lsn } = payload;
+  if (typeof lsn !== "bigint" || lsn < 0n || lsn > 0xffff_ffff_ffff_ffffn) {
+    return invalidField("lsn");
+  }
+  return { kind: "event", event: payload as unknown as SubscriptionEvent };
+}
+
+/** One entity type: its id, its `<namespace>:<Name>` qname, and whether a
+ * schema document declared it (`false` when the extractor coined it from a
+ * write). */
 export interface EntityType {
+  /** The type's id: `entityTypeId` on `createEntity`, `typeId` (sent as
+   * `type_id`) on `listEntities`. */
   entityTypeId: number;
   typeQname: string;
   declared: boolean;
@@ -1273,7 +3443,7 @@ export interface EntityType {
 }
 
 /** `listEntityTypes` result. */
-export interface ListEntityTypesResult {
+export interface ListEntityTypesResult extends HttpMetadata {
   items: EntityType[];
   total: number;
 }

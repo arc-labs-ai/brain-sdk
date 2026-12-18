@@ -24,9 +24,8 @@
  * Gated on `BRAIN_SDK_IT_DATA` (see `scripts/it-server.sh`); skips offline.
  */
 
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 
-import { newId } from "../../src/client.js";
 import { EncodeBuilder } from "../../src/verbs.js";
 import { MemoryKindWire } from "../../src/wire/types.js";
 import type { EncodeVectorDirectRequest, WireUuid } from "../../src/wire/types.js";
@@ -34,11 +33,8 @@ import { connectFresh, itTarget } from "../common/harness.js";
 
 const T = itTarget();
 
-/** BGE-small-en-v1.5, the model the integration server loads. */
-const DIM = 384;
-
 /** A normalized constant vector — a valid unit embedding of `dim` floats. */
-function unitVector(dim = DIM): number[] {
+function unitVector(dim: number): number[] {
   return new Array<number>(dim).fill(1 / Math.sqrt(dim));
 }
 
@@ -55,7 +51,6 @@ function request(
     kind: MemoryKindWire.Episodic,
     salienceHint: 0.5,
     edges: [],
-    requestId: newId(),
     txnId: null,
     deduplicate: false,
   };
@@ -63,30 +58,30 @@ function request(
 
 describe.skipIf(T === null)("encode_vector_direct (integration)", () => {
   const t = T!;
+  let fp: WireUuid;
+  let vectorDim: number;
 
-  /**
-   * The server's embedding-model fingerprint. A direct-vector write must carry
-   * it, so the server knows the pre-computed vector came from the same model it
-   * would have used. A normal ENCODE response reports it, so learn it rather
-   * than hard-coding a value that changes with the model.
-   */
-  async function fingerprint(): Promise<WireUuid> {
+  // Direct-vector writes must match the server's model fingerprint and vector width.
+  beforeAll(async () => {
     const { client } = await connectFresh(t);
     try {
-      const probe = await client.encode(new EncodeBuilder("fingerprint probe").build());
-      return probe.embeddingModelFp;
+      const probe = (await client.encode(new EncodeBuilder("fingerprint probe").build())).value;
+      fp = probe.embeddingModelFp;
+      const { capabilities } = (await client.capabilities()).value;
+      vectorDim = capabilities.vectorDim;
     } finally {
       await client.close();
     }
-  }
+  });
 
   it("round-trips a client-supplied vector", async () => {
-    const fp = await fingerprint();
     const { client } = await connectFresh(t);
     try {
-      const resp = await client.encodeVectorDirect(
-        request(fp, unitVector(), "client-supplied vector"),
-      );
+      const resp = (
+        await client.encodeVectorDirect(
+          request(fp, unitVector(vectorDim), "client-supplied vector"),
+        )
+      ).value;
       // Same durability contract as ENCODE: a returned response is WAL-durable.
       expect(resp.lsn > 0n, "a direct-vector encode assigns a durable LSN").toBe(true);
       expect(resp.memoryId, "the write must come back with a memory id").toBeDefined();
@@ -100,11 +95,11 @@ describe.skipIf(T === null)("encode_vector_direct (integration)", () => {
   // trailer is zero floats, which is also wrong. What it establishes is that
   // the server is checking, which is what makes the accepting case meaningful.
   it.each([
-    [DIM - 1, "one short"],
-    [DIM + 1, "one long"],
-    [8, "way off"],
-  ])("rejects a %i-float vector (%s)", async (dim) => {
-    const fp = await fingerprint();
+    { label: "one short", length: () => vectorDim - 1 },
+    { label: "one long", length: () => vectorDim + 1 },
+    { label: "8 floats", length: () => 8 },
+  ])("rejects a wrong-length vector ($label)", async ({ length }) => {
+    const dim = length();
     const { client } = await connectFresh(t);
     try {
       const err = await client
@@ -125,11 +120,10 @@ describe.skipIf(T === null)("encode_vector_direct (integration)", () => {
     // check sails past it. The server also requires a roughly unit-magnitude
     // vector, and a unit vector read in the wrong byte order is nowhere near
     // unit — magnitude is what catches it.
-    const fp = await fingerprint();
     const { client } = await connectFresh(t);
     try {
       const buf = new DataView(new ArrayBuffer(4));
-      const swapped = unitVector().map((x) => {
+      const swapped = unitVector(vectorDim).map((x) => {
         buf.setFloat32(0, x, false); // write big-endian
         return buf.getFloat32(0, true); // read little-endian
       });
@@ -149,7 +143,7 @@ describe.skipIf(T === null)("encode_vector_direct (integration)", () => {
     const { client } = await connectFresh(t);
     try {
       const err = await client
-        .encodeVectorDirect(request(new Uint8Array(16), unitVector(), "wrong fingerprint"))
+        .encodeVectorDirect(request(new Uint8Array(16), unitVector(vectorDim), "wrong fingerprint"))
         .catch((e) => e);
       expect(String(err), "expected a fingerprint complaint").toContain("fingerprint");
     } finally {

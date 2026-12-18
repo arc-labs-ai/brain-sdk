@@ -27,7 +27,7 @@ use std::time::Duration;
 // guarded. A list is a decision, and removing a line from it is a reviewable
 // act.
 use brain_db_sdk::{
-    derive_space_id, new_id, with_default_retry, with_retry, Auth, BrainClient, BrainError,
+    derive_space_id, with_default_retry, with_retry, Auth, BrainClient, BrainError,
     BrainHttpClient, BrainHttpError, ClientConfig, ConnectionInfo, EncodeBuilder, ForgetBuilder,
     HandshakeOutcome, HttpRetryPolicy, MuxConnection, Pool, RecallAnswer, RecallBuilder,
     RetryPolicy, Subscription, DEFAULT_DERIVED_WRITE_TIMEOUT,
@@ -56,7 +56,7 @@ fn the_root_surface_is_nameable() {
     takes_type::<BrainHttpError>();
     takes_type::<HttpRetryPolicy>();
 
-    let _: fn() -> [u8; 16] = new_id;
+    let _: fn() -> brain_db_sdk::CallOptions = brain_db_sdk::CallOptions::for_retry;
     let _: Duration = DEFAULT_DERIVED_WRITE_TIMEOUT;
     let _ = derive_space_id;
     let _: brain_db_sdk::Result<()> = Ok(());
@@ -87,12 +87,13 @@ async fn it_retries_through_the_exported_combinator() {
     // Proves the binding is wired, not merely present: a re-export pointing
     // at the wrong module would still compile and still be callable.
     let policy = RetryPolicy {
+        max_total_wait: Duration::from_secs(10),
         max_attempts: 3,
         base_delay: Duration::ZERO,
         max_delay: Duration::ZERO,
     };
     let calls = std::cell::Cell::new(0u32);
-    let out: String = with_retry(&policy, || async {
+    let out: String = with_retry(&policy, |_| async {
         calls.set(calls.get() + 1);
         if calls.get() < 3 {
             // A socket-level failure, which the shared retry contract in
@@ -113,12 +114,13 @@ async fn it_retries_through_the_exported_combinator() {
 #[tokio::test]
 async fn it_gives_up_on_a_non_retryable_error_without_rerunning() {
     let policy = RetryPolicy {
+        max_total_wait: Duration::from_secs(10),
         max_attempts: 3,
         base_delay: Duration::ZERO,
         max_delay: Duration::ZERO,
     };
     let calls = std::cell::Cell::new(0u32);
-    let err = with_retry(&policy, || async {
+    let err = with_retry(&policy, |_| async {
         calls.set(calls.get() + 1);
         Err::<(), _>(BrainError::Protocol("a bug, not a blip".into()))
     })
@@ -131,7 +133,7 @@ async fn it_gives_up_on_a_non_retryable_error_without_rerunning() {
 #[tokio::test]
 async fn the_default_retry_entry_point_is_wired_too() {
     let calls = std::cell::Cell::new(0u32);
-    let out: u8 = with_default_retry(|| async {
+    let out: u8 = with_default_retry(|_| async {
         calls.set(calls.get() + 1);
         Ok(7u8)
     })
@@ -160,11 +162,22 @@ fn the_http_module_re_exports_every_type_it_defines() {
     const TYPES: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/http/types.rs"));
     const MOD: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/http/mod.rs"));
 
+    fn re_exports<'a>(source: &'a str, prefix: &'static str) -> impl Iterator<Item = &'a str> {
+        source
+            .split(prefix)
+            .skip(1)
+            .filter_map(|rest| rest.split_once("};").map(|(names, _)| names))
+            .flat_map(|names| names.split(',').map(str::trim))
+            .map(|name| name.rsplit(" as ").next().unwrap_or(name))
+            .filter(|name| !name.is_empty())
+    }
+
     let defined: Vec<&str> = TYPES
         .lines()
         .filter_map(|l| {
             l.strip_prefix("pub struct ")
                 .or_else(|| l.strip_prefix("pub enum "))
+                .or_else(|| l.strip_prefix("pub type "))
         })
         .map(|rest| {
             rest.split([' ', '{', '(', '<', ';'])
@@ -173,6 +186,7 @@ fn the_http_module_re_exports_every_type_it_defines() {
                 .trim()
         })
         .filter(|n| !n.is_empty())
+        .chain(re_exports(TYPES, "pub use crate::wire::types::{"))
         .collect();
     assert!(
         defined.len() > 100,
@@ -180,16 +194,7 @@ fn the_http_module_re_exports_every_type_it_defines() {
         defined.len()
     );
 
-    let list = MOD
-        .split_once("pub use types::{")
-        .and_then(|(_, rest)| rest.split_once("};"))
-        .map(|(inner, _)| inner)
-        .expect("http/mod.rs must re-export types");
-    let exported: Vec<&str> = list
-        .split(',')
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-        .collect();
+    let exported: Vec<&str> = re_exports(MOD, "pub use types::{").collect();
 
     let missing: Vec<&&str> = defined.iter().filter(|n| !exported.contains(n)).collect();
     assert!(

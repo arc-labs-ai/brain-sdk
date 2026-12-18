@@ -7,7 +7,7 @@ Brain stores what your application learns and hands it back when something is re
 ```bash
 cargo add brain-db-sdk        # Rust  — MSRV 1.75, needs a tokio runtime
 pip install brain-db-sdk      # Python — 3.10+
-npm install @brain-db/sdk     # TypeScript — Node 24+, ESM only
+npm install @brain-db/sdk     # TypeScript — Node 20+, ESM only
 ```
 
 | Dir | Registry | Package | Import |
@@ -18,13 +18,143 @@ npm install @brain-db/sdk     # TypeScript — Node 24+, ESM only
 
 Each package has its own README with a quickstart, the full verb surface, and its test commands.
 
+## Writing source context and reading assertions
+
+Pass the source content as `text` and send provenance in optional
+`source_context`. This HTTP encode body records a source creation time at minute
+precision, a creator and primary audience member, and the source record.
+
+```json
+{
+  "text": "The pump stopped yesterday.",
+  "source_context": {
+    "created_at": {
+      "value": {"instant": "1668125160000000000"},
+      "precision": "minute",
+      "zone": {"offset": 0}
+    },
+    "creator": "Ari",
+    "audience": [{"agent": "Sam", "primary": true}],
+    "source": {"id": "log-42", "title": "Shift log", "part_of": "site-log"},
+    "lang": "en",
+    "region": "US"
+  }
+}
+```
+
+Omit `created_at` when the source time is unknown. Brain assigns `ingested_at`
+when it accepts the memory and returns it in the write acknowledgment and on
+memory reads. Keep it out of write requests. It records ingestion in Unix
+nanoseconds. Source creation time can anchor a relative expression such as
+“yesterday”. On a promoted recall hit or exchange member, HTTP returns
+`assertion.id` and `assertion.time`. Native clients read the same selection
+through `promoted_assertion` (`promotedAssertion` in TypeScript). A selection
+can have null time, and the cited time text is returned when visible.
+
+An HTTP recall hit promoted by a timed assertion can include these fields.
+
+```json
+{
+  "memory_id": "42",
+  "text": "The pump stopped yesterday.",
+  "ingested_at": "1763200800000000000",
+  "assertion": {
+    "id": {"memory_id": "42", "generation": "1", "ordinal": 0},
+    "time": {
+      "start": {"known": {"instant": "1668038400000000000"}},
+      "end": {"known": {"instant": "1668124800000000000"}},
+      "precision": "day",
+      "approximate": false,
+      "span": {"start": 17, "end": 26},
+      "anchor": null,
+      "text": "yesterday"
+    }
+  }
+}
+```
+
+Traced memory inspection returns bounded assertion rows and the extraction
+receipt under `assertion_inspect`. Each row's `text` states the fact and its
+`span` cites a half-open UTF-8 byte range in the original memory text. For
+example, an open assertion might include these fields.
+
+```json
+{
+  "text": "The pump stopped on November 10, 2022.",
+  "span": {"start": 0, "end": 27},
+  "predicate": {
+    "base_form": "stop",
+    "definition": "cease operating",
+    "text": "stopped",
+    "span": {"start": 9, "end": 16},
+    "lang": "en",
+    "resolution": "open"
+  },
+  "fallback": "open"
+}
+```
+
+| Inspect fallback | Meaning |
+| --- | --- |
+| `"declared"` | The predicate matched the active schema. `predicate.resolution` holds `{"declared": predicate_id}`. |
+| `"open"` | The fact keeps its predicate sense and structural slots. `predicate.resolution` is `"open"`. |
+| `{"unstructured": {"created_at": null}}` | The source fragment has no predicate. `predicate` is null and the row keeps cited content, references when present, and the source creation time when known. |
+
+Relation and relation-bearing graph reads expose both `polarity` and
+`modality`. For assertion-derived edges, default graph traversal follows
+positive actual assertions, including recurring ones.
+
 ## Two transports
 
 Every SDK can reach Brain two ways, and which you want depends on where Brain is.
 
-**The native wire** — Brain's own interface, a binary protocol over TCP: a 32-byte `BRN0` frame header plus CBOR payloads. Each SDK re-implements it by hand, so a Brain server can be driven from any of the three languages with no server-side dependency. Use it when you can open a socket to Brain. It is the only transport with streaming recall, transactions and typed-graph management.
+**The native wire** — Brain's own interface, a binary protocol over TCP: a 31-byte `BRNF` frame header plus CBOR payloads. Each SDK re-implements it by hand, so a Brain server can be driven from any of the three languages with no server-side dependency. Use it when you can open a socket to Brain. It is the only transport with streaming recall, transactions and typed-graph management.
 
 **The HTTP tier** — JSON over HTTP to a Brain HTTP edge: `brain-edge` self-hosted, or the Arc cloud gateway. Server-Sent Events carry the change feed. Same verb names and field names in all three languages, against one contract ([`contract/http-routes.json`](contract/http-routes.json)). Use it when Brain sits behind a gateway rather than on a socket you can open, and you authenticate with an API key.
+
+
+### Custom provider API prefix over HTTP
+
+Set the Base URL when registering a provider key for a compatible endpoint.
+Omit it for the official provider endpoint. A changed provider or endpoint
+requires a fresh API key, and a keyless request for one is refused with
+`409 llm_credential.base_url_key_required`. Omit the key to change only the
+model of the installed credential. Read the effective URL with the credential view and use the
+view's policy flag to identify older endpoints that need replacement.
+
+```rust
+client.put_llm_credential(&PutLlmCredentialInput {
+    provider: "openai".into(),
+    base_url: Some("https://proxy.example/inference/v1".into()),
+    api_key: Some(provider_key),
+    ..Default::default()
+}).await?;
+```
+
+```python
+client.put_llm_credential(
+    "openai", provider_key, base_url="https://proxy.example/inference/v1"
+)
+```
+
+```typescript
+await client.putLlmCredential({
+  provider: "openai",
+  apiKey: providerKey,
+  baseUrl: "https://proxy.example/inference/v1",
+});
+```
+
+Under decisions-v2, HTTPS is required in hosted mode. Canonical URLs use
+a lowercase scheme and IDNA ASCII host, omit the DNS root dot and default
+port, and keep the API path prefix without trailing slashes. Userinfo,
+queries and fragments are refused. Official API hosts require a path prefix.
+Hosted destinations exclude IPv4 0/8, 127/8, RFC1918, 169.254/16, 100.64/10,
+224/4 and limited broadcast, plus IPv6 ::/96, ::1, fc00::/7, fe80::/10 and
+ff00::/8. IPv4-mapped IPv6 uses the IPv4 rules. Localhost names are loopback
+and mDNS names are refused. Metadata addresses 169.254.169.254,
+100.100.100.200 and fd00:ec2::254 are always refused. Development mode can
+allow HTTP, loopback and RFC1918/ULA.
 
 ## What they do
 
@@ -44,9 +174,9 @@ Each client multiplexes: one connection carries many requests at once, demultipl
 
 ## One wire, three implementations
 
-The three SDKs share no code, so the thing that keeps them honest is a **conformance corpus** vendored from Brain's reference implementation. Each language decodes all 158 golden `.bin`/`.json` cases and re-encodes them to identical bytes. A change that would drift one SDK off the wire fails its own test suite rather than surfacing as a mystery at runtime.
+The three SDKs share no code, so the thing that keeps them honest is a **conformance corpus** vendored from Brain's reference implementation. Each language decodes all 212 golden `.bin`/`.json` cases and re-encodes them to identical bytes. A change that would drift one SDK off the wire fails its own test suite rather than surfacing as a mystery at runtime.
 
-The wire transport targets Brain wire protocol **version 1** (the `version` byte in the `BRN0` header; clients advertise `supported_versions = [1]` in HELLO). A server negotiating any other version is rejected with a clear `VersionMismatch`. The HTTP tier is versioned by its route prefix and does not negotiate.
+The native transport uses 31-byte BRNF frame headers. HELLO sends `protocol_version = 1`. WELCOME returns the connection ID, shared capabilities and server limits. HTTP routes use the `/v1` prefix.
 
 ## Tests
 

@@ -12,7 +12,6 @@
 
 import { describe, expect, it } from "vitest";
 
-import { newId } from "../../src/client.js";
 import { EncodeBuilder } from "../../src/verbs.js";
 import { connectFresh, itTarget } from "../common/harness.js";
 
@@ -27,8 +26,8 @@ describe.skipIf(T === null)("idempotency (integration)", () => {
       // One request value, so one requestId, sent twice: a retry, not a
       // second write.
       const req = new EncodeBuilder("A memory that must not double on retry.").build();
-      const first = await client.encode(req);
-      const second = await client.encode(req);
+      const first = (await client.encode(req)).value;
+      const second = (await client.encode(req)).value;
 
       expect(second.memoryId, "same requestId must return the same memory, not a second row").toBe(
         first.memoryId,
@@ -48,11 +47,10 @@ describe.skipIf(T === null)("idempotency (integration)", () => {
         aliases: [],
         attributesBlob: new Uint8Array(0),
         sessionId: 0n,
-        requestId: newId(),
         actAs: null,
       };
-      const first = await client.createEntity(req);
-      const second = await client.createEntity(req);
+      const first = (await client.createEntity(req)).value;
+      const second = (await client.createEntity(req)).value;
 
       expect(second.entityId, "same requestId must resolve to the same entity").toEqual(
         first.entityId,

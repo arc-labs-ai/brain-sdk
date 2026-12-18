@@ -73,7 +73,7 @@ function validFrame(): Uint8Array {
  */
 function recomputeHeaderCrc(buf: Uint8Array): void {
   buf.fill(0, OFF_HEADER_CRC, OFF_HEADER_CRC + 4);
-  // CRC32C over header bytes 0..8 ++ 12..32 — the field itself is excluded.
+  // CRC32C over header bytes 0..7 ++ 11..31 — the field itself is excluded.
   const covered = new Uint8Array(HEADER_LEN - 4);
   covered.set(buf.subarray(0, OFF_HEADER_CRC), 0);
   covered.set(buf.subarray(OFF_HEADER_CRC + 4, HEADER_LEN), OFF_HEADER_CRC);

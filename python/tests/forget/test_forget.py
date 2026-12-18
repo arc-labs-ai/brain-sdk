@@ -16,7 +16,7 @@ def test_soft_forget_removes_from_recall(it, recall_until):
     try:
         mem_id = client.encode(
             EncodeBuilder("The meeting is scheduled for Tuesday.").build()
-        ).memory_id
+        ).value.memory_id
 
         req = RecallBuilder("When is the meeting?").text(True).build()
         # Wait until it is actually recallable, so the post-forget assertion is
@@ -39,7 +39,7 @@ def test_hard_forget_is_idempotent_on_missing(it):
     try:
         mem_id = client.encode(
             EncodeBuilder("A secret worth zeroing immediately.").build()
-        ).memory_id
+        ).value.memory_id
 
         # Hard FORGET zeroes the slot now.
         client.forget(ForgetBuilder(mem_id).hard().build())

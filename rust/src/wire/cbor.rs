@@ -99,6 +99,41 @@ pub fn le_bytes_to_f32_vec(bytes: &[u8]) -> Result<Vec<f32>, CborError> {
         .collect())
 }
 
+/// Serde adapter for one `[u8; 16]` wire id: a CBOR byte string of exactly
+/// 16 bytes, and nothing else, as the server's codec of the same name reads
+/// it. Use via `#[serde(with = "byte_array16")]`.
+pub mod byte_array16 {
+    use serde::de::{Deserializer, Visitor};
+    use serde::Serializer;
+    use std::fmt;
+
+    /// Write the id as one CBOR byte string.
+    pub fn serialize<S: Serializer>(id: &[u8; 16], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_bytes(id)
+    }
+
+    /// Read a 16-byte CBOR byte string; any other length or type is refused.
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[u8; 16], D::Error> {
+        struct IdVisitor;
+
+        impl Visitor<'_> for IdVisitor {
+            type Value = [u8; 16];
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a 16-byte CBOR byte string")
+            }
+
+            fn visit_bytes<E: serde::de::Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
+                bytes
+                    .try_into()
+                    .map_err(|_| E::invalid_length(bytes.len(), &self))
+            }
+        }
+
+        deserializer.deserialize_bytes(IdVisitor)
+    }
+}
+
 /// Serde adapter for `Vec<[u8; 16]>` of UUID-shaped wire ids: each id
 /// encodes as its own CBOR byte string (major type 2) inside an array.
 ///

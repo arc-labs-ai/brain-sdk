@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "brain-db-sdk"
 version = "0.4.5" # x-release-please-version
-description = "Python client SDK for the Brain memory database. Speaks Brain's BRN0 wire protocol directly over TCP."
+description = "Python client SDK for the Brain memory database. Speaks Brain's BRNF wire protocol directly over TCP."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"
@@ -135,7 +135,7 @@ ignore = [
   "D105", #   8. undocumented magic method: `__enter__`/`__exit__`/`__iter__`
   #      mean exactly what the protocol says they mean.
   "N818", #  11. exception names must end in "Error": these mirror the Rust
-  #      SDK's variant names (VersionMismatch, ConnectionClosed) so
+  #      SDK's variant names (ProtocolError, ConnectionClosed) so
   #      the three SDKs read the same.
 
   # -- thresholds, not defects --------------------------------------------

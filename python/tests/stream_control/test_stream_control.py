@@ -11,10 +11,10 @@ from __future__ import annotations
 
 import socket
 import threading
-import uuid
+
+from mock_frames import read_frame, write_frame
 
 from brain_db_sdk import Auth, BrainClient
-from brain_db_sdk.transport import read_frame, write_frame
 from brain_db_sdk.wire.frame import FLAG_EOS, Frame
 from brain_db_sdk.wire.opcode import Opcode
 from brain_db_sdk.wire.types import (
@@ -54,7 +54,6 @@ def _handshake(sock: socket.socket, buf: bytearray) -> None:
         encode_payload(
             WelcomePayload(
                 server_id="mock-brain",
-                chosen_version=1,
                 connection_id=b"\xab" * 16,
                 capabilities=hello.capabilities,
                 server_features=ServerFeatures(
@@ -167,9 +166,8 @@ def test_schema_replace_and_cancel_stream() -> None:
             SchemaReplaceRequest(
                 schema_document="entity Person {}",
                 force_drop_existing=True,
-                request_id=uuid.uuid4().bytes,
             )
-        )
+        ).value
         assert replaced.schema_version == 4
         assert replaced.dropped_count == 129, (
             "dropped_count is the whole point of the verb — it is how a caller "

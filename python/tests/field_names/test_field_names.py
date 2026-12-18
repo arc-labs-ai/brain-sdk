@@ -13,10 +13,9 @@ run through ``to_map()`` — the encoder. Invert a field pair in ``to_map`` *and
 That was verified by injecting exactly that swap: all 134 tests passed. The
 caller silently reads the wrong number.
 
-This module closes the hole by projecting the decoded value through
-``dataclasses.asdict`` — which reads the **declared field names**, never the
-encoder — and comparing that against the ``.json`` mirror, which carries the
-server's own field names. A rename or a swap now shows up as a key mismatch.
+The projection reads names and values from the decoded dataclass and uses
+``to_map()`` to determine which fields are present. It compares the result
+against the server's ``.json`` mirror to catch renames and value swaps.
 
 Scope, stated honestly: the projection is only name-authoritative where the
 value is a dataclass. Non-dataclass leaves (``RetrieverSelection`` and friends,
@@ -33,6 +32,7 @@ import struct
 from pathlib import Path
 
 import pytest
+from corpus_fixtures import read_body_fixture, read_mirror
 
 from brain_db_sdk.wire.cbor import _FloatField
 from brain_db_sdk.wire.types import decode_payload
@@ -70,14 +70,14 @@ MIRROR_OMITS = {"vector"}
 
 
 def _read_bin(name: str) -> bytes:
-    return (CORPUS / f"{name}.bin").read_bytes()
+    return read_body_fixture(CORPUS, name)
 
 
 def _read_json(name: str):
-    return json.loads((CORPUS / f"{name}.json").read_text())
+    return read_mirror(CORPUS, name)
 
 
-def _project(value):
+def _project(value, encoded=None):
     """Project a decoded payload to the mirror's shape using DECLARED names."""
     if isinstance(value, _FloatField):
         return float(value)
@@ -89,14 +89,34 @@ def _project(value):
     if callable(to_cbor_value):
         return _project(to_cbor_value())
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        if encoded is None:
+            to_map = getattr(value, "to_map", None)
+            if callable(to_map):
+                encoded = to_map()
+        # An externally tagged variant encodes as `{tag: fields}`, with a tag
+        # that names no declared field.
+        names = {FIELD_ALIASES.get(f.name, f.name) for f in dataclasses.fields(value)}
+        tag = None
+        if isinstance(encoded, dict) and len(encoded) == 1:
+            (only,) = encoded
+            if only not in names and isinstance(encoded[only], dict):
+                tag, encoded = only, encoded[only]
+        encoded_fields = encoded if isinstance(encoded, dict) else None
         out = {}
         for f in dataclasses.fields(value):
             key = FIELD_ALIASES.get(f.name, f.name)
-            out[key] = _project(getattr(value, f.name))
+            if encoded_fields is not None and key not in encoded_fields:
+                continue
+            encoded_field = encoded_fields[key] if encoded_fields is not None else None
+            out[key] = _project(getattr(value, f.name), encoded_field)
+        if tag is not None:
+            return {tag: out}
         return out
     if isinstance(value, dict):
         return {k: _project(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
+        if isinstance(encoded, list) and len(encoded) == len(value):
+            return [_project(v, e) for v, e in zip(value, encoded)]
         return [_project(v) for v in value]
     # Tagged-union wrappers and anything else self-describing.
     for hook in ("to_cbor_value", "to_map"):
@@ -113,15 +133,8 @@ def _f32(x: float) -> float:
 def _compare(got, exp, path: str, errors: list[str]) -> None:
     """Deep-compare, collecting every mismatch rather than dying on the first."""
     if isinstance(got, dict) and isinstance(exp, dict):
-        # The wire format omits a field holding its default (`act_as`/`trace`
-        # when None, `wait` at Ack, `allow_duplicates` when false, empty
-        # lists), so a declared field missing from the mirror is only drift if
-        # it carries a real value. That is the one thing this check cannot see:
-        # a field the SDK invented that happens to sit at its default. The
-        # valuable half — a meaningful value the server never sent, or never
-        # asked for — is caught.
         for k in got.keys() - exp.keys():
-            if k in MIRROR_OMITS or not got[k]:
+            if k in MIRROR_OMITS:
                 continue
             errors.append(f"{path}.{k}: SDK has a field the server does not send")
         errors.extend(
@@ -130,6 +143,12 @@ def _compare(got, exp, path: str, errors: list[str]) -> None:
         )
         for k in got.keys() & exp.keys():
             _compare(got[k], exp[k], f"{path}.{k}", errors)
+        return
+    if path.endswith(".server_request_id") and type(got) is int and isinstance(exp, list):
+        # The SDK surfaces a server request id as the u128 its 16 big-endian
+        # wire bytes spell.
+        if got != int.from_bytes(bytes(exp), "big"):
+            errors.append(f"{path}: {got!r} != {exp!r}")
         return
     if isinstance(got, list) and isinstance(exp, list):
         if len(got) != len(exp):

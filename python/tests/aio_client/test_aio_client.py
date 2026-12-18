@@ -3,7 +3,7 @@
 The mux suite covers the connection; this covers what sits on it — that a verb
 sends the opcode it claims, decodes the response type it claims, refuses an
 answer of the wrong shape, and that the aggregating verbs (``recall``,
-``memory_list``, the ``list_*`` family) flatten a streamed answer correctly.
+the ``list_*`` family) flatten a streamed answer correctly.
 """
 
 from __future__ import annotations
@@ -26,15 +26,25 @@ from brain_db_sdk.verbs import EncodeBuilder, ForgetBuilder, RecallBuilder
 from brain_db_sdk.wire.frame import FLAG_EOS
 from brain_db_sdk.wire.opcode import Opcode
 from brain_db_sdk.wire.types import (
-    AnswerKind,
+    AnswerShapeWire,
     EncodeRequest,
     ErrorCategory,
+    ExchangeMember,
     ForgetResponse,
+    Known,
     MemoryInspectRequest,
+    MemoryLifecycle,
+    MemoryLifecycleState,
     MemoryListItem,
     MemoryListRequest,
     MemoryListResponseFrame,
+    MemoryListTotal,
+    MemoryPipeline,
     MemoryResult,
+    MemoryRowCounts,
+    MemorySimilarItem,
+    MemorySimilarRequest,
+    MemorySimilarResponse,
     RecallResponseFrame,
     decode_payload,
     encode_payload,
@@ -59,22 +69,36 @@ def _memory(memory_id: int, text: str) -> MemoryResult:
         text=text,
         similarity_score=0.9,
         confidence=0.9,
-        salience=0.5,
+        salience_now=0.5,
         kind=0,
         space_id=MOCK_SPACE_ID,
         session_id=0,
-        created_at_unix_nanos=1,
-        last_accessed_at_unix_nanos=1,
+        session_ordinal=None,
+        lifecycle=MemoryLifecycle(MemoryLifecycleState.CURRENT),
+        counts=Known.exact(MemoryRowCounts(0, 2, people=2, relations=0, links_in=0, links_out=0)),
+        pipeline=MemoryPipeline("settled"),
+        ingested_at=1,
         edges=None,
         contributing_retrievers=[],
+        matched_statements=[],
+        matched_question=None,
+        exchange=[
+            ExchangeMember(
+                memory_id=memory_id,
+                text=text,
+                created_at=None,
+                ingested_at=1,
+                speaker=None,
+                matched=True,
+            )
+        ],
         fused_score=0.9,
         rerank_score=None,
         salience_initial=0.5,
-        access_count=0,
         lsn=1,
         flags=0,
         consolidated_at_unix_nanos=None,
-        occurred_at_unix_nanos=None,
+        created_at=None,
         edges_out_count=0,
         edges_in_count=0,
         graph=None,
@@ -86,43 +110,26 @@ def _list_item(n: int) -> MemoryListItem:
         memory_id=n,
         space_id=MOCK_SPACE_ID,
         session_id=0,
+        session_ordinal=None,
+        speaker=None,
         text=f"m{n}",
         kind=0,
-        state=0,
-        created_at_unix_nanos=1,
-        occurred_at_unix_nanos=1,
-        last_accessed_at_unix_nanos=1,
-        salience=0.1,
-        access_count=0,
-        source_request_id=b"\x00" * 16,
-        statement_count=0,
-        entity_count=0,
-        relation_count=0,
-    )
-
-
-def _list_request() -> MemoryListRequest:
-    """A plain first page: no filters, no cursor."""
-    return MemoryListRequest(
-        sort=0,
-        dir=0,
-        limit=10,
-        cursor=b"",
-        kinds=[],
-        include_tombstoned=False,
-        time_axis=0,
-        from_unix_nanos=0,
-        to_unix_nanos=0,
-        salience_min=0.0,
-        salience_max=1.0,
-        text_contains="",
+        lifecycle=MemoryLifecycle(MemoryLifecycleState.CURRENT),
+        ingested_at=1,
+        created_at=None,
+        salience_now=0.5,
+        salience_initial=0.5,
+        counts=Known.exact(MemoryRowCounts(0, 2, people=2, relations=0, links_in=0, links_out=0)),
+        pipeline=MemoryPipeline("settled"),
     )
 
 
 def _recall_frame(memories: list[MemoryResult], *, final: bool) -> bytes:
+    # Memories with no declared cell: the honest shape is PASSAGES, whether or
+    # not any came back. EMPTY is a cell-index verdict and this mock makes none.
     return encode_payload(
         RecallResponseFrame(
-            answer_kind=AnswerKind.MANY if memories else AnswerKind.NONE,
+            shape=AnswerShapeWire.PASSAGES,
             memories=memories,
             is_final=final,
             cumulative_count=len(memories),
@@ -144,13 +151,14 @@ async def test_encode_sends_the_request_and_decodes_the_response() -> None:
         assert frame.opcode == int(Opcode.ENCODE_REQ)
         request = decode_payload(EncodeRequest, frame.payload)
         assert request.text == "Ada works at Arc Labs"
+        assert request.source_context is None
         await session.write(Opcode.ENCODE_RESP, frame.stream_id, mock_encode_response(77))
         await asyncio.sleep(0.5)
 
     async with MockBrain(handler) as server:
         client = await _client(server)
         try:
-            response = await client.encode(EncodeBuilder("Ada works at Arc Labs").build())
+            response = (await client.encode(EncodeBuilder("Ada works at Arc Labs").build())).value
             assert response.memory_id == 77
             assert response.space_id == MOCK_SPACE_ID
         finally:
@@ -217,7 +225,7 @@ async def test_forget_round_trips() -> None:
     async with MockBrain(handler) as server:
         client = await _client(server)
         try:
-            response = await client.forget(ForgetBuilder(5).hard().build())
+            response = (await client.forget(ForgetBuilder(5).hard().build())).value
             assert response.memory_id == 5
             assert response.was_already_forgotten is False
             assert response.edges_removed == 3
@@ -232,7 +240,7 @@ async def test_forget_round_trips() -> None:
 
 async def test_recall_concatenates_memories_across_frames() -> None:
     """RECALL streams; ``recall`` is the flattened view and the terminal
-    frame's ``answer_kind`` is the one that counts."""
+    frame's shape is the one that counts."""
 
     async def handler(session: MockSession) -> None:
         await session.handshake()
@@ -253,9 +261,10 @@ async def test_recall_concatenates_memories_across_frames() -> None:
     async with MockBrain(handler) as server:
         client = await _client(server)
         try:
-            answer = await client.recall(RecallBuilder("who is Ada?").build())
+            answer = (await client.recall(RecallBuilder("who is Ada?").build())).value
             assert [m.memory_id for m in answer.memories] == [1, 2, 3]
-            assert answer.answer_kind == AnswerKind.MANY
+            assert [m.counts.value.people for m in answer.memories] == [2, 2, 2]
+            assert answer.shape == AnswerShapeWire.PASSAGES
         finally:
             await client.aclose()
 
@@ -272,9 +281,13 @@ async def test_recall_with_nothing_to_say_is_an_empty_answer_not_an_error() -> N
     async with MockBrain(handler) as server:
         client = await _client(server)
         try:
-            answer = await client.recall(RecallBuilder("nothing").build())
+            answer = (await client.recall(RecallBuilder("nothing").build())).value
             assert answer.memories == []
-            assert answer.answer_kind == AnswerKind.NONE
+            assert answer.claims == []
+            assert answer.is_empty
+            # A PASSAGES answer that found nothing is not the cell-index
+            # "there is no such fact".
+            assert not answer.is_explicitly_empty()
         finally:
             await client.aclose()
 
@@ -300,39 +313,56 @@ async def test_recall_frames_preserves_the_streaming_detail() -> None:
     async with MockBrain(handler) as server:
         client = await _client(server)
         try:
-            frames = await client.recall_frames(RecallBuilder("cue").build())
+            frames = (await client.recall_frames(RecallBuilder("cue").build())).value
             assert [f.is_final for f in frames] == [False, True]
         finally:
             await client.aclose()
 
 
-async def test_memory_list_flattens_pages() -> None:
-    def page(ids: list[int], *, final: bool) -> bytes:
-        return encode_payload(
-            MemoryListResponseFrame(
-                items=[_list_item(i) for i in ids],
-                next_cursor=b"" if final else b"\x01" * 16,
-                cumulative_count=len(ids),
-                is_final=final,
-            )
-        )
+async def test_memory_list_continues_after_an_empty_page() -> None:
+    cursor = b"\x01" * 16
+    first = MemoryListResponseFrame([], cursor, MemoryListTotal("unknown"), scanned_through=1)
+    second = MemoryListResponseFrame([_list_item(3)], b"", MemoryListTotal("unknown"))
 
     async def handler(session: MockSession) -> None:
         await session.handshake()
-        frame = await session.read()
-        await session.write(
-            Opcode.MEMORY_LIST_RESP, frame.stream_id, page([1, 2], final=False), flags=0
-        )
-        await session.write(Opcode.MEMORY_LIST_RESP, frame.stream_id, page([3], final=True))
+        for expected_cursor, response in [(b"", first), (cursor, second)]:
+            frame = await session.read()
+            assert frame.opcode == int(Opcode.MEMORY_LIST_REQ)
+            assert decode_payload(MemoryListRequest, frame.payload).cursor == expected_cursor
+            await session.write(Opcode.MEMORY_LIST_RESP, frame.stream_id, encode_payload(response))
         await asyncio.sleep(0.5)
 
     async with MockBrain(handler) as server:
         client = await _client(server)
         try:
-            items = await client.memory_list(_list_request())
-            assert [i.memory_id for i in items] == [1, 2, 3]
+            request = MemoryListRequest(sort=0, dir=0, limit=10, cursor=b"", kinds=[])
+            page = (await client.memory_list(request)).value
+            assert page == first
+            request.cursor = page.next_cursor
+            page = (await client.memory_list(request)).value
+            assert [item.counts.value.people for item in page.items] == [2]
+            assert page == second
         finally:
             await client.aclose()
+
+
+async def test_memory_similar_sends_the_seed_and_returns_scored_rows() -> None:
+    request = MemorySimilarRequest(memory_id=1 << 96, limit=1, min_score=0.5, same_speaker=True)
+    response = MemorySimilarResponse([MemorySimilarItem(_list_item(3), 0.75)], incomplete=True)
+
+    async def handler(session: MockSession) -> None:
+        await session.handshake()
+        frame = await session.read()
+        assert frame.opcode == int(Opcode.MEMORY_SIMILAR_REQ)
+        assert decode_payload(MemorySimilarRequest, frame.payload) == request
+        await session.write(Opcode.MEMORY_SIMILAR_RESP, frame.stream_id, encode_payload(response))
+        await asyncio.sleep(0.5)
+
+    async with MockBrain(handler) as server, await _client(server) as client:
+        decoded = (await client.memory_similar(request)).value
+        assert [item.memory.counts.value.people for item in decoded.items] == [2]
+        assert decoded == response
 
 
 # --------------------------------------------------------------------------
@@ -395,7 +425,7 @@ async def test_verbs_run_concurrently_over_one_connection() -> None:
             responses = await asyncio.gather(
                 *(client.encode(EncodeBuilder(f"memory {i}").build()) for i in range(count))
             )
-            assert len({r.memory_id for r in responses}) == count
+            assert len({r.value.memory_id for r in responses}) == count
         finally:
             await client.aclose()
 
@@ -537,6 +567,6 @@ async def test_the_eos_flag_terminates_a_single_frame_answer() -> None:
     async with MockBrain(handler) as server:
         client = await _client(server, request_timeout=1.0)
         try:
-            assert (await client.encode(EncodeBuilder("x").build())).memory_id == 1
+            assert ((await client.encode(EncodeBuilder("x").build())).value).memory_id == 1
         finally:
             await client.aclose()

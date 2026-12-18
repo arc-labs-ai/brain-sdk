@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import socket
 import threading
+import uuid
+
+from mock_frames import read_frame, write_frame
 
 from brain_db_sdk import Auth, BrainClient
-from brain_db_sdk.transport import read_frame, write_frame
 from brain_db_sdk.wire.frame import FLAG_EOS, Frame
 from brain_db_sdk.wire.opcode import Opcode
 from brain_db_sdk.wire.types import (
@@ -51,7 +53,6 @@ def _handshake(sock: socket.socket, buf: bytearray) -> None:
     hello = decode_payload(HelloPayload, hello_frame.payload)
     welcome = WelcomePayload(
         server_id="mock-brain",
-        chosen_version=1,
         connection_id=b"\xab" * 16,
         capabilities=hello.capabilities,
         server_features=ServerFeatures(
@@ -100,7 +101,6 @@ def _spawn(handler) -> tuple[str, int, threading.Thread, socket.socket]:
 
 
 def _rid() -> bytes:
-    import uuid
 
     return uuid.uuid4().bytes
 
@@ -170,9 +170,8 @@ def test_schema_drop_then_lenient_redrop() -> None:
                 target_kind=SCHEMA_DROP_TARGET_PREDICATE,
                 target_name="born_in",
                 force=False,
-                request_id=_rid(),
             )
-        )
+        ).value
         assert first.dropped
         assert first.schema_version == 3
         assert first.live_rows == 0
@@ -184,9 +183,8 @@ def test_schema_drop_then_lenient_redrop() -> None:
                 target_kind=SCHEMA_DROP_TARGET_PREDICATE,
                 target_name="born_in",
                 force=False,
-                request_id=_rid(),
             )
-        )
+        ).value
         assert not again.dropped
         assert again.schema_version == 0
 
@@ -243,7 +241,7 @@ def test_extractor_list_round_trip() -> None:
     try:
         client = BrainClient.connect(host, port, Auth.token(b"opaque-token"))
 
-        listing = client.extractor_list()
+        listing = client.extractor_list().value
         assert listing.total == 2
         assert listing.is_final
         assert [i.name for i in listing.items] == ["pattern", "classifier"]

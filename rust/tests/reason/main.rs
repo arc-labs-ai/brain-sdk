@@ -28,7 +28,6 @@ async fn reason_from_text_observation_round_trips() {
         session_filter: None,
         max_inferences: 32,
         budget_wall_time_ms: 2_000,
-        request_id: None,
         txn_id: None,
         trace: false,
     };
@@ -37,11 +36,14 @@ async fn reason_from_text_observation_round_trips() {
     // `confidence_threshold` gates *traversal* (which premises reasoning will
     // follow), not the *output* — returned inferences can carry a computed
     // confidence below it, so we don't assert a floor on step.confidence here.
-    let inferences = client.reason(&req).await.expect("reason by text");
+    let inferences = client
+        .reason(&req, &brain_db_sdk::CallOptions::default())
+        .await
+        .expect("reason by text");
     assert!(
-        inferences.len() <= 32,
+        inferences.value.len() <= 32,
         "server honors the max_inferences cap: got {}",
-        inferences.len()
+        inferences.value.len()
     );
     client.close().await.expect("close");
 }
@@ -54,9 +56,13 @@ async fn reason_from_memory_observation_round_trips() {
     let (client, _agent) = it.connect_fresh().await;
 
     let obs = client
-        .encode(&EncodeBuilder::new("The server returned a 500 error.").build())
+        .encode(
+            &EncodeBuilder::new("The server returned a 500 error.").build(),
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("encode observation")
+        .value
         .memory_id;
 
     let req = ReasonRequest {
@@ -67,15 +73,17 @@ async fn reason_from_memory_observation_round_trips() {
         session_filter: Some(vec![9]),
         max_inferences: 8,
         budget_wall_time_ms: 1_000,
-        request_id: None,
         txn_id: None,
         trace: false,
     };
-    let inferences = client.reason(&req).await.expect("reason by memory id");
+    let inferences = client
+        .reason(&req, &brain_db_sdk::CallOptions::default())
+        .await
+        .expect("reason by memory id");
     assert!(
-        inferences.len() <= 8,
+        inferences.value.len() <= 8,
         "server honors the max_inferences cap: got {}",
-        inferences.len()
+        inferences.value.len()
     );
     client.close().await.expect("close");
 }

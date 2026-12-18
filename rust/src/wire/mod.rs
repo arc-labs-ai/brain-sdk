@@ -1,11 +1,22 @@
-//! Wire-protocol layer: the 32-byte BRN0 frame codec (L1), the CBOR
+//! Wire-protocol layer: the 31-byte BRNF frame codec (L1), the CBOR
 //! payload codec + trailing raw-vector section (L2), the opcode table,
 //! and the typed request/response structs the payloads decode to.
 
 pub mod cbor;
+mod event_operator;
 pub mod frame;
+mod multihop_trace;
 pub mod opcode;
 pub mod types;
 
+pub use crate::assertion_values::*;
 pub use frame::{Frame, FrameError};
 pub use opcode::Opcode;
+pub use types::{
+    EncodeRequest, EncodeResponse, EncodeStageRecord, EncodeVectorDirectRequest, ExchangeMember,
+    InspectOccurrence, InspectRelationshipDocument, MemoryInspectResponse, MemoryListItem,
+    MemoryResult, SchemaGenerationId, SchemaRederivationState, SchemaRederivationStatus,
+};
+
+/// Operation envelope and receipt types.
+pub mod envelope;

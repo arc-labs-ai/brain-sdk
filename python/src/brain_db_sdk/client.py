@@ -1,34 +1,52 @@
-"""The high-level client: connect, handshake, and serve the v1 +
+"""The high-level client: connect, handshake, and serve the cognitive and
 typed-graph verbs over a multiplexed connection.
 
 :meth:`BrainClient.connect` opens a TCP connection, runs the handshake,
 and returns a client bound to the session the server granted. The client
 sits on a :class:`~brain_db_sdk.mux.MuxConnection`, so every verb shares
 one socket and many requests run in flight at once from multiple threads.
-The API is synchronous. To add retry, wrap a verb call in
-:func:`~brain_db_sdk.retry.with_retry`; the stable ``request_id`` each
-builder mints makes the resend idempotent server-side.
+The API is synchronous. Each native result includes the Brain receipt.
+Forward the options supplied by :func:`~brain_db_sdk.retry.with_retry` to each attempt.
 """
 
 from __future__ import annotations
 
+import math
 import ssl
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TypeVar
 
-from .errors import ProtocolError
-from .mux import MuxConnection, Subscription
+from .errors import BrainError, BrainTimeout, ProtocolError
+from .inspect_paging import InspectRead, InspectReadState
+from .mux import HandshakeOutcome, MuxConnection, Subscription
+from .retry import RetryPolicy, is_overloaded
+from .wire.cbor import CborError
+from .wire.envelope import (
+    DEFAULT_CALL_OPTIONS,
+    Answered,
+    CallOptions,
+    decode_response,
+    encode_request,
+)
 from .wire.frame import Frame
 from .wire.opcode import Opcode
 from .wire.types import (
-    AnswerKind,
+    AnswerShapeWire,
     AuthCredentials,
     AuthMethod,
     AuthPayload,
     CancelStreamAck,
     CancelStreamRequest,
+    ClaimView,
+    EmbedCredentialDeleteRequest,
+    EmbedCredentialDeleteResponse,
+    EmbedCredentialGetRequest,
+    EmbedCredentialGetResponse,
+    EmbedCredentialPutRequest,
+    EmbedCredentialPutResponse,
     EncodeRequest,
     EncodeResponse,
     EncodeVectorDirectRequest,
@@ -66,6 +84,7 @@ from .wire.types import (
     HelloCapabilities,
     HelloPayload,
     InferenceStep,
+    InspectCollection,
     LinkRequest,
     LinkResponse,
     LlmCredentialDeleteRequest,
@@ -78,12 +97,21 @@ from .wire.types import (
     LlmCredentialVerifyResponse,
     MaterializeProceduralRequest,
     MaterializeProceduralResponse,
+    MemoryGetRequest,
+    MemoryGetResponse,
+    MemoryHistoryRequest,
+    MemoryHistoryResponse,
     MemoryInspectRequest,
     MemoryInspectResponse,
-    MemoryListItem,
     MemoryListRequest,
     MemoryListResponseFrame,
+    MemoryRelatedRequest,
+    MemoryRelatedResponse,
     MemoryResult,
+    MemorySimilarRequest,
+    MemorySimilarResponse,
+    MemorySupersedeRequest,
+    MemorySupersedeResponse,
     MtlsClaim,
     PingRequest,
     PlanRequest,
@@ -99,6 +127,10 @@ from .wire.types import (
     RecallAnswer,
     RecallRequest,
     RecallResponseFrame,
+    ReceiptLookupRequest,
+    ReceiptLookupResponse,
+    ReextractRequest,
+    ReextractResponse,
     RelationCreateRequest,
     RelationCreateResponse,
     RelationGetRequest,
@@ -114,6 +146,8 @@ from .wire.types import (
     RelationTraverseRequest,
     RelationTraverseResponseFrame,
     RelationView,
+    RestoreRequest,
+    RestoreResponse,
     SchemaDropRequest,
     SchemaDropResponse,
     SchemaGetRequest,
@@ -132,8 +166,10 @@ from .wire.types import (
     SessionCreateResponse,
     SessionDeleteRequest,
     SessionDeleteResponse,
+    SessionGetRequest,
     SessionListRequest,
     SessionListResponse,
+    SessionView,
     SpaceCreateRequest,
     SpaceCreateResponse,
     SpaceDeleteRequest,
@@ -141,6 +177,11 @@ from .wire.types import (
     SpaceListRequest,
     SpaceListResponse,
     SpacePermissions,
+    SpaceStateRequest,
+    SpaceStateResponse,
+    SpaceStatusFailure,
+    SpaceStatusRequest,
+    SpaceStatusResponse,
     StatementCreateRequest,
     StatementCreateResponse,
     StatementGetRequest,
@@ -149,6 +190,10 @@ from .wire.types import (
     StatementHistoryResponseFrame,
     StatementListRequest,
     StatementListResponseFrame,
+    StatementResolveConflictRequest,
+    StatementResolveConflictResponse,
+    StatementRetierRequest,
+    StatementRetierResponse,
     StatementRetractRequest,
     StatementRetractResponse,
     StatementSupersedeRequest,
@@ -156,6 +201,8 @@ from .wire.types import (
     StatementTombstoneRequest,
     StatementTombstoneResponse,
     StatementView,
+    StatementVoidRequest,
+    StatementVoidResponse,
     SubscribeRequest,
     TraversalPathWire,
     TxnAbortRequest,
@@ -180,8 +227,8 @@ DEFAULT_CLIENT_ID = "brain-db-sdk-python"
 # other verb runs under.
 #
 # A write has two halves. The synchronous half is durable the instant it acks.
-# The asynchronous half — embedding, HyPE question generation, knowledge-graph
-# extraction — runs afterwards and makes LLM provider round trips, and a
+# The asynchronous half — embedding and knowledge-graph extraction — runs
+# afterwards and makes LLM provider round trips, and a
 # derived write is the caller blocking on *that*. Measured against a live
 # server: three derived encodes in isolation took 26.9s end to end (~9s each);
 # under concurrent load a single write's visibility latency ranged 1.9s to
@@ -200,9 +247,73 @@ DEFAULT_CLIENT_ID = "brain-db-sdk-python"
 DEFAULT_DERIVED_WRITE_TIMEOUT = 120.0
 
 
-def new_id() -> bytes:
-    """Mint a fresh 16-byte identifier (a random UUID's bytes)."""
-    return uuid.uuid4().bytes
+class SettlementFailed(BrainError):
+    """A permanent write failure blocks the requested settlement frontier."""
+
+    def __init__(self, target_lsn: int, failure: SpaceStatusFailure) -> None:
+        super().__init__(
+            f"settlement through LSN {target_lsn} blocked by write "
+            f"{failure.write_lsn}/{failure.member}: {failure.stage.name} ({failure.cause.name})"
+        )
+        self.target_lsn = target_lsn
+        self.failure = failure
+
+
+class _SettlementWait:
+    def __init__(self, clock: Callable[[], float], timeout: float, target_lsn: int | None) -> None:
+        if not math.isfinite(timeout) or timeout < 0:
+            raise ValueError("timeout must be finite and nonnegative")
+        if target_lsn is not None and (
+            type(target_lsn) is not int or not 0 <= target_lsn < 1 << 64
+        ):
+            raise ValueError("target_lsn must be an unsigned 64-bit integer")
+        self._clock = clock
+        self._deadline = clock() + timeout
+        self.timeout = timeout
+        self._target_lsn = target_lsn
+        self._backoff = 0.025
+        self._transient_failures = 0
+
+    def remaining(self) -> float:
+        remaining = self._deadline - self._clock()
+        if remaining <= 0:
+            raise BrainTimeout(self.timeout)
+        return remaining
+
+    def reached(self, status: SpaceStatusResponse) -> bool:
+        self._transient_failures = 0
+        if self._target_lsn is None:
+            self._target_lsn = status.accepted_write_lsn
+        target = self._target_lsn
+        failure = status.first_failure
+        if failure is not None and failure.write_lsn <= target:
+            raise SettlementFailed(target, failure)
+        self.remaining()
+        return status.settled_through_lsn >= target
+
+    def delay(self) -> float:
+        delay = min(self._backoff, self.remaining())
+        self._backoff = min(2 * self._backoff, 1.0)
+        return delay
+
+    def retry(self, exc: Exception) -> bool:
+        if not isinstance(
+            exc, (BrainTimeout, TimeoutError, InterruptedError, BlockingIOError)
+        ) and not is_overloaded(exc):
+            return False
+        self.remaining()
+        self._transient_failures += 1
+        return self._transient_failures <= 3
+
+
+def _decode_space_status(frames: list[Frame]) -> Answered[SpaceStatusResponse]:
+    if len(frames) != 1 or frames[0].opcode != Opcode.SPACE_STATUS_RESP:
+        raise ProtocolError("expected a single SPACE_STATUS_RESP frame")
+    try:
+        envelope, body = decode_response(frames[0].payload)
+    except (CborError, KeyError, TypeError, ValueError) as exc:
+        raise ProtocolError("invalid SPACE_STATUS_RESP envelope") from exc
+    return envelope.answer(decode_payload(SpaceStatusResponse, body))
 
 
 # Root namespace UUID for space-id derivation. The server's frozen seed — the
@@ -296,18 +407,16 @@ class ClientConfig:
     """Connection configuration. ``auth`` is mandatory — the credential is the
     connection's identity and the server assigns the space and namespace; a
     config cannot be built without one. The remaining fields default to a
-    local/dev server: wire version 1, streaming advertised."""
+    local/dev server: streaming advertised."""
 
     auth: Auth
     client_id: str = DEFAULT_CLIENT_ID
-    supported_versions: list[int] = field(default_factory=lambda: [1])
     capabilities: HelloCapabilities = field(
-        default_factory=lambda: HelloCapabilities(
-            streaming=True, compression_zstd=False, server_push=False
-        )
+        default_factory=lambda: HelloCapabilities(streaming=True)
     )
     connect_timeout: float | None = 10.0
     request_timeout: float | None = 30.0
+    retry: RetryPolicy = field(default_factory=RetryPolicy)
     # Deadline for a derived ENCODE only — the one verb that waits on the
     # asynchronous half of a write. Everything else keeps ``request_timeout``;
     # see ``DEFAULT_DERIVED_WRITE_TIMEOUT`` for the measurements behind it.
@@ -317,7 +426,8 @@ class ClientConfig:
     tls_server_name: str | None = None
 
 
-def _tls_context(config: ClientConfig) -> ssl.SSLContext | None:
+def tls_context(config: ClientConfig) -> ssl.SSLContext | None:
+    """Build the TLS settings shared by ordinary and operator connections."""
     if not config.tls:
         return None
     context = ssl.create_default_context()
@@ -340,7 +450,6 @@ class ConnectionInfo:
 
     space_id: bytes
     server_id: str
-    chosen_version: int
     connection_id: bytes
     bound_shard_id: int
     permissions: SpacePermissions
@@ -349,6 +458,28 @@ class ConnectionInfo:
     # namespace. Read-only — the client never sends a namespace.
     namespace: str
     server_features: ServerFeatures
+    # The name the key binds its space by, the string a delegated request
+    # names as `act_as.space`. None for a key minted by storage id.
+    space_name: str | None = None
+
+    @classmethod
+    def from_handshake(cls, outcome: HandshakeOutcome) -> ConnectionInfo:
+        """Interpret the server-granted identity without retaining credentials."""
+        # AUTH_OK decodes ``permissions`` as a raw map; lift it to the typed
+        # form so callers get attribute access.
+        permissions = outcome.auth_ok.permissions
+        if isinstance(permissions, dict):
+            permissions = SpacePermissions.from_map(permissions)
+        return cls(
+            space_id=outcome.auth_ok.space_id,
+            server_id=outcome.welcome.server_id,
+            connection_id=outcome.welcome.connection_id,
+            bound_shard_id=outcome.auth_ok.bound_shard_id,
+            permissions=permissions,
+            namespace=outcome.auth_ok.namespace,
+            space_name=outcome.auth_ok.space_name,
+            server_features=outcome.welcome.server_features,
+        )
 
 
 # `type[_T]` on the decode helpers below: the response type a caller passes in
@@ -401,9 +532,8 @@ class BrainClient:
         handshake, and return the bound client."""
         hello = HelloPayload(
             client_id=config.client_id,
-            supported_versions=list(config.supported_versions),
+            protocol_version=1,
             capabilities=config.capabilities,
-            client_connection_token=None,
         )
         auth = AuthPayload(
             method=config.auth.method,
@@ -416,24 +546,11 @@ class BrainClient:
             auth,
             connect_timeout=config.connect_timeout,
             request_timeout=config.request_timeout,
-            ssl_context=_tls_context(config),
+            retry=config.retry,
+            ssl_context=tls_context(config),
             server_name=config.tls_server_name or host,
         )
-        # AUTH_OK decodes ``permissions`` as a raw map; lift it to the typed
-        # form so callers get attribute access.
-        permissions = outcome.auth_ok.permissions
-        if isinstance(permissions, dict):
-            permissions = SpacePermissions.from_map(permissions)
-        connection = ConnectionInfo(
-            space_id=outcome.auth_ok.space_id,
-            server_id=outcome.welcome.server_id,
-            chosen_version=outcome.welcome.chosen_version,
-            connection_id=outcome.welcome.connection_id,
-            bound_shard_id=outcome.auth_ok.bound_shard_id,
-            permissions=permissions,
-            namespace=outcome.auth_ok.namespace,
-            server_features=outcome.welcome.server_features,
-        )
+        connection = ConnectionInfo.from_handshake(outcome)
         return cls(conn, connection, config.derived_write_timeout)
 
     @property
@@ -458,105 +575,121 @@ class BrainClient:
         """Whether this connection is dead and should be replaced."""
         return self._conn.is_closed()
 
-    def encode(self, request: EncodeRequest) -> EncodeResponse:
-        """Store a memory from text (ENCODE). The server owns the embedding,
-        kind classification, salience, and edge extraction.
+    def encode(
+        self, request: EncodeRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[EncodeResponse]:
+        """Store an utterance and its optional structured source context (ENCODE).
+        The server owns the embedding, kind classification, salience, and edge extraction.
+        The receipt value carries the Brain-assigned ``ingested_at`` clock.
 
         A request built with ``WaitMode.DERIVED`` blocks on the asynchronous
         half of the write and runs under ``derived_write_timeout`` instead of
         the flat ``request_timeout``; see :meth:`_encode_timeout`."""
-        frame = self._conn.request_one(
-            Opcode.ENCODE_REQ, encode_payload(request), self._encode_timeout(request)
+        return self._conn.request_unary(
+            Opcode.ENCODE_REQ,
+            Opcode.ENCODE_RESP,
+            EncodeResponse,
+            request,
+            options,
+            timeout=self._encode_timeout(request),
         )
-        if frame.opcode != int(Opcode.ENCODE_RESP):
-            raise ProtocolError(
-                f"expected ENCODE_RESP ({int(Opcode.ENCODE_RESP):#06x}), got {frame.opcode:#06x}"
-            )
-        return decode_payload(EncodeResponse, frame.payload)
 
-    def encode_vector_direct(self, request: EncodeVectorDirectRequest) -> EncodeResponse:
-        """Write a pre-computed embedding directly (ENCODE_VECTOR_DIRECT),
-        bypassing the server's owned embedding. The vector rides the trailing
-        raw little-endian f32 section of the frame, not the CBOR map;
-        ``encode_payload`` appends it at the codec seam."""
+    def encode_vector_direct(
+        self, request: EncodeVectorDirectRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[EncodeResponse]:
+        """Write a pre-computed embedding with optional structured source context.
+        ENCODE_VECTOR_DIRECT carries the vector in the trailing f32 section.
+        The receipt value carries the Brain-assigned ``ingested_at`` clock."""
         return self._unary(
             Opcode.ENCODE_VECTOR_DIRECT_REQ,
             Opcode.ENCODE_VECTOR_DIRECT_RESP,
             EncodeResponse,
             request,
+            options,
         )
 
-    def recall(self, request: RecallRequest) -> RecallAnswer:
+    def recall(
+        self, request: RecallRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[RecallAnswer]:
         """Retrieve the memory for a cue. RECALL streams one or more
-        ``RECALL_RESP`` frames terminated by EOS; this drains them into a
-        :class:`RecallAnswer` whose ``answer_kind`` is the terminal frame's and
-        whose ``memories`` are concatenated across every frame.
+        ``RECALL_RESP`` frames terminated by EOS; this drains them into one
+        :class:`RecallAnswer`.
 
-        ``answer_kind`` says how to read it: ``Single`` / ``Many`` carry the
-        answering ``memories``; ``None`` carries an empty list (nothing stored
-        answers the cue). Use :meth:`recall_frames` for the raw streamed frames
-        (cumulative counts, ``estimated_remaining``).
+        The shape and the claims are decided by a cell-index lookup before
+        retrieval runs, so every frame of one recall carries them identically
+        and taking the last frame's is taking them all. ``memories`` is
+        concatenated across every frame in order. Each hit carries its
+        ``ingested_at`` clock and may carry source ``created_at`` and a
+        ``promoted_assertion`` with time. Use :meth:`recall_frames`
+        for the raw streamed frames (cumulative counts,
+        ``estimated_remaining``, the empty reason).
         """
-        frames = self.recall_frames(request)
+        answer = self.recall_frames(request, options)
+        frames = answer.value
         memories: list[MemoryResult] = []
-        answer_kind = AnswerKind.NONE
+        # A server that sent nothing said nothing about the shape, and
+        # ``PASSAGES`` is what an undeclared want resolves to.
+        shape = AnswerShapeWire.PASSAGES
+        claims: list[ClaimView] = []
         for frame in frames:
+            shape = frame.shape
+            claims = frame.claims
             memories.extend(frame.memories)
-            answer_kind = frame.answer_kind
-        return RecallAnswer(answer_kind=answer_kind, memories=memories)
+        return answer.with_value(
+            RecallAnswer(
+                shape=shape,
+                claims=claims,
+                memories=memories,
+                event_result=frames[-1].event_result if frames else None,
+            )
+        )
 
-    def recall_frames(self, request: RecallRequest) -> list[RecallResponseFrame]:
+    def recall_frames(
+        self, request: RecallRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[list[RecallResponseFrame]]:
         """Retrieve memories by cue, returning each decoded ``RECALL_RESP``
         frame as streamed (preserving ``is_final`` / ``cumulative_count`` /
         ``estimated_remaining``). The last frame carries the EOS flag."""
-        frames = self._conn.request(Opcode.RECALL_REQ, encode_payload(request))
-        out: list[RecallResponseFrame] = []
-        for frame in frames:
-            if frame.opcode != int(Opcode.RECALL_RESP):
-                raise ProtocolError(
-                    f"expected RECALL_RESP ({int(Opcode.RECALL_RESP):#06x}), got "
-                    f"{frame.opcode:#06x}"
-                )
-            out.append(decode_payload(RecallResponseFrame, frame.payload))
-        return out
-
-    def forget(self, request: ForgetRequest) -> ForgetResponse:
-        """Forget a memory (soft tombstone or hard zeroing, per the request)."""
-        frame = self._conn.request_one(Opcode.FORGET_REQ, encode_payload(request))
-        if frame.opcode != int(Opcode.FORGET_RESP):
-            raise ProtocolError(
-                f"expected FORGET_RESP ({int(Opcode.FORGET_RESP):#06x}), got {frame.opcode:#06x}"
-            )
-        return decode_payload(ForgetResponse, frame.payload)
-
-    def memory_list(self, request: MemoryListRequest) -> list[MemoryListItem]:
-        """List memories (MEMORY_LIST), flattening every streamed frame's
-        ``items`` into one ordered list. This is a pure paginated enumeration of
-        the caller's ``(namespace, space)`` memories — no query, no ranking. For
-        the raw streamed frames (cursors, cumulative counts, ``is_final``), use
-        :meth:`memory_list_frames`."""
-        items: list[MemoryListItem] = []
-        for frame in self.memory_list_frames(request):
-            items.extend(frame.items)
-        return items
-
-    def memory_list_frames(self, request: MemoryListRequest) -> list[MemoryListResponseFrame]:
-        """List memories, returning each decoded MEMORY_LIST_RESP frame as
-        streamed (preserving ``next_cursor`` / ``cumulative_count`` /
-        ``is_final``)."""
         return self._streamed(
+            Opcode.RECALL_REQ, Opcode.RECALL_RESP, RecallResponseFrame, request, options
+        )
+
+    def forget(
+        self, request: ForgetRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[ForgetResponse]:
+        """Forget a memory (soft tombstone or hard zeroing, per the request)."""
+        return self._conn.request_unary(
+            Opcode.FORGET_REQ, Opcode.FORGET_RESP, ForgetResponse, request, options
+        )
+
+    def memory_list(
+        self, request: MemoryListRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[MemoryListResponseFrame]:
+        """Read one page. A nonempty next_cursor can accompany an empty page."""
+        return self._unary(
             Opcode.MEMORY_LIST_REQ,
             Opcode.MEMORY_LIST_RESP,
             MemoryListResponseFrame,
             request,
+            options,
         )
 
-    def memory_inspect(self, request: MemoryInspectRequest) -> MemoryInspectResponse:
-        """Inspect one memory's durable write-artifact bundle (MEMORY_INSPECT):
-        its text plus the per-stage record of what the write built — the
-        embedding vector, the stored record, the analyzed keyword terms, the
-        write-time HyPE questions, the extracted knowledge graph, and the
-        memory's outgoing ``edges``.
+    def memory_get(
+        self, request: MemoryGetRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[MemoryGetResponse]:
+        """Read canonical memory detail and its durable pipeline."""
+        return self._unary(
+            Opcode.MEMORY_GET_REQ, Opcode.MEMORY_GET_RESP, MemoryGetResponse, request, options
+        )
+
+    def memory_inspect(
+        self, request: MemoryInspectRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[MemoryInspectResponse]:
+        """Inspect one memory (MEMORY_INSPECT): its text, the per-stage record
+        of what the write built, and bounded anatomy sections — links,
+        statements, entities, relations, questions, keywords, indexing and
+        exchange. Set ``request.trace`` to request source context, bounded
+        assertion rows, and their receipt.
 
         An id that does not exist under the caller's scope is refused with
         ``MemoryNotFound`` in the ``NotFound`` category, like every other read
@@ -568,9 +701,98 @@ class BrainClient:
             Opcode.MEMORY_INSPECT_RESP,
             MemoryInspectResponse,
             request,
+            options,
         )
 
-    def graph_fetch(self, request: GraphFetchRequest) -> tuple[list[GraphNode], list[GraphEdge]]:
+    def memory_inspect_all(
+        self,
+        request: MemoryInspectRequest,
+        options: CallOptions = DEFAULT_CALL_OPTIONS,
+        *,
+        collections: tuple[InspectCollection, ...] = ("assertions",),
+    ) -> InspectRead:
+        """Read all rows of the selected collections from their first pages."""
+        read = InspectReadState(request, collections)
+        page = read.request
+        while page is not None:
+            page = read.accept(self.memory_inspect(page, options).value)
+        return read.result()
+
+    def memory_similar(
+        self, request: MemorySimilarRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[MemorySimilarResponse]:
+        """Search for similar memories using a stored embedding."""
+        return self._unary(
+            Opcode.MEMORY_SIMILAR_REQ,
+            Opcode.MEMORY_SIMILAR_RESP,
+            MemorySimilarResponse,
+            request,
+            options,
+        )
+
+    def memory_history(
+        self, request: MemoryHistoryRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[MemoryHistoryResponse]:
+        """Read a page of durable memory history."""
+        return self._unary(
+            Opcode.MEMORY_HISTORY_REQ,
+            Opcode.MEMORY_HISTORY_RESP,
+            MemoryHistoryResponse,
+            request,
+            options,
+        )
+
+    def memory_related(
+        self, request: MemoryRelatedRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[MemoryRelatedResponse]:
+        """Read grouped related memories."""
+        return self._unary(
+            Opcode.MEMORY_RELATED_REQ,
+            Opcode.MEMORY_RELATED_RESP,
+            MemoryRelatedResponse,
+            request,
+            options,
+        )
+
+    def memory_supersede(
+        self, request: MemorySupersedeRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[MemorySupersedeResponse]:
+        """Replace a memory and mark it superseded."""
+        return self._unary(
+            Opcode.MEMORY_SUPERSEDE_REQ,
+            Opcode.MEMORY_SUPERSEDE_RESP,
+            MemorySupersedeResponse,
+            request,
+            options,
+        )
+
+    def restore(
+        self, request: RestoreRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[RestoreResponse]:
+        """Restore a soft-forgotten memory."""
+        return self._unary(
+            Opcode.RESTORE_REQ,
+            Opcode.RESTORE_RESP,
+            RestoreResponse,
+            request,
+            options,
+        )
+
+    def reextract(
+        self, request: ReextractRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[ReextractResponse]:
+        """Queue extraction for one memory."""
+        return self._unary(
+            Opcode.REEXTRACT_REQ,
+            Opcode.REEXTRACT_RESP,
+            ReextractResponse,
+            request,
+            options,
+        )
+
+    def graph_fetch(
+        self, request: GraphFetchRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[tuple[list[GraphNode], list[GraphEdge]]]:
         """Export the caller's typed graph (GRAPH_FETCH), flattening every
         streamed frame's nodes + edges into two ordered lists. Nodes/edges may
         repeat across pages (completeness, not disjointness) — dedup by id if
@@ -578,12 +800,15 @@ class BrainClient:
         :meth:`graph_fetch_frames`."""
         nodes: list[GraphNode] = []
         edges: list[GraphEdge] = []
-        for frame in self.graph_fetch_frames(request):
+        answer = self.graph_fetch_frames(request, options)
+        for frame in answer.value:
             nodes.extend(frame.nodes)
             edges.extend(frame.edges)
-        return nodes, edges
+        return answer.with_value((nodes, edges))
 
-    def graph_fetch_frames(self, request: GraphFetchRequest) -> list[GraphFetchResponseFrame]:
+    def graph_fetch_frames(
+        self, request: GraphFetchRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[list[GraphFetchResponseFrame]]:
         """Export the typed graph, returning each decoded GRAPH_FETCH_RESP frame
         as streamed (preserving ``next_cursor`` / ``is_final``)."""
         return self._streamed(
@@ -591,102 +816,255 @@ class BrainClient:
             Opcode.GRAPH_FETCH_RESP,
             GraphFetchResponseFrame,
             request,
+            options,
         )
 
-    def create_entity(self, request: EntityCreateRequest) -> EntityCreateResponse:
-        """Create a typed entity (ENTITY_CREATE)."""
+    def create_entity(
+        self, request: EntityCreateRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[EntityCreateResponse]:
+        """Create a typed entity (ENTITY_CREATE).
+
+        Idempotent by name: creating an entity whose name matches an existing
+        one returns the existing ``entity_id`` rather than a conflict. The
+        space must have been created with :meth:`create_space` first."""
         return self._unary(
-            Opcode.ENTITY_CREATE_REQ, Opcode.ENTITY_CREATE_RESP, EntityCreateResponse, request
+            Opcode.ENTITY_CREATE_REQ,
+            Opcode.ENTITY_CREATE_RESP,
+            EntityCreateResponse,
+            request,
+            options,
         )
 
-    def create_statement(self, request: StatementCreateRequest) -> StatementCreateResponse:
+    def create_statement(
+        self, request: StatementCreateRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[StatementCreateResponse]:
         """Create a statement (STATEMENT_CREATE). The response reports any
-        auto-superseded prior statement and the supersession chain root."""
+        auto-superseded prior statement and the supersession chain root.
+
+        On a created space the statement is a claim: its ``evidence`` names 1-8
+        distinct memory ids active in the caller's space."""
         return self._unary(
             Opcode.STATEMENT_CREATE_REQ,
             Opcode.STATEMENT_CREATE_RESP,
             StatementCreateResponse,
             request,
+            options,
         )
 
-    def update_entity(self, request: EntityUpdateRequest) -> EntityUpdateResponse:
-        """Replace an entity's name, aliases, and attributes (ENTITY_UPDATE)."""
+    def update_entity(
+        self, request: EntityUpdateRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[EntityUpdateResponse]:
+        """Replace an entity's name, aliases, and attributes (ENTITY_UPDATE).
+
+        A created space refuses this operation with ``EXACT_SPACE_UNSUPPORTED``
+        (``0x004E``). See
+        :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`."""
         return self._unary(
-            Opcode.ENTITY_UPDATE_REQ, Opcode.ENTITY_UPDATE_RESP, EntityUpdateResponse, request
+            Opcode.ENTITY_UPDATE_REQ,
+            Opcode.ENTITY_UPDATE_RESP,
+            EntityUpdateResponse,
+            request,
+            options,
         )
 
-    def rename_entity(self, request: EntityRenameRequest) -> EntityRenameResponse:
+    def rename_entity(
+        self, request: EntityRenameRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[EntityRenameResponse]:
         """Rename an entity, optionally keeping the old name as an alias
-        (ENTITY_RENAME)."""
+        (ENTITY_RENAME).
+
+        A created space refuses this operation with ``EXACT_SPACE_UNSUPPORTED``
+        (``0x004E``). See
+        :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`."""
         return self._unary(
-            Opcode.ENTITY_RENAME_REQ, Opcode.ENTITY_RENAME_RESP, EntityRenameResponse, request
+            Opcode.ENTITY_RENAME_REQ,
+            Opcode.ENTITY_RENAME_RESP,
+            EntityRenameResponse,
+            request,
+            options,
         )
 
-    def merge_entities(self, request: EntityMergeRequest) -> EntityMergeResponse:
+    def merge_entities(
+        self, request: EntityMergeRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[EntityMergeResponse]:
         """Merge two entities that are the same real-world thing (ENTITY_MERGE).
-        Reversible within the returned grace window via :meth:`unmerge_entity`."""
+        Reversible within the returned grace window via :meth:`unmerge_entity`.
+
+        A created space refuses this operation with ``EXACT_SPACE_UNSUPPORTED``
+        (``0x004E``). See
+        :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`."""
         return self._unary(
-            Opcode.ENTITY_MERGE_REQ, Opcode.ENTITY_MERGE_RESP, EntityMergeResponse, request
+            Opcode.ENTITY_MERGE_REQ, Opcode.ENTITY_MERGE_RESP, EntityMergeResponse, request, options
         )
 
-    def unmerge_entity(self, request: EntityUnmergeRequest) -> EntityUnmergeResponse:
-        """Undo a merge within its grace window (ENTITY_UNMERGE)."""
+    def unmerge_entity(
+        self, request: EntityUnmergeRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[EntityUnmergeResponse]:
+        """Undo a merge within its grace window (ENTITY_UNMERGE).
+
+        A created space refuses this operation with ``EXACT_SPACE_UNSUPPORTED``
+        (``0x004E``). See
+        :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`."""
         return self._unary(
-            Opcode.ENTITY_UNMERGE_REQ, Opcode.ENTITY_UNMERGE_RESP, EntityUnmergeResponse, request
+            Opcode.ENTITY_UNMERGE_REQ,
+            Opcode.ENTITY_UNMERGE_RESP,
+            EntityUnmergeResponse,
+            request,
+            options,
         )
 
-    def tombstone_entity(self, request: EntityTombstoneRequest) -> EntityTombstoneResponse:
+    def tombstone_entity(
+        self, request: EntityTombstoneRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[EntityTombstoneResponse]:
         """Retire an entity with an audit reason (ENTITY_TOMBSTONE). Soft: the
-        row survives but drops out of resolution and traversal."""
+        row survives but drops out of resolution and traversal.
+
+        A created space refuses this operation with ``EXACT_SPACE_UNSUPPORTED``
+        (``0x004E``). See
+        :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`."""
         return self._unary(
             Opcode.ENTITY_TOMBSTONE_REQ,
             Opcode.ENTITY_TOMBSTONE_RESP,
             EntityTombstoneResponse,
             request,
+            options,
         )
 
-    def supersede_statement(self, request: StatementSupersedeRequest) -> StatementSupersedeResponse:
+    def supersede_statement(
+        self, request: StatementSupersedeRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[StatementSupersedeResponse]:
         """Replace a statement with a revised one (STATEMENT_SUPERSEDE), keeping
-        both on the same chain so history is preserved."""
+        both on the same chain so history is preserved.
+
+        A created space refuses this operation with ``EXACT_SPACE_UNSUPPORTED``
+        (``0x004E``). See
+        :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`."""
         return self._unary(
             Opcode.STATEMENT_SUPERSEDE_REQ,
             Opcode.STATEMENT_SUPERSEDE_RESP,
             StatementSupersedeResponse,
             request,
+            options,
         )
 
-    def tombstone_statement(self, request: StatementTombstoneRequest) -> StatementTombstoneResponse:
+    def tombstone_statement(
+        self, request: StatementTombstoneRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[StatementTombstoneResponse]:
         """Retire a statement with a coded reason (STATEMENT_TOMBSTONE). Soft and
-        recoverable."""
+        recoverable.
+
+        A created space refuses this operation with ``EXACT_SPACE_UNSUPPORTED``
+        (``0x004E``). See
+        :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`."""
         return self._unary(
             Opcode.STATEMENT_TOMBSTONE_REQ,
             Opcode.STATEMENT_TOMBSTONE_RESP,
             StatementTombstoneResponse,
             request,
+            options,
         )
 
-    def retract_statement(self, request: StatementRetractRequest) -> StatementRetractResponse:
+    def retract_statement(
+        self, request: StatementRetractRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[StatementRetractResponse]:
         """Assert a statement was wrong (STATEMENT_RETRACT). Unlike a tombstone,
-        retraction schedules a hard-zero so a genuine mistake gets scrubbed."""
+        retraction schedules a hard-zero so a genuine mistake gets scrubbed.
+
+        A created space refuses this operation with ``EXACT_SPACE_UNSUPPORTED``
+        (``0x004E``). See
+        :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`. To correct a
+        claim on a space, write a new memory or create a new statement."""
         return self._unary(
             Opcode.STATEMENT_RETRACT_REQ,
             Opcode.STATEMENT_RETRACT_RESP,
             StatementRetractResponse,
             request,
+            options,
         )
 
-    def statement_history(self, request: StatementHistoryRequest) -> list[StatementView]:
+    def resolve_statement_conflict(
+        self, request: StatementResolveConflictRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[StatementResolveConflictResponse]:
+        """Close a contested cell in favour of one claim
+        (STATEMENT_RESOLVE_CONFLICT). Every other claim contesting the cell is
+        superseded by the survivor and the survivor returns to current; the
+        cell is read from the survivor's own row, so naming a claim in one
+        cell cannot close another. Requires ``RESOLVE`` and a trust tier at
+        least the highest present in the contest — defeating a Curated claim
+        needs Curated, whichever side of the contest it sits on.
+
+        A created space refuses this operation with ``EXACT_SPACE_UNSUPPORTED``
+        (``0x004E``). See
+        :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`. To correct a
+        claim on a space, write a new memory or create a new statement."""
+        return self._unary(
+            Opcode.STATEMENT_RESOLVE_CONFLICT_REQ,
+            Opcode.STATEMENT_RESOLVE_CONFLICT_RESP,
+            StatementResolveConflictResponse,
+            request,
+            options,
+        )
+
+    def void_statement(
+        self, request: StatementVoidRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[StatementVoidResponse]:
+        """Record that a claim's interval was never valid (STATEMENT_VOID).
+        "Was never true", not "stopped being true": the interval is excluded
+        from every world-time read rather than ended, and every ``valid_to``
+        the voided claim set is handed back to the rows it displaced. Strictly
+        more destructive than a supersede, so it carries the same gate —
+        ``RESOLVE`` plus the highest tier in the cell, the displaced claims
+        included.
+
+        A created space refuses this operation with ``EXACT_SPACE_UNSUPPORTED``
+        (``0x004E``). See
+        :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`. To correct a
+        claim on a space, write a new memory or create a new statement."""
+        return self._unary(
+            Opcode.STATEMENT_VOID_REQ,
+            Opcode.STATEMENT_VOID_RESP,
+            StatementVoidResponse,
+            request,
+            options,
+        )
+
+    def retier_statement(
+        self, request: StatementRetierRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[StatementRetierResponse]:
+        """Change a claim's provenance tier (STATEMENT_RETIER). A tier is
+        immutable after write, so this is the only way one moves — otherwise a
+        later write becomes an upgrade path. A writer may lower a tier and
+        never raise one above its own ceiling, and the gate is ``RESOLVE``
+        rather than ``ADMIN``: a key that mints keys is not the same authority
+        as one that may defeat a curated claim.
+
+        A created space refuses this operation with ``EXACT_SPACE_UNSUPPORTED``
+        (``0x004E``). See
+        :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`. To correct a
+        claim on a space, write a new memory or create a new statement."""
+        return self._unary(
+            Opcode.STATEMENT_RETIER_REQ,
+            Opcode.STATEMENT_RETIER_RESP,
+            StatementRetierResponse,
+            request,
+            options,
+        )
+
+    def statement_history(
+        self, request: StatementHistoryRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[list[StatementView]]:
         """Walk a claim's full version chain (STATEMENT_HISTORY), flattening
         every streamed frame's ``items``. For the raw frames, use
         :meth:`statement_history_frames`."""
         items: list[StatementView] = []
-        for frame in self.statement_history_frames(request):
+        answer = self.statement_history_frames(request, options)
+        for frame in answer.value:
             items.extend(frame.items)
-        return items
+        return answer.with_value(items)
 
     def statement_history_frames(
-        self, request: StatementHistoryRequest
-    ) -> list[StatementHistoryResponseFrame]:
+        self, request: StatementHistoryRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[list[StatementHistoryResponseFrame]]:
         """Walk a claim's version chain, returning each decoded STATEMENT_HISTORY
         frame (with ``total_versions`` / ``is_final``)."""
         return self._streamed(
@@ -694,55 +1072,83 @@ class BrainClient:
             Opcode.STATEMENT_HISTORY_RESP,
             StatementHistoryResponseFrame,
             request,
+            options,
         )
 
-    def create_relation(self, request: RelationCreateRequest) -> RelationCreateResponse:
-        """Create a relation between two entities (RELATION_CREATE)."""
+    def create_relation(
+        self, request: RelationCreateRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[RelationCreateResponse]:
+        """Create a relation between two entities (RELATION_CREATE).
+
+        ``evidence`` must name 1-8 memory ids active in the caller's space
+        (``EvidenceRef.inline`` of :func:`~brain_db_sdk.memory_id_bytes` ids).
+        A non-empty ``properties_blob`` on a created space returns
+        ``EXACT_SPACE_UNSUPPORTED`` (``0x004E``)."""
         return self._unary(
             Opcode.RELATION_CREATE_REQ,
             Opcode.RELATION_CREATE_RESP,
             RelationCreateResponse,
             request,
+            options,
         )
 
-    def get_relation(self, request: RelationGetRequest) -> RelationGetResponse:
+    def get_relation(
+        self, request: RelationGetRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[RelationGetResponse]:
         """Fetch one relation by id (RELATION_GET). ``follow_supersession``
         returns the current chain head when the id has been superseded."""
         return self._unary(
-            Opcode.RELATION_GET_REQ, Opcode.RELATION_GET_RESP, RelationGetResponse, request
+            Opcode.RELATION_GET_REQ, Opcode.RELATION_GET_RESP, RelationGetResponse, request, options
         )
 
-    def supersede_relation(self, request: RelationSupersedeRequest) -> RelationSupersedeResponse:
-        """Revise a relation, keeping both on one chain (RELATION_SUPERSEDE)."""
+    def supersede_relation(
+        self, request: RelationSupersedeRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[RelationSupersedeResponse]:
+        """Revise a relation, keeping both on one chain (RELATION_SUPERSEDE).
+
+        A created space refuses this operation with ``EXACT_SPACE_UNSUPPORTED``
+        (``0x004E``). See
+        :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`."""
         return self._unary(
             Opcode.RELATION_SUPERSEDE_REQ,
             Opcode.RELATION_SUPERSEDE_RESP,
             RelationSupersedeResponse,
             request,
+            options,
         )
 
-    def tombstone_relation(self, request: RelationTombstoneRequest) -> RelationTombstoneResponse:
-        """Soft-retire a relation with a reason (RELATION_TOMBSTONE)."""
+    def tombstone_relation(
+        self, request: RelationTombstoneRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[RelationTombstoneResponse]:
+        """Soft-retire a relation with a reason (RELATION_TOMBSTONE).
+
+        A created space refuses this operation with ``EXACT_SPACE_UNSUPPORTED``
+        (``0x004E``). See
+        :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`."""
         return self._unary(
             Opcode.RELATION_TOMBSTONE_REQ,
             Opcode.RELATION_TOMBSTONE_RESP,
             RelationTombstoneResponse,
             request,
+            options,
         )
 
-    def traverse_relations(self, request: RelationTraverseRequest) -> list[TraversalPathWire]:
+    def traverse_relations(
+        self, request: RelationTraverseRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[list[TraversalPathWire]]:
         """Multi-hop walk of the relation graph from an entity
         (RELATION_TRAVERSE), flattening every streamed frame's ``paths`` into
         one ordered list. For the raw frames (with ``truncated`` /
         ``total_paths``), use :meth:`traverse_relations_frames`."""
         paths: list[TraversalPathWire] = []
-        for frame in self.traverse_relations_frames(request):
+        answer = self.traverse_relations_frames(request, options)
+        for frame in answer.value:
             paths.extend(frame.paths)
-        return paths
+        return answer.with_value(paths)
 
     def traverse_relations_frames(
-        self, request: RelationTraverseRequest
-    ) -> list[RelationTraverseResponseFrame]:
+        self, request: RelationTraverseRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[list[RelationTraverseResponseFrame]]:
         """Traverse the relation graph, returning each decoded
         RELATION_TRAVERSE_RESP frame."""
         return self._streamed(
@@ -750,63 +1156,144 @@ class BrainClient:
             Opcode.RELATION_TRAVERSE_RESP,
             RelationTraverseResponseFrame,
             request,
+            options,
         )
 
-    def upload_schema(self, request: SchemaUploadRequest) -> SchemaUploadResponse:
+    def upload_schema(
+        self, request: SchemaUploadRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[SchemaUploadResponse]:
         """Upload a schema document (SCHEMA_UPLOAD). With ``dry_run`` set the
         server validates without applying; the response carries any validation
-        errors and a backward-compatibility verdict."""
+        errors."""
         return self._unary(
-            Opcode.SCHEMA_UPLOAD_REQ, Opcode.SCHEMA_UPLOAD_RESP, SchemaUploadResponse, request
+            Opcode.SCHEMA_UPLOAD_REQ,
+            Opcode.SCHEMA_UPLOAD_RESP,
+            SchemaUploadResponse,
+            request,
+            options,
         )
 
-    def query_explain(self, request: QueryExplainRequest) -> QueryExplainResponse:
+    def query_explain(
+        self, request: QueryExplainRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[QueryExplainResponse]:
         """Return a query's plan without running it (QUERY_EXPLAIN)."""
         return self._unary(
-            Opcode.QUERY_EXPLAIN_REQ, Opcode.QUERY_EXPLAIN_RESP, QueryExplainResponse, request
+            Opcode.QUERY_EXPLAIN_REQ,
+            Opcode.QUERY_EXPLAIN_RESP,
+            QueryExplainResponse,
+            request,
+            options,
         )
 
-    def query_trace(self, request: QueryTraceRequest) -> QueryTraceResponse:
+    def query_trace(
+        self, request: QueryTraceRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[QueryTraceResponse]:
         """Run a query and return its per-stage execution trace (QUERY_TRACE)."""
         return self._unary(
-            Opcode.QUERY_TRACE_REQ, Opcode.QUERY_TRACE_RESP, QueryTraceResponse, request
+            Opcode.QUERY_TRACE_REQ, Opcode.QUERY_TRACE_RESP, QueryTraceResponse, request, options
         )
 
     def materialize_procedural(
-        self, request: MaterializeProceduralRequest
-    ) -> MaterializeProceduralResponse:
+        self, request: MaterializeProceduralRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[MaterializeProceduralResponse]:
         """Materialize a procedural-memory system block (MATERIALIZE_PROCEDURAL)."""
         return self._unary(
             Opcode.MATERIALIZE_PROCEDURAL_REQ,
             Opcode.MATERIALIZE_PROCEDURAL_RESP,
             MaterializeProceduralResponse,
             request,
+            options,
         )
 
-    def create_space(self, request: SpaceCreateRequest) -> SpaceCreateResponse:
-        """Provision the caller's effective space explicitly (SPACE_CREATE).
-        Idempotent: a create for an existing space returns the existing row
-        with ``created=False``."""
+    def create_space(
+        self, request: SpaceCreateRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[SpaceCreateResponse]:
+        """Create the caller's effective space (SPACE_CREATE), and its
+        namespace when that is new. Every read and write in a space requires
+        this first: a space that was never created is refused with
+        InvalidArgument (``0x0040``) "space not found"; see
+        :func:`~brain_db_sdk.errors.is_space_not_found`. Idempotent: a create
+        for an existing space returns the existing row with
+        ``created=False``."""
         return self._unary(
-            Opcode.SPACE_CREATE_REQ, Opcode.SPACE_CREATE_RESP, SpaceCreateResponse, request
+            Opcode.SPACE_CREATE_REQ, Opcode.SPACE_CREATE_RESP, SpaceCreateResponse, request, options
         )
 
-    def list_spaces(self, request: SpaceListRequest) -> SpaceListResponse:
+    def list_spaces(
+        self, request: SpaceListRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[SpaceListResponse]:
         """List the caller's namespace's spaces (SPACE_LIST). ``limit == 0``
         means no cap; ``cross_shard_complete`` is False when the listing covers
         only the caller-shard's spaces."""
         return self._unary(
-            Opcode.SPACE_LIST_REQ, Opcode.SPACE_LIST_RESP, SpaceListResponse, request
+            Opcode.SPACE_LIST_REQ, Opcode.SPACE_LIST_RESP, SpaceListResponse, request, options
         )
 
-    def delete_space(self, request: SpaceDeleteRequest) -> SpaceDeleteResponse:
+    def delete_space(
+        self, request: SpaceDeleteRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[SpaceDeleteResponse]:
         """GDPR-erase the caller's effective space (SPACE_DELETE): every row
         under ``(namespace, space)``, hard and immediate."""
         return self._unary(
-            Opcode.SPACE_DELETE_REQ, Opcode.SPACE_DELETE_RESP, SpaceDeleteResponse, request
+            Opcode.SPACE_DELETE_REQ, Opcode.SPACE_DELETE_RESP, SpaceDeleteResponse, request, options
         )
 
-    def create_session(self, request: SessionCreateRequest) -> SessionCreateResponse:
+    def space_state(
+        self, request: SpaceStateRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[SpaceStateResponse]:
+        """Read the caller's effective space's live counts and stored bytes
+        (SPACE_STATE); a statistic the engine cannot report exactly is unknown
+        with a reason, never zero."""
+        return self._unary(
+            Opcode.SPACE_STATE_REQ, Opcode.SPACE_STATE_RESP, SpaceStateResponse, request, options
+        )
+
+    def space_status(
+        self, request: SpaceStatusRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[SpaceStatusResponse]:
+        """Read write settlement and schema re-derivation progress for the exact space."""
+        payload = encode_request(Opcode.SPACE_STATUS_REQ, encode_payload(request), options)
+        return _decode_space_status(self._conn.request(Opcode.SPACE_STATUS_REQ, payload))
+
+    def wait_settled(
+        self,
+        request: SpaceStatusRequest,
+        timeout: float,
+        options: CallOptions = DEFAULT_CALL_OPTIONS,
+        *,
+        target_lsn: int | None = None,
+    ) -> Answered[SpaceStatusResponse]:
+        """Wait for the target write LSN, or use the accepted LSN of the first successful poll."""
+        wait = _SettlementWait(time.monotonic, timeout, target_lsn)
+        payload = encode_request(Opcode.SPACE_STATUS_REQ, encode_payload(request), options)
+        while True:
+            try:
+                frame = self._conn.poll_space_status(payload, wait.remaining)
+                answer = _decode_space_status([frame])
+            except Exception as exc:
+                if not wait.retry(exc):
+                    raise
+            else:
+                if wait.reached(answer.value):
+                    return answer
+            time.sleep(wait.delay())
+
+    def receipt_lookup(
+        self, request: ReceiptLookupRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[ReceiptLookupResponse]:
+        """Recover an operation's receipt by idempotency key or server request
+        id (RECEIPT_LOOKUP)."""
+        return self._unary(
+            Opcode.RECEIPT_LOOKUP_REQ,
+            Opcode.RECEIPT_LOOKUP_RESP,
+            ReceiptLookupResponse,
+            request,
+            options,
+        )
+
+    def create_session(
+        self, request: SessionCreateRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[SessionCreateResponse]:
         """Provision a session under the caller's effective space
         (SESSION_CREATE). Idempotent."""
         return self._unary(
@@ -814,17 +1301,30 @@ class BrainClient:
             Opcode.SESSION_CREATE_RESP,
             SessionCreateResponse,
             request,
+            options,
         )
 
-    def list_sessions(self, request: SessionListRequest) -> SessionListResponse:
+    def list_sessions(
+        self, request: SessionListRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[SessionListResponse]:
         """List one space's sessions newest-first (SESSION_LIST). ``limit == 0``
         means no cap. A first-class end-user feature for enumerating a space's
         conversation/run groupings."""
         return self._unary(
-            Opcode.SESSION_LIST_REQ, Opcode.SESSION_LIST_RESP, SessionListResponse, request
+            Opcode.SESSION_LIST_REQ, Opcode.SESSION_LIST_RESP, SessionListResponse, request, options
         )
 
-    def delete_session(self, request: SessionDeleteRequest) -> SessionDeleteResponse:
+    def session_get(
+        self, request: SessionGetRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[SessionView]:
+        """Read one session in the effective space."""
+        return self._unary(
+            Opcode.SESSION_GET_REQ, Opcode.SESSION_GET_RESP, SessionView, request, options
+        )
+
+    def delete_session(
+        self, request: SessionDeleteRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[SessionDeleteResponse]:
         """Delete a session's memories + graph rows (SESSION_DELETE). Soft
         (7-day grace) by default; ``hard=True`` zeroes immediately. The default
         session (``session_id = 0``) is non-deletable."""
@@ -833,22 +1333,29 @@ class BrainClient:
             Opcode.SESSION_DELETE_RESP,
             SessionDeleteResponse,
             request,
+            options,
         )
 
-    def link(self, request: LinkRequest) -> LinkResponse:
+    def link(
+        self, request: LinkRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[LinkResponse]:
         """Create or reweight an edge between two memories (LINK). Returns
         whether the edge already existed (LINK overwrote its weight)."""
-        return self._unary(Opcode.LINK_REQ, Opcode.LINK_RESP, LinkResponse, request)
+        return self._unary(Opcode.LINK_REQ, Opcode.LINK_RESP, LinkResponse, request, options)
 
-    def unlink(self, request: UnlinkRequest) -> UnlinkResponse:
+    def unlink(
+        self, request: UnlinkRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[UnlinkResponse]:
         """Remove an edge identified by ``(source, kind, target)`` (UNLINK).
         Idempotent: removing a non-existent edge succeeds with ``removed=False``.
         """
-        return self._unary(Opcode.UNLINK_REQ, Opcode.UNLINK_RESP, UnlinkResponse, request)
+        return self._unary(Opcode.UNLINK_REQ, Opcode.UNLINK_RESP, UnlinkResponse, request, options)
 
     def capabilities(
-        self, request: GetCapabilitiesRequest | None = None
-    ) -> GetCapabilitiesResponse:
+        self,
+        request: GetCapabilitiesRequest | None = None,
+        options: CallOptions = DEFAULT_CALL_OPTIONS,
+    ) -> Answered[GetCapabilitiesResponse]:
         """Introspect the connected shard's live capabilities (GET_CAPABILITIES):
         whether the reranker is loaded, which extractor tiers are enabled, the
         active user schema namespaces, and the embedding dimensionality."""
@@ -858,6 +1365,7 @@ class BrainClient:
             Opcode.GET_CAPABILITIES_RESP,
             GetCapabilitiesResponse,
             request,
+            options,
         )
 
     def ping(self, client_timestamp_unix_nanos: int | None = None) -> PongResponse:
@@ -888,8 +1396,10 @@ class BrainClient:
         )
 
     def extractor_list(
-        self, request: ExtractorListRequest | None = None
-    ) -> ExtractorListResponseFrame:
+        self,
+        request: ExtractorListRequest | None = None,
+        options: CallOptions = DEFAULT_CALL_OPTIONS,
+    ) -> Answered[ExtractorListResponseFrame]:
         """List the connected shard's registered extractors (EXTRACTOR_LIST):
         each extractor's id, namespace, name, tier kind, schema version, and
         creation time. Read-only introspection — extraction is always-on and
@@ -900,11 +1410,14 @@ class BrainClient:
             Opcode.EXTRACTOR_LIST_RESP,
             ExtractorListResponseFrame,
             request,
+            options,
         )
 
     def entity_type_list(
-        self, request: EntityTypeListRequest | None = None
-    ) -> EntityTypeListResponseFrame:
+        self,
+        request: EntityTypeListRequest | None = None,
+        options: CallOptions = DEFAULT_CALL_OPTIONS,
+    ) -> Answered[EntityTypeListResponseFrame]:
         """List the entity types the caller's scope resolves
         (ENTITY_TYPE_LIST): the built-ins, the tenant's declared types, and
         any the extractor coined — each with the ``entity_type_id`` that
@@ -915,15 +1428,20 @@ class BrainClient:
             Opcode.ENTITY_TYPE_LIST_RESP,
             EntityTypeListResponseFrame,
             request,
+            options,
         )
 
-    def get_entity(self, request: EntityGetRequest) -> EntityGetResponse:
+    def get_entity(
+        self, request: EntityGetRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[EntityGetResponse]:
         """Fetch one entity by id (ENTITY_GET)."""
         return self._unary(
-            Opcode.ENTITY_GET_REQ, Opcode.ENTITY_GET_RESP, EntityGetResponse, request
+            Opcode.ENTITY_GET_REQ, Opcode.ENTITY_GET_RESP, EntityGetResponse, request, options
         )
 
-    def resolve_entity(self, request: EntityResolveRequest) -> EntityResolveResponse:
+    def resolve_entity(
+        self, request: EntityResolveRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[EntityResolveResponse]:
         """Resolve a candidate name to an entity (ENTITY_RESOLVE). The server
         currently requires ``entity_type_hint != 0`` and resolves by exact
         canonical name; ``allow_create`` lets it mint a new entity on a miss."""
@@ -932,9 +1450,12 @@ class BrainClient:
             Opcode.ENTITY_RESOLVE_RESP,
             EntityResolveResponse,
             request,
+            options,
         )
 
-    def get_statement(self, request: StatementGetRequest) -> StatementGetResponse:
+    def get_statement(
+        self, request: StatementGetRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[StatementGetResponse]:
         """Fetch one statement by id (STATEMENT_GET). With ``follow_supersession``
         set, the server may redirect to the current entry in the chain."""
         return self._unary(
@@ -942,25 +1463,33 @@ class BrainClient:
             Opcode.STATEMENT_GET_RESP,
             StatementGetResponse,
             request,
+            options,
         )
 
-    def get_schema(self, request: SchemaGetRequest) -> SchemaGetResponse:
+    def get_schema(
+        self, request: SchemaGetRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[SchemaGetResponse]:
         """Fetch one schema version (SCHEMA_GET). ``version == 0`` selects the
         active version."""
         return self._unary(
-            Opcode.SCHEMA_GET_REQ, Opcode.SCHEMA_GET_RESP, SchemaGetResponse, request
+            Opcode.SCHEMA_GET_REQ, Opcode.SCHEMA_GET_RESP, SchemaGetResponse, request, options
         )
 
-    def validate_schema(self, request: SchemaValidateRequest) -> SchemaValidateResponse:
+    def validate_schema(
+        self, request: SchemaValidateRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[SchemaValidateResponse]:
         """Validate a schema document without persisting it (SCHEMA_VALIDATE)."""
         return self._unary(
             Opcode.SCHEMA_VALIDATE_REQ,
             Opcode.SCHEMA_VALIDATE_RESP,
             SchemaValidateResponse,
             request,
+            options,
         )
 
-    def replace_schema(self, request: SchemaReplaceRequest) -> SchemaReplaceResponse:
+    def replace_schema(
+        self, request: SchemaReplaceRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[SchemaReplaceResponse]:
         """Replace a namespace's schema wholesale (SCHEMA_REPLACE).
 
         DESTRUCTIVE. Every declared row in the namespace is dropped before the
@@ -977,9 +1506,12 @@ class BrainClient:
             Opcode.SCHEMA_REPLACE_RESP,
             SchemaReplaceResponse,
             request,
+            options,
         )
 
-    def drop_schema(self, request: SchemaDropRequest) -> SchemaDropResponse:
+    def drop_schema(
+        self, request: SchemaDropRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[SchemaDropResponse]:
         """Drop a single declared predicate or relation_type (SCHEMA_DROP).
 
         The surgical counterpart to :meth:`replace_schema`: it narrows the
@@ -996,20 +1528,27 @@ class BrainClient:
             Opcode.SCHEMA_DROP_RESP,
             SchemaDropResponse,
             request,
+            options,
         )
 
-    def put_llm_credential(self, request: LlmCredentialPutRequest) -> LlmCredentialPutResponse:
+    def put_llm_credential(
+        self, request: LlmCredentialPutRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[LlmCredentialPutResponse]:
         """Register (or replace) this namespace's own LLM provider key.
 
-        Brain's extraction and HyPE stages call an LLM, and under
+        Brain's extraction stage calls an LLM, and under
         bring-your-own-key that call bills to the key registered here. A
         deployment holds no provider credential of its own, so this is what
-        makes those stages able to run -- and until one is registered, ENCODE
+        makes that stage able to run -- and until one is registered, ENCODE
         is refused with ``LlmCredentialMissing``.
 
-        The only request in the protocol that carries a plaintext provider
-        key. The server refuses it unless the connection is TLS, mTLS or
-        loopback. The key is sealed on arrival and never returned in full: the
+        With ``api_key`` omitted only the model changes; a keyless request
+        that would register a credential or change its dialect, label or
+        Base URL raises ``LlmCredentialBaseUrlKeyRequired``.
+
+        The SDK raises ``InsecureTransport`` before sending unless the
+        connection uses TLS (including mTLS) or its peer is loopback.
+        The key is sealed on arrival and never returned in full: the
         response carries the ``…`` plus its last four characters. That suffix
         is a small amount of key material and must be treated as sensitive.
         """
@@ -1018,9 +1557,12 @@ class BrainClient:
             Opcode.LLM_CREDENTIAL_PUT_RESP,
             LlmCredentialPutResponse,
             request,
+            options,
         )
 
-    def get_llm_credential(self, request: LlmCredentialGetRequest) -> LlmCredentialGetResponse:
+    def get_llm_credential(
+        self, request: LlmCredentialGetRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[LlmCredentialGetResponse]:
         """What this namespace has installed (LLM_CREDENTIAL_GET).
 
         Answers with the provider, the model and the ``…`` plus the last four
@@ -1034,11 +1576,12 @@ class BrainClient:
             Opcode.LLM_CREDENTIAL_GET_RESP,
             LlmCredentialGetResponse,
             request,
+            options,
         )
 
     def delete_llm_credential(
-        self, request: LlmCredentialDeleteRequest
-    ) -> LlmCredentialDeleteResponse:
+        self, request: LlmCredentialDeleteRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[LlmCredentialDeleteResponse]:
         """Revoke this namespace's key (LLM_CREDENTIAL_DELETE).
 
         Reports whether anything was removed rather than always succeeding, so
@@ -1050,23 +1593,99 @@ class BrainClient:
             Opcode.LLM_CREDENTIAL_DELETE_RESP,
             LlmCredentialDeleteResponse,
             request,
+            options,
         )
 
     def verify_llm_credential(
-        self, request: LlmCredentialVerifyRequest
-    ) -> LlmCredentialVerifyResponse:
+        self, request: LlmCredentialVerifyRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[LlmCredentialVerifyResponse]:
         """Exercise the registered key against its provider.
 
         Returns an outcome rather than raising: a key the provider rejects is a
         *successful* verification that says the key is bad. Worth calling right
         after registering one -- the alternative first signal of a bad key is
         thin recall, several derivation stages later, where nobody is looking.
+        A namespace with no credential raises ``LlmCredentialMissing``.
         """
         return self._unary(
             Opcode.LLM_CREDENTIAL_VERIFY_REQ,
             Opcode.LLM_CREDENTIAL_VERIFY_RESP,
             LlmCredentialVerifyResponse,
             request,
+            options,
+        )
+
+    def put_embed_credential(
+        self, request: EmbedCredentialPutRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[EmbedCredentialPutResponse]:
+        """Register or replace this namespace's embedding key
+        (EMBED_CREDENTIAL_PUT).
+
+        Every write Brain accepts and every semantic read it serves costs one
+        embedding call, and under bring-your-own-key that call bills here.
+
+        A tenant brings a key, never a model: ``provider`` names an entry in
+        the operator's registry, and that entry fixes the endpoint, the model,
+        the width and the vector space. Registration is refused unless the
+        named provider's measured vector space is the one this shard's index
+        is bound to — a shard's indexes hold vectors from exactly one model
+        and are read by every co-tenant, so a foreign space, or one the probe
+        could not measure, is refused rather than assumed.
+
+        The SDK raises ``InsecureTransport`` before sending unless the
+        connection uses TLS (including mTLS) or its peer is loopback. The
+        server refuses keys under 8 characters, keys with surrounding
+        whitespace, and keys the provider rejects. The reply's ``probe`` is always ``OK``:
+        registration measures the provider's vector space with the key, and a
+        provider that could not be reached measures nothing, so the request is
+        refused before a response exists. A tenant holding this response holds
+        a key the provider has proven."""
+        return self._unary(
+            Opcode.EMBED_CREDENTIAL_PUT_REQ,
+            Opcode.EMBED_CREDENTIAL_PUT_RESP,
+            EmbedCredentialPutResponse,
+            request,
+            options,
+        )
+
+    def get_embed_credential(
+        self,
+        request: EmbedCredentialGetRequest | None = None,
+        options: CallOptions = DEFAULT_CALL_OPTIONS,
+    ) -> Answered[EmbedCredentialGetResponse]:
+        """Report the embedding credential this namespace resolves
+        (EMBED_CREDENTIAL_GET).
+
+        Carries no key material — the provider, the model, the vector space
+        and a display-safe fingerprint. ``credential`` is None until the
+        namespace registers one, and ``inherited`` tells an owned credential
+        from one resolved from the namespace base, which is what a caller
+        needs before deciding whether removing it affects other spaces."""
+        request = request or EmbedCredentialGetRequest()
+        return self._unary(
+            Opcode.EMBED_CREDENTIAL_GET_REQ,
+            Opcode.EMBED_CREDENTIAL_GET_RESP,
+            EmbedCredentialGetResponse,
+            request,
+            options,
+        )
+
+    def delete_embed_credential(
+        self, request: EmbedCredentialDeleteRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[EmbedCredentialDeleteResponse]:
+        """Revoke this namespace's embedding key (EMBED_CREDENTIAL_DELETE).
+
+        The namespace is the one the connection's key is bound to, so a key
+        can only ever revoke its own tenant's credential. ``existed`` is False
+        when there was no key installed — reported rather than always
+        succeeding, because a caller revoking during an incident needs to tell
+        "revoked" from "there was nothing there"."""
+        return self._unary(
+            Opcode.EMBED_CREDENTIAL_DELETE_REQ,
+            Opcode.EMBED_CREDENTIAL_DELETE_RESP,
+            EmbedCredentialDeleteResponse,
+            request,
+            options,
         )
 
     def cancel_stream(
@@ -1086,97 +1705,139 @@ class BrainClient:
         acknowledges regardless, so a racing consumer needn't coordinate with
         the reader loop.
         """
-        return self._unary(
+        return self._conn.request_control(
             Opcode.CANCEL_STREAM,
             Opcode.CANCEL_STREAM_ACK,
             CancelStreamAck,
             CancelStreamRequest(target_stream_id, reason),
         )
 
-    def txn_begin(self, request: TxnBeginRequest) -> TxnBeginResponse:
+    def txn_begin(
+        self, request: TxnBeginRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[TxnBeginResponse]:
         """Begin a transaction (TXN_BEGIN). The client mints ``txn_id``;
         subsequent writes carry it to enroll until commit or abort."""
-        return self._unary(Opcode.TXN_BEGIN, Opcode.TXN_BEGIN_RESP, TxnBeginResponse, request)
+        return self._unary(
+            Opcode.TXN_BEGIN, Opcode.TXN_BEGIN_RESP, TxnBeginResponse, request, options
+        )
 
-    def txn_commit(self, request: TxnCommitRequest) -> TxnCommitResponse:
+    def txn_commit(
+        self, request: TxnCommitRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[TxnCommitResponse]:
         """Commit a transaction (TXN_COMMIT)."""
-        return self._unary(Opcode.TXN_COMMIT, Opcode.TXN_COMMIT_RESP, TxnCommitResponse, request)
+        return self._unary(
+            Opcode.TXN_COMMIT, Opcode.TXN_COMMIT_RESP, TxnCommitResponse, request, options
+        )
 
-    def txn_abort(self, request: TxnAbortRequest) -> TxnAbortResponse:
+    def txn_abort(
+        self, request: TxnAbortRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[TxnAbortResponse]:
         """Abort a transaction (TXN_ABORT), discarding its buffered operations."""
-        return self._unary(Opcode.TXN_ABORT, Opcode.TXN_ABORT_RESP, TxnAbortResponse, request)
+        return self._unary(
+            Opcode.TXN_ABORT, Opcode.TXN_ABORT_RESP, TxnAbortResponse, request, options
+        )
 
-    def plan(self, request: PlanRequest) -> list[PlanStep]:
+    def plan(
+        self, request: PlanRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[list[PlanStep]]:
         """Plan a path from ``start`` to ``goal`` (PLAN), flattening every
         streamed frame's ``steps`` into one ordered list. For the raw frames
         (``is_final``, terminal ``plan_status``), use :meth:`plan_frames`."""
         steps: list[PlanStep] = []
-        for frame in self.plan_frames(request):
+        answer = self.plan_frames(request, options)
+        for frame in answer.value:
             steps.extend(frame.steps)
-        return steps
+        return answer.with_value(steps)
 
-    def plan_frames(self, request: PlanRequest) -> list[PlanResponseFrame]:
+    def plan_frames(
+        self, request: PlanRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[list[PlanResponseFrame]]:
         """Plan a path, returning each decoded PLAN_RESP frame as streamed."""
-        return self._streamed(Opcode.PLAN_REQ, Opcode.PLAN_RESP, PlanResponseFrame, request)
+        return self._streamed(
+            Opcode.PLAN_REQ, Opcode.PLAN_RESP, PlanResponseFrame, request, options
+        )
 
-    def reason(self, request: ReasonRequest) -> list[InferenceStep]:
+    def reason(
+        self, request: ReasonRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[list[InferenceStep]]:
         """Reason about an observation (REASON), flattening every streamed
         frame's ``inferences`` into one ordered list. For the raw frames, use
         :meth:`reason_frames`."""
         inferences: list[InferenceStep] = []
-        for frame in self.reason_frames(request):
+        answer = self.reason_frames(request, options)
+        for frame in answer.value:
             inferences.extend(frame.inferences)
-        return inferences
+        return answer.with_value(inferences)
 
-    def reason_frames(self, request: ReasonRequest) -> list[ReasonResponseFrame]:
+    def reason_frames(
+        self, request: ReasonRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[list[ReasonResponseFrame]]:
         """Reason about an observation, returning each decoded REASON_RESP frame."""
-        return self._streamed(Opcode.REASON_REQ, Opcode.REASON_RESP, ReasonResponseFrame, request)
+        return self._streamed(
+            Opcode.REASON_REQ, Opcode.REASON_RESP, ReasonResponseFrame, request, options
+        )
 
-    def list_entities(self, request: EntityListRequest) -> list[EntityListItem]:
+    def list_entities(
+        self, request: EntityListRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[list[EntityListItem]]:
         """List entities (ENTITY_LIST), flattening every streamed frame's
         ``items``. For the raw frames, use :meth:`list_entities_frames`."""
         items: list[EntityListItem] = []
-        for frame in self.list_entities_frames(request):
+        answer = self.list_entities_frames(request, options)
+        for frame in answer.value:
             items.extend(frame.items)
-        return items
+        return answer.with_value(items)
 
-    def list_entities_frames(self, request: EntityListRequest) -> list[EntityListResponseFrame]:
+    def list_entities_frames(
+        self, request: EntityListRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[list[EntityListResponseFrame]]:
         """List entities, returning each decoded ENTITY_LIST_RESP frame."""
         return self._streamed(
-            Opcode.ENTITY_LIST_REQ, Opcode.ENTITY_LIST_RESP, EntityListResponseFrame, request
+            Opcode.ENTITY_LIST_REQ,
+            Opcode.ENTITY_LIST_RESP,
+            EntityListResponseFrame,
+            request,
+            options,
         )
 
-    def list_statements(self, request: StatementListRequest) -> list[StatementView]:
+    def list_statements(
+        self, request: StatementListRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[list[StatementView]]:
         """List statements (STATEMENT_LIST), flattening every streamed frame's
         ``items``. For the raw frames, use :meth:`list_statements_frames`."""
         items: list[StatementView] = []
-        for frame in self.list_statements_frames(request):
+        answer = self.list_statements_frames(request, options)
+        for frame in answer.value:
             items.extend(frame.items)
-        return items
+        return answer.with_value(items)
 
     def list_statements_frames(
-        self, request: StatementListRequest
-    ) -> list[StatementListResponseFrame]:
+        self, request: StatementListRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[list[StatementListResponseFrame]]:
         """List statements, returning each decoded STATEMENT_LIST_RESP frame."""
         return self._streamed(
             Opcode.STATEMENT_LIST_REQ,
             Opcode.STATEMENT_LIST_RESP,
             StatementListResponseFrame,
             request,
+            options,
         )
 
-    def list_relations_from(self, request: RelationListFromRequest) -> list[RelationView]:
+    def list_relations_from(
+        self, request: RelationListFromRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[list[RelationView]]:
         """List relations originating from an entity (RELATION_LIST_FROM),
         flattening every streamed frame's ``items``. For the raw frames, use
         :meth:`list_relations_from_frames`."""
         items: list[RelationView] = []
-        for frame in self.list_relations_from_frames(request):
+        answer = self.list_relations_from_frames(request, options)
+        for frame in answer.value:
             items.extend(frame.items)
-        return items
+        return answer.with_value(items)
 
     def list_relations_from_frames(
-        self, request: RelationListFromRequest
-    ) -> list[RelationListFromResponseFrame]:
+        self, request: RelationListFromRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[list[RelationListFromResponseFrame]]:
         """List relations from an entity, returning each decoded
         RELATION_LIST_FROM_RESP frame."""
         return self._streamed(
@@ -1184,20 +1845,24 @@ class BrainClient:
             Opcode.RELATION_LIST_FROM_RESP,
             RelationListFromResponseFrame,
             request,
+            options,
         )
 
-    def list_relations_to(self, request: RelationListToRequest) -> list[RelationView]:
+    def list_relations_to(
+        self, request: RelationListToRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[list[RelationView]]:
         """List relations pointing to an entity (RELATION_LIST_TO), flattening
         every streamed frame's ``items``. For the raw frames, use
         :meth:`list_relations_to_frames`."""
         items: list[RelationView] = []
-        for frame in self.list_relations_to_frames(request):
+        answer = self.list_relations_to_frames(request, options)
+        for frame in answer.value:
             items.extend(frame.items)
-        return items
+        return answer.with_value(items)
 
     def list_relations_to_frames(
-        self, request: RelationListToRequest
-    ) -> list[RelationListToResponseFrame]:
+        self, request: RelationListToRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[list[RelationListToResponseFrame]]:
         """List relations to an entity, returning each decoded
         RELATION_LIST_TO_RESP frame."""
         return self._streamed(
@@ -1205,31 +1870,43 @@ class BrainClient:
             Opcode.RELATION_LIST_TO_RESP,
             RelationListToResponseFrame,
             request,
+            options,
         )
 
-    def list_schemas(self, request: SchemaListRequest) -> list[SchemaListItem]:
+    def list_schemas(
+        self, request: SchemaListRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[list[SchemaListItem]]:
         """List schema versions in a namespace (SCHEMA_LIST), flattening every
         streamed frame's ``items``. For the raw frames, use
         :meth:`list_schemas_frames`."""
         items: list[SchemaListItem] = []
-        for frame in self.list_schemas_frames(request):
+        answer = self.list_schemas_frames(request, options)
+        for frame in answer.value:
             items.extend(frame.items)
-        return items
+        return answer.with_value(items)
 
-    def list_schemas_frames(self, request: SchemaListRequest) -> list[SchemaListResponseFrame]:
+    def list_schemas_frames(
+        self, request: SchemaListRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[list[SchemaListResponseFrame]]:
         """List schema versions, returning each decoded SCHEMA_LIST_RESP frame."""
         return self._streamed(
-            Opcode.SCHEMA_LIST_REQ, Opcode.SCHEMA_LIST_RESP, SchemaListResponseFrame, request
+            Opcode.SCHEMA_LIST_REQ,
+            Opcode.SCHEMA_LIST_RESP,
+            SchemaListResponseFrame,
+            request,
+            options,
         )
 
-    def subscribe(self, request: SubscribeRequest) -> Subscription:
+    def subscribe(
+        self, request: SubscribeRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[Subscription]:
         """Open a long-lived change-feed subscription (SUBSCRIBE). Returns a
         :class:`~brain_db_sdk.mux.Subscription` the caller drains with
         ``next()`` (or by iterating it); call ``unsubscribe()`` for a clean
         teardown. The server pushes ``SUBSCRIBE_EVENT`` frames until the
         subscription is torn down, so this does not block on a single response.
         """
-        return self._conn.subscribe(request)
+        return self._conn.subscribe(request, options)
 
     def _streamed(
         self,
@@ -1237,29 +1914,37 @@ class BrainClient:
         resp_opcode: Opcode,
         resp_type: type[_T],
         request: _WirePayload,
-    ) -> list[_T]:
+        options: CallOptions = DEFAULT_CALL_OPTIONS,
+    ) -> Answered[list[_T]]:
         """Send one request and decode every streamed response frame up to and
         including EOS, asserting each frame's opcode. The shape every LIST/streamed
         verb's ``*_frames`` method shares (mirrors :meth:`recall_frames`)."""
-        frames = self._conn.request(req_opcode, encode_payload(request))
+        frames = self._conn.request(
+            req_opcode, encode_request(req_opcode, encode_payload(request), options)
+        )
         out: list[_T] = []
-        for frame in frames:
+        envelope, first_body = decode_response(frames[0].payload)
+        for index, frame in enumerate(frames):
             if frame.opcode != int(resp_opcode):
                 raise ProtocolError(
                     f"expected {resp_opcode.name} ({int(resp_opcode):#06x}), got "
                     f"{frame.opcode:#06x}"
                 )
-            out.append(decode_payload(resp_type, frame.payload))
-        return out
+            out.append(
+                decode_payload(
+                    resp_type, first_body if index == 0 else decode_response(frame.payload)[1]
+                )
+            )
+        return envelope.answer(out)
 
     def _encode_timeout(self, request: EncodeRequest) -> float | None:
         """The deadline this one ENCODE waits under.
 
         ``WaitMode.ACK`` returns on durability — milliseconds — and keeps the
         connection default (``None`` defers to it). ``WaitMode.DERIVED`` waits
-        out embedding, HyPE and graph extraction, so it gets
+        out embedding and graph extraction, so it gets
         ``derived_write_timeout``. Reading it off the request is what lets the
-        two populations differ without a second parameter on 71 verbs.
+        two populations differ without a second parameter on every verb.
         """
         return self._derived_write_timeout if request.wait == WaitMode.DERIVED else None
 
@@ -1269,16 +1954,12 @@ class BrainClient:
         resp_opcode: Opcode,
         resp_type: type[_T],
         request: _WirePayload,
-    ) -> _T:
+        options: CallOptions = DEFAULT_CALL_OPTIONS,
+    ) -> Answered[_T]:
         """Send one request and decode a single typed response frame, asserting
         the response opcode. The shape every single-shot typed-graph verb shares.
         """
-        frame = self._conn.request_one(req_opcode, encode_payload(request))
-        if frame.opcode != int(resp_opcode):
-            raise ProtocolError(
-                f"expected {resp_opcode.name} ({int(resp_opcode):#06x}), got {frame.opcode:#06x}"
-            )
-        return decode_payload(resp_type, frame.payload)
+        return self._conn.request_unary(req_opcode, resp_opcode, resp_type, request, options)
 
     def close(self) -> None:
         """Send BYE and close the socket."""
@@ -1302,5 +1983,5 @@ __all__ = [
     "ClientConfig",
     "ConnectionInfo",
     "DEFAULT_DERIVED_WRITE_TIMEOUT",
-    "new_id",
+    "tls_context",
 ]

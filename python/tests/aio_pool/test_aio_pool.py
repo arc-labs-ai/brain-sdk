@@ -16,7 +16,7 @@ from aio_harness import MockBrain, MockSession, mock_encode_response
 
 from brain_db_sdk.aio import AsyncPool
 from brain_db_sdk.client import Auth, ClientConfig
-from brain_db_sdk.errors import ProtocolError, VersionMismatch
+from brain_db_sdk.errors import ProtocolError
 from brain_db_sdk.verbs import EncodeBuilder
 from brain_db_sdk.wire.opcode import Opcode
 
@@ -81,17 +81,18 @@ async def test_a_partial_failure_closes_what_did_open() -> None:
     async def flaky(session: MockSession) -> None:
         nonlocal attempt
         attempt += 1
-        # The third connection is refused at version negotiation; the rest
+        # The third connection is receives an unexpected handshake reply; the rest
         # complete normally.
         if attempt == 3:
-            await session.handshake(chosen_version=99)
+            await session.read()
+            await session.write(Opcode.AUTH_OK, 0, b"")
             await asyncio.sleep(0.5)
             return
         await _serve(session)
 
     before = len(asyncio.all_tasks())
     async with MockBrain(flaky) as server:
-        with pytest.raises(VersionMismatch):
+        with pytest.raises(ProtocolError):
             await AsyncPool.connect(server.host, server.port, 5, AUTH)
         await asyncio.sleep(0.05)
         assert len(asyncio.all_tasks()) - before <= 1, (
@@ -153,7 +154,7 @@ async def test_get_healthy_replaces_a_dead_member() -> None:
             replacement = await pool.get_healthy()
             assert replacement is not original
             assert not replacement.is_closed
-            assert (await replacement.encode(EncodeBuilder("after").build())).memory_id == 1
+            assert ((await replacement.encode(EncodeBuilder("after").build())).value).memory_id == 1
         finally:
             await pool.aclose()
 

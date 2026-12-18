@@ -9,11 +9,12 @@ import { describe, expect, it } from "vitest";
 import * as net from "node:net";
 
 import { MuxConnection } from "../../src/mux.js";
-import { BrainClient, newId } from "../../src/client.js";
+import { BrainClient } from "../../src/client.js";
 import { BrainTimeout, TransportError } from "../../src/errors.js";
 import { EncodeBuilder, RecallBuilder } from "../../src/verbs.js";
 import { SERVER_AGENT_ID, TEST_AUTH } from "../common/_auth.js";
-import { FrameChannel } from "../../src/transport.js";
+import { decodeResponse, encodeRequest as wrapRequest } from "../../src/wire/envelope.js";
+import { MockFrames as FrameChannel } from "../common/mock-frames.js";
 import { FLAG_EOS, type Frame } from "../../src/wire/frame.js";
 import { Opcode } from "../../src/wire/opcode.js";
 import {
@@ -66,7 +67,7 @@ function encodeResponse(req: EncodeRequest, spaceId: Uint8Array): EncodeResponse
     spaceId,
     sessionId: req.sessionId,
     kind: MemoryKindWire.Semantic,
-    createdAtUnixNanos: 1n,
+    ingestedAt: 1n,
     edgesOutCount: 0,
     embeddingModelFp: new Uint8Array(16),
     pendingStages: [],
@@ -78,9 +79,7 @@ function encodeRequest(sessionId: bigint): EncodeRequest {
   return {
     text: `memory ${sessionId}`,
     sessionId,
-    requestId: newId(),
     txnId: null,
-    occurredAtUnixNanos: null,
     actAs: null,
     wait: WaitMode.Ack,
   };
@@ -97,7 +96,6 @@ async function serveTwoConcurrent(sock: net.Socket): Promise<void> {
   const hello = decodeHello(helloFrame.payload);
   const welcome: WelcomePayload = {
     serverId: "mock-brain",
-    chosenVersion: 1,
     connectionId: new Uint8Array(16).fill(0xab),
     capabilities: hello.capabilities,
     serverFeatures: {
@@ -119,6 +117,7 @@ async function serveTwoConcurrent(sock: net.Socket): Promise<void> {
   decodeAuth(authFrame.payload);
   const authOk: AuthOkPayload = {
     spaceId: SERVER_AGENT_ID,
+    spaceName: null,
     boundShardId: 0,
     permissions: {
       canEncode: true,
@@ -128,6 +127,7 @@ async function serveTwoConcurrent(sock: net.Socket): Promise<void> {
       canForget: true,
       canAdmin: false,
       canActAs: false,
+      canResolve: false,
     },
     namespace: "",
     serverTimeUnixNanos: 1n,
@@ -171,25 +171,29 @@ describe("mux connection", () => {
     try {
       const hello: HelloPayload = {
         clientId: "mux-test",
-        supportedVersions: [1],
-        capabilities: { streaming: true, compressionZstd: false, serverPush: false },
-        clientConnectionToken: null,
+        protocolVersion: 1,
+        capabilities: { streaming: true },
       };
       const auth: AuthPayload = {
         method: AuthMethod.Token,
         credentials: { kind: "Token", token: new TextEncoder().encode("opaque-token") },
       };
-      const { conn, outcome } = await MuxConnection.connect("127.0.0.1", port, hello, auth);
-      expect(outcome.welcome.chosenVersion).toBe(1);
+      const { conn } = await MuxConnection.connect("127.0.0.1", port, hello, auth);
 
       // Fire both concurrently on the shared connection.
       const [fa, fb] = await Promise.all([
-        conn.requestOne(Opcode.EncodeReq, encodeEncode(encodeRequest(100n))),
-        conn.requestOne(Opcode.EncodeReq, encodeEncode(encodeRequest(200n))),
+        conn.requestOne(
+          Opcode.EncodeReq,
+          wrapRequest(Opcode.EncodeReq, encodeEncode(encodeRequest(100n)), {}),
+        ),
+        conn.requestOne(
+          Opcode.EncodeReq,
+          wrapRequest(Opcode.EncodeReq, encodeEncode(encodeRequest(200n)), {}),
+        ),
       ]);
 
-      const ra = decodeEncodeResponse(fa.payload);
-      const rb = decodeEncodeResponse(fb.payload);
+      const ra = decodeEncodeResponse(decodeResponse(fa.payload).body);
+      const rb = decodeEncodeResponse(decodeResponse(fb.payload).body);
       // Despite reverse-order replies, each response routed to its request.
       expect(ra.memoryId).toBe(100n);
       expect(ra.sessionId).toBe(100n);
@@ -228,7 +232,6 @@ async function serveKeepalive(sock: net.Socket, resolvePong: (f: Frame) => void)
   const hello = decodeHello(helloFrame.payload);
   const welcome: WelcomePayload = {
     serverId: "mock-brain",
-    chosenVersion: 1,
     connectionId: new Uint8Array(16).fill(0xab),
     capabilities: hello.capabilities,
     serverFeatures: {
@@ -249,6 +252,7 @@ async function serveKeepalive(sock: net.Socket, resolvePong: (f: Frame) => void)
   decodeAuth(authFrame.payload);
   const authOk: AuthOkPayload = {
     spaceId: SERVER_AGENT_ID,
+    spaceName: null,
     boundShardId: 0,
     permissions: {
       canEncode: true,
@@ -258,6 +262,7 @@ async function serveKeepalive(sock: net.Socket, resolvePong: (f: Frame) => void)
       canForget: true,
       canAdmin: false,
       canActAs: false,
+      canResolve: false,
     },
     namespace: "",
     serverTimeUnixNanos: 1n,
@@ -294,9 +299,8 @@ describe("mux keepalive", () => {
     try {
       const hello: HelloPayload = {
         clientId: "keepalive-test",
-        supportedVersions: [1],
-        capabilities: { streaming: true, compressionZstd: false, serverPush: false },
-        clientConnectionToken: null,
+        protocolVersion: 1,
+        capabilities: { streaming: true },
       };
       const auth: AuthPayload = {
         method: AuthMethod.Token,
@@ -321,9 +325,8 @@ describe("the idle watchdog", () => {
     try {
       const hello: HelloPayload = {
         clientId: "idle-watchdog-test",
-        supportedVersions: [1],
-        capabilities: { streaming: true, compressionZstd: false, serverPush: false },
-        clientConnectionToken: null,
+        protocolVersion: 1,
+        capabilities: { streaming: true },
       };
       const { conn } = await MuxConnection.connect("127.0.0.1", port, hello, MUX_AUTH);
       const started = Date.now();
@@ -348,9 +351,8 @@ describe("the idle watchdog", () => {
     try {
       const hello: HelloPayload = {
         clientId: "idle-watchdog-disabled-test",
-        supportedVersions: [1],
-        capabilities: { streaming: true, compressionZstd: false, serverPush: false },
-        clientConnectionToken: null,
+        protocolVersion: 1,
+        capabilities: { streaming: true },
       };
       const { conn } = await MuxConnection.connect("127.0.0.1", port, hello, MUX_AUTH);
       const pending = conn.requestOne(Opcode.EncodeReq, encodeEncode(encodeRequest(2n)));
@@ -400,7 +402,6 @@ async function serveHandshakeOnly(sock: net.Socket, idleTimeoutSeconds = 300): P
     streamId: 0,
     payload: encodeWelcome({
       serverId: "mock-brain",
-      chosenVersion: 1,
       connectionId: new Uint8Array(16).fill(0xab),
       capabilities: hello.capabilities,
       serverFeatures: {
@@ -419,6 +420,7 @@ async function serveHandshakeOnly(sock: net.Socket, idleTimeoutSeconds = 300): P
     streamId: 0,
     payload: encodeAuthOk({
       spaceId: SERVER_AGENT_ID,
+      spaceName: null,
       boundShardId: 0,
       permissions: {
         canEncode: true,
@@ -428,6 +430,7 @@ async function serveHandshakeOnly(sock: net.Socket, idleTimeoutSeconds = 300): P
         canForget: true,
         canAdmin: false,
         canActAs: false,
+        canResolve: false,
       },
       namespace: "",
       serverTimeUnixNanos: 1n,
@@ -447,14 +450,14 @@ function subscriptionRequest(): SubscribeRequest {
   return {
     filter: { sessionFilter: null, kinds: null, similarTo: null, spaces: null, memoryIds: null },
     includeHistory: false,
-    fromLsn: null,
+    fromCursor: null,
     maxInflight: 16,
   };
 }
 
 function subscriptionEvent(lsn: bigint, text = `event ${lsn}`): SubscriptionEvent {
   return {
-    eventType: EventType.Encoded,
+    eventType: EventType.Lifecycle,
     memoryId: lsn,
     sessionId: 1n,
     text,
@@ -467,6 +470,16 @@ function subscriptionEvent(lsn: bigint, text = `event ${lsn}`): SubscriptionEven
     stageKind: null,
     stageOutcome: null,
     stagePayload: null,
+    journal: {
+      type: "lifecycle",
+      data: {
+        cursor: { generation: new Uint8Array(16), position: lsn },
+        writeLsn: lsn,
+        member: 0,
+        attempt: 1n,
+        state: { state: "accepted" },
+      },
+    },
   };
 }
 
@@ -481,9 +494,8 @@ const MUX_AUTH: AuthPayload = {
 function subscriptionHello(clientId: string): HelloPayload {
   return {
     clientId,
-    supportedVersions: [1],
-    capabilities: { streaming: true, compressionZstd: false, serverPush: true },
-    clientConnectionToken: null,
+    protocolVersion: 1,
+    capabilities: { streaming: true },
   };
 }
 
@@ -500,7 +512,6 @@ async function serveSubscription(
     streamId: 0,
     payload: encodeWelcome({
       serverId: "mock-brain",
-      chosenVersion: 1,
       connectionId: new Uint8Array(16).fill(0xab),
       capabilities: hello.capabilities,
       serverFeatures: {
@@ -519,6 +530,7 @@ async function serveSubscription(
     streamId: 0,
     payload: encodeAuthOk({
       spaceId: SERVER_AGENT_ID,
+      spaceName: null,
       boundShardId: 0,
       permissions: {
         canEncode: true,
@@ -528,6 +540,7 @@ async function serveSubscription(
         canForget: true,
         canAdmin: false,
         canActAs: false,
+        canResolve: false,
       },
       namespace: "",
       serverTimeUnixNanos: 1n,
@@ -584,7 +597,7 @@ describe("subscriptions", () => {
         subscriptionHello("subscription-test"),
         MUX_AUTH,
       );
-      const sub = await conn.subscribe(subscriptionRequest());
+      const sub = (await conn.subscribe(subscriptionRequest())).value;
       const seen: bigint[] = [];
       for await (const event of sub) seen.push(event.lsn);
       expect(seen).toEqual([1n, 2n, 3n]);
@@ -612,7 +625,7 @@ describe("subscriptions", () => {
         MUX_AUTH,
         { requestTimeoutMs: FLAT_MS },
       );
-      const sub = await conn.subscribe(subscriptionRequest());
+      const sub = (await conn.subscribe(subscriptionRequest())).value;
       await expect(sub.nextEvent()).resolves.toMatchObject({ lsn: 1n });
       await expect(sub.nextEvent()).resolves.toBeNull();
       conn.close();
@@ -636,12 +649,12 @@ describe("subscriptions", () => {
         subscriptionHello("cut-subscription-test"),
         MUX_AUTH,
       );
-      const sub = await conn.subscribe(subscriptionRequest());
+      const sub = (await conn.subscribe(subscriptionRequest())).value;
       await expect(sub.nextEvent()).resolves.toMatchObject({ lsn: 1n });
       // A consumer that reads a broken feed as finished stops consuming a feed
       // the server is still producing, and nothing anywhere reports that loss.
       await expect(sub.nextEvent()).rejects.toMatchObject({ name: "ConnectionClosed" });
-      expect(sub.lastLsn).toBe(1n);
+      expect(sub.lastCursor).toEqual({ generation: new Uint8Array(16), position: 1n });
     } finally {
       server.close();
     }
@@ -659,7 +672,10 @@ describe("subscriptions", () => {
           opcode: Opcode.UnsubscribeResp,
           flags: FLAG_EOS,
           streamId: unsub.streamId,
-          payload: encodeUnsubscribeResponse({ targetStreamId: sub.streamId, finalLsn: 1n }),
+          payload: encodeUnsubscribeResponse({
+            targetStreamId: sub.streamId,
+            finalCursor: { generation: new Uint8Array(16), position: 1n },
+          }),
         });
         await writeSubscriptionEnd(chan, sub.streamId);
       }),
@@ -671,7 +687,7 @@ describe("subscriptions", () => {
         subscriptionHello("unsubscribe-test"),
         MUX_AUTH,
       );
-      const sub = await conn.subscribe(subscriptionRequest());
+      const sub = (await conn.subscribe(subscriptionRequest())).value;
       await expect(sub.nextEvent()).resolves.toMatchObject({ lsn: 1n });
       await sub.unsubscribe();
       await expect(sub.nextEvent()).resolves.toBeNull();
@@ -697,7 +713,7 @@ describe("subscriptions", () => {
         subscriptionHello("concurrent-subscription-test"),
         MUX_AUTH,
       );
-      const sub = await conn.subscribe(subscriptionRequest());
+      const sub = (await conn.subscribe(subscriptionRequest())).value;
       // A single waiter slot drops the second frame silently, the worst possible failure for a change feed.
       const [first, second] = await Promise.all([sub.nextEvent(), sub.nextEvent()]);
       expect(first?.lsn).toBe(1n);
@@ -718,7 +734,7 @@ describe("subscriptions", () => {
           opcode: Opcode.UnsubscribeResp,
           flags: FLAG_EOS,
           streamId: unsub.streamId,
-          payload: encodeUnsubscribeResponse({ targetStreamId: sub.streamId, finalLsn: 0n }),
+          payload: encodeUnsubscribeResponse({ targetStreamId: sub.streamId, finalCursor: null }),
         });
         await writeSubscriptionEnd(chan, sub.streamId);
       }),
@@ -732,7 +748,7 @@ describe("subscriptions", () => {
       );
       {
         // biome-ignore lint/correctness/noUnusedVariables: binding exists for its disposal at the end of the block, which the following route-count assertion verifies.
-        await using sub = await conn.subscribe(subscriptionRequest());
+        await using sub = (await conn.subscribe(subscriptionRequest())).value;
         expect(conn.routeCount()).toBe(1);
       }
       expect(conn.routeCount()).toBe(0);
@@ -749,9 +765,8 @@ describe("the negotiated payload limit", () => {
     try {
       const hello: HelloPayload = {
         clientId: "limit-test",
-        supportedVersions: [1],
-        capabilities: { streaming: true, compressionZstd: false, serverPush: false },
-        clientConnectionToken: null,
+        protocolVersion: 1,
+        capabilities: { streaming: true },
       };
       const auth: AuthPayload = {
         method: AuthMethod.Token,
@@ -807,9 +822,8 @@ describe("the derived-write deadline", () => {
     try {
       const hello: HelloPayload = {
         clientId: "deadline-test",
-        supportedVersions: [1],
-        capabilities: { streaming: true, compressionZstd: false, serverPush: false },
-        clientConnectionToken: null,
+        protocolVersion: 1,
+        capabilities: { streaming: true },
       };
       const auth: AuthPayload = {
         method: AuthMethod.Token,

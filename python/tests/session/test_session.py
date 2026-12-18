@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import random
 
-from brain_db_sdk import new_id
 from brain_db_sdk.wire.types import (
     SessionCreateRequest,
     SessionDeleteRequest,
@@ -24,7 +23,7 @@ def _nonzero_session_id() -> int:
 
 
 def _session_ids(client) -> list[int]:
-    listed = client.list_sessions(SessionListRequest(limit=0))
+    listed = client.list_sessions(SessionListRequest(limit=0)).value
     return [s.session_id for s in listed.sessions]
 
 
@@ -34,8 +33,8 @@ def test_session_crud_round_trip(it):
         sid = _nonzero_session_id()
 
         created = client.create_session(
-            SessionCreateRequest(session_id=sid, request_id=new_id(), title="round-trip")
-        )
+            SessionCreateRequest(session_id=sid, title="round-trip")
+        ).value
         assert created.created is True
         assert created.session_id == sid
 
@@ -43,9 +42,7 @@ def test_session_crud_round_trip(it):
         assert sid in _session_ids(client)
 
         # hard delete zeroes immediately, so the registry row disappears at once.
-        deleted = client.delete_session(
-            SessionDeleteRequest(session_id=sid, request_id=new_id(), hard=True)
-        )
+        deleted = client.delete_session(SessionDeleteRequest(session_id=sid, hard=True)).value
         assert deleted.existed is True
         assert deleted.session_id == sid
 
@@ -59,10 +56,10 @@ def test_create_session_is_idempotent(it):
     try:
         sid = _nonzero_session_id()
 
-        first = client.create_session(SessionCreateRequest(session_id=sid, request_id=new_id()))
+        first = client.create_session(SessionCreateRequest(session_id=sid)).value
         assert first.created is True
 
-        second = client.create_session(SessionCreateRequest(session_id=sid, request_id=new_id()))
+        second = client.create_session(SessionCreateRequest(session_id=sid)).value
         assert second.created is False
         assert second.session_id == sid
     finally:

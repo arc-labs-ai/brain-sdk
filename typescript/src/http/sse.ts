@@ -1,3 +1,5 @@
+import { parseReceipt } from "./metadata.js";
+import { parseJsonWithBigInts } from "./json.js";
 /**
  * The change feed over Server-Sent Events.
  *
@@ -15,12 +17,14 @@
  */
 import { BrainHttpError } from "./errors.js";
 import { decodeJsonBody } from "./json.js";
-import type { FeedItem, SubscriptionClosed, SubscriptionEvent } from "./types.js";
+import { decodeNames, RESULT_NAMES } from "./names.js";
+import { decodeSubscriptionItem, type FeedItem } from "./types.js";
 
 /** One dispatched SSE frame, before it is decoded. */
 interface Frame {
   event: string | undefined;
   data: string;
+  id: string | undefined;
 }
 
 /**
@@ -37,20 +41,18 @@ export class Subscription implements AsyncIterable<FeedItem> {
   private buf = "";
   private eventName: string | undefined;
   private data: string[] = [];
+  private frameId: string | undefined;
   private lastId: string | undefined;
   private closed = false;
 
-  constructor(body: ReadableStream<Uint8Array>) {
+  constructor(
+    body: ReadableStream<Uint8Array>,
+    readonly serverRequestId?: bigint,
+  ) {
     this.reader = body.getReader();
   }
 
-  /**
-   * The id of the most recent event — its LSN.
-   *
-   * Pass it as `fromLsn` on a reconnect to resume after it. Kept here so a
-   * caller that loses the connection mid-loop still has it; the alternative
-   * is tracking every event's lsn yourself purely to know where you were.
-   */
+  /** The last delivered SSE ID, for forwarding as `lastEventId` on reconnect. */
   get lastEventId(): string | undefined {
     return this.lastId;
   }
@@ -72,7 +74,9 @@ export class Subscription implements AsyncIterable<FeedItem> {
         // read — one TCP segment often carries several events.
         let frame = this.takeFrame();
         while (frame) {
-          yield decode(frame);
+          const item = decode(frame, this.serverRequestId);
+          if (frame.id !== undefined) this.lastId = frame.id;
+          yield item;
           frame = this.takeFrame();
         }
         const { done, value } = await this.reader.read();
@@ -105,11 +109,17 @@ export class Subscription implements AsyncIterable<FeedItem> {
         if (this.data.length === 0) {
           // A keep-alive comment produces no data; nothing to dispatch.
           this.eventName = undefined;
+          this.frameId = undefined;
           continue;
         }
-        const frame: Frame = { event: this.eventName, data: this.data.join("\n") };
+        const frame: Frame = {
+          event: this.eventName,
+          data: this.data.join("\n"),
+          id: this.frameId,
+        };
         this.eventName = undefined;
         this.data = [];
+        this.frameId = undefined;
         return frame;
       }
 
@@ -122,14 +132,20 @@ export class Subscription implements AsyncIterable<FeedItem> {
       if (value.startsWith(" ")) value = value.slice(1);
 
       if (field === "event") this.eventName = value;
-      else if (field === "id") this.lastId = value;
-      else if (field === "data") this.data.push(value);
+      else if (field === "id") {
+        if (value.includes("\0")) throw new BrainHttpError(0, "protocol", "invalid SSE cursor");
+        this.frameId = value;
+      } else if (field === "data") this.data.push(value);
       // `retry` and anything unknown are ignored, per the SSE spec.
     }
   }
 }
 
-function decode(frame: Frame): FeedItem {
+function decode(frame: Frame, serverRequestId: bigint | undefined): FeedItem {
+  if (frame.event === "receipt") {
+    const payload = parseJsonWithBigInts(frame.data) as { receipt: unknown };
+    return { kind: "receipt", receipt: parseReceipt(payload.receipt), serverRequestId };
+  }
   let payload: unknown;
   try {
     payload = decodeJsonBody(frame.data);
@@ -139,7 +155,15 @@ function decode(frame: Frame): FeedItem {
       cause: e,
     });
   }
-  return frame.event === "closed"
-    ? { kind: "closed", closed: payload as SubscriptionClosed }
-    : { kind: "event", event: payload as SubscriptionEvent };
+  if (
+    frame.event !== "closed" &&
+    frame.event !== "lifecycle" &&
+    frame.event !== "lagged" &&
+    frame.event !== "superseded" &&
+    frame.event !== "restored" &&
+    frame.event !== "forgotten"
+  ) {
+    decodeNames(payload, RESULT_NAMES.subscriptionEvent);
+  }
+  return decodeSubscriptionItem(frame.event, payload, frame.id);
 }

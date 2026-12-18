@@ -8,11 +8,16 @@ Pending release. The version is not settled yet — see
 
 ### ⚠ BREAKING CHANGES
 
+* **memories:** Rust and Python add `memory_get`, `session_get` and `memory_similar`. TypeScript adds `memoryGet`, `sessionGet` and `memorySimilar`. All three native SDKs mirror the new request and response types, including memory detail with pipeline stages, session views and ranked similar peers. They also mirror the changed list filters, rows and tagged totals, recall filters and matched questions, inspect sections and space-state census. Update callers that use retired list sort options, filters or row and page fields.
 * **wire:** drop thirteen `ErrorCodeWire` variants the server no longer defines or emits: `BadFlagCombination` (0x0009), `MalformedVector` (0x000B), `MissingRequiredField` (0x0041), `TextTooLarge` (0x0042), `TextEmpty` (0x0043), `BadMemoryKind` (0x0045), `BadEdgeKind` (0x0046), `BadStrategyHint` (0x0047), `TopKOutOfRange` (0x0048), `BudgetTooLarge` (0x0049), `BadModelFingerprint` (0x004A), `ConnectionLimitExceeded` (0x0075), `SchemaInvalid` (0x0120)
 * **wire:** add `ErrorCodeWire::ShardStorageFaulted` (0x00A0), for a shard whose write-ahead log has latched into a terminal faulted state
 * **wire:** add `ErrorCategoryWire::OperatorIntervention` (9) and `ErrorCategoryWire::Unknown` (0xFF)
 * **rust:** neither `ErrorCodeWire` nor `ErrorCategoryWire` is `#[non_exhaustive]`, so a `match` over either must be updated — an arm naming a removed code no longer compiles, and an exhaustive match must cover the added variants
 
+
+### Server settings
+
+* Memory reads reflect the server’s `[memory] forget_grace` (604800 seconds by default) and `[memory] list_visit_budget` (4096 candidates per page by default). Continue listing whenever a cursor is returned, including after an empty page.
 
 ### Fixes
 

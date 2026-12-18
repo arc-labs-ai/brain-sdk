@@ -10,7 +10,6 @@
 
 import { describe, expect, it } from "vitest";
 
-import { newId } from "../../src/client.js";
 import type { BrainClient } from "../../src/client.js";
 import { connectFresh, itTarget } from "../common/harness.js";
 
@@ -24,7 +23,7 @@ function nonzeroSessionId(): bigint {
 }
 
 async function sessionIds(client: BrainClient): Promise<bigint[]> {
-  const listed = await client.listSessions({ limit: 0, actAs: null });
+  const listed = (await client.listSessions({ limit: 0, actAs: null })).value;
   return listed.sessions.map((s) => s.sessionId);
 }
 
@@ -36,12 +35,13 @@ describe.skipIf(T === null)("session (integration)", () => {
     try {
       const sid = nonzeroSessionId();
 
-      const created = await client.createSession({
-        sessionId: sid,
-        title: "round-trip",
-        requestId: newId(),
-        actAs: null,
-      });
+      const created = (
+        await client.createSession({
+          sessionId: sid,
+          title: "round-trip",
+          actAs: null,
+        })
+      ).value;
       expect(created.created).toBe(true);
       expect(created.sessionId).toBe(sid);
 
@@ -49,12 +49,13 @@ describe.skipIf(T === null)("session (integration)", () => {
       expect(await sessionIds(client)).toContain(sid);
 
       // Hard delete zeroes immediately, so the registry row disappears at once.
-      const deleted = await client.deleteSession({
-        sessionId: sid,
-        hard: true,
-        requestId: newId(),
-        actAs: null,
-      });
+      const deleted = (
+        await client.deleteSession({
+          sessionId: sid,
+          hard: true,
+          actAs: null,
+        })
+      ).value;
       expect(deleted.existed).toBe(true);
       expect(deleted.sessionId).toBe(sid);
 
@@ -69,20 +70,22 @@ describe.skipIf(T === null)("session (integration)", () => {
     try {
       const sid = nonzeroSessionId();
 
-      const first = await client.createSession({
-        sessionId: sid,
-        title: null,
-        requestId: newId(),
-        actAs: null,
-      });
+      const first = (
+        await client.createSession({
+          sessionId: sid,
+          title: null,
+          actAs: null,
+        })
+      ).value;
       expect(first.created).toBe(true);
 
-      const second = await client.createSession({
-        sessionId: sid,
-        title: null,
-        requestId: newId(),
-        actAs: null,
-      });
+      const second = (
+        await client.createSession({
+          sessionId: sid,
+          title: null,
+          actAs: null,
+        })
+      ).value;
       expect(second.created).toBe(false);
       expect(second.sessionId).toBe(sid);
     } finally {

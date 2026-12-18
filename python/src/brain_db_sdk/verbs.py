@@ -1,9 +1,9 @@
-"""Ergonomic request builders for the v1 verbs.
+"""Ergonomic request builders for Brain verbs.
 
 The wire dataclasses in :mod:`brain_db_sdk.wire.types` mirror the protocol
 exactly — every field present, in wire order. That is what the codec needs but
 a poor calling convention: most fields have an obvious default and only a few
-matter per call. These builders fill the defaults, mint a ``request_id``, and
+matter per call. These builders fill the defaults, and
 expose just the knobs a caller tunes. The verbs on
 :class:`~brain_db_sdk.client.BrainClient` accept either a builder (via
 ``.build()``) or a hand-built wire dataclass.
@@ -11,17 +11,21 @@ expose just the knobs a caller tunes. The verbs on
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 
-from .client import new_id
 from .wire.types import (
     ActAs,
     EncodeRequest,
+    EventOperator,
     ForgetMode,
     ForgetRequest,
+    MemoryLifecycleState,
+    Permissions,
     RecallRequest,
     RecallScope,
+    ResolvedCell,
+    SourceContext,
     WaitMode,
 )
 
@@ -30,12 +34,11 @@ from .wire.types import (
 class EncodeBuilder:
     """Builder for an ENCODE request. Stores one text memory in session 0;
     the server owns the embedding, kind classification, salience, and edges.
-    ``occurred_at`` optionally records when the event the text describes
-    happened (distinct from the ingest time)."""
+    Source context carries provenance and the source creation time."""
 
     text: str
     session_id: int = 0
-    occurred_at_unix_nanos: Optional[int] = None
+    source_context: SourceContext | None = None
     act_as_identity: Optional[ActAs] = None
     wait_mode: int = WaitMode.ACK
     allow_dups: bool = False
@@ -45,10 +48,9 @@ class EncodeBuilder:
         self.session_id = session_id
         return self
 
-    def occurred_at(self, occurred_at_unix_nanos: Optional[int]) -> EncodeBuilder:
-        """Record when the event the text describes happened (event time),
-        distinct from the server's ingest time."""
-        self.occurred_at_unix_nanos = occurred_at_unix_nanos
+    def source(self, source_context: SourceContext) -> EncodeBuilder:
+        """Set source metadata, including the optional source ``created_at``."""
+        self.source_context = source_context
         return self
 
     def wait(self, mode: int = WaitMode.ACK) -> EncodeBuilder:
@@ -66,33 +68,40 @@ class EncodeBuilder:
         self.wait_mode = WaitMode.DERIVED
         return self
 
-    def act_as(self, namespace: str, space: str) -> EncodeBuilder:
-        """Run this encode as the effective identity ``(namespace, space)``
-        on behalf of the connection principal. ``space`` is the human-readable
-        structured space string (empty selects the key-bound space). Requires the
-        connection's key to hold ``can_act_as``; otherwise the server rejects with
-        ``ActAsDenied``. Per-request, so one pooled client can serve many tenants."""
-        self.act_as_identity = ActAs(namespace=namespace, space=space)
+    def act_as(self, namespace: str, space: str, subject: str) -> EncodeBuilder:
+        """Run this encode as ``(namespace, space)`` for one named end user
+        within that space.
+
+        The subject is opaque and is interpreted only inside the effective
+        space, so it need only be unique among that space's own end users. Its
+        rows are sealed beneath that subject's own data key, which is what makes
+        erasing the subject reach them.
+
+        The connection key must permit delegation. The ENCODE grant is bounded
+        by the connection principal's permissions. The subject selects the
+        sealing key without granting additional permissions."""
+        if not subject:
+            raise ValueError("encode delegation requires a subject")
+        self.act_as_identity = ActAs(
+            namespace=namespace, space=space, subject=subject, grant=Permissions.ENCODE
+        )
         return self
 
     def allow_duplicates(self, allow: bool = True) -> EncodeBuilder:
         """Opt out of content dedup and force a distinct memory. By default
-        Brain dedupes byte-identical text on ``(space_id, session_id,
-        BLAKE3(text))`` and returns the existing memory (``was_deduplicated =
-        True``) without writing. Call this when the same text is a genuinely
-        distinct observation that must coexist (e.g. the same fact re-stated at
-        a different ``occurred_at``)."""
+        Brain dedupes by space, session, text and normalized creator and
+        returns the existing memory (``was_deduplicated = True``). Use this for a
+        distinct observation whose text matches an earlier memory."""
         self.allow_dups = allow
         return self
 
     def build(self) -> EncodeRequest:
-        """Finish into a wire :class:`EncodeRequest`, minting a fresh id."""
+        """Finish into a wire :class:`EncodeRequest`."""
         return EncodeRequest(
             text=self.text,
             session_id=self.session_id,
-            request_id=new_id(),
             txn_id=None,
-            occurred_at_unix_nanos=self.occurred_at_unix_nanos,
+            source_context=self.source_context,
             act_as=self.act_as_identity,
             wait=self.wait_mode,
             allow_duplicates=self.allow_dups,
@@ -113,14 +122,53 @@ class RecallBuilder:
     session_filter: Optional[list[int]] = None
     age_bound_unix_nanos: Optional[int] = None
     as_of_record_time_unix_nanos: Optional[int] = None
-    kind_filter: Optional[list[int]] = None
+    kind_filter: list[int] = field(default_factory=list)
+    speaker_filter: Optional[str] = None
+    entity_filter: Optional[bytes] = None
+    state_filter: MemoryLifecycleState = MemoryLifecycleState.CURRENT
     salience_floor: float = 0.0
     include_edges: bool = True
-    include_graph: bool = False
+    include_graph: bool = True
     include_text: bool = True
     trace_enabled: bool = False
     act_as_identity: Optional[ActAs] = None
     scope_selector: str = RecallScope.SPACE
+    want_shape: Optional[int] = None
+    resolved_cell: Optional[ResolvedCell] = None
+    claims_cursor: list[int] = field(default_factory=list)
+    event_query: EventOperator | None = None
+
+    def want(self, want: int) -> RecallBuilder:
+        """Ask the answer to take a particular shape (a ``WantWire``
+        discriminant).
+
+        Honoured, refused, or displaced by the truth state with that state
+        named — never approximated. Left unset the answer is ``PASSAGES``, and
+        the response reports that as not-declared rather than as something the
+        engine worked out about the cue.
+
+        ``WantWire.SINGULAR`` and ``WantWire.SET`` name a claim in a cell, so
+        they also need :meth:`cell`; asked for without one they are refused
+        rather than approximated with ``PASSAGES``."""
+        self.want_shape = want
+        return self
+
+    def cell(self, subject: bytes, predicate: str) -> RecallBuilder:
+        """Declare the ``(subject, predicate)`` cell the question is about.
+
+        This is the truth-side address — the pair names the claim whose value
+        is the answer — and is distinct from :meth:`subject`, which only seeds
+        a rank lane. Both halves or neither: a pair missing either half
+        addresses nothing."""
+        self.resolved_cell = ResolvedCell(subject=subject, predicate=predicate)
+        return self
+
+    def claims_page(self, cursor: list[int]) -> RecallBuilder:
+        """Resume a ``WantWire.SET`` answer from the ``claims_next_cursor``
+        the previous response carried. A set is complete and paged, never cut
+        by a candidate bound, and :meth:`limit` bounds the page."""
+        self.claims_cursor = list(cursor)
+        return self
 
     def subject(self, subject_name: str) -> RecallBuilder:
         """Name the entity a fact lookup is about, so recall resolves the
@@ -153,6 +201,21 @@ class RecallBuilder:
         self.kind_filter = list(kinds)
         return self
 
+    def speaker(self, speaker: str) -> RecallBuilder:
+        """Filter memories by speaker."""
+        self.speaker_filter = speaker
+        return self
+
+    def entity(self, entity: bytes) -> RecallBuilder:
+        """Filter memories by entity id."""
+        self.entity_filter = entity
+        return self
+
+    def state(self, state: MemoryLifecycleState) -> RecallBuilder:
+        """Select current, superseded or forgotten memories."""
+        self.state_filter = state
+        return self
+
     def salience(self, floor: float) -> RecallBuilder:
         """Drop memories below this salience floor."""
         self.salience_floor = floor
@@ -164,8 +227,7 @@ class RecallBuilder:
         return self
 
     def graph(self, include: bool) -> RecallBuilder:
-        """Include (or omit) the resolved entity/statement/relation graph
-        enrichment alongside the memories."""
+        """Enable one-hop graph scoring. Defaults to true."""
         self.include_graph = include
         return self
 
@@ -182,9 +244,9 @@ class RecallBuilder:
         return self
 
     def scope(self, scope: str) -> RecallBuilder:
-        """Set the recall scope. ``RecallScope.SPACE`` (default) searches the
-        caller's own space; ``RecallScope.NAMESPACE`` fans out across every
-        space in the caller's namespace (never crossing namespaces)."""
+        """Recall reads exactly one space. ``RecallScope.SPACE`` is the
+        default. The server rejects ``RecallScope.NAMESPACE`` with
+        ``InvalidArgument``."""
         self.scope_selector = scope
         return self
 
@@ -193,8 +255,44 @@ class RecallBuilder:
         on behalf of the connection principal. ``space`` is the human-readable
         structured space string (empty selects the key-bound space). Requires the
         connection's key to hold ``can_act_as``; otherwise the server rejects with
-        ``ActAsDenied``. Per-request, so one pooled client can serve many tenants."""
-        self.act_as_identity = ActAs(namespace=namespace, space=space)
+        ``ActAsDenied``. Per-request, so one pooled client can serve many tenants.
+
+        The grant carries :attr:`~brain_db_sdk.wire.types.Permissions.RECALL` and
+        nothing else, because a delegated identity receives exactly
+        ``grant & delegator & DELEGABLE`` and there is no floor: a delegation
+        that names no bit is refused every capability, including the one this
+        verb needs. The bit is still bounded by the principal's own — naming it
+        here can never widen what the connection may do. A delegation that needs
+        a different set builds :class:`~brain_db_sdk.wire.types.ActAs` directly.
+
+        The op's rows name no subject, so nothing can later erase them by end
+        user; use :meth:`act_as_for_subject` when the rows belong to one."""
+        self.act_as_identity = ActAs(
+            namespace=namespace, space=space, subject="", grant=Permissions.RECALL
+        )
+        return self
+
+    def act_as_for_subject(self, namespace: str, space: str, subject: str) -> RecallBuilder:
+        """Run this recall as ``(namespace, space)`` for one named end user
+        within that space.
+
+        The subject is opaque and is interpreted only inside the effective
+        space, so it need only be unique among that space's own end users. Its
+        rows are sealed beneath that subject's own data key, which is what makes
+        erasing the subject reach them.
+
+        The grant carries :attr:`~brain_db_sdk.wire.types.Permissions.RECALL`, on
+        the same terms as :meth:`act_as`. A subject is a partitioning claim and
+        never an authority one: it chooses the sealing key and widens no
+        capability."""
+        self.act_as_identity = ActAs(
+            namespace=namespace, space=space, subject=subject, grant=Permissions.RECALL
+        )
+        return self
+
+    def event_operator(self, operator: EventOperator) -> RecallBuilder:
+        """Set the explicit event query."""
+        self.event_query = operator
         return self
 
     def build(self) -> RecallRequest:
@@ -207,16 +305,22 @@ class RecallBuilder:
             session_filter=self.session_filter,
             age_bound_unix_nanos=self.age_bound_unix_nanos,
             as_of_record_time_unix_nanos=self.as_of_record_time_unix_nanos,
-            kind_filter=self.kind_filter,
+            kinds=list(self.kind_filter),
+            speaker=self.speaker_filter,
+            entity=self.entity_filter,
+            state=self.state_filter,
             salience_floor=self.salience_floor,
             include_edges=self.include_edges,
             include_graph=self.include_graph,
             include_text=self.include_text,
-            request_id=new_id(),
             txn_id=None,
             trace=self.trace_enabled,
             act_as=self.act_as_identity,
             scope=self.scope_selector,
+            want=self.want_shape,
+            resolved_cell=self.resolved_cell,
+            claims_cursor=list(self.claims_cursor),
+            event_operator=self.event_query,
         )
 
 
@@ -245,8 +349,39 @@ class ForgetBuilder:
         on behalf of the connection principal. ``space`` is the human-readable
         structured space string (empty selects the key-bound space). Requires the
         connection's key to hold ``can_act_as``; otherwise the server rejects with
-        ``ActAsDenied``. Per-request, so one pooled client can serve many tenants."""
-        self.act_as_identity = ActAs(namespace=namespace, space=space)
+        ``ActAsDenied``. Per-request, so one pooled client can serve many tenants.
+
+        The grant carries :attr:`~brain_db_sdk.wire.types.Permissions.FORGET` and
+        nothing else, because a delegated identity receives exactly
+        ``grant & delegator & DELEGABLE`` and there is no floor: a delegation
+        that names no bit is refused every capability, including the one this
+        verb needs. The bit is still bounded by the principal's own — naming it
+        here can never widen what the connection may do. A delegation that needs
+        a different set builds :class:`~brain_db_sdk.wire.types.ActAs` directly.
+
+        The op's rows name no subject, so nothing can later erase them by end
+        user; use :meth:`act_as_for_subject` when the rows belong to one."""
+        self.act_as_identity = ActAs(
+            namespace=namespace, space=space, subject="", grant=Permissions.FORGET
+        )
+        return self
+
+    def act_as_for_subject(self, namespace: str, space: str, subject: str) -> ForgetBuilder:
+        """Run this forget as ``(namespace, space)`` for one named end user
+        within that space.
+
+        The subject is opaque and is interpreted only inside the effective
+        space, so it need only be unique among that space's own end users. Its
+        rows are sealed beneath that subject's own data key, which is what makes
+        erasing the subject reach them.
+
+        The grant carries :attr:`~brain_db_sdk.wire.types.Permissions.FORGET`, on
+        the same terms as :meth:`act_as`. A subject is a partitioning claim and
+        never an authority one: it chooses the sealing key and widens no
+        capability."""
+        self.act_as_identity = ActAs(
+            namespace=namespace, space=space, subject=subject, grant=Permissions.FORGET
+        )
         return self
 
     def build(self) -> ForgetRequest:
@@ -254,7 +389,6 @@ class ForgetBuilder:
         return ForgetRequest(
             memory_id=self.memory_id,
             mode=self.mode,
-            request_id=new_id(),
             txn_id=None,
             act_as=self.act_as_identity,
         )

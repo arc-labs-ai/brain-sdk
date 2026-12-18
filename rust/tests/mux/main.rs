@@ -3,13 +3,15 @@
 //! the right caller by `stream_id`. Proves the reader-task demux, not just that
 //! a single round-trip works.
 
+#[path = "../common/operation.rs"]
+pub mod operation;
+
 use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::net::{TcpListener, TcpStream};
 
 use brain_db_sdk::mux::MuxConnection;
-use brain_db_sdk::new_id;
 use brain_db_sdk::transport::{read_frame, write_frame};
 use brain_db_sdk::wire::cbor::{from_cbor_bytes, to_cbor_bytes};
 use brain_db_sdk::wire::frame::{Frame, FLAG_EOS};
@@ -39,7 +41,6 @@ async fn serve_two_concurrent(mut sock: TcpStream) {
     let hello: HelloPayload = from_cbor_bytes(&hello_frame.payload).expect("decode hello");
     let welcome = WelcomePayload {
         server_id: "mock-brain".to_string(),
-        chosen_version: 1,
         connection_id: [0xAB; 16],
         capabilities: hello.capabilities,
         server_features: ServerFeatures {
@@ -55,9 +56,11 @@ async fn serve_two_concurrent(mut sock: TcpStream) {
     let _auth: AuthPayload = from_cbor_bytes(&auth_frame.payload).expect("decode auth");
     let auth_ok = AuthOkPayload {
         space_id: SERVER_AGENT,
+        space_name: None,
         bound_shard_id: 0,
         permissions: SpacePermissions {
             can_act_as: false,
+            can_resolve: false,
             can_encode: true,
             can_recall: true,
             can_plan: true,
@@ -112,7 +115,6 @@ async fn serve_silently_after_handshake(mut sock: TcpStream, idle_timeout_second
     let hello: HelloPayload = from_cbor_bytes(&hello_frame.payload).expect("decode hello");
     let welcome = WelcomePayload {
         server_id: "mock-brain".to_string(),
-        chosen_version: 1,
         connection_id: [0xAB; 16],
         capabilities: hello.capabilities,
         server_features: ServerFeatures {
@@ -127,9 +129,11 @@ async fn serve_silently_after_handshake(mut sock: TcpStream, idle_timeout_second
     let _auth = read_frame(&mut sock, &mut buf).await.expect("auth");
     let auth_ok = AuthOkPayload {
         space_id: SERVER_AGENT,
+        space_name: None,
         bound_shard_id: 0,
         permissions: SpacePermissions {
             can_act_as: false,
+            can_resolve: false,
             can_encode: true,
             can_recall: true,
             can_plan: true,
@@ -152,13 +156,8 @@ async fn handshake_with_idle_timeout(addr: std::net::SocketAddr) -> MuxConnectio
     let stream = TcpStream::connect(addr).await.expect("connect");
     let hello = HelloPayload {
         client_id: "idle-watchdog-test".to_string(),
-        supported_versions: vec![1],
-        capabilities: HelloCapabilities {
-            streaming: true,
-            compression_zstd: false,
-            server_push: false,
-        },
-        client_connection_token: None,
+        protocol_version: 1,
+        capabilities: HelloCapabilities { streaming: true },
     };
     let auth = AuthPayload {
         method: brain_db_sdk::wire::types::AuthMethod::Token,
@@ -229,7 +228,7 @@ fn encode_response(req: &EncodeRequest, space_id: [u8; 16]) -> EncodeResponse {
         space_id,
         session_id: req.session_id,
         kind: MemoryKindWire::Semantic,
-        created_at_unix_nanos: 1,
+        ingested_at: 1,
         edges_out_count: 0,
         embedding_model_fp: [0; 16],
         pending_stages: vec![],
@@ -243,9 +242,8 @@ fn encode_request(session_id: u64) -> EncodeRequest {
         act_as: None,
         text: format!("memory {session_id}"),
         session_id,
-        request_id: new_id(),
         txn_id: None,
-        occurred_at_unix_nanos: None,
+        source_context: None,
         wait: WaitMode::Ack,
         allow_duplicates: false,
     }
@@ -263,22 +261,16 @@ async fn two_requests_in_flight_route_back_correctly() {
     let stream = TcpStream::connect(addr).await.expect("connect");
     let hello = HelloPayload {
         client_id: "mux-test".to_string(),
-        supported_versions: vec![1],
-        capabilities: HelloCapabilities {
-            streaming: true,
-            compression_zstd: false,
-            server_push: false,
-        },
-        client_connection_token: None,
+        protocol_version: 1,
+        capabilities: HelloCapabilities { streaming: true },
     };
     let auth = AuthPayload {
         method: brain_db_sdk::wire::types::AuthMethod::Token,
         credentials: brain_db_sdk::wire::types::AuthCredentials::Token(b"test-token".to_vec()),
     };
-    let (conn, outcome) = MuxConnection::handshake(stream, hello, auth, None)
+    let (conn, _outcome) = MuxConnection::handshake(stream, hello, auth, None)
         .await
         .expect("handshake");
-    assert_eq!(outcome.welcome.chosen_version, 1);
 
     let conn = Arc::new(conn);
 
@@ -326,29 +318,47 @@ async fn two_requests_in_flight_route_back_correctly() {
 // ===========================================================================
 
 use brain_db_sdk::wire::types::{
-    EventType, SubscribeRequest, SubscriptionEvent, SubscriptionFilter, UnsubscribeRequest,
-    UnsubscribeResponse,
+    EventType, LifecycleEvent, LifecycleState, RestoredEvent, SubscribeRequest, SubscriptionCursor,
+    SubscriptionEvent, SubscriptionFilter, SubscriptionJournalEvent, SupersededEvent,
+    UnsubscribeRequest, UnsubscribeResponse,
 };
+
+fn sample_cursor(position: u64) -> SubscriptionCursor {
+    SubscriptionCursor {
+        generation: [7; 16],
+        position,
+    }
+}
 
 fn sample_event(lsn: u64) -> SubscriptionEvent {
     SubscriptionEvent {
-        event_type: EventType::Encoded,
-        memory_id: u128::from(lsn),
-        session_id: 1,
-        text: format!("event {lsn}"),
-        kind: MemoryKindWire::Semantic,
-        salience: 0.5,
-        timestamp_unix_nanos: lsn,
-        lsn,
+        event_type: EventType::Lifecycle,
+        memory_id: None,
+        session_id: 0,
+        text: String::new(),
+        kind: MemoryKindWire::Episodic,
+        salience: 0.0,
+        timestamp_unix_nanos: 0,
+        lsn: 0,
         graph_payload: None,
         edge_payload: None,
         stage_kind: None,
         stage_outcome: None,
         stage_payload: None,
+        journal: Some(Box::new(SubscriptionJournalEvent::Lifecycle(
+            LifecycleEvent {
+                cursor: sample_cursor(lsn),
+                memory_id: None,
+                write_lsn: lsn,
+                member: 0,
+                attempt: 0,
+                state: LifecycleState::Accepted,
+            },
+        ))),
     }
 }
 
-async fn serve_subscription(mut sock: TcpStream) {
+async fn serve_subscription(mut sock: TcpStream, events: Vec<Vec<u8>>) {
     let mut buf = Vec::new();
 
     // Handshake.
@@ -356,7 +366,6 @@ async fn serve_subscription(mut sock: TcpStream) {
     let hello: HelloPayload = from_cbor_bytes(&hello_frame.payload).expect("decode hello");
     let welcome = WelcomePayload {
         server_id: "mock-brain".to_string(),
-        chosen_version: 1,
         connection_id: [0xAB; 16],
         capabilities: hello.capabilities,
         server_features: ServerFeatures {
@@ -372,9 +381,11 @@ async fn serve_subscription(mut sock: TcpStream) {
     let _auth: AuthPayload = from_cbor_bytes(&auth_frame.payload).expect("decode auth");
     let auth_ok = AuthOkPayload {
         space_id: SERVER_AGENT,
+        space_name: None,
         bound_shard_id: 0,
         permissions: SpacePermissions {
             can_act_as: false,
+            can_resolve: false,
             can_encode: true,
             can_recall: true,
             can_plan: true,
@@ -391,33 +402,39 @@ async fn serve_subscription(mut sock: TcpStream) {
     let f = read_frame(&mut sock, &mut buf).await.expect("subscribe");
     assert_eq!(f.opcode, Opcode::SubscribeReq as u16);
     assert_ne!(f.flags & FLAG_EOS, 0, "SUBSCRIBE_REQ is a single EOS frame");
+    let _: SubscribeRequest = operation::request_body(&f);
     let sub_stream = f.stream_id;
 
-    // Two events, pushed without EOS (the stream stays open).
-    for lsn in 1..=2 {
-        let ev = Frame::new(
-            Opcode::SubscribeEvent.as_u16(),
-            0,
-            sub_stream,
-            to_cbor_bytes(&sample_event(lsn)),
-        );
+    let opening = Frame::new(
+        Opcode::SubscribeEvent.as_u16(),
+        0,
+        sub_stream,
+        operation::envelope(Opcode::SubscribeReq.as_u16(), sub_stream, None),
+    );
+    write_frame(&mut sock, &opening)
+        .await
+        .expect("write subscription opening");
+
+    // Push events without EOS so the stream stays open.
+    for payload in events {
+        let ev = Frame::new(Opcode::SubscribeEvent.as_u16(), 0, sub_stream, payload);
         write_frame(&mut sock, &ev).await.expect("write event");
     }
 
     // UNSUBSCRIBE_REQ on a fresh stream M.
     let f = read_frame(&mut sock, &mut buf).await.expect("unsubscribe");
     assert_eq!(f.opcode, Opcode::UnsubscribeReq as u16);
-    let unsub: UnsubscribeRequest = from_cbor_bytes(&f.payload).expect("decode unsubscribe");
+    let unsub: UnsubscribeRequest = operation::request_body(&f);
     assert_eq!(unsub.target_stream_id, sub_stream);
 
     // UNSUBSCRIBE_RESP (EOS) on stream M.
-    write_one(
+    operation::write_reply(
         &mut sock,
+        &f,
         Opcode::UnsubscribeResp,
-        f.stream_id,
         &UnsubscribeResponse {
             target_stream_id: sub_stream,
-            final_lsn: 2,
+            final_cursor: Some(sample_cursor(2)),
         },
     )
     .await;
@@ -451,7 +468,6 @@ async fn serve_subscription_then_drop(mut sock: TcpStream) {
     let hello: HelloPayload = from_cbor_bytes(&hello_frame.payload).expect("decode hello");
     let welcome = WelcomePayload {
         server_id: "mock-brain".to_string(),
-        chosen_version: 1,
         connection_id: [0xAB; 16],
         capabilities: hello.capabilities,
         server_features: ServerFeatures {
@@ -467,9 +483,11 @@ async fn serve_subscription_then_drop(mut sock: TcpStream) {
     let _auth: AuthPayload = from_cbor_bytes(&auth_frame.payload).expect("decode auth");
     let auth_ok = AuthOkPayload {
         space_id: SERVER_AGENT,
+        space_name: None,
         bound_shard_id: 0,
         permissions: SpacePermissions {
             can_act_as: false,
+            can_resolve: false,
             can_encode: true,
             can_recall: true,
             can_plan: true,
@@ -484,6 +502,17 @@ async fn serve_subscription_then_drop(mut sock: TcpStream) {
 
     let frame = read_frame(&mut sock, &mut buf).await.expect("subscribe");
     assert_eq!(frame.opcode, Opcode::SubscribeReq as u16);
+    let _: SubscribeRequest = operation::request_body(&frame);
+    let opening = Frame::new(
+        Opcode::SubscribeEvent.as_u16(),
+        0,
+        frame.stream_id,
+        operation::envelope(Opcode::SubscribeReq.as_u16(), frame.stream_id, None),
+    );
+    write_frame(&mut sock, &opening)
+        .await
+        .expect("write subscription opening");
+
     let event = Frame::new(
         Opcode::SubscribeEvent.as_u16(),
         0,
@@ -504,7 +533,7 @@ fn subscribe_types_round_trip() {
             memory_ids: Some(vec![123]),
         },
         include_history: true,
-        from_lsn: Some(42),
+        from_cursor: Some(sample_cursor(42)),
         max_inflight: 16,
         act_as: None,
     };
@@ -519,7 +548,7 @@ fn subscribe_types_round_trip() {
 
     let resp = UnsubscribeResponse {
         target_stream_id: 5,
-        final_lsn: 99,
+        final_cursor: Some(sample_cursor(99)),
     };
     let bytes = to_cbor_bytes(&resp);
     let back: UnsubscribeResponse = from_cbor_bytes(&bytes).expect("decode unsub resp");
@@ -532,19 +561,21 @@ async fn subscription_drains_events_unsubscribes_and_leaks_no_route() {
     let addr = listener.local_addr().expect("addr");
     let server = tokio::spawn(async move {
         let (sock, _peer) = listener.accept().await.expect("accept");
-        serve_subscription(sock).await;
+        serve_subscription(
+            sock,
+            vec![
+                to_cbor_bytes(&sample_event(1)),
+                to_cbor_bytes(&sample_event(2)),
+            ],
+        )
+        .await;
     });
 
     let stream = TcpStream::connect(addr).await.expect("connect");
     let hello = HelloPayload {
         client_id: "sub-test".to_string(),
-        supported_versions: vec![1],
-        capabilities: HelloCapabilities {
-            streaming: true,
-            compression_zstd: false,
-            server_push: true,
-        },
-        client_connection_token: None,
+        protocol_version: 1,
+        capabilities: HelloCapabilities { streaming: true },
     };
     let auth = AuthPayload {
         method: brain_db_sdk::wire::types::AuthMethod::Token,
@@ -556,19 +587,22 @@ async fn subscription_drains_events_unsubscribes_and_leaks_no_route() {
     let conn = Arc::new(conn);
 
     let mut sub = conn
-        .subscribe(&SubscribeRequest {
-            filter: SubscriptionFilter {
-                session_filter: None,
-                kinds: None,
-                similar_to: None,
-                spaces: None,
-                memory_ids: None,
+        .subscribe(
+            &SubscribeRequest {
+                filter: SubscriptionFilter {
+                    session_filter: None,
+                    kinds: None,
+                    similar_to: None,
+                    spaces: None,
+                    memory_ids: None,
+                },
+                include_history: false,
+                from_cursor: None,
+                max_inflight: 8,
+                act_as: None,
             },
-            include_history: false,
-            from_lsn: None,
-            max_inflight: 8,
-            act_as: None,
-        })
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("subscribe");
 
@@ -576,24 +610,41 @@ async fn subscription_drains_events_unsubscribes_and_leaks_no_route() {
     assert_eq!(conn.route_count(), 1, "subscription route registered");
 
     // Drain exactly the two pushed events.
-    let e1 = sub.next().await.expect("event 1").expect("event 1 ok");
-    assert_eq!(e1.lsn, 1);
-    let e2 = sub.next().await.expect("event 2").expect("event 2 ok");
-    assert_eq!(e2.lsn, 2);
+    let e1 = sub
+        .value
+        .next()
+        .await
+        .expect("event 1")
+        .expect("event 1 ok");
+    assert_eq!(e1, sample_event(1));
+    let e2 = sub
+        .value
+        .next()
+        .await
+        .expect("event 2")
+        .expect("event 2 ok");
+    assert_eq!(e2, sample_event(2));
     assert_eq!(
-        sub.last_lsn(),
-        Some(2),
+        sub.value.last_cursor(),
+        Some(sample_cursor(2)),
         "the handle carries the resume cursor"
     );
 
     // Clean teardown: UNSUBSCRIBE on a fresh stream; server EOS-closes the
     // subscription stream in response.
-    let resp = sub.unsubscribe().await.expect("unsubscribe");
-    assert_eq!(resp.final_lsn, 2);
+    let resp = sub
+        .value
+        .unsubscribe(&brain_db_sdk::CallOptions::default())
+        .await
+        .expect("unsubscribe");
+    assert_eq!(resp.value.final_cursor, Some(sample_cursor(2)));
 
     // The terminating EOS event ends the stream — no deadlock here proves the
     // subscription path doesn't block forever waiting on EOS like `request()`.
-    assert!(sub.next().await.is_none(), "stream ended after unsubscribe");
+    assert!(
+        sub.value.next().await.is_none(),
+        "stream ended after unsubscribe"
+    );
 
     // No leaked route: the subscription stream's route was removed on EOS, and
     // the unsubscribe stream's route was removed on its own EOS response.
@@ -602,6 +653,216 @@ async fn subscription_drains_events_unsubscribes_and_leaks_no_route() {
 
     conn.send_bye().await.expect("bye");
     server.await.expect("server task");
+}
+
+#[tokio::test]
+async fn memories_mux_lifecycle_events() {
+    use brain_db_sdk::wire::cbor::CborError;
+    use brain_db_sdk::BrainError;
+
+    let superseded = SubscriptionEvent {
+        event_type: EventType::Superseded,
+        memory_id: Some(41),
+        journal: Some(Box::new(SubscriptionJournalEvent::Superseded(
+            SupersededEvent {
+                cursor: sample_cursor(1),
+                memory_id: 41,
+                superseded_by: 42,
+            },
+        ))),
+        ..sample_event(1)
+    };
+    let restored = SubscriptionEvent {
+        event_type: EventType::Restored,
+        memory_id: Some(42),
+        journal: Some(Box::new(SubscriptionJournalEvent::Restored(
+            RestoredEvent {
+                cursor: sample_cursor(2),
+                memory_id: 42,
+            },
+        ))),
+        ..sample_event(2)
+    };
+    let mismatched = SubscriptionEvent {
+        event_type: EventType::Restored,
+        ..sample_event(3)
+    };
+
+    let mut unknown_kind = to_cbor_bytes(&sample_event(3));
+    let kind = b"lifecycle";
+    let offset = unknown_kind
+        .windows(kind.len())
+        .position(|bytes| bytes == kind)
+        .expect("journal kind");
+    unknown_kind[offset..offset + kind.len()].copy_from_slice(b"undefined");
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let payloads = vec![
+        to_cbor_bytes(&superseded),
+        to_cbor_bytes(&restored),
+        to_cbor_bytes(&mismatched),
+        unknown_kind,
+    ];
+    let server = tokio::spawn(async move {
+        let (sock, _) = listener.accept().await.expect("accept");
+        serve_subscription(sock, payloads).await;
+    });
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let client = BrainClient::connect(addr, Auth::Token(b"test-token".to_vec()))
+            .await
+            .expect("connect");
+        let options = brain_db_sdk::CallOptions::default();
+        let mut sub = client
+            .subscribe(
+                &SubscribeRequest {
+                    filter: SubscriptionFilter {
+                        session_filter: None,
+                        kinds: None,
+                        similar_to: None,
+                        spaces: None,
+                        memory_ids: None,
+                    },
+                    include_history: false,
+                    from_cursor: None,
+                    max_inflight: 8,
+                    act_as: None,
+                },
+                &options,
+            )
+            .await
+            .expect("subscribe")
+            .value;
+
+        for (expected, position) in [(superseded, 1), (restored, 2)] {
+            assert_eq!(
+                sub.next()
+                    .await
+                    .expect("journal event")
+                    .expect("decode event"),
+                expected
+            );
+            assert_eq!(sub.last_cursor(), Some(sample_cursor(position)));
+        }
+        assert!(matches!(
+            sub.next().await,
+            Some(Err(BrainError::Protocol(_)))
+        ));
+        assert_eq!(sub.last_cursor(), Some(sample_cursor(2)));
+        assert!(matches!(
+            sub.next().await,
+            Some(Err(BrainError::Cbor(CborError::Decode(_))))
+        ));
+        assert_eq!(sub.last_cursor(), Some(sample_cursor(2)));
+        sub.unsubscribe(&options).await.expect("unsubscribe");
+        client.close().await.expect("close");
+        server.await.expect("server task");
+    })
+    .await
+    .expect("subscription exchange timed out");
+}
+
+#[tokio::test]
+async fn memories_mux_forgotten_advances_cursor() {
+    use brain_db_sdk::wire::types::{ForgetMode, ForgottenEvent};
+    use brain_db_sdk::BrainError;
+
+    let cursor = sample_cursor(2);
+    let forgotten = SubscriptionEvent {
+        event_type: EventType::Forgotten,
+        memory_id: Some(41),
+        journal: Some(Box::new(SubscriptionJournalEvent::Forgotten(
+            ForgottenEvent {
+                cursor,
+                memory_id: 41,
+                mode: ForgetMode::Soft,
+            },
+        ))),
+        ..sample_event(2)
+    };
+    let mismatched = SubscriptionEvent {
+        event_type: EventType::Forgotten,
+        memory_id: Some(41),
+        journal: Some(Box::new(SubscriptionJournalEvent::Restored(
+            RestoredEvent {
+                cursor: sample_cursor(3),
+                memory_id: 41,
+            },
+        ))),
+        ..sample_event(3)
+    };
+    let missing = SubscriptionEvent {
+        event_type: EventType::Forgotten,
+        memory_id: Some(41),
+        journal: None,
+        ..sample_event(4)
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let payloads = vec![
+        to_cbor_bytes(&forgotten),
+        to_cbor_bytes(&mismatched),
+        to_cbor_bytes(&missing),
+    ];
+    let server = tokio::spawn(async move {
+        let (sock, _) = listener.accept().await.expect("accept");
+        serve_subscription(sock, payloads).await;
+    });
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let client = BrainClient::connect(addr, Auth::Token(b"test-token".to_vec()))
+            .await
+            .expect("connect");
+        let options = brain_db_sdk::CallOptions::default();
+        let mut sub = client
+            .subscribe(
+                &SubscribeRequest {
+                    filter: SubscriptionFilter {
+                        session_filter: None,
+                        kinds: None,
+                        similar_to: None,
+                        spaces: None,
+                        memory_ids: None,
+                    },
+                    include_history: false,
+                    from_cursor: None,
+                    max_inflight: 8,
+                    act_as: None,
+                },
+                &options,
+            )
+            .await
+            .expect("subscribe")
+            .value;
+
+        assert_eq!(
+            sub.next()
+                .await
+                .expect("forgotten event")
+                .expect("decode forgotten event"),
+            forgotten
+        );
+        assert_eq!(sub.last_cursor(), Some(cursor));
+
+        for invalid_body in ["mismatched journal", "missing journal"] {
+            assert!(
+                matches!(
+                    sub.next().await,
+                    Some(Err(BrainError::Protocol(message)))
+                        if message == "invalid SUBSCRIBE_EVENT journal payload"
+                ),
+                "{invalid_body} must produce a protocol error"
+            );
+            assert_eq!(sub.last_cursor(), Some(cursor));
+        }
+        sub.unsubscribe(&options).await.expect("unsubscribe");
+        client.close().await.expect("close");
+        server.await.expect("server task");
+    })
+    .await
+    .expect("subscription exchange timed out");
 }
 
 // ===========================================================================
@@ -622,13 +883,8 @@ async fn a_feed_cut_mid_stream_is_an_error_not_an_ending() {
     let stream = TcpStream::connect(addr).await.expect("connect");
     let hello = HelloPayload {
         client_id: "sub-drop-test".to_string(),
-        supported_versions: vec![1],
-        capabilities: HelloCapabilities {
-            streaming: true,
-            compression_zstd: false,
-            server_push: true,
-        },
-        client_connection_token: None,
+        protocol_version: 1,
+        capabilities: HelloCapabilities { streaming: true },
     };
     let auth = AuthPayload {
         method: brain_db_sdk::wire::types::AuthMethod::Token,
@@ -638,31 +894,34 @@ async fn a_feed_cut_mid_stream_is_an_error_not_an_ending() {
         .await
         .expect("handshake");
     let mut sub = conn
-        .subscribe(&SubscribeRequest {
-            filter: SubscriptionFilter {
-                session_filter: None,
-                kinds: None,
-                similar_to: None,
-                spaces: None,
-                memory_ids: None,
+        .subscribe(
+            &SubscribeRequest {
+                filter: SubscriptionFilter {
+                    session_filter: None,
+                    kinds: None,
+                    similar_to: None,
+                    spaces: None,
+                    memory_ids: None,
+                },
+                include_history: false,
+                from_cursor: None,
+                max_inflight: 8,
+                act_as: None,
             },
-            include_history: false,
-            from_lsn: None,
-            max_inflight: 8,
-            act_as: None,
-        })
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("subscribe");
 
-    let event = sub.next().await.expect("event").expect("event ok");
-    assert_eq!(event.lsn, 1);
+    let event = sub.value.next().await.expect("event").expect("event ok");
+    assert_eq!(event, sample_event(1));
     assert!(
-        matches!(sub.next().await, Some(Err(_))),
+        matches!(sub.value.next().await, Some(Err(_))),
         "a severed feed is an error"
     );
     assert_eq!(
-        sub.last_lsn(),
-        Some(1),
+        sub.value.last_cursor(),
+        Some(sample_cursor(1)),
         "the handle carries the resume cursor"
     );
 
@@ -683,7 +942,6 @@ async fn serve_keepalive(mut sock: TcpStream) {
     let hello: HelloPayload = from_cbor_bytes(&hello_frame.payload).expect("decode hello");
     let welcome = WelcomePayload {
         server_id: "mock-brain".to_string(),
-        chosen_version: 1,
         connection_id: [0xAB; 16],
         capabilities: hello.capabilities,
         server_features: ServerFeatures {
@@ -699,9 +957,11 @@ async fn serve_keepalive(mut sock: TcpStream) {
     let _auth: AuthPayload = from_cbor_bytes(&auth_frame.payload).expect("decode auth");
     let auth_ok = AuthOkPayload {
         space_id: SERVER_AGENT,
+        space_name: None,
         bound_shard_id: 0,
         permissions: SpacePermissions {
             can_act_as: false,
+            can_resolve: false,
             can_encode: true,
             can_recall: true,
             can_plan: true,
@@ -753,13 +1013,8 @@ async fn server_ping_is_answered_with_client_pong() {
     let stream = TcpStream::connect(addr).await.expect("connect");
     let hello = HelloPayload {
         client_id: "keepalive-test".to_string(),
-        supported_versions: vec![1],
-        capabilities: HelloCapabilities {
-            streaming: true,
-            compression_zstd: false,
-            server_push: false,
-        },
-        client_connection_token: None,
+        protocol_version: 1,
+        capabilities: HelloCapabilities { streaming: true },
     };
     let auth = AuthPayload {
         method: brain_db_sdk::wire::types::AuthMethod::Token,
@@ -799,7 +1054,6 @@ async fn serve_handshake_only(mut sock: TcpStream) {
     let hello: HelloPayload = from_cbor_bytes(&hello_frame.payload).expect("decode hello");
     let welcome = WelcomePayload {
         server_id: "mock-brain".to_string(),
-        chosen_version: 1,
         connection_id: [0xAB; 16],
         capabilities: hello.capabilities,
         server_features: ServerFeatures {
@@ -814,9 +1068,11 @@ async fn serve_handshake_only(mut sock: TcpStream) {
     let _ = read_frame(&mut sock, &mut buf).await.expect("auth");
     let auth_ok = AuthOkPayload {
         space_id: SERVER_AGENT,
+        space_name: None,
         bound_shard_id: 0,
         permissions: SpacePermissions {
             can_act_as: false,
+            can_resolve: false,
             can_encode: true,
             can_recall: true,
             can_plan: true,
@@ -843,13 +1099,8 @@ async fn a_payload_over_the_negotiated_limit_is_refused_locally() {
 
     let hello = HelloPayload {
         client_id: "limit-test".to_string(),
-        supported_versions: vec![1],
-        capabilities: HelloCapabilities {
-            streaming: true,
-            compression_zstd: false,
-            server_push: false,
-        },
-        client_connection_token: None,
+        protocol_version: 1,
+        capabilities: HelloCapabilities { streaming: true },
     };
     let auth = AuthPayload {
         method: brain_db_sdk::wire::types::AuthMethod::Token,
@@ -923,13 +1174,8 @@ async fn a_per_request_deadline_overrides_the_connection_default() {
     let addr = spawn_silent_server().await;
     let hello = HelloPayload {
         client_id: "deadline-test".to_string(),
-        supported_versions: vec![1],
-        capabilities: HelloCapabilities {
-            streaming: true,
-            compression_zstd: false,
-            server_push: false,
-        },
-        client_connection_token: None,
+        protocol_version: 1,
+        capabilities: HelloCapabilities { streaming: true },
     };
     let auth = AuthPayload {
         method: brain_db_sdk::wire::types::AuthMethod::Token,
@@ -979,7 +1225,10 @@ async fn a_derived_encode_waits_under_the_derived_deadline() {
 
     let started = std::time::Instant::now();
     let err = client
-        .encode(&EncodeBuilder::new("a derived write").wait_derived().build())
+        .encode(
+            &EncodeBuilder::new("a derived write").wait_derived().build(),
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect_err("the server never answers");
     let elapsed = started.elapsed();
@@ -1006,7 +1255,10 @@ async fn an_ack_encode_and_a_read_keep_the_flat_deadline() {
 
     let started = std::time::Instant::now();
     let err = client
-        .encode(&EncodeBuilder::new("an ordinary write").build())
+        .encode(
+            &EncodeBuilder::new("an ordinary write").build(),
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect_err("the server never answers");
     assert!(
@@ -1015,7 +1267,10 @@ async fn an_ack_encode_and_a_read_keep_the_flat_deadline() {
     );
 
     let err = client
-        .recall(&RecallBuilder::new("a cue").build())
+        .recall(
+            &RecallBuilder::new("a cue").build(),
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect_err("the server never answers");
     assert!(

@@ -13,7 +13,9 @@ import * as net from "node:net";
 
 import { BrainClient } from "../../src/client.js";
 import { SERVER_AGENT_ID, TEST_AUTH } from "../common/_auth.js";
-import { FrameChannel } from "../../src/transport.js";
+import { MockFrames as FrameChannel } from "../common/mock-frames.js";
+import { fromCborPrefix, toCbor } from "../../src/wire/cbor.js";
+import { decodeRequest, encodeRequest } from "../../src/wire/envelope.js";
 import { FLAG_EOS } from "../../src/wire/frame.js";
 import { Opcode } from "../../src/wire/opcode.js";
 import {
@@ -60,7 +62,6 @@ async function handshake(chan: FrameChannel): Promise<Uint8Array> {
   const hello = decodeHello(helloFrame.payload);
   const welcome: WelcomePayload = {
     serverId: "mock-brain",
-    chosenVersion: 1,
     connectionId: new Uint8Array(16).fill(0xab),
     capabilities: hello.capabilities,
     serverFeatures: {
@@ -81,6 +82,7 @@ async function handshake(chan: FrameChannel): Promise<Uint8Array> {
   decodeAuth(authFrame.payload);
   const authOk: AuthOkPayload = {
     spaceId: SERVER_AGENT_ID,
+    spaceName: null,
     boundShardId: 0,
     permissions: {
       canEncode: true,
@@ -90,6 +92,7 @@ async function handshake(chan: FrameChannel): Promise<Uint8Array> {
       canForget: true,
       canAdmin: true,
       canActAs: false,
+      canResolve: false,
     },
     namespace: "",
     serverTimeUnixNanos: 1n,
@@ -142,6 +145,7 @@ async function serveUnaryAndStreamed(sock: net.Socket): Promise<void> {
       entity: {
         entityId: ENTITY_ID,
         entityTypeId: 7,
+        kind: "person",
         canonicalName: "Ada Lovelace",
         normalizedName: "ada lovelace",
         aliases: [],
@@ -154,6 +158,7 @@ async function serveUnaryAndStreamed(sock: net.Socket): Promise<void> {
         flags: 0,
       },
       resolvedFrom: [],
+      duplicateCandidates: [],
     }),
   });
 
@@ -172,6 +177,7 @@ async function serveUnaryAndStreamed(sock: net.Socket): Promise<void> {
       resolvedEntity: ENTITY_ID,
       candidateIds: [],
       auditId: new Uint8Array(16),
+      shortForm: false,
     }),
   });
 
@@ -225,6 +231,7 @@ async function serveUnaryAndStreamed(sock: net.Socket): Promise<void> {
     entity: {
       entityId: new Uint8Array(16).fill(b),
       entityTypeId: 7,
+      kind: "person",
       canonicalName: `e${b}`,
       normalizedName: `e${b}`,
       aliases: [],
@@ -309,7 +316,7 @@ async function serveSubscription(sock: net.Socket): Promise<void> {
 
   const mkEvent = (id: bigint) =>
     encodeSubscriptionEvent({
-      eventType: EventType.Encoded,
+      eventType: EventType.Lifecycle,
       memoryId: id,
       sessionId: 1n,
       text: `event ${id}`,
@@ -322,6 +329,16 @@ async function serveSubscription(sock: net.Socket): Promise<void> {
       stageKind: null,
       stageOutcome: null,
       stagePayload: null,
+      journal: {
+        type: "lifecycle",
+        data: {
+          cursor: { generation: new Uint8Array(16), position: id },
+          writeLsn: id,
+          member: 0,
+          attempt: 1n,
+          state: { state: "accepted" },
+        },
+      },
     });
   await chan.write({
     opcode: Opcode.SubscribeEvent,
@@ -345,7 +362,10 @@ async function serveSubscription(sock: net.Socket): Promise<void> {
     opcode: Opcode.UnsubscribeResp,
     flags: FLAG_EOS,
     streamId: unsub.streamId,
-    payload: encodeUnsubscribeResponse({ targetStreamId: evStream, finalLsn: 2n }),
+    payload: encodeUnsubscribeResponse({
+      targetStreamId: evStream,
+      finalCursor: { generation: new Uint8Array(16), position: 2n },
+    }),
   });
   // Brain's terminator carries no event. A payload on this frame decodes as
   // one more subscription event, so every consumer would see a phantom
@@ -364,6 +384,42 @@ async function serveSubscription(sock: net.Socket): Promise<void> {
   sock.end();
 }
 
+describe("native request envelope", () => {
+  it.each([Opcode.EncodeReq, Opcode.MemorySupersedeReq])(
+    "encodes a 128-byte client request id for opcode %i",
+    (opcode) => {
+      const clientRequestId = "é".repeat(64);
+      const payload = encodeRequest(opcode, toCbor(new Map()), { clientRequestId });
+      const { value } = fromCborPrefix(payload, true);
+      if (!(value instanceof Map)) throw new Error("expected a CBOR envelope map");
+      expect(value.get("client_request_id")).toBe(clientRequestId);
+      expect(decodeRequest(payload).options.clientRequestId).toBe(clientRequestId);
+    },
+  );
+
+  it.each([
+    ["empty", ""],
+    ["129-byte", `${"é".repeat(64)}x`],
+  ])("refuses a %s client request id", (_label, clientRequestId) => {
+    const message = "client_request_id must contain 1 to 128 UTF-8 bytes";
+    expect(() => encodeRequest(Opcode.EncodeReq, toCbor(new Map()), { clientRequestId })).toThrow(
+      message,
+    );
+    expect(() => decodeRequest(toCbor(new Map([["client_request_id", clientRequestId]])))).toThrow(
+      message,
+    );
+  });
+
+  it.each([Opcode.MemorySupersedeReq, Opcode.RestoreReq, Opcode.ReextractReq])(
+    "generates an idempotency key for opcode %i",
+    (opcode) => {
+      const payload = encodeRequest(opcode, toCbor(new Map()), {});
+      expect(decodeRequest(payload).options.idempotencyKey).toHaveLength(16);
+      expect(decodeRequest(payload).options.clientRequestId).toBeUndefined();
+    },
+  );
+});
+
 describe("parity verbs over a mock server", () => {
   it("unary + streamed verbs round-trip, all op streams non-zero + odd", async () => {
     seenStreamIds.length = 0;
@@ -371,65 +427,72 @@ describe("parity verbs over a mock server", () => {
     try {
       const client = await BrainClient.connect("127.0.0.1", port, { auth: TEST_AUTH });
 
-      const caps = await client.capabilities();
+      const caps = (await client.capabilities()).value;
       expect(caps.capabilities.vectorDim).toBe(384);
       expect(caps.capabilities.rerank).toBe(true);
 
-      const entity = await client.getEntity({ entityId: ENTITY_ID, actAs: null });
+      const entity = (await client.getEntity({ entityId: ENTITY_ID, actAs: null })).value;
       expect(entity.entity.canonicalName).toBe("Ada Lovelace");
 
-      const resolved = await client.resolveEntity({
-        candidateName: "Ada Lovelace",
-        resolutionContext: "",
-        entityTypeHint: 1,
-        allowCreate: false,
-        requestId: new Uint8Array(16),
-        actAs: null,
-      });
+      const resolved = (
+        await client.resolveEntity({
+          candidateName: "Ada Lovelace",
+          resolutionContext: "",
+          entityTypeHint: 1,
+          allowCreate: false,
+          actAs: null,
+        })
+      ).value;
       expect(resolved.outcome).toBe(ResolutionOutcomeWire.Resolved);
       expect([...resolved.resolvedEntity]).toEqual([...ENTITY_ID]);
 
-      const link = await client.link({
-        source: 1n,
-        target: 2n,
-        kind: 0,
-        weight: 0.5,
-        requestId: new Uint8Array(16),
-        txnId: null,
-        actAs: null,
-      });
+      const link = (
+        await client.link({
+          source: 1n,
+          target: 2n,
+          kind: 0,
+          weight: 0.5,
+          txnId: null,
+          actAs: null,
+        })
+      ).value;
       expect(link.alreadyExisted).toBe(false);
 
-      const begun = await client.txnBegin({ txnId: TXN_ID, timeoutSeconds: 30, actAs: null });
+      const begun = (await client.txnBegin({ txnId: TXN_ID, timeoutSeconds: 30, actAs: null }))
+        .value;
       expect([...begun.txnId]).toEqual([...TXN_ID]);
-      const committed = await client.txnCommit({ txnId: TXN_ID });
+      const committed = (await client.txnCommit({ txnId: TXN_ID })).value;
       expect(committed.operationsApplied).toBe(1);
 
-      const entities = await client.listEntities({
-        entityTypeId: 0,
-        namePrefix: "",
-        mentionCountMin: 0,
-        includeTombstoned: false,
-        includeMerged: false,
-        limit: 100,
-        cursor: new Uint8Array(0),
-        actAs: null,
-      });
+      const entities = (
+        await client.listEntities({
+          entityTypeId: 0,
+          namePrefix: "",
+          kind: "",
+          mentionCountMin: 0,
+          includeTombstoned: false,
+          includeMerged: false,
+          limit: 100,
+          cursor: new Uint8Array(0),
+          actAs: null,
+        })
+      ).value;
       expect(entities.length).toBe(2);
       expect(entities[0]!.entity.canonicalName).toBe("e1");
       expect(entities[1]!.entity.canonicalName).toBe("e2");
 
-      const steps = await client.plan({
-        start: { kind: "ByText", text: "start" },
-        goal: { kind: "ByText", text: "goal" },
-        budget: { maxSteps: 4, maxWallTimeMs: 100, maxBranchesExplored: 8 },
-        strategyHint: null,
-        sessionFilter: null,
-        requestId: null,
-        txnId: null,
-        trace: false,
-        actAs: null,
-      });
+      const steps = (
+        await client.plan({
+          start: { kind: "ByText", text: "start" },
+          goal: { kind: "ByText", text: "goal" },
+          budget: { maxSteps: 4, maxWallTimeMs: 100, maxBranchesExplored: 8 },
+          strategyHint: null,
+          sessionFilter: null,
+          txnId: null,
+          trace: false,
+          actAs: null,
+        })
+      ).value;
       expect(steps.length).toBe(2);
       expect(steps[1]!.text).toBe("goal");
 
@@ -450,29 +513,31 @@ describe("parity verbs over a mock server", () => {
     try {
       const client = await BrainClient.connect("127.0.0.1", port, { auth: TEST_AUTH });
 
-      const sub = await client.subscribe({
-        filter: {
-          sessionFilter: null,
-          kinds: null,
-          similarTo: null,
-          spaces: null,
-          memoryIds: null,
-        },
-        includeHistory: false,
-        fromLsn: null,
-        maxInflight: 8,
-        actAs: null,
-      });
+      const sub = (
+        await client.subscribe({
+          filter: {
+            sessionFilter: null,
+            kinds: null,
+            similarTo: null,
+            spaces: null,
+            memoryIds: null,
+          },
+          includeHistory: false,
+          fromCursor: null,
+          maxInflight: 8,
+          actAs: null,
+        })
+      ).value;
 
       const first = await sub.nextEvent();
       expect(first).not.toBeNull();
-      expect(first!.memoryId).toBe(1n);
+      expect(first?.memoryId).toBe(1n);
       const second = await sub.nextEvent();
-      expect(second!.memoryId).toBe(2n);
+      expect(second?.memoryId).toBe(2n);
 
       const resp = await sub.unsubscribe();
-      expect(resp.targetStreamId).toBe(sub.streamId);
-      expect(resp.finalLsn).toBe(2n);
+      expect(resp.value.targetStreamId).toBe(sub.streamId);
+      expect(resp.value.finalCursor).toEqual({ generation: new Uint8Array(16), position: 2n });
 
       // The server EOS-closed the event stream; the next pull ends iteration.
       const done = await sub.nextEvent();
@@ -488,21 +553,23 @@ describe("parity verbs over a mock server", () => {
     const { server, port } = await startServer(serveSubscription);
     try {
       const client = await BrainClient.connect("127.0.0.1", port, { auth: TEST_AUTH });
-      const sub = await client.subscribe({
-        filter: {
-          sessionFilter: null,
-          kinds: null,
-          similarTo: null,
-          spaces: null,
-          memoryIds: null,
-        },
-        includeHistory: false,
-        fromLsn: null,
-        maxInflight: 8,
-        actAs: null,
-      });
+      const sub = (
+        await client.subscribe({
+          filter: {
+            sessionFilter: null,
+            kinds: null,
+            similarTo: null,
+            spaces: null,
+            memoryIds: null,
+          },
+          includeHistory: false,
+          fromCursor: null,
+          maxInflight: 8,
+          actAs: null,
+        })
+      ).value;
 
-      const drained: bigint[] = [];
+      const drained: (bigint | undefined)[] = [];
       // Drive unsubscribe out-of-band so the server EOS-closes after 2 events.
       const reader = (async () => {
         for await (const ev of sub) {

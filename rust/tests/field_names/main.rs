@@ -26,6 +26,57 @@
 /// is asserting about.
 const WIRE_TYPES: &str = include_str!("../../src/wire/types.rs");
 
+/// Serde attributes allowed on an enum declaration. They spell the enum's
+/// variants, never a struct field: `tag` and `rename_all` name an internally
+/// tagged enum's variants (`{"state": "exact", ...}`), and `try_from` decodes
+/// a selector enum through its helper map so exactly one selector is accepted.
+/// The space_state and receipt_lookup corpus cases pin every such enum's bytes.
+const ENUM_ATTRIBUTES: &[&str] = &["tag", "content", "rename_all", "remote", "try_from"];
+
+/// Whether the attribute on `line` (0-based) annotates an enum declaration.
+fn annotated_item(line: usize) -> Option<&'static str> {
+    WIRE_TYPES
+        .lines()
+        .skip(line + 1)
+        .map(str::trim)
+        .find(|next| !next.starts_with("#[") && !next.starts_with("//"))
+}
+
+fn annotates_enum(line: usize) -> bool {
+    annotated_item(line)
+        .is_some_and(|item| item.starts_with("pub enum ") || item.starts_with("enum "))
+}
+
+// The native read views decode through checked helpers. Only their bounded
+// row newtype is transparent, so the map keeps a plain CBOR array for rows.
+fn checked_read_attribute(name: &str, line: usize) -> bool {
+    match (name, annotated_item(line)) {
+        // A client request ID is a nonempty string of at most 128 bytes; the
+        // check runs on decode and the bytes stay a plain CBOR text string.
+        ("try_from", Some(item)) => {
+            item.starts_with("pub struct AssertionInspectView ")
+                || item.starts_with("pub struct ReceiptRows<")
+                || item.starts_with("pub struct ClientRequestId(")
+        }
+        ("bound", Some(item)) => item.starts_with("pub struct ReceiptRows<"),
+        ("remote", Some(item)) => {
+            item.starts_with("struct EncodeGraphEdgeFields ")
+                || item.starts_with("struct GraphEdgeFields ")
+        }
+        ("transparent", Some(item)) => item.starts_with("struct BoundedRows<"),
+        // Lifecycle requests refuse a memory ID outside the 128-bit range on
+        // decode; the encoded bytes are the ordinary memory ID.
+        ("deserialize_with", Some(item)) => {
+            item.starts_with("pub memory_id: WireMemoryId,")
+                || item.starts_with("memory_id: WireMemoryId,")
+        }
+        // A pipeline stage record carries its state's tag and cause beside
+        // the stage; resp_memory_get pins the bytes.
+        ("flatten", Some(item)) => item.starts_with("pub state: MemoryPipelineStageStateWire,"),
+        _ => false,
+    }
+}
+
 #[test]
 fn wire_types_never_rename_a_field() {
     let offenders: Vec<(usize, &str)> = WIRE_TYPES
@@ -36,6 +87,7 @@ fn wire_types_never_rename_a_field() {
         // made the guard fire on its own rationale.
         .filter(|(_, line)| !line.trim_start().starts_with("//"))
         .filter(|(_, line)| line.contains("serde(rename"))
+        .filter(|(i, line)| !(line.contains("serde(rename_all") && annotates_enum(*i)))
         .map(|(i, line)| (i + 1, line.trim()))
         .collect();
 
@@ -56,9 +108,26 @@ fn wire_types_never_rename_a_field() {
 /// than arriving unnoticed. `with` selects a codec (`serde_bytes`,
 /// `opt_byte_array16`), `skip_serializing_if` + `default` are the
 /// omitted-when-default convention, `skip` is the raw-trailer vector.
+///
+/// `other` is the one entry that changes no byte this SDK writes. It marks the
+/// catch-all variant of an integer-discriminant enum, so a discriminant this
+/// build cannot name decodes to that variant instead of failing the frame it
+/// arrived in. The server declares it on the same variants, and without it one
+/// unrecognised value from a newer server costs the caller the whole response
+/// rather than one field — which is how an unknown `ErrorCategoryWire` once
+/// turned a perfectly good error frame into "malformed response". It is
+/// deserialize-side only: the variant it marks still serializes as its own
+/// discriminant, and the corpus pins the known ones.
 #[test]
 fn wire_types_use_only_reviewed_serde_attributes() {
-    const ALLOWED: &[&str] = &["with", "skip_serializing_if", "default", "skip"];
+    const ALLOWED: &[&str] = &[
+        "with",
+        "skip_serializing_if",
+        "default",
+        "deny_unknown_fields",
+        "skip",
+        "other",
+    ];
 
     let mut unexpected: Vec<(usize, String)> = Vec::new();
     for (i, line) in WIRE_TYPES.lines().enumerate() {
@@ -72,7 +141,11 @@ fn wire_types_use_only_reviewed_serde_attributes() {
         };
         for attr in rest.trim_end_matches(")]").split(',') {
             let name = attr.trim().split(['=', '(']).next().unwrap_or("").trim();
-            if name.is_empty() || ALLOWED.contains(&name) {
+            if name.is_empty()
+                || ALLOWED.contains(&name)
+                || (ENUM_ATTRIBUTES.contains(&name) && annotates_enum(i))
+                || checked_read_attribute(name, i)
+            {
                 continue;
             }
             unexpected.push((i + 1, name.to_string()));

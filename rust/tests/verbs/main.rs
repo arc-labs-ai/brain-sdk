@@ -8,15 +8,18 @@
 use tokio::net::{TcpListener, TcpStream};
 
 use brain_db_sdk::transport::{read_frame, write_frame};
-use brain_db_sdk::wire::cbor::{from_cbor_bytes, to_cbor_bytes};
+use brain_db_sdk::wire::cbor::{from_cbor_bytes, from_cbor_prefix, to_cbor_bytes};
+use brain_db_sdk::wire::envelope::{RequestEnvelope, ResponseEnvelope};
 use brain_db_sdk::wire::frame::{Frame, FLAG_EOS};
 use brain_db_sdk::wire::opcode::Opcode;
+use brain_db_sdk::wire::types::permissions;
 use brain_db_sdk::wire::types::{
-    AnswerKindWire, AuthOkPayload, AuthPayload, ForgetRequest, ForgetResponse, HelloPayload,
-    MemoryKindWire, MemoryResult, RecallRequest, RecallResponseFrame, ServerFeatures,
-    SpacePermissions, WelcomePayload,
+    AnswerShapeWire, AuthOkPayload, AuthPayload, ClientRequestId, ClientRequestIdError,
+    ForgetRequest, ForgetResponse, HelloPayload, Known, MemoryKindWire, MemoryLifecycleWire,
+    MemoryPipelineWire, MemoryResult, MemoryRowCounts, RecallRequest, RecallResponseFrame,
+    RetrieverNameWire, ServerFeatures, ShapeDispositionWire, SpacePermissions, WelcomePayload,
 };
-use brain_db_sdk::{Auth, BrainClient, ForgetBuilder, RecallBuilder};
+use brain_db_sdk::{Auth, BrainClient, CallOptions, EncodeBuilder, ForgetBuilder, RecallBuilder};
 
 /// The agent id the mock server assigns from the credential.
 const SERVER_AGENT: [u8; 16] = [0x22; 16];
@@ -30,7 +33,6 @@ async fn serve_recall_forget(mut sock: TcpStream) {
     let hello: HelloPayload = from_cbor_bytes(&hello_frame.payload).expect("decode hello");
     let welcome = WelcomePayload {
         server_id: "mock-brain".to_string(),
-        chosen_version: 1,
         connection_id: [0xCD; 16],
         capabilities: hello.capabilities,
         server_features: ServerFeatures {
@@ -46,9 +48,11 @@ async fn serve_recall_forget(mut sock: TcpStream) {
     let _auth: AuthPayload = from_cbor_bytes(&auth_frame.payload).expect("decode auth");
     let auth_ok = AuthOkPayload {
         space_id: SERVER_AGENT,
+        space_name: None,
         bound_shard_id: 0,
         permissions: SpacePermissions {
             can_act_as: false,
+            can_resolve: false,
             can_encode: true,
             can_recall: true,
             can_plan: true,
@@ -64,12 +68,24 @@ async fn serve_recall_forget(mut sock: TcpStream) {
     // RECALL: two streamed frames, EOS only on the second.
     let recall_frame = read_frame(&mut sock, &mut buf).await.expect("recall");
     assert_eq!(recall_frame.opcode, Opcode::RecallReq as u16);
-    let recall: RecallRequest = from_cbor_bytes(&recall_frame.payload).expect("decode recall");
+    let (_, prefix) =
+        from_cbor_prefix::<RequestEnvelope>(&recall_frame.payload).expect("recall envelope");
+    let recall: RecallRequest =
+        from_cbor_bytes(&recall_frame.payload[prefix..]).expect("decode recall");
     assert_eq!(recall.cue_text, "dark mode");
     let sid = recall_frame.stream_id;
 
     let first = RecallResponseFrame {
-        answer_kind: AnswerKindWire::Many,
+        shape: AnswerShapeWire::Passages,
+        shape_disposition: ShapeDispositionWire::NotDeclared,
+        empty_reason: None,
+        emptied_by_state: None,
+        cell: None,
+        claims: Vec::new(),
+        claims_next_cursor: Vec::new(),
+        event_result: None,
+        evidence_complete: true,
+        relevance: brain_db_sdk::wire::types::RecallRelevanceWire::Unjudged,
         memories: vec![sample_result(0xAA, "first hit")],
         is_final: false,
         cumulative_count: 1,
@@ -79,7 +95,16 @@ async fn serve_recall_forget(mut sock: TcpStream) {
     write_streamed(&mut sock, Opcode::RecallResp, sid, &first, false).await;
 
     let second = RecallResponseFrame {
-        answer_kind: AnswerKindWire::Many,
+        shape: AnswerShapeWire::Passages,
+        shape_disposition: ShapeDispositionWire::NotDeclared,
+        empty_reason: None,
+        emptied_by_state: None,
+        cell: None,
+        claims: Vec::new(),
+        claims_next_cursor: Vec::new(),
+        event_result: None,
+        evidence_complete: true,
+        relevance: brain_db_sdk::wire::types::RecallRelevanceWire::Unjudged,
         memories: vec![sample_result(0xBB, "second hit")],
         is_final: true,
         cumulative_count: 2,
@@ -91,11 +116,15 @@ async fn serve_recall_forget(mut sock: TcpStream) {
     // FORGET: single frame.
     let forget_frame = read_frame(&mut sock, &mut buf).await.expect("forget");
     assert_eq!(forget_frame.opcode, Opcode::ForgetReq as u16);
-    let forget: ForgetRequest = from_cbor_bytes(&forget_frame.payload).expect("decode forget");
+    let (_, prefix) =
+        from_cbor_prefix::<RequestEnvelope>(&forget_frame.payload).expect("forget envelope");
+    let forget: ForgetRequest =
+        from_cbor_bytes(&forget_frame.payload[prefix..]).expect("decode forget");
     let resp = ForgetResponse {
         memory_id: forget.memory_id,
         was_already_forgotten: false,
         edges_removed: 3,
+        restore_until: Some(1_900_000_000_000_000_000),
     };
     write_one(&mut sock, Opcode::ForgetResp, forget_frame.stream_id, &resp).await;
 
@@ -106,26 +135,55 @@ async fn serve_recall_forget(mut sock: TcpStream) {
 
 fn sample_result(tag: u8, text: &str) -> MemoryResult {
     MemoryResult {
+        speaker: None,
+        matched_statements: vec![brain_db_sdk::wire::types::MatchedStatement {
+            text: "Alice visited the museum".into(),
+            subject: "Alice".into(),
+            event_at_unix_nanos: Some(1_700_000_000_000_000_000),
+            polarity: brain_db_sdk::wire::types::Polarity::Positive,
+        }],
+        matched_question: None,
+        exchange: vec![brain_db_sdk::wire::types::ExchangeMember {
+            memory_id: u128::from(tag),
+            text: text.into(),
+            created_at: None,
+            promoted_assertion: None,
+            ingested_at: 1,
+            speaker: None,
+            matched: true,
+        }],
         memory_id: u128::from(tag),
         text: text.to_string(),
         similarity_score: 0.9,
         confidence: 0.8,
-        salience: 0.5,
+        salience_now: 0.5,
         kind: MemoryKindWire::Semantic,
         space_id: [tag; 16],
         session_id: 0,
-        created_at_unix_nanos: 1,
-        last_accessed_at_unix_nanos: 1,
+        ingested_at: 1,
+        session_ordinal: None,
+        lifecycle: MemoryLifecycleWire::Current,
+        counts: Known::Exact {
+            value: MemoryRowCounts {
+                statements: 1,
+                entities: 0,
+                people: 1,
+                relations: 0,
+                links_in: 0,
+                links_out: 0,
+            },
+        },
+        pipeline: MemoryPipelineWire::Settled,
         edges: None,
-        contributing_retrievers: vec![],
+        contributing_retrievers: vec![RetrieverNameWire::Statement],
         fused_score: 0.7,
         rerank_score: None,
         salience_initial: 0.5,
-        access_count: 0,
         lsn: 1,
         flags: 0,
         consolidated_at_unix_nanos: None,
-        occurred_at_unix_nanos: None,
+        created_at: None,
+        promoted_assertion: None,
         edges_out_count: 0,
         edges_in_count: 0,
         graph: None,
@@ -144,7 +202,30 @@ async fn write_streamed<T: serde::Serialize>(
     eos: bool,
 ) {
     let flags = if eos { FLAG_EOS } else { 0 };
-    let frame = Frame::new(op.as_u16(), flags, sid, to_cbor_bytes(p));
+    let mut payload = Vec::new();
+    let request = match op {
+        Opcode::RecallResp => Some(Opcode::RecallReq),
+        Opcode::ForgetResp => Some(Opcode::ForgetReq),
+        _ => None,
+    };
+    if let Some(request) = request {
+        let id = format!("{sid:032x}");
+        let envelope: ResponseEnvelope = serde_json::from_value(serde_json::json!({
+            "server_request_id": id,
+            "receipt": {
+                "op": request.as_u16(),
+                "server_request_id": id,
+                "replayed": false,
+                "stages_us": {},
+                "total_us": 0,
+                "outcome": {"kind": "ok"}
+            }
+        }))
+        .expect("fixture receipt");
+        payload.extend(to_cbor_bytes(&envelope));
+    }
+    payload.extend(to_cbor_bytes(p));
+    let frame = Frame::new(op.as_u16(), flags, sid, payload);
     write_frame(sock, &frame).await.expect("write frame");
 }
 
@@ -163,33 +244,107 @@ async fn recall_streams_and_flattens_then_forget() {
 
     // RECALL: builder defaults + the two streamed frames flatten in order.
     let answer = client
-        .recall(&RecallBuilder::new("dark mode").max_results(5).build())
+        .recall(
+            &RecallBuilder::new("dark mode").max_results(5).build(),
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("recall");
-    assert_eq!(answer.answer_kind, AnswerKindWire::Many);
-    assert_eq!(answer.memories.len(), 2);
-    assert_eq!(answer.memories[0].text, "first hit");
-    assert_eq!(answer.memories[1].text, "second hit");
+    assert_eq!(answer.value.shape, AnswerShapeWire::Passages);
+    assert_eq!(answer.value.memories.len(), 2);
+    assert_eq!(answer.value.memories[0].text, "first hit");
+    assert!(matches!(
+        answer.value.memories[0].counts,
+        Known::Exact {
+            value: MemoryRowCounts { people: 1, .. }
+        }
+    ));
+    assert_eq!(answer.value.memories[1].text, "second hit");
+    for memory in &answer.value.memories {
+        assert!(memory.created_at.is_none());
+        assert!(memory.promoted_assertion.is_none());
+        assert_eq!(memory.ingested_at, 1);
+        assert_eq!(memory.exchange.len(), 1);
+        assert!(memory.exchange[0].created_at.is_none());
+        assert!(memory.exchange[0].promoted_assertion.is_none());
+        assert_eq!(memory.exchange[0].ingested_at, 1);
+    }
+    assert_eq!(
+        answer.value.memories[0].contributing_retrievers,
+        [RetrieverNameWire::Statement]
+    );
+    assert_eq!(
+        answer.value.memories[0].matched_statements,
+        [brain_db_sdk::wire::types::MatchedStatement {
+            text: "Alice visited the museum".into(),
+            subject: "Alice".into(),
+            event_at_unix_nanos: Some(1_700_000_000_000_000_000),
+            polarity: brain_db_sdk::wire::types::Polarity::Positive,
+        }]
+    );
 
     // FORGET via the builder.
     let resp = client
-        .forget(&ForgetBuilder::new(0xAA).build())
+        .forget(
+            &ForgetBuilder::new(0xAA).build(),
+            &brain_db_sdk::CallOptions::default(),
+        )
         .await
         .expect("forget");
-    assert_eq!(resp.memory_id, 0xAA);
-    assert_eq!(resp.edges_removed, 3);
+    assert_eq!(resp.value.memory_id, 0xAA);
+    assert_eq!(resp.value.edges_removed, 3);
 
     client.close().await.expect("bye");
     server.await.expect("server task");
 }
 
 #[test]
+fn memories_encode_client_request_id() {
+    #[derive(serde::Deserialize)]
+    struct WireMetadata {
+        client_request_id: Option<String>,
+    }
+
+    let id = "é".repeat(64);
+    let options = CallOptions {
+        client_request_id: Some(ClientRequestId::try_from(id.clone()).expect("128-byte ID")),
+        ..CallOptions::default()
+    };
+    let body = to_cbor_bytes(&EncodeBuilder::new("dark mode").build());
+    let supersede = to_cbor_bytes(&brain_db_sdk::wire::types::MemorySupersedeRequest {
+        memory_id: 1,
+        text: "light mode".into(),
+        session_id: 0,
+        source_context: None,
+        act_as: None,
+    });
+    for (opcode, body) in [
+        (Opcode::EncodeReq, body),
+        (Opcode::MemorySupersedeReq, supersede),
+    ] {
+        let payload = options
+            .encode(opcode, body.clone())
+            .expect("encode request");
+        let (metadata, used) = from_cbor_prefix::<WireMetadata>(&payload).expect("decode metadata");
+        assert_eq!(metadata.client_request_id.as_deref(), Some(id.as_str()));
+        assert_eq!(&payload[used..], body.as_slice());
+    }
+
+    assert_eq!(
+        ClientRequestId::try_from(id + "x"),
+        Err(ClientRequestIdError::TooLong { len: 129 })
+    );
+}
+
+#[test]
 fn builder_defaults_are_sane() {
+    let encode = EncodeBuilder::new("hi").build();
+    assert!(encode.source_context.is_none());
+
     let recall = RecallBuilder::new("hi").build();
     assert_eq!(recall.max_results, 10);
     assert!(recall.include_text);
     assert!(recall.include_edges);
-    assert!(recall.request_id.is_some());
 
     let forget = ForgetBuilder::new(7).build();
     assert_eq!(forget.memory_id, 7);
@@ -200,4 +355,68 @@ fn builder_defaults_are_sane() {
         format!("{:?}", hard.mode),
         "hard() must change the mode"
     );
+}
+
+/// A delegated op is granted exactly `grant & delegator & DELEGABLE`, with no
+/// floor, so a builder that left the grant empty produced a request the server
+/// refused every capability — including the one the verb itself needs. Each
+/// builder names its own bit, and names nothing else.
+#[test]
+fn a_delegated_builder_names_the_bit_its_verb_needs() {
+    let encode = EncodeBuilder::new("x")
+        .act_as("acme", "bot:u1", "u")
+        .build();
+    let recall = RecallBuilder::new("q").act_as("acme", "bot:u1").build();
+    let forget = ForgetBuilder::new(7).act_as("acme", "bot:u1").build();
+    assert_eq!(recall.act_as.as_ref().expect("act_as").subject, "");
+
+    assert_eq!(
+        encode.act_as.as_ref().expect("act_as").grant,
+        permissions::ENCODE
+    );
+    assert_eq!(
+        recall.act_as.as_ref().expect("act_as").grant,
+        permissions::RECALL
+    );
+    assert_eq!(
+        forget.act_as.as_ref().expect("act_as").grant,
+        permissions::FORGET
+    );
+
+    // The bit is delegable and survives a principal that holds it, which is
+    // what makes the request permitted rather than merely well-formed.
+    let delegator = permissions::STANDARD_SPACE | permissions::ACT_AS;
+    let effective = |grant: u32| grant & delegator & permissions::DELEGABLE;
+    assert_eq!(
+        effective(encode.act_as.as_ref().expect("act_as").grant),
+        permissions::ENCODE
+    );
+
+    // Naming the bit can never widen what the connection itself may do.
+    let narrow = permissions::RECALL;
+    assert_eq!(
+        encode.act_as.as_ref().expect("act_as").grant & narrow & permissions::DELEGABLE,
+        0
+    );
+}
+
+#[test]
+fn a_delegated_encode_names_the_end_user() {
+    let named = EncodeBuilder::new("x")
+        .act_as("acme", "bot:u1", "end-user-42")
+        .build();
+    let act_as = named.act_as.as_ref().expect("act_as");
+    assert_eq!(act_as.subject, "end-user-42");
+    assert_eq!(act_as.grant, permissions::ENCODE);
+    assert_eq!(act_as.namespace, "acme");
+    assert_eq!(act_as.space, "bot:u1");
+
+    let r = RecallBuilder::new("q")
+        .act_as_for_subject("a", "s", "u")
+        .build();
+    assert_eq!(r.act_as.as_ref().expect("act_as").subject, "u");
+    let f = ForgetBuilder::new(7)
+        .act_as_for_subject("a", "s", "u")
+        .build();
+    assert_eq!(f.act_as.as_ref().expect("act_as").subject, "u");
 }
