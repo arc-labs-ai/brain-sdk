@@ -43,6 +43,7 @@ from .names import (
     MemoryKind,
     ProjectorDropCause,
     ReadStrategy,
+    Relevance,
     ResolutionOutcome,
     ResolutionTier,
     RetrieverName,
@@ -812,6 +813,10 @@ class RecallResult(HttpMetadata):
     #: set IS the evidence, so any drop makes it false — most often because
     #: ``max_results`` cut a longer list. It never changes :attr:`shape`.
     evidence_complete: bool
+    #: Whether a ``passages`` answer found anything that answers the query:
+    #: ``no_match`` (no memories) is a different answer from an empty space,
+    #: which is ``unjudged``.
+    relevance: Relevance
     memories: list[MemoryResult]
     #: Whether a requested shape was honoured, displaced by the truth state,
     #: or never declared.
@@ -844,6 +849,7 @@ class RecallResult(HttpMetadata):
             **result_metadata(d),
             shape=d["shape"],
             evidence_complete=d["evidence_complete"],
+            relevance=decode(Relevance, d["relevance"]),
             memories=[MemoryResult.from_dict(m) for m in d["memories"]],
             shape_disposition=decode(ShapeDisposition, d["shape_disposition"]),
             claims=[RecallClaim.from_dict(c) for c in d["claims"]],

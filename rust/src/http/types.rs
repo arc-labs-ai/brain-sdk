@@ -234,6 +234,21 @@ pub enum EmptyReason {
     Unknown,
 }
 
+/// Whether a `passages` answer found anything that answers the query.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Relevance {
+    /// Not judged: a cell, event or scalar answer, or a space that measured
+    /// no relevance populations. The memories are returned as ranked.
+    Unjudged,
+    /// At least one returned memory's `confidence` reaches 0.5.
+    Matched,
+    /// Nothing in the space answers the query; `memories` is empty.
+    NoMatch,
+    #[serde(other)]
+    Unknown,
+}
+
 /// Whether a declared answer shape was honoured, displaced, or never declared.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1445,6 +1460,10 @@ pub struct RecallResult {
     /// evidence, so any drop makes it false — most often because
     /// `max_results` cut a longer list. It never changes the shape.
     pub evidence_complete: bool,
+    /// Whether a `passages` answer found anything that answers the query:
+    /// `no_match` (no memories) is a different answer from an empty space,
+    /// which is `unjudged`.
+    pub relevance: Relevance,
     pub memories: Vec<MemoryResult>,
     /// Whether the shape was not declared, honoured as asked, or displaced by
     /// the cell's truth state.
@@ -3830,7 +3849,7 @@ mod recall_trace_tests {
     fn trace_decodes_as_an_object_with_names_and_hedge_fields() {
         let raw = r#"{
                 "shape":"passages","evidence_complete":true,"memories":[],
-                "shape_disposition":"not_declared","claims":[],
+                "shape_disposition":"not_declared","relevance":"no_match","claims":[],
                 "is_final":true,"cumulative_count":0,
                 "trace":{
                     "retrievers": [{"name":"semantic","status":"success","status_detail":"","latency_ms":0.5,"candidate_count":1,
@@ -3853,6 +3872,7 @@ mod recall_trace_tests {
         assert!(serde_json::from_str::<ClaimState>(r#""unknown""#).is_err());
         assert!(result.claims_next_cursor.is_none());
         assert_eq!(result.shape_disposition, ShapeDisposition::NotDeclared);
+        assert_eq!(result.relevance, Relevance::NoMatch);
         let trace = result.trace.expect("trace");
         assert_eq!(trace.diagnostics.graph_seed_ids, [u128::MAX.to_string()]);
         assert_eq!(trace.diagnostics.scores[0].after_weight, Some(0.25));
@@ -3895,7 +3915,7 @@ mod recall_trace_tests {
     fn claims_cursor_is_hex_both_ways() {
         let result: RecallResult = serde_json::from_str(
             r#"{"shape":"set","evidence_complete":true,"memories":[],
-                "shape_disposition":"honoured","claims":[{"statement_id":"s","object_label":"o",
+                "shape_disposition":"honoured","relevance":"unjudged","claims":[{"statement_id":"s","object_label":"o",
                 "object_entity_id":null,"state":"unspecified","tier":"asserted","confidence":1.0,
                 "valid_from_unix_nanos":0,"valid_to_unix_nanos":0,"evidence":[]}],
                 "claims_next_cursor":"0aff","is_final":false,"cumulative_count":1}"#,
@@ -3940,7 +3960,7 @@ mod recall_trace_tests {
     fn a_missing_trace_is_none_not_an_error() {
         let r: RecallResult = serde_json::from_str(
             r#"{"shape":"passages","evidence_complete":true,"memories":[],
-                "shape_disposition":"not_declared","claims":[],
+                "shape_disposition":"not_declared","relevance":"unjudged","claims":[],
                 "is_final":true,"cumulative_count":0}"#,
         )
         .expect("deserialize");

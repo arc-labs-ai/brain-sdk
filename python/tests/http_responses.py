@@ -123,6 +123,7 @@ def recall_response(**overrides: Any) -> dict[str, Any]:
         "evidence_complete": True,
         "memories": [],
         "shape_disposition": "not_declared",
+        "relevance": "unjudged",
         "claims": [],
         "is_final": True,
         "cumulative_count": 0,

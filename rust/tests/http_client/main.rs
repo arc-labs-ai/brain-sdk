@@ -238,7 +238,7 @@ const ENCODE_TAIL: &str = r#""lsn":"9","space_id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4
 
 /// An empty `passages` `RecallResponseDto` body.
 const RECALL_EMPTY: &str = r#"{"shape":"passages","evidence_complete":true,"memories":[],
-    "shape_disposition":"not_declared","claims":[],"is_final":true,
+    "shape_disposition":"not_declared","relevance":"matched","claims":[],"is_final":true,
     "cumulative_count":0}"#;
 
 /// An `EncodeResponseDto` body naming one memory.
@@ -2253,7 +2253,7 @@ async fn write_assertion_contract_shaped_recall_round_trips_claims_and_hit_detai
                   "precision":"day","approximate":false,"span":{"start":8,"end":17},
                   "anchor":null,"text":"yesterday"}},
               "edges_out_count":1,"edges_in_count":0}],
-            "shape_disposition":"honoured",
+            "shape_disposition":"honoured","relevance":"matched",
             "cell":{"subject":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7c","predicate":"app:lives_in"},
             "claims":[{"statement_id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7d",
               "object_label":"Lisbon","state":"current","polarity":"positive","tier":"asserted","confidence":0.8,

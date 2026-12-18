@@ -70,3 +70,14 @@ def test_a_frame_without_a_verdict_is_unjudged_and_an_unknown_verdict_is_refused
     )
     with pytest.raises(ProtocolError):
         decode_payload(RecallResponseFrame, to_cbor(frame(relevance=9)))
+
+
+def test_an_http_no_match_answer_differs_from_an_empty_space() -> None:
+    from http_responses import recall_response
+
+    from brain_db_sdk.http.types import RecallResult
+
+    no_match = RecallResult.from_dict(recall_response(relevance="no_match"))
+    empty = RecallResult.from_dict(recall_response())
+    assert (no_match.relevance, no_match.memories) == ("no_match", [])
+    assert (empty.relevance, empty.memories) == ("unjudged", [])

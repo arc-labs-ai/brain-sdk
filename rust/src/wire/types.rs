@@ -1386,8 +1386,6 @@ pub enum EmptyReasonWire {
     NotInForce = 2,
 }
 
-/// How an answer's shape came to be the shape it is.
-///
 /// Whether a `Passages` recall found anything that answers its cue. Each
 /// memory's `confidence` is judged against the space's own statistics with
 /// one half as its decision point; this is the answer-level verdict.
@@ -1415,6 +1413,8 @@ pub enum RecallRelevanceWire {
     NoMatch = 2,
 }
 
+/// How an answer's shape came to be the shape it is.
+///
 /// A requested shape is honoured, refused, or displaced by the truth state
 /// with that state named — never approximated, and never silently. A refusal
 /// is an error response and so never appears here.
