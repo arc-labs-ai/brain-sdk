@@ -6022,8 +6022,7 @@ pub struct RelationEvidence {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RelationSource {
-    #[serde(with = "crate::wire::cbor::byte_array16")]
-    pub memory_id: WireUuid,
+    pub memory_id: WireMemoryId,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

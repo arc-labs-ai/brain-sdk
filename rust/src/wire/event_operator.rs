@@ -10,7 +10,7 @@ use serde_bytes::ByteBuf;
 
 pub use crate::event_interval::EventInterval;
 
-use super::types::{StatementValueWire, TraceSpan, WireUuid};
+use super::types::{StatementValueWire, TraceSpan, WireMemoryId, WireUuid};
 
 type EntityTypeId = u32;
 type PredicateId = u32;
@@ -226,17 +226,15 @@ mod interval {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+/// Encoded as a map tagged by `status`. Decoding reads the map's fields
+/// directly, so a witness's packed `u128` memory id decodes at full width.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
 pub enum EventResultWire {
     CompletePage {
         /// Distinct values in their canonical order.
         values: Vec<EventPageValueWire>,
-        #[serde(
-            default,
-            skip_serializing_if = "Option::is_none",
-            deserialize_with = "deserialize_cursor"
-        )]
+        #[serde(skip_serializing_if = "Option::is_none")]
         next_cursor: Option<ByteBuf>,
     },
     CompleteCount {
@@ -248,6 +246,98 @@ pub enum EventResultWire {
     Incomplete {
         reason: EventIncompleteReasonWire,
     },
+}
+
+impl<'de> Deserialize<'de> for EventResultWire {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        EventResultFields::deserialize(deserializer)?
+            .try_into()
+            .map_err(de::Error::custom)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum EventResultStatus {
+    CompletePage,
+    CompleteCount,
+    Incomplete,
+}
+
+/// Every field any status carries; each status admits exactly its own.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EventResultFields {
+    status: EventResultStatus,
+    #[serde(default)]
+    values: Option<Vec<EventPageValueWire>>,
+    #[serde(default, deserialize_with = "deserialize_cursor")]
+    next_cursor: Option<ByteBuf>,
+    #[serde(default)]
+    total: Option<u64>,
+    #[serde(default)]
+    witnesses: Option<EventWitnessesWire>,
+    #[serde(default)]
+    more_witnesses: Option<bool>,
+    #[serde(default)]
+    reason: Option<EventIncompleteReasonWire>,
+}
+
+impl TryFrom<EventResultFields> for EventResultWire {
+    type Error = Error;
+
+    fn try_from(fields: EventResultFields) -> Result<Self, Error> {
+        let EventResultFields {
+            status,
+            values,
+            next_cursor,
+            total,
+            witnesses,
+            more_witnesses,
+            reason,
+        } = fields;
+        match status {
+            EventResultStatus::CompletePage => {
+                if total.is_some()
+                    || witnesses.is_some()
+                    || more_witnesses.is_some()
+                    || reason.is_some()
+                {
+                    return Err("complete_page carries only values and next_cursor".into());
+                }
+                Ok(Self::CompletePage {
+                    values: values.ok_or("complete_page requires values")?,
+                    next_cursor,
+                })
+            }
+            EventResultStatus::CompleteCount => {
+                if values.is_some() || next_cursor.is_some() || reason.is_some() {
+                    return Err(
+                        "complete_count carries only total, witnesses and more_witnesses".into(),
+                    );
+                }
+                Ok(Self::CompleteCount {
+                    total: total.ok_or("complete_count requires total")?,
+                    witnesses: witnesses.ok_or("complete_count requires witnesses")?,
+                    more_witnesses: more_witnesses
+                        .ok_or("complete_count requires more_witnesses")?,
+                })
+            }
+            EventResultStatus::Incomplete => {
+                if values.is_some()
+                    || next_cursor.is_some()
+                    || total.is_some()
+                    || witnesses.is_some()
+                    || more_witnesses.is_some()
+                {
+                    return Err("incomplete carries only reason".into());
+                }
+                Ok(Self::Incomplete {
+                    reason: reason.ok_or("incomplete requires reason")?,
+                })
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -341,7 +431,6 @@ impl TryFrom<Vec<EventWitnessWire>> for EventWitnessesWire {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EventWitnessWire {
-    #[serde(with = "crate::wire::cbor::byte_array16")]
-    pub memory_id: WireUuid,
+    pub memory_id: WireMemoryId,
     pub span: TraceSpan,
 }

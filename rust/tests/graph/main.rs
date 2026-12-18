@@ -416,7 +416,7 @@ fn sample_relation_view() -> RelationView {
             evidence: RelationEvidence {
                 count: 1,
                 sources: vec![RelationSource {
-                    memory_id: [5u8; 16],
+                    memory_id: u128::from_be_bytes([5u8; 16]),
                     assertion_id: None,
                 }],
             },

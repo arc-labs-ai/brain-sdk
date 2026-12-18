@@ -150,6 +150,14 @@
           115,
           115
         ],
+        "from_caption": {
+          "name": null,
+          "kind": null
+        },
+        "to_caption": {
+          "name": null,
+          "kind": null
+        },
         "properties_blob": [
           115,
           105,
@@ -251,24 +259,7 @@
             "count": 1,
             "sources": [
               {
-                "memory_id": [
-                  0,
-                  0,
-                  0,
-                  0,
-                  0,
-                  0,
-                  7,
-                  0,
-                  42,
-                  0,
-                  0,
-                  0,
-                  0,
-                  18,
-                  52,
-                  86
-                ]
+                "memory_id": 33059591799037110662230
               }
             ]
           }
@@ -330,6 +321,14 @@
           68,
           68
         ],
+        "from_caption": {
+          "name": null,
+          "kind": null
+        },
+        "to_caption": {
+          "name": null,
+          "kind": null
+        },
         "properties_blob": [
           115,
           105,

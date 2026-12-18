@@ -397,6 +397,7 @@ pub enum ComposeFailure {
     Deferred,
     Deadline,
     Provider,
+    Unavailable,
     InvalidOutput,
     LimitExceeded,
 }

@@ -735,6 +735,9 @@
      "name": "Provider"
     },
     {
+     "name": "Unavailable"
+    },
+    {
      "name": "InvalidOutput"
     },
     {
@@ -2007,7 +2010,6 @@
       {
        "name": "next_cursor",
        "serde": {
-        "default": true,
         "skip_serializing_if": "Option::is_none"
        },
        "type": "Option<ByteBuf>"
@@ -3297,6 +3299,14 @@
        "name": "count",
        "serde": {},
        "type": "u64"
+      },
+      {
+       "name": "extracted",
+       "serde": {
+        "default": true,
+        "skip_serializing_if": "Option::is_none"
+       },
+       "type": "Option<ExtractionYield>"
       }
      ]
     },
@@ -9100,6 +9110,31 @@
    ],
    "serde": {}
   },
+  "DerivationUsage": {
+   "fields": [
+    {
+     "name": "prompt_tokens",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "cached_tokens",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "completion_tokens",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "reasoning_tokens",
+     "serde": {},
+     "type": "u64"
+    }
+   ],
+   "serde": {}
+  },
   "DetectedSpanView": {
    "fields": [
     {
@@ -10207,6 +10242,21 @@
    ],
    "serde": {}
   },
+  "EntityCaptionWire": {
+   "fields": [
+    {
+     "name": "name",
+     "serde": {},
+     "type": "Option<String>"
+    },
+    {
+     "name": "kind",
+     "serde": {},
+     "type": "Option<String>"
+    }
+   ],
+   "serde": {}
+  },
   "EntityCreateRequest": {
    "fields": [
     {
@@ -10636,6 +10686,11 @@
       "with": "serde_bytes"
      },
      "type": "[u8; 16]"
+    },
+    {
+     "name": "short_form",
+     "serde": {},
+     "type": "bool"
     }
    ],
    "serde": {}
@@ -11069,10 +11124,8 @@
    "fields": [
     {
      "name": "memory_id",
-     "serde": {
-      "with": "byte_array16"
-     },
-     "type": "[u8; 16]"
+     "serde": {},
+     "type": "u128"
     },
     {
      "name": "span",
@@ -11227,6 +11280,39 @@
      "name": "dropped",
      "serde": {},
      "type": "u64"
+    }
+   ],
+   "serde": {}
+  },
+  "ExtractionYield": {
+   "fields": [
+    {
+     "name": "entities",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "statements",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "relations",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "dropped",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "usage",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<DerivationUsage>"
     }
    ],
    "serde": {}
@@ -17433,10 +17519,8 @@
    "fields": [
     {
      "name": "memory_id",
-     "serde": {
-      "with": "byte_array16"
-     },
-     "type": "[u8; 16]"
+     "serde": {},
+     "type": "u128"
     },
     {
      "name": "assertion_id",
@@ -17761,6 +17845,16 @@
       "with": "byte_array16"
      },
      "type": "[u8; 16]"
+    },
+    {
+     "name": "from_caption",
+     "serde": {},
+     "type": "EntityCaptionWire"
+    },
+    {
+     "name": "to_caption",
+     "serde": {},
+     "type": "EntityCaptionWire"
     },
     {
      "name": "properties_blob",
@@ -20046,6 +20140,16 @@
      "name": "object",
      "serde": {},
      "type": "StatementObjectWire"
+    },
+    {
+     "name": "subject_caption",
+     "serde": {},
+     "type": "EntityCaptionWire"
+    },
+    {
+     "name": "object_caption",
+     "serde": {},
+     "type": "EntityCaptionWire"
     },
     {
      "name": "polarity",
