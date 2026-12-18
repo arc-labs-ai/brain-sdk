@@ -3557,6 +3557,24 @@ class EmptyReasonWire:
     NOT_IN_FORCE = 2
 
 
+class RecallRelevanceWire:
+    """Whether a ``PASSAGES`` recall found anything that answers its cue, as
+    its on-wire integer discriminant.
+
+    Each memory's ``confidence`` is judged against the space's own statistics
+    with one half as its decision point; this is the answer-level verdict.
+    """
+
+    # Not judged: a cell, event or scalar answer, or a space whose answered
+    # questions measured no cosine populations while no hit held term or
+    # structured evidence. The memories are returned as ranked.
+    UNJUDGED = 0
+    # At least one returned memory's ``confidence`` reaches one half.
+    MATCHED = 1
+    # Nothing in the space answers the cue; ``memories`` is empty.
+    NO_MATCH = 2
+
+
 class ShapeDispositionWire:
     """How an answer's shape came to be the shape it is, as its on-wire
     integer discriminant.
@@ -4294,6 +4312,10 @@ class RecallResponseFrame:
     # missing. A frame that does not carry it asserts nothing, which reads as
     # False.
     evidence_complete: bool = False
+    # Whether a ``PASSAGES`` answer found anything that answers the cue (a
+    # ``RecallRelevanceWire`` discriminant); ``UNJUDGED`` for every other
+    # shape and when absent from the wire.
+    relevance: int = RecallRelevanceWire.UNJUDGED
     # The memories that evidence the answer. For ``PASSAGES`` these are the
     # answer; for every claim shape they are its provenance.
     memories: list[MemoryResult] = field(default_factory=list)
@@ -4332,6 +4354,7 @@ class RecallResponseFrame:
         m["claims"] = [c.to_map() for c in self.claims]
         m["claims_next_cursor"] = list(self.claims_next_cursor)
         m["evidence_complete"] = self.evidence_complete
+        m["relevance"] = self.relevance
         m["memories"] = [r.to_map() for r in self.memories]
         m["is_final"] = self.is_final
         m["cumulative_count"] = self.cumulative_count
@@ -4354,6 +4377,7 @@ class RecallResponseFrame:
             "claims",
             "claims_next_cursor",
             "evidence_complete",
+            "relevance",
             "memories",
             "is_final",
             "cumulative_count",
@@ -4372,6 +4396,7 @@ class RecallResponseFrame:
             [ClaimView.from_map(c) for c in m["claims"]],
             list(m["claims_next_cursor"]),
             _wire_bool(m["evidence_complete"]),
+            _wire_enum(m.get("relevance", RecallRelevanceWire.UNJUDGED), RecallRelevanceWire),
             [MemoryResult.from_map(r) for r in m["memories"]],
             m["is_final"],
             m["cumulative_count"],
@@ -4972,6 +4997,13 @@ class RecallTraceDiagnostics:
     graph_peer_ids: list[int]
     graph_truncations: int
     multihop: Optional[MultihopRecallTrace] = None
+    # How a passage recall judged whether it found anything: ``verdict``
+    # (a ``RecallRelevanceWire``), ``memory_scale`` and ``question_scale``
+    # (``answering``/``other`` population sizes and the ``floor`` cosine) and
+    # one ``hits`` row per judged candidate with its ``cosine``, ``memory``,
+    # ``question_cosine``, ``question``, ``terms``, ``structured`` and
+    # ``confidence``. Carried as the decoded map.
+    relevance: Optional[dict[str, Any]] = None
 
     @classmethod
     def from_map(cls, data: dict[str, Any]) -> RecallTraceDiagnostics:
@@ -4985,6 +5017,7 @@ class RecallTraceDiagnostics:
             graph_peer_ids=list(data["graph_peer_ids"]),
             graph_truncations=data["graph_truncations"],
             multihop=_optional_from_map(data.get("multihop"), MultihopRecallTrace.from_map),
+            relevance=data.get("relevance"),
         )
 
     def to_map(self) -> dict[str, Any]:
@@ -5009,7 +5042,7 @@ class RecallTraceDiagnostics:
             "graph_seed_ids": self.graph_seed_ids,
             "graph_peer_ids": self.graph_peer_ids,
             "graph_truncations": self.graph_truncations,
-            **_present_fields(multihop=_optional_map(self.multihop)),
+            **_present_fields(multihop=_optional_map(self.multihop), relevance=self.relevance),
         }
 
 

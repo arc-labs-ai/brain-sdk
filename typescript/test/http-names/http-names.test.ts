@@ -147,6 +147,7 @@ describe("enumerations", () => {
       evidence_complete: true,
       memories: [HIT],
       shape_disposition: "displaced",
+      relevance: "a_verdict_from_tomorrow",
       empty_reason: "no_cell",
       emptied_by_state: "unspecified",
       claims: [
@@ -169,6 +170,7 @@ describe("enumerations", () => {
     expect(out.shape).toBe("unknown");
     expect(out.memories[0]).toMatchObject({ sessionId: 0n, lsn: 3n });
     expect(out.shapeDisposition).toBe("displaced");
+    expect(out.relevance).toBe("unknown");
     expect(out.emptyReason).toBe("no_cell");
     expect(out.emptiedByState).toBe("unspecified");
     expect(out.memories[0]?.kind).toBe("semantic");

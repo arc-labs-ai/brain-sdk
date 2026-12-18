@@ -38,6 +38,7 @@ import type {
   RetrieverStatus,
   SchemaDropTarget,
   SchemaSeverity,
+  Relevance,
   ShapeDisposition,
   StageKind,
   TombstoneReason,
@@ -108,6 +109,11 @@ const EMPTY_REASON = names<EmptyReason>({
   no_cell: true,
   no_current_claim: true,
   not_in_force: true,
+});
+const RELEVANCE = names<Relevance>({
+  unjudged: true,
+  matched: true,
+  no_match: true,
 });
 const SHAPE_DISPOSITION = names<ShapeDisposition>({
   not_declared: true,
@@ -251,6 +257,7 @@ export const RESULT_NAMES = {
       edges: { kind: EDGE_KIND },
     },
     shapeDisposition: SHAPE_DISPOSITION,
+    relevance: RELEVANCE,
     emptyReason: EMPTY_REASON,
     emptiedByState: CLAIM_STATE,
     claims: { state: CLAIM_STATE, tier: TRUST_TIER },

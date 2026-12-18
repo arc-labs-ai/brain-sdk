@@ -5150,6 +5150,11 @@
      "shape": "bool"
     },
     {
+     "name": "relevance",
+     "serde": {},
+     "shape": "RecallRelevanceDto"
+    },
+    {
      "name": "memories",
      "serde": {},
      "shape": "list(MemoryHit)"
@@ -10400,6 +10405,22 @@
     },
     {
      "name": "Mixed"
+    }
+   ]
+  },
+  "RecallRelevanceDto": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Unjudged"
+    },
+    {
+     "name": "Matched"
+    },
+    {
+     "name": "NoMatch"
     }
    ]
   },

@@ -108,6 +108,10 @@ export type TrustTier = "reported" | "observed" | "asserted" | "curated" | "unkn
 export type EmptyReason = "no_cell" | "no_current_claim" | "not_in_force" | "unknown";
 /** Whether a declared answer shape was honoured, displaced, or never declared. */
 export type ShapeDisposition = "not_declared" | "honoured" | "displaced" | "unknown";
+/** Whether a `"passages"` answer found anything that answers the query:
+ * `"no_match"` (no memories) is a different answer from an empty space,
+ * which is `"unjudged"`. */
+export type Relevance = "unjudged" | "matched" | "no_match" | "unknown";
 /** A retriever lane. */
 export type RetrieverName = "semantic" | "lexical" | "graph" | "statement" | "unknown";
 /** The resolver tier that decided an entity resolve; `none` when no tier matched. */
@@ -847,6 +851,8 @@ export interface RecallResult extends HttpMetadata {
    * list. It never changes the shape.
    */
   evidenceComplete: boolean;
+  /** Whether a `"passages"` answer found anything that answers the query. */
+  relevance: Relevance;
   memories: MemoryResult[];
   /** Whether the declared shape was honoured, displaced, or never declared. */
   shapeDisposition: ShapeDisposition;

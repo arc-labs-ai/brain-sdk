@@ -1386,6 +1386,33 @@ pub enum EmptyReasonWire {
     NotInForce = 2,
 }
 
+/// Whether a `Passages` recall found anything that answers its cue. Each
+/// memory's `confidence` is judged against the space's own statistics with
+/// one half as its decision point; this is the answer-level verdict.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    Eq,
+    PartialEq,
+    Hash,
+    serde_repr::Serialize_repr,
+    serde_repr::Deserialize_repr,
+)]
+#[repr(u8)]
+pub enum RecallRelevanceWire {
+    /// Not judged: a cell, event or scalar answer, or a space whose answered
+    /// questions measured no cosine populations while no hit held term or
+    /// structured evidence. The memories are returned as ranked.
+    #[default]
+    Unjudged = 0,
+    /// At least one returned memory's `confidence` reaches one half.
+    Matched = 1,
+    /// Nothing in the space answers the cue; `memories` is empty.
+    NoMatch = 2,
+}
+
 /// How an answer's shape came to be the shape it is.
 ///
 /// A requested shape is honoured, refused, or displaced by the truth state
@@ -1683,6 +1710,10 @@ pub struct RecallResponseFrame {
     /// it is true; for `Empty` there is no claim and so nothing that could be
     /// missing.
     pub evidence_complete: bool,
+    /// Whether a `Passages` answer found anything that answers the cue;
+    /// `Unjudged` for every other shape.
+    #[serde(default)]
+    pub relevance: RecallRelevanceWire,
     /// The memories that evidence the answer. For `Passages` these are the
     /// answer; for every claim shape they are its provenance.
     pub memories: Vec<MemoryResult>,
@@ -1827,6 +1858,49 @@ pub struct RecallTraceDiagnostics {
     pub graph_truncations: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub multihop: Option<MultihopRecallTrace>,
+    /// How a passage recall judged whether it found anything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relevance: Option<RecallTraceRelevance>,
+}
+
+/// The populations a passage recall measured from the space's answered
+/// questions, and the evidence each judged hit held. Cosines are at the
+/// statement-vector width.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RecallTraceRelevance {
+    pub verdict: RecallRelevanceWire,
+    /// Question-to-memory cosines: to the memory the question was generated
+    /// from, and to other memories.
+    pub memory_scale: Option<RecallTraceCosineScale>,
+    /// Question-to-question cosines: two questions of one memory, and
+    /// questions of different memories.
+    pub question_scale: Option<RecallTraceCosineScale>,
+    /// Every judged candidate in rank order, including those a `NoMatch`
+    /// answer did not return.
+    pub hits: Vec<RecallTraceHitEvidence>,
+}
+
+/// Two measured cosine populations and the least measured cosine whose
+/// confidence reaches one half.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RecallTraceCosineScale {
+    pub answering: u32,
+    pub other: u32,
+    pub floor: Option<f32>,
+}
+
+/// The evidence one judged hit held; each confidence is in `[0, 1]` with
+/// one half its decision point.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RecallTraceHitEvidence {
+    pub memory_id: WireMemoryId,
+    pub cosine: Option<f32>,
+    pub memory: Option<f32>,
+    pub question_cosine: Option<f32>,
+    pub question: Option<f32>,
+    pub terms: Option<f32>,
+    pub structured: bool,
+    pub confidence: f32,
 }
 
 /// Memory candidates emitted by one scorer before fusion.

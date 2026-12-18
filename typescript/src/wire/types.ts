@@ -5024,6 +5024,20 @@ export enum EmptyReasonWire {
  * that state named — never approximated, and never silently. A refusal is an
  * error response and so never appears here.
  */
+/** Whether a `Passages` recall found anything that answers its cue. Each
+ * memory's `confidence` is judged against the space's own statistics with one
+ * half as its decision point; this is the answer-level verdict. */
+export enum RecallRelevanceWire {
+  /** Not judged: a cell, event or scalar answer, or a space whose answered
+   * questions measured no cosine populations while no hit held term or
+   * structured evidence. The memories are returned as ranked. */
+  Unjudged = 0,
+  /** At least one returned memory's `confidence` reaches one half. */
+  Matched = 1,
+  /** Nothing in the space answers the cue; `memories` is empty. */
+  NoMatch = 2,
+}
+
 export enum ShapeDispositionWire {
   /** The caller declared no `want`, so the shape is `Passages` by the omission
    * rule and not by anything the engine worked out about the cue. A declared
@@ -5746,6 +5760,9 @@ export interface RecallResponseFrame {
    * carry it asserts nothing, which reads as false.
    */
   evidenceComplete: boolean;
+  /** Whether a `Passages` answer found anything that answers the cue;
+   * `Unjudged` for every other shape and when absent from the wire. */
+  relevance: RecallRelevanceWire;
   /** The memories that evidence the answer. For `Passages` these are the
    * answer; for every claim shape they are its provenance. */
   memories: MemoryResult[];
@@ -5773,6 +5790,7 @@ export function encodeRecallResponse(p: RecallResponseFrame): Uint8Array {
   // `claims_next_cursor` is `Vec<u8>` without serde_bytes → CBOR array of ints.
   map.set("claims_next_cursor", Array.from(p.claimsNextCursor));
   map.set("evidence_complete", p.evidenceComplete);
+  map.set("relevance", p.relevance);
   map.set("memories", p.memories.map(encodeMemoryResult));
   map.set("is_final", p.isFinal);
   map.set("cumulative_count", p.cumulativeCount);
@@ -5793,6 +5811,7 @@ export function decodeRecallResponse(bytes: Uint8Array): RecallResponseFrame {
     "claims",
     "claims_next_cursor",
     "evidence_complete",
+    "relevance",
     "memories",
     "is_final",
     "cumulative_count",
@@ -5820,6 +5839,9 @@ export function decodeRecallResponse(bytes: Uint8Array): RecallResponseFrame {
     claims: asArray(field(m, "claims")).map(decodeClaimView),
     claimsNextCursor: Uint8Array.from(asArray(field(m, "claims_next_cursor")).map(asNum)),
     evidenceComplete: asBool(field(m, "evidence_complete")),
+    relevance: m.has("relevance")
+      ? (asWireEnum(field(m, "relevance"), RecallRelevanceWire) as RecallRelevanceWire)
+      : RecallRelevanceWire.Unjudged,
     memories: asArray(field(m, "memories")).map(decodeMemoryResult),
     isFinal: asBool(field(m, "is_final")),
     cumulativeCount: asNum(field(m, "cumulative_count")),
