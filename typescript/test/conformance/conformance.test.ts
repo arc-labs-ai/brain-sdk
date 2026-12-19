@@ -228,6 +228,12 @@ it("preserves the civil source clock on both native writes and the raw vector tr
     lang: "en",
     region: "US",
     segments: [segment],
+    sourceKind: null,
+    creatorKind: null,
+    participants: [],
+    audienceGroup: null,
+    onBehalfOf: null,
+    organization: null,
   };
   expect(request.text).toBe("the sky is blue");
   expect(request.sourceContext).toEqual(sourceContext);
