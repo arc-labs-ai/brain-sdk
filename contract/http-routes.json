@@ -5115,6 +5115,25 @@
     }
    ]
   },
+  "RecallPremiseDto": {
+   "fields": [
+    {
+     "name": "state",
+     "serde": {},
+     "shape": "PremiseStateDto"
+    },
+    {
+     "name": "asked",
+     "serde": {},
+     "shape": "list(string)"
+    },
+    {
+     "name": "found",
+     "serde": {},
+     "shape": "list(string)"
+    }
+   ]
+  },
   "RecallRelationDto": {
    "fields": [
     {
@@ -5165,6 +5184,13 @@
      "name": "relevance",
      "serde": {},
      "shape": "RecallRelevanceDto"
+    },
+    {
+     "name": "premise",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(RecallPremiseDto)"
     },
     {
      "name": "memories",
@@ -7110,6 +7136,55 @@
       "deserialize_with": "deserialize_source_rows::<_, _, 4096>"
      },
      "shape": "list(SegmentSourceDto)"
+    },
+    {
+     "name": "source_kind",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(SourceKindDto)"
+    },
+    {
+     "name": "creator_kind",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(AgentKindDto)"
+    },
+    {
+     "name": "participants",
+     "serde": {
+      "default": true,
+      "deserialize_with": "deserialize_source_rows::<_, _, 64>",
+      "skip_serializing_if": "Vec::is_empty"
+     },
+     "shape": "list(string)"
+    },
+    {
+     "name": "audience_group",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(string)"
+    },
+    {
+     "name": "on_behalf_of",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(string)"
+    },
+    {
+     "name": "organization",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(string)"
     }
    ],
    "serde": {
@@ -8469,6 +8544,9 @@
     },
     {
      "name": "ReplacedValueDenied"
+    },
+    {
+     "name": "UnresolvedReference"
     }
    ]
   },
@@ -8584,6 +8662,28 @@
       }
      ],
      "name": "Completed"
+    }
+   ]
+  },
+  "AgentKindDto": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Person"
+    },
+    {
+     "name": "Agent"
+    },
+    {
+     "name": "Service"
+    },
+    {
+     "name": "Tool"
+    },
+    {
+     "name": "Device"
     }
    ]
   },
@@ -8923,6 +9023,9 @@
     },
     {
      "name": "UnsourcedDenial"
+    },
+    {
+     "name": "SpeechAct"
     }
    ]
   },
@@ -10338,6 +10441,22 @@
     }
    ]
   },
+  "PremiseStateDto": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Supported"
+    },
+    {
+     "name": "Contradicted"
+    },
+    {
+     "name": "NoEvidence"
+    }
+   ]
+  },
   "ProjectorDropCauseDto": {
    "serde": {
     "rename_all": "snake_case"
@@ -10787,6 +10906,40 @@
     },
     {
      "name": "Displaced"
+    }
+   ]
+  },
+  "SourceKindDto": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "ConversationTurn"
+    },
+    {
+     "name": "Document"
+    },
+    {
+     "name": "Email"
+    },
+    {
+     "name": "Note"
+    },
+    {
+     "name": "Log"
+    },
+    {
+     "name": "ToolOutput"
+    },
+    {
+     "name": "Instructions"
+    },
+    {
+     "name": "Narrative"
+    },
+    {
+     "name": "Form"
     }
    ]
   },

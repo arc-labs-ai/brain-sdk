@@ -23,6 +23,8 @@ from brain_db_sdk._assertion_receipt import (
     decode_fact_field_path,
 )
 from brain_db_sdk.wire.types import (
+    MAX_PARTICIPANTS,
+    AgentKindWire,
     AssertionProperty,
     ExtractionMode,
     GenericRelationSlot,
@@ -30,6 +32,7 @@ from brain_db_sdk.wire.types import (
     LifecycleStage,
     RecallTraceLane,
     ReferenceBasis,
+    SourceKindWire,
 )
 
 from .metadata import HttpMetadata, result_metadata
@@ -41,6 +44,7 @@ from .names import (
     EmptyReason,
     ExtractorKind,
     MemoryKind,
+    PremiseState,
     ProjectorDropCause,
     ReadStrategy,
     Relevance,
@@ -256,6 +260,20 @@ class SourceContext:
     lang: str | None = None
     region: str | None = None
     segments: tuple[SourceSegment, ...] = ()
+    #: What kind of content the memory is.
+    source_kind: SourceKindWire | None = None
+    #: What kind of agent ``creator`` is.
+    creator_kind: AgentKindWire | None = None
+    #: Everyone taking part in the content, at most ``MAX_PARTICIPANTS``. With
+    #: no primary ``audience`` member, the single participant other than the
+    #: speaker is the addressee.
+    participants: tuple[str, ...] = ()
+    #: A group the content addresses as its reader, such as ``"employees"``.
+    audience_group: str | None = None
+    #: The principal an agent creator acts for.
+    on_behalf_of: str | None = None
+    #: The organization the creator speaks for.
+    organization: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return _present_fields(
@@ -268,6 +286,12 @@ class SourceContext:
             lang=self.lang,
             region=self.region,
             segments=[segment.to_dict() for segment in self.segments] or None,
+            source_kind=self.source_kind,
+            creator_kind=self.creator_kind,
+            participants=list(self.participants) or None,
+            audience_group=self.audience_group,
+            on_behalf_of=self.on_behalf_of,
+            organization=self.organization,
         )
 
     @classmethod
@@ -282,9 +306,24 @@ class SourceContext:
             "lang",
             "region",
             "segments",
+            "source_kind",
+            "creator_kind",
+            "participants",
+            "audience_group",
+            "on_behalf_of",
+            "organization",
         }
         if unknown:
             raise ValueError(f"unknown source context fields: {', '.join(sorted(unknown))}")
+        participants = tuple(d.get("participants", ()))
+        if len(participants) > MAX_PARTICIPANTS:
+            raise ValueError(f"expected at most {MAX_PARTICIPANTS} participants")
+        source_kind = d.get("source_kind")
+        if source_kind is not None and source_kind not in get_args(SourceKindWire):
+            raise ValueError(f"unknown source kind: {source_kind!r}")
+        creator_kind = d.get("creator_kind")
+        if creator_kind is not None and creator_kind not in get_args(AgentKindWire):
+            raise ValueError(f"unknown creator kind: {creator_kind!r}")
         return cls(
             created_at=_optional(d, "created_at", CreatedAt.from_dict),
             creator=d.get("creator"),
@@ -295,6 +334,12 @@ class SourceContext:
             lang=d.get("lang"),
             region=d.get("region"),
             segments=tuple(SourceSegment.from_dict(item) for item in d.get("segments", ())),
+            source_kind=source_kind,
+            creator_kind=creator_kind,
+            participants=participants,
+            audience_group=d.get("audience_group"),
+            on_behalf_of=d.get("on_behalf_of"),
+            organization=d.get("organization"),
         )
 
 
@@ -803,6 +848,28 @@ class MemoryResult:
         )
 
 
+@dataclass(frozen=True)
+class RecallPremise:
+    """Whether the entities a recall query names hold the facts that answer
+    it, judged by entity id against the subjects of the matching facts."""
+
+    state: PremiseState
+    #: The entity ids the query names, as the recall resolved them.
+    asked: list[str]
+    #: For ``supported``, the named entities that hold a matching fact; for
+    #: ``contradicted``, the other subjects that hold the fact the query asks
+    #: about; empty for ``no_evidence``.
+    found: list[str]
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallPremise:
+        return cls(
+            state=decode(PremiseState, d["state"]),
+            asked=list(d["asked"]),
+            found=list(d["found"]),
+        )
+
+
 @dataclass
 class RecallResult(HttpMetadata):
     #: The shape of the answer: ``singular``, ``set``, ``contested``,
@@ -855,6 +922,10 @@ class RecallResult(HttpMetadata):
     estimated_remaining: Optional[int] = None
     #: The read-pipeline trace, present when ``include_trace`` was requested.
     trace: Optional[RecallTrace] = None
+    #: Whether the entities the query names hold the facts that answer it;
+    #: ``None`` when the recall did not check: a cell, event or scalar answer,
+    #: or a query that names no known entity.
+    premise: Optional[RecallPremise] = None
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> RecallResult:
@@ -867,6 +938,7 @@ class RecallResult(HttpMetadata):
             shape=d["shape"],
             evidence_complete=d["evidence_complete"],
             relevance=decode(Relevance, d["relevance"]),
+            premise=_optional(d, "premise", RecallPremise.from_dict),
             memories=[MemoryResult.from_dict(m) for m in d["memories"]],
             shape_disposition=decode(ShapeDisposition, d["shape_disposition"]),
             claims=[RecallClaim.from_dict(c) for c in d["claims"]],

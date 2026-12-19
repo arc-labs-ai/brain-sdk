@@ -38,6 +38,7 @@ import type {
   RetrieverStatus,
   SchemaDropTarget,
   SchemaSeverity,
+  PremiseState,
   Relevance,
   ShapeDisposition,
   StageKind,
@@ -119,6 +120,11 @@ const RELEVANCE = names<Relevance>({
   unjudged: true,
   matched: true,
   no_match: true,
+});
+const PREMISE_STATE = names<PremiseState>({
+  supported: true,
+  contradicted: true,
+  no_evidence: true,
 });
 const SHAPE_DISPOSITION = names<ShapeDisposition>({
   not_declared: true,
@@ -263,6 +269,7 @@ export const RESULT_NAMES = {
     },
     shapeDisposition: SHAPE_DISPOSITION,
     relevance: RELEVANCE,
+    premise: { state: PREMISE_STATE },
     emptyReason: EMPTY_REASON,
     emptiedByState: CLAIM_STATE,
     claims: { state: CLAIM_STATE, tier: TRUST_TIER },

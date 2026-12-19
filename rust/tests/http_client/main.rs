@@ -524,6 +524,12 @@ async fn memory_http_roundtrip_sends_source_provenance_and_reads_the_ingestion_c
                     created_at: None,
                     creator: Some("Nate".into()),
                 }],
+                source_kind: Some(brain_db_sdk::http::SourceKindWire::ConversationTurn),
+                creator_kind: Some(brain_db_sdk::http::AgentKindWire::Person),
+                participants: vec!["Joanna".into(), "Nate".into()],
+                audience_group: None,
+                on_behalf_of: None,
+                organization: Some("Acme".into()),
             }),
             ..Default::default()
         })
@@ -547,7 +553,11 @@ async fn memory_http_roundtrip_sends_source_provenance_and_reads_the_ingestion_c
                 "attachments": [{"text": "Observation", "media_type": "image/png"}],
                 "lang": "en",
                 "region": "US",
-                "segments": [{"span": {"start": 0, "end": 7}, "creator": "Nate"}]
+                "segments": [{"span": {"start": 0, "end": 7}, "creator": "Nate"}],
+                "source_kind": "conversation_turn",
+                "creator_kind": "person",
+                "participants": ["Joanna", "Nate"],
+                "organization": "Acme"
             }
         })
     );

@@ -216,6 +216,12 @@ describe("routing and auth", () => {
         attachments: [{ text: "Turtles on the beach", mediaType: "image/jpeg" }],
         lang: "en",
         region: "US",
+        sourceKind: "conversation_turn",
+        creatorKind: "person",
+        participants: ["Jo", "Nate"],
+        audienceGroup: "family",
+        onBehalfOf: "Nate",
+        organization: "Acme",
       },
     });
 
@@ -233,6 +239,12 @@ describe("routing and auth", () => {
         attachments: [{ text: "Turtles on the beach", media_type: "image/jpeg" }],
         lang: "en",
         region: "US",
+        source_kind: "conversation_turn",
+        creator_kind: "person",
+        participants: ["Jo", "Nate"],
+        audience_group: "family",
+        on_behalf_of: "Nate",
+        organization: "Acme",
       },
     });
     expect(out.memoryId, "the caller must receive camelCase").toBe("7");

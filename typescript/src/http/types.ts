@@ -8,6 +8,8 @@ export type { ComposeReason, ComposeRefusal, FactFieldPath } from "../assertion-
 import { LifecycleFailureCause, LifecycleStage } from "../wire/lifecycle.js";
 import type { RecallTraceLane } from "../wire/recall-trace-lane.js";
 export type { RecallTraceLane } from "../wire/recall-trace-lane.js";
+import type { AgentKindWire, SourceKindWire } from "../wire/types.js";
+export type { AgentKindWire, SourceKindWire } from "../wire/types.js";
 import { BrainHttpError } from "./errors.js";
 import { decimalU64 as parseDecimalU64 } from "./json.js";
 import type { HttpMetadata } from "./metadata.js";
@@ -112,6 +114,19 @@ export type ShapeDisposition = "not_declared" | "honoured" | "displaced" | "unkn
  * `"no_match"` (no memories) is a different answer from an empty space,
  * which is `"unjudged"`. */
 export type Relevance = "unjudged" | "matched" | "no_match" | "unknown";
+/** The outcome of a recall's premise check. */
+export type PremiseState = "supported" | "contradicted" | "no_evidence" | "unknown";
+/** Whether the entities a recall query names hold the facts that answer it,
+ * judged by entity id against the subjects of the matching facts. */
+export interface RecallPremise {
+  state: PremiseState;
+  /** The entity ids the query names, as the recall resolved them. */
+  asked: string[];
+  /** For `"supported"`, the named entities that hold a matching fact; for
+   * `"contradicted"`, the other subjects that hold the fact the query asks
+   * about; empty for `"no_evidence"`. */
+  found: string[];
+}
 /** A retriever lane. */
 export type RetrieverName = "semantic" | "lexical" | "graph" | "statement" | "unknown";
 /** The resolver tier that decided an entity resolve; `none` when no tier matched. */
@@ -325,6 +340,20 @@ export interface SourceContext {
   lang?: string;
   region?: string;
   segments?: SourceSegment[];
+  /** What kind of content the memory is. */
+  sourceKind?: SourceKindWire;
+  /** What kind of agent `creator` is. */
+  creatorKind?: AgentKindWire;
+  /** Everyone taking part in the content, at most 64. With no primary
+   * `audience` member, the single participant other than the speaker is the
+   * addressee. */
+  participants?: string[];
+  /** A group the content addresses as its reader, such as `"employees"`. */
+  audienceGroup?: string;
+  /** The principal an agent creator acts for. */
+  onBehalfOf?: string;
+  /** The organization the creator speaks for. */
+  organization?: string;
 }
 
 export interface Span {
@@ -860,6 +889,10 @@ export interface RecallResult extends HttpMetadata {
   evidenceComplete: boolean;
   /** Whether a `"passages"` answer found anything that answers the query. */
   relevance: Relevance;
+  /** Whether the entities the query names hold the facts that answer it;
+   * absent when the recall did not check: a cell, event or scalar answer, or
+   * a query that names no known entity. */
+  premise?: RecallPremise;
   memories: MemoryResult[];
   /** Whether the declared shape was honoured, displaced, or never declared. */
   shapeDisposition: ShapeDisposition;

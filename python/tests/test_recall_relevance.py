@@ -87,3 +87,27 @@ def test_an_http_no_match_answer_differs_from_an_empty_space() -> None:
     empty = RecallResult.from_dict(recall_response())
     assert (no_match.relevance, no_match.memories) == ("no_match", [])
     assert (empty.relevance, empty.memories) == ("unjudged", [])
+
+
+def test_an_http_recall_reports_its_premise_check_by_entity_id() -> None:
+    from http_responses import recall_response
+
+    from brain_db_sdk.http.types import RecallResult
+
+    checked = RecallResult.from_dict(
+        recall_response(
+            premise={
+                "state": "contradicted",
+                "asked": ["11111111-1111-1111-1111-111111111111"],
+                "found": ["22222222-2222-2222-2222-222222222222"],
+            }
+        )
+    )
+    assert checked.premise is not None
+    assert checked.premise.state == "contradicted"
+    assert checked.premise.found == ["22222222-2222-2222-2222-222222222222"]
+    assert RecallResult.from_dict(recall_response()).premise is None
+    future = RecallResult.from_dict(
+        recall_response(premise={"state": "a_future_state", "asked": [], "found": []})
+    )
+    assert future.premise is not None and future.premise.state == "unknown"

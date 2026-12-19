@@ -184,6 +184,36 @@ describe("enumerations", () => {
     expect(out.claims[0]?.state).toBe("contested");
     expect(out.claims[0]?.tier).toBe("curated");
     expect(out.claimsNextCursor).toBeUndefined();
+    expect(out.premise).toBeUndefined();
+  });
+
+  it("reports a recall's premise check by entity id, an unknown state as unknown", async () => {
+    const body = (state: string) => ({
+      settled_through_lsn: "0",
+      accepted_write_lsn: "0",
+      shape: "passages",
+      evidence_complete: true,
+      memories: [],
+      shape_disposition: "not_declared",
+      relevance: "matched",
+      premise: {
+        state,
+        asked: ["11111111-1111-1111-1111-111111111111"],
+        found: ["22222222-2222-2222-2222-222222222222"],
+      },
+      claims: [],
+      is_final: true,
+      cumulative_count: 0,
+    });
+    const { client } = edge(body("contradicted"), body("a_state_from_tomorrow"));
+    const checked = await client.recall({ query: "who moved to Lyon" });
+    expect(checked.premise).toEqual({
+      state: "contradicted",
+      asked: ["11111111-1111-1111-1111-111111111111"],
+      found: ["22222222-2222-2222-2222-222222222222"],
+    });
+    const future = await client.recall({ query: "who moved to Lyon" });
+    expect(future.premise?.state).toBe("unknown");
   });
 
   it("decodes the names on writes, listings, statements and schema findings", async () => {

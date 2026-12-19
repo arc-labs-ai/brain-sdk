@@ -1692,6 +1692,10 @@ def test_memory_http_roundtrip(edge: tuple[BrainHttpClient, _Recorder], case: st
         attachments=(SourceAttachment("Instrument readings", "text/plain"),),
         lang="en",
         region="US",
+        source_kind="log",
+        creator_kind="device",
+        participants=("Sol", "Ira"),
+        organization="Acme",
     )
     source_json = {
         "creator": "Sol",
@@ -1701,6 +1705,10 @@ def test_memory_http_roundtrip(edge: tuple[BrainHttpClient, _Recorder], case: st
         "attachments": [{"text": "Instrument readings", "media_type": "text/plain"}],
         "lang": "en",
         "region": "US",
+        "source_kind": "log",
+        "creator_kind": "device",
+        "participants": ["Sol", "Ira"],
+        "organization": "Acme",
     }
     if case != "untimed":
         source_json["created_at"] = {

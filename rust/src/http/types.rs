@@ -17,15 +17,15 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub use crate::wire::types::{
-    AdmissionDiagnostic, AdmissionDiagnosticKind, AdmissionReason, AdmitFailure, AnchorOffsetView,
-    AnchorRelation, AssertionKind, AssertionPredicateView, AssertionProperty,
+    AdmissionDiagnostic, AdmissionDiagnosticKind, AdmissionReason, AdmitFailure, AgentKindWire,
+    AnchorOffsetView, AnchorRelation, AssertionKind, AssertionPredicateView, AssertionProperty,
     AssertionTimeExplanation, AttributionBasis, Citation, CivilDateTime, ComposeDisposition,
     ComposeFailure, ComposeReason, ComposeReceiptRowView, ComposeReceiptView, ComposeRefusal,
     DetectFailure, DetectReceiptView, DetectedSpanView, DowngradeReason, FactFieldPath,
     GenericRelationSlot, LinkKind, Modality, Polarity, PredicateResolution, PropertyValues,
     QuantitySpans, QuantityUnit, QuestionView, RecallTraceLane, ReceiptRows, Recurrence,
     ReferenceBasis, RelationRole, SchemaGenerationId, SchemaRederivationState, SlotDowngradeView,
-    Span, StructuralSlot, Zone, ZoneOffset,
+    SourceKindWire, Span, StructuralSlot, Zone, ZoneOffset, MAX_PARTICIPANTS,
 };
 
 fn deserialize_bounded_rows<'de, D, T, const LIMIT: usize>(decoder: D) -> Result<Vec<T>, D::Error>
@@ -248,6 +248,34 @@ pub enum Relevance {
     Matched,
     /// Nothing in the space answers the query; `memories` is empty.
     NoMatch,
+    #[serde(other)]
+    Unknown,
+}
+
+/// Whether the entities a recall query names hold the facts that answer it,
+/// judged by entity id against the subjects of the matching facts.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct RecallPremise {
+    pub state: PremiseState,
+    /// The entity ids the query names, as the recall resolved them.
+    pub asked: Vec<String>,
+    /// For `supported`, the named entities that hold a matching fact; for
+    /// `contradicted`, the other subjects that hold the fact the query asks
+    /// about; empty for `no_evidence`.
+    pub found: Vec<String>,
+}
+
+/// The outcome of a recall's premise check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PremiseState {
+    /// A matching fact has a named entity as its subject.
+    Supported,
+    /// The matching facts hold for other subjects and for none of the named
+    /// entities: the query attributes them wrongly.
+    Contradicted,
+    /// No fact matched the query.
+    NoEvidence,
     #[serde(other)]
     Unknown,
 }
@@ -950,6 +978,30 @@ pub struct SourceContext {
         deserialize_with = "deserialize_bounded_rows::<_, _, 4096>"
     )]
     pub segments: Vec<SourceSegment>,
+    /// What kind of content the memory is. Omitted when undeclared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_kind: Option<SourceKindWire>,
+    /// What kind of agent `creator` is. Omitted when undeclared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creator_kind: Option<AgentKindWire>,
+    /// Everyone taking part in the content, at most [`MAX_PARTICIPANTS`].
+    /// With no primary `audience` member, the single participant other than
+    /// the speaker is the addressee.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_bounded_rows::<_, _, MAX_PARTICIPANTS>"
+    )]
+    pub participants: Vec<String>,
+    /// A group the content addresses as its reader.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audience_group: Option<String>,
+    /// The principal an agent creator acts for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_behalf_of: Option<String>,
+    /// The organization the creator speaks for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organization: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1475,6 +1527,11 @@ pub struct RecallResult {
     /// `no_match` (no memories) is a different answer from an empty space,
     /// which is `unjudged`.
     pub relevance: Relevance,
+    /// Whether the entities the query names hold the facts that answer it.
+    /// `None` when the recall did not check: a cell, event or scalar answer,
+    /// or a query that names no known entity.
+    #[serde(default)]
+    pub premise: Option<RecallPremise>,
     pub memories: Vec<MemoryResult>,
     /// Whether the shape was not declared, honoured as asked, or displaced by
     /// the cell's truth state.
@@ -3875,6 +3932,34 @@ mod recall_trace_tests {
         })
         .expect("serialize");
         assert!(body.contains(r#""include_trace":true"#), "{body}");
+    }
+
+    /// A premise check reaches the result by entity id; a recall that did not
+    /// check carries none, and a state this build cannot name reads `unknown`.
+    #[test]
+    fn recall_reports_the_premise_check_by_entity_id() {
+        let body = |premise: &str| {
+            format!(
+                r#"{{"shape":"passages","evidence_complete":true,"memories":[],
+                "shape_disposition":"not_declared","relevance":"matched","claims":[],
+                "is_final":true,"cumulative_count":0,
+                "settled_through_lsn":"0","accepted_write_lsn":"0"{premise}}}"#
+            )
+        };
+        let checked: super::RecallResult = serde_json::from_str(&body(
+            r#","premise":{"state":"contradicted","asked":["11111111-1111-1111-1111-111111111111"],"found":["22222222-2222-2222-2222-222222222222"]}"#,
+        ))
+        .expect("decode recall");
+        let premise = checked.premise.expect("premise");
+        assert_eq!(premise.state, super::PremiseState::Contradicted);
+        assert_eq!(premise.asked, ["11111111-1111-1111-1111-111111111111"]);
+        assert_eq!(premise.found, ["22222222-2222-2222-2222-222222222222"]);
+        let unchecked: super::RecallResult = serde_json::from_str(&body("")).unwrap();
+        assert!(unchecked.premise.is_none());
+        assert_eq!(
+            serde_json::from_str::<super::PremiseState>(r#""a_future_state""#).unwrap(),
+            super::PremiseState::Unknown
+        );
     }
 
     #[test]

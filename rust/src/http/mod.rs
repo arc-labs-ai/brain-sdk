@@ -38,13 +38,13 @@ pub use types::{
     MergeEntitiesInput, MergeEntitiesResult, Permissions, PlanInput, PlanResult, PlanStep,
     ProjectorDropCause, PutLlmCredentialInput, PutLlmCredentialResult, QueryExplainResult,
     QueryInput, QueryTraceResult, ReadStrategy, ReasonInput, ReasonResult, RecallCell, RecallClaim,
-    RecallEdge, RecallGraph, RecallInput, RecallResult, RecallTrace, RecallTraceAssembly,
+    RecallEdge, RecallGraph, RecallInput, RecallPremise, RecallResult, RecallTrace, RecallTraceAssembly,
     RecallTraceCandidate, RecallTraceDiagnostics, RecallTraceEmbed, RecallTraceFilterChain,
     RecallTraceFusion, RecallTraceFusionItem, RecallTraceGap, RecallTraceProjectorDrop,
     RecallTraceRerank, RecallTraceResolution, RecallTraceRetriever, RecallTraceScore,
     RecallTraceScorerPromotion, RecallTraceSpaceRead, RecallTraceSpaceTip,
     RecallTraceStatementSource, RelationDetail, RelationEvidence, RelationIdentity, RelationRecord,
-    RelationSource, Relevance, RenameEntityInput, ResolutionOutcome, ResolutionTier,
+    PremiseState, RelationSource, Relevance, RenameEntityInput, ResolutionOutcome, ResolutionTier,
     ResolveEntityInput, ResolveEntityResult, RetireReason, RetireStatementQuery,
     RetractStatementResult, RetrieverName, RetrieverStatus, Schema, SchemaDeclKind,
     SchemaDropTarget, SchemaError, SchemaGetQuery, SchemaReplaceInput, SchemaReplaceResult,
@@ -65,7 +65,7 @@ pub use types::{
 pub use sse::{FeedItem, Subscription};
 pub use types::{
     AdmissionDiagnostic, AdmissionDiagnosticKind, AdmissionDisposition, AdmissionReason,
-    AdmitFailure, AdmitReceiptRowView, AdmitReceiptView, AnchorOffsetView, AnchorRelation,
+    AdmitFailure, AdmitReceiptRowView, AgentKindWire, AdmitReceiptView, AnchorOffsetView, AnchorRelation,
     AssertionFallback, AssertionFiller, AssertionId, AssertionInspectRow, AssertionInspectView,
     AssertionKind, AssertionLink, AssertionPredicateView, AssertionProperty, AssertionTime,
     AssertionTimeExplanation, AssertionValue, Attribution, AttributionAgent, AttributionBasis,
@@ -77,7 +77,7 @@ pub use types::{
     QuantityOf, QuantityReference, QuantitySpans, QuantityUnit, QuantityValue, QuestionView,
     RecallRelation, RecallTraceLane, ReceiptRows, Recurrence, ReferenceBasis, RelationRole,
     SchemaGenerationId, SchemaRederivationState, SchemaRederivationStatus, SlotDowngradeView,
-    Source, SourceAttachment, SourceContext, SourceSegment, Span, StructuralSlot, TimeAnchor,
+    Source, SourceAttachment, SourceContext, SourceKindWire, SourceSegment, Span, StructuralSlot, TimeAnchor,
     TimeBound, TimePoint, TimePrecision, Zone, ZoneOffset,
 };
 pub use types::{
