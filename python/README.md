@@ -45,11 +45,16 @@ with BrainClient.connect("127.0.0.1", 9090, Auth.token(b"brain_...")) as client:
         source=Source(id="log-42", title="Shift log", part_of="site-log"),
         lang="en",
         region="US",
+        source_kind="log",
+        creator_kind="person",
+        participants=["Ari", "Sam"],
     )
     stored = client.encode(EncodeBuilder(utterance).source(source).derived().build()).value
 
     query = RecallBuilder("what happened to the pump?").limit(5).build()
     answer = client.recall(query).value
+    if answer.premise is not None:  # a PremiseStateWire discriminant and entity ids
+        print(answer.premise.state, answer.premise.asked, answer.premise.found)
     for memory in answer.memories:
         print(memory.text, memory.ingested_at, memory.created_at)
         if memory.promoted_assertion is not None:
@@ -319,10 +324,15 @@ stored = brain.encode(
         source=Source(id="log-42", title="Shift log", part_of="site-log"),
         lang="en",
         region="US",
+        source_kind="log",
+        creator_kind="person",
+        participants=("Ari", "Sam"),
     ),
     wait="derived",
 )
 answer = brain.recall(query="what happened to the pump?", max_results=3)
+if answer.premise is not None:  # supported, contradicted or no_evidence
+    print(answer.premise.state, answer.premise.asked, answer.premise.found)
 for memory in answer.memories:
     print(memory.ingested_at, memory.created_at)
     if memory.assertion is not None:

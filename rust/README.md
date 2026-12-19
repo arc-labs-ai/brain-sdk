@@ -120,14 +120,19 @@ was set. A shape is never approximated: `Singular` or `Set` asked for without a
 `Passages`.
 
 `recall()` drains the stream into a `RecallAnswer`, which carries `shape`,
-`claims` and `memories`. The rest — `shape_disposition`, `empty_reason`,
+`claims`, `memories`, the read's `settled_through_lsn` and `accepted_write_lsn`,
+and `premise` when the recall checked whether the entities the cue names hold
+the facts that answer it. The rest — `shape_disposition`, `empty_reason`,
 `emptied_by_state`, `cell`, `claims_next_cursor`, and `evidence_complete`
 (false when a filter or budget dropped a memory the answer cites: *this is true
 and I could not show you why*) — is on the streamed frames, so reach for
 `recall_frames()` when you need them.
 
 Attach native provenance with `EncodeBuilder::source_context`. `created_at`
-carries the source clock when known. Brain assigns `ingested_at` in Unix
+carries the source clock when known. `source_kind` (`SourceKindWire`),
+`creator_kind` (`AgentKindWire`), `participants` (at most `MAX_PARTICIPANTS`),
+`audience_group`, `on_behalf_of` and `organization` declare the utterance; each
+is omitted from the wire when undeclared. Brain assigns `ingested_at` in Unix
 nanoseconds. A promoted native hit or exchange member carries the selected
 assertion's qualified ID and optional `promoted_assertion.time`. Traced
 inspect returns assertion and receipt pages with optional continuations. Each row's `span` cites a
@@ -260,7 +265,10 @@ let source_context: SourceContext = serde_json::from_str(r#"{
     "audience": [{"agent": "Sam", "primary": true}],
     "source": {"id": "log-42", "title": "Shift log", "part_of": "site-log"},
     "lang": "en",
-    "region": "US"
+    "region": "US",
+    "source_kind": "log",
+    "creator_kind": "person",
+    "participants": ["Ari", "Sam"]
 }"#)?;
 let stored = brain.encode(&EncodeInput {
     text: "The pump stopped yesterday.".into(),
@@ -274,6 +282,9 @@ let answer = brain.recall(&RecallInput {
     max_results: Some(3),
     ..Default::default()
 }).await?;
+if let Some(premise) = &answer.premise {
+    println!("{:?} asked {:?} found {:?}", premise.state, premise.asked, premise.found);
+}
 for hit in &answer.memories {
     println!("{} {:?}", hit.ingested_at, hit.created_at);
     if let Some(assertion) = &hit.assertion {

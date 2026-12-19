@@ -387,9 +387,16 @@ const stored = await brain.encode({
     source: { id: "log-42", title: "Shift log", partOf: "site-log" },
     lang: "en",
     region: "US",
+    sourceKind: "log",
+    creatorKind: "person",
+    participants: ["Ari", "Sam"],
   },
 });
 const answer = await brain.recall({ query: "what happened to the pump?", maxResults: 3 });
+if (answer.premise) {
+  // "supported", "contradicted" or "no_evidence", with the entity ids checked.
+  console.log(answer.premise.state, answer.premise.asked, answer.premise.found);
+}
 for (const memory of answer.memories) {
   console.log(memory.ingestedAt, memory.createdAt);
   if (memory.assertion) {

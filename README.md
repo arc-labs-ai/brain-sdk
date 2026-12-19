@@ -42,6 +42,45 @@ precision, a creator and primary audience member, and the source record.
 }
 ```
 
+Declare who takes part in the content and what kind of content it is with the
+optional utterance keys. Brain binds "I", "you", "we" and a narrator to these
+agents; a reference it cannot bind is left out of the fact (admission
+diagnostic `unresolved_reference`) and never becomes an entity. A fact that is
+only the turn's own speech act (a greeting, thanks, a question asked) is
+refused with compose reason `speech_act` and stored as neither statement nor
+edge.
+
+```json
+{
+  "text": "I moved to Lyon last spring.",
+  "source_context": {
+    "creator": "Nate",
+    "source_kind": "conversation_turn",
+    "creator_kind": "person",
+    "participants": ["Joanna", "Nate"]
+  }
+}
+```
+
+| Key | Meaning |
+| --- | --- |
+| `source_kind` | `conversation_turn`, `document`, `email`, `note`, `log`, `tool_output`, `instructions`, `narrative` or `form`. |
+| `creator_kind` | `person`, `agent`, `service`, `tool` or `device`. |
+| `participants` | Everyone taking part, at most 64. With no primary `audience` member, the single participant other than the speaker is the addressee. |
+| `audience_group` | A group the content addresses as its reader, such as `employees`. |
+| `on_behalf_of` | The principal an agent creator acts for. |
+| `organization` | The organization the creator speaks for. |
+
+Each key is omitted when undeclared, and an unknown kind is refused.
+
+A passage recall whose query names known entities reports `premise`: `state`
+is `supported` (a matching fact has a named entity as its subject),
+`contradicted` (the matching facts hold for other subjects: the question
+attributes them wrongly) or `no_evidence`, with the entity ids it `asked`
+about and `found`. The native frame carries the same check as `premise` with
+`state` 1, 2 or 3 and 16-byte entity ids; it is absent when the recall did not
+check.
+
 Omit `created_at` when the source time is unknown. Brain assigns `ingested_at`
 when it accepts the memory and returns it in the write acknowledgment and on
 memory reads. Keep it out of write requests. It records ingestion in Unix
