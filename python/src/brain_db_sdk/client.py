@@ -638,6 +638,9 @@ class BrainClient:
                 event_result=frames[-1].event_result if frames else None,
                 settled_through_lsn=frames[-1].settled_through_lsn if frames else 0,
                 accepted_write_lsn=frames[-1].accepted_write_lsn if frames else 0,
+                premise=next(
+                    (frame.premise for frame in reversed(frames) if frame.premise is not None), None
+                ),
             )
         )
 

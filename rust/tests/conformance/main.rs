@@ -1481,6 +1481,124 @@ fn a_compose_refusal_names_an_unsourced_denial() {
 }
 
 #[test]
+fn a_fact_that_is_only_the_turns_speech_act_is_refused_at_its_speech_act() {
+    let refusal: ComposeRefusal = serde_json::from_value(serde_json::json!({
+        "reason": "speech_act",
+        "path": "facts[0].speech_act"
+    }))
+    .unwrap();
+    assert_eq!(refusal.reason, ComposeReason::SpeechAct);
+    assert_eq!(refusal.path.as_str(), "facts[0].speech_act");
+}
+
+#[test]
+fn an_unresolved_agent_reference_is_reported_at_the_role_ref() {
+    let diagnostic: AdmissionDiagnostic = serde_json::from_value(serde_json::json!({
+        "ordinal": 0, "kind": "unresolved_reference", "path": "facts[0].roles[1].ref"
+    }))
+    .unwrap();
+    assert_eq!(
+        diagnostic.kind(),
+        AdmissionDiagnosticKind::UnresolvedReference
+    );
+    assert!(serde_json::from_value::<AdmissionDiagnostic>(serde_json::json!({
+        "ordinal": 0, "kind": "unresolved_reference", "path": null
+    }))
+    .is_err());
+}
+
+#[test]
+fn compose_paths_follow_the_engine_field_grammar() {
+    for path in [
+        "facts[0].property.known",
+        "facts[0].predicate.symmetric",
+        "facts[0].value_time.precision",
+        "facts[0].roles[2].name",
+        "facts[0].roles[2].kind",
+    ] {
+        assert!(path.parse::<FactFieldPath>().is_ok(), "{path}");
+    }
+    assert!("facts[0].value_time.anchor".parse::<FactFieldPath>().is_err());
+}
+
+#[test]
+fn a_declared_utterance_round_trips_and_an_undeclared_one_is_omitted() {
+    let declared: SourceContext = serde_json::from_value(serde_json::json!({
+        "created_at": null, "creator": "HR", "submitter": null, "audience": [],
+        "source": null, "attachments": [], "lang": "en", "region": null, "segments": [],
+        "source_kind": "document", "creator_kind": "service",
+        "participants": ["HR", "Li"], "audience_group": "employees",
+        "on_behalf_of": "Acme board", "organization": "Acme"
+    }))
+    .unwrap();
+    assert_eq!(declared.source_kind, Some(SourceKindWire::Document));
+    assert_eq!(declared.creator_kind, Some(AgentKindWire::Service));
+    assert_eq!(declared.participants, ["HR", "Li"]);
+    assert_eq!(declared.organization.as_deref(), Some("Acme"));
+    let bytes = to_cbor_bytes(&declared);
+    assert_eq!(from_cbor_bytes::<SourceContext>(&bytes).unwrap(), declared);
+
+    let undeclared = serde_json::to_value(SourceContext::default()).unwrap();
+    for key in [
+        "source_kind",
+        "creator_kind",
+        "participants",
+        "audience_group",
+        "on_behalf_of",
+        "organization",
+    ] {
+        assert!(undeclared.get(key).is_none(), "{key}");
+    }
+}
+
+#[test]
+fn a_source_context_refuses_a_65th_participant_and_an_unknown_kind() {
+    let with = |extra: serde_json::Value| {
+        let mut map = serde_json::json!({
+            "created_at": null, "creator": null, "submitter": null, "audience": [],
+            "source": null, "attachments": [], "lang": null, "region": null, "segments": []
+        });
+        map.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        serde_json::from_value::<SourceContext>(map)
+    };
+    let names = |n: usize| (0..n).map(|i| format!("p{i}")).collect::<Vec<_>>();
+    assert!(with(serde_json::json!({ "participants": names(MAX_PARTICIPANTS) })).is_ok());
+    assert!(with(serde_json::json!({ "participants": names(MAX_PARTICIPANTS + 1) })).is_err());
+    assert!(with(serde_json::json!({ "source_kind": "diary" })).is_err());
+    assert!(with(serde_json::json!({ "creator_kind": "robot" })).is_err());
+}
+
+#[test]
+fn a_recall_premise_decodes_by_entity_id() {
+    let mut raw: ciborium::value::Value =
+        from_cbor_bytes(&read_bin("resp_recall_contested")).unwrap();
+    raw.as_map_mut().unwrap().push((
+        ciborium::value::Value::Text("premise".into()),
+        ciborium::value::Value::Map(vec![
+            (
+                ciborium::value::Value::Text("state".into()),
+                ciborium::value::Value::Integer(2.into()),
+            ),
+            (
+                ciborium::value::Value::Text("asked".into()),
+                ciborium::value::Value::Array(vec![ciborium::value::Value::Bytes(vec![0x11; 16])]),
+            ),
+            (
+                ciborium::value::Value::Text("found".into()),
+                ciborium::value::Value::Array(vec![ciborium::value::Value::Bytes(vec![0x22; 16])]),
+            ),
+        ]),
+    ));
+    let frame: RecallResponseFrame = from_cbor_bytes(&to_cbor_bytes(&raw)).unwrap();
+    let premise = frame.premise.expect("premise");
+    assert_eq!(premise.state, PremiseStateWire::Contradicted);
+    assert_eq!(premise.asked, vec![[0x11; 16]]);
+    assert_eq!(premise.found, vec![[0x22; 16]]);
+}
+
+#[test]
 fn recall_trace_requires_space_reads() {
     for present in [false, true] {
         let mut raw: ciborium::value::Value =

@@ -664,6 +664,85 @@ def test_a_compose_refusal_names_an_unsourced_denial() -> None:
     assert "unsourced_denial" in get_args(ComposeReason)
 
 
+def test_a_speech_act_refusal_and_an_unresolved_reference_carry_their_paths() -> None:
+    from brain_db_sdk._assertion_receipt import (
+        AdmissionDiagnosticKind,
+        ComposeReason,
+        decode_diagnostic_path,
+        decode_fact_field_path,
+    )
+
+    assert "speech_act" in get_args(ComposeReason)
+    assert "unresolved_reference" in get_args(AdmissionDiagnosticKind)
+    assert decode_fact_field_path("facts[0].speech_act") == "facts[0].speech_act"
+    assert decode_diagnostic_path("unresolved_reference", "facts[0].roles[1].ref") == (
+        "facts[0].roles[1].ref"
+    )
+    with pytest.raises(ValueError):
+        decode_diagnostic_path("unresolved_reference", None)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "facts[0].property.known",
+        "facts[0].predicate.symmetric",
+        "facts[0].value_time.precision",
+        "facts[0].roles[2].name",
+        "facts[0].roles[2].kind",
+    ],
+)
+def test_compose_paths_follow_the_engine_field_grammar(path: str) -> None:
+    from brain_db_sdk._assertion_receipt import decode_fact_field_path
+
+    assert decode_fact_field_path(path) == path
+
+
+def test_a_declared_utterance_round_trips_and_an_undeclared_one_is_omitted() -> None:
+    declared = t.SourceContext(
+        creator="HR",
+        lang="en",
+        source_kind="document",
+        creator_kind="service",
+        participants=["HR", "Li"],
+        audience_group="employees",
+        on_behalf_of="Acme board",
+        organization="Acme",
+    )
+    m = declared.to_map()
+    assert list(m)[-6:] == [
+        "source_kind",
+        "creator_kind",
+        "participants",
+        "audience_group",
+        "on_behalf_of",
+        "organization",
+    ]
+    assert t.SourceContext.from_map(from_cbor(to_cbor(m))) == declared
+    undeclared = t.SourceContext().to_map()
+    for key in ("source_kind", "creator_kind", "participants", "audience_group"):
+        assert key not in undeclared
+
+
+def test_a_source_context_refuses_a_65th_participant_and_an_unknown_kind() -> None:
+    base = t.SourceContext().to_map()
+    names = [f"p{i}" for i in range(t.MAX_PARTICIPANTS + 1)]
+    assert t.SourceContext.from_map({**base, "participants": names[:-1]}).participants == names[:-1]
+    for extra in ({"participants": names}, {"source_kind": "diary"}, {"creator_kind": "robot"}):
+        with pytest.raises(ValueError):
+            t.SourceContext.from_map({**base, **extra})
+
+
+def test_a_recall_premise_decodes_by_entity_id() -> None:
+    payload = from_cbor(_read_bin("resp_recall_contested"))
+    payload["premise"] = {"state": 2, "asked": [bytes([0x11] * 16)], "found": [bytes([0x22] * 16)]}
+    frame = decode_payload(t.RecallResponseFrame, to_cbor(payload))
+    assert frame.premise == t.PremiseWire(
+        t.PremiseStateWire.CONTRADICTED, [bytes([0x11] * 16)], [bytes([0x22] * 16)]
+    )
+    assert decode_payload(t.RecallResponseFrame, _read_bin("resp_recall_contested")).premise is None
+
+
 def test_conformance_recall_preserves_independent_clocks() -> None:
     frame = decode_payload(t.RecallResponseFrame, _read_bin("resp_recall"))
     hit = frame.to_map()["memories"][0]

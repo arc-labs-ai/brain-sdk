@@ -27,7 +27,12 @@ import {
   encodeResponse,
 } from "../../src/wire/envelope.js";
 import { BrainClient } from "../../src/client.js";
-import { composeReasons } from "../../src/assertion-receipt.js";
+import {
+  admissionDiagnosticKinds,
+  composeReasons,
+  isDiagnosticPath,
+  isFactFieldPath,
+} from "../../src/assertion-receipt.js";
 import { RecallBuilder } from "../../src/verbs.js";
 import { CborError, fromCbor, toCbor } from "../../src/wire/cbor.js";
 import { Opcode } from "../../src/wire/opcode.js";
@@ -91,6 +96,7 @@ import {
   encodeAdminListPendingContradictionsResponse,
   encodeAdminRejectMerge,
   encodeAdminRejectMergeResponse,
+  encodeEncode,
   encodeEncodeResponse,
   encodeError,
   encodeMemoryInspectResponse,
@@ -101,6 +107,8 @@ import {
   MemoryListSort,
   encodeSchemaValidate,
   encodeSpaceStatusResponse,
+  MAX_PARTICIPANTS,
+  PremiseStateWire,
   SchemaScope,
   WireErrorCode,
   type AssertionInspectRow,
@@ -641,6 +649,82 @@ it("reads a denied claim with negative polarity and refuses a claim without one"
 
 it("names an unsourced denial among compose refusals", () => {
   expect(composeReasons).toContain("unsourced_denial");
+});
+
+it("refuses a speech act at its path and reports an unresolved reference at the role ref", () => {
+  expect(composeReasons).toContain("speech_act");
+  expect(admissionDiagnosticKinds).toContain("unresolved_reference");
+  expect(isFactFieldPath("facts[0].speech_act")).toBe(true);
+  expect(isDiagnosticPath("unresolved_reference", "facts[0].roles[1].ref")).toBe(true);
+  expect(isDiagnosticPath("unresolved_reference", null)).toBe(false);
+});
+
+it.each([
+  "facts[0].property.known",
+  "facts[0].predicate.symmetric",
+  "facts[0].value_time.precision",
+  "facts[0].roles[2].name",
+  "facts[0].roles[2].kind",
+])("accepts the engine compose path %s", (path) => {
+  expect(isFactFieldPath(path)).toBe(true);
+});
+
+it("round-trips a declared utterance and omits an undeclared one", () => {
+  const declared: SourceContext = {
+    creator: "HR",
+    lang: "en",
+    sourceKind: "document",
+    creatorKind: "service",
+    participants: ["HR", "Li"],
+    audienceGroup: "employees",
+    onBehalfOf: "Acme board",
+    organization: "Acme",
+  };
+  const request = { text: "We require badges", sessionId: 1n, txnId: null };
+  const decoded = decodeEncode(encodeEncode({ ...request, sourceContext: declared }));
+  expect(decoded.sourceContext).toMatchObject(declared);
+  const raw = fromCbor(encodeEncode({ ...request, sourceContext: { lang: "en" } }), true) as Map<
+    string,
+    unknown
+  >;
+  const context = raw.get("source_context") as Map<string, unknown>;
+  for (const key of ["source_kind", "creator_kind", "participants", "organization"]) {
+    expect(context.has(key)).toBe(false);
+  }
+});
+
+it("refuses a 65th participant and an unknown kind in a source context", () => {
+  const request = { text: "x", sessionId: 1n, txnId: null };
+  const names = Array.from({ length: MAX_PARTICIPANTS + 1 }, (_, i) => `p${i}`);
+  const withContext = (patch: (context: Map<string, unknown>) => void) => {
+    const raw = fromCbor(encodeEncode({ ...request, sourceContext: {} }), true) as Map<
+      string,
+      unknown
+    >;
+    patch(raw.get("source_context") as Map<string, unknown>);
+    return () => decodeEncode(toCbor(raw));
+  };
+  expect(withContext((c) => c.set("participants", names.slice(1)))).not.toThrow();
+  expect(withContext((c) => c.set("participants", names))).toThrow();
+  expect(withContext((c) => c.set("source_kind", "diary"))).toThrow();
+  expect(withContext((c) => c.set("creator_kind", "robot"))).toThrow();
+});
+
+it("decodes a recall premise by entity id", () => {
+  const raw = fromCbor(readBin("resp_recall_contested"), true) as Map<string, unknown>;
+  expect(decodeRecallResponse(toCbor(raw)).premise).toBeNull();
+  raw.set(
+    "premise",
+    new Map<string, unknown>([
+      ["state", 2],
+      ["asked", [new Uint8Array(16).fill(0x11)]],
+      ["found", [new Uint8Array(16).fill(0x22)]],
+    ]),
+  );
+  const premise = decodeRecallResponse(toCbor(raw)).premise;
+  expect(premise?.state).toBe(PremiseStateWire.Contradicted);
+  expect(premise?.asked).toEqual([new Uint8Array(16).fill(0x11)]);
+  expect(premise?.found).toEqual([new Uint8Array(16).fill(0x22)]);
 });
 
 it("reports a replaced value kept denied at the fact's polarity", () => {

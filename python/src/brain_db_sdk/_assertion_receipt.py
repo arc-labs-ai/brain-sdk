@@ -8,11 +8,13 @@ FactFieldPath = NewType("FactFieldPath", str)
 _INDEX = r"0|[1-9][0-9]*"
 _PATH = re.compile(
     rf"facts\[({_INDEX})\](?:"
-    r"\.(?:id|quote|polarity|modality|recurrence|basis)"
-    r"|\.predicate(?:\.(?:base_form|definition))?"
+    r"\.(?:id|quote|polarity|modality|recurrence|basis|speech_act)"
+    r"|\.predicate(?:\.(?:base_form|definition|symmetric))?"
+    r"|\.property(?:\.(?:name|values|known))?"
     r"|\.time(?:\.(?:value|precision|anchor|quote))?"
+    r"|\.value_time(?:\.(?:value|precision|quote))?"
     r"|\.source(?:\.(?:who|relayed_by))?"
-    rf"|\.roles(?:\[({_INDEX})\](?:\.(?:role|quote|value))?)?"
+    rf"|\.roles(?:\[({_INDEX})\](?:\.(?:role|quote|value|name|kind|ref))?)?"
     rf"|\.circumstances(?:\[({_INDEX})\](?:\.(?:kind|quote|value))?)?"
     rf"|\.links(?:\[({_INDEX})\](?:\.(?:relation|target))?)?"
     r")?"
@@ -48,6 +50,7 @@ ComposeReason = Literal[
     "duplicate_identity",
     "noun_phrase_decomposition",
     "unsourced_denial",
+    "speech_act",
 ]
 
 
@@ -79,6 +82,7 @@ AdmissionDiagnosticKind = Literal[
     "time_year_from_reference",
     "ungrounded_value",
     "replaced_value_denied",
+    "unresolved_reference",
 ]
 
 _REPAIR_DIAGNOSTIC_KINDS = frozenset(
@@ -95,6 +99,7 @@ _REPAIR_DIAGNOSTIC_KINDS = frozenset(
         "time_year_from_reference",
         "ungrounded_value",
         "replaced_value_denied",
+        "unresolved_reference",
     }
 )
 

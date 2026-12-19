@@ -17,6 +17,8 @@ pub use inspect_paging::{
 const MAX_AUDIENCE: usize = 4096;
 const MAX_ATTACHMENTS: usize = 16;
 const MAX_SEGMENTS: usize = 4096;
+/// The most participants one source context declares.
+pub const MAX_PARTICIPANTS: usize = 64;
 const MAX_SLOT_FILLERS: usize = 4096;
 const MAX_ATTRIBUTION: usize = 16;
 const MAX_LINKS: usize = 32;
@@ -39,6 +41,73 @@ pub struct SourceContext {
     pub region: Option<Box<str>>,
     #[serde(deserialize_with = "deserialize_bounded_rows::<_, _, MAX_SEGMENTS>")]
     pub segments: Vec<SegmentSource>,
+    /// What kind of content the memory is. Omitted when undeclared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_kind: Option<SourceKindWire>,
+    /// What kind of agent `creator` is. Omitted when undeclared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creator_kind: Option<AgentKindWire>,
+    /// Everyone taking part in the content, at most [`MAX_PARTICIPANTS`].
+    /// With no primary `audience` member, the single participant other than
+    /// the speaker is the addressee. Omitted when empty.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_bounded_rows::<_, _, MAX_PARTICIPANTS>"
+    )]
+    pub participants: Vec<String>,
+    /// A group the content addresses as its reader, such as "employees" for a
+    /// policy. Omitted when undeclared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audience_group: Option<String>,
+    /// The principal an agent creator acts for. Omitted when undeclared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_behalf_of: Option<String>,
+    /// The organization the creator speaks for. Omitted when undeclared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organization: Option<String>,
+}
+
+/// What kind of content a memory is, as the writer declares it.
+///
+/// - Chat "I moved to Lyon" → `ConversationTurn`.
+/// - System prompt "You answer in French" → `Instructions`.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceKindWire {
+    /// One speaker's turn in a conversation.
+    ConversationTurn,
+    /// An authored document such as a report, article or manual.
+    Document,
+    Email,
+    /// A short note kept by its author.
+    Note,
+    /// A machine or operator log line.
+    Log,
+    /// The output a tool returned to an agent.
+    ToolOutput,
+    /// Instructions given to an agent, such as a system prompt; never facts
+    /// about a user.
+    Instructions,
+    /// A story told by a narrator who is not necessarily the author.
+    Narrative,
+    /// A filled-in form.
+    Form,
+}
+
+/// What kind of agent produced a memory.
+///
+/// - Chat turn by a customer → `Person`.
+/// - Thermostat reading → `Device`.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentKindWire {
+    Person,
+    /// A software agent acting for someone, such as an assistant.
+    Agent,
+    Service,
+    Tool,
+    Device,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -430,6 +499,10 @@ pub enum ComposeReason {
     DuplicateIdentity,
     NounPhraseDecomposition,
     UnsourcedDenial,
+    /// The fact is only the turn's own conversational act (a greeting, thanks,
+    /// a question asked, a farewell); the memory keeps the act, and no
+    /// statement or edge is stored for it.
+    SpeechAct,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -651,6 +724,7 @@ impl AdmissionDiagnostic {
                 | AdmissionDiagnosticKind::TimeYearFromReference
                 | AdmissionDiagnosticKind::UngroundedValue
                 | AdmissionDiagnosticKind::ReplacedValueDenied
+                | AdmissionDiagnosticKind::UnresolvedReference
         ) && path.is_none()
         {
             return Err("field repair has no path");
@@ -722,6 +796,11 @@ pub enum AdmissionDiagnosticKind {
     /// A value the memory replaces or rules out is kept as a denied claim and
     /// never contests the value that holds; the path names the fact's polarity.
     ReplacedValueDenied,
+    /// A role that refers to an agent of the utterance (the speaker, the
+    /// addressee, the reader, the speaker's group or the narrator) names no one
+    /// the source context declares; the fact keeps its other fillers, omits
+    /// this one, and no entity is created for it.
+    UnresolvedReference,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

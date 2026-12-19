@@ -4,11 +4,13 @@ export type FactFieldPath = `facts[${number}]${string}`;
 const index = String.raw`0|[1-9][0-9]*`;
 const factPath = new RegExp(
   String.raw`^facts\[(${index})\](?:` +
-    String.raw`\.(?:id|quote|polarity|modality|recurrence|basis)` +
-    String.raw`|\.predicate(?:\.(?:base_form|definition))?` +
+    String.raw`\.(?:id|quote|polarity|modality|recurrence|basis|speech_act)` +
+    String.raw`|\.predicate(?:\.(?:base_form|definition|symmetric))?` +
+    String.raw`|\.property(?:\.(?:name|values|known))?` +
     String.raw`|\.time(?:\.(?:value|precision|anchor|quote))?` +
+    String.raw`|\.value_time(?:\.(?:value|precision|quote))?` +
     String.raw`|\.source(?:\.(?:who|relayed_by))?` +
-    String.raw`|\.roles(?:\[(${index})\](?:\.(?:role|quote|value))?)?` +
+    String.raw`|\.roles(?:\[(${index})\](?:\.(?:role|quote|value|name|kind|ref))?)?` +
     String.raw`|\.circumstances(?:\[(${index})\](?:\.(?:kind|quote|value))?)?` +
     String.raw`|\.links(?:\[(${index})\](?:\.(?:relation|target))?)?)?$`,
 );
@@ -41,6 +43,7 @@ export const composeReasons = [
   "duplicate_identity",
   "noun_phrase_decomposition",
   "unsourced_denial",
+  "speech_act",
 ] as const;
 
 export type ComposeReason = (typeof composeReasons)[number];
@@ -71,6 +74,7 @@ export const admissionDiagnosticKinds = [
   "time_year_from_reference",
   "ungrounded_value",
   "replaced_value_denied",
+  "unresolved_reference",
 ] as const;
 
 const repairDiagnosticKinds: readonly AdmissionDiagnosticKind[] = [
@@ -86,6 +90,7 @@ const repairDiagnosticKinds: readonly AdmissionDiagnosticKind[] = [
   "time_year_from_reference",
   "ungrounded_value",
   "replaced_value_denied",
+  "unresolved_reference",
 ];
 
 export type AdmissionDiagnosticKind = (typeof admissionDiagnosticKinds)[number];

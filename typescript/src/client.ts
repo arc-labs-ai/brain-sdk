@@ -699,6 +699,7 @@ export class BrainClient {
         eventResult: last?.eventResult ?? null,
         settledThroughLsn: last ? last.settledThroughLsn : 0n,
         acceptedWriteLsn: last ? last.acceptedWriteLsn : 0n,
+        premise: [...frames].reverse().find((f) => f.premise != null)?.premise ?? null,
       },
     };
   }

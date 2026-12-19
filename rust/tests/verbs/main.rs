@@ -86,6 +86,7 @@ async fn serve_recall_forget(mut sock: TcpStream) {
         event_result: None,
         evidence_complete: true,
         relevance: brain_db_sdk::wire::types::RecallRelevanceWire::Unjudged,
+        premise: None,
         memories: vec![sample_result(0xAA, "first hit")],
         is_final: false,
         cumulative_count: 1,
@@ -107,6 +108,11 @@ async fn serve_recall_forget(mut sock: TcpStream) {
         event_result: None,
         evidence_complete: true,
         relevance: brain_db_sdk::wire::types::RecallRelevanceWire::Unjudged,
+        premise: Some(brain_db_sdk::wire::types::PremiseWire {
+            state: brain_db_sdk::wire::types::PremiseStateWire::Supported,
+            asked: vec![[0x11; 16]],
+            found: vec![[0x11; 16]],
+        }),
         memories: vec![sample_result(0xBB, "second hit")],
         is_final: true,
         cumulative_count: 2,
@@ -257,6 +263,12 @@ async fn recall_streams_and_flattens_then_forget() {
     assert_eq!(answer.value.shape, AnswerShapeWire::Passages);
     assert_eq!(answer.value.settled_through_lsn, 40);
     assert_eq!(answer.value.accepted_write_lsn, 42);
+    let premise = answer.value.premise.as_ref().expect("final frame premise");
+    assert_eq!(
+        premise.state,
+        brain_db_sdk::wire::types::PremiseStateWire::Supported
+    );
+    assert_eq!(premise.asked, vec![[0x11; 16]]);
     assert_eq!(answer.value.memories.len(), 2);
     assert_eq!(answer.value.memories[0].text, "first hit");
     assert!(matches!(

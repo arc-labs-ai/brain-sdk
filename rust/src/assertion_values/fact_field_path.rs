@@ -75,12 +75,22 @@ fn validate(text: &str) -> Result<(), InvalidFactFieldPath> {
         | ".source"
         | ".basis"
         | ".links"
+        | ".property"
+        | ".value_time"
+        | ".speech_act"
         | ".predicate.base_form"
         | ".predicate.definition"
+        | ".predicate.symmetric"
+        | ".property.name"
+        | ".property.values"
+        | ".property.known"
         | ".time.value"
         | ".time.precision"
         | ".time.anchor"
         | ".time.quote"
+        | ".value_time.value"
+        | ".value_time.precision"
+        | ".value_time.quote"
         | ".source.who"
         | ".source.relayed_by" => true,
         _ => {
@@ -89,7 +99,10 @@ fn validate(text: &str) -> Result<(), InvalidFactFieldPath> {
             let (_, rest) = split_index(indexed).ok_or(InvalidFactFieldPath)?;
             matches!(
                 (field, rest),
-                (".roles", "" | ".role" | ".quote" | ".value")
+                (
+                    ".roles",
+                    "" | ".role" | ".quote" | ".value" | ".name" | ".kind" | ".ref"
+                )
                     | (".circumstances", "" | ".kind" | ".quote" | ".value")
                     | (".links", "" | ".relation" | ".target")
             )

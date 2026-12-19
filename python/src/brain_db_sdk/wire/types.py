@@ -1031,6 +1031,22 @@ Modality = Literal[
     "recommended",
 ]
 Recurrence = Literal["single", "recurring"]
+# What kind of content a memory is, as the writer declares it.
+SourceKindWire = Literal[
+    "conversation_turn",
+    "document",
+    "email",
+    "note",
+    "log",
+    "tool_output",
+    "instructions",
+    "narrative",
+    "form",
+]
+# What kind of agent produced a memory.
+AgentKindWire = Literal["person", "agent", "service", "tool", "device"]
+# The most participants one source context declares.
+MAX_PARTICIPANTS = 64
 
 _StagePolarity = Literal["affirmed", "denied"]
 _StageModality = Literal[
@@ -1273,9 +1289,23 @@ class SourceContext:
     lang: str | None = None
     region: str | None = None
     segments: list[SourceSegment] = field(default_factory=list)
+    # What kind of content the memory is. Omitted from the map when undeclared.
+    source_kind: SourceKindWire | None = None
+    # What kind of agent ``creator`` is. Omitted from the map when undeclared.
+    creator_kind: AgentKindWire | None = None
+    # Everyone taking part in the content, at most ``MAX_PARTICIPANTS``. With
+    # no primary ``audience`` member, the single participant other than the
+    # speaker is the addressee. Omitted from the map when empty.
+    participants: list[str] = field(default_factory=list)
+    # A group the content addresses as its reader, such as "employees".
+    audience_group: str | None = None
+    # The principal an agent creator acts for.
+    on_behalf_of: str | None = None
+    # The organization the creator speaks for.
+    organization: str | None = None
 
     def to_map(self) -> dict[str, Any]:
-        return {
+        m: dict[str, Any] = {
             "created_at": None if self.created_at is None else self.created_at.to_map(),
             "creator": self.creator,
             "submitter": self.submitter,
@@ -1286,6 +1316,18 @@ class SourceContext:
             "region": self.region,
             "segments": [segment.to_map() for segment in self.segments],
         }
+        if self.participants:
+            m["participants"] = list(self.participants)
+        m.update(
+            _present_fields(
+                source_kind=self.source_kind,
+                creator_kind=self.creator_kind,
+                audience_group=self.audience_group,
+                on_behalf_of=self.on_behalf_of,
+                organization=self.organization,
+            )
+        )
+        return {key: m[key] for key in _SOURCE_CONTEXT_KEYS if key in m}
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> SourceContext:
@@ -1300,7 +1342,18 @@ class SourceContext:
             "lang",
             "region",
             "segments",
+            "source_kind",
+            "creator_kind",
+            "participants",
+            "audience_group",
+            "on_behalf_of",
+            "organization",
         )
+        participants = [_event_text(name) for name in _event_array(m.get("participants", []))]
+        if len(participants) > MAX_PARTICIPANTS:
+            raise ValueError(f"expected at most {MAX_PARTICIPANTS} participants")
+        source_kind = m.get("source_kind")
+        creator_kind = m.get("creator_kind")
         return cls(
             _optional_from_map(m.get("created_at"), CreatedAt.from_map),
             _optional_text(m.get("creator")),
@@ -1311,7 +1364,37 @@ class SourceContext:
             _optional_text(m.get("lang")),
             _optional_text(m.get("region")),
             _decode_bounded_maps(m["segments"], SourceSegment.from_map, 4096),
+            None
+            if source_kind is None
+            else cast(SourceKindWire, _wire_choice(source_kind, get_args(SourceKindWire))),
+            None
+            if creator_kind is None
+            else cast(AgentKindWire, _wire_choice(creator_kind, get_args(AgentKindWire))),
+            participants,
+            _optional_text(m.get("audience_group")),
+            _optional_text(m.get("on_behalf_of")),
+            _optional_text(m.get("organization")),
         )
+
+
+# The CBOR key order of a source context, as the server encodes it.
+_SOURCE_CONTEXT_KEYS = (
+    "created_at",
+    "creator",
+    "submitter",
+    "audience",
+    "source",
+    "attachments",
+    "lang",
+    "region",
+    "segments",
+    "source_kind",
+    "creator_kind",
+    "participants",
+    "audience_group",
+    "on_behalf_of",
+    "organization",
+)
 
 
 _Decoded = TypeVar("_Decoded")
@@ -3585,6 +3668,47 @@ class RecallRelevanceWire:
     NO_MATCH = 2
 
 
+class PremiseStateWire:
+    """The outcome of a recall's premise check, as its on-wire integer
+    discriminant."""
+
+    # A matching fact has a named entity as its subject.
+    SUPPORTED = 1
+    # The facts that match the cue hold for other subjects and for none of the
+    # named entities: the question's premise attributes them wrongly.
+    CONTRADICTED = 2
+    # No fact matched the cue.
+    NO_EVIDENCE = 3
+
+
+@dataclass(frozen=True)
+class PremiseWire:
+    """Whether a passage recall's evidence holds the cue's premise, judged by
+    entity ids: the entities the cue names against the subjects of the facts
+    that matched it."""
+
+    # A ``PremiseStateWire`` discriminant.
+    state: int
+    # The entities the cue names, as the recall resolved them (16-byte ids).
+    asked: list[bytes]
+    # For ``SUPPORTED``, the named entities that hold a matching fact; for
+    # ``CONTRADICTED``, the other subjects that hold the fact the cue asks
+    # about; empty for ``NO_EVIDENCE``.
+    found: list[bytes]
+
+    def to_map(self) -> dict[str, Any]:
+        return {"state": self.state, "asked": list(self.asked), "found": list(self.found)}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> PremiseWire:
+        _closed_map(m, "state", "asked", "found")
+        return cls(
+            _wire_enum(m["state"], PremiseStateWire),
+            [_wire_uuid(entity, "asked") for entity in _event_array(m["asked"])],
+            [_wire_uuid(entity, "found") for entity in _event_array(m["found"])],
+        )
+
+
 class ShapeDispositionWire:
     """How an answer's shape came to be the shape it is, as its on-wire
     integer discriminant.
@@ -4335,6 +4459,10 @@ class RecallResponseFrame:
     # ``RecallRelevanceWire`` discriminant); ``UNJUDGED`` for every other
     # shape and when absent from the wire.
     relevance: int = RecallRelevanceWire.UNJUDGED
+    # Whether the entities the cue names hold the facts that answer it. Absent
+    # when the recall did not check: a cell, event or scalar answer, or a cue
+    # that names no known entity; omitted from the CBOR map then.
+    premise: Optional[PremiseWire] = None
     # The memories that evidence the answer. For ``PASSAGES`` these are the
     # answer; for every claim shape they are its provenance.
     memories: list[MemoryResult] = field(default_factory=list)
@@ -4380,6 +4508,8 @@ class RecallResponseFrame:
         m["claims_next_cursor"] = list(self.claims_next_cursor)
         m["evidence_complete"] = self.evidence_complete
         m["relevance"] = self.relevance
+        if self.premise is not None:
+            m["premise"] = self.premise.to_map()
         m["memories"] = [r.to_map() for r in self.memories]
         m["is_final"] = self.is_final
         m["cumulative_count"] = self.cumulative_count
@@ -4405,6 +4535,7 @@ class RecallResponseFrame:
             "claims_next_cursor",
             "evidence_complete",
             "relevance",
+            "premise",
             "memories",
             "is_final",
             "cumulative_count",
@@ -4426,6 +4557,7 @@ class RecallResponseFrame:
             list(m["claims_next_cursor"]),
             _wire_bool(m["evidence_complete"]),
             _wire_enum(m.get("relevance", RecallRelevanceWire.UNJUDGED), RecallRelevanceWire),
+            _optional_from_map(m.get("premise"), PremiseWire.from_map),
             [MemoryResult.from_map(r) for r in m["memories"]],
             m["is_final"],
             m["cumulative_count"],
@@ -5368,6 +5500,10 @@ class RecallAnswer:
     settled_through_lsn: int = 0
     # The space's newest accepted write when the read started.
     accepted_write_lsn: int = 0
+    # Whether the entities the cue names hold the facts that answer it. None
+    # when the recall did not check: a cell, event or scalar answer, or a cue
+    # that names no known entity.
+    premise: Optional[PremiseWire] = None
 
     @property
     def is_empty(self) -> bool:

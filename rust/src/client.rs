@@ -321,6 +321,10 @@ pub struct RecallAnswer {
     pub settled_through_lsn: u64,
     /// The space's newest accepted write when the read started.
     pub accepted_write_lsn: u64,
+    /// Whether the entities the cue names hold the facts that answer it, from
+    /// the final frame. `None` when the recall did not check: a cell, event or
+    /// scalar answer, or a cue that names no known entity.
+    pub premise: Option<crate::wire::types::PremiseWire>,
 }
 
 impl RecallAnswer {
@@ -731,11 +735,15 @@ impl BrainClient {
             let mut event_result = None;
             let mut settled_through_lsn = 0;
             let mut accepted_write_lsn = 0;
+            let mut premise = None;
             for frame in frames {
                 shape = frame.shape;
                 claims = frame.claims;
                 settled_through_lsn = frame.settled_through_lsn;
                 accepted_write_lsn = frame.accepted_write_lsn;
+                if frame.premise.is_some() {
+                    premise = frame.premise;
+                }
                 if let Some(result) = frame.event_result {
                     event_result = Some(result);
                 }
@@ -748,6 +756,7 @@ impl BrainClient {
                 event_result,
                 settled_through_lsn,
                 accepted_write_lsn,
+                premise,
             }
         }))
     }

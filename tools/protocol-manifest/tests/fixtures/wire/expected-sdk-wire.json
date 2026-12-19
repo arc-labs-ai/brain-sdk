@@ -3294,6 +3294,25 @@
     }
    ]
   },
+  "PremiseStateWire": {
+   "encoding": "int",
+   "repr": "u8",
+   "serde": {},
+   "variants": [
+    {
+     "discriminant": 1,
+     "name": "Supported"
+    },
+    {
+     "discriminant": 2,
+     "name": "Contradicted"
+    },
+    {
+     "discriminant": 3,
+     "name": "NoEvidence"
+    }
+   ]
+  },
   "RankedItemKindWire": {
    "encoding": "int",
    "repr": "u8",
@@ -10590,6 +10609,30 @@
    ],
    "serde": {}
   },
+  "PremiseWire": {
+   "fields": [
+    {
+     "name": "state",
+     "serde": {},
+     "type": "PremiseStateWire"
+    },
+    {
+     "name": "asked",
+     "serde": {
+      "with": "vec_byte_array16"
+     },
+     "type": "Vec<[u8; 16]>"
+    },
+    {
+     "name": "found",
+     "serde": {
+      "with": "vec_byte_array16"
+     },
+     "type": "Vec<[u8; 16]>"
+    }
+   ],
+   "serde": {}
+  },
   "ProviderUsage": {
    "fields": [
     {
@@ -11287,6 +11330,14 @@
       "default": true
      },
      "type": "RecallRelevanceWire"
+    },
+    {
+     "name": "premise",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<PremiseWire>"
     },
     {
      "name": "memories",

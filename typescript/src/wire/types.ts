@@ -2097,6 +2097,29 @@ export interface SegmentSource {
   creator?: string | null;
 }
 
+const sourceKinds = [
+  "conversation_turn",
+  "document",
+  "email",
+  "note",
+  "log",
+  "tool_output",
+  "instructions",
+  "narrative",
+  "form",
+] as const;
+
+/** What kind of content a memory is, as the writer declares it. */
+export type SourceKindWire = (typeof sourceKinds)[number];
+
+const agentKinds = ["person", "agent", "service", "tool", "device"] as const;
+
+/** What kind of agent produced a memory. */
+export type AgentKindWire = (typeof agentKinds)[number];
+
+/** The most participants one source context declares. */
+export const MAX_PARTICIPANTS = 64;
+
 /** Source metadata carried separately from the memory text. */
 export interface SourceContext {
   createdAt?: CreatedAt | null;
@@ -2108,6 +2131,20 @@ export interface SourceContext {
   lang?: string | null;
   region?: string | null;
   segments?: SegmentSource[];
+  /** What kind of content the memory is. Omitted from the map when undeclared. */
+  sourceKind?: SourceKindWire | null;
+  /** What kind of agent `creator` is. Omitted from the map when undeclared. */
+  creatorKind?: AgentKindWire | null;
+  /** Everyone taking part in the content, at most {@link MAX_PARTICIPANTS}.
+   * With no primary `audience` member, the single participant other than the
+   * speaker is the addressee. Omitted from the map when empty. */
+  participants?: string[];
+  /** A group the content addresses as its reader, such as "employees". */
+  audienceGroup?: string | null;
+  /** The principal an agent creator acts for. */
+  onBehalfOf?: string | null;
+  /** The organization the creator speaks for. */
+  organization?: string | null;
 }
 
 function encodeCivilDateTime(dt: CivilDateTime): Map<string, unknown> {
@@ -2207,7 +2244,7 @@ function decodeCreatedAt(value: unknown): CreatedAt {
 }
 
 function encodeSourceContext(value: SourceContext): Map<string, unknown> {
-  return new Map<string, unknown>([
+  const map = new Map<string, unknown>([
     ["created_at", encodeNullable(value.createdAt, encodeCreatedAt)],
     ["creator", value.creator ?? null],
     ["submitter", value.submitter ?? null],
@@ -2257,6 +2294,15 @@ function encodeSourceContext(value: SourceContext): Map<string, unknown> {
       ),
     ],
   ]);
+  if (value.sourceKind != null) map.set("source_kind", value.sourceKind);
+  if (value.creatorKind != null) map.set("creator_kind", value.creatorKind);
+  if (value.participants != null && value.participants.length > 0) {
+    map.set("participants", [...value.participants]);
+  }
+  if (value.audienceGroup != null) map.set("audience_group", value.audienceGroup);
+  if (value.onBehalfOf != null) map.set("on_behalf_of", value.onBehalfOf);
+  if (value.organization != null) map.set("organization", value.organization);
+  return map;
 }
 
 function decodeSourceContext(value: unknown): SourceContext {
@@ -2270,6 +2316,12 @@ function decodeSourceContext(value: unknown): SourceContext {
     "lang",
     "region",
     "segments",
+    "source_kind",
+    "creator_kind",
+    "participants",
+    "audience_group",
+    "on_behalf_of",
+    "organization",
   ]);
   return {
     createdAt: asOpt(m.get("created_at"), decodeCreatedAt),
@@ -2304,6 +2356,14 @@ function decodeSourceContext(value: unknown): SourceContext {
         creator: asOpt(segment.get("creator"), asStr),
       };
     }),
+    sourceKind: asOpt(m.get("source_kind"), (kind) => asTextEnum(kind, sourceKinds)),
+    creatorKind: asOpt(m.get("creator_kind"), (kind) => asTextEnum(kind, agentKinds)),
+    participants: m.has("participants")
+      ? boundedArray(field(m, "participants"), MAX_PARTICIPANTS).map(asStr)
+      : [],
+    audienceGroup: asOpt(m.get("audience_group"), asStr),
+    onBehalfOf: asOpt(m.get("on_behalf_of"), asStr),
+    organization: asOpt(m.get("organization"), asStr),
   };
 }
 
@@ -5060,6 +5120,47 @@ export enum RecallRelevanceWire {
   NoMatch = 2,
 }
 
+/** The outcome of a recall's premise check. */
+export enum PremiseStateWire {
+  /** A matching fact has a named entity as its subject. */
+  Supported = 1,
+  /** The facts that match the cue hold for other subjects and for none of the
+   * named entities: the question's premise attributes them wrongly. */
+  Contradicted = 2,
+  /** No fact matched the cue. */
+  NoEvidence = 3,
+}
+
+/** Whether a passage recall's evidence holds the cue's premise, judged by
+ * entity ids: the entities the cue names against the subjects of the facts
+ * that matched it. */
+export interface PremiseWire {
+  state: PremiseStateWire;
+  /** The entities the cue names, as the recall resolved them. */
+  asked: WireUuid[];
+  /** For `Supported`, the named entities that hold a matching fact; for
+   * `Contradicted`, the other subjects that hold the fact the cue asks about;
+   * empty for `NoEvidence`. */
+  found: WireUuid[];
+}
+
+function encodePremise(premise: PremiseWire): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["state", premise.state],
+    ["asked", premise.asked.map(asUuidBytes)],
+    ["found", premise.found.map(asUuidBytes)],
+  ]);
+}
+
+function decodePremise(value: unknown): PremiseWire {
+  const m = closedMap(value, ["state", "asked", "found"]);
+  return {
+    state: asWireEnum(field(m, "state"), PremiseStateWire) as PremiseStateWire,
+    asked: asArray(field(m, "asked")).map(asUuidBytes),
+    found: asArray(field(m, "found")).map(asUuidBytes),
+  };
+}
+
 export enum ShapeDispositionWire {
   /** The caller declared no `want`, so the shape is `Passages` by the omission
    * rule and not by anything the engine worked out about the cue. A declared
@@ -5728,6 +5829,10 @@ export interface RecallAnswer {
   settledThroughLsn: bigint;
   /** The space's newest accepted write when the read started. */
   acceptedWriteLsn: bigint;
+  /** Whether the entities the cue names hold the facts that answer it. `null`
+   * when the recall did not check: a cell, event or scalar answer, or a cue
+   * that names no known entity. */
+  premise: PremiseWire | null;
 }
 
 /**
@@ -5799,6 +5904,10 @@ export interface RecallResponseFrame {
   /** Whether a `Passages` answer found anything that answers the cue;
    * `Unjudged` for every other shape and when absent from the wire. */
   relevance: RecallRelevanceWire;
+  /** Whether the entities the cue names hold the facts that answer it. Absent
+   * (CBOR-omitted) when the recall did not check: a cell, event or scalar
+   * answer, or a cue that names no known entity. */
+  premise?: PremiseWire | null;
   /** The memories that evidence the answer. For `Passages` these are the
    * answer; for every claim shape they are its provenance. */
   memories: MemoryResult[];
@@ -5833,6 +5942,7 @@ export function encodeRecallResponse(p: RecallResponseFrame): Uint8Array {
   map.set("claims_next_cursor", Array.from(p.claimsNextCursor));
   map.set("evidence_complete", p.evidenceComplete);
   map.set("relevance", p.relevance);
+  if (p.premise != null) map.set("premise", encodePremise(p.premise));
   map.set("memories", p.memories.map(encodeMemoryResult));
   map.set("is_final", p.isFinal);
   map.set("cumulative_count", p.cumulativeCount);
@@ -5856,6 +5966,7 @@ export function decodeRecallResponse(bytes: Uint8Array): RecallResponseFrame {
     "claims_next_cursor",
     "evidence_complete",
     "relevance",
+    "premise",
     "memories",
     "is_final",
     "cumulative_count",
@@ -5888,6 +5999,7 @@ export function decodeRecallResponse(bytes: Uint8Array): RecallResponseFrame {
     relevance: m.has("relevance")
       ? (asWireEnum(field(m, "relevance"), RecallRelevanceWire) as RecallRelevanceWire)
       : RecallRelevanceWire.Unjudged,
+    premise: asOpt(m.get("premise"), decodePremise),
     memories: asArray(field(m, "memories")).map(decodeMemoryResult),
     isFinal: asBool(field(m, "is_final")),
     cumulativeCount: asNum(field(m, "cumulative_count")),
