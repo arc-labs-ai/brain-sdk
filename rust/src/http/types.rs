@@ -120,6 +120,9 @@ pub enum StageKind {
     AutoEdge,
     TemporalEdge,
     Extractor,
+    /// The memory's embedding. Meaning (vector) reads and similarity edges see
+    /// the memory once it completes.
+    Embedding,
     #[serde(other)]
     Unknown,
 }
@@ -1199,6 +1202,9 @@ pub struct EncodeResult {
     /// [`EncodeInput::wait`] to [`WaitMode::Derived`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trace: Option<EncodeTrace>,
+    /// Memories of the space still queued for embedding and extraction when
+    /// the write was acknowledged.
+    pub processing_lag: u64,
 }
 
 // --- recall ----------------------------------------------------------------
@@ -1495,6 +1501,16 @@ pub struct RecallResult {
     /// The read-pipeline trace, present when `include_trace` was requested.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trace: Option<Box<RecallTrace>>,
+    /// The space's settled watermark when the read started: every write at or
+    /// below it is fully visible to this read (meaning, links, facts). A
+    /// memory matched by text can be newer. Canonical decimal string on the
+    /// wire.
+    #[serde(deserialize_with = "decimal_u64")]
+    pub settled_through_lsn: u64,
+    /// The space's newest accepted write when the read started. Canonical
+    /// decimal string on the wire.
+    #[serde(deserialize_with = "decimal_u64")]
+    pub accepted_write_lsn: u64,
 }
 
 // --- forget ----------------------------------------------------------------
@@ -1850,6 +1866,7 @@ pub enum MemoryLifecycle {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryPipelineStage {
+    Embedding,
     Extraction,
     EntityResolution,
     StatementIndexing,
@@ -3866,6 +3883,7 @@ mod recall_trace_tests {
                 "shape":"passages","evidence_complete":true,"memories":[],
                 "shape_disposition":"not_declared","relevance":"no_match","claims":[],
                 "is_final":true,"cumulative_count":0,
+                "settled_through_lsn":"0","accepted_write_lsn":"0",
                 "trace":{
                     "retrievers": [{"name":"semantic","lane":"semantic","status":"success","status_detail":"","latency_ms":0.5,"candidate_count":1,
                         "candidates":[{"kind":"memory","id":"340282366920938463463374607431768211455","text":"t","score":0.9}]}],
@@ -3934,7 +3952,8 @@ mod recall_trace_tests {
                 "shape_disposition":"honoured","relevance":"unjudged","claims":[{"statement_id":"s","object_label":"o",
                 "object_entity_id":null,"state":"unspecified","polarity":"positive","tier":"asserted",
                 "confidence":1.0,"valid_from_unix_nanos":0,"valid_to_unix_nanos":0,"evidence":[]}],
-                "claims_next_cursor":"0aff","is_final":false,"cumulative_count":1}"#,
+                "claims_next_cursor":"0aff","is_final":false,"cumulative_count":1,
+                "settled_through_lsn":"0","accepted_write_lsn":"0"}"#,
         )
         .expect("decode recall");
         assert_eq!(result.claims[0].state, ClaimState::Unspecified);
@@ -3977,9 +3996,12 @@ mod recall_trace_tests {
         let r: RecallResult = serde_json::from_str(
             r#"{"shape":"passages","evidence_complete":true,"memories":[],
                 "shape_disposition":"not_declared","relevance":"unjudged","claims":[],
-                "is_final":true,"cumulative_count":0}"#,
+                "is_final":true,"cumulative_count":0,
+                "settled_through_lsn":"9007199254740993","accepted_write_lsn":"18446744073709551615"}"#,
         )
         .expect("deserialize");
+        assert_eq!(r.settled_through_lsn, 9_007_199_254_740_993);
+        assert_eq!(r.accepted_write_lsn, u64::MAX);
         assert!(r.trace.is_none());
     }
 }
@@ -4233,6 +4255,9 @@ pub struct SpaceStatus {
     /// Canonical decimal string on the wire.
     #[serde(deserialize_with = "decimal_u64")]
     pub settled_through_lsn: u64,
+    /// Writes whose memory still waits for its embedding.
+    #[serde(deserialize_with = "SpaceStatus::embedding_pending")]
+    pub embedding_pending: u64,
     #[serde(deserialize_with = "SpaceStatus::extraction_pending")]
     pub extraction_pending: u64,
     #[serde(deserialize_with = "SpaceStatus::entity_resolution_pending")]
@@ -4256,6 +4281,13 @@ pub struct SpaceStatus {
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub latest_failure: Option<SpaceStatusFailure>,
     pub schema_rederivation: SchemaRederivationStatus,
+    /// Memories queued for embedding and extraction, as the space last
+    /// measured them.
+    #[serde(deserialize_with = "SpaceStatus::processing_lag")]
+    pub processing_lag: u64,
+    /// The lag the space may reach before new writes wait for it to drain.
+    #[serde(deserialize_with = "SpaceStatus::processing_lag_budget")]
+    pub processing_lag_budget: u64,
 }
 
 /// Progress for the active schema generation in this space.
@@ -4310,6 +4342,7 @@ impl SpaceStatusFailure {
             "statement_vectors" => Ok(LifecycleStage::StatementVectors),
             "auto_edges" => Ok(LifecycleStage::AutoEdges),
             "temporal_edges" => Ok(LifecycleStage::TemporalEdges),
+            "embedding" => Ok(LifecycleStage::Embedding),
             _ => Err(serde::de::Error::custom(format_args!(
                 "stage: unknown lifecycle stage {name:?}"
             ))),
@@ -4406,6 +4439,7 @@ macro_rules! count_fields {
 impl SpaceStatus {
     count_fields!(
         u64;
+        embedding_pending,
         extraction_pending,
         entity_resolution_pending,
         statement_indexing_pending,
@@ -4415,6 +4449,8 @@ impl SpaceStatus {
         auto_edges_pending,
         temporal_edges_pending,
         failed_writes,
+        processing_lag,
+        processing_lag_budget,
     );
 }
 

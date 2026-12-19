@@ -209,6 +209,8 @@ describe("scoped Memories HTTP reads", () => {
     const { client, requests } = mockReads(
       Response.json({
         shape: "passages",
+        settled_through_lsn: "0",
+        accepted_write_lsn: "0",
         memories: [
           {
             ...memory,
@@ -720,6 +722,7 @@ describe("scoped Memories HTTP reads", () => {
     accepted_write_lsn: "9007199254740993",
     settled_through_lsn: "9007199254740992",
     settled: false,
+    embedding_pending: 9,
     extraction_pending: 1,
     entity_resolution_pending: 2,
     statement_indexing_pending: 3,
@@ -729,6 +732,8 @@ describe("scoped Memories HTTP reads", () => {
     auto_edges_pending: 7,
     temporal_edges_pending: 8,
     failed_writes: 1,
+    processing_lag: 10,
+    processing_lag_budget: 1_000_000,
     first_failure: {
       write_lsn: "9007199254740993",
       member: 0,
@@ -776,6 +781,9 @@ describe("scoped Memories HTTP reads", () => {
       autoEdgesPending: 7,
       temporalEdgesPending: 8,
       failedWrites: 1,
+      embeddingPending: 9,
+      processingLag: 10,
+      processingLagBudget: 1_000_000,
       firstFailure: { ...failure, atUnixNanos: null, memoryId: null },
       latestFailure: { ...failure, atUnixNanos: 42n, memoryId },
     });
@@ -809,6 +817,9 @@ describe("scoped Memories HTTP reads", () => {
     ["auto_edges_pending", "autoEdgesPending"],
     ["temporal_edges_pending", "temporalEdgesPending"],
     ["failed_writes", "failedWrites"],
+    ["embedding_pending", "embeddingPending"],
+    ["processing_lag", "processingLag"],
+    ["processing_lag_budget", "processingLagBudget"],
   ])("rejects a string in the space status count %s", async (wireField, field) => {
     const { client } = mockReads(Response.json({ ...spaceStatus, [wireField]: "1" }));
 

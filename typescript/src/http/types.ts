@@ -79,7 +79,7 @@ export type AnswerShape =
 /** A memory's kind. Requests send one of the three named kinds. */
 export type MemoryKind = "episodic" | "semantic" | "consolidated" | "unknown";
 /** A derivation stage still to run for a fresh memory. */
-export type StageKind = "auto_edge" | "temporal_edge" | "extractor" | "unknown";
+export type StageKind = "auto_edge" | "temporal_edge" | "extractor" | "embedding" | "unknown";
 /** How long a write waits: the durable ack, or the end of derivation. */
 export type WaitMode = "ack" | "derived";
 /** The answer shape a recall asks for. */
@@ -416,6 +416,9 @@ export interface EncodeResult extends HttpMetadata {
   pendingStages: StageKind[];
   /** Whether the space had an active schema for extraction at write time. */
   hasActiveSchema: boolean;
+  /** Memories of the space still queued for embedding and extraction when the
+   * write was acknowledged. */
+  processingLag: number;
   /** Present when `wait` was `"derived"`. */
   trace?: EncodeTrace;
 }
@@ -876,6 +879,22 @@ export interface RecallResult extends HttpMetadata {
   estimatedRemaining?: number;
   /** The read-pipeline trace, present when `includeTrace` was requested. */
   trace?: RecallTrace;
+  /** The space's settled watermark when the read started: every write at or
+   * below it is fully visible to this read (meaning, links, facts). A memory
+   * matched by text can be newer. */
+  settledThroughLsn: bigint;
+  /** The space's newest accepted write when the read started. */
+  acceptedWriteLsn: bigint;
+}
+
+/** Decode the recall watermarks, which the edge sends as decimal strings. */
+export function decodeRecallResult(value: RecallResult): RecallResult {
+  const wire = value as unknown as Record<string, unknown>;
+  return {
+    ...value,
+    settledThroughLsn: decimalU64(wire.settledThroughLsn, "settledThroughLsn"),
+    acceptedWriteLsn: decimalU64(wire.acceptedWriteLsn, "acceptedWriteLsn"),
+  };
 }
 
 // --- forget ---------------------------------------------------------------
@@ -1065,6 +1084,7 @@ export type MemoryLifecycle =
   | { state: "forgotten"; forgottenAt: MemoryTimestamp; restoreUntil?: MemoryTimestamp };
 
 export type MemoryPipelineStage =
+  | "embedding"
   | "extraction"
   | "entity_resolution"
   | "statement_indexing"
@@ -2598,6 +2618,8 @@ export interface SpaceStatus extends HttpMetadata {
   acceptedWriteLsn: bigint;
   settledThroughLsn: bigint;
   settled: boolean;
+  /** Writes whose memory still waits for its embedding. */
+  embeddingPending: number;
   extractionPending: number;
   entityResolutionPending: number;
   statementIndexingPending: number;
@@ -2610,6 +2632,10 @@ export interface SpaceStatus extends HttpMetadata {
   firstFailure: SpaceStatusFailure | null;
   latestFailure: SpaceStatusFailure | null;
   schemaRederivation: SchemaRederivationStatus;
+  /** Memories queued for embedding and extraction, as the space last measured them. */
+  processingLag: number;
+  /** The lag the space may reach before new writes wait for it to drain. */
+  processingLagBudget: number;
 }
 
 export class HttpSettlementFailed extends BrainHttpError {
@@ -2670,6 +2696,7 @@ const statusFailureStages = new Map([
   ["statement_vectors", LifecycleStage.StatementVectors],
   ["auto_edges", LifecycleStage.AutoEdges],
   ["temporal_edges", LifecycleStage.TemporalEdges],
+  ["embedding", LifecycleStage.Embedding],
 ]);
 
 const statusFailureCauses = new Map([
@@ -2740,6 +2767,7 @@ function decodeSchemaRederivation(value: unknown): SchemaRederivationStatus {
 export function decodeSpaceStatus(value: unknown): SpaceStatus {
   const status = objectField(value, "spaceStatus");
   if (typeof status.settled !== "boolean") return invalidField("settled");
+  assertSafeCount(status.embeddingPending, "embeddingPending");
   assertSafeCount(status.extractionPending, "extractionPending");
   assertSafeCount(status.entityResolutionPending, "entityResolutionPending");
   assertSafeCount(status.statementIndexingPending, "statementIndexingPending");
@@ -2749,11 +2777,14 @@ export function decodeSpaceStatus(value: unknown): SpaceStatus {
   assertSafeCount(status.autoEdgesPending, "autoEdgesPending");
   assertSafeCount(status.temporalEdgesPending, "temporalEdgesPending");
   assertSafeCount(status.failedWrites, "failedWrites");
+  assertSafeCount(status.processingLag, "processingLag");
+  assertSafeCount(status.processingLagBudget, "processingLagBudget");
   return {
     ...status,
     acceptedWriteLsn: decimalU64(status.acceptedWriteLsn, "acceptedWriteLsn"),
     settledThroughLsn: decimalU64(status.settledThroughLsn, "settledThroughLsn"),
     settled: status.settled,
+    embeddingPending: status.embeddingPending,
     extractionPending: status.extractionPending,
     entityResolutionPending: status.entityResolutionPending,
     statementIndexingPending: status.statementIndexingPending,
@@ -2766,6 +2797,8 @@ export function decodeSpaceStatus(value: unknown): SpaceStatus {
     firstFailure: decodeFailure(status.firstFailure),
     latestFailure: decodeFailure(status.latestFailure),
     schemaRederivation: decodeSchemaRederivation(status.schemaRederivation),
+    processingLag: status.processingLag,
+    processingLagBudget: status.processingLagBudget,
   };
 }
 

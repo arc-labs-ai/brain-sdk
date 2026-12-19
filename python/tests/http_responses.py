@@ -27,6 +27,7 @@ def encode_response(**overrides: Any) -> dict[str, Any]:
         "embedding_model_fp": "00" * 16,
         "pending_stages": ["extractor"],
         "has_active_schema": False,
+        "processing_lag": 0,
         **overrides,
     }
 
@@ -127,6 +128,8 @@ def recall_response(**overrides: Any) -> dict[str, Any]:
         "claims": [],
         "is_final": True,
         "cumulative_count": 0,
+        "settled_through_lsn": "0",
+        "accepted_write_lsn": "0",
         **overrides,
     }
 
@@ -137,6 +140,7 @@ def space_status_response(**schema_rederivation: Any) -> dict[str, Any]:
         "accepted_write_lsn": "7",
         "settled_through_lsn": "7",
         "settled": True,
+        "embedding_pending": 0,
         "extraction_pending": 0,
         "entity_resolution_pending": 0,
         "statement_indexing_pending": 0,
@@ -149,6 +153,8 @@ def space_status_response(**schema_rederivation: Any) -> dict[str, Any]:
         "first_failure": None,
         "latest_failure": None,
         "schema_rederivation": schema_rederivation,
+        "processing_lag": 0,
+        "processing_lag_budget": 1_024,
     }
 
 

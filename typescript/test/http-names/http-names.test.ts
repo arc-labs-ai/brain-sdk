@@ -143,6 +143,8 @@ const TRACE = {
 describe("enumerations", () => {
   it("decodes names, and an unrecognised one as unknown", async () => {
     const { client } = edge({
+      settled_through_lsn: "0",
+      accepted_write_lsn: "0",
       shape: "a_shape_from_tomorrow",
       evidence_complete: true,
       memories: [HIT],
@@ -189,8 +191,9 @@ describe("enumerations", () => {
       {
         memory_id: "1",
         kind: "episodic",
-        pending_stages: ["extractor", "a_stage_from_tomorrow"],
+        pending_stages: ["embedding", "extractor", "a_stage_from_tomorrow"],
         ingested_at: "1",
+        processing_lag: 4,
       },
       {
         data: [
@@ -229,7 +232,8 @@ describe("enumerations", () => {
     );
     const encoded = await client.encode({ text: "a" });
     expect(encoded.kind).toBe("episodic");
-    expect(encoded.pendingStages).toEqual(["extractor", "unknown"]);
+    expect(encoded.pendingStages).toEqual(["embedding", "extractor", "unknown"]);
+    expect(encoded.processingLag).toBe(4);
     const page = await client.memoryList();
     expect(page.data[0]?.kind).toBe("unknown");
     expect(page.data[0]?.lifecycle).toEqual({ state: "superseded", supersededBy: "2" });
@@ -254,7 +258,7 @@ describe("enumerations", () => {
   it("sends request enumerations and cursors as the names and hex the edge takes", async () => {
     const { client, sent } = edge(
       { ingested_at: "1" },
-      { memories: [] },
+      { memories: [], settled_through_lsn: "0", accepted_write_lsn: "0" },
       {},
       {
         data: [],
@@ -295,6 +299,8 @@ describe("recall trace", () => {
       evidence_complete: true,
       memories: [],
       shape_disposition: "not_declared",
+      settled_through_lsn: "0",
+      accepted_write_lsn: "0",
       claims: [],
       claims_next_cursor: "0a0b",
       is_final: true,
@@ -348,7 +354,15 @@ describe("receipt", () => {
       outcome: { kind: "ok" },
     };
     const { client } = edge(
-      { shape: "passages", evidence_complete: true, memories: [], claims: [], receipt },
+      {
+        shape: "passages",
+        evidence_complete: true,
+        memories: [],
+        claims: [],
+        settled_through_lsn: "0",
+        accepted_write_lsn: "0",
+        receipt,
+      },
       new Response(
         JSON.stringify({
           code: "permission_denied",

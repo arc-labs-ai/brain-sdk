@@ -77,7 +77,12 @@ export interface NameSpec {
 }
 
 const MEMORY_KIND = names<MemoryKind>({ episodic: true, semantic: true, consolidated: true });
-const STAGE_KIND = names<StageKind>({ auto_edge: true, temporal_edge: true, extractor: true });
+const STAGE_KIND = names<StageKind>({
+  auto_edge: true,
+  temporal_edge: true,
+  extractor: true,
+  embedding: true,
+});
 const ANSWER_SHAPE = names<AnswerShape>({
   singular: true,
   set: true,

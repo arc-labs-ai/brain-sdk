@@ -82,6 +82,8 @@ fn http_recall_fixture() -> Value {
         &json!({"value": {"instant": "9007199254740993"}, "precision": "nanos"}),
     );
     fixture["relevance"] = json!("matched");
+    fixture["settled_through_lsn"] = json!("0");
+    fixture["accepted_write_lsn"] = json!("0");
     fixture
 }
 

@@ -9,6 +9,7 @@ import { parseReceipt, parseRequestId } from "./metadata.js";
 import {
   assertSafeCount,
   decodeMemoryInspect,
+  decodeRecallResult,
   decodeSpaceState,
   decodeSpaceStatus,
   HttpSettlementFailed,
@@ -615,11 +616,13 @@ export class BrainHttpClient {
    * them changes anything, so a transient 503/429 is absorbed rather than
    * raised at the caller. */
   async recall(input: RecallInput, options?: RequestOptions): Promise<RecallResult> {
-    const result = await this.requestWithRetry<RecallResult>(
-      "POST",
-      "/v1/recall",
-      { body: input, names: RESULT_NAMES.recall },
-      options,
+    const result = decodeRecallResult(
+      await this.requestWithRetry<RecallResult>(
+        "POST",
+        "/v1/recall",
+        { body: input, names: RESULT_NAMES.recall },
+        options,
+      ),
     );
     for (const hit of result.memories) {
       checkIngestionClock(hit);

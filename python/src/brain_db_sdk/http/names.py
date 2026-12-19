@@ -14,7 +14,7 @@ from typing import Any, Literal, get_args
 
 MemoryKind = Literal["episodic", "semantic", "consolidated", "unknown"]
 MemoryState = Literal["active", "tombstoned", "unknown"]
-StageKind = Literal["auto_edge", "temporal_edge", "extractor", "unknown"]
+StageKind = Literal["auto_edge", "temporal_edge", "extractor", "embedding", "unknown"]
 WaitMode = Literal["ack", "derived"]
 Want = Literal["singular", "set", "scalar", "passages"]
 RecallScope = Literal["space", "namespace"]

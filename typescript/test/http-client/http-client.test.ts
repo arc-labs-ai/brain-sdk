@@ -252,7 +252,7 @@ describe("routing and auth", () => {
       () => client.recall({ query: "q" }),
       "POST",
       "/v1/recall",
-      { answer_kind: "none", memories: [] },
+      { answer_kind: "none", memories: [], settled_through_lsn: "0", accepted_write_lsn: "0" },
     ],
     [
       "forget",
@@ -982,6 +982,7 @@ describe("supersession, provenance and merge redirects", () => {
         200,
         `{
                 "shape":"passages","evidence_complete":true,"memories":[],
+                "settled_through_lsn":"9007199254740993","accepted_write_lsn":"18446744073709551615",
                 "trace":{
                     "retrievers": [],
                     "space_reads": [],
@@ -1004,6 +1005,10 @@ describe("supersession, provenance and merge redirects", () => {
       ],
     ];
     const out = await client.recall({ query: "kettle", includeTrace: true });
+    expect([out.settledThroughLsn, out.acceptedWriteLsn]).toEqual([
+      9_007_199_254_740_993n,
+      18_446_744_073_709_551_615n,
+    ]);
     expect(seen[0]!.body).toEqual({ query: "kettle", include_trace: true });
     expect(out.trace?.filterChain.afterLimit).toBe(1);
     expect(out.trace?.occurrence).toMatchObject({ admissions: 1, reached: 3 });
@@ -1025,8 +1030,14 @@ describe("supersession, provenance and merge redirects", () => {
 
   it("sends recall filters only when supplied", async () => {
     replies = [
-      [200, { answer_kind: "none", memories: [] }],
-      [200, { answer_kind: "none", memories: [] }],
+      [
+        200,
+        { answer_kind: "none", memories: [], settled_through_lsn: "0", accepted_write_lsn: "0" },
+      ],
+      [
+        200,
+        { answer_kind: "none", memories: [], settled_through_lsn: "0", accepted_write_lsn: "0" },
+      ],
     ];
     await client.recall({ query: "kettle" });
     expect(seen[0]!.body).toEqual({ query: "kettle" });
@@ -1109,6 +1120,8 @@ describe("write assertion contracts", () => {
         {
           shape: "passages",
           evidence_complete: true,
+          settled_through_lsn: "0",
+          accepted_write_lsn: "0",
           memories: [
             {
               ...member,
@@ -1576,6 +1589,7 @@ describe("write assertion contracts", () => {
             accepted_write_lsn: "7",
             settled_through_lsn: "7",
             settled: true,
+            embedding_pending: 0,
             extraction_pending: 0,
             entity_resolution_pending: 0,
             statement_indexing_pending: 0,
@@ -1585,6 +1599,8 @@ describe("write assertion contracts", () => {
             auto_edges_pending: 0,
             temporal_edges_pending: 0,
             failed_writes: 0,
+            processing_lag: 0,
+            processing_lag_budget: 1024,
             first_failure: null,
             latest_failure: null,
             schema_rederivation: {
@@ -2031,7 +2047,10 @@ describe("retry", () => {
           detail: "shard restarting",
         },
       ],
-      [200, { answer_kind: "none", memories: [] }],
+      [
+        200,
+        { answer_kind: "none", memories: [], settled_through_lsn: "0", accepted_write_lsn: "0" },
+      ],
     ];
     await client.recall({ query: "anything" });
     expect(seen, "recall changes nothing, so a 503 is worth asking again").toHaveLength(2);

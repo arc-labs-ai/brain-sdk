@@ -1041,6 +1041,11 @@
       "skip_serializing_if": "Option::is_none"
      },
      "shape": "opt(EncodeTraceDto)"
+    },
+    {
+     "name": "processing_lag",
+     "serde": {},
+     "shape": "int"
     }
    ]
   },
@@ -5227,6 +5232,16 @@
       "skip_serializing_if": "Option::is_none"
      },
      "shape": "opt(RecallTraceDto)"
+    },
+    {
+     "name": "settled_through_lsn",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "accepted_write_lsn",
+     "serde": {},
+     "shape": "string"
     }
    ]
   },
@@ -7235,6 +7250,11 @@
      "shape": "bool"
     },
     {
+     "name": "embedding_pending",
+     "serde": {},
+     "shape": "int"
+    },
+    {
      "name": "extraction_pending",
      "serde": {},
      "shape": "int"
@@ -7293,6 +7313,16 @@
      "name": "schema_rederivation",
      "serde": {},
      "shape": "SchemaRederivationStatusDto"
+    },
+    {
+     "name": "processing_lag",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "processing_lag_budget",
+     "serde": {},
+     "shape": "int"
     }
    ]
   },
@@ -10103,6 +10133,9 @@
    },
    "variants": [
     {
+     "name": "Embedding"
+    },
+    {
      "name": "Extraction"
     },
     {
@@ -10823,6 +10856,9 @@
     },
     {
      "name": "Extractor"
+    },
+    {
+     "name": "Embedding"
     }
    ]
   },

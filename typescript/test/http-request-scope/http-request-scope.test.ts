@@ -60,7 +60,13 @@ function recording(
   return { client, sent };
 }
 
-const EMPTY_RECALL = { shape: "passages", evidence_complete: true, memories: [] };
+const EMPTY_RECALL = {
+  shape: "passages",
+  evidence_complete: true,
+  memories: [],
+  settled_through_lsn: "0",
+  accepted_write_lsn: "0",
+};
 
 describe("entity type filter", () => {
   it("listEntities sends typeId as type_id", async () => {

@@ -234,12 +234,13 @@ fn dedup_reply(st: &mut State, sent: &str) -> Option<(u16, String)> {
 /// acknowledged write with no trace.
 const ENCODE_TAIL: &str = r#""lsn":"9","space_id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b",
     "session_id":"0","edges_out_count":0,"embedding_model_fp":"00112233445566778899aabbccddeeff",
-    "pending_stages":["auto_edge","extractor"],"has_active_schema":false"#;
+    "pending_stages":["embedding","auto_edge","extractor"],"has_active_schema":false,
+    "processing_lag":0"#;
 
 /// An empty `passages` `RecallResponseDto` body.
 const RECALL_EMPTY: &str = r#"{"shape":"passages","evidence_complete":true,"memories":[],
     "shape_disposition":"not_declared","relevance":"matched","claims":[],"is_final":true,
-    "cumulative_count":0}"#;
+    "cumulative_count":0,"settled_through_lsn":"0","accepted_write_lsn":"0"}"#;
 
 /// An `EncodeResponseDto` body naming one memory.
 fn encode_reply(memory_id: &str, was_deduplicated: bool) -> String {
@@ -449,8 +450,13 @@ async fn encode_posts_to_the_right_route_carrying_the_key() {
     assert_eq!(out.lsn, 9);
     assert_eq!(
         out.pending_stages,
-        vec![StageKind::AutoEdge, StageKind::Extractor]
+        vec![
+            StageKind::Embedding,
+            StageKind::AutoEdge,
+            StageKind::Extractor
+        ]
     );
+    assert_eq!(out.processing_lag, 0);
     assert_eq!(out.embedding_model_fp, "00112233445566778899aabbccddeeff");
     assert_eq!(out.kind, MemoryKind::Episodic);
     assert_eq!(out.ingested_at, 7);
@@ -2260,7 +2266,7 @@ async fn write_assertion_contract_shaped_recall_round_trips_claims_and_hit_detai
               "valid_from_unix_nanos":1,"valid_to_unix_nanos":0,
               "evidence":["340282366920938463463374607431768211455"]}],
             "claims_next_cursor":"0aff","is_final":true,"cumulative_count":1,
-            "estimated_remaining":0}"#,
+            "estimated_remaining":0,"settled_through_lsn":"0","accepted_write_lsn":"0"}"#,
     )])
     .await;
     let cell = RecallCell {
@@ -2373,6 +2379,7 @@ async fn space_status_counts_are_numbers_and_write_lsns_are_strings() {
         "settled": false,
         "accepted_write_lsn": "18446744073709551615",
         "settled_through_lsn": "9007199254740993",
+        "embedding_pending": 10,
         "extraction_pending": 1,
         "entity_resolution_pending": 2,
         "statement_indexing_pending": 3,
@@ -2382,13 +2389,15 @@ async fn space_status_counts_are_numbers_and_write_lsns_are_strings() {
         "auto_edges_pending": 7,
         "temporal_edges_pending": 8,
         "failed_writes": 9,
+        "processing_lag": 11,
+        "processing_lag_budget": 1_000_000,
         "first_failure": {
             "write_lsn": "9007199254740994", "member": 0,
             "stage": "extraction", "cause": "permanent_provider_failure"
         },
         "latest_failure": {
             "write_lsn": "9007199254740995", "member": 1,
-            "stage": "statement_vectors", "cause": "retry_exhausted",
+            "stage": "embedding", "cause": "retry_exhausted",
             "at_unix_nanos": 1_700_000_000_000_000_000_u64, "memory_id": "340282366920938463463374607431768211455"
         },
         "schema_rederivation": {
@@ -2414,8 +2423,11 @@ async fn space_status_counts_are_numbers_and_write_lsns_are_strings() {
             status.auto_edges_pending,
             status.temporal_edges_pending,
             status.failed_writes,
+            status.embedding_pending,
+            status.processing_lag,
+            status.processing_lag_budget,
         ],
-        [1, 2, 3, 4, 5, 6, 7, 8, 9]
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 1_000_000]
     );
     assert_eq!(status.accepted_write_lsn, u64::MAX);
     assert_eq!(status.settled_through_lsn, 9_007_199_254_740_993);
@@ -2428,7 +2440,7 @@ async fn space_status_counts_are_numbers_and_write_lsns_are_strings() {
     let latest = status.latest_failure.expect("latest failure");
     assert_eq!(latest.write_lsn, 9_007_199_254_740_995);
     assert_eq!(latest.member, 1);
-    assert_eq!(latest.stage, LifecycleStage::StatementVectors);
+    assert_eq!(latest.stage, LifecycleStage::Embedding);
     assert_eq!(latest.cause, LifecycleFailureCause::RetryExhausted);
     assert_eq!(latest.at_unix_nanos, Some(1_700_000_000_000_000_000));
     assert_eq!(
@@ -2446,6 +2458,9 @@ async fn space_status_counts_are_numbers_and_write_lsns_are_strings() {
         "auto_edges_pending",
         "temporal_edges_pending",
         "failed_writes",
+        "embedding_pending",
+        "processing_lag",
+        "processing_lag_budget",
     ] {
         let mut invalid = body.clone();
         invalid[field] = serde_json::Value::String(body[field].to_string());
@@ -2619,6 +2634,9 @@ async fn write_assertion_contract_status_keeps_idle_complete_and_exact_counters(
         "auto_edges_pending": 0,
         "temporal_edges_pending": 0,
         "failed_writes": 0,
+        "embedding_pending": 0,
+        "processing_lag": 0,
+        "processing_lag_budget": 1_024,
         "first_failure": null,
         "latest_failure": null
     });

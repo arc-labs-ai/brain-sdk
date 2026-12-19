@@ -207,7 +207,10 @@ def http_snapshot(accepted=TARGET, frontier=TARGET - 1, failure=None):
         "accepted_write_lsn": str(accepted),
         "settled_through_lsn": str(frontier),
         "settled": accepted == frontier,
+        "embedding_pending": int(accepted != frontier and failure is None),
         "extraction_pending": int(accepted != frontier and failure is None),
+        "processing_lag": int(accepted != frontier and failure is None),
+        "processing_lag_budget": 1_024,
         "entity_resolution_pending": 0,
         "statement_indexing_pending": 0,
         "lexical_publication_pending": 0,
@@ -279,6 +282,7 @@ def test_space_status_http_decodes_snapshot(settlement_http):
         TARGET - 1,
         False,
         1,
+        1,
         0,
         0,
         0,
@@ -290,6 +294,8 @@ def test_space_status_http_decodes_snapshot(settlement_http):
         None,
         None,
         schema_rederivation=HTTP_SCHEMA_PROGRESS,
+        processing_lag=1,
+        processing_lag_budget=1_024,
         server_request_id=7,
     )
     assert len(requests) == 1

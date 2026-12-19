@@ -471,6 +471,9 @@ class EncodeResult(HttpMetadata):
     pending_stages: list[StageKind]
     #: Whether the space had an active schema for extraction at write time.
     has_active_schema: bool
+    #: Memories of the space still queued for embedding and extraction when the
+    #: write was acknowledged.
+    processing_lag: int
     #: The derivation trace; present only when the write was sent with
     #: ``wait="derived"``.
     trace: Optional[EncodeTrace] = None
@@ -493,6 +496,7 @@ class EncodeResult(HttpMetadata):
             embedding_model_fp=d["embedding_model_fp"],
             pending_stages=[decode(StageKind, k) for k in d["pending_stages"]],
             has_active_schema=d["has_active_schema"],
+            processing_lag=_status_count(d["processing_lag"], "processing_lag"),
             trace=None if trace is None else EncodeTrace.from_dict(trace),
         )
 
@@ -832,6 +836,12 @@ class RecallResult(HttpMetadata):
     claims: list[RecallClaim]
     is_final: bool
     cumulative_count: int
+    #: The space's settled watermark when the read started: every write at or
+    #: below it is fully visible to this read (meaning, links, facts). A memory
+    #: matched by text can be newer.
+    settled_through_lsn: int
+    #: The space's newest accepted write when the read started.
+    accepted_write_lsn: int
     #: Opaque hex cursor for the next page of claims; ``None`` on the last
     #: page. Pass it back verbatim as ``claims_cursor``.
     claims_next_cursor: Optional[str] = None
@@ -863,6 +873,8 @@ class RecallResult(HttpMetadata):
             claims_next_cursor=d.get("claims_next_cursor"),
             is_final=d["is_final"],
             cumulative_count=d["cumulative_count"],
+            settled_through_lsn=_decimal_uint(d["settled_through_lsn"], "settled_through_lsn"),
+            accepted_write_lsn=_decimal_uint(d["accepted_write_lsn"], "accepted_write_lsn"),
             empty_reason=None if empty_reason is None else decode(EmptyReason, empty_reason),
             emptied_by_state=(
                 None if emptied_by_state is None else decode(ClaimState, emptied_by_state)
@@ -1968,6 +1980,7 @@ class MemoryRowCounts:
 
 
 _MEMORY_LIST_PIPELINE_STAGES = (
+    "embedding",
     "extraction",
     "entity_resolution",
     "statement_indexing",
@@ -3999,6 +4012,8 @@ class SpaceStatus(HttpMetadata):
     accepted_write_lsn: int
     settled_through_lsn: int
     settled: bool
+    #: Writes whose memory still waits for its embedding.
+    embedding_pending: int
     extraction_pending: int
     entity_resolution_pending: int
     statement_indexing_pending: int
@@ -4011,6 +4026,11 @@ class SpaceStatus(HttpMetadata):
     first_failure: SpaceStatusFailure | None
     latest_failure: SpaceStatusFailure | None
     schema_rederivation: SchemaRederivationStatus
+    #: Memories queued for embedding and extraction, as the space last measured
+    #: them.
+    processing_lag: int
+    #: The lag the space may reach before new writes wait for it to drain.
+    processing_lag_budget: int
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> SpaceStatus:
@@ -4024,6 +4044,7 @@ class SpaceStatus(HttpMetadata):
             accepted_write_lsn=_decimal_uint(d["accepted_write_lsn"], "accepted_write_lsn"),
             settled_through_lsn=_decimal_uint(d["settled_through_lsn"], "settled_through_lsn"),
             settled=settled,
+            embedding_pending=_status_count(d["embedding_pending"], "embedding_pending"),
             extraction_pending=_status_count(d["extraction_pending"], "extraction_pending"),
             entity_resolution_pending=_status_count(
                 d["entity_resolution_pending"], "entity_resolution_pending"
@@ -4048,6 +4069,10 @@ class SpaceStatus(HttpMetadata):
             first_failure=None if first is None else SpaceStatusFailure.from_dict(first),
             latest_failure=None if latest is None else SpaceStatusFailure.from_dict(latest),
             schema_rederivation=SchemaRederivationStatus.from_dict(d["schema_rederivation"]),
+            processing_lag=_status_count(d["processing_lag"], "processing_lag"),
+            processing_lag_budget=_status_count(
+                d["processing_lag_budget"], "processing_lag_budget"
+            ),
         )
 
 

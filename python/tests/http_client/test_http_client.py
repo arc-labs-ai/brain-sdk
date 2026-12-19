@@ -245,7 +245,18 @@ def collector():
 
 def test_encode_posts_to_the_right_route_with_auth(edge) -> None:
     client, rec = edge
-    rec.responses = [(200, encode_response(memory_id="42", auto_edges_added=1), {})]
+    rec.responses = [
+        (
+            200,
+            encode_response(
+                memory_id="42",
+                auto_edges_added=1,
+                pending_stages=["embedding", "extractor"],
+                processing_lag=3,
+            ),
+            {},
+        )
+    ]
     out = client.encode("the sky is teal")
 
     assert len(rec.requests) == 1
@@ -256,7 +267,12 @@ def test_encode_posts_to_the_right_route_with_auth(edge) -> None:
     assert req["body"] == {"text": "the sky is teal"}
     assert out.memory_id == "42"
     assert out.auto_edges_added == 1
-    assert (out.lsn, out.pending_stages, out.has_active_schema) == (7, ["extractor"], False)
+    assert (out.lsn, out.pending_stages, out.has_active_schema) == (
+        7,
+        ["embedding", "extractor"],
+        False,
+    )
+    assert out.processing_lag == 3
     assert out.trace is None
 
 
@@ -397,11 +413,14 @@ def test_write_assertion_contract_recall_decodes_claims_edges_and_promoted_time(
                 claims_next_cursor="09",
                 cumulative_count=1,
                 estimated_remaining=0,
+                settled_through_lsn="9007199254740993",
+                accepted_write_lsn="18446744073709551615",
             ),
             {},
         )
     ]
     out = client.recall("where does ada live")
+    assert (out.settled_through_lsn, out.accepted_write_lsn) == (2**53 + 1, 2**64 - 1)
 
     assert out.shape_disposition == "honoured"
     assert (out.claims[0].state, out.claims[0].tier) == ("current", "observed")

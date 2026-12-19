@@ -228,6 +228,9 @@ def status_counts() -> dict[str, int]:
         "auto_edges_pending": 7,
         "temporal_edges_pending": 0,
         "failed_writes": 1,
+        "embedding_pending": 8,
+        "processing_lag": 9,
+        "processing_lag_budget": 1_000_000,
     }
 
 
