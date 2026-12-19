@@ -15,7 +15,7 @@ from aio_harness import MockBrain
 
 from brain_db_sdk import Auth, BrainClient, EncodeBuilder
 from brain_db_sdk.aio import AsyncBrainClient
-from brain_db_sdk.client import ClientConfig, SettlementFailed
+from brain_db_sdk.client import ClientConfig
 from brain_db_sdk.errors import ActAsDenied, BrainTimeout, ProtocolError, ServerError
 from brain_db_sdk.http import (
     BrainHttpClient,
@@ -30,9 +30,6 @@ from brain_db_sdk.http import (
 )
 from brain_db_sdk.http import (
     SchemaRederivationStatus as HttpSchemaRederivationStatus,
-)
-from brain_db_sdk.http import (
-    SettlementFailed as HttpSettlementFailed,
 )
 from brain_db_sdk.http import (
     SpaceStatusFailure as HttpSpaceStatusFailure,
@@ -114,7 +111,7 @@ def snapshot(accepted=TARGET, frontier=TARGET - 1, failure=None):
 
 
 @pytest.mark.parametrize(
-    "case", ["capture", "explicit", "failure", "refusal", "deadline", "cancel"]
+    "case", ["capture", "explicit", "settled_with_failure", "refusal", "deadline", "cancel"]
 )
 @pytest.mark.parametrize("binding", ["async", "sync"])
 async def test_status_wait_contract_native(case, binding):
@@ -144,8 +141,12 @@ async def test_status_wait_contract_native(case, binding):
                 )
                 continue
             value = snapshot(TARGET + 1) if case == "explicit" else snapshot()
-            if case == "failure":
-                value = snapshot(failure=FAILURE)
+            if case == "settled_with_failure":
+                value = (
+                    snapshot(TARGET + 1, TARGET, FAILURE)
+                    if len(polls) > 1
+                    else snapshot(failure=FAILURE)
+                )
             elif len(polls) > 1:
                 value = snapshot(TARGET + 1, TARGET)
             await session.write(Opcode.SPACE_STATUS_RESP, frame.stream_id, encode_payload(value))
@@ -180,10 +181,15 @@ async def test_status_wait_contract_native(case, binding):
                     await asyncio.wait_for(task, 0.5)
                 release.set()
                 await asyncio.sleep(0.06)
-            elif case == "failure":
-                with pytest.raises(SettlementFailed) as caught:
-                    await wait(request, 1)
-                assert caught.value.failure == FAILURE
+            elif case == "settled_with_failure":
+                # A terminal failure below the target does not fail the wait; the
+                # wait returns the failures the space reports.
+                answer = await wait(request, 1)
+                assert answer.value == snapshot(TARGET + 1, TARGET, FAILURE)
+                assert (answer.value.first_failure, answer.value.latest_failure) == (
+                    FAILURE,
+                    FAILURE,
+                )
             elif case == "refusal":
                 with pytest.raises(ServerError) as caught:
                     await wait(request, 1)
@@ -195,7 +201,9 @@ async def test_status_wait_contract_native(case, binding):
                 answer = await wait(request, 1, target_lsn=TARGET if case == "explicit" else None)
                 assert answer.value == snapshot(TARGET + 1, TARGET)
                 assert answer.receipt is not None
-            assert len(polls) == (2 if case in ("capture", "explicit") else 1)
+            assert len(polls) == (
+                2 if case in ("capture", "explicit", "settled_with_failure") else 1
+            )
         finally:
             release.set()
             await close()
@@ -322,17 +330,23 @@ def test_wait_settled_http_uses_target_frontier(settlement_http, target):
     assert requests == [1, 0.975]
 
 
-def test_wait_settled_http_raises_typed_blocking_failure(settlement_http):
+def test_a_terminal_failure_below_the_target_does_not_fail_the_http_wait(settlement_http):
     client, requests, responses = settlement_http
-    responses.append(http_snapshot(failure=http_failure(TARGET)))
-    with pytest.raises(HttpSettlementFailed) as caught:
-        client.wait_settled("selected/space", 1)
-    assert caught.value.code == "settlement_failed"
-    assert caught.value.target_lsn == TARGET
-    assert caught.value.failure == HttpSpaceStatusFailure(
-        TARGET, FAILURE.member, FAILURE.stage, FAILURE.cause
+    responses.extend(
+        [
+            http_snapshot(failure=http_failure(TARGET)),
+            http_snapshot(TARGET, TARGET, http_failure(TARGET)),
+        ]
     )
-    assert len(requests) == 1
+    status = client.wait_settled("selected/space", 1)
+    assert status.settled_through_lsn == TARGET
+    expected = HttpSpaceStatusFailure(TARGET, FAILURE.member, FAILURE.stage, FAILURE.cause)
+    assert (status.failed_writes, status.first_failure, status.latest_failure) == (
+        1,
+        expected,
+        expected,
+    )
+    assert len(requests) == 2
 
 
 @pytest.mark.parametrize(
@@ -479,9 +493,12 @@ async def test_live_cross_principal_settlement(it):
                     assert states[0] == "accepted"
                     if os.environ.get("BRAIN_SDK_SETTLEMENT_EXPECT_FAILURE") == "1":
                         assert states[-1] == "failed"
-                        with pytest.raises(SettlementFailed) as caught:
+                        status = (
                             await reader.wait_settled(SpaceStatusRequest(), 5, target_lsn=write.lsn)
-                        failed = caught.value.failure
+                        ).value
+                        assert status.settled_through_lsn >= write.lsn
+                        failed = status.latest_failure
+                        assert failed is not None
                         assert (failed.write_lsn, failed.member, failed.stage, failed.cause) == (
                             write.lsn,
                             terminal_event.member,

@@ -1076,6 +1076,11 @@ impl BrainHttpClient {
     }
 
     /// Wait for the supplied LSN or capture the first snapshot's accepted watermark.
+    ///
+    /// The wait returns once `settled_through_lsn` reaches the target. A write
+    /// whose derivation failed terminally is settled with its failure, so a
+    /// failure never ends the wait: read `failed_writes`, `first_failure` and
+    /// `latest_failure` on the returned snapshot.
     pub async fn wait_settled(
         &self,
         space: &str,
@@ -1107,13 +1112,6 @@ impl BrainHttpClient {
                 Ok(status) => {
                     transient_failures = 0;
                     let target = *target.get_or_insert(status.accepted_write_lsn);
-                    if let Some(failure) = status
-                        .first_failure
-                        .as_ref()
-                        .filter(|failure| failure.write_lsn <= target)
-                    {
-                        return Err(WaitSettledError::Failed(failure.clone()));
-                    }
                     if status.settled_through_lsn >= target {
                         return Ok(status);
                     }

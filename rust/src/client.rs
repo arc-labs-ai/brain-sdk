@@ -2577,6 +2577,11 @@ impl BrainClient {
     /// Wait for the supplied LSN, or for the accepted watermark in the first
     /// successful snapshot. This frontier covers accepted writes.
     /// The answer includes the snapshot and its receipt.
+    ///
+    /// The wait returns once `settled_through_lsn` reaches the target. A write
+    /// whose derivation failed terminally is settled with its failure, so a
+    /// failure never ends the wait: read `failed_writes`, `first_failure` and
+    /// `latest_failure` on the returned snapshot.
     pub async fn wait_settled(
         &self,
         request: &SpaceStatusRequest,
@@ -2618,12 +2623,6 @@ impl BrainClient {
                     let target = *target.get_or_insert(status.accepted_write_lsn);
                     if status.settled_through_lsn >= target {
                         return Ok(envelope.answer(status));
-                    }
-                    if let Some(failure) = status
-                        .first_failure
-                        .filter(|failure| failure.write_lsn <= target)
-                    {
-                        return Err(WaitSettledError::Failed(failure));
                     }
                 }
                 Err(error)

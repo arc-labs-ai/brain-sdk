@@ -120,62 +120,69 @@ function httpStatus(status: SpaceStatusResponse): Record<string, unknown> {
   );
 }
 
-it.each(["capture", "explicit", "failure", "refusal", "deadline", "cancel", "malformed"])(
-  "status_wait_contract HTTP %s",
-  async (mode) => {
-    let polls = 0;
-    const cancellation = new AbortController();
-    const client = new BrainHttpClient({
-      apiKey: "brain_test",
-      baseUrl: "http://127.0.0.1:1",
-      fetch: async (url, init) => {
-        expect(String(url)).toBe("http://127.0.0.1:1/v1/spaces/notes/status");
-        polls++;
-        if (mode === "refusal") {
-          return Response.json(
-            { code: "invalid_argument", message: "space not found" },
-            { status: 400 },
-          );
-        }
-        if (mode === "cancel" || mode === "deadline") {
-          const signal = init?.signal;
-          expect(signal).toBeDefined();
-          return new Promise<Response>((_, reject) => {
-            signal!.addEventListener("abort", () => reject(signal!.reason), { once: true });
-            if (mode === "cancel") cancellation.abort("stop");
-          });
-        }
-        const json = statusJson({
-          ...snapshot(polls, mode === "failure"),
-          ...(mode === "explicit" ? { acceptedWriteLsn: TARGET + 1n } : {}),
+it.each([
+  "capture",
+  "explicit",
+  "settled with failure",
+  "refusal",
+  "deadline",
+  "cancel",
+  "malformed",
+])("status_wait_contract HTTP %s", async (mode) => {
+  let polls = 0;
+  const cancellation = new AbortController();
+  const client = new BrainHttpClient({
+    apiKey: "brain_test",
+    baseUrl: "http://127.0.0.1:1",
+    fetch: async (url, init) => {
+      expect(String(url)).toBe("http://127.0.0.1:1/v1/spaces/notes/status");
+      polls++;
+      if (mode === "refusal") {
+        return Response.json(
+          { code: "invalid_argument", message: "space not found" },
+          { status: 400 },
+        );
+      }
+      if (mode === "cancel" || mode === "deadline") {
+        const signal = init?.signal;
+        expect(signal).toBeDefined();
+        return new Promise<Response>((_, reject) => {
+          signal!.addEventListener("abort", () => reject(signal!.reason), { once: true });
+          if (mode === "cancel") cancellation.abort("stop");
         });
-        return new Response(mode === "malformed" ? json.replace(`"${TARGET}"`, "42") : json);
-      },
-    });
-    const wait = client.waitSettled("notes", {
-      timeoutMs: mode === "deadline" ? 15 : 1000,
-      ...(mode === "explicit" ? { acceptedWriteLsn: TARGET } : {}),
-      signal: cancellation.signal,
-    });
-    if (mode === "failure") {
-      await expect(wait).rejects.toMatchObject({ failure });
-    } else if (mode === "refusal") {
-      await expect(wait).rejects.toMatchObject({ status: 400 });
-    } else if (mode === "deadline" || mode === "malformed" || mode === "cancel") {
-      await expect(wait).rejects.toMatchObject({
-        code: { deadline: "timeout", malformed: "protocol", cancel: "aborted" }[mode],
+      }
+      const json = statusJson({
+        ...snapshot(polls, mode === "settled with failure"),
+        ...(mode === "explicit" ? { acceptedWriteLsn: TARGET + 1n } : {}),
       });
-    } else {
-      await expect(wait).resolves.toMatchObject(httpStatus(snapshot(2)));
-    }
-    expect(polls).toBe(["capture", "explicit"].includes(mode) ? 2 : 1);
-  },
-);
+      return new Response(mode === "malformed" ? json.replace(`"${TARGET}"`, "42") : json);
+    },
+  });
+  const wait = client.waitSettled("notes", {
+    timeoutMs: mode === "deadline" ? 15 : 1000,
+    ...(mode === "explicit" ? { acceptedWriteLsn: TARGET } : {}),
+    signal: cancellation.signal,
+  });
+  if (mode === "settled with failure") {
+    // A terminal failure below the target does not fail the wait; the wait
+    // returns the failures the space reports.
+    await expect(wait).resolves.toMatchObject(httpStatus(snapshot(2, true)));
+  } else if (mode === "refusal") {
+    await expect(wait).rejects.toMatchObject({ status: 400 });
+  } else if (mode === "deadline" || mode === "malformed" || mode === "cancel") {
+    await expect(wait).rejects.toMatchObject({
+      code: { deadline: "timeout", malformed: "protocol", cancel: "aborted" }[mode],
+    });
+  } else {
+    await expect(wait).resolves.toMatchObject(httpStatus(snapshot(2)));
+  }
+  expect(polls).toBe(["capture", "explicit", "settled with failure"].includes(mode) ? 2 : 1);
+});
 
 it.each([
   "capture",
   "explicit",
-  "failure",
+  "settled with failure",
   "refusal",
   "deadline",
   "cancel",
@@ -319,7 +326,7 @@ it.each([
                       retryAfterMs: null,
                     })
                   : encodeSpaceStatusResponse({
-                      ...snapshot(polls, mode === "failure"),
+                      ...snapshot(polls, mode === "settled with failure"),
                       ...(mode === "explicit" ? { acceptedWriteLsn: TARGET + 1n } : {}),
                     }),
             });
@@ -387,8 +394,11 @@ it.each([
             value: snapshot(2),
             receipt: { op: 0x0060 },
           });
-        } else if (mode === "failure") {
-          await expect(wait).rejects.toMatchObject({ failure });
+        } else if (mode === "settled with failure") {
+          // A terminal failure below the target does not fail the wait.
+          await expect(wait).resolves.toMatchObject({
+            value: { ...snapshot(2, true), firstFailure: failure, latestFailure: failure },
+          });
         } else if (mode === "refusal") {
           await expect(wait).rejects.toMatchObject({
             code: 64,
@@ -403,7 +413,9 @@ it.each([
       await client.close();
       const [result] = await observedPeer;
       if (result.status === "rejected") throw result.reason;
-      expect(polls).toBe(["capture", "explicit", "resume"].includes(mode) ? 2 : 1);
+      expect(polls).toBe(
+        ["capture", "explicit", "resume", "settled with failure"].includes(mode) ? 2 : 1,
+      );
     } finally {
       socket?.destroy();
       await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -450,8 +462,12 @@ it.skipIf(target === null)(
           if (process.env.BRAIN_SDK_SETTLEMENT_EXPECT_FAILURE === "1") {
             expect(terminal?.state).toBe("failed");
             if (terminal?.state !== "failed") throw new Error("missing failed terminal event");
-            await expect(reader.waitSettled({}, options)).rejects.toMatchObject({
-              failure: { writeLsn: write.lsn, stage: terminal.stage, cause: terminal.cause },
+            const status = (await reader.waitSettled({}, options)).value;
+            expect(status.settledThroughLsn).toBeGreaterThanOrEqual(write.lsn);
+            expect(status.latestFailure).toMatchObject({
+              writeLsn: write.lsn,
+              stage: terminal.stage,
+              cause: terminal.cause,
             });
           } else {
             expect(terminal?.state).toBe("settled");

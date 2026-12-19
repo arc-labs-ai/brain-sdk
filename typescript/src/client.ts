@@ -325,7 +325,6 @@ import {
   type SpaceDeleteResponse,
   type SpaceStateRequest,
   type SpaceStateResponse,
-  type SpaceStatusFailure,
   type SpaceStatusRequest,
   type SpaceStatusResponse,
   type ReceiptLookupRequest,
@@ -565,18 +564,6 @@ export interface WaitSettledOptions extends CallOptions {
   signal?: AbortSignal;
 }
 
-/** A permanently failed write blocks the requested settlement frontier. */
-export class SettlementFailed extends BrainError {
-  constructor(
-    public readonly targetLsn: bigint,
-    public readonly failure: SpaceStatusFailure,
-  ) {
-    super(
-      `write ${failure.writeLsn} member ${failure.member} failed settlement for target ${targetLsn}`,
-    );
-    this.name = "SettlementFailed";
-  }
-}
 
 export class SettlementCancelled extends BrainError {
   constructor(public override readonly cause: unknown) {
@@ -986,7 +973,14 @@ export class BrainClient {
     }
   }
 
-  /** Wait for the requested write frontier, or capture the first accepted write watermark. */
+  /**
+   * Wait for the requested write frontier, or capture the first accepted write watermark.
+   *
+   * Returns the snapshot once `settledThroughLsn` reaches the target. A write
+   * whose derivation failed terminally is settled with its failure, so a failure
+   * never ends the wait: read `failedWrites`, `firstFailure` and `latestFailure`
+   * on the returned snapshot.
+   */
   async waitSettled(
     request: SpaceStatusRequest,
     options: WaitSettledOptions,
@@ -1038,9 +1032,6 @@ export class BrainClient {
           remainingTime();
           const status = answer.value;
           target ??= status.acceptedWriteLsn;
-          if (status.firstFailure !== null && status.firstFailure.writeLsn <= target) {
-            throw new SettlementFailed(target, status.firstFailure);
-          }
           if (status.settledThroughLsn >= target) return answer;
         } catch (err) {
           controller.signal.throwIfAborted();

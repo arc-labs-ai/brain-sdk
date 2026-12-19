@@ -4373,8 +4373,6 @@ pub enum WaitSettledError {
     Timeout(std::time::Duration),
     #[error("settlement wait cancelled")]
     Cancelled,
-    #[error("write {} (member {}) failed at {:?}: {:?}", .0.write_lsn, .0.member, .0.stage, .0.cause)]
-    Failed(SpaceStatusFailure),
     #[error(transparent)]
     Request(#[from] super::BrainHttpError),
 }

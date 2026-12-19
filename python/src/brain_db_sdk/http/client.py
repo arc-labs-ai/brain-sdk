@@ -107,7 +107,6 @@ from .types import (
     SpaceProvision,
     SpaceState,
     SpaceStatus,
-    SpaceStatusFailure,
     StatementDetail,
     StatementHistoryResult,
     SupersedeRelationResult,
@@ -124,20 +123,6 @@ DEFAULT_BASE_URL = "http://127.0.0.1:8080"
 
 #: The header naming the space a request addresses.
 _SPACE_HEADER = "x-brain-space"
-
-
-class SettlementFailed(BrainHttpError):
-    """A terminal write failure blocks the target settlement frontier."""
-
-    def __init__(self, target_lsn: int, failure: SpaceStatusFailure) -> None:
-        super().__init__(
-            0,
-            "settlement_failed",
-            f"settlement through LSN {target_lsn} blocked by write "
-            f"{failure.write_lsn}/{failure.member}: {failure.stage.name} ({failure.cause.name})",
-        )
-        self.target_lsn = target_lsn
-        self.failure = failure
 
 
 class _RouteLevel(enum.Enum):
@@ -1205,7 +1190,12 @@ class BrainHttpClient:
     def wait_settled(
         self, space: str, timeout: float, *, target_lsn: int | None = None
     ) -> SpaceStatus:
-        """Wait for a target LSN or the accepted watermark of the first successful poll."""
+        """Wait for a target LSN or the accepted watermark of the first successful poll.
+
+        Returns the snapshot once ``settled_through_lsn`` reaches the target. A write
+        whose derivation failed terminally is settled with its failure, so a failure
+        never ends the wait: read ``failed_writes``, ``first_failure`` and
+        ``latest_failure`` on the returned snapshot."""
         if not math.isfinite(timeout) or timeout < 0:
             raise ValueError("timeout must be finite and nonnegative")
         if target_lsn is not None and (
@@ -1241,9 +1231,6 @@ class BrainHttpClient:
                 transient_failures = 0
                 if target_lsn is None:
                     target_lsn = status.accepted_write_lsn
-                failure = status.first_failure
-                if failure is not None and failure.write_lsn <= target_lsn:
-                    raise SettlementFailed(target_lsn, failure)
                 if status.settled_through_lsn >= target_lsn:
                     return status
 

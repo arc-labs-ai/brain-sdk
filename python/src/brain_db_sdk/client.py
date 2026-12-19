@@ -19,7 +19,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TypeVar
 
-from .errors import BrainError, BrainTimeout, ProtocolError
+from .errors import BrainTimeout, ProtocolError
 from .inspect_paging import InspectRead, InspectReadState
 from .mux import HandshakeOutcome, MuxConnection, Subscription
 from .retry import RetryPolicy, is_overloaded
@@ -179,7 +179,6 @@ from .wire.types import (
     SpacePermissions,
     SpaceStateRequest,
     SpaceStateResponse,
-    SpaceStatusFailure,
     SpaceStatusRequest,
     SpaceStatusResponse,
     StatementCreateRequest,
@@ -247,18 +246,6 @@ DEFAULT_CLIENT_ID = "brain-db-sdk-python"
 DEFAULT_DERIVED_WRITE_TIMEOUT = 120.0
 
 
-class SettlementFailed(BrainError):
-    """A permanent write failure blocks the requested settlement frontier."""
-
-    def __init__(self, target_lsn: int, failure: SpaceStatusFailure) -> None:
-        super().__init__(
-            f"settlement through LSN {target_lsn} blocked by write "
-            f"{failure.write_lsn}/{failure.member}: {failure.stage.name} ({failure.cause.name})"
-        )
-        self.target_lsn = target_lsn
-        self.failure = failure
-
-
 class _SettlementWait:
     def __init__(self, clock: Callable[[], float], timeout: float, target_lsn: int | None) -> None:
         if not math.isfinite(timeout) or timeout < 0:
@@ -284,12 +271,8 @@ class _SettlementWait:
         self._transient_failures = 0
         if self._target_lsn is None:
             self._target_lsn = status.accepted_write_lsn
-        target = self._target_lsn
-        failure = status.first_failure
-        if failure is not None and failure.write_lsn <= target:
-            raise SettlementFailed(target, failure)
         self.remaining()
-        return status.settled_through_lsn >= target
+        return status.settled_through_lsn >= self._target_lsn
 
     def delay(self) -> float:
         delay = min(self._backoff, self.remaining())
@@ -1277,7 +1260,12 @@ class BrainClient:
         *,
         target_lsn: int | None = None,
     ) -> Answered[SpaceStatusResponse]:
-        """Wait for the target write LSN, or use the accepted LSN of the first successful poll."""
+        """Wait for the target write LSN, or use the accepted LSN of the first successful poll.
+
+        Returns the snapshot once ``settled_through_lsn`` reaches the target. A write
+        whose derivation failed terminally is settled with its failure, so a failure
+        never ends the wait: read ``failed_writes``, ``first_failure`` and
+        ``latest_failure`` on the returned snapshot."""
         wait = _SettlementWait(time.monotonic, timeout, target_lsn)
         payload = encode_request(Opcode.SPACE_STATUS_REQ, encode_payload(request), options)
         while True:

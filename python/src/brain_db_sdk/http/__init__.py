@@ -6,7 +6,7 @@ gateway). The native wire client is :class:`brain_db_sdk.BrainClient`.
 
 from __future__ import annotations
 
-from .client import DEFAULT_BASE_URL, BrainHttpClient, SettlementFailed
+from .client import DEFAULT_BASE_URL, BrainHttpClient
 from .errors import (
     BrainHttpError,
     FieldError,
@@ -643,7 +643,6 @@ __all__ = [
     "SpaceState",
     "SpaceStatus",
     "SpaceStatusFailure",
-    "SettlementFailed",
     "SpaceSummary",
     "StageArtifact",
     "StageGraph",

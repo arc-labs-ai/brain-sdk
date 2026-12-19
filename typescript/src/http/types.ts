@@ -2638,20 +2638,6 @@ export interface SpaceStatus extends HttpMetadata {
   processingLagBudget: number;
 }
 
-export class HttpSettlementFailed extends BrainHttpError {
-  constructor(
-    public readonly targetLsn: bigint,
-    public readonly failure: SpaceStatusFailure,
-  ) {
-    super(
-      0,
-      "settlement_failed",
-      `write ${failure.writeLsn} member ${failure.member} blocks settlement through ${targetLsn}`,
-    );
-    this.name = "HttpSettlementFailed";
-  }
-}
-
 function invalidField(field: string): never {
   throw new BrainHttpError(0, "protocol", `invalid settlement field: ${field}`);
 }

@@ -1035,7 +1035,12 @@ class AsyncBrainClient:
         *,
         target_lsn: int | None = None,
     ) -> Answered[SpaceStatusResponse]:
-        """Wait for the target write LSN, or use the accepted LSN of the first successful poll."""
+        """Wait for the target write LSN, or use the accepted LSN of the first successful poll.
+
+        Returns the snapshot once ``settled_through_lsn`` reaches the target. A write
+        whose derivation failed terminally is settled with its failure, so a failure
+        never ends the wait: read ``failed_writes``, ``first_failure`` and
+        ``latest_failure`` on the returned snapshot."""
         wait = _SettlementWait(asyncio.get_running_loop().time, timeout, target_lsn)
         payload = encode_request(Opcode.SPACE_STATUS_REQ, encode_payload(request), options)
         while True:

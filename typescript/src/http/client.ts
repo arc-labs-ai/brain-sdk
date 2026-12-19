@@ -12,7 +12,6 @@ import {
   decodeRecallResult,
   decodeSpaceState,
   decodeSpaceStatus,
-  HttpSettlementFailed,
   type FeedItem,
   type HttpReceipt,
 } from "./types.js";
@@ -1184,7 +1183,14 @@ export class BrainHttpClient {
     }
   }
 
-  /** Wait until the requested accepted-write watermark is searchable. */
+  /**
+   * Wait until the requested accepted-write watermark is searchable.
+   *
+   * Returns the snapshot once `settledThroughLsn` reaches the target. A write
+   * whose derivation failed terminally is settled with its failure, so a failure
+   * never ends the wait: read `failedWrites`, `firstFailure` and `latestFailure`
+   * on the returned snapshot.
+   */
   async waitSettled(space: string, options: HttpWaitSettledOptions): Promise<SpaceStatus> {
     const { timeoutMs, signal, acceptedWriteLsn } = options;
     if (!Number.isFinite(timeoutMs) || timeoutMs < 0) {
@@ -1236,9 +1242,6 @@ export class BrainHttpClient {
           remainingTime();
           transientFailures = 0;
           target ??= status.acceptedWriteLsn;
-          if (status.firstFailure !== null && status.firstFailure.writeLsn <= target) {
-            throw new HttpSettlementFailed(target, status.firstFailure);
-          }
           if (status.settledThroughLsn >= target) return status;
         } catch (error) {
           controller.signal.throwIfAborted();

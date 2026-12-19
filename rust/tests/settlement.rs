@@ -140,7 +140,12 @@ async fn handshake(socket: &mut TcpStream, bytes: &mut Vec<u8>) {
 #[tokio::test]
 async fn status_wait_contract_native() {
     for mode in [
-        "capture", "explicit", "failure", "refusal", "deadline", "cancel",
+        "capture",
+        "explicit",
+        "settled_with_failure",
+        "refusal",
+        "deadline",
+        "cancel",
     ] {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let address = listener.local_addr().expect("address");
@@ -189,7 +194,7 @@ async fn status_wait_contract_native() {
                     .await
                     .expect("typed refusal");
                 } else if mode != "cancel" {
-                    let mut body = snapshot(polls, mode == "failure");
+                    let mut body = snapshot(polls, mode == "settled_with_failure");
                     if mode == "explicit" {
                         body.accepted_write_lsn = TARGET + 1;
                     }
@@ -232,8 +237,11 @@ async fn status_wait_contract_native() {
             "refusal" => assert!(matches!(result, Err(WaitSettledError::Request(
                 brain_db_sdk::BrainError::Server { code: brain_db_sdk::wire::types::ErrorCodeWire::InvalidArgument, message, .. }
             )) if message == "space not found")),
-            "failure" => assert!(matches!(result, Err(WaitSettledError::Failed(failure))
-                if Some(failure.clone()) == snapshot(1, true).first_failure)),
+            // A terminal failure below the target does not fail the wait: the
+            // wait returns the snapshot, and with it the failures it reports.
+            "settled_with_failure" => {
+                assert_eq!(result.expect("target reached").value, snapshot(2, true));
+            }
             "deadline" => assert!(
                 matches!(result, Err(WaitSettledError::Timeout(_))),
                 "{result:?}"
@@ -250,7 +258,7 @@ async fn status_wait_contract_native() {
                 .await
                 .expect("peer exits")
                 .expect("fixture"),
-            if matches!(mode, "capture" | "explicit") {
+            if matches!(mode, "capture" | "explicit" | "settled_with_failure") {
                 2
             } else {
                 1
@@ -264,7 +272,7 @@ async fn status_wait_contract_http() {
     for mode in [
         "capture",
         "explicit",
-        "failure",
+        "settled_with_failure",
         "refusal",
         "deadline",
         "cancel",
@@ -277,7 +285,7 @@ async fn status_wait_contract_http() {
         let (polled, started) = tokio::sync::oneshot::channel();
         let peer = tokio::spawn(async move {
             let mut first_poll = Some(polled);
-            let expected = if matches!(mode, "capture" | "explicit") {
+            let expected = if matches!(mode, "capture" | "explicit" | "settled_with_failure") {
                 2
             } else {
                 1
@@ -304,8 +312,8 @@ async fn status_wait_contract_http() {
                         .expect("cancellation receiver");
                     continue;
                 }
-                let mut body =
-                    serde_json::to_value(snapshot(poll, mode == "failure")).expect("JSON status");
+                let mut body = serde_json::to_value(snapshot(poll, mode == "settled_with_failure"))
+                    .expect("JSON status");
                 if mode == "explicit" {
                     body["accepted_write_lsn"] = serde_json::json!(TARGET + 1);
                 }
@@ -358,7 +366,7 @@ async fn status_wait_contract_http() {
         .expect("bounded wait");
         assert_eq!(
             polls.load(Ordering::Relaxed),
-            if matches!(mode, "capture" | "explicit") {
+            if matches!(mode, "capture" | "explicit" | "settled_with_failure") {
                 2
             } else {
                 1
@@ -367,9 +375,21 @@ async fn status_wait_contract_http() {
         peer.abort();
         assert!(peer.await.expect_err("fixture cancelled").is_cancelled());
         match mode {
-            "failure" => assert!(matches!(result, Err(HttpWaitError::Failed(failure))
-                if failure.write_lsn == TARGET && failure.member == 1
-                   && failure.cause == LifecycleFailureCause::PermanentProviderFailure)),
+            // A terminal failure below the target does not fail the wait: the
+            // wait returns the failures the space reports.
+            "settled_with_failure" => {
+                let value = result.expect("target reached");
+                assert_eq!(value.settled_through_lsn, TARGET);
+                assert_eq!(value.failed_writes, 1);
+                for failure in [&value.first_failure, &value.latest_failure] {
+                    let failure = failure.as_ref().expect("reported failure");
+                    assert_eq!((failure.write_lsn, failure.member), (TARGET, 1));
+                    assert_eq!(
+                        failure.cause,
+                        LifecycleFailureCause::PermanentProviderFailure
+                    );
+                }
+            }
             "deadline" => assert!(
                 matches!(result, Err(HttpWaitError::Timeout(_))),
                 "{result:?}"
@@ -473,8 +493,13 @@ async fn live_cross_principal_settlement() {
             let Some(LifecycleState::Failed { stage, cause }) = states.last() else {
                 panic!("expected failed terminal event, got {states:?}");
             };
-            assert!(matches!(outcome, Err(WaitSettledError::Failed(failed))
-                if failed.write_lsn == write.lsn && failed.stage == *stage && failed.cause == *cause));
+            let settled = outcome.expect("settled with its failure").value;
+            assert!(settled.settled_through_lsn >= write.lsn);
+            assert!(settled
+                .latest_failure
+                .is_some_and(|failed| failed.write_lsn == write.lsn
+                    && failed.stage == *stage
+                    && failed.cause == *cause));
         } else {
             assert_eq!(states.last(), Some(&LifecycleState::Settled));
             assert!(outcome.expect("settled status").value.settled_through_lsn >= write.lsn);
