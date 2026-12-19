@@ -156,6 +156,8 @@ def _serve_recall_forget(sock: socket.socket) -> None:
         is_final=False,
         cumulative_count=1,
         estimated_remaining=1,
+        settled_through_lsn=40,
+        accepted_write_lsn=42,
     )
     _write(sock, Opcode.RECALL_RESP, sid, encode_payload(first), eos=False)
 
@@ -165,6 +167,8 @@ def _serve_recall_forget(sock: socket.socket) -> None:
         is_final=True,
         cumulative_count=2,
         estimated_remaining=0,
+        settled_through_lsn=40,
+        accepted_write_lsn=42,
     )
     _write(sock, Opcode.RECALL_RESP, sid, encode_payload(second), eos=True)
 
@@ -204,6 +208,7 @@ def test_recall_streams_and_flattens_then_forget() -> None:
 
         answer = client.recall(RecallBuilder("dark mode").limit(5).build()).value
         assert answer.shape == AnswerShapeWire.PASSAGES
+        assert (answer.settled_through_lsn, answer.accepted_write_lsn) == (40, 42)
         assert len(answer.memories) == 2
         assert [m.counts.value.people for m in answer.memories] == [3, 3]
         assert answer.memories[0].text == "first hit"

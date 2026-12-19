@@ -100,9 +100,14 @@ async fn serve_one(mut sock: TcpStream) {
         ingested_at: INGESTED_AT,
         edges_out_count: 0,
         embedding_model_fp: [0x22; 16],
-        pending_stages: vec![StageKind::AutoEdge, StageKind::Extractor],
+        pending_stages: vec![
+            StageKind::Embedding,
+            StageKind::AutoEdge,
+            StageKind::Extractor,
+        ],
         has_active_schema: true,
         trace: None,
+        processing_lag: 7,
     };
     // A write's answer leads with the envelope naming its receipt.
     let envelope: ResponseEnvelope = serde_json::from_value(serde_json::json!({
@@ -198,8 +203,13 @@ async fn connect_handshake_encode_round_trip_against_mock_server() {
     assert_eq!(resp.value.space_id, client.space_id());
     assert_eq!(
         resp.value.pending_stages,
-        vec![StageKind::AutoEdge, StageKind::Extractor]
+        vec![
+            StageKind::Embedding,
+            StageKind::AutoEdge,
+            StageKind::Extractor
+        ]
     );
+    assert_eq!(resp.value.processing_lag, 7);
 
     client.close().await.expect("bye");
     server.await.expect("server task");

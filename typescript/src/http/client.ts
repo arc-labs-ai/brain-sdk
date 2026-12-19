@@ -584,6 +584,18 @@ export class BrainHttpClient {
    * (the write landed, the response was lost) returns the first attempt's
    * `memoryId` with `wasDeduplicated` set rather than storing the text twice.
    * The same idempotency key is sent on every attempt.
+   *
+   * An acknowledged write is durable and readable by text at once. Its meaning
+   * (vector similarity), similarity and temporal links, and extracted facts
+   * follow: `pendingStages` lists that work and `processingLag` counts the
+   * space's memories still queued for it. To read the write fully settled,
+   * send `wait: "derived"`, call {@link waitSettled} with the returned `lsn`
+   * (SPACE_STATUS `settledThroughLsn` reaches it), or follow its stages on the
+   * subscription feed.
+   *
+   * A space whose processing lag stays above its budget answers 503
+   * `overloaded` with `Retry-After`; the client retries no sooner than that
+   * hint, within its retry budget.
    */
   async encode(input: EncodeInput, options?: RequestOptions): Promise<EncodeResult> {
     const body = { ...input, sourceContext: encodeSourceContext(input.sourceContext) };

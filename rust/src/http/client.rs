@@ -544,6 +544,19 @@ impl BrainHttpClient {
     /// `(space, session, BLAKE3(text))`, so a repeat after an ambiguous
     /// failure returns the first attempt's `memory_id` with
     /// `was_deduplicated` set rather than storing the text twice.
+    ///
+    /// An acknowledged write is durable and readable by text at once. Its
+    /// meaning (vector similarity), similarity and temporal links, and
+    /// extracted facts follow: `pending_stages` lists that work and
+    /// `processing_lag` counts the space's memories still queued for it. To
+    /// read the write fully settled, send `wait: derived`, call
+    /// [`Self::wait_settled`] with the returned `lsn` (SPACE_STATUS
+    /// `settled_through_lsn` reaches it), or follow its stages on the
+    /// subscription feed.
+    ///
+    /// A space whose processing lag stays above its budget answers 503
+    /// `overloaded` with `Retry-After`; the client retries no sooner than that
+    /// hint, within its retry budget.
     pub async fn encode(&self, input: &EncodeInput) -> Result<EncodeResult, BrainHttpError> {
         self.send(reqwest::Method::POST, "/v1/memories", Some(input), true)
             .await

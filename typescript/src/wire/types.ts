@@ -228,13 +228,17 @@ export enum ForgetMode {
 
 /**
  * A background write-pipeline stage a freshly-encoded memory is still pending
- * (auto-edge, temporal-edge or extractor). A space write only ever reports the
- * extractor pending.
+ * (embedding, auto-edge, temporal-edge or extractor). A fresh memory lists
+ * `Embedding` first: its meaning (vector), then its links and facts, follow the
+ * acknowledgement.
  */
 export enum StageKind {
   AutoEdge = 0,
   TemporalEdge = 1,
   Extractor = 2,
+  /** The memory's embedding, written after the acknowledgement. Meaning
+   * (vector) reads and similarity edges see the memory once it completes. */
+  Embedding = 3,
 }
 
 /**
@@ -1355,6 +1359,8 @@ export interface SpaceStatusResponse {
   acceptedWriteLsn: bigint;
   settledThroughLsn: bigint;
   settled: boolean;
+  /** Writes whose memory still waits for its embedding. */
+  embeddingPending: bigint;
   extractionPending: bigint;
   entityResolutionPending: bigint;
   statementIndexingPending: bigint;
@@ -1367,6 +1373,10 @@ export interface SpaceStatusResponse {
   firstFailure: SpaceStatusFailure | null;
   latestFailure: SpaceStatusFailure | null;
   schemaRederivation: SchemaRederivationStatus;
+  /** Memories queued for embedding and extraction, as the space last measured them. */
+  processingLag: bigint;
+  /** The lag the space may reach before new writes wait for it to drain. */
+  processingLagBudget: bigint;
 }
 
 const schemaRederivationStates = ["idle", "running", "complete", "failed"] as const;
@@ -1451,6 +1461,7 @@ export function encodeSpaceStatusResponse(p: SpaceStatusResponse): Uint8Array {
       ["accepted_write_lsn", p.acceptedWriteLsn],
       ["settled_through_lsn", p.settledThroughLsn],
       ["settled", p.settled],
+      ["embedding_pending", p.embeddingPending],
       ["extraction_pending", p.extractionPending],
       ["entity_resolution_pending", p.entityResolutionPending],
       ["statement_indexing_pending", p.statementIndexingPending],
@@ -1463,6 +1474,8 @@ export function encodeSpaceStatusResponse(p: SpaceStatusResponse): Uint8Array {
       ["first_failure", p.firstFailure === null ? null : encodeStatusFailure(p.firstFailure)],
       ["latest_failure", p.latestFailure === null ? null : encodeStatusFailure(p.latestFailure)],
       ["schema_rederivation", encodeSchemaRederivation(p.schemaRederivation)],
+      ["processing_lag", p.processingLag],
+      ["processing_lag_budget", p.processingLagBudget],
     ]),
   );
 }
@@ -1473,6 +1486,7 @@ export function decodeSpaceStatusResponse(bytes: Uint8Array): SpaceStatusRespons
     acceptedWriteLsn: asU64(field(m, "accepted_write_lsn")),
     settledThroughLsn: asU64(field(m, "settled_through_lsn")),
     settled: asBool(field(m, "settled")),
+    embeddingPending: asU64(field(m, "embedding_pending")),
     extractionPending: asU64(field(m, "extraction_pending")),
     entityResolutionPending: asU64(field(m, "entity_resolution_pending")),
     statementIndexingPending: asU64(field(m, "statement_indexing_pending")),
@@ -1485,6 +1499,8 @@ export function decodeSpaceStatusResponse(bytes: Uint8Array): SpaceStatusRespons
     firstFailure: asOpt(field(m, "first_failure"), decodeStatusFailure),
     latestFailure: asOpt(field(m, "latest_failure"), decodeStatusFailure),
     schemaRederivation: decodeSchemaRederivation(field(m, "schema_rederivation")),
+    processingLag: asU64(field(m, "processing_lag")),
+    processingLagBudget: asU64(field(m, "processing_lag_budget")),
   };
 }
 
@@ -2442,6 +2458,10 @@ export interface EncodeResponse {
   /** Full synchronous write-analysis trace, present only when the request set
    * `trace = true`; absent (CBOR-omitted) otherwise. */
   trace?: EncodeTrace;
+  /** Memories of the space still queued for embedding and extraction when this
+   * write was acknowledged. Lag is not an error: a write is refused for lag only
+   * once the space stays above its budget past the write's deadline. */
+  processingLag: bigint;
 }
 
 /** Encode an ENCODE_RESP (`0x00A0`) payload (also the ENCODE_VECTOR_DIRECT reply). */
@@ -2462,6 +2482,7 @@ export function encodeEncodeResponse(p: EncodeResponse): Uint8Array {
     ["has_active_schema", p.hasActiveSchema],
   ]);
   if (p.trace != null) map.set("trace", encodeEncodeTrace(p.trace));
+  map.set("processing_lag", p.processingLag);
   return toCbor(map);
 }
 
@@ -2482,6 +2503,7 @@ export function decodeEncodeResponse(bytes: Uint8Array): EncodeResponse {
     embeddingModelFp: asBytes(field(m, "embedding_model_fp")),
     pendingStages: asArray(field(m, "pending_stages")).map((v) => asNum(v)),
     hasActiveSchema: asBool(field(m, "has_active_schema")),
+    processingLag: m.has("processing_lag") ? asU64(field(m, "processing_lag")) : 0n,
   };
   if (m.has("trace")) out.trace = decodeEncodeTrace(field(m, "trace"));
   return out;
@@ -5700,6 +5722,12 @@ export interface RecallAnswer {
   /** The recalled memories, in the order the server streamed them. */
   memories: MemoryResult[];
   eventResult: EventResult | null;
+  /** The space's settled watermark when the read started: every write at or
+   * below this LSN is fully visible to this read (meaning, links, facts). A
+   * memory matched by text can be newer. */
+  settledThroughLsn: bigint;
+  /** The space's newest accepted write when the read started. */
+  acceptedWriteLsn: bigint;
 }
 
 /**
@@ -5781,6 +5809,12 @@ export interface RecallResponseFrame {
    * when the request set `trace = true`; absent (CBOR-omitted) otherwise. */
   trace?: RecallTrace;
   eventResult?: EventResult | null;
+  /** The space's settled watermark when the read started: every write at or
+   * below this LSN is fully visible to this read (meaning, links, facts). A
+   * memory matched by text can be newer. */
+  settledThroughLsn: bigint;
+  /** The space's newest accepted write when the read started. */
+  acceptedWriteLsn: bigint;
 }
 
 /** Encode one RECALL_RESP (`0x00A1`) streamed frame. */
@@ -5805,6 +5839,8 @@ export function encodeRecallResponse(p: RecallResponseFrame): Uint8Array {
   map.set("estimated_remaining", p.estimatedRemaining);
   if (p.trace != null) map.set("trace", encodeRecallTrace(p.trace));
   setOptional(map, "event_result", p.eventResult, encodeEventResult);
+  map.set("settled_through_lsn", p.settledThroughLsn);
+  map.set("accepted_write_lsn", p.acceptedWriteLsn);
   return toCbor(map);
 }
 
@@ -5826,6 +5862,8 @@ export function decodeRecallResponse(bytes: Uint8Array): RecallResponseFrame {
     "estimated_remaining",
     "trace",
     "event_result",
+    "settled_through_lsn",
+    "accepted_write_lsn",
   ]);
   const out: RecallResponseFrame = {
     shape: asWireEnum(field(m, "shape"), AnswerShapeWire) as AnswerShapeWire,
@@ -5854,6 +5892,8 @@ export function decodeRecallResponse(bytes: Uint8Array): RecallResponseFrame {
     isFinal: asBool(field(m, "is_final")),
     cumulativeCount: asNum(field(m, "cumulative_count")),
     estimatedRemaining: asOpt(field(m, "estimated_remaining"), asNum),
+    settledThroughLsn: m.has("settled_through_lsn") ? asU64(field(m, "settled_through_lsn")) : 0n,
+    acceptedWriteLsn: m.has("accepted_write_lsn") ? asU64(field(m, "accepted_write_lsn")) : 0n,
   };
   if (m.has("trace")) out.trace = decodeRecallTrace(field(m, "trace"));
   if (m.has("event_result")) out.eventResult = asOpt(m.get("event_result"), decodeEventResult);
@@ -8358,6 +8398,7 @@ function decodeMemoryListPipeline(value: unknown): MemoryListPipeline {
 }
 
 export type MemoryPipelineStage =
+  | "embedding"
   | "extraction"
   | "entity_resolution"
   | "statement_indexing"
@@ -8368,6 +8409,7 @@ export type MemoryPipelineStage =
 
 function decodeMemoryPipelineStage(value: unknown): MemoryPipelineStage {
   return asTextVariant(value, [
+    "embedding",
     "extraction",
     "entity_resolution",
     "statement_indexing",

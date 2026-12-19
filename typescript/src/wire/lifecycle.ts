@@ -7,6 +7,8 @@ export enum LifecycleStage {
   StatementVectors = 4,
   AutoEdges = 5,
   TemporalEdges = 6,
+  /** The memory's embedding, written after the acknowledgement. */
+  Embedding = 7,
 }
 
 export enum LifecycleFailureCause {

@@ -3,9 +3,9 @@ protocol.json vendored from arc-labs-ai/brain-db
 Extracted from crates/brain-protocol/src and its referenced wire values in
 crates/brain-core/src at the committed revision below.
 
-commit: b83a40a6cc86e29ad8df1ad4d568aaef74d84b55
+commit: 9832f1a32bc0e123f2c9a9978cec9ae0e7251966
 date: 2026-12-19
-protocol.json sha256: 2e96eea2619da3d3f926ccb0b3eff0c7d6a1ade3b00d64ed54e50587aeffc3c0
+protocol.json sha256: 3cadca13f54b909fca4b22488e128c9fb69590236bfe2639ad01b6fa63975af4
 
 The manifest records native structs, enums, opcodes and serde declarations.
 The protocol gate compares the SDK bindings with these declarations.

@@ -170,6 +170,7 @@ async function serve(sock: net.Socket): Promise<void> {
     embeddingModelFp: new Uint8Array(16),
     pendingStages: [],
     hasActiveSchema: true,
+    processingLag: 0n,
   };
   await chan.write({
     opcode: Opcode.EncodeVectorDirectResp,

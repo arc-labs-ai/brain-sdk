@@ -91,6 +91,8 @@ async fn serve_recall_forget(mut sock: TcpStream) {
         cumulative_count: 1,
         estimated_remaining: Some(1),
         trace: None,
+        settled_through_lsn: 40,
+        accepted_write_lsn: 42,
     };
     write_streamed(&mut sock, Opcode::RecallResp, sid, &first, false).await;
 
@@ -110,6 +112,8 @@ async fn serve_recall_forget(mut sock: TcpStream) {
         cumulative_count: 2,
         estimated_remaining: Some(0),
         trace: None,
+        settled_through_lsn: 40,
+        accepted_write_lsn: 42,
     };
     write_streamed(&mut sock, Opcode::RecallResp, sid, &second, true).await;
 
@@ -251,6 +255,8 @@ async fn recall_streams_and_flattens_then_forget() {
         .await
         .expect("recall");
     assert_eq!(answer.value.shape, AnswerShapeWire::Passages);
+    assert_eq!(answer.value.settled_through_lsn, 40);
+    assert_eq!(answer.value.accepted_write_lsn, 42);
     assert_eq!(answer.value.memories.len(), 2);
     assert_eq!(answer.value.memories[0].text, "first hit");
     assert!(matches!(

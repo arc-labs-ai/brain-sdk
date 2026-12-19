@@ -734,6 +734,7 @@ it.each([
         ["accepted_write_lsn", 7],
         ["settled_through_lsn", 7],
         ["settled", true],
+        ["embedding_pending", 0],
         ["extraction_pending", 0],
         ["entity_resolution_pending", 0],
         ["statement_indexing_pending", 0],
@@ -746,6 +747,8 @@ it.each([
         ["first_failure", null],
         ["latest_failure", null],
         ["schema_rederivation", progress],
+        ["processing_lag", 0],
+        ["processing_lag_budget", 1024],
       ]),
     );
     const status = decodeSpaceStatusResponse(bytes);

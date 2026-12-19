@@ -110,6 +110,7 @@ async fn serve_member_until(mut sock: TcpStream, tag: u128, hang_up: bool, byes:
             pending_stages: vec![],
             has_active_schema: true,
             trace: None,
+            processing_lag: 0,
         };
         operation::write_reply(&mut sock, &frame, Opcode::EncodeResp, &resp).await;
     }

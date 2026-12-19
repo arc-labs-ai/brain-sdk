@@ -582,6 +582,18 @@ class BrainClient:
         The server owns the embedding, kind classification, salience, and edge extraction.
         The receipt value carries the Brain-assigned ``ingested_at`` clock.
 
+        The acknowledgement means the write is durable and its memory is readable
+        by text at once. Its meaning (vector similarity), similarity and temporal
+        links, and extracted facts follow: ``pending_stages`` lists that work and
+        ``processing_lag`` counts the space's memories still queued for it. To read
+        the write fully settled, send it with ``WaitMode.DERIVED``, wait until
+        SPACE_STATUS ``settled_through_lsn`` reaches the acknowledged ``lsn``
+        (``wait_settled``), or follow its stages on SUBSCRIBE.
+
+        A space whose processing lag stays above its budget refuses the write with
+        ``Overloaded`` and ``retry_after_ms``. A write carrying an idempotency key
+        is retried no sooner than that hint, within the retry budget.
+
         A request built with ``WaitMode.DERIVED`` blocks on the asynchronous
         half of the write and runs under ``derived_write_timeout`` instead of
         the flat ``request_timeout``; see :meth:`_encode_timeout`."""
@@ -641,6 +653,8 @@ class BrainClient:
                 claims=claims,
                 memories=memories,
                 event_result=frames[-1].event_result if frames else None,
+                settled_through_lsn=frames[-1].settled_through_lsn if frames else 0,
+                accepted_write_lsn=frames[-1].accepted_write_lsn if frames else 0,
             )
         )
 

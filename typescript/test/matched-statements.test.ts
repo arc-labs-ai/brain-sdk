@@ -93,6 +93,8 @@ const frame: RecallResponseFrame = {
   isFinal: true,
   cumulativeCount: 1,
   estimatedRemaining: 0,
+  settledThroughLsn: 0n,
+  acceptedWriteLsn: 0n,
 };
 
 function recallHttp(body: string) {

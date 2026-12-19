@@ -703,6 +703,7 @@ def test_schema_rederivation_status_round_trip(
             "accepted_write_lsn": 7,
             "settled_through_lsn": 7,
             "settled": True,
+            "embedding_pending": 0,
             "extraction_pending": 0,
             "entity_resolution_pending": 0,
             "statement_indexing_pending": 0,
@@ -724,6 +725,8 @@ def test_schema_rederivation_status_round_trip(
                 "pending": 0,
                 "failed": 0,
             },
+            "processing_lag": 0,
+            "processing_lag_budget": 1_024,
         }
     )
     status = decode_payload(t.SpaceStatusResponse, wire)

@@ -44,6 +44,7 @@ fn snapshot(poll: usize, failed: bool) -> SpaceStatusResponse {
         accepted_write_lsn: if poll == 1 { TARGET } else { TARGET + 1 },
         settled_through_lsn: if poll == 1 { TARGET - 1 } else { TARGET },
         settled: false,
+        embedding_pending: u64::from(!failed),
         extraction_pending: u64::from(!failed),
         entity_resolution_pending: 0,
         statement_indexing_pending: 0,
@@ -65,6 +66,8 @@ fn snapshot(poll: usize, failed: bool) -> SpaceStatusResponse {
             pending: SCHEMA_COUNTER + 5,
             failed: SCHEMA_COUNTER + 9,
         },
+        processing_lag: u64::from(!failed),
+        processing_lag_budget: 1_024,
     }
 }
 

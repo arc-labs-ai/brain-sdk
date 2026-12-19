@@ -633,6 +633,18 @@ export class BrainClient {
    * by hand or with {@link EncodeBuilder}.
    * Brain assigns the ingestion time returned as `ingestedAt`.
    *
+   * The acknowledgement means the write is durable and its memory is readable
+   * by text at once. Its meaning (vector similarity), similarity and temporal
+   * links, and extracted facts follow: `pendingStages` lists that work and
+   * `processingLag` counts the space's memories still queued for it. To read
+   * the write fully settled, send it with {@link WaitMode.Derived}, wait until
+   * SPACE_STATUS `settledThroughLsn` reaches the acknowledged `lsn`
+   * ({@link waitSettled}), or follow its stages on SUBSCRIBE.
+   *
+   * A space whose processing lag stays above its budget refuses the write with
+   * `Overloaded` and `retryAfterMs`. A write carrying an idempotency key is
+   * retried no sooner than that hint, within the retry budget.
+   *
    * A request built with {@link WaitMode.Derived} blocks on the asynchronous
    * half of the write and runs under `derivedWriteTimeoutMs` instead of the
    * flat `requestTimeoutMs`; see {@link encodeTimeoutMs}.
@@ -698,6 +710,8 @@ export class BrainClient {
         claims: last ? last.claims : [],
         memories: frames.flatMap((f) => f.memories),
         eventResult: last?.eventResult ?? null,
+        settledThroughLsn: last ? last.settledThroughLsn : 0n,
+        acceptedWriteLsn: last ? last.acceptedWriteLsn : 0n,
       },
     };
   }

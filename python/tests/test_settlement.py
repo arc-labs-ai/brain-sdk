@@ -97,6 +97,7 @@ def snapshot(accepted=TARGET, frontier=TARGET - 1, failure=None):
         frontier,
         accepted == frontier,
         pending,
+        pending,
         0,
         0,
         0,
@@ -106,6 +107,8 @@ def snapshot(accepted=TARGET, frontier=TARGET - 1, failure=None):
         0,
         int(failure is not None),
         schema_rederivation=SCHEMA_PROGRESS,
+        processing_lag=pending,
+        processing_lag_budget=1_024,
         **failure_fields,
     )
 

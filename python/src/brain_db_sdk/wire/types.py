@@ -108,12 +108,16 @@ class ForgetMode(IntEnum):
 class StageKind:
     """The write-pipeline background stage a subscription event reports, as its on-wire integer discriminant.
 
-    A space write lists only ``EXTRACTOR`` as pending.
+    A fresh memory lists ``EMBEDDING`` first: its meaning (vector), then its
+    links and facts, follow the acknowledgement.
     """
 
     AUTO_EDGE = 0
     TEMPORAL_EDGE = 1
     EXTRACTOR = 2
+    # The memory's embedding, written after the acknowledgement. Meaning
+    # (vector) reads and similarity edges see the memory once it completes.
+    EMBEDDING = 3
 
 
 class MemoryLifecycleState(str, Enum):
@@ -1505,6 +1509,10 @@ class EncodeResponse:
     # Full synchronous write-analysis trace, present only when the request set
     # ``trace = True``; omitted from the CBOR map otherwise.
     trace: Optional[EncodeTrace] = None
+    # Memories of the space still queued for embedding and extraction when
+    # this write was acknowledged. Lag is not an error: a write is refused for
+    # lag only once the space stays above its budget past the write's deadline.
+    processing_lag: int = 0
 
     def to_map(self) -> dict[str, Any]:
         m: dict[str, Any] = {
@@ -1524,6 +1532,7 @@ class EncodeResponse:
         }
         if self.trace is not None:
             m["trace"] = self.trace.to_map()
+        m["processing_lag"] = self.processing_lag
         return m
 
     @classmethod
@@ -1544,6 +1553,7 @@ class EncodeResponse:
             [_wire_enum(stage, StageKind) for stage in _event_array(m["pending_stages"])],
             _wire_bool(m["has_active_schema"]),
             _optional_from_map(m.get("trace"), EncodeTrace.from_map),
+            _wire_uint(m.get("processing_lag", 0), "processing_lag"),
         )
 
 
@@ -4335,6 +4345,12 @@ class RecallResponseFrame:
     # when the request set ``trace = True``; omitted from the CBOR map otherwise.
     trace: Optional[RecallTrace] = None
     event_result: Optional[EventResult] = None
+    # The space's settled watermark when the read started: every write at or
+    # below this LSN is fully visible to this read (meaning, links, facts). A
+    # memory matched by text can be newer.
+    settled_through_lsn: int = 0
+    # The space's newest accepted write when the read started.
+    accepted_write_lsn: int = 0
 
     def is_explicitly_empty(self) -> bool:
         """Whether this answer is the explicit "nothing" a cell-index read
@@ -4372,6 +4388,8 @@ class RecallResponseFrame:
             m["trace"] = self.trace.to_map()
         if self.event_result is not None:
             m["event_result"] = _encode_event_result(self.event_result)
+        m["settled_through_lsn"] = self.settled_through_lsn
+        m["accepted_write_lsn"] = self.accepted_write_lsn
         return m
 
     @classmethod
@@ -4393,6 +4411,8 @@ class RecallResponseFrame:
             "estimated_remaining",
             "trace",
             "event_result",
+            "settled_through_lsn",
+            "accepted_write_lsn",
         )
         cell = m.get("cell")
         trace = m.get("trace")
@@ -4412,6 +4432,8 @@ class RecallResponseFrame:
             m["estimated_remaining"],
             None if trace is None else RecallTrace.from_map(trace),
             _optional_from_map(m.get("event_result"), _decode_event_result),
+            _wire_uint(m.get("settled_through_lsn", 0), "settled_through_lsn"),
+            _wire_uint(m.get("accepted_write_lsn", 0), "accepted_write_lsn"),
         )
 
 
@@ -5340,6 +5362,12 @@ class RecallAnswer:
     memories: list[MemoryResult]
 
     event_result: Optional[EventResult] = None
+    # The space's settled watermark when the read started: every write at or
+    # below this LSN is fully visible to this read (meaning, links, facts). A
+    # memory matched by text can be newer.
+    settled_through_lsn: int = 0
+    # The space's newest accepted write when the read started.
+    accepted_write_lsn: int = 0
 
     @property
     def is_empty(self) -> bool:
@@ -5430,6 +5458,7 @@ def _wire_choice(value: str, choices: tuple[str, ...]) -> str:
 
 
 _MEMORY_PIPELINE_STAGES = (
+    "embedding",
     "extraction",
     "entity_resolution",
     "statement_indexing",
@@ -8978,6 +9007,8 @@ class LifecycleStage(IntEnum):
     STATEMENT_VECTORS = 4
     AUTO_EDGES = 5
     TEMPORAL_EDGES = 6
+    # The memory's embedding, written after the acknowledgement.
+    EMBEDDING = 7
 
 
 class LifecycleFailureCause(IntEnum):
@@ -12847,6 +12878,8 @@ class SpaceStatusResponse:
     accepted_write_lsn: int
     settled_through_lsn: int
     settled: bool
+    # Writes whose memory still waits for its embedding.
+    embedding_pending: int
     extraction_pending: int
     entity_resolution_pending: int
     statement_indexing_pending: int
@@ -12859,6 +12892,11 @@ class SpaceStatusResponse:
     first_failure: Optional[SpaceStatusFailure] = None
     latest_failure: Optional[SpaceStatusFailure] = None
     schema_rederivation: SchemaRederivationStatus = field(kw_only=True)
+    # Memories queued for embedding and extraction, as the space last measured
+    # them.
+    processing_lag: int = field(kw_only=True)
+    # The lag the space may reach before new writes wait for it to drain.
+    processing_lag_budget: int = field(kw_only=True)
 
     def to_map(self) -> dict[str, Any]:
         m = {entry.name: getattr(self, entry.name) for entry in fields(self)}

@@ -315,6 +315,12 @@ pub struct RecallAnswer {
     pub memories: Vec<MemoryResult>,
     /// Result of an explicit event query.
     pub event_result: Option<crate::wire::types::EventResultWire>,
+    /// The space's settled watermark when the read started: every write at or
+    /// below this LSN is fully visible to this read (meaning, links, facts).
+    /// A memory matched by text can be newer.
+    pub settled_through_lsn: u64,
+    /// The space's newest accepted write when the read started.
+    pub accepted_write_lsn: u64,
 }
 
 impl RecallAnswer {
@@ -655,6 +661,19 @@ impl BrainClient {
     /// Store an utterance and optional source context (ENCODE). Brain assigns
     /// the ingestion clock. The request can enroll the write in a transaction.
     ///
+    /// The acknowledgement means the write is durable and its memory is
+    /// readable by text at once. Its meaning (vector similarity), similarity
+    /// and temporal links, and extracted facts follow: `pending_stages` lists
+    /// that work and `processing_lag` counts the space's memories still queued
+    /// for it. To read the write fully settled, send it with
+    /// [`WaitMode::Derived`], wait until SPACE_STATUS `settled_through_lsn`
+    /// reaches the acknowledged `lsn` ([`Self::wait_settled`]), or follow its
+    /// stages on SUBSCRIBE.
+    ///
+    /// A space whose processing lag stays above its budget refuses the write
+    /// with `Overloaded` and `retry_after_ms`. A write carrying an idempotency
+    /// key is retried no sooner than that hint, within the retry budget.
+    ///
     /// A request built with [`WaitMode::Derived`] blocks on the asynchronous
     /// half of the write and runs under `derived_write_timeout` instead of the
     /// flat `request_timeout`; see [`ClientConfig::derived_write_timeout`].
@@ -710,9 +729,13 @@ impl BrainClient {
             let mut shape = AnswerShapeWire::Passages;
             let mut claims = Vec::new();
             let mut event_result = None;
+            let mut settled_through_lsn = 0;
+            let mut accepted_write_lsn = 0;
             for frame in frames {
                 shape = frame.shape;
                 claims = frame.claims;
+                settled_through_lsn = frame.settled_through_lsn;
+                accepted_write_lsn = frame.accepted_write_lsn;
                 if let Some(result) = frame.event_result {
                     event_result = Some(result);
                 }
@@ -723,6 +746,8 @@ impl BrainClient {
                 claims,
                 memories,
                 event_result,
+                settled_through_lsn,
+                accepted_write_lsn,
             }
         }))
     }

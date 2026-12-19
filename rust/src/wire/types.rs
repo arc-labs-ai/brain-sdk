@@ -175,6 +175,9 @@ pub enum StageKind {
     AutoEdge = 0,
     TemporalEdge = 1,
     Extractor = 2,
+    /// The memory's embedding, written after the acknowledgement. Meaning
+    /// (vector) reads and similarity edges see the memory once it completes.
+    Embedding = 3,
 }
 
 /// The one stored state a claim is in, as a read reports it.
@@ -739,6 +742,12 @@ pub struct EncodeResponse {
     /// + `pending_stages`; this field is the one-response alternative.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub trace: Option<EncodeTrace>,
+    /// Memories of the space still queued for embedding and extraction when
+    /// this write was acknowledged. Lag is not an error: a write is refused
+    /// for lag only once the space stays above its budget past the write's
+    /// deadline.
+    #[serde(default)]
+    pub processing_lag: u64,
 }
 
 /// Full synchronous write-analysis trace for one ENCODE, present when the
@@ -1734,6 +1743,14 @@ pub struct RecallResponseFrame {
     pub trace: Option<Box<RecallTrace>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_result: Option<EventResultWire>,
+    /// The space's settled watermark when the read started: every write at or
+    /// below this LSN is fully visible to this read (meaning, links, facts).
+    /// A memory matched by text can be newer.
+    #[serde(default)]
+    pub settled_through_lsn: u64,
+    /// The space's newest accepted write when the read started.
+    #[serde(default)]
+    pub accepted_write_lsn: u64,
 }
 
 impl RecallResponseFrame {
@@ -2710,6 +2727,7 @@ pub struct MemoryRowCounts {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryPipelineStageWire {
+    Embedding,
     Extraction,
     EntityResolution,
     StatementIndexing,
@@ -5337,6 +5355,8 @@ pub enum LifecycleStage {
     StatementVectors = 4,
     AutoEdges = 5,
     TemporalEdges = 6,
+    /// The memory's embedding, written after the acknowledgement.
+    Embedding = 7,
 }
 
 #[derive(
@@ -7343,6 +7363,8 @@ pub struct SpaceStatusResponse {
     pub accepted_write_lsn: u64,
     pub settled_through_lsn: u64,
     pub settled: bool,
+    /// Writes whose memory still waits for its embedding.
+    pub embedding_pending: u64,
     pub extraction_pending: u64,
     pub entity_resolution_pending: u64,
     pub statement_indexing_pending: u64,
@@ -7355,6 +7377,11 @@ pub struct SpaceStatusResponse {
     pub first_failure: Option<SpaceStatusFailure>,
     pub latest_failure: Option<SpaceStatusFailure>,
     pub schema_rederivation: SchemaRederivationStatus,
+    /// Memories queued for embedding and extraction, as the space last
+    /// measured them.
+    pub processing_lag: u64,
+    /// The lag the space may reach before new writes wait for it to drain.
+    pub processing_lag_budget: u64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

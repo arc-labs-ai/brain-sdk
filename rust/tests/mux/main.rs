@@ -234,6 +234,7 @@ fn encode_response(req: &EncodeRequest, space_id: [u8; 16]) -> EncodeResponse {
         pending_stages: vec![],
         has_active_schema: true,
         trace: None,
+        processing_lag: 0,
     }
 }
 

@@ -48,6 +48,7 @@ function snapshot(poll: number, failed = false): SpaceStatusResponse {
     acceptedWriteLsn: poll === 1 ? TARGET : TARGET + 1n,
     settledThroughLsn: poll === 1 ? TARGET - 1n : TARGET,
     settled: false,
+    embeddingPending: failed ? 0n : 1n,
     extractionPending: failed ? 0n : 1n,
     entityResolutionPending: 0n,
     statementIndexingPending: 0n,
@@ -69,6 +70,8 @@ function snapshot(poll: number, failed = false): SpaceStatusResponse {
       pending: SCHEMA_COUNTER + 5n,
       failed: SCHEMA_COUNTER + 9n,
     },
+    processingLag: failed ? 0n : 1n,
+    processingLagBudget: 1_024n,
   };
 }
 

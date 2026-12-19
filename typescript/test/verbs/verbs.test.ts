@@ -156,6 +156,8 @@ async function serveRecallForget(sock: net.Socket): Promise<void> {
     isFinal: false,
     cumulativeCount: 1,
     estimatedRemaining: 1,
+    settledThroughLsn: 40n,
+    acceptedWriteLsn: 42n,
   };
   await chan.write({
     opcode: Opcode.RecallResp,
@@ -178,6 +180,8 @@ async function serveRecallForget(sock: net.Socket): Promise<void> {
     isFinal: true,
     cumulativeCount: 2,
     estimatedRemaining: 0,
+    settledThroughLsn: 40n,
+    acceptedWriteLsn: 42n,
   };
   await chan.write({
     opcode: Opcode.RecallResp,
@@ -233,6 +237,7 @@ describe("verbs", () => {
       // across every frame.
       expect(answer.shape).toBe(AnswerShapeWire.Passages);
       expect(answer.claims).toEqual([]);
+      expect([answer.settledThroughLsn, answer.acceptedWriteLsn]).toEqual([40n, 42n]);
       expect(answer.memories.length).toBe(2);
       expect(answer.memories[0]!.text).toBe("first hit");
       expect(answer.memories[1]!.text).toBe("second hit");

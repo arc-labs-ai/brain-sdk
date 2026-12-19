@@ -104,6 +104,7 @@ async function serveMember(sock: net.Socket, tag: bigint): Promise<void> {
       embeddingModelFp: new Uint8Array(16),
       pendingStages: [],
       hasActiveSchema: true,
+      processingLag: 0n,
     };
     await chan.write({
       opcode: Opcode.EncodeResp,

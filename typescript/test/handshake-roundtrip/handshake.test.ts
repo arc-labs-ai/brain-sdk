@@ -127,8 +127,9 @@ async function serveOne(sock: net.Socket): Promise<void> {
     ingestedAt: 1_700_000_000_000_000_001n,
     edgesOutCount: 0,
     embeddingModelFp: new Uint8Array(16).fill(0x22),
-    pendingStages: [StageKind.AutoEdge, StageKind.Extractor],
+    pendingStages: [StageKind.Embedding, StageKind.AutoEdge, StageKind.Extractor],
     hasActiveSchema: true,
+    processingLag: 7n,
   };
   await chan.write({
     opcode: Opcode.EncodeResp,
@@ -179,7 +180,12 @@ describe("connection / handshake", () => {
       expect(resp.lsn).toBe(42n);
       expect(resp.sessionId).toBe(req.sessionId);
       expect([...resp.spaceId]).toEqual([...client.spaceId]);
-      expect(resp.pendingStages).toEqual([StageKind.AutoEdge, StageKind.Extractor]);
+      expect(resp.pendingStages).toEqual([
+        StageKind.Embedding,
+        StageKind.AutoEdge,
+        StageKind.Extractor,
+      ]);
+      expect(resp.processingLag).toBe(7n);
 
       await client.close();
     } finally {

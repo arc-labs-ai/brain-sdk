@@ -72,6 +72,7 @@ function encodeResponse(req: EncodeRequest, spaceId: Uint8Array): EncodeResponse
     embeddingModelFp: new Uint8Array(16),
     pendingStages: [],
     hasActiveSchema: true,
+    processingLag: 0n,
   };
 }
 
