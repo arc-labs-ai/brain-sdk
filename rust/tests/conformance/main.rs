@@ -1501,10 +1501,12 @@ fn an_unresolved_agent_reference_is_reported_at_the_role_ref() {
         diagnostic.kind(),
         AdmissionDiagnosticKind::UnresolvedReference
     );
-    assert!(serde_json::from_value::<AdmissionDiagnostic>(serde_json::json!({
-        "ordinal": 0, "kind": "unresolved_reference", "path": null
-    }))
-    .is_err());
+    assert!(
+        serde_json::from_value::<AdmissionDiagnostic>(serde_json::json!({
+            "ordinal": 0, "kind": "unresolved_reference", "path": null
+        }))
+        .is_err()
+    );
 }
 
 #[test]
@@ -1518,7 +1520,9 @@ fn compose_paths_follow_the_engine_field_grammar() {
     ] {
         assert!(path.parse::<FactFieldPath>().is_ok(), "{path}");
     }
-    assert!("facts[0].value_time.anchor".parse::<FactFieldPath>().is_err());
+    assert!("facts[0].value_time.anchor"
+        .parse::<FactFieldPath>()
+        .is_err());
 }
 
 #[test]

@@ -102,8 +102,7 @@ fn validate(text: &str) -> Result<(), InvalidFactFieldPath> {
                 (
                     ".roles",
                     "" | ".role" | ".quote" | ".value" | ".name" | ".kind" | ".ref"
-                )
-                    | (".circumstances", "" | ".kind" | ".quote" | ".value")
+                ) | (".circumstances", "" | ".kind" | ".quote" | ".value")
                     | (".links", "" | ".relation" | ".target")
             )
         }
