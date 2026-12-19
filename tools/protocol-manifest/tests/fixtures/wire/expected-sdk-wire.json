@@ -1904,6 +1904,10 @@
     {
      "discriminant": 6,
      "name": "TemporalEdges"
+    },
+    {
+     "discriminant": 7,
+     "name": "Embedding"
     }
    ]
   },
@@ -2370,6 +2374,9 @@
     "rename_all": "snake_case"
    },
    "variants": [
+    {
+     "name": "Embedding"
+    },
     {
      "name": "Extraction"
     },
@@ -4300,6 +4307,10 @@
     {
      "discriminant": 2,
      "name": "Extractor"
+    },
+    {
+     "discriminant": 3,
+     "name": "Embedding"
     }
    ]
   },
@@ -5893,6 +5904,13 @@
       "skip_serializing_if": "Option::is_none"
      },
      "type": "Option<EncodeTrace>"
+    },
+    {
+     "name": "processing_lag",
+     "serde": {
+      "default": true
+     },
+     "type": "u64"
     }
    ],
    "serde": {}
@@ -11305,6 +11323,20 @@
       "skip_serializing_if": "Option::is_none"
      },
      "type": "Option<EventResultWire>"
+    },
+    {
+     "name": "settled_through_lsn",
+     "serde": {
+      "default": true
+     },
+     "type": "u64"
+    },
+    {
+     "name": "accepted_write_lsn",
+     "serde": {
+      "default": true
+     },
+     "type": "u64"
     }
    ],
    "serde": {}
@@ -14477,6 +14509,11 @@
      "type": "bool"
     },
     {
+     "name": "embedding_pending",
+     "serde": {},
+     "type": "u64"
+    },
+    {
      "name": "extraction_pending",
      "serde": {},
      "type": "u64"
@@ -14535,6 +14572,16 @@
      "name": "schema_rederivation",
      "serde": {},
      "type": "SchemaRederivationStatus"
+    },
+    {
+     "name": "processing_lag",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "processing_lag_budget",
+     "serde": {},
+     "type": "u64"
     }
    ],
    "serde": {}
