@@ -692,12 +692,15 @@ def test_a_compose_refusal_names_an_unsourced_denial() -> None:
 
 
 def test_a_repeating_time_reads_back_with_its_rule_and_reencodes_byte_for_byte() -> None:
-    raw = from_cbor((CORPUS.parent / "write-receipt-inspect.bin").read_bytes())
+    corpus = (CORPUS.parent / "write-receipt-inspect.bin").read_bytes()
+    raw = from_cbor(corpus)
     row = raw["assertion_inspect"]["assertions"]["rows"][0]
     time = row["circumstances"][0]["value"]["time"]
+    once_time = to_cbor(time)
+    assert corpus.count(once_time) == 1
     time["value"] = None
     time["rule"] = "FREQ=MONTHLY;BYDAY=1MO"
-    repeating = to_cbor(raw)
+    repeating = corpus.replace(once_time, to_cbor(time))
     inspected = decode_payload(t.MemoryInspectResponse, repeating)
     assert encode_payload(inspected) == repeating
     assert inspected.assertion_inspect is not None

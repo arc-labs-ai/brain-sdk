@@ -670,9 +670,17 @@ it("reads a repeating time with its rule and re-encodes it after the explanation
     string,
     unknown
   >;
+  const onceTime = toCbor(time);
+  const at = bytes.indexOf(onceTime);
+  expect(at).toBeGreaterThanOrEqual(0);
+  expect(bytes.indexOf(onceTime, at + 1)).toBe(-1);
   time.set("value", null);
   time.set("rule", "FREQ=MONTHLY;BYDAY=1MO");
-  const repeating = toCbor(raw);
+  const repeating = Buffer.concat([
+    bytes.subarray(0, at),
+    toCbor(time),
+    bytes.subarray(at + onceTime.length),
+  ]);
   const inspected = decodeMemoryInspectResponse(repeating);
   expect(inspected.assertionInspect?.assertions.rows[0]).toMatchObject({
     circumstances: [
