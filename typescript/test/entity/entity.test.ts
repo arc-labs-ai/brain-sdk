@@ -1,11 +1,7 @@
 /**
  * Feature: typed-graph ENTITY verbs on a created space — create converges on
- * a same-name entity, and the editing verbs are refused (integration, real
- * server).
- *
- * A space's graph is written by extraction, ENTITY_CREATE and RELATION_CREATE.
- * ENTITY_UPDATE, RENAME, MERGE, UNMERGE and TOMBSTONE are refused there with
- * `InvalidArgument` and "is not supported on an exact space".
+ * a same-name entity, and ENTITY_UPDATE, RENAME, MERGE, UNMERGE and TOMBSTONE
+ * commit in the space (integration, real server).
  *
  * Gated on `BRAIN_SDK_IT_DATA` (see `scripts/it-server.sh`); skips offline.
  */
@@ -13,8 +9,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { BrainClient } from "../../src/client.js";
-import { isUnsupportedOnExactSpace } from "../../src/errors.js";
-import { connectFresh, itTarget, rejectionOf, uniqueName } from "../common/harness.js";
+import { connectFresh, itTarget, uniqueName } from "../common/harness.js";
 
 const T = itTarget();
 
@@ -30,12 +25,6 @@ async function createEntity(client: BrainClient, name: string): Promise<Uint8Arr
     })
   ).value;
   return r.entityId;
-}
-
-/** Assert `call` is refused as not supported on an exact space. */
-async function expectRefused(call: Promise<unknown>): Promise<void> {
-  const err = await rejectionOf(call);
-  expect(isUnsupportedOnExactSpace(err), String(err)).toBe(true);
 }
 
 describe.skipIf(T === null)("entity (integration)", () => {
@@ -56,46 +45,61 @@ describe.skipIf(T === null)("entity (integration)", () => {
     }
   });
 
-  it("update, rename and tombstone are refused", async () => {
+  it("update, rename and tombstone commit in the space", async () => {
     const { client } = await connectFresh(t);
     try {
-      const id = await createEntity(client, uniqueName("Ada"));
+      const name = uniqueName("Ada");
+      const id = await createEntity(client, name);
 
-      await expectRefused(
-        client.updateEntity({
+      const attributes = new TextEncoder().encode("role=mathematician");
+      const updated = (
+        await client.updateEntity({
           entityId: id,
-          canonicalName: uniqueName("Ada Lovelace"),
+          canonicalName: name,
           aliases: ["Ada"],
-          attributesBlob: new TextEncoder().encode("role=mathematician"),
-        }),
-      );
-      await expectRefused(
-        client.renameEntity({
-          entityId: id,
-          newCanonicalName: uniqueName("Countess Lovelace"),
-        }),
-      );
-      await expectRefused(client.tombstoneEntity({ entityId: id, reason: "test cleanup" }));
+          attributesBlob: attributes,
+        })
+      ).value.entity;
+      expect([...updated.entityId]).toEqual([...id]);
+      expect([...updated.attributesBlob]).toEqual([...attributes]);
+
+      const newName = uniqueName("Countess Lovelace");
+      const renamed = (await client.renameEntity({ entityId: id, newCanonicalName: newName })).value
+        .entity;
+      expect([...renamed.entityId]).toEqual([...id]);
+      const got = (await client.getEntity({ entityId: id, actAs: null })).value.entity;
+      expect(
+        got.canonicalName === newName || got.aliases.includes(newName),
+        JSON.stringify({ canonicalName: got.canonicalName, aliases: got.aliases }),
+      ).toBe(true);
+
+      const tombstoned = (await client.tombstoneEntity({ entityId: id, reason: "test cleanup" }))
+        .value;
+      expect(tombstoned.tombstonedAtUnixNanos).toBeGreaterThan(0n);
     } finally {
       await client.close();
     }
   });
 
-  it("merge and unmerge are refused", async () => {
+  it("merge and unmerge commit in the space", async () => {
     const { client } = await connectFresh(t);
     try {
       const survivor = await createEntity(client, uniqueName("NYC"));
       const merged = await createEntity(client, uniqueName("New York City"));
 
-      await expectRefused(
-        client.mergeEntities({
+      const merge = (
+        await client.mergeEntities({
           survivor,
           merged,
           confidence: 0.95,
           reason: "same city",
-        }),
-      );
-      await expectRefused(client.unmergeEntity({ mergedEntity: merged }));
+        })
+      ).value;
+      expect(merge.auditId.some((byte) => byte !== 0)).toBe(true);
+      expect(merge.gracePeriodSeconds).toBeGreaterThan(0n);
+
+      const restored = (await client.unmergeEntity({ mergedEntity: merged })).value;
+      expect([...restored.restoredEntityId]).toEqual([...merged]);
     } finally {
       await client.close();
     }

@@ -237,12 +237,12 @@ Every verb that streams has a `*Frames()` sibling handing back raw frames instea
 
 | | Verbs |
 |---|---|
-| **Memories** | `encode` · `recall` · `forget` · `link` / `unlink` · `encodeVectorDirect` |
-| **Ask** | `plan` · `reason` · `queryExplain` / `queryTrace` |
-| **Entities** | `createEntity` (a same-name entity returns its existing id, never a conflict; needs no subject; up to 8 `aliases`, each non-blank and at most 256 bytes) · `getEntity` · `resolveEntity` · `listEntities` · `updateEntity`† · `renameEntity`† · `mergeEntities`† / `unmergeEntity`† · `tombstoneEntity`† |
-| **Statements** | `createStatement` · `getStatement` · `listStatements` · `statementHistory` · `supersedeStatement`† · `retractStatement`† · `tombstoneStatement`† |
-| **Claim currency** | `resolveStatementConflict`† · `voidStatement`† · `retierStatement`† — each needs the `RESOLVE` capability *and* a trust tier at least the highest in the contest; `retierStatement` adds a second bound, that the target tier may not exceed the acting identity's own |
-| **Relations** | `createRelation` (1–8 evidence memories; properties†) · `getRelation` · `listRelationsFrom` / `listRelationsTo` · `traverseRelations` · `supersedeRelation`† · `tombstoneRelation`† |
+| **Memories** | `encode` · `recall` · `forget` · `link` / `unlink` · `encodeVectorDirect`† |
+| **Ask** | `plan` · `reason` · `queryExplain` / `queryTrace`† |
+| **Entities** | `createEntity` (a same-name entity returns its existing id, never a conflict; needs no subject; up to 8 `aliases`, each non-blank and at most 256 bytes) · `getEntity` · `resolveEntity` (`allowCreate`†) · `listEntities` · `updateEntity` · `renameEntity` · `mergeEntities` / `unmergeEntity` · `tombstoneEntity` |
+| **Statements** | `createStatement` · `getStatement` · `listStatements` · `statementHistory` · `supersedeStatement` · `retractStatement` · `tombstoneStatement` |
+| **Claim currency** | `resolveStatementConflict` · `voidStatement` · `retierStatement` — each needs the `RESOLVE` capability *and* a trust tier at least the highest in the contest; `retierStatement` adds a second bound, that the target tier may not exceed the acting identity's own |
+| **Relations** | `createRelation` (1–8 evidence memories; properties†) · `getRelation` · `listRelationsFrom` / `listRelationsTo` · `traverseRelations` · `supersedeRelation` (properties†) · `tombstoneRelation` |
 | **Schema** | `uploadSchema` · `getSchema` · `listSchemas` · `validateSchema` · `replaceSchema` · `dropSchema` · `materializeProcedural` |
 | **Transactions** | `txnBegin` · `txnCommit` · `txnAbort` |
 | **Change feed** | `subscribe` → an async-iterable `Subscription` · `cancelStream` |
@@ -253,9 +253,10 @@ Every verb that streams has a `*Frames()` sibling handing back raw frames instea
 † Refused on a created space with wire code `ExactSpaceUnsupported` (`0x004E`).
 On HTTP, the refusal uses status 400 and `engine_code: exact_space_unsupported`.
 Use `isUnsupportedOnExactSpace(err)` from the corresponding client tier to
-recognize the refusal. Retrying gives the same answer. A space's graph is written by
-extraction, `createEntity` and `createRelation`, and a claim there is corrected
-by writing a new memory or creating a new statement. `createRelation` refuses a non-empty `propertiesBlob` there, and its
+recognize the refusal. Retrying gives the same answer. A space's entities are
+created by extraction, `createEntity` and `createRelation`, never by
+`resolveEntity`; entity, relation and statement edits commit in the space.
+`createRelation` and `supersedeRelation` refuse a non-empty `propertiesBlob` there, and `createRelation`'s
 `evidence` must name 1 to 8 active memories in the caller's space — each id the
 16-byte big-endian form of the `memoryId` `encode` returned. Memory listing and
 the statement, entity, graph and relation reads answer from the caller's space

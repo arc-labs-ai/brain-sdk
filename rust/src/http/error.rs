@@ -300,12 +300,11 @@ impl BrainHttpError {
     /// Whether the operation is refused on an exact space: HTTP 400 with
     /// engine code `exact_space_unsupported`.
     ///
-    /// A created space refuses entity update, rename, merge, unmerge and
-    /// tombstone; relation supersede and tombstone; statement supersede,
-    /// tombstone, retract, void, conflict resolution and retier; and a
-    /// relation create that carries properties. A claim is corrected by
-    /// writing a new memory or creating a new statement. No retry or
-    /// different argument makes the operation succeed on that space.
+    /// A created space refuses an entity resolve that would create an
+    /// entity, a relation create or supersede that carries properties, a
+    /// direct-vector memory write and a query trace. Entity, relation and
+    /// statement edits commit in the space. No retry makes the refused
+    /// request succeed on that space.
     #[must_use]
     pub fn is_unsupported_on_exact_space(&self) -> bool {
         self.status == 400 && self.engine_code.as_deref() == Some("exact_space_unsupported")
@@ -433,18 +432,18 @@ mod tests {
             "wrong HTTP status"
         );
 
-        let legacy = BrainHttpError::from_body(
+        let generic = BrainHttpError::from_body(
             400,
-            r#"{"type":"https://errors.arc-labs.ai/request/invalid","code":"request.invalid","engine_code":"invalid_argument","detail":"ENTITY_MERGE is not supported on an exact space"}"#,
+            r#"{"type":"https://errors.arc-labs.ai/request/invalid","code":"request.invalid","engine_code":"invalid_argument","detail":"QUERY_TRACE is not supported on an exact space"}"#,
         );
         assert!(
-            !legacy.is_unsupported_on_exact_space(),
+            !generic.is_unsupported_on_exact_space(),
             "generic engine code"
         );
 
         let missing = BrainHttpError::from_body(
             400,
-            r#"{"type":"https://errors.arc-labs.ai/request/invalid","code":"request.invalid","detail":"ENTITY_MERGE is not supported on an exact space"}"#,
+            r#"{"type":"https://errors.arc-labs.ai/request/invalid","code":"request.invalid","detail":"QUERY_TRACE is not supported on an exact space"}"#,
         );
         assert!(
             !missing.is_unsupported_on_exact_space(),
@@ -453,7 +452,7 @@ mod tests {
 
         let space_required = BrainHttpError::from_body(
             400,
-            r#"{"type":"https://errors.arc-labs.ai/request/invalid","code":"request.invalid","engine_code":"space_required","detail":"ENTITY_MERGE is not supported on an exact space"}"#,
+            r#"{"type":"https://errors.arc-labs.ai/request/invalid","code":"request.invalid","engine_code":"space_required","detail":"QUERY_TRACE is not supported on an exact space"}"#,
         );
         assert!(
             !space_required.is_unsupported_on_exact_space(),

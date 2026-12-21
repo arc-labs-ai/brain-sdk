@@ -35,8 +35,8 @@ const NEVER_CREATED =
   "space not found: this space was never created; create it with SPACE_CREATE first";
 
 const EXACT_SPACE_REFUSALS = [
-  "ENTITY_MERGE is not supported on an exact space: its graph is written by extraction, ENTITY_CREATE and RELATION_CREATE",
-  "STATEMENT_SUPERSEDE is not supported on an exact space: its claims are read through STATEMENT_GET, STATEMENT_LIST, STATEMENT_HISTORY and RECALL",
+  "ENTITY_RESOLVE is not supported on an exact space: its graph is written by extraction, ENTITY_CREATE and RELATION_CREATE",
+  "QUERY_TRACE is not supported on an exact space: its memories are read through RECALL and QUERY_EXPLAIN",
   "RELATION_CREATE properties are not supported on an exact space",
   "Choose a different operation",
 ];

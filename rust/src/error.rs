@@ -340,15 +340,14 @@ impl BrainError {
 
     /// Whether the server returned `ExactSpaceUnsupported` (`0x004E`).
     ///
-    /// A created space refuses ENTITY_UPDATE, ENTITY_RENAME, ENTITY_MERGE,
-    /// ENTITY_UNMERGE, ENTITY_TOMBSTONE, RELATION_SUPERSEDE,
-    /// RELATION_TOMBSTONE, STATEMENT_SUPERSEDE, STATEMENT_TOMBSTONE,
-    /// STATEMENT_RETRACT, STATEMENT_VOID, STATEMENT_RESOLVE_CONFLICT,
-    /// STATEMENT_RETIER, and a RELATION_CREATE that carries properties. Its
-    /// graph is written by extraction, ENTITY_CREATE and RELATION_CREATE; a
-    /// claim is corrected by writing a new memory or creating a new
-    /// statement. **Terminal** — no retry or different argument makes the
-    /// verb succeed on that space.
+    /// A created space refuses an ENTITY_RESOLVE that would create an
+    /// entity, a RELATION_CREATE or RELATION_SUPERSEDE that carries
+    /// properties, ENCODE_VECTOR_DIRECT, QUERY_TRACE, and the merge-proposal
+    /// and contradiction-audit admin verbs (ADMIN_LIST_MERGE_PROPOSALS,
+    /// ADMIN_APPROVE_MERGE, ADMIN_REJECT_MERGE,
+    /// ADMIN_LIST_PENDING_CONTRADICTIONS). Entity, relation and statement
+    /// edits commit in the space. **Terminal** — no retry makes the refused
+    /// request succeed on that space.
     #[must_use]
     pub fn is_unsupported_on_exact_space(&self) -> bool {
         matches!(
@@ -430,14 +429,13 @@ mod tests {
         assert!(refusal.is_unsupported_on_exact_space());
         assert!(!refusal.is_space_not_found());
 
-        let former_message = "ENTITY_MERGE is not supported on an exact space";
-        assert!(
-            !server(ErrorCodeWire::InvalidArgument, former_message).is_unsupported_on_exact_space()
-        );
+        let refusal_message = "QUERY_TRACE is not supported on an exact space";
+        assert!(!server(ErrorCodeWire::InvalidArgument, refusal_message)
+            .is_unsupported_on_exact_space());
 
         let space_required = ErrorCodeWire::SpaceRequired;
         assert_eq!(space_required, ErrorCodeWire::SpaceRequired);
-        assert!(!server(space_required, former_message).is_unsupported_on_exact_space());
+        assert!(!server(space_required, refusal_message).is_unsupported_on_exact_space());
     }
 
     #[test]
@@ -445,7 +443,7 @@ mod tests {
         assert!(!server(ErrorCodeWire::PermissionDenied, "space not found").is_space_not_found());
         assert!(!server(
             ErrorCodeWire::PermissionDenied,
-            "ENTITY_MERGE is not supported on an exact space"
+            "QUERY_TRACE is not supported on an exact space"
         )
         .is_unsupported_on_exact_space());
         let other = server(ErrorCodeWire::InvalidArgument, "text must not be empty");

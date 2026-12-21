@@ -932,9 +932,6 @@ impl BrainClient {
     }
 
     /// Replace an entity's name, aliases, and attributes (ENTITY_UPDATE).
-    ///
-    /// Refused on an exact space with `InvalidArgument` (`0x0040`); see
-    /// [`BrainError::is_unsupported_on_exact_space`].
     pub async fn update_entity(
         &self,
         request: &EntityUpdateRequest,
@@ -952,9 +949,6 @@ impl BrainClient {
 
     /// Rename an entity, optionally keeping the old name as an alias
     /// (ENTITY_RENAME).
-    ///
-    /// Refused on an exact space with `InvalidArgument` (`0x0040`); see
-    /// [`BrainError::is_unsupported_on_exact_space`].
     pub async fn rename_entity(
         &self,
         request: &EntityRenameRequest,
@@ -972,9 +966,6 @@ impl BrainClient {
 
     /// Merge two entities that are the same real-world thing (ENTITY_MERGE).
     /// Reversible within the returned grace window via [`Self::unmerge_entity`].
-    ///
-    /// Refused on an exact space with `InvalidArgument` (`0x0040`); see
-    /// [`BrainError::is_unsupported_on_exact_space`].
     pub async fn merge_entities(
         &self,
         request: &EntityMergeRequest,
@@ -991,9 +982,6 @@ impl BrainClient {
     }
 
     /// Undo a merge within its grace window (ENTITY_UNMERGE).
-    ///
-    /// Refused on an exact space with `InvalidArgument` (`0x0040`); see
-    /// [`BrainError::is_unsupported_on_exact_space`].
     pub async fn unmerge_entity(
         &self,
         request: &EntityUnmergeRequest,
@@ -1011,9 +999,6 @@ impl BrainClient {
 
     /// Retire an entity with an audit reason (ENTITY_TOMBSTONE). Soft: the row
     /// survives but drops out of resolution and traversal.
-    ///
-    /// Refused on an exact space with `InvalidArgument` (`0x0040`); see
-    /// [`BrainError::is_unsupported_on_exact_space`].
     pub async fn tombstone_entity(
         &self,
         request: &EntityTombstoneRequest,
@@ -1051,7 +1036,7 @@ impl BrainClient {
     /// `evidence` must name 1 to 8 active memories in the caller's space;
     /// [`memory_id_bytes`] converts a memory id to its evidence bytes. A
     /// request carrying a non-empty `properties_blob` is refused on an exact
-    /// space with `InvalidArgument` (`0x0040`); see
+    /// space with `ExactSpaceUnsupported` (`0x004E`); see
     /// [`BrainError::is_unsupported_on_exact_space`].
     pub async fn create_relation(
         &self,
@@ -1104,7 +1089,8 @@ impl BrainClient {
 
     /// Revise a relation, keeping both on one chain (RELATION_SUPERSEDE).
     ///
-    /// Refused on an exact space with `InvalidArgument` (`0x0040`); see
+    /// A replacement carrying a non-empty `properties_blob` is refused on an
+    /// exact space with `ExactSpaceUnsupported` (`0x004E`); see
     /// [`BrainError::is_unsupported_on_exact_space`].
     pub async fn supersede_relation(
         &self,
@@ -1122,9 +1108,6 @@ impl BrainClient {
     }
 
     /// Soft-retire a relation with a reason (RELATION_TOMBSTONE).
-    ///
-    /// Refused on an exact space with `InvalidArgument` (`0x0040`); see
-    /// [`BrainError::is_unsupported_on_exact_space`].
     pub async fn tombstone_relation(
         &self,
         request: &RelationTombstoneRequest,
@@ -1999,9 +1982,6 @@ impl BrainClient {
 
     /// Replace a statement with a revised one (STATEMENT_SUPERSEDE), keeping
     /// both on the same chain so history is preserved.
-    ///
-    /// Refused on an exact space with `InvalidArgument` (`0x0040`); see
-    /// [`BrainError::is_unsupported_on_exact_space`].
     pub async fn supersede_statement(
         &self,
         request: &StatementSupersedeRequest,
@@ -2019,9 +1999,6 @@ impl BrainClient {
 
     /// Retire a statement with a coded reason (STATEMENT_TOMBSTONE). Soft and
     /// recoverable.
-    ///
-    /// Refused on an exact space with `InvalidArgument` (`0x0040`); see
-    /// [`BrainError::is_unsupported_on_exact_space`].
     pub async fn tombstone_statement(
         &self,
         request: &StatementTombstoneRequest,
@@ -2039,10 +2016,6 @@ impl BrainClient {
 
     /// Assert a statement was wrong (STATEMENT_RETRACT). Unlike a tombstone,
     /// retraction schedules a hard-zero so a genuine mistake gets scrubbed.
-    ///
-    /// Refused on an exact space with `InvalidArgument` (`0x0040`); see
-    /// [`BrainError::is_unsupported_on_exact_space`]. Correct a claim on a
-    /// space by writing a new memory or creating a new statement.
     pub async fn retract_statement(
         &self,
         request: &StatementRetractRequest,
@@ -2067,10 +2040,6 @@ impl BrainClient {
     /// **and** a trust tier at least the highest present in the contest, so a
     /// connection whose `can_resolve` is set can still be refused a
     /// particular contest.
-    ///
-    /// Refused on an exact space with `InvalidArgument` (`0x0040`); see
-    /// [`BrainError::is_unsupported_on_exact_space`]. Correct a claim on a
-    /// space by writing a new memory or creating a new statement.
     pub async fn resolve_statement_conflict(
         &self,
         request: &StatementResolveConflictRequest,
@@ -2092,10 +2061,6 @@ impl BrainClient {
     /// the interval is excluded from every world-time read rather than dated,
     /// and every `valid_to` the voided claim imposed on the claims it beat is
     /// given back. Same gate as [`Self::resolve_statement_conflict`].
-    ///
-    /// Refused on an exact space with `InvalidArgument` (`0x0040`); see
-    /// [`BrainError::is_unsupported_on_exact_space`]. Correct a claim on a
-    /// space by writing a new memory or creating a new statement.
     pub async fn void_statement(
         &self,
         request: &StatementVoidRequest,
@@ -2117,10 +2082,6 @@ impl BrainClient {
     /// — otherwise rewriting a claim would become an upgrade path. Two
     /// bounds: the currency-moving gate, and a target tier no higher than the
     /// acting identity's own.
-    ///
-    /// Refused on an exact space with `InvalidArgument` (`0x0040`); see
-    /// [`BrainError::is_unsupported_on_exact_space`]. Correct a claim on a
-    /// space by writing a new memory or creating a new statement.
     pub async fn retier_statement(
         &self,
         request: &StatementRetierRequest,

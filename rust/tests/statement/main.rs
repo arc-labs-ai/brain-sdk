@@ -1,6 +1,6 @@
-//! Feature: typed-graph STATEMENT verbs on an exact space — create → history;
-//! supersede, tombstone and retract are refused, and a claim is corrected by
-//! creating a new statement.
+//! Feature: typed-graph STATEMENT verbs on an exact space — supersede extends
+//! the claim's history chain, tombstone withdraws it, and a new statement
+//! stands beside an earlier one.
 //!
 //! Integration tests against a real server, gated on `BRAIN_SDK_IT_DATA` (see
 //! `scripts/it-server.sh`). Each test mints a fresh, isolated agent and its own
@@ -10,8 +10,8 @@
 mod common;
 
 use brain_db_sdk::wire::types::{
-    EntityCreateRequest, EvidenceRefWire, StatementCreateRequest, StatementHistoryRequest,
-    StatementKindWire, StatementObjectWire, StatementRetractRequest, StatementSupersedeRequest,
+    EntityCreateRequest, EvidenceRefWire, StatementCreateRequest, StatementGetRequest,
+    StatementHistoryRequest, StatementKindWire, StatementObjectWire, StatementSupersedeRequest,
     StatementTombstoneRequest, StatementValueWire, WireUuid,
 };
 use brain_db_sdk::BrainClient;
@@ -56,10 +56,18 @@ fn fact(subject: WireUuid, object: &str, evidence: &[[u8; 16]]) -> StatementCrea
     }
 }
 
+/// Call options carrying a fresh idempotency key, as every edit verb takes.
+fn keyed() -> brain_db_sdk::CallOptions {
+    brain_db_sdk::CallOptions {
+        idempotency_key: Some(*uuid::Uuid::now_v7().as_bytes()),
+        ..Default::default()
+    }
+}
+
 #[tokio::test]
-async fn supersede_and_tombstone_are_refused() {
+async fn supersede_extends_the_history_chain() {
     let Some(it) = common::It::from_env() else {
-        return common::skip("supersede_and_tombstone_are_refused");
+        return common::skip("supersede_extends_the_history_chain");
     };
     let (client, _agent) = it.connect_fresh().await;
     let subject = subject_entity(&client).await;
@@ -71,46 +79,29 @@ async fn supersede_and_tombstone_are_refused() {
             &brain_db_sdk::CallOptions::default(),
         )
         .await
-        .expect("create");
+        .expect("create")
+        .value;
 
-    let err = client
+    let superseded = client
         .supersede_statement(
             &StatementSupersedeRequest {
-                old_statement_id: first.value.statement_id,
+                old_statement_id: first.statement_id,
                 new_statement: fact(subject, "brain-db", &evidence),
                 act_as: None,
             },
-            &brain_db_sdk::CallOptions {
-                idempotency_key: Some(*uuid::Uuid::now_v7().as_bytes()),
-                ..Default::default()
-            },
+            &keyed(),
         )
         .await
-        .expect_err("STATEMENT_SUPERSEDE is refused");
-    assert!(err.is_unsupported_on_exact_space(), "got {err:?}");
+        .expect("STATEMENT_SUPERSEDE commits")
+        .value;
+    assert_ne!(superseded.new_statement_id, first.statement_id);
+    assert_eq!(superseded.version, 2);
+    assert_eq!(superseded.chain_root, first.chain_root);
 
-    let err = client
-        .tombstone_statement(
-            &StatementTombstoneRequest {
-                statement_id: first.value.statement_id,
-                reason: 1,
-                reason_message: "superseded by hand".to_string(),
-                act_as: None,
-            },
-            &brain_db_sdk::CallOptions {
-                idempotency_key: Some(*uuid::Uuid::now_v7().as_bytes()),
-                ..Default::default()
-            },
-        )
-        .await
-        .expect_err("STATEMENT_TOMBSTONE is refused");
-    assert!(err.is_unsupported_on_exact_space(), "got {err:?}");
-
-    // The refusals changed nothing: the chain holds only the original claim.
     let history = client
         .statement_history(
             &StatementHistoryRequest {
-                anchor_id: first.value.statement_id,
+                anchor_id: first.statement_id,
                 include_tombstoned: true,
                 // `0` is not "server default" — STATEMENT_HISTORY rejects it with
                 // "limit must be in 1..=1000". Matches the Python SDK's default.
@@ -130,14 +121,18 @@ async fn supersede_and_tombstone_are_refused() {
             _ => None,
         })
         .collect();
-    assert_eq!(objects, ["brain"], "history holds only the original object");
+    assert_eq!(objects.len(), 2, "history holds both versions: {objects:?}");
+    assert!(
+        objects.iter().any(|o| o == "brain") && objects.iter().any(|o| o == "brain-db"),
+        "history holds both versions: {objects:?}"
+    );
     client.close().await.expect("close");
 }
 
 #[tokio::test]
-async fn retract_is_refused() {
+async fn tombstone_withdraws_the_claim() {
     let Some(it) = common::It::from_env() else {
-        return common::skip("retract_is_refused");
+        return common::skip("tombstone_withdraws_the_claim");
     };
     let (client, _agent) = it.connect_fresh().await;
     let subject = subject_entity(&client).await;
@@ -145,35 +140,69 @@ async fn retract_is_refused() {
 
     let claim = client
         .create_statement(
+            &fact(subject, "brain", &evidence),
+            &brain_db_sdk::CallOptions::default(),
+        )
+        .await
+        .expect("create")
+        .value;
+    let tombstoned = client
+        .tombstone_statement(
+            &StatementTombstoneRequest {
+                statement_id: claim.statement_id,
+                reason: 1,
+                reason_message: "superseded by hand".to_string(),
+                act_as: None,
+            },
+            &keyed(),
+        )
+        .await
+        .expect("STATEMENT_TOMBSTONE commits")
+        .value;
+    assert!(tombstoned.tombstoned_at_unix_nanos > 0);
+
+    let withdrawn = client
+        .get_statement(
+            &StatementGetRequest {
+                statement_id: claim.statement_id,
+                follow_supersession: false,
+                act_as: None,
+            },
+            &brain_db_sdk::CallOptions::default(),
+        )
+        .await
+        .expect("get after tombstone")
+        .value
+        .statement;
+    assert!(withdrawn.tombstoned, "got {withdrawn:?}");
+    client.close().await.expect("close");
+}
+
+#[tokio::test]
+async fn a_new_statement_stands_beside_an_earlier_one() {
+    let Some(it) = common::It::from_env() else {
+        return common::skip("a_new_statement_stands_beside_an_earlier_one");
+    };
+    let (client, _agent) = it.connect_fresh().await;
+    let subject = subject_entity(&client).await;
+    let evidence = common::evidence_memories(&client, 1).await;
+
+    let first = client
+        .create_statement(
             &fact(subject, "two", &evidence),
             &brain_db_sdk::CallOptions::default(),
         )
         .await
-        .expect("create");
-    let err = client
-        .retract_statement(
-            &StatementRetractRequest {
-                statement_id: claim.value.statement_id,
-                reason: 1,
-                reason_message: "was wrong".to_string(),
-                act_as: None,
-            },
-            &brain_db_sdk::CallOptions {
-                idempotency_key: Some(*uuid::Uuid::now_v7().as_bytes()),
-                ..Default::default()
-            },
-        )
-        .await
-        .expect_err("STATEMENT_RETRACT is refused");
-    assert!(err.is_unsupported_on_exact_space(), "got {err:?}");
-
-    // A claim on a space is corrected by creating a new statement.
-    client
+        .expect("create")
+        .value;
+    let second = client
         .create_statement(
             &fact(subject, "three", &evidence),
             &brain_db_sdk::CallOptions::default(),
         )
         .await
-        .expect("a correcting statement is accepted");
+        .expect("a second statement is accepted")
+        .value;
+    assert_ne!(second.statement_id, first.statement_id);
     client.close().await.expect("close");
 }

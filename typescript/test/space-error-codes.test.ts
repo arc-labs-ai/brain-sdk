@@ -17,10 +17,10 @@ it("recognises the exact-space code with arbitrary message text", () => {
   expect(isUnsupportedOnExactSpace(validationError(0x004e, "operation refused"))).toBe(true);
 });
 
-it("rejects generic validation with the old exact-space wording", () => {
+it("rejects generic validation carrying exact-space wording", () => {
   const error = validationError(
     WireErrorCode.InvalidArgument,
-    "PLAN is not supported on an exact space",
+    "QUERY_TRACE is not supported on an exact space",
   );
   expect(isUnsupportedOnExactSpace(error)).toBe(false);
 });

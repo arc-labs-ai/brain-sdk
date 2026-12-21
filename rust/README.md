@@ -195,12 +195,12 @@ configuration.
 
 | | Verbs |
 |---|---|
-| **Memories** | `encode` · `recall` · `forget` · `link` / `unlink` · `encode_vector_direct` |
-| **Ask** | `plan` · `reason` · `query_explain` / `query_trace` |
-| **Entities** | `create_entity` · `get_entity` · `resolve_entity` · `list_entities` · `entity_type_list` · `update_entity`¹ · `rename_entity`¹ · `merge_entities`¹ / `unmerge_entity`¹ · `tombstone_entity`¹ |
-| **Statements** | `create_statement` · `get_statement` · `list_statements` · `statement_history` · `supersede_statement`¹ · `retract_statement`¹ · `tombstone_statement`¹ |
-| **Claim currency** | `resolve_statement_conflict`¹ · `void_statement`¹ · `retier_statement`¹ — each needs the `RESOLVE` capability *and* a trust tier at least the highest in the contest |
-| **Relations** | `create_relation`² · `get_relation` · `list_relations_from` / `list_relations_to` · `traverse_relations` · `supersede_relation`¹ · `tombstone_relation`¹ |
+| **Memories** | `encode` · `recall` · `forget` · `link` / `unlink` · `encode_vector_direct`¹ |
+| **Ask** | `plan` · `reason` · `query_explain` / `query_trace`¹ |
+| **Entities** | `create_entity` · `get_entity` · `resolve_entity`¹ · `list_entities` · `entity_type_list` · `update_entity` · `rename_entity` · `merge_entities` / `unmerge_entity` · `tombstone_entity` |
+| **Statements** | `create_statement` · `get_statement` · `list_statements` · `statement_history` · `supersede_statement` · `retract_statement` · `tombstone_statement` |
+| **Claim currency** | `resolve_statement_conflict` · `void_statement` · `retier_statement` — each needs the `RESOLVE` capability *and* a trust tier at least the highest in the contest |
+| **Relations** | `create_relation`² · `get_relation` · `list_relations_from` / `list_relations_to` · `traverse_relations` · `supersede_relation`² · `tombstone_relation` |
 | **Schema** | `upload_schema` · `get_schema` · `list_schemas` · `validate_schema` · `replace_schema` · `drop_schema` · `materialize_procedural` |
 | **Transactions** | `txn_begin` · `txn_commit` · `txn_abort` |
 | **Change feed** | `subscribe` → [`Subscription`] |
@@ -208,8 +208,8 @@ configuration.
 | **Spaces & sessions** | `create_space` / `list_spaces` / `delete_space` · `create_session` / `list_sessions` / `delete_session` |
 | **Provider keys** | `put_llm_credential` / `get_llm_credential` / `delete_llm_credential` / `verify_llm_credential` · `put_embed_credential` / `get_embed_credential` / `delete_embed_credential` — two separate keys: extraction bills to the first, every write and every semantic read to the second |
 
-¹ Refused on an exact space with `ExactSpaceUnsupported`; `is_unsupported_on_exact_space()` tests for it. An exact space's graph is written by extraction, `create_entity` and `create_relation`; to correct a claim there, write a new memory or create a new statement.
-² Needs 1–8 active evidence memories from the caller's space, as 16-byte ids: `memory_id_bytes(encoded.memory_id)` converts an ENCODE or MEMORY_LIST memory id to those big-endian bytes, and `memory_id_from_bytes` converts back; a request with a non-empty `properties_blob` is refused on an exact space. `create_entity` returns the existing id for a name the space already holds, never a conflict. It needs no subject (the entity is then the tenant's) and takes up to 8 `aliases`, each non-blank and at most 256 bytes; a breach is refused naming `aliases`.
+¹ Refused on an exact space with `ExactSpaceUnsupported`; `is_unsupported_on_exact_space()` tests for it. There `resolve_entity` is refused only when `allow_create` is set: an exact space's graph is written by extraction, `create_entity` and `create_relation`. Entity, relation and statement edits commit in the space.
+² Needs 1–8 active evidence memories from the caller's space, as 16-byte ids: `memory_id_bytes(encoded.memory_id)` converts an ENCODE or MEMORY_LIST memory id to those big-endian bytes, and `memory_id_from_bytes` converts back; a request (or a `supersede_relation` replacement) with a non-empty `properties_blob` is refused on an exact space with `ExactSpaceUnsupported`. `create_entity` returns the existing id for a name the space already holds, never a conflict. It needs no subject (the entity is then the tenant's) and takes up to 8 `aliases`, each non-blank and at most 256 bytes; a breach is refused naming `aliases`.
 
 Relation and relation-bearing graph reads expose `polarity` and `modality`.
 Default graph traversal follows affirmed actual or habitual relations.

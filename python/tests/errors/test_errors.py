@@ -23,10 +23,10 @@ from brain_db_sdk.wire.types import ErrorCategory, ErrorCode, ErrorResponse
 
 NOT_CREATED = "space not found: this space was never created; create it with SPACE_CREATE first"
 UNSUPPORTED = [
-    "ENTITY_UPDATE is not supported on an exact space: its graph is written by extraction, "
+    "ENTITY_RESOLVE is not supported on an exact space: its graph is written by extraction, "
     + "ENTITY_CREATE and RELATION_CREATE",
-    "STATEMENT_TOMBSTONE is not supported on an exact space: its claims are read through "
-    + "STATEMENT_GET, STATEMENT_LIST, STATEMENT_HISTORY and RECALL",
+    "QUERY_TRACE is not supported on an exact space: its memories are read through "
+    + "RECALL and QUERY_EXPLAIN",
     "RELATION_CREATE properties are not supported on an exact space",
     "Operation refused.",
 ]

@@ -165,9 +165,9 @@ A **space** is the per-request isolation unit and a **session** groups a convers
 
 ### On a created space
 
-A space's graph is written by extraction, `create_entity`, `create_relation` and `create_statement`. Unsupported edit operations return native `EXACT_SPACE_UNSUPPORTED` (`0x004E`). HTTP exposes this refusal as status 400 with engine code `exact_space_unsupported`. Use `is_unsupported_on_exact_space(err)` for native errors and `brain_db_sdk.http.is_unsupported_on_exact_space(err)` for HTTP errors.
+A space's entities are created by extraction, `create_entity` and `create_relation`; `resolve_entity` with `allow_create` is refused there. Entity, relation and statement edits, and the claim-currency verbs, commit in the space. `encode_vector_direct`, `query_trace` and the merge-proposal and contradiction-audit admin verbs are refused there too. A refused operation returns native `EXACT_SPACE_UNSUPPORTED` (`0x004E`). HTTP exposes this refusal as status 400 with engine code `exact_space_unsupported`. Use `is_unsupported_on_exact_space(err)` for native errors and `brain_db_sdk.http.is_unsupported_on_exact_space(err)` for HTTP errors.
 
-`create_relation` is supported with valid evidence and an empty `properties_blob`. A non-empty `properties_blob` returns the same typed refusal for the unsupported argument.
+`create_relation` and `supersede_relation` are supported with valid evidence and an empty `properties_blob`. A non-empty `properties_blob` returns the same typed refusal for the unsupported argument.
 
 | Refused | Served |
 |---|---|
@@ -215,7 +215,7 @@ Entities, statements and relations share the **Typed graph** row because they sh
 
 The three verbs that decide which claim a cell reads as **current**. `resolve_statement_conflict` closes a contest by naming the survivor, and every other contesting claim is superseded by it; `void_statement` records that an interval was *never* valid — excluded from every world-time read, not ended — and hands back every `valid_to` the voided claim imposed on the rows it displaced; `retier_statement` changes a claim's provenance tier (`0` Reported, `1` Observed, `2` Asserted, `3` Curated), which is otherwise immutable after write.
 
-All three are refused on a created space (see [On a created space](#on-a-created-space)). They are separated from the typed graph because they need a different key. Each requires the `RESOLVE` capability, **and** a trust tier at least the highest present in the contest — defeating a Curated claim needs Curated, whichever side of the contest it sits on. `RESOLVE` is in no permission bundle, so an `ENCODE` key reaches none of them. `retier_statement` carries a second bound on top: a writer may lower a tier and may never raise one above its own ceiling.
+All three commit on a created space. They are separated from the typed graph because they need a different key. Each requires the `RESOLVE` capability, **and** a trust tier at least the highest present in the contest — defeating a Curated claim needs Curated, whichever side of the contest it sits on. `RESOLVE` is in no permission bundle, so an `ENCODE` key reaches none of them. `retier_statement` carries a second bound on top: a writer may lower a tier and may never raise one above its own ceiling.
 
 `client.connection.permissions.can_resolve` tells you the connection holds the capability. It cannot tell you a *particular* contest will be allowed, because the tier comparison is per-cell and the connection flag cannot express it. Treat a refusal as routine rather than as a misconfiguration. An unknown statement id reads as not found rather than forbidden — a space boundary should not confirm that a row exists elsewhere.
 
@@ -346,7 +346,7 @@ It covers the typed-graph verbs, an SSE `subscribe()` feed, its own `HttpRetryPo
 
 Three things the HTTP tier does not reach, and the choice of tier is where you meet them:
 
-- **No claim-currency verbs.** `resolve_statement_conflict`, `void_statement` and `retier_statement` are wire-only. `retract_statement` is available over HTTP (and, like the wire verb, refused on a created space); closing a contest is not.
+- **No claim-currency verbs.** `resolve_statement_conflict`, `void_statement` and `retier_statement` are wire-only. `retract_statement` is available over HTTP; closing a contest is not.
 - **No embedding credential.** There is no `put_embed_credential` here, so a tenant whose embedding key is unset cannot set it over HTTP.
 - **A narrower LLM credential.** `put_llm_credential(provider, api_key, model=None)` takes no `base_url` and no `kind`: the edge picks the endpoint. A tenant pointing at their own Azure deployment or VPC proxy needs the wire tier.
 

@@ -829,11 +829,7 @@ class BrainClient:
     def update_entity(
         self, request: EntityUpdateRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
     ) -> Answered[EntityUpdateResponse]:
-        """Replace an entity's name, aliases, and attributes (ENTITY_UPDATE).
-
-        A created space refuses this operation with ``EXACT_SPACE_UNSUPPORTED``
-        (``0x004E``). See
-        :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`."""
+        """Replace an entity's name, aliases, and attributes (ENTITY_UPDATE)."""
         return self._unary(
             Opcode.ENTITY_UPDATE_REQ,
             Opcode.ENTITY_UPDATE_RESP,
@@ -846,11 +842,7 @@ class BrainClient:
         self, request: EntityRenameRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
     ) -> Answered[EntityRenameResponse]:
         """Rename an entity, optionally keeping the old name as an alias
-        (ENTITY_RENAME).
-
-        A created space refuses this operation with ``EXACT_SPACE_UNSUPPORTED``
-        (``0x004E``). See
-        :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`."""
+        (ENTITY_RENAME)."""
         return self._unary(
             Opcode.ENTITY_RENAME_REQ,
             Opcode.ENTITY_RENAME_RESP,
@@ -863,11 +855,7 @@ class BrainClient:
         self, request: EntityMergeRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
     ) -> Answered[EntityMergeResponse]:
         """Merge two entities that are the same real-world thing (ENTITY_MERGE).
-        Reversible within the returned grace window via :meth:`unmerge_entity`.
-
-        A created space refuses this operation with ``EXACT_SPACE_UNSUPPORTED``
-        (``0x004E``). See
-        :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`."""
+        Reversible within the returned grace window via :meth:`unmerge_entity`."""
         return self._unary(
             Opcode.ENTITY_MERGE_REQ, Opcode.ENTITY_MERGE_RESP, EntityMergeResponse, request, options
         )
@@ -875,11 +863,7 @@ class BrainClient:
     def unmerge_entity(
         self, request: EntityUnmergeRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
     ) -> Answered[EntityUnmergeResponse]:
-        """Undo a merge within its grace window (ENTITY_UNMERGE).
-
-        A created space refuses this operation with ``EXACT_SPACE_UNSUPPORTED``
-        (``0x004E``). See
-        :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`."""
+        """Undo a merge within its grace window (ENTITY_UNMERGE)."""
         return self._unary(
             Opcode.ENTITY_UNMERGE_REQ,
             Opcode.ENTITY_UNMERGE_RESP,
@@ -892,11 +876,7 @@ class BrainClient:
         self, request: EntityTombstoneRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
     ) -> Answered[EntityTombstoneResponse]:
         """Retire an entity with an audit reason (ENTITY_TOMBSTONE). Soft: the
-        row survives but drops out of resolution and traversal.
-
-        A created space refuses this operation with ``EXACT_SPACE_UNSUPPORTED``
-        (``0x004E``). See
-        :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`."""
+        row survives but drops out of resolution and traversal."""
         return self._unary(
             Opcode.ENTITY_TOMBSTONE_REQ,
             Opcode.ENTITY_TOMBSTONE_RESP,
@@ -909,11 +889,7 @@ class BrainClient:
         self, request: StatementSupersedeRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
     ) -> Answered[StatementSupersedeResponse]:
         """Replace a statement with a revised one (STATEMENT_SUPERSEDE), keeping
-        both on the same chain so history is preserved.
-
-        A created space refuses this operation with ``EXACT_SPACE_UNSUPPORTED``
-        (``0x004E``). See
-        :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`."""
+        both on the same chain so history is preserved."""
         return self._unary(
             Opcode.STATEMENT_SUPERSEDE_REQ,
             Opcode.STATEMENT_SUPERSEDE_RESP,
@@ -926,11 +902,7 @@ class BrainClient:
         self, request: StatementTombstoneRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
     ) -> Answered[StatementTombstoneResponse]:
         """Retire a statement with a coded reason (STATEMENT_TOMBSTONE). Soft and
-        recoverable.
-
-        A created space refuses this operation with ``EXACT_SPACE_UNSUPPORTED``
-        (``0x004E``). See
-        :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`."""
+        recoverable."""
         return self._unary(
             Opcode.STATEMENT_TOMBSTONE_REQ,
             Opcode.STATEMENT_TOMBSTONE_RESP,
@@ -943,12 +915,7 @@ class BrainClient:
         self, request: StatementRetractRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
     ) -> Answered[StatementRetractResponse]:
         """Assert a statement was wrong (STATEMENT_RETRACT). Unlike a tombstone,
-        retraction schedules a hard-zero so a genuine mistake gets scrubbed.
-
-        A created space refuses this operation with ``EXACT_SPACE_UNSUPPORTED``
-        (``0x004E``). See
-        :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`. To correct a
-        claim on a space, write a new memory or create a new statement."""
+        retraction schedules a hard-zero so a genuine mistake gets scrubbed."""
         return self._unary(
             Opcode.STATEMENT_RETRACT_REQ,
             Opcode.STATEMENT_RETRACT_RESP,
@@ -966,12 +933,7 @@ class BrainClient:
         cell is read from the survivor's own row, so naming a claim in one
         cell cannot close another. Requires ``RESOLVE`` and a trust tier at
         least the highest present in the contest — defeating a Curated claim
-        needs Curated, whichever side of the contest it sits on.
-
-        A created space refuses this operation with ``EXACT_SPACE_UNSUPPORTED``
-        (``0x004E``). See
-        :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`. To correct a
-        claim on a space, write a new memory or create a new statement."""
+        needs Curated, whichever side of the contest it sits on."""
         return self._unary(
             Opcode.STATEMENT_RESOLVE_CONFLICT_REQ,
             Opcode.STATEMENT_RESOLVE_CONFLICT_RESP,
@@ -989,12 +951,7 @@ class BrainClient:
         the voided claim set is handed back to the rows it displaced. Strictly
         more destructive than a supersede, so it carries the same gate —
         ``RESOLVE`` plus the highest tier in the cell, the displaced claims
-        included.
-
-        A created space refuses this operation with ``EXACT_SPACE_UNSUPPORTED``
-        (``0x004E``). See
-        :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`. To correct a
-        claim on a space, write a new memory or create a new statement."""
+        included."""
         return self._unary(
             Opcode.STATEMENT_VOID_REQ,
             Opcode.STATEMENT_VOID_RESP,
@@ -1011,12 +968,7 @@ class BrainClient:
         later write becomes an upgrade path. A writer may lower a tier and
         never raise one above its own ceiling, and the gate is ``RESOLVE``
         rather than ``ADMIN``: a key that mints keys is not the same authority
-        as one that may defeat a curated claim.
-
-        A created space refuses this operation with ``EXACT_SPACE_UNSUPPORTED``
-        (``0x004E``). See
-        :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`. To correct a
-        claim on a space, write a new memory or create a new statement."""
+        as one that may defeat a curated claim."""
         return self._unary(
             Opcode.STATEMENT_RETIER_REQ,
             Opcode.STATEMENT_RETIER_RESP,
@@ -1081,9 +1033,8 @@ class BrainClient:
     ) -> Answered[RelationSupersedeResponse]:
         """Revise a relation, keeping both on one chain (RELATION_SUPERSEDE).
 
-        A created space refuses this operation with ``EXACT_SPACE_UNSUPPORTED``
-        (``0x004E``). See
-        :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`."""
+        A non-empty ``properties_blob`` on a created space returns
+        ``EXACT_SPACE_UNSUPPORTED`` (``0x004E``)."""
         return self._unary(
             Opcode.RELATION_SUPERSEDE_REQ,
             Opcode.RELATION_SUPERSEDE_RESP,
@@ -1095,11 +1046,7 @@ class BrainClient:
     def tombstone_relation(
         self, request: RelationTombstoneRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
     ) -> Answered[RelationTombstoneResponse]:
-        """Soft-retire a relation with a reason (RELATION_TOMBSTONE).
-
-        A created space refuses this operation with ``EXACT_SPACE_UNSUPPORTED``
-        (``0x004E``). See
-        :func:`~brain_db_sdk.errors.is_unsupported_on_exact_space`."""
+        """Soft-retire a relation with a reason (RELATION_TOMBSTONE)."""
         return self._unary(
             Opcode.RELATION_TOMBSTONE_REQ,
             Opcode.RELATION_TOMBSTONE_RESP,

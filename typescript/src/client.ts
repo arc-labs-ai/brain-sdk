@@ -1213,9 +1213,6 @@ export class BrainClient {
 
   /**
    * Replace an entity's name, aliases, and attributes (ENTITY_UPDATE).
-   *
-   * Refused on a created space with wire code `ExactSpaceUnsupported` (`0x004E`).
-   * See {@link isUnsupportedOnExactSpace}.
    */
   async updateEntity(
     request: EntityUpdateRequest,
@@ -1231,9 +1228,6 @@ export class BrainClient {
 
   /**
    * Rename an entity, optionally keeping the old name as an alias (ENTITY_RENAME).
-   *
-   * Refused on a created space with wire code `ExactSpaceUnsupported` (`0x004E`).
-   * See {@link isUnsupportedOnExactSpace}.
    */
   async renameEntity(
     request: EntityRenameRequest,
@@ -1250,9 +1244,6 @@ export class BrainClient {
   /**
    * Merge two entities that are the same real-world thing (ENTITY_MERGE).
    * Reversible within the returned grace window via {@link unmergeEntity}.
-   *
-   * Refused on a created space with wire code `ExactSpaceUnsupported` (`0x004E`).
-   * See {@link isUnsupportedOnExactSpace}.
    */
   async mergeEntities(
     request: EntityMergeRequest,
@@ -1268,9 +1259,6 @@ export class BrainClient {
 
   /**
    * Undo a merge within its grace window (ENTITY_UNMERGE).
-   *
-   * Refused on a created space with wire code `ExactSpaceUnsupported` (`0x004E`).
-   * See {@link isUnsupportedOnExactSpace}.
    */
   async unmergeEntity(
     request: EntityUnmergeRequest,
@@ -1287,9 +1275,6 @@ export class BrainClient {
   /**
    * Retire an entity with an audit reason (ENTITY_TOMBSTONE). Soft: the row
    * survives but drops out of resolution and traversal.
-   *
-   * Refused on a created space with wire code `ExactSpaceUnsupported` (`0x004E`).
-   * See {@link isUnsupportedOnExactSpace}.
    */
   async tombstoneEntity(
     request: EntityTombstoneRequest,
@@ -1306,9 +1291,6 @@ export class BrainClient {
   /**
    * Replace a statement with a revised one (STATEMENT_SUPERSEDE), keeping both
    * on the same chain so history is preserved.
-   *
-   * Refused on a created space with wire code `ExactSpaceUnsupported` (`0x004E`).
-   * See {@link isUnsupportedOnExactSpace}.
    */
   async supersedeStatement(
     request: StatementSupersedeRequest,
@@ -1324,9 +1306,6 @@ export class BrainClient {
 
   /**
    * Retire a statement with a coded reason (STATEMENT_TOMBSTONE). Recoverable.
-   *
-   * Refused on a created space with wire code `ExactSpaceUnsupported` (`0x004E`).
-   * See {@link isUnsupportedOnExactSpace}.
    */
   async tombstoneStatement(
     request: StatementReasonRequest,
@@ -1343,11 +1322,6 @@ export class BrainClient {
   /**
    * Assert a statement was wrong (STATEMENT_RETRACT). Unlike a tombstone,
    * retraction schedules a hard-zero so a genuine mistake gets scrubbed.
-   *
-   * Refused on a created space with wire code `ExactSpaceUnsupported` (`0x004E`).
-   * See {@link isUnsupportedOnExactSpace}.
-   * There a claim is corrected by writing a new memory or creating a new
-   * statement.
    */
   async retractStatement(
     request: StatementReasonRequest,
@@ -1373,11 +1347,6 @@ export class BrainClient {
    * contest: defeating a curated claim takes a curated identity, whichever
    * side of the contest that claim is on. Rejected when the named claim is not
    * one of the contesting claims.
-   *
-   * Refused on a created space with wire code `ExactSpaceUnsupported` (`0x004E`).
-   * See {@link isUnsupportedOnExactSpace}.
-   * There a claim is corrected by writing a new memory or creating a new
-   * statement.
    */
   async resolveStatementConflict(
     request: StatementResolveConflictRequest,
@@ -1411,11 +1380,6 @@ export class BrainClient {
    * Carries the same gate as the other currency-moving ops, and the claims the
    * target displaced count towards the contest's tier. Rejected when the claim
    * is already voided.
-   *
-   * Refused on a created space with wire code `ExactSpaceUnsupported` (`0x004E`).
-   * See {@link isUnsupportedOnExactSpace}.
-   * There a claim is corrected by writing a new memory or creating a new
-   * statement.
    */
   async voidStatement(
     request: StatementVoidRequest,
@@ -1437,11 +1401,6 @@ export class BrainClient {
    * upgrade path the tier gate exists to close. The target tier may not exceed
    * the acting identity's own: a writer may lower a tier, never raise one past
    * its own ceiling. Rejected when the claim already carries the target tier.
-   *
-   * Refused on a created space with wire code `ExactSpaceUnsupported` (`0x004E`).
-   * See {@link isUnsupportedOnExactSpace}.
-   * There a claim is corrected by writing a new memory or creating a new
-   * statement.
    */
   async retierStatement(
     request: StatementRetierRequest,
@@ -1523,8 +1482,8 @@ export class BrainClient {
    * Revise a relation with a new one (RELATION_SUPERSEDE), keeping both on the
    * same chain so history is preserved.
    *
-   * Refused on a created space with wire code `ExactSpaceUnsupported` (`0x004E`).
-   * See {@link isUnsupportedOnExactSpace}.
+   * On a created space a non-empty `propertiesBlob` is refused with wire code
+   * `ExactSpaceUnsupported` (`0x004E`). See {@link isUnsupportedOnExactSpace}.
    */
   async supersedeRelation(
     request: RelationSupersedeRequest,
@@ -1541,9 +1500,6 @@ export class BrainClient {
   /**
    * Soft-retire a relation with an audit reason (RELATION_TOMBSTONE). The row
    * survives but drops out of traversal.
-   *
-   * Refused on a created space with wire code `ExactSpaceUnsupported` (`0x004E`).
-   * See {@link isUnsupportedOnExactSpace}.
    */
   async tombstoneRelation(
     request: RelationTombstoneRequest,

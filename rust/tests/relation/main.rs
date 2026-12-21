@@ -1,6 +1,6 @@
 //! Feature: typed-graph RELATION verbs on an exact space — create with 1-8
-//! evidence memories → get → traverse; supersede, tombstone and a create with
-//! properties are refused.
+//! evidence memories → get → traverse; supersede and tombstone commit in the
+//! space, and a create with properties is refused.
 //!
 //! Integration tests against a real server, gated on `BRAIN_SDK_IT_DATA`
 //! (see `scripts/it-server.sh`). Each test mints a fresh, isolated agent.
@@ -56,10 +56,18 @@ fn relation(from: WireUuid, to: WireUuid, evidence: Vec<[u8; 16]>) -> RelationCr
     }
 }
 
+/// Call options carrying a fresh idempotency key, as every edit verb takes.
+fn keyed() -> brain_db_sdk::CallOptions {
+    brain_db_sdk::CallOptions {
+        idempotency_key: Some(*uuid::Uuid::now_v7().as_bytes()),
+        ..Default::default()
+    }
+}
+
 #[tokio::test]
-async fn create_get_then_supersede_and_tombstone_are_refused() {
+async fn create_get_then_supersede_extends_the_chain() {
     let Some(it) = common::It::from_env() else {
-        return common::skip("create_get_then_supersede_and_tombstone_are_refused");
+        return common::skip("create_get_then_supersede_extends_the_chain");
     };
     let (client, _agent) = it.connect_fresh().await;
     let a = entity(&client, "ada").await;
@@ -72,12 +80,13 @@ async fn create_get_then_supersede_and_tombstone_are_refused() {
             &brain_db_sdk::CallOptions::default(),
         )
         .await
-        .expect("create relation");
+        .expect("create relation")
+        .value;
 
     let got = client
         .get_relation(
             &RelationGetRequest {
-                relation_id: rel.value.relation_id,
+                relation_id: rel.relation_id,
                 follow_supersession: false,
                 act_as: None,
             },
@@ -88,51 +97,72 @@ async fn create_get_then_supersede_and_tombstone_are_refused() {
     let relation_view = got.value.relation;
     assert_eq!(relation_view.identity.relation_type, RELATION_TYPE);
 
-    let err = client
+    let superseded = client
         .supersede_relation(
             &RelationSupersedeRequest {
-                old_relation_id: rel.value.relation_id,
+                old_relation_id: rel.relation_id,
                 new_relation: relation(a, b, evidence),
                 act_as: None,
             },
-            &brain_db_sdk::CallOptions {
-                idempotency_key: Some(*uuid::Uuid::now_v7().as_bytes()),
-                ..Default::default()
-            },
+            &keyed(),
         )
         .await
-        .expect_err("RELATION_SUPERSEDE is refused");
-    assert!(err.is_unsupported_on_exact_space(), "got {err:?}");
+        .expect("RELATION_SUPERSEDE commits")
+        .value;
+    assert_ne!(superseded.new_relation_id, rel.relation_id);
+    assert_eq!(superseded.version, 2);
+    client.close().await.expect("close");
+}
 
-    let err = client
+#[tokio::test]
+async fn tombstone_retires_the_relation() {
+    let Some(it) = common::It::from_env() else {
+        return common::skip("tombstone_retires_the_relation");
+    };
+    let (client, _agent) = it.connect_fresh().await;
+    let a = entity(&client, "ada").await;
+    let b = entity(&client, "babbage").await;
+    let evidence = common::evidence_memories(&client, 1).await;
+
+    let created = client
+        .create_relation(
+            &relation(a, b, evidence),
+            &brain_db_sdk::CallOptions::default(),
+        )
+        .await
+        .expect("create relation")
+        .value;
+    let tombstoned = client
         .tombstone_relation(
             &RelationTombstoneRequest {
-                relation_id: rel.value.relation_id,
+                relation_id: created.relation_id,
                 reason: 2,
                 reason_message: "test cleanup".to_string(),
                 act_as: None,
             },
-            &brain_db_sdk::CallOptions {
-                idempotency_key: Some(*uuid::Uuid::now_v7().as_bytes()),
-                ..Default::default()
-            },
+            &keyed(),
         )
         .await
-        .expect_err("RELATION_TOMBSTONE is refused");
-    assert!(err.is_unsupported_on_exact_space(), "got {err:?}");
-
-    // The refusals changed nothing: the relation is still readable.
-    client
+        .expect("RELATION_TOMBSTONE commits")
+        .value;
+    let retired = client
         .get_relation(
             &RelationGetRequest {
-                relation_id: rel.value.relation_id,
-                follow_supersession: true,
+                relation_id: created.relation_id,
+                follow_supersession: false,
                 act_as: None,
             },
             &brain_db_sdk::CallOptions::default(),
         )
         .await
-        .expect("get after refusals");
+        .expect("get after tombstone")
+        .value
+        .relation;
+    assert!(retired.tombstoned, "got {retired:?}");
+    assert_eq!(
+        retired.tombstoned_at_unix_nanos,
+        tombstoned.tombstoned_at_unix_nanos
+    );
     client.close().await.expect("close");
 }
 

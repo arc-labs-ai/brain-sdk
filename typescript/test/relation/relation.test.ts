@@ -1,11 +1,10 @@
 /**
  * Feature: typed-graph RELATION verbs on a created space — create → get →
- * traverse, the evidence rule, and the refused editing verbs (integration,
- * real server).
+ * traverse, the evidence rule, supersede and tombstone (integration, real
+ * server).
  *
  * RELATION_CREATE needs 1 to 8 active evidence memories in the caller's space.
- * RELATION_SUPERSEDE, RELATION_TOMBSTONE and a create carrying properties are
- * refused with `InvalidArgument` and "not supported on an exact space".
+ * A create carrying properties is refused with `ExactSpaceUnsupported`.
  *
  * None of these verbs has a conformance vector, so before this suite existed a
  * real server had never seen what TypeScript puts on the wire for any of them.
@@ -70,7 +69,7 @@ function relation(from: WireUuid, to: WireUuid, ids: WireUuid[]): RelationCreate
 describe.skipIf(T === null)("relation (integration)", () => {
   const t = T!;
 
-  it("create → get, with supersede and tombstone refused", async () => {
+  it("create → get, then supersede extends the chain", async () => {
     const { client } = await connectFresh(t);
     try {
       const a = await entity(client, "Ada");
@@ -92,23 +91,44 @@ describe.skipIf(T === null)("relation (integration)", () => {
         toEntity: b,
       });
 
-      const superseded = await rejectionOf(
-        client.supersedeRelation({
+      const superseded = (
+        await client.supersedeRelation({
           oldRelationId: created.relationId,
           newRelation: relation(a, b, ids),
-        }),
-      );
-      expect(isUnsupportedOnExactSpace(superseded), String(superseded)).toBe(true);
+        })
+      ).value;
+      expect([...superseded.newRelationId]).not.toEqual([...created.relationId]);
+      expect(superseded.version).toBe(2);
+    } finally {
+      await client.close();
+    }
+  });
 
-      const tombstoned = await rejectionOf(
-        client.tombstoneRelation({
+  it("tombstone retires the relation", async () => {
+    const { client } = await connectFresh(t);
+    try {
+      const a = await entity(client, "Ada");
+      const b = await entity(client, "Babbage");
+      const created = (await client.createRelation(relation(a, b, await evidence(client, 1))))
+        .value;
+
+      const tombstoned = (
+        await client.tombstoneRelation({
           relationId: created.relationId,
           // 2 = UserRequest; free text goes in `reasonMessage`.
           reason: 2,
           reasonMessage: "merged duplicate",
-        }),
-      );
-      expect(isUnsupportedOnExactSpace(tombstoned), String(tombstoned)).toBe(true);
+        })
+      ).value;
+      const retired = (
+        await client.getRelation({
+          relationId: created.relationId,
+          followSupersession: false,
+          actAs: null,
+        })
+      ).value.relation;
+      expect(retired.tombstoned).toBe(true);
+      expect(retired.tombstonedAtUnixNanos).toBe(tombstoned.tombstonedAtUnixNanos);
     } finally {
       await client.close();
     }
