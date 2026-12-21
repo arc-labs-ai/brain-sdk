@@ -356,7 +356,7 @@ pub struct QuantityRefView {
 pub struct AssertionTimeView {
     pub text: Option<Box<str>>,
     pub span: Option<Span>,
-    /// The normalized EDTF level 1 value.
+    /// The normalized EDTF level 1 value, or an ISO 8601 time of day.
     pub value: Option<Box<str>>,
     pub precision: TimePrecision,
     pub zone: Zone,
@@ -364,6 +364,12 @@ pub struct AssertionTimeView {
     pub anchor: Option<AssertionTimeAnchorView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub explanation: Option<AssertionTimeExplanation>,
+    /// How the time repeats, as a canonical RFC 5545 recurrence rule
+    /// (`FREQ=MONTHLY;BYDAY=1MO`). A repeating time names no single calendar
+    /// date: its value is absent, a time of day, a month or year, or the
+    /// period the rule holds over. Absent for a time that does not repeat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<Box<str>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -725,6 +731,8 @@ impl AdmissionDiagnostic {
                 | AdmissionDiagnosticKind::UngroundedValue
                 | AdmissionDiagnosticKind::ReplacedValueDenied
                 | AdmissionDiagnosticKind::UnresolvedReference
+                | AdmissionDiagnosticKind::TimeInvalidRecurrence
+                | AdmissionDiagnosticKind::TimeRecurringPoint
         ) && path.is_none()
         {
             return Err("field repair has no path");
@@ -801,6 +809,13 @@ pub enum AdmissionDiagnosticKind {
     /// the source context declares; the fact keeps its other fillers, omits
     /// this one, and no entity is created for it.
     UnresolvedReference,
+    /// The proposed recurrence rule is not an RFC 5545 rule; the fact's time
+    /// keeps its cited text and value without a rule.
+    TimeInvalidRecurrence,
+    /// A repeating fact's time or value named one calendar date; the date is
+    /// dropped, since a repeating time is never one of its occurrences, and the
+    /// time keeps its cited text and its rule.
+    TimeRecurringPoint,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -2213,6 +2213,11 @@ class AssertionTimeExplanation(TypedDict):
 
 class _AssertionTimeOptions(TypedDict, total=False):
     explanation: AssertionTimeExplanation
+    # How the time repeats, as a canonical RFC 5545 recurrence rule
+    # (FREQ=MONTHLY;BYDAY=1MO). A repeating time names no single calendar date:
+    # its value is absent, a time of day, a month or year, or the period the
+    # rule holds over. Absent for a time that does not repeat.
+    rule: str
 
 
 class AssertionTime(_AssertionTimeOptions):
@@ -2230,7 +2235,16 @@ class AssertionTime(_AssertionTimeOptions):
 def _decode_assertion_time(value: object) -> AssertionTime:
     m = _as_map(value)
     _closed_map(
-        m, "text", "span", "value", "precision", "zone", "approximate", "anchor", "explanation"
+        m,
+        "text",
+        "span",
+        "value",
+        "precision",
+        "zone",
+        "approximate",
+        "anchor",
+        "explanation",
+        "rule",
     )
     time = AssertionTime(
         text=_optional_text(m.get("text")),
@@ -2253,6 +2267,8 @@ def _decode_assertion_time(value: object) -> AssertionTime:
                 lambda value: _event_variant(value, get_args(ReferenceBasis)),
             ),
         )
+    if m.get("rule") is not None:
+        time["rule"] = _event_text(m["rule"])
     return time
 
 

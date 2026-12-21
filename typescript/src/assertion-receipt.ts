@@ -75,6 +75,8 @@ export const admissionDiagnosticKinds = [
   "ungrounded_value",
   "replaced_value_denied",
   "unresolved_reference",
+  "time_invalid_recurrence",
+  "time_recurring_point",
 ] as const;
 
 const repairDiagnosticKinds: readonly AdmissionDiagnosticKind[] = [
@@ -91,6 +93,8 @@ const repairDiagnosticKinds: readonly AdmissionDiagnosticKind[] = [
   "ungrounded_value",
   "replaced_value_denied",
   "unresolved_reference",
+  "time_invalid_recurrence",
+  "time_recurring_point",
 ];
 
 export type AdmissionDiagnosticKind = (typeof admissionDiagnosticKinds)[number];

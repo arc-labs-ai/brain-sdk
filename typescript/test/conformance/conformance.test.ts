@@ -656,6 +656,50 @@ it("reads a denied claim with negative polarity and refuses a claim without one"
   expect(() => decodeRecallResponse(toCbor(raw))).toThrow();
 });
 
+it("reads a repeating time with its rule and re-encodes it after the explanation", () => {
+  const bytes = readFileSync(join(corpusDir, "..", "write-receipt-inspect.bin"));
+  const raw = fromCbor(bytes, true) as Map<string, unknown>;
+  const rows = (
+    (raw.get("assertion_inspect") as Map<string, unknown>).get("assertions") as Map<string, unknown>
+  ).get("rows") as Map<string, unknown>[];
+  const [row] = rows;
+  if (row === undefined) throw new Error("expected an assertion row");
+  const [circumstance] = row.get("circumstances") as Map<string, unknown>[];
+  if (circumstance === undefined) throw new Error("expected a time circumstance");
+  const time = (circumstance.get("value") as Map<string, unknown>).get("time") as Map<
+    string,
+    unknown
+  >;
+  time.set("value", null);
+  time.set("rule", "FREQ=MONTHLY;BYDAY=1MO");
+  const repeating = toCbor(raw);
+  const inspected = decodeMemoryInspectResponse(repeating);
+  expect(inspected.assertionInspect?.assertions.rows[0]).toMatchObject({
+    circumstances: [
+      { value: { kind: "time", time: { value: null, rule: "FREQ=MONTHLY;BYDAY=1MO" } } },
+    ],
+  });
+  expectBytesEqual(encodeMemoryInspectResponse(inspected), repeating, "repeating time");
+
+  time.delete("rule");
+  const once = decodeMemoryInspectResponse(toCbor(raw));
+  const filler = once.assertionInspect?.assertions.rows[0]?.circumstances[0];
+  expect(filler?.value.kind === "time" && "rule" in filler.value.time).toBe(false);
+
+  time.set("rule", 5);
+  expect(() => decodeMemoryInspectResponse(toCbor(raw))).toThrow();
+});
+
+it("reports both recurrence repairs at a required time path", () => {
+  expect(admissionDiagnosticKinds).toEqual(
+    expect.arrayContaining(["time_invalid_recurrence", "time_recurring_point"]),
+  );
+  expect(isDiagnosticPath("time_invalid_recurrence", "facts[1].time.value")).toBe(true);
+  expect(isDiagnosticPath("time_recurring_point", "facts[1].value_time.value")).toBe(true);
+  expect(isDiagnosticPath("time_invalid_recurrence", null)).toBe(false);
+  expect(isDiagnosticPath("time_recurring_point", null)).toBe(false);
+});
+
 it("names an unsourced denial among compose refusals", () => {
   expect(composeReasons).toContain("unsourced_denial");
 });

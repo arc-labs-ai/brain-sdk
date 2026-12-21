@@ -1293,6 +1293,7 @@ fn native_assertions_keep_nested_content_ordered_attribution_and_anchored_time()
             anchor: Some("Relative to the first fact".into()),
             reference: Some(ReferenceBasis::SaidAt),
         }),
+        rule: None,
     };
     let content = AssertionFillerView {
         slot: StructuralSlot::Content,
@@ -1510,6 +1511,75 @@ fn an_unresolved_agent_reference_is_reported_at_the_role_ref() {
         }))
         .is_err()
     );
+}
+
+#[test]
+fn a_repeating_time_reads_back_with_its_rule_after_the_explanation() {
+    use ciborium::value::Value;
+
+    let time = AssertionTimeView {
+        text: Some("on the first Monday of each month".into()),
+        span: Some(Span { start: 0, end: 33 }),
+        value: Some("T09:30".into()),
+        precision: TimePrecision::Unknown,
+        zone: Zone::Floating,
+        approximate: false,
+        anchor: None,
+        explanation: None,
+        rule: Some("FREQ=MONTHLY;BYDAY=1MO".into()),
+    };
+    let bytes = to_cbor_bytes(&time);
+    let raw: Value = from_cbor_bytes(&bytes).unwrap();
+    let keys: Vec<_> = raw
+        .as_map()
+        .unwrap()
+        .iter()
+        .map(|(key, _)| key.as_text().unwrap().to_owned())
+        .collect();
+    assert_eq!(keys.last().map(String::as_str), Some("rule"));
+    let decoded: AssertionTimeView = from_cbor_bytes(&bytes).unwrap();
+    assert_eq!(decoded, time);
+    assert_eq!(to_cbor_bytes(&decoded), bytes);
+
+    let once = AssertionTimeView { rule: None, ..time };
+    let raw: Value = from_cbor_bytes(&to_cbor_bytes(&once)).unwrap();
+    assert!(
+        raw.as_map()
+            .unwrap()
+            .iter()
+            .all(|(key, _)| key.as_text() != Some("rule")),
+        "a time that does not repeat carries no rule"
+    );
+}
+
+#[test]
+fn recurrence_repairs_are_reported_at_the_time_value() {
+    for (kind, expected, path) in [
+        (
+            "time_invalid_recurrence",
+            AdmissionDiagnosticKind::TimeInvalidRecurrence,
+            "facts[1].time.value",
+        ),
+        (
+            "time_recurring_point",
+            AdmissionDiagnosticKind::TimeRecurringPoint,
+            "facts[1].value_time.value",
+        ),
+    ] {
+        let diagnostic: AdmissionDiagnostic = serde_json::from_value(serde_json::json!({
+            "ordinal": 2, "kind": kind, "path": path
+        }))
+        .unwrap();
+        assert_eq!(diagnostic.kind(), expected);
+        assert_eq!(diagnostic.path().map(FactFieldPath::as_str), Some(path));
+        assert!(
+            serde_json::from_value::<AdmissionDiagnostic>(serde_json::json!({
+                "ordinal": 2, "kind": kind, "path": null
+            }))
+            .is_err(),
+            "{kind} is a repair and names its field"
+        );
+    }
 }
 
 #[test]

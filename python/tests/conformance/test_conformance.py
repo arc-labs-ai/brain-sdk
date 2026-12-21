@@ -691,6 +691,47 @@ def test_a_compose_refusal_names_an_unsourced_denial() -> None:
     assert "unsourced_denial" in get_args(ComposeReason)
 
 
+def test_a_repeating_time_reads_back_with_its_rule_and_reencodes_byte_for_byte() -> None:
+    raw = from_cbor((CORPUS.parent / "write-receipt-inspect.bin").read_bytes())
+    row = raw["assertion_inspect"]["assertions"]["rows"][0]
+    time = row["circumstances"][0]["value"]["time"]
+    time["value"] = None
+    time["rule"] = "FREQ=MONTHLY;BYDAY=1MO"
+    repeating = to_cbor(raw)
+    inspected = decode_payload(t.MemoryInspectResponse, repeating)
+    assert encode_payload(inspected) == repeating
+    assert inspected.assertion_inspect is not None
+    [filler] = inspected.assertion_inspect.assertions.rows[0].circumstances
+    assert filler["value"]["time"]["rule"] == "FREQ=MONTHLY;BYDAY=1MO"
+    assert filler["value"]["time"]["value"] is None
+
+    del time["rule"]
+    once = decode_payload(t.MemoryInspectResponse, to_cbor(raw))
+    assert once.assertion_inspect is not None
+    [filler] = once.assertion_inspect.assertions.rows[0].circumstances
+    assert "rule" not in filler["value"]["time"]
+
+    time["rule"] = 5
+    with pytest.raises((ProtocolError, ValueError, TypeError)):
+        decode_payload(t.MemoryInspectResponse, to_cbor(raw))
+
+
+@pytest.mark.parametrize(
+    ("kind", "path"),
+    [
+        ("time_invalid_recurrence", "facts[1].time.value"),
+        ("time_recurring_point", "facts[1].value_time.value"),
+    ],
+)
+def test_recurrence_repairs_require_their_time_path(kind: str, path: str) -> None:
+    from brain_db_sdk._assertion_receipt import AdmissionDiagnosticKind, decode_diagnostic_path
+
+    assert kind in get_args(AdmissionDiagnosticKind)
+    assert decode_diagnostic_path(kind, path) == path
+    with pytest.raises(ValueError, match="invalid compose fact field path"):
+        decode_diagnostic_path(kind, None)
+
+
 def test_a_speech_act_refusal_and_an_unresolved_reference_carry_their_paths() -> None:
     from brain_db_sdk._assertion_receipt import (
         AdmissionDiagnosticKind,

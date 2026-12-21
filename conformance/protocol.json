@@ -70,6 +70,12 @@
     },
     {
      "name": "UnresolvedReference"
+    },
+    {
+     "name": "TimeInvalidRecurrence"
+    },
+    {
+     "name": "TimeRecurringPoint"
     }
    ]
   },
@@ -8746,6 +8752,14 @@
       "skip_serializing_if": "Option::is_none"
      },
      "type": "Option<AssertionTimeExplanationView>"
+    },
+    {
+     "name": "rule",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<Box<str>>"
     }
    ],
    "serde": {}

@@ -83,6 +83,8 @@ AdmissionDiagnosticKind = Literal[
     "ungrounded_value",
     "replaced_value_denied",
     "unresolved_reference",
+    "time_invalid_recurrence",
+    "time_recurring_point",
 ]
 
 _REPAIR_DIAGNOSTIC_KINDS = frozenset(
@@ -100,6 +102,8 @@ _REPAIR_DIAGNOSTIC_KINDS = frozenset(
         "ungrounded_value",
         "replaced_value_denied",
         "unresolved_reference",
+        "time_invalid_recurrence",
+        "time_recurring_point",
     }
 )
 

@@ -3104,6 +3104,11 @@ export interface AssertionTime {
   approximate: boolean;
   anchor: AssertionTimeAnchor | null;
   explanation?: AssertionTimeExplanation;
+  /** How the time repeats, as a canonical RFC 5545 recurrence rule
+   * (`FREQ=MONTHLY;BYDAY=1MO`). A repeating time names no single calendar
+   * date: its value is absent, a time of day, a month or year, or the period
+   * the rule holds over. Absent for a time that does not repeat. */
+  rule?: string;
 }
 
 export interface AssertionTimeExplanation {
@@ -3221,6 +3226,7 @@ function encodeAssertionTime(value: AssertionTime): Map<string, unknown> {
           ["reference", entry.reference],
         ]),
     ),
+    ...optionalField("rule", value.rule, (rule) => rule),
   ]);
 }
 
@@ -3234,6 +3240,7 @@ function decodeAssertionTime(value: unknown): AssertionTime {
     "approximate",
     "anchor",
     "explanation",
+    "rule",
   ]);
   const explanation = asOpt(m.get("explanation"), (value) => {
     const entry = closedMap(value, ["precision", "anchor", "reference"]);
@@ -3243,6 +3250,7 @@ function decodeAssertionTime(value: unknown): AssertionTime {
       reference: asOpt(entry.get("reference"), (raw) => asTextEnum(raw, referenceBases)),
     };
   });
+  const rule = asOpt(m.get("rule"), asStr);
   return {
     text: asOpt(m.get("text"), asStr),
     span: asOpt(m.get("span"), decodeSpan),
@@ -3252,6 +3260,7 @@ function decodeAssertionTime(value: unknown): AssertionTime {
     approximate: asBool(field(m, "approximate")),
     anchor: asOpt(m.get("anchor"), decodeAssertionTimeAnchor),
     ...(explanation === null ? {} : { explanation }),
+    ...(rule === null ? {} : { rule }),
   };
 }
 
