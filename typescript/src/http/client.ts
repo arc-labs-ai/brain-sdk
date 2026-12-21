@@ -2039,10 +2039,15 @@ function checkReceiptRows({ rows, total, returned }: ReceiptRows<unknown>): void
 }
 
 function checkInspectPage({ rows, total, next }: InspectPage<unknown>): void {
-  if (!Array.isArray(rows) || rows.length > 64 || !isU32(total) ||
-    rows.length > total || (!rows.length && total !== 0) ||
-    (next !== undefined && (rows.length === total || typeof next !== "string" ||
-      !/^[A-Za-z0-9_-]+$/.test(next)))) {
+  if (
+    !Array.isArray(rows) ||
+    rows.length > 64 ||
+    !isU32(total) ||
+    rows.length > total ||
+    (!rows.length && total !== 0) ||
+    (next !== undefined &&
+      (rows.length === total || typeof next !== "string" || !/^[A-Za-z0-9_-]+$/.test(next)))
+  ) {
     throw new SyntaxError("invalid HTTP inspect page");
   }
 }
@@ -2112,10 +2117,11 @@ function checkAssertionInspect({ assertions, receipt }: AssertionInspectView): v
 
 function checkStageArtifact(artifact?: StageArtifact): void {
   if (artifact?.record != null) checkIngestionClock(artifact.record);
-  if (artifact?.receipt != null) checkDerivationReceipt(artifact.receipt, (page) => {
-    if (!("returned" in page)) throw new SyntaxError("missing HTTP receipt returned count");
-    checkReceiptRows(page);
-  });
+  if (artifact?.receipt != null)
+    checkDerivationReceipt(artifact.receipt, (page) => {
+      if (!("returned" in page)) throw new SyntaxError("missing HTTP receipt returned count");
+      checkReceiptRows(page);
+    });
   artifact?.graph?.edges.forEach(checkGraphEdgeQualifiers);
 }
 

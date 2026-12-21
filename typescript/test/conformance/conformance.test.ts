@@ -1116,9 +1116,9 @@ it.each([false, true])(
       } satisfies Awaited<ReturnType<BrainClient["memoryInspect"]>>;
     });
     const rows = await client.memoryInspectAll({ memoryId: prototype.memoryId, limit: 1 }, member);
-    expect(rows.map((row) => (typeof row === "number" ? row : row.assertionId.ordinal))).toEqual([
-      0, 1, 2,
-    ]);
+    expect(
+      rows.map((listed) => (typeof listed === "number" ? listed : listed.assertionId.ordinal)),
+    ).toEqual([0, 1, 2]);
     expect(cursors).toEqual([
       undefined,
       { [member]: new Uint8Array(52).fill(1) },

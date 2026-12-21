@@ -96,11 +96,11 @@ from .retry import RetryPolicy, with_retry
 from .url import BrainUrl
 from .verbs import EncodeBuilder, ForgetBuilder, RecallBuilder
 from .wire.types import (
+    AgentKindWire,
     AnswerShapeWire,
     ClaimStateWire,
     ClaimView,
     EmptyReasonWire,
-    AgentKindWire,
     MemoryLifecycleState,
     PremiseStateWire,
     PremiseWire,

@@ -50,6 +50,15 @@ from typing import (
 
 import cbor2
 
+from brain_db_sdk._assertion_receipt import (
+    AdmissionDiagnosticKind,
+    ComposeReason,
+    ComposeRefusal,
+    FactFieldPath,
+    decode_diagnostic_path,
+    decode_fact_field_path,
+)
+
 from .cbor import (
     CborError,
     f32_list_to_le_bytes,
@@ -59,14 +68,6 @@ from .cbor import (
     mark_f64,
     round_f32,
     to_cbor,
-)
-from .._assertion_receipt import (
-    AdmissionDiagnosticKind as AdmissionDiagnosticKind,
-    ComposeReason as ComposeReason,
-    ComposeRefusal,
-    FactFieldPath,
-    decode_diagnostic_path,
-    decode_fact_field_path,
 )
 from .envelope import Receipt, decode_receipt, encode_receipt
 
@@ -1372,10 +1373,10 @@ class SourceContext:
             _decode_bounded_maps(m["segments"], SourceSegment.from_map, 4096),
             None
             if source_kind is None
-            else cast(SourceKindWire, _wire_choice(source_kind, get_args(SourceKindWire))),
+            else cast("SourceKindWire", _wire_choice(source_kind, get_args(SourceKindWire))),
             None
             if creator_kind is None
-            else cast(AgentKindWire, _wire_choice(creator_kind, get_args(AgentKindWire))),
+            else cast("AgentKindWire", _wire_choice(creator_kind, get_args(AgentKindWire))),
             participants,
             _optional_text(m.get("audience_group")),
             _optional_text(m.get("on_behalf_of")),
@@ -3219,7 +3220,7 @@ def _decode_inspect_page(
     return InspectPage(rows=[decode(row) for row in rows], total=total, next=next_cursor)
 
 
-def _inspect_stage_map(stage: Any, **row_encoders: Callable[..., object]) -> object:
+def _inspect_stage_map(stage: object, **row_encoders: Callable[..., object]) -> object:
     if isinstance(stage, dict) and "completed" in stage:
         return {
             "completed": {

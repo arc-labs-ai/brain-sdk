@@ -13,7 +13,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { expect, test } from "vitest";
+import { expect } from "vitest";
 
 import { decodeRequest, decodeResponse } from "../../src/wire/envelope.js";
 import { decodeFrame, encodeFrame } from "../../src/wire/frame.js";
@@ -92,13 +92,6 @@ export function reencode(codec: Codec, bytes: Uint8Array): Uint8Array {
   return codec.encode(codec.decode(bytes) as never);
 }
 
-test("forgotten event rejects an unknown mode", () => {
-  const bytes = readBin("resp_memory_forgotten_event");
-  expect(bytes.slice(-6)).toEqual(Uint8Array.of(0x64, 0x6d, 0x6f, 0x64, 0x65, 0));
-  bytes[bytes.length - 1] = 2;
-  expect(() => t.decodeSubscriptionEvent(bytes)).toThrow("unknown enum discriminant: 2");
-});
-
 export const codecs: Record<string, Codec> = {
   frame_hello: frameRoundTrip,
   frame_welcome: frameRoundTrip,
@@ -170,7 +163,10 @@ export const codecs: Record<string, Codec> = {
 
   req_memory_inspect: payloadRoundTrip(t.decodeMemoryInspect, t.encodeMemoryInspect),
   req_memory_inspect_page: payloadRoundTrip(t.decodeMemoryInspect, t.encodeMemoryInspect),
-  resp_memory_inspect_page: payloadRoundTrip(t.decodeMemoryInspectResponse, t.encodeMemoryInspectResponse),
+  resp_memory_inspect_page: payloadRoundTrip(
+    t.decodeMemoryInspectResponse,
+    t.encodeMemoryInspectResponse,
+  ),
   resp_memory_inspect: payloadRoundTrip(
     t.decodeMemoryInspectResponse,
     t.encodeMemoryInspectResponse,
@@ -214,14 +210,11 @@ export const codecs: Record<string, Codec> = {
   ),
 
   req_space_create: payloadRoundTrip(t.decodeSpaceCreate, t.encodeSpaceCreate),
-  req_space_create_extraction_disabled: payloadRoundTrip(
-    (bytes) => {
-      const request = t.decodeSpaceCreate(bytes);
-      expect(request.extraction).toBe("disabled");
-      return request;
-    },
-    t.encodeSpaceCreate,
-  ),
+  req_space_create_extraction_disabled: payloadRoundTrip((bytes) => {
+    const request = t.decodeSpaceCreate(bytes);
+    expect(request.extraction).toBe("disabled");
+    return request;
+  }, t.encodeSpaceCreate),
   resp_space_create: payloadRoundTrip(t.decodeSpaceCreateResponse, t.encodeSpaceCreateResponse),
   req_space_list: payloadRoundTrip(t.decodeSpaceList, t.encodeSpaceList),
   resp_space_list: payloadRoundTrip(t.decodeSpaceListResponse, t.encodeSpaceListResponse),

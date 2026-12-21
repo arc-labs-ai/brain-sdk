@@ -35,6 +35,7 @@ if TYPE_CHECKING:
 
 from brain_db_sdk.otel import current_context
 from brain_db_sdk.retry import overload_delay
+from brain_db_sdk.wire.types import InspectCollection
 
 from .errors import BrainHttpError, FieldError, InsecureTransport
 from .metadata import REQUEST_ID_HEADER, parse_receipt, parse_request_id
@@ -49,7 +50,6 @@ from .names import (
 )
 from .retry import HttpRetryPolicy
 from .sse import Subscription
-from ..wire.types import InspectCollection
 from .types import (
     Capabilities,
     CreateEntityResult,
@@ -623,21 +623,23 @@ class BrainHttpClient:
         ):
             raise BrainHttpError(0, "config", "section_limit must be an integer from 1 to 200")
         cursors = cursors or {}
-        query = _compact({
-            "section_limit": section_limit,
-            "include": include,
-            "as_of": as_of,
-            "assertions": cursors.get("assertions"),
-            "detect_findings": cursors.get("detect_findings"),
-            "compose_used": cursors.get("compose_used"),
-            "compose_unused": cursors.get("compose_unused"),
-            "compose_outcomes": cursors.get("compose_outcomes"),
-            "admit_outcomes": cursors.get("admit_outcomes"),
-            "admit_downgrades": cursors.get("admit_downgrades"),
-            "admit_diagnostics": cursors.get("admit_diagnostics"),
-            "trace": True if trace else None,
-            "limit": limit,
-        })
+        query = _compact(
+            {
+                "section_limit": section_limit,
+                "include": include,
+                "as_of": as_of,
+                "assertions": cursors.get("assertions"),
+                "detect_findings": cursors.get("detect_findings"),
+                "compose_used": cursors.get("compose_used"),
+                "compose_unused": cursors.get("compose_unused"),
+                "compose_outcomes": cursors.get("compose_outcomes"),
+                "admit_outcomes": cursors.get("admit_outcomes"),
+                "admit_downgrades": cursors.get("admit_downgrades"),
+                "admit_diagnostics": cursors.get("admit_diagnostics"),
+                "trace": True if trace else None,
+                "limit": limit,
+            }
+        )
         return MemoryInspect.from_dict(
             self._request(
                 "GET", f"/v1/memories/{_seg(memory_id)}/inspect", query=query, idempotent=True

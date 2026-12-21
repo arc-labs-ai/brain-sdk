@@ -20,7 +20,7 @@ const llmCredentialBaseUrlProblems = [
 ] as const;
 
 /** Known HTTP problem codes for refused provider endpoints. */
-export type LlmCredentialBaseUrlProblem = typeof llmCredentialBaseUrlProblems[number];
+export type LlmCredentialBaseUrlProblem = (typeof llmCredentialBaseUrlProblems)[number];
 
 /**
  * The base error type the HTTP client raises. Mirrors the Rust `BrainHttpError`

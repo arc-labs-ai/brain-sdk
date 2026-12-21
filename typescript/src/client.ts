@@ -564,7 +564,6 @@ export interface WaitSettledOptions extends CallOptions {
   signal?: AbortSignal;
 }
 
-
 export class SettlementCancelled extends BrainError {
   constructor(public override readonly cause: unknown) {
     super("settlement wait cancelled");
@@ -848,7 +847,8 @@ export class BrainClient {
     let total: number | undefined;
     for (;;) {
       const { value } = await this.memoryInspect(pageRequest, options);
-      if (value.memoryId !== request.memoryId) throw new ProtocolError("inspect returned another memory");
+      if (value.memoryId !== request.memoryId)
+        throw new ProtocolError("inspect returned another memory");
       const page = inspectCollectionPage(value.assertionInspect, collection);
       if (page === undefined) {
         if (total === undefined) return rows;
@@ -858,8 +858,12 @@ export class BrainClient {
       const count = rows.length + page.rows.length;
       const next = page.next;
       const cursor = next === undefined ? "" : Buffer.from(next).toString("hex");
-      if (page.total !== total ||
-        (next === undefined ? count !== total : !page.rows.length || count >= total || seen.has(cursor))) {
+      if (
+        page.total !== total ||
+        (next === undefined
+          ? count !== total
+          : !page.rows.length || count >= total || seen.has(cursor))
+      ) {
         throw new ProtocolError("inspect page made no progress or changed its total");
       }
       rows.push(...page.rows);
@@ -868,7 +872,6 @@ export class BrainClient {
       pageRequest.cursors = { [collection]: next };
     }
   }
-
 
   /**
    * Provision the caller's effective space (SPACE_CREATE), creating its

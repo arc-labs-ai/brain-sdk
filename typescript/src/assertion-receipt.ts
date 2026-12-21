@@ -1,7 +1,7 @@
 /** A field location in one compose response. */
 export type FactFieldPath = `facts[${number}]${string}`;
 
-const index = String.raw`0|[1-9][0-9]*`;
+const index = "0|[1-9][0-9]*";
 const factPath = new RegExp(
   String.raw`^facts\[(${index})\](?:` +
     String.raw`\.(?:id|quote|polarity|modality|recurrence|basis|speech_act)` +

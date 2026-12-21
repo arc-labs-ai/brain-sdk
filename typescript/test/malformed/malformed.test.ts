@@ -26,7 +26,8 @@ import {
   decodeFrame,
   encodeFrame,
 } from "../../src/wire/frame.js";
-import { corpusDir } from "../common/_corpus.js";
+import { decodeSubscriptionEvent } from "../../src/wire/types.js";
+import { corpusDir, readBin } from "../common/_corpus.js";
 
 interface Mutation {
   op: "set" | "xor" | "truncate";
@@ -158,4 +159,11 @@ describe("malformed CBOR errors rather than crashing", () => {
       }
     });
   }
+});
+
+it("a forgotten event with an unknown mode is rejected", () => {
+  const bytes = readBin("resp_memory_forgotten_event");
+  expect(bytes.slice(-6)).toEqual(Uint8Array.of(0x64, 0x6d, 0x6f, 0x64, 0x65, 0));
+  bytes[bytes.length - 1] = 2;
+  expect(() => decodeSubscriptionEvent(bytes)).toThrow("unknown enum discriminant: 2");
 });

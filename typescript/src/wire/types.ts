@@ -3242,8 +3242,8 @@ function decodeAssertionTime(value: unknown): AssertionTime {
     "explanation",
     "rule",
   ]);
-  const explanation = asOpt(m.get("explanation"), (value) => {
-    const entry = closedMap(value, ["precision", "anchor", "reference"]);
+  const explanation = asOpt(m.get("explanation"), (explained) => {
+    const entry = closedMap(explained, ["precision", "anchor", "reference"]);
     return {
       precision: asStr(field(entry, "precision")),
       anchor: asOpt(entry.get("anchor"), asStr),

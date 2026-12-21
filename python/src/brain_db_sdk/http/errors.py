@@ -92,7 +92,6 @@ class BrainHttpError(Exception):
         # in milliseconds; seconds is what `time.sleep` takes.
         self.retry_after: float | None = None
 
-
     @property
     def llm_credential_base_url_problem(self) -> LlmCredentialBaseUrlProblem | None:
         """Decode a known provider URL problem: an HTTP 422 URL refusal, or the

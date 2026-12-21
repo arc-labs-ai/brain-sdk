@@ -87,8 +87,14 @@ def test_every_verify_outcome_round_trips_with_required_provider_and_model() -> 
         VerifyOutcome.RATE_LIMITED,
     ]
     assert outcomes == [
-        "ok", "unauthorized", "not_found", "unreachable",
-        "refused_by_policy", "tls_error", "timeout", "rate_limited",
+        "ok",
+        "unauthorized",
+        "not_found",
+        "unreachable",
+        "refused_by_policy",
+        "tls_error",
+        "timeout",
+        "rate_limited",
     ]
     assert not hasattr(VerifyOutcome, "NO_CREDENTIAL")
     assert not hasattr(VerifyOutcome, "MODEL_UNAVAILABLE")

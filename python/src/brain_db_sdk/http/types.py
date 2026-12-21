@@ -16,7 +16,7 @@ from typing import Any, Generic, Literal, Optional, TypedDict, TypeVar, Union, c
 
 from brain_db_sdk._assertion_receipt import (
     AdmissionDiagnosticKind,
-    ComposeReason as ComposeReason,
+    ComposeReason,
     ComposeRefusal,
     FactFieldPath,
     decode_diagnostic_path,
@@ -3066,7 +3066,7 @@ class AdmitReceiptRow:
         if outcome.keys() == {"admitted"}:
             return cls(d["ordinal"], {"admitted": AssertionId.from_dict(outcome["admitted"])})
         if outcome.keys() == {"dropped"}:
-            reason = outcome["dropped"]
+            reason: AdmissionReason = outcome["dropped"]
             if isinstance(reason, dict) and (
                 reason.keys() != {"compose_rejected"}
                 or reason["compose_rejected"] not in get_args(ComposeReason)

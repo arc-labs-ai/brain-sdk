@@ -6,6 +6,8 @@ gateway). The native wire client is :class:`brain_db_sdk.BrainClient`.
 
 from __future__ import annotations
 
+from brain_db_sdk._assertion_receipt import AdmissionDiagnosticKind, ComposeReason
+
 from .client import DEFAULT_BASE_URL, BrainHttpClient
 from .errors import (
     BrainHttpError,
@@ -66,7 +68,6 @@ from .retry import HttpRetryPolicy
 from .sse import FeedItem, Subscription, SubscriptionDecodeError, SubscriptionReceipt
 from .types import (
     AdmissionDiagnostic,
-    AdmissionDiagnosticKind,
     AdmissionReason,
     AdmitFailure,
     AdmitReceipt,
@@ -97,7 +98,6 @@ from .types import (
     AudienceMember,
     Capabilities,
     CivilDateTime,
-    ComposeReason,
     ComposeReceipt,
     ComposeReceiptRow,
     ComposeReceiptView,

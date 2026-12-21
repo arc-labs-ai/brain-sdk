@@ -758,7 +758,7 @@ def test_a_speech_act_refusal_and_an_unresolved_reference_carry_their_paths() ->
     assert decode_diagnostic_path("unresolved_reference", "facts[0].roles[1].ref") == (
         "facts[0].roles[1].ref"
     )
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="invalid compose fact field path"):
         decode_diagnostic_path("unresolved_reference", None)
 
 
@@ -808,8 +808,13 @@ def test_a_source_context_refuses_a_65th_participant_and_an_unknown_kind() -> No
     base = t.SourceContext().to_map()
     names = [f"p{i}" for i in range(t.MAX_PARTICIPANTS + 1)]
     assert t.SourceContext.from_map({**base, "participants": names[:-1]}).participants == names[:-1]
-    for extra in ({"participants": names}, {"source_kind": "diary"}, {"creator_kind": "robot"}):
-        with pytest.raises(ValueError):
+    refusals = (
+        ({"participants": names}, f"expected at most {t.MAX_PARTICIPANTS} participants"),
+        ({"source_kind": "diary"}, "unknown wire discriminant 'diary'"),
+        ({"creator_kind": "robot"}, "unknown wire discriminant 'robot'"),
+    )
+    for extra, message in refusals:
+        with pytest.raises(ValueError, match=message):
             t.SourceContext.from_map({**base, **extra})
 
 
@@ -1069,6 +1074,7 @@ def _inspect_page_sequence(repeat=False):
 
 def test_read_all_keeps_assertions_and_receipts_separate_as_they_finish() -> None:
     from unittest.mock import Mock
+
     from brain_db_sdk import BrainClient
 
     sequence = list(_inspect_page_sequence())
@@ -1094,6 +1100,7 @@ def test_read_all_keeps_assertions_and_receipts_separate_as_they_finish() -> Non
 @pytest.mark.asyncio
 async def test_async_read_all_refuses_a_repeated_cursor_without_requesting_more() -> None:
     from unittest.mock import AsyncMock, Mock
+
     from brain_db_sdk.aio import AsyncBrainClient
 
     first, repeated, _ = _inspect_page_sequence(repeat=True)

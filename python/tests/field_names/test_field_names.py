@@ -116,7 +116,7 @@ def _project(value, encoded=None):
         return {k: _project(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         if isinstance(encoded, list) and len(encoded) == len(value):
-            return [_project(v, e) for v, e in zip(value, encoded)]
+            return [_project(v, e) for v, e in zip(value, encoded, strict=True)]
         return [_project(v) for v in value]
     # Tagged-union wrappers and anything else self-describing.
     for hook in ("to_cbor_value", "to_map"):
