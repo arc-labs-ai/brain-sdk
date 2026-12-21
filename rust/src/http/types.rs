@@ -2684,6 +2684,11 @@ pub struct AssertionTime {
     pub approximate: bool,
     pub anchor: Option<TimeAnchor>,
     pub explanation: Option<AssertionTimeExplanation>,
+    /// How the time repeats, as a canonical RFC 5545 recurrence rule
+    /// (`FREQ=MONTHLY;BYDAY=1MO`). A repeating time names no single calendar
+    /// date: its value is absent, a time of day, a month or year, or the
+    /// period the rule holds over. `None` for a time that does not repeat.
+    pub rule: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -3462,7 +3467,9 @@ pub enum StatementValue {
         value: String,
     },
     /// A stated time in its single ISO 8601 / EDTF form (`"T09:30"`,
-    /// `"2026-12-21"`, `"T10:05/T10:19"`).
+    /// `"2026-12-21"`, `"T10:05/T10:19"`), or a repeating time's canonical
+    /// RFC 5545 recurrence rule (`"FREQ=MONTHLY;BYDAY=1MO"`), never one of its
+    /// occurrences.
     Time {
         value: String,
     },

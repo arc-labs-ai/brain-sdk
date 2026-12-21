@@ -1777,6 +1777,7 @@ def test_memory_http_roundtrip(edge: tuple[BrainHttpClient, _Recorder], case: st
         "zone": "floating",
         "approximate": True,
         "anchor": {"target": scoped_id(0), "relation": "after", "offset": {"exact": "PT30M"}},
+        "rule": "FREQ=MONTHLY;BYDAY=1MO",
     }
     timing = {"slot": "time", "value": {"time": time}, "citation": {"span": time["span"]}}
     attribution = [
@@ -1981,6 +1982,7 @@ def test_memory_http_roundtrip(edge: tuple[BrainHttpClient, _Recorder], case: st
         TimePrecision.MINUTE,
         True,
     )
+    assert parsed_time.rule == "FREQ=MONTHLY;BYDAY=1MO"
     anchor = parsed_time.anchor
     assert anchor is not None
     assert (anchor.target, anchor.relation, anchor.offset) == (ids[0], "after", {"exact": "PT30M"})

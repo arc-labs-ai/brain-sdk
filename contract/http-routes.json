@@ -344,6 +344,13 @@
       "skip_serializing_if": "Option::is_none"
      },
      "shape": "opt(AssertionTimeExplanationDto)"
+    },
+    {
+     "name": "rule",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(string)"
     }
    ]
   },
@@ -8564,6 +8571,12 @@
     },
     {
      "name": "UnresolvedReference"
+    },
+    {
+     "name": "TimeInvalidRecurrence"
+    },
+    {
+     "name": "TimeRecurringPoint"
     }
    ]
   },

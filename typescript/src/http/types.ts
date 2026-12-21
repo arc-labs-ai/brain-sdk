@@ -1462,6 +1462,11 @@ export interface AssertionTime {
   approximate: boolean;
   anchor?: TimeAnchor | null;
   explanation?: AssertionTimeExplanation;
+  /** How the time repeats, as a canonical RFC 5545 recurrence rule
+   * (`FREQ=MONTHLY;BYDAY=1MO`). A repeating time names no single calendar
+   * date: its value is absent, a time of day, a month or year, or the period
+   * the rule holds over. Absent for a time that does not repeat. */
+  rule?: string;
 }
 
 export interface AssertionTimeExplanation {
@@ -2207,7 +2212,9 @@ export type StatementValue =
   | { type: "unix_nanos"; value: bigint }
   /** Opaque bytes as a lowercase hex string. */
   | { type: "blob"; value: string }
-  /** A stated time in its single ISO 8601 / EDTF form ("T09:30", "2026-12-21", "T10:05/T10:19"). */
+  /** A stated time in its single ISO 8601 / EDTF form ("T09:30", "2026-12-21", "T10:05/T10:19"),
+   * or a repeating time's canonical RFC 5545 rule ("FREQ=MONTHLY;BYDAY=1MO"), never one of its
+   * occurrences. */
   | { type: "time"; value: string };
 
 /** `GET /v1/statements` filters. */

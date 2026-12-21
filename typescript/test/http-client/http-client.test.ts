@@ -1347,6 +1347,7 @@ describe("write assertion contracts", () => {
       zone: "floating",
       approximate: false,
       anchor: { target: wireId(1), relation: "after", offset: { at_most: "PT48H" } },
+      rule: "FREQ=WEEKLY;INTERVAL=2;BYDAY=TU,TH",
     };
     const common = {
       schema_generation_id: generationHex,

@@ -1656,7 +1656,8 @@ class StatementValue:
     and ``unix_nanos`` are ``int``, ``float`` is ``float``, ``bool`` is
     ``bool``, ``blob`` is a lowercase hex ``str``, and ``time`` is a stated
     time in its single ISO 8601 / EDTF form (``"T09:30"``, ``"2026-12-21"``,
-    ``"T10:05/T10:19"``). Left as
+    ``"T10:05/T10:19"``) or a repeating time's canonical RFC 5545 rule
+    (``"FREQ=MONTHLY;BYDAY=1MO"``), never one of its occurrences. Left as
     :data:`~typing.Any` because the contract genuinely varies it — ``type`` is
     what tells you which you have.
     """
@@ -2639,6 +2640,11 @@ class AssertionTime:
     approximate: bool
     anchor: TimeAnchor | None
     explanation: AssertionTimeExplanation | None = None
+    #: How the time repeats, as a canonical RFC 5545 recurrence rule
+    #: (``FREQ=MONTHLY;BYDAY=1MO``). A repeating time names no single calendar
+    #: date: its value is absent, a time of day, a month or year, or the period
+    #: the rule holds over. ``None`` for a time that does not repeat.
+    rule: str | None = None
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> AssertionTime:
@@ -2653,6 +2659,7 @@ class AssertionTime:
             explanation=_optional(
                 d, "explanation", lambda value: AssertionTimeExplanation(**value)
             ),
+            rule=d.get("rule"),
         )
 
 

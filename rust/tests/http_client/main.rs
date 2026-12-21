@@ -1697,6 +1697,10 @@ async fn memory_http_roundtrip_preserves_assertions_and_independent_clocks() {
     assert_eq!(time.precision, TimePrecision::Minute);
     assert_eq!(time.zone, Zone::Offset(ZoneOffset::UTC));
     assert!(time.approximate);
+    assert_eq!(
+        time.rule, None,
+        "a time that does not repeat carries no rule"
+    );
     let anchor = time.anchor.as_ref().expect("relative anchor");
     assert_eq!(anchor.target, report.assertion_id);
     assert_eq!(anchor.relation, AnchorRelation::After);
@@ -3959,4 +3963,16 @@ fn a_recall_trace_names_each_second_hop_path_by_decimal_memory_ids() {
     assert_eq!(path.target, "340282366920938463463374607431768211455");
     assert_eq!(path.r2, None, "a target reached by mention has no r2");
     assert_eq!((path.depth, path.admitted), (2, true));
+}
+
+#[test]
+fn a_repeating_assertion_time_reads_its_rule_and_no_calendar_day() {
+    let time: brain_db_sdk::http::AssertionTime = serde_json::from_value(serde_json::json!({
+        "text": "on the first Monday of each month", "span": null, "value": "T09:30",
+        "precision": "unknown", "zone": "floating", "approximate": false, "anchor": null,
+        "rule": "FREQ=MONTHLY;BYDAY=1MO"
+    }))
+    .unwrap();
+    assert_eq!(time.rule.as_deref(), Some("FREQ=MONTHLY;BYDAY=1MO"));
+    assert_eq!(time.value.as_deref(), Some("T09:30"));
 }
