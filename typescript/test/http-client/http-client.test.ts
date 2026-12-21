@@ -1040,6 +1040,23 @@ describe("supersession, provenance and merge redirects", () => {
     expect(out.trace?.resolution.outcome).toBe("not_declared");
   });
 
+  it.each([
+    ["settledThroughLsn", { accepted_write_lsn: "0" }],
+    ["acceptedWriteLsn", { settled_through_lsn: "0" }],
+    ["settledThroughLsn", { settled_through_lsn: 7, accepted_write_lsn: "0" }],
+    ["acceptedWriteLsn", { settled_through_lsn: "0", accepted_write_lsn: "18446744073709551616" }],
+  ] as const)(
+    "rejects a recall answer whose %s watermark is absent or malformed",
+    async (field, marks) => {
+      replies = [[200, { answer_kind: "none", memories: [], ...marks }]];
+      await expect(client.recall({ query: "kettle" })).rejects.toMatchObject({
+        status: 0,
+        code: "protocol",
+        message: `invalid recall field: ${field}`,
+      });
+    },
+  );
+
   it("sends recall filters only when supplied", async () => {
     replies = [
       [

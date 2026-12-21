@@ -196,7 +196,7 @@ it("reads HTTP recall facts with exact bigint and null timestamps", async () => 
       {"text":"Ana likes tea","subject":"Ana","event_at_unix_nanos":null,"polarity":"negative"}
     ]},
     {"memory_id":"2","creator":null,"ingested_at":"3","contributing_retrievers":[],"exchange":[],"matched_statements":[]}
-  ]}`);
+  ],"settled_through_lsn":"0","accepted_write_lsn":"0"}`);
 
   expect(memories).toMatchObject([
     {
@@ -223,6 +223,8 @@ it.each(["exchange", "matched_statements"] as const)(
     const { [field]: _omitted, ...remaining } = arrays;
     const body = JSON.stringify({
       memories: [{ memory_id: "1", creator: null, ingested_at: "2", ...remaining }],
+      settled_through_lsn: "0",
+      accepted_write_lsn: "0",
     });
     await expect(recallHttp(body)).rejects.toThrow(`expected ${field} to be an array`);
   },
@@ -230,7 +232,7 @@ it.each(["exchange", "matched_statements"] as const)(
 
 it("maps an unfamiliar HTTP recall retriever to unknown", async () => {
   const { memories } = await recallHttp(
-    '{"memories":[{"memory_id":"1","creator":null,"ingested_at":"2","contributing_retrievers":["semantic","future_retriever"],"exchange":[],"matched_statements":[]}]}',
+    '{"memories":[{"memory_id":"1","creator":null,"ingested_at":"2","contributing_retrievers":["semantic","future_retriever"],"exchange":[],"matched_statements":[]}],"settled_through_lsn":"0","accepted_write_lsn":"0"}',
   );
   expect(memories).toMatchObject([
     { matchedStatements: [], contributingRetrievers: ["semantic", "unknown"] },

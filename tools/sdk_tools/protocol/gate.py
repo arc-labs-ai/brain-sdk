@@ -37,6 +37,7 @@ _TYPESCRIPT_WIRE = (
     "typescript/src/wire/types.ts",
     "typescript/src/wire/lifecycle.ts",
     "typescript/src/wire/recall-trace-lane.ts",
+    "typescript/src/wire/source-kind.ts",
     "typescript/src/wire/opcode.ts",
     "typescript/src/wire/frame.ts",
 )

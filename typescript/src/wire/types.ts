@@ -11,6 +11,7 @@ import {
 export type { ComposeReason, ComposeRefusal, FactFieldPath } from "../assertion-receipt.js";
 import { LifecycleFailureCause, LifecycleStage } from "./lifecycle.js";
 import type { RecallTraceLane } from "./recall-trace-lane.js";
+import { type AgentKindWire, type SourceKindWire, agentKinds, sourceKinds } from "./source-kind.js";
 /**
  * Typed wire payloads for the handshake, the cognitive verbs, and the typed-graph ops
  * the conformance corpus exercises.
@@ -57,6 +58,7 @@ export type WireUuid = Uint8Array;
 
 export { LifecycleFailureCause, LifecycleStage } from "./lifecycle.js";
 export type { RecallTraceLane } from "./recall-trace-lane.js";
+export type { AgentKindWire, SourceKindWire } from "./source-kind.js";
 
 function field(map: Map<string, unknown>, name: string): unknown {
   if (!map.has(name)) throw new CborError(`missing field: ${name}`);
@@ -2104,26 +2106,6 @@ export interface SegmentSource {
   createdAt?: CreatedAt | null;
   creator?: string | null;
 }
-
-const sourceKinds = [
-  "conversation_turn",
-  "document",
-  "email",
-  "note",
-  "log",
-  "tool_output",
-  "instructions",
-  "narrative",
-  "form",
-] as const;
-
-/** What kind of content a memory is, as the writer declares it. */
-export type SourceKindWire = (typeof sourceKinds)[number];
-
-const agentKinds = ["person", "agent", "service", "tool", "device"] as const;
-
-/** What kind of agent produced a memory. */
-export type AgentKindWire = (typeof agentKinds)[number];
 
 /** The most participants one source context declares. */
 export const MAX_PARTICIPANTS = 64;

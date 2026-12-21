@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use std::collections::BTreeMap;
 
+use crate::wire::types::MAX_PARTICIPANTS;
 pub use crate::wire::types::{
     AdmissionDiagnostic, AdmissionDiagnosticKind, AdmissionReason, AdmitFailure, AgentKindWire,
     AnchorOffsetView, AnchorRelation, AssertionKind, AssertionPredicateView, AssertionProperty,
@@ -25,7 +26,7 @@ pub use crate::wire::types::{
     GenericRelationSlot, LinkKind, Modality, Polarity, PredicateResolution, PropertyValues,
     QuantitySpans, QuantityUnit, QuestionView, RecallTraceLane, ReceiptRows, Recurrence,
     ReferenceBasis, RelationRole, SchemaGenerationId, SchemaRederivationState, SlotDowngradeView,
-    SourceKindWire, Span, StructuralSlot, Zone, ZoneOffset, MAX_PARTICIPANTS,
+    SourceKindWire, Span, StructuralSlot, Zone, ZoneOffset,
 };
 
 fn deserialize_bounded_rows<'de, D, T, const LIMIT: usize>(decoder: D) -> Result<Vec<T>, D::Error>

@@ -8,8 +8,8 @@ export type { ComposeReason, ComposeRefusal, FactFieldPath } from "../assertion-
 import { LifecycleFailureCause, LifecycleStage } from "../wire/lifecycle.js";
 import type { RecallTraceLane } from "../wire/recall-trace-lane.js";
 export type { RecallTraceLane } from "../wire/recall-trace-lane.js";
-import type { AgentKindWire, SourceKindWire } from "../wire/types.js";
-export type { AgentKindWire, SourceKindWire } from "../wire/types.js";
+import type { AgentKindWire, SourceKindWire } from "../wire/source-kind.js";
+export type { AgentKindWire, SourceKindWire } from "../wire/source-kind.js";
 import { BrainHttpError } from "./errors.js";
 import { decimalU64 as parseDecimalU64 } from "./json.js";
 import type { HttpMetadata } from "./metadata.js";
@@ -934,14 +934,19 @@ export interface RecallResult extends HttpMetadata {
   degraded?: RecallDegraded;
 }
 
-/** Decode the recall watermarks, which the edge sends as decimal strings. */
+/** Decode the recall watermarks, which the edge always sends as canonical
+ * decimal strings; an absent or malformed watermark is a protocol error. */
 export function decodeRecallResult(value: RecallResult): RecallResult {
   const wire = value as unknown as Record<string, unknown>;
   return {
     ...value,
-    settledThroughLsn: decimalU64(wire.settledThroughLsn, "settledThroughLsn"),
-    acceptedWriteLsn: decimalU64(wire.acceptedWriteLsn, "acceptedWriteLsn"),
+    settledThroughLsn: decimalU64(wire.settledThroughLsn, "settledThroughLsn", invalidRecallField),
+    acceptedWriteLsn: decimalU64(wire.acceptedWriteLsn, "acceptedWriteLsn", invalidRecallField),
   };
+}
+
+function invalidRecallField(field: string): never {
+  throw new BrainHttpError(0, "protocol", `invalid recall field: ${field}`);
 }
 
 // --- forget ---------------------------------------------------------------
@@ -2707,8 +2712,12 @@ function objectField(value: unknown, field: string): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-function decimalU64(value: unknown, field: string): bigint {
-  return parseDecimalU64(value, field, invalidField);
+function decimalU64(
+  value: unknown,
+  field: string,
+  invalid: (field: string) => never = invalidField,
+): bigint {
+  return parseDecimalU64(value, field, invalid);
 }
 
 function lifecycleStage(value: unknown): LifecycleStage {
