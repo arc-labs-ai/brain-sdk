@@ -3892,6 +3892,11 @@
      "shape": "bool"
     },
     {
+     "name": "halted",
+     "serde": {},
+     "shape": "bool"
+    },
+    {
      "name": "stages",
      "serde": {},
      "shape": "list(MemoryPipelineStageRecordWire)"
@@ -9937,6 +9942,21 @@
     },
     {
      "name": "Settled"
+    },
+    {
+     "fields": [
+      {
+       "name": "stage",
+       "serde": {},
+       "shape": "string"
+      },
+      {
+       "name": "cause",
+       "serde": {},
+       "shape": "string"
+      }
+     ],
+     "name": "Halted"
     },
     {
      "fields": [
