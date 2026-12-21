@@ -137,6 +137,7 @@ const TRACE = {
     query_reused_cue: false,
     query_hedge_fired: true,
     query_hedge_won: true,
+    semantic_unavailable: true,
   },
 };
 
@@ -185,6 +186,26 @@ describe("enumerations", () => {
     expect(out.claims[0]?.tier).toBe("curated");
     expect(out.claimsNextCursor).toBeUndefined();
     expect(out.premise).toBeUndefined();
+    expect(out.degraded).toBeUndefined();
+  });
+
+  it("names the pipeline part a recall was read without, an unknown part as unknown", async () => {
+    const body = (degraded: string) => ({
+      settled_through_lsn: "0",
+      accepted_write_lsn: "0",
+      shape: "passages",
+      evidence_complete: true,
+      memories: [],
+      shape_disposition: "not_declared",
+      relevance: "unjudged",
+      degraded,
+      claims: [],
+      is_final: true,
+      cumulative_count: 0,
+    });
+    const { client } = edge(body("semantic_unavailable"), body("a_part_from_tomorrow"));
+    expect((await client.recall({ query: "kettle" })).degraded).toBe("semantic_unavailable");
+    expect((await client.recall({ query: "kettle" })).degraded).toBe("unknown");
   });
 
   it("reports a recall's premise check by entity id, an unknown state as unknown", async () => {
@@ -366,6 +387,7 @@ describe("recall trace", () => {
       queryReusedCue: false,
       queryHedgeFired: true,
       queryHedgeWon: true,
+      semanticUnavailable: true,
     });
   });
 });

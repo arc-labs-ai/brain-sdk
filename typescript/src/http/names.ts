@@ -39,6 +39,7 @@ import type {
   SchemaDropTarget,
   SchemaSeverity,
   PremiseState,
+  RecallDegraded,
   Relevance,
   ShapeDisposition,
   StageKind,
@@ -120,6 +121,9 @@ const RELEVANCE = names<Relevance>({
   unjudged: true,
   matched: true,
   no_match: true,
+});
+const RECALL_DEGRADED = names<RecallDegraded>({
+  semantic_unavailable: true,
 });
 const PREMISE_STATE = names<PremiseState>({
   supported: true,
@@ -270,6 +274,7 @@ export const RESULT_NAMES = {
     shapeDisposition: SHAPE_DISPOSITION,
     relevance: RELEVANCE,
     premise: { state: PREMISE_STATE },
+    degraded: RECALL_DEGRADED,
     emptyReason: EMPTY_REASON,
     emptiedByState: CLAIM_STATE,
     claims: { state: CLAIM_STATE, tier: TRUST_TIER },

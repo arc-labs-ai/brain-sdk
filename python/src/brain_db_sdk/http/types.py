@@ -47,6 +47,7 @@ from .names import (
     PremiseState,
     ProjectorDropCause,
     ReadStrategy,
+    RecallDegraded,
     Relevance,
     ResolutionOutcome,
     ResolutionTier,
@@ -926,6 +927,9 @@ class RecallResult(HttpMetadata):
     #: ``None`` when the recall did not check: a cell, event or scalar answer,
     #: or a query that names no known entity.
     premise: Optional[RecallPremise] = None
+    #: The part of the read pipeline this answer was read without; ``None``
+    #: when the recall ran whole.
+    degraded: Optional[RecallDegraded] = None
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> RecallResult:
@@ -954,6 +958,7 @@ class RecallResult(HttpMetadata):
             cell=None if cell is None else RecallCell.from_dict(cell),
             estimated_remaining=d.get("estimated_remaining"),
             trace=None if trace is None else RecallTrace.from_dict(trace),
+            degraded=_optional(d, "degraded", lambda v: decode(RecallDegraded, v)),
         )
 
 
@@ -5219,6 +5224,10 @@ class RecallTraceEmbed:
     query_hedge_fired: bool
     #: The query vector came from the hedge rather than the first request.
     query_hedge_won: bool
+    #: The query went unembedded because the embedding endpoint has not
+    #: verified the vector space or is unreachable, so the semantic lane did
+    #: not run.
+    semantic_unavailable: bool
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> RecallTraceEmbed:
@@ -5228,6 +5237,7 @@ class RecallTraceEmbed:
             query_reused_cue=d["query_reused_cue"],
             query_hedge_fired=d.get("query_hedge_fired", False),
             query_hedge_won=d.get("query_hedge_won", False),
+            semantic_unavailable=d["semantic_unavailable"],
         )
 
 

@@ -39,6 +39,13 @@ TrustTier = Literal["reported", "observed", "asserted", "curated", "unknown"]
 EmptyReason = Literal["no_cell", "no_current_claim", "not_in_force", "unknown"]
 ShapeDisposition = Literal["not_declared", "honoured", "displaced", "unknown"]
 Relevance = Literal["unjudged", "matched", "no_match", "unknown"]
+#: The part of the read pipeline a recall answered without.
+#: ``semantic_unavailable``: the embedding endpoint has not verified the
+#: deployment's vector space or is unreachable, so the query was not embedded
+#: and the answer was read without the semantic lane — term, entity and
+#: structured matches only. A later recall reads the full pipeline once the
+#: endpoint answers.
+RecallDegraded = Literal["semantic_unavailable", "unknown"]
 PremiseState = Literal["supported", "contradicted", "no_evidence", "unknown"]
 RetrieverName = Literal["semantic", "lexical", "graph", "statement", "unknown"]
 EdgeKind = Literal[

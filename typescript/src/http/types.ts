@@ -114,6 +114,13 @@ export type ShapeDisposition = "not_declared" | "honoured" | "displaced" | "unkn
  * `"no_match"` (no memories) is a different answer from an empty space,
  * which is `"unjudged"`. */
 export type Relevance = "unjudged" | "matched" | "no_match" | "unknown";
+/** The part of the read pipeline a recall answered without.
+ * `"semantic_unavailable"`: the embedding endpoint has not verified the
+ * deployment's vector space or is unreachable, so the query was not embedded
+ * and the answer was read without the semantic lane — term, entity and
+ * structured matches only. A later recall reads the full pipeline once the
+ * endpoint answers. */
+export type RecallDegraded = "semantic_unavailable" | "unknown";
 /** The outcome of a recall's premise check. */
 export type PremiseState = "supported" | "contradicted" | "no_evidence" | "unknown";
 /** Whether the entities a recall query names hold the facts that answer it,
@@ -864,6 +871,10 @@ export interface RecallTraceEmbed {
   queryHedgeFired: boolean;
   /** The query vector came from the hedge rather than the first request. */
   queryHedgeWon: boolean;
+  /** The query went unembedded because the embedding endpoint has not
+   * verified the vector space or is unreachable, so the semantic lane did not
+   * run. */
+  semanticUnavailable: boolean;
 }
 
 export interface RecallResult extends HttpMetadata {
@@ -918,6 +929,9 @@ export interface RecallResult extends HttpMetadata {
   settledThroughLsn: bigint;
   /** The space's newest accepted write when the read started. */
   acceptedWriteLsn: bigint;
+  /** The part of the read pipeline this answer was read without; absent when
+   * the recall ran whole. */
+  degraded?: RecallDegraded;
 }
 
 /** Decode the recall watermarks, which the edge sends as decimal strings. */

@@ -5273,6 +5273,13 @@
      "name": "accepted_write_lsn",
      "serde": {},
      "shape": "string"
+    },
+    {
+     "name": "degraded",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(RecallDegradedDto)"
     }
    ]
   },
@@ -5494,6 +5501,11 @@
     },
     {
      "name": "query_hedge_won",
+     "serde": {},
+     "shape": "bool"
+    },
+    {
+     "name": "semantic_unavailable",
      "serde": {},
      "shape": "bool"
     }
@@ -10589,6 +10601,16 @@
     },
     {
      "name": "Mixed"
+    }
+   ]
+  },
+  "RecallDegradedDto": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "SemanticUnavailable"
     }
    ]
   },

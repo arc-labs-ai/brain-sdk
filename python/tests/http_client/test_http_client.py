@@ -2931,6 +2931,7 @@ def test_recall_sends_include_trace_and_reads_the_trace_back(edge) -> None:
                         "query_reused_cue": False,
                         "query_hedge_fired": True,
                         "query_hedge_won": True,
+                        "semantic_unavailable": True,
                     },
                 },
             ),
@@ -2969,13 +2970,32 @@ def test_recall_sends_include_trace_and_reads_the_trace_back(edge) -> None:
     assert trace.resolution.outcome == "not_declared"
     assert trace.resolution.gaps[0].reason is None
     assert (trace.embed.query_hedge_fired, trace.embed.query_hedge_won) == (True, True)
+    assert trace.embed.semantic_unavailable is True
 
 
 def test_a_trace_without_hedge_fields_reads_them_as_false() -> None:
     embed = RecallTraceEmbed.from_dict(
-        {"cue_latency_ms": 1.0, "query_latency_ms": 2.0, "query_reused_cue": False}
+        {
+            "cue_latency_ms": 1.0,
+            "query_latency_ms": 2.0,
+            "query_reused_cue": False,
+            "semantic_unavailable": False,
+        }
     )
     assert (embed.query_hedge_fired, embed.query_hedge_won) == (False, False)
+    assert embed.semantic_unavailable is False
+
+
+def test_recall_names_the_pipeline_part_it_was_read_without(edge) -> None:
+    client, rec = edge
+    rec.responses = [
+        (200, recall_response(degraded="semantic_unavailable"), {}),
+        (200, recall_response(degraded="a_part_from_tomorrow"), {}),
+        (200, recall_response(), {}),
+    ]
+    assert client.recall("kettle").degraded == "semantic_unavailable"
+    assert client.recall("kettle").degraded == "unknown"
+    assert client.recall("kettle").degraded is None
 
 
 def test_a_response_enum_name_this_build_lacks_decodes_to_unknown(edge) -> None:

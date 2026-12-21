@@ -237,6 +237,19 @@ pub enum EmptyReason {
     Unknown,
 }
 
+/// The part of the read pipeline a recall answered without.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecallDegraded {
+    /// The embedding endpoint has not verified the deployment's vector space
+    /// or is unreachable, so the query was not embedded and the answer was
+    /// read without the semantic lane: term, entity and structured matches
+    /// only. A later recall reads the full pipeline once the endpoint answers.
+    SemanticUnavailable,
+    #[serde(other)]
+    Unknown,
+}
+
 /// Whether a `passages` answer found anything that answers the query.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -866,6 +879,10 @@ pub struct RecallTraceEmbed {
     /// Never true unless `query_hedge_fired` is.
     #[serde(default)]
     pub query_hedge_won: bool,
+    /// The query went unembedded because the embedding endpoint has not
+    /// verified the vector space or is unreachable, so the semantic lane did
+    /// not run.
+    pub semantic_unavailable: bool,
 }
 
 /// The write-analysis trace of one encode, present when it waited for
@@ -1568,6 +1585,10 @@ pub struct RecallResult {
     /// decimal string on the wire.
     #[serde(deserialize_with = "decimal_u64")]
     pub accepted_write_lsn: u64,
+    /// The part of the read pipeline this answer was read without; `None`
+    /// when the recall ran whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub degraded: Option<RecallDegraded>,
 }
 
 // --- forget ----------------------------------------------------------------
@@ -3909,8 +3930,8 @@ pub struct SchemaReplaceResult {
 mod recall_trace_tests {
     use super::{
         ClaimState, Coverage, HttpReceiptOutcome, MemoryKind, MemoryListState, ReadStrategy,
-        RecallInput, RecallResult, RecallTraceEmbed, Relevance, ResolutionOutcome, RetrieverName,
-        ShapeDisposition, TraceItemKind, TrustTier, Want,
+        RecallDegraded, RecallInput, RecallResult, RecallTraceEmbed, Relevance, ResolutionOutcome,
+        RetrieverName, ShapeDisposition, TraceItemKind, TrustTier, Want,
     };
 
     /// The trace is several KB per call, so the field is opt-in AND absent
@@ -3987,7 +4008,7 @@ mod recall_trace_tests {
                     "diagnostics": {"lexical_terms":["kettl"],"scorer_promotions":[{"scorer":"claim:lexical","memory_ids":["340282366920938463463374607431768211455"]}],"scores":[{"memory_id":"340282366920938463463374607431768211455","before_weight":0.5,"after_weight":0.25,"rank_before_diversity":0,"rank_after_diversity":1}],"graph_seed_ids":["340282366920938463463374607431768211455"],"graph_peer_ids":["340282366920938463463374607431768211455"],"graph_truncations":1},
                     "assembly": {"graph_only":[],"statement_sourced":[],"projector_dropped":[],"order_into_resolution":[]},
                     "resolution": {"outcome":"a_future_outcome","gaps":[]},
-                    "embed": {"cue_latency_ms":1.25,"query_latency_ms":0,"query_reused_cue":false,"query_hedge_fired":true,"query_hedge_won":true}
+                    "embed": {"cue_latency_ms":1.25,"query_latency_ms":0,"query_reused_cue":false,"query_hedge_fired":true,"query_hedge_won":true,"semantic_unavailable":true}
                 }
             }"#;
         let result: RecallResult = serde_json::from_str(raw).expect("decode recall");
@@ -4019,17 +4040,42 @@ mod recall_trace_tests {
         assert_eq!(trace.resolution.outcome, ResolutionOutcome::Unknown);
         assert!(trace.embed.query_hedge_fired);
         assert!(trace.embed.query_hedge_won);
+        assert!(trace.embed.semantic_unavailable);
     }
 
     /// The hedge fields are absent from a trace whose hedge never fired.
     #[test]
     fn absent_hedge_fields_read_as_false() {
         let embed: RecallTraceEmbed = serde_json::from_str(
-            r#"{"cue_latency_ms":1.0,"query_latency_ms":1.0,"query_reused_cue":false}"#,
+            r#"{"cue_latency_ms":1.0,"query_latency_ms":1.0,"query_reused_cue":false,"semantic_unavailable":false}"#,
         )
         .expect("decode embed");
         assert!(!embed.query_hedge_fired);
         assert!(!embed.query_hedge_won);
+        assert!(!embed.semantic_unavailable);
+    }
+
+    /// A recall read without the semantic lane names that part; one that ran
+    /// whole carries none, and a part this build cannot name reads `unknown`.
+    #[test]
+    fn recall_names_the_pipeline_part_it_was_read_without() {
+        let body = |degraded: &str| {
+            format!(
+                r#"{{"shape":"passages","evidence_complete":true,"memories":[],
+                "shape_disposition":"not_declared","relevance":"unjudged","claims":[],
+                "is_final":true,"cumulative_count":0,
+                "settled_through_lsn":"0","accepted_write_lsn":"0"{degraded}}}"#
+            )
+        };
+        let degraded: RecallResult =
+            serde_json::from_str(&body(r#","degraded":"semantic_unavailable""#))
+                .expect("decode recall");
+        assert_eq!(degraded.degraded, Some(RecallDegraded::SemanticUnavailable));
+        let whole: RecallResult = serde_json::from_str(&body("")).expect("decode recall");
+        assert_eq!(whole.degraded, None);
+        let future: RecallResult =
+            serde_json::from_str(&body(r#","degraded":"a_future_part""#)).expect("decode recall");
+        assert_eq!(future.degraded, Some(RecallDegraded::Unknown));
     }
 
     /// A set answer's claim cursor is hex both ways: received as a string and

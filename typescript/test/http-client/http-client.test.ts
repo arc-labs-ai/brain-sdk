@@ -1010,7 +1010,7 @@ describe("supersession, provenance and merge redirects", () => {
                     "diagnostics": {"lexical_terms":["kettl"],"scorer_promotions":[{"scorer":"claim:lexical","memory_ids":["340282366920938463463374607431768211455"]}],"scores":[{"memory_id":"340282366920938463463374607431768211455","before_weight":0.5,"after_weight":0.25,"rank_before_diversity":0,"rank_after_diversity":1}],"graph_seed_ids":["340282366920938463463374607431768211455"],"graph_peer_ids":["340282366920938463463374607431768211455"],"graph_truncations":1},
                     "assembly": {"graph_only":[],"statement_sourced":[],"projector_dropped":[],"order_into_resolution":[]},
                     "resolution": {"outcome":"not_declared","gaps":[]},
-                    "embed": {"cue_latency_ms":1.25,"query_latency_ms":0,"query_reused_cue":true,"query_hedge_fired":false,"query_hedge_won":false},
+                    "embed": {"cue_latency_ms":1.25,"query_latency_ms":0,"query_reused_cue":true,"query_hedge_fired":false,"query_hedge_won":false,"semantic_unavailable":false},
                     "future_stage": {}
                 }
             }`,
