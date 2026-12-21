@@ -2092,7 +2092,11 @@ pub struct MemoryDetail {
 /// Stage progress for one memory.
 #[derive(Clone, Debug, Deserialize)]
 pub struct MemoryPipelineDetail {
+    /// The attempt ended with all required work complete.
     pub settled: bool,
+    /// The attempt ended with nothing outstanding and a failed stage; only an
+    /// operator repair continues the write.
+    pub halted: bool,
     pub stages: Vec<MemoryPipelineStageRecord>,
 }
 
@@ -5583,11 +5587,21 @@ pub enum LifecycleState {
         obligation: LifecycleObligation,
         replacement: LifecycleObligation,
     },
+    /// A stage failed; the write will not settle in this attempt. Independent
+    /// stages may still drain.
     Failed {
         stage: LifecycleStage,
         cause: LifecycleFailureCause,
     },
+    /// The attempt ended with all required work complete.
     Settled,
+    /// The attempt ended with nothing outstanding and a stage failure
+    /// recorded, the failure named here. Sent once per such attempt; only an
+    /// operator repair continues the write.
+    Halted {
+        stage: LifecycleStage,
+        cause: LifecycleFailureCause,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize)]

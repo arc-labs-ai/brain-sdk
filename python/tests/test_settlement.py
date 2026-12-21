@@ -486,13 +486,13 @@ async def test_live_cross_principal_settlement(it):
                         ):
                             continue
                         states.append(journal.state.state)
-                        if states[-1] in ("settled", "failed"):
+                        if states[-1] in ("settled", "halted"):
                             terminal_event = journal
                             break
                     assert terminal_event is not None
                     assert states[0] == "accepted"
                     if os.environ.get("BRAIN_SDK_SETTLEMENT_EXPECT_FAILURE") == "1":
-                        assert states[-1] == "failed"
+                        assert states[-1] == "halted"
                         status = (
                             await reader.wait_settled(SpaceStatusRequest(), 5, target_lsn=write.lsn)
                         ).value

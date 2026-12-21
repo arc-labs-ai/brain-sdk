@@ -473,7 +473,7 @@ async fn live_cross_principal_settlement() {
                     states.push(event.state);
                     if matches!(
                         event.state,
-                        LifecycleState::Settled | LifecycleState::Failed { .. }
+                        LifecycleState::Settled | LifecycleState::Halted { .. }
                     ) {
                         break;
                     }
@@ -490,8 +490,8 @@ async fn live_cross_principal_settlement() {
             )
             .await;
         if std::env::var("BRAIN_SDK_SETTLEMENT_EXPECT_FAILURE").as_deref() == Ok("1") {
-            let Some(LifecycleState::Failed { stage, cause }) = states.last() else {
-                panic!("expected failed terminal event, got {states:?}");
+            let Some(LifecycleState::Halted { stage, cause }) = states.last() else {
+                panic!("expected halted terminal event, got {states:?}");
             };
             let settled = outcome.expect("settled with its failure").value;
             assert!(settled.settled_through_lsn >= write.lsn);

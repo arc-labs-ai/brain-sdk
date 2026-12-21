@@ -286,7 +286,8 @@ describe("scoped Memories HTTP reads", () => {
       lifecycle: { state: "forgotten", forgotten_at: 110, restore_until: 150 },
       restore_until: 150,
       pipeline: {
-        settled: true,
+        settled: false,
+        halted: true,
         stages: [
           { stage: "extraction", state: "skipped", attempt: 0, at: 105 },
           {
@@ -391,7 +392,8 @@ describe("scoped Memories HTTP reads", () => {
       counts: { people: "1", linksIn: "1" },
       lifecycle: { state: "forgotten", forgottenAt: 110, restoreUntil: 150 },
       pipeline: {
-        settled: true,
+        settled: false,
+        halted: true,
         stages: [
           { stage: "extraction", state: "skipped", attempt: 0, at: 105 },
           { stage: "auto_edges", state: "failed", attempt: 2, at: 108, cause: "retry_exhausted" },

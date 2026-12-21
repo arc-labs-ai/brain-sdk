@@ -3891,6 +3891,7 @@ def test_memory_get_reads_detail_and_refuses_invalid_responses(edge, memory_list
     assert detail.counts.value.people == 6
     assert detail.source.client_request_id == "request-1"
     assert detail.pipeline.settled is False
+    assert detail.pipeline.halted is True
     assert detail.pipeline.stages[0].cause == "retry_exhausted"
     assert client.memory_get("42").pipeline is None
 

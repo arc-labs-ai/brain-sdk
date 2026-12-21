@@ -94,6 +94,7 @@ async fn serve_recall_forget(mut sock: TcpStream) {
         trace: None,
         settled_through_lsn: 40,
         accepted_write_lsn: 42,
+        degraded: None,
     };
     write_streamed(&mut sock, Opcode::RecallResp, sid, &first, false).await;
 
@@ -120,6 +121,7 @@ async fn serve_recall_forget(mut sock: TcpStream) {
         trace: None,
         settled_through_lsn: 40,
         accepted_write_lsn: 42,
+        degraded: None,
     };
     write_streamed(&mut sock, Opcode::RecallResp, sid, &second, true).await;
 

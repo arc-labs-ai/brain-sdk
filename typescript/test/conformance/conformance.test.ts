@@ -54,6 +54,9 @@ import {
   decodeMemoryInspect,
   decodeMemoryInspectResponse,
   ErrorCategoryWire,
+  LifecycleFailureCause,
+  LifecycleStage,
+  RecallDegradedWire,
   decodeMemoryListResponse,
   decodeRecall,
   decodeRecallResponse,
@@ -1203,6 +1206,35 @@ describe("Memories lifecycle wire", () => {
     ).toBe(1767225600000000000n);
   });
 
+  it("a halted write names its failure and the detail reports it halted", () => {
+    const halted = decodeSubscriptionEvent(readBin("resp_memory_halted_event"));
+    expect(halted.journal).toMatchObject({
+      type: "lifecycle",
+      data: {
+        state: {
+          state: "halted",
+          stage: LifecycleStage.Extraction,
+          cause: LifecycleFailureCause.RetryExhausted,
+        },
+      },
+    });
+    expect(decodeMemoryGetResponse(readBin("resp_memory_get")).pipeline).toMatchObject({
+      state: "exact",
+      value: { settled: false, halted: true },
+    });
+  });
+
+  it("a recall read without the semantic lane says so", () => {
+    expect(decodeRecallResponse(readBin("resp_recall_semantic_unavailable")).degraded).toBe(
+      RecallDegradedWire.SemanticUnavailable,
+    );
+    expect(decodeRecallResponse(readBin("resp_recall_empty"))).not.toHaveProperty("degraded");
+    expect(decodeError(readBin("resp_error_vector_space_mismatch"))).toMatchObject({
+      code: WireErrorCode.VectorSpaceMismatch,
+      category: ErrorCategoryWire.OperatorIntervention,
+    });
+  });
+
   it("decodes superseded, lagged, restored, and lifecycle events", () => {
     const superseded = decodeSubscriptionEvent(readBin("resp_memory_lifecycle_event"));
     expect(superseded).toMatchObject({
@@ -1472,6 +1504,7 @@ describe("Memories read wire", () => {
         state: "exact",
         value: {
           settled: true,
+          halted: false,
           stages: [{ stage: "statement_vectors", state: "skipped", attempt: 2, at: null }],
         },
       },

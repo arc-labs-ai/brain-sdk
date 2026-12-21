@@ -412,6 +412,14 @@ export enum WireErrorCode {
    * `OperatorIntervention`: terminal, never retried.
    */
   UnrecoverableInternal = 0x00a1,
+  /**
+   * The embedding endpoint answers in another vector space than the one the
+   * deployment's vectors live in, so a semantic read is refused. Held for the
+   * life of the process: an operator points the deployment back at an
+   * endpoint serving its space and restarts it. Category
+   * `OperatorIntervention`: terminal, never retried.
+   */
+  VectorSpaceMismatch = 0x00a2,
   BadMagic = 0x0001,
   BadHeaderCrc = 0x0002,
   BadPayloadCrc = 0x0003,
@@ -5109,6 +5117,15 @@ export enum EmptyReasonWire {
 /** Whether a `Passages` recall found anything that answers its cue. Each
  * memory's `confidence` is judged against the space's own statistics with one
  * half as its decision point; this is the answer-level verdict. */
+/** A part of the read pipeline a recall answered without. */
+export enum RecallDegradedWire {
+  /** The embedding endpoint has not verified the deployment's vector space or
+   * is unreachable, so the cue was not embedded and the answer was read
+   * without the semantic lane: term, entity and structured matches only. A
+   * later recall reads the full pipeline once the endpoint answers. */
+  SemanticUnavailable = 0,
+}
+
 export enum RecallRelevanceWire {
   /** Not judged: a cell, event or scalar answer, or a space whose answered
    * questions measured no cosine populations while no hit held term or
@@ -5924,6 +5941,9 @@ export interface RecallResponseFrame {
   settledThroughLsn: bigint;
   /** The space's newest accepted write when the read started. */
   acceptedWriteLsn: bigint;
+  /** The part of the read pipeline this answer was read without. Absent
+   * (CBOR-omitted) when the recall ran whole. */
+  degraded?: RecallDegradedWire;
 }
 
 /** Encode one RECALL_RESP (`0x00A1`) streamed frame. */
@@ -5951,6 +5971,7 @@ export function encodeRecallResponse(p: RecallResponseFrame): Uint8Array {
   setOptional(map, "event_result", p.eventResult, encodeEventResult);
   map.set("settled_through_lsn", p.settledThroughLsn);
   map.set("accepted_write_lsn", p.acceptedWriteLsn);
+  if (p.degraded != null) map.set("degraded", p.degraded);
   return toCbor(map);
 }
 
@@ -5975,6 +5996,7 @@ export function decodeRecallResponse(bytes: Uint8Array): RecallResponseFrame {
     "event_result",
     "settled_through_lsn",
     "accepted_write_lsn",
+    "degraded",
   ]);
   const out: RecallResponseFrame = {
     shape: asWireEnum(field(m, "shape"), AnswerShapeWire) as AnswerShapeWire,
@@ -6009,6 +6031,9 @@ export function decodeRecallResponse(bytes: Uint8Array): RecallResponseFrame {
   };
   if (m.has("trace")) out.trace = decodeRecallTrace(field(m, "trace"));
   if (m.has("event_result")) out.eventResult = asOpt(m.get("event_result"), decodeEventResult);
+  if (m.has("degraded")) {
+    out.degraded = asWireEnum(field(m, "degraded"), RecallDegradedWire) as RecallDegradedWire;
+  }
   return out;
 }
 
@@ -6248,6 +6273,10 @@ export interface RecallTraceEmbed {
   /** The query vector came from the hedge rather than the first request.
    * Never true unless `queryHedgeFired` is. Absent from the wire when false. */
   queryHedgeWon: boolean;
+  /** The cue went unembedded because the embedding endpoint has not verified
+   * the vector space or is unreachable, so the semantic lane did not run.
+   * Absent from the wire when false. */
+  semanticUnavailable: boolean;
 }
 
 /** What happened between the post-fusion order and the rows handed to
@@ -6763,6 +6792,7 @@ function encodeRecallTraceEmbed(e: RecallTraceEmbed): Map<string, unknown> {
   ]);
   if (e.queryHedgeFired) m.set("query_hedge_fired", true);
   if (e.queryHedgeWon) m.set("query_hedge_won", true);
+  if (e.semanticUnavailable) m.set("semantic_unavailable", true);
   return m;
 }
 
@@ -6774,6 +6804,9 @@ function decodeRecallTraceEmbed(value: unknown): RecallTraceEmbed {
     queryReusedCue: asBool(field(e, "query_reused_cue")),
     queryHedgeFired: e.has("query_hedge_fired") ? asBool(e.get("query_hedge_fired")) : false,
     queryHedgeWon: e.has("query_hedge_won") ? asBool(e.get("query_hedge_won")) : false,
+    semanticUnavailable: e.has("semantic_unavailable")
+      ? asBool(e.get("semantic_unavailable"))
+      : false,
   };
 }
 
@@ -7206,7 +7239,8 @@ const ERROR_CODES = new Set([
   0x004f, 0x0050, 0x0051, 0x0052, 0x0053, 0x0054, 0x0060, 0x0061, 0x0062, 0x0063, 0x0064, 0x0065,
   0x0066, 0x0067, 0x0068, 0x0070, 0x0071, 0x0072, 0x0073, 0x0074, 0x0076, 0x0077, 0x0080, 0x0081,
   0x0082, 0x0083, 0x0084, 0x0085, 0x0090, 0x0091, 0x0092, 0x0093, 0x0094, 0x0095, 0x00a0, 0x00a1,
-  0x0130, 0x0131, 0x0132, 0x0133, 0x0140, 0x0141, 0x0142, 0x0160, 0x0161, 0x0170, 0x0171, 0x0172,
+  0x00a2, 0x0130, 0x0131, 0x0132, 0x0133, 0x0140, 0x0141, 0x0142, 0x0160, 0x0161, 0x0170, 0x0171,
+  0x0172,
 ]);
 
 export function decodeError(bytes: Uint8Array): ErrorResponse {
@@ -8893,13 +8927,18 @@ export function decodeMemoryGet(bytes: Uint8Array): MemoryGetRequest {
 }
 
 export interface MemoryPipelineDetail {
+  /** The attempt ended with all required work complete. */
   settled: boolean;
+  /** The attempt ended with nothing outstanding and a failed stage; only an
+   * operator repair continues the write. */
+  halted: boolean;
   stages: MemoryPipelineStageRecord[];
 }
 
 function encodeMemoryPipelineDetail(p: MemoryPipelineDetail): Map<string, unknown> {
   return new Map<string, unknown>([
     ["settled", p.settled],
+    ["halted", p.halted],
     ["stages", p.stages.map(encodeMemoryPipelineStageRecord)],
   ]);
 }
@@ -8908,6 +8947,7 @@ function decodeMemoryPipelineDetail(value: unknown): MemoryPipelineDetail {
   const m = asMap(value);
   return {
     settled: asBool(field(m, "settled")),
+    halted: asBool(field(m, "halted")),
     stages: asArray(field(m, "stages")).map(decodeMemoryPipelineStageRecord),
   };
 }
@@ -13472,7 +13512,13 @@ export type LifecycleState =
       extracted?: ExtractionYield;
     }
   | { state: "replaced"; obligation: LifecycleObligation; replacement: LifecycleObligation }
-  | { state: "failed"; stage: LifecycleStage; cause: LifecycleFailureCause };
+  /** A stage failed; the write will not settle in this attempt. Independent
+   * stages may still drain. */
+  | { state: "failed"; stage: LifecycleStage; cause: LifecycleFailureCause }
+  /** The attempt ended with nothing outstanding and a stage failure recorded,
+   * the failure named here. Sent once per such attempt; only an operator
+   * repair (`repair_started`) continues the write. */
+  | { state: "halted"; stage: LifecycleStage; cause: LifecycleFailureCause };
 
 /** What one extraction verdict derived from its memory. */
 export interface ExtractionYield {
@@ -13606,6 +13652,7 @@ function encodeLifecycleState(value: LifecycleState): Map<string, unknown> {
       m.set("replacement", encodeLifecycleObligation(value.replacement));
       break;
     case "failed":
+    case "halted":
       m.set("stage", value.stage);
       m.set("cause", value.cause);
       break;
@@ -13642,6 +13689,7 @@ function decodeLifecycleState(value: unknown): LifecycleState {
         replacement: decodeLifecycleObligation(field(m, "replacement")),
       };
     case "failed":
+    case "halted":
       return {
         state,
         stage: decodeLifecycleStage(field(m, "stage")),

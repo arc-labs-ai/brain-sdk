@@ -1787,6 +1787,31 @@ pub struct RecallResponseFrame {
     /// The space's newest accepted write when the read started.
     #[serde(default)]
     pub accepted_write_lsn: u64,
+    /// The part of the read pipeline this answer was read without. Absent
+    /// from the wire when the recall ran whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub degraded: Option<RecallDegradedWire>,
+}
+
+/// A part of the read pipeline a recall answered without. Absent when the
+/// recall ran whole.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    PartialEq,
+    Hash,
+    serde_repr::Serialize_repr,
+    serde_repr::Deserialize_repr,
+)]
+#[repr(u8)]
+pub enum RecallDegradedWire {
+    /// The embedding endpoint has not verified the deployment's vector space
+    /// or is unreachable, so the cue was not embedded and the answer was read
+    /// without the semantic lane: term, entity and structured matches only.
+    /// A later recall reads the full pipeline once the endpoint answers.
+    SemanticUnavailable = 0,
 }
 
 impl RecallResponseFrame {
@@ -2241,6 +2266,11 @@ pub struct RecallTraceEmbed {
     /// when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub query_hedge_won: bool,
+    /// Whether the cue went unembedded because the embedding endpoint has not
+    /// verified the vector space or is unreachable, so the semantic lane did
+    /// not run. Absent from the wire when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub semantic_unavailable: bool,
 }
 
 /// What happened between the post-fusion order and the rows handed to
@@ -3202,7 +3232,11 @@ pub struct MemoryPipelineStageRecordWire {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemoryPipelineDetailWire {
+    /// The attempt ended with all required work complete.
     pub settled: bool,
+    /// The attempt ended with nothing outstanding and a failed stage; only an
+    /// operator repair continues the write.
+    pub halted: bool,
     pub stages: Vec<MemoryPipelineStageRecordWire>,
 }
 
@@ -4003,6 +4037,11 @@ pub enum ErrorCodeWire {
     /// [`Self::ShardStorageFaulted`], this needs operator action and must not
     /// be retried.
     UnrecoverableInternal = 0x00A1,
+    /// The embedding endpoint answers in another vector space than the one
+    /// the deployment's vectors live in, so a semantic read is refused. Held
+    /// for the life of the process: an operator points the deployment back
+    /// at an endpoint serving its space and restarts it. Must not be retried.
+    VectorSpaceMismatch = 0x00A2,
     // Typed-graph.
     // `SchemaInvalid` (0x0120) was removed. A schema that fails validation is
     // not reported as an error code: the response body carries a structured
@@ -5516,11 +5555,21 @@ pub enum LifecycleState {
         obligation: LifecycleObligation,
         replacement: LifecycleObligation,
     },
+    /// A stage failed; the write will not settle in this attempt. Independent
+    /// stages may still drain.
     Failed {
         stage: LifecycleStage,
         cause: LifecycleFailureCause,
     },
+    /// The attempt ended with all required work complete.
     Settled,
+    /// The attempt ended with nothing outstanding and a stage failure
+    /// recorded, the failure named here. Sent once per such attempt; only an
+    /// operator repair (`RepairStarted`) continues the write.
+    Halted {
+        stage: LifecycleStage,
+        cause: LifecycleFailureCause,
+    },
     /// A durable history change for the memory.
     HistoryChanged {
         ordinal: u16,
@@ -7562,6 +7611,7 @@ mod query_hedge_tests {
             query_reused_cue: false,
             query_hedge_fired: false,
             query_hedge_won: false,
+            semantic_unavailable: false,
         };
         let bytes = to_cbor_bytes(&quiet);
         assert!(!bytes.windows(5).any(|w| w == b"hedge"));

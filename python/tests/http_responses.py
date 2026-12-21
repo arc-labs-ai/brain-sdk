@@ -180,6 +180,7 @@ def memory_detail_response(row: dict[str, Any], **overrides: Any) -> dict[str, A
         "source": {"client_request_id": "request-1", "key_id": "key-1"},
         "pipeline": {
             "settled": False,
+            "halted": True,
             "stages": [
                 {
                     "stage": "extraction",

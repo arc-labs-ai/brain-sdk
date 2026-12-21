@@ -1198,7 +1198,11 @@ export type MemoryPipelineStep = {
 );
 
 export interface MemoryPipeline {
+  /** The attempt ended with all required work complete. */
   settled: boolean;
+  /** The attempt ended with nothing outstanding and a failed stage; only an
+   * operator repair continues the write. */
+  halted: boolean;
   stages: MemoryPipelineStep[];
 }
 
@@ -3323,7 +3327,13 @@ export type LifecycleState =
   | { state: "queued" | "started" | "retrying" | "skipped"; obligation: LifecycleObligation }
   | { state: "completed"; obligation: LifecycleObligation; count: bigint }
   | { state: "replaced"; obligation: LifecycleObligation; replacement: LifecycleObligation }
-  | { state: "failed"; stage: LifecycleStage; cause: LifecycleFailureCause };
+  /** A stage failed; the write will not settle in this attempt. Independent
+   * stages may still drain. */
+  | { state: "failed"; stage: LifecycleStage; cause: LifecycleFailureCause }
+  /** The attempt ended with nothing outstanding and a stage failure recorded,
+   * the failure named here. Sent once per such attempt; only an operator
+   * repair continues the write. */
+  | { state: "halted"; stage: LifecycleStage; cause: LifecycleFailureCause };
 
 export interface LifecycleEvent {
   cursor: string;
@@ -3424,6 +3434,7 @@ function decodeLifecycleState(value: unknown): LifecycleState {
         replacement: decodeObligation(payload.replacement),
       };
     case "failed":
+    case "halted":
       return { state, ...failureFields(payload) };
     default:
       return invalidField("state");

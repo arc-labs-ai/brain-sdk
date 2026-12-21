@@ -198,6 +198,12 @@
     "payload_len": 2030
   },
   {
+    "name": "resp_recall_semantic_unavailable",
+    "opcode": "0x00A1",
+    "kind": "response",
+    "payload_len": 2040
+  },
+  {
     "name": "resp_recall_empty",
     "opcode": "0x00A1",
     "kind": "response",
@@ -852,6 +858,12 @@
     "payload_len": 307
   },
   {
+    "name": "resp_error_vector_space_mismatch",
+    "opcode": "0x00FF",
+    "kind": "response",
+    "payload_len": 395
+  },
+  {
     "name": "resp_error_llm_credential_missing",
     "opcode": "0x00FF",
     "kind": "response",
@@ -1383,7 +1395,7 @@
     "name": "resp_memory_get",
     "opcode": "0x00AB",
     "kind": "response",
-    "payload_len": 893
+    "payload_len": 901
   },
   {
     "name": "resp_session_get",
@@ -1486,6 +1498,12 @@
     "opcode": "0x00B0",
     "kind": "response",
     "payload_len": 274
+  },
+  {
+    "name": "resp_memory_halted_event",
+    "opcode": "0x00B0",
+    "kind": "response",
+    "payload_len": 338
   },
   {
     "name": "resp_error_lifecycle_already_superseded",

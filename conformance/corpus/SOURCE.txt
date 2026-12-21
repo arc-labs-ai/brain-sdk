@@ -1,13 +1,13 @@
 Corpus vendored from arc-labs-ai/brain-db
-commit: b62faa98b50001c33f037dfcb2eff716c20d53a4
-date: 2026-12-20
-crates/brain-protocol/tests/conformance.rs sha256: 95e0fb3cdd1f9ae60793d718b3107287ba3a290f88f82b3166fc0a4363498c61
+commit: 88443f26305980956d010616db079db6adbb318b
+date: 2026-12-21
+crates/brain-protocol/tests/conformance.rs sha256: 37c9a711e9086975115268ef0d77747fee9935352afd3e0104712938eaedadea
 crates/brain-protocol/examples/write_conformance_corpus.rs sha256: f44e29e0158ed2b04edebb1cb83d2906f06a9f4903eca8e42d1a3afbd706dfd2
-index.json sha256: d3c5c04b48bae3f6dafc2779281003e1c39069d119f0d53fa481f6d744be4c92
-artifact inventory sha256: c7131cd42e55d504d1af510a6b481b137ef87e01b364997171ba524b6fa64976
+index.json sha256: ecbdc7db81e0934b7dd96eef70fce4690092616bac7f47b53fb577ed7fe6c0f7
+artifact inventory sha256: 3774b00cb6f0787880fda170ae0afde4f63b25ab0bbc96df53fb8723e86f72e9
 
 The .bin and .json case files match crates/brain-protocol/tests/conformance/corpus
-generated from the committed producer recorded above. The inventory lists 505 artifacts across 252 cases.
+generated from the committed producer recorded above. The inventory lists 511 artifacts across 255 cases.
 Framed HELLO and WELCOME lengths include the frame header.
 
 Each case is a `.bin` holding the exact CBOR payload and a `.json` holding
@@ -81,6 +81,9 @@ req_subscribe pins the resume cursor and resp_unsubscribe pins the final cursor.
 resp_memory_lifecycle_event and resp_memory_lagged_event pin the memory
 lifecycle event and the lagged notice a subscriber receives when it falls
 behind the event stream; the lagged notice carries a cursor at last_missed.
+resp_memory_halted_event pins the terminal `halted` lifecycle state with the
+stage and cause of the failure the write reports, and resp_memory_get pins
+the pipeline detail's `halted` beside `settled`.
 The resp_memory_{forgotten,superseded,restored}_event cases pin the native
 journal notices.
 
@@ -91,6 +94,10 @@ resp_encode_vector_direct pin the acknowledgement's processing_lag; the
 resp_recall cases and frame_recall_eos pin the frame's settled_through_lsn
 and accepted_write_lsn. The four resp_error_lifecycle_* cases pin the typed
 reasons carried by TransactionConflict error responses.
+resp_recall_semantic_unavailable pins a recall answered without the semantic
+lane (`degraded`), and resp_error_vector_space_mismatch pins the
+operator-intervention refusal of an embedding endpoint serving another vector
+space.
 
 The memory read and lifecycle operations are pinned request and response:
 memory_get, memory_history, memory_related, memory_similar,

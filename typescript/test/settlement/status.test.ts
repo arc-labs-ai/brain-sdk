@@ -454,14 +454,14 @@ it.skipIf(target === null)(
           for await (const { state, writeLsn } of settlementEvents(stream)) {
             if (writeLsn !== write.lsn) continue;
             states.push(state);
-            if (state.state === "settled" || state.state === "failed") break;
+            if (state.state === "settled" || state.state === "halted") break;
           }
           expect(states[0]?.state).toBe("accepted");
           const terminal = states.at(-1);
           const options = { timeoutMs: 5000, acceptedWriteLsn: write.lsn };
           if (process.env.BRAIN_SDK_SETTLEMENT_EXPECT_FAILURE === "1") {
-            expect(terminal?.state).toBe("failed");
-            if (terminal?.state !== "failed") throw new Error("missing failed terminal event");
+            expect(terminal?.state).toBe("halted");
+            if (terminal?.state !== "halted") throw new Error("missing halted terminal event");
             const status = (await reader.waitSettled({}, options)).value;
             expect(status.settledThroughLsn).toBeGreaterThanOrEqual(write.lsn);
             expect(status.latestFailure).toMatchObject({

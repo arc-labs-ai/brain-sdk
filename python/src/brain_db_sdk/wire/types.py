@@ -288,6 +288,12 @@ class ErrorCode:
     # included, until an operator restarts its shard (category
     # OPERATOR_INTERVENTION). Terminal: never retried.
     UNRECOVERABLE_INTERNAL = 0x00A1
+    # The embedding endpoint answers in another vector space than the one the
+    # deployment's vectors live in, so a semantic read is refused (category
+    # OPERATOR_INTERVENTION). Held for the life of the process: an operator
+    # points the deployment back at an endpoint serving its space and restarts
+    # it. Terminal: never retried.
+    VECTOR_SPACE_MISMATCH = 0x00A2
 
     # Validation. The ONLY code for a field-level refusal: which field, and
     # why, is carried in ``ErrorDetails.field`` rather than in the code, so
@@ -3668,6 +3674,17 @@ class RecallRelevanceWire:
     NO_MATCH = 2
 
 
+class RecallDegradedWire:
+    """A part of the read pipeline a recall answered without, as its on-wire
+    integer discriminant."""
+
+    # The embedding endpoint has not verified the deployment's vector space or
+    # is unreachable, so the cue was not embedded and the answer was read
+    # without the semantic lane: term, entity and structured matches only. A
+    # later recall reads the full pipeline once the endpoint answers.
+    SEMANTIC_UNAVAILABLE = 0
+
+
 class PremiseStateWire:
     """The outcome of a recall's premise check, as its on-wire integer
     discriminant."""
@@ -4479,6 +4496,10 @@ class RecallResponseFrame:
     settled_through_lsn: int = 0
     # The space's newest accepted write when the read started.
     accepted_write_lsn: int = 0
+    # The part of the read pipeline this answer was read without, a
+    # ``RecallDegradedWire`` discriminant. ``None`` (omitted from the CBOR map)
+    # when the recall ran whole.
+    degraded: Optional[int] = None
 
     def is_explicitly_empty(self) -> bool:
         """Whether this answer is the explicit "nothing" a cell-index read
@@ -4520,6 +4541,8 @@ class RecallResponseFrame:
             m["event_result"] = _encode_event_result(self.event_result)
         m["settled_through_lsn"] = self.settled_through_lsn
         m["accepted_write_lsn"] = self.accepted_write_lsn
+        if self.degraded is not None:
+            m["degraded"] = self.degraded
         return m
 
     @classmethod
@@ -4544,8 +4567,10 @@ class RecallResponseFrame:
             "event_result",
             "settled_through_lsn",
             "accepted_write_lsn",
+            "degraded",
         )
         cell = m.get("cell")
+        degraded = m.get("degraded")
         trace = m.get("trace")
         return cls(
             _wire_enum(m["shape"], AnswerShapeWire),
@@ -4566,6 +4591,7 @@ class RecallResponseFrame:
             _optional_from_map(m.get("event_result"), _decode_event_result),
             _wire_uint(m.get("settled_through_lsn", 0), "settled_through_lsn"),
             _wire_uint(m.get("accepted_write_lsn", 0), "accepted_write_lsn"),
+            None if degraded is None else _wire_enum(degraded, RecallDegradedWire),
         )
 
 
@@ -4951,6 +4977,10 @@ class RecallTraceEmbed:
     # Never true unless ``query_hedge_fired`` is. Absent from the wire when
     # false.
     query_hedge_won: bool = False
+    # The cue went unembedded because the embedding endpoint has not verified
+    # the vector space or is unreachable, so the semantic lane did not run.
+    # Absent from the wire when false.
+    semantic_unavailable: bool = False
 
     def to_map(self) -> dict[str, Any]:
         m: dict[str, Any] = {
@@ -4962,6 +4992,8 @@ class RecallTraceEmbed:
             m["query_hedge_fired"] = True
         if self.query_hedge_won:
             m["query_hedge_won"] = True
+        if self.semantic_unavailable:
+            m["semantic_unavailable"] = True
         return m
 
     @classmethod
@@ -4972,6 +5004,7 @@ class RecallTraceEmbed:
             m["query_reused_cue"],
             m.get("query_hedge_fired", False),
             m.get("query_hedge_won", False),
+            m.get("semantic_unavailable", False),
         )
 
 
@@ -6032,12 +6065,17 @@ class MemoryPipelineStageRecord:
 
 @dataclass
 class MemoryPipelineDetail:
+    # The attempt ended with all required work complete.
     settled: bool
+    # The attempt ended with nothing outstanding and a failed stage; only an
+    # operator repair continues the write.
+    halted: bool
     stages: list[MemoryPipelineStageRecord]
 
     def to_map(self) -> dict[str, Any]:
         return {
             "settled": self.settled,
+            "halted": self.halted,
             "stages": [stage.to_map() for stage in self.stages],
         }
 
@@ -6045,6 +6083,7 @@ class MemoryPipelineDetail:
     def from_map(cls, m: dict[str, Any]) -> MemoryPipelineDetail:
         return cls(
             settled=_wire_bool(m["settled"]),
+            halted=_wire_bool(m["halted"]),
             stages=[MemoryPipelineStageRecord.from_map(stage) for stage in m["stages"]],
         )
 
@@ -6936,6 +6975,7 @@ _ERROR_CODES = frozenset(
         0x0095,
         0x00A0,
         0x00A1,
+        0x00A2,
         0x0130,
         0x0131,
         0x0132,
@@ -9271,6 +9311,7 @@ class LifecycleState:
         "replaced",
         "failed",
         "settled",
+        "halted",
         "history_changed",
     ]
     obligation: LifecycleObligation | None = None
@@ -9308,7 +9349,7 @@ class LifecycleState:
             return cls(state)
         if state == "history_changed":
             return cls(state, ordinal=_wire_uint(m["ordinal"], "ordinal", 16))
-        if state == "failed":
+        if state in ("failed", "halted"):
             return cls(
                 state,
                 stage=LifecycleStage(_wire_uint(m["stage"], "stage", 8)),

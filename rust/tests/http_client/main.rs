@@ -762,7 +762,7 @@ async fn memories_http_get_detail() {
         "salience_now":0.25,"salience_initial":0.5,
         "counts":{"state":"exact","value":{"statements":1,"entities":1,"people":1,"relations":0,"links_in":0,"links_out":0}},
         "text_len":6,"lsn":"7","stored_at":12,
-        "pipeline":{"settled":false,"stages":[
+        "pipeline":{"settled":false,"halted":true,"stages":[
             {"stage":"extraction","state":"failed","cause":"retry_exhausted","attempt":2,"at":13}
         ]}
     }"#;

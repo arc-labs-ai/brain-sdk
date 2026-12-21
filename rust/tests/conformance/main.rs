@@ -315,6 +315,7 @@ fn registry() -> BTreeMap<&'static str, Checker> {
     // value is disputed, and the explicit "there is no such fact".
     payload!("resp_recall_contested", RecallResponseFrame);
     payload!("resp_recall_empty", RecallResponseFrame);
+    payload!("resp_recall_semantic_unavailable", RecallResponseFrame);
     payload!("req_memory_get", MemoryGetRequest);
     payload!("resp_memory_get", MemoryGetResponse);
     payload!("req_memory_similar", MemorySimilarRequest);
@@ -347,6 +348,7 @@ fn registry() -> BTreeMap<&'static str, Checker> {
     payload!("resp_memory_superseded_event", SubscriptionEvent);
     payload!("resp_memory_restored_event", SubscriptionEvent);
     payload!("resp_memory_lifecycle_event", SubscriptionEvent);
+    payload!("resp_memory_halted_event", SubscriptionEvent);
     payload!("req_entity_create", EntityCreateRequest);
     payload!("resp_entity_create", EntityCreateResponse);
     payload!("req_statement_create", StatementCreateRequest);
@@ -598,6 +600,7 @@ fn registry() -> BTreeMap<&'static str, Checker> {
     payload!("resp_error_internal", ErrorResponse);
     payload!("resp_error_unavailable", ErrorResponse);
     payload!("resp_error_operator_intervention", ErrorResponse);
+    payload!("resp_error_vector_space_mismatch", ErrorResponse);
     payload!("resp_error_space_required", ErrorResponse);
     payload!("resp_error_exact_space_unsupported", ErrorResponse);
     payload!("resp_error_encode_missing_subject", ErrorResponse);
@@ -2075,7 +2078,7 @@ fn memories_read_wire_single_reads() {
         ROW,
         b"\x68text_len\x04\x63lsn\x18\x2a\x69stored_at\x01\
           \x68pipeline\xa2\x65state\x65exact\x65value\
-          \xa2\x67settled\xf4\x66stages\x82\
+          \xa3\x67settled\xf4\x66halted\xf5\x66stages\x82\
           \xbf\x65stage\x6aextraction\x65state\x66failed\x65cause\x6fretry_exhausted\
           \x67attempt\x02\x62at\x19\x01\x2c\xff\
           \xbf\x65stage\x71entity_resolution\x65state\x67skipped\
@@ -2140,6 +2143,7 @@ fn memories_read_wire_single_reads() {
         panic!("expected durable pipeline detail");
     };
     assert!(!pipeline.settled);
+    assert!(pipeline.halted);
     assert_eq!(
         pipeline.stages[0].state,
         MemoryPipelineStageStateWire::Failed {
@@ -2203,6 +2207,59 @@ fn memories_read_wire_single_reads() {
         from_cbor_bytes::<MemorySimilarResponse>(malformed),
         Err(CborError::Decode(_))
     ));
+}
+
+#[test]
+fn a_halted_write_names_its_failure_and_the_detail_reports_it_halted() {
+    let event: SubscriptionEvent = from_cbor_bytes(&read_bin("resp_memory_halted_event")).unwrap();
+    let Some(SubscriptionJournalEvent::Lifecycle(lifecycle)) = event.journal.as_deref() else {
+        panic!("expected a lifecycle event");
+    };
+    assert_eq!(
+        lifecycle.state,
+        LifecycleState::Halted {
+            stage: LifecycleStage::Extraction,
+            cause: LifecycleFailureCause::RetryExhausted,
+        }
+    );
+    let failed = LifecycleState::Failed {
+        stage: LifecycleStage::Extraction,
+        cause: LifecycleFailureCause::RetryExhausted,
+    };
+    assert_ne!(lifecycle.state, failed);
+    let state: ciborium::value::Value = from_cbor_bytes(&to_cbor_bytes(&lifecycle.state)).unwrap();
+    assert_eq!(
+        state
+            .as_map()
+            .unwrap()
+            .iter()
+            .find(|(key, _)| key.as_text() == Some("state"))
+            .and_then(|(_, value)| value.as_text()),
+        Some("halted")
+    );
+
+    let detail: MemoryGetResponse = from_cbor_bytes(&read_bin("resp_memory_get")).unwrap();
+    let Known::Exact { value: pipeline } = detail.pipeline else {
+        panic!("fixture carries an exact pipeline");
+    };
+    assert!(pipeline.halted);
+    assert!(!pipeline.settled);
+}
+
+#[test]
+fn a_recall_read_without_the_semantic_lane_says_so() {
+    let frame: RecallResponseFrame =
+        from_cbor_bytes(&read_bin("resp_recall_semantic_unavailable")).unwrap();
+    assert_eq!(
+        frame.degraded,
+        Some(RecallDegradedWire::SemanticUnavailable)
+    );
+    let whole: RecallResponseFrame = from_cbor_bytes(&read_bin("resp_recall_empty")).unwrap();
+    assert_eq!(whole.degraded, None);
+    let error: ErrorResponse =
+        from_cbor_bytes(&read_bin("resp_error_vector_space_mismatch")).unwrap();
+    assert_eq!(error.code, ErrorCodeWire::VectorSpaceMismatch);
+    assert_eq!(error.category, ErrorCategoryWire::OperatorIntervention);
 }
 
 #[test]

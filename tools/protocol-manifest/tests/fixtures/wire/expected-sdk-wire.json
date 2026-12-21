@@ -678,6 +678,10 @@
      "name": "UnrecoverableInternal"
     },
     {
+     "discriminant": 162,
+     "name": "VectorSpaceMismatch"
+    },
+    {
      "discriminant": 304,
      "name": "EntityNotFound"
     },
@@ -2019,6 +2023,21 @@
     },
     {
      "name": "Settled"
+    },
+    {
+     "name": "Halted",
+     "struct": [
+      {
+       "name": "stage",
+       "serde": {},
+       "type": "LifecycleStage"
+      },
+      {
+       "name": "cause",
+       "serde": {},
+       "type": "LifecycleFailureCause"
+      }
+     ]
     },
     {
      "name": "HistoryChanged",
@@ -3379,6 +3398,17 @@
     {
      "discriminant": 3,
      "name": "Relation"
+    }
+   ]
+  },
+  "RecallDegradedWire": {
+   "encoding": "int",
+   "repr": "u8",
+   "serde": {},
+   "variants": [
+    {
+     "discriminant": 0,
+     "name": "SemanticUnavailable"
     }
    ]
   },
@@ -9722,6 +9752,11 @@
      "type": "bool"
     },
     {
+     "name": "halted",
+     "serde": {},
+     "type": "bool"
+    },
+    {
      "name": "stages",
      "serde": {},
      "type": "Vec<MemoryPipelineStageRecordWire>"
@@ -11388,6 +11423,14 @@
       "default": true
      },
      "type": "u64"
+    },
+    {
+     "name": "degraded",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<RecallDegradedWire>"
     }
    ],
    "serde": {}
@@ -11729,6 +11772,14 @@
     },
     {
      "name": "query_hedge_won",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "std::ops::Not::not"
+     },
+     "type": "bool"
+    },
+    {
+     "name": "semantic_unavailable",
      "serde": {
       "default": true,
       "skip_serializing_if": "std::ops::Not::not"

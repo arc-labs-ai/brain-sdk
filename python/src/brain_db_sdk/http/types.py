@@ -2283,7 +2283,11 @@ class MemoryPipelineStageRecord:
 
 @dataclass
 class MemoryPipelineDetail:
+    #: The attempt ended with all required work complete.
     settled: bool
+    #: The attempt ended with nothing outstanding and a failed stage; only an
+    #: operator repair continues the write.
+    halted: bool
     stages: list[MemoryPipelineStageRecord]
 
     @classmethod
@@ -2292,8 +2296,12 @@ class MemoryPipelineDetail:
         settled = d.get("settled")
         if not isinstance(settled, bool):
             raise ValueError("pipeline.settled must be a boolean")  # noqa: TRY004 - malformed response field
+        halted = d.get("halted")
+        if not isinstance(halted, bool):
+            raise ValueError("pipeline.halted must be a boolean")  # noqa: TRY004 - malformed response field
         return cls(
             settled=settled,
+            halted=halted,
             stages=[
                 MemoryPipelineStageRecord.from_dict(stage)
                 for stage in _memory_read_items(d.get("stages"), "pipeline.stages")
@@ -4710,6 +4718,7 @@ class LifecycleStateKind(str, Enum):
     FAILED = "failed"
     SKIPPED = "skipped"
     SETTLED = "settled"
+    HALTED = "halted"
 
 
 @dataclass(frozen=True)
@@ -4744,7 +4753,7 @@ class LifecycleState:
             LifecycleStateKind.SETTLED,
         ):
             return cls(state)
-        if state is LifecycleStateKind.FAILED:
+        if state in (LifecycleStateKind.FAILED, LifecycleStateKind.HALTED):
             return cls(
                 state,
                 stage=LifecycleStage(_enum_code(d["stage"])),

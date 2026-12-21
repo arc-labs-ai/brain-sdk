@@ -66,6 +66,7 @@ PAYLOAD_TYPES = {
     "resp_recall_trace": t.RecallResponseFrame,
     "resp_recall_contested": t.RecallResponseFrame,
     "resp_recall_empty": t.RecallResponseFrame,
+    "resp_recall_semantic_unavailable": t.RecallResponseFrame,
     "req_memory_history": t.MemoryHistoryRequest,
     "resp_memory_history": t.MemoryHistoryResponse,
     "req_memory_related": t.MemoryRelatedRequest,
@@ -77,6 +78,7 @@ PAYLOAD_TYPES = {
     "req_memory_reextract": t.ReextractRequest,
     "resp_memory_reextract": t.ReextractResponse,
     "resp_memory_lifecycle_event": t.SubscriptionEvent,
+    "resp_memory_halted_event": t.SubscriptionEvent,
     "resp_memory_lagged_event": t.SubscriptionEvent,
     "resp_memory_forgotten_event": t.SubscriptionEvent,
     "resp_memory_superseded_event": t.SubscriptionEvent,
@@ -115,6 +117,7 @@ PAYLOAD_TYPES = {
     "resp_auth_ok_act_as": t.AuthOkPayload,
     "resp_error_act_as_denied": t.ErrorResponse,
     "resp_error_operator_intervention": t.ErrorResponse,
+    "resp_error_vector_space_mismatch": t.ErrorResponse,
     "resp_error_space_required": t.ErrorResponse,
     "resp_error_exact_space_unsupported": t.ErrorResponse,
     "resp_error_encode_missing_subject": t.ErrorResponse,
@@ -407,6 +410,30 @@ def _frame_cases():
 @pytest.mark.parametrize("name", _payload_cases())
 def test_payload_round_trip(name):
     _assert_payload_round_trip(name)
+
+
+def test_a_halted_write_names_its_failure_and_the_detail_reports_it_halted():
+    event = decode_payload(t.SubscriptionEvent, _read_bin("resp_memory_halted_event"))
+    assert isinstance(event.journal, t.LifecycleEvent)
+    assert event.journal.state == t.LifecycleState(
+        "halted",
+        stage=t.LifecycleStage.EXTRACTION,
+        cause=t.LifecycleFailureCause.RETRY_EXHAUSTED,
+    )
+    assert event.journal.state.to_map() == {"state": "halted", "stage": 0, "cause": 1}
+    detail = decode_payload(t.MemoryGetResponse, _read_bin("resp_memory_get"))
+    assert (detail.pipeline.value.settled, detail.pipeline.value.halted) == (False, True)
+
+
+def test_a_recall_read_without_the_semantic_lane_says_so():
+    frame = decode_payload(t.RecallResponseFrame, _read_bin("resp_recall_semantic_unavailable"))
+    assert frame.degraded == t.RecallDegradedWire.SEMANTIC_UNAVAILABLE
+    whole = decode_payload(t.RecallResponseFrame, _read_bin("resp_recall_empty"))
+    assert whole.degraded is None
+    assert "degraded" not in whole.to_map()
+    error = decode_payload(t.ErrorResponse, _read_bin("resp_error_vector_space_mismatch"))
+    assert error.code == t.ErrorCode.VECTOR_SPACE_MISMATCH
+    assert error.category == t.ErrorCategory.OPERATOR_INTERVENTION
 
 
 def test_forgotten_event_rejects_unknown_mode():

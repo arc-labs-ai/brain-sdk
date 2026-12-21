@@ -134,6 +134,10 @@ export const codecs: Record<string, Codec> = {
   // `empty_reason`.
   resp_recall_contested: payloadRoundTrip(t.decodeRecallResponse, t.encodeRecallResponse),
   resp_recall_empty: payloadRoundTrip(t.decodeRecallResponse, t.encodeRecallResponse),
+  resp_recall_semantic_unavailable: payloadRoundTrip(
+    t.decodeRecallResponse,
+    t.encodeRecallResponse,
+  ),
 
   req_memory_history: payloadRoundTrip(t.decodeMemoryHistory, t.encodeMemoryHistory),
   resp_memory_history: payloadRoundTrip(
@@ -540,6 +544,7 @@ export const codecs: Record<string, Codec> = {
     t.decodeSubscriptionEvent,
     t.encodeSubscriptionEvent,
   ),
+  resp_memory_halted_event: payloadRoundTrip(t.decodeSubscriptionEvent, t.encodeSubscriptionEvent),
   resp_memory_lagged_event: payloadRoundTrip(t.decodeSubscriptionEvent, t.encodeSubscriptionEvent),
   resp_memory_forgotten_event: payloadRoundTrip(
     t.decodeSubscriptionEvent,
@@ -583,4 +588,5 @@ export const codecs: Record<string, Codec> = {
   resp_error_resource_exhausted: payloadRoundTrip(t.decodeError, t.encodeError),
   resp_error_internal: payloadRoundTrip(t.decodeError, t.encodeError),
   resp_error_unavailable: payloadRoundTrip(t.decodeError, t.encodeError),
+  resp_error_vector_space_mismatch: payloadRoundTrip(t.decodeError, t.encodeError),
 };
