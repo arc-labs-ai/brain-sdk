@@ -121,8 +121,12 @@ was set. A shape is never approximated: `Singular` or `Set` asked for without a
 
 `recall()` drains the stream into a `RecallAnswer`, which carries `shape`,
 `claims`, `memories`, the read's `settled_through_lsn` and `accepted_write_lsn`,
-and `premise` when the recall checked whether the entities the cue names hold
-the facts that answer it. The rest — `shape_disposition`, `empty_reason`,
+`premise` when the recall checked whether the entities the cue names hold
+the facts that answer it, and `degraded` when it answered without part of the
+read pipeline — `Some(RecallDegradedWire::SemanticUnavailable)` means the cue
+was not embedded and the answer comes from term, entity and structured matches
+only; `None` means the recall ran whole. `RecallAnswer::from_frames` is the
+same drain over frames you already hold. The rest — `shape_disposition`, `empty_reason`,
 `emptied_by_state`, `cell`, `claims_next_cursor`, and `evidence_complete`
 (false when a filter or budget dropped a memory the answer cites: *this is true
 and I could not show you why*) — is on the streamed frames, so reach for

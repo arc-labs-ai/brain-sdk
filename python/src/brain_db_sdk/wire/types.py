@@ -31,7 +31,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from calendar import monthrange
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, fields
 from enum import Enum, IntEnum
 from typing import (
@@ -5553,6 +5553,36 @@ class RecallAnswer:
     # when the recall did not check: a cell, event or scalar answer, or a cue
     # that names no known entity.
     premise: Optional[PremiseWire] = None
+    # The part of the read pipeline this answer was read without (a
+    # ``RecallDegradedWire`` discriminant), from the final frame. None when the
+    # recall ran whole. ``SEMANTIC_UNAVAILABLE`` means the cue was not embedded
+    # and the answer comes from term, entity and structured matches only; a
+    # later recall reads the full pipeline once the embedding endpoint answers.
+    degraded: Optional[int] = None
+
+    @classmethod
+    def from_frames(cls, frames: Sequence[RecallResponseFrame]) -> RecallAnswer:
+        """Drains the streamed ``RECALL_RESP`` frames of one recall into its
+        answer.
+
+        The shape, claims, watermarks and degradation are decided before
+        retrieval runs, so the last frame's are every frame's; ``memories`` is
+        concatenated across the frames in order. No frames at all is a
+        ``PASSAGES`` answer with nothing in it, since ``PASSAGES`` is what an
+        undeclared want resolves to."""
+        last = frames[-1] if frames else None
+        return cls(
+            shape=AnswerShapeWire.PASSAGES if last is None else last.shape,
+            claims=[] if last is None else last.claims,
+            memories=[memory for frame in frames for memory in frame.memories],
+            event_result=None if last is None else last.event_result,
+            settled_through_lsn=0 if last is None else last.settled_through_lsn,
+            accepted_write_lsn=0 if last is None else last.accepted_write_lsn,
+            premise=next(
+                (frame.premise for frame in reversed(frames) if frame.premise is not None), None
+            ),
+            degraded=None if last is None else last.degraded,
+        )
 
     @property
     def is_empty(self) -> bool:

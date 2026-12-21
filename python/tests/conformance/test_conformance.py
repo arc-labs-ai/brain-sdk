@@ -436,6 +436,15 @@ def test_a_recall_read_without_the_semantic_lane_says_so():
     assert error.category == t.ErrorCategory.OPERATOR_INTERVENTION
 
 
+def test_a_recall_answer_says_which_part_of_the_read_it_ran_without():
+    degraded = decode_payload(t.RecallResponseFrame, _read_bin("resp_recall_semantic_unavailable"))
+    whole = decode_payload(t.RecallResponseFrame, _read_bin("resp_recall_empty"))
+    answer = t.RecallAnswer.from_frames([whole, degraded])
+    assert answer.degraded == t.RecallDegradedWire.SEMANTIC_UNAVAILABLE
+    assert t.RecallAnswer.from_frames([whole]).degraded is None
+    assert t.RecallAnswer.from_frames([]).degraded is None
+
+
 def test_forgotten_event_rejects_unknown_mode():
     payload = _read_bin("resp_memory_forgotten_event")
     assert payload.endswith(b"\x64mode\x00")

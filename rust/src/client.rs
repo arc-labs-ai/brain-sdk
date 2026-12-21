@@ -57,28 +57,28 @@ use crate::wire::types::{
     MemorySimilarRequest, MemorySimilarResponse, MemorySupersedeRequest, MemorySupersedeResponse,
     MtlsClaim, PingRequest, PlanRequest, PlanResponseFrame, PlanStep, PongResponse,
     QueryExplainRequest, QueryExplainResponse, QueryTraceRequest, QueryTraceResponse,
-    ReasonRequest, ReasonResponseFrame, RecallRequest, RecallResponseFrame, ReextractRequest,
-    ReextractResponse, RelationCreateRequest, RelationCreateResponse, RelationGetRequest,
-    RelationGetResponse, RelationListFromRequest, RelationListFromResponseFrame,
-    RelationListToRequest, RelationListToResponseFrame, RelationSupersedeRequest,
-    RelationSupersedeResponse, RelationTombstoneRequest, RelationTombstoneResponse,
-    RelationTraverseRequest, RelationTraverseResponseFrame, RelationView, RestoreRequest,
-    RestoreResponse, SchemaDropRequest, SchemaDropResponse, SchemaGetRequest, SchemaGetResponse,
-    SchemaListItemWire, SchemaListRequest, SchemaListResponseFrame, SchemaReplaceRequest,
-    SchemaReplaceResponse, SchemaUploadRequest, SchemaUploadResponse, SchemaValidateRequest,
-    SchemaValidateResponse, ServerFeatures, SessionCreateRequest, SessionCreateResponse,
-    SessionDeleteRequest, SessionDeleteResponse, SessionGetRequest, SessionListRequest,
-    SessionListResponse, SessionView, SpaceCreateRequest, SpaceCreateResponse, SpaceDeleteRequest,
-    SpaceDeleteResponse, SpaceListRequest, SpaceListResponse, SpacePermissions,
-    StatementCreateRequest, StatementCreateResponse, StatementGetRequest, StatementGetResponse,
-    StatementHistoryRequest, StatementHistoryResponseFrame, StatementListRequest,
-    StatementListResponseFrame, StatementResolveConflictRequest, StatementResolveConflictResponse,
-    StatementRetierRequest, StatementRetierResponse, StatementRetractRequest,
-    StatementRetractResponse, StatementSupersedeRequest, StatementSupersedeResponse,
-    StatementTombstoneRequest, StatementTombstoneResponse, StatementView, StatementVoidRequest,
-    StatementVoidResponse, SubscribeRequest, TraversalPathWire, TxnAbortRequest, TxnAbortResponse,
-    TxnBeginRequest, TxnBeginResponse, TxnCommitRequest, TxnCommitResponse, UnlinkRequest,
-    UnlinkResponse, WaitMode,
+    ReasonRequest, ReasonResponseFrame, RecallDegradedWire, RecallRequest, RecallResponseFrame,
+    ReextractRequest, ReextractResponse, RelationCreateRequest, RelationCreateResponse,
+    RelationGetRequest, RelationGetResponse, RelationListFromRequest,
+    RelationListFromResponseFrame, RelationListToRequest, RelationListToResponseFrame,
+    RelationSupersedeRequest, RelationSupersedeResponse, RelationTombstoneRequest,
+    RelationTombstoneResponse, RelationTraverseRequest, RelationTraverseResponseFrame,
+    RelationView, RestoreRequest, RestoreResponse, SchemaDropRequest, SchemaDropResponse,
+    SchemaGetRequest, SchemaGetResponse, SchemaListItemWire, SchemaListRequest,
+    SchemaListResponseFrame, SchemaReplaceRequest, SchemaReplaceResponse, SchemaUploadRequest,
+    SchemaUploadResponse, SchemaValidateRequest, SchemaValidateResponse, ServerFeatures,
+    SessionCreateRequest, SessionCreateResponse, SessionDeleteRequest, SessionDeleteResponse,
+    SessionGetRequest, SessionListRequest, SessionListResponse, SessionView, SpaceCreateRequest,
+    SpaceCreateResponse, SpaceDeleteRequest, SpaceDeleteResponse, SpaceListRequest,
+    SpaceListResponse, SpacePermissions, StatementCreateRequest, StatementCreateResponse,
+    StatementGetRequest, StatementGetResponse, StatementHistoryRequest,
+    StatementHistoryResponseFrame, StatementListRequest, StatementListResponseFrame,
+    StatementResolveConflictRequest, StatementResolveConflictResponse, StatementRetierRequest,
+    StatementRetierResponse, StatementRetractRequest, StatementRetractResponse,
+    StatementSupersedeRequest, StatementSupersedeResponse, StatementTombstoneRequest,
+    StatementTombstoneResponse, StatementView, StatementVoidRequest, StatementVoidResponse,
+    SubscribeRequest, TraversalPathWire, TxnAbortRequest, TxnAbortResponse, TxnBeginRequest,
+    TxnBeginResponse, TxnCommitRequest, TxnCommitResponse, UnlinkRequest, UnlinkResponse, WaitMode,
 };
 
 /// Default `client_id` advertised in HELLO.
@@ -325,9 +325,51 @@ pub struct RecallAnswer {
     /// the final frame. `None` when the recall did not check: a cell, event or
     /// scalar answer, or a cue that names no known entity.
     pub premise: Option<crate::wire::types::PremiseWire>,
+    /// The part of the read pipeline this answer was read without, from the
+    /// final frame. `None` when the recall ran whole. `SemanticUnavailable`
+    /// means the cue was not embedded and the answer comes from term, entity
+    /// and structured matches only; a later recall reads the full pipeline
+    /// once the embedding endpoint answers.
+    pub degraded: Option<RecallDegradedWire>,
 }
 
 impl RecallAnswer {
+    /// Drains the streamed `RECALL_RESP` frames of one recall into its answer.
+    ///
+    /// The shape, claims, watermarks and degradation are decided before
+    /// retrieval runs, so the last frame's are every frame's; `memories` is
+    /// concatenated across the frames in order. No frames at all is a
+    /// `Passages` answer with nothing in it, since `Passages` is what an
+    /// undeclared want resolves to.
+    #[must_use]
+    pub fn from_frames(frames: Vec<RecallResponseFrame>) -> Self {
+        let mut answer = Self {
+            shape: AnswerShapeWire::Passages,
+            claims: Vec::new(),
+            memories: Vec::new(),
+            event_result: None,
+            settled_through_lsn: 0,
+            accepted_write_lsn: 0,
+            premise: None,
+            degraded: None,
+        };
+        for frame in frames {
+            answer.shape = frame.shape;
+            answer.claims = frame.claims;
+            answer.settled_through_lsn = frame.settled_through_lsn;
+            answer.accepted_write_lsn = frame.accepted_write_lsn;
+            answer.degraded = frame.degraded;
+            if frame.premise.is_some() {
+                answer.premise = frame.premise;
+            }
+            if let Some(result) = frame.event_result {
+                answer.event_result = Some(result);
+            }
+            answer.memories.extend(frame.memories);
+        }
+        answer
+    }
+
     /// True when the answer carried neither a claim nor a memory.
     ///
     /// Not the same question as [`Self::is_explicitly_empty`]: this one asks
@@ -712,7 +754,8 @@ impl BrainClient {
     }
 
     /// Retrieve a memory by cue. RECALL streams one or more `RECALL_RESP`
-    /// frames terminated by EOS; this drains them into one [`RecallAnswer`].
+    /// frames terminated by EOS; this drains them into one [`RecallAnswer`]
+    /// with [`RecallAnswer::from_frames`].
     ///
     /// The shape and the claims are decided by a cell-index lookup before
     /// retrieval runs, so every frame of one recall carries them identically
@@ -726,39 +769,7 @@ impl BrainClient {
         options: &CallOptions,
     ) -> Result<Answered<RecallAnswer>> {
         let frames = self.recall_frames(request, options).await?;
-        Ok(frames.map(|frames| {
-            let mut memories = Vec::new();
-            // A server that sent nothing said nothing about the shape, and
-            // `Passages` is what an undeclared want resolves to.
-            let mut shape = AnswerShapeWire::Passages;
-            let mut claims = Vec::new();
-            let mut event_result = None;
-            let mut settled_through_lsn = 0;
-            let mut accepted_write_lsn = 0;
-            let mut premise = None;
-            for frame in frames {
-                shape = frame.shape;
-                claims = frame.claims;
-                settled_through_lsn = frame.settled_through_lsn;
-                accepted_write_lsn = frame.accepted_write_lsn;
-                if frame.premise.is_some() {
-                    premise = frame.premise;
-                }
-                if let Some(result) = frame.event_result {
-                    event_result = Some(result);
-                }
-                memories.extend(frame.memories);
-            }
-            RecallAnswer {
-                shape,
-                claims,
-                memories,
-                event_result,
-                settled_through_lsn,
-                accepted_write_lsn,
-                premise,
-            }
-        }))
+        Ok(frames.map(RecallAnswer::from_frames))
     }
 
     /// Retrieve each decoded `RECALL_RESP` frame with its original pagination

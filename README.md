@@ -81,6 +81,16 @@ about and `found`. The native frame carries the same check as `premise` with
 `state` 1, 2 or 3 and 16-byte entity ids; it is absent when the recall did not
 check.
 
+A recall that answered without part of its read pipeline reports `degraded`.
+Today the one reason is `semantic_unavailable`: the embedding endpoint was
+unreachable or has not verified the deployment's vector space, so the query was
+not embedded and the answer comes from term, entity and structured matches
+only. A later recall reads the full pipeline once the endpoint answers.
+`degraded` is absent when the recall ran whole. HTTP clients read it as a
+string reason and map a reason they do not know to `unknown`; the native recall
+answer carries it as `RecallDegradedWire` (`SemanticUnavailable`, wire value
+0), and the native decoder refuses a discriminant it does not know.
+
 Omit `created_at` when the source time is unknown. Brain assigns `ingested_at`
 when it accepts the memory and returns it in the write acknowledgment and on
 memory reads. Keep it out of write requests. It records ingestion in Unix

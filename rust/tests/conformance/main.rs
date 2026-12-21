@@ -2333,6 +2333,25 @@ fn a_recall_read_without_the_semantic_lane_says_so() {
 }
 
 #[test]
+fn a_recall_answer_says_which_part_of_the_read_it_ran_without() {
+    let degraded: RecallResponseFrame =
+        from_cbor_bytes(&read_bin("resp_recall_semantic_unavailable")).unwrap();
+    let whole: RecallResponseFrame = from_cbor_bytes(&read_bin("resp_recall_empty")).unwrap();
+    assert_eq!(
+        brain_db_sdk::RecallAnswer::from_frames(vec![whole.clone(), degraded]).degraded,
+        Some(RecallDegradedWire::SemanticUnavailable)
+    );
+    assert_eq!(
+        brain_db_sdk::RecallAnswer::from_frames(vec![whole]).degraded,
+        None
+    );
+    assert_eq!(
+        brain_db_sdk::RecallAnswer::from_frames(Vec::new()).degraded,
+        None
+    );
+}
+
+#[test]
 fn memories_lifecycle_wire() {
     use brain_db_sdk::wire::cbor::CborError;
     use brain_db_sdk::wire::opcode::Opcode;

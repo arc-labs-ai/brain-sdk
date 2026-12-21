@@ -5859,6 +5859,34 @@ export interface RecallAnswer {
    * when the recall did not check: a cell, event or scalar answer, or a cue
    * that names no known entity. */
   premise: PremiseWire | null;
+  /** The part of the read pipeline this answer was read without, from the
+   * final frame. `null` when the recall ran whole. `SemanticUnavailable` means
+   * the cue was not embedded and the answer comes from term, entity and
+   * structured matches only; a later recall reads the full pipeline once the
+   * embedding endpoint answers. */
+  degraded: RecallDegradedWire | null;
+}
+
+/**
+ * Drains the streamed `RECALL_RESP` frames of one recall into its answer.
+ *
+ * The shape, claims, watermarks and degradation are decided before retrieval
+ * runs, so the last frame's are every frame's; `memories` is concatenated
+ * across the frames in order. No frames at all is a `Passages` answer with
+ * nothing in it, since `Passages` is what an undeclared want resolves to.
+ */
+export function recallAnswerFromFrames(frames: readonly RecallResponseFrame[]): RecallAnswer {
+  const last = frames[frames.length - 1];
+  return {
+    shape: last ? last.shape : AnswerShapeWire.Passages,
+    claims: last ? last.claims : [],
+    memories: frames.flatMap((f) => f.memories),
+    eventResult: last?.eventResult ?? null,
+    settledThroughLsn: last ? last.settledThroughLsn : 0n,
+    acceptedWriteLsn: last ? last.acceptedWriteLsn : 0n,
+    premise: [...frames].reverse().find((f) => f.premise != null)?.premise ?? null,
+    degraded: last?.degraded ?? null,
+  };
 }
 
 /**

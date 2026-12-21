@@ -146,8 +146,13 @@ Which kind of nothing is on the frame:
 | `NoCurrentClaim` | the cell exists and nothing in it is current — `emptiedByState` names the state that emptied it |
 | `NotInForce` | a current claim exists but is outside the read's world time: a lapsed lease, a future plan |
 
-`recall()` drains the stream into `{ shape, claims, memories }` and keeps
-nothing else. **Use `recallFrames()`** when you need `emptyReason`,
+`recall()` drains the stream into a `RecallAnswer`: `shape`, `claims`,
+`memories`, `eventResult`, the read's `settledThroughLsn` and
+`acceptedWriteLsn`, `premise`, and `degraded`. `degraded` is `null` when the
+recall ran whole; `RecallDegradedWire.SemanticUnavailable` means the cue was
+not embedded and the answer comes from term, entity and structured matches
+only. `recallAnswerFromFrames(frames)` is the same drain over frames you
+already hold. **Use `recallFrames()`** when you need `emptyReason`,
 `emptiedByState`, the echoed `cell`, `evidenceComplete`, or the
 `claimsNextCursor` that pages a `Set` back in through `.claimsCursor()`. Those
 fields are decided by a cell-index lookup before retrieval runs, so every frame

@@ -57,6 +57,7 @@ import {
   LifecycleFailureCause,
   LifecycleStage,
   RecallDegradedWire,
+  recallAnswerFromFrames,
   decodeMemoryListResponse,
   decodeRecall,
   decodeRecallResponse,
@@ -1285,6 +1286,16 @@ describe("Memories lifecycle wire", () => {
       code: WireErrorCode.VectorSpaceMismatch,
       category: ErrorCategoryWire.OperatorIntervention,
     });
+  });
+
+  it("a recall answer says which part of the read it ran without", () => {
+    const degraded = decodeRecallResponse(readBin("resp_recall_semantic_unavailable"));
+    const whole = decodeRecallResponse(readBin("resp_recall_empty"));
+    expect(recallAnswerFromFrames([whole, degraded]).degraded).toBe(
+      RecallDegradedWire.SemanticUnavailable,
+    );
+    expect(recallAnswerFromFrames([whole]).degraded).toBeNull();
+    expect(recallAnswerFromFrames([]).degraded).toBeNull();
   });
 
   it("decodes superseded, lagged, restored, and lifecycle events", () => {

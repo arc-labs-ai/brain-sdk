@@ -34,7 +34,6 @@ import { CborError } from "./wire/cbor.js";
 import { MuxConnection, type Subscription } from "./mux.js";
 import { Opcode } from "./wire/opcode.js";
 import {
-  AnswerShapeWire,
   type AuthCredentials,
   AuthMethod,
   type AuthPayload,
@@ -284,6 +283,7 @@ import {
   type RecallAnswer,
   type RecallRequest,
   type RecallResponseFrame,
+  recallAnswerFromFrames,
   type RelationCreateRequest,
   type RelationCreateResponse,
   type RelationGetRequest,
@@ -674,7 +674,8 @@ export class BrainClient {
 
   /**
    * Retrieve the answer for a cue. RECALL streams one or more `RECALL_RESP`
-   * frames terminated by EOS; this drains them into one {@link RecallAnswer}.
+   * frames terminated by EOS; this drains them into one {@link RecallAnswer}
+   * with {@link recallAnswerFromFrames}.
    *
    * The shape and the claims are decided by a cell-index lookup before
    * retrieval runs, so every frame of one recall carries them identically and
@@ -686,22 +687,7 @@ export class BrainClient {
    */
   async recall(request: RecallRequest, options: CallOptions = {}): Promise<Answered<RecallAnswer>> {
     const answer = await this.recallFrames(request, options);
-    const frames = answer.value;
-    const last = frames[frames.length - 1];
-    return {
-      ...answer,
-      value: {
-        // A server that sent nothing said nothing about the shape, and
-        // `Passages` is what an undeclared want resolves to.
-        shape: last ? last.shape : AnswerShapeWire.Passages,
-        claims: last ? last.claims : [],
-        memories: frames.flatMap((f) => f.memories),
-        eventResult: last?.eventResult ?? null,
-        settledThroughLsn: last ? last.settledThroughLsn : 0n,
-        acceptedWriteLsn: last ? last.acceptedWriteLsn : 0n,
-        premise: [...frames].reverse().find((f) => f.premise != null)?.premise ?? null,
-      },
-    };
+    return { ...answer, value: recallAnswerFromFrames(answer.value) };
   }
 
   /**

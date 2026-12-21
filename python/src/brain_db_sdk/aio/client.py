@@ -49,11 +49,9 @@ from brain_db_sdk.wire.envelope import (
 )
 from brain_db_sdk.wire.opcode import Opcode
 from brain_db_sdk.wire.types import (
-    AnswerShapeWire,
     AuthPayload,
     CancelStreamAck,
     CancelStreamRequest,
-    ClaimView,
     EmbedCredentialDeleteRequest,
     EmbedCredentialDeleteResponse,
     EmbedCredentialGetRequest,
@@ -119,7 +117,6 @@ from brain_db_sdk.wire.types import (
     MemoryListResponseFrame,
     MemoryRelatedRequest,
     MemoryRelatedResponse,
-    MemoryResult,
     MemorySimilarRequest,
     MemorySimilarResponse,
     MemorySupersedeRequest,
@@ -379,7 +376,7 @@ class AsyncBrainClient:
     ) -> Answered[RecallAnswer]:
         """Retrieve the memory for a cue. RECALL streams one or more
         ``RECALL_RESP`` frames terminated by EOS; this drains them into one
-        :class:`RecallAnswer`.
+        :class:`RecallAnswer` with :meth:`RecallAnswer.from_frames`.
 
         The shape and the claims are decided by a cell-index lookup before
         retrieval runs, so every frame of one recall carries them identically
@@ -391,29 +388,7 @@ class AsyncBrainClient:
         ``estimated_remaining``, the empty reason).
         """
         answer = await self.recall_frames(request, options)
-        frames = answer.value
-        memories: list[MemoryResult] = []
-        # A server that sent nothing said nothing about the shape, and
-        # ``PASSAGES`` is what an undeclared want resolves to.
-        shape = AnswerShapeWire.PASSAGES
-        claims: list[ClaimView] = []
-        for frame in frames:
-            shape = frame.shape
-            claims = frame.claims
-            memories.extend(frame.memories)
-        return answer.with_value(
-            RecallAnswer(
-                shape=shape,
-                claims=claims,
-                memories=memories,
-                event_result=frames[-1].event_result if frames else None,
-                settled_through_lsn=frames[-1].settled_through_lsn if frames else 0,
-                accepted_write_lsn=frames[-1].accepted_write_lsn if frames else 0,
-                premise=next(
-                    (frame.premise for frame in reversed(frames) if frame.premise is not None), None
-                ),
-            )
-        )
+        return answer.with_value(RecallAnswer.from_frames(answer.value))
 
     async def recall_frames(
         self, request: RecallRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
