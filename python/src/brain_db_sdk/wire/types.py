@@ -4243,32 +4243,481 @@ class GraphEnrichment:
         )
 
 
+# ===========================================================================
+# Recall hit evidence: the claims a hit evidences and the facets a frame
+# aggregates per holder. Every list is capped at the server's limit, and
+# decoding refuses a frame that exceeds a cap.
+# ===========================================================================
+
+# Most claims one recalled memory carries.
+MAX_HIT_CLAIMS = 6
+# Most citing memories a claim lists; ``ClaimSources.count`` keeps the rest.
+MAX_LISTED_CLAIM_SOURCES = 3
+# Most entity classes an entity value carries.
+MAX_VALUE_CLASSES = 2
+# Most facets one recall frame carries.
+MAX_FACETS = 6
+# Most members one facet lists; ``FacetView.total`` keeps the scanned count.
+MAX_FACET_MEMBERS = 32
+# Most occurrences one facet member lists.
+MAX_MEMBER_OCCURRENCES = 8
+# Most occurrences across every facet of one frame.
+MAX_FRAME_OCCURRENCES = 64
+# Longest occurrence quote, in UTF-8 bytes.
+MAX_OCCURRENCE_QUOTE_BYTES = 160
+
+# How many current values a property holds.
+PropertyCardinality = Literal["one", "many"]
+# A relation class that carries no cardinality.
+PlainRelationClass = Literal["holding", "sense", "declared"]
+# Whether a claim reports an event or a state.
+ClaimKind = Literal["event", "state"]
+# Whether a claim is in force when the recall runs: ``ended`` when its
+# validity window closed, ``superseded`` when a later claim in its cell
+# displaced it, ``contested`` when its cell is disputed and no claim in it is
+# current.
+ClaimCurrency = Literal["current", "ended", "superseded", "contested"]
+# What a facet groups its members by: one relation sense group, values of one
+# entity class, or everything the holder holds.
+FacetKeyKind = Literal["relation", "class", "holds"]
+
+_property_cardinalities: tuple[PropertyCardinality, ...] = get_args(PropertyCardinality)
+_plain_relation_classes: tuple[PlainRelationClass, ...] = get_args(PlainRelationClass)
+_claim_kinds: tuple[ClaimKind, ...] = get_args(ClaimKind)
+_claim_currencies: tuple[ClaimCurrency, ...] = get_args(ClaimCurrency)
+_facet_key_kinds: tuple[FacetKeyKind, ...] = get_args(FacetKeyKind)
+
+
+def _check_cap(items: Sequence[object], limit: int, name: str) -> None:
+    if len(items) > limit:
+        raise ValueError(f"{name}: expected a list of at most {limit} items, got {len(items)}")
+
+
+def _capped_array(value: object, limit: int, name: str) -> list[Any]:
+    """The CBOR array ``value``, refused before any item decodes when it holds
+    more than ``limit`` items."""
+    rows = _event_array(value)
+    _check_cap(rows, limit, name)
+    return rows
+
+
+def _optional_ordinal(value: object) -> int | None:
+    return None if value is None else _wire_uint(value, "session_ordinal")
+
+
 @dataclass
-class MatchedStatement:
-    """A rendered statement that matched a recalled memory."""
+class EntityRef:
+    """An entity a claim or facet names."""
+
+    id: bytes  # 16-byte CBOR byte string
+    # The entity's canonical name; None when it is unnamed.
+    name: Optional[str]
+    # The entity's open, coarse kind (``person``, ``place``, ``thing``, or a
+    # user label); None when no labelled evidence created it.
+    kind: Optional[str]
+
+    def to_map(self) -> dict[str, Any]:
+        return {"id": self.id, "name": self.name, "kind": self.kind}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> EntityRef:
+        _closed_map(m, "id", "name", "kind")
+        return cls(
+            _wire_uuid(m["id"], "id"),
+            _optional_text(m.get("name")),
+            _optional_text(m.get("kind")),
+        )
+
+
+@dataclass
+class PropertyRelation:
+    """A property of the holder, with one value at a time or many."""
+
+    cardinality: PropertyCardinality
+
+
+# What kind of relation a claim states: the holder has, owns or keeps the
+# value (``holding``); a property of the holder (``PropertyRelation``); a
+# coined predicate sense (``sense``); or a predicate the space's schema
+# declares (``declared``).
+RelationClass = Union[PlainRelationClass, PropertyRelation]
+
+
+def _encode_relation_class(value: RelationClass) -> object:
+    if isinstance(value, PropertyRelation):
+        return {"property": value.cardinality}
+    return value
+
+
+def _decode_relation_class(value: object) -> RelationClass:
+    if isinstance(value, dict):
+        tag, cardinality = _event_tagged(value)
+        if tag != "property":
+            raise ValueError(f"unknown variant: {tag!r}")
+        return PropertyRelation(_event_variant(cardinality, _property_cardinalities))
+    plain: PlainRelationClass = _event_variant(value, _plain_relation_classes)
+    return plain
+
+
+@dataclass
+class ClaimRelation:
+    """The relation a claim states."""
+
+    # The relation's display label.
+    label: str
+    # Carried under the wire key ``class``.
+    class_: RelationClass
+
+    def to_map(self) -> dict[str, Any]:
+        return {"label": self.label, "class": _encode_relation_class(self.class_)}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> ClaimRelation:
+        _closed_map(m, "label", "class")
+        return cls(_event_text(m["label"]), _decode_relation_class(m["class"]))
+
+
+@dataclass
+class ClaimEntityValue:
+    """A resolved entity and its classes (``dog``, ``tournament``), at most
+    ``MAX_VALUE_CLASSES``."""
+
+    entity: EntityRef
+    classes: list[str]
+
+    def __post_init__(self) -> None:
+        _check_cap(self.classes, MAX_VALUE_CLASSES, "classes")
+
+    def to_map(self) -> dict[str, Any]:
+        return {"entity": {"entity": self.entity.to_map(), "classes": list(self.classes)}}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> ClaimEntityValue:
+        _closed_map(m, "entity", "classes")
+        classes = _capped_array(m["classes"], MAX_VALUE_CLASSES, "classes")
+        return cls(EntityRef.from_map(_as_map(m["entity"])), [_event_text(c) for c in classes])
+
+
+@dataclass
+class ClaimLiteralValue:
+    """Text the claim states as written."""
 
     text: str
-    subject: str
-    event_at_unix_nanos: Optional[int]
-    # Whether the statement affirms or denies what ``text`` renders.
+
+    def to_map(self) -> dict[str, Any]:
+        return {"literal": {"text": self.text}}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> ClaimLiteralValue:
+        _closed_map(m, "text")
+        return cls(_event_text(m["text"]))
+
+
+@dataclass
+class ClaimQuantityValue:
+    """An exact decimal amount, or the range ``value..=high``, in ``unit``."""
+
+    value: str
+    high: Optional[str]
+    unit: Optional[str]
+
+    def to_map(self) -> dict[str, Any]:
+        return {"quantity": {"value": self.value, "high": self.high, "unit": self.unit}}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> ClaimQuantityValue:
+        _closed_map(m, "value", "high", "unit")
+        return cls(
+            _event_text(m["value"]), _optional_text(m.get("high")), _optional_text(m.get("unit"))
+        )
+
+
+@dataclass
+class ClaimTimeValue:
+    """A stated time in its ISO 8601 / EDTF form."""
+
+    stated: str
+
+    def to_map(self) -> dict[str, Any]:
+        return {"time": {"stated": self.stated}}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> ClaimTimeValue:
+        _closed_map(m, "stated")
+        return cls(_event_text(m["stated"]))
+
+
+# The value a claim states, a single-key CBOR map naming its variant.
+ClaimValue = Union[ClaimEntityValue, ClaimLiteralValue, ClaimQuantityValue, ClaimTimeValue]
+
+_CLAIM_VALUE_DECODERS: dict[str, Callable[[dict[str, Any]], ClaimValue]] = {
+    "entity": ClaimEntityValue.from_map,
+    "literal": ClaimLiteralValue.from_map,
+    "quantity": ClaimQuantityValue.from_map,
+    "time": ClaimTimeValue.from_map,
+}
+
+
+def _decode_claim_value(value: object) -> ClaimValue:
+    tag, body = _event_tagged(value)
+    decode = _CLAIM_VALUE_DECODERS.get(tag)
+    if decode is None:
+        raise ValueError(f"unknown variant: {tag!r}")
+    return decode(_as_map(body))
+
+
+@dataclass
+class ClaimSource:
+    """One memory that cites a claim."""
+
+    memory_id: int  # u128
+    session_ordinal: Optional[int]
+
+    def to_map(self) -> dict[str, Any]:
+        return {"memory_id": self.memory_id, "session_ordinal": self.session_ordinal}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> ClaimSource:
+        _closed_map(m, "memory_id", "session_ordinal")
+        return cls(
+            _wire_uint(m["memory_id"], "memory_id", 128),
+            _optional_ordinal(m.get("session_ordinal")),
+        )
+
+
+@dataclass
+class ClaimSources:
+    """How many memories cite a claim, with the first of them listed.
+
+    Lists exactly ``min(count, MAX_LISTED_CLAIM_SOURCES)`` sources; any other
+    number is refused.
+    """
+
+    count: int  # u32
+    first: list[ClaimSource]
+
+    def __post_init__(self) -> None:
+        _check_cap(self.first, MAX_LISTED_CLAIM_SOURCES, "first")
+        if len(self.first) != min(self.count, MAX_LISTED_CLAIM_SOURCES):
+            raise ValueError(
+                f"{len(self.first)} listed sources do not match a count of {self.count}"
+            )
+
+    def to_map(self) -> dict[str, Any]:
+        return {"count": self.count, "first": [source.to_map() for source in self.first]}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> ClaimSources:
+        _closed_map(m, "count", "first")
+        first = _capped_array(m["first"], MAX_LISTED_CLAIM_SOURCES, "first")
+        return cls(
+            _wire_uint(m["count"], "count", 32),
+            [ClaimSource.from_map(_as_map(source)) for source in first],
+        )
+
+
+@dataclass
+class HitClaim:
+    """One claim a recalled memory evidences, attributed to its holder."""
+
+    # The entity the claim is about or that holds the value; None when the
+    # subject is not a resolved entity.
+    holder: Optional[EntityRef]
+    # The subject as the citing memory spells it.
+    subject_text: str
+    relation: ClaimRelation
+    value: ClaimValue
+    # Whether the source affirms the claim or denies it.
     polarity: Polarity
+    # Whether the claim is actual or qualified (intended, possible, ...).
+    modality: Modality
+    kind: ClaimKind
+    # Absolute event time when the claim states one.
+    event_at_unix_nanos: Optional[int]
+    currency: ClaimCurrency
+    sources: ClaimSources
 
     def to_map(self) -> dict[str, Any]:
         return {
-            "text": self.text,
-            "subject": self.subject,
-            "event_at_unix_nanos": self.event_at_unix_nanos,
+            "holder": _optional_map(self.holder),
+            "subject_text": self.subject_text,
+            "relation": self.relation.to_map(),
+            "value": self.value.to_map(),
             "polarity": self.polarity,
+            "modality": self.modality,
+            "kind": self.kind,
+            "event_at_unix_nanos": self.event_at_unix_nanos,
+            "currency": self.currency,
+            "sources": self.sources.to_map(),
         }
 
     @classmethod
-    def from_map(cls, m: dict[str, Any]) -> MatchedStatement:
+    def from_map(cls, m: dict[str, Any]) -> HitClaim:
+        _closed_map(m, *(entry.name for entry in fields(cls)))
+        event_at = m.get("event_at_unix_nanos")
         return cls(
-            m["text"],
-            m["subject"],
-            m.get("event_at_unix_nanos"),
+            _optional_from_map(m.get("holder"), EntityRef.from_map),
+            _event_text(m["subject_text"]),
+            ClaimRelation.from_map(_as_map(m["relation"])),
+            _decode_claim_value(m["value"]),
             _event_variant(m["polarity"], _polarity_values),
+            _event_variant(m["modality"], _modality_values),
+            _event_variant(m["kind"], _claim_kinds),
+            None if event_at is None else _wire_uint(event_at, "event_at_unix_nanos"),
+            _event_variant(m["currency"], _claim_currencies),
+            ClaimSources.from_map(_as_map(m["sources"])),
         )
+
+
+def _decode_hit_claims(value: object) -> list[HitClaim]:
+    rows = _capped_array(value, MAX_HIT_CLAIMS, "claims")
+    return [HitClaim.from_map(_as_map(row)) for row in rows]
+
+
+@dataclass
+class FacetKey:
+    """What a facet groups its members by."""
+
+    # The relation, class or holds label the facet was read under.
+    label: str
+    kind: FacetKeyKind
+
+    def to_map(self) -> dict[str, Any]:
+        return {"label": self.label, "kind": self.kind}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> FacetKey:
+        _closed_map(m, "label", "kind")
+        return cls(_event_text(m["label"]), _event_variant(m["kind"], _facet_key_kinds))
+
+
+@dataclass
+class FacetOccurrence:
+    """One occurrence of a facet member: a citing memory on one day. The quote
+    is at most ``MAX_OCCURRENCE_QUOTE_BYTES`` UTF-8 bytes."""
+
+    memory_id: int  # u128
+    session_ordinal: Optional[int]
+    # The claim's event time, else the citing memory's record time.
+    at_unix_nanos: int
+    # The cited text.
+    quote: str
+
+    def __post_init__(self) -> None:
+        size = len(self.quote.encode("utf-8"))
+        if size > MAX_OCCURRENCE_QUOTE_BYTES:
+            raise ValueError(f"a {size}-byte quote exceeds {MAX_OCCURRENCE_QUOTE_BYTES} bytes")
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "memory_id": self.memory_id,
+            "session_ordinal": self.session_ordinal,
+            "at_unix_nanos": self.at_unix_nanos,
+            "quote": self.quote,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> FacetOccurrence:
+        _closed_map(m, "memory_id", "session_ordinal", "at_unix_nanos", "quote")
+        return cls(
+            _wire_uint(m["memory_id"], "memory_id", 128),
+            _optional_ordinal(m.get("session_ordinal")),
+            _wire_uint(m["at_unix_nanos"], "at_unix_nanos"),
+            _event_text(m["quote"]),
+        )
+
+
+@dataclass
+class FacetMember:
+    """One member of a facet and where it occurred, at most
+    ``MAX_MEMBER_OCCURRENCES`` occurrences."""
+
+    claim: HitClaim
+    occurrences: list[FacetOccurrence]
+
+    def __post_init__(self) -> None:
+        _check_cap(self.occurrences, MAX_MEMBER_OCCURRENCES, "occurrences")
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "claim": self.claim.to_map(),
+            "occurrences": [occurrence.to_map() for occurrence in self.occurrences],
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> FacetMember:
+        _closed_map(m, "claim", "occurrences")
+        occurrences = _capped_array(m["occurrences"], MAX_MEMBER_OCCURRENCES, "occurrences")
+        return cls(
+            HitClaim.from_map(_as_map(m["claim"])),
+            [FacetOccurrence.from_map(_as_map(occurrence)) for occurrence in occurrences],
+        )
+
+
+@dataclass
+class FacetView:
+    """A facet: the live members one holder has under one key.
+
+    ``total`` is the scanned member count. An untruncated facet lists every
+    member, so ``total`` equals the member count; a truncated one lists fewer.
+    A facet whose total disagrees with its members is refused.
+    """
+
+    # The entity whose members these are.
+    holder: EntityRef
+    # The relation, class or holds key the members were read under.
+    key: FacetKey
+    # The listed members, at most ``MAX_FACET_MEMBERS``.
+    members: list[FacetMember]
+    # How many members the read scanned.
+    total: int  # u32
+    # Whether the read scanned more members than it lists.
+    truncated: bool
+
+    def __post_init__(self) -> None:
+        _check_cap(self.members, MAX_FACET_MEMBERS, "members")
+        listed = len(self.members)
+        if not (self.total >= listed if self.truncated else self.total == listed):
+            raise ValueError(
+                f"a facet total of {self.total} disagrees with {listed} members "
+                f"(truncated: {str(self.truncated).lower()})"
+            )
+
+    def occurrence_count(self) -> int:
+        """How many occurrences the facet lists across its members."""
+        return sum(len(member.occurrences) for member in self.members)
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "holder": self.holder.to_map(),
+            "key": self.key.to_map(),
+            "members": [member.to_map() for member in self.members],
+            "total": self.total,
+            "truncated": self.truncated,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> FacetView:
+        _closed_map(m, "holder", "key", "members", "total", "truncated")
+        members = _capped_array(m["members"], MAX_FACET_MEMBERS, "members")
+        return cls(
+            EntityRef.from_map(_as_map(m["holder"])),
+            FacetKey.from_map(_as_map(m["key"])),
+            [FacetMember.from_map(_as_map(member)) for member in members],
+            _wire_uint(m["total"], "total", 32),
+            _wire_bool(m["truncated"]),
+        )
+
+
+def _decode_facets(value: object) -> list[FacetView]:
+    """The facets of one recall frame: at most ``MAX_FACETS``, with at most
+    ``MAX_FRAME_OCCURRENCES`` occurrences across them."""
+    rows = _capped_array(value, MAX_FACETS, "facets")
+    facets = [FacetView.from_map(_as_map(row)) for row in rows]
+    count = sum(facet.occurrence_count() for facet in facets)
+    if count > MAX_FRAME_OCCURRENCES:
+        raise ValueError(f"{count} occurrences exceed the frame cap of {MAX_FRAME_OCCURRENCES}")
+    return facets
 
 
 @dataclass
@@ -4350,7 +4799,9 @@ class MemoryResult:
 
     memory_id: int  # u128
     text: str
-    matched_statements: list[MatchedStatement]
+    # The claims this memory evidences that helped retrieve it, each
+    # attributed to its holder; at most ``MAX_HIT_CLAIMS``.
+    claims: list[HitClaim]
     matched_question: Optional[MatchedQuestion]
     exchange: list[ExchangeMember]
     similarity_score: float  # f32
@@ -4388,7 +4839,7 @@ class MemoryResult:
             "memory_id": self.memory_id,
             "text": self.text,
             **_attachment_fields(self.attachments),
-            "matched_statements": [statement.to_map() for statement in self.matched_statements],
+            "claims": [claim.to_map() for claim in self.claims],
             "matched_question": None
             if self.matched_question is None
             else self.matched_question.to_map(),
@@ -4427,7 +4878,7 @@ class MemoryResult:
         return cls(
             _wire_uint(m["memory_id"], "memory_id", 128),
             m["text"],
-            [MatchedStatement.from_map(statement) for statement in m["matched_statements"]],
+            _decode_hit_claims(m["claims"]),
             None
             if m.get("matched_question") is None
             else MatchedQuestion.from_map(m["matched_question"]),
@@ -4540,6 +4991,10 @@ class RecallResponseFrame:
     # The memories that evidence the answer. For ``PASSAGES`` these are the
     # answer; for every claim shape they are its provenance.
     memories: list[MemoryResult] = field(default_factory=list)
+    # What each holder the cue binds has under each key the cue binds, past
+    # the hit limit; at most ``MAX_FACETS``. Omitted from the CBOR map when
+    # empty.
+    facets: list[FacetView] = field(default_factory=list)
     is_final: bool = False
     cumulative_count: int = 0
     estimated_remaining: Optional[int] = None
@@ -4589,6 +5044,8 @@ class RecallResponseFrame:
         if self.premise is not None:
             m["premise"] = self.premise.to_map()
         m["memories"] = [r.to_map() for r in self.memories]
+        if self.facets:
+            m["facets"] = [facet.to_map() for facet in self.facets]
         m["is_final"] = self.is_final
         m["cumulative_count"] = self.cumulative_count
         m["estimated_remaining"] = self.estimated_remaining
@@ -4617,6 +5074,7 @@ class RecallResponseFrame:
             "relevance",
             "premise",
             "memories",
+            "facets",
             "is_final",
             "cumulative_count",
             "estimated_remaining",
@@ -4641,6 +5099,7 @@ class RecallResponseFrame:
             _wire_enum(m.get("relevance", RecallRelevanceWire.UNJUDGED), RecallRelevanceWire),
             _optional_from_map(m.get("premise"), PremiseWire.from_map),
             [MemoryResult.from_map(r) for r in m["memories"]],
+            _decode_facets(m.get("facets", [])),
             m["is_final"],
             m["cumulative_count"],
             m["estimated_remaining"],
@@ -5352,6 +5811,12 @@ class RecallTraceRelevance:
         )
 
 
+# A part of a recall frame's evidence: the structured claims on the hits, or
+# the frame's facets.
+RecallTraceEvidencePart = Literal["claims", "facets"]
+_evidence_part_values: tuple[RecallTraceEvidencePart, ...] = get_args(RecallTraceEvidencePart)
+
+
 @dataclass
 class RecallTraceDiagnostics:
     lexical_terms: list[str]
@@ -5363,6 +5828,9 @@ class RecallTraceDiagnostics:
     multihop: Optional[MultihopRecallTrace] = None
     # How a passage recall judged whether it found anything.
     relevance: Optional[RecallTraceRelevance] = None
+    # Parts of the frame's evidence a read fault left out; empty when the
+    # frame carries every claim and facet the recall read.
+    omitted_evidence: list[RecallTraceEvidencePart] = field(default_factory=list)
 
     @classmethod
     def from_map(cls, data: dict[str, Any]) -> RecallTraceDiagnostics:
@@ -5377,6 +5845,10 @@ class RecallTraceDiagnostics:
             graph_truncations=data["graph_truncations"],
             multihop=_optional_from_map(data.get("multihop"), MultihopRecallTrace.from_map),
             relevance=_optional_from_map(data.get("relevance"), RecallTraceRelevance.from_map),
+            omitted_evidence=[
+                _event_variant(part, _evidence_part_values)
+                for part in _event_array(data.get("omitted_evidence", []))
+            ],
         )
 
     def to_map(self) -> dict[str, Any]:
@@ -5402,7 +5874,9 @@ class RecallTraceDiagnostics:
             "graph_peer_ids": self.graph_peer_ids,
             "graph_truncations": self.graph_truncations,
             **_present_fields(
-                multihop=_optional_map(self.multihop), relevance=_optional_map(self.relevance)
+                multihop=_optional_map(self.multihop),
+                relevance=_optional_map(self.relevance),
+                omitted_evidence=list(self.omitted_evidence) or None,
             ),
         }
 
@@ -5595,6 +6069,9 @@ class RecallAnswer:
     claims: list[ClaimView]
     # The recalled memories, in the order the server streamed them.
     memories: list[MemoryResult]
+    # What each holder the cue binds has under each key the cue binds, read
+    # past the hit limit; from the final frame.
+    facets: list[FacetView] = field(default_factory=list)
 
     event_result: Optional[EventResult] = None
     # The space's settled watermark when the read started: every write at or
@@ -5621,7 +6098,8 @@ class RecallAnswer:
 
         The shape, claims, watermarks and degradation are decided before
         retrieval runs, so the last frame's are every frame's; ``memories`` is
-        concatenated across the frames in order. No frames at all is a
+        concatenated across the frames in order, and ``facets`` are the last
+        frame's. No frames at all is a
         ``PASSAGES`` answer with nothing in it, since ``PASSAGES`` is what an
         undeclared want resolves to."""
         last = frames[-1] if frames else None
@@ -5629,6 +6107,7 @@ class RecallAnswer:
             shape=AnswerShapeWire.PASSAGES if last is None else last.shape,
             claims=[] if last is None else last.claims,
             memories=[memory for frame in frames for memory in frame.memories],
+            facets=[] if last is None else last.facets,
             event_result=None if last is None else last.event_result,
             settled_through_lsn=0 if last is None else last.settled_through_lsn,
             accepted_write_lsn=0 if last is None else last.accepted_write_lsn,

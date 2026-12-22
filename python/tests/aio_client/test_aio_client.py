@@ -80,7 +80,7 @@ def _memory(memory_id: int, text: str) -> MemoryResult:
         ingested_at=1,
         edges=None,
         contributing_retrievers=[],
-        matched_statements=[],
+        claims=[],
         matched_question=None,
         exchange=[
             ExchangeMember(

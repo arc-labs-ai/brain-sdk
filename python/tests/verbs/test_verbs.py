@@ -81,7 +81,7 @@ def _sample_result(tag: int, text: str) -> MemoryResult:
         ingested_at=1,
         edges=None,
         contributing_retrievers=[],
-        matched_statements=[],
+        claims=[],
         matched_question=MatchedQuestion(0, "hyde", "What changed?", InspectTextRange(0, 12)),
         exchange=[
             ExchangeMember(
