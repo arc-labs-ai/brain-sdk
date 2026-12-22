@@ -23,6 +23,7 @@ import {
   Permissions,
   delegatedPermissions,
   type ForgetResponse,
+  type HitClaim,
   MemoryKindWire,
   type MemoryResult,
   type RecallResponseFrame,
@@ -38,6 +39,21 @@ import {
   encodeRecallResponse,
   encodeWelcome,
 } from "../../src/wire/types.js";
+
+function sampleClaim(tag: number): HitClaim {
+  return {
+    holder: null,
+    subjectText: "Alice",
+    relation: { label: "visited", class: { kind: "sense" } },
+    value: { kind: "literal", text: "the museum" },
+    polarity: "positive",
+    modality: "actual",
+    kind: "event",
+    eventAtUnixNanos: 1_700_000_000_000_000_000n,
+    currency: "current",
+    sources: { count: 1, first: [{ memoryId: BigInt(tag), sessionOrdinal: null }] },
+  };
+}
 
 function sampleResult(tag: number, text: string): MemoryResult {
   return {
@@ -62,7 +78,7 @@ function sampleResult(tag: number, text: string): MemoryResult {
     edges: null,
     contributingRetrievers: [],
     speaker: null,
-    matchedStatements: [],
+    claims: [sampleClaim(tag)],
     exchange: [
       {
         memoryId: BigInt(tag),
@@ -155,6 +171,7 @@ async function serveRecallForget(sock: net.Socket): Promise<void> {
     evidenceComplete: true,
     relevance: RecallRelevanceWire.Unjudged,
     memories: [sampleResult(0xaa, "first hit")],
+    facets: [],
     isFinal: false,
     cumulativeCount: 1,
     estimatedRemaining: 1,
@@ -179,6 +196,7 @@ async function serveRecallForget(sock: net.Socket): Promise<void> {
     evidenceComplete: true,
     relevance: RecallRelevanceWire.Unjudged,
     memories: [sampleResult(0xbb, "second hit")],
+    facets: [],
     isFinal: true,
     cumulativeCount: 2,
     estimatedRemaining: 0,
@@ -247,6 +265,8 @@ describe("verbs", () => {
         { state: "exact", value: { people: 0n } },
         { state: "exact", value: { people: 0n } },
       ]);
+      expect(answer.memories[0]!.claims).toEqual([sampleClaim(0xaa)]);
+      expect(answer.facets).toEqual([]);
       expect(answer.memories.map((memory) => memory.exchange[0]?.memoryId)).toEqual(
         answer.memories.map((memory) => memory.memoryId),
       );

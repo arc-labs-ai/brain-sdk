@@ -5642,12 +5642,434 @@ function encodeGraph(g: GraphEnrichment): Map<string, unknown> {
   ]);
 }
 
-export interface MatchedStatement {
-  text: string;
-  subject: string;
-  eventAtUnixNanos: bigint | null;
-  /** Whether the statement affirms or denies what `text` renders. */
+// ---------------------------------------------------------------------------
+// Recall evidence: the claims a hit evidences and the facets a frame
+// aggregates per holder. Every list is capped at the server's limit, and
+// decoding refuses a frame over a cap.
+// ---------------------------------------------------------------------------
+
+/** Most claims one recalled memory carries. */
+export const MAX_HIT_CLAIMS = 6;
+/** Most citing memories a claim lists; {@link ClaimSources.count} keeps the rest. */
+export const MAX_LISTED_CLAIM_SOURCES = 3;
+/** Most entity classes an entity value carries. */
+export const MAX_VALUE_CLASSES = 2;
+/** Most facets one recall frame carries. */
+export const MAX_FACETS = 6;
+/** Most members one facet lists; {@link FacetView.total} keeps the scanned count. */
+export const MAX_FACET_MEMBERS = 32;
+/** Most occurrences one facet member lists. */
+export const MAX_MEMBER_OCCURRENCES = 8;
+/** Most occurrences across every facet of one frame. */
+export const MAX_FRAME_OCCURRENCES = 64;
+/** Longest occurrence quote, in UTF-8 bytes. */
+export const MAX_OCCURRENCE_QUOTE_BYTES = 160;
+
+const propertyCardinalities = ["one", "many"] as const;
+const claimCurrencies = ["current", "ended", "superseded", "contested"] as const;
+const facetKeyKinds = ["relation", "class", "holds"] as const;
+const recallTraceEvidenceParts = ["claims", "facets"] as const;
+
+/** How many current values a property holds. */
+export type PropertyCardinality = (typeof propertyCardinalities)[number];
+/** Whether a claim reports an event or a state. */
+export type ClaimKind = AssertionKind;
+/** Whether a claim is in force when the recall runs: `ended` when its
+ * validity window closed, `superseded` when a later claim in its cell
+ * displaced it, `contested` when its cell is disputed and no claim in it is
+ * current. */
+export type ClaimCurrency = (typeof claimCurrencies)[number];
+/** Whether a facet key names one relation sense group, values of one entity
+ * class, or everything the holder holds. */
+export type FacetKeyKind = (typeof facetKeyKinds)[number];
+/** A part of a recall frame's evidence: the structured claims on the hits, or
+ * the frame's facets. */
+export type RecallTraceEvidencePart = (typeof recallTraceEvidenceParts)[number];
+
+/** An entity a claim or facet names. */
+export interface EntityRef {
+  /** 16-byte entity id (CBOR byte string). */
+  id: WireUuid;
+  /** The entity's canonical name; `null` when it is unnamed. */
+  name: string | null;
+  /** The entity's open, coarse kind (`person`, `place`, `thing`, or a user
+   * label); `null` when no labelled evidence created it. */
+  kind: string | null;
+}
+
+/** What kind of relation a claim states: the holder has, owns or keeps the
+ * value (`holding`); a property of the holder with one value at a time or many
+ * (`property`); a coined predicate sense (`sense`); or a predicate the space's
+ * schema declares (`declared`). */
+export type RelationClass =
+  | { kind: "holding" }
+  | { kind: "property"; cardinality: PropertyCardinality }
+  | { kind: "sense" }
+  | { kind: "declared" };
+
+/** The relation a claim states. */
+export interface ClaimRelation {
+  /** The relation's display label. */
+  label: string;
+  class: RelationClass;
+}
+
+/** The value a claim states: a resolved entity and its classes (`dog`,
+ * `tournament`); text as written; an exact decimal amount, or the range
+ * `value..=high`, in `unit`; or a stated time in its ISO 8601 / EDTF form. */
+export type ClaimValue =
+  | { kind: "entity"; entity: EntityRef; classes: string[] }
+  | { kind: "literal"; text: string }
+  | { kind: "quantity"; value: string; high: string | null; unit: string | null }
+  | { kind: "time"; stated: string };
+
+/** One memory that cites a claim. */
+export interface ClaimSource {
+  memoryId: bigint;
+  sessionOrdinal: bigint | null;
+}
+
+/** How many memories cite a claim, with the first of them listed: exactly
+ * `min(count, MAX_LISTED_CLAIM_SOURCES)` sources. */
+export interface ClaimSources {
+  count: number;
+  first: ClaimSource[];
+}
+
+/** One claim a recalled memory evidences, attributed to its holder. */
+export interface HitClaim {
+  /** The entity the claim is about or that holds the value; `null` when the
+   * subject is not a resolved entity. */
+  holder: EntityRef | null;
+  /** The subject as the citing memory spells it. */
+  subjectText: string;
+  relation: ClaimRelation;
+  value: ClaimValue;
+  /** Whether the source affirms the claim or denies it. */
   polarity: AssertionPolarity;
+  /** Whether the claim is actual or qualified (intended, possible, ...). */
+  modality: AssertionModality;
+  kind: ClaimKind;
+  /** Absolute event time when the claim states one. */
+  eventAtUnixNanos: bigint | null;
+  currency: ClaimCurrency;
+  sources: ClaimSources;
+}
+
+/** What a facet groups its members by. */
+export interface FacetKey {
+  /** The relation, class or holds label the facet was read under. */
+  label: string;
+  kind: FacetKeyKind;
+}
+
+/** One occurrence of a facet member: a citing memory on one day. */
+export interface FacetOccurrence {
+  memoryId: bigint;
+  sessionOrdinal: bigint | null;
+  /** The claim's event time, else the citing memory's record time. */
+  atUnixNanos: bigint;
+  /** The cited text, at most {@link MAX_OCCURRENCE_QUOTE_BYTES} UTF-8 bytes. */
+  quote: string;
+}
+
+/** One member of a facet and where it occurred. */
+export interface FacetMember {
+  claim: HitClaim;
+  occurrences: FacetOccurrence[];
+}
+
+/**
+ * A facet: the live members one holder has under one key.
+ *
+ * `total` is the scanned member count. An untruncated facet lists every
+ * member, so `total` equals the member count; a truncated one lists fewer.
+ */
+export interface FacetView {
+  holder: EntityRef;
+  key: FacetKey;
+  members: FacetMember[];
+  total: number;
+  truncated: boolean;
+}
+
+const evidenceText = new TextEncoder();
+
+function cappedArray(value: unknown, limit: number): unknown[] {
+  const items = asArray(value);
+  if (items.length > limit) {
+    throw new CborError(
+      `invalid length ${items.length}, expected a list of at most ${limit} items`,
+    );
+  }
+  return items;
+}
+
+function encodeEntityRef(e: EntityRef): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["id", e.id],
+    ["name", e.name],
+    ["kind", e.kind],
+  ]);
+}
+
+function decodeEntityRef(value: unknown): EntityRef {
+  const m = closedMap(value, ["id", "name", "kind"]);
+  return {
+    id: asBytes(field(m, "id")),
+    name: asOpt(field(m, "name"), asStr),
+    kind: asOpt(field(m, "kind"), asStr),
+  };
+}
+
+function encodeRelationClass(c: RelationClass): unknown {
+  return c.kind === "property" ? tagged("property", c.cardinality) : c.kind;
+}
+
+function decodeRelationClass(value: unknown): RelationClass {
+  if (typeof value === "string") {
+    const kind = asTextEnum(value, ["holding", "sense", "declared"] as const);
+    return { kind };
+  }
+  const [tag, payload] = asTagged(value);
+  if (tag !== "property") throw new CborError(`unknown relation class: ${tag}`);
+  return { kind: "property", cardinality: asTextEnum(payload, propertyCardinalities) };
+}
+
+function encodeClaimValue(v: ClaimValue): Map<string, unknown> {
+  switch (v.kind) {
+    case "entity":
+      return tagged(
+        "entity",
+        new Map<string, unknown>([
+          ["entity", encodeEntityRef(v.entity)],
+          ["classes", v.classes],
+        ]),
+      );
+    case "literal":
+      return tagged("literal", new Map<string, unknown>([["text", v.text]]));
+    case "quantity":
+      return tagged(
+        "quantity",
+        new Map<string, unknown>([
+          ["value", v.value],
+          ["high", v.high],
+          ["unit", v.unit],
+        ]),
+      );
+    case "time":
+      return tagged("time", new Map<string, unknown>([["stated", v.stated]]));
+  }
+}
+
+function decodeClaimValue(value: unknown): ClaimValue {
+  const [tag, payload] = asTagged(value);
+  switch (tag) {
+    case "entity": {
+      const m = closedMap(payload, ["entity", "classes"]);
+      return {
+        kind: "entity",
+        entity: decodeEntityRef(field(m, "entity")),
+        classes: cappedArray(field(m, "classes"), MAX_VALUE_CLASSES).map(asStr),
+      };
+    }
+    case "literal": {
+      const m = closedMap(payload, ["text"]);
+      return { kind: "literal", text: asStr(field(m, "text")) };
+    }
+    case "quantity": {
+      const m = closedMap(payload, ["value", "high", "unit"]);
+      return {
+        kind: "quantity",
+        value: asStr(field(m, "value")),
+        high: asOpt(field(m, "high"), asStr),
+        unit: asOpt(field(m, "unit"), asStr),
+      };
+    }
+    case "time": {
+      const m = closedMap(payload, ["stated"]);
+      return { kind: "time", stated: asStr(field(m, "stated")) };
+    }
+    default:
+      throw new CborError(`unknown claim value variant: ${tag}`);
+  }
+}
+
+function encodeClaimSource(s: ClaimSource): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["memory_id", s.memoryId],
+    ["session_ordinal", s.sessionOrdinal],
+  ]);
+}
+
+function decodeClaimSource(value: unknown): ClaimSource {
+  const m = closedMap(value, ["memory_id", "session_ordinal"]);
+  return {
+    memoryId: asMemoryId(field(m, "memory_id")),
+    sessionOrdinal: asOpt(field(m, "session_ordinal"), asU64),
+  };
+}
+
+function decodeClaimSources(value: unknown): ClaimSources {
+  const m = closedMap(value, ["count", "first"]);
+  const count = asU32(field(m, "count"));
+  const first = cappedArray(field(m, "first"), MAX_LISTED_CLAIM_SOURCES).map(decodeClaimSource);
+  if (first.length !== Math.min(count, MAX_LISTED_CLAIM_SOURCES)) {
+    throw new CborError(`${first.length} listed sources do not match a count of ${count}`);
+  }
+  return { count, first };
+}
+
+function encodeHitClaim(c: HitClaim): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["holder", c.holder === null ? null : encodeEntityRef(c.holder)],
+    ["subject_text", c.subjectText],
+    [
+      "relation",
+      new Map<string, unknown>([
+        ["label", c.relation.label],
+        ["class", encodeRelationClass(c.relation.class)],
+      ]),
+    ],
+    ["value", encodeClaimValue(c.value)],
+    ["polarity", c.polarity],
+    ["modality", c.modality],
+    ["kind", c.kind],
+    ["event_at_unix_nanos", c.eventAtUnixNanos],
+    ["currency", c.currency],
+    [
+      "sources",
+      new Map<string, unknown>([
+        ["count", c.sources.count],
+        ["first", c.sources.first.map(encodeClaimSource)],
+      ]),
+    ],
+  ]);
+}
+
+function decodeHitClaim(value: unknown): HitClaim {
+  const m = closedMap(value, [
+    "holder",
+    "subject_text",
+    "relation",
+    "value",
+    "polarity",
+    "modality",
+    "kind",
+    "event_at_unix_nanos",
+    "currency",
+    "sources",
+  ]);
+  const relation = closedMap(field(m, "relation"), ["label", "class"]);
+  return {
+    holder: asOpt(field(m, "holder"), decodeEntityRef),
+    subjectText: asStr(field(m, "subject_text")),
+    relation: {
+      label: asStr(field(relation, "label")),
+      class: decodeRelationClass(field(relation, "class")),
+    },
+    value: decodeClaimValue(field(m, "value")),
+    polarity: asTextEnum(field(m, "polarity"), assertionPolarities),
+    modality: asTextEnum(field(m, "modality"), assertionModalities),
+    kind: asTextEnum(field(m, "kind"), assertionKinds),
+    eventAtUnixNanos: asOpt(field(m, "event_at_unix_nanos"), asU64),
+    currency: asTextEnum(field(m, "currency"), claimCurrencies),
+    sources: decodeClaimSources(field(m, "sources")),
+  };
+}
+
+function encodeFacetView(f: FacetView): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["holder", encodeEntityRef(f.holder)],
+    [
+      "key",
+      new Map<string, unknown>([
+        ["label", f.key.label],
+        ["kind", f.key.kind],
+      ]),
+    ],
+    [
+      "members",
+      f.members.map(
+        (member) =>
+          new Map<string, unknown>([
+            ["claim", encodeHitClaim(member.claim)],
+            [
+              "occurrences",
+              member.occurrences.map(
+                (o) =>
+                  new Map<string, unknown>([
+                    ["memory_id", o.memoryId],
+                    ["session_ordinal", o.sessionOrdinal],
+                    ["at_unix_nanos", o.atUnixNanos],
+                    ["quote", o.quote],
+                  ]),
+              ),
+            ],
+          ]),
+      ),
+    ],
+    ["total", f.total],
+    ["truncated", f.truncated],
+  ]);
+}
+
+function decodeFacetOccurrence(value: unknown): FacetOccurrence {
+  const m = closedMap(value, ["memory_id", "session_ordinal", "at_unix_nanos", "quote"]);
+  const quote = asStr(field(m, "quote"));
+  const bytes = evidenceText.encode(quote).length;
+  if (bytes > MAX_OCCURRENCE_QUOTE_BYTES) {
+    throw new CborError(`a ${bytes}-byte quote exceeds ${MAX_OCCURRENCE_QUOTE_BYTES} bytes`);
+  }
+  return {
+    memoryId: asMemoryId(field(m, "memory_id")),
+    sessionOrdinal: asOpt(field(m, "session_ordinal"), asU64),
+    atUnixNanos: asU64(field(m, "at_unix_nanos")),
+    quote,
+  };
+}
+
+function decodeFacetView(value: unknown): FacetView {
+  const m = closedMap(value, ["holder", "key", "members", "total", "truncated"]);
+  const key = closedMap(field(m, "key"), ["label", "kind"]);
+  const members = cappedArray(field(m, "members"), MAX_FACET_MEMBERS).map((raw) => {
+    const member = closedMap(raw, ["claim", "occurrences"]);
+    return {
+      claim: decodeHitClaim(field(member, "claim")),
+      occurrences: cappedArray(field(member, "occurrences"), MAX_MEMBER_OCCURRENCES).map(
+        decodeFacetOccurrence,
+      ),
+    };
+  });
+  const total = asU32(field(m, "total"));
+  const truncated = asBool(field(m, "truncated"));
+  if (truncated ? total < members.length : total !== members.length) {
+    throw new CborError(
+      `a facet total of ${total} disagrees with ${members.length} members (truncated: ${truncated})`,
+    );
+  }
+  return {
+    holder: decodeEntityRef(field(m, "holder")),
+    key: { label: asStr(field(key, "label")), kind: asTextEnum(field(key, "kind"), facetKeyKinds) },
+    members,
+    total,
+    truncated,
+  };
+}
+
+function decodeFacets(value: unknown): FacetView[] {
+  const facets = cappedArray(value, MAX_FACETS).map(decodeFacetView);
+  const occurrences = facets.reduce(
+    (sum, facet) =>
+      sum + facet.members.reduce((count, member) => count + member.occurrences.length, 0),
+    0,
+  );
+  if (occurrences > MAX_FRAME_OCCURRENCES) {
+    throw new CborError(
+      `${occurrences} occurrences exceed the frame cap of ${MAX_FRAME_OCCURRENCES}`,
+    );
+  }
+  return facets;
 }
 
 /** One source turn in session apply order. */
@@ -5664,7 +6086,7 @@ export interface ExchangeMember {
   matched: boolean;
 }
 
-/** One recalled memory: text, scores, provenance, edges, contributing retrievers, and matched statements. */
+/** One recalled memory: text, scores, provenance, edges, contributing retrievers, and the claims it evidences. */
 export interface MemoryResult {
   speaker: string | null;
   memoryId: bigint;
@@ -5673,7 +6095,9 @@ export interface MemoryResult {
    * supplied; recall searches them with the text. Decoded as empty when the
    * memory has none. */
   attachments: Attachment[];
-  matchedStatements: MatchedStatement[];
+  /** The claims this memory evidences that helped retrieve it, each
+   * attributed to its holder; at most {@link MAX_HIT_CLAIMS}. */
+  claims: HitClaim[];
   matchedQuestion: MatchedQuestion | null;
   exchange: ExchangeMember[];
   similarityScore: number;
@@ -5709,18 +6133,7 @@ function encodeMemoryResult(r: MemoryResult): Map<string, unknown> {
     ["memory_id", r.memoryId],
     ["text", r.text],
     ...attachmentField(r.attachments),
-    [
-      "matched_statements",
-      r.matchedStatements.map(
-        (statement) =>
-          new Map<string, unknown>([
-            ["text", statement.text],
-            ["subject", statement.subject],
-            ["event_at_unix_nanos", statement.eventAtUnixNanos],
-            ["polarity", statement.polarity],
-          ]),
-      ),
-    ],
+    ["claims", r.claims.map(encodeHitClaim)],
     [
       "matched_question",
       r.matchedQuestion == null ? null : encodeMatchedQuestion(r.matchedQuestion),
@@ -5803,21 +6216,45 @@ function decodeGraph(value: unknown): GraphEnrichment {
 }
 
 function decodeMemoryResult(value: unknown): MemoryResult {
-  const m = asMap(value);
+  const m = closedMap(value, [
+    "speaker",
+    "memory_id",
+    "text",
+    "attachments",
+    "claims",
+    "matched_question",
+    "exchange",
+    "similarity_score",
+    "confidence",
+    "salience_now",
+    "kind",
+    "space_id",
+    "session_id",
+    "session_ordinal",
+    "lifecycle",
+    "counts",
+    "pipeline",
+    "ingested_at",
+    "edges",
+    "contributing_retrievers",
+    "fused_score",
+    "rerank_score",
+    "salience_initial",
+    "lsn",
+    "flags",
+    "consolidated_at_unix_nanos",
+    "created_at",
+    "promoted_assertion",
+    "edges_out_count",
+    "edges_in_count",
+    "graph",
+  ]);
   return {
     speaker: asOpt(field(m, "speaker"), asStr),
     memoryId: asEventBig(field(m, "memory_id"), 128),
     text: asStr(field(m, "text")),
     attachments: decodeAttachments(m.get("attachments") ?? []),
-    matchedStatements: asArray(field(m, "matched_statements")).map((item) => {
-      const statement = asMap(item);
-      return {
-        text: asStr(field(statement, "text")),
-        subject: asStr(field(statement, "subject")),
-        eventAtUnixNanos: asOpt(field(statement, "event_at_unix_nanos"), asU64),
-        polarity: asTextEnum(field(statement, "polarity"), assertionPolarities),
-      };
-    }),
+    claims: cappedArray(field(m, "claims"), MAX_HIT_CLAIMS).map(decodeHitClaim),
     matchedQuestion: asOpt(field(m, "matched_question"), decodeMatchedQuestion),
     exchange: asArray(field(m, "exchange")).map(decodeExchangeMember),
     similarityScore: asNum(field(m, "similarity_score")),
@@ -5868,6 +6305,9 @@ export interface RecallAnswer {
   claims: ClaimView[];
   /** The recalled memories, in the order the server streamed them. */
   memories: MemoryResult[];
+  /** What each holder the cue binds has under each key the cue binds, read
+   * past the hit limit; from the final frame. */
+  facets: FacetView[];
   eventResult: EventResult | null;
   /** The space's settled watermark when the read started: every write at or
    * below this LSN is fully visible to this read (meaning, links, facts). A
@@ -5901,6 +6341,7 @@ export function recallAnswerFromFrames(frames: readonly RecallResponseFrame[]): 
     shape: last ? last.shape : AnswerShapeWire.Passages,
     claims: last ? last.claims : [],
     memories: frames.flatMap((f) => f.memories),
+    facets: last ? last.facets : [],
     eventResult: last?.eventResult ?? null,
     settledThroughLsn: last ? last.settledThroughLsn : 0n,
     acceptedWriteLsn: last ? last.acceptedWriteLsn : 0n,
@@ -5985,6 +6426,11 @@ export interface RecallResponseFrame {
   /** The memories that evidence the answer. For `Passages` these are the
    * answer; for every claim shape they are its provenance. */
   memories: MemoryResult[];
+  /** What each holder the cue binds has under each key the cue binds, past
+   * the hit limit: at most {@link MAX_FACETS}, with at most
+   * {@link MAX_FRAME_OCCURRENCES} occurrences across them. Omitted from the
+   * wire when empty. */
+  facets: FacetView[];
   isFinal: boolean;
   cumulativeCount: number;
   estimatedRemaining: number | null;
@@ -6021,6 +6467,7 @@ export function encodeRecallResponse(p: RecallResponseFrame): Uint8Array {
   map.set("relevance", p.relevance);
   if (p.premise != null) map.set("premise", encodePremise(p.premise));
   map.set("memories", p.memories.map(encodeMemoryResult));
+  if (p.facets.length > 0) map.set("facets", p.facets.map(encodeFacetView));
   map.set("is_final", p.isFinal);
   map.set("cumulative_count", p.cumulativeCount);
   map.set("estimated_remaining", p.estimatedRemaining);
@@ -6046,6 +6493,7 @@ export function decodeRecallResponse(bytes: Uint8Array): RecallResponseFrame {
     "relevance",
     "premise",
     "memories",
+    "facets",
     "is_final",
     "cumulative_count",
     "estimated_remaining",
@@ -6080,6 +6528,7 @@ export function decodeRecallResponse(bytes: Uint8Array): RecallResponseFrame {
       : RecallRelevanceWire.Unjudged,
     premise: asOpt(m.get("premise"), decodePremise),
     memories: asArray(field(m, "memories")).map(decodeMemoryResult),
+    facets: m.has("facets") ? decodeFacets(field(m, "facets")) : [],
     isFinal: asBool(field(m, "is_final")),
     cumulativeCount: asNum(field(m, "cumulative_count")),
     estimatedRemaining: asOpt(field(m, "estimated_remaining"), asNum),
@@ -6448,6 +6897,10 @@ export interface RecallTraceDiagnostics {
   multihop?: MultihopRecallTrace | null;
   /** How a passage recall judged whether it found anything. */
   relevance?: RecallTraceRelevance | null;
+  /** Parts of the frame's evidence a read fault left out; empty when the
+   * frame carries every claim and facet the recall read. Omitted from the
+   * wire when empty. */
+  omittedEvidence: RecallTraceEvidencePart[];
 }
 
 /** The populations a passage recall measured from the space's answered
@@ -6956,6 +7409,9 @@ function encodeRecallTraceDiagnostics(diagnostics: RecallTraceDiagnostics): Map<
     ["graph_truncations", diagnostics.graphTruncations],
     ...optionalField("multihop", diagnostics.multihop, encodeMultihopRecallTrace),
     ...optionalField("relevance", diagnostics.relevance, encodeRecallTraceRelevance),
+    ...(diagnostics.omittedEvidence.length > 0
+      ? ([["omitted_evidence", diagnostics.omittedEvidence]] as [string, unknown][])
+      : []),
   ]);
 }
 
@@ -6989,6 +7445,11 @@ function decodeRecallTraceDiagnostics(raw: unknown): RecallTraceDiagnostics {
     ...(diagnostics.has("relevance")
       ? { relevance: asOpt(diagnostics.get("relevance"), decodeRecallTraceRelevance) }
       : {}),
+    omittedEvidence: diagnostics.has("omitted_evidence")
+      ? asArray(field(diagnostics, "omitted_evidence")).map((part) =>
+          asTextEnum(part, recallTraceEvidenceParts),
+        )
+      : [],
   };
 }
 

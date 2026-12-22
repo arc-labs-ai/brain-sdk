@@ -1802,7 +1802,7 @@ describe("Memories read wire", () => {
       speaker: "Ada",
       memory_id: memoryId,
       text: "Tuesday",
-      matched_statements: [],
+      claims: [],
       matched_question: {
         ordinal: 3,
         source: "hyde",
