@@ -113,6 +113,15 @@ def rust_declarations(root: Path) -> tuple[int, dict]:
     if (memory_id := aliases.get("WireMemoryId")) and memory_id.strip() != "u128":
         return diagnose(f"protocol: {RUST_WIRE / 'types.rs'}", "WireMemoryId must encode as u128"), {}
     combined["aliases"] = aliases
+    # Aliases the server declares under the same name: the Rust comparison
+    # matches them by name, and the bindings see the type they stand for.
+    evidence_source = RUST_WIRE / "hit_evidence.rs"
+    try:
+        combined["binding_aliases"] = dict(re.findall(
+            r"^pub type (\w+)\s*=\s*([^;\n]+);", (root / evidence_source).read_text(), re.MULTILINE,
+        ))
+    except (OSError, UnicodeError) as error:
+        return diagnose(f"protocol: {evidence_source}", error), {}
     return 0, combined
 
 
@@ -147,6 +156,7 @@ def _compare_binding(sdk: dict, language: str, source: bytes) -> int:
         extract = extract_python if language == "python" else extract_typescript
         binding = extract(stream.read())
     sdk = wire_projection(sdk, {}, keep_skipped=True)
+    sdk["aliases"] = {**sdk.get("aliases", {}), **sdk.get("binding_aliases", {})}
     views = view_names(sdk["structs"], binding["structs"])
     reference = bindings_compare.with_flatten_metadata(
         {

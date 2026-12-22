@@ -17,7 +17,7 @@ from .binding_sources import (
 from .rust_compare import ENVELOPE_TYPES
 
 # Python renames fields that collide with keywords.
-PY_ALIASES = {"from_": "from"}
+PY_ALIASES = {"from_": "from", "class_": "class"}
 
 # A binding can reuse a differently named type when its field names match.
 # The comparison checks each equivalence on every run.

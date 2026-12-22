@@ -2,7 +2,7 @@
 
 import unittest
 
-from sdk_tools.protocol.binding_sources import extract_python, extract_typescript
+from sdk_tools.protocol.binding_sources import extract_python, extract_typescript, rust_shape
 
 
 class SharedBindingTests(unittest.TestCase):
@@ -44,3 +44,11 @@ export interface Projection {
             {field["name"]: field["shape"] for field in fields},
             {"path": "str", "source": "str", "assertion": "str", "mixed": "scalar"},
         )
+
+
+class RustShapeTests(unittest.TestCase):
+    def test_a_capped_list_and_an_alias_of_one_are_lists(self):
+        ref = {"structs": {}, "aliases": {"HitClaims": "Capped<HitClaim, MAX_HIT_CLAIMS>"}}
+        self.assertEqual(rust_shape("Capped<String, MAX_VALUE_CLASSES>", ref), "list(str)")
+        self.assertEqual(rust_shape("HitClaims", ref), "list(scalar)")
+        self.assertEqual(rust_shape("Option<HitClaims>", ref), "opt(list(scalar))")

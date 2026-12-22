@@ -16,10 +16,12 @@ def is_validated_string(definition: dict) -> bool:
 def rust_shape(ty: str, ref: dict) -> str:
     """Reduce a Rust wire type to `opt`/`list`/`scalar` structure."""
     ty = ty.strip()
+    if alias := ref.get("aliases", {}).get(ty):
+        return rust_shape(alias, ref)
     m = re.match(r"^Option<(.+)>$", ty)
     if m:
         return f"opt({rust_shape(m.group(1), ref)})"
-    m = re.match(r"^BoundedRows<(.+), [A-Z_]+>$", ty)
+    m = re.match(r"^(?:BoundedRows|Capped)<(.+), [A-Z_]+>$", ty)
     if m:
         return f"list({rust_shape(m.group(1), ref)})"
     m = re.match(r"^Vec<(.+)>$", ty)
