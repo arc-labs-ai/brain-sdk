@@ -75,17 +75,15 @@ fn recall_fixture(retrievers: Value, matched_created_at: &Value) -> Value {
         "similarity_score": 0.0,
         "fused_score": 0.5,
         "confidence": 0.9,
-        "salience": 0.5,
+        "salience_now": 0.5,
         "kind": "semantic",
         "space_id": null,
         "session_id": "0",
         "ingested_at": "2",
         "creator": null,
         "created_at": matched_created_at,
-        "last_accessed_at_unix_nanos": 1,
         "contributing_retrievers": [],
         "salience_initial": 0.5,
-        "access_count": 0,
         "lsn": "1",
         "flags": 0,
         "edges_out_count": 0,
@@ -310,6 +308,26 @@ fn http_recall_requires_claims_and_facets() {
     let error = decode(&no_facets).unwrap_err();
     assert!(
         error.to_string().contains("missing field `facets`"),
+        "{error}"
+    );
+}
+
+#[test]
+fn http_recall_hit_reads_its_salience_at_the_read_time() {
+    let mut fixture = http_recall_fixture();
+    fixture["memories"][0]["salience_now"] = json!(0.25);
+    let recall = decode(&fixture).unwrap();
+    assert_eq!(recall.memories[0].salience_now, 0.25);
+    assert_eq!(recall.memories[0].salience_initial, 0.5);
+
+    let mut no_salience = http_recall_fixture();
+    no_salience["memories"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("salience_now");
+    let error = decode(&no_salience).unwrap_err();
+    assert!(
+        error.to_string().contains("missing field `salience_now`"),
         "{error}"
     );
 }

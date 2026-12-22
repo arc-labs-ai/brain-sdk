@@ -1052,7 +1052,8 @@ class MemoryResult:
     #: window).
     rerank_score: Optional[float]
     confidence: float
-    salience: float
+    #: The memory's salience at the read time.
+    salience_now: float
     kind: MemoryKind
     ingested_at: int
     #: The id the deployment names the memory's space by, as
@@ -1060,13 +1061,11 @@ class MemoryResult:
     #: no name the edge can report.
     space_id: Optional[str]
     session_id: int
-    last_accessed_at_unix_nanos: int
     #: Memory-to-memory links; ``None`` unless ``include_edges`` was asked for.
     edges: Optional[list[RecallEdge]]
     #: The retriever lanes that found this hit.
     contributing_retrievers: list[RetrieverName]
     salience_initial: float
-    access_count: int
     lsn: int
     flags: int
     #: ``None`` until the memory is consolidated.
@@ -1103,18 +1102,16 @@ class MemoryResult:
             fused_score=d["fused_score"],
             rerank_score=d["rerank_score"],
             confidence=d["confidence"],
-            salience=d["salience"],
+            salience_now=d["salience_now"],
             kind=decode(MemoryKind, d["kind"]),
             ingested_at=_decimal_uint(d["ingested_at"], "ingested_at"),
             space_id=d.get("space_id"),
             session_id=_decimal_uint(d.get("session_id"), "session_id"),
-            last_accessed_at_unix_nanos=d["last_accessed_at_unix_nanos"],
             edges=None if edges is None else [RecallEdge.from_dict(e) for e in edges],
             contributing_retrievers=[
                 decode(RetrieverName, r) for r in d["contributing_retrievers"]
             ],
             salience_initial=d["salience_initial"],
-            access_count=d["access_count"],
             lsn=_decimal_uint(d.get("lsn"), "lsn"),
             flags=d["flags"],
             consolidated_at_unix_nanos=d["consolidated_at_unix_nanos"],

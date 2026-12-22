@@ -208,11 +208,11 @@ fn the_subject_is_not_printed() {
 fn a_recall_hit_decodes_its_fused_and_rerank_scores() {
     let hit: MemoryResult = serde_json::from_str(
         r#"{"memory_id":"1","text":"t","similarity_score":0.0,"fused_score":0.031,
-            "rerank_score":0.88,"confidence":0.9,"salience":0.5,"kind":"episodic",
+            "rerank_score":0.88,"confidence":0.9,"salience_now":0.5,"kind":"episodic",
             "ingested_at":"7","creator":null,
             "space_id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b","session_id":"0",
-            "last_accessed_at_unix_nanos":7,"edges":null,"contributing_retrievers":["semantic"],"exchange":[],"claims":[],
-            "salience_initial":0.5,"access_count":0,"lsn":"1","flags":0,
+            "edges":null,"contributing_retrievers":["semantic"],"exchange":[],"claims":[],
+            "salience_initial":0.5,"lsn":"1","flags":0,
             "consolidated_at_unix_nanos":null,
             "edges_out_count":0,"edges_in_count":0}"#,
     )
@@ -224,11 +224,11 @@ fn a_recall_hit_decodes_its_fused_and_rerank_scores() {
 
     let hit: MemoryResult = serde_json::from_str(
         r#"{"memory_id":"1","text":"t","similarity_score":0.7,"fused_score":0.5,
-            "rerank_score":null,"confidence":0.9,"salience":0.5,"kind":"episodic",
+            "rerank_score":null,"confidence":0.9,"salience_now":0.5,"kind":"episodic",
             "ingested_at":"7","creator":null,
             "space_id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b","session_id":"0",
-            "last_accessed_at_unix_nanos":7,"edges":null,"contributing_retrievers":["semantic"],"exchange":[],"claims":[],
-            "salience_initial":0.5,"access_count":0,"lsn":"1","flags":0,
+            "edges":null,"contributing_retrievers":["semantic"],"exchange":[],"claims":[],
+            "salience_initial":0.5,"lsn":"1","flags":0,
             "consolidated_at_unix_nanos":null,
             "edges_out_count":0,"edges_in_count":0}"#,
     )
@@ -241,11 +241,11 @@ fn a_recall_hit_needs_claims_with_unix_nanos_event_times() {
     let hit = |claims: &str| {
         serde_json::from_str::<MemoryResult>(&format!(
             r#"{{"memory_id":"1","text":"t","similarity_score":0.0,"fused_score":0.5,
-                "rerank_score":null,"confidence":0.9,"salience":0.5,"kind":"episodic",
+                "rerank_score":null,"confidence":0.9,"salience_now":0.5,"kind":"episodic",
                 "ingested_at":"7","creator":null,"space_id":null,"session_id":"0",
-                "last_accessed_at_unix_nanos":7,"edges":null,
+                "edges":null,
                 "contributing_retrievers":["statement"],"exchange":[]{claims},
-                "salience_initial":0.5,"access_count":0,"lsn":"1","flags":0,
+                "salience_initial":0.5,"lsn":"1","flags":0,
                 "consolidated_at_unix_nanos":null,
                 "edges_out_count":0,"edges_in_count":0}}"#
         ))
@@ -267,10 +267,10 @@ fn a_recall_hit_needs_claims_with_unix_nanos_event_times() {
 fn a_recall_hit_without_fused_score_is_refused() {
     let missing = serde_json::from_str::<MemoryResult>(
         r#"{"memory_id":"1","text":"t","similarity_score":0.7,"rerank_score":null,
-            "confidence":0.9,"salience":0.5,"kind":"episodic","ingested_at":"7","creator":null,
+            "confidence":0.9,"salience_now":0.5,"kind":"episodic","ingested_at":"7","creator":null,
             "space_id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b","session_id":"0",
-            "last_accessed_at_unix_nanos":7,"edges":null,"contributing_retrievers":["semantic"],"exchange":[],"claims":[],
-            "salience_initial":0.5,"access_count":0,"lsn":"1","flags":0,
+            "edges":null,"contributing_retrievers":["semantic"],"exchange":[],"claims":[],
+            "salience_initial":0.5,"lsn":"1","flags":0,
             "consolidated_at_unix_nanos":null,
             "edges_out_count":0,"edges_in_count":0}"#,
     );

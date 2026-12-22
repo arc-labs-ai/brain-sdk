@@ -1806,7 +1806,8 @@ pub struct MemoryResult {
     /// window).
     pub rerank_score: Option<f32>,
     pub confidence: f32,
-    pub salience: f32,
+    /// The memory's salience at the read time.
+    pub salience_now: f32,
     pub kind: MemoryKind,
     #[serde(deserialize_with = "ingested_at_nanos")]
     pub ingested_at: u64,
@@ -1822,7 +1823,6 @@ pub struct MemoryResult {
     /// Canonical decimal string on the wire.
     #[serde(deserialize_with = "decimal_u64")]
     pub session_id: u64,
-    pub last_accessed_at_unix_nanos: u64,
     /// Outgoing memory edges; `None` unless the request set
     /// [`RecallInput::include_edges`].
     pub edges: Option<Vec<RecallEdge>>,
@@ -1835,7 +1835,6 @@ pub struct MemoryResult {
     pub claims: Vec<RecallHitClaim>,
     pub exchange: Vec<ExchangeMember>,
     pub salience_initial: f32,
-    pub access_count: u32,
     /// Canonical decimal string on the wire.
     #[serde(deserialize_with = "decimal_u64")]
     pub lsn: u64,

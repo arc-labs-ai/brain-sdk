@@ -134,6 +134,19 @@ def test_a_recall_hit_decodes_fused_and_rerank_scores() -> None:
     assert (hit.similarity_score, hit.fused_score, hit.rerank_score) == (0.0, 0.031, 0.88)
 
 
+def test_a_recall_hit_reads_its_salience_at_the_read_time() -> None:
+    hit = MemoryResult.from_dict({**memory_hit(), "salience_now": 0.25, "salience_initial": 0.5})
+    assert (hit.salience_now, hit.salience_initial) == (0.25, 0.5)
+    assert not hasattr(hit, "access_count")
+    assert not hasattr(hit, "last_accessed_at_unix_nanos")
+
+
+def test_a_recall_hit_without_salience_now_is_refused() -> None:
+    body = {k: v for k, v in memory_hit().items() if k != "salience_now"}
+    with pytest.raises(KeyError, match="salience_now"):
+        MemoryResult.from_dict(body)
+
+
 def test_a_null_rerank_score_decodes_to_none() -> None:
     hit = MemoryResult.from_dict(_hit(similarity_score=0.7, fused_score=0.5, rerank_score=None))
     assert hit.fused_score == 0.5
