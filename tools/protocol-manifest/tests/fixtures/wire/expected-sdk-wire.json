@@ -11962,6 +11962,16 @@
      "type": "Option<f32>"
     },
     {
+     "name": "statement_cosine",
+     "serde": {},
+     "type": "Option<f32>"
+    },
+    {
+     "name": "statement",
+     "serde": {},
+     "type": "Option<f32>"
+    },
+    {
      "name": "terms",
      "serde": {},
      "type": "Option<f32>"
@@ -12314,6 +12324,11 @@
     },
     {
      "name": "question_scale",
+     "serde": {},
+     "type": "Option<RecallTraceCosineScale>"
+    },
+    {
+     "name": "statement_scale",
      "serde": {},
      "type": "Option<RecallTraceCosineScale>"
     },

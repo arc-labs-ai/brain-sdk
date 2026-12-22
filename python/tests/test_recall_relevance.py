@@ -32,6 +32,7 @@ def test_a_no_match_answer_decodes_with_its_verdict_and_judged_hits() -> None:
         "verdict": 2,
         "memory_scale": {"answering": 40, "other": 900, "floor": 0.41},
         "question_scale": None,
+        "statement_scale": {"answering": 6, "other": 14, "floor": None},
         "hits": [
             {
                 "memory_id": 7,
@@ -39,6 +40,8 @@ def test_a_no_match_answer_decodes_with_its_verdict_and_judged_hits() -> None:
                 "memory": 0.02,
                 "question_cosine": None,
                 "question": None,
+                "statement_cosine": 0.2,
+                "statement": 0.0003,
                 "terms": 0.1,
                 "structured": False,
                 "confidence": 0.1,
@@ -65,6 +68,13 @@ def test_a_no_match_answer_decodes_with_its_verdict_and_judged_hits() -> None:
     assert diagnostics.relevance.memory_scale is not None
     assert diagnostics.relevance.memory_scale.answering == 40
     assert diagnostics.relevance.question_scale is None
+    assert diagnostics.relevance.statement_scale is not None
+    assert diagnostics.relevance.statement_scale.answering == 6
+    assert diagnostics.relevance.statement_scale.floor is None
+    assert diagnostics.relevance.hits[0].statement_cosine == 0.2
+    round_trip = from_cbor(to_cbor(diagnostics.to_map()))["relevance"]
+    assert round_trip["statement_scale"] == {"answering": 6, "other": 14, "floor": None}
+    assert round_trip["hits"][0]["statement"] is not None
     assert diagnostics.relevance.hits[0].memory_id == 7
     assert diagnostics.relevance.hits[0].question is None
     assert from_cbor(to_cbor(diagnostics.to_map()))["relevance"]["hits"][0]["structured"] is False

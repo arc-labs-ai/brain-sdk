@@ -1449,6 +1449,50 @@ fn recall_trace_names_every_second_hop_path_it_reached() {
 }
 
 #[test]
+fn a_recall_trace_carries_its_statement_relevance_evidence_on_the_wire() {
+    let mut frame: RecallResponseFrame = from_cbor_bytes(&read_bin("resp_recall_trace")).unwrap();
+    let relevance = RecallTraceRelevance {
+        verdict: RecallRelevanceWire::Matched,
+        question_scale: Some(RecallTraceCosineScale {
+            answering: 1,
+            other: 4,
+            floor: None,
+        }),
+        statement_scale: Some(RecallTraceCosineScale {
+            answering: 6,
+            other: 14,
+            floor: Some(0.5),
+        }),
+        hits: vec![RecallTraceHitEvidence {
+            memory_id: 7,
+            question_cosine: Some(0.6875),
+            question: Some(0.25),
+            statement_cosine: Some(0.75),
+            statement: Some(0.625),
+            confidence: 0.625,
+            ..RecallTraceHitEvidence::default()
+        }],
+        ..RecallTraceRelevance::default()
+    };
+    frame.trace.as_mut().unwrap().diagnostics.relevance = Some(relevance.clone());
+    let bytes = to_cbor_bytes(&frame);
+    let raw: ciborium::value::Value = from_cbor_bytes(&bytes).unwrap();
+    let wire = cbor_field(
+        cbor_field(cbor_field(&raw, "trace"), "diagnostics"),
+        "relevance",
+    );
+    let scale = cbor_field(wire, "statement_scale");
+    assert_eq!(cbor_field(scale, "answering").as_integer(), Some(6.into()));
+    let hit = &cbor_field(wire, "hits").as_array().unwrap()[0];
+    assert_eq!(cbor_field(hit, "statement_cosine").as_float(), Some(0.75));
+    let decoded: RecallResponseFrame = from_cbor_bytes(&bytes).unwrap();
+    assert_eq!(
+        decoded.trace.unwrap().diagnostics.relevance,
+        Some(relevance)
+    );
+}
+
+#[test]
 fn a_denied_claim_is_read_with_negative_polarity() {
     let frame: RecallResponseFrame = from_cbor_bytes(&read_bin("resp_recall_contested")).unwrap();
     assert!(frame

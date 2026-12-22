@@ -644,6 +644,53 @@ it("names every second-hop path a traced recall reached", () => {
   expect(Buffer.from(encodeRecallResponse(frame))).toEqual(Buffer.from(bytes));
 });
 
+it("reads a recall's statement relevance evidence, keeps it through a round trip and refuses it missing", () => {
+  const raw = fromCbor(readBin("resp_recall_trace"), true) as Map<string, unknown>;
+  const trace = raw.get("trace") as Map<string, unknown>;
+  const diagnostics = trace.get("diagnostics") as Map<string, unknown>;
+  const scale = (answering: number, other: number, floor: number | null) =>
+    new Map<string, unknown>([
+      ["answering", answering],
+      ["other", other],
+      ["floor", floor],
+    ]);
+  diagnostics.set(
+    "relevance",
+    new Map<string, unknown>([
+      ["verdict", 1],
+      ["memory_scale", null],
+      ["question_scale", scale(1, 4, null)],
+      ["statement_scale", scale(6, 14, 0.5)],
+      [
+        "hits",
+        [
+          new Map<string, unknown>([
+            ["memory_id", 7n],
+            ["cosine", 0.625],
+            ["memory", 0.125],
+            ["question_cosine", 0.6875],
+            ["question", 0.25],
+            ["statement_cosine", 0.75],
+            ["statement", 0.625],
+            ["terms", null],
+            ["structured", false],
+            ["confidence", 0.625],
+          ]),
+        ],
+      ],
+    ]),
+  );
+  const bytes = toCbor(raw);
+  const relevance = decodeRecallResponse(bytes).trace?.diagnostics.relevance;
+  expect(relevance?.statementScale).toEqual({ answering: 6, other: 14, floor: 0.5 });
+  expect(relevance?.hits[0]?.statementCosine).toBe(0.75);
+  expect(relevance?.hits[0]?.statement).toBe(0.625);
+  const frame = decodeRecallResponse(bytes);
+  expect(decodeRecallResponse(encodeRecallResponse(frame))).toEqual(frame);
+  (diagnostics.get("relevance") as Map<string, unknown>).delete("statement_scale");
+  expect(() => decodeRecallResponse(toCbor(raw))).toThrow();
+});
+
 it("reads a denied claim with negative polarity and refuses a claim without one", () => {
   const raw = fromCbor(readBin("resp_recall_contested"), true) as Map<string, unknown>;
   const claims = raw.get("claims") as Map<string, unknown>[];

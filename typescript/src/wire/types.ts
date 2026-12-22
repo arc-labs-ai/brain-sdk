@@ -6423,6 +6423,10 @@ export interface RecallTraceRelevance {
   /** Question-to-question cosines: two questions of one memory, and
    * questions of different memories. */
   questionScale: RecallTraceCosineScale | null;
+  /** Question-to-statement cosines: a question to the statements of the
+   * memory it was generated from, and a question to other memories'
+   * statements or a memory's contrast question to its statements. */
+  statementScale: RecallTraceCosineScale | null;
   /** Every judged candidate in rank order, including those a `NoMatch`
    * answer did not return. */
   hits: RecallTraceHitEvidence[];
@@ -6444,6 +6448,9 @@ export interface RecallTraceHitEvidence {
   memory: number | null;
   questionCosine: number | null;
   question: number | null;
+  /** The cue's cosine to the memory's closest stored statement. */
+  statementCosine: number | null;
+  statement: number | null;
   terms: number | null;
   structured: boolean;
   confidence: number;
@@ -6479,6 +6486,10 @@ function encodeRecallTraceRelevance(r: RecallTraceRelevance): Map<string, unknow
       r.questionScale === null ? null : encodeRecallTraceCosineScale(r.questionScale),
     ],
     [
+      "statement_scale",
+      r.statementScale === null ? null : encodeRecallTraceCosineScale(r.statementScale),
+    ],
+    [
       "hits",
       r.hits.map(
         (hit) =>
@@ -6488,6 +6499,8 @@ function encodeRecallTraceRelevance(r: RecallTraceRelevance): Map<string, unknow
             ["memory", optF32(hit.memory)],
             ["question_cosine", optF32(hit.questionCosine)],
             ["question", optF32(hit.question)],
+            ["statement_cosine", optF32(hit.statementCosine)],
+            ["statement", optF32(hit.statement)],
             ["terms", optF32(hit.terms)],
             ["structured", hit.structured],
             ["confidence", f32(hit.confidence)],
@@ -6503,6 +6516,7 @@ function decodeRecallTraceRelevance(raw: unknown): RecallTraceRelevance {
     verdict: asWireEnum(field(m, "verdict"), RecallRelevanceWire) as RecallRelevanceWire,
     memoryScale: asOpt(field(m, "memory_scale"), decodeRecallTraceCosineScale),
     questionScale: asOpt(field(m, "question_scale"), decodeRecallTraceCosineScale),
+    statementScale: asOpt(field(m, "statement_scale"), decodeRecallTraceCosineScale),
     hits: asArray(field(m, "hits")).map((value) => {
       const hit = asMap(value);
       return {
@@ -6511,6 +6525,8 @@ function decodeRecallTraceRelevance(raw: unknown): RecallTraceRelevance {
         memory: asOpt(field(hit, "memory"), asNum),
         questionCosine: asOpt(field(hit, "question_cosine"), asNum),
         question: asOpt(field(hit, "question"), asNum),
+        statementCosine: asOpt(field(hit, "statement_cosine"), asNum),
+        statement: asOpt(field(hit, "statement"), asNum),
         terms: asOpt(field(hit, "terms"), asNum),
         structured: asBool(field(hit, "structured")),
         confidence: asNum(field(hit, "confidence")),

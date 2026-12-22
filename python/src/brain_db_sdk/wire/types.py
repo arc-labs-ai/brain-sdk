@@ -5236,6 +5236,9 @@ class RecallTraceHitEvidence:
     memory: Optional[float]
     question_cosine: Optional[float]
     question: Optional[float]
+    # The cue's cosine to the memory's closest stored statement.
+    statement_cosine: Optional[float]
+    statement: Optional[float]
     terms: Optional[float]
     structured: bool
     confidence: float
@@ -5247,6 +5250,8 @@ class RecallTraceHitEvidence:
             "memory": _optional_f32(self.memory),
             "question_cosine": _optional_f32(self.question_cosine),
             "question": _optional_f32(self.question),
+            "statement_cosine": _optional_f32(self.statement_cosine),
+            "statement": _optional_f32(self.statement),
             "terms": _optional_f32(self.terms),
             "structured": self.structured,
             "confidence": round_f32(self.confidence),
@@ -5260,6 +5265,8 @@ class RecallTraceHitEvidence:
             m["memory"],
             m["question_cosine"],
             m["question"],
+            m["statement_cosine"],
+            m["statement"],
             m["terms"],
             _wire_bool(m["structured"]),
             m["confidence"],
@@ -5279,6 +5286,10 @@ class RecallTraceRelevance:
     # Question-to-question cosines: two questions of one memory, and
     # questions of different memories.
     question_scale: Optional[RecallTraceCosineScale]
+    # Question-to-statement cosines: a question to the statements of the
+    # memory it was generated from, and a question to other memories'
+    # statements or a memory's contrast question to its statements.
+    statement_scale: Optional[RecallTraceCosineScale]
     hits: list[RecallTraceHitEvidence]
 
     def to_map(self) -> dict[str, Any]:
@@ -5286,6 +5297,7 @@ class RecallTraceRelevance:
             "verdict": self.verdict,
             "memory_scale": _optional_map(self.memory_scale),
             "question_scale": _optional_map(self.question_scale),
+            "statement_scale": _optional_map(self.statement_scale),
             "hits": [hit.to_map() for hit in self.hits],
         }
 
@@ -5295,6 +5307,7 @@ class RecallTraceRelevance:
             _wire_enum(m["verdict"], RecallRelevanceWire),
             _optional_from_map(m["memory_scale"], RecallTraceCosineScale.from_map),
             _optional_from_map(m["question_scale"], RecallTraceCosineScale.from_map),
+            _optional_from_map(m["statement_scale"], RecallTraceCosineScale.from_map),
             [RecallTraceHitEvidence.from_map(_as_map(hit)) for hit in m["hits"]],
         )
 
