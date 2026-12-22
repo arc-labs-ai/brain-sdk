@@ -88,6 +88,7 @@ async fn serve_recall_forget(mut sock: TcpStream) {
         relevance: brain_db_sdk::wire::types::RecallRelevanceWire::Unjudged,
         premise: None,
         memories: vec![sample_result(0xAA, "first hit")],
+        facets: brain_db_sdk::wire::types::Facets::default(),
         is_final: false,
         cumulative_count: 1,
         estimated_remaining: Some(1),
@@ -115,6 +116,7 @@ async fn serve_recall_forget(mut sock: TcpStream) {
             found: vec![[0x11; 16]],
         }),
         memories: vec![sample_result(0xBB, "second hit")],
+        facets: brain_db_sdk::wire::types::Facets::default(),
         is_final: true,
         cumulative_count: 2,
         estimated_remaining: Some(0),
@@ -145,15 +147,42 @@ async fn serve_recall_forget(mut sock: TcpStream) {
     assert_eq!(bye.opcode, Opcode::Bye as u16);
 }
 
+fn sample_claim(tag: u8) -> brain_db_sdk::wire::types::HitClaim {
+    use brain_db_sdk::wire::types::{
+        Capped, ClaimCurrencyWire, ClaimKindWire, ClaimRelationWire, ClaimSourceWire, ClaimSources,
+        ClaimValueWire, HitClaim, Modality, Polarity, RelationClassWire,
+    };
+    HitClaim {
+        holder: None,
+        subject_text: "Alice".into(),
+        relation: ClaimRelationWire {
+            label: "visited".into(),
+            class: RelationClassWire::Sense,
+        },
+        value: ClaimValueWire::Literal {
+            text: "the museum".into(),
+        },
+        polarity: Polarity::Positive,
+        modality: Modality::Actual,
+        kind: ClaimKindWire::Event,
+        event_at_unix_nanos: Some(1_700_000_000_000_000_000),
+        currency: ClaimCurrencyWire::Current,
+        sources: ClaimSources::new(
+            1,
+            Capped::new(vec![ClaimSourceWire {
+                memory_id: u128::from(tag),
+                session_ordinal: None,
+            }])
+            .unwrap(),
+        )
+        .unwrap(),
+    }
+}
+
 fn sample_result(tag: u8, text: &str) -> MemoryResult {
     MemoryResult {
         speaker: None,
-        matched_statements: vec![brain_db_sdk::wire::types::MatchedStatement {
-            text: "Alice visited the museum".into(),
-            subject: "Alice".into(),
-            event_at_unix_nanos: Some(1_700_000_000_000_000_000),
-            polarity: brain_db_sdk::wire::types::Polarity::Positive,
-        }],
+        claims: brain_db_sdk::wire::types::Capped::new(vec![sample_claim(tag)]).unwrap(),
         matched_question: None,
         exchange: vec![brain_db_sdk::wire::types::ExchangeMember {
             memory_id: u128::from(tag),
@@ -295,15 +324,8 @@ async fn recall_streams_and_flattens_then_forget() {
         answer.value.memories[0].contributing_retrievers,
         [RetrieverNameWire::Statement]
     );
-    assert_eq!(
-        answer.value.memories[0].matched_statements,
-        [brain_db_sdk::wire::types::MatchedStatement {
-            text: "Alice visited the museum".into(),
-            subject: "Alice".into(),
-            event_at_unix_nanos: Some(1_700_000_000_000_000_000),
-            polarity: brain_db_sdk::wire::types::Polarity::Positive,
-        }]
-    );
+    assert_eq!(answer.value.memories[0].claims[..], [sample_claim(0xAA)]);
+    assert!(answer.value.facets.is_empty());
 
     // FORGET via the builder.
     let resp = client

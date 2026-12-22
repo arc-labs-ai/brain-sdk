@@ -5,6 +5,7 @@
 pub mod cbor;
 mod event_operator;
 pub mod frame;
+mod hit_evidence;
 mod multihop_trace;
 pub mod opcode;
 pub mod types;

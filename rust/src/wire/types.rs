@@ -18,7 +18,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub use super::{event_operator::*, multihop_trace::*};
+pub use super::{event_operator::*, hit_evidence::*, multihop_trace::*};
 pub use crate::assertion_values::*;
 
 // ===========================================================================
@@ -1790,6 +1790,10 @@ pub struct RecallResponseFrame {
     /// The memories that evidence the answer. For `Passages` these are the
     /// answer; for every claim shape they are its provenance.
     pub memories: Vec<MemoryResult>,
+    /// What each holder the cue binds has under each key the cue binds,
+    /// past the hit limit. Omitted from the wire when empty.
+    #[serde(default, skip_serializing_if = "Facets::is_empty")]
+    pub facets: Facets,
     pub is_final: bool,
     pub cumulative_count: u32,
     pub estimated_remaining: Option<u32>,
@@ -1967,6 +1971,20 @@ pub struct RecallTraceDiagnostics {
     /// How a passage recall judged whether it found anything.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relevance: Option<RecallTraceRelevance>,
+    /// Parts of the frame's evidence a read fault left out; empty when the
+    /// frame carries every claim and facet the recall read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub omitted_evidence: Vec<RecallTraceEvidencePart>,
+}
+
+/// A part of a recall frame's evidence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecallTraceEvidencePart {
+    /// The structured claims on the hits.
+    Claims,
+    /// The frame's facets.
+    Facets,
 }
 
 /// The populations a passage recall measured from the space's answered
@@ -2407,19 +2425,6 @@ pub struct RecallTraceResolution {
     pub gaps: Vec<RecallTraceGap>,
 }
 
-/// An extracted statement that helped retrieve a memory.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct MatchedStatement {
-    /// The rendered subject, predicate, and object.
-    pub text: String,
-    /// The subject spelling cited by the recalled memory.
-    pub subject: String,
-    /// Absolute event time when the statement supplies one.
-    pub event_at_unix_nanos: Option<u64>,
-    /// Whether the statement affirms or denies what `text` renders.
-    pub polarity: Polarity,
-}
-
 /// One source turn in a recalled exchange, in session apply order.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2463,7 +2468,9 @@ pub struct MemoryResult {
     /// none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Attachment>,
-    pub matched_statements: Vec<MatchedStatement>,
+    /// The claims this memory evidences that helped retrieve it, each
+    /// attributed to its holder; at most [`MAX_HIT_CLAIMS`].
+    pub claims: HitClaims,
     /// Null when no indexed question matched this hit.
     pub matched_question: Option<MatchedQuestion>,
     pub exchange: Vec<ExchangeMember>,

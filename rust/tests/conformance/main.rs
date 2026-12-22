@@ -26,6 +26,8 @@ use brain_db_sdk::wire::frame::Frame;
 use brain_db_sdk::wire::types::*;
 use serde::de::DeserializeOwned;
 
+mod recall_evidence;
+
 fn corpus_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
@@ -2224,7 +2226,7 @@ fn memories_read_wire_recall_filters() {
 
     let row = serde_json::json!({
         "memory_id": 17, "speaker": "Alice", "text": "Visited the museum",
-        "matched_statements": [],
+        "claims": [],
         "matched_question": {
             "ordinal": 2, "source": "hyde", "text": "Who visited the museum?",
             "answer_range": {"start": 0, "end": 18}

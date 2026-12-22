@@ -1,10 +1,10 @@
 Corpus vendored from arc-labs-ai/brain-db
-commit: 051f436286390eabf9682bd8606e9432068317ba
-date: 2026-12-21
-crates/brain-protocol/tests/conformance.rs sha256: 550c2415f26615f87f8d633fe115a06b093a94774c11e97dc4dc8c5e01c1c5a4
+commit: 0a47919d6fda1a02dfb1f4a9d05f8b638c4558ad
+date: 2026-12-23
+crates/brain-protocol/tests/conformance.rs sha256: 888894b274864952d0c4dbfd1c527ef71ce25c02af9954d3819cbba63168baaa
 crates/brain-protocol/examples/write_conformance_corpus.rs sha256: f44e29e0158ed2b04edebb1cb83d2906f06a9f4903eca8e42d1a3afbd706dfd2
-index.json sha256: ecbdc7db81e0934b7dd96eef70fce4690092616bac7f47b53fb577ed7fe6c0f7
-artifact inventory sha256: 3774b00cb6f0787880fda170ae0afde4f63b25ab0bbc96df53fb8723e86f72e9
+index.json sha256: 75525c6f85dc60f22ef01c5e34ba2020a2d4517af68f458893889b153a05de45
+artifact inventory sha256: 0a774e10fc7c9d5a6915ef56f207e5491c80dab0a078161446c3caaae6513ddb
 
 The .bin and .json case files match crates/brain-protocol/tests/conformance/corpus
 generated from the committed producer recorded above. The inventory lists 511 artifacts across 255 cases.
@@ -33,6 +33,15 @@ cell that exists but holds nothing in force is distinguishable from a cell
 that does not exist. req_recall and req_recall_act_as pin `want`,
 `resolved_cell` and `claims_cursor` on the request side, and
 frame_recall_eos re-pins the stream terminator against the new frame.
+
+resp_recall, resp_recall_semantic_unavailable and resp_recall_trace pin a
+hit's `claims` (holder, subject spelling, relation with its class, typed
+value, polarity, modality, kind, event time, currency, and the citing
+memories as a count with the first three listed); resp_recall and
+resp_recall_semantic_unavailable also pin the frame's `facets` (a holder's
+members under a class key, each with dated occurrences and quotes, and the
+scanned total of a truncated facet). resp_recall_trace pins a frame without
+facets, which omits the key.
 
 The statement conflict verbs are pinned request and response:
 req/resp_statement_resolve_conflict (a survivor id and a reason, answered

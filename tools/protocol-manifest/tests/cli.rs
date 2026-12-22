@@ -113,6 +113,14 @@ fn validated_string_newtype() {
 
         #[serde(try_from = "String", into = "String")]
         pub struct ExplicitOutbound(String);
+
+        #[derive(serde::Serialize, serde::Deserialize)]
+        #[serde(try_from = "Capped<Item, MAX_ITEMS>", into = "Capped<Item, MAX_ITEMS>")]
+        pub struct CheckedItems(Capped<Item, MAX_ITEMS>);
+
+        #[derive(serde::Serialize, serde::Deserialize)]
+        #[serde(try_from = "Capped<Item, MAX_ITEMS>", into = "Capped<Item, MAX_ITEMS>")]
+        pub struct OtherItems(Vec<Item>);
         "#,
     )
     .expect("write projection input");
@@ -134,7 +142,20 @@ fn validated_string_newtype() {
                 "kind": "validated_string_newtype",
                 "fields": [],
                 "serde": {"try_from": "String"},
-            }
+            },
+            "ExplicitOutbound": {
+                "kind": "validated_string_newtype",
+                "fields": [],
+                "serde": {"try_from": "String", "into": "String"},
+            },
+            "CheckedItems": {
+                "fields": [],
+                "newtype": "Capped<Item, MAX_ITEMS>",
+                "serde": {
+                    "try_from": "Capped<Item, MAX_ITEMS>",
+                    "into": "Capped<Item, MAX_ITEMS>",
+                },
+            },
         })
     );
     let diagnostics = manifest["unparsed"].as_array().expect("diagnostics array");
@@ -145,10 +166,7 @@ fn validated_string_newtype() {
         ("Mismatched", "must name the same local struct"),
         ("Infallible", "unsupported serde from"),
         ("CustomSerializer", "requires a plain String newtype"),
-        (
-            "ExplicitOutbound",
-            "cannot resolve serde conversion struct String",
-        ),
+        ("OtherItems", "must name the newtype's field type"),
     ];
     assert_eq!(diagnostics.len(), refused.len(), "{diagnostics:?}");
     for (name, reason) in refused {

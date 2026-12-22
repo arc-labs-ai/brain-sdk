@@ -45,7 +45,7 @@ use crate::wire::types::{
     EntityResolveRequest, EntityResolveResponse, EntityTombstoneRequest, EntityTombstoneResponse,
     EntityTypeListRequest, EntityTypeListResponseFrame, EntityUnmergeRequest,
     EntityUnmergeResponse, EntityUpdateRequest, EntityUpdateResponse, ExtractorListRequest,
-    ExtractorListResponseFrame, ForgetRequest, ForgetResponse, GetCapabilitiesRequest,
+    ExtractorListResponseFrame, Facets, ForgetRequest, ForgetResponse, GetCapabilitiesRequest,
     GetCapabilitiesResponse, GraphEdge, GraphFetchRequest, GraphFetchResponseFrame, GraphNode,
     HelloCapabilities, HelloPayload, InferenceStep, LinkRequest, LinkResponse,
     LlmCredentialDeleteRequest, LlmCredentialDeleteResponse, LlmCredentialGetRequest,
@@ -313,6 +313,9 @@ pub struct RecallAnswer {
     pub claims: Vec<ClaimView>,
     /// The recalled memories, in the order the server streamed them.
     pub memories: Vec<MemoryResult>,
+    /// What each holder the cue binds has under each key the cue binds, read
+    /// past the hit limit; from the final frame.
+    pub facets: Facets,
     /// Result of an explicit event query.
     pub event_result: Option<crate::wire::types::EventResultWire>,
     /// The space's settled watermark when the read started: every write at or
@@ -347,6 +350,7 @@ impl RecallAnswer {
             shape: AnswerShapeWire::Passages,
             claims: Vec::new(),
             memories: Vec::new(),
+            facets: Facets::default(),
             event_result: None,
             settled_through_lsn: 0,
             accepted_write_lsn: 0,
@@ -356,6 +360,7 @@ impl RecallAnswer {
         for frame in frames {
             answer.shape = frame.shape;
             answer.claims = frame.claims;
+            answer.facets = frame.facets;
             answer.settled_through_lsn = frame.settled_through_lsn;
             answer.accepted_write_lsn = frame.accepted_write_lsn;
             answer.degraded = frame.degraded;

@@ -44,6 +44,7 @@ pub enum Conversion<'a> {
     ValidatedStringNewtype,
     ReadOnly(&'a str),
     LocalPair(&'a str),
+    Newtype(&'a str),
     Refused(&'static str),
 }
 
@@ -56,7 +57,10 @@ impl<'a> Conversion<'a> {
             return Self::Ordinary;
         }
         if metadata.get("try_from").and_then(Value::as_str) == Some("String")
-            && !metadata.contains_key("into")
+            && matches!(
+                metadata.get("into").map(Value::as_str),
+                None | Some(Some("String"))
+            )
         {
             return Self::ValidatedStringNewtype;
         }
@@ -69,11 +73,11 @@ impl<'a> Conversion<'a> {
             metadata.get("try_from").and_then(Value::as_str),
             metadata.get("into").and_then(Value::as_str),
         ) {
-            if incoming == outgoing
-                && incoming != name
-                && syn::parse_str::<Ident>(incoming).is_ok_and(|ident| ident == incoming)
-            {
-                return Self::LocalPair(incoming);
+            if incoming == outgoing && incoming != name {
+                if syn::parse_str::<Ident>(incoming).is_ok_and(|ident| ident == incoming) {
+                    return Self::LocalPair(incoming);
+                }
+                return Self::Newtype(incoming);
             }
         }
         Self::Refused("serde try_from and into must name the same local struct")

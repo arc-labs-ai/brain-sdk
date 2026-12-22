@@ -128,20 +128,20 @@ pub fn project_struct(
                     }
                     (fields, own_fields, metadata, true)
                 }
-                (Fields::Unnamed(fields), Ok(target_type))
-                    if fields.unnamed.len() == 1
-                        && derives_serde(item)
-                        && fields.unnamed[0].ty.to_token_stream().to_string()
-                            == target_type.to_token_stream().to_string()
-                        && own_fields[0].is_empty() =>
-                {
-                    if let Some(reason) = serde.refusal() {
-                        result.diagnostic(format!("struct {name}: {reason}"));
-                    } else {
-                        result.record_struct(name, json!({
-                                "fields": [], "newtype": render_type(&fields.unnamed[0].ty), "serde": metadata
-                            }));
-                    }
+                (Fields::Unnamed(_), Ok(target_type)) => {
+                    project_conversion_newtype(
+                        item,
+                        &target_type,
+                        &own_fields,
+                        &metadata,
+                        serde,
+                        result,
+                    )
+                    .unwrap_or_else(|| {
+                        result.diagnostic(format!(
+                            "struct {name}: cannot project serde try_from {target}"
+                        ));
+                    });
                     return;
                 }
                 _ => {
@@ -151,6 +151,24 @@ pub fn project_struct(
                     return;
                 }
             }
+        }
+        Conversion::Newtype(target) => {
+            let projected = syn::parse_str::<Type>(target).ok().and_then(|target_type| {
+                project_conversion_newtype(
+                    item,
+                    &target_type,
+                    &own_fields,
+                    &metadata,
+                    serde,
+                    result,
+                )
+            });
+            if projected.is_none() {
+                result.diagnostic(format!(
+                    "struct {name}: serde try_from and into {target} must name the newtype's field type"
+                ));
+            }
+            return;
         }
         Conversion::Refused(reason) => {
             result.diagnostic(format!("struct {name}: {reason}"));
@@ -218,6 +236,39 @@ pub fn project_struct(
     result.record_struct(name, json!({ "fields": projected, "serde": metadata }));
 }
 
+/// Records a one-field tuple struct whose serde conversion type is its field
+/// type: it encodes as that type. `None` when the struct is not such a newtype.
+fn project_conversion_newtype(
+    item: &ItemStruct,
+    target: &Type,
+    own_fields: &[Object],
+    metadata: &Object,
+    serde: SerdeProjection<'_>,
+    result: &mut FileProjection,
+) -> Option<()> {
+    let Fields::Unnamed(fields) = &item.fields else {
+        return None;
+    };
+    let field = fields.unnamed.first()?;
+    let matches = fields.unnamed.len() == 1
+        && derives_serde(item)
+        && field.ty.to_token_stream().to_string() == target.to_token_stream().to_string()
+        && own_fields.first().is_some_and(Object::is_empty);
+    if !matches {
+        return None;
+    }
+    let name = item.ident.to_string();
+    if let Some(reason) = serde.refusal() {
+        result.diagnostic(format!("struct {name}: {reason}"));
+    } else {
+        result.record_struct(
+            name,
+            json!({ "fields": [], "newtype": render_type(&field.ty), "serde": metadata }),
+        );
+    }
+    Some(())
+}
+
 fn is_validated_string_newtype(item: &ItemStruct) -> bool {
     let Fields::Unnamed(fields) = &item.fields else {
         return false;
@@ -233,7 +284,11 @@ fn is_validated_string_newtype(item: &ItemStruct) -> bool {
             !attr.path().is_ident("cfg_attr")
                 && (!attr.path().is_ident("serde")
                     || attr
-                        .parse_args::<MetaNameValue>()
-                        .is_ok_and(|argument| argument.path.is_ident("try_from")))
+                        .parse_args_with(Punctuated::<MetaNameValue, Token![,]>::parse_terminated)
+                        .is_ok_and(|arguments| {
+                            arguments.iter().all(|argument| {
+                                argument.path.is_ident("try_from") || argument.path.is_ident("into")
+                            })
+                        }))
         })
 }
