@@ -371,6 +371,10 @@ def test_write_assertion_contract_recall_decodes_claims_edges_and_promoted_time(
     hit = memory_hit(
         memory_id="42",
         text=text,
+        attachments=[
+            {"text": "deploy dashboard screenshot", "media_type": "image/png"},
+            {"text": "release notes v4.2", "media_type": "text/markdown"},
+        ],
         edges=[{"target": "43", "kind": "supports", "weight": 0.5}],
         contributing_retrievers=["semantic", "lexical"],
         created_at={
@@ -398,6 +402,7 @@ def test_write_assertion_contract_recall_decodes_claims_edges_and_promoted_time(
             "text": "Starting the deploy",
             "ingested_at": str(INGESTED_AT - 1),
             "creator": None,
+            "attachments": [{"text": "rollout plan", "media_type": "application/pdf"}],
             "matched": False,
         },
     )
@@ -451,7 +456,13 @@ def test_write_assertion_contract_recall_decodes_claims_edges_and_promoted_time(
     assert time.end == {"known": InstantTimePoint(event_nanos + minute_nanos)}
     assert (time.precision, time.approximate) == (TimePrecision.MINUTE, False)
     assert (time.anchor, time.span, time.text) == (None, Span(**span), quote)
+    assert memory.attachments == (
+        SourceAttachment("deploy dashboard screenshot", "image/png"),
+        SourceAttachment("release notes v4.2", "text/markdown"),
+    )
     neighbor, matched = memory.exchange
+    assert neighbor.attachments == (SourceAttachment("rollout plan", "application/pdf"),)
+    assert matched.attachments == ()
     assert (neighbor.matched, neighbor.created_at, neighbor.assertion) == (False, None, None)
     assert neighbor.ingested_at == INGESTED_AT - 1
     assert matched.matched is True and matched.memory_id == memory.memory_id

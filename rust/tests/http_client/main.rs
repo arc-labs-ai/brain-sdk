@@ -2248,6 +2248,8 @@ async fn write_assertion_contract_shaped_recall_round_trips_claims_and_hit_detai
         200,
         r#"{"shape":"singular","evidence_complete":true,
             "memories":[{"memory_id":"340282366920938463463374607431768211455","text":"Arrived yesterday.",
+              "attachments":[{"text":"a red kite over the beach","media_type":"image/jpeg"},
+                {"text":"ticket stub","media_type":"image/png"}],
               "similarity_score":0.7,"fused_score":0.5,"rerank_score":null,
               "confidence":0.9,"salience":0.5,"kind":"semantic","ingested_at":"7",
               "creator":"Nate",
@@ -2324,6 +2326,19 @@ async fn write_assertion_contract_shaped_recall_round_trips_claims_and_hit_detai
     assert_eq!(out.empty_reason, None);
     assert_eq!(out.estimated_remaining, Some(0));
     let hit = &out.memories[0];
+    let described: Vec<(&str, &str)> = hit
+        .attachments
+        .iter()
+        .map(|row| (row.text.as_str(), row.media_type.as_str()))
+        .collect();
+    assert_eq!(
+        described,
+        [
+            ("a red kite over the beach", "image/jpeg"),
+            ("ticket stub", "image/png")
+        ]
+    );
+    assert_eq!(hit.exchange[0].attachments, Vec::<SourceAttachment>::new());
     assert_eq!(
         hit.contributing_retrievers,
         vec![

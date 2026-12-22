@@ -985,7 +985,7 @@ fn a_recall_hit_and_its_turns_carry_their_attachments_in_order() {
         described(&before.attachments),
         [("the agenda".to_owned(), "application/pdf".to_owned())]
     );
-    assert!(matched.attachments.is_empty());
+    assert_eq!(matched.attachments, Vec::<Attachment>::new());
     assert_eq!(
         from_cbor_bytes::<RecallResponseFrame>(&to_cbor_bytes(&frame)).unwrap(),
         frame
@@ -1000,7 +1000,7 @@ fn a_recall_hit_without_attachments_omits_the_key() {
     let [hit] = frame.memories.as_slice() else {
         panic!("expected one recall hit");
     };
-    assert!(hit.attachments.is_empty());
+    assert_eq!(hit.attachments, Vec::<Attachment>::new());
     assert!(hit.exchange.iter().all(|turn| turn.attachments.is_empty()));
 
     let mut encoded: ciborium::value::Value = from_cbor_bytes(&to_cbor_bytes(&frame)).unwrap();

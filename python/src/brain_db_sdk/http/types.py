@@ -222,6 +222,10 @@ class SourceAttachment:
     media_type: str
 
 
+def _attachments(d: dict[str, Any]) -> tuple[SourceAttachment, ...]:
+    return tuple(SourceAttachment(**item) for item in d.get("attachments", ()))
+
+
 @dataclass(frozen=True)
 class AudienceMember:
     agent: str
@@ -331,7 +335,7 @@ class SourceContext:
             submitter=d.get("submitter"),
             audience=tuple(AudienceMember(**item) for item in d.get("audience", ())),
             source=_optional(d, "source", lambda item: Source(**item)),
-            attachments=tuple(SourceAttachment(**item) for item in d.get("attachments", ())),
+            attachments=_attachments(d),
             lang=d.get("lang"),
             region=d.get("region"),
             segments=tuple(SourceSegment.from_dict(item) for item in d.get("segments", ())),
@@ -695,6 +699,9 @@ class ExchangeMember:
     ingested_at: int
     creator: str | None
     matched: bool
+    #: What the turn's attachments are described as, in the order they were
+    #: supplied; empty when it has none or its text was withheld.
+    attachments: tuple[SourceAttachment, ...] = ()
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> ExchangeMember:
@@ -706,6 +713,7 @@ class ExchangeMember:
             ingested_at=_decimal_uint(d["ingested_at"], "ingested_at"),
             creator=d["creator"],
             matched=d["matched"],
+            attachments=_attachments(d),
         )
 
 
@@ -810,6 +818,9 @@ class MemoryResult:
     #: ``include_graph`` was asked for.
     graph: RecallGraph | None = None
     creator: Optional[str] = None
+    #: What the memory's attachments are described as, in the order they were
+    #: supplied; recall searches them with the text. Empty when it has none.
+    attachments: tuple[SourceAttachment, ...] = ()
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> MemoryResult:
@@ -818,6 +829,7 @@ class MemoryResult:
             memory_id=d["memory_id"],
             creator=d["creator"],
             text=d["text"],
+            attachments=_attachments(d),
             similarity_score=d["similarity_score"],
             fused_score=d["fused_score"],
             rerank_score=d["rerank_score"],

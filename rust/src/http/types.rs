@@ -1441,6 +1441,10 @@ pub struct ExchangeMember {
     pub ingested_at: u64,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub creator: Option<String>,
+    /// What the turn's attachments are described as, in the order they were
+    /// supplied; empty when it has none or its text was withheld.
+    #[serde(default, deserialize_with = "deserialize_bounded_rows::<_, _, 16>")]
+    pub attachments: Vec<SourceAttachment>,
     pub matched: bool,
 }
 
@@ -1469,6 +1473,11 @@ pub struct MemoryResult {
     pub creator: Option<String>,
     pub memory_id: String,
     pub text: String,
+    /// What the memory's attachments are described as, in the order they
+    /// were supplied; recall searches them with the text. Empty when it has
+    /// none.
+    #[serde(default, deserialize_with = "deserialize_bounded_rows::<_, _, 16>")]
+    pub attachments: Vec<SourceAttachment>,
     /// Cosine similarity between the query and this memory from the semantic
     /// lane. `0` for a hit found outside the semantic lane. It never decides
     /// the order.

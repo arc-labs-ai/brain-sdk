@@ -1455,6 +1455,13 @@
      "shape": "opt(string)"
     },
     {
+     "name": "attachments",
+     "serde": {
+      "skip_serializing_if": "Vec::is_empty"
+     },
+     "shape": "list(Attachment)"
+    },
+    {
      "name": "matched",
      "serde": {},
      "shape": "bool"
@@ -3349,6 +3356,13 @@
      "name": "text",
      "serde": {},
      "shape": "string"
+    },
+    {
+     "name": "attachments",
+     "serde": {
+      "skip_serializing_if": "Vec::is_empty"
+     },
+     "shape": "list(Attachment)"
     },
     {
      "name": "similarity_score",

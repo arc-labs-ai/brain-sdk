@@ -1141,6 +1141,7 @@ describe("write assertion contracts", () => {
       text: "Beginning the deployment.",
       ingested_at: (ingestedAt - 1n).toString(),
       creator: null,
+      attachments: [{ text: "rollout plan", media_type: "application/pdf" }],
       matched: false,
     };
     replies = [
@@ -1154,6 +1155,10 @@ describe("write assertion contracts", () => {
           memories: [
             {
               ...member,
+              attachments: [
+                { text: "deploy dashboard screenshot", media_type: "image/png" },
+                { text: "release notes", media_type: "text/markdown" },
+              ],
               matched_statements: [],
               exchange: [neighbor, { ...member, matched: true }],
             },
@@ -1186,6 +1191,12 @@ describe("write assertion contracts", () => {
     expect(before?.createdAt).toBeUndefined();
     expect(before?.ingestedAt).toBe(ingestedAt - 1n);
     expect(before?.assertion).toBeUndefined();
+    expect(hit.attachments).toEqual([
+      { text: "deploy dashboard screenshot", mediaType: "image/png" },
+      { text: "release notes", mediaType: "text/markdown" },
+    ]);
+    expect(before?.attachments).toEqual([{ text: "rollout plan", mediaType: "application/pdf" }]);
+    expect(matched?.attachments).toBeUndefined();
     expect(matched).toMatchObject({
       memoryId,
       matched: true,

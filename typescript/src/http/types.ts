@@ -596,6 +596,9 @@ export interface ExchangeMember {
   assertion?: PromotedAssertion | null;
   ingestedAt: bigint;
   creator: string | null;
+  /** What the turn's attachments are described as, in the order they were
+   * supplied; absent when it has none or its text was withheld. */
+  attachments?: SourceAttachment[];
   matched: boolean;
 }
 
@@ -626,6 +629,9 @@ export interface MemoryResult
   extends Omit<MemoryListItem, "text" | "spaceId" | "speaker" | "source"> {
   creator: string | null;
   text: string;
+  /** What the memory's attachments are described as, in the order they were
+   * supplied; recall searches them with the text. Absent when it has none. */
+  attachments?: SourceAttachment[];
   score: number;
   matchedQuestion: MatchedQuestion | null;
   /** Cosine similarity between the query and this memory from the semantic
