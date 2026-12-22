@@ -837,6 +837,38 @@ def test_a_contested_premise_is_state_four_and_its_hits_carry_bit_four() -> None
     assert (t.RecallHitFlags.STALE, t.RecallHitFlags.CONTESTED) == (0x08, 0x10)
 
 
+def test_a_recall_hit_and_its_turns_carry_their_attachments_in_order() -> None:
+    payload = from_cbor(_read_bin("resp_recall"))
+    hit = payload["memories"][0]
+    hit["attachments"] = [
+        {"text": "a red kite over the beach", "media_type": "image/jpeg"},
+        {"text": "ticket stub", "media_type": "image/png"},
+    ]
+    hit["exchange"][0]["attachments"] = [{"text": "the agenda", "media_type": "application/pdf"}]
+    frame = decode_payload(t.RecallResponseFrame, to_cbor(payload))
+    decoded = frame.memories[0]
+    assert [(a.text, a.media_type) for a in decoded.attachments] == [
+        ("a red kite over the beach", "image/jpeg"),
+        ("ticket stub", "image/png"),
+    ]
+    before, matched = decoded.exchange
+    assert [(a.text, a.media_type) for a in before.attachments] == [
+        ("the agenda", "application/pdf")
+    ]
+    assert matched.attachments == []
+    assert frame.to_map()["memories"][0]["attachments"] == hit["attachments"]
+
+
+def test_a_recall_hit_without_attachments_omits_the_key() -> None:
+    frame = decode_payload(t.RecallResponseFrame, _read_bin("resp_recall"))
+    hit = frame.memories[0]
+    assert hit.attachments == []
+    assert all(turn.attachments == [] for turn in hit.exchange)
+    encoded = frame.to_map()["memories"][0]
+    assert "attachments" not in encoded
+    assert all("attachments" not in turn for turn in encoded["exchange"])
+
+
 def test_conformance_recall_preserves_independent_clocks() -> None:
     frame = decode_payload(t.RecallResponseFrame, _read_bin("resp_recall"))
     hit = frame.to_map()["memories"][0]

@@ -851,6 +851,55 @@ it("decodes a contested premise as state four; its hits carry bit four", () => {
   expect([RecallHitFlags.Stale, RecallHitFlags.Contested]).toEqual([0x08, 0x10]);
 });
 
+function rawAttachments(rows: [string, string][]): Map<string, unknown>[] {
+  return rows.map(
+    ([text, mediaType]) =>
+      new Map<string, unknown>([
+        ["text", text],
+        ["media_type", mediaType],
+      ]),
+  );
+}
+
+it("decodes a recall hit's and its turns' attachments in the order supplied", () => {
+  const raw = fromCbor(readBin("resp_recall"), true) as Map<string, unknown>;
+  const hit = (raw.get("memories") as Map<string, unknown>[])[0]!;
+  hit.set(
+    "attachments",
+    rawAttachments([
+      ["a red kite over the beach", "image/jpeg"],
+      ["ticket stub", "image/png"],
+    ]),
+  );
+  const turn = (hit.get("exchange") as Map<string, unknown>[])[0]!;
+  turn.set("attachments", rawAttachments([["the agenda", "application/pdf"]]));
+
+  const frame = decodeRecallResponse(toCbor(raw));
+  const decoded = frame.memories[0]!;
+  expect(decoded.attachments).toEqual([
+    { text: "a red kite over the beach", mediaType: "image/jpeg" },
+    { text: "ticket stub", mediaType: "image/png" },
+  ]);
+  const [before, matched] = decoded.exchange;
+  expect(before?.attachments).toEqual([{ text: "the agenda", mediaType: "application/pdf" }]);
+  expect(matched?.attachments).toEqual([]);
+  expect(decodeRecallResponse(encodeRecallResponse(frame))).toEqual(frame);
+});
+
+it("decodes a recall hit without attachments as empty and re-encodes it without the key", () => {
+  const frame = decodeRecallResponse(readBin("resp_recall"));
+  const hit = frame.memories[0]!;
+  expect(hit.attachments).toEqual([]);
+  for (const turn of hit.exchange) expect(turn.attachments).toEqual([]);
+
+  const encoded = fromCbor(encodeRecallResponse(frame), true) as Map<string, unknown>;
+  const rawHit = (encoded.get("memories") as Map<string, unknown>[])[0]!;
+  expect(rawHit.has("attachments")).toBe(false);
+  for (const turn of rawHit.get("exchange") as Map<string, unknown>[]) {
+    expect(turn.has("attachments")).toBe(false);
+  }
+});
+
 it("reports a replaced value kept denied at the fact's polarity", () => {
   const bytes = readFileSync(join(corpusDir, "..", "write-receipt-inspect.bin"));
   const raw = fromCbor(bytes, true) as Map<string, unknown>;

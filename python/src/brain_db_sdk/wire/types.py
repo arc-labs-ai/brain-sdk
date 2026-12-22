@@ -1367,7 +1367,7 @@ class SourceContext:
             _optional_text(m.get("submitter")),
             _decode_bounded_maps(m["audience"], AudienceMember.from_map, 4096),
             _optional_from_map(m.get("source"), Source.from_map),
-            _decode_bounded_maps(m["attachments"], SourceAttachment.from_map, 16),
+            _decode_attachments(m["attachments"]),
             _optional_text(m.get("lang")),
             _optional_text(m.get("region")),
             _decode_bounded_maps(m["segments"], SourceSegment.from_map, 4096),
@@ -1436,6 +1436,17 @@ def _decode_bounded_maps(
 
 def _present_fields(**values: object) -> dict[str, Any]:
     return {key: value for key, value in values.items() if value is not None}
+
+
+def _decode_attachments(value: object) -> list[SourceAttachment]:
+    return _decode_bounded_maps(value, SourceAttachment.from_map, 16)
+
+
+def _attachment_fields(attachments: list[SourceAttachment]) -> dict[str, Any]:
+    """The `attachments` entry of a recalled memory or turn; absent when it has none."""
+    if not attachments:
+        return {}
+    return {"attachments": [attachment.to_map() for attachment in attachments]}
 
 
 def _decode_optional_txn_id(value: object) -> bytes | None:
@@ -4271,6 +4282,8 @@ class ExchangeMember:
     speaker: Optional[str]
     matched: bool
     promoted_assertion: PromotedAssertion | None = None
+    # What the turn's attachments are described as, in the order they were supplied.
+    attachments: list[SourceAttachment] = field(default_factory=list)
 
     def to_map(self) -> dict[str, Any]:
         return {
@@ -4282,6 +4295,7 @@ class ExchangeMember:
             ),
             "ingested_at": self.ingested_at,
             "speaker": self.speaker,
+            **_attachment_fields(self.attachments),
             "matched": self.matched,
         }
 
@@ -4296,6 +4310,7 @@ class ExchangeMember:
             m["speaker"],
             _wire_bool(m["matched"]),
             _optional_from_map(m.get("promoted_assertion"), PromotedAssertion.from_map),
+            _decode_attachments(m.get("attachments", [])),
         )
 
 
@@ -4363,12 +4378,16 @@ class MemoryResult:
     graph: Optional[GraphEnrichment]
     speaker: Optional[str] = None
     promoted_assertion: PromotedAssertion | None = None
+    # What the memory's attachments are described as, in the order they were
+    # supplied; recall searches them with the text.
+    attachments: list[SourceAttachment] = field(default_factory=list)
 
     def to_map(self) -> dict[str, Any]:
         return {
             "speaker": self.speaker,
             "memory_id": self.memory_id,
             "text": self.text,
+            **_attachment_fields(self.attachments),
             "matched_statements": [statement.to_map() for statement in self.matched_statements],
             "matched_question": None
             if self.matched_question is None
@@ -4438,6 +4457,7 @@ class MemoryResult:
             None if m["graph"] is None else GraphEnrichment.from_map(m["graph"]),
             m["speaker"],
             _optional_from_map(m.get("promoted_assertion"), PromotedAssertion.from_map),
+            _decode_attachments(m.get("attachments", [])),
         )
 
 

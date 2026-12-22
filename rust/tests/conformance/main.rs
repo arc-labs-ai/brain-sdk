@@ -915,6 +915,104 @@ fn check_recall_exchange(name: &str) {
     assert_eq!(time.span, Some(Span { start: 23, end: 32 }));
 }
 
+fn cbor_has_key(value: &ciborium::value::Value, key: &str) -> bool {
+    value
+        .as_map()
+        .expect("map")
+        .iter()
+        .any(|(k, _)| k.as_text() == Some(key))
+}
+
+fn cbor_attachments(rows: &[(&str, &str)]) -> ciborium::value::Value {
+    use ciborium::value::Value;
+    Value::Array(
+        rows.iter()
+            .map(|(text, media_type)| {
+                Value::Map(vec![
+                    (Value::Text("text".into()), Value::Text((*text).into())),
+                    (
+                        Value::Text("media_type".into()),
+                        Value::Text((*media_type).into()),
+                    ),
+                ])
+            })
+            .collect(),
+    )
+}
+
+/// A recalled memory and each exchange turn carry what their attachments are
+/// described as, in the order they were supplied.
+#[test]
+fn a_recall_hit_and_its_turns_carry_their_attachments_in_order() {
+    let mut raw: ciborium::value::Value = from_cbor_bytes(&read_bin("resp_recall")).unwrap();
+    let hit = &mut cbor_field_mut(&mut raw, "memories").as_array_mut().unwrap()[0];
+    hit.as_map_mut().unwrap().push((
+        ciborium::value::Value::Text("attachments".into()),
+        cbor_attachments(&[
+            ("a red kite over the beach", "image/jpeg"),
+            ("ticket stub", "image/png"),
+        ]),
+    ));
+    let turn = &mut cbor_field_mut(hit, "exchange").as_array_mut().unwrap()[0];
+    turn.as_map_mut().unwrap().push((
+        ciborium::value::Value::Text("attachments".into()),
+        cbor_attachments(&[("the agenda", "application/pdf")]),
+    ));
+
+    let frame: RecallResponseFrame = from_cbor_bytes(&to_cbor_bytes(&raw)).unwrap();
+    let [hit] = frame.memories.as_slice() else {
+        panic!("expected one recall hit");
+    };
+    let described = |rows: &[Attachment]| -> Vec<(String, String)> {
+        rows.iter()
+            .map(|row| (row.text.clone(), row.media_type.clone()))
+            .collect()
+    };
+    assert_eq!(
+        described(&hit.attachments),
+        [
+            (
+                "a red kite over the beach".to_owned(),
+                "image/jpeg".to_owned()
+            ),
+            ("ticket stub".to_owned(), "image/png".to_owned()),
+        ]
+    );
+    let [before, matched] = hit.exchange.as_slice() else {
+        panic!("expected two exchange turns");
+    };
+    assert_eq!(
+        described(&before.attachments),
+        [("the agenda".to_owned(), "application/pdf".to_owned())]
+    );
+    assert!(matched.attachments.is_empty());
+    assert_eq!(
+        from_cbor_bytes::<RecallResponseFrame>(&to_cbor_bytes(&frame)).unwrap(),
+        frame
+    );
+}
+
+/// A memory or turn without attachments decodes as empty and is encoded
+/// without the key.
+#[test]
+fn a_recall_hit_without_attachments_omits_the_key() {
+    let frame: RecallResponseFrame = from_cbor_bytes(&read_bin("resp_recall")).unwrap();
+    let [hit] = frame.memories.as_slice() else {
+        panic!("expected one recall hit");
+    };
+    assert!(hit.attachments.is_empty());
+    assert!(hit.exchange.iter().all(|turn| turn.attachments.is_empty()));
+
+    let mut encoded: ciborium::value::Value = from_cbor_bytes(&to_cbor_bytes(&frame)).unwrap();
+    let hit = &mut cbor_field_mut(&mut encoded, "memories")
+        .as_array_mut()
+        .unwrap()[0];
+    assert!(!cbor_has_key(hit, "attachments"));
+    for turn in cbor_field_mut(hit, "exchange").as_array().unwrap() {
+        assert!(!cbor_has_key(turn, "attachments"));
+    }
+}
+
 #[test]
 fn native_memory_reads_keep_creation_and_ingestion_clocks_separate() {
     for (name, ingested_at) in [

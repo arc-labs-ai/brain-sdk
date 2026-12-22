@@ -2260,16 +2260,7 @@ function encodeSourceContext(value: SourceContext): Map<string, unknown> {
           ]),
       ),
     ],
-    [
-      "attachments",
-      (value.attachments ?? []).map(
-        (attachment) =>
-          new Map([
-            ["text", attachment.text],
-            ["media_type", attachment.mediaType],
-          ]),
-      ),
-    ],
+    ["attachments", (value.attachments ?? []).map(encodeAttachment)],
     ["lang", value.lang ?? null],
     ["region", value.region ?? null],
     [
@@ -2293,6 +2284,28 @@ function encodeSourceContext(value: SourceContext): Map<string, unknown> {
   if (value.onBehalfOf != null) map.set("on_behalf_of", value.onBehalfOf);
   if (value.organization != null) map.set("organization", value.organization);
   return map;
+}
+
+function encodeAttachment(attachment: Attachment): Map<string, unknown> {
+  return new Map([
+    ["text", attachment.text],
+    ["media_type", attachment.mediaType],
+  ]);
+}
+
+/** The `attachments` entry of a recalled memory or turn; absent when it has none. */
+function attachmentField(attachments: Attachment[]): [string, unknown][] {
+  return attachments.length === 0 ? [] : [["attachments", attachments.map(encodeAttachment)]];
+}
+
+function decodeAttachments(value: unknown): Attachment[] {
+  return boundedArray(value, 16).map((entry) => {
+    const attachment = closedMap(entry, ["text", "media_type"]);
+    return {
+      text: asStr(field(attachment, "text")),
+      mediaType: asStr(field(attachment, "media_type")),
+    };
+  });
 }
 
 function decodeSourceContext(value: unknown): SourceContext {
@@ -2329,13 +2342,7 @@ function decodeSourceContext(value: unknown): SourceContext {
         partOf: asOpt(source.get("part_of"), asStr),
       };
     }),
-    attachments: boundedArray(field(m, "attachments"), 16).map((entry) => {
-      const attachment = closedMap(entry, ["text", "media_type"]);
-      return {
-        text: asStr(field(attachment, "text")),
-        mediaType: asStr(field(attachment, "media_type")),
-      };
-    }),
+    attachments: decodeAttachments(field(m, "attachments")),
     lang: asOpt(m.get("lang"), asStr),
     region: asOpt(m.get("region"), asStr),
     segments: boundedArray(field(m, "segments"), 4096).map((entry) => {
@@ -4770,6 +4777,7 @@ function encodeExchangeMember(p: ExchangeMember): Map<string, unknown> {
     ...optionalField("promoted_assertion", p.promotedAssertion, encodePromotedAssertion),
     ["ingested_at", p.ingestedAt],
     ["speaker", p.speaker],
+    ...attachmentField(p.attachments),
     ["matched", p.matched],
   ]);
 }
@@ -4782,6 +4790,7 @@ function decodeExchangeMember(value: unknown): ExchangeMember {
     "promoted_assertion",
     "ingested_at",
     "speaker",
+    "attachments",
     "matched",
   ]);
   return {
@@ -4791,6 +4800,7 @@ function decodeExchangeMember(value: unknown): ExchangeMember {
     promotedAssertion: asOpt(m.get("promoted_assertion"), decodePromotedAssertion),
     ingestedAt: asU64(field(m, "ingested_at")),
     speaker: asOpt(field(m, "speaker"), asStr),
+    attachments: decodeAttachments(m.get("attachments") ?? []),
     matched: asBool(field(m, "matched")),
   };
 }
@@ -5648,6 +5658,9 @@ export interface ExchangeMember {
   promotedAssertion?: PromotedAssertion | null;
   ingestedAt: bigint;
   speaker: string | null;
+  /** What the turn's attachments are described as, in the order they were
+   * supplied. Decoded as empty when the turn has none. */
+  attachments: Attachment[];
   matched: boolean;
 }
 
@@ -5656,6 +5669,10 @@ export interface MemoryResult {
   speaker: string | null;
   memoryId: bigint;
   text: string;
+  /** What the memory's attachments are described as, in the order they were
+   * supplied; recall searches them with the text. Decoded as empty when the
+   * memory has none. */
+  attachments: Attachment[];
   matchedStatements: MatchedStatement[];
   matchedQuestion: MatchedQuestion | null;
   exchange: ExchangeMember[];
@@ -5691,6 +5708,7 @@ function encodeMemoryResult(r: MemoryResult): Map<string, unknown> {
     ["speaker", r.speaker],
     ["memory_id", r.memoryId],
     ["text", r.text],
+    ...attachmentField(r.attachments),
     [
       "matched_statements",
       r.matchedStatements.map(
@@ -5790,6 +5808,7 @@ function decodeMemoryResult(value: unknown): MemoryResult {
     speaker: asOpt(field(m, "speaker"), asStr),
     memoryId: asEventBig(field(m, "memory_id"), 128),
     text: asStr(field(m, "text")),
+    attachments: decodeAttachments(m.get("attachments") ?? []),
     matchedStatements: asArray(field(m, "matched_statements")).map((item) => {
       const statement = asMap(item);
       return {

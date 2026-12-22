@@ -23,6 +23,7 @@ const facts = [
 const hit: MemoryResult = {
   memoryId: 1n,
   text: "Ana moved to Pune and likes tea",
+  attachments: [],
   similarityScore: 0.75,
   confidence: 1,
   salienceNow: 0.5,
@@ -50,6 +51,7 @@ const hit: MemoryResult = {
       promotedAssertion: null,
       ingestedAt: 1n,
       speaker: null,
+      attachments: [],
       matched: false,
     },
     {
@@ -63,6 +65,7 @@ const hit: MemoryResult = {
       promotedAssertion: null,
       ingestedAt: 2n,
       speaker: null,
+      attachments: [],
       matched: true,
     },
   ],

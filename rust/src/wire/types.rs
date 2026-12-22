@@ -2432,6 +2432,10 @@ pub struct ExchangeMember {
     pub promoted_assertion: Option<PromotedAssertion>,
     pub ingested_at: u64,
     pub speaker: Option<String>,
+    /// What the turn's attachments are described as, in the order they were
+    /// supplied. Omitted when it has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
     pub matched: bool,
 }
 
@@ -2454,6 +2458,11 @@ pub struct MemoryResult {
     pub speaker: Option<String>,
     pub memory_id: WireMemoryId,
     pub text: String,
+    /// What the memory's attachments are described as, in the order they
+    /// were supplied; recall searches them with the text. Omitted when it has
+    /// none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
     pub matched_statements: Vec<MatchedStatement>,
     /// Null when no indexed question matched this hit.
     pub matched_question: Option<MatchedQuestion>,

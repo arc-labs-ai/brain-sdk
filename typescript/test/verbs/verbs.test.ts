@@ -43,6 +43,7 @@ function sampleResult(tag: number, text: string): MemoryResult {
   return {
     memoryId: BigInt(tag),
     text,
+    attachments: [],
     similarityScore: 0.9,
     confidence: 0.8,
     salienceNow: 0.5,
@@ -69,6 +70,7 @@ function sampleResult(tag: number, text: string): MemoryResult {
         createdAt: null,
         ingestedAt: 1n,
         speaker: null,
+        attachments: [],
         matched: true,
       },
     ],

@@ -11366,6 +11366,14 @@
      "type": "Option<String>"
     },
     {
+     "name": "attachments",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Vec::is_empty"
+     },
+     "type": "Vec<AttachmentView>"
+    },
+    {
      "name": "matched",
      "serde": {},
      "type": "bool"
@@ -14282,6 +14290,14 @@
      "name": "text",
      "serde": {},
      "type": "String"
+    },
+    {
+     "name": "attachments",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Vec::is_empty"
+     },
+     "type": "Vec<AttachmentView>"
     },
     {
      "name": "matched_statements",
