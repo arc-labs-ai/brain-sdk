@@ -113,6 +113,7 @@ import {
   encodeSpaceStatusResponse,
   MAX_PARTICIPANTS,
   PremiseStateWire,
+  RecallHitFlags,
   SchemaScope,
   WireErrorCode,
   type AssertionInspectRow,
@@ -834,6 +835,20 @@ it("decodes a recall premise by entity id", () => {
   expect(premise?.state).toBe(PremiseStateWire.Contradicted);
   expect(premise?.asked).toEqual([new Uint8Array(16).fill(0x11)]);
   expect(premise?.found).toEqual([new Uint8Array(16).fill(0x22)]);
+});
+
+it("decodes a contested premise as state four; its hits carry bit four", () => {
+  const raw = fromCbor(readBin("resp_recall_contested"), true) as Map<string, unknown>;
+  raw.set(
+    "premise",
+    new Map<string, unknown>([
+      ["state", 4],
+      ["asked", [new Uint8Array(16).fill(0x11)]],
+      ["found", [new Uint8Array(16).fill(0x11)]],
+    ]),
+  );
+  expect(decodeRecallResponse(toCbor(raw)).premise?.state).toBe(PremiseStateWire.Contested);
+  expect([RecallHitFlags.Stale, RecallHitFlags.Contested]).toEqual([0x08, 0x10]);
 });
 
 it("reports a replaced value kept denied at the fact's polarity", () => {

@@ -122,7 +122,7 @@ export type Relevance = "unjudged" | "matched" | "no_match" | "unknown";
  * endpoint answers. */
 export type RecallDegraded = "semantic_unavailable" | "unknown";
 /** The outcome of a recall's premise check. */
-export type PremiseState = "supported" | "contradicted" | "no_evidence" | "unknown";
+export type PremiseState = "supported" | "contradicted" | "no_evidence" | "contested" | "unknown";
 /** Whether the entities a recall query names hold the facts that answer it,
  * judged by entity id against the subjects of the matching facts. */
 export interface RecallPremise {

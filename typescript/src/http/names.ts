@@ -129,6 +129,7 @@ const PREMISE_STATE = names<PremiseState>({
   supported: true,
   contradicted: true,
   no_evidence: true,
+  contested: true,
 });
 const SHAPE_DISPOSITION = names<ShapeDisposition>({
   not_declared: true,

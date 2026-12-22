@@ -859,7 +859,8 @@ class RecallPremise:
     asked: list[str]
     #: For ``supported``, the named entities that hold a matching fact; for
     #: ``contradicted``, the other subjects that hold the fact the query asks
-    #: about; empty for ``no_evidence``.
+    #: about; for ``contested``, the entities whose facts disagree; empty for
+    #: ``no_evidence``.
     found: list[str]
 
     @classmethod

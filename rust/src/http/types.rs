@@ -275,7 +275,8 @@ pub struct RecallPremise {
     pub asked: Vec<String>,
     /// For `supported`, the named entities that hold a matching fact; for
     /// `contradicted`, the other subjects that hold the fact the query asks
-    /// about; empty for `no_evidence`.
+    /// about; for `contested`, the entities whose facts disagree; empty for
+    /// `no_evidence`.
     pub found: Vec<String>,
 }
 
@@ -288,8 +289,13 @@ pub enum PremiseState {
     /// The matching facts hold for other subjects and for none of the named
     /// entities: the query attributes them wrongly.
     Contradicted,
-    /// No fact matched the query.
+    /// No fact matched the query. An intent or an arrangement never supports
+    /// a premise: a premise held only as an intent has no evidence.
     NoEvidence,
+    /// The answering memories hold facts that affirm the premise and facts
+    /// that deny it, and nothing orders them in time. Every hit holding one of
+    /// them carries the contested hit flag (`0x10`).
+    Contested,
     #[serde(other)]
     Unknown,
 }
@@ -3989,6 +3995,10 @@ mod recall_trace_tests {
         assert_eq!(premise.found, ["22222222-2222-2222-2222-222222222222"]);
         let unchecked: super::RecallResult = serde_json::from_str(&body("")).unwrap();
         assert!(unchecked.premise.is_none());
+        assert_eq!(
+            serde_json::from_str::<super::PremiseState>(r#""contested""#).unwrap(),
+            super::PremiseState::Contested
+        );
         assert_eq!(
             serde_json::from_str::<super::PremiseState>(r#""a_future_state""#).unwrap(),
             super::PremiseState::Unknown

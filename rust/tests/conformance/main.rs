@@ -1719,6 +1719,17 @@ fn a_recall_premise_decodes_by_entity_id() {
     assert_eq!(premise.found, vec![[0x22; 16]]);
 }
 
+/// An unordered conflict over the premise is state four, and the hits that
+/// hold it carry the contested flag, the bit beside stale.
+#[test]
+fn a_contested_premise_is_state_four_and_its_hits_carry_bit_four() {
+    let contested: PremiseStateWire =
+        from_cbor_bytes(&to_cbor_bytes(&ciborium::value::Value::Integer(4.into()))).unwrap();
+    assert_eq!(contested, PremiseStateWire::Contested);
+    assert_eq!(brain_db_sdk::wire::types::recall_hit_flags::STALE, 0x08);
+    assert_eq!(brain_db_sdk::wire::types::recall_hit_flags::CONTESTED, 0x10);
+}
+
 #[test]
 fn recall_trace_requires_space_reads() {
     for present in [false, true] {

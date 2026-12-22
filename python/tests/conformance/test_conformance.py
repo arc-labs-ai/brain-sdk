@@ -828,6 +828,15 @@ def test_a_recall_premise_decodes_by_entity_id() -> None:
     assert decode_payload(t.RecallResponseFrame, _read_bin("resp_recall_contested")).premise is None
 
 
+def test_a_contested_premise_is_state_four_and_its_hits_carry_bit_four() -> None:
+    payload = from_cbor(_read_bin("resp_recall_contested"))
+    payload["premise"] = {"state": 4, "asked": [bytes([0x11] * 16)], "found": [bytes([0x11] * 16)]}
+    frame = decode_payload(t.RecallResponseFrame, to_cbor(payload))
+    assert frame.premise is not None
+    assert frame.premise.state == t.PremiseStateWire.CONTESTED
+    assert (t.RecallHitFlags.STALE, t.RecallHitFlags.CONTESTED) == (0x08, 0x10)
+
+
 def test_conformance_recall_preserves_independent_clocks() -> None:
     frame = decode_payload(t.RecallResponseFrame, _read_bin("resp_recall"))
     hit = frame.to_map()["memories"][0]

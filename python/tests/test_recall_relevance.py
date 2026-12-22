@@ -121,3 +121,7 @@ def test_an_http_recall_reports_its_premise_check_by_entity_id() -> None:
         recall_response(premise={"state": "a_future_state", "asked": [], "found": []})
     )
     assert future.premise is not None and future.premise.state == "unknown"
+    contested = RecallResult.from_dict(
+        recall_response(premise={"state": "contested", "asked": [], "found": []})
+    )
+    assert contested.premise is not None and contested.premise.state == "contested"

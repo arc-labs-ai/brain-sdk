@@ -5135,9 +5135,27 @@ export enum PremiseStateWire {
   /** The facts that match the cue hold for other subjects and for none of the
    * named entities: the question's premise attributes them wrongly. */
   Contradicted = 2,
-  /** No fact matched the cue. */
+  /** No fact matched the cue. A commitment (an intent or an arrangement)
+   * never supports a premise: a premise held only as an intent has no
+   * evidence. */
   NoEvidence = 3,
+  /** The answering memories hold facts that affirm the premise and facts that
+   * deny it, and nothing orders them in time. Every hit holding one of them
+   * carries `RecallHitFlags.Contested`. An intent and an actual fact never
+   * contest. */
+  Contested = 4,
 }
+
+/** The read-time bits of a recalled memory's `flags` a recall decides; the
+ * stored bits (`ACTIVE = 0x1`, `HARD_FORGOTTEN = 0x2`, `PINNED = 0x4`) come
+ * from the memory row. */
+export const RecallHitFlags = {
+  /** Every claim the memory evidences was withdrawn by an operation. */
+  Stale: 1 << 3,
+  /** The memory evidences a claim in a contested state, or a fact in an
+   * unordered conflict over the cue's premise (`PremiseStateWire.Contested`). */
+  Contested: 1 << 4,
+} as const;
 
 /** Whether a passage recall's evidence holds the cue's premise, judged by
  * entity ids: the entities the cue names against the subjects of the facts
@@ -5148,7 +5166,8 @@ export interface PremiseWire {
   asked: WireUuid[];
   /** For `Supported`, the named entities that hold a matching fact; for
    * `Contradicted`, the other subjects that hold the fact the cue asks about;
-   * empty for `NoEvidence`. */
+   * for `Contested`, the entities whose facts disagree; empty for
+   * `NoEvidence`. */
   found: WireUuid[];
 }
 

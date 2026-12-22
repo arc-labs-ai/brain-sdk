@@ -3711,8 +3711,27 @@ class PremiseStateWire:
     # The facts that match the cue hold for other subjects and for none of the
     # named entities: the question's premise attributes them wrongly.
     CONTRADICTED = 2
-    # No fact matched the cue.
+    # No fact matched the cue. A commitment (an intent or an arrangement)
+    # never supports a premise: a premise held only as an intent has no
+    # evidence.
     NO_EVIDENCE = 3
+    # The answering memories hold facts that affirm the premise and facts that
+    # deny it, and nothing orders them in time. Every hit holding one of them
+    # carries ``RecallHitFlags.CONTESTED``. An intent and an actual fact never
+    # contest.
+    CONTESTED = 4
+
+
+class RecallHitFlags:
+    """The read-time bits of a recalled memory's ``flags`` a recall decides;
+    the stored bits (``ACTIVE = 0x1``, ``HARD_FORGOTTEN = 0x2``,
+    ``PINNED = 0x4``) come from the memory row."""
+
+    # Every claim the memory evidences was withdrawn by an operation.
+    STALE = 1 << 3
+    # The memory evidences a claim in a contested state, or a fact in an
+    # unordered conflict over the cue's premise (``PremiseStateWire.CONTESTED``).
+    CONTESTED = 1 << 4
 
 
 @dataclass(frozen=True)
@@ -3727,7 +3746,8 @@ class PremiseWire:
     asked: list[bytes]
     # For ``SUPPORTED``, the named entities that hold a matching fact; for
     # ``CONTRADICTED``, the other subjects that hold the fact the cue asks
-    # about; empty for ``NO_EVIDENCE``.
+    # about; for ``CONTESTED``, the entities whose facts disagree; empty for
+    # ``NO_EVIDENCE``.
     found: list[bytes]
 
     def to_map(self) -> dict[str, Any]:

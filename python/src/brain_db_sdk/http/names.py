@@ -46,7 +46,7 @@ Relevance = Literal["unjudged", "matched", "no_match", "unknown"]
 #: structured matches only. A later recall reads the full pipeline once the
 #: endpoint answers.
 RecallDegraded = Literal["semantic_unavailable", "unknown"]
-PremiseState = Literal["supported", "contradicted", "no_evidence", "unknown"]
+PremiseState = Literal["supported", "contradicted", "no_evidence", "contested", "unknown"]
 RetrieverName = Literal["semantic", "lexical", "graph", "statement", "unknown"]
 EdgeKind = Literal[
     "caused",

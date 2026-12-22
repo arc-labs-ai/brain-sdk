@@ -226,7 +226,7 @@ describe("enumerations", () => {
       is_final: true,
       cumulative_count: 0,
     });
-    const { client } = edge(body("contradicted"), body("a_state_from_tomorrow"));
+    const { client } = edge(body("contradicted"), body("a_state_from_tomorrow"), body("contested"));
     const checked = await client.recall({ query: "who moved to Lyon" });
     expect(checked.premise).toEqual({
       state: "contradicted",
@@ -235,6 +235,8 @@ describe("enumerations", () => {
     });
     const future = await client.recall({ query: "who moved to Lyon" });
     expect(future.premise?.state).toBe("unknown");
+    const contested = await client.recall({ query: "who moved to Lyon" });
+    expect(contested.premise?.state).toBe("contested");
   });
 
   it("decodes the names on writes, listings, statements and schema findings", async () => {
