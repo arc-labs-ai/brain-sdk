@@ -31,12 +31,12 @@ use brain_db_sdk::http::{
     DeleteSessionQuery, EdgeKind, EncodeVectorInput, ExtractionMode, FeedItem, ForgetInput,
     GenericRelationSlot, GetRelationQuery, GetStatementQuery, GraphEdgeLabel, GraphFetchQuery,
     HttpRetryPolicy, Known, LifecycleStage, LifecycleState, LinkKind, ListEntitiesQuery,
-    ListRelationsQuery, ListSessionsQuery, ListStatementsQuery, MatchedStatement, MemoryKind,
-    MemoryLifecycle, MemoryListDir, MemoryListPipeline, MemoryListQuery, MemoryListSort,
-    MemoryListState, MemoryPipelineFailureCause, MemoryPipelineStage, MemoryPipelineSummary,
-    MemoryTotal, Modality, OpenRelationLabel, Polarity, PredicateResolution, QuantityValue,
-    QuestionView, RecallCell, RecallInput, Recurrence, ResolveEntityInput, RetrieverName,
-    SchemaGetQuery, SchemaRederivationState, SchemaReplaceInput, SchemaUploadInput,
+    ListRelationsQuery, ListSessionsQuery, ListStatementsQuery, MemoryKind, MemoryLifecycle,
+    MemoryListDir, MemoryListPipeline, MemoryListQuery, MemoryListSort, MemoryListState,
+    MemoryPipelineFailureCause, MemoryPipelineStage, MemoryPipelineSummary, MemoryTotal, Modality,
+    OpenRelationLabel, Polarity, PredicateResolution, QuantityValue, QuestionView, RecallCell,
+    RecallClaimRelation, RecallInput, RecallPropertyCardinality, Recurrence, ResolveEntityInput,
+    RetrieverName, SchemaGetQuery, SchemaRederivationState, SchemaReplaceInput, SchemaUploadInput,
     SchemaValidateInput, ShapeDisposition, SimilarQuery, Source, SourceAttachment, SourceContext,
     SourceSegment, SpaceCounts, Span, StageKind, StatementObject, StatementValue, StepDirection,
     StructuralSlot, SubscribeQuery, TimeBound, TimePoint, TimePrecision, TombstoneReason,
@@ -239,7 +239,7 @@ const ENCODE_TAIL: &str = r#""lsn":"9","space_id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4
 
 /// An empty `passages` `RecallResponseDto` body.
 const RECALL_EMPTY: &str = r#"{"shape":"passages","evidence_complete":true,"memories":[],
-    "shape_disposition":"not_declared","relevance":"matched","claims":[],"is_final":true,
+    "shape_disposition":"not_declared","relevance":"matched","claims":[],"facets":[],"is_final":true,
     "cumulative_count":0,"settled_through_lsn":"0","accepted_write_lsn":"0"}"#;
 
 /// An `EncodeResponseDto` body naming one memory.
@@ -2258,10 +2258,12 @@ async fn write_assertion_contract_shaped_recall_round_trips_claims_and_hit_detai
               "edges":[{"target":"12","kind":"derived_from","weight":0.25}],
               "contributing_retrievers":["semantic","graph","statement","a_future_lane"],
               "exchange":[{"memory_id":"12","text":null,"ingested_at":"4","creator":null,"matched":false}],
-              "matched_statements":[
-                {"text":"Ada lives in Lisbon","subject":"Ada","event_at_unix_nanos":1700000000000000000,
-                 "polarity":"positive"},
-                {"text":"Ada likes tea","subject":"Ada","event_at_unix_nanos":null,"polarity":"negative"}],
+              "claims":[{"holder":{"id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7c","name":"Ada","kind":"person"},
+                "subject_text":"Ada","relation":{"class":"property","label":"lives in","cardinality":"one"},
+                "value":{"type":"entity","entity":{"id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7e","name":"Lisbon","kind":"place"},"classes":["city"]},
+                "polarity":"positive","modality":"actual","kind":"state",
+                "event_at_unix_nanos":1700000000000000000,"currency":"current",
+                "sources":{"count":1,"first":[{"memory_id":"340282366920938463463374607431768211455","session_ordinal":null}]}}],
               "salience_initial":0.4,
               "access_count":2,"lsn":"11","flags":1,"consolidated_at_unix_nanos":null,
               "created_at":{"value":{"civil":{"year":2022,"month":11,"day":11,"hour":0,"minute":6,
@@ -2281,6 +2283,7 @@ async fn write_assertion_contract_shaped_recall_round_trips_claims_and_hit_detai
               "object_label":"Lisbon","state":"current","polarity":"positive","tier":"asserted","confidence":0.8,
               "valid_from_unix_nanos":1,"valid_to_unix_nanos":0,
               "evidence":["340282366920938463463374607431768211455"]}],
+            "facets":[],
             "claims_next_cursor":"0aff","is_final":true,"cumulative_count":1,
             "estimated_remaining":0,"settled_through_lsn":"0","accepted_write_lsn":"0"}"#,
     )])
@@ -2348,23 +2351,24 @@ async fn write_assertion_contract_shaped_recall_round_trips_claims_and_hit_detai
             RetrieverName::Unknown
         ]
     );
+    let [claim] = hit.claims.as_slice() else {
+        panic!("expected one hit claim");
+    };
+    assert_eq!(claim.subject_text, "Ada");
     assert_eq!(
-        hit.matched_statements,
-        vec![
-            MatchedStatement {
-                text: "Ada lives in Lisbon".to_string(),
-                subject: "Ada".to_string(),
-                event_at_unix_nanos: Some(1_700_000_000_000_000_000),
-                polarity: Polarity::Positive,
-            },
-            MatchedStatement {
-                text: "Ada likes tea".to_string(),
-                subject: "Ada".to_string(),
-                event_at_unix_nanos: None,
-                polarity: Polarity::Negative,
-            },
-        ]
+        claim.relation,
+        RecallClaimRelation::Property {
+            label: "lives in".to_string(),
+            cardinality: RecallPropertyCardinality::One,
+        }
     );
+    assert_eq!(claim.polarity, Polarity::Positive);
+    assert_eq!(claim.event_at_unix_nanos, Some(1_700_000_000_000_000_000));
+    assert_eq!(
+        claim.sources.first()[0].memory_id,
+        "340282366920938463463374607431768211455"
+    );
+    assert_eq!(out.facets, []);
     let edges = hit.edges.as_ref().expect("edges were asked for");
     assert_eq!(
         (edges[0].target.as_str(), edges[0].kind),

@@ -209,6 +209,7 @@ describe("scoped Memories HTTP reads", () => {
     const { client, requests } = mockReads(
       Response.json({
         shape: "passages",
+        facets: [],
         settled_through_lsn: "0",
         accepted_write_lsn: "0",
         memories: [
@@ -226,7 +227,7 @@ describe("scoped Memories HTTP reads", () => {
                 matched: true,
               },
             ],
-            matched_statements: [],
+            claims: [],
           },
           {
             ...memory,
@@ -235,7 +236,7 @@ describe("scoped Memories HTTP reads", () => {
             text: undefined,
             matched_question: null,
             exchange: [],
-            matched_statements: [],
+            claims: [],
           },
         ],
         trace: { total_latency_ms: 2 },

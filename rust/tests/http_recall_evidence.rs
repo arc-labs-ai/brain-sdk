@@ -1,0 +1,315 @@
+//! HTTP recall response decoding for hit claims, facets, omitted evidence
+//! and retriever names.
+
+use brain_db_sdk::http::types::{
+    CreatedAt as HttpCreatedAt, Modality, Polarity, RecallClaimCurrency, RecallClaimKind,
+    RecallClaimRelation, RecallClaimValue, RecallEntityRef, RecallFacetKeyKind,
+    RecallPropertyCardinality, RecallResult, RetrieverName, TimePoint as HttpTimePoint,
+    TimePrecision as HttpTimePrecision,
+};
+use serde_json::{json, Value};
+
+fn ada() -> Value {
+    json!({"id": "11111111-1111-1111-1111-111111111111", "name": "Ada", "kind": "person"})
+}
+
+fn entity_claim() -> Value {
+    json!({
+        "holder": ada(),
+        "subject_text": "Ada",
+        "relation": {"class": "property", "label": "pet", "cardinality": "one"},
+        "value": {
+            "type": "entity",
+            "entity": {"id": "22222222-2222-2222-2222-222222222222", "name": "Rex", "kind": null},
+            "classes": ["dog"]
+        },
+        "polarity": "positive", "modality": "actual", "kind": "state",
+        "event_at_unix_nanos": 9_007_199_254_740_993_u64, "currency": "current",
+        "sources": {"count": 1, "first": [{"memory_id": "1", "session_ordinal": 4}]}
+    })
+}
+
+fn literal_claim() -> Value {
+    json!({
+        "holder": null,
+        "subject_text": "Dark mode",
+        "relation": {"class": "sense", "label": "reduces"},
+        "value": {"type": "literal", "text": "glare"},
+        "polarity": "negative", "modality": "possible", "kind": "event",
+        "event_at_unix_nanos": null, "currency": "superseded",
+        "sources": {"count": 4, "first": [
+            {"memory_id": "1", "session_ordinal": null},
+            {"memory_id": "2", "session_ordinal": null},
+            {"memory_id": "3", "session_ordinal": 2}
+        ]}
+    })
+}
+
+fn facet() -> Value {
+    json!({
+        "holder": ada(),
+        "key": {"label": "pet", "kind": "relation"},
+        "members": [{
+            "claim": {
+                "holder": ada(), "subject_text": "Ada",
+                "relation": {"class": "holding", "label": "has"},
+                "value": {"type": "quantity", "value": "2.5", "high": "3", "unit": "kg"},
+                "polarity": "positive", "modality": "intended", "kind": "state",
+                "event_at_unix_nanos": null, "currency": "ended",
+                "sources": {"count": 0, "first": []}
+            },
+            "occurrences": [{
+                "memory_id": "2", "session_ordinal": 3,
+                "at_unix_nanos": 1_700_000_000_000_000_000_u64, "quote": null
+            }]
+        }],
+        "total": 2,
+        "truncated": true
+    })
+}
+
+fn recall_fixture(retrievers: Value, matched_created_at: &Value) -> Value {
+    let hit = json!({
+        "memory_id": "1",
+        "text": "Memory evidence",
+        "similarity_score": 0.0,
+        "fused_score": 0.5,
+        "confidence": 0.9,
+        "salience": 0.5,
+        "kind": "semantic",
+        "space_id": null,
+        "session_id": "0",
+        "ingested_at": "2",
+        "creator": null,
+        "created_at": matched_created_at,
+        "last_accessed_at_unix_nanos": 1,
+        "contributing_retrievers": [],
+        "salience_initial": 0.5,
+        "access_count": 0,
+        "lsn": "1",
+        "flags": 0,
+        "edges_out_count": 0,
+        "edges_in_count": 0,
+        "exchange": [
+            {"memory_id":"9","text":"","ingested_at":"1","creator":null,"matched":false},
+            {
+                "memory_id": "1",
+                "text": "Memory evidence",
+                "created_at": matched_created_at,
+                "ingested_at": "2",
+                "creator": null,
+                "matched": true
+            }
+        ]
+    });
+    let mut populated = hit.clone();
+    populated["contributing_retrievers"] = retrievers;
+    populated["claims"] = json!([entity_claim(), literal_claim()]);
+    let mut empty = hit;
+    empty["memory_id"] = json!("2");
+    empty["exchange"][1]["memory_id"] = json!("2");
+    empty["exchange"][0]["text"] = Value::Null;
+    empty["claims"] = json!([]);
+
+    json!({
+        "shape": "passages",
+        "shape_disposition": "not_declared",
+        "evidence_complete": true,
+        "claims": [],
+        "facets": [facet()],
+        "memories": [populated, empty],
+        "is_final": true,
+        "cumulative_count": 2
+    })
+}
+
+fn http_recall_fixture() -> Value {
+    let mut fixture = recall_fixture(
+        json!(["statement", "future_retriever"]),
+        &json!({"value": {"instant": "9007199254740993"}, "precision": "nanos"}),
+    );
+    fixture["relevance"] = json!("matched");
+    fixture["settled_through_lsn"] = json!("0");
+    fixture["accepted_write_lsn"] = json!("0");
+    fixture
+}
+
+fn decode(fixture: &Value) -> Result<RecallResult, serde_json::Error> {
+    serde_json::from_str(&fixture.to_string())
+}
+
+#[test]
+fn http_recall_hit_decodes_its_claims_and_exchange() {
+    let response = decode(&http_recall_fixture()).unwrap();
+    let [populated, empty] = response.memories.as_slice() else {
+        panic!("expected two memory hits");
+    };
+    assert_eq!(
+        populated.contributing_retrievers,
+        [RetrieverName::Statement, RetrieverName::Unknown]
+    );
+    let [before, matched] = populated.exchange.as_slice() else {
+        panic!("expected two exchange turns");
+    };
+    assert_eq!(before.created_at, None);
+    assert_eq!(
+        matched.created_at,
+        Some(HttpCreatedAt {
+            value: HttpTimePoint::Instant(9_007_199_254_740_993),
+            precision: HttpTimePrecision::Nanos,
+            zone: None,
+        })
+    );
+    let [entity, literal] = populated.claims.as_slice() else {
+        panic!("expected two claims");
+    };
+    assert_eq!(
+        entity.holder.as_ref().map(|holder| holder.name.as_deref()),
+        Some(Some("Ada"))
+    );
+    assert_eq!(
+        entity.relation,
+        RecallClaimRelation::Property {
+            label: "pet".into(),
+            cardinality: RecallPropertyCardinality::One,
+        }
+    );
+    assert_eq!(
+        entity.value,
+        RecallClaimValue::Entity {
+            entity: RecallEntityRef {
+                id: "22222222-2222-2222-2222-222222222222".into(),
+                name: Some("Rex".into()),
+                kind: None,
+            },
+            classes: vec!["dog".into()],
+        }
+    );
+    assert_eq!(
+        (
+            entity.polarity,
+            entity.modality,
+            entity.kind,
+            entity.currency
+        ),
+        (
+            Polarity::Positive,
+            Modality::Actual,
+            RecallClaimKind::State,
+            RecallClaimCurrency::Current
+        )
+    );
+    assert_eq!(entity.event_at_unix_nanos, Some(9_007_199_254_740_993));
+    assert_eq!(entity.sources.count(), 1);
+    assert_eq!(entity.sources.first()[0].session_ordinal, Some(4));
+
+    assert_eq!(literal.holder, None);
+    assert_eq!(
+        literal.value,
+        RecallClaimValue::Literal {
+            text: "glare".into()
+        }
+    );
+    assert_eq!(literal.polarity, Polarity::Negative);
+    assert_eq!(literal.currency, RecallClaimCurrency::Superseded);
+    assert_eq!(literal.sources.count(), 4);
+    assert_eq!(
+        literal
+            .sources
+            .first()
+            .iter()
+            .map(|source| source.memory_id.as_str())
+            .collect::<Vec<_>>(),
+        ["1", "2", "3"]
+    );
+
+    assert_eq!(empty.claims, []);
+    assert_eq!(empty.exchange[0].text, None);
+    assert_eq!(empty.exchange[1].memory_id, "2");
+}
+
+#[test]
+fn http_recall_decodes_facets_with_a_withheld_quote() {
+    let response = decode(&http_recall_fixture()).unwrap();
+    let [facet] = response.facets.as_slice() else {
+        panic!("expected one facet");
+    };
+    assert_eq!(facet.holder().name.as_deref(), Some("Ada"));
+    assert_eq!(facet.key().kind, RecallFacetKeyKind::Relation);
+    assert_eq!((facet.total(), facet.truncated()), (2, true));
+    let [member] = facet.members() else {
+        panic!("expected one member");
+    };
+    assert_eq!(
+        member.claim.value,
+        RecallClaimValue::Quantity {
+            value: "2.5".into(),
+            high: Some("3".into()),
+            unit: Some("kg".into()),
+        }
+    );
+    assert_eq!(member.occurrences[0].quote, None);
+    assert_eq!(
+        member.occurrences[0].at_unix_nanos,
+        1_700_000_000_000_000_000
+    );
+}
+
+#[test]
+fn http_recall_names_unknown_claim_classes_and_values() {
+    let mut fixture = http_recall_fixture();
+    fixture["memories"][0]["claims"][0]["relation"] =
+        json!({"class": "future_class", "label": "x"});
+    fixture["memories"][0]["claims"][0]["value"] = json!({"type": "future_value", "x": 1});
+    fixture["memories"][0]["claims"][0]["currency"] = json!("future_currency");
+    let response = decode(&fixture).unwrap();
+    let claim = &response.memories[0].claims[0];
+    assert_eq!(claim.relation, RecallClaimRelation::Unknown);
+    assert_eq!(claim.value, RecallClaimValue::Unknown);
+    assert_eq!(claim.currency, RecallClaimCurrency::Unknown);
+}
+
+#[test]
+fn http_recall_refuses_evidence_past_its_bounds() {
+    let mut too_many_claims = http_recall_fixture();
+    too_many_claims["memories"][1]["claims"] = json!(vec![literal_claim(); 7]);
+    assert!(decode(&too_many_claims).is_err(), "seven claims on one hit");
+
+    let mut mismatched = http_recall_fixture();
+    mismatched["memories"][0]["claims"][1]["sources"]["count"] = json!(2);
+    assert!(decode(&mismatched).is_err(), "three sources listed for two");
+
+    let mut disagreeing = http_recall_fixture();
+    disagreeing["facets"][0]["truncated"] = json!(false);
+    assert!(
+        decode(&disagreeing).is_err(),
+        "an untruncated facet of two listing one"
+    );
+
+    let mut too_many_facets = http_recall_fixture();
+    too_many_facets["facets"] = json!(vec![facet(); 7]);
+    assert!(decode(&too_many_facets).is_err(), "seven facets");
+}
+
+#[test]
+fn http_recall_requires_claims_and_facets() {
+    let mut no_claims = http_recall_fixture();
+    no_claims["memories"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("claims");
+    let error = decode(&no_claims).unwrap_err();
+    assert!(error.is_data());
+    assert!(
+        error.to_string().contains("missing field `claims`"),
+        "{error}"
+    );
+
+    let mut no_facets = http_recall_fixture();
+    no_facets.as_object_mut().unwrap().remove("facets");
+    let error = decode(&no_facets).unwrap_err();
+    assert!(
+        error.to_string().contains("missing field `facets`"),
+        "{error}"
+    );
+}

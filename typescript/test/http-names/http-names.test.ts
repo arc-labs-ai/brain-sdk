@@ -35,7 +35,7 @@ function edge(...bodies: unknown[]) {
 
 const HIT = {
   exchange: [],
-  matched_statements: [],
+  claims: [],
   memory_id: "340282366920938463463374607431768211455",
   text: "kettle",
   similarity_score: 0.5,
@@ -144,6 +144,7 @@ const TRACE = {
 describe("enumerations", () => {
   it("decodes names, and an unrecognised one as unknown", async () => {
     const { client } = edge({
+      facets: [],
       settled_through_lsn: "0",
       accepted_write_lsn: "0",
       shape: "a_shape_from_tomorrow",
@@ -191,6 +192,7 @@ describe("enumerations", () => {
 
   it("names the pipeline part a recall was read without, an unknown part as unknown", async () => {
     const body = (degraded: string) => ({
+      facets: [],
       settled_through_lsn: "0",
       accepted_write_lsn: "0",
       shape: "passages",
@@ -210,6 +212,7 @@ describe("enumerations", () => {
 
   it("reports a recall's premise check by entity id, an unknown state as unknown", async () => {
     const body = (state: string) => ({
+      facets: [],
       settled_through_lsn: "0",
       accepted_write_lsn: "0",
       shape: "passages",
@@ -311,7 +314,7 @@ describe("enumerations", () => {
   it("sends request enumerations and cursors as the names and hex the edge takes", async () => {
     const { client, sent } = edge(
       { ingested_at: "1" },
-      { memories: [], settled_through_lsn: "0", accepted_write_lsn: "0" },
+      { memories: [], facets: [], settled_through_lsn: "0", accepted_write_lsn: "0" },
       {},
       {
         data: [],
@@ -352,6 +355,7 @@ describe("recall trace", () => {
       evidence_complete: true,
       memories: [],
       shape_disposition: "not_declared",
+      facets: [],
       settled_through_lsn: "0",
       accepted_write_lsn: "0",
       claims: [],
@@ -413,6 +417,7 @@ describe("receipt", () => {
         evidence_complete: true,
         memories: [],
         claims: [],
+        facets: [],
         settled_through_lsn: "0",
         accepted_write_lsn: "0",
         receipt,

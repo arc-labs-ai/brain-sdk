@@ -218,7 +218,7 @@ fn every_claim_value_and_relation_class_round_trips() {
 }
 
 #[test]
-fn a_hit_without_claims_is_refused_and_the_old_key_is_unknown() {
+fn a_hit_whose_claims_key_is_unknown_is_refused() {
     let mut frame = recall_frame();
     let hit = hit_mut(&mut frame);
     let claims = hit
@@ -227,10 +227,10 @@ fn a_hit_without_claims_is_refused_and_the_old_key_is_unknown() {
         .iter_mut()
         .find(|(key, _)| key.as_text() == Some("claims"))
         .unwrap();
-    claims.0 = text("matched_statements");
+    claims.0 = text("unknown_evidence");
     claims.1 = Value::Array(Vec::new());
     let error = decode_error(&frame);
-    assert!(error.contains("matched_statements"), "{error}");
+    assert!(error.contains("unknown_evidence"), "{error}");
 }
 
 #[test]

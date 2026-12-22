@@ -11,7 +11,7 @@ export type { RecallTraceLane } from "../wire/recall-trace-lane.js";
 import type { AgentKindWire, SourceKindWire } from "../wire/source-kind.js";
 export type { AgentKindWire, SourceKindWire } from "../wire/source-kind.js";
 import { BrainHttpError } from "./errors.js";
-import { decimalU64 as parseDecimalU64 } from "./json.js";
+import { checkRelationQualifiers, isU32, decimalU64 as parseDecimalU64 } from "./json.js";
 import type { HttpMetadata } from "./metadata.js";
 /**
  * The Brain HTTP contract — request/response shapes for {@link BrainHttpClient}.
@@ -602,13 +602,144 @@ export interface ExchangeMember {
   matched: boolean;
 }
 
-export interface MatchedStatement {
-  text: string;
-  subject: string;
-  eventAtUnixNanos: bigint | null;
-  /** Whether the statement affirms or denies what `text` renders. */
-  polarity: Polarity;
+/** Most claims one recall hit carries. */
+export const MAX_RECALL_HIT_CLAIMS = 6;
+/** Most citing memories a claim lists; `sources.count` keeps the rest. */
+export const MAX_RECALL_LISTED_CLAIM_SOURCES = 3;
+/** Most entity classes an entity claim value carries. */
+export const MAX_RECALL_VALUE_CLASSES = 2;
+/** Most facets one recall response carries. */
+export const MAX_RECALL_FACETS = 6;
+/** Most members one facet lists; `total` keeps the scanned count. */
+export const MAX_RECALL_FACET_MEMBERS = 32;
+/** Most occurrences one facet member lists. */
+export const MAX_RECALL_MEMBER_OCCURRENCES = 8;
+/** Most occurrences across every facet of one recall response. */
+export const MAX_RECALL_FACET_OCCURRENCES = 64;
+/** Longest occurrence quote, in UTF-8 bytes. */
+export const MAX_RECALL_OCCURRENCE_QUOTE_BYTES = 160;
+
+/** An entity a recall claim or facet names. */
+export interface RecallEntityRef {
+  /** The entity's UUID. */
+  id: string;
+  /** The entity's canonical name; `null` when it is unnamed. */
+  name: string | null;
+  /** The entity's open, coarse kind (`person`, `place`, `thing` or a user
+   * label); `null` when no labelled evidence created it. */
+  kind: string | null;
 }
+
+/** How many current values a property holds. */
+export type RecallPropertyCardinality = "one" | "many" | "unknown";
+
+/** The relation a claim states, by `class`: what the holder has, a property
+ * with one value at a time or many, a coined predicate sense, or a predicate
+ * the space's schema declares. */
+export type RecallClaimRelation =
+  | { class: "holding"; label: string }
+  | { class: "property"; label: string; cardinality: RecallPropertyCardinality }
+  | { class: "sense"; label: string }
+  | { class: "declared"; label: string }
+  | { class: "unknown"; label: string };
+
+/** The value a claim states, by `type`. */
+export type RecallClaimValue =
+  /** A resolved entity and at most two of its classes (`dog`, `tournament`). */
+  | { type: "entity"; entity: RecallEntityRef; classes: string[] }
+  /** Text the claim states as written. */
+  | { type: "literal"; text: string }
+  /** An exact decimal amount, or the range `value..=high`, in `unit`. */
+  | { type: "quantity"; value: string; high: string | null; unit: string | null }
+  /** A stated time in its ISO 8601 / EDTF form. */
+  | { type: "time"; stated: string }
+  | { type: "unknown" };
+
+/** Whether a claim reports an event or a state. */
+export type RecallClaimKind = "event" | "state" | "unknown";
+
+/** Whether a claim is in force when the recall runs: `ended` when its
+ * validity window closed, `superseded` when a later claim in its cell
+ * displaced it, `contested` when its cell is disputed and none is current. */
+export type RecallClaimCurrency = "current" | "ended" | "superseded" | "contested" | "unknown";
+
+/** One memory that cites a claim. */
+export interface RecallClaimSource {
+  /** Decimal memory id. */
+  memoryId: string;
+  sessionOrdinal: number | null;
+}
+
+/** How many memories cite a claim; `first` lists exactly
+ * `min(count, 3)` of them. */
+export interface RecallClaimSources {
+  count: number;
+  first: RecallClaimSource[];
+}
+
+/** One claim a recalled memory evidences, attributed to its holder. */
+export interface RecallHitClaim {
+  /** The entity the claim is about or that holds the value; `null` when the
+   * subject is not a resolved entity. */
+  holder: RecallEntityRef | null;
+  /** The subject as the citing memory spells it. */
+  subjectText: string;
+  relation: RecallClaimRelation;
+  value: RecallClaimValue;
+  /** Whether the source affirms the claim or denies it. */
+  polarity: Polarity;
+  /** Whether the claim is actual or qualified (intended, possible, ...). */
+  modality: Modality;
+  kind: RecallClaimKind;
+  /** The claim's absolute event time; `null` when it states none. */
+  eventAtUnixNanos: bigint | null;
+  currency: RecallClaimCurrency;
+  sources: RecallClaimSources;
+}
+
+/** Whether a facet key names one relation sense group, the values of one
+ * entity class, or everything the holder holds. */
+export type RecallFacetKeyKind = "relation" | "class" | "holds" | "unknown";
+
+/** What a facet groups its members by. */
+export interface RecallFacetKey {
+  /** The relation, class or holds label the facet was read under. */
+  label: string;
+  kind: RecallFacetKeyKind;
+}
+
+/** One occurrence of a facet member: a citing memory on one day. */
+export interface RecallFacetOccurrence {
+  /** Decimal memory id. */
+  memoryId: string;
+  sessionOrdinal: number | null;
+  /** The claim's event time, else the citing memory's record time. */
+  atUnixNanos: bigint;
+  /** The cited text, at most 160 UTF-8 bytes; `null` when the request set
+   * `includeText` to false. */
+  quote: string | null;
+}
+
+/** One member of a facet and at most eight of its occurrences. */
+export interface RecallFacetMember {
+  claim: RecallHitClaim;
+  occurrences: RecallFacetOccurrence[];
+}
+
+/** A facet: the live members one holder has under one key. `total` is the
+ * scanned member count; an untruncated facet lists every member, a truncated
+ * one lists fewer (at most 32). */
+export interface RecallFacet {
+  holder: RecallEntityRef;
+  key: RecallFacetKey;
+  members: RecallFacetMember[];
+  total: number;
+  truncated: boolean;
+}
+
+/** A part of a recall response's evidence: the claims on its hits, or its
+ * facets. */
+export type RecallTraceEvidencePart = "claims" | "facets" | "unknown";
 export interface RecallRelation {
   fromName: string | null;
   predicate: string;
@@ -655,7 +786,9 @@ export interface MemoryResult
   edges: RecallEdge[] | null;
   /** The retriever lanes that found this hit. */
   contributingRetrievers: RetrieverName[];
-  matchedStatements: MatchedStatement[];
+  /** The claims this memory evidences that helped retrieve it, each
+   * attributed to its holder; at most six, empty when none did. */
+  claims: RecallHitClaim[];
   exchange: ExchangeMember[];
   lsn: bigint;
   flags: number;
@@ -702,6 +835,9 @@ export interface RecallTraceDiagnostics {
   graphSeedIds: string[];
   graphPeerIds: string[];
   graphTruncations: number;
+  /** Parts of the response's evidence a read fault left out; empty when it
+   * carries every claim and facet the recall read. */
+  omittedEvidence: RecallTraceEvidencePart[];
 }
 
 /** How one memory was reached: `seed -[r1]-> entity -[r2]-> target`.
@@ -921,6 +1057,10 @@ export interface RecallResult extends HttpMetadata {
   cell?: RecallCell;
   /** The claims read from the declared cell. */
   claims: RecallClaim[];
+  /** What each holder the query binds has under each key it binds, past the
+   * hit limit, from the final frame: at most six facets with at most 64
+   * occurrences across them. Empty when the query binds none. */
+  facets: RecallFacet[];
   /** The hex cursor for the next page of claims; absent on the last page.
    * Send it back as `claimsCursor`. */
   claimsNextCursor?: string;
@@ -953,6 +1093,94 @@ export function decodeRecallResult(value: RecallResult): RecallResult {
 
 function invalidRecallField(field: string): never {
   throw new BrainHttpError(0, "protocol", `invalid recall field: ${field}`);
+}
+
+const UTF8 = new TextEncoder();
+
+function checkEntityRef(entity: RecallEntityRef | null | undefined, field: string): void {
+  if (
+    typeof entity?.id !== "string" ||
+    (entity.name !== null && typeof entity.name !== "string") ||
+    (entity.kind !== null && typeof entity.kind !== "string")
+  ) {
+    invalidRecallField(field);
+  }
+}
+
+/** Refuse a claim that breaks the edge's contract: an unknown qualifier, more
+ * classes than an entity value carries, or a source list that is not exactly
+ * `min(count, 3)` long. */
+function checkHitClaim(claim: RecallHitClaim): void {
+  if (claim === null || typeof claim !== "object") invalidRecallField("claims");
+  if (claim.holder !== null) checkEntityRef(claim.holder, "claims.holder");
+  if (typeof claim.subjectText !== "string") invalidRecallField("claims.subject_text");
+  checkRelationQualifiers(claim);
+  if (typeof claim.relation?.label !== "string") invalidRecallField("claims.relation");
+  const value = claim.value;
+  if (value?.type === "entity") {
+    checkEntityRef(value.entity, "claims.value.entity");
+    if (!Array.isArray(value.classes) || value.classes.length > MAX_RECALL_VALUE_CLASSES) {
+      invalidRecallField("claims.value.classes");
+    }
+  }
+  const sources = claim.sources;
+  if (!isU32(sources?.count) || !Array.isArray(sources.first)) {
+    invalidRecallField("claims.sources");
+  }
+  if (sources.first.length !== Math.min(sources.count, MAX_RECALL_LISTED_CLAIM_SOURCES)) {
+    invalidRecallField("claims.sources.first");
+  }
+}
+
+/** Refuse a hit whose `claims` is missing, over its cap or malformed. */
+export function checkRecallHitClaims(claims: unknown): void {
+  if (!Array.isArray(claims)) {
+    throw new SyntaxError("expected claims to be an array in a recall hit");
+  }
+  if (claims.length > MAX_RECALL_HIT_CLAIMS) invalidRecallField("claims");
+  for (const claim of claims as RecallHitClaim[]) checkHitClaim(claim);
+}
+
+/** Refuse `facets` over any cap, a quote over its byte bound, or a facet
+ * whose `total` disagrees with the members it lists. */
+export function checkRecallFacets(facets: unknown): void {
+  if (!Array.isArray(facets)) invalidRecallField("facets");
+  if (facets.length > MAX_RECALL_FACETS) invalidRecallField("facets");
+  let occurrences = 0;
+  for (const facet of facets as RecallFacet[]) {
+    checkEntityRef(facet?.holder, "facets.holder");
+    const { members, total, truncated } = facet;
+    if (!Array.isArray(members) || members.length > MAX_RECALL_FACET_MEMBERS) {
+      invalidRecallField("facets.members");
+    }
+    if (
+      !isU32(total) ||
+      typeof truncated !== "boolean" ||
+      (truncated ? total < members.length : total !== members.length)
+    ) {
+      invalidRecallField("facets.total");
+    }
+    for (const member of members) {
+      checkHitClaim(member?.claim);
+      const listed = member.occurrences;
+      if (!Array.isArray(listed) || listed.length > MAX_RECALL_MEMBER_OCCURRENCES) {
+        invalidRecallField("facets.members.occurrences");
+      }
+      occurrences += listed.length;
+      for (const occurrence of listed) {
+        const quote = occurrence?.quote;
+        if (
+          typeof occurrence?.memoryId !== "string" ||
+          (quote !== null &&
+            (typeof quote !== "string" ||
+              UTF8.encode(quote).length > MAX_RECALL_OCCURRENCE_QUOTE_BYTES))
+        ) {
+          invalidRecallField("facets.members.occurrences");
+        }
+      }
+    }
+  }
+  if (occurrences > MAX_RECALL_FACET_OCCURRENCES) invalidRecallField("facets");
 }
 
 // --- forget ---------------------------------------------------------------

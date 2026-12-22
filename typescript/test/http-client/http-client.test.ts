@@ -264,7 +264,13 @@ describe("routing and auth", () => {
       () => client.recall({ query: "q" }),
       "POST",
       "/v1/recall",
-      { answer_kind: "none", memories: [], settled_through_lsn: "0", accepted_write_lsn: "0" },
+      {
+        answer_kind: "none",
+        memories: [],
+        facets: [],
+        settled_through_lsn: "0",
+        accepted_write_lsn: "0",
+      },
     ],
     [
       "forget",
@@ -993,7 +999,7 @@ describe("supersession, provenance and merge redirects", () => {
       [
         200,
         `{
-                "shape":"passages","evidence_complete":true,"memories":[],
+                "shape":"passages","evidence_complete":true,"memories":[],"facets":[],
                 "settled_through_lsn":"9007199254740993","accepted_write_lsn":"18446744073709551615",
                 "trace":{
                     "retrievers": [],
@@ -1044,7 +1050,10 @@ describe("supersession, provenance and merge redirects", () => {
     ["settledThroughLsn", { accepted_write_lsn: "0" }],
     ["acceptedWriteLsn", { settled_through_lsn: "0" }],
     ["settledThroughLsn", { settled_through_lsn: 7, accepted_write_lsn: "0" }],
-    ["acceptedWriteLsn", { settled_through_lsn: "0", accepted_write_lsn: "18446744073709551616" }],
+    [
+      "acceptedWriteLsn",
+      { facets: [], settled_through_lsn: "0", accepted_write_lsn: "18446744073709551616" },
+    ],
   ] as const)(
     "rejects a recall answer whose %s watermark is absent or malformed",
     async (field, marks) => {
@@ -1061,11 +1070,23 @@ describe("supersession, provenance and merge redirects", () => {
     replies = [
       [
         200,
-        { answer_kind: "none", memories: [], settled_through_lsn: "0", accepted_write_lsn: "0" },
+        {
+          answer_kind: "none",
+          memories: [],
+          facets: [],
+          settled_through_lsn: "0",
+          accepted_write_lsn: "0",
+        },
       ],
       [
         200,
-        { answer_kind: "none", memories: [], settled_through_lsn: "0", accepted_write_lsn: "0" },
+        {
+          answer_kind: "none",
+          memories: [],
+          facets: [],
+          settled_through_lsn: "0",
+          accepted_write_lsn: "0",
+        },
       ],
     ];
     await client.recall({ query: "kettle" });
@@ -1150,6 +1171,7 @@ describe("write assertion contracts", () => {
         {
           shape: "passages",
           evidence_complete: true,
+          facets: [],
           settled_through_lsn: "0",
           accepted_write_lsn: "0",
           memories: [
@@ -1159,7 +1181,7 @@ describe("write assertion contracts", () => {
                 { text: "deploy dashboard screenshot", media_type: "image/png" },
                 { text: "release notes", media_type: "text/markdown" },
               ],
-              matched_statements: [],
+              claims: [],
               exchange: [neighbor, { ...member, matched: true }],
             },
           ],
@@ -2090,7 +2112,13 @@ describe("retry", () => {
       ],
       [
         200,
-        { answer_kind: "none", memories: [], settled_through_lsn: "0", accepted_write_lsn: "0" },
+        {
+          answer_kind: "none",
+          memories: [],
+          facets: [],
+          settled_through_lsn: "0",
+          accepted_write_lsn: "0",
+        },
       ],
     ];
     await client.recall({ query: "anything" });

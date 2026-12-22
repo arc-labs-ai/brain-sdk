@@ -48,6 +48,11 @@ Relevance = Literal["unjudged", "matched", "no_match", "unknown"]
 RecallDegraded = Literal["semantic_unavailable", "unknown"]
 PremiseState = Literal["supported", "contradicted", "no_evidence", "contested", "unknown"]
 RetrieverName = Literal["semantic", "lexical", "graph", "statement", "unknown"]
+RecallClaimKind = Literal["event", "state", "unknown"]
+RecallClaimCurrency = Literal["current", "ended", "superseded", "contested", "unknown"]
+RecallPropertyCardinality = Literal["one", "many", "unknown"]
+RecallFacetKeyKind = Literal["relation", "class", "holds", "unknown"]
+RecallTraceEvidencePart = Literal["claims", "facets", "unknown"]
 EdgeKind = Literal[
     "caused",
     "followed_by",

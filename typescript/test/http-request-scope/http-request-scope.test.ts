@@ -64,6 +64,7 @@ const EMPTY_RECALL = {
   shape: "passages",
   evidence_complete: true,
   memories: [],
+  facets: [],
   settled_through_lsn: "0",
   accepted_write_lsn: "0",
 };
@@ -107,7 +108,7 @@ describe("recall scores", () => {
         {
           memory_id: "1",
           exchange: [],
-          matched_statements: [],
+          claims: [],
           text: "t",
           similarity_score: 0,
           fused_score: 0.031,
@@ -132,7 +133,7 @@ describe("recall scores", () => {
         {
           memory_id: "1",
           exchange: [],
-          matched_statements: [],
+          claims: [],
           text: "t",
           similarity_score: 0.7,
           fused_score: 0.5,

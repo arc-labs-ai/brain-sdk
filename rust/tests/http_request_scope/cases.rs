@@ -1,7 +1,7 @@
 use super::BrainHttpClient;
 use crate::http::{
-    CreateEntityInput, ListEntitiesQuery, MatchedStatement, MemoryResult, PutLlmCredentialInput,
-    RecallInput, RetrieverName,
+    CreateEntityInput, ListEntitiesQuery, MemoryResult, PutLlmCredentialInput, RecallInput,
+    RetrieverName,
 };
 use std::sync::{Arc, Mutex};
 
@@ -211,7 +211,7 @@ fn a_recall_hit_decodes_its_fused_and_rerank_scores() {
             "rerank_score":0.88,"confidence":0.9,"salience":0.5,"kind":"episodic",
             "ingested_at":"7","creator":null,
             "space_id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b","session_id":"0",
-            "last_accessed_at_unix_nanos":7,"edges":null,"contributing_retrievers":["semantic"],"exchange":[],"matched_statements":[],
+            "last_accessed_at_unix_nanos":7,"edges":null,"contributing_retrievers":["semantic"],"exchange":[],"claims":[],
             "salience_initial":0.5,"access_count":0,"lsn":"1","flags":0,
             "consolidated_at_unix_nanos":null,
             "edges_out_count":0,"edges_in_count":0}"#,
@@ -227,7 +227,7 @@ fn a_recall_hit_decodes_its_fused_and_rerank_scores() {
             "rerank_score":null,"confidence":0.9,"salience":0.5,"kind":"episodic",
             "ingested_at":"7","creator":null,
             "space_id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b","session_id":"0",
-            "last_accessed_at_unix_nanos":7,"edges":null,"contributing_retrievers":["semantic"],"exchange":[],"matched_statements":[],
+            "last_accessed_at_unix_nanos":7,"edges":null,"contributing_retrievers":["semantic"],"exchange":[],"claims":[],
             "salience_initial":0.5,"access_count":0,"lsn":"1","flags":0,
             "consolidated_at_unix_nanos":null,
             "edges_out_count":0,"edges_in_count":0}"#,
@@ -237,27 +237,30 @@ fn a_recall_hit_decodes_its_fused_and_rerank_scores() {
 }
 
 #[test]
-fn a_recall_hit_needs_matched_statements_with_unix_nanos_event_times() {
-    let hit = |matched: &str| {
+fn a_recall_hit_needs_claims_with_unix_nanos_event_times() {
+    let hit = |claims: &str| {
         serde_json::from_str::<MemoryResult>(&format!(
             r#"{{"memory_id":"1","text":"t","similarity_score":0.0,"fused_score":0.5,
                 "rerank_score":null,"confidence":0.9,"salience":0.5,"kind":"episodic",
                 "ingested_at":"7","creator":null,"space_id":null,"session_id":"0",
                 "last_accessed_at_unix_nanos":7,"edges":null,
-                "contributing_retrievers":["statement"],"exchange":[]{matched},
+                "contributing_retrievers":["statement"],"exchange":[]{claims},
                 "salience_initial":0.5,"access_count":0,"lsn":"1","flags":0,
                 "consolidated_at_unix_nanos":null,
                 "edges_out_count":0,"edges_in_count":0}}"#
         ))
     };
-    assert!(hit("").is_err(), "matched_statements is required");
+    assert!(hit("").is_err(), "claims is required");
     assert!(hit(
-        r#","matched_statements":[{"text":"t","subject":"s","event_at_unix_nanos":"2026-01-01T00:00:00Z"}]"#
+        r#","claims":[{"holder":null,"subject_text":"s","relation":{"class":"sense","label":"r"},
+            "value":{"type":"literal","text":"t"},"polarity":"positive","modality":"actual",
+            "kind":"event","event_at_unix_nanos":"2026-01-01T00:00:00Z","currency":"current",
+            "sources":{"count":0,"first":[]}}]"#
     )
     .is_err());
-    let decoded = hit(r#","matched_statements":[]"#).unwrap();
+    let decoded = hit(r#","claims":[]"#).unwrap();
     assert_eq!(decoded.contributing_retrievers, [RetrieverName::Statement]);
-    assert_eq!(decoded.matched_statements, [] as [MatchedStatement; 0]);
+    assert_eq!(decoded.claims, []);
 }
 
 #[test]
@@ -266,7 +269,7 @@ fn a_recall_hit_without_fused_score_is_refused() {
         r#"{"memory_id":"1","text":"t","similarity_score":0.7,"rerank_score":null,
             "confidence":0.9,"salience":0.5,"kind":"episodic","ingested_at":"7","creator":null,
             "space_id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b","session_id":"0",
-            "last_accessed_at_unix_nanos":7,"edges":null,"contributing_retrievers":["semantic"],"exchange":[],"matched_statements":[],
+            "last_accessed_at_unix_nanos":7,"edges":null,"contributing_retrievers":["semantic"],"exchange":[],"claims":[],
             "salience_initial":0.5,"access_count":0,"lsn":"1","flags":0,
             "consolidated_at_unix_nanos":null,
             "edges_out_count":0,"edges_in_count":0}"#,

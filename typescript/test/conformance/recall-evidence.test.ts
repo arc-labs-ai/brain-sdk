@@ -179,13 +179,13 @@ describe("recall evidence", () => {
     expect(decodeRecallResponse(bytes).memories[0]!.claims).toEqual(claims);
   });
 
-  it("a hit without claims is refused and the old key is unknown", () => {
+  it("a hit without claims is refused and an unknown key is named", () => {
     const frame = recallFrame();
     const memory = hit(frame);
     memory.delete("claims");
     expect(decodeError(frame)).toContain("missing field: claims");
-    memory.set("matched_statements", []);
-    expect(decodeError(frame)).toContain("matched_statements");
+    memory.set("unknown_evidence", []);
+    expect(decodeError(frame)).toContain("unknown_evidence");
   });
 
   it("a hit over six claims is refused", () => {

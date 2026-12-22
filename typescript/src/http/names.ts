@@ -39,7 +39,14 @@ import type {
   SchemaDropTarget,
   SchemaSeverity,
   PremiseState,
+  RecallClaimCurrency,
+  RecallClaimKind,
+  RecallClaimRelation,
+  RecallClaimValue,
   RecallDegraded,
+  RecallFacetKeyKind,
+  RecallPropertyCardinality,
+  RecallTraceEvidencePart,
   Relevance,
   ShapeDisposition,
   StageKind,
@@ -232,10 +239,43 @@ const DROP_REASON = names<DropReason>({
   lane_declined: true,
 });
 
+const RECALL_CLAIM: NameSpec = {
+  relation: {
+    class: names<RecallClaimRelation["class"]>({
+      holding: true,
+      property: true,
+      sense: true,
+      declared: true,
+    }),
+    cardinality: names<RecallPropertyCardinality>({ one: true, many: true }),
+  },
+  value: {
+    type: names<RecallClaimValue["type"]>({
+      entity: true,
+      literal: true,
+      quantity: true,
+      time: true,
+    }),
+  },
+  kind: names<RecallClaimKind>({ event: true, state: true }),
+  currency: names<RecallClaimCurrency>({
+    current: true,
+    ended: true,
+    superseded: true,
+    contested: true,
+  }),
+};
+const RECALL_FACET: NameSpec = {
+  key: { kind: names<RecallFacetKeyKind>({ relation: true, class: true, holds: true }) },
+  members: { claim: RECALL_CLAIM },
+};
+const RECALL_EVIDENCE_PART = names<RecallTraceEvidencePart>({ claims: true, facets: true });
+
 const TRACE_ITEM: NameSpec = { kind: TRACE_ITEM_KIND };
 const STAGE_ARTIFACT: NameSpec = { record: { kind: MEMORY_KIND } };
 
 const RECALL_TRACE: NameSpec = {
+  diagnostics: { omittedEvidence: RECALL_EVIDENCE_PART },
   retrievers: {
     name: RETRIEVER_NAME,
     status: RETRIEVER_STATUS,
@@ -271,7 +311,9 @@ export const RESULT_NAMES = {
       kind: MEMORY_KIND,
       contributingRetrievers: RETRIEVER_NAME,
       edges: { kind: EDGE_KIND },
+      claims: RECALL_CLAIM,
     },
+    facets: RECALL_FACET,
     shapeDisposition: SHAPE_DISPOSITION,
     relevance: RELEVANCE,
     premise: { state: PREMISE_STATE },

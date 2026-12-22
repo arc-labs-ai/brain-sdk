@@ -47,7 +47,12 @@ from .names import (
     PremiseState,
     ProjectorDropCause,
     ReadStrategy,
+    RecallClaimCurrency,
+    RecallClaimKind,
     RecallDegraded,
+    RecallFacetKeyKind,
+    RecallPropertyCardinality,
+    RecallTraceEvidencePart,
     Relevance,
     ResolutionOutcome,
     ResolutionTier,
@@ -717,19 +722,281 @@ class ExchangeMember:
         )
 
 
-@dataclass
-class MatchedStatement:
-    """A rendered statement that matched a recalled memory."""
+#: Most claims one recall hit carries.
+MAX_RECALL_HIT_CLAIMS = 6
+#: Most citing memories a claim lists.
+MAX_RECALL_CLAIM_SOURCES = 3
+#: Most entity classes a claim's entity value carries.
+MAX_RECALL_VALUE_CLASSES = 2
+#: Most facets one recall response carries.
+MAX_RECALL_FACETS = 6
+#: Most members one facet lists.
+MAX_RECALL_FACET_MEMBERS = 32
+#: Most occurrences one facet member lists.
+MAX_RECALL_MEMBER_OCCURRENCES = 8
 
-    text: str
-    subject: str
-    event_at_unix_nanos: Optional[int]
-    #: Whether the statement affirms or denies what ``text`` renders.
-    polarity: Polarity
+
+def _bounded(rows: list[Any], limit: int, name: str) -> list[Any]:
+    if len(rows) > limit:
+        raise ValueError(f"{name}: {len(rows)} items exceed the cap of {limit}")
+    return rows
+
+
+@dataclass(frozen=True)
+class RecallEntityRef:
+    """An entity a recall claim or facet names."""
+
+    #: The entity's UUID.
+    id: str
+    #: The entity's canonical name; ``None`` when it is unnamed.
+    name: str | None
+    #: The entity's open, coarse kind (``person``, ``place``, ``thing`` or a
+    #: user label); ``None`` when no labelled evidence created it.
+    kind: str | None
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> MatchedStatement:
-        return cls(d["text"], d["subject"], d.get("event_at_unix_nanos"), Polarity(d["polarity"]))
+    def from_dict(cls, d: dict[str, Any]) -> RecallEntityRef:
+        return cls(id=d["id"], name=d["name"], kind=d["kind"])
+
+
+@dataclass(frozen=True)
+class RecallClaimRelation:
+    """The relation a claim states: ``class_`` is ``holding``, ``property``
+    (with :attr:`cardinality`), ``sense``, ``declared``, or ``unknown`` from a
+    server this build cannot name."""
+
+    class_: Literal["holding", "property", "sense", "declared", "unknown"]
+    label: str
+    #: ``one`` or ``many`` for a ``property``; ``None`` for every other class.
+    cardinality: RecallPropertyCardinality | None = None
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallClaimRelation:
+        class_ = decode(Literal["holding", "property", "sense", "declared", "unknown"], d["class"])
+        cardinality = (
+            decode(RecallPropertyCardinality, d["cardinality"]) if class_ == "property" else None
+        )
+        return cls(class_=class_, label=d.get("label", ""), cardinality=cardinality)
+
+
+@dataclass(frozen=True)
+class RecallEntityValue:
+    """A resolved entity and at most two of its classes (``dog``,
+    ``tournament``)."""
+
+    entity: RecallEntityRef
+    classes: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class RecallLiteralValue:
+    """Text the claim states as written."""
+
+    text: str
+
+
+@dataclass(frozen=True)
+class RecallQuantityValue:
+    """An exact decimal amount, or the range ``value..=high``, in ``unit``."""
+
+    value: str
+    high: str | None
+    unit: str | None
+
+
+@dataclass(frozen=True)
+class RecallTimeValue:
+    """A stated time in its ISO 8601 / EDTF form."""
+
+    stated: str
+
+
+@dataclass(frozen=True)
+class RecallUnknownValue:
+    """A value type this build cannot name."""
+
+    type: str
+
+
+#: The value a claim states, by its ``type``.
+RecallClaimValue = Union[
+    RecallEntityValue, RecallLiteralValue, RecallQuantityValue, RecallTimeValue, RecallUnknownValue
+]
+
+
+def _recall_claim_value(d: dict[str, Any]) -> RecallClaimValue:
+    kind = d["type"]
+    if kind == "entity":
+        classes = _bounded(list(d["classes"]), MAX_RECALL_VALUE_CLASSES, "classes")
+        return RecallEntityValue(RecallEntityRef.from_dict(d["entity"]), tuple(classes))
+    if kind == "literal":
+        return RecallLiteralValue(d["text"])
+    if kind == "quantity":
+        return RecallQuantityValue(d["value"], d["high"], d["unit"])
+    if kind == "time":
+        return RecallTimeValue(d["stated"])
+    return RecallUnknownValue(kind)
+
+
+@dataclass(frozen=True)
+class RecallClaimSource:
+    """One memory that cites a claim."""
+
+    #: Decimal memory id.
+    memory_id: str
+    session_ordinal: int | None
+
+
+@dataclass(frozen=True)
+class RecallClaimSources:
+    """How many memories cite a claim, with the first of them listed.
+
+    Lists exactly ``min(count, MAX_RECALL_CLAIM_SOURCES)`` sources; decoding
+    refuses any other number."""
+
+    count: int
+    first: tuple[RecallClaimSource, ...]
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallClaimSources:
+        first = _bounded(list(d["first"]), MAX_RECALL_CLAIM_SOURCES, "first")
+        count = d["count"]
+        if len(first) != min(count, MAX_RECALL_CLAIM_SOURCES):
+            raise ValueError(f"{len(first)} listed claim sources do not match a count of {count}")
+        return cls(
+            count=count,
+            first=tuple(
+                RecallClaimSource(source["memory_id"], source["session_ordinal"])
+                for source in first
+            ),
+        )
+
+
+@dataclass(frozen=True)
+class RecallHitClaim:
+    """One claim a recalled memory evidences, attributed to its holder."""
+
+    #: The entity the claim is about or that holds the value; ``None`` when
+    #: the subject is not a resolved entity.
+    holder: RecallEntityRef | None
+    #: The subject as the citing memory spells it.
+    subject_text: str
+    relation: RecallClaimRelation
+    value: RecallClaimValue
+    #: Whether the source affirms the claim or denies it.
+    polarity: Polarity
+    #: Whether the claim is actual or qualified (intended, possible, ...).
+    modality: Modality
+    kind: RecallClaimKind
+    #: The claim's absolute event time; ``None`` when it states none.
+    event_at_unix_nanos: int | None
+    currency: RecallClaimCurrency
+    sources: RecallClaimSources
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallHitClaim:
+        event_at = d["event_at_unix_nanos"]
+        if event_at is not None and (type(event_at) is not int or event_at < 0):
+            raise ValueError(f"invalid event_at_unix_nanos: {event_at!r}")
+        return cls(
+            holder=_optional(d, "holder", RecallEntityRef.from_dict),
+            subject_text=d["subject_text"],
+            relation=RecallClaimRelation.from_dict(d["relation"]),
+            value=_recall_claim_value(d["value"]),
+            polarity=Polarity(d["polarity"]),
+            modality=Modality(d["modality"]),
+            kind=decode(RecallClaimKind, d["kind"]),
+            event_at_unix_nanos=event_at,
+            currency=decode(RecallClaimCurrency, d["currency"]),
+            sources=RecallClaimSources.from_dict(d["sources"]),
+        )
+
+
+def _recall_hit_claims(rows: list[Any]) -> list[RecallHitClaim]:
+    return [
+        RecallHitClaim.from_dict(claim)
+        for claim in _bounded(list(rows), MAX_RECALL_HIT_CLAIMS, "claims")
+    ]
+
+
+@dataclass(frozen=True)
+class RecallFacetKey:
+    """What a facet groups its members by."""
+
+    #: The relation, class or holds label the facet was read under.
+    label: str
+    kind: RecallFacetKeyKind
+
+
+@dataclass(frozen=True)
+class RecallFacetOccurrence:
+    """One occurrence of a facet member: a citing memory on one day."""
+
+    #: Decimal memory id.
+    memory_id: str
+    session_ordinal: int | None
+    #: The claim's event time, else the citing memory's record time.
+    at_unix_nanos: int
+    #: The cited text, at most 160 UTF-8 bytes; ``None`` when the request set
+    #: ``include_text`` to false.
+    quote: str | None
+
+
+@dataclass(frozen=True)
+class RecallFacetMember:
+    """One member of a facet and where it occurred."""
+
+    claim: RecallHitClaim
+    occurrences: tuple[RecallFacetOccurrence, ...]
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallFacetMember:
+        occurrences = _bounded(list(d["occurrences"]), MAX_RECALL_MEMBER_OCCURRENCES, "occurrences")
+        return cls(
+            claim=RecallHitClaim.from_dict(d["claim"]),
+            occurrences=tuple(
+                RecallFacetOccurrence(
+                    memory_id=o["memory_id"],
+                    session_ordinal=o["session_ordinal"],
+                    at_unix_nanos=o["at_unix_nanos"],
+                    quote=o["quote"],
+                )
+                for o in occurrences
+            ),
+        )
+
+
+@dataclass(frozen=True)
+class RecallFacet:
+    """A facet: the live members one holder has under one key.
+
+    ``total`` is the scanned member count. An untruncated facet lists every
+    member, so ``total`` equals the member count; a truncated one lists fewer.
+    Decoding refuses a facet whose total disagrees with its members."""
+
+    holder: RecallEntityRef
+    key: RecallFacetKey
+    members: tuple[RecallFacetMember, ...]
+    total: int
+    truncated: bool
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallFacet:
+        members = _bounded(list(d["members"]), MAX_RECALL_FACET_MEMBERS, "members")
+        total, truncated = d["total"], d["truncated"]
+        if (total < len(members)) if truncated else (total != len(members)):
+            raise ValueError(
+                f"a facet total of {total} disagrees with {len(members)} members "
+                f"(truncated: {truncated})"
+            )
+        key = d["key"]
+        return cls(
+            holder=RecallEntityRef.from_dict(d["holder"]),
+            key=RecallFacetKey(key["label"], decode(RecallFacetKeyKind, key["kind"])),
+            members=tuple(RecallFacetMember.from_dict(member) for member in members),
+            total=total,
+            truncated=truncated,
+        )
 
 
 class RecallRelation(TypedDict):
@@ -809,8 +1076,10 @@ class MemoryResult:
     edges_out_count: int
     edges_in_count: int
 
-    #: Rendered statements that matched this memory.
-    matched_statements: list[MatchedStatement]
+    #: The claims this memory evidences that helped retrieve it, each
+    #: attributed to its holder; at most ``MAX_RECALL_HIT_CLAIMS``, empty when
+    #: none did.
+    claims: list[RecallHitClaim]
     exchange: list[ExchangeMember]
 
     #: What this memory is connected to — the entities, statements and
@@ -855,9 +1124,7 @@ class MemoryResult:
             edges_in_count=d["edges_in_count"],
             graph=_optional(d, "graph", _recall_graph),
             exchange=[ExchangeMember.from_dict(member) for member in d["exchange"]],
-            matched_statements=[
-                MatchedStatement.from_dict(statement) for statement in d["matched_statements"]
-            ],
+            claims=_recall_hit_claims(d["claims"]),
         )
 
 
@@ -915,6 +1182,10 @@ class RecallResult(HttpMetadata):
     shape_disposition: ShapeDisposition
     #: The claims read from the declared cell.
     claims: list[RecallClaim]
+    #: What each holder the query binds has under each key it binds, past the
+    #: hit limit, from the final frame; at most ``MAX_RECALL_FACETS``, empty
+    #: when the query binds none.
+    facets: list[RecallFacet]
     is_final: bool
     cumulative_count: int
     #: The space's settled watermark when the read started: every write at or
@@ -959,6 +1230,10 @@ class RecallResult(HttpMetadata):
             memories=[MemoryResult.from_dict(m) for m in d["memories"]],
             shape_disposition=decode(ShapeDisposition, d["shape_disposition"]),
             claims=[RecallClaim.from_dict(c) for c in d["claims"]],
+            facets=[
+                RecallFacet.from_dict(f)
+                for f in _bounded(list(d["facets"]), MAX_RECALL_FACETS, "facets")
+            ],
             claims_next_cursor=d.get("claims_next_cursor"),
             is_final=d["is_final"],
             cumulative_count=d["cumulative_count"],
@@ -5284,6 +5559,9 @@ class RecallTraceDiagnostics:
     graph_seed_ids: list[str]
     graph_peer_ids: list[str]
     graph_truncations: int
+    #: Parts of the response's evidence a read fault left out; empty when it
+    #: carries every claim and facet the recall read.
+    omitted_evidence: list[RecallTraceEvidencePart]
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> RecallTraceDiagnostics:
@@ -5296,6 +5574,9 @@ class RecallTraceDiagnostics:
             graph_seed_ids=list(data["graph_seed_ids"]),
             graph_peer_ids=list(data["graph_peer_ids"]),
             graph_truncations=data["graph_truncations"],
+            omitted_evidence=[
+                decode(RecallTraceEvidencePart, part) for part in data["omitted_evidence"]
+            ],
         )
 
 

@@ -81,7 +81,7 @@ def memory_hit(**overrides: Any) -> dict[str, Any]:
         "last_accessed_at_unix_nanos": 1,
         "edges": None,
         "contributing_retrievers": ["semantic"],
-        "matched_statements": [],
+        "claims": [],
         "exchange": [
             {
                 "memory_id": overrides.get("memory_id", "1"),
@@ -126,6 +126,7 @@ def recall_response(**overrides: Any) -> dict[str, Any]:
         "shape_disposition": "not_declared",
         "relevance": "unjudged",
         "claims": [],
+        "facets": [],
         "is_final": True,
         "cumulative_count": 0,
         "settled_through_lsn": "0",

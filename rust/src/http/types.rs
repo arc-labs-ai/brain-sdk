@@ -638,6 +638,9 @@ pub struct RecallTraceDiagnostics {
     pub graph_seed_ids: Vec<String>,
     pub graph_peer_ids: Vec<String>,
     pub graph_truncations: u64,
+    /// Parts of the response's evidence a read fault left out; empty when it
+    /// carries every claim and facet the recall read.
+    pub omitted_evidence: Vec<RecallTraceEvidencePart>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -1448,17 +1451,329 @@ pub struct ExchangeMember {
     pub matched: bool,
 }
 
-/// An extracted statement that helped retrieve a recalled memory.
+/// Most claims one recall hit carries.
+pub const MAX_RECALL_HIT_CLAIMS: usize = 6;
+/// Most citing memories a claim lists.
+pub const MAX_RECALL_CLAIM_SOURCES: usize = 3;
+/// Most entity classes a claim's entity value carries.
+pub const MAX_RECALL_VALUE_CLASSES: usize = 2;
+/// Most facets one recall response carries.
+pub const MAX_RECALL_FACETS: usize = 6;
+/// Most members one facet lists.
+pub const MAX_RECALL_FACET_MEMBERS: usize = 32;
+/// Most occurrences one facet member lists.
+pub const MAX_RECALL_MEMBER_OCCURRENCES: usize = 8;
+
+/// An entity a recall claim or facet names.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct MatchedStatement {
-    /// The rendered subject, predicate and object.
-    pub text: String,
-    /// The subject spelling cited by the recalled memory.
-    pub subject: String,
-    /// The statement's event time; `None` when it has none.
-    pub event_at_unix_nanos: Option<u64>,
-    /// Whether the statement affirms or denies what `text` renders.
+pub struct RecallEntityRef {
+    /// The entity's UUID.
+    pub id: String,
+    /// The entity's canonical name; `None` when it is unnamed.
+    pub name: Option<String>,
+    /// The entity's open, coarse kind (`person`, `place`, `thing` or a user
+    /// label); `None` when no labelled evidence created it.
+    pub kind: Option<String>,
+}
+
+/// One claim a recalled memory evidences, attributed to its holder.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct RecallHitClaim {
+    /// The entity the claim is about or that holds the value; `None` when
+    /// the subject is not a resolved entity.
+    pub holder: Option<RecallEntityRef>,
+    /// The subject as the citing memory spells it.
+    pub subject_text: String,
+    pub relation: RecallClaimRelation,
+    pub value: RecallClaimValue,
+    /// Whether the source affirms the claim or denies it.
     pub polarity: Polarity,
+    /// Whether the claim is actual or qualified (intended, possible, ...).
+    pub modality: Modality,
+    pub kind: RecallClaimKind,
+    /// The claim's absolute event time; `None` when it states none.
+    pub event_at_unix_nanos: Option<u64>,
+    pub currency: RecallClaimCurrency,
+    pub sources: RecallClaimSources,
+}
+
+/// The relation a claim states, by its class.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "class", rename_all = "snake_case")]
+pub enum RecallClaimRelation {
+    /// The holder has, owns or keeps the value.
+    Holding { label: String },
+    /// A property of the holder, with one value at a time or many.
+    Property {
+        label: String,
+        cardinality: RecallPropertyCardinality,
+    },
+    /// A coined predicate sense.
+    Sense { label: String },
+    /// A predicate the space's schema declares.
+    Declared { label: String },
+    /// A class this build cannot name.
+    #[serde(other)]
+    Unknown,
+}
+
+/// How many current values a property holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecallPropertyCardinality {
+    One,
+    Many,
+    #[serde(other)]
+    Unknown,
+}
+
+/// The value a claim states, by its type.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RecallClaimValue {
+    /// A resolved entity and at most two of its classes (`dog`, `tournament`).
+    Entity {
+        entity: RecallEntityRef,
+        #[serde(deserialize_with = "deserialize_bounded_rows::<_, _, MAX_RECALL_VALUE_CLASSES>")]
+        classes: Vec<String>,
+    },
+    /// Text the claim states as written.
+    Literal { text: String },
+    /// An exact decimal amount, or the range `value..=high`, in `unit`.
+    Quantity {
+        value: String,
+        high: Option<String>,
+        unit: Option<String>,
+    },
+    /// A stated time in its ISO 8601 / EDTF form.
+    Time { stated: String },
+    /// A value type this build cannot name.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Whether a claim reports an event or a state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecallClaimKind {
+    Event,
+    State,
+    #[serde(other)]
+    Unknown,
+}
+
+/// Whether a claim is in force when the recall runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecallClaimCurrency {
+    Current,
+    /// Its validity window closed.
+    Ended,
+    /// A later claim in its cell displaced it.
+    Superseded,
+    /// Its cell is disputed and no claim in it is current.
+    Contested,
+    #[serde(other)]
+    Unknown,
+}
+
+/// How many memories cite a claim, with the first of them listed.
+///
+/// Lists exactly `min(count, MAX_RECALL_CLAIM_SOURCES)` sources; decoding
+/// refuses any other number.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "RecallClaimSourcesFields")]
+pub struct RecallClaimSources {
+    count: u32,
+    first: Vec<RecallClaimSource>,
+}
+
+#[derive(Deserialize)]
+struct RecallClaimSourcesFields {
+    count: u32,
+    #[serde(deserialize_with = "deserialize_bounded_rows::<_, _, MAX_RECALL_CLAIM_SOURCES>")]
+    first: Vec<RecallClaimSource>,
+}
+
+impl TryFrom<RecallClaimSourcesFields> for RecallClaimSources {
+    type Error = String;
+
+    fn try_from(fields: RecallClaimSourcesFields) -> Result<Self, Self::Error> {
+        let expected = usize::try_from(fields.count).map_or(MAX_RECALL_CLAIM_SOURCES, |count| {
+            count.min(MAX_RECALL_CLAIM_SOURCES)
+        });
+        if fields.first.len() != expected {
+            return Err(format!(
+                "{} listed claim sources do not match a count of {}",
+                fields.first.len(),
+                fields.count
+            ));
+        }
+        Ok(Self {
+            count: fields.count,
+            first: fields.first,
+        })
+    }
+}
+
+impl RecallClaimSources {
+    /// How many memories cite the claim.
+    #[must_use]
+    pub const fn count(&self) -> u32 {
+        self.count
+    }
+
+    /// The first citing memories, at most [`MAX_RECALL_CLAIM_SOURCES`].
+    #[must_use]
+    pub fn first(&self) -> &[RecallClaimSource] {
+        &self.first
+    }
+}
+
+/// One memory that cites a claim.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct RecallClaimSource {
+    /// Decimal memory id.
+    pub memory_id: String,
+    pub session_ordinal: Option<u64>,
+}
+
+/// A facet: the live members one holder has under one key.
+///
+/// `total` is the scanned member count. An untruncated facet lists every
+/// member, so `total` equals the member count; a truncated one lists fewer.
+/// Decoding refuses a facet whose total disagrees with its members.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "RecallFacetFields")]
+pub struct RecallFacet {
+    holder: RecallEntityRef,
+    key: RecallFacetKey,
+    members: Vec<RecallFacetMember>,
+    total: u32,
+    truncated: bool,
+}
+
+#[derive(Deserialize)]
+struct RecallFacetFields {
+    holder: RecallEntityRef,
+    key: RecallFacetKey,
+    #[serde(deserialize_with = "deserialize_bounded_rows::<_, _, MAX_RECALL_FACET_MEMBERS>")]
+    members: Vec<RecallFacetMember>,
+    total: u32,
+    truncated: bool,
+}
+
+impl TryFrom<RecallFacetFields> for RecallFacet {
+    type Error = String;
+
+    fn try_from(fields: RecallFacetFields) -> Result<Self, Self::Error> {
+        let listed = u32::try_from(fields.members.len()).unwrap_or(u32::MAX);
+        let consistent = if fields.truncated {
+            fields.total >= listed
+        } else {
+            fields.total == listed
+        };
+        if !consistent {
+            return Err(format!(
+                "a facet total of {} disagrees with {} members (truncated: {})",
+                fields.total,
+                fields.members.len(),
+                fields.truncated
+            ));
+        }
+        Ok(Self {
+            holder: fields.holder,
+            key: fields.key,
+            members: fields.members,
+            total: fields.total,
+            truncated: fields.truncated,
+        })
+    }
+}
+
+impl RecallFacet {
+    /// The entity whose members these are.
+    #[must_use]
+    pub fn holder(&self) -> &RecallEntityRef {
+        &self.holder
+    }
+
+    /// The relation, class or holds key the members were read under.
+    #[must_use]
+    pub fn key(&self) -> &RecallFacetKey {
+        &self.key
+    }
+
+    /// The listed members, at most [`MAX_RECALL_FACET_MEMBERS`].
+    #[must_use]
+    pub fn members(&self) -> &[RecallFacetMember] {
+        &self.members
+    }
+
+    /// How many members the read scanned.
+    #[must_use]
+    pub const fn total(&self) -> u32 {
+        self.total
+    }
+
+    /// Whether the read scanned more members than it lists.
+    #[must_use]
+    pub const fn truncated(&self) -> bool {
+        self.truncated
+    }
+}
+
+/// What a facet groups its members by.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct RecallFacetKey {
+    /// The relation, class or holds label the facet was read under.
+    pub label: String,
+    pub kind: RecallFacetKeyKind,
+}
+
+/// Whether a facet key names one relation sense group, the values of one
+/// entity class, or everything the holder holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecallFacetKeyKind {
+    Relation,
+    Class,
+    Holds,
+    #[serde(other)]
+    Unknown,
+}
+
+/// One member of a facet and where it occurred.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct RecallFacetMember {
+    pub claim: RecallHitClaim,
+    #[serde(deserialize_with = "deserialize_bounded_rows::<_, _, MAX_RECALL_MEMBER_OCCURRENCES>")]
+    pub occurrences: Vec<RecallFacetOccurrence>,
+}
+
+/// One occurrence of a facet member: a citing memory on one day.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct RecallFacetOccurrence {
+    /// Decimal memory id.
+    pub memory_id: String,
+    pub session_ordinal: Option<u64>,
+    /// The claim's event time, else the citing memory's record time.
+    pub at_unix_nanos: u64,
+    /// The cited text, at most 160 UTF-8 bytes; `None` when the request set
+    /// [`RecallInput::include_text`] to false.
+    pub quote: Option<String>,
+}
+
+/// A part of a recall response's evidence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecallTraceEvidencePart {
+    /// The claims on the hits.
+    Claims,
+    /// The response's facets.
+    Facets,
+    #[serde(other)]
+    Unknown,
 }
 
 /// One recalled memory.
@@ -1513,9 +1828,11 @@ pub struct MemoryResult {
     pub edges: Option<Vec<RecallEdge>>,
     /// The retriever lanes that found this hit.
     pub contributing_retrievers: Vec<RetrieverName>,
-    /// Extracted statements that helped surface this hit; empty when none
-    /// matched.
-    pub matched_statements: Vec<MatchedStatement>,
+    /// The claims this memory evidences that helped retrieve it, each
+    /// attributed to its holder; at most [`MAX_RECALL_HIT_CLAIMS`], empty when
+    /// none did.
+    #[serde(deserialize_with = "deserialize_bounded_rows::<_, _, MAX_RECALL_HIT_CLAIMS>")]
+    pub claims: Vec<RecallHitClaim>,
     pub exchange: Vec<ExchangeMember>,
     pub salience_initial: f32,
     pub access_count: u32,
@@ -1580,6 +1897,11 @@ pub struct RecallResult {
     pub cell: Option<RecallCell>,
     /// The answer's claims; empty for `passages`.
     pub claims: Vec<RecallClaim>,
+    /// What each holder the query binds has under each key it binds, past
+    /// the hit limit, from the final frame; at most [`MAX_RECALL_FACETS`],
+    /// empty when the query binds none.
+    #[serde(deserialize_with = "deserialize_bounded_rows::<_, _, MAX_RECALL_FACETS>")]
+    pub facets: Vec<RecallFacet>,
     /// Cursor for the next page of a `set` answer's claims, lowercase hex;
     /// `None` when this page completes the cell.
     #[serde(default)]

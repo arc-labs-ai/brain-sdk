@@ -3021,30 +3021,6 @@
     "deny_unknown_fields": true
    }
   },
-  "MatchedStatementDto": {
-   "fields": [
-    {
-     "name": "text",
-     "serde": {},
-     "shape": "string"
-    },
-    {
-     "name": "subject",
-     "serde": {},
-     "shape": "string"
-    },
-    {
-     "name": "event_at_unix_nanos",
-     "serde": {},
-     "shape": "opt(int)"
-    },
-    {
-     "name": "polarity",
-     "serde": {},
-     "shape": "Polarity"
-    }
-   ]
-  },
   "MaterializeProceduralBody": {
    "fields": [
     {
@@ -3452,9 +3428,9 @@
      "shape": "list(RetrieverNameDto)"
     },
     {
-     "name": "matched_statements",
+     "name": "claims",
      "serde": {},
-     "shape": "list(MatchedStatementDto)"
+     "shape": "list(RecallHitClaimDto)"
     },
     {
      "name": "matched_question",
@@ -5084,6 +5060,34 @@
     }
    ]
   },
+  "RecallClaimSourceDto": {
+   "fields": [
+    {
+     "name": "memory_id",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "session_ordinal",
+     "serde": {},
+     "shape": "opt(int)"
+    }
+   ]
+  },
+  "RecallClaimSourcesDto": {
+   "fields": [
+    {
+     "name": "count",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "first",
+     "serde": {},
+     "shape": "list(RecallClaimSourceDto)"
+    }
+   ]
+  },
   "RecallEdgeDto": {
    "fields": [
     {
@@ -5122,6 +5126,106 @@
     }
    ]
   },
+  "RecallEntityRefDto": {
+   "fields": [
+    {
+     "name": "id",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "name",
+     "serde": {},
+     "shape": "opt(string)"
+    },
+    {
+     "name": "kind",
+     "serde": {},
+     "shape": "opt(string)"
+    }
+   ]
+  },
+  "RecallFacetDto": {
+   "fields": [
+    {
+     "name": "holder",
+     "serde": {},
+     "shape": "RecallEntityRefDto"
+    },
+    {
+     "name": "key",
+     "serde": {},
+     "shape": "RecallFacetKeyDto"
+    },
+    {
+     "name": "members",
+     "serde": {},
+     "shape": "list(RecallFacetMemberDto)"
+    },
+    {
+     "name": "total",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "truncated",
+     "serde": {},
+     "shape": "bool"
+    }
+   ]
+  },
+  "RecallFacetKeyDto": {
+   "fields": [
+    {
+     "name": "label",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "kind",
+     "serde": {},
+     "shape": "RecallFacetKeyKindDto"
+    }
+   ]
+  },
+  "RecallFacetMemberDto": {
+   "fields": [
+    {
+     "name": "claim",
+     "serde": {},
+     "shape": "RecallHitClaimDto"
+    },
+    {
+     "name": "occurrences",
+     "serde": {},
+     "shape": "list(RecallFacetOccurrenceDto)"
+    }
+   ]
+  },
+  "RecallFacetOccurrenceDto": {
+   "fields": [
+    {
+     "name": "memory_id",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "session_ordinal",
+     "serde": {},
+     "shape": "opt(int)"
+    },
+    {
+     "name": "at_unix_nanos",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "quote",
+     "serde": {},
+     "shape": "opt(string)"
+    }
+   ]
+  },
   "RecallGraphDto": {
    "fields": [
     {
@@ -5138,6 +5242,60 @@
      "name": "relations",
      "serde": {},
      "shape": "list(RecallRelationDto)"
+    }
+   ]
+  },
+  "RecallHitClaimDto": {
+   "fields": [
+    {
+     "name": "holder",
+     "serde": {},
+     "shape": "opt(RecallEntityRefDto)"
+    },
+    {
+     "name": "subject_text",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "relation",
+     "serde": {},
+     "shape": "RecallClaimRelationDto"
+    },
+    {
+     "name": "value",
+     "serde": {},
+     "shape": "RecallClaimValueDto"
+    },
+    {
+     "name": "polarity",
+     "serde": {},
+     "shape": "Polarity"
+    },
+    {
+     "name": "modality",
+     "serde": {},
+     "shape": "Modality"
+    },
+    {
+     "name": "kind",
+     "serde": {},
+     "shape": "RecallClaimKindDto"
+    },
+    {
+     "name": "event_at_unix_nanos",
+     "serde": {},
+     "shape": "opt(int)"
+    },
+    {
+     "name": "currency",
+     "serde": {},
+     "shape": "RecallClaimCurrencyDto"
+    },
+    {
+     "name": "sources",
+     "serde": {},
+     "shape": "RecallClaimSourcesDto"
     }
    ]
   },
@@ -5253,6 +5411,11 @@
      "name": "claims",
      "serde": {},
      "shape": "list(RecallClaimDto)"
+    },
+    {
+     "name": "facets",
+     "serde": {},
+     "shape": "list(RecallFacetDto)"
     },
     {
      "name": "claims_next_cursor",
@@ -5431,6 +5594,11 @@
      "name": "graph_truncations",
      "serde": {},
      "shape": "int"
+    },
+    {
+     "name": "omitted_evidence",
+     "serde": {},
+     "shape": "list(RecallTraceEvidencePartDto)"
     }
    ]
   },
@@ -10634,6 +10802,154 @@
     }
    ]
   },
+  "RecallClaimCurrencyDto": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Current"
+    },
+    {
+     "name": "Ended"
+    },
+    {
+     "name": "Superseded"
+    },
+    {
+     "name": "Contested"
+    }
+   ]
+  },
+  "RecallClaimKindDto": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Event"
+    },
+    {
+     "name": "State"
+    }
+   ]
+  },
+  "RecallClaimRelationDto": {
+   "serde": {
+    "rename_all": "snake_case",
+    "tag": "class"
+   },
+   "variants": [
+    {
+     "fields": [
+      {
+       "name": "label",
+       "serde": {},
+       "shape": "string"
+      }
+     ],
+     "name": "Holding"
+    },
+    {
+     "fields": [
+      {
+       "name": "label",
+       "serde": {},
+       "shape": "string"
+      },
+      {
+       "name": "cardinality",
+       "serde": {},
+       "shape": "RecallPropertyCardinalityDto"
+      }
+     ],
+     "name": "Property"
+    },
+    {
+     "fields": [
+      {
+       "name": "label",
+       "serde": {},
+       "shape": "string"
+      }
+     ],
+     "name": "Sense"
+    },
+    {
+     "fields": [
+      {
+       "name": "label",
+       "serde": {},
+       "shape": "string"
+      }
+     ],
+     "name": "Declared"
+    }
+   ]
+  },
+  "RecallClaimValueDto": {
+   "serde": {
+    "rename_all": "snake_case",
+    "tag": "type"
+   },
+   "variants": [
+    {
+     "fields": [
+      {
+       "name": "entity",
+       "serde": {},
+       "shape": "RecallEntityRefDto"
+      },
+      {
+       "name": "classes",
+       "serde": {},
+       "shape": "list(string)"
+      }
+     ],
+     "name": "Entity"
+    },
+    {
+     "fields": [
+      {
+       "name": "text",
+       "serde": {},
+       "shape": "string"
+      }
+     ],
+     "name": "Literal"
+    },
+    {
+     "fields": [
+      {
+       "name": "value",
+       "serde": {},
+       "shape": "string"
+      },
+      {
+       "name": "high",
+       "serde": {},
+       "shape": "opt(string)"
+      },
+      {
+       "name": "unit",
+       "serde": {},
+       "shape": "opt(string)"
+      }
+     ],
+     "name": "Quantity"
+    },
+    {
+     "fields": [
+      {
+       "name": "stated",
+       "serde": {},
+       "shape": "string"
+      }
+     ],
+     "name": "Time"
+    }
+   ]
+  },
   "RecallDegradedDto": {
    "serde": {
     "rename_all": "snake_case"
@@ -10641,6 +10957,35 @@
    "variants": [
     {
      "name": "SemanticUnavailable"
+    }
+   ]
+  },
+  "RecallFacetKeyKindDto": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Relation"
+    },
+    {
+     "name": "Class"
+    },
+    {
+     "name": "Holds"
+    }
+   ]
+  },
+  "RecallPropertyCardinalityDto": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "One"
+    },
+    {
+     "name": "Many"
     }
    ]
   },
@@ -10657,6 +11002,19 @@
     },
     {
      "name": "NoMatch"
+    }
+   ]
+  },
+  "RecallTraceEvidencePartDto": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Claims"
+    },
+    {
+     "name": "Facets"
     }
    ]
   },

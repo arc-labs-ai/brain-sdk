@@ -174,14 +174,14 @@ def test_an_unknown_claim_variant_or_field_is_refused(
     assert refusal in _decode_error(frame)
 
 
-def test_a_hit_without_claims_is_refused_and_the_old_key_is_unknown() -> None:
+def test_a_hit_whose_claims_key_is_unknown_is_refused() -> None:
     frame = _recall_frame()
     hit = _hit(frame)
     frame["memories"][0] = {
-        ("matched_statements" if key == "claims" else key): ([] if key == "claims" else value)
+        ("unknown_evidence" if key == "claims" else key): ([] if key == "claims" else value)
         for key, value in hit.items()
     }
-    assert "matched_statements" in _decode_error(frame)
+    assert "unknown_evidence" in _decode_error(frame)
 
 
 @pytest.mark.parametrize("field", ["claims", "exchange"])

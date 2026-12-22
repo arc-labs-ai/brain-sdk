@@ -110,7 +110,12 @@ describe("per-call abort signal", () => {
     const fetchMock = vi.fn<typeof globalThis.fetch>(
       async () =>
         new Response(
-          JSON.stringify({ memories: [], settled_through_lsn: "0", accepted_write_lsn: "0" }),
+          JSON.stringify({
+            memories: [],
+            facets: [],
+            settled_through_lsn: "0",
+            accepted_write_lsn: "0",
+          }),
         ),
     );
     const client = new BrainHttpClient({ apiKey: "brain_a", baseUrl: BASE, fetch: fetchMock });

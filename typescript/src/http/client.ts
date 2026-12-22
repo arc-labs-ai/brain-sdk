@@ -8,6 +8,8 @@ import { currentContext } from "../otel.js";
 import { parseReceipt, parseRequestId } from "./metadata.js";
 import {
   assertSafeCount,
+  checkRecallFacets,
+  checkRecallHitClaims,
   decodeMemoryInspect,
   decodeRecallResult,
   decodeSpaceState,
@@ -628,12 +630,11 @@ export class BrainHttpClient {
       if (!Array.isArray(hit.exchange)) {
         throw new SyntaxError("expected exchange to be an array in a recall hit");
       }
-      if (!Array.isArray(hit.matchedStatements)) {
-        throw new SyntaxError("expected matched_statements to be an array in a recall hit");
-      }
+      checkRecallHitClaims(hit.claims);
       hit.exchange.forEach(checkIngestionClock);
       hit.graph?.relations.forEach(checkRelationQualifiers);
     }
+    checkRecallFacets(result.facets);
     return result;
   }
 

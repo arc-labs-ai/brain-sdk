@@ -2920,6 +2920,7 @@ def test_recall_sends_include_trace_and_reads_the_trace_back(edge) -> None:
                         "graph_seed_ids": ["340282366920938463463374607431768211455"],
                         "graph_peer_ids": ["340282366920938463463374607431768211455"],
                         "graph_truncations": 1,
+                        "omitted_evidence": ["facets"],
                     },
                     "assembly": {
                         "graph_only": [],
@@ -2954,6 +2955,7 @@ def test_recall_sends_include_trace_and_reads_the_trace_back(edge) -> None:
     out = client.recall("what colour", include_trace=True)
     assert out.trace is not None
     assert out.trace.diagnostics.graph_seed_ids == ["340282366920938463463374607431768211455"]
+    assert out.trace.diagnostics.omitted_evidence == ["facets"]
     occurrence = out.trace.occurrence
     assert (occurrence.admissions, occurrence.reached) == (1, 3)
     (path,) = occurrence.hop.paths
