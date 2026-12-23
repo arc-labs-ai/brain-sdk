@@ -123,16 +123,74 @@ export type Relevance = "unjudged" | "matched" | "no_match" | "unknown";
 export type RecallDegraded = "semantic_unavailable" | "unknown";
 /** The outcome of a recall's premise check. */
 export type PremiseState = "supported" | "contradicted" | "no_evidence" | "contested" | "unknown";
+/** What contradicts a premise: another subject holds the asked fact, the
+ * named subject holds another value of a one-value relation, or the named
+ * subjects' own claims deny it. */
+export type PremiseContradiction = "other_subject" | "value" | "denied" | "unknown";
+/** Why a premise could not be judged: a matching fact's subject is
+ * unresolved, or a memory ranking above every settled one is still being
+ * extracted, failed extraction, or could not be read. */
+export type PremiseUnknown =
+  | "unresolved"
+  | "extraction_pending"
+  | "extraction_failed"
+  | "read_fault"
+  | "unknown";
+/** Whether a memory's claims could be read as complete. */
+export type PremiseExtraction = "settled" | "pending" | "failed" | "read_fault" | "unknown";
+/** How a claim's subject was decided: declared by the source context, named
+ * or resolved by the composer (model-derived; `label` null when the role
+ * carries no reference label), or unrecorded (the claim was written directly
+ * or projected from another memory). */
+export type PremiseClaimBasis =
+  | { basis: "declared"; agent: DeclaredAgent | "unknown" }
+  | { basis: "composer"; label: ReferenceLabel | "unknown" | null }
+  | { basis: "unrecorded" }
+  | { basis: "unknown" };
+/** One claim a premise judgement rests on. */
+export interface RecallPremiseClaim {
+  /** The statement id. */
+  statement: string;
+  /** Decimal id of the memory evidencing the claim. */
+  memory: string;
+  /** The entity the claim binds as its subject. */
+  subject: string;
+  basis: PremiseClaimBasis;
+}
+/** One memory a premise judgement read. */
+export interface RecallPremiseMemory {
+  /** Decimal memory id. */
+  memory: string;
+  extraction: PremiseExtraction;
+  /** The memory's facts bearing on the premise whose subject no reference
+   * resolved; never evidence. */
+  unresolved: number;
+}
 /** Whether the entities a recall query names hold the facts that answer it,
  * judged by entity id against the subjects of the matching facts. */
 export interface RecallPremise {
+  /** `"unknown"` when nothing bound supports or contradicts the premise and
+   * the memories read cannot show that nothing matches — not a "no"; the
+   * `unknown` field says why. */
   state: PremiseState;
   /** The entity ids the query names, as the recall resolved them. */
   asked: string[];
   /** For `"supported"`, the named entities that hold a matching fact; for
-   * `"contradicted"`, the other subjects that hold the fact the query asks
-   * about; empty for `"no_evidence"`. */
+   * `"contradicted"` by another subject, the other subjects that hold the
+   * fact the query asks about; for `"contested"`, the entities whose facts
+   * disagree; empty otherwise. */
   found: string[];
+  /** What contradicts the premise; present exactly when `state` is
+   * `"contradicted"`. */
+  contradiction?: PremiseContradiction;
+  /** Why the premise could not be judged; present when `state` is
+   * `"unknown"`, absent when the state was a name this build does not know. */
+  unknown?: PremiseUnknown;
+  /** The claims the judgement rests on. Empty for `"no_evidence"` and
+   * `"unknown"`. */
+  claims: RecallPremiseClaim[];
+  /** Each memory the judgement read, strongest first. */
+  memories: RecallPremiseMemory[];
 }
 /** A retriever lane. */
 export type RetrieverName = "semantic" | "lexical" | "graph" | "statement" | "unknown";
@@ -416,7 +474,8 @@ export type Modality =
   | "required"
   | "permitted"
   | "counterfactual"
-  | "recommended";
+  | "recommended"
+  | "asked";
 export type Recurrence = "single" | "recurring";
 
 // --- encode ---------------------------------------------------------------
@@ -713,8 +772,10 @@ export interface RecallFacetOccurrence {
   /** Decimal memory id. */
   memoryId: string;
   sessionOrdinal: number | null;
-  /** The claim's event time, else the citing memory's record time. */
-  atUnixNanos: bigint;
+  /** The claim's event time, else when the citing memory happened as its
+   * source says (a zone-less time read as UTC); `null` when neither is
+   * known. */
+  atUnixNanos: bigint | null;
   /** The cited text, at most 160 UTF-8 bytes; `null` when the request set
    * `includeText` to false. */
   quote: string | null;
@@ -1681,11 +1742,51 @@ export type AssertionValue =
 export type AssertionCitation = "creator" | "primary_audience" | "inferred" | { span: Span };
 export type AssertionQuestion = "whether" | { which: string };
 
+/** How the composer labelled a filler's words. */
+export type ReferenceLabel =
+  | "speaker"
+  | "addressee"
+  | "reader"
+  | "speaker_group"
+  | "narrator"
+  | "named"
+  | "pro_form"
+  | "described";
+/** The agent a source context declares deictic words denote. */
+export type DeclaredAgent =
+  | "creator"
+  | "segment_creator"
+  | "audience"
+  | "audience_group"
+  | "organization"
+  | "source";
+/** The identity rule that bound a filler's words to an entity. */
+export type IdentityRule = "short_form";
+/** How a filler's referent was decided: declared by the source context,
+ * named by the composer, bound by an identity rule, or left unresolved (the
+ * filler is the cited words). */
+export type ReferenceResolution =
+  | { basis: "declared"; agent: DeclaredAgent }
+  | { basis: "composer" }
+  | { basis: "identity"; rule: IdentityRule }
+  | { basis: "unresolved" };
+/** A filler's reference record: the cited words, their label, and how their
+ * referent was decided. */
+export interface RoleReference {
+  /** The cited words; `null` for an implied subject that cites none. */
+  span: Span | null;
+  label: ReferenceLabel;
+  resolution: ReferenceResolution;
+}
+
 export interface AssertionFiller {
   slot: string;
   value: AssertionValue;
   citation: AssertionCitation;
   schemaRole?: string | null;
+  /** The composer's label for the filler's words and how their referent was
+   * decided; `null` when the composer labels no words for it. */
+  reference: RoleReference | null;
   label?: string | null;
   question?: AssertionQuestion | null;
   purpose?: boolean | null;

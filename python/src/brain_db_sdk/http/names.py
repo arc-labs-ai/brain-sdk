@@ -46,7 +46,51 @@ Relevance = Literal["unjudged", "matched", "no_match", "unknown"]
 #: structured matches only. A later recall reads the full pipeline once the
 #: endpoint answers.
 RecallDegraded = Literal["semantic_unavailable", "unknown"]
+#: The outcome of a recall's premise check. ``unknown`` is a real state: the
+#: premise could not be judged, and the premise's ``unknown`` field says why;
+#: it is not ``no_evidence`` and not ``contradicted``. A state this build
+#: cannot name also decodes to ``unknown``, with no reason.
 PremiseState = Literal["supported", "contradicted", "no_evidence", "contested", "unknown"]
+#: What contradicts a premise: ``other_subject``, another subject and no named
+#: one holds the fact; ``value``, the named subject holds the asked relation
+#: with another value and the relation holds one value at a time; ``denied``,
+#: the named subjects' own claims deny it.
+PremiseContradiction = Literal["other_subject", "value", "denied", "unknown"]
+#: Why a premise could not be judged: ``unresolved``, a memory read states a
+#: matching fact whose subject no reference resolved; ``extraction_pending``,
+#: ``extraction_failed`` and ``read_fault``, a memory read ranking above every
+#: settled one has not finished extraction, failed it, or could not be read.
+PremiseUnknownReason = Literal[
+    "unresolved", "extraction_pending", "extraction_failed", "read_fault", "unknown"
+]
+#: Whether a memory's claims could be read as complete.
+PremiseExtraction = Literal["settled", "pending", "failed", "read_fault", "unknown"]
+#: What kind of words refer to an assertion filler.
+ReferenceLabel = Literal[
+    "speaker",
+    "addressee",
+    "reader",
+    "speaker_group",
+    "narrator",
+    "named",
+    "pro_form",
+    "described",
+    "unknown",
+]
+#: The source-context agent a deictic reference denotes.
+DeclaredAgent = Literal[
+    "creator",
+    "segment_creator",
+    "audience",
+    "audience_group",
+    "organization",
+    "source",
+    "unknown",
+]
+#: The rule that bound a filler's words to an entity named otherwise:
+#: ``short_form`` is a one-word person name beginning the name of one declared
+#: individual.
+IdentityRule = Literal["short_form", "unknown"]
 RetrieverName = Literal["semantic", "lexical", "graph", "statement", "unknown"]
 RecallClaimKind = Literal["event", "state", "unknown"]
 RecallClaimCurrency = Literal["current", "ended", "superseded", "contested", "unknown"]

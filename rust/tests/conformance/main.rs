@@ -1400,6 +1400,7 @@ fn native_assertions_keep_nested_content_ordered_attribution_and_anchored_time()
         value: AssertionValueView::Assertion(target),
         citation: Citation::Span(span),
         schema_role: None,
+        reference: None,
         label: None,
         question: Some(QuestionView::Whether),
         purpose: None,
@@ -1409,6 +1410,7 @@ fn native_assertions_keep_nested_content_ordered_attribution_and_anchored_time()
         value: AssertionValueView::Time(Box::new(time.clone())),
         citation: Citation::Span(span),
         schema_role: None,
+        reference: None,
         label: None,
         question: None,
         purpose: None,
@@ -1810,13 +1812,211 @@ fn a_recall_premise_decodes_by_entity_id() {
                 ciborium::value::Value::Text("found".into()),
                 ciborium::value::Value::Array(vec![ciborium::value::Value::Bytes(vec![0x22; 16])]),
             ),
+            (
+                ciborium::value::Value::Text("contradiction".into()),
+                ciborium::value::Value::Integer(1.into()),
+            ),
+            (
+                ciborium::value::Value::Text("claims".into()),
+                ciborium::value::Value::Array(Vec::new()),
+            ),
+            (
+                ciborium::value::Value::Text("memories".into()),
+                ciborium::value::Value::Array(Vec::new()),
+            ),
         ]),
     ));
     let frame: RecallResponseFrame = from_cbor_bytes(&to_cbor_bytes(&raw)).unwrap();
     let premise = frame.premise.expect("premise");
     assert_eq!(premise.state, PremiseStateWire::Contradicted);
+    assert_eq!(
+        premise.contradiction,
+        Some(PremiseContradictionWire::OtherSubject)
+    );
     assert_eq!(premise.asked, vec![[0x11; 16]]);
     assert_eq!(premise.found, vec![[0x22; 16]]);
+}
+
+/// The value at `key` of the CBOR map `value`.
+fn premise_field<'a>(value: &'a ciborium::value::Value, key: &str) -> &'a ciborium::value::Value {
+    value
+        .as_map()
+        .and_then(|map| map.iter().find(|(name, _)| name.as_text() == Some(key)))
+        .map_or_else(|| panic!("{key} in {value:?}"), |(_, value)| value)
+}
+
+/// A premise names each claim it rests on with how its subject was decided:
+/// declared by the source context or resolved by the composer.
+#[test]
+fn a_premise_names_each_claim_with_its_declared_or_model_derived_basis() {
+    let premise = PremiseWire {
+        state: PremiseStateWire::Supported,
+        asked: vec![[1; 16]],
+        found: vec![[1; 16]],
+        contradiction: None,
+        unknown: None,
+        claims: vec![
+            PremiseClaimWire {
+                statement: [7; 16],
+                memory: 11,
+                subject: [1; 16],
+                basis: PremiseBasisWire::Declared {
+                    agent: DeclaredAgentView::Creator,
+                },
+            },
+            PremiseClaimWire {
+                statement: [8; 16],
+                memory: 12,
+                subject: [1; 16],
+                basis: PremiseBasisWire::Composer {
+                    label: Some(ReferenceLabelView::ProForm),
+                },
+            },
+        ],
+        memories: vec![PremiseMemoryWire {
+            memory: 11,
+            extraction: PremiseExtractionWire::Settled,
+            unresolved: 0,
+        }],
+    };
+    let bytes = to_cbor_bytes(&premise);
+    let decoded: PremiseWire = from_cbor_bytes(&bytes).unwrap();
+    assert_eq!(decoded, premise);
+    let value: ciborium::value::Value = from_cbor_bytes(&bytes).unwrap();
+    let ciborium::value::Value::Array(claims) = premise_field(&value, "claims") else {
+        panic!("claims are an array");
+    };
+    assert_eq!(
+        premise_field(&claims[0], "statement"),
+        &ciborium::value::Value::Bytes(vec![7; 16])
+    );
+    let declared = premise_field(&claims[0], "basis");
+    assert_eq!(
+        premise_field(declared, "basis"),
+        &ciborium::value::Value::Text("declared".into())
+    );
+    assert_eq!(
+        premise_field(declared, "agent"),
+        &ciborium::value::Value::Text("creator".into())
+    );
+    let composer = premise_field(&claims[1], "basis");
+    assert_eq!(
+        premise_field(composer, "label"),
+        &ciborium::value::Value::Text("pro_form".into())
+    );
+    let keys: Vec<_> = value
+        .as_map()
+        .unwrap()
+        .iter()
+        .filter_map(|(key, _)| key.as_text())
+        .collect();
+    assert!(
+        !keys.contains(&"contradiction") && !keys.contains(&"unknown"),
+        "{keys:?}"
+    );
+}
+
+/// A premise that cannot be judged is state five with its reason and the
+/// memories read; it is neither no-evidence nor contradicted.
+#[test]
+fn an_unknown_premise_is_state_five_with_its_reason_and_the_memories_read() {
+    let premise = PremiseWire {
+        state: PremiseStateWire::Unknown,
+        asked: vec![[1; 16]],
+        found: Vec::new(),
+        contradiction: None,
+        unknown: Some(PremiseUnknownWire::Unresolved),
+        claims: Vec::new(),
+        memories: vec![PremiseMemoryWire {
+            memory: 3,
+            extraction: PremiseExtractionWire::Failed,
+            unresolved: 1,
+        }],
+    };
+    let bytes = to_cbor_bytes(&premise);
+    let value: ciborium::value::Value = from_cbor_bytes(&bytes).unwrap();
+    assert_eq!(
+        premise_field(&value, "state"),
+        &ciborium::value::Value::Integer(5.into())
+    );
+    assert_eq!(
+        premise_field(&value, "unknown"),
+        &ciborium::value::Value::Integer(1.into())
+    );
+    let ciborium::value::Value::Array(memories) = premise_field(&value, "memories") else {
+        panic!("memories are an array");
+    };
+    assert_eq!(
+        premise_field(&memories[0], "extraction"),
+        &ciborium::value::Value::Integer(3.into())
+    );
+    assert_eq!(
+        premise_field(&memories[0], "unresolved"),
+        &ciborium::value::Value::Integer(1.into())
+    );
+    let decoded: PremiseWire = from_cbor_bytes(&bytes).unwrap();
+    assert_eq!(decoded, premise);
+}
+
+/// A named subject holding another value of a one-valued relation
+/// contradicts the premise by value, reason two.
+#[test]
+fn a_value_contradiction_is_reason_two_on_the_wire() {
+    let premise = PremiseWire {
+        state: PremiseStateWire::Contradicted,
+        asked: vec![[1; 16]],
+        found: Vec::new(),
+        contradiction: Some(PremiseContradictionWire::Value),
+        unknown: None,
+        claims: Vec::new(),
+        memories: Vec::new(),
+    };
+    let bytes = to_cbor_bytes(&premise);
+    let value: ciborium::value::Value = from_cbor_bytes(&bytes).unwrap();
+    assert_eq!(
+        premise_field(&value, "contradiction"),
+        &ciborium::value::Value::Integer(2.into())
+    );
+    let decoded: PremiseWire = from_cbor_bytes(&bytes).unwrap();
+    assert_eq!(decoded, premise);
+}
+
+/// The inspect corpus pins a filler's reference record: the cited words, the
+/// composer's label and how the referent was decided; an asked assertion
+/// reads back as asked.
+#[test]
+fn an_inspected_filler_carries_its_reference_and_asked_is_a_modality() {
+    let reference = RoleReferenceView {
+        span: Some(Span { start: 0, end: 5 }),
+        label: ReferenceLabelView::Named,
+        resolution: ReferenceResolutionView::Composer,
+    };
+    let json = serde_json::to_value(reference).unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!({"span": {"start": 0, "end": 5}, "label": "named", "resolution": {"basis": "composer"}})
+    );
+    let short_form: ReferenceResolutionView =
+        serde_json::from_value(serde_json::json!({"basis": "identity", "rule": "short_form"}))
+            .unwrap();
+    assert_eq!(
+        short_form,
+        ReferenceResolutionView::Identity {
+            rule: IdentityRuleView::ShortForm
+        }
+    );
+    let declared: ReferenceResolutionView =
+        serde_json::from_value(serde_json::json!({"basis": "declared", "agent": "audience_group"}))
+            .unwrap();
+    assert_eq!(
+        declared,
+        ReferenceResolutionView::Declared {
+            agent: DeclaredAgentView::AudienceGroup
+        }
+    );
+    let asked: Modality = from_cbor_bytes(&to_cbor_bytes(&Modality::Asked)).unwrap();
+    assert_eq!(asked, Modality::Asked);
+    assert_eq!(serde_json::to_value(Modality::Asked).unwrap(), "asked");
 }
 
 /// An unordered conflict over the premise is state four, and the hits that

@@ -134,7 +134,7 @@ fn a_recall_frame_carries_what_a_holder_has_under_a_key() {
         panic!("expected one occurrence");
     };
     assert_eq!(occurrence.session_ordinal, Some(2));
-    assert_eq!(occurrence.at_unix_nanos, 1_700_000_000_123_000_000);
+    assert_eq!(occurrence.at_unix_nanos, Some(1_700_000_000_123_000_000));
     assert_eq!(occurrence.quote.as_str(), "Ana likes coffee");
 
     let answer = brain_db_sdk::RecallAnswer::from_frames(vec![frame.clone()]);

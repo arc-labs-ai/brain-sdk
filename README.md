@@ -74,11 +74,18 @@ edge.
 Each key is omitted when undeclared, and an unknown kind is refused.
 
 A passage recall whose query names known entities reports `premise`: `state`
-is `supported` (a matching fact has a named entity as its subject),
-`contradicted` (the matching facts hold for other subjects: the question
-attributes them wrongly) or `no_evidence`, with the entity ids it `asked`
-about and `found`. The native frame carries the same check as `premise` with
-`state` 1, 2 or 3 and 16-byte entity ids; it is absent when the recall did not
+is `supported` (a matching fact has a named entity as its subject, bound by a
+declared or model-derived resolution), `contradicted` (`contradiction` says
+how: `other_subject`, `value` or `denied`), `no_evidence` (the memories read
+are settled and nothing matched), `contested`, or `unknown` (`unknown` says
+why: `unresolved`, `extraction_pending`, `extraction_failed` or `read_fault`).
+Unknown is not "no": nothing bound decides the premise and the memories read
+cannot show that nothing matches. It carries the entity ids it `asked` about
+and `found`, the `claims` the judgement rests on, each with the `basis` its
+subject was decided by (`declared` with the source-context agent, `composer`
+with its reference label, or `unrecorded`), and the `memories` it read with
+their extraction state. The native frame carries the same check as `premise`
+with `state` 1 to 5 and 16-byte ids; it is absent when the recall did not
 check.
 
 A recall that answered without part of its read pipeline reports `degraded`.

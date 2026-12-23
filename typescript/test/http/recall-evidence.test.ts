@@ -228,6 +228,145 @@ describe("HTTP recall evidence", () => {
     await expect(recallHttp(text)).rejects.toThrow(/invalid recall field/);
   });
 
+  it("an occurrence with no known date decodes as null", async () => {
+    const undated = facet({
+      members: [
+        {
+          claim: literalClaim,
+          occurrences: [{ memory_id: "9", session_ordinal: null, at_unix_nanos: null, quote: "x" }],
+        },
+      ],
+      total: 1,
+      truncated: false,
+    });
+    const out = await recallHttp(body([], [undated]));
+    expect(out.facets[0]?.members[0]?.occurrences).toEqual([
+      { memoryId: "9", sessionOrdinal: null, atUnixNanos: null, quote: "x" },
+    ]);
+  });
+
+  describe("premise", () => {
+    const asked = "11111111-1111-1111-1111-111111111111";
+    const other = "33333333-3333-3333-3333-333333333333";
+    const statement = "44444444-4444-4444-4444-444444444444";
+
+    function withPremise(premise: unknown): string {
+      return JSON.stringify({
+        shape: "passages",
+        memories: [],
+        facets: [],
+        settled_through_lsn: "0",
+        accepted_write_lsn: "0",
+        premise,
+      });
+    }
+
+    it("an unknown premise carries its reason and the memories it read, and no contradiction", async () => {
+      const out = await recallHttp(
+        withPremise({
+          state: "unknown",
+          asked: [asked],
+          found: [],
+          unknown: "extraction_pending",
+          claims: [],
+          memories: [
+            { memory: "170", extraction: "pending", unresolved: 0 },
+            { memory: "171", extraction: "settled", unresolved: 2 },
+          ],
+        }),
+      );
+      expect(out.premise).toEqual({
+        state: "unknown",
+        asked: [asked],
+        found: [],
+        unknown: "extraction_pending",
+        claims: [],
+        memories: [
+          { memory: "170", extraction: "pending", unresolved: 0 },
+          { memory: "171", extraction: "settled", unresolved: 2 },
+        ],
+      });
+      expect(out.premise).not.toHaveProperty("contradiction");
+    });
+
+    it("a contradicted premise names how and each claim's subject basis", async () => {
+      const claim = (memory: string, basis: unknown) => ({
+        statement,
+        memory,
+        subject: other,
+        basis,
+      });
+      const out = await recallHttp(
+        withPremise({
+          state: "contradicted",
+          asked: [asked],
+          found: [other],
+          contradiction: "other_subject",
+          claims: [
+            claim("1", { basis: "declared", agent: "segment_creator" }),
+            claim("2", { basis: "composer", label: "pro_form" }),
+            claim("3", { basis: "composer", label: null }),
+            claim("4", { basis: "unrecorded" }),
+          ],
+          memories: [{ memory: "1", extraction: "read_fault", unresolved: 1 }],
+        }),
+      );
+      expect(out.premise?.state).toBe("contradicted");
+      expect(out.premise?.contradiction).toBe("other_subject");
+      expect(out.premise).not.toHaveProperty("unknown");
+      expect(out.premise?.claims).toEqual([
+        {
+          statement,
+          memory: "1",
+          subject: other,
+          basis: { basis: "declared", agent: "segment_creator" },
+        },
+        { statement, memory: "2", subject: other, basis: { basis: "composer", label: "pro_form" } },
+        { statement, memory: "3", subject: other, basis: { basis: "composer", label: null } },
+        { statement, memory: "4", subject: other, basis: { basis: "unrecorded" } },
+      ]);
+      expect(out.premise?.memories).toEqual([
+        { memory: "1", extraction: "read_fault", unresolved: 1 },
+      ]);
+    });
+
+    it("a premise name this build does not know reads as unknown", async () => {
+      const out = await recallHttp(
+        withPremise({
+          state: "a_state_from_tomorrow",
+          asked: [],
+          found: [],
+          contradiction: "a_contradiction_from_tomorrow",
+          claims: [
+            {
+              statement,
+              memory: "1",
+              subject: asked,
+              basis: { basis: "declared", agent: "an_agent_from_tomorrow" },
+            },
+            {
+              statement,
+              memory: "2",
+              subject: asked,
+              basis: { basis: "composer", label: "a_label_from_tomorrow" },
+            },
+            { statement, memory: "3", subject: asked, basis: { basis: "a_basis_from_tomorrow" } },
+          ],
+          memories: [{ memory: "1", extraction: "an_outcome_from_tomorrow", unresolved: 0 }],
+        }),
+      );
+      expect(out.premise?.state).toBe("unknown");
+      expect(out.premise?.unknown).toBeUndefined();
+      expect(out.premise?.contradiction).toBe("unknown");
+      expect(out.premise?.claims.map((claim) => claim.basis)).toEqual([
+        { basis: "declared", agent: "unknown" },
+        { basis: "composer", label: "unknown" },
+        { basis: "unknown" },
+      ]);
+      expect(out.premise?.memories[0]?.extraction).toBe("unknown");
+    });
+  });
+
   it("refuses a hit without claims", async () => {
     const { claims: _omitted, ...withoutClaims } = hit([]);
     await expect(recallHttp(body([withoutClaims], []))).rejects.toThrow(

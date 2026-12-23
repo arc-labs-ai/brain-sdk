@@ -63,6 +63,11 @@
      "shape": "opt(string)"
     },
     {
+     "name": "reference",
+     "serde": {},
+     "shape": "opt(RoleReferenceView)"
+    },
+    {
      "name": "label",
      "serde": {
       "skip_serializing_if": "Option::is_none"
@@ -5217,7 +5222,7 @@
     {
      "name": "at_unix_nanos",
      "serde": {},
-     "shape": "int"
+     "shape": "opt(int)"
     },
     {
      "name": "quote",
@@ -5299,6 +5304,30 @@
     }
    ]
   },
+  "RecallPremiseClaimDto": {
+   "fields": [
+    {
+     "name": "statement",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "memory",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "subject",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "basis",
+     "serde": {},
+     "shape": "PremiseBasisWire"
+    }
+   ]
+  },
   "RecallPremiseDto": {
    "fields": [
     {
@@ -5315,6 +5344,49 @@
      "name": "found",
      "serde": {},
      "shape": "list(string)"
+    },
+    {
+     "name": "contradiction",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(PremiseContradictionDto)"
+    },
+    {
+     "name": "unknown",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(PremiseUnknownDto)"
+    },
+    {
+     "name": "claims",
+     "serde": {},
+     "shape": "list(RecallPremiseClaimDto)"
+    },
+    {
+     "name": "memories",
+     "serde": {},
+     "shape": "list(RecallPremiseMemoryDto)"
+    }
+   ]
+  },
+  "RecallPremiseMemoryDto": {
+   "fields": [
+    {
+     "name": "memory",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "extraction",
+     "serde": {},
+     "shape": "PremiseExtractionDto"
+    },
+    {
+     "name": "unresolved",
+     "serde": {},
+     "shape": "int"
     }
    ]
   },
@@ -6741,6 +6813,28 @@
      "shape": "int"
     }
    ]
+  },
+  "RoleReferenceView": {
+   "fields": [
+    {
+     "name": "span",
+     "serde": {},
+     "shape": "opt(Span)"
+    },
+    {
+     "name": "label",
+     "serde": {},
+     "shape": "ReferenceLabelView"
+    },
+    {
+     "name": "resolution",
+     "serde": {},
+     "shape": "ReferenceResolutionView"
+    }
+   ],
+   "serde": {
+    "deny_unknown_fields": true
+   }
   },
   "SchemaDeclDto": {
    "fields": [
@@ -9318,6 +9412,31 @@
     }
    ]
   },
+  "DeclaredAgentView": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Creator"
+    },
+    {
+     "name": "SegmentCreator"
+    },
+    {
+     "name": "Audience"
+    },
+    {
+     "name": "AudienceGroup"
+    },
+    {
+     "name": "Organization"
+    },
+    {
+     "name": "Source"
+    }
+   ]
+  },
   "DetectFailure": {
    "serde": {
     "rename_all": "snake_case"
@@ -9805,6 +9924,16 @@
       }
      ],
      "name": "SchemaUpdated"
+    }
+   ]
+  },
+  "IdentityRuleView": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "ShortForm"
     }
    ]
   },
@@ -10638,6 +10767,9 @@
     },
     {
      "name": "Recommended"
+    },
+    {
+     "name": "Asked"
     }
    ]
   },
@@ -10668,6 +10800,73 @@
     }
    ]
   },
+  "PremiseBasisWire": {
+   "serde": {
+    "deny_unknown_fields": true,
+    "rename_all": "snake_case",
+    "tag": "basis"
+   },
+   "variants": [
+    {
+     "fields": [
+      {
+       "name": "agent",
+       "serde": {},
+       "shape": "DeclaredAgentView"
+      }
+     ],
+     "name": "Declared"
+    },
+    {
+     "fields": [
+      {
+       "name": "label",
+       "serde": {},
+       "shape": "opt(ReferenceLabelView)"
+      }
+     ],
+     "name": "Composer"
+    },
+    {
+     "name": "Unrecorded"
+    }
+   ]
+  },
+  "PremiseContradictionDto": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "OtherSubject"
+    },
+    {
+     "name": "Value"
+    },
+    {
+     "name": "Denied"
+    }
+   ]
+  },
+  "PremiseExtractionDto": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Settled"
+    },
+    {
+     "name": "Pending"
+    },
+    {
+     "name": "Failed"
+    },
+    {
+     "name": "ReadFault"
+    }
+   ]
+  },
   "PremiseStateDto": {
    "serde": {
     "rename_all": "snake_case"
@@ -10684,6 +10883,28 @@
     },
     {
      "name": "Contested"
+    },
+    {
+     "name": "Unknown"
+    }
+   ]
+  },
+  "PremiseUnknownDto": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Unresolved"
+    },
+    {
+     "name": "ExtractionPending"
+    },
+    {
+     "name": "ExtractionFailed"
+    },
+    {
+     "name": "ReadFault"
     }
    ]
   },
@@ -11137,6 +11358,72 @@
     },
     {
      "name": "IngestedAt"
+    }
+   ]
+  },
+  "ReferenceLabelView": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Speaker"
+    },
+    {
+     "name": "Addressee"
+    },
+    {
+     "name": "Reader"
+    },
+    {
+     "name": "SpeakerGroup"
+    },
+    {
+     "name": "Narrator"
+    },
+    {
+     "name": "Named"
+    },
+    {
+     "name": "ProForm"
+    },
+    {
+     "name": "Described"
+    }
+   ]
+  },
+  "ReferenceResolutionView": {
+   "serde": {
+    "deny_unknown_fields": true,
+    "rename_all": "snake_case",
+    "tag": "basis"
+   },
+   "variants": [
+    {
+     "fields": [
+      {
+       "name": "agent",
+       "serde": {},
+       "shape": "DeclaredAgentView"
+      }
+     ],
+     "name": "Declared"
+    },
+    {
+     "name": "Composer"
+    },
+    {
+     "fields": [
+      {
+       "name": "rule",
+       "serde": {},
+       "shape": "IdentityRuleView"
+      }
+     ],
+     "name": "Identity"
+    },
+    {
+     "name": "Unresolved"
     }
    ]
   },

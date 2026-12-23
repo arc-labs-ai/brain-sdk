@@ -3373,6 +3373,7 @@ const assertionModalities = [
   "permitted",
   "counterfactual",
   "recommended",
+  "asked",
 ] as const;
 const recurrences = ["single", "recurring"] as const;
 const structuralSlots = [
@@ -3457,11 +3458,59 @@ export interface AssertionQuantity {
   spans: QuantitySpans;
 }
 
+const referenceLabels = [
+  "speaker",
+  "addressee",
+  "reader",
+  "speaker_group",
+  "narrator",
+  "named",
+  "pro_form",
+  "described",
+] as const;
+const declaredAgents = [
+  "creator",
+  "segment_creator",
+  "audience",
+  "audience_group",
+  "organization",
+  "source",
+] as const;
+const identityRules = ["short_form"] as const;
+
+/** How the composer labelled a filler's words. */
+export type ReferenceLabelView = (typeof referenceLabels)[number];
+/** The agent a source context declares deictic words denote. */
+export type DeclaredAgentView = (typeof declaredAgents)[number];
+/** The identity rule that bound a filler's words to an entity. */
+export type IdentityRuleView = (typeof identityRules)[number];
+
+/** How a filler's referent was decided: declared by the source context,
+ * named by the composer, bound by an identity rule, or left unresolved (the
+ * filler is the cited words). */
+export type ReferenceResolutionView =
+  | { basis: "declared"; agent: DeclaredAgentView }
+  | { basis: "composer" }
+  | { basis: "identity"; rule: IdentityRuleView }
+  | { basis: "unresolved" };
+
+/** A filler's reference record: the cited words, their label, and how their
+ * referent was decided. */
+export interface RoleReferenceView {
+  /** The cited words; null for an implied subject that cites none. */
+  span: Span | null;
+  label: ReferenceLabelView;
+  resolution: ReferenceResolutionView;
+}
+
 export interface AssertionFiller {
   slot: StructuralSlot;
   value: AssertionValue;
   citation: AssertionCitation;
   schemaRole: string | null;
+  /** The composer's label for the filler's words and how their referent was
+   * decided; null when the composer labels no words for it. */
+  reference: RoleReferenceView | null;
   label?: string | null;
   question?: AssertionQuestion | null;
   purpose?: boolean | null;
@@ -3727,12 +3776,67 @@ function encodeAssertionFiller(value: AssertionFiller): Map<string, unknown> {
         : value.citation.kind,
     ],
     ["schema_role", value.schemaRole],
+    ["reference", encodeNullable(value.reference, encodeRoleReference)],
     ...optionalField("label", value.label, (label) => label),
     ...optionalField("question", value.question, (question) =>
       question.kind === "whether" ? "whether" : tagged("which", question.slot),
     ),
     ...optionalField("purpose", value.purpose, (purpose) => purpose),
   ]);
+}
+
+function encodeReferenceResolution(value: ReferenceResolutionView): Map<string, unknown> {
+  switch (value.basis) {
+    case "declared":
+      return new Map<string, unknown>([
+        ["basis", value.basis],
+        ["agent", value.agent],
+      ]);
+    case "identity":
+      return new Map<string, unknown>([
+        ["basis", value.basis],
+        ["rule", value.rule],
+      ]);
+    default:
+      return new Map<string, unknown>([["basis", value.basis]]);
+  }
+}
+
+function decodeReferenceResolution(value: unknown): ReferenceResolutionView {
+  const basis = asStr(field(asMap(value), "basis"));
+  switch (basis) {
+    case "declared": {
+      const m = closedMap(value, ["basis", "agent"]);
+      return { basis, agent: asTextEnum(field(m, "agent"), declaredAgents) };
+    }
+    case "identity": {
+      const m = closedMap(value, ["basis", "rule"]);
+      return { basis, rule: asTextEnum(field(m, "rule"), identityRules) };
+    }
+    case "composer":
+    case "unresolved":
+      closedMap(value, ["basis"]);
+      return { basis };
+    default:
+      throw new CborError("unknown reference resolution basis");
+  }
+}
+
+function encodeRoleReference(value: RoleReferenceView): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["span", encodeNullable(value.span, encodeSpan)],
+    ["label", value.label],
+    ["resolution", encodeReferenceResolution(value.resolution)],
+  ]);
+}
+
+function decodeRoleReference(value: unknown): RoleReferenceView {
+  const m = closedMap(value, ["span", "label", "resolution"]);
+  return {
+    span: asOpt(field(m, "span"), decodeSpan),
+    label: asTextEnum(field(m, "label"), referenceLabels),
+    resolution: decodeReferenceResolution(field(m, "resolution")),
+  };
 }
 
 function decodeAssertionCitation(value: unknown): AssertionCitation {
@@ -3755,6 +3859,7 @@ function decodeAssertionFiller(value: unknown): AssertionFiller {
     "value",
     "citation",
     "schema_role",
+    "reference",
     "label",
     "question",
     "purpose",
@@ -3764,6 +3869,7 @@ function decodeAssertionFiller(value: unknown): AssertionFiller {
     value: decodeAssertionValue(field(m, "value")),
     citation: decodeAssertionCitation(field(m, "citation")),
     schemaRole: asOpt(m.get("schema_role"), asStr),
+    reference: asOpt(m.get("reference"), decodeRoleReference),
     label: asOpt(m.get("label"), asStr),
     question: asOpt(m.get("question"), decodeAssertionQuestion),
     purpose: asOpt(m.get("purpose"), asBool),
@@ -5140,20 +5246,93 @@ export enum RecallRelevanceWire {
 
 /** The outcome of a recall's premise check. */
 export enum PremiseStateWire {
-  /** A matching fact has a named entity as its subject. */
+  /** A matching fact has a named entity as its subject, bound by a declared
+   * or model-derived resolution. */
   Supported = 1,
-  /** The facts that match the cue hold for other subjects and for none of the
-   * named entities: the question's premise attributes them wrongly. */
+  /** Corroborated evidence conflicts with the premise; `contradiction` says
+   * how. */
   Contradicted = 2,
-  /** No fact matched the cue. A commitment (an intent or an arrangement)
-   * never supports a premise: a premise held only as an intent has no
-   * evidence. */
+  /** The memories read are settled and no fact matched the cue. A commitment
+   * (an intent, an arrangement, a duty or a permission) never supports a
+   * premise: a premise held only as an intent has no evidence. */
   NoEvidence = 3,
   /** The answering memories hold facts that affirm the premise and facts that
    * deny it, and nothing orders them in time. Every hit holding one of them
    * carries `RecallHitFlags.Contested`. An intent and an actual fact never
    * contest. */
   Contested = 4,
+  /** Nothing bound supports or contradicts the premise, and the memories read
+   * cannot show that nothing matches; `unknown` says why. Not a "no": it is
+   * neither `NoEvidence` nor `Contradicted`. */
+  Unknown = 5,
+}
+
+/** What contradicts a premise. */
+export enum PremiseContradictionWire {
+  /** Another subject, and no named one, holds the fact the cue asks about
+   * ("Did Bob adopt the dog?" when Alice did); `found` names it. */
+  OtherSubject = 1,
+  /** The named subject holds the asked relation with another value, and the
+   * relation holds one value at a time ("Is Maria's dose 20 mg?" when it is
+   * 10 mg). */
+  Value = 2,
+  /** The named subjects' own claims deny the premise. */
+  Denied = 3,
+}
+
+/** Why a premise could not be judged. */
+export enum PremiseUnknownWire {
+  /** A memory read states a matching fact whose subject no reference
+   * resolved ("she adopted the dog", nothing naming her). */
+  Unresolved = 1,
+  /** A memory read ranking above every settled one has not finished
+   * extraction. */
+  ExtractionPending = 2,
+  /** A memory read ranking above every settled one failed extraction. */
+  ExtractionFailed = 3,
+  /** A memory read ranking above every settled one could not be read. */
+  ReadFault = 4,
+}
+
+/** Whether a memory's claims could be read as complete. */
+export enum PremiseExtractionWire {
+  /** Extraction ended: every claim of the memory is stored. */
+  Settled = 1,
+  /** Extraction has not ended, or no pipeline is recorded. */
+  Pending = 2,
+  /** Extraction failed: claims may be missing. */
+  Failed = 3,
+  /** The memory's claims or assertions could not be read. */
+  ReadFault = 4,
+}
+
+/** How a claim's subject was decided, as the memory's assertion records it:
+ * declared by the source context, named or resolved by the composer
+ * (model-derived; `label` null when the role carries no reference label), or
+ * unrecorded (the claim was written directly or projected from another
+ * memory). */
+export type PremiseBasisWire =
+  | { basis: "declared"; agent: DeclaredAgentView }
+  | { basis: "composer"; label: ReferenceLabelView | null }
+  | { basis: "unrecorded" };
+
+/** One claim a premise judgement rests on. */
+export interface PremiseClaimWire {
+  statement: WireUuid;
+  /** The memory evidencing the claim. */
+  memory: bigint;
+  /** The entity the claim binds as its subject. */
+  subject: WireUuid;
+  basis: PremiseBasisWire;
+}
+
+/** One memory a premise judgement read. */
+export interface PremiseMemoryWire {
+  memory: bigint;
+  extraction: PremiseExtractionWire;
+  /** The memory's facts bearing on the premise whose subject no reference
+   * resolved; never evidence. */
+  unresolved: number;
 }
 
 /** The read-time bits of a recalled memory's `flags` a recall decides; the
@@ -5169,32 +5348,154 @@ export const RecallHitFlags = {
 
 /** Whether a passage recall's evidence holds the cue's premise, judged by
  * entity ids: the entities the cue names against the subjects of the facts
- * that matched it. */
+ * that matched it, with the claims and memories the judgement rests on. */
 export interface PremiseWire {
   state: PremiseStateWire;
   /** The entities the cue names, as the recall resolved them. */
   asked: WireUuid[];
   /** For `Supported`, the named entities that hold a matching fact; for
-   * `Contradicted`, the other subjects that hold the fact the cue asks about;
-   * for `Contested`, the entities whose facts disagree; empty for
-   * `NoEvidence`. */
+   * `Contradicted` by another subject, the other subjects that hold the fact
+   * the cue asks about; for `Contested`, the entities whose facts disagree;
+   * empty otherwise. */
   found: WireUuid[];
+  /** What contradicts the premise; present exactly when `state` is
+   * `Contradicted`. */
+  contradiction?: PremiseContradictionWire;
+  /** Why the premise could not be judged; present exactly when `state` is
+   * `Unknown`. */
+  unknown?: PremiseUnknownWire;
+  /** The claims the judgement rests on, each with how its subject was
+   * decided. Empty for `NoEvidence` and `Unknown`. */
+  claims: PremiseClaimWire[];
+  /** Each memory the judgement read, strongest first. */
+  memories: PremiseMemoryWire[];
+}
+
+function encodePremiseBasis(basis: PremiseBasisWire): Map<string, unknown> {
+  switch (basis.basis) {
+    case "declared":
+      return new Map<string, unknown>([
+        ["basis", basis.basis],
+        ["agent", basis.agent],
+      ]);
+    case "composer":
+      return new Map<string, unknown>([
+        ["basis", basis.basis],
+        ["label", basis.label],
+      ]);
+    case "unrecorded":
+      return new Map<string, unknown>([["basis", basis.basis]]);
+  }
+}
+
+function decodePremiseBasis(value: unknown): PremiseBasisWire {
+  const basis = asStr(field(asMap(value), "basis"));
+  switch (basis) {
+    case "declared": {
+      const m = closedMap(value, ["basis", "agent"]);
+      return { basis, agent: asTextEnum(field(m, "agent"), declaredAgents) };
+    }
+    case "composer": {
+      const m = closedMap(value, ["basis", "label"]);
+      return {
+        basis,
+        label: asOpt(field(m, "label"), (label) => asTextEnum(label, referenceLabels)),
+      };
+    }
+    case "unrecorded":
+      closedMap(value, ["basis"]);
+      return { basis };
+    default:
+      throw new CborError("unknown premise basis");
+  }
 }
 
 function encodePremise(premise: PremiseWire): Map<string, unknown> {
-  return new Map<string, unknown>([
+  const map = new Map<string, unknown>([
     ["state", premise.state],
     ["asked", premise.asked.map(asUuidBytes)],
     ["found", premise.found.map(asUuidBytes)],
   ]);
+  setOptional(map, "contradiction", premise.contradiction, (kind) => kind);
+  setOptional(map, "unknown", premise.unknown, (reason) => reason);
+  map.set(
+    "claims",
+    premise.claims.map(
+      (claim) =>
+        new Map<string, unknown>([
+          ["statement", asUuidBytes(claim.statement)],
+          ["memory", claim.memory],
+          ["subject", asUuidBytes(claim.subject)],
+          ["basis", encodePremiseBasis(claim.basis)],
+        ]),
+    ),
+  );
+  map.set(
+    "memories",
+    premise.memories.map(
+      (memory) =>
+        new Map<string, unknown>([
+          ["memory", memory.memory],
+          ["extraction", memory.extraction],
+          ["unresolved", memory.unresolved],
+        ]),
+    ),
+  );
+  return map;
+}
+
+function decodePremiseClaim(value: unknown): PremiseClaimWire {
+  const m = closedMap(value, ["statement", "memory", "subject", "basis"]);
+  return {
+    statement: asUuidBytes(field(m, "statement")),
+    memory: asMemoryId(field(m, "memory")),
+    subject: asUuidBytes(field(m, "subject")),
+    basis: decodePremiseBasis(field(m, "basis")),
+  };
+}
+
+function decodePremiseMemory(value: unknown): PremiseMemoryWire {
+  const m = closedMap(value, ["memory", "extraction", "unresolved"]);
+  return {
+    memory: asMemoryId(field(m, "memory")),
+    extraction: asWireEnum(field(m, "extraction"), PremiseExtractionWire) as PremiseExtractionWire,
+    unresolved: asU32(field(m, "unresolved")),
+  };
 }
 
 function decodePremise(value: unknown): PremiseWire {
-  const m = closedMap(value, ["state", "asked", "found"]);
+  const m = closedMap(value, [
+    "state",
+    "asked",
+    "found",
+    "contradiction",
+    "unknown",
+    "claims",
+    "memories",
+  ]);
+  const state = asWireEnum(field(m, "state"), PremiseStateWire) as PremiseStateWire;
+  const contradiction = asOpt(
+    m.get("contradiction"),
+    (kind) => asWireEnum(kind, PremiseContradictionWire) as PremiseContradictionWire,
+  );
+  const unknown = asOpt(
+    m.get("unknown"),
+    (reason) => asWireEnum(reason, PremiseUnknownWire) as PremiseUnknownWire,
+  );
+  if ((contradiction != null) !== (state === PremiseStateWire.Contradicted)) {
+    throw new CborError("a premise carries a contradiction exactly when it is contradicted");
+  }
+  if ((unknown != null) !== (state === PremiseStateWire.Unknown)) {
+    throw new CborError("a premise carries an unknown reason exactly when it is unknown");
+  }
   return {
-    state: asWireEnum(field(m, "state"), PremiseStateWire) as PremiseStateWire,
+    state,
     asked: asArray(field(m, "asked")).map(asUuidBytes),
     found: asArray(field(m, "found")).map(asUuidBytes),
+    ...(contradiction != null ? { contradiction } : {}),
+    ...(unknown != null ? { unknown } : {}),
+    claims: asArray(field(m, "claims")).map(decodePremiseClaim),
+    memories: asArray(field(m, "memories")).map(decodePremiseMemory),
   };
 }
 
@@ -5767,8 +6068,9 @@ export interface FacetKey {
 export interface FacetOccurrence {
   memoryId: bigint;
   sessionOrdinal: bigint | null;
-  /** The claim's event time, else the citing memory's record time. */
-  atUnixNanos: bigint;
+  /** The claim's event time, else when the citing memory happened as its
+   * source says (a zone-less time read as UTC); null when neither is known. */
+  atUnixNanos: bigint | null;
   /** The cited text, at most {@link MAX_OCCURRENCE_QUOTE_BYTES} UTF-8 bytes. */
   quote: string;
 }
@@ -6024,7 +6326,7 @@ function decodeFacetOccurrence(value: unknown): FacetOccurrence {
   return {
     memoryId: asMemoryId(field(m, "memory_id")),
     sessionOrdinal: asOpt(field(m, "session_ordinal"), asU64),
-    atUnixNanos: asU64(field(m, "at_unix_nanos")),
+    atUnixNanos: asOpt(field(m, "at_unix_nanos"), asU64),
     quote,
   };
 }

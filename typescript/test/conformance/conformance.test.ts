@@ -112,6 +112,7 @@ import {
   encodeSchemaValidate,
   encodeSpaceStatusResponse,
   MAX_PARTICIPANTS,
+  PremiseContradictionWire,
   PremiseStateWire,
   RecallHitFlags,
   SchemaScope,
@@ -119,6 +120,7 @@ import {
   type AssertionInspectRow,
   type AssertionInspectView,
   type CreatedAt,
+  type RoleReferenceView,
   type MemoryInspectResponse,
   type PromotedAssertion,
   type SegmentSource,
@@ -449,6 +451,11 @@ it("reads and re-encodes a complete cited assertion under its stored schema gene
         value: { kind: "entity", id: new Uint8Array(16).fill(0x44), text: "niraj" },
         citation: { kind: "span", span: { start: 0, end: 5 } },
         schemaRole: null,
+        reference: {
+          span: { start: 0, end: 5 },
+          label: "named",
+          resolution: { basis: "composer" },
+        },
         label: null,
         question: null,
         purpose: null,
@@ -496,6 +503,72 @@ it("reads and re-encodes a complete cited assertion under its stored schema gene
   });
   expect(inspection.assertionInspect).toEqual(assertionInspect);
   expectBytesEqual(encodeMemoryInspectResponse({ ...inspection, assertionInspect }), bytes, name);
+});
+
+it("an assertion filler's reference record and an asked modality round-trip", () => {
+  const inspection = decodeMemoryInspectResponse(readBin("resp_memory_inspect"));
+  const view = inspection.assertionInspect!;
+  const row = view.assertions.rows[0]!;
+  const references: (RoleReferenceView | null)[] = [
+    null,
+    {
+      span: { start: 0, end: 5 },
+      label: "speaker",
+      resolution: { basis: "declared", agent: "audience_group" },
+    },
+    { span: null, label: "speaker_group", resolution: { basis: "unresolved" } },
+    {
+      span: { start: 0, end: 5 },
+      label: "named",
+      resolution: { basis: "identity", rule: "short_form" },
+    },
+    { span: { start: 0, end: 5 }, label: "pro_form", resolution: { basis: "composer" } },
+  ];
+  for (const reference of references) {
+    const filler = { ...row.roles[0]!, reference };
+    const changed = {
+      ...inspection,
+      assertionInspect: {
+        ...view,
+        assertions: {
+          ...view.assertions,
+          rows: [{ ...row, modality: "asked" as const, roles: [filler] }],
+        },
+      },
+    };
+    const decoded = decodeMemoryInspectResponse(encodeMemoryInspectResponse(changed));
+    const decodedRow = decoded.assertionInspect!.assertions.rows[0]!;
+    expect(decodedRow.modality).toBe("asked");
+    expect(decodedRow.roles[0]!.reference).toEqual(reference);
+  }
+});
+
+it("a filler with an unknown reference label is refused; one without a reference reads as null", () => {
+  const raw = fromCbor(readBin("resp_memory_inspect"), true) as Map<string, unknown>;
+  const filler = (() => {
+    const find = (value: unknown): Map<string, unknown> | undefined => {
+      if (value instanceof Map) {
+        if (value.has("schema_role") && value.has("slot")) return value as Map<string, unknown>;
+        for (const child of value.values()) {
+          const found = find(child);
+          if (found) return found;
+        }
+      } else if (Array.isArray(value)) {
+        for (const child of value) {
+          const found = find(child);
+          if (found) return found;
+        }
+      }
+      return undefined;
+    };
+    return find(raw)!;
+  })();
+  const reference = filler.get("reference") as Map<string, unknown>;
+  reference.set("label", "listener");
+  expect(() => decodeMemoryInspectResponse(toCbor(raw))).toThrow("unknown text enum variant");
+  filler.delete("reference");
+  const decoded = decodeMemoryInspectResponse(toCbor(raw));
+  expect(decoded.assertionInspect!.assertions.rows[0]!.roles[0]!.reference).toBeNull();
 });
 
 it("retains the generation receipt for an empty assertion set when links are truncated", () => {
@@ -829,12 +902,16 @@ it("decodes a recall premise by entity id", () => {
       ["state", 2],
       ["asked", [new Uint8Array(16).fill(0x11)]],
       ["found", [new Uint8Array(16).fill(0x22)]],
+      ["contradiction", 1],
+      ["claims", []],
+      ["memories", []],
     ]),
   );
   const premise = decodeRecallResponse(toCbor(raw)).premise;
   expect(premise?.state).toBe(PremiseStateWire.Contradicted);
   expect(premise?.asked).toEqual([new Uint8Array(16).fill(0x11)]);
   expect(premise?.found).toEqual([new Uint8Array(16).fill(0x22)]);
+  expect(premise?.contradiction).toBe(PremiseContradictionWire.OtherSubject);
 });
 
 it("decodes a contested premise as state four; its hits carry bit four", () => {
@@ -845,6 +922,8 @@ it("decodes a contested premise as state four; its hits carry bit four", () => {
       ["state", 4],
       ["asked", [new Uint8Array(16).fill(0x11)]],
       ["found", [new Uint8Array(16).fill(0x11)]],
+      ["claims", []],
+      ["memories", []],
     ]),
   );
   expect(decodeRecallResponse(toCbor(raw)).premise?.state).toBe(PremiseStateWire.Contested);

@@ -1531,10 +1531,14 @@ fn reported_memory_inspect() -> Value {
             },
             "roles": [{
                 "slot": "subject", "value": {"entity": {"id": "44".repeat(16), "text": "Ada"}},
-                "citation": {"span": {"start": 0, "end": 3}}
+                "citation": {"span": {"start": 0, "end": 3}},
+                "reference": {
+                    "span": {"start": 0, "end": 3}, "label": "named",
+                    "resolution": {"basis": "identity", "rule": "short_form"}
+                }
             }, {
                 "slot": "content", "value": {"assertion": content_id}, "question": "whether",
-                "citation": {"span": {"start": 17, "end": 42}}
+                "citation": {"span": {"start": 17, "end": 42}}, "reference": null
             }],
             "circumstances": [], "polarity": "positive", "modality": "actual",
             "recurrence": "single", "attribution": [], "links": [], "nested": false,
@@ -1558,7 +1562,7 @@ fn reported_memory_inspect() -> Value {
                 }},
                 "citation": {"span": {"start": 17, "end": 21}}
             }, {"slot": "time", "value": {"time": time}, "citation": {"span": {"start": 30, "end": 42}}}],
-            "time": time, "polarity": "positive", "modality": "possible", "recurrence": "single",
+            "time": time, "polarity": "positive", "modality": "asked", "recurrence": "single",
             "attribution": [
                 {"agent": {"entity": "44".repeat(16)}, "basis": "observed", "span": {"start": 0, "end": 3}},
                 {"agent": "creator", "basis": "reported", "span": null}
@@ -1660,6 +1664,17 @@ async fn memory_http_roundtrip_preserves_assertions_and_independent_clocks() {
         }
     );
     assert_eq!(subject.citation, Citation::Span(Span { start: 0, end: 3 }));
+    assert_eq!(
+        subject.reference,
+        Some(brain_db_sdk::http::RoleReferenceView {
+            span: Some(Span { start: 0, end: 3 }),
+            label: brain_db_sdk::http::ReferenceLabelView::Named,
+            resolution: brain_db_sdk::http::ReferenceResolutionView::Identity {
+                rule: brain_db_sdk::http::IdentityRuleView::ShortForm,
+            },
+        })
+    );
+    assert_eq!(proposition.reference, None);
     assert_eq!(proposition.slot, StructuralSlot::Content);
     assert_eq!(
         proposition.value,
@@ -1672,7 +1687,7 @@ async fn memory_http_roundtrip_preserves_assertions_and_independent_clocks() {
         content.predicate.as_ref().unwrap().resolution,
         PredicateResolution::Open
     );
-    assert_eq!(content.modality, Modality::Possible);
+    assert_eq!(content.modality, Modality::Asked);
     let [quantity, time_filler] = content.circumstances.as_slice() else {
         panic!("expected a quantity and anchored time");
     };

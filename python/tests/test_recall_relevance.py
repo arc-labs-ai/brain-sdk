@@ -110,18 +110,33 @@ def test_an_http_recall_reports_its_premise_check_by_entity_id() -> None:
                 "state": "contradicted",
                 "asked": ["11111111-1111-1111-1111-111111111111"],
                 "found": ["22222222-2222-2222-2222-222222222222"],
+                "contradiction": "other_subject",
+                "claims": [],
+                "memories": [],
             }
         )
     )
     assert checked.premise is not None
     assert checked.premise.state == "contradicted"
     assert checked.premise.found == ["22222222-2222-2222-2222-222222222222"]
+    assert checked.premise.contradiction == "other_subject"
     assert RecallResult.from_dict(recall_response()).premise is None
     future = RecallResult.from_dict(
-        recall_response(premise={"state": "a_future_state", "asked": [], "found": []})
+        recall_response(
+            premise={
+                "state": "a_future_state",
+                "asked": [],
+                "found": [],
+                "claims": [],
+                "memories": [],
+            }
+        )
     )
     assert future.premise is not None and future.premise.state == "unknown"
+    assert future.premise.unknown is None
     contested = RecallResult.from_dict(
-        recall_response(premise={"state": "contested", "asked": [], "found": []})
+        recall_response(
+            premise={"state": "contested", "asked": [], "found": [], "claims": [], "memories": []}
+        )
     )
     assert contested.premise is not None and contested.premise.state == "contested"

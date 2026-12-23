@@ -38,7 +38,13 @@ import type {
   RetrieverStatus,
   SchemaDropTarget,
   SchemaSeverity,
+  DeclaredAgent,
+  PremiseClaimBasis,
+  PremiseContradiction,
+  PremiseExtraction,
   PremiseState,
+  PremiseUnknown,
+  ReferenceLabel,
   RecallClaimCurrency,
   RecallClaimKind,
   RecallClaimRelation,
@@ -138,6 +144,51 @@ const PREMISE_STATE = names<PremiseState>({
   no_evidence: true,
   contested: true,
 });
+const RECALL_PREMISE: NameSpec = {
+  state: PREMISE_STATE,
+  contradiction: names<PremiseContradiction>({ other_subject: true, value: true, denied: true }),
+  unknown: names<PremiseUnknown>({
+    unresolved: true,
+    extraction_pending: true,
+    extraction_failed: true,
+    read_fault: true,
+  }),
+  claims: {
+    basis: {
+      basis: names<PremiseClaimBasis["basis"]>({
+        declared: true,
+        composer: true,
+        unrecorded: true,
+      }),
+      agent: names<DeclaredAgent | "unknown">({
+        creator: true,
+        segment_creator: true,
+        audience: true,
+        audience_group: true,
+        organization: true,
+        source: true,
+      }),
+      label: names<ReferenceLabel | "unknown">({
+        speaker: true,
+        addressee: true,
+        reader: true,
+        speaker_group: true,
+        narrator: true,
+        named: true,
+        pro_form: true,
+        described: true,
+      }),
+    },
+  },
+  memories: {
+    extraction: names<PremiseExtraction>({
+      settled: true,
+      pending: true,
+      failed: true,
+      read_fault: true,
+    }),
+  },
+};
 const SHAPE_DISPOSITION = names<ShapeDisposition>({
   not_declared: true,
   honoured: true,
@@ -316,7 +367,7 @@ export const RESULT_NAMES = {
     facets: RECALL_FACET,
     shapeDisposition: SHAPE_DISPOSITION,
     relevance: RELEVANCE,
-    premise: { state: PREMISE_STATE },
+    premise: RECALL_PREMISE,
     degraded: RECALL_DEGRADED,
     emptyReason: EMPTY_REASON,
     emptiedByState: CLAIM_STATE,

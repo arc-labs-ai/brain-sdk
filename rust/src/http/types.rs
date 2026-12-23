@@ -22,11 +22,13 @@ pub use crate::wire::types::{
     AnchorOffsetView, AnchorRelation, AssertionKind, AssertionPredicateView, AssertionProperty,
     AssertionTimeExplanation, AttributionBasis, Citation, CivilDateTime, ComposeDisposition,
     ComposeFailure, ComposeReason, ComposeReceiptRowView, ComposeReceiptView, ComposeRefusal,
-    DetectFailure, DetectReceiptView, DetectedSpanView, DowngradeReason, FactFieldPath,
-    GenericRelationSlot, LinkKind, Modality, Polarity, PredicateResolution, PropertyValues,
-    QuantitySpans, QuantityUnit, QuestionView, RecallTraceLane, ReceiptRows, Recurrence,
-    ReferenceBasis, RelationRole, SchemaGenerationId, SchemaRederivationState, SlotDowngradeView,
-    SourceKindWire, Span, StructuralSlot, Zone, ZoneOffset,
+    DeclaredAgentView, DetectFailure, DetectReceiptView, DetectedSpanView, DowngradeReason,
+    FactFieldPath, GenericRelationSlot, IdentityRuleView, LinkKind, Modality, Polarity,
+    PredicateResolution, PropertyValues, QuantitySpans, QuantityUnit, QuestionView,
+    RecallTraceLane, ReceiptRows, Recurrence, ReferenceBasis, ReferenceLabelView,
+    ReferenceResolutionView, RelationRole, RoleReferenceView, SchemaGenerationId,
+    SchemaRederivationState, SlotDowngradeView, SourceKindWire, Span, StructuralSlot, Zone,
+    ZoneOffset,
 };
 
 fn deserialize_bounded_rows<'de, D, T, const LIMIT: usize>(decoder: D) -> Result<Vec<T>, D::Error>
@@ -267,35 +269,145 @@ pub enum Relevance {
 }
 
 /// Whether the entities a recall query names hold the facts that answer it,
-/// judged by entity id against the subjects of the matching facts.
+/// judged by entity id against the subjects of the matching facts, with the
+/// claims and memories the judgement rests on.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct RecallPremise {
     pub state: PremiseState,
     /// The entity ids the query names, as the recall resolved them.
     pub asked: Vec<String>,
     /// For `supported`, the named entities that hold a matching fact; for
-    /// `contradicted`, the other subjects that hold the fact the query asks
-    /// about; for `contested`, the entities whose facts disagree; empty for
-    /// `no_evidence`.
+    /// `contradicted` by another subject, the other subjects that hold the
+    /// fact the query asks about; for `contested`, the entities whose facts
+    /// disagree; empty otherwise.
     pub found: Vec<String>,
+    /// What contradicts the premise; present exactly when `state` is
+    /// `contradicted`.
+    #[serde(default)]
+    pub contradiction: Option<PremiseContradiction>,
+    /// Why the premise could not be judged; present exactly when `state` is
+    /// `unknown`.
+    #[serde(default)]
+    pub unknown: Option<PremiseUnknownReason>,
+    /// The claims the judgement rests on, each with how its subject was
+    /// decided. Empty for `no_evidence` and `unknown`.
+    pub claims: Vec<RecallPremiseClaim>,
+    /// Each memory the judgement read, strongest first.
+    pub memories: Vec<RecallPremiseMemory>,
 }
 
 /// The outcome of a recall's premise check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PremiseState {
-    /// A matching fact has a named entity as its subject.
+    /// A matching fact has a named entity as its subject, bound by a declared
+    /// or model-derived resolution.
     Supported,
-    /// The matching facts hold for other subjects and for none of the named
-    /// entities: the query attributes them wrongly.
+    /// Corroborated evidence conflicts with the premise; `contradiction` says
+    /// how.
     Contradicted,
-    /// No fact matched the query. An intent or an arrangement never supports
-    /// a premise: a premise held only as an intent has no evidence.
+    /// The memories read are settled and no fact matched the query. An
+    /// intent or an arrangement never supports a premise: a premise held only
+    /// as an intent has no evidence.
     NoEvidence,
     /// The answering memories hold facts that affirm the premise and facts
     /// that deny it, and nothing orders them in time. Every hit holding one of
     /// them carries the contested hit flag (`0x10`).
     Contested,
+    /// The premise could not be judged: nothing bound supports or contradicts
+    /// it and the memories read cannot show that nothing matches; `unknown`
+    /// says why. Unknown is neither "no" nor "no evidence". A state this SDK
+    /// does not know also reads as unknown, with no reason.
+    #[serde(other)]
+    Unknown,
+}
+
+/// What contradicts a premise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PremiseContradiction {
+    /// Another subject, and no named one, holds the fact the query asks
+    /// about; `found` names it.
+    OtherSubject,
+    /// The named subject holds the asked relation with another value, and
+    /// the relation holds one value at a time.
+    Value,
+    /// The named subjects' own claims deny the premise.
+    Denied,
+    #[serde(other)]
+    Unknown,
+}
+
+/// Why a premise could not be judged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PremiseUnknownReason {
+    /// A memory read states a matching fact whose subject no reference
+    /// resolved.
+    Unresolved,
+    /// A memory read ranking above every settled one has not finished
+    /// extraction.
+    ExtractionPending,
+    /// A memory read ranking above every settled one failed extraction.
+    ExtractionFailed,
+    /// A memory read ranking above every settled one could not be read.
+    ReadFault,
+    #[serde(other)]
+    Unknown,
+}
+
+/// One claim a premise judgement rests on.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct RecallPremiseClaim {
+    /// The statement id.
+    pub statement: String,
+    /// Decimal id of the memory evidencing the claim.
+    pub memory: String,
+    /// The entity id the claim binds as its subject.
+    pub subject: String,
+    pub basis: PremiseBasis,
+}
+
+/// How a premise claim's subject was decided, as the memory's assertion
+/// records it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "basis", rename_all = "snake_case")]
+pub enum PremiseBasis {
+    /// The source context declares the agent the subject's words denote.
+    Declared { agent: DeclaredAgentView },
+    /// The composer named or resolved the referent: model-derived. `label`
+    /// is `None` when the role carries no reference label.
+    Composer { label: Option<ReferenceLabelView> },
+    /// No assertion of the memory records how the subject was decided: the
+    /// claim was written directly or projected from another memory.
+    Unrecorded,
+    #[serde(other)]
+    Unknown,
+}
+
+/// One memory a premise judgement read.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct RecallPremiseMemory {
+    /// Decimal memory id.
+    pub memory: String,
+    pub extraction: PremiseExtraction,
+    /// The memory's facts bearing on the premise whose subject no reference
+    /// resolved; never evidence.
+    pub unresolved: u32,
+}
+
+/// Whether a memory's claims could be read as complete.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PremiseExtraction {
+    /// Extraction ended: every claim of the memory is stored.
+    Settled,
+    /// Extraction has not ended, or no pipeline is recorded.
+    Pending,
+    /// Extraction failed: claims may be missing.
+    Failed,
+    /// The memory's claims or assertions could not be read.
+    ReadFault,
     #[serde(other)]
     Unknown,
 }
@@ -1751,14 +1863,17 @@ pub struct RecallFacetMember {
     pub occurrences: Vec<RecallFacetOccurrence>,
 }
 
-/// One occurrence of a facet member: a citing memory on one day.
+/// One occurrence of a facet member: a citing memory on one day, or one
+/// undated citing memory.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct RecallFacetOccurrence {
     /// Decimal memory id.
     pub memory_id: String,
     pub session_ordinal: Option<u64>,
-    /// The claim's event time, else the citing memory's record time.
-    pub at_unix_nanos: u64,
+    /// The claim's event time, else when the citing memory happened as its
+    /// source says (a zone-less calendar time read as UTC); `None` when
+    /// neither is known.
+    pub at_unix_nanos: Option<u64>,
     /// The cited text, at most 160 UTF-8 bytes; `None` when the request set
     /// [`RecallInput::include_text`] to false.
     pub quote: Option<String>,
@@ -3034,6 +3149,9 @@ pub struct AssertionFiller {
     pub value: AssertionValue,
     pub citation: Citation,
     pub schema_role: Option<String>,
+    /// The composer's label for the filler's words and how their referent
+    /// was decided; `None` when the composer labels no words for it.
+    pub reference: Option<RoleReferenceView>,
     pub label: Option<String>,
     pub question: Option<QuestionView>,
     pub purpose: Option<bool>,
@@ -4310,17 +4428,21 @@ mod recall_trace_tests {
         let body = |premise: &str| {
             format!(
                 r#"{{"shape":"passages","evidence_complete":true,"memories":[],
-                "shape_disposition":"not_declared","relevance":"matched","claims":[],
+                "shape_disposition":"not_declared","relevance":"matched","claims":[],"facets":[],
                 "is_final":true,"cumulative_count":0,
                 "settled_through_lsn":"0","accepted_write_lsn":"0"{premise}}}"#
             )
         };
         let checked: super::RecallResult = serde_json::from_str(&body(
-            r#","premise":{"state":"contradicted","asked":["11111111-1111-1111-1111-111111111111"],"found":["22222222-2222-2222-2222-222222222222"]}"#,
+            r#","premise":{"state":"contradicted","asked":["11111111-1111-1111-1111-111111111111"],"found":["22222222-2222-2222-2222-222222222222"],"contradiction":"other_subject","claims":[],"memories":[]}"#,
         ))
         .expect("decode recall");
         let premise = checked.premise.expect("premise");
         assert_eq!(premise.state, super::PremiseState::Contradicted);
+        assert_eq!(
+            premise.contradiction,
+            Some(super::PremiseContradiction::OtherSubject)
+        );
         assert_eq!(premise.asked, ["11111111-1111-1111-1111-111111111111"]);
         assert_eq!(premise.found, ["22222222-2222-2222-2222-222222222222"]);
         let unchecked: super::RecallResult = serde_json::from_str(&body("")).unwrap();

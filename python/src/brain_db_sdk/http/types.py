@@ -39,12 +39,17 @@ from .metadata import HttpMetadata, result_metadata
 from .names import (
     ClaimState,
     Coverage,
+    DeclaredAgent,
     DropReason,
     EdgeKind,
     EmptyReason,
     ExtractorKind,
+    IdentityRule,
     MemoryKind,
+    PremiseContradiction,
+    PremiseExtraction,
     PremiseState,
+    PremiseUnknownReason,
     ProjectorDropCause,
     ReadStrategy,
     RecallClaimCurrency,
@@ -53,6 +58,7 @@ from .names import (
     RecallFacetKeyKind,
     RecallPropertyCardinality,
     RecallTraceEvidencePart,
+    ReferenceLabel,
     Relevance,
     ResolutionOutcome,
     ResolutionTier,
@@ -369,6 +375,8 @@ class Modality(str, Enum):
     PERMITTED = "permitted"
     COUNTERFACTUAL = "counterfactual"
     RECOMMENDED = "recommended"
+    #: The source asks whether the proposition holds and states nothing about it.
+    ASKED = "asked"
 
 
 class Recurrence(str, Enum):
@@ -935,8 +943,10 @@ class RecallFacetOccurrence:
     #: Decimal memory id.
     memory_id: str
     session_ordinal: int | None
-    #: The claim's event time, else the citing memory's record time.
-    at_unix_nanos: int
+    #: The claim's event time, else when the citing memory happened as its
+    #: source says (a zone-less calendar time read as UTC); ``None`` when
+    #: neither is known.
+    at_unix_nanos: int | None
     #: The cited text, at most 160 UTF-8 bytes; ``None`` when the request set
     #: ``include_text`` to false.
     quote: str | None
@@ -1125,6 +1135,94 @@ class MemoryResult:
         )
 
 
+class DeclaredBasis(TypedDict):
+    """The source context declares the agent the words denote."""
+
+    basis: Literal["declared"]
+    agent: DeclaredAgent
+
+
+class UnknownBasis(TypedDict):
+    """A basis this build cannot name."""
+
+    basis: Literal["unknown"]
+
+
+class ComposerClaimBasis(TypedDict):
+    """The composer named or resolved the claim's subject: model-derived.
+    ``label`` is ``None`` when the role carries no reference label."""
+
+    basis: Literal["composer"]
+    label: ReferenceLabel | None
+
+
+class UnrecordedBasis(TypedDict):
+    """No assertion of the memory records how the subject was decided: the
+    claim was written directly or projected from another memory."""
+
+    basis: Literal["unrecorded"]
+
+
+#: How a premise claim's subject was decided, tagged by ``basis``.
+PremiseClaimBasis = Union[DeclaredBasis, ComposerClaimBasis, UnrecordedBasis, UnknownBasis]
+
+
+def _premise_claim_basis(d: dict[str, Any]) -> PremiseClaimBasis:
+    basis = d["basis"]
+    if basis == "declared":
+        return DeclaredBasis(basis="declared", agent=decode(DeclaredAgent, d["agent"]))
+    if basis == "composer":
+        label = d["label"]
+        return ComposerClaimBasis(
+            basis="composer", label=None if label is None else decode(ReferenceLabel, label)
+        )
+    if basis == "unrecorded":
+        return UnrecordedBasis(basis="unrecorded")
+    return UnknownBasis(basis="unknown")
+
+
+@dataclass(frozen=True)
+class RecallPremiseClaim:
+    """One claim a premise judgement rests on."""
+
+    #: The claim's statement id.
+    statement: str
+    #: Decimal id of the memory evidencing the claim.
+    memory: str
+    #: The entity id the claim binds as its subject.
+    subject: str
+    basis: PremiseClaimBasis
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallPremiseClaim:
+        return cls(
+            statement=d["statement"],
+            memory=d["memory"],
+            subject=d["subject"],
+            basis=_premise_claim_basis(d["basis"]),
+        )
+
+
+@dataclass(frozen=True)
+class RecallPremiseMemory:
+    """One memory a premise judgement read."""
+
+    #: Decimal memory id.
+    memory: str
+    extraction: PremiseExtraction
+    #: The memory's facts bearing on the premise whose subject no reference
+    #: resolved; never evidence.
+    unresolved: int
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallPremiseMemory:
+        return cls(
+            memory=d["memory"],
+            extraction=decode(PremiseExtraction, d["extraction"]),
+            unresolved=d["unresolved"],
+        )
+
+
 @dataclass(frozen=True)
 class RecallPremise:
     """Whether the entities a recall query names hold the facts that answer
@@ -1134,10 +1232,21 @@ class RecallPremise:
     #: The entity ids the query names, as the recall resolved them.
     asked: list[str]
     #: For ``supported``, the named entities that hold a matching fact; for
-    #: ``contradicted``, the other subjects that hold the fact the query asks
-    #: about; for ``contested``, the entities whose facts disagree; empty for
-    #: ``no_evidence``.
+    #: ``contradicted`` by another subject, the other subjects that hold the
+    #: fact the query asks about; for ``contested``, the entities whose facts
+    #: disagree; empty otherwise.
     found: list[str]
+    #: What contradicts the premise; set exactly when ``state`` is
+    #: ``contradicted``.
+    contradiction: PremiseContradiction | None
+    #: Why the premise could not be judged; set when ``state`` is ``unknown``
+    #: and the edge named a reason.
+    unknown: PremiseUnknownReason | None
+    #: The claims the judgement rests on, each with how its subject was
+    #: decided. Empty for ``no_evidence`` and ``unknown``.
+    claims: list[RecallPremiseClaim]
+    #: Each memory the judgement read, strongest first.
+    memories: list[RecallPremiseMemory]
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> RecallPremise:
@@ -1145,6 +1254,12 @@ class RecallPremise:
             state=decode(PremiseState, d["state"]),
             asked=list(d["asked"]),
             found=list(d["found"]),
+            contradiction=_optional(
+                d, "contradiction", lambda value: decode(PremiseContradiction, value)
+            ),
+            unknown=_optional(d, "unknown", lambda value: decode(PremiseUnknownReason, value)),
+            claims=[RecallPremiseClaim.from_dict(claim) for claim in d["claims"]],
+            memories=[RecallPremiseMemory.from_dict(memory) for memory in d["memories"]],
         )
 
 
@@ -3119,12 +3234,73 @@ class WhichQuestion(TypedDict):
 AssertionQuestion = Literal["whether"] | WhichQuestion
 
 
+class ComposerResolution(TypedDict):
+    """The composer named the referent and the filler is its entity."""
+
+    basis: Literal["composer"]
+
+
+class IdentityResolution(TypedDict):
+    """An identity rule bound the words to an entity the composer named otherwise."""
+
+    basis: Literal["identity"]
+    rule: IdentityRule
+
+
+class UnresolvedResolution(TypedDict):
+    """No referent is bound; the filler is the cited words."""
+
+    basis: Literal["unresolved"]
+
+
+#: How a filler's referent was decided, tagged by ``basis``.
+ReferenceResolution = Union[
+    DeclaredBasis, ComposerResolution, IdentityResolution, UnresolvedResolution, UnknownBasis
+]
+
+
+def _reference_resolution(d: dict[str, Any]) -> ReferenceResolution:
+    basis = d["basis"]
+    if basis == "declared":
+        return DeclaredBasis(basis="declared", agent=decode(DeclaredAgent, d["agent"]))
+    if basis == "composer":
+        return ComposerResolution(basis="composer")
+    if basis == "identity":
+        return IdentityResolution(basis="identity", rule=decode(IdentityRule, d["rule"]))
+    if basis == "unresolved":
+        return UnresolvedResolution(basis="unresolved")
+    return UnknownBasis(basis="unknown")
+
+
+@dataclass(frozen=True)
+class FillerReference:
+    """A filler's reference record: the words it cites, the composer's label
+    for them, and how their referent was decided."""
+
+    #: The cited words; ``None`` when the composer cites none (an implied
+    #: subject).
+    span: Span | None
+    label: ReferenceLabel
+    resolution: ReferenceResolution
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> FillerReference:
+        return cls(
+            span=_optional(d, "span", lambda span: Span(**span)),
+            label=decode(ReferenceLabel, d["label"]),
+            resolution=_reference_resolution(d["resolution"]),
+        )
+
+
 @dataclass(frozen=True)
 class AssertionFiller:
     slot: str
     value: AssertionValue
     citation: AssertionCitation
     schema_role: str | None
+    #: The composer's label for the filler's words and how their referent was
+    #: decided; ``None`` when the composer labels no words for it.
+    reference: FillerReference | None
     label: str | None
     question: AssertionQuestion | None
     purpose: bool | None
@@ -3143,6 +3319,7 @@ class AssertionFiller:
             value=_assertion_value(d["value"]),
             citation=citation,
             schema_role=d.get("schema_role"),
+            reference=_optional(d, "reference", FillerReference.from_dict),
             label=d.get("label"),
             question=d.get("question"),
             purpose=d.get("purpose"),

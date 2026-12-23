@@ -99,6 +99,21 @@ def test_a_recall_frame_carries_what_a_holder_has_under_a_key() -> None:
     assert t.RecallAnswer.from_frames([frame]).facets == frame.facets
 
 
+def test_an_occurrence_with_no_known_date_reads_as_null_and_round_trips() -> None:
+    frame = _recall_frame()
+    (occurrence,) = _first_member(frame)["occurrences"]
+    occurrence["at_unix_nanos"] = None
+    undated = to_cbor(frame)
+    decoded = decode_payload(t.RecallResponseFrame, undated)
+    (decoded_occurrence,) = decoded.facets[0].members[0].occurrences
+    assert decoded_occurrence.at_unix_nanos is None
+    assert decoded_occurrence.quote == "Ana likes coffee"
+    assert decode_payload(t.RecallResponseFrame, encode_payload(decoded)) == decoded
+    encoded = decoded_occurrence.to_map()
+    assert "at_unix_nanos" in encoded
+    assert encoded["at_unix_nanos"] is None
+
+
 def test_a_frame_without_facets_omits_the_key_and_reads_as_empty() -> None:
     frame = decode_payload(t.RecallResponseFrame, _read_bin("resp_recall_trace"))
     assert frame.facets == []

@@ -3508,6 +3508,80 @@
     }
    ]
   },
+  "PremiseBasisWire": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Declared",
+     "struct": [
+      {
+       "name": "agent",
+       "serde": {},
+       "type": "DeclaredAgentView"
+      }
+     ]
+    },
+    {
+     "name": "Composer",
+     "struct": [
+      {
+       "name": "label",
+       "serde": {},
+       "type": "Option<ReferenceLabelView>"
+      }
+     ]
+    },
+    {
+     "name": "Unrecorded"
+    }
+   ]
+  },
+  "PremiseContradictionWire": {
+   "encoding": "int",
+   "repr": "u8",
+   "serde": {},
+   "variants": [
+    {
+     "discriminant": 1,
+     "name": "OtherSubject"
+    },
+    {
+     "discriminant": 2,
+     "name": "Value"
+    },
+    {
+     "discriminant": 3,
+     "name": "Denied"
+    }
+   ]
+  },
+  "PremiseExtractionWire": {
+   "encoding": "int",
+   "repr": "u8",
+   "serde": {},
+   "variants": [
+    {
+     "discriminant": 1,
+     "name": "Settled"
+    },
+    {
+     "discriminant": 2,
+     "name": "Pending"
+    },
+    {
+     "discriminant": 3,
+     "name": "Failed"
+    },
+    {
+     "discriminant": 4,
+     "name": "ReadFault"
+    }
+   ]
+  },
   "PremiseStateWire": {
    "encoding": "int",
    "repr": "u8",
@@ -3528,6 +3602,33 @@
     {
      "discriminant": 4,
      "name": "Contested"
+    },
+    {
+     "discriminant": 5,
+     "name": "Unknown"
+    }
+   ]
+  },
+  "PremiseUnknownWire": {
+   "encoding": "int",
+   "repr": "u8",
+   "serde": {},
+   "variants": [
+    {
+     "discriminant": 1,
+     "name": "Unresolved"
+    },
+    {
+     "discriminant": 2,
+     "name": "ExtractionPending"
+    },
+    {
+     "discriminant": 3,
+     "name": "ExtractionFailed"
+    },
+    {
+     "discriminant": 4,
+     "name": "ReadFault"
     }
    ]
   },
@@ -7936,7 +8037,7 @@
     {
      "name": "at_unix_nanos",
      "serde": {},
-     "type": "u64"
+     "type": "Option<u64>"
     },
     {
      "name": "quote",
@@ -11109,6 +11210,55 @@
    ],
    "serde": {}
   },
+  "PremiseClaimWire": {
+   "fields": [
+    {
+     "name": "statement",
+     "serde": {
+      "with": "serde_bytes"
+     },
+     "type": "[u8; 16]"
+    },
+    {
+     "name": "memory",
+     "serde": {},
+     "type": "u128"
+    },
+    {
+     "name": "subject",
+     "serde": {
+      "with": "serde_bytes"
+     },
+     "type": "[u8; 16]"
+    },
+    {
+     "name": "basis",
+     "serde": {},
+     "type": "PremiseBasisWire"
+    }
+   ],
+   "serde": {}
+  },
+  "PremiseMemoryWire": {
+   "fields": [
+    {
+     "name": "memory",
+     "serde": {},
+     "type": "u128"
+    },
+    {
+     "name": "extraction",
+     "serde": {},
+     "type": "PremiseExtractionWire"
+    },
+    {
+     "name": "unresolved",
+     "serde": {},
+     "type": "u32"
+    }
+   ],
+   "serde": {}
+  },
   "PremiseWire": {
    "fields": [
     {
@@ -11129,6 +11279,32 @@
       "with": "vec_byte_array16"
      },
      "type": "Vec<[u8; 16]>"
+    },
+    {
+     "name": "contradiction",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<PremiseContradictionWire>"
+    },
+    {
+     "name": "unknown",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<PremiseUnknownWire>"
+    },
+    {
+     "name": "claims",
+     "serde": {},
+     "type": "Vec<PremiseClaimWire>"
+    },
+    {
+     "name": "memories",
+     "serde": {},
+     "type": "Vec<PremiseMemoryWire>"
     }
    ],
    "serde": {}

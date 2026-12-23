@@ -1142,6 +1142,33 @@
     }
    ]
   },
+  "DeclaredAgentView": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Creator"
+    },
+    {
+     "name": "SegmentCreator"
+    },
+    {
+     "name": "Audience"
+    },
+    {
+     "name": "AudienceGroup"
+    },
+    {
+     "name": "Organization"
+    },
+    {
+     "name": "Source"
+    }
+   ]
+  },
   "DetectFailureCodec": {
    "encoding": "tagged",
    "repr": null,
@@ -2956,6 +2983,18 @@
     }
    ]
   },
+  "IdentityRuleView": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "ShortForm"
+    }
+   ]
+  },
   "InferenceKind": {
    "encoding": "tagged",
    "repr": null,
@@ -4258,6 +4297,9 @@
     },
     {
      "name": "Recommended"
+    },
+    {
+     "name": "Asked"
     }
    ]
   },
@@ -5364,6 +5406,81 @@
     }
    ]
   },
+  "PremiseBasisWire": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case",
+    "tag": "basis"
+   },
+   "variants": [
+    {
+     "name": "Declared",
+     "struct": [
+      {
+       "name": "agent",
+       "serde": {},
+       "type": "DeclaredAgentView"
+      }
+     ]
+    },
+    {
+     "name": "Composer",
+     "struct": [
+      {
+       "name": "label",
+       "serde": {},
+       "type": "Option<ReferenceLabelView>"
+      }
+     ]
+    },
+    {
+     "name": "Unrecorded"
+    }
+   ]
+  },
+  "PremiseContradictionWire": {
+   "encoding": "int",
+   "repr": "u8",
+   "serde": {},
+   "variants": [
+    {
+     "discriminant": 1,
+     "name": "OtherSubject"
+    },
+    {
+     "discriminant": 2,
+     "name": "Value"
+    },
+    {
+     "discriminant": 3,
+     "name": "Denied"
+    }
+   ]
+  },
+  "PremiseExtractionWire": {
+   "encoding": "int",
+   "repr": "u8",
+   "serde": {},
+   "variants": [
+    {
+     "discriminant": 1,
+     "name": "Settled"
+    },
+    {
+     "discriminant": 2,
+     "name": "Pending"
+    },
+    {
+     "discriminant": 3,
+     "name": "Failed"
+    },
+    {
+     "discriminant": 4,
+     "name": "ReadFault"
+    }
+   ]
+  },
   "PremiseStateWire": {
    "encoding": "int",
    "repr": "u8",
@@ -5384,6 +5501,33 @@
     {
      "discriminant": 4,
      "name": "Contested"
+    },
+    {
+     "discriminant": 5,
+     "name": "Unknown"
+    }
+   ]
+  },
+  "PremiseUnknownWire": {
+   "encoding": "int",
+   "repr": "u8",
+   "serde": {},
+   "variants": [
+    {
+     "discriminant": 1,
+     "name": "Unresolved"
+    },
+    {
+     "discriminant": 2,
+     "name": "ExtractionPending"
+    },
+    {
+     "discriminant": 3,
+     "name": "ExtractionFailed"
+    },
+    {
+     "discriminant": 4,
+     "name": "ReadFault"
     }
    ]
   },
@@ -6426,6 +6570,75 @@
     },
     {
      "name": "IngestedAt"
+    }
+   ]
+  },
+  "ReferenceLabelView": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Speaker"
+    },
+    {
+     "name": "Addressee"
+    },
+    {
+     "name": "Reader"
+    },
+    {
+     "name": "SpeakerGroup"
+    },
+    {
+     "name": "Narrator"
+    },
+    {
+     "name": "Named"
+    },
+    {
+     "name": "ProForm"
+    },
+    {
+     "name": "Described"
+    }
+   ]
+  },
+  "ReferenceResolutionView": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case",
+    "tag": "basis"
+   },
+   "variants": [
+    {
+     "name": "Declared",
+     "struct": [
+      {
+       "name": "agent",
+       "serde": {},
+       "type": "DeclaredAgentView"
+      }
+     ]
+    },
+    {
+     "name": "Composer"
+    },
+    {
+     "name": "Identity",
+     "struct": [
+      {
+       "name": "rule",
+       "serde": {},
+       "type": "IdentityRuleView"
+      }
+     ]
+    },
+    {
+     "name": "Unresolved"
     }
    ]
   },
@@ -8677,6 +8890,11 @@
      "type": "Option<Box<str>>"
     },
     {
+     "name": "reference",
+     "serde": {},
+     "type": "Option<RoleReferenceView>"
+    },
+    {
      "name": "label",
      "serde": {
       "skip_serializing_if": "Option::is_none"
@@ -9646,6 +9864,14 @@
      "name": "entity_type",
      "serde": {},
      "type": "Option<String>"
+    },
+    {
+     "name": "agent",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "std::ops::Not::not"
+     },
+     "type": "bool"
     }
    ],
    "serde": {}
@@ -11964,7 +12190,7 @@
     {
      "name": "at_unix_nanos",
      "serde": {},
-     "type": "u64"
+     "type": "Option<u64>"
     },
     {
      "name": "quote",
@@ -15552,6 +15778,14 @@
      "type": "bool"
     },
     {
+     "name": "agent_holder",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "std::ops::Not::not"
+     },
+     "type": "bool"
+    },
+    {
      "name": "description",
      "serde": {
       "default": true,
@@ -15642,6 +15876,55 @@
    ],
    "serde": {}
   },
+  "PremiseClaimWire": {
+   "fields": [
+    {
+     "name": "statement",
+     "serde": {
+      "with": "serde_bytes"
+     },
+     "type": "[u8; 16]"
+    },
+    {
+     "name": "memory",
+     "serde": {},
+     "type": "u128"
+    },
+    {
+     "name": "subject",
+     "serde": {
+      "with": "serde_bytes"
+     },
+     "type": "[u8; 16]"
+    },
+    {
+     "name": "basis",
+     "serde": {},
+     "type": "PremiseBasisWire"
+    }
+   ],
+   "serde": {}
+  },
+  "PremiseMemoryWire": {
+   "fields": [
+    {
+     "name": "memory",
+     "serde": {},
+     "type": "u128"
+    },
+    {
+     "name": "extraction",
+     "serde": {},
+     "type": "PremiseExtractionWire"
+    },
+    {
+     "name": "unresolved",
+     "serde": {},
+     "type": "u32"
+    }
+   ],
+   "serde": {}
+  },
   "PremiseWire": {
    "fields": [
     {
@@ -15662,6 +15945,32 @@
       "with": "vec_byte_array16"
      },
      "type": "Vec<[u8; 16]>"
+    },
+    {
+     "name": "contradiction",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<PremiseContradictionWire>"
+    },
+    {
+     "name": "unknown",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<PremiseUnknownWire>"
+    },
+    {
+     "name": "claims",
+     "serde": {},
+     "type": "Vec<PremiseClaimWire>"
+    },
+    {
+     "name": "memories",
+     "serde": {},
+     "type": "Vec<PremiseMemoryWire>"
     }
    ],
    "serde": {}
@@ -18888,6 +19197,26 @@
      "name": "memory_id",
      "serde": {},
      "type": "u128"
+    }
+   ],
+   "serde": {}
+  },
+  "RoleReferenceView": {
+   "fields": [
+    {
+     "name": "span",
+     "serde": {},
+     "type": "Option<Span>"
+    },
+    {
+     "name": "label",
+     "serde": {},
+     "type": "ReferenceLabelView"
+    },
+    {
+     "name": "resolution",
+     "serde": {},
+     "type": "ReferenceResolutionView"
     }
    ],
    "serde": {}

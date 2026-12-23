@@ -477,6 +477,7 @@ const MODALITIES: ReadonlySet<unknown> = new Set<Modality>([
   "permitted",
   "counterfactual",
   "recommended",
+  "asked",
 ]);
 
 export function checkRelationQualifiers(row: { polarity?: Polarity; modality?: Modality }): void {

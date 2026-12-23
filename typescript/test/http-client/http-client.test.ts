@@ -1638,6 +1638,69 @@ describe("write assertion contracts", () => {
     });
   });
 
+  it("reads each filler's reference record and an asked modality in memory inspection", async () => {
+    const memoryId = "42";
+    const text = "Did she call Nate?";
+    const filler = (slot: string, reference: unknown) => ({
+      slot,
+      value: { literal: "x" },
+      citation: "inferred",
+      schema_role: null,
+      reference,
+    });
+    const references = [
+      { span: { start: 4, end: 7 }, label: "pro_form", resolution: { basis: "unresolved" } },
+      { span: null, label: "speaker", resolution: { basis: "declared", agent: "creator" } },
+      {
+        span: { start: 13, end: 17 },
+        label: "named",
+        resolution: { basis: "identity", rule: "short_form" },
+      },
+      { span: { start: 13, end: 17 }, label: "named", resolution: { basis: "composer" } },
+    ];
+    replies = [
+      [
+        200,
+        {
+          memory_id: memoryId,
+          text,
+          sections: { links: { items: [], total: 0, truncated: false } },
+          pending: [],
+          assertion_inspect: {
+            assertions: {
+              rows: [
+                {
+                  assertion_id: { memory_id: memoryId, generation: "1", ordinal: 1 },
+                  schema_generation_id: "ab".repeat(32),
+                  text,
+                  span: { start: 0, end: 18 },
+                  kind: "event",
+                  predicate: null,
+                  roles: references.map((reference) => filler("subject", reference)),
+                  circumstances: [filler("time", null)],
+                  polarity: "positive",
+                  modality: "asked",
+                  recurrence: "single",
+                  attribution: [],
+                  links: [],
+                  nested: false,
+                  fallback: "open",
+                },
+              ],
+              total: 1,
+            },
+          },
+        },
+      ],
+    ];
+
+    const inspection = await client.memoryInspect(memoryId);
+    const [row] = inspection.assertionInspect?.assertions.rows ?? [];
+    expect(row?.modality).toBe("asked");
+    expect(row?.roles.map((role) => role.reference)).toEqual(references);
+    expect(row?.circumstances[0]?.reference).toBeNull();
+  });
+
   it.each([
     ["idle", false, 0n, 0n, 0n],
     ["complete", true, 0xffff_ffff_ffff_ffffn, 0xffff_ffff_ffff_fffdn, 2n],

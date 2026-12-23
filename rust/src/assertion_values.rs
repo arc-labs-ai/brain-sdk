@@ -294,12 +294,81 @@ pub struct AssertionFillerView {
     pub value: AssertionValueView,
     pub citation: Citation,
     pub schema_role: Option<Box<str>>,
+    /// The composer's label for the filler's words and how their referent
+    /// was decided; `None` when the composer labels no words for it.
+    pub reference: Option<RoleReferenceView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<Box<str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub question: Option<QuestionView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub purpose: Option<bool>,
+}
+
+/// A filler's reference record: the words it cites, the composer's label
+/// for them, and how their referent was decided.
+///
+/// - Chat "I moved" by Nate →
+///   `{"span":{..},"label":"speaker","resolution":{"basis":"declared","agent":"creator"}}`.
+/// - Chat "he called", nothing names him →
+///   `{"span":{..},"label":"pro_form","resolution":{"basis":"unresolved"}}`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoleReferenceView {
+    /// The cited words; `None` when the composer cites none (an implied
+    /// subject).
+    pub span: Option<Span>,
+    pub label: ReferenceLabelView,
+    pub resolution: ReferenceResolutionView,
+}
+
+/// What kind of words refer to a filler.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReferenceLabelView {
+    Speaker,
+    Addressee,
+    Reader,
+    SpeakerGroup,
+    Narrator,
+    Named,
+    ProForm,
+    Described,
+}
+
+/// How a filler's referent was decided.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "basis", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ReferenceResolutionView {
+    /// The source context declares the agent the deictic words denote.
+    Declared { agent: DeclaredAgentView },
+    /// The composer named the referent and the filler is its entity.
+    Composer,
+    /// An identity rule bound the words to an entity the composer named
+    /// otherwise.
+    Identity { rule: IdentityRuleView },
+    /// No referent is bound; the filler is the cited words.
+    Unresolved,
+}
+
+/// The rule that bound a filler's words to an entity named otherwise.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IdentityRuleView {
+    /// A one-word person name beginning the name of one declared individual.
+    ShortForm,
+}
+
+/// The source-context agent a deictic reference denotes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeclaredAgentView {
+    Creator,
+    SegmentCreator,
+    Audience,
+    AudienceGroup,
+    Organization,
+    Source,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -585,6 +654,9 @@ pub enum Modality {
     Permitted,
     Counterfactual,
     Recommended,
+    /// The source asks whether the proposition holds and states nothing
+    /// about it.
+    Asked,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

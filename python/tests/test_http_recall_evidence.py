@@ -13,6 +13,8 @@ from brain_db_sdk.http.types import (
     RecallEntityRef,
     RecallEntityValue,
     RecallLiteralValue,
+    RecallPremiseClaim,
+    RecallPremiseMemory,
     RecallQuantityValue,
     RecallResult,
     RecallUnknownValue,
@@ -206,3 +208,100 @@ def test_http_recall_requires_claims_and_facets(field: str) -> None:
         del fixture["facets"]
     with pytest.raises(KeyError, match=rf"^'{field}'$"):
         decode(fixture)
+
+
+def test_http_recall_occurrence_with_no_known_date_reads_as_none() -> None:
+    fixture = body()
+    fixture["facets"][0]["members"][0]["occurrences"][0]["at_unix_nanos"] = None
+    (occurrence,) = decode(fixture).facets[0].members[0].occurrences
+    assert occurrence.at_unix_nanos is None
+    assert occurrence.memory_id == "2"
+
+
+MARIA = "33333333-3333-3333-3333-333333333333"
+
+
+def test_http_recall_unknown_premise_names_why_and_the_memories_it_read() -> None:
+    premise = decode(
+        body(
+            premise={
+                "state": "unknown",
+                "asked": [MARIA],
+                "found": [],
+                "unknown": "extraction_pending",
+                "claims": [],
+                "memories": [
+                    {
+                        "memory": "340282366920938463463374607431768211455",
+                        "extraction": "pending",
+                        "unresolved": 0,
+                    },
+                    {"memory": "7", "extraction": "settled", "unresolved": 2},
+                ],
+            }
+        )
+    ).premise
+    assert premise is not None
+    assert premise.state == "unknown"
+    assert premise.unknown == "extraction_pending"
+    assert premise.contradiction is None
+    assert premise.claims == []
+    assert premise.memories == [
+        RecallPremiseMemory("340282366920938463463374607431768211455", "pending", 0),
+        RecallPremiseMemory("7", "settled", 2),
+    ]
+
+
+def test_http_recall_contradicted_premise_cites_claims_with_how_each_subject_was_decided() -> None:
+    def claim(statement: str, basis: dict[str, Any]) -> dict[str, Any]:
+        return {"statement": statement, "memory": "41", "subject": MARIA, "basis": basis}
+
+    premise = decode(
+        body(
+            premise={
+                "state": "contradicted",
+                "asked": [MARIA],
+                "found": [],
+                "contradiction": "value",
+                "claims": [
+                    claim(ADA["id"], {"basis": "declared", "agent": "creator"}),
+                    claim(ADA["id"], {"basis": "composer", "label": "pro_form"}),
+                    claim(ADA["id"], {"basis": "composer", "label": None}),
+                    claim(ADA["id"], {"basis": "unrecorded"}),
+                    claim(ADA["id"], {"basis": "a_future_basis"}),
+                ],
+                "memories": [{"memory": "41", "extraction": "a_future_state", "unresolved": 0}],
+            }
+        )
+    ).premise
+    assert premise is not None
+    assert (premise.state, premise.contradiction, premise.unknown) == (
+        "contradicted",
+        "value",
+        None,
+    )
+    assert [c.basis for c in premise.claims] == [
+        {"basis": "declared", "agent": "creator"},
+        {"basis": "composer", "label": "pro_form"},
+        {"basis": "composer", "label": None},
+        {"basis": "unrecorded"},
+        {"basis": "unknown"},
+    ]
+    assert premise.claims[0] == RecallPremiseClaim(
+        ADA["id"], "41", MARIA, {"basis": "declared", "agent": "creator"}
+    )
+    assert premise.memories[0].extraction == "unknown"
+
+
+@pytest.mark.parametrize("field", ["claims", "memories"])
+def test_http_recall_premise_requires_claims_and_memories(field: str) -> None:
+    premise: dict[str, Any] = {
+        "state": "no_evidence",
+        "asked": [],
+        "found": [],
+        "claims": [],
+        "memories": [],
+    }
+    del premise[field]
+    with pytest.raises(KeyError, match=rf"^'{field}'$"):
+        decode(body(premise=premise))

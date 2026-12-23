@@ -84,7 +84,9 @@ from brain_db_sdk.http.metadata import parse_receipt
 from brain_db_sdk.http.retry import HttpRetryPolicy
 from brain_db_sdk.http.sse import SubscriptionDecodeError
 from brain_db_sdk.http.types import (
+    AssertionInspectRow,
     CountUnindexed,
+    FillerReference,
     ForgottenEvent,
     KnownExact,
     LifecycleEvent,
@@ -4121,3 +4123,63 @@ def test_relation_list_rows_share_one_shape(edge) -> None:
     rec.responses = [(200, {"relations": [projected | {"record": None}], "count": 1}, {})]
     with pytest.raises((TypeError, AttributeError, KeyError)):
         client.list_relations("ent-1")
+
+
+def test_http_inspected_question_carries_asked_and_how_each_referent_was_decided() -> None:
+    def filler(reference: object) -> dict:
+        return {
+            "slot": "subject",
+            "value": {"literal": "she"},
+            "citation": {"span": {"start": 0, "end": 3}},
+            "schema_role": None,
+            "reference": reference,
+        }
+
+    references = [
+        {
+            "span": {"start": 0, "end": 1},
+            "label": "speaker",
+            "resolution": {"basis": "declared", "agent": "creator"},
+        },
+        {"span": None, "label": "named", "resolution": {"basis": "composer"}},
+        {
+            "span": {"start": 0, "end": 3},
+            "label": "named",
+            "resolution": {"basis": "identity", "rule": "short_form"},
+        },
+        {
+            "span": {"start": 0, "end": 3},
+            "label": "pro_form",
+            "resolution": {"basis": "unresolved"},
+        },
+        {"span": None, "label": "a_future_label", "resolution": {"basis": "a_future_basis"}},
+        None,
+    ]
+    row = AssertionInspectRow.from_dict(
+        {
+            "assertion_id": {"memory_id": "9", "generation": "1", "ordinal": 0},
+            "schema_generation_id": "00" * 32,
+            "text": "Did she adopt the dog?",
+            "span": {"start": 0, "end": 22},
+            "kind": "event",
+            "predicate": None,
+            "roles": [filler(reference) for reference in references],
+            "circumstances": [],
+            "polarity": "positive",
+            "modality": "asked",
+            "recurrence": "single",
+            "attribution": [],
+            "links": [],
+            "nested": False,
+            "fallback": "open",
+        }
+    )
+    assert row.modality is Modality.ASKED
+    assert [role.reference for role in row.roles] == [
+        FillerReference(Span(0, 1), "speaker", {"basis": "declared", "agent": "creator"}),
+        FillerReference(None, "named", {"basis": "composer"}),
+        FillerReference(Span(0, 3), "named", {"basis": "identity", "rule": "short_form"}),
+        FillerReference(Span(0, 3), "pro_form", {"basis": "unresolved"}),
+        FillerReference(None, "unknown", {"basis": "unknown"}),
+        None,
+    ]

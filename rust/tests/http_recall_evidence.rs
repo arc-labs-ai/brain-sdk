@@ -2,10 +2,11 @@
 //! and retriever names.
 
 use brain_db_sdk::http::types::{
-    CreatedAt as HttpCreatedAt, Modality, Polarity, RecallClaimCurrency, RecallClaimKind,
+    CreatedAt as HttpCreatedAt, DeclaredAgentView, Modality, Polarity, PremiseBasis,
+    PremiseExtraction, PremiseState, PremiseUnknownReason, RecallClaimCurrency, RecallClaimKind,
     RecallClaimRelation, RecallClaimValue, RecallEntityRef, RecallFacetKeyKind,
-    RecallPropertyCardinality, RecallResult, RetrieverName, TimePoint as HttpTimePoint,
-    TimePrecision as HttpTimePrecision,
+    RecallPremiseMemory, RecallPropertyCardinality, RecallResult, ReferenceLabelView,
+    RetrieverName, TimePoint as HttpTimePoint, TimePrecision as HttpTimePrecision,
 };
 use serde_json::{json, Value};
 
@@ -249,8 +250,93 @@ fn http_recall_decodes_facets_with_a_withheld_quote() {
     assert_eq!(member.occurrences[0].quote, None);
     assert_eq!(
         member.occurrences[0].at_unix_nanos,
-        1_700_000_000_000_000_000
+        Some(1_700_000_000_000_000_000)
     );
+}
+
+#[test]
+fn http_recall_reads_an_undated_facet_occurrence_as_no_time() {
+    let mut fixture = http_recall_fixture();
+    fixture["facets"][0]["members"][0]["occurrences"][0]["at_unix_nanos"] = Value::Null;
+    let response = decode(&fixture).unwrap();
+    assert_eq!(
+        response.facets[0].members()[0].occurrences[0].at_unix_nanos,
+        None
+    );
+}
+
+#[test]
+fn http_recall_premise_that_cannot_be_judged_is_unknown_with_its_reason() {
+    let mut fixture = http_recall_fixture();
+    fixture["premise"] = json!({
+        "state": "unknown",
+        "asked": ["11111111-1111-1111-1111-111111111111"],
+        "found": [],
+        "unknown": "unresolved",
+        "claims": [],
+        "memories": [{"memory": "3", "extraction": "settled", "unresolved": 1}]
+    });
+    let premise = decode(&fixture).unwrap().premise.expect("premise");
+    assert_eq!(premise.state, PremiseState::Unknown);
+    assert_eq!(premise.unknown, Some(PremiseUnknownReason::Unresolved));
+    assert_eq!(premise.contradiction, None);
+    assert_eq!(
+        premise.memories,
+        [RecallPremiseMemory {
+            memory: "3".into(),
+            extraction: PremiseExtraction::Settled,
+            unresolved: 1,
+        }]
+    );
+}
+
+#[test]
+fn http_recall_premise_names_each_claim_with_how_its_subject_was_decided() {
+    let mut fixture = http_recall_fixture();
+    fixture["premise"] = json!({
+        "state": "supported",
+        "asked": ["11111111-1111-1111-1111-111111111111"],
+        "found": ["11111111-1111-1111-1111-111111111111"],
+        "claims": [
+            {"statement": "77777777-7777-7777-7777-777777777777", "memory": "11",
+             "subject": "11111111-1111-1111-1111-111111111111",
+             "basis": {"basis": "declared", "agent": "creator"}},
+            {"statement": "88888888-8888-8888-8888-888888888888", "memory": "12",
+             "subject": "11111111-1111-1111-1111-111111111111",
+             "basis": {"basis": "composer", "label": "pro_form"}},
+            {"statement": "99999999-9999-9999-9999-999999999999", "memory": "13",
+             "subject": "11111111-1111-1111-1111-111111111111",
+             "basis": {"basis": "composer", "label": null}},
+            {"statement": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "memory": "14",
+             "subject": "11111111-1111-1111-1111-111111111111",
+             "basis": {"basis": "unrecorded"}}
+        ],
+        "memories": [
+            {"memory": "11", "extraction": "settled", "unresolved": 0},
+            {"memory": "15", "extraction": "pending", "unresolved": 0}
+        ]
+    });
+    let premise = decode(&fixture).unwrap().premise.expect("premise");
+    assert_eq!(premise.state, PremiseState::Supported);
+    assert_eq!(
+        premise
+            .claims
+            .iter()
+            .map(|claim| claim.basis)
+            .collect::<Vec<_>>(),
+        [
+            PremiseBasis::Declared {
+                agent: DeclaredAgentView::Creator
+            },
+            PremiseBasis::Composer {
+                label: Some(ReferenceLabelView::ProForm)
+            },
+            PremiseBasis::Composer { label: None },
+            PremiseBasis::Unrecorded,
+        ]
+    );
+    assert_eq!(premise.claims[0].memory, "11");
+    assert_eq!(premise.memories[1].extraction, PremiseExtraction::Pending);
 }
 
 #[test]

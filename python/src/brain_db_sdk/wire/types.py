@@ -1036,6 +1036,8 @@ Modality = Literal[
     "permitted",
     "counterfactual",
     "recommended",
+    # The source asks whether the proposition holds and states nothing about it.
+    "asked",
 ]
 Recurrence = Literal["single", "recurring"]
 # What kind of content a memory is, as the writer declares it.
@@ -2600,6 +2602,110 @@ def _decode_assertion_question(value: object) -> AssertionQuestion:
     raise ValueError("unknown assertion question")
 
 
+# What kind of words refer to a filler.
+ReferenceLabelView = Literal[
+    "speaker",
+    "addressee",
+    "reader",
+    "speaker_group",
+    "narrator",
+    "named",
+    "pro_form",
+    "described",
+]
+# The source-context agent a deictic reference denotes.
+DeclaredAgentView = Literal[
+    "creator", "segment_creator", "audience", "audience_group", "organization", "source"
+]
+# The rule that bound a filler's words to an entity named otherwise:
+# ``short_form`` is a one-word person name beginning the name of one declared
+# individual.
+IdentityRuleView = Literal["short_form"]
+
+
+class DeclaredResolutionView(TypedDict):
+    """The source context declares the agent the deictic words denote."""
+
+    basis: Literal["declared"]
+    agent: DeclaredAgentView
+
+
+class ComposerResolutionView(TypedDict):
+    """The composer named the referent and the filler is its entity."""
+
+    basis: Literal["composer"]
+
+
+class IdentityResolutionView(TypedDict):
+    """An identity rule bound the words to an entity the composer named otherwise."""
+
+    basis: Literal["identity"]
+    rule: IdentityRuleView
+
+
+class UnresolvedResolutionView(TypedDict):
+    """No referent is bound; the filler is the cited words."""
+
+    basis: Literal["unresolved"]
+
+
+# How a filler's referent was decided, tagged by ``basis``.
+ReferenceResolutionView = (
+    DeclaredResolutionView
+    | ComposerResolutionView
+    | IdentityResolutionView
+    | UnresolvedResolutionView
+)
+
+
+class RoleReferenceView(TypedDict):
+    """A filler's reference record: the words it cites, the composer's label
+    for them, and how their referent was decided."""
+
+    # The cited words; None when the composer cites none (an implied subject).
+    span: Span | None
+    label: ReferenceLabelView
+    resolution: ReferenceResolutionView
+
+
+def _decode_declared_agent(value: object) -> DeclaredAgentView:
+    return _event_variant(value, get_args(DeclaredAgentView))
+
+
+def _decode_reference_label(value: object) -> ReferenceLabelView:
+    return _event_variant(value, get_args(ReferenceLabelView))
+
+
+def _decode_reference_resolution(value: object) -> ReferenceResolutionView:
+    m = _as_map(value)
+    basis = m.get("basis")
+    if basis == "declared":
+        _closed_map(m, "basis", "agent")
+        return DeclaredResolutionView(basis="declared", agent=_decode_declared_agent(m["agent"]))
+    if basis == "composer":
+        _closed_map(m, "basis")
+        return ComposerResolutionView(basis="composer")
+    if basis == "identity":
+        _closed_map(m, "basis", "rule")
+        return IdentityResolutionView(
+            basis="identity", rule=_event_variant(m["rule"], get_args(IdentityRuleView))
+        )
+    if basis == "unresolved":
+        _closed_map(m, "basis")
+        return UnresolvedResolutionView(basis="unresolved")
+    raise ValueError(f"unknown reference resolution basis: {basis!r}")
+
+
+def _decode_role_reference(value: object) -> RoleReferenceView:
+    m = _as_map(value)
+    _closed_map(m, "span", "label", "resolution")
+    return RoleReferenceView(
+        span=_optional_value(m.get("span"), _decode_span),
+        label=_decode_reference_label(m["label"]),
+        resolution=_decode_reference_resolution(m["resolution"]),
+    )
+
+
 class _FillerOptions(TypedDict, total=False):
     label: str
     question: AssertionQuestion
@@ -2611,15 +2717,21 @@ class AssertionFiller(_FillerOptions):
     value: AssertionValue
     citation: AssertionCitation
     schema_role: str | None
+    # The composer's label for the filler's words and how their referent was
+    # decided; None when the composer labels no words for it.
+    reference: RoleReferenceView | None
 
 
 def _decode_assertion_filler(m: dict[str, Any]) -> AssertionFiller:
-    _closed_map(m, "slot", "value", "citation", "schema_role", "label", "question", "purpose")
+    _closed_map(
+        m, "slot", "value", "citation", "schema_role", "reference", "label", "question", "purpose"
+    )
     filler = AssertionFiller(
         slot=_event_variant(m["slot"], get_args(StructuralSlot)),
         value=_decode_assertion_value(m["value"]),
         citation=_decode_assertion_citation(m["citation"]),
         schema_role=_optional_text(m.get("schema_role")),
+        reference=_optional_value(m.get("reference"), _decode_role_reference),
     )
     if m.get("label") is not None:
         filler["label"] = _event_text(m["label"])
@@ -3717,20 +3829,165 @@ class PremiseStateWire:
     """The outcome of a recall's premise check, as its on-wire integer
     discriminant."""
 
-    # A matching fact has a named entity as its subject.
+    # A matching fact has a named entity as its subject, bound by a declared
+    # or model-derived resolution.
     SUPPORTED = 1
-    # The facts that match the cue hold for other subjects and for none of the
-    # named entities: the question's premise attributes them wrongly.
+    # Corroborated evidence conflicts with the premise; ``contradiction`` says
+    # how.
     CONTRADICTED = 2
-    # No fact matched the cue. A commitment (an intent or an arrangement)
-    # never supports a premise: a premise held only as an intent has no
-    # evidence.
+    # The memories read are settled and no fact matched the cue. A commitment
+    # (an intent, an arrangement, a duty or a permission) never supports a
+    # premise: a premise held only as an intent has no evidence.
     NO_EVIDENCE = 3
     # The answering memories hold facts that affirm the premise and facts that
     # deny it, and nothing orders them in time. Every hit holding one of them
     # carries ``RecallHitFlags.CONTESTED``. An intent and an actual fact never
     # contest.
     CONTESTED = 4
+    # Nothing bound supports or contradicts the premise, and the memories read
+    # cannot show that nothing matches; ``unknown`` says why. Unknown is not
+    # "no": it is neither ``NO_EVIDENCE`` nor ``CONTRADICTED``.
+    UNKNOWN = 5
+
+
+class PremiseContradictionWire:
+    """What contradicts a premise, as its on-wire integer discriminant."""
+
+    # Another subject, and no named one, holds the fact the cue asks about;
+    # ``found`` names it.
+    OTHER_SUBJECT = 1
+    # The named subject holds the asked relation with another value, and the
+    # relation holds one value at a time.
+    VALUE = 2
+    # The named subjects' own claims deny the premise.
+    DENIED = 3
+
+
+class PremiseUnknownWire:
+    """Why a premise could not be judged, as its on-wire integer discriminant."""
+
+    # A memory read states a matching fact whose subject no reference resolved.
+    UNRESOLVED = 1
+    # A memory read ranking above every settled one has not finished
+    # extraction.
+    EXTRACTION_PENDING = 2
+    # A memory read ranking above every settled one failed extraction.
+    EXTRACTION_FAILED = 3
+    # A memory read ranking above every settled one could not be read.
+    READ_FAULT = 4
+
+
+class PremiseExtractionWire:
+    """Whether a memory's claims could be read as complete, as its on-wire
+    integer discriminant."""
+
+    # Extraction ended: every claim of the memory is stored.
+    SETTLED = 1
+    # Extraction has not ended, or no pipeline is recorded.
+    PENDING = 2
+    # Extraction failed: claims may be missing.
+    FAILED = 3
+    # The memory's claims or assertions could not be read.
+    READ_FAULT = 4
+
+
+class DeclaredBasisWire(TypedDict):
+    """The source context declares the agent the subject's words denote."""
+
+    basis: Literal["declared"]
+    agent: DeclaredAgentView
+
+
+class ComposerBasisWire(TypedDict):
+    """The composer named or resolved the referent: model-derived. ``label``
+    is None when the role carries no reference label."""
+
+    basis: Literal["composer"]
+    label: ReferenceLabelView | None
+
+
+class UnrecordedBasisWire(TypedDict):
+    """No assertion of the memory records how the subject was decided: the
+    claim was written directly or projected from another memory."""
+
+    basis: Literal["unrecorded"]
+
+
+# How a premise claim's subject was decided, tagged by ``basis``.
+PremiseBasisWire = DeclaredBasisWire | ComposerBasisWire | UnrecordedBasisWire
+
+
+def _decode_premise_basis(value: object) -> PremiseBasisWire:
+    m = _as_map(value)
+    basis = m.get("basis")
+    if basis == "declared":
+        _closed_map(m, "basis", "agent")
+        return DeclaredBasisWire(basis="declared", agent=_decode_declared_agent(m["agent"]))
+    if basis == "composer":
+        _closed_map(m, "basis", "label")
+        return ComposerBasisWire(
+            basis="composer", label=_optional_value(m["label"], _decode_reference_label)
+        )
+    if basis == "unrecorded":
+        _closed_map(m, "basis")
+        return UnrecordedBasisWire(basis="unrecorded")
+    raise ValueError(f"unknown premise basis: {basis!r}")
+
+
+@dataclass(frozen=True)
+class PremiseClaimWire:
+    """One claim a premise judgement rests on."""
+
+    # The claim's statement id (16 bytes).
+    statement: bytes
+    # The memory evidencing the claim (u128).
+    memory: int
+    # The entity the claim binds as its subject (16 bytes).
+    subject: bytes
+    basis: PremiseBasisWire
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "statement": self.statement,
+            "memory": self.memory,
+            "subject": self.subject,
+            "basis": dict(self.basis),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> PremiseClaimWire:
+        _closed_map(m, "statement", "memory", "subject", "basis")
+        return cls(
+            _wire_uuid(m["statement"], "statement"),
+            _wire_uint(m["memory"], "memory", 128),
+            _wire_uuid(m["subject"], "subject"),
+            _decode_premise_basis(m["basis"]),
+        )
+
+
+@dataclass(frozen=True)
+class PremiseMemoryWire:
+    """One memory a premise judgement read."""
+
+    # The memory id (u128).
+    memory: int
+    # A ``PremiseExtractionWire`` discriminant.
+    extraction: int
+    # The memory's facts bearing on the premise whose subject no reference
+    # resolved; never evidence.
+    unresolved: int
+
+    def to_map(self) -> dict[str, Any]:
+        return {"memory": self.memory, "extraction": self.extraction, "unresolved": self.unresolved}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> PremiseMemoryWire:
+        _closed_map(m, "memory", "extraction", "unresolved")
+        return cls(
+            _wire_uint(m["memory"], "memory", 128),
+            _wire_enum(m["extraction"], PremiseExtractionWire),
+            _wire_uint(m["unresolved"], "unresolved", 32),
+        )
 
 
 class RecallHitFlags:
@@ -3756,21 +4013,49 @@ class PremiseWire:
     # The entities the cue names, as the recall resolved them (16-byte ids).
     asked: list[bytes]
     # For ``SUPPORTED``, the named entities that hold a matching fact; for
-    # ``CONTRADICTED``, the other subjects that hold the fact the cue asks
-    # about; for ``CONTESTED``, the entities whose facts disagree; empty for
-    # ``NO_EVIDENCE``.
+    # ``CONTRADICTED`` by another subject, the other subjects that hold the
+    # fact the cue asks about; for ``CONTESTED``, the entities whose facts
+    # disagree; empty otherwise.
     found: list[bytes]
+    # A ``PremiseContradictionWire`` discriminant; present exactly when
+    # ``state`` is ``CONTRADICTED``, and omitted from the wire when None.
+    contradiction: Optional[int]
+    # A ``PremiseUnknownWire`` discriminant; present exactly when ``state`` is
+    # ``UNKNOWN``, and omitted from the wire when None.
+    unknown: Optional[int]
+    # The claims the judgement rests on, each with how its subject was
+    # decided. Empty for ``NO_EVIDENCE`` and ``UNKNOWN``.
+    claims: list[PremiseClaimWire]
+    # Each memory the judgement read, strongest first.
+    memories: list[PremiseMemoryWire]
 
     def to_map(self) -> dict[str, Any]:
-        return {"state": self.state, "asked": list(self.asked), "found": list(self.found)}
+        m: dict[str, Any] = {
+            "state": self.state,
+            "asked": list(self.asked),
+            "found": list(self.found),
+        }
+        if self.contradiction is not None:
+            m["contradiction"] = self.contradiction
+        if self.unknown is not None:
+            m["unknown"] = self.unknown
+        m["claims"] = [claim.to_map() for claim in self.claims]
+        m["memories"] = [memory.to_map() for memory in self.memories]
+        return m
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> PremiseWire:
-        _closed_map(m, "state", "asked", "found")
+        _closed_map(m, "state", "asked", "found", "contradiction", "unknown", "claims", "memories")
         return cls(
             _wire_enum(m["state"], PremiseStateWire),
             [_wire_uuid(entity, "asked") for entity in _event_array(m["asked"])],
             [_wire_uuid(entity, "found") for entity in _event_array(m["found"])],
+            _optional_value(
+                m.get("contradiction"), lambda value: _wire_enum(value, PremiseContradictionWire)
+            ),
+            _optional_value(m.get("unknown"), lambda value: _wire_enum(value, PremiseUnknownWire)),
+            [PremiseClaimWire.from_map(_as_map(claim)) for claim in _event_array(m["claims"])],
+            [PremiseMemoryWire.from_map(_as_map(memory)) for memory in _event_array(m["memories"])],
         )
 
 
@@ -4598,8 +4883,10 @@ class FacetOccurrence:
 
     memory_id: int  # u128
     session_ordinal: Optional[int]
-    # The claim's event time, else the citing memory's record time.
-    at_unix_nanos: int
+    # The claim's event time, else when the citing memory happened as its
+    # source says (a zone-less calendar time read as UTC); None when neither
+    # is known.
+    at_unix_nanos: Optional[int]
     # The cited text.
     quote: str
 
@@ -4622,7 +4909,7 @@ class FacetOccurrence:
         return cls(
             _wire_uint(m["memory_id"], "memory_id", 128),
             _optional_ordinal(m.get("session_ordinal")),
-            _wire_uint(m["at_unix_nanos"], "at_unix_nanos"),
+            _optional_value(m.get("at_unix_nanos"), lambda at: _wire_uint(at, "at_unix_nanos")),
             _event_text(m["quote"]),
         )
 

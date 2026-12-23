@@ -12,6 +12,11 @@ import {
   type HitClaim,
   MAX_HIT_CLAIMS,
   MAX_MEMBER_OCCURRENCES,
+  PremiseContradictionWire,
+  PremiseExtractionWire,
+  PremiseStateWire,
+  PremiseUnknownWire,
+  type PremiseWire,
   decodeRecallResponse,
   encodeRecallResponse,
   recallAnswerFromFrames,
@@ -363,6 +368,243 @@ describe("recall evidence", () => {
     const frame = recallFrame();
     hit(frame).delete("exchange");
     expect(decodeError(frame)).toContain("missing field: exchange");
+  });
+
+  it("an occurrence with no known date decodes as null and round-trips", () => {
+    const frame = recallFrame();
+    const occurrence = (get(firstMember(frame), "occurrences") as CborMap[])[0]!;
+    occurrence.set("at_unix_nanos", null);
+    const decoded = decodes(frame);
+    expect(decoded.facets[0]!.members[0]!.occurrences[0]!.atUnixNanos).toBeNull();
+    const encoded = fromCbor(encodeRecallResponse(decoded), true) as CborMap;
+    const written = (get(firstMember(encoded), "occurrences") as CborMap[])[0]!;
+    expect(written.has("at_unix_nanos")).toBe(true);
+    expect(written.get("at_unix_nanos")).toBeNull();
+    expect(decodeRecallResponse(encodeRecallResponse(decoded))).toEqual(decoded);
+  });
+
+  describe("premise", () => {
+    const asked = new Uint8Array(16).fill(0x11);
+    const other = new Uint8Array(16).fill(0x22);
+    const statement = new Uint8Array(16).fill(0x33);
+
+    function withPremise(entries: [string, unknown][]): CborMap {
+      const frame = recallFrame();
+      frame.set("premise", new Map<string, unknown>(entries));
+      return frame;
+    }
+
+    function memoryRow(memory: bigint, extraction: number, unresolved: number): CborMap {
+      return new Map<string, unknown>([
+        ["memory", memory],
+        ["extraction", extraction],
+        ["unresolved", unresolved],
+      ]);
+    }
+
+    it("an unknown premise is state five with its reason and the memories read", () => {
+      const premise = decodes(
+        withPremise([
+          ["state", 5],
+          ["asked", [asked]],
+          ["found", []],
+          ["unknown", 1],
+          ["claims", []],
+          ["memories", [memoryRow(7n, 1, 2), memoryRow(9n, 2, 0)]],
+        ]),
+      ).premise!;
+      expect(premise.state).toBe(PremiseStateWire.Unknown);
+      expect(premise.unknown).toBe(PremiseUnknownWire.Unresolved);
+      expect("contradiction" in premise).toBe(false);
+      expect(premise.claims).toEqual([]);
+      expect(premise.memories).toEqual([
+        { memory: 7n, extraction: PremiseExtractionWire.Settled, unresolved: 2 },
+        { memory: 9n, extraction: PremiseExtractionWire.Pending, unresolved: 0 },
+      ]);
+    });
+
+    it("every unknown reason and extraction outcome decodes", () => {
+      for (const reason of [1, 2, 3, 4]) {
+        const premise = decodes(
+          withPremise([
+            ["state", 5],
+            ["asked", []],
+            ["found", []],
+            ["unknown", reason],
+            ["claims", []],
+            ["memories", [memoryRow(1n, reason, 0)]],
+          ]),
+        ).premise!;
+        expect(premise.unknown).toBe(reason);
+        expect(premise.memories[0]!.extraction).toBe(reason);
+      }
+    });
+
+    it("a contradicted premise names a value conflict and its claims' subject basis", () => {
+      const claim = (memory: bigint, basis: CborMap) =>
+        new Map<string, unknown>([
+          ["statement", statement],
+          ["memory", memory],
+          ["subject", asked],
+          ["basis", basis],
+        ]);
+      const premise = decodes(
+        withPremise([
+          ["state", 2],
+          ["asked", [asked]],
+          ["found", []],
+          ["contradiction", 2],
+          [
+            "claims",
+            [
+              claim(
+                3n,
+                new Map([
+                  ["basis", "declared"],
+                  ["agent", "creator"],
+                ]),
+              ),
+              claim(
+                4n,
+                new Map<string, unknown>([
+                  ["basis", "composer"],
+                  ["label", "pro_form"],
+                ]),
+              ),
+              claim(
+                5n,
+                new Map<string, unknown>([
+                  ["basis", "composer"],
+                  ["label", null],
+                ]),
+              ),
+              claim(6n, new Map([["basis", "unrecorded"]])),
+            ],
+          ],
+          ["memories", [memoryRow(3n, 1, 0)]],
+        ]),
+      ).premise!;
+      expect(premise.state).toBe(PremiseStateWire.Contradicted);
+      expect(premise.contradiction).toBe(PremiseContradictionWire.Value);
+      expect("unknown" in premise).toBe(false);
+      expect(premise.claims.map((c) => [c.memory, c.basis])).toEqual([
+        [3n, { basis: "declared", agent: "creator" }],
+        [4n, { basis: "composer", label: "pro_form" }],
+        [5n, { basis: "composer", label: null }],
+        [6n, { basis: "unrecorded" }],
+      ]);
+      expect(premise.claims[0]!.statement).toEqual(statement);
+      expect(premise.claims[0]!.subject).toEqual(asked);
+    });
+
+    it("a premise reason must match its state", () => {
+      const premise = (state: number, extra: [string, unknown][]) =>
+        withPremise([
+          ["state", state],
+          ["asked", []],
+          ["found", []],
+          ...extra,
+          ["claims", []],
+          ["memories", []],
+        ]);
+      expect(decodeError(premise(2, []))).toContain("contradiction exactly when");
+      expect(decodeError(premise(1, [["contradiction", 1]]))).toContain(
+        "contradiction exactly when",
+      );
+      expect(decodeError(premise(5, []))).toContain("unknown reason exactly when");
+      expect(decodeError(premise(3, [["unknown", 1]]))).toContain("unknown reason exactly when");
+    });
+
+    it("a premise refuses a missing claims list, an unknown basis and an unknown reason", () => {
+      expect(
+        decodeError(
+          withPremise([
+            ["state", 3],
+            ["asked", []],
+            ["found", []],
+            ["memories", []],
+          ]),
+        ),
+      ).toContain("missing field: claims");
+      expect(
+        decodeError(
+          withPremise([
+            ["state", 1],
+            ["asked", [asked]],
+            ["found", [asked]],
+            [
+              "claims",
+              [
+                new Map<string, unknown>([
+                  ["statement", statement],
+                  ["memory", 1n],
+                  ["subject", asked],
+                  ["basis", new Map([["basis", "guessed"]])],
+                ]),
+              ],
+            ],
+            ["memories", []],
+          ]),
+        ),
+      ).toContain("unknown premise basis");
+      expect(
+        decodeError(
+          withPremise([
+            ["state", 5],
+            ["asked", []],
+            ["found", []],
+            ["unknown", 9],
+            ["claims", []],
+            ["memories", []],
+          ]),
+        ),
+      ).toContain("unknown enum discriminant: 9");
+    });
+
+    it("a premise round-trips and omits the reason fields its state lacks", () => {
+      const base = decodes(recallFrame());
+      const premises: PremiseWire[] = [
+        {
+          state: PremiseStateWire.Contradicted,
+          asked: [asked],
+          found: [other],
+          contradiction: PremiseContradictionWire.OtherSubject,
+          claims: [
+            {
+              statement,
+              memory: 12n,
+              subject: other,
+              basis: { basis: "declared", agent: "segment_creator" },
+            },
+          ],
+          memories: [{ memory: 12n, extraction: PremiseExtractionWire.Settled, unresolved: 0 }],
+        },
+        {
+          state: PremiseStateWire.Unknown,
+          asked: [asked],
+          found: [],
+          unknown: PremiseUnknownWire.ReadFault,
+          claims: [],
+          memories: [{ memory: 13n, extraction: PremiseExtractionWire.ReadFault, unresolved: 1 }],
+        },
+        {
+          state: PremiseStateWire.NoEvidence,
+          asked: [asked],
+          found: [],
+          claims: [],
+          memories: [],
+        },
+      ];
+      for (const premise of premises) {
+        const bytes = encodeRecallResponse({ ...base, premise });
+        const written = get(fromCbor(bytes, true) as CborMap, "premise") as CborMap;
+        expect(written.has("contradiction")).toBe(premise.contradiction !== undefined);
+        expect(written.has("unknown")).toBe(premise.unknown !== undefined);
+        expect(written.has("claims")).toBe(true);
+        expect(written.has("memories")).toBe(true);
+        expect(decodeRecallResponse(bytes).premise).toEqual(premise);
+      }
+    });
   });
 
   it("a hit naming an unfamiliar retriever is refused", () => {

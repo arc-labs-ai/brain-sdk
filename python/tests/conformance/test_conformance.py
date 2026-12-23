@@ -27,8 +27,9 @@ from __future__ import annotations
 
 import json
 import struct
+from collections.abc import Callable
 from pathlib import Path
-from typing import get_args
+from typing import Any, cast, get_args
 
 import pytest
 from corpus_fixtures import frame_body, read_body_fixture, read_mirror
@@ -557,6 +558,11 @@ def test_conformance_inspect_assertion_ids_and_receipt() -> None:
     (subject,) = row["roles"]
     assert subject["value"]["entity"]["id"] == b"\x44" * 16
     assert subject["schema_role"] is None
+    assert subject["reference"] == {
+        "span": {"start": 0, "end": 5},
+        "label": "named",
+        "resolution": {"basis": "composer"},
+    }
     receipt = view["receipt"]
     assert receipt["schema_generation_id"] == row["schema_generation_id"]
     assert receipt["admit"]["completed"]["outcomes"] == {
@@ -820,21 +826,254 @@ def test_a_source_context_refuses_a_65th_participant_and_an_unknown_kind() -> No
 
 def test_a_recall_premise_decodes_by_entity_id() -> None:
     payload = from_cbor(_read_bin("resp_recall_contested"))
-    payload["premise"] = {"state": 2, "asked": [bytes([0x11] * 16)], "found": [bytes([0x22] * 16)]}
+    payload["premise"] = {
+        "state": 2,
+        "asked": [bytes([0x11] * 16)],
+        "found": [bytes([0x22] * 16)],
+        "contradiction": 1,
+        "claims": [],
+        "memories": [],
+    }
     frame = decode_payload(t.RecallResponseFrame, to_cbor(payload))
     assert frame.premise == t.PremiseWire(
-        t.PremiseStateWire.CONTRADICTED, [bytes([0x11] * 16)], [bytes([0x22] * 16)]
+        t.PremiseStateWire.CONTRADICTED,
+        [bytes([0x11] * 16)],
+        [bytes([0x22] * 16)],
+        t.PremiseContradictionWire.OTHER_SUBJECT,
+        None,
+        [],
+        [],
     )
     assert decode_payload(t.RecallResponseFrame, _read_bin("resp_recall_contested")).premise is None
 
 
 def test_a_contested_premise_is_state_four_and_its_hits_carry_bit_four() -> None:
     payload = from_cbor(_read_bin("resp_recall_contested"))
-    payload["premise"] = {"state": 4, "asked": [bytes([0x11] * 16)], "found": [bytes([0x11] * 16)]}
+    payload["premise"] = {
+        "state": 4,
+        "asked": [bytes([0x11] * 16)],
+        "found": [bytes([0x11] * 16)],
+        "claims": [],
+        "memories": [],
+    }
     frame = decode_payload(t.RecallResponseFrame, to_cbor(payload))
     assert frame.premise is not None
     assert frame.premise.state == t.PremiseStateWire.CONTESTED
     assert (t.RecallHitFlags.STALE, t.RecallHitFlags.CONTESTED) == (0x08, 0x10)
+
+
+def _premise_frame(premise: dict[str, Any]) -> t.PremiseWire:
+    payload = from_cbor(_read_bin("resp_recall_contested"))
+    payload["premise"] = premise
+    encoded = to_cbor(payload)
+    frame = decode_payload(t.RecallResponseFrame, encoded)
+    assert frame.premise is not None
+    assert decode_payload(t.RecallResponseFrame, encode_payload(frame)) == frame
+    return frame.premise
+
+
+def test_an_unknown_premise_names_why_and_the_memories_it_read_and_is_not_no_evidence() -> None:
+    premise = _premise_frame(
+        {
+            "state": 5,
+            "asked": [bytes([0x11] * 16)],
+            "found": [],
+            "unknown": 1,
+            "claims": [],
+            "memories": [
+                {"memory": 2**100 + 7, "extraction": 1, "unresolved": 2},
+                {"memory": 9, "extraction": 2, "unresolved": 0},
+            ],
+        }
+    )
+    assert premise.state == t.PremiseStateWire.UNKNOWN == 5
+    assert premise.state not in (t.PremiseStateWire.NO_EVIDENCE, t.PremiseStateWire.CONTRADICTED)
+    assert premise.unknown == t.PremiseUnknownWire.UNRESOLVED
+    assert premise.contradiction is None
+    assert premise.claims == []
+    assert premise.memories == [
+        t.PremiseMemoryWire(2**100 + 7, t.PremiseExtractionWire.SETTLED, 2),
+        t.PremiseMemoryWire(9, t.PremiseExtractionWire.PENDING, 0),
+    ]
+    assert "contradiction" not in premise.to_map()
+
+
+def test_a_premise_contradicted_by_another_value_cites_claims_with_how_each_subject_was_decided() -> (
+    None
+):
+    maria = bytes([0x11] * 16)
+    premise = _premise_frame(
+        {
+            "state": 2,
+            "asked": [maria],
+            "found": [],
+            "contradiction": 2,
+            "claims": [
+                {
+                    "statement": bytes([0x31] * 16),
+                    "memory": 41,
+                    "subject": maria,
+                    "basis": {"basis": "declared", "agent": "creator"},
+                },
+                {
+                    "statement": bytes([0x32] * 16),
+                    "memory": 42,
+                    "subject": maria,
+                    "basis": {"basis": "composer", "label": "pro_form"},
+                },
+                {
+                    "statement": bytes([0x33] * 16),
+                    "memory": 43,
+                    "subject": maria,
+                    "basis": {"basis": "composer", "label": None},
+                },
+                {
+                    "statement": bytes([0x34] * 16),
+                    "memory": 44,
+                    "subject": maria,
+                    "basis": {"basis": "unrecorded"},
+                },
+            ],
+            "memories": [{"memory": 41, "extraction": 1, "unresolved": 0}],
+        }
+    )
+    assert premise.state == t.PremiseStateWire.CONTRADICTED
+    assert premise.contradiction == t.PremiseContradictionWire.VALUE
+    assert premise.unknown is None
+    assert [claim.basis for claim in premise.claims] == [
+        {"basis": "declared", "agent": "creator"},
+        {"basis": "composer", "label": "pro_form"},
+        {"basis": "composer", "label": None},
+        {"basis": "unrecorded"},
+    ]
+    assert [(claim.memory, claim.subject) for claim in premise.claims] == [
+        (41, maria),
+        (42, maria),
+        (43, maria),
+        (44, maria),
+    ]
+    assert "unknown" not in premise.to_map()
+
+
+@pytest.mark.parametrize(
+    ("mutate", "refusal"),
+    [
+        (lambda p: p.update(state=6), "PremiseStateWire"),
+        (lambda p: p.update(unknown=5), "PremiseUnknownWire"),
+        (lambda p: p.update(contradiction=4), "PremiseContradictionWire"),
+        (lambda p: p["memories"][0].update(extraction=5), "PremiseExtractionWire"),
+        (lambda p: p["claims"][0].update(basis={"basis": "inferred"}), "premise basis"),
+        (lambda p: p["claims"][0]["basis"].update(label="pronoun"), "unknown variant"),
+        (lambda p: p.pop("memories"), "memories"),
+        (lambda p: p.update(reason=1), "unknown field"),
+    ],
+)
+def test_a_premise_refuses_an_unknown_discriminant_basis_or_field(
+    mutate: Callable[[dict[str, Any]], object], refusal: str
+) -> None:
+    premise: dict[str, Any] = {
+        "state": 2,
+        "asked": [],
+        "found": [],
+        "contradiction": 3,
+        "claims": [
+            {
+                "statement": bytes(16),
+                "memory": 1,
+                "subject": bytes(16),
+                "basis": {"basis": "composer", "label": "named"},
+            }
+        ],
+        "memories": [{"memory": 1, "extraction": 3, "unresolved": 0}],
+    }
+    mutate(premise)
+    payload = from_cbor(_read_bin("resp_recall_contested"))
+    payload["premise"] = premise
+    with pytest.raises(ProtocolError) as refused:
+        decode_payload(t.RecallResponseFrame, to_cbor(payload))
+    assert refusal in repr(refused.value.__cause__)
+
+
+def _inspect_with_subject_reference(reference: object) -> dict[str, Any]:
+    raw = from_cbor(_read_bin("resp_memory_inspect"))
+    (row,) = raw["assertion_inspect"]["assertions"]["rows"]
+    row["roles"][0]["reference"] = reference
+    encoded = to_cbor(raw)
+    inspected = decode_payload(t.MemoryInspectResponse, encoded)
+    assert decode_payload(t.MemoryInspectResponse, encode_payload(inspected)) == inspected
+    view = inspected.assertion_inspect
+    assert view is not None
+    (decoded_row,) = view.assertions.rows
+    (subject,) = decoded_row.roles
+    return cast("dict[str, Any]", subject)
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [
+        None,
+        {
+            "span": {"start": 0, "end": 1},
+            "label": "speaker",
+            "resolution": {"basis": "declared", "agent": "segment_creator"},
+        },
+        {
+            "span": None,
+            "label": "speaker_group",
+            "resolution": {"basis": "declared", "agent": "audience_group"},
+        },
+        {
+            "span": {"start": 0, "end": 3},
+            "label": "named",
+            "resolution": {"basis": "identity", "rule": "short_form"},
+        },
+        {
+            "span": {"start": 0, "end": 2},
+            "label": "pro_form",
+            "resolution": {"basis": "unresolved"},
+        },
+    ],
+)
+def test_an_inspected_filler_carries_how_its_referent_was_decided(reference: object) -> None:
+    subject = _inspect_with_subject_reference(reference)
+    assert subject["reference"] == reference
+    keys = list(subject)
+    assert keys[keys.index("schema_role") + 1] == "reference"
+
+
+@pytest.mark.parametrize(
+    ("reference", "refusal"),
+    [
+        ({"span": None, "label": "pronoun", "resolution": {"basis": "composer"}}, "pronoun"),
+        ({"span": None, "label": "named", "resolution": {"basis": "guessed"}}, "guessed"),
+        (
+            {"span": None, "label": "named", "resolution": {"basis": "composer", "agent": "x"}},
+            "unknown field",
+        ),
+        (
+            {"span": None, "label": "named", "resolution": {"basis": "composer"}, "x": 1},
+            "unknown field",
+        ),
+    ],
+)
+def test_an_inspected_filler_refuses_an_unknown_reference_shape(
+    reference: object, refusal: str
+) -> None:
+    raw = from_cbor(_read_bin("resp_memory_inspect"))
+    raw["assertion_inspect"]["assertions"]["rows"][0]["roles"][0]["reference"] = reference
+    with pytest.raises(ProtocolError) as refused:
+        decode_payload(t.MemoryInspectResponse, to_cbor(raw))
+    assert refusal in repr(refused.value.__cause__)
+
+
+def test_an_inspected_question_reads_back_with_the_asked_modality() -> None:
+    raw = from_cbor(_read_bin("resp_memory_inspect"))
+    raw["assertion_inspect"]["assertions"]["rows"][0]["modality"] = "asked"
+    encoded = to_cbor(raw)
+    inspected = decode_payload(t.MemoryInspectResponse, encoded)
+    assert inspected.assertion_inspect is not None
+    assert inspected.assertion_inspect.assertions.rows[0].modality == "asked"
+    assert decode_payload(t.MemoryInspectResponse, encode_payload(inspected)) == inspected
 
 
 def test_a_recall_hit_and_its_turns_carry_their_attachments_in_order() -> None:
