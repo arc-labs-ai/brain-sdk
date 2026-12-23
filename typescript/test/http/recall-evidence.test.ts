@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { BrainHttpClient } from "../../src/http/index.js";
+import { stringifyJsonWithBigInts } from "../../src/http/json.js";
 
 const eventAtUnixNanos = 9_007_199_254_740_993n;
 const ada = { id: "11111111-1111-1111-1111-111111111111", name: "Ada", kind: "person" };
@@ -87,7 +88,7 @@ function hit(claims: unknown[]) {
 }
 
 function body(memories: unknown[], sets: unknown[], omitted: string[] = [], paths: unknown[] = []) {
-  return JSON.stringify({
+  return stringifyJsonWithBigInts({
     shape: "passages",
     memories,
     sets,
@@ -218,6 +219,105 @@ describe("HTTP recall evidence", () => {
   const [setMember] = recallSet().members;
   const [setOccurrence] = setMember.occurrences;
   const [setSpan] = recallSet().spans;
+
+  it("accepts a quote citing a listed occurrence", async () => {
+    const out = await recallHttp(body([], [recallSet()]));
+    const member = out.sets[0]?.members[0];
+    expect(member?.evidence).toEqual({
+      type: "quote",
+      memoryId: member?.occurrences[0]?.memoryId,
+      text: null,
+    });
+  });
+
+  it("refuses a quote citing an unlisted occurrence", async () => {
+    const set = recallSet({
+      members: [{ ...setMember, evidence: { ...setMember.evidence, memory_id: "171" } }],
+    });
+    await expect(recallHttp(body([], [set]))).rejects.toThrow(
+      /sets\.members\.evidence\.memory_id must match a listed occurrence/,
+    );
+  });
+
+  const maxMemoryId = "340282366920938463463374607431768211455";
+
+  function setWithMemoryId(memory_id: string) {
+    return recallSet({
+      members: [
+        {
+          ...setMember,
+          occurrences: [{ ...setOccurrence, memory_id }],
+          evidence: { ...setMember.evidence, memory_id },
+        },
+      ],
+    });
+  }
+
+  it("accepts the largest native memory ID as a decimal string", async () => {
+    const out = await recallHttp(body([], [setWithMemoryId(maxMemoryId)]));
+    expect(out.sets[0]?.members[0]).toMatchObject({
+      occurrences: [{ memoryId: maxMemoryId }],
+      evidence: { type: "quote", memoryId: maxMemoryId },
+    });
+  });
+
+  it("refuses a memory ID above the native maximum", async () => {
+    const set = setWithMemoryId("340282366920938463463374607431768211456");
+    await expect(recallHttp(body([], [set]))).rejects.toThrow(/sets\.members\.occurrences/);
+  });
+
+  const maxU64 = 18_446_744_073_709_551_615n;
+
+  it.each([
+    ["session_ordinal", -1],
+    ["session_ordinal", 1.5],
+    ["session_ordinal", maxU64 + 1n],
+    ["at_unix_nanos", -5],
+    ["at_unix_nanos", maxU64 + 1n],
+  ])("refuses invalid occurrence %s (%s)", async (field, value) => {
+    const occurrences = [{ ...setOccurrence, [field]: value }];
+    const set = recallSet({ members: [{ ...setMember, occurrences }] });
+    await expect(recallHttp(body([], [set]))).rejects.toThrow(/sets\.members\.occurrences/);
+  });
+
+  it.each([
+    ["memory_id", 170],
+    ["memory_id", "340282366920938463463374607431768211456"],
+    ["session_ordinal", -1],
+  ])("refuses invalid claim source %s (%s)", async (field, value) => {
+    const sources = { count: 1, first: [{ memory_id: "170", session_ordinal: 1, [field]: value }] };
+    const claim = { ...setMember.claim, sources };
+    const set = recallSet({ members: [{ ...setMember, claim }] });
+    for (const response of [body([], [set]), body([hit([claim])], [])]) {
+      await expect(recallHttp(response)).rejects.toThrow(/claims\.sources\.first/);
+    }
+  });
+
+  it("accepts the largest native occurrence and claim source scalars", async () => {
+    const occurrences = [{ ...setOccurrence, session_ordinal: maxU64, at_unix_nanos: maxU64 }];
+    const sources = { count: 1, first: [{ memory_id: maxMemoryId, session_ordinal: maxU64 }] };
+    const claim = { ...setMember.claim, sources };
+    const set = recallSet({ members: [{ ...setMember, occurrences, claim }] });
+    const out = await recallHttp(body([hit([claim])], [set]));
+    const first = [{ memoryId: maxMemoryId, sessionOrdinal: maxU64 }];
+    expect(out.sets[0]?.members[0]).toMatchObject({
+      occurrences: [{ sessionOrdinal: maxU64, atUnixNanos: maxU64 }],
+      claim: { sources: { first } },
+    });
+    expect(out.memories[0]?.claims[0]?.sources.first).toEqual(first);
+  });
+
+  it.each([
+    [
+      "a numeric occurrence memory ID",
+      { occurrences: [{ ...setOccurrence, memory_id: 170 }], evidence: { type: "hit", rank: 0 } },
+    ],
+    ["a fractional occurrence total", { occurrence_total: 2.5 }],
+    ["a fractional rank", { evidence: { type: "hit", rank: 0.5 } }],
+  ])("refuses %s in a set member", async (_case, overrides) => {
+    const set = recallSet({ members: [{ ...setMember, ...overrides }] });
+    await expect(recallHttp(body([hit([])], [set]))).rejects.toThrow(/sets\.members\./);
+  });
 
   it("decodes an unfamiliar set evidence tag as unknown", async () => {
     const set = recallSet({
@@ -354,8 +454,14 @@ describe("HTTP recall evidence", () => {
     const out = await recallHttp(body([hit([])], Array(7).fill(undated)));
     expect(out.sets).toHaveLength(7);
     expect(out.sets[0]?.truncation).toBeNull();
+    expect(out.sets[0]?.total).toBe(out.sets[0]?.members.length);
+    expect(out.sets[0]?.spans[0]).toMatchObject({
+      relaxed: false,
+      occurrences: { occurrences: 2, openEnded: 1, possiblyRestated: 0 },
+    });
     expect(out.sets[0]?.members[0]).toMatchObject({
       role: "subject",
+      occurrenceTotal: 1,
       evidence: { type: "hit", rank: 0 },
       occurrences: [{ memoryId: "170", sessionOrdinal: null, atUnixNanos: null }],
     });
@@ -613,6 +719,24 @@ describe("HTTP recall paths", () => {
       [
         path({
           edges: [sees, { ...worksAt, memories: [{ memory_id: "1", quote: "é".repeat(81) }] }],
+        }),
+      ],
+    ],
+    [
+      "a path memory ID that is not a decimal string",
+      [path({ edges: [sees, { ...worksAt, memories: [{ memory_id: "abc", quote: null }] }] })],
+    ],
+    [
+      "a path memory ID above the native maximum",
+      [
+        path({
+          edges: [
+            sees,
+            {
+              ...worksAt,
+              memories: [{ memory_id: "340282366920938463463374607431768211456", quote: null }],
+            },
+          ],
         }),
       ],
     ],

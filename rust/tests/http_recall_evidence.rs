@@ -291,6 +291,39 @@ fn http_recall_decodes_sets_with_a_withheld_quote() {
 }
 
 #[test]
+fn http_recall_accepts_a_set_quote_at_the_utf8_byte_limit() {
+    let mut fixture = http_recall_fixture();
+    let text = "é".repeat(80);
+    fixture["sets"][0]["members"][0]["evidence"]["text"] = json!(text);
+
+    let response = decode(&fixture).unwrap();
+    assert_eq!(
+        response.sets[0].members()[0].evidence(),
+        &RecallMemberEvidence::Quote {
+            memory_id: "9007199254740993".into(),
+            text: Some(text),
+        }
+    );
+}
+
+#[test]
+fn http_recall_refuses_set_quotes_over_the_utf8_byte_limit() {
+    for (text, bytes) in [("é".repeat(80) + "a", 161), ("é".repeat(81), 162)] {
+        let mut fixture = http_recall_fixture();
+        fixture["sets"][0]["members"][0]["evidence"]["text"] = json!(text);
+
+        let error = decode(&fixture).unwrap_err();
+        assert!(error.is_data());
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("a set quote of {bytes} bytes exceeds 160 bytes")),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn http_recall_reads_an_undated_set_occurrence_as_no_time() {
     let mut fixture = http_recall_fixture();
     fixture["sets"][0]["members"][0]["occurrences"][0]["at_unix_nanos"] = Value::Null;
@@ -451,6 +484,114 @@ fn http_recall_decodes_unknown_set_variants() {
 }
 
 #[test]
+fn http_recall_only_allows_missing_occurrences_in_truncated_sets() {
+    let mut fixture = http_recall_fixture();
+    fixture["sets"][0]["total"] = json!(1);
+    fixture["sets"][0]["members"][0]["occurrence_total"] = json!(2);
+    let response = decode(&fixture).unwrap();
+    let member = &response.sets[0].members()[0];
+    assert_eq!(
+        (member.occurrence_total(), member.occurrences().len()),
+        (2, 1)
+    );
+
+    fixture["sets"][0]["truncation"] = Value::Null;
+    let error = decode(&fixture).unwrap_err();
+    assert!(error.is_data());
+    assert!(error
+        .to_string()
+        .contains("an untruncated set member has an occurrence total of 2 but lists 1"));
+}
+
+#[test]
+fn http_recall_accepts_the_maximum_set_memory_id() {
+    let mut fixture = http_recall_fixture();
+    let member = &mut fixture["sets"][0]["members"][0];
+    let max = u128::MAX.to_string();
+    member["occurrences"][0]["memory_id"] = json!(max);
+    member["evidence"]["memory_id"] = json!(max);
+
+    let response = decode(&fixture).unwrap();
+    let member = &response.sets[0].members()[0];
+    assert_eq!(member.occurrences()[0].memory_id, max);
+    assert_eq!(
+        member.evidence(),
+        &RecallMemberEvidence::Quote {
+            memory_id: max,
+            text: None
+        }
+    );
+}
+
+#[test]
+fn http_recall_refuses_set_memory_ids_above_u128() {
+    let mut fixture = http_recall_fixture();
+    let oversized = json!("340282366920938463463374607431768211456");
+    for field in [
+        "/sets/0/members/0/evidence/memory_id",
+        "/sets/0/members/0/occurrences/0/memory_id",
+    ] {
+        let mut invalid = fixture.clone();
+        *invalid.pointer_mut(field).unwrap() = oversized.clone();
+        let error = decode(&invalid).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("expected a decimal u128 memory ID"),
+            "{field} produced {error}"
+        );
+    }
+
+    fixture["sets"][0]["members"][0]["evidence"]["memory_id"] = oversized.clone();
+    fixture["sets"][0]["members"][0]["occurrences"][0]["memory_id"] = oversized;
+    assert!(decode(&fixture).is_err());
+}
+
+#[test]
+fn http_recall_requires_the_json_scalar_types_of_sets() {
+    for (field, invalid, expected) in [
+        (
+            "/sets/0/members/0/evidence/memory_id",
+            json!(9_007_199_254_740_993_u64),
+            "a string",
+        ),
+        (
+            "/sets/0/members/0/occurrences/0/memory_id",
+            json!(9_007_199_254_740_993_u64),
+            "a string",
+        ),
+        ("/sets/0/total", json!(-1), "u32"),
+        ("/sets/0/members/0/occurrence_total", json!(1.5), "u32"),
+        ("/sets/0/spans/1/occurrences/occurrences", json!(-1), "u32"),
+        (
+            "/sets/0/spans/1/occurrences/open_ended",
+            json!(false),
+            "u32",
+        ),
+        (
+            "/sets/0/spans/1/occurrences/possibly_restated",
+            json!("1"),
+            "u32",
+        ),
+        ("/sets/0/spans/0/relaxed", json!("no"), "a boolean"),
+        (
+            "/sets/0/members/0/evidence",
+            json!({"type": "hit", "rank": -1}),
+            "u32",
+        ),
+    ] {
+        let mut fixture = http_recall_fixture();
+        *fixture.pointer_mut(field).unwrap() = invalid;
+        let error = decode(&fixture).unwrap_err();
+        assert!(error.is_data());
+        assert!(
+            error.to_string().contains(expected),
+            "{field} produced {error}"
+        );
+    }
+}
+
+#[test]
 fn http_recall_decodes_uncut_sets_with_hit_evidence() {
     let mut set = recall_set();
     set["total"] = json!(1);
@@ -521,6 +662,98 @@ fn http_recall_hit_reads_its_salience_at_the_read_time() {
     let error = decode(&no_salience).unwrap_err();
     assert!(
         error.to_string().contains("missing field `salience_now`"),
+        "{error}"
+    );
+}
+
+fn recall_path() -> Value {
+    json!({
+        "anchor": {"entity": ada(), "operand": 0, "ambiguous": false},
+        "edges": [{
+            "statement": "33333333-3333-3333-3333-333333333333",
+            "relation": {"class": "sense", "label": "sees"},
+            "direction": "forward",
+            "from": ada(),
+            "to": {"type": "literal", "text": "Northside Clinic"},
+            "memories": [{"memory_id": "170", "quote": "Ada sees Dr. Lee"}]
+        }],
+        "answer": {"type": "literal", "text": "Northside Clinic"},
+        "completion": {"state": "complete"},
+        "score": 0.5,
+        "truncated_steps": 0
+    })
+}
+
+fn http_recall_path_fixture() -> Value {
+    let mut fixture = http_recall_fixture();
+    fixture["paths"] = json!([recall_path()]);
+    fixture
+}
+
+#[test]
+fn http_recall_refuses_claim_source_memory_ids_that_are_not_decimal_u128() {
+    for invalid in ["340282366920938463463374607431768211456", "abc"] {
+        let mut fixture = http_recall_fixture();
+        fixture["memories"][0]["claims"][0]["sources"]["first"][0]["memory_id"] = json!(invalid);
+        let error = decode(&fixture).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("expected a decimal u128 memory ID"),
+            "{invalid} produced {error}"
+        );
+    }
+}
+
+#[test]
+fn http_recall_requires_the_claim_source_session_ordinal_key() {
+    let mut fixture = http_recall_fixture();
+    fixture["memories"][0]["claims"][0]["sources"]["first"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("session_ordinal");
+    let error = decode(&fixture).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("missing field `session_ordinal`"),
+        "{error}"
+    );
+}
+
+#[test]
+fn http_recall_refuses_path_memory_ids_that_are_not_decimal_u128() {
+    let fixture = http_recall_path_fixture();
+    assert_eq!(decode(&fixture).unwrap().paths.len(), 1);
+    for invalid in ["340282366920938463463374607431768211456", "abc"] {
+        let mut invalid_fixture = fixture.clone();
+        invalid_fixture["paths"][0]["edges"][0]["memories"][0]["memory_id"] = json!(invalid);
+        let error = decode(&invalid_fixture).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("expected a decimal u128 memory ID"),
+            "{invalid} produced {error}"
+        );
+    }
+}
+
+#[test]
+fn http_recall_caps_path_quotes_at_the_utf8_byte_limit() {
+    let mut fixture = http_recall_path_fixture();
+    let quote = &mut fixture["paths"][0]["edges"][0]["memories"][0]["quote"];
+    *quote = json!("é".repeat(80));
+    assert!(decode(&fixture).is_ok());
+
+    *fixture
+        .pointer_mut("/paths/0/edges/0/memories/0/quote")
+        .unwrap() = json!("é".repeat(80) + "a");
+    let error = decode(&fixture).unwrap_err();
+    assert!(error.is_data());
+    assert!(
+        error
+            .to_string()
+            .contains("a path quote of 161 bytes exceeds 160 bytes"),
         "{error}"
     );
 }

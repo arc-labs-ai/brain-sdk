@@ -748,7 +748,7 @@ export type RecallClaimCurrency = "current" | "ended" | "superseded" | "conteste
 export interface RecallClaimSource {
   /** Decimal memory id. */
   memoryId: string;
-  sessionOrdinal: number | null;
+  sessionOrdinal: number | bigint | null;
 }
 
 /** How many memories cite a claim; `first` lists exactly
@@ -1382,6 +1382,11 @@ function checkHitClaim(claim: RecallHitClaim): void {
   if (sources.first.length !== Math.min(sources.count, MAX_RECALL_LISTED_CLAIM_SOURCES)) {
     invalidRecallField("claims.sources.first");
   }
+  for (const source of sources.first) {
+    if (!isRecallMemoryId(source?.memoryId) || !isOptionalU64(source.sessionOrdinal)) {
+      invalidRecallField("claims.sources.first");
+    }
+  }
 }
 
 /** Refuse a hit whose `claims` is missing, over its cap or malformed. */
@@ -1442,11 +1447,9 @@ export function checkRecallSets(sets: unknown): void {
       }
       for (const occurrence of occurrences) {
         if (
-          !isSetMemoryId(occurrence?.memoryId) ||
-          (occurrence.sessionOrdinal !== null &&
-            typeof occurrence.sessionOrdinal !== "number" &&
-            typeof occurrence.sessionOrdinal !== "bigint") ||
-          (occurrence.atUnixNanos !== null && typeof occurrence.atUnixNanos !== "bigint")
+          !isRecallMemoryId(occurrence?.memoryId) ||
+          !isOptionalU64(occurrence.sessionOrdinal) ||
+          !isOptionalU64(occurrence.atUnixNanos)
         ) {
           invalidRecallField("sets.members.occurrences");
         }
@@ -1456,8 +1459,11 @@ export function checkRecallSets(sets: unknown): void {
           if (!isU32(evidence.rank)) invalidRecallField("sets.members.evidence.rank");
           break;
         case "quote":
-          if (!isSetMemoryId(evidence.memoryId)) {
+          if (!isRecallMemoryId(evidence.memoryId)) {
             invalidRecallField("sets.members.evidence.memory_id");
+          }
+          if (!occurrences.some((occurrence) => occurrence.memoryId === evidence.memoryId)) {
+            invalidRecallField("sets.members.evidence.memory_id must match a listed occurrence");
           }
           if (
             evidence.text !== null &&
@@ -1476,8 +1482,23 @@ export function checkRecallSets(sets: unknown): void {
   }
 }
 
-function isSetMemoryId(value: unknown): value is string {
-  return typeof value === "string" && /^(?:0|[1-9][0-9]{0,38})$/.test(value);
+const MAX_U64 = 18_446_744_073_709_551_615n;
+
+function isOptionalU64(value: unknown): boolean {
+  if (value === null) return true;
+  if (typeof value === "bigint") return value >= 0n && value <= MAX_U64;
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+// A recall memory id is a decimal u128 with no leading zeros.
+const MAX_RECALL_MEMORY_ID = "340282366920938463463374607431768211455";
+
+function isRecallMemoryId(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    /^(?:0|[1-9][0-9]{0,38})$/.test(value) &&
+    (value.length < MAX_RECALL_MEMORY_ID.length || value <= MAX_RECALL_MEMORY_ID)
+  );
 }
 
 /** Refuse `paths` over any cap, a quote over its byte bound, or a path whose
@@ -1503,7 +1524,7 @@ export function checkRecallPaths(paths: unknown): void {
       for (const memory of edge.memories) {
         const quote = memory?.quote;
         if (
-          typeof memory?.memoryId !== "string" ||
+          !isRecallMemoryId(memory?.memoryId) ||
           (quote !== null &&
             (typeof quote !== "string" ||
               UTF8.encode(quote).length > MAX_RECALL_OCCURRENCE_QUOTE_BYTES))

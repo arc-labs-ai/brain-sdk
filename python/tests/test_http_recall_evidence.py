@@ -194,6 +194,7 @@ def test_http_recall_carries_sets_with_member_evidence(truncation: str | None) -
         payload["members"][0]["occurrence_total"],
     )
     (occurrence,) = member.occurrences
+    assert occurrence.memory_id == LARGE_MEMORY_ID
     assert occurrence.at_unix_nanos == 1_700_000_000_000_000_000
     assert member.evidence == RecallMemberQuote(LARGE_MEMORY_ID, None)
 
@@ -212,6 +213,104 @@ def test_http_recall_accepts_seven_sets() -> None:
     fixture = body()
     fixture["sets"] = [recall_set() for _ in range(7)]
     assert len(decode(fixture).sets) == 7
+
+
+def test_http_recall_refuses_a_set_quote_from_an_unlisted_memory() -> None:
+    fixture = body()
+    fixture["sets"][0]["members"][0]["evidence"]["memory_id"] = "1"
+    with pytest.raises(ValueError, match="quote memory_id must name a listed occurrence"):
+        decode(fixture)
+
+
+def test_http_recall_refuses_an_untruncated_set_missing_a_member() -> None:
+    fixture = body()
+    payload = fixture["sets"][0]
+    payload["truncation"] = None
+    payload["members"][0]["occurrence_total"] = 1
+    with pytest.raises(ValueError, match=r"recall set totals.*total=2, listed members=1"):
+        decode(fixture)
+
+
+@pytest.mark.parametrize("location", ["occurrence", "quote"])
+@pytest.mark.parametrize(
+    "memory_id",
+    [
+        pytest.param(str(int(LARGE_MEMORY_ID) + 1), id="overflow"),
+        pytest.param(1, id="json-number"),
+    ],
+)
+def test_http_recall_refuses_invalid_set_memory_ids(location: str, memory_id: str | int) -> None:
+    fixture = body()
+    member = fixture["sets"][0]["members"][0]
+    if location == "occurrence":
+        member["evidence"] = {"type": "hit", "rank": 0}
+        member["occurrences"][0]["memory_id"] = memory_id
+    else:
+        member["evidence"]["memory_id"] = memory_id
+    with pytest.raises(ValueError, match=f"{location} memory_id must be an unsigned 128-bit"):
+        decode(fixture)
+
+
+@pytest.mark.parametrize(
+    ("field", "path", "invalid"),
+    [
+        pytest.param("total", (), True, id="total"),
+        pytest.param("occurrence_total", ("members", 0), "2", id="occurrence-total"),
+        pytest.param("occurrences", ("spans", 0, "occurrences"), -1, id="occurrences"),
+        pytest.param("open_ended", ("spans", 0, "occurrences"), "1", id="open-ended"),
+        pytest.param("possibly_restated", ("spans", 0, "occurrences"), 1.5, id="restated"),
+        pytest.param("relaxed", ("spans", 0), "no", id="relaxed"),
+        pytest.param("rank", ("members", 0, "evidence"), -1, id="rank"),
+        pytest.param(
+            "session_ordinal", ("members", 0, "occurrences", 0), -1, id="ordinal-negative"
+        ),
+        pytest.param("session_ordinal", ("members", 0, "occurrences", 0), "3", id="ordinal-string"),
+        pytest.param(
+            "at_unix_nanos", ("members", 0, "occurrences", 0), 1 << 64, id="nanos-overflow"
+        ),
+        pytest.param("at_unix_nanos", ("members", 0, "occurrences", 0), "x", id="nanos-string"),
+        pytest.param("at_unix_nanos", ("members", 0, "occurrences", 0), True, id="nanos-bool"),
+        pytest.param("label", ("spans", 0, "readings", 0), 3, id="reading-label"),
+    ],
+)
+def test_http_recall_refuses_invalid_set_scalars(
+    field: str, path: tuple[str | int, ...], invalid: object
+) -> None:
+    fixture = body()
+    data = fixture["sets"][0]
+    data["members"][0]["evidence"] = {"type": "hit", "rank": 0}
+    for key in path:
+        data = data[key]
+    data[field] = invalid
+    with pytest.raises(ValueError, match=rf"\b{field} must be"):
+        decode(fixture)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("a" + "é" * 80, id="161-bytes"),
+        pytest.param(5, id="number"),
+        pytest.param("\ud800", id="invalid-utf8"),
+    ],
+)
+def test_http_recall_refuses_invalid_set_quote_text(text: object) -> None:
+    fixture = body()
+    fixture["sets"][0]["members"][0]["evidence"]["text"] = text
+    with pytest.raises(ValueError, match="recall set quote text must be"):
+        decode(fixture)
+
+
+def test_http_recall_accepts_set_quote_and_optional_occurrence_boundaries() -> None:
+    fixture = body()
+    member = fixture["sets"][0]["members"][0]
+    member["evidence"]["text"] = "é" * 80
+    member["occurrences"][0].update(session_ordinal=None, at_unix_nanos=None)
+    decoded = decode(fixture).sets[0].members[0]
+    assert isinstance(decoded.evidence, RecallMemberQuote)
+    assert decoded.evidence.text == "é" * 80
+    assert decoded.occurrences[0].session_ordinal is None
+    assert decoded.occurrences[0].at_unix_nanos is None
 
 
 def test_http_recall_names_unknown_claim_classes_and_values() -> None:
@@ -248,7 +347,6 @@ def test_http_recall_preserves_unknown_member_evidence_tag() -> None:
             lambda f: f["memories"][0]["claims"][1]["sources"].update(count=2),
             "listed claim sources",
         ),
-        (lambda f: f["sets"][0].update(truncation=None), "recall set totals"),
         (
             lambda f: f["sets"][0].update(truncation=None, total=1),
             r"recall set totals.*total=1, listed members=1, truncation=None",
@@ -522,6 +620,53 @@ def test_http_recall_refuses_paths_past_their_bounds(mutate: Any, refusal: str) 
     with pytest.raises(ValueError, match=refusal):
         decode(fixture)
     assert len(decode(body(paths=[path()] * 6)).paths) == 6
+
+
+@pytest.mark.parametrize(
+    "memory_id",
+    [
+        pytest.param(str(int(LARGE_MEMORY_ID) + 1), id="overflow"),
+        pytest.param("0x1", id="non-decimal"),
+        pytest.param(1, id="json-number"),
+    ],
+)
+def test_http_recall_refuses_invalid_claim_source_memory_ids(memory_id: object) -> None:
+    fixture = body()
+    fixture["memories"][0]["claims"][0]["sources"]["first"][0]["memory_id"] = memory_id
+    with pytest.raises(ValueError, match="claim source memory_id must be an unsigned 128-bit"):
+        decode(fixture)
+
+
+@pytest.mark.parametrize("ordinal", [-1, 1 << 64, "4", True])
+def test_http_recall_refuses_invalid_claim_source_session_ordinals(ordinal: object) -> None:
+    fixture = body()
+    fixture["memories"][0]["claims"][0]["sources"]["first"][0]["session_ordinal"] = ordinal
+    with pytest.raises(ValueError, match="claim source session_ordinal must be an unsigned 64-bit"):
+        decode(fixture)
+
+
+@pytest.mark.parametrize(
+    "memory_id",
+    [
+        pytest.param(str(int(LARGE_MEMORY_ID) + 1), id="overflow"),
+        pytest.param("0x1", id="non-decimal"),
+        pytest.param(1, id="json-number"),
+    ],
+)
+def test_http_recall_refuses_invalid_path_memory_ids(memory_id: object) -> None:
+    edge = sees_edge(memories=[{"memory_id": memory_id, "quote": None}])
+    with pytest.raises(ValueError, match="path memory_id must be an unsigned 128-bit"):
+        decode(body(paths=[path(edges=[edge])]))
+
+
+def test_http_recall_caps_path_quotes_at_160_utf8_bytes() -> None:
+    at_cap = sees_edge(memories=[{"memory_id": "170", "quote": "é" * 80}])
+    assert decode(body(paths=[path(edges=[at_cap])])).paths[0].edges[0].memories[0].quote == (
+        "é" * 80
+    )
+    over = sees_edge(memories=[{"memory_id": "170", "quote": "a" + "é" * 80}])
+    with pytest.raises(ValueError, match="path quote must be at most 160 UTF-8 bytes"):
+        decode(body(paths=[path(edges=[over])]))
 
 
 def test_http_recall_premise_held_only_by_another_subject_is_unknown_with_other_holder() -> None:

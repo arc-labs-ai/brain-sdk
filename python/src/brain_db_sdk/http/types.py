@@ -665,7 +665,7 @@ class MemoryFeedbackResult(HttpMetadata):
             **result_metadata(d),
             recorded=recorded,
             unknown=[
-                _journal_memory_id(item, "unknown")
+                _memory_id_decimal(item, "unknown")
                 for item in _memory_read_items(d.get("unknown"), "unknown")
             ],
             wrong_claims=[
@@ -870,6 +870,23 @@ MAX_RECALL_PATHS = 6
 MAX_RECALL_PATH_EDGES = 8
 #: Most evidence memories one path edge lists.
 MAX_RECALL_EDGE_MEMORIES = 2
+#: Most UTF-8 bytes one recall set quote contains.
+MAX_RECALL_OCCURRENCE_QUOTE_BYTES = 160
+
+
+def _recall_quote_text(text: object, field_name: str) -> None:
+    if text is None:
+        return
+    if type(text) is not str:
+        raise ValueError(f"{field_name} must be a string or null")
+    try:
+        byte_count = len(text.encode("utf-8"))
+    except UnicodeEncodeError as exc:
+        raise ValueError(f"{field_name} must be valid UTF-8") from exc
+    if byte_count > MAX_RECALL_OCCURRENCE_QUOTE_BYTES:
+        raise ValueError(
+            f"{field_name} must be at most {MAX_RECALL_OCCURRENCE_QUOTE_BYTES} UTF-8 bytes"
+        )
 
 
 def _bounded(rows: list[Any], limit: int, name: str) -> list[Any]:
@@ -982,6 +999,11 @@ class RecallClaimSource:
     memory_id: str
     session_ordinal: int | None
 
+    def __post_init__(self) -> None:
+        _memory_id_decimal(self.memory_id, "recall claim source memory_id")
+        if self.session_ordinal is not None:
+            _uint(self.session_ordinal, 64, "recall claim source session_ordinal")
+
 
 @dataclass(frozen=True)
 class RecallClaimSources:
@@ -1062,6 +1084,10 @@ class RecallSetReading:
     label: str
     kind: RecallSetReadingKind
 
+    def __post_init__(self) -> None:
+        if type(self.label) is not str:
+            raise ValueError("recall set reading label must be a string")
+
 
 @dataclass(frozen=True)
 class RecallSetOccurrences:
@@ -1071,6 +1097,11 @@ class RecallSetOccurrences:
     open_ended: int
     possibly_restated: int
 
+    def __post_init__(self) -> None:
+        _uint(self.occurrences, 32, "recall set span occurrences")
+        _uint(self.open_ended, 32, "recall set span open_ended")
+        _uint(self.possibly_restated, 32, "recall set span possibly_restated")
+
 
 @dataclass(frozen=True)
 class RecallSetSpan:
@@ -1079,6 +1110,10 @@ class RecallSetSpan:
     readings: tuple[RecallSetReading, ...]
     relaxed: bool
     occurrences: RecallSetOccurrences | None
+
+    def __post_init__(self) -> None:
+        if type(self.relaxed) is not bool:
+            raise ValueError("recall set span relaxed must be a boolean")
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> RecallSetSpan:
@@ -1111,6 +1146,13 @@ class RecallSetOccurrence:
     #: Event or citing memory time in Unix nanoseconds, when known.
     at_unix_nanos: int | None
 
+    def __post_init__(self) -> None:
+        _memory_id_decimal(self.memory_id, "recall set occurrence memory_id")
+        if self.session_ordinal is not None:
+            _uint(self.session_ordinal, 64, "recall set occurrence session_ordinal")
+        if self.at_unix_nanos is not None:
+            _uint(self.at_unix_nanos, 64, "recall set occurrence at_unix_nanos")
+
 
 @dataclass(frozen=True)
 class RecallMemberHit:
@@ -1118,6 +1160,9 @@ class RecallMemberHit:
 
     rank: int
     type: Literal["hit"] = field(default="hit", init=False)
+
+    def __post_init__(self) -> None:
+        _uint(self.rank, 32, "recall set hit rank")
 
 
 @dataclass(frozen=True)
@@ -1127,6 +1172,10 @@ class RecallMemberQuote:
     memory_id: str
     text: str | None
     type: Literal["quote"] = field(default="quote", init=False)
+
+    def __post_init__(self) -> None:
+        _memory_id_decimal(self.memory_id, "recall set quote memory_id")
+        _recall_quote_text(self.text, "recall set quote text")
 
 
 @dataclass(frozen=True)
@@ -1158,6 +1207,20 @@ class RecallSetMember:
     occurrence_total: int
     evidence: RecallMemberEvidence
 
+    def __post_init__(self) -> None:
+        _uint(self.occurrence_total, 32, "recall set occurrence_total")
+        if self.occurrence_total < len(self.occurrences):
+            raise ValueError(
+                "recall set occurrence total is smaller than the listed occurrences "
+                f"(occurrence_total={self.occurrence_total}, "
+                f"listed occurrences={len(self.occurrences)})"
+            )
+        evidence = self.evidence
+        if isinstance(evidence, RecallMemberQuote) and all(
+            occurrence.memory_id != evidence.memory_id for occurrence in self.occurrences
+        ):
+            raise ValueError("recall set quote memory_id must name a listed occurrence")
+
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> RecallSetMember:
         return cls(
@@ -1185,7 +1248,8 @@ class RecallSet:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> RecallSet:
         members = tuple(RecallSetMember.from_dict(member) for member in d["members"])
-        total, truncation = d["total"], d["truncation"]
+        total = _uint(d["total"], 32, "recall set total")
+        truncation = d["truncation"]
         if total < len(members) or (
             truncation is None
             and (
@@ -1197,13 +1261,6 @@ class RecallSet:
                 "recall set totals disagree with the listed members or occurrences "
                 f"(total={total}, listed members={len(members)}, truncation={truncation!r})"
             )
-        for member in members:
-            if member.occurrence_total < len(member.occurrences):
-                raise ValueError(
-                    "recall set occurrence total is smaller than the listed occurrences "
-                    f"(occurrence_total={member.occurrence_total}, "
-                    f"listed occurrences={len(member.occurrences)})"
-                )
         return cls(
             holder=RecallEntityRef.from_dict(d["holder"]),
             spans=tuple(RecallSetSpan.from_dict(span) for span in d["spans"]),
@@ -1234,6 +1291,10 @@ class RecallPathMemory:
     #: The cited text, at most 160 UTF-8 bytes; ``None`` when the memory's
     #: text could not be read or the request set ``include_text`` to false.
     quote: str | None
+
+    def __post_init__(self) -> None:
+        _memory_id_decimal(self.memory_id, "recall path memory_id")
+        _recall_quote_text(self.quote, "recall path quote")
 
 
 @dataclass(frozen=True)
@@ -5711,7 +5772,7 @@ class LaggedEvent:
         return cls(cursor, first, last)
 
 
-def _journal_memory_id(value: object, field: str) -> str:
+def _memory_id_decimal(value: object, field: str) -> str:
     if (
         not isinstance(value, str)
         or len(value) > 39
@@ -5734,8 +5795,8 @@ class SupersededEvent:
     def from_dict(cls, d: dict[str, Any], cursor: str) -> SupersededEvent:
         return cls(
             cursor,
-            _journal_memory_id(d.get("memory_id"), "memory_id"),
-            _journal_memory_id(d.get("superseded_by"), "superseded_by"),
+            _memory_id_decimal(d.get("memory_id"), "memory_id"),
+            _memory_id_decimal(d.get("superseded_by"), "superseded_by"),
         )
 
 
@@ -5746,7 +5807,7 @@ class RestoredEvent:
 
     @classmethod
     def from_dict(cls, d: dict[str, Any], cursor: str) -> RestoredEvent:
-        return cls(cursor, _journal_memory_id(d.get("memory_id"), "memory_id"))
+        return cls(cursor, _memory_id_decimal(d.get("memory_id"), "memory_id"))
 
 
 @dataclass(frozen=True)
@@ -5760,7 +5821,7 @@ class ForgottenEvent:
         mode = d.get("mode")
         if mode not in ("soft", "hard"):
             raise ValueError("mode must be soft or hard")
-        return cls(cursor, _journal_memory_id(d.get("memory_id"), "memory_id"), mode)
+        return cls(cursor, _memory_id_decimal(d.get("memory_id"), "memory_id"), mode)
 
 
 @dataclass

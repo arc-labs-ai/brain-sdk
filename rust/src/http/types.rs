@@ -16,7 +16,6 @@ use serde::{Deserialize, Serialize};
 
 use std::collections::BTreeMap;
 
-use crate::wire::types::MAX_PARTICIPANTS;
 pub use crate::wire::types::{
     AdmissionDiagnostic, AdmissionDiagnosticKind, AdmissionReason, AdmitFailure, AgentKindWire,
     AnchorOffsetView, AnchorRelation, AssertionKind, AssertionPredicateView, AssertionProperty,
@@ -30,6 +29,7 @@ pub use crate::wire::types::{
     SchemaGenerationId, SchemaRederivationState, SlotDowngradeView, SourceKindWire, Span,
     StructuralSlot, Zone, ZoneOffset,
 };
+use crate::wire::types::{MAX_OCCURRENCE_QUOTE_BYTES, MAX_PARTICIPANTS};
 
 fn deserialize_bounded_rows<'de, D, T, const LIMIT: usize>(decoder: D) -> Result<Vec<T>, D::Error>
 where
@@ -1930,14 +1930,16 @@ impl RecallClaimSources {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct RecallClaimSource {
     /// Decimal memory id.
+    #[serde(deserialize_with = "decimal_memory_id")]
     pub memory_id: String,
+    #[serde(deserialize_with = "Option::deserialize")]
     pub session_ordinal: Option<u64>,
 }
 
 /// A set: the members one holder has under the spans its cue bound.
 /// Members satisfy every span not marked `relaxed`. `total` counts every
-/// member found; an untruncated set lists all of them, a truncated one lists
-/// fewer and `truncation` says why.
+/// member found. An untruncated set lists every member and every occurrence
+/// of each member. A truncated set may omit members or occurrences.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "RecallSetFields")]
 pub struct RecallSet {
@@ -1969,6 +1971,17 @@ impl TryFrom<RecallSetFields> for RecallSet {
             return Err(format!(
                 "a set total of {total} disagrees with {members} members (truncated: {truncated})"
             ));
+        }
+        if !truncated {
+            for member in &fields.members {
+                let total = member.occurrence_total() as usize;
+                let listed = member.occurrences().len();
+                if total != listed {
+                    return Err(format!(
+                        "an untruncated set member has an occurrence total of {total} but lists {listed}"
+                    ));
+                }
+            }
         }
         Ok(Self {
             holder: fields.holder,
@@ -2104,7 +2117,15 @@ impl TryFrom<RecallSetMemberFields> for RecallSetMember {
                 "an occurrence total of {total} is below the {listed} occurrences listed"
             ));
         }
-        if let RecallMemberEvidence::Quote { memory_id, .. } = &fields.evidence {
+        if let RecallMemberEvidence::Quote { memory_id, text } = &fields.evidence {
+            if let Some(text) = text {
+                let bytes = text.len();
+                if bytes > MAX_OCCURRENCE_QUOTE_BYTES {
+                    return Err(format!(
+                        "a set quote of {bytes} bytes exceeds {MAX_OCCURRENCE_QUOTE_BYTES} bytes"
+                    ));
+                }
+            }
             if !fields.occurrences.iter().any(|o| &o.memory_id == memory_id) {
                 return Err(
                     "a set member's quote must come from one of its listed occurrences".to_owned(),
@@ -2170,6 +2191,7 @@ pub enum RecallMemberEvidence {
     },
     Quote {
         /// Decimal memory id.
+        #[serde(deserialize_with = "decimal_memory_id")]
         memory_id: String,
         /// The cited text, at most 160 UTF-8 bytes; `null` when the request
         /// set `include_text` to false.
@@ -2185,6 +2207,7 @@ pub enum RecallMemberEvidence {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct RecallSetOccurrence {
     /// Decimal memory id.
+    #[serde(deserialize_with = "decimal_memory_id")]
     pub memory_id: String,
     #[serde(deserialize_with = "Option::deserialize")]
     pub session_ordinal: Option<u64>,
@@ -2339,10 +2362,12 @@ pub enum RecallPathDirection {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct RecallPathMemory {
     /// Decimal memory id.
+    #[serde(deserialize_with = "decimal_memory_id")]
     pub memory_id: String,
     /// The cited text, at most 160 UTF-8 bytes; `None` when the memory's text
     /// could not be read or the request set [`RecallInput::include_text`] to
     /// false.
+    #[serde(default, deserialize_with = "path_quote")]
     pub quote: Option<String>,
 }
 
@@ -3596,6 +3621,19 @@ fn decimal_memory_id<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Str
         ));
     }
     Ok(value)
+}
+
+fn path_quote<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<String>, D::Error> {
+    let quote = Option::<String>::deserialize(decoder)?;
+    if let Some(text) = &quote {
+        let bytes = text.len();
+        if bytes > MAX_OCCURRENCE_QUOTE_BYTES {
+            return Err(serde::de::Error::custom(format!(
+                "a path quote of {bytes} bytes exceeds {MAX_OCCURRENCE_QUOTE_BYTES} bytes"
+            )));
+        }
+    }
+    Ok(quote)
 }
 
 fn ingested_at_nanos<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<u64, D::Error> {
