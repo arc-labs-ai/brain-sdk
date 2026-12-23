@@ -24,11 +24,11 @@ pub use crate::wire::types::{
     ComposeFailure, ComposeReason, ComposeReceiptRowView, ComposeReceiptView, ComposeRefusal,
     DeclaredAgentView, DetectFailure, DetectReceiptView, DetectedSpanView, DowngradeReason,
     FactFieldPath, GenericRelationSlot, IdentityRuleView, LinkKind, Modality, Polarity,
-    PredicateResolution, PropertyValues, QuantitySpans, QuantityUnit, QuestionView,
-    RecallTraceLane, ReceiptRows, Recurrence, ReferenceBasis, ReferenceLabelView,
-    ReferenceResolutionView, RelationRole, RoleReferenceView, SchemaGenerationId,
-    SchemaRederivationState, SlotDowngradeView, SourceKindWire, Span, StructuralSlot, Zone,
-    ZoneOffset,
+    PredicateResolution, PropertyValues, QuantityBoundView, QuantitySpans, QuantityUnit,
+    QuestionView, RecallTimeWindowWire, RecallTraceLane, ReceiptRows, Recurrence, ReferenceBasis,
+    ReferenceLabelView, ReferenceResolutionView, RelationRole, RoleReferenceView,
+    SchemaGenerationId, SchemaRederivationState, SlotDowngradeView, SourceKindWire, Span,
+    StructuralSlot, Zone, ZoneOffset,
 };
 
 fn deserialize_bounded_rows<'de, D, T, const LIMIT: usize>(decoder: D) -> Result<Vec<T>, D::Error>
@@ -1469,6 +1469,12 @@ pub struct RecallInput {
     pub state: Option<MemoryListState>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub salience_floor: Option<f32>,
+    /// When the asked-about memories were said: a range or the instant the
+    /// question is asked at. Memories said inside rank higher; none is
+    /// removed. A window naming neither form, both, or an empty range is
+    /// refused with 400.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time_window: Option<RecallTimeWindowWire>,
 }
 
 /// The `(subject, predicate)` cell a recall declares its question to be
@@ -3173,7 +3179,7 @@ pub struct Quantity {
     pub unit: QuantityUnit,
     pub property: String,
     pub of: Option<QuantityOf>,
-    pub approximate: bool,
+    pub bound: QuantityBoundView,
     pub subset_of: Option<QuantityReference>,
     pub inferred: bool,
     pub derived: bool,
@@ -4392,8 +4398,9 @@ pub struct SchemaReplaceResult {
 mod recall_trace_tests {
     use super::{
         ClaimState, Coverage, HttpReceiptOutcome, MemoryKind, MemoryListState, ReadStrategy,
-        RecallDegraded, RecallInput, RecallResult, RecallTraceEmbed, Relevance, ResolutionOutcome,
-        RetrieverName, ShapeDisposition, TraceItemKind, TrustTier, Want,
+        RecallDegraded, RecallInput, RecallResult, RecallTimeWindowWire, RecallTraceEmbed,
+        Relevance, ResolutionOutcome, RetrieverName, ShapeDisposition, TraceItemKind, TrustTier,
+        Want,
     };
 
     /// The trace is several KB per call, so the field is opt-in AND absent
@@ -4557,7 +4564,7 @@ mod recall_trace_tests {
                 "shape_disposition":"honoured","relevance":"unjudged","claims":[{"statement_id":"s","object_label":"o",
                 "object_entity_id":null,"state":"unspecified","polarity":"positive","tier":"asserted",
                 "confidence":1.0,"valid_from_unix_nanos":0,"valid_to_unix_nanos":0,"evidence":[]}],
-                "claims_next_cursor":"0aff","is_final":false,"cumulative_count":1,
+                "claims_next_cursor":"0aff","facets":[],"is_final":false,"cumulative_count":1,
                 "settled_through_lsn":"0","accepted_write_lsn":"0"}"#,
         )
         .expect("decode recall");
@@ -4580,6 +4587,32 @@ mod recall_trace_tests {
         assert_eq!(body["speaker"], "Ada");
         assert_eq!(body["entity"], "e1");
         assert_eq!(body["state"], "superseded");
+        assert!(body.get("time_window").is_none());
+    }
+
+    /// A said-at window sends only the bounds it names, as signed integers.
+    #[test]
+    fn a_said_at_window_sends_only_the_bounds_it_names() {
+        let ranged = serde_json::to_value(RecallInput {
+            query: "x".into(),
+            time_window: Some(RecallTimeWindowWire::range(Some(-5), None)),
+            ..Default::default()
+        })
+        .expect("serialize");
+        assert_eq!(
+            ranged["time_window"],
+            serde_json::json!({"from_unix_nanos": -5})
+        );
+        let referenced = serde_json::to_value(RecallInput {
+            query: "x".into(),
+            time_window: Some(RecallTimeWindowWire::reference(1_700_000_000_000_000_000)),
+            ..Default::default()
+        })
+        .expect("serialize");
+        assert_eq!(
+            referenced["time_window"],
+            serde_json::json!({"reference_unix_nanos": 1_700_000_000_000_000_000_i64})
+        );
     }
 
     /// A name this build was not made with decodes to `Unknown` rather than

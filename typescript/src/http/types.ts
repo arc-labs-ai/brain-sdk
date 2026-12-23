@@ -614,6 +614,23 @@ export interface RecallInput {
   state?: MemoryStateFilter;
   /** Floor a memory's salience must clear. */
   salienceFloor?: number;
+  /** When the asked-about memories were said: a range or the instant the
+   * question is asked at. Memories said inside rank higher; none is removed.
+   * A window naming neither form, both, or an empty range is refused with
+   * 400. */
+  timeWindow?: RecallTimeWindow;
+}
+/**
+ * A recall's said-at window, in signed Unix nanoseconds. Either a range
+ * (`fromUnixNanos` inclusive and/or `untilUnixNanos` exclusive, and the cue's
+ * own dates are not read) or only `referenceUnixNanos`, the instant the
+ * question is asked at, against which the cue's dates are placed. An unset
+ * bound is omitted from the request.
+ */
+export interface RecallTimeWindow {
+  fromUnixNanos?: bigint;
+  untilUnixNanos?: bigint;
+  referenceUnixNanos?: bigint;
 }
 /** A `(subject, predicate)` cell a recall reads claims from. */
 export interface RecallCell {
@@ -1720,12 +1737,16 @@ export interface QuantityReference {
 /** Scalar and range endpoints retain their original decimal precision. */
 export type QuantityValue = { value: string } | { range: { low: string; high: string } };
 
+export type QuantityBound = "exact" | "approximate" | "at_least" | "at_most";
+
 export interface Quantity {
   value: QuantityValue;
   unit: { text: string; code?: string | null };
   property: string;
   of?: { entity: string } | { role: string } | null;
-  approximate: boolean;
+  /** How the stated amount bounds the value: exactly, roughly, or as a floor
+   * or ceiling ("at least 3", "up to 5"). */
+  bound: QuantityBound;
   subsetOf?: QuantityReference | null;
   inferred: boolean;
   derived: boolean;
@@ -1837,7 +1858,9 @@ export interface Attribution {
     | "segment_creator"
     | { entity: string }
     | { literal: string };
-  basis: "stated" | "observed" | "reported" | "recorded" | "inferred";
+  /** `shared`: the creator shared the source the fact is quoted from, such
+   * as an attachment's description. */
+  basis: "stated" | "observed" | "reported" | "recorded" | "inferred" | "shared";
   span?: Span | null;
 }
 

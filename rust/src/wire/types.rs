@@ -18,7 +18,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub use super::{event_operator::*, hit_evidence::*, multihop_trace::*};
+pub use super::{event_operator::*, hit_evidence::*, multihop_trace::*, time_window::*};
 pub use crate::assertion_values::*;
 
 // ===========================================================================
@@ -1829,6 +1829,11 @@ pub struct RecallRequest {
     pub claims_cursor: Vec<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_operator: Option<EventOperatorWire>,
+    /// When the asked-about memories were said; see [`RecallTimeWindowWire`].
+    /// `None` (omitted on the wire) still reads numeric dates the cue writes
+    /// with a year.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_window: Option<RecallTimeWindowWire>,
 }
 
 /// One streaming RECALL_RESP frame (`0x00A1`).

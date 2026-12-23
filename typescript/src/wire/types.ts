@@ -3446,12 +3446,17 @@ type QuantityValue =
   | { kind: "range"; low: string; high: string };
 type QuantityOf = { kind: "entity"; id: Uint8Array } | { kind: "role"; role: string };
 
+const quantityBounds = ["exact", "approximate", "at_least", "at_most"] as const;
+export type QuantityBound = (typeof quantityBounds)[number];
+
 export interface AssertionQuantity {
   value: QuantityValue;
   unit: QuantityUnit;
   property: string;
   of: QuantityOf | null;
-  approximate: boolean;
+  /** How the stated amount bounds the value: exactly, roughly, or as a floor
+   * or ceiling ("at least 3", "up to 5"). */
+  bound: QuantityBound;
   subsetOf: QuantityRef | null;
   inferred: boolean;
   derived: boolean;
@@ -3517,7 +3522,14 @@ export interface AssertionFiller {
 }
 
 const sourceAgents = ["creator", "audience", "source", "segment_creator"] as const;
-const attributionBases = ["stated", "observed", "reported", "recorded", "inferred"] as const;
+const attributionBases = [
+  "stated",
+  "observed",
+  "reported",
+  "recorded",
+  "inferred",
+  "shared",
+] as const;
 type AttributionBasis = (typeof attributionBases)[number];
 
 export interface AssertionAttribution {
@@ -3684,7 +3696,7 @@ function encodeAssertionQuantity(value: AssertionQuantity): Map<string, unknown>
       "of",
       encodeNullable(value.of, (of) => tagged(of.kind, of.kind === "entity" ? of.id : of.role)),
     ],
-    ["approximate", value.approximate],
+    ["bound", value.bound],
     [
       "subset_of",
       encodeNullable(
@@ -3729,7 +3741,7 @@ function decodeAssertionQuantity(value: unknown): AssertionQuantity {
     "unit",
     "property",
     "of",
-    "approximate",
+    "bound",
     "subset_of",
     "inferred",
     "derived",
@@ -3747,7 +3759,7 @@ function decodeAssertionQuantity(value: unknown): AssertionQuantity {
       if (kind === "role") return { kind, role: asStr(raw) };
       throw new CborError("unknown quantity target variant");
     }),
-    approximate: asBool(field(m, "approximate")),
+    bound: asTextEnum(field(m, "bound"), quantityBounds),
     subsetOf: asOpt(m.get("subset_of"), (entry) => {
       const ref = closedMap(entry, ["assertion", "ordinal"]);
       return {
@@ -5717,6 +5729,76 @@ export interface RecallRequest {
    * the page. */
   claimsCursor: Uint8Array;
   eventOperator?: EventOperator | null;
+  /** When the asked-about memories were said; see {@link RecallTimeWindowWire}.
+   * `null` (CBOR-omitted) still reads numeric dates the cue writes with a
+   * year. */
+  timeWindow?: RecallTimeWindowWire | null;
+}
+
+/**
+ * When the memories a RECALL asks about were said, in one of two forms.
+ *
+ * - **Range**: `fromUnixNanos` (inclusive) and/or `untilUnixNanos`
+ *   (exclusive), with no `referenceUnixNanos`. The window is exactly this
+ *   range; numeric dates in the cue are not read.
+ * - **Reference**: only `referenceUnixNanos`, the instant the question is asked
+ *   at. The window is formed from the numeric dates the cue writes, and a date
+ *   written without a year is placed at its latest occurrence on or before the
+ *   reference.
+ *
+ * The window raises the memories said inside it in the ranking and never
+ * removes a memory. Brain refuses `InvalidArgument` a window naming neither
+ * form, both forms, or a `fromUnixNanos` not before `untilUnixNanos`. Each
+ * bound is a signed Unix-nanosecond instant; an unset bound is omitted.
+ */
+export interface RecallTimeWindowWire {
+  fromUnixNanos?: bigint | null;
+  untilUnixNanos?: bigint | null;
+  referenceUnixNanos?: bigint | null;
+}
+
+/** Memories said in `[from, until)`; either end may be open (`null`). */
+export function recallTimeWindowRange(
+  fromUnixNanos: bigint | null,
+  untilUnixNanos: bigint | null,
+): RecallTimeWindowWire {
+  return { fromUnixNanos, untilUnixNanos, referenceUnixNanos: null };
+}
+
+/** The window the cue's own dates name, read as asked at `referenceUnixNanos`. */
+export function recallTimeWindowReference(referenceUnixNanos: bigint): RecallTimeWindowWire {
+  return { fromUnixNanos: null, untilUnixNanos: null, referenceUnixNanos };
+}
+
+const I64_MIN = -(1n << 63n);
+const I64_MAX = (1n << 63n) - 1n;
+
+function asI64(value: unknown): bigint {
+  const integer = asExactBig(value);
+  if (integer < I64_MIN || integer > I64_MAX) throw new CborError("expected an i64");
+  return integer;
+}
+
+function checkedI64(value: bigint): bigint {
+  if (value < I64_MIN || value > I64_MAX) throw new CborError("time_window bound is not an i64");
+  return value;
+}
+
+function encodeRecallTimeWindow(window: RecallTimeWindowWire): Map<string, unknown> {
+  const map = new Map<string, unknown>();
+  setOptional(map, "from_unix_nanos", window.fromUnixNanos, checkedI64);
+  setOptional(map, "until_unix_nanos", window.untilUnixNanos, checkedI64);
+  setOptional(map, "reference_unix_nanos", window.referenceUnixNanos, checkedI64);
+  return map;
+}
+
+function decodeRecallTimeWindow(value: unknown): RecallTimeWindowWire {
+  const m = closedMap(value, ["from_unix_nanos", "until_unix_nanos", "reference_unix_nanos"]);
+  return {
+    fromUnixNanos: asOpt(m.get("from_unix_nanos"), asI64),
+    untilUnixNanos: asOpt(m.get("until_unix_nanos"), asI64),
+    referenceUnixNanos: asOpt(m.get("reference_unix_nanos"), asI64),
+  };
 }
 
 /** Encode a RECALL (`0x0021`) request. `trace` precedes `act_as`; the shape
@@ -5755,6 +5837,7 @@ export function encodeRecall(p: RecallRequest): Uint8Array {
   // of ints, not a byte string, and always present.
   map.set("claims_cursor", Array.from(p.claimsCursor ?? new Uint8Array()));
   setOptional(map, "event_operator", p.eventOperator, encodeEventOperator);
+  setOptional(map, "time_window", p.timeWindow, encodeRecallTimeWindow);
   return toCbor(map);
 }
 
@@ -5784,6 +5867,7 @@ export function decodeRecall(bytes: Uint8Array): RecallRequest {
     "resolved_cell",
     "claims_cursor",
     "event_operator",
+    "time_window",
   ]);
   return {
     cueText: asStr(field(m, "cue_text")),
@@ -5815,6 +5899,7 @@ export function decodeRecall(bytes: Uint8Array): RecallRequest {
       ? decodeByteArray(field(m, "claims_cursor"))
       : new Uint8Array(),
     eventOperator: asOpt(m.get("event_operator"), decodeEventOperator),
+    timeWindow: asOpt(m.get("time_window"), decodeRecallTimeWindow),
   };
 }
 

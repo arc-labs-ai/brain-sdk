@@ -535,6 +535,9 @@
     },
     {
      "name": "Inferred"
+    },
+    {
+     "name": "Shared"
     }
    ]
   },
@@ -5620,6 +5623,27 @@
     {
      "name": "MalformedPayload",
      "payload": "String"
+    }
+   ]
+  },
+  "QuantityBoundView": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Exact"
+    },
+    {
+     "name": "Approximate"
+    },
+    {
+     "name": "AtLeast"
+    },
+    {
+     "name": "AtMost"
     }
    ]
   },
@@ -16152,9 +16176,9 @@
      "type": "Option<QuantityOfView>"
     },
     {
-     "name": "approximate",
+     "name": "bound",
      "serde": {},
-     "type": "bool"
+     "type": "QuantityBoundView"
     },
     {
      "name": "subset_of",
@@ -16786,6 +16810,14 @@
       "skip_serializing_if": "Option::is_none"
      },
      "type": "Option<EventOperatorWire>"
+    },
+    {
+     "name": "time_window",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<RecallTimeWindowWire>"
     }
    ],
    "serde": {}
@@ -16921,6 +16953,35 @@
       "skip_serializing_if": "Option::is_none"
      },
      "type": "Option<RecallDegradedWire>"
+    }
+   ],
+   "serde": {}
+  },
+  "RecallTimeWindowWire": {
+   "fields": [
+    {
+     "name": "from_unix_nanos",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<i64>"
+    },
+    {
+     "name": "until_unix_nanos",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<i64>"
+    },
+    {
+     "name": "reference_unix_nanos",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<i64>"
     }
    ],
    "serde": {}

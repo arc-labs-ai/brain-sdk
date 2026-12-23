@@ -1505,6 +1505,63 @@ def test_memories_read_wire_recall_builder():
     assert encode_payload(decoded) == body
 
 
+def test_a_recall_said_at_window_carries_only_the_bounds_it_names() -> None:
+    plain = RecallBuilder("museum").build()
+    assert "time_window" not in plain.to_map()
+
+    ranged = (
+        RecallBuilder("museum").time_window(t.RecallTimeWindow.range(-1, (1 << 63) - 1)).build()
+    )
+    assert ranged.to_map()["time_window"] == {
+        "from_unix_nanos": -1,
+        "until_unix_nanos": (1 << 63) - 1,
+    }
+    body = encode_payload(ranged)
+    assert decode_payload(t.RecallRequest, body) == ranged
+
+    referenced = (
+        RecallBuilder("museum").time_window(t.RecallTimeWindow.reference(-(1 << 63))).build()
+    )
+    assert referenced.to_map()["time_window"] == {"reference_unix_nanos": -(1 << 63)}
+    assert decode_payload(t.RecallRequest, encode_payload(referenced)) == referenced
+
+
+def test_a_recall_said_at_window_refuses_an_unknown_key_or_an_out_of_range_bound() -> None:
+    with pytest.raises(ValueError, match="unknown field"):
+        t.RecallTimeWindow.from_map({"at": 1})
+    with pytest.raises(ValueError, match="signed 64-bit"):
+        t.RecallTimeWindow.from_map({"from_unix_nanos": 1 << 63})
+    with pytest.raises(ValueError, match="signed 64-bit"):
+        t.RecallTimeWindow.range(until_unix_nanos=1 << 63).to_map()
+
+
+@pytest.mark.parametrize("bound", ["exact", "approximate", "at_least", "at_most"])
+def test_a_quantity_names_how_its_amount_bounds_the_value(bound) -> None:
+    quantity = {
+        "value": {"value": "3"},
+        "unit": {"text": "doses", "code": None},
+        "property": "count",
+        "of": None,
+        "bound": bound,
+        "subset_of": None,
+        "inferred": False,
+        "derived": False,
+        "spans": {"value": None, "unit": None, "of": None},
+    }
+    assert t._decode_quantity(quantity)["bound"] == bound
+    with pytest.raises(ValueError, match="unknown"):
+        t._decode_quantity({**quantity, "bound": "roughly"})
+    with pytest.raises(ValueError, match="unknown field"):
+        t._decode_quantity({**quantity, "approximate": False})
+
+
+def test_a_fact_quoted_from_a_shared_source_is_attributed_shared() -> None:
+    attribution = t._decode_assertion_attribution(
+        {"agent": "creator", "basis": "shared", "span": None}
+    )
+    assert attribution["basis"] == "shared"
+
+
 def _lifecycle_round_trip(payload_type, body):
     encoded = to_cbor(body)
     payload = payload_type.from_map(body)

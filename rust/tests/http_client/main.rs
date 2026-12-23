@@ -34,13 +34,14 @@ use brain_db_sdk::http::{
     ListRelationsQuery, ListSessionsQuery, ListStatementsQuery, MemoryKind, MemoryLifecycle,
     MemoryListDir, MemoryListPipeline, MemoryListQuery, MemoryListSort, MemoryListState,
     MemoryPipelineFailureCause, MemoryPipelineStage, MemoryPipelineSummary, MemoryTotal, Modality,
-    OpenRelationLabel, Polarity, PredicateResolution, QuantityValue, QuestionView, RecallCell,
-    RecallClaimRelation, RecallInput, RecallPropertyCardinality, Recurrence, ResolveEntityInput,
-    RetrieverName, SchemaGetQuery, SchemaRederivationState, SchemaReplaceInput, SchemaUploadInput,
-    SchemaValidateInput, ShapeDisposition, SimilarQuery, Source, SourceAttachment, SourceContext,
-    SourceSegment, SpaceCounts, Span, StageKind, StatementObject, StatementValue, StepDirection,
-    StructuralSlot, SubscribeQuery, TimeBound, TimePoint, TimePrecision, TombstoneReason,
-    TraverseInput, TrustTier, UnknownReason, WaitMode, Want, Zone, ZoneOffset,
+    OpenRelationLabel, Polarity, PredicateResolution, QuantityBoundView, QuantityValue,
+    QuestionView, RecallCell, RecallClaimRelation, RecallInput, RecallPropertyCardinality,
+    Recurrence, ResolveEntityInput, RetrieverName, SchemaGetQuery, SchemaRederivationState,
+    SchemaReplaceInput, SchemaUploadInput, SchemaValidateInput, ShapeDisposition, SimilarQuery,
+    Source, SourceAttachment, SourceContext, SourceSegment, SpaceCounts, Span, StageKind,
+    StatementObject, StatementValue, StepDirection, StructuralSlot, SubscribeQuery, TimeBound,
+    TimePoint, TimePrecision, TombstoneReason, TraverseInput, TrustTier, UnknownReason, WaitMode,
+    Want, Zone, ZoneOffset,
 };
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1556,7 +1557,7 @@ fn reported_memory_inspect() -> Value {
                 "slot": "quantity",
                 "value": {"quantity": {
                     "value": {"value": "2.000000000000000001"}, "unit": {"text": "kg", "code": "kg"},
-                    "property": "mass", "of": null, "approximate": false, "subset_of": null,
+                    "property": "mass", "of": null, "bound": "at_least", "subset_of": null,
                     "inferred": false, "derived": false,
                     "spans": {"value": {"start": 17, "end": 18}, "unit": {"start": 19, "end": 21}}
                 }},
@@ -1565,7 +1566,7 @@ fn reported_memory_inspect() -> Value {
             "time": time, "polarity": "positive", "modality": "asked", "recurrence": "single",
             "attribution": [
                 {"agent": {"entity": "44".repeat(16)}, "basis": "observed", "span": {"start": 0, "end": 3}},
-                {"agent": "creator", "basis": "reported", "span": null}
+                {"agent": "creator", "basis": "shared", "span": null}
             ],
             "links": [{"kind": "supports", "target": report_id}],
             "nested": true, "fallback": "open"
@@ -1700,6 +1701,7 @@ async fn memory_http_roundtrip_preserves_assertions_and_independent_clocks() {
         QuantityValue::Value("2.000000000000000001".into())
     );
     assert_eq!(quantity.unit.code.as_deref(), Some("kg"));
+    assert_eq!(quantity.bound, QuantityBoundView::AtLeast);
     assert_eq!(quantity.spans.value, Some(Span { start: 17, end: 18 }));
     let time = content.time.as_ref().expect("assertion time");
     assert_eq!(time_filler.slot, StructuralSlot::Time);
@@ -1726,7 +1728,7 @@ async fn memory_http_roundtrip_preserves_assertions_and_independent_clocks() {
     assert_eq!(origin.agent, AttributionAgent::Entity("44".repeat(16)));
     assert_eq!(origin.basis, AttributionBasis::Observed);
     assert_eq!(reporter.agent, AttributionAgent::Creator);
-    assert_eq!(reporter.basis, AttributionBasis::Reported);
+    assert_eq!(reporter.basis, AttributionBasis::Shared);
     assert_eq!(
         content.links,
         [AssertionLink {

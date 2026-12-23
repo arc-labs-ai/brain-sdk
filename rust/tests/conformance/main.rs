@@ -1423,7 +1423,7 @@ fn native_assertions_keep_nested_content_ordered_attribution_and_anchored_time()
         },
         AttributionView {
             agent: AttributionAgent::Creator,
-            basis: AttributionBasis::Reported,
+            basis: AttributionBasis::Shared,
             span: None,
         },
     ];
@@ -2879,4 +2879,90 @@ fn memories_lifecycle_wire() {
         ClientRequestId::try_from("é".repeat(65)),
         Err(ClientRequestIdError::TooLong { len: 130 }),
     );
+}
+
+#[test]
+fn a_recall_said_at_window_carries_only_the_bounds_it_names() {
+    use ciborium::value::Value;
+
+    let window_of = |request: &RecallRequest| -> Option<Value> {
+        let map: Value = from_cbor_bytes(&to_cbor_bytes(request)).unwrap();
+        map.as_map()
+            .unwrap()
+            .iter()
+            .find(|(key, _)| key.as_text() == Some("time_window"))
+            .map(|(_, value)| value.clone())
+    };
+    let plain = brain_db_sdk::RecallBuilder::new("museum").build();
+    assert_eq!(window_of(&plain), None, "no window is omitted");
+
+    let ranged = brain_db_sdk::RecallBuilder::new("museum")
+        .time_window(RecallTimeWindowWire::range(Some(-1), Some(i64::MAX)))
+        .build();
+    assert_eq!(
+        window_of(&ranged),
+        Some(Value::Map(vec![
+            (
+                Value::Text("from_unix_nanos".into()),
+                Value::Integer((-1).into())
+            ),
+            (
+                Value::Text("until_unix_nanos".into()),
+                Value::Integer(i64::MAX.into())
+            ),
+        ]))
+    );
+    let wire = to_cbor_bytes(&ranged);
+    assert_eq!(from_cbor_bytes::<RecallRequest>(&wire).unwrap(), ranged);
+
+    let referenced = brain_db_sdk::RecallBuilder::new("museum")
+        .time_window(RecallTimeWindowWire::reference(i64::MIN))
+        .build();
+    assert_eq!(
+        window_of(&referenced),
+        Some(Value::Map(vec![(
+            Value::Text("reference_unix_nanos".into()),
+            Value::Integer(i64::MIN.into())
+        )]))
+    );
+
+    let unknown = Value::Map(vec![(Value::Text("at".into()), Value::Integer(1.into()))]);
+    assert!(from_cbor_bytes::<RecallTimeWindowWire>(&to_cbor_bytes(&unknown)).is_err());
+}
+
+#[test]
+fn a_quantity_names_how_its_amount_bounds_the_value() {
+    use ciborium::value::Value;
+
+    for (text, bound) in [
+        ("exact", QuantityBoundView::Exact),
+        ("approximate", QuantityBoundView::Approximate),
+        ("at_least", QuantityBoundView::AtLeast),
+        ("at_most", QuantityBoundView::AtMost),
+    ] {
+        let quantity = QuantityView {
+            value: QuantityValue::Value("3".into()),
+            unit: QuantityUnit {
+                text: "doses".into(),
+                code: None,
+            },
+            property: "count".into(),
+            of: None,
+            bound,
+            subset_of: None,
+            inferred: false,
+            derived: false,
+            spans: QuantitySpans {
+                value: Some(Span { start: 9, end: 10 }),
+                unit: None,
+                of: None,
+            },
+        };
+        let bytes = to_cbor_bytes(&quantity);
+        let raw: Value = from_cbor_bytes(&bytes).unwrap();
+        assert_eq!(cbor_field(&raw, "bound").as_text(), Some(text));
+        assert_eq!(from_cbor_bytes::<QuantityView>(&bytes).unwrap(), quantity);
+    }
+    let shared: AttributionBasis = from_cbor_bytes(&to_cbor_bytes(&"shared")).unwrap();
+    assert_eq!(shared, AttributionBasis::Shared);
 }

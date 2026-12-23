@@ -36,7 +36,7 @@ if TYPE_CHECKING:
 from brain_db_sdk._version import __version__
 from brain_db_sdk.otel import current_context
 from brain_db_sdk.retry import overload_delay
-from brain_db_sdk.wire.types import InspectCollection
+from brain_db_sdk.wire.types import InspectCollection, RecallTimeWindow
 
 from .errors import BrainHttpError, FieldError, InsecureTransport
 from .metadata import REQUEST_ID_HEADER, parse_receipt, parse_request_id
@@ -393,6 +393,7 @@ class BrainHttpClient:
         entity: str | None = None,
         state: MemoryStateFilter | None = None,
         salience_floor: Optional[float] = None,
+        time_window: RecallTimeWindow | None = None,
     ) -> RecallResult:
         """Recall memories for a cue.
 
@@ -426,6 +427,11 @@ class BrainHttpClient:
         at that instant; ``kinds`` keeps those memory kinds when nonempty;
         ``speaker``, ``entity``, and ``state`` narrow the recall to matching memories;
         ``salience_floor`` is the floor a memory's salience must clear.
+
+        ``time_window`` says when the asked-about memories were said: a
+        range or the instant the question is asked at. Memories said inside
+        rank higher; none is removed. A window naming neither form, both, or
+        an empty range is refused with 400.
         """
         body = _compact(
             {
@@ -452,6 +458,7 @@ class BrainHttpClient:
                 "entity": entity,
                 "state": state,
                 "salience_floor": salience_floor,
+                "time_window": None if time_window is None else time_window.to_map(),
             }
         )
         return RecallResult.from_dict(self._request("POST", "/v1/recall", body, idempotent=True))

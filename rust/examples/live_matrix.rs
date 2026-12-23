@@ -46,6 +46,7 @@ fn recall_req(cue: &str, threshold: f32) -> RecallRequest {
         resolved_cell: None,
         claims_cursor: Vec::new(),
         event_operator: None,
+        time_window: None,
     }
 }
 

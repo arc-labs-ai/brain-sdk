@@ -2420,6 +2420,11 @@ class QuantityRef(TypedDict):
     ordinal: int
 
 
+# How a quantity's stated amount bounds its value: exactly, roughly, or as a
+# floor or ceiling ("at least 3", "up to 5").
+QuantityBound = Literal["exact", "approximate", "at_least", "at_most"]
+
+
 class AssertionQuantity(TypedDict):
     """Scalar or ranged measurement with exact decimal text and source evidence."""
 
@@ -2427,7 +2432,7 @@ class AssertionQuantity(TypedDict):
     unit: QuantityUnit
     property: str
     of: _EntityRef | _RoleRef | None
-    approximate: bool
+    bound: QuantityBound
     subset_of: QuantityRef | None
     inferred: bool
     derived: bool
@@ -2473,7 +2478,7 @@ def _decode_quantity(value: object) -> AssertionQuantity:
         "unit",
         "property",
         "of",
-        "approximate",
+        "bound",
         "subset_of",
         "inferred",
         "derived",
@@ -2488,7 +2493,7 @@ def _decode_quantity(value: object) -> AssertionQuantity:
         unit=QuantityUnit(text=_event_text(unit["text"]), code=_optional_text(unit.get("code"))),
         property=_event_text(m["property"]),
         of=_optional_value(m.get("of"), _decode_quantity_of),
-        approximate=_wire_bool(m["approximate"]),
+        bound=_event_variant(m["bound"], get_args(QuantityBound)),
         subset_of=_optional_value(m.get("subset_of"), _decode_quantity_ref),
         inferred=_wire_bool(m["inferred"]),
         derived=_wire_bool(m["derived"]),
@@ -2745,7 +2750,9 @@ def _decode_assertion_filler(m: dict[str, Any]) -> AssertionFiller:
 AttributionAgent = (
     _EntityRef | _LiteralValue | Literal["creator", "audience", "source", "segment_creator"]
 )
-AttributionBasis = Literal["stated", "observed", "reported", "recorded", "inferred"]
+# ``shared``: the creator shared the source the fact is quoted from, such as an
+# attachment's description.
+AttributionBasis = Literal["stated", "observed", "reported", "recorded", "inferred", "shared"]
 
 
 class AssertionAttribution(TypedDict):
@@ -4120,6 +4127,67 @@ class ResolvedCell:
         return cls(m["subject"], m["predicate"])
 
 
+def _signed_nanos(value: object, name: str) -> int:
+    if type(value) is not int or not -(1 << 63) <= value < (1 << 63):
+        raise ValueError(f"{name} must be a signed 64-bit integer")
+    return value
+
+
+@dataclass(frozen=True)
+class RecallTimeWindow:
+    """When the memories a RECALL asks about were said, in one of two forms.
+
+    - **Range**: ``from_unix_nanos`` (inclusive) and/or ``until_unix_nanos``
+      (exclusive), with no ``reference_unix_nanos``. The window is exactly
+      this range; numeric dates in the cue are not read.
+    - **Reference**: only ``reference_unix_nanos``, the instant the question
+      is asked at. The window is formed from the numeric dates the cue
+      writes, and a date written without a year is placed at its latest
+      occurrence on or before the reference.
+
+    With no window, numeric dates the cue writes with a year still form one.
+    The window raises the memories said inside it in the ranking and never
+    removes a memory. Brain refuses INVALID_ARGUMENT a window naming neither
+    form, both forms, or a ``from_unix_nanos`` not before
+    ``until_unix_nanos``. Each bound is signed Unix nanoseconds and is omitted
+    from the map when unset.
+    """
+
+    from_unix_nanos: Optional[int] = None
+    until_unix_nanos: Optional[int] = None
+    reference_unix_nanos: Optional[int] = None
+
+    @classmethod
+    def range(
+        cls, from_unix_nanos: Optional[int] = None, until_unix_nanos: Optional[int] = None
+    ) -> RecallTimeWindow:
+        """Memories said in ``[from, until)``; either end may be open."""
+        return cls(from_unix_nanos=from_unix_nanos, until_unix_nanos=until_unix_nanos)
+
+    @classmethod
+    def reference(cls, reference_unix_nanos: int) -> RecallTimeWindow:
+        """The window the cue's own dates name, read as asked at ``reference``."""
+        return cls(reference_unix_nanos=reference_unix_nanos)
+
+    def to_map(self) -> dict[str, Any]:
+        m: dict[str, Any] = {}
+        for name in ("from_unix_nanos", "until_unix_nanos", "reference_unix_nanos"):
+            value = getattr(self, name)
+            if value is not None:
+                m[name] = _signed_nanos(value, name)
+        return m
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RecallTimeWindow:
+        _closed_map(m, "from_unix_nanos", "until_unix_nanos", "reference_unix_nanos")
+        bounds = {
+            name: _signed_nanos(m[name], name)
+            for name in ("from_unix_nanos", "until_unix_nanos", "reference_unix_nanos")
+            if m.get(name) is not None
+        }
+        return cls(**bounds)
+
+
 @dataclass
 class ClaimView:
     """One claim in a shaped answer — the value the cell index returned, not a
@@ -4283,6 +4351,10 @@ class RecallRequest:
     speaker: Optional[str] = None
     entity: Optional[bytes] = None
     state: MemoryLifecycleState = MemoryLifecycleState.CURRENT
+    # When the asked-about memories were said; see ``RecallTimeWindow``. None
+    # (omitted from the CBOR map) still reads numeric dates the cue writes
+    # with a year.
+    time_window: Optional[RecallTimeWindow] = None
 
     def to_map(self) -> dict[str, Any]:
         m: dict[str, Any] = {
@@ -4320,6 +4392,8 @@ class RecallRequest:
         m["claims_cursor"] = list(self.claims_cursor)
         if self.event_operator is not None:
             m["event_operator"] = _encode_event_operator(self.event_operator)
+        if self.time_window is not None:
+            m["time_window"] = self.time_window.to_map()
         return m
 
     @classmethod
@@ -4349,6 +4423,7 @@ class RecallRequest:
             "resolved_cell",
             "claims_cursor",
             "event_operator",
+            "time_window",
         )
         act_as = m.get("act_as")
         resolved_cell = m.get("resolved_cell")
@@ -4376,6 +4451,7 @@ class RecallRequest:
             m.get("speaker"),
             None if m.get("entity") is None else _wire_uuid(m["entity"], "entity"),
             MemoryLifecycleState(m.get("state", "current")),
+            _optional_from_map(m.get("time_window"), RecallTimeWindow.from_map),
         )
 
 

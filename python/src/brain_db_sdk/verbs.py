@@ -24,6 +24,7 @@ from .wire.types import (
     Permissions,
     RecallRequest,
     RecallScope,
+    RecallTimeWindow,
     ResolvedCell,
     SourceContext,
     WaitMode,
@@ -137,6 +138,7 @@ class RecallBuilder:
     resolved_cell: Optional[ResolvedCell] = None
     claims_cursor: list[int] = field(default_factory=list)
     event_query: EventOperator | None = None
+    said_at_window: RecallTimeWindow | None = None
 
     def want(self, want: int) -> RecallBuilder:
         """Ask the answer to take a particular shape (a ``WantWire``
@@ -295,6 +297,13 @@ class RecallBuilder:
         self.event_query = operator
         return self
 
+    def time_window(self, window: RecallTimeWindow) -> RecallBuilder:
+        """Raise the memories said inside ``window`` in the ranking; no memory
+        is removed. Brain refuses a window that is neither one range nor one
+        reference instant, or whose range is empty."""
+        self.said_at_window = window
+        return self
+
     def build(self) -> RecallRequest:
         """Finish into a wire :class:`RecallRequest`, minting a fresh id."""
         return RecallRequest(
@@ -321,6 +330,7 @@ class RecallBuilder:
             resolved_cell=self.resolved_cell,
             claims_cursor=list(self.claims_cursor),
             event_operator=self.event_query,
+            time_window=self.said_at_window,
         )
 
 

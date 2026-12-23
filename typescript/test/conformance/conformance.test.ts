@@ -119,12 +119,15 @@ import {
   WireErrorCode,
   type AssertionInspectRow,
   type AssertionInspectView,
+  type AssertionQuantity,
   type CreatedAt,
   type RoleReferenceView,
   type MemoryInspectResponse,
   type PromotedAssertion,
   type SegmentSource,
   type SourceContext,
+  recallTimeWindowRange,
+  recallTimeWindowReference,
 } from "../../src/wire/types.js";
 import {
   codecs,
@@ -421,6 +424,62 @@ it("separates a transient compose failure from a permanent provider refusal", ()
   expect(() =>
     decodeMemoryInspectResponse(encodeMemoryInspectResponse(detectUnavailable)),
   ).toThrow();
+});
+
+it("names how a quantity's amount bounds its value and reads a shared attribution", () => {
+  const inspection = decodeMemoryInspectResponse(readBin("resp_memory_inspect"));
+  const assertionInspect = inspection.assertionInspect;
+  if (assertionInspect == null) throw new Error("expected assertion inspection");
+  const row = assertionInspect.assertions.rows[0]!;
+  for (const bound of ["exact", "approximate", "at_least", "at_most"] as const) {
+    const quantity: AssertionQuantity = {
+      value: { kind: "value", value: "3" },
+      unit: { text: "doses", code: null },
+      property: "count",
+      of: null,
+      bound,
+      subsetOf: null,
+      inferred: false,
+      derived: false,
+      spans: { value: { start: 9, end: 10 }, unit: null, of: null },
+    };
+    const changed: MemoryInspectResponse = {
+      ...inspection,
+      assertionInspect: {
+        ...assertionInspect,
+        assertions: {
+          ...assertionInspect.assertions,
+          rows: [
+            {
+              ...row,
+              circumstances: [
+                {
+                  slot: "quantity",
+                  value: { kind: "quantity", quantity },
+                  citation: { kind: "span", span: { start: 9, end: 10 } },
+                  schemaRole: null,
+                  reference: null,
+                },
+              ],
+              attribution: [{ agent: { kind: "creator" }, basis: "shared", span: null }],
+            },
+          ],
+        },
+      },
+    };
+    const bytes = encodeMemoryInspectResponse(changed);
+    const decoded = decodeMemoryInspectResponse(bytes);
+    const [filler] = decoded.assertionInspect!.assertions.rows[0]!.circumstances;
+    expect(filler?.value).toEqual({ kind: "quantity", quantity });
+    expect(decoded.assertionInspect!.assertions.rows[0]!.attribution[0]?.basis).toBe("shared");
+    expect(encodeMemoryInspectResponse(decoded)).toEqual(bytes);
+    const raw = fromCbor(bytes) as { assertion_inspect: { assertions: { rows: unknown[] } } };
+    const rawRow = raw.assertion_inspect.assertions.rows[0] as {
+      circumstances: { value: { quantity: Record<string, unknown> } }[];
+    };
+    expect(rawRow.circumstances[0]!.value.quantity.bound).toBe(bound);
+    expect(rawRow.circumstances[0]!.value.quantity).not.toHaveProperty("approximate");
+  }
 });
 
 it("reads and re-encodes a complete cited assertion under its stored schema generation", () => {
@@ -1938,6 +1997,37 @@ describe("Memories read wire", () => {
       },
       { memoryId: memoryId + 1n, matchedQuestion: null },
     ]);
+  });
+
+  it("carries a said-at window with only the bounds it names and refuses unknown keys", () => {
+    const plain = encodeRecall(new RecallBuilder("launch").build());
+    expect((fromCbor(plain) as Record<string, unknown>).time_window).toBeUndefined();
+    expect(decodeRecall(plain).timeWindow).toBeNull();
+
+    const i64Max = (1n << 63n) - 1n;
+    const ranged = new RecallBuilder("launch")
+      .timeWindow(recallTimeWindowRange(-1n, i64Max))
+      .build();
+    const rangedBytes = encodeRecall(ranged);
+    const rangedWindow = (fromCbor(rangedBytes) as Record<string, unknown>).time_window;
+    expect(rangedWindow).toEqual({ from_unix_nanos: -1, until_unix_nanos: i64Max });
+    expect(decodeRecall(rangedBytes).timeWindow).toEqual({
+      fromUnixNanos: -1n,
+      untilUnixNanos: i64Max,
+      referenceUnixNanos: null,
+    });
+    expect(encodeRecall(decodeRecall(rangedBytes))).toEqual(rangedBytes);
+
+    const referenced = encodeRecall(
+      new RecallBuilder("launch").timeWindow(recallTimeWindowReference(-(1n << 63n))).build(),
+    );
+    expect((fromCbor(referenced) as Record<string, unknown>).time_window).toEqual({
+      reference_unix_nanos: -(1n << 63n),
+    });
+
+    const unknown = fromCbor(plain, true) as Map<string, unknown>;
+    unknown.set("time_window", new Map([["at", 1]]));
+    expect(() => decodeRecall(toCbor(unknown))).toThrow();
   });
 
   it("projects the recall filters and preserves unknown census counts", () => {

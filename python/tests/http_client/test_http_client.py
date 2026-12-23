@@ -62,8 +62,10 @@ from brain_db_sdk.http import (
     Modality,
     OpenRelationLabel,
     Polarity,
+    Quantity,
     RecallCell,
     RecallEdge,
+    RecallTimeWindow,
     RecallTraceEmbed,
     Recurrence,
     RelationEvidence,
@@ -1762,7 +1764,7 @@ def test_memory_http_roundtrip(edge: tuple[BrainHttpClient, _Recorder], case: st
                     "unit": {"text": "bytes", "code": "By"},
                     "property": "size",
                     "of": None,
-                    "approximate": subset_of is not None,
+                    "bound": "at_least" if subset_of is not None else "exact",
                     "subset_of": subset_of,
                     "inferred": False,
                     "derived": False,
@@ -1795,7 +1797,7 @@ def test_memory_http_roundtrip(edge: tuple[BrainHttpClient, _Recorder], case: st
     timing = {"slot": "time", "value": {"time": time}, "citation": {"span": time["span"]}}
     attribution = [
         {"agent": {"literal": "Míra"}, "basis": "reported", "span": span("Míra")},
-        {"agent": "creator", "basis": "recorded", "span": span("Sol")},
+        {"agent": "creator", "basis": "shared", "span": span("Sol")},
     ]
     circumstances = [part_quantity, timing]
     if case == "reordered":
@@ -1970,6 +1972,8 @@ def test_memory_http_roundtrip(edge: tuple[BrainHttpClient, _Recorder], case: st
         item.value["quantity"] for item in part_row.circumstances if item.slot == "quantity"
     )
     assert parsed_quantity.value == {"range": {"low": low, "high": high}}
+    assert parsed_quantity.bound == "at_least"
+    assert total_row.circumstances[0].value["quantity"].bound == "exact"
     assert (parsed_quantity.unit.text, parsed_quantity.unit.code, parsed_quantity.property) == (
         "bytes",
         "By",
@@ -1978,8 +1982,8 @@ def test_memory_http_roundtrip(edge: tuple[BrainHttpClient, _Recorder], case: st
     assert parsed_quantity.subset_of is not None
     assert (parsed_quantity.subset_of.assertion, parsed_quantity.subset_of.ordinal) == (ids[0], 0)
     assert parsed_quantity.spans.value == Span(**span(range_text))
-    assert (parsed_quantity.approximate, parsed_quantity.inferred, parsed_quantity.derived) == (
-        True,
+    assert (parsed_quantity.bound, parsed_quantity.inferred, parsed_quantity.derived) == (
+        "at_least",
         False,
         False,
     )
@@ -2763,6 +2767,49 @@ def test_a_server_retry_after_overrides_the_computed_backoff() -> None:
     assert policy.backoff(2, None) == 2.0, "exponential without a server hint"
     assert policy.backoff(1, 7.0) == 7.0, "a Retry-After hint wins"
     assert policy.backoff(1, 900.0) == 30.0, "but is still capped by max_delay"
+
+
+def test_recall_sends_only_the_said_at_bounds_it_names(edge) -> None:
+    client, rec = edge
+    rec.responses = [(200, recall_response(), {}), (200, recall_response(), {})]
+    client.recall("anything", time_window=RecallTimeWindow.range(from_unix_nanos=-5))
+    client.recall("anything", time_window=RecallTimeWindow.reference(1_700_000_000_000_000_000))
+    assert [request["body"]["time_window"] for request in rec.requests] == [
+        {"from_unix_nanos": -5},
+        {"reference_unix_nanos": 1_700_000_000_000_000_000},
+    ]
+
+
+@pytest.mark.parametrize("bound", ["exact", "approximate", "at_least", "at_most"])
+def test_a_quantity_names_how_its_amount_bounds_the_value(bound) -> None:
+    quantity = {
+        "value": {"value": "3"},
+        "unit": {"text": "doses", "code": None},
+        "property": "count",
+        "of": None,
+        "bound": bound,
+        "subset_of": None,
+        "inferred": False,
+        "derived": False,
+        "spans": {"value": None, "unit": None, "of": None},
+    }
+    assert Quantity.from_dict(quantity).bound == bound
+
+
+def test_a_quantity_with_an_unknown_bound_is_refused() -> None:
+    quantity = {
+        "value": {"value": "3"},
+        "unit": {"text": "doses", "code": None},
+        "property": "count",
+        "of": None,
+        "bound": "roughly",
+        "subset_of": None,
+        "inferred": False,
+        "derived": False,
+        "spans": {"value": None, "unit": None, "of": None},
+    }
+    with pytest.raises(ValueError, match="quantity bound"):
+        Quantity.from_dict(quantity)
 
 
 def test_recall_omits_empty_kinds(edge) -> None:

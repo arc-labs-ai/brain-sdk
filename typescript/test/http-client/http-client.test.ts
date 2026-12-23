@@ -1094,6 +1094,30 @@ describe("supersession, provenance and merge redirects", () => {
     await client.recall({ query: "kettle", speaker: "Ada", kinds: ["episodic"] });
     expect(seen[1]!.body).toEqual({ query: "kettle", speaker: "Ada", kinds: ["episodic"] });
   });
+
+  it("sends a said-at window with only the bounds it names, as signed integers", async () => {
+    const empty = {
+      answer_kind: "none",
+      memories: [],
+      facets: [],
+      settled_through_lsn: "0",
+      accepted_write_lsn: "0",
+    };
+    replies = [
+      [200, empty],
+      [200, empty],
+    ];
+    await client.recall({ query: "kettle", timeWindow: { fromUnixNanos: -5n } });
+    expect(seen[0]!.body).toEqual({ query: "kettle", time_window: { from_unix_nanos: -5 } });
+    await client.recall({
+      query: "what did I say on 3/14?",
+      timeWindow: { referenceUnixNanos: 1_700_000_000_000n },
+    });
+    expect(seen[1]!.body).toEqual({
+      query: "what did I say on 3/14?",
+      time_window: { reference_unix_nanos: 1_700_000_000_000 },
+    });
+  });
 });
 
 describe("write assertion contracts", () => {
@@ -1384,7 +1408,7 @@ describe("write assertion contracts", () => {
       value: { range },
       unit: { text: "Pa", code: "Pa" },
       property: "pressure",
-      approximate: false,
+      bound: "at_most",
       inferred: false,
       derived: false,
       spans: { value: cite(rangeText), unit: cite("Pa") },
@@ -1450,6 +1474,7 @@ describe("write assertion contracts", () => {
               { slot: "quantity", value: { quantity }, citation: { span: cite(rangeText) } },
               { slot: "time", value: { time: anchoredTime }, citation: { span: cite(quote) } },
             ],
+            attribution: [{ agent: "creator", basis: "shared", span: null }],
             fallback: "open",
           },
           {
@@ -1551,6 +1576,7 @@ describe("write assertion contracts", () => {
             assertionId: assertionId(2),
             schemaGenerationId,
             predicate: { baseForm: "hold", resolution: "open" },
+            attribution: [{ agent: "creator", basis: "shared", span: null }],
             fallback: "open",
             circumstances: [
               {

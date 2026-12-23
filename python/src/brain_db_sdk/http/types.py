@@ -30,6 +30,7 @@ from brain_db_sdk.wire.types import (
     GenericRelationSlot,
     LifecycleFailureCause,
     LifecycleStage,
+    QuantityBound,
     RecallTraceLane,
     ReferenceBasis,
     SourceKindWire,
@@ -3147,13 +3148,20 @@ def _quantity_value(d: dict[str, Any]) -> QuantityValue:
     raise ValueError("quantity value requires one scalar or range variant")
 
 
+def _quantity_bound(value: object) -> QuantityBound:
+    for bound in get_args(QuantityBound):
+        if value == bound:
+            return cast("QuantityBound", bound)
+    raise ValueError(f"unknown quantity bound: {value!r}")
+
+
 @dataclass(frozen=True)
 class Quantity:
     value: QuantityValue
     unit: QuantityUnit
     property: str
     of: QuantityOf | None
-    approximate: bool
+    bound: QuantityBound
     subset_of: QuantityReference | None
     inferred: bool
     derived: bool
@@ -3169,7 +3177,7 @@ class Quantity:
             unit=QuantityUnit(**d["unit"]),
             property=d["property"],
             of=of,
-            approximate=d["approximate"],
+            bound=_quantity_bound(d["bound"]),
             subset_of=_optional(d, "subset_of", QuantityReference.from_dict),
             inferred=d["inferred"],
             derived=d["derived"],
@@ -3355,7 +3363,7 @@ AttributionAgent = (
 @dataclass(frozen=True)
 class Attribution:
     agent: AttributionAgent
-    basis: Literal["stated", "observed", "reported", "recorded", "inferred"]
+    basis: Literal["stated", "observed", "reported", "recorded", "inferred", "shared"]
     span: Span | None
 
     @classmethod

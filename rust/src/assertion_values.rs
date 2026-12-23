@@ -399,7 +399,7 @@ pub struct QuantityView {
     pub unit: QuantityUnit,
     pub property: Box<str>,
     pub of: Option<QuantityOfView>,
-    pub approximate: bool,
+    pub bound: QuantityBoundView,
     pub subset_of: Option<QuantityRefView>,
     pub inferred: bool,
     pub derived: bool,
@@ -411,6 +411,17 @@ pub struct QuantityView {
 pub enum QuantityOfView {
     Entity(#[serde(with = "crate::wire::cbor::byte_array16")] [u8; 16]),
     Role(Box<str>),
+}
+
+/// How a quantity's stated amount bounds its value: exactly, roughly, or as
+/// a floor or ceiling ("at least 3", "up to 5").
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuantityBoundView {
+    Exact,
+    Approximate,
+    AtLeast,
+    AtMost,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -762,6 +773,9 @@ pub enum AttributionBasis {
     Reported,
     Recorded,
     Inferred,
+    /// The creator shared the source the fact is quoted from, such as an
+    /// attachment's description.
+    Shared,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

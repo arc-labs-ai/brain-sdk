@@ -4585,9 +4585,9 @@
      "shape": "opt(QuantityOfDto)"
     },
     {
-     "name": "approximate",
+     "name": "bound",
      "serde": {},
-     "shape": "bool"
+     "shape": "QuantityBoundView"
     },
     {
      "name": "subset_of",
@@ -4982,6 +4982,13 @@
       "default": true
      },
      "shape": "opt(float)"
+    },
+    {
+     "name": "time_window",
+     "serde": {
+      "default": true
+     },
+     "shape": "opt(RecallTimeWindowDto)"
     }
    ],
    "serde": {
@@ -5586,6 +5593,34 @@
      "shape": "opt(int)"
     }
    ]
+  },
+  "RecallTimeWindowDto": {
+   "fields": [
+    {
+     "name": "from_unix_nanos",
+     "serde": {
+      "default": true
+     },
+     "shape": "opt(int)"
+    },
+    {
+     "name": "until_unix_nanos",
+     "serde": {
+      "default": true
+     },
+     "shape": "opt(int)"
+    },
+    {
+     "name": "reference_unix_nanos",
+     "serde": {
+      "default": true
+     },
+     "shape": "opt(int)"
+    }
+   ],
+   "serde": {
+    "deny_unknown_fields": true
+   }
   },
   "RecallTraceAssemblyDto": {
    "fields": [
@@ -9184,6 +9219,9 @@
     },
     {
      "name": "Inferred"
+    },
+    {
+     "name": "Shared"
     }
    ]
   },
@@ -10943,6 +10981,25 @@
     },
     {
      "name": "Many"
+    }
+   ]
+  },
+  "QuantityBoundView": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Exact"
+    },
+    {
+     "name": "Approximate"
+    },
+    {
+     "name": "AtLeast"
+    },
+    {
+     "name": "AtMost"
     }
    ]
   },

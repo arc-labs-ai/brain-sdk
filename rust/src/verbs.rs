@@ -153,6 +153,7 @@ pub struct RecallBuilder {
     resolved_cell: Option<ResolvedCell>,
     claims_cursor: Vec<u8>,
     event_operator: Option<crate::wire::types::EventOperatorWire>,
+    time_window: Option<crate::wire::types::RecallTimeWindowWire>,
 }
 
 impl RecallBuilder {
@@ -183,6 +184,7 @@ impl RecallBuilder {
             resolved_cell: None,
             claims_cursor: Vec::new(),
             event_operator: None,
+            time_window: None,
         }
     }
 
@@ -394,6 +396,15 @@ impl RecallBuilder {
         self
     }
 
+    /// Raise the memories said inside `window` in the ranking; no memory is
+    /// removed. Brain refuses a window that is neither one range nor one
+    /// reference instant, or whose range is empty.
+    #[must_use]
+    pub fn time_window(mut self, window: crate::wire::types::RecallTimeWindowWire) -> Self {
+        self.time_window = Some(window);
+        self
+    }
+
     /// Finish into a wire [`RecallRequest`].
     #[must_use]
     pub fn build(self) -> RecallRequest {
@@ -421,6 +432,7 @@ impl RecallBuilder {
             resolved_cell: self.resolved_cell,
             claims_cursor: self.claims_cursor,
             event_operator: self.event_operator,
+            time_window: self.time_window,
         }
     }
 }

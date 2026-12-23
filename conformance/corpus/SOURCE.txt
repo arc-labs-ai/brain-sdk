@@ -1,7 +1,7 @@
 Corpus vendored from arc-labs-ai/brain-db
-commit: 7eaff3a71d9a801bb6375a29bf965ec77fbbe214
+commit: f12db568bdc952eaf84453641a3633c0a59170a8
 date: 2026-12-23
-crates/brain-protocol/tests/conformance.rs sha256: fb764d7586c00b2da97bf15212d5c20af50a32b5611def40b04fd17bcef4c813
+crates/brain-protocol/tests/conformance.rs sha256: b7e57af267f8704075e760eaf6967814ac89ab6b73cb51b1d391f6180534b9a8
 crates/brain-protocol/examples/write_conformance_corpus.rs sha256: f44e29e0158ed2b04edebb1cb83d2906f06a9f4903eca8e42d1a3afbd706dfd2
 index.json sha256: 7edf72f0efc9bc88fca932984253900c77488016b53ffed863a0f6f691c71e48
 artifact inventory sha256: 58cb4e86f9ebfe9792522f850bd59d247c38f321548573b3590bbe16bc194abc

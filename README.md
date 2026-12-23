@@ -98,6 +98,17 @@ string reason and map a reason they do not know to `unknown`; the native recall
 answer carries it as `RecallDegradedWire` (`SemanticUnavailable`, wire value
 0), and the native decoder refuses a discriminant it does not know.
 
+A recall may carry `time_window`, saying when the asked-about memories were
+said: a range (`from_unix_nanos` inclusive and/or `until_unix_nanos`
+exclusive) or only `reference_unix_nanos`, the instant the question is asked
+at, against which the dates the cue writes are read. Each is signed Unix
+nanoseconds, and an unset bound is omitted. Memories said inside rank higher;
+none is removed. Brain refuses a window naming neither form or both, or an
+empty range (`InvalidArgument`; HTTP 400). Rust builds one with
+`RecallTimeWindowWire::range` or `::reference`, Python with
+`RecallTimeWindow.range` or `.reference`, TypeScript with
+`recallTimeWindowRange` or `recallTimeWindowReference`.
+
 Omit `created_at` when the source time is unknown. Brain assigns `ingested_at`
 when it accepts the memory and returns it in the write acknowledgment and on
 memory reads. Keep it out of write requests. It records ingestion in Unix
@@ -131,7 +142,11 @@ An HTTP recall hit promoted by a timed assertion can include these fields.
 
 Traced memory inspection returns bounded assertion rows and the extraction
 receipt under `assertion_inspect`. Each row's `text` states the fact and its
-`span` cites a half-open UTF-8 byte range in the original memory text. For
+`span` cites a half-open UTF-8 byte range in the memory's derivation text: the
+stored text, then each nonblank attachment description after a blank line, so a
+span may point past the stored text into a description. A fact quoted from a
+description is held by the creator with attribution basis `shared`. A
+quantity's `bound` is `exact`, `approximate`, `at_least` or `at_most`. For
 example, an open assertion might include these fields.
 
 ```json

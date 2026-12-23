@@ -13,6 +13,7 @@ import {
   type ActAs,
   type EncodeRequest,
   type EventOperator,
+  type RecallTimeWindowWire,
   ForgetMode,
   type ForgetRequest,
   type MemoryKindWire,
@@ -111,6 +112,7 @@ export class RecallBuilder {
   private cellValue: ResolvedCell | null = null;
   private claimsCursorValue: Uint8Array = new Uint8Array();
   private eventQuery: EventOperator | null = null;
+  private timeWindowValue: RecallTimeWindowWire | null = null;
 
   constructor(private readonly cueText: string) {}
 
@@ -274,6 +276,14 @@ export class RecallBuilder {
     return this;
   }
 
+  /** Raise the memories said inside `window` in the ranking; no memory is
+   * removed. Brain refuses a window that is neither one range nor one
+   * reference instant, or whose range is empty. */
+  timeWindow(window: RecallTimeWindowWire): this {
+    this.timeWindowValue = window;
+    return this;
+  }
+
   /** Finish into a wire `RecallRequest`. */
   build(): RecallRequest {
     return {
@@ -300,6 +310,7 @@ export class RecallBuilder {
       resolvedCell: this.cellValue,
       claimsCursor: this.claimsCursorValue,
       eventOperator: this.eventQuery,
+      timeWindow: this.timeWindowValue,
     };
   }
 }

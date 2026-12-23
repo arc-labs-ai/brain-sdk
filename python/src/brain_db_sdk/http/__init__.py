@@ -7,6 +7,7 @@ gateway). The native wire client is :class:`brain_db_sdk.BrainClient`.
 from __future__ import annotations
 
 from brain_db_sdk._assertion_receipt import AdmissionDiagnosticKind, ComposeReason
+from brain_db_sdk.wire.types import RecallTimeWindow
 
 from .client import DEFAULT_BASE_URL, BrainHttpClient
 from .errors import (
@@ -257,6 +258,7 @@ from .types import (
     PromotedTime,
     PutLlmCredentialResult,
     Quantity,
+    QuantityBound,
     QuantityFillerValue,
     QuantityOf,
     QuantityRange,
@@ -436,6 +438,7 @@ __all__ = [
     "PromotedAssertion",
     "PromotedTime",
     "QuantityOf",
+    "QuantityBound",
     "QuantityReference",
     "QuantitySpans",
     "QuantityUnit",
@@ -642,6 +645,7 @@ __all__ = [
     "ReadStrategy",
     "ReasonResult",
     "RecallCell",
+    "RecallTimeWindow",
     "RecallClaim",
     "RecallDegraded",
     "RecallEdge",
