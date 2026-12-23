@@ -507,6 +507,84 @@ def test_http_recall_set_values_refuse_invalid_direct_construction(
         build(decoded)
 
 
+@pytest.mark.parametrize(
+    ("build", "refusal"),
+    [
+        pytest.param(
+            lambda s: replace(s, truncation=0),
+            r"^recall set truncation must be one of .*: 0$",
+            id="truncation-number",
+        ),
+        pytest.param(
+            lambda s: replace(s, truncation="boguz"),
+            r"^recall set truncation must be one of .*: 'boguz'$",
+            id="truncation-undeclared",
+        ),
+        pytest.param(
+            lambda s: replace(s, holder={}),
+            r"^recall set holder has the wrong type: dict$",
+            id="holder",
+        ),
+        pytest.param(
+            lambda s: replace(s.members[0], role=0),
+            r"^recall set member role must be one of .*: 0$",
+            id="role",
+        ),
+        pytest.param(
+            lambda s: replace(s.members[0], claim={}),
+            r"^recall set member claim has the wrong type: dict$",
+            id="claim",
+        ),
+        pytest.param(
+            lambda s: replace(s.members[0], evidence={}),
+            r"^recall set member evidence has the wrong type: dict$",
+            id="evidence",
+        ),
+        pytest.param(
+            lambda s: replace(s.members[0], evidence=RecallUnknownEvidence(0)),
+            r"^recall set evidence type must be a string$",
+            id="evidence-tag",
+        ),
+        pytest.param(
+            lambda s: replace(s.spans[0].readings[0], kind=0),
+            r"^recall set reading kind must be one of .*: 0$",
+            id="reading-kind",
+        ),
+    ],
+)
+def test_http_recall_set_values_refuse_invalid_names_and_children(build: Any, refusal: str) -> None:
+    (decoded,) = decode(body()).sets
+    with pytest.raises(ValueError, match=refusal):
+        build(decoded)
+
+
+def test_http_recall_set_values_accept_every_declared_name_on_construction() -> None:
+    (decoded,) = decode(body()).sets
+    member = decoded.members[0]
+    reading = decoded.spans[0].readings[0]
+    for truncation in ("budget", "deadline", "unknown"):
+        assert replace(decoded, truncation=truncation).truncation == truncation
+    for role in ("object", "subject", "unknown"):
+        assert replace(member, role=role).role == role
+    for kind in ("relation", "relation_of", "class", "holds", "unknown"):
+        assert replace(reading, kind=kind).kind == kind
+    assert replace(member, evidence=RecallUnknownEvidence("future")).evidence.type == "future"
+    assert replace(decoded, holder=RecallEntityRef(MARIA, None, None)).holder.id == MARIA
+
+
+def test_http_recall_set_names_decode_to_values_construction_accepts() -> None:
+    fixture = body()
+    wire_set = fixture["sets"][0]
+    wire_set["truncation"] = "a_future_reason"
+    wire_set["members"][0]["role"] = "a_future_role"
+    wire_set["spans"][0]["readings"][0]["kind"] = "a_future_kind"
+    (decoded,) = decode(fixture).sets
+    assert decoded.truncation == "unknown"
+    assert decoded.members[0].role == "unknown"
+    assert decoded.spans[0].readings[0].kind == "unknown"
+    assert replace(decoded) == decoded
+
+
 MARIA = "33333333-3333-3333-3333-333333333333"
 
 

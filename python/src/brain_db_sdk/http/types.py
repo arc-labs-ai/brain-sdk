@@ -1088,6 +1088,18 @@ def _tuple_of(value: object, item: type, name: str) -> None:
         raise ValueError(f"{name} must be a tuple of {item.__name__}")
 
 
+def _instance_of(value: object, item: type | tuple[type, ...], name: str) -> None:
+    if not isinstance(value, item):
+        raise ValueError(f"{name} has the wrong type: {type(value).__name__}")  # noqa: TRY004 - set rule
+
+
+def _declared_name(alias: object, value: object, name: str) -> None:
+    """Refuse a value outside an open name's declared strings; a decoded name
+    this build cannot spell arrives as ``unknown``, which is declared."""
+    if type(value) is not str or value not in get_args(alias):
+        raise ValueError(f"{name} must be one of {get_args(alias)}: {value!r}")
+
+
 @dataclass(frozen=True)
 class RecallSetReading:
     """One way the words of a cue span bound."""
@@ -1098,6 +1110,7 @@ class RecallSetReading:
     def __post_init__(self) -> None:
         if type(self.label) is not str:
             raise ValueError("recall set reading label must be a string")
+        _declared_name(RecallSetReadingKind, self.kind, "recall set reading kind")
 
 
 @dataclass(frozen=True)
@@ -1207,6 +1220,10 @@ class RecallUnknownEvidence:
 
     type: str
 
+    def __post_init__(self) -> None:
+        if type(self.type) is not str:
+            raise ValueError("recall set evidence type must be a string")
+
 
 RecallMemberEvidence = Union[RecallMemberHit, RecallMemberQuote, RecallUnknownEvidence]
 
@@ -1231,6 +1248,13 @@ class RecallSetMember:
     evidence: RecallMemberEvidence
 
     def __post_init__(self) -> None:
+        _instance_of(self.claim, RecallHitClaim, "recall set member claim")
+        _declared_name(RecallMemberRole, self.role, "recall set member role")
+        _instance_of(
+            self.evidence,
+            (RecallMemberHit, RecallMemberQuote, RecallUnknownEvidence),
+            "recall set member evidence",
+        )
         _tuple_of(self.occurrences, RecallSetOccurrence, "recall set member occurrences")
         _uint(self.occurrence_total, 32, "recall set occurrence_total")
         if self.occurrence_total < len(self.occurrences):
@@ -1270,6 +1294,9 @@ class RecallSet:
     truncation: RecallSetTruncation | None
 
     def __post_init__(self) -> None:
+        _instance_of(self.holder, RecallEntityRef, "recall set holder")
+        if self.truncation is not None:
+            _declared_name(RecallSetTruncation, self.truncation, "recall set truncation")
         _tuple_of(self.spans, RecallSetSpan, "recall set spans")
         _tuple_of(self.members, RecallSetMember, "recall set members")
         total = _uint(self.total, 32, "recall set total")
