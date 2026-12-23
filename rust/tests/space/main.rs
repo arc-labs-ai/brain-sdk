@@ -19,8 +19,28 @@ mod common;
 use brain_db_sdk::wire::types::{
     EntityCreateRequest, EntityGetRequest, ExtractionMode, MemoryListDirWire, MemoryListRequest,
     MemoryListSortWire, SpaceCreateRequest, SpaceDeleteRequest, SpaceListRequest,
+    SPACE_LIST_MAX_LIMIT,
 };
-use brain_db_sdk::EncodeBuilder;
+use brain_db_sdk::{BrainClient, EncodeBuilder};
+
+/// Every space's birth time the caller's namespace lists, paging until the
+/// cursor is empty: a page may be short of `limit` and still carry a cursor.
+async fn listed_space_births(client: &BrainClient) -> Vec<u64> {
+    let mut request = SpaceListRequest::new(SPACE_LIST_MAX_LIMIT);
+    let mut births = Vec::new();
+    loop {
+        let page = client
+            .list_spaces(&request, &brain_db_sdk::CallOptions::default())
+            .await
+            .expect("list_spaces")
+            .value;
+        births.extend(page.spaces.iter().map(|s| s.created_at_unix_nanos));
+        if page.next_cursor.is_empty() {
+            return births;
+        }
+        request.cursor = page.next_cursor;
+    }
+}
 
 /// A space is provisioned for the caller's *effective* space — the one bound to
 /// the auth token — so there is no space to pass; the token is the identity.
@@ -54,22 +74,8 @@ async fn create_list_delete_round_trip() {
     assert!(birth > 0, "create stamps a birth time");
 
     // LIST the namespace's spaces — the one we just made must be present.
-    let listed = client
-        .list_spaces(
-            &SpaceListRequest {
-                limit: 0,
-                act_as: None,
-            },
-            &brain_db_sdk::CallOptions::default(),
-        )
-        .await
-        .expect("list_spaces");
     assert!(
-        listed
-            .value
-            .spaces
-            .iter()
-            .any(|s| s.created_at_unix_nanos == birth),
+        listed_space_births(&client).await.contains(&birth),
         "the created space (born {birth}) appears in the listing"
     );
 
@@ -90,22 +96,8 @@ async fn create_list_delete_round_trip() {
     );
 
     // LIST again — the space must be gone.
-    let after = client
-        .list_spaces(
-            &SpaceListRequest {
-                limit: 0,
-                act_as: None,
-            },
-            &brain_db_sdk::CallOptions::default(),
-        )
-        .await
-        .expect("list_spaces after delete");
     assert!(
-        !after
-            .value
-            .spaces
-            .iter()
-            .any(|s| s.created_at_unix_nanos == birth),
+        !listed_space_births(&client).await.contains(&birth),
         "the deleted space (born {birth}) is absent from the listing"
     );
 

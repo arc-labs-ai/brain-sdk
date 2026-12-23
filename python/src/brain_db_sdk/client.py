@@ -95,6 +95,8 @@ from .wire.types import (
     LlmCredentialVerifyResponse,
     MaterializeProceduralRequest,
     MaterializeProceduralResponse,
+    MemoryFeedbackRequest,
+    MemoryFeedbackResponse,
     MemoryGetRequest,
     MemoryGetResponse,
     MemoryHistoryRequest,
@@ -107,6 +109,8 @@ from .wire.types import (
     MemoryRelatedResponse,
     MemorySimilarRequest,
     MemorySimilarResponse,
+    MemorySpeakersRequest,
+    MemorySpeakersResponse,
     MemorySupersedeRequest,
     MemorySupersedeResponse,
     MtlsClaim,
@@ -765,6 +769,30 @@ class BrainClient:
             options,
         )
 
+    def memory_feedback(
+        self, request: MemoryFeedbackRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[MemoryFeedbackResponse]:
+        """Record verdicts on recalled memories; absent memories come back in ``unknown``."""
+        return self._unary(
+            Opcode.MEMORY_FEEDBACK_REQ,
+            Opcode.MEMORY_FEEDBACK_RESP,
+            MemoryFeedbackResponse,
+            request,
+            options,
+        )
+
+    def memory_speakers(
+        self, request: MemorySpeakersRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
+    ) -> Answered[MemorySpeakersResponse]:
+        """Read one page of speaker names; resume with ``next_cursor`` until it is empty."""
+        return self._unary(
+            Opcode.MEMORY_SPEAKERS_REQ,
+            Opcode.MEMORY_SPEAKERS_RESP,
+            MemorySpeakersResponse,
+            request,
+            options,
+        )
+
     def graph_fetch(
         self, request: GraphFetchRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
     ) -> Answered[tuple[list[GraphNode], list[GraphEdge]]]:
@@ -1144,9 +1172,9 @@ class BrainClient:
     def list_spaces(
         self, request: SpaceListRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
     ) -> Answered[SpaceListResponse]:
-        """List the caller's namespace's spaces (SPACE_LIST). ``limit == 0``
-        means no cap; ``cross_shard_complete`` is False when the listing covers
-        only the caller-shard's spaces."""
+        """Read one page of the caller's namespace's spaces (SPACE_LIST);
+        resume with ``next_cursor`` until it is empty. ``cross_shard_complete``
+        is False when the listing covers only the caller-shard's spaces."""
         return self._unary(
             Opcode.SPACE_LIST_REQ, Opcode.SPACE_LIST_RESP, SpaceListResponse, request, options
         )
@@ -1234,9 +1262,8 @@ class BrainClient:
     def list_sessions(
         self, request: SessionListRequest, options: CallOptions = DEFAULT_CALL_OPTIONS
     ) -> Answered[SessionListResponse]:
-        """List one space's sessions newest-first (SESSION_LIST). ``limit == 0``
-        means no cap. A first-class end-user feature for enumerating a space's
-        conversation/run groupings."""
+        """Read one page of one space's sessions, most recently active first
+        (SESSION_LIST); resume with ``next_cursor`` until it is empty."""
         return self._unary(
             Opcode.SESSION_LIST_REQ, Opcode.SESSION_LIST_RESP, SessionListResponse, request, options
         )
@@ -1324,14 +1351,14 @@ class BrainClient:
 
     def extractor_list(
         self,
-        request: ExtractorListRequest | None = None,
+        request: ExtractorListRequest,
         options: CallOptions = DEFAULT_CALL_OPTIONS,
     ) -> Answered[ExtractorListResponseFrame]:
-        """List the connected shard's registered extractors (EXTRACTOR_LIST):
-        each extractor's id, namespace, name, tier kind, schema version, and
-        creation time. Read-only introspection — extraction is always-on and
-        cannot be toggled at runtime."""
-        request = request or ExtractorListRequest()
+        """Read one page of the extractors the caller's scope resolves, by
+        qualified name (EXTRACTOR_LIST): each extractor's id, namespace, name,
+        tier kind, schema version, and creation time. Resume with
+        ``next_cursor`` until it is empty. Extraction is always-on and cannot
+        be toggled at runtime."""
         return self._unary(
             Opcode.EXTRACTOR_LIST_REQ,
             Opcode.EXTRACTOR_LIST_RESP,
@@ -1342,14 +1369,14 @@ class BrainClient:
 
     def entity_type_list(
         self,
-        request: EntityTypeListRequest | None = None,
+        request: EntityTypeListRequest,
         options: CallOptions = DEFAULT_CALL_OPTIONS,
     ) -> Answered[EntityTypeListResponseFrame]:
-        """List the entity types the caller's scope resolves
-        (ENTITY_TYPE_LIST): the built-ins, the tenant's declared types, and
-        any the extractor coined — each with the ``entity_type_id`` that
-        ENTITY_CREATE and ENTITY_LIST take."""
-        request = request or EntityTypeListRequest()
+        """Read one page of the entity types the caller's scope resolves, by
+        type name (ENTITY_TYPE_LIST): the built-ins, the tenant's declared
+        types, and any the extractor coined — each with the ``entity_type_id``
+        that ENTITY_CREATE and ENTITY_LIST take. Resume with ``next_cursor``
+        until it is empty."""
         return self._unary(
             Opcode.ENTITY_TYPE_LIST_REQ,
             Opcode.ENTITY_TYPE_LIST_RESP,

@@ -1,13 +1,13 @@
 Corpus vendored from arc-labs-ai/brain-db
-commit: f0d9baeeee5aa269e42bbb02d3b155062080f578
+commit: 12718d0d6d9d1f4778aac20f354d077ccb4c20c2
 date: 2026-12-23
-crates/brain-protocol/tests/conformance.rs sha256: fc052369723eddbf95e613644dd051d206fbe63a667d060b94d7fbf0b8897631
+crates/brain-protocol/tests/conformance.rs sha256: dfa471ecaa8336bbd2c1ba99381ca88a0e1854c4ca9cb534772ead8400a66dfb
 crates/brain-protocol/examples/write_conformance_corpus.rs sha256: f44e29e0158ed2b04edebb1cb83d2906f06a9f4903eca8e42d1a3afbd706dfd2
-index.json sha256: 7edf72f0efc9bc88fca932984253900c77488016b53ffed863a0f6f691c71e48
-artifact inventory sha256: 58cb4e86f9ebfe9792522f850bd59d247c38f321548573b3590bbe16bc194abc
+index.json sha256: 5a48c3aef5c528966af549275fd40cb088e022c1f71aae2e1d6c4e779af0d004
+artifact inventory sha256: 16d440c98831bbf4b499c2f7ea347a3cc959d2a49efb60989e8112c21259d627
 
 The .bin and .json case files match crates/brain-protocol/tests/conformance/corpus
-generated from the committed producer recorded above. The inventory lists 511 artifacts across 255 cases.
+generated from the committed producer recorded above. The inventory lists 515 artifacts across 257 cases.
 Framed HELLO and WELCOME lengths include the frame header.
 
 Each case is a `.bin` holding the exact CBOR payload and a `.json` holding
@@ -117,6 +117,12 @@ The memory read and lifecycle operations are pinned request and response:
 memory_get, memory_history, memory_related, memory_similar,
 memory_supersede (which takes a source_context), memory_restore,
 memory_reextract and session_get.
+
+req/resp_session_list, _space_list, _entity_type_list and _extractor_list pin
+a keyset page: the request's required `limit` and opaque `cursor` (empty for
+the first page), the response's `next_cursor` (empty at the end).
+req/resp_memory_speakers pin MEMORY_SPEAKERS (0x002e / 0x00ae), one page of a
+space's speaker names with the same cursor contract.
 
 The inventory digest uses lexicographically ordered lines of `sha256  filename`
 (two spaces and a newline) for every .bin, .json and index.json artifact.

@@ -18,6 +18,7 @@ namespace between a test's own calls.
 from __future__ import annotations
 
 from brain_db_sdk.wire.types import (
+    SPACE_LIST_MAX_LIMIT,
     SpaceCreateRequest,
     SpaceDeleteRequest,
     SpaceListRequest,
@@ -25,7 +26,14 @@ from brain_db_sdk.wire.types import (
 
 
 def _space_count(client) -> int:
-    return len(client.list_spaces(SpaceListRequest(limit=0)).value.spaces)
+    count = 0
+    request = SpaceListRequest(SPACE_LIST_MAX_LIMIT)
+    while True:
+        page = client.list_spaces(request).value
+        count += len(page.spaces)
+        if not page.next_cursor:
+            return count
+        request = SpaceListRequest(SPACE_LIST_MAX_LIMIT, page.next_cursor)
 
 
 def test_space_crud_round_trip(it):

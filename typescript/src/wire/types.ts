@@ -1242,10 +1242,61 @@ export function decodeSpaceCreateResponse(bytes: Uint8Array): SpaceCreateRespons
   };
 }
 
-/** SPACE_LIST (`0x0071`): list the caller's namespace's spaces. `limit == 0`
- * means "no cap". */
+/** One page request of a cursor-paged list: at most `limit` rows, from
+ * `cursor` (empty on the first page, otherwise the prior page's
+ * `nextCursor`). */
+interface PageRequest {
+  limit: number;
+  /** Empty on the first page; otherwise the opaque `nextCursor`. */
+  cursor: Uint8Array;
+  /** Effective identity this list runs as. `null` (CBOR-omitted) runs as the
+   * connection's own key-bound identity. */
+  actAs?: ActAs | null;
+}
+
+function encodePageRequest(p: PageRequest): Uint8Array {
+  return toCbor(
+    requestMapWithActAs(
+      [
+        ["limit", p.limit],
+        ["cursor", Array.from(p.cursor)],
+      ],
+      p.actAs,
+    ),
+  );
+}
+
+function decodePageRequest(bytes: Uint8Array): PageRequest {
+  const m = asMap(fromCbor(bytes));
+  return {
+    limit: asU32(field(m, "limit")),
+    cursor: decodeByteArray(field(m, "cursor")),
+    actAs: decodeOptActAs(m),
+  };
+}
+
+/** Largest `limit` one `SPACE_LIST_REQ` may ask for. */
+export const SPACE_LIST_MAX_LIMIT = 1000;
+
+/** Most spaces one `SPACE_LIST_REQ` may name in `spaces`. */
+export const SPACE_LIST_MAX_SPACES = 200;
+
+/** SPACE_LIST (`0x0071`): one page of the caller's namespace's spaces, in the
+ * namespace's stable space order. `limit` is validated server-side to
+ * 1..={@link SPACE_LIST_MAX_LIMIT}; `cursor` is empty on the first page,
+ * otherwise the prior page's `nextCursor`. */
 export interface SpaceListRequest {
   limit: number;
+  /** Empty on the first page; otherwise the opaque `nextCursor`. */
+  cursor: Uint8Array;
+  /** Only these spaces, named as `act_as.space` names a space. Absent or
+   * empty lists every space. Otherwise 1..={@link SPACE_LIST_MAX_SPACES}
+   * distinct names; a space that is unknown or outside the caller's
+   * namespace is absent from the page. Brain refuses more than
+   * {@link SPACE_LIST_MAX_SPACES}, a duplicate, a blank name, a control
+   * character or an over-long name with `InvalidArgument` naming `spaces`.
+   * CBOR-omitted when empty. */
+  spaces?: string[];
   /** Effective identity this list runs as. `null` (CBOR-omitted) runs as the
    * connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -1253,19 +1304,28 @@ export interface SpaceListRequest {
 
 /** Encode a SPACE_LIST (`0x0071`) request. */
 export function encodeSpaceList(p: SpaceListRequest): Uint8Array {
-  return toCbor(requestMapWithActAs([["limit", p.limit]], p.actAs));
+  const entries: [string, unknown][] = [
+    ["limit", p.limit],
+    ["cursor", Array.from(p.cursor)],
+  ];
+  if (p.spaces?.length) entries.push(["spaces", p.spaces]);
+  return toCbor(requestMapWithActAs(entries, p.actAs));
 }
 
 /** Decode a SPACE_LIST (`0x0071`) request payload. */
 export function decodeSpaceList(bytes: Uint8Array): SpaceListRequest {
   const m = asMap(fromCbor(bytes));
   return {
-    limit: asNum(field(m, "limit")),
+    limit: asU32(field(m, "limit")),
+    cursor: decodeByteArray(field(m, "cursor")),
+    spaces: m.has("spaces") ? asArray(m.get("spaces")).map(asStr) : [],
     actAs: decodeOptActAs(m),
   };
 }
 
-/** SPACE_LIST_RESP (`0x00F1`): the caller-shard's spaces.
+/** SPACE_LIST_RESP (`0x00F1`): one page of the caller-shard's spaces. A
+ * non-empty `nextCursor` means rows may follow; a page can hold fewer than
+ * `limit` spaces, even none, so page until `nextCursor` is empty.
  *
  * `crossShardComplete` says whether this listing covers the whole
  * deployment. A shard only reads its own data, so it is `true` on a
@@ -1274,6 +1334,8 @@ export function decodeSpaceList(bytes: Uint8Array): SpaceListRequest {
  * partial. */
 export interface SpaceListResponse {
   spaces: SpaceView[];
+  /** Empty when the listing is exhausted; otherwise resume from it. */
+  nextCursor: Uint8Array;
   crossShardComplete: boolean;
 }
 
@@ -1282,6 +1344,7 @@ export function encodeSpaceListResponse(p: SpaceListResponse): Uint8Array {
   return toCbor(
     new Map<string, unknown>([
       ["spaces", p.spaces.map(encodeSpaceView)],
+      ["next_cursor", Array.from(p.nextCursor)],
       ["cross_shard_complete", p.crossShardComplete],
     ]),
   );
@@ -1292,6 +1355,7 @@ export function decodeSpaceListResponse(bytes: Uint8Array): SpaceListResponse {
   const m = asMap(fromCbor(bytes));
   return {
     spaces: asArray(field(m, "spaces")).map(decodeSpaceView),
+    nextCursor: decodeByteArray(field(m, "next_cursor")),
     crossShardComplete: asBool(field(m, "cross_shard_complete")),
   };
 }
@@ -1861,10 +1925,17 @@ export function decodeSessionCreateResponse(bytes: Uint8Array): SessionCreateRes
   };
 }
 
-/** SESSION_LIST (`0x0074`): list one `(namespace, space)`'s sessions
- * newest-first. `limit == 0` means "no cap". */
+/** Largest `limit` one `SESSION_LIST_REQ` may ask for. */
+export const SESSION_LIST_MAX_LIMIT = 1000;
+
+/** SESSION_LIST (`0x0074`): one page of one `(namespace, space)`'s sessions,
+ * most recently active first. `limit` is validated server-side to
+ * 1..={@link SESSION_LIST_MAX_LIMIT}; `cursor` is empty on the first page,
+ * otherwise the prior page's `nextCursor`. */
 export interface SessionListRequest {
   limit: number;
+  /** Empty on the first page; otherwise the opaque `nextCursor`. */
+  cursor: Uint8Array;
   /** Effective identity this list runs as. `null` (CBOR-omitted) runs as the
    * connection's own key-bound identity. */
   actAs?: ActAs | null;
@@ -1872,23 +1943,24 @@ export interface SessionListRequest {
 
 /** Encode a SESSION_LIST (`0x0074`) request. */
 export function encodeSessionList(p: SessionListRequest): Uint8Array {
-  return toCbor(requestMapWithActAs([["limit", p.limit]], p.actAs));
+  return encodePageRequest(p);
 }
 
 /** Decode a SESSION_LIST (`0x0074`) request payload. */
 export function decodeSessionList(bytes: Uint8Array): SessionListRequest {
-  const m = asMap(fromCbor(bytes));
-  return {
-    limit: asNum(field(m, "limit")),
-    actAs: decodeOptActAs(m),
-  };
+  return decodePageRequest(bytes);
 }
 
-/** SESSION_LIST_RESP (`0x00F4`): one space's sessions, newest-first. */
+/** SESSION_LIST_RESP (`0x00F4`): one page of one space's sessions, most
+ * recently active first. A non-empty `nextCursor` means rows may follow; a
+ * page can hold fewer than `limit` sessions, even none, so page until
+ * `nextCursor` is empty. */
 export interface SessionListResponse {
   /** 16-byte resolved space id echo (CBOR byte string). */
   spaceId: WireUuid;
   sessions: SessionView[];
+  /** Empty when the listing is exhausted; otherwise resume from it. */
+  nextCursor: Uint8Array;
 }
 
 /** Encode a SESSION_LIST_RESP (`0x00F4`) payload. */
@@ -1897,6 +1969,7 @@ export function encodeSessionListResponse(p: SessionListResponse): Uint8Array {
     new Map<string, unknown>([
       ["space_id", p.spaceId],
       ["sessions", p.sessions.map(encodeSessionView)],
+      ["next_cursor", Array.from(p.nextCursor)],
     ]),
   );
 }
@@ -1907,6 +1980,7 @@ export function decodeSessionListResponse(bytes: Uint8Array): SessionListRespons
   return {
     spaceId: asBytes(field(m, "space_id")),
     sessions: asArray(field(m, "sessions")).map(decodeSessionView),
+    nextCursor: decodeByteArray(field(m, "next_cursor")),
   };
 }
 
@@ -4868,22 +4942,73 @@ export interface InspectIndex {
   index: InspectIndexName;
   state: MemoryPipeline;
   at: bigint | null;
+  /** What the index holds for this memory; absent until it is settled. */
+  holds?: InspectIndexHolds;
+}
+
+/** What one index holds for a memory, keyed by the index it describes. */
+export type InspectIndexHolds =
+  | { text: { terms: bigint; fields: number } }
+  | { meaning: { dims: number } }
+  | { question: { questions: bigint } }
+  | { graph: { entities: bigint; relations: bigint } }
+  | { relationship_search: { links: bigint } };
+
+function encodeInspectIndexHolds(p: InspectIndexHolds): Map<string, unknown> {
+  const [[kind, body]] = Object.entries(p) as [[string, Record<string, unknown>]];
+  return new Map<string, unknown>([[kind, new Map(Object.entries(body))]]);
+}
+
+function decodeInspectIndexHolds(value: unknown): InspectIndexHolds {
+  const m = asMap(value);
+  const entries = [...m.entries()];
+  const only = entries.length === 1 ? entries[0] : undefined;
+  if (only === undefined) throw new CborError("expected one index holds variant");
+  const [kind, body] = only;
+  switch (kind) {
+    case "text": {
+      const b = closedMap(body, ["terms", "fields"]);
+      return { text: { terms: asU64(field(b, "terms")), fields: asU32(field(b, "fields")) } };
+    }
+    case "meaning":
+      return { meaning: { dims: asU32(field(closedMap(body, ["dims"]), "dims")) } };
+    case "question":
+      return {
+        question: { questions: asU64(field(closedMap(body, ["questions"]), "questions")) },
+      };
+    case "graph": {
+      const b = closedMap(body, ["entities", "relations"]);
+      return {
+        graph: { entities: asU64(field(b, "entities")), relations: asU64(field(b, "relations")) },
+      };
+    }
+    case "relationship_search":
+      return {
+        relationship_search: { links: asU64(field(closedMap(body, ["links"]), "links")) },
+      };
+    default:
+      throw new CborError(`unknown index holds variant: ${String(kind)}`);
+  }
 }
 
 function encodeInspectIndex(p: InspectIndex): Map<string, unknown> {
-  return new Map<string, unknown>([
+  const m = new Map<string, unknown>([
     ["index", p.index],
     ["state", encodeMemoryPipeline(p.state)],
     ["at", p.at],
   ]);
+  if (p.holds !== undefined) m.set("holds", encodeInspectIndexHolds(p.holds));
+  return m;
 }
 
 function decodeInspectIndex(value: unknown): InspectIndex {
-  const m = closedMap(value, ["index", "state", "at"]);
+  const m = closedMap(value, ["index", "state", "at", "holds"]);
+  const holds = asOpt(m.get("holds"), decodeInspectIndexHolds);
   return {
     index: decodeInspectIndexName(field(m, "index")),
     state: decodeMemoryPipeline(field(m, "state")),
     at: asOpt(field(m, "at"), asU64),
+    ...(holds === null ? {} : { holds }),
   };
 }
 
@@ -10048,6 +10173,8 @@ export type MemoryPipelineStageRecord = {
   stage: MemoryPipelineStage;
   attempt: bigint;
   at: bigint | null;
+  /** When the stage became runnable in this attempt; absent when unrecorded. */
+  queuedAt?: bigint;
 } & (
   | { state: "queued" | "started" | "retrying" | "completed" | "skipped" }
   | { state: "failed"; cause: MemoryPipelineCause }
@@ -10061,6 +10188,7 @@ function encodeMemoryPipelineStageRecord(p: MemoryPipelineStageRecord): Indefini
   if (p.state === "failed") m.set("cause", p.cause);
   m.set("attempt", p.attempt);
   m.set("at", p.at);
+  if (p.queuedAt !== undefined) m.set("queued_at", p.queuedAt);
   return m;
 }
 
@@ -10074,10 +10202,12 @@ function decodeMemoryPipelineStageRecord(value: unknown): MemoryPipelineStageRec
     "failed",
     "skipped",
   ]);
+  const queuedAt = asOpt(m.get("queued_at"), asU64);
   const common = {
     stage: decodeMemoryPipelineStage(field(m, "stage")),
     attempt: asU64(field(m, "attempt")),
     at: asOpt(field(m, "at"), asU64),
+    ...(queuedAt === null ? {} : { queuedAt }),
   };
   return state === "failed"
     ? { ...common, state, cause: decodeMemoryPipelineCause(field(m, "cause")) }
@@ -10483,8 +10613,14 @@ export interface MemoryHistoryEntry {
   change: MemoryHistoryKind;
   objectId?: WireUuid;
   byMemory?: bigint;
+  /** The subject a `subject` change acted as. */
   actor?: WireUuid;
+  /** Who made the change; absent when none was recorded. */
+  actorKind?: MemoryHistoryActorKind;
 }
+
+/** Who made a memory history change. */
+export type MemoryHistoryActorKind = "extraction" | "subject";
 
 export interface MemoryHistoryResponse {
   items: MemoryHistoryEntry[];
@@ -10515,6 +10651,7 @@ function encodeMemoryHistoryEntry(p: MemoryHistoryEntry): Map<string, unknown> {
   if (p.objectId !== undefined) m.set("object_id", p.objectId);
   if (p.byMemory !== undefined) m.set("by_memory", p.byMemory);
   if (p.actor !== undefined) m.set("actor", p.actor);
+  if (p.actorKind !== undefined) m.set("actor_kind", p.actorKind);
   return m;
 }
 
@@ -10523,12 +10660,16 @@ function decodeMemoryHistoryEntry(value: unknown): MemoryHistoryEntry {
   const objectId = asOpt(m.get("object_id"), asUuidBytes);
   const byMemory = asOpt(m.get("by_memory"), asMemoryId);
   const actor = asOpt(m.get("actor"), asUuidBytes);
+  const actorKind = asOpt(m.get("actor_kind"), (v) =>
+    asTextVariant<MemoryHistoryActorKind>(v, ["extraction", "subject"]),
+  );
   return {
     at: asU64(field(m, "at")),
     change: asTextVariant(field(m, "change"), historyChanges),
     ...(objectId === null ? {} : { objectId }),
     ...(byMemory === null ? {} : { byMemory }),
     ...(actor === null ? {} : { actor }),
+    ...(actorKind === null ? {} : { actorKind }),
   };
 }
 
@@ -10885,6 +11026,252 @@ export function decodeMemorySimilarResponse(bytes: Uint8Array): MemorySimilarRes
   return {
     items: asArray(field(m, "items")).map(decodeMemorySimilarItem),
     incomplete: asBool(field(m, "incomplete")),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// MEMORY_FEEDBACK — the caller's verdicts on recalled memories.
+// ---------------------------------------------------------------------------
+
+/** Most items one `MEMORY_FEEDBACK_REQ` may carry. */
+export const MEMORY_FEEDBACK_MAX_ITEMS = 64;
+
+/** Most current claims one `MEMORY_FEEDBACK_RESP` names in `wrongClaims`. */
+export const MEMORY_FEEDBACK_MAX_WRONG_CLAIMS = 32;
+
+/** What the caller did with one recalled memory. `Wrong` is a ranking signal,
+ * not a correction: a claim changes only by an explicit statement supersede or
+ * retract. */
+export enum FeedbackVerdict {
+  /** The memory contributed to the caller's answer. */
+  Used = 0,
+  /** The memory was recalled and not used. */
+  NotUsed = 1,
+  /** The memory states something the caller found to be false. */
+  Wrong = 2,
+}
+
+/** Which bound a feedback frame broke; the whole frame is refused. */
+export type MemoryFeedbackBound =
+  | "NoItems"
+  | "TooManyItems"
+  | "DuplicateMemory"
+  | "TooManyOutcomes"
+  | "TooManyWrongClaims";
+
+/** A feedback frame outside the bounds `MEMORY_FEEDBACK` accepts, refused at
+ * encode and at decode. */
+export class MemoryFeedbackBoundError extends CborError {
+  readonly bound: MemoryFeedbackBound;
+
+  constructor(bound: MemoryFeedbackBound, message: string) {
+    super(message);
+    this.name = "MemoryFeedbackBoundError";
+    this.bound = bound;
+  }
+}
+
+/** One memory's verdict inside a {@link MemoryFeedbackRequest}. */
+export interface MemoryFeedbackItem {
+  memoryId: bigint;
+  verdict: FeedbackVerdict;
+  /** The claim the verdict is about, when the caller can name one. */
+  statementId?: WireUuid;
+}
+
+/** MEMORY_FEEDBACK (`0x0029`): the caller's verdicts on memories a recall
+ * returned. Holds 1..={@link MEMORY_FEEDBACK_MAX_ITEMS} items, each naming a
+ * distinct memory; encode and decode refuse anything else. A repeat with the
+ * same idempotency key counts once. */
+export interface MemoryFeedbackRequest {
+  recallRequestId?: WireUuid;
+  items: MemoryFeedbackItem[];
+  actAs?: ActAs | null;
+}
+
+/** MEMORY_FEEDBACK response (`0x00a9`). `recorded` counts the items applied;
+ * `unknown` names the memories absent from the caller's space, which are not
+ * recorded; `wrongClaims` names the current claims the `Wrong` memories
+ * evidence. */
+export interface MemoryFeedbackResponse {
+  recorded: number;
+  unknown: bigint[];
+  wrongClaims: WireUuid[];
+  recordedAtUnixNanos: bigint;
+}
+
+function checkMemoryFeedbackItems(items: readonly MemoryFeedbackItem[]): void {
+  if (items.length === 0) {
+    throw new MemoryFeedbackBoundError("NoItems", "items must name at least one memory");
+  }
+  if (items.length > MEMORY_FEEDBACK_MAX_ITEMS) {
+    throw new MemoryFeedbackBoundError(
+      "TooManyItems",
+      `items carries ${items.length} entries; at most ${MEMORY_FEEDBACK_MAX_ITEMS} are accepted`,
+    );
+  }
+  const seen = new Set<bigint>();
+  for (const item of items) {
+    if (seen.has(item.memoryId)) {
+      throw new MemoryFeedbackBoundError(
+        "DuplicateMemory",
+        `memory 0x${item.memoryId.toString(16)} appears in items more than once`,
+      );
+    }
+    seen.add(item.memoryId);
+  }
+}
+
+function checkMemoryFeedbackResponse(p: MemoryFeedbackResponse): void {
+  const count = p.recorded + p.unknown.length;
+  if (count > MEMORY_FEEDBACK_MAX_ITEMS) {
+    throw new MemoryFeedbackBoundError(
+      "TooManyOutcomes",
+      `recorded plus unknown is ${count}; at most ${MEMORY_FEEDBACK_MAX_ITEMS} items are answered`,
+    );
+  }
+  if (p.wrongClaims.length > MEMORY_FEEDBACK_MAX_WRONG_CLAIMS) {
+    throw new MemoryFeedbackBoundError(
+      "TooManyWrongClaims",
+      `wrong_claims carries ${p.wrongClaims.length} claims; at most ${MEMORY_FEEDBACK_MAX_WRONG_CLAIMS} are named`,
+    );
+  }
+}
+
+function encodeMemoryFeedbackItem(p: MemoryFeedbackItem): Map<string, unknown> {
+  const m = new Map<string, unknown>([
+    ["memory_id", p.memoryId],
+    ["verdict", p.verdict],
+  ]);
+  if (p.statementId != null) m.set("statement_id", asUuidBytes(p.statementId));
+  return m;
+}
+
+function decodeMemoryFeedbackItem(value: unknown): MemoryFeedbackItem {
+  const m = asMap(value);
+  const statementId = m.get("statement_id");
+  return {
+    memoryId: asMemoryId(field(m, "memory_id")),
+    verdict: asWireEnum(field(m, "verdict"), FeedbackVerdict) as FeedbackVerdict,
+    ...(statementId != null ? { statementId: asUuidBytes(statementId) } : {}),
+  };
+}
+
+export function encodeMemoryFeedback(p: MemoryFeedbackRequest): Uint8Array {
+  checkMemoryFeedbackItems(p.items);
+  const m = new Map<string, unknown>();
+  if (p.recallRequestId != null) m.set("recall_request_id", asUuidBytes(p.recallRequestId));
+  m.set("items", p.items.map(encodeMemoryFeedbackItem));
+  if (p.actAs != null) m.set("act_as", encodeActAs(p.actAs));
+  return toCbor(m);
+}
+
+export function decodeMemoryFeedback(bytes: Uint8Array): MemoryFeedbackRequest {
+  const m = closedMap(fromCbor(bytes), ["recall_request_id", "items", "act_as"]);
+  const items = asArray(field(m, "items"));
+  if (items.length > MEMORY_FEEDBACK_MAX_ITEMS) {
+    throw new MemoryFeedbackBoundError(
+      "TooManyItems",
+      `items carries ${items.length} entries; at most ${MEMORY_FEEDBACK_MAX_ITEMS} are accepted`,
+    );
+  }
+  const request: MemoryFeedbackRequest = {
+    ...(m.get("recall_request_id") != null
+      ? { recallRequestId: asUuidBytes(m.get("recall_request_id")) }
+      : {}),
+    items: items.map(decodeMemoryFeedbackItem),
+    ...(m.get("act_as") != null ? { actAs: decodeActAs(field(m, "act_as")) } : {}),
+  };
+  checkMemoryFeedbackItems(request.items);
+  return request;
+}
+
+export function encodeMemoryFeedbackResponse(p: MemoryFeedbackResponse): Uint8Array {
+  checkMemoryFeedbackResponse(p);
+  return toCbor(
+    new Map<string, unknown>([
+      ["recorded", p.recorded],
+      ["unknown", p.unknown],
+      ["wrong_claims", p.wrongClaims.map(asUuidBytes)],
+      ["recorded_at_unix_nanos", p.recordedAtUnixNanos],
+    ]),
+  );
+}
+
+export function decodeMemoryFeedbackResponse(bytes: Uint8Array): MemoryFeedbackResponse {
+  const m = asMap(fromCbor(bytes));
+  const response: MemoryFeedbackResponse = {
+    recorded: asU32(field(m, "recorded")),
+    unknown: boundedArray(field(m, "unknown"), MEMORY_FEEDBACK_MAX_ITEMS).map(asMemoryId),
+    wrongClaims: boundedArray(field(m, "wrong_claims"), MEMORY_FEEDBACK_MAX_WRONG_CLAIMS).map(
+      asUuidBytes,
+    ),
+    recordedAtUnixNanos: asU64(field(m, "recorded_at_unix_nanos")),
+  };
+  checkMemoryFeedbackResponse(response);
+  return response;
+}
+
+// ---------------------------------------------------------------------------
+// MEMORY_SPEAKERS — the speakers a space's current memories name.
+// ---------------------------------------------------------------------------
+
+/** Largest `limit` one `MEMORY_SPEAKERS_REQ` may ask for. */
+export const MEMORY_SPEAKERS_MAX_LIMIT = 100;
+
+/** Most speaker registry rows one page visits; a page can end short of `limit`. */
+export const MEMORY_SPEAKERS_MAX_SCAN = 1024;
+
+/** MEMORY_SPEAKERS (`0x002e`): one page of the distinct speakers of current
+ * memories in the effective space. `limit` is validated server-side to
+ * 1..={@link MEMORY_SPEAKERS_MAX_LIMIT}; `cursor` is empty on the first page,
+ * otherwise the prior `nextCursor`. */
+export interface MemorySpeakersRequest {
+  limit: number;
+  cursor: Uint8Array;
+  actAs?: ActAs | null;
+}
+
+/** MEMORY_SPEAKERS response (`0x00ae`). Each name is exactly what MEMORY_LIST's
+ * `speaker` filter accepts; `nextCursor` is empty when the listing is
+ * exhausted. */
+export interface MemorySpeakersResponse {
+  speakers: string[];
+  nextCursor: Uint8Array;
+}
+
+export function encodeMemorySpeakers(p: MemorySpeakersRequest): Uint8Array {
+  const m = new Map<string, unknown>([
+    ["limit", p.limit],
+    ["cursor", Array.from(p.cursor)],
+  ]);
+  if (p.actAs != null) m.set("act_as", encodeActAs(p.actAs));
+  return toCbor(m);
+}
+
+export function decodeMemorySpeakers(bytes: Uint8Array): MemorySpeakersRequest {
+  const m = closedMap(fromCbor(bytes), ["limit", "cursor", "act_as"]);
+  return {
+    limit: asU32(field(m, "limit")),
+    cursor: decodeByteArray(field(m, "cursor")),
+    ...(m.get("act_as") != null ? { actAs: decodeActAs(field(m, "act_as")) } : {}),
+  };
+}
+
+export function encodeMemorySpeakersResponse(p: MemorySpeakersResponse): Uint8Array {
+  return toCbor(
+    new Map<string, unknown>([
+      ["speakers", p.speakers],
+      ["next_cursor", Array.from(p.nextCursor)],
+    ]),
+  );
+}
+
+export function decodeMemorySpeakersResponse(bytes: Uint8Array): MemorySpeakersResponse {
+  const m = asMap(fromCbor(bytes));
+  return {
+    speakers: asArray(field(m, "speakers")).map(asStr),
+    nextCursor: decodeByteArray(field(m, "next_cursor")),
   };
 }
 
@@ -12208,30 +12595,30 @@ export function decodeGetCapabilitiesResponse(bytes: Uint8Array): GetCapabilitie
 // EXTRACTOR_LIST.
 // ---------------------------------------------------------------------------
 
-/** The registry is server-side state. Extraction is always-on, so
- * `EXTRACTOR_LIST` is the only extractor wire op and it takes no arguments
- * beyond the identity to run as: every extractor registered for the effective
- * namespace is returned.
- *
- * Was `Record<string, never>` while the body was genuinely empty. It now has
- * one optional field, so it is an ordinary interface — which does not accept
- * every non-nullish value the way a bare `{}` would. */
+/** Largest `limit` one `EXTRACTOR_LIST_REQ` may ask for. */
+export const EXTRACTOR_LIST_MAX_LIMIT = 1000;
+
+/** EXTRACTOR_LIST (`0x0124`): one page of the extractors the effective scope
+ * resolves, ordered by qualified name. `limit` is validated server-side to
+ * 1..={@link EXTRACTOR_LIST_MAX_LIMIT}; `cursor` is empty on the first page,
+ * otherwise the prior page's `nextCursor`. */
 export interface ExtractorListRequest {
-  /** Effective identity this extractor listing runs as. `null` (CBOR-omitted)
-   * runs as the connection's own key-bound identity. */
+  limit: number;
+  /** Empty on the first page; otherwise the opaque `nextCursor`. */
+  cursor: Uint8Array;
+  /** Effective identity this list runs as. `null` (CBOR-omitted) runs as the
+   * connection's own key-bound identity. */
   actAs?: ActAs | null;
 }
 
-/** Encode an EXTRACTOR_LIST (`0x0124`) request. Encodes to an empty CBOR map
- * when no selector is set, matching the pre-`act_as` goldens. */
+/** Encode an EXTRACTOR_LIST (`0x0124`) request. */
 export function encodeExtractorList(p: ExtractorListRequest): Uint8Array {
-  return toCbor(requestMapWithActAs([], p.actAs));
+  return encodePageRequest(p);
 }
 
 /** Decode an EXTRACTOR_LIST (`0x0124`) request payload. */
 export function decodeExtractorList(bytes: Uint8Array): ExtractorListRequest {
-  const m = asMap(fromCbor(bytes));
-  return { actAs: decodeOptActAs(m) };
+  return decodePageRequest(bytes);
 }
 
 /** One row in an {@link ExtractorListResponseFrame}: the extractor's id,
@@ -12246,12 +12633,13 @@ export interface ExtractorListItem {
   createdAtUnixNanos: bigint;
 }
 
-/** EXTRACTOR_LIST_RESP (`0x01A4`): a single-frame snapshot of the always-on
- * extractors, with the total count and a final-frame marker. */
+/** EXTRACTOR_LIST_RESP (`0x01A4`): one page of extractors. A non-empty
+ * `nextCursor` means rows may follow; a page can hold fewer than `limit`
+ * rows, even none, so page until `nextCursor` is empty. */
 export interface ExtractorListResponseFrame {
   items: ExtractorListItem[];
-  total: number;
-  isFinal: boolean;
+  /** Empty when the listing is exhausted; otherwise resume from it. */
+  nextCursor: Uint8Array;
 }
 
 /** Encode an EXTRACTOR_LIST_RESP (`0x01A4`) payload. */
@@ -12272,8 +12660,7 @@ export function encodeExtractorListResponse(p: ExtractorListResponseFrame): Uint
             ]),
         ),
       ],
-      ["total", p.total],
-      ["is_final", p.isFinal],
+      ["next_cursor", Array.from(p.nextCursor)],
     ]),
   );
 }
@@ -12293,8 +12680,7 @@ export function decodeExtractorListResponse(bytes: Uint8Array): ExtractorListRes
         createdAtUnixNanos: asBig(field(im, "created_at_unix_nanos")),
       };
     }),
-    total: asNum(field(m, "total")),
-    isFinal: asBool(field(m, "is_final")),
+    nextCursor: decodeByteArray(field(m, "next_cursor")),
   };
 }
 
@@ -16615,24 +17001,31 @@ export function decodeEmbedCredentialDeleteResponse(
 // ENTITY_TYPE_LIST.
 // ---------------------------------------------------------------------------
 
-/** ENTITY_TYPE_LIST (`0x0139`): the entity types the caller's scope resolves,
- * each with the numeric id every other entity op takes. */
+/** Largest `limit` one `ENTITY_TYPE_LIST_REQ` may ask for. */
+export const ENTITY_TYPE_LIST_MAX_LIMIT = 1000;
+
+/** ENTITY_TYPE_LIST (`0x0139`): one page of the entity types the caller's
+ * scope resolves, each with the numeric id every other entity op takes,
+ * ordered by type name. `limit` is validated server-side to
+ * 1..={@link ENTITY_TYPE_LIST_MAX_LIMIT}; `cursor` is empty on the first
+ * page, otherwise the prior page's `nextCursor`. */
 export interface EntityTypeListRequest {
-  /** Effective identity this listing runs as. Absent (the common case) means
-   * it runs as the connection's own key-bound identity. */
+  limit: number;
+  /** Empty on the first page; otherwise the opaque `nextCursor`. */
+  cursor: Uint8Array;
+  /** Effective identity this list runs as. `null` (CBOR-omitted) runs as the
+   * connection's own key-bound identity. */
   actAs?: ActAs | null;
 }
 
-/** Encode an ENTITY_TYPE_LIST (`0x0139`) request. Encodes to an empty CBOR
- * map when no selector is set, like every other selector-only request. */
+/** Encode an ENTITY_TYPE_LIST (`0x0139`) request. */
 export function encodeEntityTypeList(p: EntityTypeListRequest): Uint8Array {
-  return toCbor(requestMapWithActAs([], p.actAs));
+  return encodePageRequest(p);
 }
 
 /** Decode an ENTITY_TYPE_LIST (`0x0139`) request payload. */
 export function decodeEntityTypeList(bytes: Uint8Array): EntityTypeListRequest {
-  const m = asMap(fromCbor(bytes));
-  return { actAs: decodeOptActAs(m) };
+  return decodePageRequest(bytes);
 }
 
 /** One row in an {@link EntityTypeListResponseFrame}: the `entityTypeId`
@@ -16646,11 +17039,14 @@ export interface EntityTypeListItem {
   createdAtUnixNanos: bigint;
 }
 
-/** ENTITY_TYPE_LIST_RESP (`0x01B9`): a single-frame snapshot of the entity
- * type registry as the caller's scope resolves it. */
+/** ENTITY_TYPE_LIST_RESP (`0x01B9`): one page of entity types as the
+ * caller's scope resolves them. A non-empty `nextCursor` means rows may
+ * follow; a page can hold fewer than `limit` rows, even none, so page until
+ * `nextCursor` is empty. */
 export interface EntityTypeListResponseFrame {
   items: EntityTypeListItem[];
-  total: number;
+  /** Empty when the listing is exhausted; otherwise resume from it. */
+  nextCursor: Uint8Array;
 }
 
 /** Encode an ENTITY_TYPE_LIST_RESP (`0x01B9`) payload. */
@@ -16669,7 +17065,7 @@ export function encodeEntityTypeListResponse(p: EntityTypeListResponseFrame): Ui
             ]),
         ),
       ],
-      ["total", p.total],
+      ["next_cursor", Array.from(p.nextCursor)],
     ]),
   );
 }
@@ -16687,7 +17083,7 @@ export function decodeEntityTypeListResponse(bytes: Uint8Array): EntityTypeListR
         createdAtUnixNanos: asBig(field(im, "created_at_unix_nanos")),
       };
     }),
-    total: asNum(field(m, "total")),
+    nextCursor: decodeByteArray(field(m, "next_cursor")),
   };
 }
 

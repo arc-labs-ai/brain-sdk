@@ -61,6 +61,8 @@ pub enum Opcode {
     MemoryListResp = 0x00A7,
     MemoryInspectReq = 0x0028,
     MemoryInspectResp = 0x00A8,
+    MemoryFeedbackReq = 0x0029,
+    MemoryFeedbackResp = 0x00A9,
     EncodeVectorDirectReq = 0x002A,
     EncodeVectorDirectResp = 0x00AA,
 
@@ -70,6 +72,8 @@ pub enum Opcode {
     SessionGetResp = 0x00AC,
     MemorySimilarReq = 0x002D,
     MemorySimilarResp = 0x00AD,
+    MemorySpeakersReq = 0x002E,
+    MemorySpeakersResp = 0x00AE,
 
     // Subscriptions (server push).
     SubscribeReq = 0x0030,
@@ -290,6 +294,10 @@ mod tests {
         assert_eq!(Opcode::LinkResp.as_u16(), 0x00A5);
         assert_eq!(Opcode::UnlinkReq.as_u16(), 0x0026);
         assert_eq!(Opcode::UnlinkResp.as_u16(), 0x00A6);
+        assert_eq!(Opcode::MemoryFeedbackReq.as_u16(), 0x0029);
+        assert_eq!(Opcode::MemoryFeedbackResp.as_u16(), 0x00A9);
+        assert_eq!(Opcode::MemorySpeakersReq.as_u16(), 0x002E);
+        assert_eq!(Opcode::MemorySpeakersResp.as_u16(), 0x00AE);
         assert_eq!(Opcode::MemoryListReq.as_u16(), 0x0027);
         assert_eq!(Opcode::MemoryListResp.as_u16(), 0x00A7);
         assert_eq!(Opcode::EncodeVectorDirectReq.as_u16(), 0x002A);

@@ -8,9 +8,10 @@
 //! accept either the builder (via `.build()`) or a hand-built wire struct.
 
 use crate::wire::types::{
-    permissions, ActAs, EncodeRequest, ForgetMode, ForgetRequest, MemoryKindWire,
-    MemoryListStateWire, RecallRequest, RecallScopeWire, ReextractRequest, ResolvedCell,
-    RestoreRequest, SourceContext, WaitMode, WantWire, WireMemoryId, WireUuid,
+    permissions, ActAs, EncodeRequest, EntityTypeListRequest, ExtractorListRequest, ForgetMode,
+    ForgetRequest, MemoryKindWire, MemoryListStateWire, MemorySpeakersRequest, RecallRequest,
+    RecallScopeWire, ReextractRequest, ResolvedCell, RestoreRequest, SessionListRequest,
+    SourceContext, SpaceListRequest, WaitMode, WantWire, WireMemoryId, WireUuid,
 };
 
 /// Builder for an ENCODE request. The default session is 0 and source
@@ -454,6 +455,73 @@ impl ReextractRequest {
     pub fn new(memory_id: WireMemoryId) -> Self {
         Self {
             memory_id,
+            act_as: None,
+        }
+    }
+}
+
+impl MemorySpeakersRequest {
+    /// The first page of up to `limit` speakers under the connection's
+    /// identity; set `cursor` to a page's `next_cursor` to continue.
+    #[must_use]
+    pub fn new(limit: u32) -> Self {
+        Self {
+            limit,
+            cursor: Vec::new(),
+            act_as: None,
+        }
+    }
+}
+
+impl SessionListRequest {
+    /// The first page of up to `limit` sessions under the connection's
+    /// identity; set `cursor` to a page's `next_cursor` to continue.
+    #[must_use]
+    pub fn new(limit: u32) -> Self {
+        Self {
+            limit,
+            cursor: Vec::new(),
+            act_as: None,
+        }
+    }
+}
+
+impl SpaceListRequest {
+    /// The first page of up to `limit` spaces under the connection's
+    /// identity; set `cursor` to a page's `next_cursor` to continue, and
+    /// `spaces` to list only the named spaces.
+    #[must_use]
+    pub fn new(limit: u32) -> Self {
+        Self {
+            limit,
+            cursor: Vec::new(),
+            spaces: Vec::new(),
+            act_as: None,
+        }
+    }
+}
+
+impl EntityTypeListRequest {
+    /// The first page of up to `limit` entity types under the connection's
+    /// identity; set `cursor` to a page's `next_cursor` to continue.
+    #[must_use]
+    pub fn new(limit: u32) -> Self {
+        Self {
+            limit,
+            cursor: Vec::new(),
+            act_as: None,
+        }
+    }
+}
+
+impl ExtractorListRequest {
+    /// The first page of up to `limit` extractors under the connection's
+    /// identity; set `cursor` to a page's `next_cursor` to continue.
+    #[must_use]
+    pub fn new(limit: u32) -> Self {
+        Self {
+            limit,
+            cursor: Vec::new(),
             act_as: None,
         }
     }

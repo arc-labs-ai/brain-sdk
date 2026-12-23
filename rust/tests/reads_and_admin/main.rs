@@ -137,7 +137,9 @@ async fn serve(mut sock: TcpStream) {
         .await
         .expect("extractor list");
     assert_eq!(f.opcode, Opcode::ExtractorListReq as u16);
-    let _req: ExtractorListRequest = operation::request_body(&f);
+    let req: ExtractorListRequest = operation::request_body(&f);
+    assert_eq!(req.limit, 2);
+    assert_eq!(req.cursor, b"brain:class".to_vec());
     operation::write_reply(
         &mut sock,
         &f,
@@ -161,8 +163,7 @@ async fn serve(mut sock: TcpStream) {
                     created_at_unix_nanos: 20,
                 },
             ],
-            total: 2,
-            is_final: true,
+            next_cursor: b"brain:pattern".to_vec(),
         },
     )
     .await;
@@ -419,15 +420,15 @@ async fn reads_and_admin_verbs_over_connection() {
     );
     assert_eq!(redropped.value.schema_version, 0);
 
-    // EXTRACTOR_LIST — read-only introspection over the always-on extractors.
+    // EXTRACTOR_LIST — one page of the always-on extractors, resumed from a
+    // cursor.
+    let mut extractor_page = ExtractorListRequest::new(2);
+    extractor_page.cursor = b"brain:class".to_vec();
     let extractors = client
-        .extractor_list(
-            &ExtractorListRequest { act_as: None },
-            &brain_db_sdk::CallOptions::default(),
-        )
+        .extractor_list(&extractor_page, &brain_db_sdk::CallOptions::default())
         .await
         .expect("extractor_list");
-    assert_eq!(extractors.value.total, 2);
+    assert_eq!(extractors.value.next_cursor, b"brain:pattern".to_vec());
     assert_eq!(extractors.value.items.len(), 2);
     assert_eq!(extractors.value.items[0].name, "pattern");
     assert_eq!(extractors.value.items[1].kind, 1);

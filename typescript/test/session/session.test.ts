@@ -11,6 +11,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { BrainClient } from "../../src/client.js";
+import { SESSION_LIST_MAX_LIMIT } from "../../src/wire/types.js";
 import { connectFresh, itTarget } from "../common/harness.js";
 
 const T = itTarget();
@@ -23,8 +24,14 @@ function nonzeroSessionId(): bigint {
 }
 
 async function sessionIds(client: BrainClient): Promise<bigint[]> {
-  const listed = (await client.listSessions({ limit: 0, actAs: null })).value;
-  return listed.sessions.map((s) => s.sessionId);
+  const ids: bigint[] = [];
+  let cursor: Uint8Array = new Uint8Array();
+  do {
+    const page = (await client.listSessions({ limit: SESSION_LIST_MAX_LIMIT, cursor })).value;
+    ids.push(...page.sessions.map((s) => s.sessionId));
+    cursor = page.nextCursor;
+  } while (cursor.length > 0);
+  return ids;
 }
 
 describe.skipIf(T === null)("session (integration)", () => {

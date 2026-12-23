@@ -27,15 +27,22 @@ import {
   type MemoryListRequest,
   MemoryListDir,
   MemoryListSort,
+  SPACE_LIST_MAX_LIMIT,
 } from "../../src/wire/types.js";
 import { connectFresh, itTarget, rejectionOf } from "../common/harness.js";
 
 const T = itTarget();
 
 async function listSpaces(client: BrainClient): Promise<number> {
-  const listed = (await client.listSpaces({ limit: 0, actAs: null })).value;
-  expect(typeof listed.crossShardComplete).toBe("boolean");
-  return listed.spaces.length;
+  let count = 0;
+  let cursor: Uint8Array = new Uint8Array();
+  do {
+    const page = (await client.listSpaces({ limit: SPACE_LIST_MAX_LIMIT, cursor })).value;
+    expect(typeof page.crossShardComplete).toBe("boolean");
+    count += page.spaces.length;
+    cursor = page.nextCursor;
+  } while (cursor.length > 0);
+  return count;
 }
 
 /** A plain enumeration of the caller's space, newest first. */

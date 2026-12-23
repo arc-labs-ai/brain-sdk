@@ -253,6 +253,11 @@ export const codecs: Record<string, Codec> = {
   resp_session_get: payloadRoundTrip(t.decodeSessionGetResponse, t.encodeSessionGetResponse),
   req_session_list: payloadRoundTrip(t.decodeSessionList, t.encodeSessionList),
   resp_session_list: payloadRoundTrip(t.decodeSessionListResponse, t.encodeSessionListResponse),
+  req_memory_speakers: payloadRoundTrip(t.decodeMemorySpeakers, t.encodeMemorySpeakers),
+  resp_memory_speakers: payloadRoundTrip(
+    t.decodeMemorySpeakersResponse,
+    t.encodeMemorySpeakersResponse,
+  ),
   req_session_delete: payloadRoundTrip(t.decodeSessionDelete, t.encodeSessionDelete),
   resp_session_delete: payloadRoundTrip(
     t.decodeSessionDeleteResponse,

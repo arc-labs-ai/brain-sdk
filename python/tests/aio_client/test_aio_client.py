@@ -30,8 +30,12 @@ from brain_db_sdk.wire.types import (
     EncodeRequest,
     ErrorCategory,
     ExchangeMember,
+    FeedbackVerdict,
     ForgetResponse,
     Known,
+    MemoryFeedbackItem,
+    MemoryFeedbackRequest,
+    MemoryFeedbackResponse,
     MemoryInspectRequest,
     MemoryLifecycle,
     MemoryLifecycleState,
@@ -45,6 +49,8 @@ from brain_db_sdk.wire.types import (
     MemorySimilarItem,
     MemorySimilarRequest,
     MemorySimilarResponse,
+    MemorySpeakersRequest,
+    MemorySpeakersResponse,
     RecallResponseFrame,
     decode_payload,
     encode_payload,
@@ -363,6 +369,52 @@ async def test_memory_similar_sends_the_seed_and_returns_scored_rows() -> None:
         decoded = (await client.memory_similar(request)).value
         assert [item.memory.counts.value.people for item in decoded.items] == [2]
         assert decoded == response
+
+
+async def test_memory_feedback_sends_the_verdicts_and_returns_what_was_recorded() -> None:
+    request = MemoryFeedbackRequest(
+        items=[
+            MemoryFeedbackItem(1 << 96, FeedbackVerdict.USED),
+            MemoryFeedbackItem(7, FeedbackVerdict.WRONG, bytes([9]) * 16),
+        ]
+    )
+    response = MemoryFeedbackResponse(1, [7], [bytes([3]) * 16], 1700)
+
+    async def handler(session: MockSession) -> None:
+        await session.handshake()
+        frame = await session.read()
+        assert frame.opcode == int(Opcode.MEMORY_FEEDBACK_REQ)
+        assert decode_payload(MemoryFeedbackRequest, frame.payload) == request
+        await session.write(Opcode.MEMORY_FEEDBACK_RESP, frame.stream_id, encode_payload(response))
+        await asyncio.sleep(0.5)
+
+    async with MockBrain(handler) as server, await _client(server) as client:
+        assert (await client.memory_feedback(request)).value == response
+
+
+async def test_memory_speakers_follows_the_cursor_to_the_end() -> None:
+    cursor = b"\x05" * 32
+    pages = [MemorySpeakersResponse(["Ada"], cursor), MemorySpeakersResponse(["Grace"], b"")]
+
+    async def handler(session: MockSession) -> None:
+        await session.handshake()
+        for expected_cursor, page in [(b"", pages[0]), (cursor, pages[1])]:
+            frame = await session.read()
+            assert frame.opcode == int(Opcode.MEMORY_SPEAKERS_REQ)
+            assert decode_payload(MemorySpeakersRequest, frame.payload).cursor == expected_cursor
+            await session.write(Opcode.MEMORY_SPEAKERS_RESP, frame.stream_id, encode_payload(page))
+        await asyncio.sleep(0.5)
+
+    async with MockBrain(handler) as server, await _client(server) as client:
+        request = MemorySpeakersRequest(limit=50)
+        names: list[str] = []
+        while True:
+            page = (await client.memory_speakers(request)).value
+            names += page.speakers
+            if not page.next_cursor:
+                break
+            request.cursor = page.next_cursor
+        assert names == ["Ada", "Grace"]
 
 
 # --------------------------------------------------------------------------

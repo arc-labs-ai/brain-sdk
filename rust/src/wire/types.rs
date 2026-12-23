@@ -1230,6 +1230,26 @@ pub struct InspectIndexWire {
     pub index: InspectIndexNameWire,
     pub state: MemoryPipelineWire,
     pub at: Option<u64>,
+    /// What the index holds for this memory. Present only once the index is
+    /// settled and the inspection read the sections that count it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holds: Option<InspectIndexHoldsWire>,
+}
+
+/// What one index holds for a memory, keyed by the index it describes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum InspectIndexHoldsWire {
+    /// Distinct analyzed terms across the indexed text fields.
+    Text { terms: u64, fields: u32 },
+    /// Dimensions of the memory's embedding.
+    Meaning { dims: u32 },
+    /// Questions the memory answers.
+    Question { questions: u64 },
+    /// Entities the memory mentions and relations it evidences.
+    Graph { entities: u64, relations: u64 },
+    /// Memory links in either direction.
+    RelationshipSearch { links: u64 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -3212,12 +3232,26 @@ pub struct MemoryHistoryEntry {
     pub object_id: Option<WireUuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by_memory: Option<WireMemoryId>,
+    /// The subject a `Subject` change acted as; absent for any other actor.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         with = "crate::wire::cbor::opt_byte_array16"
     )]
     pub actor: Option<WireUuid>,
+    /// Absent when the change recorded no actor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor_kind: Option<MemoryHistoryActorKind>,
+}
+
+/// Who made a history change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryHistoryActorKind {
+    /// Brain's extraction derived the change from the memory's text.
+    Extraction,
+    /// A caller's write; `actor` names the subject it acted as.
+    Subject,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -3420,7 +3454,13 @@ pub struct MemoryPipelineStageRecordWire {
     #[serde(flatten)]
     pub state: MemoryPipelineStageStateWire,
     pub attempt: u64,
+    /// Unix nanoseconds the stage reached `state`.
     pub at: Option<u64>,
+    /// Unix nanoseconds the stage became runnable in this attempt. `at −
+    /// queued_at` is the stage's span, waiting included. Omitted when the
+    /// attempt recorded no queue time for the stage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queued_at: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -3474,6 +3514,316 @@ pub struct MemorySimilarResponse {
     pub items: Vec<MemorySimilarItem>,
     /// The search budget stopped the query before it could complete.
     pub incomplete: bool,
+}
+
+// ===========================================================================
+// MEMORY_FEEDBACK — the caller's verdicts on recalled memories.
+// ===========================================================================
+
+/// Most items one `MEMORY_FEEDBACK_REQ` may carry.
+pub const MEMORY_FEEDBACK_MAX_ITEMS: usize = 64;
+
+/// Most current claims one `MEMORY_FEEDBACK_RESP` names in `wrong_claims`.
+pub const MEMORY_FEEDBACK_MAX_WRONG_CLAIMS: usize = 32;
+
+/// What the caller did with one recalled memory.
+///
+/// `Wrong` is a ranking signal, not a correction: the reply names the claims
+/// the memory evidences, and a claim changes only by an explicit
+/// `STATEMENT_SUPERSEDE` or `STATEMENT_RETRACT`. A verdict byte the server
+/// does not name refuses the whole frame.
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr, serde_repr::Deserialize_repr,
+)]
+#[repr(u8)]
+pub enum FeedbackVerdictWire {
+    /// The memory contributed to the caller's answer.
+    Used = 0,
+    /// The memory was recalled and not used.
+    NotUsed = 1,
+    /// The memory states something the caller found to be false.
+    Wrong = 2,
+}
+
+/// One memory's verdict inside a [`MemoryFeedbackRequest`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryFeedbackItem {
+    pub memory_id: WireMemoryId,
+    pub verdict: FeedbackVerdictWire,
+    /// The claim the verdict is about, when the caller can name one.
+    #[serde(
+        with = "crate::wire::cbor::opt_byte_array16",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub statement_id: Option<WireUuid>,
+}
+
+/// A feedback frame outside the bounds `MEMORY_FEEDBACK` accepts. A frame
+/// that breaks one is refused whole, at construction and at decode.
+#[derive(thiserror::Error, Clone, Debug, PartialEq, Eq)]
+pub enum MemoryFeedbackBoundError {
+    #[error("items must name at least one memory")]
+    NoItems,
+    #[error("items carries {count} entries; at most {MEMORY_FEEDBACK_MAX_ITEMS} are accepted")]
+    TooManyItems { count: usize },
+    #[error("memory {memory_id:#x} appears in items more than once")]
+    DuplicateMemory { memory_id: WireMemoryId },
+    #[error(
+        "recorded plus unknown is {count}; at most {MEMORY_FEEDBACK_MAX_ITEMS} items are answered"
+    )]
+    TooManyOutcomes { count: usize },
+    #[error(
+        "wrong_claims carries {count} claims; at most {MEMORY_FEEDBACK_MAX_WRONG_CLAIMS} are named"
+    )]
+    TooManyWrongClaims { count: usize },
+}
+
+/// `MEMORY_FEEDBACK_REQ` (0x0029) — the caller's verdicts on memories a
+/// recall returned. When the envelope carries an idempotency key, a repeat is
+/// answered from the first application's receipt and counts once.
+///
+/// Holds 1..=[`MEMORY_FEEDBACK_MAX_ITEMS`] items, each naming a distinct
+/// memory. [`MemoryFeedbackRequest::new`] and the decoder refuse anything
+/// else.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    try_from = "MemoryFeedbackRequestFields",
+    into = "MemoryFeedbackRequestFields"
+)]
+pub struct MemoryFeedbackRequest {
+    recall_request_id: Option<WireUuid>,
+    items: Vec<MemoryFeedbackItem>,
+    act_as: Option<ActAs>,
+}
+
+impl MemoryFeedbackRequest {
+    /// Build a feedback request, refusing empty or oversized `items`, and a
+    /// memory named twice.
+    pub fn new(
+        recall_request_id: Option<WireUuid>,
+        items: Vec<MemoryFeedbackItem>,
+        act_as: Option<ActAs>,
+    ) -> Result<Self, MemoryFeedbackBoundError> {
+        if items.is_empty() {
+            return Err(MemoryFeedbackBoundError::NoItems);
+        }
+        if items.len() > MEMORY_FEEDBACK_MAX_ITEMS {
+            return Err(MemoryFeedbackBoundError::TooManyItems { count: items.len() });
+        }
+        let mut ids = [0 as WireMemoryId; MEMORY_FEEDBACK_MAX_ITEMS];
+        let ids = &mut ids[..items.len()];
+        for (slot, item) in ids.iter_mut().zip(&items) {
+            *slot = item.memory_id;
+        }
+        ids.sort_unstable();
+        if let Some(pair) = ids.windows(2).find(|pair| pair[0] == pair[1]) {
+            return Err(MemoryFeedbackBoundError::DuplicateMemory { memory_id: pair[0] });
+        }
+        Ok(Self {
+            recall_request_id,
+            items,
+            act_as,
+        })
+    }
+
+    /// The recall whose results this feedback judges, when the caller kept it.
+    #[must_use]
+    pub fn recall_request_id(&self) -> Option<WireUuid> {
+        self.recall_request_id
+    }
+
+    /// The verdicts, one per distinct memory.
+    #[must_use]
+    pub fn items(&self) -> &[MemoryFeedbackItem] {
+        &self.items
+    }
+
+    /// Effective identity this feedback runs as; `None` runs it as the
+    /// connection's own key-bound identity.
+    #[must_use]
+    pub fn act_as(&self) -> Option<&ActAs> {
+        self.act_as.as_ref()
+    }
+
+    /// Replace the effective identity. The items are untouched, so the
+    /// request stays within its bounds.
+    pub fn set_act_as(&mut self, act_as: Option<ActAs>) {
+        self.act_as = act_as;
+    }
+}
+
+/// Wire form of [`MemoryFeedbackRequest`]; decoding goes through
+/// [`MemoryFeedbackRequest::new`].
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MemoryFeedbackRequestFields {
+    #[serde(
+        with = "crate::wire::cbor::opt_byte_array16",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    recall_request_id: Option<WireUuid>,
+    items: Vec<MemoryFeedbackItem>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    act_as: Option<ActAs>,
+}
+
+impl TryFrom<MemoryFeedbackRequestFields> for MemoryFeedbackRequest {
+    type Error = MemoryFeedbackBoundError;
+
+    fn try_from(fields: MemoryFeedbackRequestFields) -> Result<Self, Self::Error> {
+        Self::new(fields.recall_request_id, fields.items, fields.act_as)
+    }
+}
+
+impl From<MemoryFeedbackRequest> for MemoryFeedbackRequestFields {
+    fn from(request: MemoryFeedbackRequest) -> Self {
+        Self {
+            recall_request_id: request.recall_request_id,
+            items: request.items,
+            act_as: request.act_as,
+        }
+    }
+}
+
+/// `MEMORY_FEEDBACK_RESP` (0x00A9) — what one feedback request recorded.
+///
+/// `recorded` counts the items applied; `unknown` names the memories absent
+/// from the caller's `(namespace, space)`, which are not recorded. Together
+/// they answer at most [`MEMORY_FEEDBACK_MAX_ITEMS`] items. `wrong_claims`
+/// names at most [`MEMORY_FEEDBACK_MAX_WRONG_CLAIMS`] current claims that the
+/// `Wrong` memories evidence, for the caller to supersede or retract.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    try_from = "MemoryFeedbackResponseFields",
+    into = "MemoryFeedbackResponseFields"
+)]
+pub struct MemoryFeedbackResponse {
+    recorded: u32,
+    unknown: Vec<WireMemoryId>,
+    wrong_claims: Vec<WireUuid>,
+    recorded_at_unix_nanos: u64,
+}
+
+impl MemoryFeedbackResponse {
+    /// Build a feedback reply, refusing more answered items than a request
+    /// may carry and more than [`MEMORY_FEEDBACK_MAX_WRONG_CLAIMS`] claims.
+    pub fn new(
+        recorded: u32,
+        unknown: Vec<WireMemoryId>,
+        wrong_claims: Vec<WireUuid>,
+        recorded_at_unix_nanos: u64,
+    ) -> Result<Self, MemoryFeedbackBoundError> {
+        let count = (recorded as usize).saturating_add(unknown.len());
+        if count > MEMORY_FEEDBACK_MAX_ITEMS {
+            return Err(MemoryFeedbackBoundError::TooManyOutcomes { count });
+        }
+        if wrong_claims.len() > MEMORY_FEEDBACK_MAX_WRONG_CLAIMS {
+            return Err(MemoryFeedbackBoundError::TooManyWrongClaims {
+                count: wrong_claims.len(),
+            });
+        }
+        Ok(Self {
+            recorded,
+            unknown,
+            wrong_claims,
+            recorded_at_unix_nanos,
+        })
+    }
+
+    /// Items applied.
+    #[must_use]
+    pub fn recorded(&self) -> u32 {
+        self.recorded
+    }
+
+    /// Memories absent from the caller's space; not recorded.
+    #[must_use]
+    pub fn unknown(&self) -> &[WireMemoryId] {
+        &self.unknown
+    }
+
+    /// Current claims the `Wrong` memories evidence.
+    #[must_use]
+    pub fn wrong_claims(&self) -> &[WireUuid] {
+        &self.wrong_claims
+    }
+
+    /// When the feedback was first applied; a repeat answers the same time.
+    #[must_use]
+    pub fn recorded_at_unix_nanos(&self) -> u64 {
+        self.recorded_at_unix_nanos
+    }
+}
+
+/// Wire form of [`MemoryFeedbackResponse`]; decoding goes through
+/// [`MemoryFeedbackResponse::new`].
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct MemoryFeedbackResponseFields {
+    recorded: u32,
+    unknown: Vec<WireMemoryId>,
+    #[serde(with = "crate::wire::cbor::vec_byte_array16")]
+    wrong_claims: Vec<WireUuid>,
+    recorded_at_unix_nanos: u64,
+}
+
+impl TryFrom<MemoryFeedbackResponseFields> for MemoryFeedbackResponse {
+    type Error = MemoryFeedbackBoundError;
+
+    fn try_from(fields: MemoryFeedbackResponseFields) -> Result<Self, Self::Error> {
+        Self::new(
+            fields.recorded,
+            fields.unknown,
+            fields.wrong_claims,
+            fields.recorded_at_unix_nanos,
+        )
+    }
+}
+
+impl From<MemoryFeedbackResponse> for MemoryFeedbackResponseFields {
+    fn from(response: MemoryFeedbackResponse) -> Self {
+        Self {
+            recorded: response.recorded,
+            unknown: response.unknown,
+            wrong_claims: response.wrong_claims,
+            recorded_at_unix_nanos: response.recorded_at_unix_nanos,
+        }
+    }
+}
+
+// ===========================================================================
+// MEMORY_SPEAKERS — the speakers a space's live memories name.
+// ===========================================================================
+
+/// Largest `limit` one `MEMORY_SPEAKERS_REQ` may ask for.
+pub const MEMORY_SPEAKERS_MAX_LIMIT: u32 = 100;
+
+/// Most speaker registry rows one `MEMORY_SPEAKERS` page scans; a page stops
+/// there and returns a `next_cursor` even when it holds fewer than `limit`
+/// names.
+pub const MEMORY_SPEAKERS_MAX_SCAN: usize = 1024;
+
+/// `MEMORY_SPEAKERS_REQ` (0x002E) — a page of the speaker names live memories
+/// in the effective space carry, in an order that is stable and opaque.
+/// `limit` is validated server-side to `1..=MEMORY_SPEAKERS_MAX_LIMIT`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemorySpeakersRequest {
+    pub limit: u32,
+    /// Empty on the first page; otherwise the opaque `next_cursor`.
+    pub cursor: Vec<u8>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub act_as: Option<ActAs>,
+}
+
+/// `MEMORY_SPEAKERS_RESP` (0x00AE) — one page of speaker names, each exactly
+/// what the `MEMORY_LIST` `speaker` filter accepts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemorySpeakersResponse {
+    pub speakers: Vec<String>,
+    /// Empty at the end of the registry; otherwise resume from it.
+    pub next_cursor: Vec<u8>,
 }
 
 // ===========================================================================
@@ -5185,19 +5535,40 @@ pub struct SpaceCreateResponse {
     pub session_count: u32,
 }
 
-/// SPACE_LIST (`0x0071`). Lists the caller's namespace's spaces. `limit == 0`
-/// means "no cap".
+/// Largest `limit` one `SPACE_LIST_REQ` may ask for.
+pub const SPACE_LIST_MAX_LIMIT: u32 = 1000;
+
+/// Most space strings one `SPACE_LIST_REQ` may name in `spaces`.
+pub const SPACE_LIST_MAX_SPACES: usize = 200;
+
+/// SPACE_LIST (`0x0071`). One page of the caller's namespace's spaces, in
+/// the namespace's stable space order. `limit` is validated server-side to
+/// `1..=SPACE_LIST_MAX_LIMIT`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpaceListRequest {
     pub limit: u32,
+    /// Empty on the first page; otherwise the opaque `next_cursor`.
+    pub cursor: Vec<u8>,
+    /// Empty lists every space. Otherwise `1..=SPACE_LIST_MAX_SPACES`
+    /// distinct space strings, each as `act_as.space` names a space: the
+    /// page holds only those of them that exist in the caller's namespace,
+    /// still in space order and paged by `limit` and `cursor`. A string
+    /// naming no space of the caller's namespace is absent from the page,
+    /// not refused. Brain refuses more than `SPACE_LIST_MAX_SPACES`, a
+    /// repeated string, or one `act_as.space` refuses, naming `spaces`.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub spaces: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub act_as: Option<ActAs>,
 }
 
-/// SPACE_LIST_RESP (`0x00F1`).
+/// SPACE_LIST_RESP (`0x00F1`). A page can hold fewer than `limit` spaces,
+/// even none, and still carry a `next_cursor`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpaceListResponse {
     pub spaces: Vec<SpaceView>,
+    /// Empty when the listing is exhausted; otherwise resume from it.
+    pub next_cursor: Vec<u8>,
     /// `true` when the listing covers every shard. Brain lists only the
     /// caller-shard's spaces, so this is `false` until cross-shard
     /// scatter-gather lands — treat `false` as "partial".
@@ -5278,11 +5649,17 @@ pub struct SessionGetRequest {
     pub act_as: Option<ActAs>,
 }
 
-/// SESSION_LIST (`0x0074`). Lists one `(namespace, space)`'s sessions
-/// newest-first. `limit == 0` means "no cap".
+/// Largest `limit` one `SESSION_LIST_REQ` may ask for.
+pub const SESSION_LIST_MAX_LIMIT: u32 = 1000;
+
+/// SESSION_LIST (`0x0074`). One page of one `(namespace, space)`'s sessions,
+/// most recently active first. `limit` is validated server-side to
+/// `1..=SESSION_LIST_MAX_LIMIT`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionListRequest {
     pub limit: u32,
+    /// Empty on the first page; otherwise the opaque `next_cursor`.
+    pub cursor: Vec<u8>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub act_as: Option<ActAs>,
 }
@@ -5294,6 +5671,8 @@ pub struct SessionListResponse {
     #[serde(with = "serde_bytes")]
     pub space_id: WireUuid,
     pub sessions: Vec<SessionView>,
+    /// Empty when the listing is exhausted; otherwise resume from it.
+    pub next_cursor: Vec<u8>,
 }
 
 /// SESSION_DELETE (`0x0075`). Removes a session's memories + graph rows.
@@ -6021,14 +6400,17 @@ pub struct GetCapabilitiesResponse {
 // EXTRACTOR_LIST.
 // ===========================================================================
 
-/// EXTRACTOR_LIST (`0x0124`). Extraction is always-on and takes no arguments,
-/// so every extractor registered for the effective namespace is returned. Kept
-/// as a struct (not a unit type) so the encoding matches every other request
-/// body (a CBOR map, empty when no selector is set).
-///
-/// Not `Copy`: the `act_as` selector owns two `String`s.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Largest `limit` one `EXTRACTOR_LIST_REQ` may ask for.
+pub const EXTRACTOR_LIST_MAX_LIMIT: u32 = 1000;
+
+/// EXTRACTOR_LIST (`0x0124`). One page of the extractors the effective scope
+/// resolves, ordered by qualified name. `limit` is validated server-side to
+/// `1..=EXTRACTOR_LIST_MAX_LIMIT`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExtractorListRequest {
+    pub limit: u32,
+    /// Empty on the first page; otherwise the opaque `next_cursor`.
+    pub cursor: Vec<u8>,
     /// Effective identity this listing runs as. `None` (omitted on the
     /// wire) means the op runs as the connection's own key-bound identity.
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -6047,13 +6429,13 @@ pub struct ExtractorListItem {
     pub created_at_unix_nanos: u64,
 }
 
-/// EXTRACTOR_LIST_RESP (`0x01A4`). Single-frame snapshot of the always-on
-/// extractor registry.
+/// EXTRACTOR_LIST_RESP (`0x01A4`). One page of extractors; a page can hold
+/// fewer than `limit` rows, even none, and still carry a `next_cursor`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExtractorListResponseFrame {
     pub items: Vec<ExtractorListItem>,
-    pub total: u32,
-    pub is_final: bool,
+    /// Empty when the listing is exhausted; otherwise resume from it.
+    pub next_cursor: Vec<u8>,
 }
 
 // ===========================================================================
@@ -7299,10 +7681,18 @@ pub struct EmbedCredentialDeleteResponse {
     pub existed: bool,
 }
 
-/// ENTITY_TYPE_LIST (`0x0139`). The entity types the caller can use, each
-/// with the numeric id every other entity op takes.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Largest `limit` one `ENTITY_TYPE_LIST_REQ` may ask for.
+pub const ENTITY_TYPE_LIST_MAX_LIMIT: u32 = 1000;
+
+/// ENTITY_TYPE_LIST (`0x0139`). One page of the entity types the caller can
+/// use, each with the numeric id every other entity op takes, ordered by
+/// type name. `limit` is validated server-side to
+/// `1..=ENTITY_TYPE_LIST_MAX_LIMIT`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EntityTypeListRequest {
+    pub limit: u32,
+    /// Empty on the first page; otherwise the opaque `next_cursor`.
+    pub cursor: Vec<u8>,
     /// Effective identity this listing runs as. `None` (omitted on the
     /// wire) means the op runs as the connection's own key-bound identity.
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -7323,12 +7713,14 @@ pub struct EntityTypeListItem {
     pub created_at_unix_nanos: u64,
 }
 
-/// ENTITY_TYPE_LIST_RESP (`0x01B9`). Single-frame snapshot of the entity
-/// type registry as the caller's scope resolves it.
+/// ENTITY_TYPE_LIST_RESP (`0x01B9`). One page of entity types as the
+/// caller's scope resolves them; a page can hold fewer than `limit` rows,
+/// even none, and still carry a `next_cursor`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EntityTypeListResponseFrame {
     pub items: Vec<EntityTypeListItem>,
-    pub total: u32,
+    /// Empty when the listing is exhausted; otherwise resume from it.
+    pub next_cursor: Vec<u8>,
 }
 
 #[cfg(test)]
@@ -7817,5 +8209,232 @@ mod query_hedge_tests {
         };
         let decoded: RecallTraceEmbed = from_cbor_bytes(&to_cbor_bytes(&hedged)).unwrap();
         assert!(decoded.query_hedge_fired && decoded.query_hedge_won);
+    }
+}
+
+#[cfg(test)]
+mod memory_feedback_tests {
+    use super::*;
+    use crate::wire::cbor::{from_cbor_bytes, to_cbor_bytes, CborError};
+
+    fn item(memory_id: WireMemoryId, verdict: FeedbackVerdictWire) -> MemoryFeedbackItem {
+        MemoryFeedbackItem {
+            memory_id,
+            verdict,
+            statement_id: None,
+        }
+    }
+
+    fn items(count: usize) -> Vec<MemoryFeedbackItem> {
+        (0..count)
+            .map(|i| item(1000 + i as WireMemoryId, FeedbackVerdictWire::Used))
+            .collect()
+    }
+
+    fn decode_fields(
+        fields: &MemoryFeedbackRequestFields,
+    ) -> Result<MemoryFeedbackRequest, CborError> {
+        from_cbor_bytes(&to_cbor_bytes(fields))
+    }
+
+    fn fields(items: Vec<MemoryFeedbackItem>) -> MemoryFeedbackRequestFields {
+        MemoryFeedbackRequestFields {
+            recall_request_id: None,
+            items,
+            act_as: None,
+        }
+    }
+
+    #[test]
+    fn feedback_request_round_trips_every_verdict_and_optional_field() {
+        let mut request = MemoryFeedbackRequest::new(
+            Some([7; 16]),
+            vec![
+                item(11, FeedbackVerdictWire::Used),
+                item(12, FeedbackVerdictWire::NotUsed),
+                MemoryFeedbackItem {
+                    memory_id: u128::MAX,
+                    verdict: FeedbackVerdictWire::Wrong,
+                    statement_id: Some([9; 16]),
+                },
+            ],
+            None,
+        )
+        .unwrap();
+        request.set_act_as(Some(ActAs {
+            namespace: "tenant".into(),
+            space: "main".into(),
+            subject: String::new(),
+            grant: permissions::ENCODE,
+        }));
+        assert_eq!(request.act_as().unwrap().namespace, "tenant");
+        assert_eq!(request.items().len(), 3);
+        assert_eq!(request.recall_request_id(), Some([7; 16]));
+        let back: MemoryFeedbackRequest = from_cbor_bytes(&to_cbor_bytes(&request)).unwrap();
+        assert_eq!(back, request);
+
+        let bare = MemoryFeedbackRequest::new(None, items(1), None).unwrap();
+        let value: ciborium::value::Value = from_cbor_bytes(&to_cbor_bytes(&bare)).unwrap();
+        let keys: Vec<_> = value
+            .as_map()
+            .unwrap()
+            .iter()
+            .filter_map(|(key, _)| key.as_text())
+            .collect();
+        assert_eq!(keys, ["items"], "absent optionals are omitted on the wire");
+    }
+
+    #[test]
+    fn feedback_request_bounds_refuse_at_construction_and_at_decode() {
+        let max = MemoryFeedbackRequest::new(None, items(MEMORY_FEEDBACK_MAX_ITEMS), None);
+        assert!(max.is_ok());
+        assert_eq!(
+            MemoryFeedbackRequest::new(None, Vec::new(), None),
+            Err(MemoryFeedbackBoundError::NoItems)
+        );
+        assert_eq!(
+            MemoryFeedbackRequest::new(None, items(MEMORY_FEEDBACK_MAX_ITEMS + 1), None),
+            Err(MemoryFeedbackBoundError::TooManyItems {
+                count: MEMORY_FEEDBACK_MAX_ITEMS + 1
+            })
+        );
+        let duplicate = vec![
+            item(5, FeedbackVerdictWire::Used),
+            item(6, FeedbackVerdictWire::NotUsed),
+            item(5, FeedbackVerdictWire::Wrong),
+        ];
+        assert_eq!(
+            MemoryFeedbackRequest::new(None, duplicate.clone(), None),
+            Err(MemoryFeedbackBoundError::DuplicateMemory { memory_id: 5 })
+        );
+
+        for refused in [
+            fields(Vec::new()),
+            fields(items(MEMORY_FEEDBACK_MAX_ITEMS + 1)),
+            fields(duplicate),
+        ] {
+            assert!(matches!(decode_fields(&refused), Err(CborError::Decode(_))));
+        }
+    }
+
+    #[test]
+    fn feedback_request_decode_refuses_unknown_fields_and_verdicts() {
+        let frame = to_cbor_bytes(&MemoryFeedbackRequest::new(None, items(1), None).unwrap());
+        let mut value: ciborium::value::Value = from_cbor_bytes(&frame).unwrap();
+        value
+            .as_map_mut()
+            .unwrap()
+            .push(("future".into(), ciborium::value::Value::Bool(true)));
+        assert!(from_cbor_bytes::<MemoryFeedbackRequest>(&to_cbor_bytes(&value)).is_err());
+
+        let mut value: ciborium::value::Value = from_cbor_bytes(&frame).unwrap();
+        let entries = value.as_map_mut().unwrap();
+        let items = entries[0].1.as_array_mut().unwrap();
+        for (key, verdict) in items[0].as_map_mut().unwrap() {
+            if key.as_text() == Some("verdict") {
+                *verdict = ciborium::value::Value::Integer(3.into());
+            }
+        }
+        assert!(from_cbor_bytes::<MemoryFeedbackRequest>(&to_cbor_bytes(&value)).is_err());
+    }
+
+    #[test]
+    fn feedback_response_round_trips_and_refuses_out_of_bounds_answers() {
+        let response = MemoryFeedbackResponse::new(2, vec![99], vec![[3; 16]], 1_700).unwrap();
+        let back: MemoryFeedbackResponse = from_cbor_bytes(&to_cbor_bytes(&response)).unwrap();
+        assert_eq!(back, response);
+        assert_eq!(
+            (
+                back.recorded(),
+                back.unknown(),
+                back.wrong_claims(),
+                back.recorded_at_unix_nanos()
+            ),
+            (2, &[99][..], &[[3; 16]][..], 1_700)
+        );
+
+        assert_eq!(
+            MemoryFeedbackResponse::new(64, vec![1], Vec::new(), 0),
+            Err(MemoryFeedbackBoundError::TooManyOutcomes { count: 65 })
+        );
+        assert_eq!(
+            MemoryFeedbackResponse::new(0, Vec::new(), vec![[0; 16]; 33], 0),
+            Err(MemoryFeedbackBoundError::TooManyWrongClaims { count: 33 })
+        );
+        let over = MemoryFeedbackResponseFields {
+            recorded: 0,
+            unknown: Vec::new(),
+            wrong_claims: vec![[0; 16]; MEMORY_FEEDBACK_MAX_WRONG_CLAIMS + 1],
+            recorded_at_unix_nanos: 0,
+        };
+        assert!(matches!(
+            from_cbor_bytes::<MemoryFeedbackResponse>(&to_cbor_bytes(&over)),
+            Err(CborError::Decode(_))
+        ));
+    }
+
+    /// The same bytes the Python and TypeScript mirrors pin for these values.
+    #[test]
+    fn feedback_and_speakers_bytes_match_the_binding_pins() {
+        let request = MemoryFeedbackRequest::new(
+            Some([7; 16]),
+            vec![
+                item(11, FeedbackVerdictWire::Used),
+                MemoryFeedbackItem {
+                    memory_id: 12,
+                    verdict: FeedbackVerdictWire::Wrong,
+                    statement_id: Some([9; 16]),
+                },
+            ],
+            None,
+        )
+        .unwrap();
+        let response = MemoryFeedbackResponse::new(1, vec![99], vec![[3; 16]], 1700).unwrap();
+        let speakers = MemorySpeakersRequest {
+            limit: 50,
+            cursor: vec![1, 2],
+            act_as: None,
+        };
+        let page = MemorySpeakersResponse {
+            speakers: vec!["Ada".into()],
+            next_cursor: Vec::new(),
+        };
+        let hex = |bytes: Vec<u8>| -> String {
+            use std::fmt::Write as _;
+            bytes.iter().fold(String::new(), |mut out, b| {
+                let _ = write!(out, "{b:02x}");
+                out
+            })
+        };
+        assert_eq!(hex(to_cbor_bytes(&request)), FEEDBACK_REQUEST_HEX);
+        assert_eq!(hex(to_cbor_bytes(&response)), FEEDBACK_RESPONSE_HEX);
+        assert_eq!(hex(to_cbor_bytes(&speakers)), SPEAKERS_REQUEST_HEX);
+        assert_eq!(hex(to_cbor_bytes(&page)), SPEAKERS_RESPONSE_HEX);
+    }
+
+    const FEEDBACK_REQUEST_HEX: &str = "a271726563616c6c5f726571756573745f69645007070707070707070707070707070707656974656d7382a2696d656d6f72795f69640b677665726469637400a3696d656d6f72795f69640c6776657264696374026c73746174656d656e745f69645009090909090909090909090909090909";
+    const FEEDBACK_RESPONSE_HEX: &str = "a4687265636f726465640167756e6b6e6f776e8118636c77726f6e675f636c61696d73815003030303030303030303030303030303767265636f726465645f61745f756e69785f6e616e6f731906a4";
+    const SPEAKERS_REQUEST_HEX: &str = "a2656c696d6974183266637572736f72820102";
+    const SPEAKERS_RESPONSE_HEX: &str = "a268737065616b65727381634164616b6e6578745f637572736f7280";
+
+    #[test]
+    fn speakers_request_and_response_round_trip() {
+        let mut request = MemorySpeakersRequest::new(MEMORY_SPEAKERS_MAX_LIMIT);
+        let first: ciborium::value::Value = from_cbor_bytes(&to_cbor_bytes(&request)).unwrap();
+        assert_eq!(
+            first.as_map().unwrap().len(),
+            2,
+            "act_as is omitted when unset"
+        );
+        request.cursor = vec![0xAB; 32];
+        let back: MemorySpeakersRequest = from_cbor_bytes(&to_cbor_bytes(&request)).unwrap();
+        assert_eq!(back, request);
+
+        let response = MemorySpeakersResponse {
+            speakers: vec!["Ada".into(), "Grace".into()],
+            next_cursor: Vec::new(),
+        };
+        let back: MemorySpeakersResponse = from_cbor_bytes(&to_cbor_bytes(&response)).unwrap();
+        assert_eq!(back, response);
     }
 }

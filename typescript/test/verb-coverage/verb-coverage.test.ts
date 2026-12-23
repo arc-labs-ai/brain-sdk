@@ -214,8 +214,9 @@ async function serveExtractorList(sock: net.Socket): Promise<void> {
 
   const f = await chan.read();
   expect(f.opcode, "EXTRACTOR_LIST opcode").toBe(0x0124);
-  // Empty request body — the registry is server-side state.
-  decodeExtractorList(f.payload);
+  const request = decodeExtractorList(f.payload);
+  expect(request.limit).toBe(2);
+  expect(request.cursor).toEqual(new Uint8Array([7]));
   await chan.write({
     opcode: Opcode.ExtractorListResp,
     flags: FLAG_EOS,
@@ -239,8 +240,7 @@ async function serveExtractorList(sock: net.Socket): Promise<void> {
           createdAtUnixNanos: 20n,
         },
       ],
-      total: 2,
-      isFinal: true,
+      nextCursor: new Uint8Array(),
     }),
   });
 
@@ -338,14 +338,13 @@ describe("schema-list over a mock server", () => {
 });
 
 describe("extractor-list over a mock server", () => {
-  it("returns the always-on extractor registry", async () => {
+  it("returns a page of the always-on extractor registry", async () => {
     const { server, port } = await startServer(serveExtractorList);
     try {
       const client = await BrainClient.connect("127.0.0.1", port, { auth: TEST_AUTH });
 
-      const resp = (await client.extractorList()).value;
-      expect(resp.total).toBe(2);
-      expect(resp.isFinal).toBe(true);
+      const resp = (await client.extractorList({ limit: 2, cursor: new Uint8Array([7]) })).value;
+      expect(resp.nextCursor).toEqual(new Uint8Array());
       expect(resp.items.map((i) => i.name)).toEqual(["pattern", "classifier"]);
       expect(resp.items.map((i) => i.kind)).toEqual([0, 1]);
 

@@ -90,6 +90,8 @@ PAYLOAD_TYPES = {
     "resp_memory_get": t.MemoryGetResponse,
     "req_memory_similar": t.MemorySimilarRequest,
     "resp_memory_similar": t.MemorySimilarResponse,
+    "req_memory_speakers": t.MemorySpeakersRequest,
+    "resp_memory_speakers": t.MemorySpeakersResponse,
     "req_session_get": t.SessionGetRequest,
     "resp_session_get": t.SessionView,
     "req_memory_inspect": t.MemoryInspectRequest,
@@ -1914,3 +1916,108 @@ def test_completed_lifecycle_state_decodes_with_and_without_extraction_yield() -
         "state": with_usage,
     }
     _lifecycle_round_trip(t.LifecycleEvent, event)
+
+
+# The Rust SDK pins the same bytes in `memory_feedback_tests`.
+_FEEDBACK_REQUEST_HEX = (
+    "a271726563616c6c5f726571756573745f69645007070707070707070707070707070707656974656d7382"
+    "a2696d656d6f72795f69640b677665726469637400a3696d656d6f72795f69640c6776657264696374026c"
+    "73746174656d656e745f69645009090909090909090909090909090909"
+)
+_FEEDBACK_RESPONSE_HEX = (
+    "a4687265636f726465640167756e6b6e6f776e8118636c77726f6e675f636c61696d7381500303030303"
+    "0303030303030303030303767265636f726465645f61745f756e69785f6e616e6f731906a4"
+)
+_SPEAKERS_REQUEST_HEX = "a2656c696d6974183266637572736f72820102"
+_SPEAKERS_RESPONSE_HEX = "a268737065616b65727381634164616b6e6578745f637572736f7280"
+
+
+def _feedback_items(count: int) -> list[t.MemoryFeedbackItem]:
+    return [t.MemoryFeedbackItem(1000 + i, t.FeedbackVerdict.USED) for i in range(count)]
+
+
+def test_memory_feedback_wire():
+    request = t.MemoryFeedbackRequest(
+        items=[
+            t.MemoryFeedbackItem(11, t.FeedbackVerdict.USED),
+            t.MemoryFeedbackItem(12, t.FeedbackVerdict.WRONG, bytes([9]) * 16),
+        ],
+        recall_request_id=bytes([7]) * 16,
+    )
+    assert encode_payload(request).hex() == _FEEDBACK_REQUEST_HEX
+    assert decode_payload(t.MemoryFeedbackRequest, bytes.fromhex(_FEEDBACK_REQUEST_HEX)) == request
+    response = t.MemoryFeedbackResponse(1, [99], [bytes([3]) * 16], 1700)
+    assert encode_payload(response).hex() == _FEEDBACK_RESPONSE_HEX
+    decoded = decode_payload(t.MemoryFeedbackResponse, bytes.fromhex(_FEEDBACK_RESPONSE_HEX))
+    assert decoded == response
+
+    act_as = {"namespace": "tenant", "space": "main"}
+    scoped = _lifecycle_round_trip(
+        t.MemoryFeedbackRequest,
+        {"items": [{"memory_id": 1 << 100, "verdict": 1}], "act_as": act_as},
+    )
+    assert scoped.items[0].verdict is t.FeedbackVerdict.NOT_USED
+    assert Opcode.MEMORY_FEEDBACK_REQ == 0x0029
+    assert Opcode.MEMORY_FEEDBACK_RESP == 0x00A9
+
+
+def test_memory_feedback_bounds():
+    t.MemoryFeedbackRequest(items=_feedback_items(t.MEMORY_FEEDBACK_MAX_ITEMS))
+    with pytest.raises(t.NoItems):
+        t.MemoryFeedbackRequest(items=[])
+    with pytest.raises(t.TooManyItems):
+        t.MemoryFeedbackRequest(items=_feedback_items(t.MEMORY_FEEDBACK_MAX_ITEMS + 1))
+    duplicate = [
+        t.MemoryFeedbackItem(5, t.FeedbackVerdict.USED),
+        t.MemoryFeedbackItem(5, t.FeedbackVerdict.WRONG),
+    ]
+    with pytest.raises(t.DuplicateMemory):
+        t.MemoryFeedbackRequest(items=duplicate)
+    with pytest.raises(t.TooManyOutcomes):
+        t.MemoryFeedbackResponse(64, [1], [], 0)
+    with pytest.raises(t.TooManyWrongClaims):
+        t.MemoryFeedbackResponse(0, [], [bytes(16)] * 33, 0)
+
+    item = {"memory_id": 5, "verdict": 0}
+    for body, refusal in (
+        ({"items": []}, "at least one memory"),
+        ({"items": [item, {**item, "verdict": 2}]}, "more than once"),
+        ({"items": [{"memory_id": i, "verdict": 0} for i in range(65)]}, "at most 64"),
+        ({"items": [item], "future": True}, "unknown field"),
+        ({"items": [{**item, "verdict": 3}]}, "FeedbackVerdict"),
+    ):
+        with pytest.raises(ValueError, match=refusal):
+            decode_payload(t.MemoryFeedbackRequest, to_cbor(body))
+    with pytest.raises(ValueError, match="at most 32"):
+        decode_payload(
+            t.MemoryFeedbackResponse,
+            to_cbor(
+                {
+                    "recorded": 0,
+                    "unknown": [],
+                    "wrong_claims": [bytes(16)] * 33,
+                    "recorded_at_unix_nanos": 0,
+                }
+            ),
+        )
+
+
+def test_memory_speakers_wire():
+    request = t.MemorySpeakersRequest(50, b"\x01\x02")
+    assert encode_payload(request).hex() == _SPEAKERS_REQUEST_HEX
+    assert decode_payload(t.MemorySpeakersRequest, bytes.fromhex(_SPEAKERS_REQUEST_HEX)) == request
+    page = t.MemorySpeakersResponse(["Ada"], b"")
+    assert encode_payload(page).hex() == _SPEAKERS_RESPONSE_HEX
+    assert decode_payload(t.MemorySpeakersResponse, bytes.fromhex(_SPEAKERS_RESPONSE_HEX)) == page
+    _lifecycle_round_trip(
+        t.MemorySpeakersRequest,
+        {
+            "limit": t.MEMORY_SPEAKERS_MAX_LIMIT,
+            "cursor": [],
+            "act_as": {"namespace": "n", "space": "s"},
+        },
+    )
+    with pytest.raises(ValueError, match="unknown field"):
+        decode_payload(t.MemorySpeakersRequest, to_cbor({"limit": 1, "cursor": [], "page": 2}))
+    assert Opcode.MEMORY_SPEAKERS_REQ == 0x002E
+    assert Opcode.MEMORY_SPEAKERS_RESP == 0x00AE

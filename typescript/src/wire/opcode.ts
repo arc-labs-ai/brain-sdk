@@ -52,6 +52,8 @@ export const Opcode = {
   MemoryListResp: 0x00a7,
   MemoryInspectReq: 0x0028,
   MemoryInspectResp: 0x00a8,
+  MemoryFeedbackReq: 0x0029,
+  MemoryFeedbackResp: 0x00a9,
   EncodeVectorDirectReq: 0x002a,
   EncodeVectorDirectResp: 0x00aa,
   MemoryGetReq: 0x002b,
@@ -60,6 +62,8 @@ export const Opcode = {
   SessionGetResp: 0x00ac,
   MemorySimilarReq: 0x002d,
   MemorySimilarResp: 0x00ad,
+  MemorySpeakersReq: 0x002e,
+  MemorySpeakersResp: 0x00ae,
 
   // Space + session registry ops (tenancy).
   SpaceCreateReq: 0x0070,

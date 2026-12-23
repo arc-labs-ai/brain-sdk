@@ -3060,6 +3060,75 @@
     }
    ]
   },
+  "InspectIndexHoldsWire": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Text",
+     "struct": [
+      {
+       "name": "terms",
+       "serde": {},
+       "type": "u64"
+      },
+      {
+       "name": "fields",
+       "serde": {},
+       "type": "u32"
+      }
+     ]
+    },
+    {
+     "name": "Meaning",
+     "struct": [
+      {
+       "name": "dims",
+       "serde": {},
+       "type": "u32"
+      }
+     ]
+    },
+    {
+     "name": "Question",
+     "struct": [
+      {
+       "name": "questions",
+       "serde": {},
+       "type": "u64"
+      }
+     ]
+    },
+    {
+     "name": "Graph",
+     "struct": [
+      {
+       "name": "entities",
+       "serde": {},
+       "type": "u64"
+      },
+      {
+       "name": "relations",
+       "serde": {},
+       "type": "u64"
+      }
+     ]
+    },
+    {
+     "name": "RelationshipSearch",
+     "struct": [
+      {
+       "name": "links",
+       "serde": {},
+       "type": "u64"
+      }
+     ]
+    }
+   ]
+  },
   "InspectIndexNameWire": {
    "encoding": "tagged",
    "repr": null,
@@ -3784,6 +3853,21 @@
        "type": "usize"
       }
      ]
+    }
+   ]
+  },
+  "MemoryHistoryActorKind": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Extraction"
+    },
+    {
+     "name": "Subject"
     }
    ]
   },
@@ -4534,6 +4618,14 @@
     {
      "discriminant": 173,
      "name": "MemorySimilarResp"
+    },
+    {
+     "discriminant": 46,
+     "name": "MemorySpeakersReq"
+    },
+    {
+     "discriminant": 174,
+     "name": "MemorySpeakersResp"
     },
     {
      "discriminant": 48,
@@ -6829,6 +6921,10 @@
      "payload": "MemorySimilarRequest"
     },
     {
+     "name": "MemorySpeakers",
+     "payload": "MemorySpeakersRequest"
+    },
+    {
      "name": "MemoryHistory",
      "payload": "MemoryHistoryRequest"
     },
@@ -7213,6 +7309,10 @@
     {
      "name": "MemorySimilar",
      "payload": "MemorySimilarResponse"
+    },
+    {
+     "name": "MemorySpeakers",
+     "payload": "MemorySpeakersResponse"
     },
     {
      "name": "MemoryHistory",
@@ -8701,6 +8801,8 @@
   "MemoryRelatedResp": 182,
   "MemorySimilarReq": 45,
   "MemorySimilarResp": 173,
+  "MemorySpeakersReq": 46,
+  "MemorySpeakersResp": 174,
   "MemorySupersedeReq": 55,
   "MemorySupersedeResp": 183,
   "Ping": 16,
@@ -11625,6 +11727,16 @@
   "EntityTypeListRequest": {
    "fields": [
     {
+     "name": "limit",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "cursor",
+     "serde": {},
+     "type": "Vec<u8>"
+    },
+    {
      "name": "act_as",
      "serde": {
       "default": true,
@@ -11643,9 +11755,9 @@
      "type": "Vec<EntityTypeListItem>"
     },
     {
-     "name": "total",
+     "name": "next_cursor",
      "serde": {},
-     "type": "u32"
+     "type": "Vec<u8>"
     }
    ],
    "serde": {}
@@ -12218,6 +12330,16 @@
   "ExtractorListRequest": {
    "fields": [
     {
+     "name": "limit",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "cursor",
+     "serde": {},
+     "type": "Vec<u8>"
+    },
+    {
      "name": "act_as",
      "serde": {
       "default": true,
@@ -12236,14 +12358,9 @@
      "type": "Vec<ExtractorListItem>"
     },
     {
-     "name": "total",
+     "name": "next_cursor",
      "serde": {},
-     "type": "u32"
-    },
-    {
-     "name": "is_final",
-     "serde": {},
-     "type": "bool"
+     "type": "Vec<u8>"
     }
    ],
    "serde": {}
@@ -13121,6 +13238,14 @@
      "name": "at",
      "serde": {},
      "type": "Option<u64>"
+    },
+    {
+     "name": "holds",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<InspectIndexHoldsWire>"
     }
    ],
    "serde": {}
@@ -14334,6 +14459,14 @@
       "with": "opt_byte_array16"
      },
      "type": "Option<[u8; 16]>"
+    },
+    {
+     "name": "actor_kind",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<MemoryHistoryActorKind>"
     }
    ],
    "serde": {}
@@ -14940,6 +15073,14 @@
      "name": "at",
      "serde": {},
      "type": "Option<u64>"
+    },
+    {
+     "name": "queued_at",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<u64>"
     }
    ],
    "serde": {}
@@ -15337,6 +15478,44 @@
       "with": "opt_byte_array16"
      },
      "type": "Option<[u8; 16]>"
+    }
+   ],
+   "serde": {}
+  },
+  "MemorySpeakersRequest": {
+   "fields": [
+    {
+     "name": "limit",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "cursor",
+     "serde": {},
+     "type": "Vec<u8>"
+    },
+    {
+     "name": "act_as",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<ActAs>"
+    }
+   ],
+   "serde": {}
+  },
+  "MemorySpeakersResponse": {
+   "fields": [
+    {
+     "name": "speakers",
+     "serde": {},
+     "type": "Vec<String>"
+    },
+    {
+     "name": "next_cursor",
+     "serde": {},
+     "type": "Vec<u8>"
     }
    ],
    "serde": {}
@@ -20376,6 +20555,11 @@
      "type": "u32"
     },
     {
+     "name": "cursor",
+     "serde": {},
+     "type": "Vec<u8>"
+    },
+    {
      "name": "act_as",
      "serde": {
       "default": true,
@@ -20399,6 +20583,11 @@
      "name": "sessions",
      "serde": {},
      "type": "Vec<SessionView>"
+    },
+    {
+     "name": "next_cursor",
+     "serde": {},
+     "type": "Vec<u8>"
     }
    ],
    "serde": {}
@@ -20765,6 +20954,19 @@
      "type": "u32"
     },
     {
+     "name": "cursor",
+     "serde": {},
+     "type": "Vec<u8>"
+    },
+    {
+     "name": "spaces",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Vec::is_empty"
+     },
+     "type": "Vec<String>"
+    },
+    {
      "name": "act_as",
      "serde": {
       "default": true,
@@ -20781,6 +20983,11 @@
      "name": "spaces",
      "serde": {},
      "type": "Vec<SpaceView>"
+    },
+    {
+     "name": "next_cursor",
+     "serde": {},
+     "type": "Vec<u8>"
     },
     {
      "name": "cross_shard_complete",

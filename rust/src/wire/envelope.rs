@@ -408,6 +408,7 @@ fn is_mutating(opcode: Opcode, body: &[u8]) -> bool {
             | Opcode::ForgetReq
             | Opcode::LinkReq
             | Opcode::UnlinkReq
+            | Opcode::MemoryFeedbackReq
             | Opcode::MaterializeProceduralReq
             | Opcode::EntityCreateReq
             | Opcode::EntityUpdateReq

@@ -11,6 +11,7 @@ from __future__ import annotations
 import random
 
 from brain_db_sdk.wire.types import (
+    SESSION_LIST_MAX_LIMIT,
     SessionCreateRequest,
     SessionDeleteRequest,
     SessionListRequest,
@@ -23,8 +24,14 @@ def _nonzero_session_id() -> int:
 
 
 def _session_ids(client) -> list[int]:
-    listed = client.list_sessions(SessionListRequest(limit=0)).value
-    return [s.session_id for s in listed.sessions]
+    ids: list[int] = []
+    request = SessionListRequest(SESSION_LIST_MAX_LIMIT)
+    while True:
+        page = client.list_sessions(request).value
+        ids.extend(s.session_id for s in page.sessions)
+        if not page.next_cursor:
+            return ids
+        request = SessionListRequest(SESSION_LIST_MAX_LIMIT, page.next_cursor)
 
 
 def test_session_crud_round_trip(it):

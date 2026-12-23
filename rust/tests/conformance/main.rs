@@ -323,6 +323,8 @@ fn registry() -> BTreeMap<&'static str, Checker> {
     payload!("resp_memory_get", MemoryGetResponse);
     payload!("req_memory_similar", MemorySimilarRequest);
     payload!("resp_memory_similar", MemorySimilarResponse);
+    payload!("req_memory_speakers", MemorySpeakersRequest);
+    payload!("resp_memory_speakers", MemorySpeakersResponse);
     payload!("req_memory_list", MemoryListRequest);
     payload!("resp_memory_list", MemoryListResponseFrame);
     payload!("req_memory_inspect", MemoryInspectRequest);

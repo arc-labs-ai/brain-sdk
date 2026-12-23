@@ -8,7 +8,29 @@
 #[path = "../common/mod.rs"]
 mod common;
 
-use brain_db_sdk::wire::types::{SessionCreateRequest, SessionDeleteRequest, SessionListRequest};
+use brain_db_sdk::wire::types::{
+    SessionCreateRequest, SessionDeleteRequest, SessionListRequest, SESSION_LIST_MAX_LIMIT,
+};
+use brain_db_sdk::BrainClient;
+
+/// Every session id the caller's space lists, paging until the cursor is
+/// empty: a page may be short of `limit` and still carry a cursor.
+async fn listed_session_ids(client: &BrainClient) -> Vec<u64> {
+    let mut request = SessionListRequest::new(SESSION_LIST_MAX_LIMIT);
+    let mut ids = Vec::new();
+    loop {
+        let page = client
+            .list_sessions(&request, &brain_db_sdk::CallOptions::default())
+            .await
+            .expect("list_sessions")
+            .value;
+        ids.extend(page.sessions.iter().map(|s| s.session_id));
+        if page.next_cursor.is_empty() {
+            return ids;
+        }
+        request.cursor = page.next_cursor;
+    }
+}
 
 #[tokio::test]
 async fn create_list_delete_round_trip() {
@@ -43,22 +65,8 @@ async fn create_list_delete_round_trip() {
     assert_eq!(created.value.session_id, session_id);
 
     // LIST the space's sessions — the one we just made must be present.
-    let listed = client
-        .list_sessions(
-            &SessionListRequest {
-                limit: 0,
-                act_as: None,
-            },
-            &brain_db_sdk::CallOptions::default(),
-        )
-        .await
-        .expect("list_sessions");
     assert!(
-        listed
-            .value
-            .sessions
-            .iter()
-            .any(|s| s.session_id == session_id),
+        listed_session_ids(&client).await.contains(&session_id),
         "the created session {session_id} appears in the listing"
     );
 
@@ -84,22 +92,8 @@ async fn create_list_delete_round_trip() {
     assert_eq!(deleted.value.session_id, session_id);
 
     // LIST again — the session must be gone.
-    let after = client
-        .list_sessions(
-            &SessionListRequest {
-                limit: 0,
-                act_as: None,
-            },
-            &brain_db_sdk::CallOptions::default(),
-        )
-        .await
-        .expect("list_sessions after delete");
     assert!(
-        !after
-            .value
-            .sessions
-            .iter()
-            .any(|s| s.session_id == session_id),
+        !listed_session_ids(&client).await.contains(&session_id),
         "the deleted session {session_id} is absent from the listing"
     );
 

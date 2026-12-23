@@ -201,7 +201,8 @@ def _serve_extractor_list(sock: socket.socket) -> None:
 
     f = read_frame(sock, buf)
     assert f.opcode == Opcode.EXTRACTOR_LIST_REQ
-    decode_payload(ExtractorListRequest, f.payload)
+    request = decode_payload(ExtractorListRequest, f.payload)
+    assert (request.limit, request.cursor) == (2, b"\x05")
     _write(
         sock,
         Opcode.EXTRACTOR_LIST_RESP,
@@ -226,8 +227,7 @@ def _serve_extractor_list(sock: socket.socket) -> None:
                         created_at_unix_nanos=43,
                     ),
                 ],
-                total=2,
-                is_final=True,
+                next_cursor=b"\x06",
             )
         ),
     )
@@ -241,9 +241,8 @@ def test_extractor_list_round_trip() -> None:
     try:
         client = BrainClient.connect(host, port, Auth.token(b"opaque-token"))
 
-        listing = client.extractor_list().value
-        assert listing.total == 2
-        assert listing.is_final
+        listing = client.extractor_list(ExtractorListRequest(2, b"\x05")).value
+        assert listing.next_cursor == b"\x06"
         assert [i.name for i in listing.items] == ["pattern", "classifier"]
         assert listing.items[0].kind == 0
         assert listing.items[1].kind == 1

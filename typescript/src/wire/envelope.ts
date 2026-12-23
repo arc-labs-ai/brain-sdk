@@ -64,6 +64,7 @@ const mutating = new Set<number>([
   Opcode.ReextractReq,
   Opcode.LinkReq,
   Opcode.UnlinkReq,
+  Opcode.MemoryFeedbackReq,
   Opcode.MaterializeProceduralReq,
   Opcode.EntityCreateReq,
   Opcode.EntityUpdateReq,

@@ -15,7 +15,7 @@
 use brain_db_sdk::wire::types::{
     EntityListRequest, ExtractionMode, ExtractorListRequest, MemoryListDirWire, MemoryListRequest,
     MemoryListSortWire, MemoryListStateWire, RecallRequest, RecallScopeWire, SchemaGetRequest,
-    SpaceCreateRequest, SpaceListRequest,
+    SpaceCreateRequest, SpaceListRequest, EXTRACTOR_LIST_MAX_LIMIT,
 };
 use brain_db_sdk::{Auth, BrainClient};
 
@@ -126,7 +126,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let ext = c
         .extractor_list(
-            &ExtractorListRequest::default(),
+            &ExtractorListRequest::new(EXTRACTOR_LIST_MAX_LIMIT),
             &brain_db_sdk::CallOptions::default(),
         )
         .await?
@@ -141,10 +141,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let spaces = c
         .list_spaces(
-            &SpaceListRequest {
-                limit: 10,
-                act_as: None,
-            },
+            &SpaceListRequest::new(10),
             &brain_db_sdk::CallOptions::default(),
         )
         .await?

@@ -7409,6 +7409,8 @@ class MemoryPipelineStageRecord:
     attempt: int
     at: Optional[int]
     cause: Optional[str] = None
+    #: When the stage became runnable in this attempt; ``None`` when unrecorded.
+    queued_at: Optional[int] = None
 
     def to_map(self) -> dict[str, Any]:
         m: dict[str, Any] = {"stage": self.stage, "state": self.state}
@@ -7420,6 +7422,8 @@ class MemoryPipelineStageRecord:
             raise ValueError("a pipeline stage cause requires the failed state")
         m["attempt"] = self.attempt
         m["at"] = self.at
+        if self.queued_at is not None:
+            m["queued_at"] = self.queued_at
         return m
 
     @classmethod
@@ -7433,6 +7437,7 @@ class MemoryPipelineStageRecord:
             _wire_uint(m["attempt"], "attempt"),
             m.get("at"),
             _wire_choice(m["cause"], _MEMORY_PIPELINE_CAUSES) if state == "failed" else None,
+            None if m.get("queued_at") is None else _wire_uint(m["queued_at"], "queued_at", 64),
         )
 
 
@@ -7638,7 +7643,10 @@ class MemoryHistoryEntry:
     change: MemoryHistoryKind
     object_id: bytes | None = None
     by_memory: int | None = None
+    #: The subject a ``subject`` change acted as.
     actor: bytes | None = None
+    #: ``extraction`` or ``subject``; ``None`` when no actor was recorded.
+    actor_kind: str | None = None
 
     def to_map(self) -> dict[str, Any]:
         m: dict[str, Any] = {
@@ -7651,6 +7659,8 @@ class MemoryHistoryEntry:
             m["by_memory"] = self.by_memory
         if self.actor is not None:
             m["actor"] = self.actor
+        if self.actor_kind is not None:
+            m["actor_kind"] = _wire_choice(self.actor_kind, ("extraction", "subject"))
         return m
 
     @classmethod
@@ -7665,6 +7675,9 @@ class MemoryHistoryEntry:
             if m.get("by_memory") is None
             else _wire_uint(m["by_memory"], "by_memory", 128),
             actor=None if m.get("actor") is None else _wire_uuid(m["actor"], "actor"),
+            actor_kind=None
+            if m.get("actor_kind") is None
+            else _wire_choice(m["actor_kind"], ("extraction", "subject")),
         )
 
 
@@ -7976,6 +7989,253 @@ class ReextractResponse:
             memory_id=_wire_uint(m["memory_id"], "memory_id", 128),
             outcome=ReextractOutcome(m["outcome"]),
             write_lsn=_wire_uint(m["write_lsn"], "write_lsn", 64),
+        )
+
+
+# ===========================================================================
+# MEMORY_FEEDBACK — the caller's verdicts on recalled memories.
+# ===========================================================================
+
+MEMORY_FEEDBACK_MAX_ITEMS = 64
+"""Most items one ``MEMORY_FEEDBACK_REQ`` may carry."""
+
+MEMORY_FEEDBACK_MAX_WRONG_CLAIMS = 32
+"""Most current claims one ``MEMORY_FEEDBACK_RESP`` names in ``wrong_claims``."""
+
+
+class FeedbackVerdict(IntEnum):
+    """What the caller did with one recalled memory, as its on-wire discriminant.
+
+    ``WRONG`` is a ranking signal, not a correction: a claim changes only by an
+    explicit statement supersede or retract.
+    """
+
+    USED = 0
+    NOT_USED = 1
+    WRONG = 2
+
+
+class MemoryFeedbackBoundError(ValueError):
+    """A feedback frame outside the bounds ``MEMORY_FEEDBACK`` accepts; refused whole."""
+
+
+class NoItems(MemoryFeedbackBoundError):
+    """``items`` names no memory."""
+
+
+class TooManyItems(MemoryFeedbackBoundError):
+    """``items`` carries more than ``MEMORY_FEEDBACK_MAX_ITEMS`` entries."""
+
+
+class DuplicateMemory(MemoryFeedbackBoundError):
+    """One memory appears in ``items`` more than once."""
+
+
+class TooManyOutcomes(MemoryFeedbackBoundError):
+    """``recorded`` plus ``unknown`` exceeds ``MEMORY_FEEDBACK_MAX_ITEMS``."""
+
+
+class TooManyWrongClaims(MemoryFeedbackBoundError):
+    """``wrong_claims`` carries more than ``MEMORY_FEEDBACK_MAX_WRONG_CLAIMS`` claims."""
+
+
+def _feedback_verdict(value: object) -> FeedbackVerdict:
+    try:
+        return FeedbackVerdict(_wire_uint(value, "verdict", 8))
+    except ValueError as error:
+        raise ValueError(f"unknown FeedbackVerdict discriminant: {value!r}") from error
+
+
+@dataclass
+class MemoryFeedbackItem:
+    """One memory's verdict inside a :class:`MemoryFeedbackRequest`."""
+
+    memory_id: int  # u128
+    verdict: FeedbackVerdict
+    # The claim the verdict is about, when the caller can name one.
+    statement_id: Optional[bytes] = None
+
+    def to_map(self) -> dict[str, Any]:
+        m: dict[str, Any] = {
+            "memory_id": self.memory_id,
+            "verdict": int(self.verdict),
+        }
+        if self.statement_id is not None:
+            m["statement_id"] = _wire_uuid(self.statement_id, "statement_id")
+        return m
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> MemoryFeedbackItem:
+        statement_id = m.get("statement_id")
+        return cls(
+            memory_id=_wire_uint(m["memory_id"], "memory_id", 128),
+            verdict=_feedback_verdict(m["verdict"]),
+            statement_id=None if statement_id is None else _wire_uuid(statement_id, "statement_id"),
+        )
+
+
+@dataclass
+class MemoryFeedbackRequest:
+    """MEMORY_FEEDBACK (``0x0029``). The caller's verdicts on memories a recall returned.
+
+    Holds 1..=``MEMORY_FEEDBACK_MAX_ITEMS`` items, each naming a distinct
+    memory; construction and decoding refuse anything else. A repeat with the
+    same idempotency key counts once.
+    """
+
+    items: list[MemoryFeedbackItem]
+    recall_request_id: Optional[bytes] = None
+    act_as: Optional[ActAs] = None
+
+    def __post_init__(self) -> None:
+        if not self.items:
+            raise NoItems("items must name at least one memory")
+        if len(self.items) > MEMORY_FEEDBACK_MAX_ITEMS:
+            raise TooManyItems(
+                f"items carries {len(self.items)} entries; "
+                f"at most {MEMORY_FEEDBACK_MAX_ITEMS} are accepted"
+            )
+        seen: set[int] = set()
+        for item in self.items:
+            if item.memory_id in seen:
+                raise DuplicateMemory(f"memory {item.memory_id:#x} appears in items more than once")
+            seen.add(item.memory_id)
+
+    def to_map(self) -> dict[str, Any]:
+        m: dict[str, Any] = {}
+        if self.recall_request_id is not None:
+            m["recall_request_id"] = _wire_uuid(self.recall_request_id, "recall_request_id")
+        m["items"] = [item.to_map() for item in self.items]
+        if self.act_as is not None:
+            m["act_as"] = self.act_as.to_map()
+        return m
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> MemoryFeedbackRequest:
+        _closed_map(m, "recall_request_id", "items", "act_as")
+        recall_request_id = m.get("recall_request_id")
+        items = _capped_array(m["items"], MEMORY_FEEDBACK_MAX_ITEMS, "items")
+        return cls(
+            items=[MemoryFeedbackItem.from_map(_as_map(item)) for item in items],
+            recall_request_id=None
+            if recall_request_id is None
+            else _wire_uuid(recall_request_id, "recall_request_id"),
+            act_as=None if m.get("act_as") is None else ActAs.from_map(_as_map(m["act_as"])),
+        )
+
+
+@dataclass
+class MemoryFeedbackResponse:
+    """MEMORY_FEEDBACK response (``0x00A9``): what one feedback request recorded.
+
+    ``recorded`` counts the items applied; ``unknown`` names the memories absent
+    from the caller's space, which are not recorded. ``wrong_claims`` names the
+    current claims the ``WRONG`` memories evidence.
+    """
+
+    recorded: int
+    unknown: list[int]
+    wrong_claims: list[bytes]
+    recorded_at_unix_nanos: int
+
+    def __post_init__(self) -> None:
+        count = self.recorded + len(self.unknown)
+        if count > MEMORY_FEEDBACK_MAX_ITEMS:
+            raise TooManyOutcomes(
+                f"recorded plus unknown is {count}; "
+                f"at most {MEMORY_FEEDBACK_MAX_ITEMS} items are answered"
+            )
+        if len(self.wrong_claims) > MEMORY_FEEDBACK_MAX_WRONG_CLAIMS:
+            raise TooManyWrongClaims(
+                f"wrong_claims carries {len(self.wrong_claims)} claims; "
+                f"at most {MEMORY_FEEDBACK_MAX_WRONG_CLAIMS} are named"
+            )
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "recorded": self.recorded,
+            "unknown": list(self.unknown),
+            "wrong_claims": [_wire_uuid(claim, "wrong_claims") for claim in self.wrong_claims],
+            "recorded_at_unix_nanos": self.recorded_at_unix_nanos,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> MemoryFeedbackResponse:
+        unknown = _capped_array(m["unknown"], MEMORY_FEEDBACK_MAX_ITEMS, "unknown")
+        claims = _capped_array(m["wrong_claims"], MEMORY_FEEDBACK_MAX_WRONG_CLAIMS, "wrong_claims")
+        return cls(
+            recorded=_wire_uint(m["recorded"], "recorded", 32),
+            unknown=[_wire_uint(memory_id, "unknown", 128) for memory_id in unknown],
+            wrong_claims=[_wire_uuid(claim, "wrong_claims") for claim in claims],
+            recorded_at_unix_nanos=_wire_uint(
+                m["recorded_at_unix_nanos"], "recorded_at_unix_nanos", 64
+            ),
+        )
+
+
+# ===========================================================================
+# MEMORY_SPEAKERS — the speakers a space's current memories name.
+# ===========================================================================
+
+MEMORY_SPEAKERS_MAX_LIMIT = 100
+"""Largest ``limit`` one ``MEMORY_SPEAKERS_REQ`` may ask for."""
+
+MEMORY_SPEAKERS_MAX_SCAN = 1024
+"""Most speaker registry rows one page visits; a page can end short of ``limit``."""
+
+
+@dataclass
+class MemorySpeakersRequest:
+    """MEMORY_SPEAKERS (``0x002E``). One page of the distinct speakers of current memories.
+
+    ``limit`` is validated server-side to ``1..=MEMORY_SPEAKERS_MAX_LIMIT``;
+    ``cursor`` is empty on the first page, otherwise the prior ``next_cursor``.
+    """
+
+    limit: int
+    cursor: bytes = b""
+    act_as: Optional[ActAs] = None
+
+    def to_map(self) -> dict[str, Any]:
+        m: dict[str, Any] = {
+            "limit": self.limit,
+            "cursor": list(self.cursor),
+        }
+        if self.act_as is not None:
+            m["act_as"] = self.act_as.to_map()
+        return m
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> MemorySpeakersRequest:
+        _closed_map(m, "limit", "cursor", "act_as")
+        return cls(
+            limit=_wire_uint(m["limit"], "limit", 32),
+            cursor=bytes(m["cursor"]),
+            act_as=None if m.get("act_as") is None else ActAs.from_map(_as_map(m["act_as"])),
+        )
+
+
+@dataclass
+class MemorySpeakersResponse:
+    """MEMORY_SPEAKERS response (``0x00AE``). Each name is what MEMORY_LIST's ``speaker`` accepts.
+
+    ``next_cursor`` is empty when the listing is exhausted.
+    """
+
+    speakers: list[str]
+    next_cursor: bytes
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "speakers": list(self.speakers),
+            "next_cursor": list(self.next_cursor),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> MemorySpeakersResponse:
+        return cls(
+            speakers=[_event_text(name) for name in _event_array(m["speakers"])],
+            next_cursor=bytes(m["next_cursor"]),
         )
 
 
@@ -11524,20 +11784,27 @@ class GetCapabilitiesResponse:
 # ===========================================================================
 
 
+EXTRACTOR_LIST_MAX_LIMIT = 1000
+"""Largest ``limit`` one ``EXTRACTOR_LIST_REQ`` may ask for."""
+
+
 @dataclass
 class ExtractorListRequest:
-    """EXTRACTOR_LIST (``0x0124``). Every extractor registered for the
-    effective namespace is returned. Extraction is always-on; this is
-    read-only introspection with no runtime enable/disable. Encodes as a CBOR
-    map — empty when no ``act_as`` selector is set, matching every other
-    request body."""
+    """EXTRACTOR_LIST (``0x0124``). One page of the extractors the effective scope resolves, by qualified name.
 
-    # Effective identity this listing runs as. Omitted from the CBOR map
-    # when None so the common single-tenant path stays byte-identical.
+    ``limit`` is validated server-side to ``1..=EXTRACTOR_LIST_MAX_LIMIT``;
+    ``cursor`` is empty on the first page, otherwise the prior ``next_cursor``.
+    """
+
+    limit: int
+    cursor: bytes = b""
     act_as: Optional[ActAs] = None
 
     def to_map(self) -> dict[str, Any]:
-        m: dict[str, Any] = {}
+        m: dict[str, Any] = {
+            "limit": self.limit,
+            "cursor": list(self.cursor),
+        }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
         return m
@@ -11545,7 +11812,11 @@ class ExtractorListRequest:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> ExtractorListRequest:
         act_as = m.get("act_as")
-        return cls(None if act_as is None else ActAs.from_map(act_as))
+        return cls(
+            limit=_wire_uint(m["limit"], "limit", 32),
+            cursor=bytes(m["cursor"]),
+            act_as=None if act_as is None else ActAs.from_map(_as_map(act_as)),
+        )
 
 
 @dataclass
@@ -11585,27 +11856,27 @@ class ExtractorListItem:
 
 @dataclass
 class ExtractorListResponseFrame:
-    """EXTRACTOR_LIST_RESP (``0x01A4``). A single-frame snapshot (a
-    later cut may split into streaming), carrying the registered extractors,
-    the total count, and ``is_final`` (always ``True``)."""
+    """EXTRACTOR_LIST_RESP (``0x01A4``). One page of extractors.
+
+    A non-empty ``next_cursor`` means rows may follow; a page can hold fewer
+    than ``limit`` rows, even none, and still carry one, so page until it is
+    empty.
+    """
 
     items: list[ExtractorListItem]
-    total: int
-    is_final: bool
+    next_cursor: bytes
 
     def to_map(self) -> dict[str, Any]:
         return {
             "items": [i.to_map() for i in self.items],
-            "total": self.total,
-            "is_final": self.is_final,
+            "next_cursor": list(self.next_cursor),
         }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> ExtractorListResponseFrame:
         return cls(
             [ExtractorListItem.from_map(i) for i in m["items"]],
-            m["total"],
-            m["is_final"],
+            bytes(m["next_cursor"]),
         )
 
 
@@ -14212,16 +14483,41 @@ class SpaceCreateResponse:
         )
 
 
+SPACE_LIST_MAX_LIMIT = 1000
+"""Largest ``limit`` one ``SPACE_LIST_REQ`` may ask for."""
+
+SPACE_LIST_MAX_SPACES = 200
+"""Most spaces one ``SPACE_LIST_REQ`` may name in ``spaces``."""
+
+
 @dataclass
 class SpaceListRequest:
-    """SPACE_LIST (``0x0071``). Lists the caller's namespace's spaces.
-    ``limit == 0`` means no cap."""
+    """SPACE_LIST (``0x0071``). One page of the caller's namespace's spaces, in its stable space order.
+
+    ``limit`` is validated server-side to ``1..=SPACE_LIST_MAX_LIMIT``;
+    ``cursor`` is empty on the first page, otherwise the prior ``next_cursor``.
+
+    ``spaces`` names only these spaces, as ``act_as.space`` names a space.
+    Empty lists every space; otherwise ``1..=SPACE_LIST_MAX_SPACES`` distinct
+    names, and a space that is unknown or outside the caller's namespace is
+    absent from the page. Brain refuses more than ``SPACE_LIST_MAX_SPACES``,
+    a duplicate, a blank name, a control character or an over-long name with
+    ``InvalidArgument`` naming ``spaces``. On the wire it sits between
+    ``cursor`` and ``act_as`` and is omitted when empty.
+    """
 
     limit: int
+    cursor: bytes = b""
     act_as: Optional[ActAs] = None
+    spaces: list[str] = field(default_factory=list)
 
     def to_map(self) -> dict[str, Any]:
-        m: dict[str, Any] = {"limit": self.limit}
+        m: dict[str, Any] = {
+            "limit": self.limit,
+            "cursor": list(self.cursor),
+        }
+        if self.spaces:
+            m["spaces"] = list(self.spaces)
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
         return m
@@ -14230,14 +14526,20 @@ class SpaceListRequest:
     def from_map(cls, m: dict[str, Any]) -> SpaceListRequest:
         act_as = m.get("act_as")
         return cls(
-            m["limit"],
-            None if act_as is None else ActAs.from_map(act_as),
+            limit=_wire_uint(m["limit"], "limit", 32),
+            cursor=bytes(m["cursor"]),
+            act_as=None if act_as is None else ActAs.from_map(_as_map(act_as)),
+            spaces=[_event_text(s) for s in _event_array(m.get("spaces", []))],
         )
 
 
 @dataclass
 class SpaceListResponse:
-    """SPACE_LIST_RESP (``0x00F1``).
+    """SPACE_LIST_RESP (``0x00F1``). One page of spaces.
+
+    A non-empty ``next_cursor`` means rows may follow; a page can hold fewer
+    than ``limit`` rows, even none, and still carry one, so page until it is
+    empty.
 
     ``cross_shard_complete`` says whether this listing covers the whole
     deployment. A shard only reads its own data, so it is True on a
@@ -14246,11 +14548,13 @@ class SpaceListResponse:
     """
 
     spaces: list[SpaceView]
+    next_cursor: bytes
     cross_shard_complete: bool
 
     def to_map(self) -> dict[str, Any]:
         return {
             "spaces": [s.to_map() for s in self.spaces],
+            "next_cursor": list(self.next_cursor),
             "cross_shard_complete": self.cross_shard_complete,
         }
 
@@ -14258,6 +14562,7 @@ class SpaceListResponse:
     def from_map(cls, m: dict[str, Any]) -> SpaceListResponse:
         return cls(
             [SpaceView.from_map(s) for s in m["spaces"]],
+            bytes(m["next_cursor"]),
             m["cross_shard_complete"],
         )
 
@@ -14855,16 +15160,27 @@ class SessionCreateResponse:
         )
 
 
+SESSION_LIST_MAX_LIMIT = 1000
+"""Largest ``limit`` one ``SESSION_LIST_REQ`` may ask for."""
+
+
 @dataclass
 class SessionListRequest:
-    """SESSION_LIST (``0x0074``). Lists one space's sessions newest-first.
-    ``limit == 0`` means no cap."""
+    """SESSION_LIST (``0x0074``). One page of one space's sessions, most recently active first.
+
+    ``limit`` is validated server-side to ``1..=SESSION_LIST_MAX_LIMIT``;
+    ``cursor`` is empty on the first page, otherwise the prior ``next_cursor``.
+    """
 
     limit: int
+    cursor: bytes = b""
     act_as: Optional[ActAs] = None
 
     def to_map(self) -> dict[str, Any]:
-        m: dict[str, Any] = {"limit": self.limit}
+        m: dict[str, Any] = {
+            "limit": self.limit,
+            "cursor": list(self.cursor),
+        }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
         return m
@@ -14873,23 +15189,31 @@ class SessionListRequest:
     def from_map(cls, m: dict[str, Any]) -> SessionListRequest:
         act_as = m.get("act_as")
         return cls(
-            m["limit"],
-            None if act_as is None else ActAs.from_map(act_as),
+            limit=_wire_uint(m["limit"], "limit", 32),
+            cursor=bytes(m["cursor"]),
+            act_as=None if act_as is None else ActAs.from_map(_as_map(act_as)),
         )
 
 
 @dataclass
 class SessionListResponse:
-    """SESSION_LIST_RESP (``0x00F4``). ``space_id`` is the effective space's
-    derived 16-byte storage id."""
+    """SESSION_LIST_RESP (``0x00F4``). One page of sessions; ``space_id`` is
+    the effective space's derived 16-byte storage id.
+
+    A non-empty ``next_cursor`` means rows may follow; a page can hold fewer
+    than ``limit`` rows, even none, and still carry one, so page until it is
+    empty.
+    """
 
     space_id: bytes  # 16-byte byte string (derived storage id)
     sessions: list[SessionView]
+    next_cursor: bytes
 
     def to_map(self) -> dict[str, Any]:
         return {
             "space_id": self.space_id,
             "sessions": [s.to_map() for s in self.sessions],
+            "next_cursor": list(self.next_cursor),
         }
 
     @classmethod
@@ -14897,6 +15221,7 @@ class SessionListResponse:
         return cls(
             m["space_id"],
             [SessionView.from_map(s) for s in m["sessions"]],
+            bytes(m["next_cursor"]),
         )
 
 
@@ -15546,25 +15871,39 @@ class EmbedCredentialDeleteResponse:
         return cls(bool(m["existed"]))
 
 
+ENTITY_TYPE_LIST_MAX_LIMIT = 1000
+"""Largest ``limit`` one ``ENTITY_TYPE_LIST_REQ`` may ask for."""
+
+
 @dataclass
 class EntityTypeListRequest:
-    """ENTITY_TYPE_LIST (``0x0139``). The entity types the caller's scope
-    resolves, each with the numeric id every other entity op takes."""
+    """ENTITY_TYPE_LIST (``0x0139``). One page of the entity types the caller's scope resolves, by type name.
 
-    # Effective identity this listing runs as. Omitted from the CBOR map
-    # when None so the common single-tenant path stays byte-identical.
+    ``limit`` is validated server-side to ``1..=ENTITY_TYPE_LIST_MAX_LIMIT``;
+    ``cursor`` is empty on the first page, otherwise the prior ``next_cursor``.
+    """
+
+    limit: int
+    cursor: bytes = b""
     act_as: Optional[ActAs] = None
 
     def to_map(self) -> dict[str, Any]:
-        m: dict[str, Any] = {}
+        m: dict[str, Any] = {
+            "limit": self.limit,
+            "cursor": list(self.cursor),
+        }
         if self.act_as is not None:
             m["act_as"] = self.act_as.to_map()
         return m
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> EntityTypeListRequest:
-        raw = m.get("act_as")
-        return cls(ActAs.from_map(raw) if raw is not None else None)
+        act_as = m.get("act_as")
+        return cls(
+            limit=_wire_uint(m["limit"], "limit", 32),
+            cursor=bytes(m["cursor"]),
+            act_as=None if act_as is None else ActAs.from_map(_as_map(act_as)),
+        )
 
 
 @dataclass
@@ -15599,20 +15938,28 @@ class EntityTypeListItem:
 
 @dataclass
 class EntityTypeListResponseFrame:
-    """ENTITY_TYPE_LIST_RESP (``0x01B9``). Single-frame snapshot of the
-    entity type registry as the caller's scope resolves it."""
+    """ENTITY_TYPE_LIST_RESP (``0x01B9``). One page of entity types as the
+    caller's scope resolves them.
+
+    A non-empty ``next_cursor`` means rows may follow; a page can hold fewer
+    than ``limit`` rows, even none, and still carry one, so page until it is
+    empty.
+    """
 
     items: list[EntityTypeListItem]
-    total: int
+    next_cursor: bytes
 
     def to_map(self) -> dict[str, Any]:
-        return {"items": [i.to_map() for i in self.items], "total": self.total}
+        return {
+            "items": [i.to_map() for i in self.items],
+            "next_cursor": list(self.next_cursor),
+        }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> EntityTypeListResponseFrame:
         return cls(
             [EntityTypeListItem.from_map(i) for i in m["items"]],
-            m["total"],
+            bytes(m["next_cursor"]),
         )
 
 
@@ -18146,23 +18493,30 @@ class InspectIndex:
     index: str
     state: MemoryPipeline
     at: Optional[int]
+    #: What the index holds, keyed by the index it describes, e.g.
+    #: ``{"text": {"terms": 9, "fields": 1}}``; ``None`` until it is settled.
+    holds: Optional[dict[str, dict[str, int]]] = None
 
     def to_map(self) -> dict[str, Any]:
-        return {
+        m: dict[str, Any] = {
             "index": self.index,
             "state": self.state.to_map(),
             "at": self.at,
         }
+        if self.holds is not None:
+            m["holds"] = self.holds
+        return m
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> InspectIndex:
-        _closed_map(m, "index", "state", "at")
+        _closed_map(m, "index", "state", "at", "holds")
         return cls(
             index=_wire_choice(
                 m["index"], ("text", "meaning", "question", "graph", "relationship_search")
             ),
             state=MemoryPipeline.from_map(m["state"]),
             at=m.get("at"),
+            holds=m.get("holds"),
         )
 
 

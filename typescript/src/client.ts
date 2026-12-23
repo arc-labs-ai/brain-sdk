@@ -73,6 +73,8 @@ import {
   decodeMemorySupersedeResponse,
   decodeRestoreResponse,
   decodeReextractResponse,
+  decodeMemoryFeedbackResponse,
+  decodeMemorySpeakersResponse,
   decodePlanResponse,
   decodePong,
   decodeQueryExplainResponse,
@@ -157,6 +159,8 @@ import {
   encodeMemorySupersede,
   encodeRestore,
   encodeReextract,
+  encodeMemoryFeedback,
+  encodeMemorySpeakers,
   encodePing,
   encodePlan,
   encodeQueryExplain,
@@ -265,6 +269,10 @@ import {
   type RestoreResponse,
   type ReextractRequest,
   type ReextractResponse,
+  type MemoryFeedbackRequest,
+  type MemoryFeedbackResponse,
+  type MemorySpeakersRequest,
+  type MemorySpeakersResponse,
   type MemoryListResponse,
   type SessionView,
   type MemorySimilarResponse,
@@ -803,6 +811,32 @@ export class BrainClient {
     return decodeAnswered(frame.payload, decodeReextractResponse);
   }
 
+  /** Record verdicts on recalled memories; absent memories come back in `unknown`. */
+  async memoryFeedback(
+    request: MemoryFeedbackRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<MemoryFeedbackResponse>> {
+    const frame = await this.conn.requestOne(
+      Opcode.MemoryFeedbackReq,
+      encodeRequest(Opcode.MemoryFeedbackReq, encodeMemoryFeedback(request), options),
+    );
+    this.expect(frame.opcode, Opcode.MemoryFeedbackResp, "MEMORY_FEEDBACK_RESP");
+    return decodeAnswered(frame.payload, decodeMemoryFeedbackResponse);
+  }
+
+  /** Read one page of speaker names; resume with `nextCursor` until it is empty. */
+  async memorySpeakers(
+    request: MemorySpeakersRequest,
+    options: CallOptions = {},
+  ): Promise<Answered<MemorySpeakersResponse>> {
+    const frame = await this.conn.requestOne(
+      Opcode.MemorySpeakersReq,
+      encodeRequest(Opcode.MemorySpeakersReq, encodeMemorySpeakers(request), options),
+    );
+    this.expect(frame.opcode, Opcode.MemorySpeakersResp, "MEMORY_SPEAKERS_RESP");
+    return decodeAnswered(frame.payload, decodeMemorySpeakersResponse);
+  }
+
   /** Find current memories similar to this memory's stored embedding. */
   async memorySimilar(
     request: MemorySimilarRequest,
@@ -893,7 +927,8 @@ export class BrainClient {
   }
 
   /**
-   * List the caller's namespace's spaces (SPACE_LIST). `crossShardComplete` is
+   * Read one page of the caller's namespace's spaces (SPACE_LIST). Resume
+   * with the returned cursor until it is empty. `crossShardComplete` is
    * `false` while the listing covers only the caller shard — treat it as a
    * partial result.
    */
@@ -1076,8 +1111,9 @@ export class BrainClient {
   }
 
   /**
-   * List one `(namespace, space)`'s sessions newest-first (SESSION_LIST).
-   * A first-class end-user feature for enumerating a space's conversations/runs.
+   * Read one page of one `(namespace, space)`'s sessions, most recently
+   * active first (SESSION_LIST). Resume with the returned cursor until it is
+   * empty.
    */
   async listSessions(
     request: SessionListRequest,
@@ -1641,12 +1677,14 @@ export class BrainClient {
   }
 
   /**
-   * List the entity types the caller's scope resolves (ENTITY_TYPE_LIST): the
-   * built-ins, the tenant's declared types, and any the extractor coined —
-   * each with the `entityTypeId` that ENTITY_CREATE and ENTITY_LIST take.
+   * Read one page of the entity types the caller's scope resolves
+   * (ENTITY_TYPE_LIST), ordered by type name: the built-ins, the tenant's
+   * declared types, and any the extractor coined — each with the
+   * `entityTypeId` that ENTITY_CREATE and ENTITY_LIST take. Resume with the
+   * returned cursor until it is empty.
    */
   async entityTypeList(
-    request: EntityTypeListRequest = {},
+    request: EntityTypeListRequest,
     options: CallOptions = {},
   ): Promise<Answered<EntityTypeListResponseFrame>> {
     const frame = await this.conn.requestOne(
@@ -1658,14 +1696,14 @@ export class BrainClient {
   }
 
   /**
-   * List the always-on extractors registered on the connected shard
-   * (EXTRACTOR_LIST). Read-only introspection: extraction is always-on, so
-   * there is no enable/disable; the request carries only the optional `actAs`
-   * identity field for scoping. Each row carries the extractor's id, namespace,
-   * name, tier kind, schema version, and creation timestamp.
+   * Read one page of the extractors the effective scope resolves
+   * (EXTRACTOR_LIST), ordered by qualified name. Read-only: extraction is
+   * always-on. Each row carries the extractor's id, namespace, name, tier
+   * kind, schema version, and creation timestamp. Resume with the returned
+   * cursor until it is empty.
    */
   async extractorList(
-    request: ExtractorListRequest = {},
+    request: ExtractorListRequest,
     options: CallOptions = {},
   ): Promise<Answered<ExtractorListResponseFrame>> {
     const frame = await this.conn.requestOne(

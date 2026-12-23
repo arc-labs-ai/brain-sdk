@@ -51,10 +51,11 @@ use crate::wire::types::{
     LlmCredentialDeleteRequest, LlmCredentialDeleteResponse, LlmCredentialGetRequest,
     LlmCredentialGetResponse, LlmCredentialPutRequest, LlmCredentialPutResponse,
     LlmCredentialVerifyRequest, LlmCredentialVerifyResponse, MaterializeProceduralRequest,
-    MaterializeProceduralResponse, MemoryGetRequest, MemoryGetResponse, MemoryHistoryRequest,
-    MemoryHistoryResponse, MemoryInspectRequest, MemoryInspectResponse, MemoryListRequest,
-    MemoryListResponseFrame, MemoryRelatedRequest, MemoryRelatedResponse, MemoryResult,
-    MemorySimilarRequest, MemorySimilarResponse, MemorySupersedeRequest, MemorySupersedeResponse,
+    MaterializeProceduralResponse, MemoryFeedbackRequest, MemoryFeedbackResponse, MemoryGetRequest,
+    MemoryGetResponse, MemoryHistoryRequest, MemoryHistoryResponse, MemoryInspectRequest,
+    MemoryInspectResponse, MemoryListRequest, MemoryListResponseFrame, MemoryRelatedRequest,
+    MemoryRelatedResponse, MemoryResult, MemorySimilarRequest, MemorySimilarResponse,
+    MemorySpeakersRequest, MemorySpeakersResponse, MemorySupersedeRequest, MemorySupersedeResponse,
     MtlsClaim, Paths, PingRequest, PlanRequest, PlanResponseFrame, PlanStep, PongResponse,
     QueryExplainRequest, QueryExplainResponse, QueryTraceRequest, QueryTraceResponse,
     ReasonRequest, ReasonResponseFrame, RecallDegradedWire, RecallRequest, RecallResponseFrame,
@@ -1255,10 +1256,12 @@ impl BrainClient {
         .await
     }
 
-    /// List the always-on extractors registered on the connected shard
-    /// (EXTRACTOR_LIST): id, namespace, name, kind, schema version, and
-    /// creation time. Read-only introspection — extraction is always-on and
-    /// cannot be toggled.
+    /// Read one page of the extractors the effective scope resolves
+    /// (EXTRACTOR_LIST), ordered by qualified name: id, namespace, name,
+    /// kind, schema version, and creation time. Read-only introspection —
+    /// extraction is always-on and cannot be toggled. A page can be short or
+    /// empty and still carry a cursor; resume with the returned cursor until
+    /// it is empty.
     pub async fn extractor_list(
         &self,
         request: &ExtractorListRequest,
@@ -1274,10 +1277,12 @@ impl BrainClient {
         .await
     }
 
-    /// List the entity types the caller's scope resolves
-    /// (ENTITY_TYPE_LIST): the built-ins, the tenant's declared types, and
-    /// any the extractor coined — each with the `entity_type_id` that
-    /// `ENTITY_CREATE` and `ENTITY_LIST` take.
+    /// Read one page of the entity types the caller's scope resolves
+    /// (ENTITY_TYPE_LIST), ordered by type name: the built-ins, the tenant's
+    /// declared types, and any the extractor coined — each with the
+    /// `entity_type_id` that `ENTITY_CREATE` and `ENTITY_LIST` take. A page
+    /// can be short or empty and still carry a cursor; resume with the
+    /// returned cursor until it is empty.
     pub async fn entity_type_list(
         &self,
         request: &EntityTypeListRequest,
@@ -1918,6 +1923,41 @@ impl BrainClient {
         .await
     }
 
+    /// Record the caller's verdicts on recalled memories in the effective
+    /// space. Memories absent from the space come back in `unknown`; a
+    /// repeat with the same idempotency key counts once.
+    pub async fn memory_feedback(
+        &self,
+        request: &MemoryFeedbackRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<MemoryFeedbackResponse>> {
+        self.unary(
+            Opcode::MemoryFeedbackReq,
+            Opcode::MemoryFeedbackResp,
+            "MEMORY_FEEDBACK_RESP",
+            request,
+            options,
+        )
+        .await
+    }
+
+    /// Read one page of the speaker names live memories in the effective
+    /// space carry. Resume with the returned cursor until it is empty.
+    pub async fn memory_speakers(
+        &self,
+        request: &MemorySpeakersRequest,
+        options: &CallOptions,
+    ) -> Result<Answered<MemorySpeakersResponse>> {
+        self.unary(
+            Opcode::MemorySpeakersReq,
+            Opcode::MemorySpeakersResp,
+            "MEMORY_SPEAKERS_RESP",
+            request,
+            options,
+        )
+        .await
+    }
+
     /// Export the caller's typed graph (GRAPH_FETCH), flattening every streamed
     /// frame's nodes + edges into two ordered lists. Nodes/edges may repeat
     /// across pages (completeness, not disjointness) — dedup by id if needed.
@@ -2318,8 +2358,10 @@ impl BrainClient {
         .await
     }
 
-    /// List the caller's namespace's spaces (SPACE_LIST). `cross_shard_complete`
-    /// is `false` while the listing covers only the caller's shard.
+    /// Read one page of the caller's namespace's spaces (SPACE_LIST).
+    /// `cross_shard_complete` is `false` while the listing covers only the
+    /// caller's shard. A page can be short or empty and still carry a cursor;
+    /// resume with the returned cursor until it is empty.
     pub async fn list_spaces(
         &self,
         request: &SpaceListRequest,
@@ -2385,8 +2427,10 @@ impl BrainClient {
         .await
     }
 
-    /// List one space's sessions newest-first (SESSION_LIST). A first-class
-    /// end-user feature — the client's session picker reads this.
+    /// Read one page of one space's sessions, most recently active first
+    /// (SESSION_LIST). A first-class end-user feature — the client's session
+    /// picker reads this. A page can be short or empty and still carry a
+    /// cursor; resume with the returned cursor until it is empty.
     pub async fn list_sessions(
         &self,
         request: &SessionListRequest,
