@@ -174,6 +174,35 @@ async fn provider_credential_calls_never_send_the_space() {
     );
 }
 
+#[tokio::test]
+async fn every_request_names_the_sdk_in_x_brain_client() {
+    let base = BrainHttpClient::new("brain_test", "http://127.0.0.1:1");
+    let scoped = base.with_space("work-notes").unwrap();
+    let (base, base_requests) = logged(base);
+    let (scoped, scoped_requests) = logged(scoped);
+    let _ = base.list_entities(&ListEntitiesQuery::default()).await;
+    let _ = scoped
+        .recall(&RecallInput {
+            query: "q".into(),
+            ..Default::default()
+        })
+        .await;
+    let _ = scoped.get_llm_credential().await;
+    let expected = format!("brain-sdk-rust/{}", crate::SDK_VERSION);
+    assert!(expected.len() <= 64 && expected.bytes().all(|b| (0x20..=0x7e).contains(&b)));
+    let base_requests = base_requests.lock().unwrap();
+    let scoped_requests = scoped_requests.lock().unwrap();
+    assert_eq!(base_requests.len() + scoped_requests.len(), 3);
+    for request in base_requests.iter().chain(scoped_requests.iter()) {
+        assert_eq!(
+            header(request, "x-brain-client").as_deref(),
+            Some(expected.as_str()),
+            "{}",
+            request.url()
+        );
+    }
+}
+
 #[test]
 fn a_space_outside_the_uuid_and_slug_grammar_is_refused() {
     let client = BrainHttpClient::new("brain_test", "http://127.0.0.1:1");

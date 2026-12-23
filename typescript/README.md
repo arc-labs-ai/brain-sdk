@@ -450,6 +450,8 @@ const hits = await brain.withSpace("journal").recall({ query: "q" });
 
 `space` / `withSpace` send `X-Brain-Space`: a space UUID or a slug (lowercase `a-z0-9`, `-`, `.`, `_`, 1–63 characters, starting with a letter or digit); anything else throws before sending with `status: 0`, `code: "config"`. `subject` / `withSubject` send `X-Brain-Subject`, one stable id per end user, so extraction attributes memories to one person. The provider-credential calls belong to the namespace and never send `X-Brain-Space`, even from a scoped client. Each refusal has a predicate in `@brain-db/sdk/http` (prefixed `isHttp…` at the package root): `isSpaceRequired`, `isSpaceInvalid`, `isSpaceForbidden`, `isSpaceNotFound`, `isSpaceLimitReached` and `isSpaceNotApplicable` (`400 scope.space_not_applicable`: a space header on a namespace-level route).
 
+Every request sends `X-Brain-Client: brain-sdk-ts/<version>`. A product built on the SDK names itself with `client` instead, in the same format (`<client>/<version>[ <host-app>]`, 1–64 printable ASCII); `userAgent` is sent separately as `User-Agent`.
+
 ### Cancelling a request
 
 Every ordinary request takes a last `{ signal }` argument. The signal ends the attempt in flight, any retry and the wait before one; the client's `timeoutMs` still bounds each attempt. A request ended this way throws `BrainHttpError` with `status: 0` and `code: "aborted"` (its `cause` is the signal's reason) and is never retried. One signal can share a deadline across several calls:

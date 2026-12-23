@@ -25,7 +25,7 @@ import pytest
 import brain_db_sdk
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
-INIT = PACKAGE_ROOT / "src" / "brain_db_sdk" / "__init__.py"
+INIT = PACKAGE_ROOT / "src" / "brain_db_sdk" / "_version.py"
 PYPROJECT = PACKAGE_ROOT / "pyproject.toml"
 
 
@@ -46,7 +46,7 @@ def test_the_version_is_not_hardcoded() -> None:
     source = INIT.read_text()
     literal = re.search(r'^__version__\s*=\s*["\']', source, re.MULTILINE)
     assert literal is None, (
-        "__version__ is assigned a string literal in __init__.py. It drifted from "
+        "__version__ is assigned a string literal in _version.py. It drifted from "
         "pyproject.toml once already — derive it from the installed distribution "
         "metadata instead, so release-please has one place to bump."
     )

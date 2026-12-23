@@ -114,6 +114,7 @@ describe("the HTTP tier is standalone", () => {
       "describe.ts",
       "otel.ts",
       "retry-delay.ts",
+      "version.ts",
       "wire/cbor.ts",
       "wire/envelope.ts",
       "wire/lifecycle.ts",

@@ -170,6 +170,12 @@ const SPACE_HEADER: HeaderName = HeaderName::from_static("x-brain-space");
 /// The header naming the end user a request acts for.
 const SUBJECT_HEADER: HeaderName = HeaderName::from_static("x-brain-subject");
 
+/// The header naming the client that sent a request.
+const CLIENT_HEADER: HeaderName = HeaderName::from_static("x-brain-client");
+
+/// This SDK's `X-Brain-Client` value: `<client>/<version>`.
+const CLIENT: &str = concat!("brain-sdk-rust/", env!("CARGO_PKG_VERSION"));
+
 /// The most characters a space slug may hold.
 const SPACE_SLUG_MAX_LEN: usize = 63;
 
@@ -503,13 +509,14 @@ impl BrainHttpClient {
         })
     }
 
-    /// Attach the client's `X-Brain-Subject`, and its `X-Brain-Space` on a
-    /// space-level route, when set.
+    /// Attach `X-Brain-Client`, the client's `X-Brain-Subject`, and its
+    /// `X-Brain-Space` on a space-level route, when set.
     fn scoped(
         &self,
         mut rb: reqwest::RequestBuilder,
         level: RouteLevel,
     ) -> reqwest::RequestBuilder {
+        rb = rb.header(CLIENT_HEADER, CLIENT);
         if let (RouteLevel::Space, Some(space)) = (level, &self.space) {
             rb = rb.header(SPACE_HEADER, space.value().clone());
         }

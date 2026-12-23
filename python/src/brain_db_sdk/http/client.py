@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     # loads without `url`, which carries the connection-string parser.
     from brain_db_sdk.url import BrainUrl
 
+from brain_db_sdk._version import __version__
 from brain_db_sdk.otel import current_context
 from brain_db_sdk.retry import overload_delay
 from brain_db_sdk.wire.types import InspectCollection
@@ -123,6 +124,11 @@ DEFAULT_BASE_URL = "http://127.0.0.1:8080"
 
 #: The header naming the space a request addresses.
 _SPACE_HEADER = "x-brain-space"
+
+#: The header naming the client that sent a request, and this SDK's value for
+#: it: ``<client>/<version>``.
+_CLIENT_HEADER = "x-brain-client"
+_CLIENT = f"brain-sdk-python/{__version__}"
 
 
 class _RouteLevel(enum.Enum):
@@ -269,7 +275,7 @@ class BrainHttpClient:
         self._timeout = timeout
         self._retry = retry if retry is not None else HttpRetryPolicy()
         self._idempotency_key: str | None = None
-        self._scope_headers: dict[str, str] = {}
+        self._scope_headers: dict[str, str] = {_CLIENT_HEADER: _CLIENT}
         if space is not None:
             self._scope_headers[_SPACE_HEADER] = _space_header(space)
         if subject is not None:

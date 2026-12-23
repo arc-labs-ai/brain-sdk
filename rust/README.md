@@ -320,6 +320,8 @@ let hits = brain.with_space("journal")?.recall(&RecallInput { query: "q".into(),
 
 `with_space` sends `X-Brain-Space`: a space UUID or a slug (lowercase `a-z0-9`, `-`, `.`, `_`, 1–63 characters, starting with a letter or digit); anything else is refused before sending with `status: 0`, `code: "config"`. `with_subject` sends `X-Brain-Subject`, one stable id per end user, so extraction attributes memories to one person. The provider-credential calls belong to the namespace and never send `X-Brain-Space`, even from a scoped client. Each refusal has a predicate on `BrainHttpError`: `is_space_required()`, `is_space_invalid()`, `is_space_forbidden()`, `is_space_not_found()`, `is_space_limit_reached()` and `is_space_not_applicable()` (`400 scope.space_not_applicable`: a space header on a namespace-level route).
 
+Every request sends `X-Brain-Client: brain-sdk-rust/<version>`.
+
 Wire failures surface as [`BrainError`], whose `is_retryable()` drives the retry combinator. Both [`BrainError`] and [`BrainHttpError`] expose `is_unsupported_on_exact_space()` for operations refused on that space. The native predicate matches `ErrorCodeWire::ExactSpaceUnsupported` (`0x004E`). The HTTP predicate matches HTTP 400 with `engine_code: "exact_space_unsupported"`.
 
 Use `is_space_not_found()` to identify a missing space, create it and repeat the request. This predicate matches native `InvalidArgument` or HTTP 400 with `engine_code: "invalid_argument"` when the error message starts with `space not found`. It also matches the gateway's `404 space.not_found` on HTTP.

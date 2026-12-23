@@ -168,6 +168,8 @@ Every SDK can reach Brain two ways, and which you want depends on where Brain is
 
 **The HTTP tier** — JSON over HTTP to a Brain HTTP edge: `brain-edge` self-hosted, or the Arc cloud gateway. Server-Sent Events carry the change feed. Same verb names and field names in all three languages, against one contract ([`contract/http-routes.json`](contract/http-routes.json)). Use it when Brain sits behind a gateway rather than on a socket you can open, and you authenticate with an API key.
 
+Every HTTP request names its SDK in `X-Brain-Client`: `brain-sdk-ts/<version>`, `brain-sdk-python/<version>` or `brain-sdk-rust/<version>`. Every Brain client sends this header in one format: `<client>/<version>[ <host-app>]`, printable ASCII, at most 64 bytes, naming software and never a person.
+
 
 ### Custom provider API prefix over HTTP
 

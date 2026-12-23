@@ -39,6 +39,7 @@ import {
   toSnakeKeys,
 } from "./json.js";
 import { isLoopback } from "../credential-transport.js";
+import { SDK_VERSION } from "../version.js";
 import { describeThrown } from "../describe.js";
 import { decodeNames, type NameSpec, RESULT_NAMES } from "./names.js";
 import { Subscription } from "./sse.js";
@@ -217,6 +218,14 @@ export const NO_HTTP_RETRY: HttpRetryPolicy = {
   maxDelayMs: 0,
 };
 
+/** The `X-Brain-Client` value of a client that names no product of its own. */
+const DEFAULT_CLIENT = `brain-sdk-ts/${SDK_VERSION}`;
+
+/** An `X-Brain-Client` value: 1–64 printable ASCII, no surrounding space. */
+function isClientHeader(value: string): boolean {
+  return /^[!-~](?:[ -~]{0,62}[!-~])?$/.test(value);
+}
+
 /** Options for {@link BrainHttpClient}. */
 export interface BrainHttpClientOptions {
   /** Key for retries of one logical HTTP write. */
@@ -245,6 +254,15 @@ export interface BrainHttpClientOptions {
    * own the header (browsers) ignore it.
    */
   userAgent?: string;
+  /**
+   * The client every request names in `X-Brain-Client`, as
+   * `<client>/<version>` with an optional ` <host-app>` token. Defaults to
+   * `brain-sdk-ts/<SDK_VERSION>`; a product built on this SDK names itself
+   * instead (brain-mcp sends `brain-mcp/<version> claude-code`). 1–64
+   * printable ASCII characters with no surrounding space. Name software here,
+   * never a person.
+   */
+  client?: string;
   /**
    * The end user every request acts for, sent as `X-Brain-Subject`, so
    * extraction attributes memories to one stable person. Printable ASCII,
@@ -526,6 +544,13 @@ export class BrainHttpClient {
     if (opts.userAgent !== undefined && !/^[ -~]{1,256}$/.test(opts.userAgent)) {
       throw new BrainHttpError(0, "config", "userAgent must be 1–256 printable ASCII characters");
     }
+    if (opts.client !== undefined && !isClientHeader(opts.client)) {
+      throw new BrainHttpError(
+        0,
+        "config",
+        "client must be 1–64 printable ASCII characters with no surrounding space",
+      );
+    }
     if (opts.idempotencyKey !== undefined && !/^[!-~]{1,255}$/.test(opts.idempotencyKey)) {
       throw new BrainHttpError(
         0,
@@ -543,7 +568,9 @@ export class BrainHttpClient {
       throw new BrainHttpError(0, "config", "no fetch available; pass opts.fetch");
     }
     this.fetchImpl = f;
-    const namespaceScope: Record<string, string> = {};
+    const namespaceScope: Record<string, string> = {
+      "x-brain-client": opts.client ?? DEFAULT_CLIENT,
+    };
     if (opts.userAgent !== undefined) namespaceScope["user-agent"] = opts.userAgent;
     if (opts.subject !== undefined) namespaceScope["x-brain-subject"] = subjectHeader(opts.subject);
     const spaceScope = { ...namespaceScope };

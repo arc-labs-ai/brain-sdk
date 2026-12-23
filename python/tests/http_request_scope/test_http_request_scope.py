@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import pytest
 from http_responses import memory_hit, put_llm_credential_response, recall_response
 
+import brain_db_sdk
 from brain_db_sdk.http import (
     BrainHttpClient,
     BrainHttpError,
@@ -115,6 +116,26 @@ def test_create_entity_sends_aliases_and_names_no_subject(
         "aliases": ["Amazing Grace", "Grandma COBOL"],
     }
     assert "x-brain-subject" not in sent["headers"]
+
+
+# --- client name ----------------------------------------------------------
+
+
+def test_every_request_names_the_sdk_in_x_brain_client(
+    served: tuple[_Recorder, str],
+) -> None:
+    rec, base = served
+    client = BrainHttpClient("brain_test", base, space="notes", subject="user-1")
+    rec.reply = {"entities": [], "count": 0}
+    client.list_entities()
+    rec.reply = {"openai": "o", "anthropic": "a"}
+    client.get_llm_credential_defaults()
+    rec.reply = {"entities": [], "count": 0}
+    client.with_space("other").with_subject("user-2").list_entities()
+    expected = f"brain-sdk-python/{brain_db_sdk.__version__}"
+    assert [r["headers"].get("x-brain-client") for r in rec.requests] == [expected] * 3
+    assert len(expected) <= 64
+    assert all(0x20 <= ord(ch) <= 0x7E for ch in expected)
 
 
 # --- recall scores --------------------------------------------------------

@@ -27,24 +27,6 @@ API.
 
 from __future__ import annotations
 
-from importlib.metadata import PackageNotFoundError
-from importlib.metadata import version as _metadata_version
-
-# Read from the installed distribution rather than written here, because the
-# two had silently diverged: the package shipped as 0.3.1 while this attribute
-# still said 0.1.0, so anything branching on it — a user's compatibility check,
-# a bug report, a telemetry tag — read a version that had not existed for two
-# releases. `pyproject.toml` is the single place release-please bumps, and this
-# now cannot disagree with it.
-#
-# The fallback covers running straight from a source tree with nothing
-# installed (the repo's own `pytest` does this), where there is no distribution
-# metadata to read. `tests/version/` pins both branches.
-try:
-    __version__ = _metadata_version("brain-db-sdk")
-except PackageNotFoundError:  # pragma: no cover — only when run uninstalled
-    __version__ = "0.0.0+unknown"
-
 # HTTP tier — the hosted-edge client (talks to `brain-edge` / the Arc gateway).
 # `aio` — the asyncio tier over the same wire protocol.
 from . import (
@@ -52,6 +34,7 @@ from . import (
     http,
     wire,
 )
+from ._version import __version__ as __version__
 from .aio import (
     AsyncBrainClient,
     AsyncMuxConnection,

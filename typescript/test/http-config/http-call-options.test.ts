@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { parseRetryAfter } from "../../src/http/client.js";
 import { BrainHttpClient, BrainHttpError, NO_HTTP_RETRY } from "../../src/http/index.js";
+import { SDK_VERSION } from "../../src/version.js";
 
 const BASE = "http://127.0.0.1:8080";
 
@@ -39,6 +40,41 @@ describe("call options", () => {
     expect(
       () => new BrainHttpClient({ apiKey: "brain_a", baseUrl: BASE, userAgent: "x\r\ny" }),
     ).toThrow(expect.objectContaining({ status: 0, code: "config" }));
+  });
+
+  it("names itself in x-brain-client on data and namespace routes", async () => {
+    const { sent, fetchMock } = recording(() => new Response("{}"));
+    const client = new BrainHttpClient({ apiKey: "brain_a", baseUrl: BASE, fetch: fetchMock });
+    await client.whoami();
+    await client.getLlmCredential();
+    await client.withSpace("notes").whoami();
+    expect(sent.map((s) => s.headers["x-brain-client"])).toEqual([
+      `brain-sdk-ts/${SDK_VERSION}`,
+      `brain-sdk-ts/${SDK_VERSION}`,
+      `brain-sdk-ts/${SDK_VERSION}`,
+    ]);
+    expect(`brain-sdk-ts/${SDK_VERSION}`).toMatch(/^brain-sdk-ts\/\d+\.\d+\.\d+/);
+  });
+
+  it("sends a product's own client name, and refuses one outside the grammar", async () => {
+    const { sent, fetchMock } = recording(() => new Response("{}"));
+    const client = new BrainHttpClient({
+      apiKey: "brain_a",
+      baseUrl: BASE,
+      fetch: fetchMock,
+      client: "brain-mcp/0.4.3 claude-code",
+    });
+    await client.withSubject("user-1").whoami();
+    expect(sent[0]!.headers["x-brain-client"]).toBe("brain-mcp/0.4.3 claude-code");
+    for (const bad of ["", " brain-mcp/1", "x\r\ny", "é/1", "a".repeat(65)]) {
+      expect(
+        () => new BrainHttpClient({ apiKey: "brain_a", baseUrl: BASE, client: bad }),
+        bad,
+      ).toThrow(expect.objectContaining({ status: 0, code: "config" }));
+    }
+    expect(
+      () => new BrainHttpClient({ apiKey: "brain_a", baseUrl: BASE, client: "a".repeat(64) }),
+    ).not.toThrow();
   });
 
   it("puts Retry-After and trace_id on the error", async () => {
