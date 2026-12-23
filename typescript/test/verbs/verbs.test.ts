@@ -171,7 +171,7 @@ async function serveRecallForget(sock: net.Socket): Promise<void> {
     evidenceComplete: true,
     relevance: RecallRelevanceWire.Unjudged,
     memories: [sampleResult(0xaa, "first hit")],
-    facets: [],
+    sets: [],
     paths: [],
     isFinal: false,
     cumulativeCount: 1,
@@ -197,7 +197,13 @@ async function serveRecallForget(sock: net.Socket): Promise<void> {
     evidenceComplete: true,
     relevance: RecallRelevanceWire.Unjudged,
     memories: [sampleResult(0xbb, "second hit")],
-    facets: [],
+    sets: [{
+      holder: { id: new Uint8Array(16).fill(10), name: "Ana", kind: "person" },
+      spans: [{ readings: [{ label: "topic", kind: "class" }], relaxed: false }],
+      members: [],
+      total: 1,
+      truncation: "budget",
+    }],
     paths: [],
     isFinal: true,
     cumulativeCount: 2,
@@ -268,7 +274,9 @@ describe("verbs", () => {
         { state: "exact", value: { people: 0n } },
       ]);
       expect(answer.memories[0]!.claims).toEqual([sampleClaim(0xaa)]);
-      expect(answer.facets).toEqual([]);
+      expect(answer.sets).toMatchObject([
+        { holder: { name: "Ana" }, total: 1, truncation: "budget" },
+      ]);
       expect(answer.memories.map((memory) => memory.exchange[0]?.memoryId)).toEqual(
         answer.memories.map((memory) => memory.memoryId),
       );

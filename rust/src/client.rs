@@ -45,7 +45,7 @@ use crate::wire::types::{
     EntityResolveRequest, EntityResolveResponse, EntityTombstoneRequest, EntityTombstoneResponse,
     EntityTypeListRequest, EntityTypeListResponseFrame, EntityUnmergeRequest,
     EntityUnmergeResponse, EntityUpdateRequest, EntityUpdateResponse, ExtractorListRequest,
-    ExtractorListResponseFrame, Facets, ForgetRequest, ForgetResponse, GetCapabilitiesRequest,
+    ExtractorListResponseFrame, ForgetRequest, ForgetResponse, GetCapabilitiesRequest,
     GetCapabilitiesResponse, GraphEdge, GraphFetchRequest, GraphFetchResponseFrame, GraphNode,
     HelloCapabilities, HelloPayload, InferenceStep, LinkRequest, LinkResponse,
     LlmCredentialDeleteRequest, LlmCredentialDeleteResponse, LlmCredentialGetRequest,
@@ -69,10 +69,10 @@ use crate::wire::types::{
     SchemaListResponseFrame, SchemaReplaceRequest, SchemaReplaceResponse, SchemaUploadRequest,
     SchemaUploadResponse, SchemaValidateRequest, SchemaValidateResponse, ServerFeatures,
     SessionCreateRequest, SessionCreateResponse, SessionDeleteRequest, SessionDeleteResponse,
-    SessionGetRequest, SessionListRequest, SessionListResponse, SessionView, SpaceCreateRequest,
-    SpaceCreateResponse, SpaceDeleteRequest, SpaceDeleteResponse, SpaceListRequest,
-    SpaceListResponse, SpacePermissions, StatementCreateRequest, StatementCreateResponse,
-    StatementGetRequest, StatementGetResponse, StatementHistoryRequest,
+    SessionGetRequest, SessionListRequest, SessionListResponse, SessionView, Sets,
+    SpaceCreateRequest, SpaceCreateResponse, SpaceDeleteRequest, SpaceDeleteResponse,
+    SpaceListRequest, SpaceListResponse, SpacePermissions, StatementCreateRequest,
+    StatementCreateResponse, StatementGetRequest, StatementGetResponse, StatementHistoryRequest,
     StatementHistoryResponseFrame, StatementListRequest, StatementListResponseFrame,
     StatementResolveConflictRequest, StatementResolveConflictResponse, StatementRetierRequest,
     StatementRetierResponse, StatementRetractRequest, StatementRetractResponse,
@@ -314,9 +314,9 @@ pub struct RecallAnswer {
     pub claims: Vec<ClaimView>,
     /// The recalled memories, in the order the server streamed them.
     pub memories: Vec<MemoryResult>,
-    /// What each holder the cue binds has under each key the cue binds, read
+    /// What each holder the cue binds has under the spans the cue binds, read
     /// past the hit limit; from the final frame.
-    pub facets: Facets,
+    pub sets: Sets,
     /// The graph paths the cue's chain of relations walked from its bound
     /// subjects, complete paths first; from the final frame.
     pub paths: Paths,
@@ -354,7 +354,7 @@ impl RecallAnswer {
             shape: AnswerShapeWire::Passages,
             claims: Vec::new(),
             memories: Vec::new(),
-            facets: Facets::default(),
+            sets: Sets::default(),
             paths: Paths::default(),
             event_result: None,
             settled_through_lsn: 0,
@@ -365,7 +365,7 @@ impl RecallAnswer {
         for frame in frames {
             answer.shape = frame.shape;
             answer.claims = frame.claims;
-            answer.facets = frame.facets;
+            answer.sets = frame.sets;
             answer.paths = frame.paths;
             answer.settled_through_lsn = frame.settled_through_lsn;
             answer.accepted_write_lsn = frame.accepted_write_lsn;

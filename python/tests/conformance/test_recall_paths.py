@@ -84,10 +84,13 @@ def _decodes(frame: dict[str, Any]) -> t.RecallResponseFrame:
     return decode_payload(t.RecallResponseFrame, to_cbor(frame))
 
 
-def _decode_error(frame: dict[str, Any]) -> str:
+def _decode_error(frame: dict[str, Any], bound: type[t.EvidenceBoundError] | None = None) -> str:
     with pytest.raises(ProtocolError) as refused:
         _decodes(frame)
-    return str(refused.value.__cause__)
+    cause = refused.value.__cause__
+    if bound is not None:
+        assert isinstance(cause, bound)
+    return str(cause)
 
 
 def test_recall_paths_round_trip_and_the_answer_is_the_last_edges_far_end() -> None:
@@ -101,7 +104,7 @@ def test_recall_paths_round_trip_and_the_answer_is_the_last_edges_far_end() -> N
 
     value = _encoded(frame)
     keys = list(value)
-    assert keys[keys.index("facets") + 1] == "paths"
+    assert keys[keys.index("sets") + 1] == "paths"
     wire_complete, wire_partial = value["paths"]
     assert wire_complete["completion"] == "complete"
     assert wire_partial["completion"] == {"partial": {"reached": 1, "of": 2, "stop": "no_edge"}}
@@ -199,7 +202,7 @@ def test_a_path_whose_completion_disagrees_with_its_edges_is_refused() -> None:
     ]
     for case, fields in refused:
         args: dict[str, Any] = {"anchor": _anchor(), "score": 0.25, **fields}
-        with pytest.raises(ValueError, match="completion disagrees"):
+        with pytest.raises(t.PathShape, match="completion disagrees"):
             t.PathView(**args)
         wire = {
             "anchor": _anchor().to_map(),
@@ -216,19 +219,19 @@ def test_a_path_whose_completion_disagrees_with_its_edges_is_refused() -> None:
             wire["answer"] = args["answer"].to_map()
         value = _encoded(_frame_with_paths())
         value["paths"] = [wire]
-        assert "completion disagrees" in _decode_error(value), case
+        assert "completion disagrees" in _decode_error(value, t.PathShape), case
 
 
 def test_a_frame_refuses_paths_out_of_order() -> None:
     reversed_groups = _encoded(_frame_with_paths())
     reversed_groups["paths"].reverse()
-    assert "complete paths before partial ones" in _decode_error(reversed_groups)
+    assert "complete paths before partial ones" in _decode_error(reversed_groups, t.PathShape)
 
     complete, _ = _chain_paths()
     weaker = dataclasses.replace(complete, score=0.25)
     rising = _encoded(_frame_with_paths())
     rising["paths"] = [weaker.to_map(), complete.to_map()]
-    assert "descending score" in _decode_error(rising)
+    assert "descending score" in _decode_error(rising, t.PathShape)
     rising["paths"].reverse()
     assert [path.score for path in _decodes(rising).paths] == [0.375, 0.25]
 

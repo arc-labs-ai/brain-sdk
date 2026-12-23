@@ -1982,24 +1982,35 @@ def test_memory_feedback_bounds():
     for body, refusal in (
         ({"items": []}, "at least one memory"),
         ({"items": [item, {**item, "verdict": 2}]}, "more than once"),
-        ({"items": [{"memory_id": i, "verdict": 0} for i in range(65)]}, "at most 64"),
         ({"items": [item], "future": True}, "unknown field"),
         ({"items": [{**item, "verdict": 3}]}, "FeedbackVerdict"),
     ):
         with pytest.raises(ValueError, match=refusal):
             decode_payload(t.MemoryFeedbackRequest, to_cbor(body))
-    with pytest.raises(ValueError, match="at most 32"):
-        decode_payload(
-            t.MemoryFeedbackResponse,
-            to_cbor(
-                {
-                    "recorded": 0,
-                    "unknown": [],
-                    "wrong_claims": [bytes(16)] * 33,
-                    "recorded_at_unix_nanos": 0,
-                }
-            ),
-        )
+
+
+@pytest.mark.parametrize(
+    ("field", "count", "refusal", "message"),
+    [
+        ("items", 65, t.TooManyItems, "items carries 65 entries"),
+        ("unknown", 65, t.TooManyOutcomes, "recorded plus unknown is 65"),
+        ("wrong_claims", 33, t.TooManyWrongClaims, "wrong_claims carries 33 claims"),
+    ],
+)
+def test_memory_feedback_decode_caps(field, count, refusal, message):
+    # Oversized arrays must be refused before decoding their malformed entries.
+    if field == "items":
+        payload_type = t.MemoryFeedbackRequest
+        body = {"items": [None] * count}
+    else:
+        payload_type = t.MemoryFeedbackResponse
+        body = {"recorded": 0, "unknown": [], "wrong_claims": [], "recorded_at_unix_nanos": 0}
+        body[field] = [None] * count
+    with pytest.raises(ValueError, match="at most") as error:
+        decode_payload(payload_type, to_cbor(body))
+    assert isinstance(error.value, refusal)
+    assert not isinstance(error.value, t.EvidenceBoundError)
+    assert message in str(error.value)
 
 
 def test_memory_speakers_wire():

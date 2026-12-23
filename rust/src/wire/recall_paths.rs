@@ -13,12 +13,11 @@ use serde::{Deserialize, Serialize};
 
 use super::hit_evidence::{
     Capped, ClaimRelationWire, ClaimValueWire, EntityRefWire, EvidenceBoundError, OccurrenceQuote,
-    MAX_FACETS,
 };
 use super::types::{WireMemoryId, WireUuid};
 
 /// Most paths one recall frame carries: the frame's capped-collection bound.
-pub const MAX_PATHS: usize = MAX_FACETS;
+pub const MAX_PATHS: usize = 6;
 /// Most relations one path crosses.
 pub const MAX_PATH_EDGES: usize = 8;
 /// Most evidence memories one path edge lists.
@@ -46,8 +45,8 @@ pub enum PathDirectionWire {
     Backward,
 }
 
-/// A memory that evidences a path edge, with the bounded excerpt facets
-/// quote; `quote` is absent when the memory's text could not be read.
+/// A memory that evidences a path edge, with a bounded quote when the
+/// memory's text could be read.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PathMemoryWire {

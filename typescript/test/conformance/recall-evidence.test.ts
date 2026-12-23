@@ -1,7 +1,6 @@
 /**
  * A recall hit carries its claims attributed to a holder, a frame carries
- * per-holder facets, and the trace names the evidence a read fault left out.
- * Every evidence list is capped, and decoding refuses a frame over a cap.
+ * per-holder sets, and the trace names the evidence a read fault left out.
  */
 
 import { describe, expect, it } from "vitest";
@@ -11,7 +10,6 @@ import {
   type EntityRef,
   type HitClaim,
   MAX_HIT_CLAIMS,
-  MAX_MEMBER_OCCURRENCES,
   PremiseContradictionWire,
   PremiseExtractionWire,
   PremiseStateWire,
@@ -42,12 +40,12 @@ function hitClaim(frame: CborMap): CborMap {
   return (get(hit(frame), "claims") as CborMap[])[0]!;
 }
 
-function firstFacet(frame: CborMap): CborMap {
-  return (get(frame, "facets") as CborMap[])[0]!;
+function firstSet(frame: CborMap): CborMap {
+  return (get(frame, "sets") as CborMap[])[0]!;
 }
 
 function firstMember(frame: CborMap): CborMap {
-  return (get(firstFacet(frame), "members") as CborMap[])[0]!;
+  return (get(firstSet(frame), "members") as CborMap[])[0]!;
 }
 
 function diagnostics(frame: CborMap): CborMap {
@@ -94,15 +92,15 @@ describe("recall evidence", () => {
     });
   });
 
-  it("a recall frame carries what a holder has under a key", () => {
+  it("a recall frame carries a holder set with its readings and member evidence", () => {
     const frame = decodeRecallResponse(readBin("resp_recall"));
-    expect(frame.facets).toHaveLength(1);
-    const facet = frame.facets[0]!;
-    expect(facet.holder).toEqual(ana);
-    expect(facet.key).toEqual({ label: "drink", kind: "class" });
-    expect([facet.total, facet.truncated]).toEqual([3, true]);
-    expect(facet.members).toHaveLength(1);
-    const member = facet.members[0]!;
+    expect(frame.sets).toHaveLength(1);
+    const set = frame.sets[0]!;
+    expect(set.holder).toEqual(ana);
+    expect(set.spans).toEqual([{ readings: [{ label: "drink", kind: "class" }], relaxed: false }]);
+    expect([set.total, set.truncation]).toEqual([3, "budget"]);
+    expect(set.members).toHaveLength(1);
+    const member = set.members[0]!;
     const claim = member.claim;
     expect(claim.relation.class).toEqual({ kind: "holding" });
     expect(claim.value).toEqual({
@@ -123,25 +121,32 @@ describe("recall evidence", () => {
     const occurrence = member.occurrences[0]!;
     expect(occurrence.sessionOrdinal).toBe(2n);
     expect(occurrence.atUnixNanos).toBe(1_700_000_000_123_000_000n);
-    expect(occurrence.quote).toBe("Ana likes coffee");
+    expect(member.role).toBe("object");
+    expect(member.occurrenceTotal).toBe(2);
+    expect(member.evidence).toEqual({
+      kind: "quote",
+      memoryId: occurrence.memoryId,
+      text: "Ana likes coffee",
+    });
+    expect(encodeRecallResponse(frame)).toEqual(readBin("resp_recall"));
 
-    expect(recallAnswerFromFrames([frame]).facets).toEqual(frame.facets);
+    expect(recallAnswerFromFrames([frame]).sets).toEqual(frame.sets);
   });
 
-  it("a frame without facets omits the key and reads as empty", () => {
+  it("a frame without sets omits the key and reads as empty", () => {
     const frame = decodeRecallResponse(readBin("resp_recall_trace"));
-    expect(frame.facets).toEqual([]);
+    expect(frame.sets).toEqual([]);
     const encoded = fromCbor(encodeRecallResponse(frame), true) as CborMap;
-    expect(encoded.has("facets")).toBe(false);
-    expect(recallAnswerFromFrames([frame]).facets).toEqual([]);
+    expect(encoded.has("sets")).toBe(false);
+    expect(recallAnswerFromFrames([frame]).sets).toEqual([]);
   });
 
-  it("the aggregated answer carries the final frame's facets", () => {
-    const withFacets = decodeRecallResponse(readBin("resp_recall"));
-    const withoutFacets = decodeRecallResponse(readBin("resp_recall_trace"));
-    expect(recallAnswerFromFrames([withoutFacets, withFacets]).facets).toEqual(withFacets.facets);
-    expect(recallAnswerFromFrames([withFacets, withoutFacets]).facets).toEqual([]);
-    expect(recallAnswerFromFrames([]).facets).toEqual([]);
+  it("the aggregated answer carries the final frame's sets", () => {
+    const withSets = decodeRecallResponse(readBin("resp_recall"));
+    const withoutSets = decodeRecallResponse(readBin("resp_recall_trace"));
+    expect(recallAnswerFromFrames([withoutSets, withSets]).sets).toEqual(withSets.sets);
+    expect(recallAnswerFromFrames([withSets, withoutSets]).sets).toEqual([]);
+    expect(recallAnswerFromFrames([]).sets).toEqual([]);
   });
 
   it("every claim value and relation class round-trips", () => {
@@ -247,94 +252,117 @@ describe("recall evidence", () => {
       return frame;
     };
     expect(
-      decodes(withClasses(["drink", "food"])).facets[0]!.members[0]!.claim.value,
+      decodes(withClasses(["drink", "food"])).sets[0]!.members[0]!.claim.value,
     ).toMatchObject({ kind: "entity", classes: ["drink", "food"] });
     expect(decodeError(withClasses(["drink", "food", "gift"]))).toContain("at most 2");
   });
 
-  it("facet lists are capped per frame, facet and member", () => {
-    const base = recallFrame();
-    const facet = firstFacet(base);
-    const member = firstMember(base);
-    const occurrence = (get(member, "occurrences") as unknown[])[0];
+  it("round-trips sets, members and occurrences without fixed count limits", () => {
+    const frame = recallFrame();
+    const set = firstSet(frame);
+    const member = firstMember(frame);
+    const occurrence = (get(member, "occurrences") as CborMap[])[0]!;
 
-    const withFacets = (count: number) => {
-      const frame = recallFrame();
-      frame.set("facets", Array(count).fill(facet));
-      return frame;
-    };
-    expect(decodes(withFacets(6)).facets).toHaveLength(6);
-    expect(decodeError(withFacets(7))).toContain("at most 6");
+    const withOccurrences = (count: number) => new Map(member)
+      .set("occurrences", Array.from({ length: count }, (_, index) =>
+        new Map(occurrence).set("at_unix_nanos", BigInt(index + 1) * 86_400_000_000_000n),
+      ))
+      .set("occurrence_total", count);
+    const setWithThirtyThreeMembers = new Map(set)
+      .set("members", [withOccurrences(9), ...Array(32).fill(member)])
+      .set("total", 33)
+      .set("truncation", null);
+    const setWithFourOccurrences = new Map(set)
+      .set("members", [withOccurrences(4)])
+      .set("total", 1)
+      .set("truncation", null);
+    frame.set("sets", [setWithThirtyThreeMembers, ...Array(6).fill(setWithFourOccurrences)]);
 
-    const withMembers = (count: number, occurrences: number) => {
-      const frame = recallFrame();
-      const row = new Map(member);
-      row.set("occurrences", Array(occurrences).fill(occurrence));
-      const first = firstFacet(frame);
-      first.set("members", Array(count).fill(row));
-      first.set("total", count);
-      first.set("truncated", false);
-      return frame;
-    };
-    expect(decodes(withMembers(32, 2)).facets[0]!.members).toHaveLength(32);
-    expect(decodeError(withMembers(33, 1))).toContain("at most 32");
-    expect(decodes(withMembers(8, 8)).facets[0]!.members[0]!.occurrences).toHaveLength(
-      MAX_MEMBER_OCCURRENCES,
-    );
-    expect(decodeError(withMembers(1, 9))).toContain("at most 8");
-    expect(decodeError(withMembers(9, 8))).toContain("72 occurrences exceed the frame cap of 64");
-  });
-
-  it("frame occurrences are summed across every facet", () => {
-    const base = recallFrame();
-    const member = firstMember(base);
-    const occurrence = (get(member, "occurrences") as unknown[])[0];
-    const withFacets = (facets: number, members: number) => {
-      const frame = recallFrame();
-      const row = new Map(member);
-      row.set("occurrences", Array(8).fill(occurrence));
-      const facet = new Map(firstFacet(frame));
-      facet.set("members", Array(members).fill(row));
-      facet.set("total", members);
-      facet.set("truncated", false);
-      frame.set("facets", Array(facets).fill(facet));
-      return frame;
-    };
-    expect(decodes(withFacets(4, 2)).facets).toHaveLength(4);
-    expect(decodeError(withFacets(3, 3))).toContain("72 occurrences exceed the frame cap of 64");
+    const decoded = decodes(frame);
+    expect(decoded.sets).toHaveLength(7);
+    expect(decoded.sets[0]!.members).toHaveLength(33);
+    expect(decoded.sets[0]!.members[0]!.occurrences).toHaveLength(9);
+    expect(decoded.sets[0]!.members[0]!.occurrenceTotal).toBe(9);
+    const occurrenceCount = decoded.sets
+      .flatMap(({ members }) => members)
+      .reduce((total, row) => total + row.occurrences.length, 0);
+    expect(occurrenceCount).toBe(65);
+    expect(decodeRecallResponse(encodeRecallResponse(decoded))).toEqual(decoded);
   });
 
   it("a quote over 160 UTF-8 bytes is refused", () => {
     const withQuote = (quote: string) => {
       const frame = recallFrame();
-      const occurrence = (get(firstMember(frame), "occurrences") as CborMap[])[0]!;
-      occurrence.set("quote", quote);
+      const evidence = get(firstMember(frame), "evidence") as CborMap;
+      (get(evidence, "quote") as CborMap).set("text", quote);
       return frame;
     };
     const exact = "é".repeat(80);
-    expect(decodes(withQuote(exact)).facets[0]!.members[0]!.occurrences[0]!.quote).toBe(exact);
+    expect(decodes(withQuote(exact)).sets[0]!.members[0]!.evidence).toMatchObject({ text: exact });
     expect(decodeError(withQuote(`${exact}a`))).toContain("161-byte quote exceeds 160 bytes");
   });
 
-  it("a facet total must agree with its members", () => {
-    const withTotal = (total: number, truncated: boolean) => {
+  it("a set total must agree with its members", () => {
+    const withTotal = (total: number, truncation: string | null) => {
       const frame = recallFrame();
-      const facet = firstFacet(frame);
-      facet.set("total", total);
-      facet.set("truncated", truncated);
+      const set = firstSet(frame);
+      set.set("total", total);
+      set.set("truncation", truncation);
       return frame;
     };
-    expect(decodes(withTotal(1, false)).facets[0]!.total).toBe(1);
-    expect(decodes(withTotal(1, true)).facets[0]!.total).toBe(1);
-    for (const [total, truncated] of [
-      [3, false],
-      [0, false],
-      [0, true],
+    expect(decodes(withTotal(1, null)).sets[0]!.total).toBe(1);
+    expect(decodes(withTotal(1, "deadline")).sets[0]!.total).toBe(1);
+    for (const [total, truncation] of [
+      [3, null],
+      [0, null],
+      [0, "budget"],
     ] as const) {
-      expect(decodeError(withTotal(total, truncated)), `${total}/${truncated}`).toContain(
-        `a facet total of ${total} disagrees`,
+      expect(decodeError(withTotal(total, truncation)), `${total}/${truncation}`).toContain(
+        `a set total of ${total} disagrees`,
       );
     }
+  });
+
+  it("member evidence can cite a hit and a span can summarize occurrences", () => {
+    const frame = recallFrame();
+    const set = firstSet(frame);
+    const span = (get(set, "spans") as CborMap[])[0]!;
+    const reading = (get(span, "readings") as CborMap[])[0]!;
+    reading.set("kind", "relation_of");
+    span.set("occurrences", new Map([
+      ["occurrences", 3],
+      ["open_ended", 2],
+      ["possibly_restated", 1],
+    ]));
+    const member = firstMember(frame);
+    member.set("role", "subject");
+    member.set("evidence", new Map([["hit", new Map([["rank", 0]])]]));
+
+    const decoded = decodes(frame);
+    expect(decoded.sets[0]!.spans[0]).toEqual({
+      readings: [{ label: "drink", kind: "relation_of" }],
+      relaxed: false,
+      occurrences: { occurrences: 3, openEnded: 2, possiblyRestated: 1 },
+    });
+    expect(decoded.sets[0]!.members[0]).toMatchObject({
+      role: "subject",
+      evidence: { kind: "hit", rank: 0 },
+    });
+    const encoded = fromCbor(encodeRecallResponse(decoded), true) as CborMap;
+    expect(get(encoded, "sets")).toEqual(get(frame, "sets"));
+  });
+
+  it("a member total cannot be smaller than its occurrence list", () => {
+    const frame = recallFrame();
+    firstMember(frame).set("occurrence_total", 0);
+    expect(decodeError(frame)).toContain("an occurrence total of 0 is less than 1 listed");
+  });
+
+  it("a member quote must cite a listed occurrence", () => {
+    const frame = recallFrame();
+    const evidence = get(firstMember(frame), "evidence") as CborMap;
+    (get(evidence, "quote") as CborMap).set("memory_id", 22n);
+    expect(decodeError(frame)).toContain("quote source is absent");
   });
 
   it("an evidence map refuses a key the server does not send", () => {
@@ -350,13 +378,13 @@ describe("recall evidence", () => {
     const encoded = fromCbor(encodeRecallResponse(decoded), true) as CborMap;
     expect(diagnostics(encoded).has("omitted_evidence")).toBe(false);
 
-    diagnostics(frame).set("omitted_evidence", ["claims", "facets"]);
+    diagnostics(frame).set("omitted_evidence", ["claims", "sets"]);
     const faulted = decodes(frame);
-    expect(faulted.trace!.diagnostics.omittedEvidence).toEqual(["claims", "facets"]);
+    expect(faulted.trace!.diagnostics.omittedEvidence).toEqual(["claims", "sets"]);
     const reencoded = fromCbor(encodeRecallResponse(faulted), true) as CborMap;
     expect([...diagnostics(reencoded).entries()].at(-1)).toEqual([
       "omitted_evidence",
-      ["claims", "facets"],
+      ["claims", "sets"],
     ]);
     expect(decodeRecallResponse(encodeRecallResponse(faulted))).toEqual(faulted);
 
@@ -375,7 +403,7 @@ describe("recall evidence", () => {
     const occurrence = (get(firstMember(frame), "occurrences") as CborMap[])[0]!;
     occurrence.set("at_unix_nanos", null);
     const decoded = decodes(frame);
-    expect(decoded.facets[0]!.members[0]!.occurrences[0]!.atUnixNanos).toBeNull();
+    expect(decoded.sets[0]!.members[0]!.occurrences[0]!.atUnixNanos).toBeNull();
     const encoded = fromCbor(encodeRecallResponse(decoded), true) as CborMap;
     const written = (get(firstMember(encoded), "occurrences") as CborMap[])[0]!;
     expect(written.has("at_unix_nanos")).toBe(true);

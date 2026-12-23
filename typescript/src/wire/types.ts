@@ -6167,7 +6167,7 @@ function encodeGraph(g: GraphEnrichment): Map<string, unknown> {
 }
 
 // ---------------------------------------------------------------------------
-// Recall evidence: the claims a hit evidences and the facets a frame
+// Recall evidence: the claims a hit evidences and the sets a frame
 // aggregates per holder. Every list is capped at the server's limit, and
 // decoding refuses a frame over a cap.
 // ---------------------------------------------------------------------------
@@ -6178,18 +6178,10 @@ export const MAX_HIT_CLAIMS = 6;
 export const MAX_LISTED_CLAIM_SOURCES = 3;
 /** Most entity classes an entity value carries. */
 export const MAX_VALUE_CLASSES = 2;
-/** Most facets one recall frame carries. */
-export const MAX_FACETS = 6;
-/** Most members one facet lists; {@link FacetView.total} keeps the scanned count. */
-export const MAX_FACET_MEMBERS = 32;
-/** Most occurrences one facet member lists. */
-export const MAX_MEMBER_OCCURRENCES = 8;
-/** Most occurrences across every facet of one frame. */
-export const MAX_FRAME_OCCURRENCES = 64;
 /** Longest occurrence quote, in UTF-8 bytes. */
 export const MAX_OCCURRENCE_QUOTE_BYTES = 160;
 /** Most graph paths one recall frame carries. */
-export const MAX_PATHS = MAX_FACETS;
+export const MAX_PATHS = 6;
 /** Most relations one graph path crosses. */
 export const MAX_PATH_EDGES = 8;
 /** Most evidence memories one path edge lists. */
@@ -6197,8 +6189,10 @@ export const MAX_EDGE_MEMORIES = 2;
 
 const propertyCardinalities = ["one", "many"] as const;
 const claimCurrencies = ["current", "ended", "superseded", "contested"] as const;
-const facetKeyKinds = ["relation", "class", "holds"] as const;
-const recallTraceEvidenceParts = ["claims", "facets"] as const;
+const setReadingKinds = ["relation", "relation_of", "class", "holds"] as const;
+const memberRoles = ["object", "subject"] as const;
+const setTruncations = ["budget", "deadline"] as const;
+const recallTraceEvidenceParts = ["claims", "sets"] as const;
 
 /** How many current values a property holds. */
 export type PropertyCardinality = (typeof propertyCardinalities)[number];
@@ -6209,14 +6203,22 @@ export type ClaimKind = AssertionKind;
  * displaced it, `contested` when its cell is disputed and no claim in it is
  * current. */
 export type ClaimCurrency = (typeof claimCurrencies)[number];
-/** Whether a facet key names one relation sense group, values of one entity
- * class, or everything the holder holds. */
-export type FacetKeyKind = (typeof facetKeyKinds)[number];
+/** How the span bound: `relation` with the holder as subject, `relation_of`
+ * with the holder as object, `class` for values of one entity class, or
+ * `holds` for everything the holder holds. */
+export type SetReadingKindWire = (typeof setReadingKinds)[number];
+/** Which end of the claim the member occupies: `object` when the holder
+ * has the member, or `subject` when the holder is the object. */
+export type MemberRoleWire = (typeof memberRoles)[number];
+/** Why members or occurrences were shortened. With `budget`, the set total
+ * is exact. With `deadline`, it is a lower bound. A deadline takes precedence. */
+export type SetTruncationWire = (typeof setTruncations)[number];
+
 /** A part of a recall frame's evidence: the structured claims on the hits, or
- * the frame's facets. */
+ * the frame's sets. */
 export type RecallTraceEvidencePart = (typeof recallTraceEvidenceParts)[number];
 
-/** An entity a claim or facet names. */
+/** An entity a claim or set names. */
 export interface EntityRef {
   /** 16-byte entity id (CBOR byte string). */
   id: WireUuid;
@@ -6286,42 +6288,65 @@ export interface HitClaim {
   sources: ClaimSources;
 }
 
-/** What a facet groups its members by. */
-export interface FacetKey {
-  /** The relation, class or holds label the facet was read under. */
+/** One way a span's words bound, with the relation, class or holdings label read. */
+export interface SetReadingWire {
   label: string;
-  kind: FacetKeyKind;
+  kind: SetReadingKindWire;
 }
 
-/** One occurrence of a facet member: a citing memory on one day. */
-export interface FacetOccurrence {
+/** The holder's occurrence counts under a span. */
+export interface SetOccurrencesWire {
+  /** Distinct occurrences, counted once regardless of how often they were told. */
+  occurrences: number;
+  /** Repeating happenings whose number of occurrences is open-ended. */
+  openEnded: number;
+  /** Tellings in another conversation window without an overlapping stated day. */
+  possiblyRestated: number;
+}
+
+/** One bound cue span and its readings. */
+export interface SetSpanWire {
+  readings: SetReadingWire[];
+  /** The read dropped this span because it could not be satisfied with the others. */
+  relaxed: boolean;
+  /** Counts for events the holder took part in. Absent for holdings and facts. */
+  occurrences?: SetOccurrencesWire;
+}
+
+/** A citing memory on one day, or one undated citing memory. */
+export interface SetOccurrenceWire {
   memoryId: bigint;
   sessionOrdinal: bigint | null;
-  /** The claim's event time, else when the citing memory happened as its
-   * source says (a zone-less time read as UTC); null when neither is known. */
+  /** The event time, or when the citing memory happened, with zone-less times
+   * read as UTC. Null when neither time is known. */
   atUnixNanos: bigint | null;
-  /** The cited text, at most {@link MAX_OCCURRENCE_QUOTE_BYTES} UTF-8 bytes. */
-  quote: string;
 }
 
-/** One member of a facet and where it occurred. */
-export interface FacetMember {
+/** Where the member can be read: the zero-based rank of a hit that tells it,
+ * or an excerpt from a memory cited by a listed occurrence. */
+export type MemberEvidenceWire =
+  | { kind: "hit"; rank: number }
+  | { kind: "quote"; memoryId: bigint; text: string };
+
+/** One member of a holder's set and the evidence for it. */
+export interface SetMemberWire {
   claim: HitClaim;
-  occurrences: FacetOccurrence[];
+  role: MemberRoleWire;
+  /** The earliest occurrences that fit the byte budget. */
+  occurrences: SetOccurrenceWire[];
+  /** All occurrences the reader could see, including any beyond the listed prefix. */
+  occurrenceTotal: number;
+  evidence: MemberEvidenceWire;
 }
 
-/**
- * A facet: the live members one holder has under one key.
- *
- * `total` is the scanned member count. An untruncated facet lists every
- * member, so `total` equals the member count; a truncated one lists fewer.
- */
-export interface FacetView {
+/** The members a holder has under the bound spans. Members satisfy every
+ * span that is not relaxed. `total` counts every member found. */
+export interface SetView {
   holder: EntityRef;
-  key: FacetKey;
-  members: FacetMember[];
+  spans: SetSpanWire[];
+  members: SetMemberWire[];
   total: number;
-  truncated: boolean;
+  truncation: SetTruncationWire | null;
 }
 
 const evidenceText = new TextEncoder();
@@ -6509,98 +6534,145 @@ function decodeHitClaim(value: unknown): HitClaim {
   };
 }
 
-function encodeFacetView(f: FacetView): Map<string, unknown> {
+function encodeSetSpan(span: SetSpanWire): Map<string, unknown> {
+  const map = new Map<string, unknown>([
+    ["readings", span.readings.map(({ label, kind }) => new Map([["label", label], ["kind", kind]]))],
+    ["relaxed", span.relaxed],
+  ]);
+  const counts = span.occurrences;
+  if (counts !== undefined) {
+    map.set("occurrences", new Map([
+      ["occurrences", counts.occurrences],
+      ["open_ended", counts.openEnded],
+      ["possibly_restated", counts.possiblyRestated],
+    ]));
+  }
+  return map;
+}
+
+function decodeSetSpan(value: unknown): SetSpanWire {
+  const span = closedMap(value, ["readings", "relaxed", "occurrences"]);
+  const readings = asArray(field(span, "readings")).map((raw) => {
+    const reading = closedMap(raw, ["label", "kind"]);
+    return {
+      label: asStr(field(reading, "label")),
+      kind: asTextEnum(field(reading, "kind"), setReadingKinds),
+    };
+  });
+  const decoded: SetSpanWire = { readings, relaxed: asBool(field(span, "relaxed")) };
+  const counts = asOpt(span.get("occurrences"), (raw) =>
+    closedMap(raw, ["occurrences", "open_ended", "possibly_restated"]),
+  );
+  if (counts !== null) {
+    decoded.occurrences = {
+      occurrences: asU32(field(counts, "occurrences")),
+      openEnded: asU32(field(counts, "open_ended")),
+      possiblyRestated: asU32(field(counts, "possibly_restated")),
+    };
+  }
+  return decoded;
+}
+
+function encodeSetMember(member: SetMemberWire): Map<string, unknown> {
+  const evidence = member.evidence;
   return new Map<string, unknown>([
-    ["holder", encodeEntityRef(f.holder)],
+    ["claim", encodeHitClaim(member.claim)],
+    ["role", member.role],
     [
-      "key",
-      new Map<string, unknown>([
-        ["label", f.key.label],
-        ["kind", f.key.kind],
-      ]),
+      "occurrences",
+      member.occurrences.map((occurrence) => new Map<string, unknown>([
+        ["memory_id", occurrence.memoryId],
+        ["session_ordinal", occurrence.sessionOrdinal],
+        ["at_unix_nanos", occurrence.atUnixNanos],
+      ])),
     ],
-    [
-      "members",
-      f.members.map(
-        (member) =>
-          new Map<string, unknown>([
-            ["claim", encodeHitClaim(member.claim)],
-            [
-              "occurrences",
-              member.occurrences.map(
-                (o) =>
-                  new Map<string, unknown>([
-                    ["memory_id", o.memoryId],
-                    ["session_ordinal", o.sessionOrdinal],
-                    ["at_unix_nanos", o.atUnixNanos],
-                    ["quote", o.quote],
-                  ]),
-              ),
-            ],
-          ]),
-      ),
-    ],
-    ["total", f.total],
-    ["truncated", f.truncated],
+    ["occurrence_total", member.occurrenceTotal],
+    ["evidence", evidence.kind === "hit"
+      ? tagged("hit", new Map([["rank", evidence.rank]]))
+      : tagged("quote", new Map<string, unknown>([
+        ["memory_id", evidence.memoryId],
+        ["text", evidence.text],
+      ]))],
   ]);
 }
 
-function decodeFacetOccurrence(value: unknown): FacetOccurrence {
-  const m = closedMap(value, ["memory_id", "session_ordinal", "at_unix_nanos", "quote"]);
-  const quote = asStr(field(m, "quote"));
-  const bytes = evidenceText.encode(quote).length;
-  if (bytes > MAX_OCCURRENCE_QUOTE_BYTES) {
-    throw new CborError(`a ${bytes}-byte quote exceeds ${MAX_OCCURRENCE_QUOTE_BYTES} bytes`);
-  }
+function encodeSetView(set: SetView): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["holder", encodeEntityRef(set.holder)],
+    ["spans", set.spans.map(encodeSetSpan)],
+    ["members", set.members.map(encodeSetMember)],
+    ["total", set.total],
+    ["truncation", set.truncation],
+  ]);
+}
+
+function decodeSetOccurrence(value: unknown): SetOccurrenceWire {
+  const m = closedMap(value, ["memory_id", "session_ordinal", "at_unix_nanos"]);
   return {
     memoryId: asMemoryId(field(m, "memory_id")),
-    sessionOrdinal: asOpt(field(m, "session_ordinal"), asU64),
-    atUnixNanos: asOpt(field(m, "at_unix_nanos"), asU64),
-    quote,
+    sessionOrdinal: asOpt(m.get("session_ordinal"), asU64),
+    atUnixNanos: asOpt(m.get("at_unix_nanos"), asU64),
   };
 }
 
-function decodeFacetView(value: unknown): FacetView {
-  const m = closedMap(value, ["holder", "key", "members", "total", "truncated"]);
-  const key = closedMap(field(m, "key"), ["label", "kind"]);
-  const members = cappedArray(field(m, "members"), MAX_FACET_MEMBERS).map((raw) => {
-    const member = closedMap(raw, ["claim", "occurrences"]);
-    return {
-      claim: decodeHitClaim(field(member, "claim")),
-      occurrences: cappedArray(field(member, "occurrences"), MAX_MEMBER_OCCURRENCES).map(
-        decodeFacetOccurrence,
-      ),
-    };
-  });
+function decodeMemberEvidence(value: unknown): MemberEvidenceWire {
+  const [kind, payload] = asTagged(value);
+  switch (kind) {
+    case "hit": {
+      const hit = closedMap(payload, ["rank"]);
+      return { kind, rank: asU32(field(hit, "rank")) };
+    }
+    case "quote": {
+      const quote = closedMap(payload, ["memory_id", "text"]);
+      const text = asStr(field(quote, "text"));
+      const bytes = evidenceText.encode(text).length;
+      if (bytes > MAX_OCCURRENCE_QUOTE_BYTES) {
+        throw new CborError(`a ${bytes}-byte quote exceeds ${MAX_OCCURRENCE_QUOTE_BYTES} bytes`);
+      }
+      return { kind, memoryId: asMemoryId(field(quote, "memory_id")), text };
+    }
+    default:
+      throw new CborError(`unknown member evidence: ${kind}`);
+  }
+}
+
+function decodeSetMember(value: unknown): SetMemberWire {
+  const member = closedMap(value, ["claim", "role", "occurrences", "occurrence_total", "evidence"]);
+  const occurrences = asArray(field(member, "occurrences")).map(decodeSetOccurrence);
+  const occurrenceTotal = asU32(field(member, "occurrence_total"));
+  if (occurrenceTotal < occurrences.length) {
+    throw new CborError(`an occurrence total of ${occurrenceTotal} is less than ${occurrences.length} listed`);
+  }
+  const evidence = decodeMemberEvidence(field(member, "evidence"));
+  if (evidence.kind === "quote" && !occurrences.some(({ memoryId }) => memoryId === evidence.memoryId)) {
+    throw new CborError("the quote source is absent from the member's occurrences");
+  }
+  return {
+    claim: decodeHitClaim(field(member, "claim")),
+    role: asTextEnum(field(member, "role"), memberRoles),
+    occurrences,
+    occurrenceTotal,
+    evidence,
+  };
+}
+
+function decodeSetView(value: unknown): SetView {
+  const m = closedMap(value, ["holder", "spans", "members", "total", "truncation"]);
+  const members = asArray(field(m, "members")).map(decodeSetMember);
   const total = asU32(field(m, "total"));
-  const truncated = asBool(field(m, "truncated"));
-  if (truncated ? total < members.length : total !== members.length) {
+  const truncation = asOpt(m.get("truncation"), (raw) => asTextEnum(raw, setTruncations));
+  if (truncation === null ? total !== members.length : total < members.length) {
     throw new CborError(
-      `a facet total of ${total} disagrees with ${members.length} members (truncated: ${truncated})`,
+      `a set total of ${total} disagrees with ${members.length} members (truncation: ${truncation})`,
     );
   }
   return {
     holder: decodeEntityRef(field(m, "holder")),
-    key: { label: asStr(field(key, "label")), kind: asTextEnum(field(key, "kind"), facetKeyKinds) },
+    spans: asArray(field(m, "spans")).map(decodeSetSpan),
     members,
     total,
-    truncated,
+    truncation,
   };
-}
-
-function decodeFacets(value: unknown): FacetView[] {
-  const facets = cappedArray(value, MAX_FACETS).map(decodeFacetView);
-  const occurrences = facets.reduce(
-    (sum, facet) =>
-      sum + facet.members.reduce((count, member) => count + member.occurrences.length, 0),
-    0,
-  );
-  if (occurrences > MAX_FRAME_OCCURRENCES) {
-    throw new CborError(
-      `${occurrences} occurrences exceed the frame cap of ${MAX_FRAME_OCCURRENCES}`,
-    );
-  }
-  return facets;
 }
 
 const pathDirections = ["forward", "backward"] as const;
@@ -6633,8 +6705,8 @@ export interface PathAnchorWire {
   ambiguous: boolean;
 }
 
-/** A memory that evidences a path edge, with the bounded excerpt facets
- * quote; `quote` is null when the memory's text could not be read. */
+/** A memory that evidences a path edge, with a bounded excerpt.
+ * `quote` is null when the memory's text could not be read. */
 export interface PathMemoryWire {
   memoryId: bigint;
   quote: string | null;
@@ -7080,9 +7152,9 @@ export interface RecallAnswer {
   claims: ClaimView[];
   /** The recalled memories, in the order the server streamed them. */
   memories: MemoryResult[];
-  /** What each holder the cue binds has under each key the cue binds, read
+  /** What each holder the cue binds has under the spans the cue bound, read
    * past the hit limit; from the final frame. */
-  facets: FacetView[];
+  sets: SetView[];
   /** The graph paths the cue's chain of relations walked from its bound
    * subjects, complete paths first; from the final frame. */
   paths: PathView[];
@@ -7119,7 +7191,7 @@ export function recallAnswerFromFrames(frames: readonly RecallResponseFrame[]): 
     shape: last ? last.shape : AnswerShapeWire.Passages,
     claims: last ? last.claims : [],
     memories: frames.flatMap((f) => f.memories),
-    facets: last ? last.facets : [],
+    sets: last ? last.sets : [],
     paths: last ? last.paths : [],
     eventResult: last?.eventResult ?? null,
     settledThroughLsn: last ? last.settledThroughLsn : 0n,
@@ -7205,11 +7277,11 @@ export interface RecallResponseFrame {
   /** The memories that evidence the answer. For `Passages` these are the
    * answer; for every claim shape they are its provenance. */
   memories: MemoryResult[];
-  /** What each holder the cue binds has under each key the cue binds, past
-   * the hit limit: at most {@link MAX_FACETS}, with at most
-   * {@link MAX_FRAME_OCCURRENCES} occurrences across them. Omitted from the
-   * wire when empty. */
-  facets: FacetView[];
+  /** What each holder the cue binds has under the spans the cue bound, past
+   * the hit limit. The server lists sets whole when they fit its byte budget
+   * and marks a shortened set with `truncation`. Omitted from the wire when empty.
+   * See brain-protocol/src/ops/memory/hit_evidence.rs:795–808. */
+  sets: SetView[];
   /** The graph paths a cue's chain of relations walked from its bound
    * subjects: at most {@link MAX_PATHS}, complete paths before partial ones,
    * each group by descending score. Omitted from the wire when empty. */
@@ -7250,7 +7322,7 @@ export function encodeRecallResponse(p: RecallResponseFrame): Uint8Array {
   map.set("relevance", p.relevance);
   if (p.premise != null) map.set("premise", encodePremise(p.premise));
   map.set("memories", p.memories.map(encodeMemoryResult));
-  if (p.facets.length > 0) map.set("facets", p.facets.map(encodeFacetView));
+  if (p.sets.length > 0) map.set("sets", p.sets.map(encodeSetView));
   if (p.paths.length > 0) map.set("paths", p.paths.map(encodePathView));
   map.set("is_final", p.isFinal);
   map.set("cumulative_count", p.cumulativeCount);
@@ -7277,7 +7349,7 @@ export function decodeRecallResponse(bytes: Uint8Array): RecallResponseFrame {
     "relevance",
     "premise",
     "memories",
-    "facets",
+    "sets",
     "paths",
     "is_final",
     "cumulative_count",
@@ -7313,7 +7385,7 @@ export function decodeRecallResponse(bytes: Uint8Array): RecallResponseFrame {
       : RecallRelevanceWire.Unjudged,
     premise: asOpt(m.get("premise"), decodePremise),
     memories: asArray(field(m, "memories")).map(decodeMemoryResult),
-    facets: m.has("facets") ? decodeFacets(field(m, "facets")) : [],
+    sets: m.has("sets") ? asArray(field(m, "sets")).map(decodeSetView) : [],
     paths: m.has("paths") ? decodePaths(field(m, "paths")) : [],
     isFinal: asBool(field(m, "is_final")),
     cumulativeCount: asNum(field(m, "cumulative_count")),
@@ -7684,7 +7756,7 @@ export interface RecallTraceDiagnostics {
   /** How a passage recall judged whether it found anything. */
   relevance?: RecallTraceRelevance | null;
   /** Parts of the frame's evidence a read fault left out; empty when the
-   * frame carries every claim and facet the recall read. Omitted from the
+   * frame carries every claim and set the recall read. Omitted from the
    * wire when empty. */
   omittedEvidence: RecallTraceEvidencePart[];
 }

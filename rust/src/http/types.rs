@@ -5001,6 +5001,7 @@ mod recall_trace_tests {
             })
         );
         assert_eq!(complete.edges()[0].direction, RecallPathDirection::Forward);
+        assert_eq!(complete.edges()[0].from, complete.anchor().entity);
         assert_eq!(complete.edges()[0].memories[0].memory_id, "170");
         assert_eq!(complete.truncated_steps(), 1);
         assert_eq!(

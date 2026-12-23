@@ -1249,7 +1249,7 @@
      ]
     },
     {
-     "name": "FacetTotal",
+     "name": "SetTotal",
      "struct": [
       {
        "name": "total",
@@ -1269,14 +1269,25 @@
      ]
     },
     {
-     "name": "FrameOccurrences",
+     "name": "OccurrenceTotal",
      "struct": [
       {
-       "name": "count",
+       "name": "total",
+       "serde": {},
+       "type": "u32"
+      },
+      {
+       "name": "listed",
        "serde": {},
        "type": "usize"
       }
      ]
+    },
+    {
+     "name": "QuoteSource"
+    },
+    {
+     "name": "PathShape"
     }
    ]
   },
@@ -1429,21 +1440,22 @@
     }
    ]
   },
-  "FacetKeyKindWire": {
-   "encoding": "tagged",
-   "repr": null,
-   "serde": {
-    "rename_all": "snake_case"
-   },
+  "FeedbackVerdictWire": {
+   "encoding": "int",
+   "repr": "u8",
+   "serde": {},
    "variants": [
     {
-     "name": "Relation"
+     "discriminant": 0,
+     "name": "Used"
     },
     {
-     "name": "Class"
+     "discriminant": 1,
+     "name": "NotUsed"
     },
     {
-     "name": "Holds"
+     "discriminant": 2,
+     "name": "Wrong"
     }
    ]
   },
@@ -1702,6 +1714,75 @@
     {
      "name": "Other",
      "payload": "String"
+    }
+   ]
+  },
+  "InspectIndexHoldsWire": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Text",
+     "struct": [
+      {
+       "name": "terms",
+       "serde": {},
+       "type": "u64"
+      },
+      {
+       "name": "fields",
+       "serde": {},
+       "type": "u32"
+      }
+     ]
+    },
+    {
+     "name": "Meaning",
+     "struct": [
+      {
+       "name": "dims",
+       "serde": {},
+       "type": "u32"
+      }
+     ]
+    },
+    {
+     "name": "Question",
+     "struct": [
+      {
+       "name": "questions",
+       "serde": {},
+       "type": "u64"
+      }
+     ]
+    },
+    {
+     "name": "Graph",
+     "struct": [
+      {
+       "name": "entities",
+       "serde": {},
+       "type": "u64"
+      },
+      {
+       "name": "relations",
+       "serde": {},
+       "type": "u64"
+      }
+     ]
+    },
+    {
+     "name": "RelationshipSearch",
+     "struct": [
+      {
+       "name": "links",
+       "serde": {},
+       "type": "u64"
+      }
+     ]
     }
    ]
   },
@@ -2258,6 +2339,120 @@
     },
     {
      "name": "Turn"
+    }
+   ]
+  },
+  "MemberEvidenceWire": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Hit",
+     "struct": [
+      {
+       "name": "rank",
+       "serde": {},
+       "type": "u32"
+      }
+     ]
+    },
+    {
+     "name": "Quote",
+     "struct": [
+      {
+       "name": "memory_id",
+       "serde": {},
+       "type": "u128"
+      },
+      {
+       "name": "text",
+       "serde": {},
+       "type": "OccurrenceQuote"
+      }
+     ]
+    }
+   ]
+  },
+  "MemberRoleWire": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Object"
+    },
+    {
+     "name": "Subject"
+    }
+   ]
+  },
+  "MemoryFeedbackBoundError": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {},
+   "variants": [
+    {
+     "name": "NoItems"
+    },
+    {
+     "name": "TooManyItems",
+     "struct": [
+      {
+       "name": "count",
+       "serde": {},
+       "type": "usize"
+      }
+     ]
+    },
+    {
+     "name": "DuplicateMemory",
+     "struct": [
+      {
+       "name": "memory_id",
+       "serde": {},
+       "type": "u128"
+      }
+     ]
+    },
+    {
+     "name": "TooManyOutcomes",
+     "struct": [
+      {
+       "name": "count",
+       "serde": {},
+       "type": "usize"
+      }
+     ]
+    },
+    {
+     "name": "TooManyWrongClaims",
+     "struct": [
+      {
+       "name": "count",
+       "serde": {},
+       "type": "usize"
+      }
+     ]
+    }
+   ]
+  },
+  "MemoryHistoryActorKind": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Extraction"
+    },
+    {
+     "name": "Subject"
     }
    ]
   },
@@ -2828,6 +3023,14 @@
      "name": "MemoryInspectResp"
     },
     {
+     "discriminant": 41,
+     "name": "MemoryFeedbackReq"
+    },
+    {
+     "discriminant": 169,
+     "name": "MemoryFeedbackResp"
+    },
+    {
      "discriminant": 42,
      "name": "EncodeVectorDirectReq"
     },
@@ -2858,6 +3061,14 @@
     {
      "discriminant": 173,
      "name": "MemorySimilarResp"
+    },
+    {
+     "discriminant": 46,
+     "name": "MemorySpeakersReq"
+    },
+    {
+     "discriminant": 174,
+     "name": "MemorySpeakersResp"
     },
     {
      "discriminant": 48,
@@ -3417,6 +3628,74 @@
     }
    ]
   },
+  "PathCompletionWire": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Complete"
+    },
+    {
+     "name": "Partial",
+     "struct": [
+      {
+       "name": "reached",
+       "serde": {},
+       "type": "u8"
+      },
+      {
+       "name": "of",
+       "serde": {},
+       "type": "u8"
+      },
+      {
+       "name": "stop",
+       "serde": {},
+       "type": "PathStopWire"
+      }
+     ]
+    }
+   ]
+  },
+  "PathDirectionWire": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Forward"
+    },
+    {
+     "name": "Backward"
+    }
+   ]
+  },
+  "PathStopWire": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Deadline"
+    },
+    {
+     "name": "Rows"
+    },
+    {
+     "name": "NoEdge"
+    },
+    {
+     "name": "KindMismatch"
+    }
+   ]
+  },
   "PlanState": {
    "encoding": "tagged",
    "repr": null,
@@ -3629,6 +3908,10 @@
     {
      "discriminant": 4,
      "name": "ReadFault"
+    },
+    {
+     "discriminant": 5,
+     "name": "OtherHolder"
     }
    ]
   },
@@ -3724,6 +4007,10 @@
     {
      "discriminant": 0,
      "name": "SemanticUnavailable"
+    },
+    {
+     "discriminant": 1,
+     "name": "GraphWalk"
     }
    ]
   },
@@ -3916,7 +4203,7 @@
      "name": "Claims"
     },
     {
-     "name": "Facets"
+     "name": "Sets"
     }
    ]
   },
@@ -4650,6 +4937,42 @@
     }
    ]
   },
+  "SetReadingKindWire": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Relation"
+    },
+    {
+     "name": "RelationOf"
+    },
+    {
+     "name": "Class"
+    },
+    {
+     "name": "Holds"
+    }
+   ]
+  },
+  "SetTruncationWire": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Budget"
+    },
+    {
+     "name": "Deadline"
+    }
+   ]
+  },
   "ShapeDispositionWire": {
    "encoding": "int",
    "repr": "u8",
@@ -5273,6 +5596,8 @@
   "LlmCredentialVerifyResp": 249,
   "MaterializeProceduralReq": 356,
   "MaterializeProceduralResp": 484,
+  "MemoryFeedbackReq": 41,
+  "MemoryFeedbackResp": 169,
   "MemoryGetReq": 43,
   "MemoryGetResp": 171,
   "MemoryHistoryReq": 53,
@@ -5285,6 +5610,8 @@
   "MemoryRelatedResp": 182,
   "MemorySimilarReq": 45,
   "MemorySimilarResp": 173,
+  "MemorySpeakersReq": 46,
+  "MemorySpeakersResp": 174,
   "MemorySupersedeReq": 55,
   "MemorySupersedeResp": 183,
   "Ping": 16,
@@ -7421,6 +7748,16 @@
   "EntityTypeListRequest": {
    "fields": [
     {
+     "name": "limit",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "cursor",
+     "serde": {},
+     "type": "Vec<u8>"
+    },
+    {
      "name": "act_as",
      "serde": {
       "default": true,
@@ -7439,9 +7776,9 @@
      "type": "Vec<EntityTypeListItem>"
     },
     {
-     "name": "total",
+     "name": "next_cursor",
      "serde": {},
-     "type": "u32"
+     "type": "Vec<u8>"
     }
    ],
    "serde": {}
@@ -7962,6 +8299,16 @@
   "ExtractorListRequest": {
    "fields": [
     {
+     "name": "limit",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "cursor",
+     "serde": {},
+     "type": "Vec<u8>"
+    },
+    {
      "name": "act_as",
      "serde": {
       "default": true,
@@ -7980,110 +8327,12 @@
      "type": "Vec<ExtractorListItem>"
     },
     {
-     "name": "total",
+     "name": "next_cursor",
      "serde": {},
-     "type": "u32"
-    },
-    {
-     "name": "is_final",
-     "serde": {},
-     "type": "bool"
+     "type": "Vec<u8>"
     }
    ],
    "serde": {}
-  },
-  "FacetKeyWire": {
-   "fields": [
-    {
-     "name": "label",
-     "serde": {},
-     "type": "String"
-    },
-    {
-     "name": "kind",
-     "serde": {},
-     "type": "FacetKeyKindWire"
-    }
-   ],
-   "serde": {}
-  },
-  "FacetMemberWire": {
-   "fields": [
-    {
-     "name": "claim",
-     "serde": {},
-     "type": "HitClaim"
-    },
-    {
-     "name": "occurrences",
-     "serde": {},
-     "type": "Capped<FacetOccurrenceWire, MAX_MEMBER_OCCURRENCES>"
-    }
-   ],
-   "serde": {}
-  },
-  "FacetOccurrenceWire": {
-   "fields": [
-    {
-     "name": "memory_id",
-     "serde": {},
-     "type": "u128"
-    },
-    {
-     "name": "session_ordinal",
-     "serde": {},
-     "type": "Option<u64>"
-    },
-    {
-     "name": "at_unix_nanos",
-     "serde": {},
-     "type": "Option<u64>"
-    },
-    {
-     "name": "quote",
-     "serde": {},
-     "type": "OccurrenceQuote"
-    }
-   ],
-   "serde": {}
-  },
-  "FacetView": {
-   "fields": [
-    {
-     "name": "holder",
-     "serde": {},
-     "type": "EntityRefWire"
-    },
-    {
-     "name": "key",
-     "serde": {},
-     "type": "FacetKeyWire"
-    },
-    {
-     "name": "members",
-     "serde": {},
-     "type": "Capped<FacetMemberWire, MAX_FACET_MEMBERS>"
-    },
-    {
-     "name": "total",
-     "serde": {},
-     "type": "u32"
-    },
-    {
-     "name": "truncated",
-     "serde": {},
-     "type": "bool"
-    }
-   ],
-   "serde": {}
-  },
-  "Facets": {
-   "fields": [],
-   "newtype": "Capped<FacetView, MAX_FACETS>",
-   "serde": {
-    "into": "Capped<FacetView, MAX_FACETS>",
-    "try_from": "Capped<FacetView, MAX_FACETS>"
-   }
   },
   "ForgetRequest": {
    "fields": [
@@ -8671,6 +8920,14 @@
      "name": "at",
      "serde": {},
      "type": "Option<u64>"
+    },
+    {
+     "name": "holds",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<InspectIndexHoldsWire>"
     }
    ],
    "serde": {}
@@ -9628,6 +9885,84 @@
    ],
    "serde": {}
   },
+  "MemoryFeedbackItem": {
+   "fields": [
+    {
+     "name": "memory_id",
+     "serde": {},
+     "type": "u128"
+    },
+    {
+     "name": "verdict",
+     "serde": {},
+     "type": "FeedbackVerdictWire"
+    },
+    {
+     "name": "statement_id",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none",
+      "with": "opt_byte_array16"
+     },
+     "type": "Option<[u8; 16]>"
+    }
+   ],
+   "serde": {}
+  },
+  "MemoryFeedbackRequest": {
+   "fields": [
+    {
+     "name": "recall_request_id",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none",
+      "with": "opt_byte_array16"
+     },
+     "type": "Option<[u8; 16]>"
+    },
+    {
+     "name": "items",
+     "serde": {},
+     "type": "Vec<MemoryFeedbackItem>"
+    },
+    {
+     "name": "act_as",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<ActAs>"
+    }
+   ],
+   "serde": {}
+  },
+  "MemoryFeedbackResponse": {
+   "fields": [
+    {
+     "name": "recorded",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "unknown",
+     "serde": {},
+     "type": "Vec<u128>"
+    },
+    {
+     "name": "wrong_claims",
+     "serde": {
+      "with": "vec_byte_array16"
+     },
+     "type": "Vec<[u8; 16]>"
+    },
+    {
+     "name": "recorded_at_unix_nanos",
+     "serde": {},
+     "type": "u64"
+    }
+   ],
+   "serde": {}
+  },
   "MemoryGetRequest": {
    "fields": [
     {
@@ -9729,6 +10064,14 @@
       "with": "opt_byte_array16"
      },
      "type": "Option<[u8; 16]>"
+    },
+    {
+     "name": "actor_kind",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<MemoryHistoryActorKind>"
     }
    ],
    "serde": {}
@@ -10335,6 +10678,14 @@
      "name": "at",
      "serde": {},
      "type": "Option<u64>"
+    },
+    {
+     "name": "queued_at",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<u64>"
     }
    ],
    "serde": {}
@@ -10736,6 +11087,44 @@
    ],
    "serde": {}
   },
+  "MemorySpeakersRequest": {
+   "fields": [
+    {
+     "name": "limit",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "cursor",
+     "serde": {},
+     "type": "Vec<u8>"
+    },
+    {
+     "name": "act_as",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<ActAs>"
+    }
+   ],
+   "serde": {}
+  },
+  "MemorySpeakersResponse": {
+   "fields": [
+    {
+     "name": "speakers",
+     "serde": {},
+     "type": "Vec<String>"
+    },
+    {
+     "name": "next_cursor",
+     "serde": {},
+     "type": "Vec<u8>"
+    }
+   ],
+   "serde": {}
+  },
   "MemorySupersedeRequest": {
    "fields": [
     {
@@ -10979,6 +11368,126 @@
     }
    ],
    "serde": {}
+  },
+  "PathAnchorWire": {
+   "fields": [
+    {
+     "name": "entity",
+     "serde": {},
+     "type": "EntityRefWire"
+    },
+    {
+     "name": "operand",
+     "serde": {},
+     "type": "u8"
+    },
+    {
+     "name": "ambiguous",
+     "serde": {},
+     "type": "bool"
+    }
+   ],
+   "serde": {}
+  },
+  "PathEdgeWire": {
+   "fields": [
+    {
+     "name": "statement",
+     "serde": {
+      "with": "serde_bytes"
+     },
+     "type": "[u8; 16]"
+    },
+    {
+     "name": "relation",
+     "serde": {},
+     "type": "ClaimRelationWire"
+    },
+    {
+     "name": "direction",
+     "serde": {},
+     "type": "PathDirectionWire"
+    },
+    {
+     "name": "from",
+     "serde": {},
+     "type": "EntityRefWire"
+    },
+    {
+     "name": "to",
+     "serde": {},
+     "type": "ClaimValueWire"
+    },
+    {
+     "name": "memories",
+     "serde": {},
+     "type": "Capped<PathMemoryWire, MAX_EDGE_MEMORIES>"
+    }
+   ],
+   "serde": {}
+  },
+  "PathMemoryWire": {
+   "fields": [
+    {
+     "name": "memory_id",
+     "serde": {},
+     "type": "u128"
+    },
+    {
+     "name": "quote",
+     "serde": {},
+     "type": "Option<OccurrenceQuote>"
+    }
+   ],
+   "serde": {}
+  },
+  "PathView": {
+   "fields": [
+    {
+     "name": "anchor",
+     "serde": {},
+     "type": "PathAnchorWire"
+    },
+    {
+     "name": "edges",
+     "serde": {},
+     "type": "Capped<PathEdgeWire, MAX_PATH_EDGES>"
+    },
+    {
+     "name": "answer",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<ClaimValueWire>"
+    },
+    {
+     "name": "completion",
+     "serde": {},
+     "type": "PathCompletionWire"
+    },
+    {
+     "name": "score",
+     "serde": {},
+     "type": "f32"
+    },
+    {
+     "name": "truncated_steps",
+     "serde": {
+      "default": true
+     },
+     "type": "u8"
+    }
+   ],
+   "serde": {}
+  },
+  "Paths": {
+   "fields": [],
+   "newtype": "Capped<PathView, MAX_PATHS>",
+   "serde": {
+    "into": "Capped<PathView, MAX_PATHS>",
+    "try_from": "Capped<PathView, MAX_PATHS>"
+   }
   },
   "PingRequest": {
    "fields": [
@@ -11945,6 +12454,14 @@
       "skip_serializing_if": "Option::is_none"
      },
      "type": "Option<EventOperatorWire>"
+    },
+    {
+     "name": "time_window",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<RecallTimeWindowWire>"
     }
    ],
    "serde": {}
@@ -12021,12 +12538,20 @@
      "type": "Vec<MemoryResult>"
     },
     {
-     "name": "facets",
+     "name": "sets",
      "serde": {
       "default": true,
-      "skip_serializing_if": "Facets::is_empty"
+      "skip_serializing_if": "Sets::is_empty"
      },
-     "type": "Facets"
+     "type": "Sets"
+    },
+    {
+     "name": "paths",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Paths::is_empty"
+     },
+     "type": "Paths"
     },
     {
      "name": "is_final",
@@ -12080,6 +12605,35 @@
       "skip_serializing_if": "Option::is_none"
      },
      "type": "Option<RecallDegradedWire>"
+    }
+   ],
+   "serde": {}
+  },
+  "RecallTimeWindowWire": {
+   "fields": [
+    {
+     "name": "from_unix_nanos",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<i64>"
+    },
+    {
+     "name": "until_unix_nanos",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<i64>"
+    },
+    {
+     "name": "reference_unix_nanos",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<i64>"
     }
    ],
    "serde": {}
@@ -12140,6 +12694,14 @@
      "name": "diagnostics",
      "serde": {},
      "type": "RecallTraceDiagnostics"
+    },
+    {
+     "name": "walk",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<RecallTraceWalk>"
     }
    ],
    "serde": {}
@@ -13215,6 +13777,151 @@
      "name": "fused_score",
      "serde": {},
      "type": "f32"
+    }
+   ],
+   "serde": {}
+  },
+  "RecallTraceWalk": {
+   "fields": [
+    {
+     "name": "depths",
+     "serde": {},
+     "type": "Vec<RecallTraceWalkDepth>"
+    },
+    {
+     "name": "refused",
+     "serde": {},
+     "type": "RecallTraceWalkRefusals"
+    },
+    {
+     "name": "cycles_skipped",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "witness_rejects",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "stop",
+     "serde": {},
+     "type": "Option<RecallTraceWalkStop>"
+    },
+    {
+     "name": "reads",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "elapsed_us",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "slowest_read_us",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "paths",
+     "serde": {},
+     "type": "Vec<RecallTraceWalkPath>"
+    }
+   ],
+   "serde": {}
+  },
+  "RecallTraceWalkDepth": {
+   "fields": [
+    {
+     "name": "rows_allowed",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "rows_read",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "states_expanded",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "pruned",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "truncated",
+     "serde": {},
+     "type": "u32"
+    }
+   ],
+   "serde": {}
+  },
+  "RecallTraceWalkPath": {
+   "fields": [
+    {
+     "name": "complete",
+     "serde": {},
+     "type": "bool"
+    },
+    {
+     "name": "reserved",
+     "serde": {},
+     "type": "u8"
+    }
+   ],
+   "serde": {}
+  },
+  "RecallTraceWalkRefusals": {
+   "fields": [
+    {
+     "name": "superseded",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "denied",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "modality",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "unbound",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "not_admitted",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "out_of_window",
+     "serde": {},
+     "type": "u32"
+    }
+   ],
+   "serde": {}
+  },
+  "RecallTraceWalkStop": {
+   "fields": [
+    {
+     "name": "reason",
+     "serde": {},
+     "type": "PathStopWire"
+    },
+    {
+     "name": "depth",
+     "serde": {},
+     "type": "u8"
     }
    ],
    "serde": {}
@@ -14883,6 +15590,11 @@
      "type": "u32"
     },
     {
+     "name": "cursor",
+     "serde": {},
+     "type": "Vec<u8>"
+    },
+    {
      "name": "act_as",
      "serde": {
       "default": true,
@@ -14906,6 +15618,11 @@
      "name": "sessions",
      "serde": {},
      "type": "Vec<SessionView>"
+    },
+    {
+     "name": "next_cursor",
+     "serde": {},
+     "type": "Vec<u8>"
     }
    ],
    "serde": {}
@@ -14939,6 +15656,144 @@
      "name": "memory_count",
      "serde": {},
      "type": "u32"
+    }
+   ],
+   "serde": {}
+  },
+  "SetMemberWire": {
+   "fields": [
+    {
+     "name": "claim",
+     "serde": {},
+     "type": "HitClaim"
+    },
+    {
+     "name": "role",
+     "serde": {},
+     "type": "MemberRoleWire"
+    },
+    {
+     "name": "occurrences",
+     "serde": {},
+     "type": "Vec<SetOccurrenceWire>"
+    },
+    {
+     "name": "occurrence_total",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "evidence",
+     "serde": {},
+     "type": "MemberEvidenceWire"
+    }
+   ],
+   "serde": {}
+  },
+  "SetOccurrenceWire": {
+   "fields": [
+    {
+     "name": "memory_id",
+     "serde": {},
+     "type": "u128"
+    },
+    {
+     "name": "session_ordinal",
+     "serde": {},
+     "type": "Option<u64>"
+    },
+    {
+     "name": "at_unix_nanos",
+     "serde": {},
+     "type": "Option<u64>"
+    }
+   ],
+   "serde": {}
+  },
+  "SetOccurrencesWire": {
+   "fields": [
+    {
+     "name": "occurrences",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "open_ended",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "possibly_restated",
+     "serde": {},
+     "type": "u32"
+    }
+   ],
+   "serde": {}
+  },
+  "SetReadingWire": {
+   "fields": [
+    {
+     "name": "label",
+     "serde": {},
+     "type": "String"
+    },
+    {
+     "name": "kind",
+     "serde": {},
+     "type": "SetReadingKindWire"
+    }
+   ],
+   "serde": {}
+  },
+  "SetSpanWire": {
+   "fields": [
+    {
+     "name": "readings",
+     "serde": {},
+     "type": "Vec<SetReadingWire>"
+    },
+    {
+     "name": "relaxed",
+     "serde": {},
+     "type": "bool"
+    },
+    {
+     "name": "occurrences",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<SetOccurrencesWire>"
+    }
+   ],
+   "serde": {}
+  },
+  "SetView": {
+   "fields": [
+    {
+     "name": "holder",
+     "serde": {},
+     "type": "EntityRefWire"
+    },
+    {
+     "name": "spans",
+     "serde": {},
+     "type": "Vec<SetSpanWire>"
+    },
+    {
+     "name": "members",
+     "serde": {},
+     "type": "Vec<SetMemberWire>"
+    },
+    {
+     "name": "total",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "truncation",
+     "serde": {},
+     "type": "Option<SetTruncationWire>"
     }
    ],
    "serde": {}
@@ -15098,6 +15953,19 @@
      "type": "u32"
     },
     {
+     "name": "cursor",
+     "serde": {},
+     "type": "Vec<u8>"
+    },
+    {
+     "name": "spaces",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Vec::is_empty"
+     },
+     "type": "Vec<String>"
+    },
+    {
      "name": "act_as",
      "serde": {
       "default": true,
@@ -15114,6 +15982,11 @@
      "name": "spaces",
      "serde": {},
      "type": "Vec<SpaceView>"
+    },
+    {
+     "name": "next_cursor",
+     "serde": {},
+     "type": "Vec<u8>"
     },
     {
      "name": "cross_shard_complete",

@@ -1,10 +1,10 @@
 Corpus vendored from arc-labs-ai/brain-db
-commit: 12718d0d6d9d1f4778aac20f354d077ccb4c20c2
-date: 2026-12-23
-crates/brain-protocol/tests/conformance.rs sha256: dfa471ecaa8336bbd2c1ba99381ca88a0e1854c4ca9cb534772ead8400a66dfb
+commit: 581d87dc272625d3153674c2faf27ed0d8dd6f5a
+date: 2026-12-24
+crates/brain-protocol/tests/conformance.rs sha256: 0680fd4183b39e61a57586e39d29bc2d8148cce8f16e9b331b0ba194b296651b
 crates/brain-protocol/examples/write_conformance_corpus.rs sha256: f44e29e0158ed2b04edebb1cb83d2906f06a9f4903eca8e42d1a3afbd706dfd2
-index.json sha256: 5a48c3aef5c528966af549275fd40cb088e022c1f71aae2e1d6c4e779af0d004
-artifact inventory sha256: 16d440c98831bbf4b499c2f7ea347a3cc959d2a49efb60989e8112c21259d627
+index.json sha256: 5b5cc5e082cd6d9b2a8925493369169c4033b1a4ceb06aff43a7a5e8fc65732b
+artifact inventory sha256: e5d6f7ed762c23d6e493059e39daff311058f13777b3be0dc7095d7a2ef03bc8
 
 The .bin and .json case files match crates/brain-protocol/tests/conformance/corpus
 generated from the committed producer recorded above. The inventory lists 515 artifacts across 257 cases.
@@ -38,10 +38,11 @@ resp_recall, resp_recall_semantic_unavailable and resp_recall_trace pin a
 hit's `claims` (holder, subject spelling, relation with its class, typed
 value, polarity, modality, kind, event time, currency, and the citing
 memories as a count with the first three listed); resp_recall and
-resp_recall_semantic_unavailable also pin the frame's `facets` (a holder's
-members under a class key, each with dated occurrences and quotes, and the
-scanned total of a truncated facet). resp_recall_trace pins a frame without
-facets, which omits the key. No case carries `paths` or a trace's `walk`;
+resp_recall_semantic_unavailable also pin the frame's `sets` (a holder's
+members under the cue's spans, each span with its readings and whether it was
+relaxed; each member with its role, dated occurrences, occurrence total and
+quoted evidence; and the set's total with its truncation). resp_recall_trace
+pins a frame without sets, which omits the key. No case carries `paths` or a trace's `walk`;
 every frame here omits both keys, which a decoder reads as empty and absent.
 
 The statement conflict verbs are pinned request and response:

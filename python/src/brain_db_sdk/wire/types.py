@@ -4622,9 +4622,8 @@ class GraphEnrichment:
 
 
 # ===========================================================================
-# Recall hit evidence: the claims a hit evidences and the facets a frame
-# aggregates per holder. Every list is capped at the server's limit, and
-# decoding refuses a frame that exceeds a cap.
+# Recall hit evidence: the claims a hit evidences and the sets a frame
+# aggregates per holder. Claim lists and occurrence quotes have wire limits.
 # ===========================================================================
 
 # Most claims one recalled memory carries.
@@ -4633,14 +4632,6 @@ MAX_HIT_CLAIMS = 6
 MAX_LISTED_CLAIM_SOURCES = 3
 # Most entity classes an entity value carries.
 MAX_VALUE_CLASSES = 2
-# Most facets one recall frame carries.
-MAX_FACETS = 6
-# Most members one facet lists; ``FacetView.total`` keeps the scanned count.
-MAX_FACET_MEMBERS = 32
-# Most occurrences one facet member lists.
-MAX_MEMBER_OCCURRENCES = 8
-# Most occurrences across every facet of one frame.
-MAX_FRAME_OCCURRENCES = 64
 # Longest occurrence quote, in UTF-8 bytes.
 MAX_OCCURRENCE_QUOTE_BYTES = 160
 
@@ -4655,20 +4646,17 @@ ClaimKind = Literal["event", "state"]
 # displaced it, ``contested`` when its cell is disputed and no claim in it is
 # current.
 ClaimCurrency = Literal["current", "ended", "superseded", "contested"]
-# What a facet groups its members by: one relation sense group, values of one
-# entity class, or everything the holder holds.
-FacetKeyKind = Literal["relation", "class", "holds"]
 
 _property_cardinalities: tuple[PropertyCardinality, ...] = get_args(PropertyCardinality)
 _plain_relation_classes: tuple[PlainRelationClass, ...] = get_args(PlainRelationClass)
 _claim_kinds: tuple[ClaimKind, ...] = get_args(ClaimKind)
 _claim_currencies: tuple[ClaimCurrency, ...] = get_args(ClaimCurrency)
-_facet_key_kinds: tuple[FacetKeyKind, ...] = get_args(FacetKeyKind)
 
 
+# Recall evidence lists have field-specific caps.
 def _check_cap(items: Sequence[object], limit: int, name: str) -> None:
     if len(items) > limit:
-        raise ValueError(f"{name}: expected a list of at most {limit} items, got {len(items)}")
+        raise TooMany(f"{name}: expected a list of at most {limit} items, got {len(items)}")
 
 
 def _capped_array(value: object, limit: int, name: str) -> list[Any]:
@@ -4685,7 +4673,7 @@ def _optional_ordinal(value: object) -> int | None:
 
 @dataclass
 class EntityRef:
-    """An entity a claim or facet names."""
+    """An entity a claim or set names."""
 
     id: bytes  # 16-byte CBOR byte string
     # The entity's canonical name; None when it is unnamed.
@@ -4877,7 +4865,7 @@ class ClaimSources:
     def __post_init__(self) -> None:
         _check_cap(self.first, MAX_LISTED_CLAIM_SOURCES, "first")
         if len(self.first) != min(self.count, MAX_LISTED_CLAIM_SOURCES):
-            raise ValueError(
+            raise SourcesMismatch(
                 f"{len(self.first)} listed sources do not match a count of {self.count}"
             )
 
@@ -4952,150 +4940,286 @@ def _decode_hit_claims(value: object) -> list[HitClaim]:
     return [HitClaim.from_map(_as_map(row)) for row in rows]
 
 
-@dataclass
-class FacetKey:
-    """What a facet groups its members by."""
+class EvidenceBoundError(ValueError):
+    """A recall evidence value violates a wire invariant."""
 
-    # The relation, class or holds label the facet was read under.
+
+class TooMany(EvidenceBoundError):
+    """A list exceeds its item limit."""
+
+
+class QuoteTooLong(EvidenceBoundError):
+    """A quote exceeds 160 UTF-8 bytes."""
+
+
+class SourcesMismatch(EvidenceBoundError):
+    """The listed sources disagree with the source count."""
+
+
+class SetTotal(EvidenceBoundError):
+    """The set total disagrees with the listed members and truncation."""
+
+
+class OccurrenceTotal(EvidenceBoundError):
+    """The occurrence total is below the number listed."""
+
+
+class QuoteSource(EvidenceBoundError):
+    """A member's quote cites a memory outside its listed occurrences."""
+
+
+class PathShape(EvidenceBoundError):
+    """A path's completion disagrees with its edges, answer, score or order."""
+
+
+# The member is the claim's object when the holder is its subject.
+# The member is the claim's subject when the holder is its object.
+MemberRoleWire = Literal["object", "subject"]
+_member_roles = get_args(MemberRoleWire)
+
+# relation: claims with the holder as subject; relation_of: claims with the holder as object.
+# class: the holder's values in one entity class; holds: everything the holder holds.
+SetReadingKindWire = Literal["relation", "relation_of", "class", "holds"]
+_set_reading_kinds = get_args(SetReadingKindWire)
+
+# The byte budget leaves the total exact. A deadline takes precedence over
+# the byte budget and makes the total a lower bound.
+SetTruncationWire = Literal["budget", "deadline"]
+_set_truncations = get_args(SetTruncationWire)
+
+
+@dataclass
+class SetReadingWire:
+    """One way a cue span bound to a relation, entity class or holds label."""
+
     label: str
-    kind: FacetKeyKind
+    kind: SetReadingKindWire
 
     def to_map(self) -> dict[str, Any]:
         return {"label": self.label, "kind": self.kind}
 
     @classmethod
-    def from_map(cls, m: dict[str, Any]) -> FacetKey:
+    def from_map(cls, m: dict[str, Any]) -> SetReadingWire:
         _closed_map(m, "label", "kind")
-        return cls(_event_text(m["label"]), _event_variant(m["kind"], _facet_key_kinds))
+        return cls(_event_text(m["label"]), _event_variant(m["kind"], _set_reading_kinds))
 
 
 @dataclass
-class FacetOccurrence:
-    """One occurrence of a facet member: a citing memory on one day. The quote
-    is at most ``MAX_OCCURRENCE_QUOTE_BYTES`` UTF-8 bytes."""
+class SetOccurrencesWire:
+    """Occurrence counts for events the holder took part in."""
+
+    # Distinct occurrences, counted once across tellings.
+    occurrences: int
+    # Repeating happenings. A positive count makes the occurrence count open-ended.
+    open_ended: int
+    # Tellings in a different conversation window with no overlapping stated day.
+    possibly_restated: int
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "occurrences": self.occurrences,
+            "open_ended": self.open_ended,
+            "possibly_restated": self.possibly_restated,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> SetOccurrencesWire:
+        _closed_map(m, "occurrences", "open_ended", "possibly_restated")
+        return cls(
+            _wire_uint(m["occurrences"], "occurrences", 32),
+            _wire_uint(m["open_ended"], "open_ended", 32),
+            _wire_uint(m["possibly_restated"], "possibly_restated", 32),
+        )
+
+
+@dataclass
+class SetSpanWire:
+    """A cue span and the readings it bound for the holder."""
+
+    readings: list[SetReadingWire]
+    # The read dropped this span because no member satisfies it alongside the others.
+    relaxed: bool
+    # Event counts are present for events and absent for holdings and facts.
+    occurrences: Optional[SetOccurrencesWire] = None
+
+    def to_map(self) -> dict[str, Any]:
+        m: dict[str, Any] = {
+            "readings": [reading.to_map() for reading in self.readings],
+            "relaxed": self.relaxed,
+        }
+        if self.occurrences is not None:
+            m["occurrences"] = self.occurrences.to_map()
+        return m
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> SetSpanWire:
+        _closed_map(m, "readings", "relaxed", "occurrences")
+        return cls(
+            [SetReadingWire.from_map(_as_map(row)) for row in _event_array(m["readings"])],
+            _wire_bool(m["relaxed"]),
+            _optional_value(
+                m.get("occurrences"), lambda row: SetOccurrencesWire.from_map(_as_map(row))
+            ),
+        )
+
+
+@dataclass
+class SetOccurrenceWire:
+    """A member occurrence cited by a memory on one day, or by an undated memory."""
 
     memory_id: int  # u128
     session_ordinal: Optional[int]
-    # The claim's event time, else when the citing memory happened as its
-    # source says (a zone-less calendar time read as UTC); None when neither
-    # is known.
+    # Event time, or the citing memory's stated time. A time without a zone is UTC.
+    # None means both times are unknown.
     at_unix_nanos: Optional[int]
-    # The cited text.
-    quote: str
-
-    def __post_init__(self) -> None:
-        _check_quote(self.quote)
 
     def to_map(self) -> dict[str, Any]:
         return {
             "memory_id": self.memory_id,
             "session_ordinal": self.session_ordinal,
             "at_unix_nanos": self.at_unix_nanos,
-            "quote": self.quote,
         }
 
     @classmethod
-    def from_map(cls, m: dict[str, Any]) -> FacetOccurrence:
-        _closed_map(m, "memory_id", "session_ordinal", "at_unix_nanos", "quote")
+    def from_map(cls, m: dict[str, Any]) -> SetOccurrenceWire:
+        _closed_map(m, "memory_id", "session_ordinal", "at_unix_nanos")
         return cls(
             _wire_uint(m["memory_id"], "memory_id", 128),
             _optional_ordinal(m.get("session_ordinal")),
             _optional_value(m.get("at_unix_nanos"), lambda at: _wire_uint(at, "at_unix_nanos")),
-            _event_text(m["quote"]),
         )
 
 
 @dataclass
-class FacetMember:
-    """One member of a facet and where it occurred, at most
-    ``MAX_MEMBER_OCCURRENCES`` occurrences."""
+class MemberEvidenceHit:
+    """The zero-based rank of the page hit whose memory tells the member."""
 
-    claim: HitClaim
-    occurrences: list[FacetOccurrence]
+    rank: int
+
+    def to_map(self) -> dict[str, Any]:
+        return {"hit": {"rank": self.rank}}
+
+
+@dataclass
+class MemberEvidenceQuote:
+    """Up to 160 UTF-8 bytes quoted from a member's listed occurrence."""
+
+    memory_id: int  # u128
+    text: str
 
     def __post_init__(self) -> None:
-        _check_cap(self.occurrences, MAX_MEMBER_OCCURRENCES, "occurrences")
+        _check_quote(self.text)
+
+    def to_map(self) -> dict[str, Any]:
+        return {"quote": {"memory_id": self.memory_id, "text": self.text}}
+
+
+MemberEvidenceWire = Union[MemberEvidenceHit, MemberEvidenceQuote]
+
+
+def _decode_member_evidence(value: object) -> MemberEvidenceWire:
+    tag, body = _event_tagged(_as_map(value))
+    m = _as_map(body)
+    if tag == "hit":
+        _closed_map(m, "rank")
+        return MemberEvidenceHit(_wire_uint(m["rank"], "rank", 32))
+    if tag == "quote":
+        _closed_map(m, "memory_id", "text")
+        return MemberEvidenceQuote(
+            _wire_uint(m["memory_id"], "memory_id", 128), _event_text(m["text"])
+        )
+    raise ValueError(f"unknown variant: {tag!r}")
+
+
+@dataclass
+class SetMemberWire:
+    """A claim in the set and the evidence for its member."""
+
+    claim: HitClaim
+    role: MemberRoleWire
+    # The earliest occurrences the reader may see, as many as fit the byte budget.
+    occurrences: list[SetOccurrenceWire]
+    # Every occurrence the reader may see.
+    occurrence_total: int
+    evidence: MemberEvidenceWire
+
+    def __post_init__(self) -> None:
+        listed = len(self.occurrences)
+        if self.occurrence_total < listed:
+            raise OccurrenceTotal(
+                f"an occurrence total of {self.occurrence_total} is below the {listed} occurrences listed"
+            )
+        evidence = self.evidence
+        if isinstance(evidence, MemberEvidenceQuote) and not any(
+            row.memory_id == evidence.memory_id for row in self.occurrences
+        ):
+            raise QuoteSource("a set member's quote must come from one of its listed occurrences")
 
     def to_map(self) -> dict[str, Any]:
         return {
             "claim": self.claim.to_map(),
-            "occurrences": [occurrence.to_map() for occurrence in self.occurrences],
+            "role": self.role,
+            "occurrences": [row.to_map() for row in self.occurrences],
+            "occurrence_total": self.occurrence_total,
+            "evidence": self.evidence.to_map(),
         }
 
     @classmethod
-    def from_map(cls, m: dict[str, Any]) -> FacetMember:
-        _closed_map(m, "claim", "occurrences")
-        occurrences = _capped_array(m["occurrences"], MAX_MEMBER_OCCURRENCES, "occurrences")
+    def from_map(cls, m: dict[str, Any]) -> SetMemberWire:
+        _closed_map(m, "claim", "role", "occurrences", "occurrence_total", "evidence")
         return cls(
             HitClaim.from_map(_as_map(m["claim"])),
-            [FacetOccurrence.from_map(_as_map(occurrence)) for occurrence in occurrences],
+            _event_variant(m["role"], _member_roles),
+            [SetOccurrenceWire.from_map(_as_map(row)) for row in _event_array(m["occurrences"])],
+            _wire_uint(m["occurrence_total"], "occurrence_total", 32),
+            _decode_member_evidence(m["evidence"]),
         )
 
 
 @dataclass
-class FacetView:
-    """A facet: the live members one holder has under one key.
+class SetView:
+    """One holder's members that satisfy every span still in effect."""
 
-    ``total`` is the scanned member count. An untruncated facet lists every
-    member, so ``total`` equals the member count; a truncated one lists fewer.
-    A facet whose total disagrees with its members is refused.
-    """
-
-    # The entity whose members these are.
     holder: EntityRef
-    # The relation, class or holds key the members were read under.
-    key: FacetKey
-    # The listed members, at most ``MAX_FACET_MEMBERS``.
-    members: list[FacetMember]
-    # How many members the read scanned.
-    total: int  # u32
-    # Whether the read scanned more members than it lists.
-    truncated: bool
+    # Every span the cue bound for the holder, in cue order.
+    spans: list[SetSpanWire]
+    # An untruncated set lists all members found. Truncation can shorten the list.
+    members: list[SetMemberWire]
+    # Counts every member found.
+    total: int
+    truncation: Optional[SetTruncationWire]
 
     def __post_init__(self) -> None:
-        _check_cap(self.members, MAX_FACET_MEMBERS, "members")
         listed = len(self.members)
-        if not (self.total >= listed if self.truncated else self.total == listed):
-            raise ValueError(
-                f"a facet total of {self.total} disagrees with {listed} members "
-                f"(truncated: {str(self.truncated).lower()})"
+        truncated = self.truncation is not None
+        if self.total < listed or (not truncated and self.total != listed):
+            raise SetTotal(
+                f"a set total of {self.total} disagrees with {listed} members "
+                f"(truncated: {str(truncated).lower()})"
             )
-
-    def occurrence_count(self) -> int:
-        """How many occurrences the facet lists across its members."""
-        return sum(len(member.occurrences) for member in self.members)
 
     def to_map(self) -> dict[str, Any]:
         return {
             "holder": self.holder.to_map(),
-            "key": self.key.to_map(),
+            "spans": [span.to_map() for span in self.spans],
             "members": [member.to_map() for member in self.members],
             "total": self.total,
-            "truncated": self.truncated,
+            "truncation": self.truncation,
         }
 
     @classmethod
-    def from_map(cls, m: dict[str, Any]) -> FacetView:
-        _closed_map(m, "holder", "key", "members", "total", "truncated")
-        members = _capped_array(m["members"], MAX_FACET_MEMBERS, "members")
+    def from_map(cls, m: dict[str, Any]) -> SetView:
+        _closed_map(m, "holder", "spans", "members", "total", "truncation")
         return cls(
             EntityRef.from_map(_as_map(m["holder"])),
-            FacetKey.from_map(_as_map(m["key"])),
-            [FacetMember.from_map(_as_map(member)) for member in members],
+            [SetSpanWire.from_map(_as_map(row)) for row in _event_array(m["spans"])],
+            [SetMemberWire.from_map(_as_map(row)) for row in _event_array(m["members"])],
             _wire_uint(m["total"], "total", 32),
-            _wire_bool(m["truncated"]),
+            _optional_value(
+                m.get("truncation"),
+                lambda value: _event_variant(value, _set_truncations),
+            ),
         )
-
-
-def _decode_facets(value: object) -> list[FacetView]:
-    """The facets of one recall frame: at most ``MAX_FACETS``, with at most
-    ``MAX_FRAME_OCCURRENCES`` occurrences across them."""
-    rows = _capped_array(value, MAX_FACETS, "facets")
-    facets = [FacetView.from_map(_as_map(row)) for row in rows]
-    count = sum(facet.occurrence_count() for facet in facets)
-    if count > MAX_FRAME_OCCURRENCES:
-        raise ValueError(f"{count} occurrences exceed the frame cap of {MAX_FRAME_OCCURRENCES}")
-    return facets
 
 
 # ===========================================================================
@@ -5107,7 +5231,7 @@ def _decode_facets(value: object) -> list[FacetView]:
 # ===========================================================================
 
 # Most paths one recall frame carries.
-MAX_PATHS = MAX_FACETS
+MAX_PATHS = 6
 # Most relations one path crosses.
 MAX_PATH_EDGES = 8
 # Most evidence memories one path edge lists.
@@ -5131,7 +5255,7 @@ _path_stops: tuple[PathStop, ...] = get_args(PathStop)
 def _check_quote(quote: str) -> None:
     size = len(quote.encode("utf-8"))
     if size > MAX_OCCURRENCE_QUOTE_BYTES:
-        raise ValueError(f"a {size}-byte quote exceeds {MAX_OCCURRENCE_QUOTE_BYTES} bytes")
+        raise QuoteTooLong(f"a {size}-byte quote exceeds {MAX_OCCURRENCE_QUOTE_BYTES} bytes")
 
 
 @dataclass
@@ -5311,7 +5435,7 @@ class PathView:
             or not math.isfinite(self.score)
             or self.truncated_steps > len(self.edges)
         ):
-            raise ValueError("a path's completion disagrees with its edges, answer or score")
+            raise PathShape("a path's completion disagrees with its edges, answer or score")
 
     @property
     def is_complete(self) -> bool:
@@ -5351,7 +5475,7 @@ def _check_path_order(paths: Sequence[PathView]) -> None:
         else:
             ordered = left.is_complete
         if not ordered:
-            raise ValueError(
+            raise PathShape(
                 "a frame's paths must list complete paths before partial ones, "
                 "each group by descending score"
             )
@@ -5768,10 +5892,8 @@ class RecallResponseFrame:
     # The memories that evidence the answer. For ``PASSAGES`` these are the
     # answer; for every claim shape they are its provenance.
     memories: list[MemoryResult] = field(default_factory=list)
-    # What each holder the cue binds has under each key the cue binds, past
-    # the hit limit; at most ``MAX_FACETS``. Omitted from the CBOR map when
-    # empty.
-    facets: list[FacetView] = field(default_factory=list)
+    # The set for each holder under the spans the cue binds. Omitted when empty.
+    sets: list[SetView] = field(default_factory=list)
     # The graph paths the cue's chain of relations walked from its bound
     # subjects: at most ``MAX_PATHS``, complete paths before partial ones,
     # each group by descending score. Omitted from the CBOR map when empty.
@@ -5825,8 +5947,8 @@ class RecallResponseFrame:
         if self.premise is not None:
             m["premise"] = self.premise.to_map()
         m["memories"] = [r.to_map() for r in self.memories]
-        if self.facets:
-            m["facets"] = [facet.to_map() for facet in self.facets]
+        if self.sets:
+            m["sets"] = [set_view.to_map() for set_view in self.sets]
         if self.paths:
             m["paths"] = [path.to_map() for path in self.paths]
         m["is_final"] = self.is_final
@@ -5857,7 +5979,7 @@ class RecallResponseFrame:
             "relevance",
             "premise",
             "memories",
-            "facets",
+            "sets",
             "paths",
             "is_final",
             "cumulative_count",
@@ -5883,7 +6005,7 @@ class RecallResponseFrame:
             _wire_enum(m.get("relevance", RecallRelevanceWire.UNJUDGED), RecallRelevanceWire),
             _optional_from_map(m.get("premise"), PremiseWire.from_map),
             [MemoryResult.from_map(r) for r in m["memories"]],
-            _decode_facets(m.get("facets", [])),
+            [SetView.from_map(_as_map(row)) for row in _event_array(m.get("sets", []))],
             _decode_paths(m.get("paths", [])),
             m["is_final"],
             m["cumulative_count"],
@@ -6597,8 +6719,8 @@ class RecallTraceRelevance:
 
 
 # A part of a recall frame's evidence: the structured claims on the hits, or
-# the frame's facets.
-RecallTraceEvidencePart = Literal["claims", "facets"]
+# the frame's sets.
+RecallTraceEvidencePart = Literal["claims", "sets"]
 _evidence_part_values: tuple[RecallTraceEvidencePart, ...] = get_args(RecallTraceEvidencePart)
 
 
@@ -6614,7 +6736,7 @@ class RecallTraceDiagnostics:
     # How a passage recall judged whether it found anything.
     relevance: Optional[RecallTraceRelevance] = None
     # Parts of the frame's evidence a read fault left out; empty when the
-    # frame carries every claim and facet the recall read.
+    # frame carries every claim and set the recall read.
     omitted_evidence: list[RecallTraceEvidencePart] = field(default_factory=list)
 
     @classmethod
@@ -6859,9 +6981,9 @@ class RecallAnswer:
     claims: list[ClaimView]
     # The recalled memories, in the order the server streamed them.
     memories: list[MemoryResult]
-    # What each holder the cue binds has under each key the cue binds, read
-    # past the hit limit; from the final frame.
-    facets: list[FacetView] = field(default_factory=list)
+    # Final frame: the set for each holder under the spans the cue binds,
+    # read past the hit limit.
+    sets: list[SetView] = field(default_factory=list)
     # The graph paths the cue's chain of relations walked from its bound
     # subjects, complete paths first; from the final frame.
     paths: list[PathView] = field(default_factory=list)
@@ -6891,7 +7013,7 @@ class RecallAnswer:
 
         The shape, claims, watermarks and degradation are decided before
         retrieval runs, so the last frame's are every frame's; ``memories`` is
-        concatenated across the frames in order, and ``facets`` are the last
+        concatenated across the frames in order, and ``sets`` are the last
         frame's, as are ``paths``. No frames at all is a
         ``PASSAGES`` answer with nothing in it, since ``PASSAGES`` is what an
         undeclared want resolves to."""
@@ -6900,7 +7022,7 @@ class RecallAnswer:
             shape=AnswerShapeWire.PASSAGES if last is None else last.shape,
             claims=[] if last is None else last.claims,
             memories=[memory for frame in frames for memory in frame.memories],
-            facets=[] if last is None else last.facets,
+            sets=[] if last is None else last.sets,
             paths=[] if last is None else last.paths,
             event_result=None if last is None else last.event_result,
             settled_through_lsn=0 if last is None else last.settled_through_lsn,
@@ -8114,7 +8236,12 @@ class MemoryFeedbackRequest:
     def from_map(cls, m: dict[str, Any]) -> MemoryFeedbackRequest:
         _closed_map(m, "recall_request_id", "items", "act_as")
         recall_request_id = m.get("recall_request_id")
-        items = _capped_array(m["items"], MEMORY_FEEDBACK_MAX_ITEMS, "items")
+        items = _event_array(m["items"])
+        if len(items) > MEMORY_FEEDBACK_MAX_ITEMS:
+            raise TooManyItems(
+                f"items carries {len(items)} entries; "
+                f"at most {MEMORY_FEEDBACK_MAX_ITEMS} are accepted"
+            )
         return cls(
             items=[MemoryFeedbackItem.from_map(_as_map(item)) for item in items],
             recall_request_id=None
@@ -8161,10 +8288,22 @@ class MemoryFeedbackResponse:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> MemoryFeedbackResponse:
-        unknown = _capped_array(m["unknown"], MEMORY_FEEDBACK_MAX_ITEMS, "unknown")
-        claims = _capped_array(m["wrong_claims"], MEMORY_FEEDBACK_MAX_WRONG_CLAIMS, "wrong_claims")
+        unknown = _event_array(m["unknown"])
+        recorded = _wire_uint(m["recorded"], "recorded", 32)
+        count = recorded + len(unknown)
+        if count > MEMORY_FEEDBACK_MAX_ITEMS:
+            raise TooManyOutcomes(
+                f"recorded plus unknown is {count}; "
+                f"at most {MEMORY_FEEDBACK_MAX_ITEMS} items are answered"
+            )
+        claims = _event_array(m["wrong_claims"])
+        if len(claims) > MEMORY_FEEDBACK_MAX_WRONG_CLAIMS:
+            raise TooManyWrongClaims(
+                f"wrong_claims carries {len(claims)} claims; "
+                f"at most {MEMORY_FEEDBACK_MAX_WRONG_CLAIMS} are named"
+            )
         return cls(
-            recorded=_wire_uint(m["recorded"], "recorded", 32),
+            recorded=recorded,
             unknown=[_wire_uint(memory_id, "unknown", 128) for memory_id in unknown],
             wrong_claims=[_wire_uuid(claim, "wrong_claims") for claim in claims],
             recorded_at_unix_nanos=_wire_uint(

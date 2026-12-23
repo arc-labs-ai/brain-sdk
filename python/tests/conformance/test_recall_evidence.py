@@ -1,5 +1,5 @@
 """A recall hit carries its claims attributed to a holder, a frame carries
-per-holder facets, and the trace names the evidence a read fault left out.
+per-holder sets, and the trace names the evidence a read fault left out.
 Every evidence list is capped, and decoding refuses a frame over a cap."""
 
 from __future__ import annotations
@@ -35,22 +35,25 @@ def _hit(frame: dict[str, Any]) -> dict[str, Any]:
     return frame["memories"][0]
 
 
-def _first_facet(frame: dict[str, Any]) -> dict[str, Any]:
-    return frame["facets"][0]
+def _first_set_view(frame: dict[str, Any]) -> dict[str, Any]:
+    return frame["sets"][0]
 
 
 def _first_member(frame: dict[str, Any]) -> dict[str, Any]:
-    return _first_facet(frame)["members"][0]
+    return _first_set_view(frame)["members"][0]
 
 
 def _decodes(frame: dict[str, Any]) -> t.RecallResponseFrame:
     return decode_payload(t.RecallResponseFrame, to_cbor(frame))
 
 
-def _decode_error(frame: dict[str, Any]) -> str:
+def _decode_error(frame: dict[str, Any], bound: type[t.EvidenceBoundError] | None = None) -> str:
     with pytest.raises(ProtocolError) as refused:
         _decodes(frame)
-    return str(refused.value.__cause__)
+    cause = refused.value.__cause__
+    if bound is not None:
+        assert isinstance(cause, bound)
+    return str(cause)
 
 
 def test_a_recall_hit_carries_its_claims_attributed_to_a_holder() -> None:
@@ -70,13 +73,13 @@ def test_a_recall_hit_carries_its_claims_attributed_to_a_holder() -> None:
     assert claim.sources.first == [t.ClaimSource(hit.memory_id, None)]
 
 
-def test_a_recall_frame_carries_what_a_holder_has_under_a_key() -> None:
+def test_a_recall_frame_carries_a_holders_sets() -> None:
     frame = decode_payload(t.RecallResponseFrame, _read_bin("resp_recall"))
-    (facet,) = frame.facets
-    assert facet.holder == ANA
-    assert facet.key == t.FacetKey("drink", "class")
-    assert (facet.total, facet.truncated) == (3, True)
-    (member,) = facet.members
+    (set_view,) = frame.sets
+    assert set_view.holder == ANA
+    assert set_view.spans == [t.SetSpanWire([t.SetReadingWire("drink", "class")], False)]
+    assert (set_view.total, set_view.truncation) == (3, "budget")
+    (member,) = set_view.members
     claim = member.claim
     assert claim.relation.class_ == "holding"
     assert isinstance(claim.value, t.ClaimEntityValue)
@@ -94,9 +97,11 @@ def test_a_recall_frame_carries_what_a_holder_has_under_a_key() -> None:
     (occurrence,) = member.occurrences
     assert occurrence.session_ordinal == 2
     assert occurrence.at_unix_nanos == 1_700_000_000_123_000_000
-    assert occurrence.quote == "Ana likes coffee"
+    assert member.role == "object"
+    assert member.occurrence_total == 2
+    assert member.evidence == t.MemberEvidenceQuote(occurrence.memory_id, "Ana likes coffee")
 
-    assert t.RecallAnswer.from_frames([frame]).facets == frame.facets
+    assert t.RecallAnswer.from_frames([frame]).sets == frame.sets
 
 
 def test_an_occurrence_with_no_known_date_reads_as_null_and_round_trips() -> None:
@@ -105,23 +110,22 @@ def test_an_occurrence_with_no_known_date_reads_as_null_and_round_trips() -> Non
     occurrence["at_unix_nanos"] = None
     undated = to_cbor(frame)
     decoded = decode_payload(t.RecallResponseFrame, undated)
-    (decoded_occurrence,) = decoded.facets[0].members[0].occurrences
+    (decoded_occurrence,) = decoded.sets[0].members[0].occurrences
     assert decoded_occurrence.at_unix_nanos is None
-    assert decoded_occurrence.quote == "Ana likes coffee"
     assert decode_payload(t.RecallResponseFrame, encode_payload(decoded)) == decoded
     encoded = decoded_occurrence.to_map()
     assert "at_unix_nanos" in encoded
     assert encoded["at_unix_nanos"] is None
 
 
-def test_a_frame_without_facets_omits_the_key_and_reads_as_empty() -> None:
+def test_a_frame_without_sets_omits_the_key_and_reads_as_empty() -> None:
     frame = decode_payload(t.RecallResponseFrame, _read_bin("resp_recall_trace"))
-    assert frame.facets == []
+    assert frame.sets == []
     encoded = from_cbor(encode_payload(frame))
     assert isinstance(encoded, dict)
-    assert "facets" not in encoded
-    assert t.RecallAnswer.from_frames([frame]).facets == []
-    assert t.RecallAnswer.from_frames([]).facets == []
+    assert "sets" not in encoded
+    assert t.RecallAnswer.from_frames([frame]).sets == []
+    assert t.RecallAnswer.from_frames([]).sets == []
 
 
 def test_a_recall_hit_lists_its_claims_between_its_attachments_and_matched_question() -> None:
@@ -215,7 +219,7 @@ def test_a_hit_over_six_claims_is_refused() -> None:
     _hit(frame)["claims"] = [copy.deepcopy(claim) for _ in range(t.MAX_HIT_CLAIMS)]
     assert len(_decodes(frame).memories[0].claims) == t.MAX_HIT_CLAIMS == 6
     _hit(frame)["claims"] = [copy.deepcopy(claim) for _ in range(7)]
-    assert "at most 6" in _decode_error(frame)
+    assert "at most 6" in _decode_error(frame, t.TooMany)
 
 
 def _with_sources(count: int, listed: int) -> dict[str, Any]:
@@ -233,14 +237,14 @@ def test_claim_sources_list_exactly_the_first_three_citing_memories() -> None:
     assert (many.count, len(many.first)) == (9, t.MAX_LISTED_CLAIM_SOURCES)
     assert _decodes(_with_sources(0, 0)).memories[0].claims[0].sources.first == []
 
-    for count, listed, refusal in [
-        (9, 4, "at most 3"),
-        (9, 2, "do not match a count of 9"),
-        (1, 0, "do not match a count of 1"),
-        (0, 1, "do not match a count of 0"),
+    for count, listed, refusal, bound in [
+        (9, 4, "at most 3", t.TooMany),
+        (9, 2, "do not match a count of 9", t.SourcesMismatch),
+        (1, 0, "do not match a count of 1", t.SourcesMismatch),
+        (0, 1, "do not match a count of 0", t.SourcesMismatch),
     ]:
-        assert refusal in _decode_error(_with_sources(count, listed)), (count, listed)
-    with pytest.raises(ValueError, match="0 listed sources do not match a count of 2"):
+        assert refusal in _decode_error(_with_sources(count, listed), bound), (count, listed)
+    with pytest.raises(t.SourcesMismatch, match="0 listed sources do not match a count of 2"):
         t.ClaimSources(2, [])
 
 
@@ -248,83 +252,82 @@ def test_an_entity_value_over_two_classes_is_refused() -> None:
     frame = _recall_frame()
     entity_value = _first_member(frame)["claim"]["value"]["entity"]
     entity_value["classes"] = ["drink", "food"]
-    assert _decodes(frame).facets[0].members[0].claim.value == t.ClaimEntityValue(
+    assert _decodes(frame).sets[0].members[0].claim.value == t.ClaimEntityValue(
         t.EntityRef(bytes([11]) * 16, "coffee", "thing"), ["drink", "food"]
     )
     entity_value["classes"] = ["drink", "food", "gift"]
     assert "at most 2" in _decode_error(frame)
 
 
-def _with_members(base: dict[str, Any], count: int, occurrences: int) -> dict[str, Any]:
-    frame = copy.deepcopy(base)
-    facet = _first_facet(frame)
-    member = facet["members"][0]
-    occurrence = member["occurrences"][0]
-    row = {**member, "occurrences": [dict(occurrence) for _ in range(occurrences)]}
-    facet["members"] = [copy.deepcopy(row) for _ in range(count)]
-    facet["total"] = count
-    facet["truncated"] = False
-    return frame
+def test_set_spans_and_members_round_trip_event_counts_and_hit_evidence() -> None:
+    frame = _recall_frame()
+    set_view = _first_set_view(frame)
+    span = {
+        "readings": [{"label": "visits", "kind": "relation_of"}],
+        "relaxed": True,
+        "occurrences": {"occurrences": 10, "open_ended": 4, "possibly_restated": 2},
+    }
+    set_view["spans"].append(span)
+    member = _first_member(frame)
+    member["role"] = "subject"
+    member["occurrences"] *= 9
+    member["occurrence_total"] = 9
+    member["evidence"] = {"hit": {"rank": 0}}
+    set_view["truncation"] = "deadline"
+
+    decoded = _decodes(frame)
+    assert decoded.sets[0].spans[-1].occurrences == t.SetOccurrencesWire(10, 4, 2)
+    assert decoded.sets[0].members[0].evidence == t.MemberEvidenceHit(0)
+    assert decoded.to_map()["sets"] == frame["sets"]
 
 
-def test_facet_lists_are_capped_per_frame_facet_and_member() -> None:
-    base = _recall_frame()
-    facet = _first_facet(base)
-
-    six_facets = copy.deepcopy(base)
-    six_facets["facets"] = [copy.deepcopy(facet) for _ in range(t.MAX_FACETS)]
-    assert len(_decodes(six_facets).facets) == t.MAX_FACETS == 6
-    seven_facets = copy.deepcopy(base)
-    seven_facets["facets"] = [copy.deepcopy(facet) for _ in range(7)]
-    assert "at most 6" in _decode_error(seven_facets)
-
-    assert len(_decodes(_with_members(base, 32, 2)).facets[0].members) == t.MAX_FACET_MEMBERS
-    assert "at most 32" in _decode_error(_with_members(base, 33, 1))
-    decoded = _decodes(_with_members(base, 8, 8))
-    assert len(decoded.facets[0].members[0].occurrences) == t.MAX_MEMBER_OCCURRENCES == 8
-    assert sum(f.occurrence_count() for f in decoded.facets) == t.MAX_FRAME_OCCURRENCES == 64
-    assert "at most 8" in _decode_error(_with_members(base, 1, 9))
-    assert "72 occurrences exceed the frame cap of 64" in _decode_error(_with_members(base, 9, 8))
+def test_a_member_total_must_cover_its_listed_occurrences() -> None:
+    frame = _recall_frame()
+    _first_member(frame)["occurrence_total"] = 0
+    assert "an occurrence total of 0 is below the 1 occurrences listed" in _decode_error(
+        frame, t.OccurrenceTotal
+    )
 
 
-def test_frame_occurrences_are_summed_across_facets() -> None:
-    base = _with_members(_recall_frame(), 4, 8)
-    facet = _first_facet(base)
-    at_cap = copy.deepcopy(base)
-    at_cap["facets"] = [copy.deepcopy(facet) for _ in range(2)]
-    assert len(_decodes(at_cap).facets) == 2
-    over_cap = copy.deepcopy(base)
-    over_cap["facets"] = [copy.deepcopy(facet) for _ in range(3)]
-    assert "96 occurrences exceed the frame cap of 64" in _decode_error(over_cap)
+def test_a_member_quote_must_cite_a_listed_occurrence() -> None:
+    frame = _recall_frame()
+    _first_member(frame)["evidence"]["quote"]["memory_id"] = 0
+    assert "quote must come from one of its listed occurrences" in _decode_error(
+        frame, t.QuoteSource
+    )
 
 
 def _with_quote(quote: str) -> dict[str, Any]:
     frame = _recall_frame()
-    _first_member(frame)["occurrences"][0]["quote"] = quote
+    _first_member(frame)["evidence"]["quote"]["text"] = quote
     return frame
 
 
 def test_a_quote_over_160_bytes_is_refused() -> None:
     exact = "é" * 80
     assert len(exact.encode("utf-8")) == t.MAX_OCCURRENCE_QUOTE_BYTES == 160
-    assert _decodes(_with_quote(exact)).facets[0].members[0].occurrences[0].quote == exact
-    assert "161-byte quote exceeds 160 bytes" in _decode_error(_with_quote(exact + "a"))
+    evidence = _decodes(_with_quote(exact)).sets[0].members[0].evidence
+    assert isinstance(evidence, t.MemberEvidenceQuote)
+    assert evidence.text == exact
+    assert "161-byte quote exceeds 160 bytes" in _decode_error(
+        _with_quote(exact + "a"), t.QuoteTooLong
+    )
 
 
 def _with_total(total: int, truncated: bool) -> dict[str, Any]:
     frame = _recall_frame()
-    facet = _first_facet(frame)
-    facet["total"] = total
-    facet["truncated"] = truncated
+    set_view = _first_set_view(frame)
+    set_view["total"] = total
+    set_view["truncation"] = "budget" if truncated else None
     return frame
 
 
-def test_a_facet_total_must_agree_with_its_members() -> None:
-    assert _decodes(_with_total(1, False)).facets[0].total == 1
-    assert _decodes(_with_total(1, True)).facets[0].total == 1
+def test_a_set_total_must_agree_with_its_members() -> None:
+    assert _decodes(_with_total(1, False)).sets[0].total == 1
+    assert _decodes(_with_total(1, True)).sets[0].total == 1
     for total, truncated in [(3, False), (0, False), (0, True)]:
-        assert f"a facet total of {total} disagrees" in _decode_error(
-            _with_total(total, truncated)
+        assert f"a set total of {total} disagrees" in _decode_error(
+            _with_total(total, truncated), t.SetTotal
         ), (total, truncated)
 
 
@@ -339,16 +342,16 @@ def test_a_recall_trace_names_the_evidence_a_read_fault_left_out() -> None:
     assert "omitted_evidence" not in encoded["trace"]["diagnostics"]
 
     diagnostics = frame["trace"]["diagnostics"]
-    diagnostics["omitted_evidence"] = ["claims", "facets"]
+    diagnostics["omitted_evidence"] = ["claims", "sets"]
     decoded = _decodes(frame)
     assert decoded.trace is not None
-    assert decoded.trace.diagnostics.omitted_evidence == ["claims", "facets"]
+    assert decoded.trace.diagnostics.omitted_evidence == ["claims", "sets"]
     wire = encode_payload(decoded)
     reencoded = from_cbor(wire)
     assert isinstance(reencoded, dict)
     assert list(reencoded["trace"]["diagnostics"].items())[-1] == (
         "omitted_evidence",
-        ["claims", "facets"],
+        ["claims", "sets"],
     )
     assert encode_payload(decode_payload(t.RecallResponseFrame, wire)) == wire
 
@@ -365,7 +368,7 @@ def test_omitted_evidence_follows_relevance_in_the_trace_diagnostics() -> None:
         graph_peer_ids=[],
         graph_truncations=0,
         relevance=t.RecallTraceRelevance(t.RecallRelevanceWire.UNJUDGED, None, None, None, []),
-        omitted_evidence=["facets"],
+        omitted_evidence=["sets"],
     )
     keys = list(diagnostics.to_map())
     assert keys[-2:] == ["relevance", "omitted_evidence"]

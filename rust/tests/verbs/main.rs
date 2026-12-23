@@ -88,7 +88,7 @@ async fn serve_recall_forget(mut sock: TcpStream) {
         relevance: brain_db_sdk::wire::types::RecallRelevanceWire::Unjudged,
         premise: None,
         memories: vec![sample_result(0xAA, "first hit")],
-        facets: brain_db_sdk::wire::types::Facets::default(),
+        sets: brain_db_sdk::wire::types::Sets::default(),
         paths: brain_db_sdk::wire::types::Paths::default(),
         is_final: false,
         cumulative_count: 1,
@@ -121,7 +121,18 @@ async fn serve_recall_forget(mut sock: TcpStream) {
             memories: Vec::new(),
         }),
         memories: vec![sample_result(0xBB, "second hit")],
-        facets: brain_db_sdk::wire::types::Facets::default(),
+        sets: vec![brain_db_sdk::wire::types::SetView::new(
+            brain_db_sdk::wire::types::EntityRefWire {
+                id: [0x11; 16],
+                name: None,
+                kind: None,
+            },
+            Vec::new(),
+            Vec::new(),
+            1,
+            Some(brain_db_sdk::wire::types::SetTruncationWire::Budget),
+        )
+        .unwrap()],
         paths: brain_db_sdk::wire::types::Paths::default(),
         is_final: true,
         cumulative_count: 2,
@@ -331,7 +342,8 @@ async fn recall_streams_and_flattens_then_forget() {
         [RetrieverNameWire::Statement]
     );
     assert_eq!(answer.value.memories[0].claims[..], [sample_claim(0xAA)]);
-    assert!(answer.value.facets.is_empty());
+    assert_eq!(answer.value.sets.len(), 1);
+    assert_eq!(answer.value.sets[0].total(), 1);
 
     // FORGET via the builder.
     let resp = client

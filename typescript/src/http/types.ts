@@ -868,19 +868,22 @@ export interface RecallPathEdge {
   memories: RecallPathMemory[];
 }
 
+/** The subject a graph path starts from. */
+export interface RecallPathAnchor {
+  entity: RecallEntityRef;
+  /** The position of the query's subject operand the anchor binds. */
+  operand: number;
+  /** The query's subject named several entities and this is one of them;
+   * an answer reached from it is not certain. */
+  ambiguous: boolean;
+}
+
 /** One graph path the query's chain of relations walked from a subject it
  * binds. A complete path's `answer` is the far end of its last edge; a
  * partial path's is `null`, and it lists exactly the `reached` edges it
  * crossed. */
 export interface RecallPath {
-  anchor: {
-    entity: RecallEntityRef;
-    /** The position of the query's subject operand the anchor binds. */
-    operand: number;
-    /** The query's subject named several entities and this is one of them;
-     * an answer reached from it is not certain. */
-    ambiguous: boolean;
-  };
+  anchor: RecallPathAnchor;
   edges: RecallPathEdge[];
   answer: RecallClaimValue | null;
   completion: RecallPathCompletion;
@@ -1058,29 +1061,34 @@ export interface RecallTrace {
   walk?: RecallTraceWalk;
 }
 
+/** One depth of a graph walk. */
+export interface RecallTraceWalkDepth {
+  /** Index rows this depth was allowed. */
+  rowsAllowed: number;
+  rowsRead: number;
+  statesExpanded: number;
+  /** States left unexpanded when the depth's allowance ran out. */
+  pruned: number;
+  /** Range reads that left rows past their share unread. */
+  truncated: number;
+}
+
+/** Claims the walk read and did not step, by reason. */
+export interface RecallTraceWalkRefusals {
+  superseded: number;
+  denied: number;
+  modality: number;
+  unbound: number;
+  notAdmitted: number;
+  /** Terminal claims whose event falls outside the query's event window. */
+  outOfWindow: number;
+}
+
 /** What a recall's graph walk did. */
 export interface RecallTraceWalk {
   /** One entry per depth the walk reached, in order. */
-  depths: {
-    /** Index rows this depth was allowed. */
-    rowsAllowed: number;
-    rowsRead: number;
-    statesExpanded: number;
-    /** States left unexpanded when the depth's allowance ran out. */
-    pruned: number;
-    /** Range reads that left rows past their share unread. */
-    truncated: number;
-  }[];
-  /** Claims the walk read and did not step, by reason; `outOfWindow` counts
-   * terminal claims whose event falls outside the query's event window. */
-  refused: {
-    superseded: number;
-    denied: number;
-    modality: number;
-    unbound: number;
-    notAdmitted: number;
-    outOfWindow: number;
-  };
+  depths: RecallTraceWalkDepth[];
+  refused: RecallTraceWalkRefusals;
   /** Edges skipped because their far entity was already on the path. */
   cyclesSkipped: number;
   /** Steps refused because the bridge entity's spellings in the two edges'

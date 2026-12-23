@@ -6,6 +6,7 @@ Compare names after normalizing them to snake_case.
 from __future__ import annotations
 
 import ast
+import keyword
 import re
 import sys
 
@@ -195,10 +196,6 @@ FIELD_SOURCES = {
 
 # Differences that are correct. Keep the reason with the entry.
 FIELD_LOCAL = {
-    # `from` is a Python keyword, so the dataclass cannot use it. The wire
-    # name is unaffected: `from_dict` reads `d["from"]`.
-    ("TraversalStep", "from"),
-    ("TraversalStep", "from_"),
     ("ForgottenEvent", "cursor"),  # Rust offers cursor(); Python and TypeScript expose a field.
     ("LaggedEvent", "cursor"),  # Rust offers cursor(); Python and TypeScript expose a field.
     ("LifecycleEvent", "cursor"),  # Rust offers cursor(); Python and TypeScript expose a field.
@@ -213,7 +210,7 @@ MINIMUM_SHARED_DTOS = 25
 
 def rust_struct_fields(text: str) -> dict[str, set[str]]:
     fields = {}
-    getter = r"\bpub (?:const )?fn (\w+)\(&self\)\s*->[^{}]+\{\s*&?self\.\1\s*\}"
+    getter = r"\bpub (?:const )?fn (\w+)\(&self\)\s*->[^{}]+\{\s*&?self\.\1(?:\.as_(?:ref|deref)\(\))?\s*\}"
     for name, body in re.findall(r"pub struct (\w+)\s*\{(.*?)\n\}", text, re.S):
         public = set(re.findall(r"^\s*pub (\w+):", body, re.M))
         private = set(re.findall(r"^\s*(\w+):", body, re.M))
@@ -222,10 +219,15 @@ def rust_struct_fields(text: str) -> dict[str, set[str]]:
     return fields
 
 
+def python_wire_name(name: str) -> str:
+    """A field named after a Python keyword carries a trailing `_`; its wire name drops it."""
+    return name[:-1] if name.endswith("_") and keyword.iskeyword(name[:-1]) else name
+
+
 def python_dataclass_fields(text: str) -> dict[str, set[str]]:
     return {
         node.name: {
-            field.target.id
+            python_wire_name(field.target.id)
             for field in node.body
             if isinstance(field, ast.AnnAssign)
             and field.simple

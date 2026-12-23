@@ -548,6 +548,7 @@ describe("HTTP recall paths", () => {
     );
     expect(out.degraded).toBe("graph_walk");
     expect(out.trace?.walk).toMatchObject({
+      depths: [{ rowsAllowed: 64, rowsRead: 3, statesExpanded: 1, pruned: 0, truncated: 1 }],
       refused: { notAdmitted: 0, outOfWindow: 1 },
       stop: { reason: "deadline", depth: 2 },
       elapsedUs: 420,

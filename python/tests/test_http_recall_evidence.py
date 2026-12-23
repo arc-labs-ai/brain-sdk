@@ -369,6 +369,7 @@ def test_http_recall_paths_decode_with_their_completion_and_answer() -> None:
     assert not stopped.is_complete
     assert stopped.completion == RecallPathPartial(1, 2, "unknown")
     assert stopped.answer is None
+    assert stopped.anchor.operand == 1
     assert stopped.anchor.ambiguous
     assert stopped.edges[0].direction == "backward"
     assert stopped.edges[0].memories[0].quote is None

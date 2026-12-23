@@ -1,6 +1,6 @@
 //! A recall hit carries its claims attributed to a holder, a frame carries
-//! per-holder facets, and the trace names the evidence a read fault left out.
-//! Every evidence list is capped, and decoding refuses a frame over a cap.
+//! per-holder sets, and the trace names the evidence a read fault left out.
+//! Decoding checks set totals and quote sources.
 
 use brain_db_sdk::wire::cbor::{from_cbor_bytes, to_cbor_bytes};
 use brain_db_sdk::wire::types::*;
@@ -25,12 +25,12 @@ fn hit_claim(frame: &Value) -> Value {
     cbor_field(hit, "claims").as_array().unwrap()[0].clone()
 }
 
-fn first_facet_mut(frame: &mut Value) -> &mut Value {
-    &mut cbor_field_mut(frame, "facets").as_array_mut().unwrap()[0]
+fn first_set_mut(frame: &mut Value) -> &mut Value {
+    &mut cbor_field_mut(frame, "sets").as_array_mut().unwrap()[0]
 }
 
 fn first_member_mut(frame: &mut Value) -> &mut Value {
-    &mut cbor_field_mut(first_facet_mut(frame), "members")
+    &mut cbor_field_mut(first_set_mut(frame), "members")
         .as_array_mut()
         .unwrap()[0]
 }
@@ -93,24 +93,29 @@ fn a_recall_hit_carries_its_claims_attributed_to_a_holder() {
 }
 
 #[test]
-fn a_recall_frame_carries_what_a_holder_has_under_a_key() {
+fn a_recall_frame_carries_what_a_holder_has_under_a_span() {
     let frame: RecallResponseFrame = from_cbor_bytes(&read_bin("resp_recall")).unwrap();
-    let [facet] = &frame.facets[..] else {
-        panic!("expected one facet");
+    let [set] = &frame.sets[..] else {
+        panic!("expected one set");
     };
-    assert_eq!(facet.holder(), &ana());
+    assert_eq!(set.holder(), &ana());
     assert_eq!(
-        facet.key(),
-        &FacetKeyWire {
-            label: "drink".to_owned(),
-            kind: FacetKeyKindWire::Class,
-        }
+        set.spans(),
+        &[SetSpanWire {
+            readings: vec![SetReadingWire {
+                label: "drink".to_owned(),
+                kind: SetReadingKindWire::Class,
+            }],
+            relaxed: false,
+            occurrences: None,
+        }]
     );
-    assert_eq!((facet.total(), facet.truncated()), (3, true));
-    let [member] = facet.members() else {
+    assert_eq!(set.total(), 3);
+    assert_eq!(set.truncation(), Some(SetTruncationWire::Budget));
+    let [member] = set.members() else {
         panic!("expected one listed member");
     };
-    let claim = &member.claim;
+    let claim = member.claim();
     assert_eq!(claim.relation.class, RelationClassWire::Holding);
     let ClaimValueWire::Entity { entity, classes } = &claim.value else {
         panic!("expected an entity value");
@@ -130,26 +135,33 @@ fn a_recall_frame_carries_what_a_holder_has_under_a_key() {
             .collect::<Vec<_>>(),
         [(11, Some(2)), (12, Some(2)), (13, Some(2))]
     );
-    let [occurrence] = &member.occurrences[..] else {
+    let [occurrence] = member.occurrences() else {
         panic!("expected one occurrence");
     };
     assert_eq!(occurrence.session_ordinal, Some(2));
     assert_eq!(occurrence.at_unix_nanos, Some(1_700_000_000_123_000_000));
-    assert_eq!(occurrence.quote.as_str(), "Ana likes coffee");
+    assert_eq!(member.role(), MemberRoleWire::Object);
+    assert_eq!(member.occurrence_total(), 2);
+    assert_eq!(
+        member.evidence(),
+        &MemberEvidenceWire::Quote {
+            memory_id: occurrence.memory_id,
+            text: OccurrenceQuote::new("Ana likes coffee".to_owned()).unwrap(),
+        }
+    );
 
     let answer = brain_db_sdk::RecallAnswer::from_frames(vec![frame.clone()]);
-    assert_eq!(answer.facets, frame.facets);
+    assert_eq!(answer.sets, frame.sets);
 }
 
 #[test]
-fn a_frame_without_facets_omits_the_key_and_reads_as_empty() {
+fn a_frame_without_sets_omits_the_key_and_reads_as_empty() {
     let frame: RecallResponseFrame = from_cbor_bytes(&read_bin("resp_recall_trace")).unwrap();
-    assert!(frame.facets.is_empty());
+    assert_eq!(frame.sets, Sets::default());
     let encoded: Value = from_cbor_bytes(&to_cbor_bytes(&frame)).unwrap();
-    assert!(!cbor_has_key(&encoded, "facets"));
-    assert!(brain_db_sdk::RecallAnswer::from_frames(vec![frame])
-        .facets
-        .is_empty());
+    assert!(!cbor_has_key(&encoded, "sets"));
+    let answer = brain_db_sdk::RecallAnswer::from_frames(vec![frame]);
+    assert_eq!(answer.sets, Sets::default());
 }
 
 #[test]
@@ -294,42 +306,21 @@ fn an_entity_value_over_two_classes_is_refused() {
 }
 
 #[test]
-fn facet_lists_are_capped_per_frame_facet_and_member() {
-    let base = recall_frame();
-    let facet = cbor_field(&base, "facets").as_array().unwrap()[0].clone();
-    let member = cbor_field(&facet, "members").as_array().unwrap()[0].clone();
-    let occurrence = cbor_field(&member, "occurrences").as_array().unwrap()[0].clone();
-
-    let mut seven_facets = base.clone();
-    *cbor_field_mut(&mut seven_facets, "facets") = Value::Array(vec![facet; 7]);
-    let error = decode_error(&seven_facets);
-    assert!(error.contains("at most 6"), "{error}");
-
-    let with_members = |count: usize, occurrences: usize| {
-        let mut frame = base.clone();
-        let mut row = member.clone();
-        *cbor_field_mut(&mut row, "occurrences") =
-            Value::Array(vec![occurrence.clone(); occurrences]);
-        let facet = first_facet_mut(&mut frame);
-        *cbor_field_mut(facet, "members") = Value::Array(vec![row; count]);
-        *cbor_field_mut(facet, "total") = Value::Integer(u64::try_from(count).unwrap().into());
-        *cbor_field_mut(facet, "truncated") = Value::Bool(false);
-        frame
-    };
-    assert_eq!(decodes(&with_members(32, 2)).facets[0].members().len(), 32);
-    let error = decode_error(&with_members(33, 1));
-    assert!(error.contains("at most 32"), "{error}");
-    assert_eq!(
-        decodes(&with_members(8, 8)).facets[0].members()[0]
-            .occurrences
-            .len(),
-        MAX_MEMBER_OCCURRENCES
-    );
-    let error = decode_error(&with_members(1, 9));
-    assert!(error.contains("at most 8"), "{error}");
-    let error = decode_error(&with_members(9, 8));
+fn a_set_member_checks_its_occurrence_total_and_quote_source() {
+    let mut frame = recall_frame();
+    *cbor_field_mut(first_member_mut(&mut frame), "occurrence_total") = Value::Integer(0.into());
+    let error = decode_error(&frame);
     assert!(
-        error.contains("72 occurrences exceed the frame cap of 64"),
+        error.contains("an occurrence total of 0 is below"),
+        "{error}"
+    );
+
+    let member = first_member_mut(&mut frame);
+    *cbor_field_mut(member, "occurrence_total") = Value::Integer(2.into());
+    *cbor_field_mut(member, "occurrences") = Value::Array(Vec::new());
+    let error = decode_error(&frame);
+    assert!(
+        error.contains("quote must come from one of its listed occurrences"),
         "{error}"
     );
 }
@@ -338,19 +329,16 @@ fn facet_lists_are_capped_per_frame_facet_and_member() {
 fn a_quote_over_160_bytes_is_refused() {
     let with_quote = |quote: String| {
         let mut frame = recall_frame();
-        let occurrence = &mut cbor_field_mut(first_member_mut(&mut frame), "occurrences")
-            .as_array_mut()
-            .unwrap()[0];
-        *cbor_field_mut(occurrence, "quote") = Value::Text(quote);
+        let evidence = cbor_field_mut(first_member_mut(&mut frame), "evidence");
+        *cbor_field_mut(cbor_field_mut(evidence, "quote"), "text") = Value::Text(quote);
         frame
     };
     let exact = "é".repeat(80);
-    assert_eq!(
-        decodes(&with_quote(exact.clone())).facets[0].members()[0].occurrences[0]
-            .quote
-            .as_str(),
-        exact
-    );
+    let frame = decodes(&with_quote(exact.clone()));
+    let MemberEvidenceWire::Quote { text, .. } = frame.sets[0].members()[0].evidence() else {
+        panic!("expected quoted evidence");
+    };
+    assert_eq!(text.as_str(), exact);
     let error = decode_error(&with_quote(format!("{exact}a")));
     assert!(
         error.contains("161-byte quote exceeds 160 bytes"),
@@ -359,20 +347,24 @@ fn a_quote_over_160_bytes_is_refused() {
 }
 
 #[test]
-fn a_facet_total_must_agree_with_its_members() {
+fn a_set_total_must_agree_with_its_members() {
     let with_total = |total: u64, truncated: bool| {
         let mut frame = recall_frame();
-        let facet = first_facet_mut(&mut frame);
-        *cbor_field_mut(facet, "total") = Value::Integer(total.into());
-        *cbor_field_mut(facet, "truncated") = Value::Bool(truncated);
+        let set = first_set_mut(&mut frame);
+        *cbor_field_mut(set, "total") = Value::Integer(total.into());
+        *cbor_field_mut(set, "truncation") = if truncated {
+            text("budget")
+        } else {
+            Value::Null
+        };
         frame
     };
-    assert_eq!(decodes(&with_total(1, false)).facets[0].total(), 1);
-    assert_eq!(decodes(&with_total(1, true)).facets[0].total(), 1);
+    assert_eq!(decodes(&with_total(1, false)).sets[0].total(), 1);
+    assert_eq!(decodes(&with_total(1, true)).sets[0].total(), 1);
     for (total, truncated) in [(3, false), (0, false), (0, true)] {
         let error = decode_error(&with_total(total, truncated));
         assert!(
-            error.contains(&format!("a facet total of {total} disagrees")),
+            error.contains(&format!("a set total of {total} disagrees")),
             "{total}/{truncated}: {error}"
         );
     }
@@ -393,14 +385,14 @@ fn a_recall_trace_names_the_evidence_a_read_fault_left_out() {
     let diagnostics = cbor_field_mut(cbor_field_mut(&mut frame, "trace"), "diagnostics");
     diagnostics.as_map_mut().unwrap().push((
         text("omitted_evidence"),
-        Value::Array(vec![text("claims"), text("facets")]),
+        Value::Array(vec![text("claims"), text("sets")]),
     ));
     let decoded = decodes(&frame);
     assert_eq!(
         decoded.trace.as_ref().unwrap().diagnostics.omitted_evidence,
         [
             RecallTraceEvidencePart::Claims,
-            RecallTraceEvidencePart::Facets
+            RecallTraceEvidencePart::Sets
         ]
     );
     assert_eq!(to_cbor_bytes(&decoded), to_cbor_bytes(&frame));
