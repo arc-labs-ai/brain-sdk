@@ -76,11 +76,17 @@ function hit(claims: unknown[]) {
   };
 }
 
-function body(memories: unknown[], facets: unknown[], omitted: string[] = []) {
+function body(
+  memories: unknown[],
+  facets: unknown[],
+  omitted: string[] = [],
+  paths: unknown[] = [],
+) {
   return JSON.stringify({
     shape: "passages",
     memories,
     facets,
+    paths,
     settled_through_lsn: "0",
     accepted_write_lsn: "0",
     trace: { diagnostics: { omitted_evidence: omitted } },
@@ -255,6 +261,7 @@ describe("HTTP recall evidence", () => {
         shape: "passages",
         memories: [],
         facets: [],
+        paths: [],
         settled_through_lsn: "0",
         accepted_write_lsn: "0",
         premise,
@@ -372,5 +379,196 @@ describe("HTTP recall evidence", () => {
     await expect(recallHttp(body([withoutClaims], []))).rejects.toThrow(
       "expected claims to be an array in a recall hit",
     );
+  });
+});
+
+describe("HTTP recall paths", () => {
+  const vet = { id: "22222222-2222-2222-2222-222222222222", name: "Dr. Lee", kind: "person" };
+  const clinic = { type: "literal", text: "Northside Clinic" };
+  const sees = {
+    statement: "33333333-3333-3333-3333-333333333333",
+    relation: { class: "sense", label: "sees" },
+    direction: "forward",
+    from: ada,
+    to: { type: "entity", entity: vet, classes: ["vet"] },
+    memories: [{ memory_id: "170", quote: "Ada sees Dr. Lee" }],
+  };
+  const worksAt = {
+    statement: "44444444-4444-4444-4444-444444444444",
+    relation: { class: "declared", label: "works_at" },
+    direction: "backward",
+    from: vet,
+    to: clinic,
+    memories: [{ memory_id: "171", quote: null }],
+  };
+
+  function path(overrides: Record<string, unknown> = {}) {
+    return {
+      anchor: { entity: ada, operand: 0, ambiguous: false },
+      edges: [sees, worksAt],
+      answer: clinic,
+      completion: { state: "complete" },
+      score: 0.5,
+      truncated_steps: 1,
+      ...overrides,
+    };
+  }
+
+  const partial = path({
+    anchor: { entity: ada, operand: 1, ambiguous: true },
+    edges: [sees],
+    answer: null,
+    completion: { state: "partial", reached: 1, of: 2, stop: "no_edge" },
+    score: 0.25,
+    truncated_steps: 0,
+  });
+
+  function withPaths(paths: unknown[], extra: Record<string, unknown> = {}): string {
+    return JSON.stringify({
+      shape: "passages",
+      memories: [],
+      facets: [],
+      paths,
+      settled_through_lsn: "0",
+      accepted_write_lsn: "0",
+      ...extra,
+    });
+  }
+
+  it("decodes complete and partial paths with their answer and completion", async () => {
+    const out = await recallHttp(withPaths([path(), partial]));
+    expect(out.paths).toHaveLength(2);
+    const [complete, stopped] = out.paths;
+    expect(complete?.answer).toEqual({ type: "literal", text: "Northside Clinic" });
+    expect(complete?.completion).toEqual({ state: "complete" });
+    expect(complete?.truncatedSteps).toBe(1);
+    expect(complete?.edges[1]).toMatchObject({
+      direction: "backward",
+      relation: { class: "declared", label: "works_at" },
+      memories: [{ memoryId: "171", quote: null }],
+    });
+    expect(stopped?.anchor.ambiguous).toBe(true);
+    expect(stopped?.answer).toBeNull();
+    expect(stopped?.completion).toEqual({ state: "partial", reached: 1, of: 2, stop: "no_edge" });
+  });
+
+  it("a path stopped by kind_mismatch may reach every relation", async () => {
+    const out = await recallHttp(
+      withPaths([
+        path({
+          answer: null,
+          completion: { state: "partial", reached: 2, of: 2, stop: "kind_mismatch" },
+        }),
+      ]),
+    );
+    expect(out.paths[0]?.completion).toMatchObject({ stop: "kind_mismatch" });
+  });
+
+  it("names a stop or direction this build does not know as unknown", async () => {
+    const out = await recallHttp(
+      withPaths([
+        path({
+          edges: [{ ...sees, direction: "sideways" }],
+          answer: null,
+          completion: { state: "partial", reached: 1, of: 2, stop: "a_stop_from_tomorrow" },
+        }),
+      ]),
+    );
+    expect(out.paths[0]?.edges[0]?.direction).toBe("unknown");
+    expect(out.paths[0]?.completion).toMatchObject({ stop: "unknown" });
+  });
+
+  it.each([
+    ["a complete path without an answer", [path({ answer: null })]],
+    [
+      "a complete path whose answer is not its last edge's far end",
+      [path({ answer: { type: "literal", text: "Eastside" } })],
+    ],
+    ["a complete path without edges", [path({ edges: [] })]],
+    ["a partial path with an answer", [{ ...partial, answer: clinic }]],
+    ["a partial path listing more edges than it reached", [{ ...partial, edges: [sees, worksAt] }]],
+    [
+      "a partial path that reached every relation without a kind mismatch",
+      [{ ...partial, completion: { state: "partial", reached: 1, of: 1, stop: "rows" } }],
+    ],
+    ["truncated steps past the edges", [path({ truncated_steps: 3 })]],
+    ["paths over six", Array(7).fill(path())],
+    ["a path over eight edges", [path({ edges: Array(9).fill(sees), answer: sees.to })]],
+    [
+      "an edge over two memories",
+      [path({ edges: [sees, { ...worksAt, memories: Array(3).fill(worksAt.memories[0]) }] })],
+    ],
+    [
+      "a path quote over 160 UTF-8 bytes",
+      [
+        path({
+          edges: [sees, { ...worksAt, memories: [{ memory_id: "1", quote: "é".repeat(81) }] }],
+        }),
+      ],
+    ],
+  ])("refuses %s", async (_case, paths) => {
+    await expect(recallHttp(withPaths(paths))).rejects.toThrow(/invalid recall field/);
+  });
+
+  it("refuses a response without paths", async () => {
+    const { paths: _omitted, ...without } = JSON.parse(withPaths([])) as Record<string, unknown>;
+    await expect(recallHttp(JSON.stringify(without))).rejects.toThrow(
+      /invalid recall field: paths/,
+    );
+  });
+
+  it("a walk cut short at the deadline is degraded graph_walk and traced", async () => {
+    const out = await recallHttp(
+      withPaths([], {
+        degraded: "graph_walk",
+        trace: {
+          diagnostics: { omitted_evidence: [] },
+          walk: {
+            depths: [
+              { rows_allowed: 64, rows_read: 3, states_expanded: 1, pruned: 0, truncated: 1 },
+            ],
+            refused: {
+              superseded: 1,
+              denied: 0,
+              modality: 2,
+              unbound: 0,
+              not_admitted: 0,
+              out_of_window: 1,
+            },
+            cycles_skipped: 0,
+            witness_rejects: 1,
+            stop: { reason: "deadline", depth: 2 },
+            reads: 3,
+            elapsed_us: 420,
+            slowest_read_us: 180,
+            paths: [{ complete: false, reserved: 0 }],
+          },
+        },
+      }),
+    );
+    expect(out.degraded).toBe("graph_walk");
+    expect(out.trace?.walk).toMatchObject({
+      refused: { notAdmitted: 0, outOfWindow: 1 },
+      stop: { reason: "deadline", depth: 2 },
+      elapsedUs: 420,
+      paths: [{ complete: false, reserved: 0 }],
+    });
+  });
+
+  it("a premise held only by another subject is unknown with other_holder", async () => {
+    const out = await recallHttp(
+      withPaths([], {
+        premise: {
+          state: "unknown",
+          asked: ["55555555-5555-5555-5555-555555555555"],
+          found: [ada.id],
+          unknown: "other_holder",
+          claims: [],
+          memories: [],
+        },
+      }),
+    );
+    expect(out.premise?.unknown).toBe("other_holder");
+    expect(out.premise?.found).toEqual([ada.id]);
   });
 });

@@ -959,7 +959,7 @@ def test_a_premise_contradicted_by_another_value_cites_claims_with_how_each_subj
     ("mutate", "refusal"),
     [
         (lambda p: p.update(state=6), "PremiseStateWire"),
-        (lambda p: p.update(unknown=5), "PremiseUnknownWire"),
+        (lambda p: p.update(unknown=6), "PremiseUnknownWire"),
         (lambda p: p.update(contradiction=4), "PremiseContradictionWire"),
         (lambda p: p["memories"][0].update(extraction=5), "PremiseExtractionWire"),
         (lambda p: p["claims"][0].update(basis={"basis": "inferred"}), "premise basis"),

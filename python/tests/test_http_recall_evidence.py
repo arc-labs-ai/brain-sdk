@@ -1,4 +1,4 @@
-"""HTTP recall response contracts for hit claims and facets in JSON."""
+"""HTTP recall response contracts for hit claims, facets and graph paths in JSON."""
 
 import json
 from typing import Any
@@ -13,6 +13,9 @@ from brain_db_sdk.http.types import (
     RecallEntityRef,
     RecallEntityValue,
     RecallLiteralValue,
+    RecallPathAnchor,
+    RecallPathMemory,
+    RecallPathPartial,
     RecallPremiseClaim,
     RecallPremiseMemory,
     RecallQuantityValue,
@@ -199,13 +202,13 @@ def test_http_recall_refuses_evidence_past_its_bounds(mutate: Any, refusal: str)
         decode(fixture)
 
 
-@pytest.mark.parametrize("field", ["claims", "facets"])
-def test_http_recall_requires_claims_and_facets(field: str) -> None:
+@pytest.mark.parametrize("field", ["claims", "facets", "paths"])
+def test_http_recall_requires_claims_facets_and_paths(field: str) -> None:
     fixture = body()
     if field == "claims":
         del fixture["memories"][1]["claims"]
     else:
-        del fixture["facets"]
+        del fixture[field]
     with pytest.raises(KeyError, match=rf"^'{field}'$"):
         decode(fixture)
 
@@ -305,3 +308,172 @@ def test_http_recall_premise_requires_claims_and_memories(field: str) -> None:
     del premise[field]
     with pytest.raises(KeyError, match=rf"^'{field}'$"):
         decode(body(premise=premise))
+
+
+CLINIC = {"type": "literal", "text": "Northside Clinic"}
+
+
+def sees_edge(**overrides: Any) -> dict[str, Any]:
+    return {
+        "statement": "33333333-3333-3333-3333-333333333333",
+        "relation": {"class": "sense", "label": "sees"},
+        "direction": "forward",
+        "from": ADA,
+        "to": CLINIC,
+        "memories": [{"memory_id": "170", "quote": "Ada sees Dr. Lee"}],
+        **overrides,
+    }
+
+
+def path(**overrides: Any) -> dict[str, Any]:
+    return {
+        "anchor": {"entity": ADA, "operand": 0, "ambiguous": False},
+        "edges": [sees_edge()],
+        "answer": CLINIC,
+        "completion": {"state": "complete"},
+        "score": 0.5,
+        "truncated_steps": 1,
+        **overrides,
+    }
+
+
+def test_http_recall_paths_decode_with_their_completion_and_answer() -> None:
+    partial = path(
+        anchor={"entity": ADA, "operand": 1, "ambiguous": True},
+        edges=[
+            sees_edge(
+                direction="backward",
+                memories=[{"memory_id": "340282366920938463463374607431768211455", "quote": None}],
+            )
+        ],
+        answer=None,
+        completion={"state": "partial", "reached": 1, "of": 2, "stop": "a_future_stop"},
+        score=0.25,
+        truncated_steps=0,
+    )
+    complete, stopped = decode(body(paths=[path(), partial])).paths
+    assert complete.is_complete
+    assert complete.completion == "complete"
+    assert complete.answer == RecallLiteralValue("Northside Clinic")
+    assert complete.anchor == RecallPathAnchor(
+        RecallEntityRef(ADA["id"], "Ada", "person"), 0, False
+    )
+    (edge,) = complete.edges
+    assert (edge.statement, edge.direction) == ("33333333-3333-3333-3333-333333333333", "forward")
+    assert edge.relation == RecallClaimRelation("sense", "sees")
+    assert edge.from_ == RecallEntityRef(ADA["id"], "Ada", "person")
+    assert edge.to == RecallLiteralValue("Northside Clinic")
+    assert edge.memories == (RecallPathMemory("170", "Ada sees Dr. Lee"),)
+    assert (complete.score, complete.truncated_steps) == (0.5, 1)
+
+    assert not stopped.is_complete
+    assert stopped.completion == RecallPathPartial(1, 2, "unknown")
+    assert stopped.answer is None
+    assert stopped.anchor.ambiguous
+    assert stopped.edges[0].direction == "backward"
+    assert stopped.edges[0].memories[0].quote is None
+
+    assert decode(body()).paths == []
+
+
+@pytest.mark.parametrize(
+    ("stop", "of"), [("deadline", 2), ("rows", 3), ("no_edge", 2), ("kind_mismatch", 1)]
+)
+def test_http_recall_partial_paths_name_why_the_walk_stopped(stop: str, of: int) -> None:
+    partial = path(
+        answer=None, completion={"state": "partial", "reached": 1, "of": of, "stop": stop}
+    )
+    (only,) = decode(body(paths=[partial])).paths
+    assert only.completion == RecallPathPartial(1, of, stop)
+
+
+def test_http_recall_names_unknown_path_completions_and_directions() -> None:
+    future = path(
+        edges=[sees_edge(direction="sideways")],
+        answer=None,
+        completion={"state": "a_future_state"},
+    )
+    (only,) = decode(body(paths=[future])).paths
+    assert only.completion == "unknown"
+    assert only.edges[0].direction == "unknown"
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"answer": None},
+        {"answer": {"type": "literal", "text": "Eastside Clinic"}},
+        {"edges": [], "truncated_steps": 0},
+        {"completion": {"state": "partial", "reached": 1, "of": 2, "stop": "no_edge"}},
+        {
+            "answer": None,
+            "completion": {"state": "partial", "reached": 2, "of": 3, "stop": "no_edge"},
+        },
+        {
+            "answer": None,
+            "completion": {"state": "partial", "reached": 1, "of": 1, "stop": "rows"},
+        },
+        {"truncated_steps": 2},
+    ],
+)
+def test_http_recall_refuses_a_path_whose_completion_disagrees_with_its_edges(
+    overrides: dict[str, Any],
+) -> None:
+    with pytest.raises(ValueError, match="completion disagrees"):
+        decode(body(paths=[path(**overrides)]))
+
+
+@pytest.mark.parametrize(
+    ("mutate", "refusal"),
+    [
+        (lambda f: f.update(paths=[path()] * 7), "paths"),
+        (
+            lambda f: f.update(
+                paths=[path(edges=[sees_edge()] * 9, completion={"state": "a_future_state"})]
+            ),
+            "edges",
+        ),
+        (
+            lambda f: f.update(
+                paths=[path(edges=[sees_edge(memories=[{"memory_id": "1", "quote": None}] * 3)])]
+            ),
+            "memories",
+        ),
+    ],
+)
+def test_http_recall_refuses_paths_past_their_bounds(mutate: Any, refusal: str) -> None:
+    fixture = body()
+    mutate(fixture)
+    with pytest.raises(ValueError, match=refusal):
+        decode(fixture)
+    assert len(decode(body(paths=[path()] * 6)).paths) == 6
+
+
+def test_http_recall_premise_held_only_by_another_subject_is_unknown_with_other_holder() -> None:
+    premise = decode(
+        body(
+            premise={
+                "state": "unknown",
+                "asked": [MARIA],
+                "found": [ADA["id"]],
+                "unknown": "other_holder",
+                "claims": [
+                    {
+                        "statement": ADA["id"],
+                        "memory": "41",
+                        "subject": ADA["id"],
+                        "basis": {"basis": "unrecorded"},
+                    }
+                ],
+                "memories": [{"memory": "41", "extraction": "settled", "unresolved": 0}],
+            }
+        )
+    ).premise
+    assert premise is not None
+    assert (premise.state, premise.unknown, premise.contradiction) == (
+        "unknown",
+        "other_holder",
+        None,
+    )
+    assert premise.found == [ADA["id"]]
+    assert premise.claims[0].subject == ADA["id"]

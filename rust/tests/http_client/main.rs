@@ -240,7 +240,7 @@ const ENCODE_TAIL: &str = r#""lsn":"9","space_id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4
 
 /// An empty `passages` `RecallResponseDto` body.
 const RECALL_EMPTY: &str = r#"{"shape":"passages","evidence_complete":true,"memories":[],
-    "shape_disposition":"not_declared","relevance":"matched","claims":[],"facets":[],"is_final":true,
+    "shape_disposition":"not_declared","relevance":"matched","claims":[],"facets":[],"paths":[],"is_final":true,
     "cumulative_count":0,"settled_through_lsn":"0","accepted_write_lsn":"0"}"#;
 
 /// An `EncodeResponseDto` body naming one memory.
@@ -2299,7 +2299,7 @@ async fn write_assertion_contract_shaped_recall_round_trips_claims_and_hit_detai
               "object_label":"Lisbon","state":"current","polarity":"positive","tier":"asserted","confidence":0.8,
               "valid_from_unix_nanos":1,"valid_to_unix_nanos":0,
               "evidence":["340282366920938463463374607431768211455"]}],
-            "facets":[],
+            "facets":[],"paths":[],
             "claims_next_cursor":"0aff","is_final":true,"cumulative_count":1,
             "estimated_remaining":0,"settled_through_lsn":"0","accepted_write_lsn":"0"}"#,
     )])

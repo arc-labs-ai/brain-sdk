@@ -1,7 +1,7 @@
 Corpus vendored from arc-labs-ai/brain-db
-commit: f12db568bdc952eaf84453641a3633c0a59170a8
+commit: f0d9baeeee5aa269e42bbb02d3b155062080f578
 date: 2026-12-23
-crates/brain-protocol/tests/conformance.rs sha256: b7e57af267f8704075e760eaf6967814ac89ab6b73cb51b1d391f6180534b9a8
+crates/brain-protocol/tests/conformance.rs sha256: fc052369723eddbf95e613644dd051d206fbe63a667d060b94d7fbf0b8897631
 crates/brain-protocol/examples/write_conformance_corpus.rs sha256: f44e29e0158ed2b04edebb1cb83d2906f06a9f4903eca8e42d1a3afbd706dfd2
 index.json sha256: 7edf72f0efc9bc88fca932984253900c77488016b53ffed863a0f6f691c71e48
 artifact inventory sha256: 58cb4e86f9ebfe9792522f850bd59d247c38f321548573b3590bbe16bc194abc
@@ -41,7 +41,8 @@ memories as a count with the first three listed); resp_recall and
 resp_recall_semantic_unavailable also pin the frame's `facets` (a holder's
 members under a class key, each with dated occurrences and quotes, and the
 scanned total of a truncated facet). resp_recall_trace pins a frame without
-facets, which omits the key.
+facets, which omits the key. No case carries `paths` or a trace's `walk`;
+every frame here omits both keys, which a decoder reads as empty and absent.
 
 The statement conflict verbs are pinned request and response:
 req/resp_statement_resolve_conflict (a survivor id and a reason, answered

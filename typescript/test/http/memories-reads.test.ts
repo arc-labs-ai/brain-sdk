@@ -210,6 +210,7 @@ describe("scoped Memories HTTP reads", () => {
       Response.json({
         shape: "passages",
         facets: [],
+        paths: [],
         settled_through_lsn: "0",
         accepted_write_lsn: "0",
         memories: [

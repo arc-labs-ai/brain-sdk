@@ -268,6 +268,7 @@ describe("routing and auth", () => {
         answer_kind: "none",
         memories: [],
         facets: [],
+        paths: [],
         settled_through_lsn: "0",
         accepted_write_lsn: "0",
       },
@@ -999,7 +1000,7 @@ describe("supersession, provenance and merge redirects", () => {
       [
         200,
         `{
-                "shape":"passages","evidence_complete":true,"memories":[],"facets":[],
+                "shape":"passages","evidence_complete":true,"memories":[],"facets":[],"paths":[],
                 "settled_through_lsn":"9007199254740993","accepted_write_lsn":"18446744073709551615",
                 "trace":{
                     "retrievers": [],
@@ -1052,7 +1053,12 @@ describe("supersession, provenance and merge redirects", () => {
     ["settledThroughLsn", { settled_through_lsn: 7, accepted_write_lsn: "0" }],
     [
       "acceptedWriteLsn",
-      { facets: [], settled_through_lsn: "0", accepted_write_lsn: "18446744073709551616" },
+      {
+        facets: [],
+        paths: [],
+        settled_through_lsn: "0",
+        accepted_write_lsn: "18446744073709551616",
+      },
     ],
   ] as const)(
     "rejects a recall answer whose %s watermark is absent or malformed",
@@ -1074,6 +1080,7 @@ describe("supersession, provenance and merge redirects", () => {
           answer_kind: "none",
           memories: [],
           facets: [],
+          paths: [],
           settled_through_lsn: "0",
           accepted_write_lsn: "0",
         },
@@ -1084,6 +1091,7 @@ describe("supersession, provenance and merge redirects", () => {
           answer_kind: "none",
           memories: [],
           facets: [],
+          paths: [],
           settled_through_lsn: "0",
           accepted_write_lsn: "0",
         },
@@ -1100,6 +1108,7 @@ describe("supersession, provenance and merge redirects", () => {
       answer_kind: "none",
       memories: [],
       facets: [],
+      paths: [],
       settled_through_lsn: "0",
       accepted_write_lsn: "0",
     };
@@ -1196,6 +1205,7 @@ describe("write assertion contracts", () => {
           shape: "passages",
           evidence_complete: true,
           facets: [],
+          paths: [],
           settled_through_lsn: "0",
           accepted_write_lsn: "0",
           memories: [
@@ -2205,6 +2215,7 @@ describe("retry", () => {
           answer_kind: "none",
           memories: [],
           facets: [],
+          paths: [],
           settled_through_lsn: "0",
           accepted_write_lsn: "0",
         },

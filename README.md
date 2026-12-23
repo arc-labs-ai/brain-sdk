@@ -75,12 +75,19 @@ Each key is omitted when undeclared, and an unknown kind is refused.
 
 A passage recall whose query names known entities reports `premise`: `state`
 is `supported` (a matching fact has a named entity as its subject, bound by a
-declared or model-derived resolution), `contradicted` (`contradiction` says
-how: `other_subject`, `value` or `denied`), `no_evidence` (the memories read
-are settled and nothing matched), `contested`, or `unknown` (`unknown` says
-why: `unresolved`, `extraction_pending`, `extraction_failed` or `read_fault`).
-Unknown is not "no": nothing bound decides the premise and the memories read
-cannot show that nothing matches. It carries the entity ids it `asked` about
+declared or model-derived resolution), `contradicted` (a stored claim
+excludes it; `contradiction` says how: `other_subject` when another subject
+holds the asked thing under a relation the schema declares one subject per
+object, `value` when a one-valued property holds another value, or `denied`
+when the named subjects' own claims deny it in more memories than affirm it),
+`no_evidence` (the memories read are settled and nothing matched),
+`contested`, or `unknown` (`unknown` says why: `unresolved`,
+`extraction_pending`, `extraction_failed`, `read_fault`, or `other_holder`
+when other subjects hold the asked fact under no relation excluding the named
+one, with `found` and `claims` naming them). The absence of the named
+subject's claims never contradicts a premise. Unknown is not "no": nothing
+bound decides the premise and the memories read cannot show that nothing
+matches. It carries the entity ids it `asked` about
 and `found`, the `claims` the judgement rests on, each with the `basis` its
 subject was decided by (`declared` with the source-context agent, `composer`
 with its reference label, or `unrecorded`), and the `memories` it read with
@@ -88,22 +95,41 @@ their extraction state. The native frame carries the same check as `premise`
 with `state` 1 to 5 and 16-byte ids; it is absent when the recall did not
 check.
 
-A recall that answered without part of its read pipeline reports `degraded`.
-Today the one reason is `semantic_unavailable`: the embedding endpoint was
-unreachable or has not verified the deployment's vector space, so the query was
-not embedded and the answer comes from term, entity and structured matches
-only. A later recall reads the full pipeline once the endpoint answers.
+A recall that answered without part of its read pipeline reports `degraded`:
+`semantic_unavailable` when the embedding endpoint was unreachable or has not
+verified the deployment's vector space, so the query was not embedded and the
+answer comes from term, entity and structured matches only (a later recall
+reads the full pipeline once the endpoint answers); `graph_walk` when the walk
+of the query's chain of relations stopped at the deadline before its last
+relation, so `paths` includes partial paths stopped at `deadline`.
 `degraded` is absent when the recall ran whole. HTTP clients read it as a
 string reason and map a reason they do not know to `unknown`; the native recall
-answer carries it as `RecallDegradedWire` (`SemanticUnavailable`, wire value
-0), and the native decoder refuses a discriminant it does not know.
+answer carries it as `RecallDegradedWire` (`SemanticUnavailable` 0,
+`GraphWalk` 1), and the native decoder refuses a discriminant it does not know.
+
+A recall whose query names a chain of relations from a subject it binds
+carries `paths`, from the final frame: at most six, complete paths before
+partial ones, each group by descending `score`, and empty (omitted on the
+native wire) when no chain was walked. A path has its `anchor` (the entity it
+starts from, the query operand it binds, and whether that subject was
+`ambiguous`), at most eight `edges` (each claim crossed with its statement,
+relation, `forward` or `backward` direction, `from` entity, `to` value and at
+most two citing memories with their quotes), its `completion` and `answer`,
+`score` (the product of its edge weights: support, not similarity) and
+`truncated_steps`. A complete path's answer is its last edge's far end; a
+partial path reached `reached` of the chain's `of` relations, stopped at
+`deadline`, `rows`, `no_edge` or `kind_mismatch`, and answers nothing. Every
+client refuses a path whose completion disagrees with its edges or answer,
+or a list over a cap. A traced recall that planned a chain carries the walk's
+trace as `walk`.
 
 A recall may carry `time_window`, saying when the asked-about memories were
 said: a range (`from_unix_nanos` inclusive and/or `until_unix_nanos`
 exclusive) or only `reference_unix_nanos`, the instant the question is asked
 at, against which the dates the cue writes are read. Each is signed Unix
-nanoseconds, and an unset bound is omitted. Memories said inside rank higher;
-none is removed. Brain refuses a window naming neither form or both, or an
+nanoseconds, and an unset bound is omitted. Memories said inside rank higher,
+and so do memories evidencing a claim whose own words date it inside (its
+event time, else the start of its occurred time); none is removed. Brain refuses a window naming neither form or both, or an
 empty range (`InvalidArgument`; HTTP 400). Rust builds one with
 `RecallTimeWindowWire::range` or `::reference`, Python with
 `RecallTimeWindow.range` or `.reference`, TypeScript with

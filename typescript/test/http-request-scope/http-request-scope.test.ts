@@ -65,6 +65,7 @@ const EMPTY_RECALL = {
   evidence_complete: true,
   memories: [],
   facets: [],
+  paths: [],
   settled_through_lsn: "0",
   accepted_write_lsn: "0",
 };

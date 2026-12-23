@@ -67,6 +67,11 @@ from brain_db_sdk.http import (
     RecallEdge,
     RecallTimeWindow,
     RecallTraceEmbed,
+    RecallTraceWalk,
+    RecallTraceWalkDepth,
+    RecallTraceWalkPath,
+    RecallTraceWalkRefusals,
+    RecallTraceWalkStop,
     Recurrence,
     RelationEvidence,
     RelationRole,
@@ -2996,6 +3001,32 @@ def test_recall_sends_include_trace_and_reads_the_trace_back(edge) -> None:
                         "query_hedge_won": True,
                         "semantic_unavailable": True,
                     },
+                    "walk": {
+                        "depths": [
+                            {
+                                "rows_allowed": 64,
+                                "rows_read": 3,
+                                "states_expanded": 1,
+                                "pruned": 0,
+                                "truncated": 1,
+                            }
+                        ],
+                        "refused": {
+                            "superseded": 1,
+                            "denied": 0,
+                            "modality": 2,
+                            "unbound": 0,
+                            "not_admitted": 0,
+                            "out_of_window": 1,
+                        },
+                        "cycles_skipped": 0,
+                        "witness_rejects": 1,
+                        "stop": {"reason": "a_future_stop", "depth": 2},
+                        "reads": 3,
+                        "elapsed_us": 420,
+                        "slowest_read_us": 180,
+                        "paths": [{"complete": False, "reserved": 0}],
+                    },
                 },
             ),
             {},
@@ -3035,6 +3066,38 @@ def test_recall_sends_include_trace_and_reads_the_trace_back(edge) -> None:
     assert trace.resolution.gaps[0].reason is None
     assert (trace.embed.query_hedge_fired, trace.embed.query_hedge_won) == (True, True)
     assert trace.embed.semantic_unavailable is True
+    walk = trace.walk
+    assert walk is not None
+    assert walk.depths == [RecallTraceWalkDepth(64, 3, 1, 0, 1)]
+    assert walk.refused == RecallTraceWalkRefusals(1, 0, 2, 0, 0, 1)
+    assert (walk.cycles_skipped, walk.witness_rejects, walk.reads) == (0, 1, 3)
+    assert walk.stop == RecallTraceWalkStop("unknown", 2)
+    assert (walk.elapsed_us, walk.slowest_read_us) == (420, 180)
+    assert walk.paths == [RecallTraceWalkPath(complete=False, reserved=0)]
+
+
+def test_a_walk_that_ran_out_of_states_reads_its_stop_as_none() -> None:
+    walk = RecallTraceWalk.from_dict(
+        {
+            "depths": [],
+            "refused": {
+                "superseded": 0,
+                "denied": 0,
+                "modality": 0,
+                "unbound": 0,
+                "not_admitted": 0,
+                "out_of_window": 0,
+            },
+            "cycles_skipped": 0,
+            "witness_rejects": 0,
+            "stop": None,
+            "reads": 0,
+            "elapsed_us": 0,
+            "slowest_read_us": 0,
+            "paths": [],
+        }
+    )
+    assert walk.stop is None
 
 
 def test_a_trace_without_hedge_fields_reads_them_as_false() -> None:
@@ -3054,10 +3117,12 @@ def test_recall_names_the_pipeline_part_it_was_read_without(edge) -> None:
     client, rec = edge
     rec.responses = [
         (200, recall_response(degraded="semantic_unavailable"), {}),
+        (200, recall_response(degraded="graph_walk"), {}),
         (200, recall_response(degraded="a_part_from_tomorrow"), {}),
         (200, recall_response(), {}),
     ]
     assert client.recall("kettle").degraded == "semantic_unavailable"
+    assert client.recall("kettle").degraded == "graph_walk"
     assert client.recall("kettle").degraded == "unknown"
     assert client.recall("kettle").degraded is None
 

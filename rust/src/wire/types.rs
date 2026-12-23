@@ -18,7 +18,9 @@
 
 use serde::{Deserialize, Serialize};
 
-pub use super::{event_operator::*, hit_evidence::*, multihop_trace::*, time_window::*};
+pub use super::{
+    event_operator::*, hit_evidence::*, multihop_trace::*, recall_paths::*, time_window::*,
+};
 pub use crate::assertion_values::*;
 
 // ===========================================================================
@@ -1429,9 +1431,12 @@ pub enum RecallRelevanceWire {
 /// entity ids: the entities the cue names against the subjects of the facts
 /// that matched it, with the claims and memories the judgement rests on.
 ///
-/// - "Did Bob adopt the dog?" over two memories of Alice adopting it →
-///   `state=Contradicted, contradiction=OtherSubject, found=[Alice]`, each of
+/// - "Did Bob adopt the dog?" over memories of Alice adopting it, none of
+///   Bob's → `state=Unknown, unknown=OtherHolder, found=[Alice]`, each of
 ///   Alice's claims with its subject basis.
+/// - "Is Dr. Lee the primary physician of Bob?" over Dr. Kim's claim of a
+///   relation the schema declares one-to-many (one physician per patient) →
+///   `state=Contradicted, contradiction=OtherSubject, found=[Dr. Kim]`.
 /// - "Did Maria start metformin?" over "She started metformin", nothing
 ///   naming her → `state=Unknown, unknown=Unresolved`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1442,9 +1447,10 @@ pub struct PremiseWire {
     #[serde(with = "crate::wire::cbor::vec_byte_array16")]
     pub asked: Vec<WireUuid>,
     /// For `Supported`, the named entities that hold a matching fact; for
-    /// `Contradicted` by another subject, the other subjects that hold the
-    /// fact the cue asks about; for `Contested`, the entities whose facts
-    /// disagree; empty otherwise.
+    /// `Contradicted` by another subject, the other subjects whose claim
+    /// excludes the named one; for `Contested`, the entities whose facts
+    /// disagree; for `Unknown` with `OtherHolder`, the other subjects that
+    /// hold the fact the cue asks about; empty otherwise.
     #[serde(with = "crate::wire::cbor::vec_byte_array16")]
     pub found: Vec<WireUuid>,
     /// What contradicts the premise; present exactly when `state` is
@@ -1456,7 +1462,8 @@ pub struct PremiseWire {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unknown: Option<PremiseUnknownWire>,
     /// The claims the judgement rests on, each with how its subject was
-    /// decided. Empty for `NoEvidence` and `Unknown`.
+    /// decided. Empty for `NoEvidence` and `Unknown`, except the other
+    /// subjects' claims for `Unknown` with `OtherHolder`.
     pub claims: Vec<PremiseClaimWire>,
     /// Each memory the judgement read, strongest first.
     pub memories: Vec<PremiseMemoryWire>,
@@ -1470,8 +1477,8 @@ pub enum PremiseStateWire {
     /// A matching fact has a named entity as its subject, bound by a declared
     /// or model-derived resolution.
     Supported = 1,
-    /// Corroborated evidence conflicts with the premise; `contradiction` says
-    /// how.
+    /// A stored claim excludes the premise; `contradiction` says how. The
+    /// absence of the named subject's claims never contradicts it.
     Contradicted = 2,
     /// The memories read are settled and no fact matched the cue. A
     /// commitment (an intent, an arrangement, a duty or a permission) never
@@ -1494,14 +1501,18 @@ pub enum PremiseStateWire {
 )]
 #[repr(u8)]
 pub enum PremiseContradictionWire {
-    /// Another subject, and no named one, holds the fact the cue asks about
-    /// ("Did Bob adopt the dog?" when Alice did); `found` names it.
+    /// Another subject, and no named one, holds the thing the cue asks about
+    /// under a relation the schema declares to hold for one subject per
+    /// object, a relation type of cardinality one-to-one or one-to-many ("Is
+    /// Dr. Lee Bob's primary physician?" when Dr. Kim is, one per patient);
+    /// `found` names it.
     OtherSubject = 1,
     /// The named subject holds the asked relation with another value, and
     /// the relation holds one value at a time ("Is Maria's dose 20 mg?" when
     /// it is 10 mg).
     Value = 2,
-    /// The named subjects' own claims deny the premise.
+    /// The named subjects' own claims deny the premise in more memories than
+    /// affirm it.
     Denied = 3,
 }
 
@@ -1521,6 +1532,10 @@ pub enum PremiseUnknownWire {
     ExtractionFailed = 3,
     /// A memory read ranking above every settled one could not be read.
     ReadFault = 4,
+    /// No named subject holds a matching fact and other subjects do, under
+    /// no relation that excludes the named one ("Did Bob adopt the dog?"
+    /// when Alice did); `found` names them.
+    OtherHolder = 5,
 }
 
 /// One claim a premise judgement rests on.
@@ -1917,6 +1932,10 @@ pub struct RecallResponseFrame {
     /// past the hit limit. Omitted from the wire when empty.
     #[serde(default, skip_serializing_if = "Facets::is_empty")]
     pub facets: Facets,
+    /// The graph paths a cue's chain of relations walked from its bound
+    /// subjects: complete paths first. Omitted from the wire when empty.
+    #[serde(default, skip_serializing_if = "Paths::is_empty")]
+    pub paths: Paths,
     pub is_final: bool,
     pub cumulative_count: u32,
     pub estimated_remaining: Option<u32>,
@@ -1959,6 +1978,11 @@ pub enum RecallDegradedWire {
     /// without the semantic lane: term, entity and structured matches only.
     /// A later recall reads the full pipeline once the endpoint answers.
     SemanticUnavailable = 0,
+    /// The graph walk of a chain of relations stopped at the deadline before
+    /// its last relation: the frame's paths include partial ones marked
+    /// `deadline`. A recall also read without the semantic lane reports
+    /// `SemanticUnavailable`.
+    GraphWalk = 1,
 }
 
 impl RecallResponseFrame {
@@ -2012,6 +2036,9 @@ pub struct RecallTrace {
     /// Query-embedding cost for this recall.
     pub embed: RecallTraceEmbed,
     pub diagnostics: RecallTraceDiagnostics,
+    /// The graph walk of a recall that planned a chain of relations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub walk: Option<RecallTraceWalk>,
 }
 
 /// Work performed by the occurrence walk and the second hop.

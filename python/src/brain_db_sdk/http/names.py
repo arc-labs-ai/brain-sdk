@@ -44,24 +44,37 @@ Relevance = Literal["unjudged", "matched", "no_match", "unknown"]
 #: deployment's vector space or is unreachable, so the query was not embedded
 #: and the answer was read without the semantic lane — term, entity and
 #: structured matches only. A later recall reads the full pipeline once the
-#: endpoint answers.
-RecallDegraded = Literal["semantic_unavailable", "unknown"]
+#: endpoint answers. ``graph_walk``: the walk of the query's chain of relations
+#: stopped at the deadline before its last relation, so ``paths`` includes
+#: partial ones stopped at ``deadline``; a recall also read without the
+#: semantic lane reports ``semantic_unavailable``.
+RecallDegraded = Literal["semantic_unavailable", "graph_walk", "unknown"]
 #: The outcome of a recall's premise check. ``unknown`` is a real state: the
 #: premise could not be judged, and the premise's ``unknown`` field says why;
 #: it is not ``no_evidence`` and not ``contradicted``. A state this build
 #: cannot name also decodes to ``unknown``, with no reason.
 PremiseState = Literal["supported", "contradicted", "no_evidence", "contested", "unknown"]
 #: What contradicts a premise: ``other_subject``, another subject and no named
-#: one holds the fact; ``value``, the named subject holds the asked relation
-#: with another value and the relation holds one value at a time; ``denied``,
-#: the named subjects' own claims deny it.
+#: one holds the thing asked about under a relation the schema declares to hold
+#: for one subject per object; ``value``, the named subject holds the asked
+#: relation with another value and the relation holds one value at a time;
+#: ``denied``, the named subjects' own claims deny it in more memories than
+#: affirm it.
 PremiseContradiction = Literal["other_subject", "value", "denied", "unknown"]
 #: Why a premise could not be judged: ``unresolved``, a memory read states a
 #: matching fact whose subject no reference resolved; ``extraction_pending``,
 #: ``extraction_failed`` and ``read_fault``, a memory read ranking above every
-#: settled one has not finished extraction, failed it, or could not be read.
+#: settled one has not finished extraction, failed it, or could not be read;
+#: ``other_holder``, no named subject holds a matching fact and other subjects
+#: do, under no relation that excludes the named one, so ``found`` names them
+#: and ``claims`` lists their claims.
 PremiseUnknownReason = Literal[
-    "unresolved", "extraction_pending", "extraction_failed", "read_fault", "unknown"
+    "unresolved",
+    "extraction_pending",
+    "extraction_failed",
+    "read_fault",
+    "other_holder",
+    "unknown",
 ]
 #: Whether a memory's claims could be read as complete.
 PremiseExtraction = Literal["settled", "pending", "failed", "read_fault", "unknown"]
@@ -97,6 +110,16 @@ RecallClaimCurrency = Literal["current", "ended", "superseded", "contested", "un
 RecallPropertyCardinality = Literal["one", "many", "unknown"]
 RecallFacetKeyKind = Literal["relation", "class", "holds", "unknown"]
 RecallTraceEvidencePart = Literal["claims", "facets", "unknown"]
+#: Which end of a path edge's claim the path entered from: ``forward`` when
+#: ``from_`` is the claim's subject and ``to`` its object, ``backward`` when
+#: ``from_`` is the claim's object and ``to`` its subject.
+RecallPathDirection = Literal["forward", "backward", "unknown"]
+#: Why a graph walk stopped before a path took every relation of the chain:
+#: ``deadline``, the request's deadline came before the next read; ``rows``,
+#: the recall's graph row allowance was spent; ``no_edge``, no live claim
+#: continues the path; ``kind_mismatch``, the path's last entity is not of the
+#: class the query asks for.
+RecallPathStop = Literal["deadline", "rows", "no_edge", "kind_mismatch", "unknown"]
 EdgeKind = Literal[
     "caused",
     "followed_by",

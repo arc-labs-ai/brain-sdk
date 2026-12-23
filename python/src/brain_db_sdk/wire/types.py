@@ -29,11 +29,13 @@ trailing-vector section that only ``EncodeVectorDirectRequest`` carries.
 
 from __future__ import annotations
 
+import math
 from abc import ABC, abstractmethod
 from calendar import monthrange
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, fields
 from enum import Enum, IntEnum
+from itertools import pairwise
 from typing import (
     Any,
     ClassVar,
@@ -3830,6 +3832,11 @@ class RecallDegradedWire:
     # without the semantic lane: term, entity and structured matches only. A
     # later recall reads the full pipeline once the endpoint answers.
     SEMANTIC_UNAVAILABLE = 0
+    # The graph walk of a chain of relations stopped at the deadline before
+    # its last relation: the frame's paths include partial ones stopped at
+    # ``deadline``. A recall also read without the semantic lane reports
+    # ``SEMANTIC_UNAVAILABLE``.
+    GRAPH_WALK = 1
 
 
 class PremiseStateWire:
@@ -3839,8 +3846,8 @@ class PremiseStateWire:
     # A matching fact has a named entity as its subject, bound by a declared
     # or model-derived resolution.
     SUPPORTED = 1
-    # Corroborated evidence conflicts with the premise; ``contradiction`` says
-    # how.
+    # A stored claim excludes the premise; ``contradiction`` says how. The
+    # absence of the named subject's claims never contradicts it.
     CONTRADICTED = 2
     # The memories read are settled and no fact matched the cue. A commitment
     # (an intent, an arrangement, a duty or a permission) never supports a
@@ -3860,13 +3867,17 @@ class PremiseStateWire:
 class PremiseContradictionWire:
     """What contradicts a premise, as its on-wire integer discriminant."""
 
-    # Another subject, and no named one, holds the fact the cue asks about;
-    # ``found`` names it.
+    # Another subject, and no named one, holds the thing the cue asks about
+    # under a relation the schema declares to hold for one subject per object,
+    # a relation type of cardinality one-to-one or one-to-many ("Is Dr. Lee
+    # Bob's primary physician?" when Dr. Kim is, one per patient); ``found``
+    # names it.
     OTHER_SUBJECT = 1
     # The named subject holds the asked relation with another value, and the
     # relation holds one value at a time.
     VALUE = 2
-    # The named subjects' own claims deny the premise.
+    # The named subjects' own claims deny the premise in more memories than
+    # affirm it.
     DENIED = 3
 
 
@@ -3882,6 +3893,10 @@ class PremiseUnknownWire:
     EXTRACTION_FAILED = 3
     # A memory read ranking above every settled one could not be read.
     READ_FAULT = 4
+    # No named subject holds a matching fact and other subjects do, under no
+    # relation that excludes the named one ("Did Bob adopt the dog?" when
+    # Alice did); ``found`` names them.
+    OTHER_HOLDER = 5
 
 
 class PremiseExtractionWire:
@@ -4020,9 +4035,10 @@ class PremiseWire:
     # The entities the cue names, as the recall resolved them (16-byte ids).
     asked: list[bytes]
     # For ``SUPPORTED``, the named entities that hold a matching fact; for
-    # ``CONTRADICTED`` by another subject, the other subjects that hold the
-    # fact the cue asks about; for ``CONTESTED``, the entities whose facts
-    # disagree; empty otherwise.
+    # ``CONTRADICTED`` by another subject, the other subjects whose claim
+    # excludes the named one; for ``CONTESTED``, the entities whose facts
+    # disagree; for ``UNKNOWN`` with ``OTHER_HOLDER``, the other subjects that
+    # hold the fact the cue asks about; empty otherwise.
     found: list[bytes]
     # A ``PremiseContradictionWire`` discriminant; present exactly when
     # ``state`` is ``CONTRADICTED``, and omitted from the wire when None.
@@ -4031,7 +4047,8 @@ class PremiseWire:
     # ``UNKNOWN``, and omitted from the wire when None.
     unknown: Optional[int]
     # The claims the judgement rests on, each with how its subject was
-    # decided. Empty for ``NO_EVIDENCE`` and ``UNKNOWN``.
+    # decided. Empty for ``NO_EVIDENCE`` and ``UNKNOWN``, except the other
+    # subjects' claims for ``UNKNOWN`` with ``OTHER_HOLDER``.
     claims: list[PremiseClaimWire]
     # Each memory the judgement read, strongest first.
     memories: list[PremiseMemoryWire]
@@ -4967,9 +4984,7 @@ class FacetOccurrence:
     quote: str
 
     def __post_init__(self) -> None:
-        size = len(self.quote.encode("utf-8"))
-        if size > MAX_OCCURRENCE_QUOTE_BYTES:
-            raise ValueError(f"a {size}-byte quote exceeds {MAX_OCCURRENCE_QUOTE_BYTES} bytes")
+        _check_quote(self.quote)
 
     def to_map(self) -> dict[str, Any]:
         return {
@@ -5081,6 +5096,405 @@ def _decode_facets(value: object) -> list[FacetView]:
     if count > MAX_FRAME_OCCURRENCES:
         raise ValueError(f"{count} occurrences exceed the frame cap of {MAX_FRAME_OCCURRENCES}")
     return facets
+
+
+# ===========================================================================
+# Recall paths: the graph paths a cue's chain of relations walked from a bound
+# subject, each edge with the claim it crossed and the memories that evidence
+# it. A complete path answers with its last edge's far end; a partial path
+# answers nothing and says how far the stored graph goes and why the walk
+# stopped there.
+# ===========================================================================
+
+# Most paths one recall frame carries.
+MAX_PATHS = MAX_FACETS
+# Most relations one path crosses.
+MAX_PATH_EDGES = 8
+# Most evidence memories one path edge lists.
+MAX_EDGE_MEMORIES = 2
+
+# Which end of an edge's claim the path entered from: ``forward`` when
+# ``from_`` is the claim's subject and ``to`` its object, ``backward`` when
+# ``from_`` is the claim's object and ``to`` its subject.
+PathDirection = Literal["forward", "backward"]
+# Why a walk stopped before a path took every relation of the chain:
+# ``deadline``, the request's deadline came before the next read; ``rows``,
+# the recall's graph row allowance was spent; ``no_edge``, no live claim
+# continues the path; ``kind_mismatch``, the path's last entity is not of the
+# class the cue asks for.
+PathStop = Literal["deadline", "rows", "no_edge", "kind_mismatch"]
+
+_path_directions: tuple[PathDirection, ...] = get_args(PathDirection)
+_path_stops: tuple[PathStop, ...] = get_args(PathStop)
+
+
+def _check_quote(quote: str) -> None:
+    size = len(quote.encode("utf-8"))
+    if size > MAX_OCCURRENCE_QUOTE_BYTES:
+        raise ValueError(f"a {size}-byte quote exceeds {MAX_OCCURRENCE_QUOTE_BYTES} bytes")
+
+
+@dataclass
+class PathAnchor:
+    """The subject a path starts from."""
+
+    entity: EntityRef
+    # The position of the cue's subject operand the anchor binds.
+    operand: int  # u8
+    # The cue's subject named several entities and this is one of them; an
+    # answer reached from it is not certain.
+    ambiguous: bool
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "entity": self.entity.to_map(),
+            "operand": self.operand,
+            "ambiguous": self.ambiguous,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> PathAnchor:
+        _closed_map(m, "entity", "operand", "ambiguous")
+        return cls(
+            EntityRef.from_map(_as_map(m["entity"])),
+            _wire_uint(m["operand"], "operand", 8),
+            _wire_bool(m["ambiguous"]),
+        )
+
+
+@dataclass
+class PathMemory:
+    """A memory that evidences a path edge, with an excerpt of at most
+    ``MAX_OCCURRENCE_QUOTE_BYTES`` UTF-8 bytes; ``quote`` is None when the
+    memory's text could not be read."""
+
+    memory_id: int  # u128
+    quote: Optional[str]
+
+    def __post_init__(self) -> None:
+        if self.quote is not None:
+            _check_quote(self.quote)
+
+    def to_map(self) -> dict[str, Any]:
+        return {"memory_id": self.memory_id, "quote": self.quote}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> PathMemory:
+        _closed_map(m, "memory_id", "quote")
+        return cls(
+            _wire_uint(m["memory_id"], "memory_id", 128),
+            _optional_value(m.get("quote"), _event_text),
+        )
+
+
+@dataclass
+class PathEdge:
+    """One claim a path crossed: ``from_`` is the end the path entered at,
+    ``to`` the end it left by."""
+
+    statement: bytes  # 16-byte CBOR byte string
+    relation: ClaimRelation
+    direction: PathDirection
+    # Carried under the wire key ``from``.
+    from_: EntityRef
+    to: ClaimValue
+    # The first admitted memories citing the claim, in source order, at most
+    # ``MAX_EDGE_MEMORIES``; empty for a claim stated directly.
+    memories: list[PathMemory]
+
+    def __post_init__(self) -> None:
+        _check_cap(self.memories, MAX_EDGE_MEMORIES, "memories")
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "statement": self.statement,
+            "relation": self.relation.to_map(),
+            "direction": self.direction,
+            "from": self.from_.to_map(),
+            "to": self.to.to_map(),
+            "memories": [memory.to_map() for memory in self.memories],
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> PathEdge:
+        _closed_map(m, "statement", "relation", "direction", "from", "to", "memories")
+        memories = _capped_array(m["memories"], MAX_EDGE_MEMORIES, "memories")
+        return cls(
+            _wire_uuid(m["statement"], "statement"),
+            ClaimRelation.from_map(_as_map(m["relation"])),
+            _event_variant(m["direction"], _path_directions),
+            EntityRef.from_map(_as_map(m["from"])),
+            _decode_claim_value(m["to"]),
+            [PathMemory.from_map(_as_map(memory)) for memory in memories],
+        )
+
+
+@dataclass
+class PathPartial:
+    """A path that took ``reached`` of the chain's ``of`` relations, then
+    stopped for ``stop``."""
+
+    reached: int  # u8
+    of: int  # u8
+    stop: PathStop
+
+    def to_map(self) -> dict[str, Any]:
+        return {"partial": {"reached": self.reached, "of": self.of, "stop": self.stop}}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> PathPartial:
+        _closed_map(m, "reached", "of", "stop")
+        return cls(
+            _wire_uint(m["reached"], "reached", 8),
+            _wire_uint(m["of"], "of", 8),
+            _event_variant(m["stop"], _path_stops),
+        )
+
+
+# Whether a path took every relation of the chain: the text ``complete``, or
+# a ``PathPartial`` carried as a single-key ``partial`` map.
+PathCompletion = Union[Literal["complete"], PathPartial]
+
+
+def _encode_path_completion(value: PathCompletion) -> object:
+    return value.to_map() if isinstance(value, PathPartial) else value
+
+
+def _decode_path_completion(value: object) -> PathCompletion:
+    if value == "complete":
+        return "complete"
+    if isinstance(value, dict):
+        tag, body = _event_tagged(value)
+        if tag == "partial":
+            return PathPartial.from_map(_as_map(body))
+        raise ValueError(f"unknown variant: {tag!r}")
+    raise ValueError(f"unknown variant: {value!r}")
+
+
+@dataclass
+class PathView:
+    """One path: its anchor, the edges it crossed in order, and its answer.
+
+    A complete path answers with the far end of its last edge. A partial path
+    answers nothing and lists exactly the ``reached`` edges it crossed; only a
+    path stopped by ``kind_mismatch`` reaches every relation and still answers
+    nothing, because its last entity is not of the class asked for. A path
+    whose completion disagrees with its edges or answer, whose score is not
+    finite, or that counts more truncated steps than edges is refused.
+    """
+
+    anchor: PathAnchor
+    # The claims the path crossed, in order; at most ``MAX_PATH_EDGES``.
+    edges: list[PathEdge]
+    # The far end of the last edge of a complete path; None for a partial one.
+    # Omitted from the CBOR map when None.
+    answer: Optional[ClaimValue]
+    completion: PathCompletion
+    # The product of the path's edge weights: how well stored evidence
+    # supports it, never how similar it is to the cue.
+    score: float  # f32
+    # Edges read from a relation range with more rows than the walk's share.
+    truncated_steps: int = 0  # u8
+
+    def __post_init__(self) -> None:
+        _check_cap(self.edges, MAX_PATH_EDGES, "edges")
+        if isinstance(self.completion, PathPartial):
+            reached, of = self.completion.reached, self.completion.of
+            short = reached < of or (reached == of and self.completion.stop == "kind_mismatch")
+            consistent = self.answer is None and reached == len(self.edges) and short
+        else:
+            consistent = bool(self.edges) and self.answer == self.edges[-1].to
+        if (
+            not consistent
+            or isinstance(self.score, bool)
+            or not isinstance(self.score, (int, float))
+            or not math.isfinite(self.score)
+            or self.truncated_steps > len(self.edges)
+        ):
+            raise ValueError("a path's completion disagrees with its edges, answer or score")
+
+    @property
+    def is_complete(self) -> bool:
+        """Whether the path took every relation of the chain."""
+        return self.completion == "complete"
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "anchor": self.anchor.to_map(),
+            "edges": [edge.to_map() for edge in self.edges],
+            **_present_fields(answer=None if self.answer is None else self.answer.to_map()),
+            "completion": _encode_path_completion(self.completion),
+            "score": round_f32(self.score),
+            "truncated_steps": self.truncated_steps,
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> PathView:
+        _closed_map(m, "anchor", "edges", "answer", "completion", "score", "truncated_steps")
+        edges = _capped_array(m["edges"], MAX_PATH_EDGES, "edges")
+        return cls(
+            PathAnchor.from_map(_as_map(m["anchor"])),
+            [PathEdge.from_map(_as_map(edge)) for edge in edges],
+            _optional_value(m.get("answer"), _decode_claim_value),
+            _decode_path_completion(m["completion"]),
+            m["score"],
+            _wire_uint(m.get("truncated_steps", 0), "truncated_steps", 8),
+        )
+
+
+def _check_path_order(paths: Sequence[PathView]) -> None:
+    """Refuses paths out of frame order: complete paths before partial ones,
+    each group by non-increasing score."""
+    for left, right in pairwise(paths):
+        if left.is_complete == right.is_complete:
+            ordered = left.score >= right.score
+        else:
+            ordered = left.is_complete
+        if not ordered:
+            raise ValueError(
+                "a frame's paths must list complete paths before partial ones, "
+                "each group by descending score"
+            )
+
+
+def _decode_paths(value: object) -> list[PathView]:
+    """The paths of one recall frame: at most ``MAX_PATHS``, in frame order."""
+    rows = _capped_array(value, MAX_PATHS, "paths")
+    paths = [PathView.from_map(_as_map(row)) for row in rows]
+    _check_path_order(paths)
+    return paths
+
+
+@dataclass
+class RecallTraceWalkDepth:
+    """One depth of a graph walk."""
+
+    # Index rows this depth was allowed.
+    rows_allowed: int  # u32
+    rows_read: int  # u32
+    states_expanded: int  # u32
+    # States left unexpanded when the depth's allowance ran out.
+    pruned: int  # u32
+    # Range reads that left rows past their share unread.
+    truncated: int  # u32
+
+    def to_map(self) -> dict[str, Any]:
+        return {entry.name: getattr(self, entry.name) for entry in fields(self)}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RecallTraceWalkDepth:
+        names = [entry.name for entry in fields(cls)]
+        _closed_map(m, *names)
+        return cls(*(_wire_uint(m[name], name, 32) for name in names))
+
+
+@dataclass
+class RecallTraceWalkRefusals:
+    """Claims a graph walk read and did not step, by reason."""
+
+    superseded: int  # u32
+    denied: int  # u32
+    modality: int  # u32
+    unbound: int  # u32
+    not_admitted: int  # u32
+    # Terminal claims whose event falls outside the cue's event window.
+    out_of_window: int  # u32
+
+    def to_map(self) -> dict[str, Any]:
+        return {entry.name: getattr(self, entry.name) for entry in fields(self)}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RecallTraceWalkRefusals:
+        names = [entry.name for entry in fields(cls)]
+        _closed_map(m, *names)
+        return cls(*(_wire_uint(m[name], name, 32) for name in names))
+
+
+@dataclass
+class RecallTraceWalkStop:
+    """Where and why a graph walk stopped."""
+
+    reason: PathStop
+    # The one-based depth whose read the walk did not make.
+    depth: int  # u8
+
+    def to_map(self) -> dict[str, Any]:
+        return {"reason": self.reason, "depth": self.depth}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RecallTraceWalkStop:
+        _closed_map(m, "reason", "depth")
+        return cls(_event_variant(m["reason"], _path_stops), _wire_uint(m["depth"], "depth", 8))
+
+
+@dataclass
+class RecallTraceWalkPath:
+    """Whether one path on the frame reserved a place on the page."""
+
+    complete: bool
+    # Page places the path's evidence memories took that no lane had filled.
+    reserved: int  # u8
+
+    def to_map(self) -> dict[str, Any]:
+        return {"complete": self.complete, "reserved": self.reserved}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RecallTraceWalkPath:
+        _closed_map(m, "complete", "reserved")
+        return cls(_wire_bool(m["complete"]), _wire_uint(m["reserved"], "reserved", 8))
+
+
+@dataclass
+class RecallTraceWalk:
+    """What a recall's graph walk did, on a traced recall that planned a chain
+    of relations."""
+
+    # One entry per depth the walk reached, in order.
+    depths: list[RecallTraceWalkDepth]
+    refused: RecallTraceWalkRefusals
+    # Edges skipped because their far entity was already on the path.
+    cycles_skipped: int  # u32
+    # Steps refused because the bridge entity's spellings in the two edges'
+    # evidence do not nest.
+    witness_rejects: int  # u32
+    # Why the walk stopped before every state took every relation; None when
+    # it ran out of states to expand.
+    stop: Optional[RecallTraceWalkStop]
+    # Range reads, each one relation sense at one end of one entity.
+    reads: int  # u32
+    elapsed_us: int  # u64
+    # The slowest single range read, the walk's deadline reserve.
+    slowest_read_us: int  # u64
+    # One entry per path on the frame, in frame order.
+    paths: list[RecallTraceWalkPath]
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "depths": [depth.to_map() for depth in self.depths],
+            "refused": self.refused.to_map(),
+            "cycles_skipped": self.cycles_skipped,
+            "witness_rejects": self.witness_rejects,
+            "stop": _optional_map(self.stop),
+            "reads": self.reads,
+            "elapsed_us": self.elapsed_us,
+            "slowest_read_us": self.slowest_read_us,
+            "paths": [path.to_map() for path in self.paths],
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RecallTraceWalk:
+        _closed_map(m, *(entry.name for entry in fields(cls)))
+        return cls(
+            [RecallTraceWalkDepth.from_map(_as_map(d)) for d in _event_array(m["depths"])],
+            RecallTraceWalkRefusals.from_map(_as_map(m["refused"])),
+            _wire_uint(m["cycles_skipped"], "cycles_skipped", 32),
+            _wire_uint(m["witness_rejects"], "witness_rejects", 32),
+            _optional_from_map(m.get("stop"), RecallTraceWalkStop.from_map),
+            _wire_uint(m["reads"], "reads", 32),
+            _wire_uint(m["elapsed_us"], "elapsed_us"),
+            _wire_uint(m["slowest_read_us"], "slowest_read_us"),
+            [RecallTraceWalkPath.from_map(_as_map(p)) for p in _event_array(m["paths"])],
+        )
 
 
 @dataclass
@@ -5358,6 +5772,10 @@ class RecallResponseFrame:
     # the hit limit; at most ``MAX_FACETS``. Omitted from the CBOR map when
     # empty.
     facets: list[FacetView] = field(default_factory=list)
+    # The graph paths the cue's chain of relations walked from its bound
+    # subjects: at most ``MAX_PATHS``, complete paths before partial ones,
+    # each group by descending score. Omitted from the CBOR map when empty.
+    paths: list[PathView] = field(default_factory=list)
     is_final: bool = False
     cumulative_count: int = 0
     estimated_remaining: Optional[int] = None
@@ -5409,6 +5827,8 @@ class RecallResponseFrame:
         m["memories"] = [r.to_map() for r in self.memories]
         if self.facets:
             m["facets"] = [facet.to_map() for facet in self.facets]
+        if self.paths:
+            m["paths"] = [path.to_map() for path in self.paths]
         m["is_final"] = self.is_final
         m["cumulative_count"] = self.cumulative_count
         m["estimated_remaining"] = self.estimated_remaining
@@ -5438,6 +5858,7 @@ class RecallResponseFrame:
             "premise",
             "memories",
             "facets",
+            "paths",
             "is_final",
             "cumulative_count",
             "estimated_remaining",
@@ -5463,6 +5884,7 @@ class RecallResponseFrame:
             _optional_from_map(m.get("premise"), PremiseWire.from_map),
             [MemoryResult.from_map(r) for r in m["memories"]],
             _decode_facets(m.get("facets", [])),
+            _decode_paths(m.get("paths", [])),
             m["is_final"],
             m["cumulative_count"],
             m["estimated_remaining"],
@@ -6377,6 +6799,9 @@ class RecallTrace:
     resolution: RecallTraceResolution
     embed: RecallTraceEmbed
     diagnostics: RecallTraceDiagnostics
+    # The graph walk of a recall that planned a chain of relations; None
+    # otherwise, and omitted from the CBOR map then.
+    walk: Optional[RecallTraceWalk] = None
 
     def to_map(self) -> dict[str, Any]:
         return {
@@ -6391,6 +6816,7 @@ class RecallTrace:
             "resolution": self.resolution.to_map(),
             "embed": self.embed.to_map(),
             "diagnostics": self.diagnostics.to_map(),
+            **_present_fields(walk=_optional_map(self.walk)),
         }
 
     @classmethod
@@ -6409,6 +6835,7 @@ class RecallTrace:
             resolution=RecallTraceResolution.from_map(m["resolution"]),
             embed=RecallTraceEmbed.from_map(m["embed"]),
             diagnostics=RecallTraceDiagnostics.from_map(m["diagnostics"]),
+            walk=_optional_from_map(m.get("walk"), RecallTraceWalk.from_map),
         )
 
 
@@ -6435,6 +6862,9 @@ class RecallAnswer:
     # What each holder the cue binds has under each key the cue binds, read
     # past the hit limit; from the final frame.
     facets: list[FacetView] = field(default_factory=list)
+    # The graph paths the cue's chain of relations walked from its bound
+    # subjects, complete paths first; from the final frame.
+    paths: list[PathView] = field(default_factory=list)
 
     event_result: Optional[EventResult] = None
     # The space's settled watermark when the read started: every write at or
@@ -6462,7 +6892,7 @@ class RecallAnswer:
         The shape, claims, watermarks and degradation are decided before
         retrieval runs, so the last frame's are every frame's; ``memories`` is
         concatenated across the frames in order, and ``facets`` are the last
-        frame's. No frames at all is a
+        frame's, as are ``paths``. No frames at all is a
         ``PASSAGES`` answer with nothing in it, since ``PASSAGES`` is what an
         undeclared want resolves to."""
         last = frames[-1] if frames else None
@@ -6471,6 +6901,7 @@ class RecallAnswer:
             claims=[] if last is None else last.claims,
             memories=[memory for frame in frames for memory in frame.memories],
             facets=[] if last is None else last.facets,
+            paths=[] if last is None else last.paths,
             event_result=None if last is None else last.event_result,
             settled_through_lsn=0 if last is None else last.settled_through_lsn,
             accepted_write_lsn=0 if last is None else last.accepted_write_lsn,

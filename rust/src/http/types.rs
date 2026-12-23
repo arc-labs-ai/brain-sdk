@@ -249,6 +249,11 @@ pub enum RecallDegraded {
     /// read without the semantic lane: term, entity and structured matches
     /// only. A later recall reads the full pipeline once the endpoint answers.
     SemanticUnavailable,
+    /// The walk of the query's chain of relations stopped at the deadline
+    /// before its last relation: `paths` includes partial ones stopped at
+    /// [`RecallPathStop::Deadline`]. A recall also read without the semantic
+    /// lane reports `SemanticUnavailable`.
+    GraphWalk,
     #[serde(other)]
     Unknown,
 }
@@ -352,6 +357,10 @@ pub enum PremiseUnknownReason {
     ExtractionFailed,
     /// A memory read ranking above every settled one could not be read.
     ReadFault,
+    /// No named subject holds a matching fact and other subjects do, under
+    /// no relation that excludes the named one; `found` names them and
+    /// `claims` lists their claims.
+    OtherHolder,
     #[serde(other)]
     Unknown,
 }
@@ -837,6 +846,74 @@ pub struct RecallTrace {
     pub assembly: RecallTraceAssembly,
     pub resolution: RecallTraceResolution,
     pub embed: RecallTraceEmbed,
+    /// The graph walk of a recall that planned a chain of relations; `None`
+    /// otherwise.
+    #[serde(default)]
+    pub walk: Option<RecallTraceWalk>,
+}
+
+/// What a recall's graph walk did.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct RecallTraceWalk {
+    /// One entry per depth the walk reached, in order.
+    pub depths: Vec<RecallTraceWalkDepth>,
+    pub refused: RecallTraceWalkRefusals,
+    /// Edges skipped because their far entity was already on the path.
+    pub cycles_skipped: u32,
+    /// Steps refused because the bridge entity's spellings in the two edges'
+    /// evidence do not nest.
+    pub witness_rejects: u32,
+    /// Why the walk stopped before every state took every relation; `None`
+    /// when it ran out of states to expand.
+    pub stop: Option<RecallTraceWalkStop>,
+    /// Range reads, each one relation sense at one end of one entity.
+    pub reads: u32,
+    pub elapsed_us: u64,
+    /// The slowest single range read.
+    pub slowest_read_us: u64,
+    /// One entry per path on the response, in response order.
+    pub paths: Vec<RecallTraceWalkPath>,
+}
+
+/// One depth of a graph walk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub struct RecallTraceWalkDepth {
+    /// Index rows this depth was allowed.
+    pub rows_allowed: u32,
+    pub rows_read: u32,
+    pub states_expanded: u32,
+    /// States left unexpanded when the depth's allowance ran out.
+    pub pruned: u32,
+    /// Range reads that left rows past their share unread.
+    pub truncated: u32,
+}
+
+/// Claims a graph walk read and did not step, by reason.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub struct RecallTraceWalkRefusals {
+    pub superseded: u32,
+    pub denied: u32,
+    pub modality: u32,
+    pub unbound: u32,
+    pub not_admitted: u32,
+    /// Terminal claims whose event falls outside the query's event window.
+    pub out_of_window: u32,
+}
+
+/// Where and why a graph walk stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub struct RecallTraceWalkStop {
+    pub reason: RecallPathStop,
+    /// The one-based depth whose read the walk did not make.
+    pub depth: u8,
+}
+
+/// Whether one path on the response reserved a place on the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub struct RecallTraceWalkPath {
+    pub complete: bool,
+    /// Page places the path's evidence memories took that no lane had filled.
+    pub reserved: u8,
 }
 
 /// One retriever lane's run.
@@ -1581,6 +1658,12 @@ pub const MAX_RECALL_FACETS: usize = 6;
 pub const MAX_RECALL_FACET_MEMBERS: usize = 32;
 /// Most occurrences one facet member lists.
 pub const MAX_RECALL_MEMBER_OCCURRENCES: usize = 8;
+/// Most graph paths one recall response carries.
+pub const MAX_RECALL_PATHS: usize = 6;
+/// Most relations one graph path crosses.
+pub const MAX_RECALL_PATH_EDGES: usize = 8;
+/// Most evidence memories one path edge lists.
+pub const MAX_RECALL_EDGE_MEMORIES: usize = 2;
 
 /// An entity a recall claim or facet names.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -1876,13 +1959,196 @@ pub struct RecallFacetOccurrence {
     /// Decimal memory id.
     pub memory_id: String,
     pub session_ordinal: Option<u64>,
-    /// The claim's event time, else when the citing memory happened as its
-    /// source says (a zone-less calendar time read as UTC); `None` when
-    /// neither is known.
+    /// The claim's event time, else the start of the time its own words
+    /// cite, else when the citing memory happened as its source says (a
+    /// zone-less calendar time read as UTC); `None` when none is known.
     pub at_unix_nanos: Option<u64>,
     /// The cited text, at most 160 UTF-8 bytes; `None` when the request set
     /// [`RecallInput::include_text`] to false.
     pub quote: Option<String>,
+}
+
+/// One graph path the query's chain of relations walked from a subject it
+/// binds.
+///
+/// A complete path answers with the far end of its last edge. A partial path
+/// answers nothing and lists exactly the `reached` edges it crossed; only a
+/// path stopped by [`RecallPathStop::KindMismatch`] reaches every relation
+/// and still answers nothing. Decoding refuses a path whose completion
+/// disagrees with its edges or answer.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(try_from = "RecallPathFields")]
+pub struct RecallPath {
+    anchor: RecallPathAnchor,
+    edges: Vec<RecallPathEdge>,
+    answer: Option<RecallClaimValue>,
+    completion: RecallPathCompletion,
+    score: f32,
+    truncated_steps: u8,
+}
+
+#[derive(Deserialize)]
+struct RecallPathFields {
+    anchor: RecallPathAnchor,
+    #[serde(deserialize_with = "deserialize_bounded_rows::<_, _, MAX_RECALL_PATH_EDGES>")]
+    edges: Vec<RecallPathEdge>,
+    answer: Option<RecallClaimValue>,
+    completion: RecallPathCompletion,
+    score: f32,
+    truncated_steps: u8,
+}
+
+impl TryFrom<RecallPathFields> for RecallPath {
+    type Error = String;
+
+    fn try_from(fields: RecallPathFields) -> Result<Self, Self::Error> {
+        let consistent = match fields.completion {
+            RecallPathCompletion::Complete => {
+                fields.edges.last().map(|edge| &edge.to) == fields.answer.as_ref()
+                    && fields.answer.is_some()
+            }
+            RecallPathCompletion::Partial { reached, of, stop } => {
+                fields.answer.is_none()
+                    && usize::from(reached) == fields.edges.len()
+                    && (reached < of || (reached == of && stop == RecallPathStop::KindMismatch))
+            }
+            RecallPathCompletion::Unknown => true,
+        };
+        if !consistent || usize::from(fields.truncated_steps) > fields.edges.len() {
+            return Err("a path's completion disagrees with its edges or answer".to_owned());
+        }
+        Ok(Self {
+            anchor: fields.anchor,
+            edges: fields.edges,
+            answer: fields.answer,
+            completion: fields.completion,
+            score: fields.score,
+            truncated_steps: fields.truncated_steps,
+        })
+    }
+}
+
+impl RecallPath {
+    /// The subject the path starts from.
+    #[must_use]
+    pub fn anchor(&self) -> &RecallPathAnchor {
+        &self.anchor
+    }
+
+    /// The claims the path crossed, in order; at most
+    /// [`MAX_RECALL_PATH_EDGES`].
+    #[must_use]
+    pub fn edges(&self) -> &[RecallPathEdge] {
+        &self.edges
+    }
+
+    /// The far end of the last edge of a complete path; `None` for a partial
+    /// one.
+    #[must_use]
+    pub fn answer(&self) -> Option<&RecallClaimValue> {
+        self.answer.as_ref()
+    }
+
+    /// Whether the path took every relation of the chain.
+    #[must_use]
+    pub const fn completion(&self) -> RecallPathCompletion {
+        self.completion
+    }
+
+    /// The product of the path's edge weights: how well stored evidence
+    /// supports it, never how similar it is to the query.
+    #[must_use]
+    pub const fn score(&self) -> f32 {
+        self.score
+    }
+
+    /// Edges read from a relation range with more rows than the walk's share.
+    #[must_use]
+    pub const fn truncated_steps(&self) -> u8 {
+        self.truncated_steps
+    }
+}
+
+/// The subject a path starts from.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct RecallPathAnchor {
+    pub entity: RecallEntityRef,
+    /// The position of the query's subject operand the anchor binds.
+    pub operand: u8,
+    /// The query's subject named several entities and this is one of them;
+    /// an answer reached from it is not certain.
+    pub ambiguous: bool,
+}
+
+/// One claim a path crossed: `from` is the end the path entered at, `to` the
+/// end it left by.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct RecallPathEdge {
+    /// The statement UUID.
+    pub statement: String,
+    pub relation: RecallClaimRelation,
+    pub direction: RecallPathDirection,
+    pub from: RecallEntityRef,
+    pub to: RecallClaimValue,
+    /// The first admitted memories citing the claim, in source order; empty
+    /// for a claim stated directly.
+    #[serde(deserialize_with = "deserialize_bounded_rows::<_, _, MAX_RECALL_EDGE_MEMORIES>")]
+    pub memories: Vec<RecallPathMemory>,
+}
+
+/// Which end of an edge's claim the path entered from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecallPathDirection {
+    /// `from` is the claim's subject and `to` its object.
+    Forward,
+    /// `from` is the claim's object and `to` its subject.
+    Backward,
+    #[serde(other)]
+    Unknown,
+}
+
+/// A memory that evidences a path edge.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct RecallPathMemory {
+    /// Decimal memory id.
+    pub memory_id: String,
+    /// The cited text, at most 160 UTF-8 bytes; `None` when the memory's text
+    /// could not be read or the request set [`RecallInput::include_text`] to
+    /// false.
+    pub quote: Option<String>,
+}
+
+/// Whether a path took every relation of the chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum RecallPathCompletion {
+    Complete,
+    /// `reached` of the chain's `of` relations, then `stop`.
+    Partial {
+        reached: u8,
+        of: u8,
+        stop: RecallPathStop,
+    },
+    /// A completion this build cannot name.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Why a walk stopped before a path took every relation of the chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecallPathStop {
+    /// The request's deadline came before the next read.
+    Deadline,
+    /// The recall's graph row allowance was spent.
+    Rows,
+    /// No live claim continues the path.
+    NoEdge,
+    /// The path's last entity is not of the class the query asks for.
+    KindMismatch,
+    #[serde(other)]
+    Unknown,
 }
 
 /// A part of a recall response's evidence.
@@ -2022,6 +2288,12 @@ pub struct RecallResult {
     /// empty when the query binds none.
     #[serde(deserialize_with = "deserialize_bounded_rows::<_, _, MAX_RECALL_FACETS>")]
     pub facets: Vec<RecallFacet>,
+    /// The graph paths the query's chain of relations walked from the
+    /// subjects it binds, from the final frame: at most
+    /// [`MAX_RECALL_PATHS`], complete paths before partial ones, each group
+    /// by descending score; empty when the recall walked no chain.
+    #[serde(deserialize_with = "deserialize_bounded_rows::<_, _, MAX_RECALL_PATHS>")]
+    pub paths: Vec<RecallPath>,
     /// Cursor for the next page of a `set` answer's claims, lowercase hex;
     /// `None` when this page completes the cell.
     #[serde(default)]
@@ -4398,9 +4670,10 @@ pub struct SchemaReplaceResult {
 mod recall_trace_tests {
     use super::{
         ClaimState, Coverage, HttpReceiptOutcome, MemoryKind, MemoryListState, ReadStrategy,
-        RecallDegraded, RecallInput, RecallResult, RecallTimeWindowWire, RecallTraceEmbed,
-        Relevance, ResolutionOutcome, RetrieverName, ShapeDisposition, TraceItemKind, TrustTier,
-        Want,
+        RecallClaimValue, RecallDegraded, RecallInput, RecallPathCompletion, RecallPathDirection,
+        RecallPathStop, RecallResult, RecallTimeWindowWire, RecallTraceEmbed, RecallTraceWalkPath,
+        RecallTraceWalkStop, Relevance, ResolutionOutcome, RetrieverName, ShapeDisposition,
+        TraceItemKind, TrustTier, Want, MAX_RECALL_PATHS, MAX_RECALL_PATH_EDGES,
     };
 
     /// The trace is several KB per call, so the field is opt-in AND absent
@@ -4435,7 +4708,7 @@ mod recall_trace_tests {
         let body = |premise: &str| {
             format!(
                 r#"{{"shape":"passages","evidence_complete":true,"memories":[],
-                "shape_disposition":"not_declared","relevance":"matched","claims":[],"facets":[],
+                "shape_disposition":"not_declared","relevance":"matched","claims":[],"facets":[],"paths":[],
                 "is_final":true,"cumulative_count":0,
                 "settled_through_lsn":"0","accepted_write_lsn":"0"{premise}}}"#
             )
@@ -4462,6 +4735,10 @@ mod recall_trace_tests {
             serde_json::from_str::<super::PremiseState>(r#""a_future_state""#).unwrap(),
             super::PremiseState::Unknown
         );
+        assert_eq!(
+            serde_json::from_str::<super::PremiseUnknownReason>(r#""other_holder""#).unwrap(),
+            super::PremiseUnknownReason::OtherHolder
+        );
     }
 
     #[test]
@@ -4469,7 +4746,7 @@ mod recall_trace_tests {
         let raw = r#"{
                 "shape":"passages","evidence_complete":true,"memories":[],
                 "shape_disposition":"not_declared","relevance":"no_match","claims":[],
-                "is_final":true,"cumulative_count":0,
+                "facets":[],"paths":[],"is_final":true,"cumulative_count":0,
                 "settled_through_lsn":"0","accepted_write_lsn":"0",
                 "trace":{
                     "retrievers": [{"name":"semantic","lane":"semantic","status":"success","status_detail":"","latency_ms":0.5,"candidate_count":1,
@@ -4482,10 +4759,14 @@ mod recall_trace_tests {
                     "fusion": {"items":[{"memory_id":"340282366920938463463374607431768211455","rrf_score":0.5,"lane_scores":[{"retriever":"lexical","score":0.25}]}]},
                     "occurrence": {"seeds": 2, "admissions": 1, "reached": 1, "visited": 9, "cap": "peers",
                         "hop": {"reads": 0, "hubs_skipped": 0, "steps_rejected_by_witness": 0, "paths": []}},
-                    "diagnostics": {"lexical_terms":["kettl"],"scorer_promotions":[{"scorer":"claim:lexical","memory_ids":["340282366920938463463374607431768211455"]}],"scores":[{"memory_id":"340282366920938463463374607431768211455","before_weight":0.5,"after_weight":0.25,"rank_before_diversity":0,"rank_after_diversity":1}],"graph_seed_ids":["340282366920938463463374607431768211455"],"graph_peer_ids":["340282366920938463463374607431768211455"],"graph_truncations":1},
+                    "diagnostics": {"lexical_terms":["kettl"],"scorer_promotions":[{"scorer":"claim:lexical","memory_ids":["340282366920938463463374607431768211455"]}],"scores":[{"memory_id":"340282366920938463463374607431768211455","before_weight":0.5,"after_weight":0.25,"rank_before_diversity":0,"rank_after_diversity":1}],"graph_seed_ids":["340282366920938463463374607431768211455"],"graph_peer_ids":["340282366920938463463374607431768211455"],"graph_truncations":1,"omitted_evidence":[]},
                     "assembly": {"graph_only":[],"statement_sourced":[],"projector_dropped":[],"order_into_resolution":[]},
                     "resolution": {"outcome":"a_future_outcome","gaps":[]},
-                    "embed": {"cue_latency_ms":1.25,"query_latency_ms":0,"query_reused_cue":false,"query_hedge_fired":true,"query_hedge_won":true,"semantic_unavailable":true}
+                    "embed": {"cue_latency_ms":1.25,"query_latency_ms":0,"query_reused_cue":false,"query_hedge_fired":true,"query_hedge_won":true,"semantic_unavailable":true},
+                    "walk": {"depths":[{"rows_allowed":64,"rows_read":3,"states_expanded":1,"pruned":0,"truncated":1}],
+                        "refused":{"superseded":1,"denied":0,"modality":2,"unbound":0,"not_admitted":0,"out_of_window":1},
+                        "cycles_skipped":0,"witness_rejects":1,"stop":{"reason":"deadline","depth":2},
+                        "reads":3,"elapsed_us":420,"slowest_read_us":180,"paths":[{"complete":false,"reserved":0}]}
                 }
             }"#;
         let result: RecallResult = serde_json::from_str(raw).expect("decode recall");
@@ -4518,6 +4799,134 @@ mod recall_trace_tests {
         assert!(trace.embed.query_hedge_fired);
         assert!(trace.embed.query_hedge_won);
         assert!(trace.embed.semantic_unavailable);
+        let walk = trace.walk.expect("walk");
+        assert_eq!(walk.depths[0].rows_allowed, 64);
+        assert_eq!(walk.refused.out_of_window, 1);
+        assert_eq!(
+            walk.stop,
+            Some(RecallTraceWalkStop {
+                reason: RecallPathStop::Deadline,
+                depth: 2,
+            })
+        );
+        assert_eq!(walk.elapsed_us, 420);
+        assert_eq!(
+            walk.paths,
+            [RecallTraceWalkPath {
+                complete: false,
+                reserved: 0,
+            }]
+        );
+    }
+
+    fn recall_with_paths(paths: &str) -> Result<RecallResult, serde_json::Error> {
+        serde_json::from_str(&format!(
+            r#"{{"shape":"passages","evidence_complete":true,"memories":[],
+                "shape_disposition":"not_declared","relevance":"matched","claims":[],
+                "facets":[],"paths":{paths},"is_final":true,"cumulative_count":0,
+                "settled_through_lsn":"0","accepted_write_lsn":"0"}}"#
+        ))
+    }
+
+    const ADA: &str =
+        r#"{"id":"11111111-1111-1111-1111-111111111111","name":"Ada","kind":"person"}"#;
+
+    fn sees_edge() -> String {
+        format!(
+            r#"{{"statement":"33333333-3333-3333-3333-333333333333",
+                "relation":{{"class":"sense","label":"sees"}},"direction":"forward","from":{ADA},
+                "to":{{"type":"literal","text":"Northside Clinic"}},
+                "memories":[{{"memory_id":"170","quote":"Ada sees Dr. Lee"}}]}}"#
+        )
+    }
+
+    /// A complete path answers with its last edge's far end and a partial one
+    /// with null; a recall that walked no chain carries an empty list.
+    #[test]
+    fn recall_paths_decode_with_their_completion_and_answer() {
+        let edge = sees_edge();
+        let result = recall_with_paths(&format!(
+            r#"[{{"anchor":{{"entity":{ADA},"operand":0,"ambiguous":false}},"edges":[{edge}],
+                "answer":{{"type":"literal","text":"Northside Clinic"}},
+                "completion":{{"state":"complete"}},"score":0.5,"truncated_steps":1}},
+               {{"anchor":{{"entity":{ADA},"operand":1,"ambiguous":true}},"edges":[{edge}],
+                "answer":null,"completion":{{"state":"partial","reached":1,"of":2,"stop":"a_future_stop"}},
+                "score":0.25,"truncated_steps":0}}]"#
+        ))
+        .expect("decode paths");
+        let [complete, partial] = result.paths.as_slice() else {
+            panic!("expected two paths");
+        };
+        assert_eq!(complete.completion(), RecallPathCompletion::Complete);
+        assert_eq!(
+            complete.answer(),
+            Some(&RecallClaimValue::Literal {
+                text: "Northside Clinic".to_owned()
+            })
+        );
+        assert_eq!(complete.edges()[0].direction, RecallPathDirection::Forward);
+        assert_eq!(complete.edges()[0].memories[0].memory_id, "170");
+        assert_eq!(complete.truncated_steps(), 1);
+        assert_eq!(
+            partial.completion(),
+            RecallPathCompletion::Partial {
+                reached: 1,
+                of: 2,
+                stop: RecallPathStop::Unknown,
+            }
+        );
+        assert!(partial.anchor().ambiguous);
+        assert_eq!(partial.answer(), None);
+        assert_eq!(recall_with_paths("[]").unwrap().paths.len(), 0);
+    }
+
+    /// A path whose completion disagrees with its edges or answer, or a list
+    /// over a cap, is refused.
+    #[test]
+    fn a_path_whose_completion_disagrees_with_its_edges_is_refused() {
+        let edge = sees_edge();
+        let path = |edges: &str, answer: &str, completion: &str, truncated: u8| {
+            format!(
+                r#"{{"anchor":{{"entity":{ADA},"operand":0,"ambiguous":false}},"edges":[{edges}],
+                    "answer":{answer},"completion":{completion},"score":0.5,"truncated_steps":{truncated}}}"#
+            )
+        };
+        let literal = r#"{"type":"literal","text":"Northside Clinic"}"#;
+        let other = r#"{"type":"literal","text":"Eastside Clinic"}"#;
+        let complete = r#"{"state":"complete"}"#;
+        let short = r#"{"state":"partial","reached":1,"of":2,"stop":"no_edge"}"#;
+        let reached_all = r#"{"state":"partial","reached":1,"of":1,"stop":"rows"}"#;
+        for refused in [
+            path(&edge, "null", complete, 0),
+            path(&edge, other, complete, 0),
+            path("", literal, complete, 0),
+            path(&edge, literal, short, 0),
+            path(&format!("{edge},{edge}"), "null", short, 0),
+            path(&edge, "null", reached_all, 0),
+            path(&edge, literal, complete, 2),
+        ] {
+            assert!(
+                recall_with_paths(&format!("[{refused}]")).is_err(),
+                "{refused}"
+            );
+        }
+        let kind_mismatch = r#"{"state":"partial","reached":1,"of":1,"stop":"kind_mismatch"}"#;
+        assert!(recall_with_paths(&format!("[{}]", path(&edge, "null", kind_mismatch, 0))).is_ok());
+
+        let one = path(&edge, literal, complete, 0);
+        let seven = [one.as_str(); MAX_RECALL_PATHS + 1].join(",");
+        assert!(recall_with_paths(&format!("[{seven}]")).is_err());
+        let nine = [edge.as_str(); MAX_RECALL_PATH_EDGES + 1].join(",");
+        assert!(recall_with_paths(&format!("[{}]", path(&nine, literal, complete, 0))).is_err());
+        let three_memories = edge.replace(
+            r#"[{"memory_id":"170","quote":"Ada sees Dr. Lee"}]"#,
+            r#"[{"memory_id":"1","quote":null},{"memory_id":"2","quote":null},{"memory_id":"3","quote":null}]"#,
+        );
+        assert!(recall_with_paths(&format!(
+            "[{}]",
+            path(&three_memories, literal, complete, 0)
+        ))
+        .is_err());
     }
 
     /// The hedge fields are absent from a trace whose hedge never fired.
@@ -4539,7 +4948,7 @@ mod recall_trace_tests {
         let body = |degraded: &str| {
             format!(
                 r#"{{"shape":"passages","evidence_complete":true,"memories":[],
-                "shape_disposition":"not_declared","relevance":"unjudged","claims":[],
+                "shape_disposition":"not_declared","relevance":"unjudged","claims":[],"facets":[],"paths":[],
                 "is_final":true,"cumulative_count":0,
                 "settled_through_lsn":"0","accepted_write_lsn":"0"{degraded}}}"#
             )
@@ -4553,6 +4962,9 @@ mod recall_trace_tests {
         let future: RecallResult =
             serde_json::from_str(&body(r#","degraded":"a_future_part""#)).expect("decode recall");
         assert_eq!(future.degraded, Some(RecallDegraded::Unknown));
+        let walk: RecallResult =
+            serde_json::from_str(&body(r#","degraded":"graph_walk""#)).expect("decode recall");
+        assert_eq!(walk.degraded, Some(RecallDegraded::GraphWalk));
     }
 
     /// A set answer's claim cursor is hex both ways: received as a string and
@@ -4564,7 +4976,7 @@ mod recall_trace_tests {
                 "shape_disposition":"honoured","relevance":"unjudged","claims":[{"statement_id":"s","object_label":"o",
                 "object_entity_id":null,"state":"unspecified","polarity":"positive","tier":"asserted",
                 "confidence":1.0,"valid_from_unix_nanos":0,"valid_to_unix_nanos":0,"evidence":[]}],
-                "claims_next_cursor":"0aff","facets":[],"is_final":false,"cumulative_count":1,
+                "claims_next_cursor":"0aff","facets":[],"paths":[],"is_final":false,"cumulative_count":1,
                 "settled_through_lsn":"0","accepted_write_lsn":"0"}"#,
         )
         .expect("decode recall");
@@ -4633,7 +5045,7 @@ mod recall_trace_tests {
     fn a_missing_trace_is_none_not_an_error() {
         let r: RecallResult = serde_json::from_str(
             r#"{"shape":"passages","evidence_complete":true,"memories":[],
-                "shape_disposition":"not_declared","relevance":"unjudged","claims":[],
+                "shape_disposition":"not_declared","relevance":"unjudged","claims":[],"facets":[],"paths":[],
                 "is_final":true,"cumulative_count":0,
                 "settled_through_lsn":"9007199254740993","accepted_write_lsn":"18446744073709551615"}"#,
         )

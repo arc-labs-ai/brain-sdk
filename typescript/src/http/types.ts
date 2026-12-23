@@ -119,22 +119,28 @@ export type Relevance = "unjudged" | "matched" | "no_match" | "unknown";
  * deployment's vector space or is unreachable, so the query was not embedded
  * and the answer was read without the semantic lane — term, entity and
  * structured matches only. A later recall reads the full pipeline once the
- * endpoint answers. */
-export type RecallDegraded = "semantic_unavailable" | "unknown";
+ * endpoint answers. `"graph_walk"`: the walk of the query's chain of
+ * relations stopped at the deadline before its last relation, so `paths`
+ * includes partial paths stopped at `"deadline"`. */
+export type RecallDegraded = "semantic_unavailable" | "graph_walk" | "unknown";
 /** The outcome of a recall's premise check. */
 export type PremiseState = "supported" | "contradicted" | "no_evidence" | "contested" | "unknown";
-/** What contradicts a premise: another subject holds the asked fact, the
- * named subject holds another value of a one-value relation, or the named
- * subjects' own claims deny it. */
+/** What contradicts a premise: another subject holds the asked thing under a
+ * relation the schema declares to hold for one subject per object, the named
+ * subject holds another value of a one-value relation, or the named subjects'
+ * own claims deny it in more memories than affirm it. */
 export type PremiseContradiction = "other_subject" | "value" | "denied" | "unknown";
 /** Why a premise could not be judged: a matching fact's subject is
- * unresolved, or a memory ranking above every settled one is still being
- * extracted, failed extraction, or could not be read. */
+ * unresolved; a memory ranking above every settled one is still being
+ * extracted, failed extraction, or could not be read; or other subjects hold
+ * the asked fact under no relation that excludes the named one
+ * (`"other_holder"`, with `found` naming them and `claims` their claims). */
 export type PremiseUnknown =
   | "unresolved"
   | "extraction_pending"
   | "extraction_failed"
   | "read_fault"
+  | "other_holder"
   | "unknown";
 /** Whether a memory's claims could be read as complete. */
 export type PremiseExtraction = "settled" | "pending" | "failed" | "read_fault" | "unknown";
@@ -694,6 +700,12 @@ export const MAX_RECALL_MEMBER_OCCURRENCES = 8;
 export const MAX_RECALL_FACET_OCCURRENCES = 64;
 /** Longest occurrence quote, in UTF-8 bytes. */
 export const MAX_RECALL_OCCURRENCE_QUOTE_BYTES = 160;
+/** Most graph paths one recall response carries. */
+export const MAX_RECALL_PATHS = 6;
+/** Most relations one graph path crosses. */
+export const MAX_RECALL_PATH_EDGES = 8;
+/** Most evidence memories one path edge lists. */
+export const MAX_RECALL_EDGE_MEMORIES = 2;
 
 /** An entity a recall claim or facet names. */
 export interface RecallEntityRef {
@@ -789,9 +801,9 @@ export interface RecallFacetOccurrence {
   /** Decimal memory id. */
   memoryId: string;
   sessionOrdinal: number | null;
-  /** The claim's event time, else when the citing memory happened as its
-   * source says (a zone-less time read as UTC); `null` when neither is
-   * known. */
+  /** The claim's event time, else the start of the time its own words cite,
+   * else when the citing memory happened as its source says (a zone-less time
+   * read as UTC); `null` when none is known. */
   atUnixNanos: bigint | null;
   /** The cited text, at most 160 UTF-8 bytes; `null` when the request set
    * `includeText` to false. */
@@ -813,6 +825,69 @@ export interface RecallFacet {
   members: RecallFacetMember[];
   total: number;
   truncated: boolean;
+}
+
+/** Why a walk stopped before a path took every relation of the chain:
+ * `deadline` when the request's deadline came before the next read, `rows`
+ * when the recall's graph row allowance was spent, `no_edge` when no live
+ * claim continues the path, `kind_mismatch` when the path's last entity is not
+ * of the class the query asks for. */
+export type RecallPathStop = "deadline" | "rows" | "no_edge" | "kind_mismatch" | "unknown";
+
+/** Whether a path took every relation of the chain: `complete`, or `partial`
+ * after `reached` of the chain's `of` relations, then `stop`. Only a path
+ * stopped by `kind_mismatch` reaches every relation. */
+export type RecallPathCompletion =
+  | { state: "complete" }
+  | { state: "partial"; reached: number; of: number; stop: RecallPathStop }
+  | { state: "unknown" };
+
+/** A memory that evidences a path edge. */
+export interface RecallPathMemory {
+  /** Decimal memory id. */
+  memoryId: string;
+  /** The cited text, at most 160 UTF-8 bytes; `null` when the memory's text
+   * could not be read or the request set `includeText` to false. */
+  quote: string | null;
+}
+
+/** One claim a path crossed: `from` is the end the path entered at, `to` the
+ * end it left by. */
+export interface RecallPathEdge {
+  /** The statement UUID. */
+  statement: string;
+  relation: RecallClaimRelation;
+  /** `forward` when `from` is the claim's subject, `backward` when it is the
+   * claim's object. */
+  direction: "forward" | "backward" | "unknown";
+  from: RecallEntityRef;
+  to: RecallClaimValue;
+  /** The first admitted memories citing the claim, in source order, at most
+   * two; empty for a claim stated directly. */
+  memories: RecallPathMemory[];
+}
+
+/** One graph path the query's chain of relations walked from a subject it
+ * binds. A complete path's `answer` is the far end of its last edge; a
+ * partial path's is `null`, and it lists exactly the `reached` edges it
+ * crossed. */
+export interface RecallPath {
+  anchor: {
+    entity: RecallEntityRef;
+    /** The position of the query's subject operand the anchor binds. */
+    operand: number;
+    /** The query's subject named several entities and this is one of them;
+     * an answer reached from it is not certain. */
+    ambiguous: boolean;
+  };
+  edges: RecallPathEdge[];
+  answer: RecallClaimValue | null;
+  completion: RecallPathCompletion;
+  /** The product of the path's edge weights: how well stored evidence
+   * supports it, never how similar it is to the query. */
+  score: number;
+  /** Edges read from a relation range with more rows than the walk's share. */
+  truncatedSteps: number;
 }
 
 /** A part of a recall response's evidence: the claims on its hits, or its
@@ -977,6 +1052,52 @@ export interface RecallTrace {
   assembly: RecallTraceAssembly;
   resolution: RecallTraceResolution;
   embed: RecallTraceEmbed;
+  /** The graph walk of a recall that planned a chain of relations; absent
+   * otherwise. */
+  walk?: RecallTraceWalk;
+}
+
+/** What a recall's graph walk did. */
+export interface RecallTraceWalk {
+  /** One entry per depth the walk reached, in order. */
+  depths: {
+    /** Index rows this depth was allowed. */
+    rowsAllowed: number;
+    rowsRead: number;
+    statesExpanded: number;
+    /** States left unexpanded when the depth's allowance ran out. */
+    pruned: number;
+    /** Range reads that left rows past their share unread. */
+    truncated: number;
+  }[];
+  /** Claims the walk read and did not step, by reason; `outOfWindow` counts
+   * terminal claims whose event falls outside the query's event window. */
+  refused: {
+    superseded: number;
+    denied: number;
+    modality: number;
+    unbound: number;
+    notAdmitted: number;
+    outOfWindow: number;
+  };
+  /** Edges skipped because their far entity was already on the path. */
+  cyclesSkipped: number;
+  /** Steps refused because the bridge entity's spellings in the two edges'
+   * evidence do not nest. */
+  witnessRejects: number;
+  /** Why the walk stopped before every state took every relation, at the
+   * one-based depth whose read it did not make; `null` when it ran out of
+   * states to expand. */
+  stop: { reason: RecallPathStop; depth: number } | null;
+  /** Range reads, each one relation sense at one end of one entity. */
+  reads: number;
+  elapsedUs: number;
+  /** The slowest single range read. */
+  slowestReadUs: number;
+  /** One entry per path on the response, in response order: whether it is
+   * complete, and the page places its evidence memories took that no lane
+   * had filled. */
+  paths: { complete: boolean; reserved: number }[];
 }
 export interface RecallTraceRetriever {
   name: RetrieverName;
@@ -1139,6 +1260,11 @@ export interface RecallResult extends HttpMetadata {
    * hit limit, from the final frame: at most six facets with at most 64
    * occurrences across them. Empty when the query binds none. */
   facets: RecallFacet[];
+  /** The graph paths the query's chain of relations walked from the subjects
+   * it binds, from the final frame: at most six, complete paths before
+   * partial ones, each group by descending score. Empty when the recall
+   * walked no chain. */
+  paths: RecallPath[];
   /** The hex cursor for the next page of claims; absent on the last page.
    * Send it back as `claimsCursor`. */
   claimsNextCursor?: string;
@@ -1259,6 +1385,54 @@ export function checkRecallFacets(facets: unknown): void {
     }
   }
   if (occurrences > MAX_RECALL_FACET_OCCURRENCES) invalidRecallField("facets");
+}
+
+/** Refuse `paths` over any cap, a quote over its byte bound, or a path whose
+ * completion disagrees with its edges or answer. */
+export function checkRecallPaths(paths: unknown): void {
+  if (!Array.isArray(paths) || paths.length > MAX_RECALL_PATHS) invalidRecallField("paths");
+  for (const path of paths as RecallPath[]) {
+    checkEntityRef(path?.anchor?.entity, "paths.anchor.entity");
+    const { edges, answer, completion, truncatedSteps } = path;
+    if (!Array.isArray(edges) || edges.length > MAX_RECALL_PATH_EDGES) {
+      invalidRecallField("paths.edges");
+    }
+    for (const edge of edges) {
+      checkEntityRef(edge?.from, "paths.edges.from");
+      if (
+        typeof edge.statement !== "string" ||
+        typeof edge.relation?.label !== "string" ||
+        !Array.isArray(edge.memories) ||
+        edge.memories.length > MAX_RECALL_EDGE_MEMORIES
+      ) {
+        invalidRecallField("paths.edges");
+      }
+      for (const memory of edge.memories) {
+        const quote = memory?.quote;
+        if (
+          typeof memory?.memoryId !== "string" ||
+          (quote !== null &&
+            (typeof quote !== "string" ||
+              UTF8.encode(quote).length > MAX_RECALL_OCCURRENCE_QUOTE_BYTES))
+        ) {
+          invalidRecallField("paths.edges.memories");
+        }
+      }
+    }
+    const last = edges[edges.length - 1];
+    const consistent =
+      completion?.state === "complete"
+        ? last !== undefined && answer != null && JSON.stringify(answer) === JSON.stringify(last.to)
+        : completion?.state === "partial"
+          ? answer === null &&
+            completion.reached === edges.length &&
+            (completion.reached < completion.of ||
+              (completion.reached === completion.of && completion.stop === "kind_mismatch"))
+          : completion?.state === "unknown";
+    if (!consistent || !isU32(truncatedSteps) || truncatedSteps > edges.length) {
+      invalidRecallField("paths.completion");
+    }
+  }
 }
 
 // --- forget ---------------------------------------------------------------

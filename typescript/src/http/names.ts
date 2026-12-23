@@ -51,6 +51,9 @@ import type {
   RecallClaimValue,
   RecallDegraded,
   RecallFacetKeyKind,
+  RecallPathCompletion,
+  RecallPathEdge,
+  RecallPathStop,
   RecallPropertyCardinality,
   RecallTraceEvidencePart,
   Relevance,
@@ -137,6 +140,7 @@ const RELEVANCE = names<Relevance>({
 });
 const RECALL_DEGRADED = names<RecallDegraded>({
   semantic_unavailable: true,
+  graph_walk: true,
 });
 const PREMISE_STATE = names<PremiseState>({
   supported: true,
@@ -152,6 +156,7 @@ const RECALL_PREMISE: NameSpec = {
     extraction_pending: true,
     extraction_failed: true,
     read_fault: true,
+    other_holder: true,
   }),
   claims: {
     basis: {
@@ -321,12 +326,31 @@ const RECALL_FACET: NameSpec = {
   members: { claim: RECALL_CLAIM },
 };
 const RECALL_EVIDENCE_PART = names<RecallTraceEvidencePart>({ claims: true, facets: true });
+const RECALL_PATH_STOP = names<RecallPathStop>({
+  deadline: true,
+  rows: true,
+  no_edge: true,
+  kind_mismatch: true,
+});
+const RECALL_PATH: NameSpec = {
+  edges: {
+    relation: RECALL_CLAIM.relation as NameSpec,
+    direction: names<RecallPathEdge["direction"]>({ forward: true, backward: true }),
+    to: RECALL_CLAIM.value as NameSpec,
+  },
+  answer: RECALL_CLAIM.value as NameSpec,
+  completion: {
+    state: names<RecallPathCompletion["state"]>({ complete: true, partial: true }),
+    stop: RECALL_PATH_STOP,
+  },
+};
 
 const TRACE_ITEM: NameSpec = { kind: TRACE_ITEM_KIND };
 const STAGE_ARTIFACT: NameSpec = { record: { kind: MEMORY_KIND } };
 
 const RECALL_TRACE: NameSpec = {
   diagnostics: { omittedEvidence: RECALL_EVIDENCE_PART },
+  walk: { stop: { reason: RECALL_PATH_STOP } },
   retrievers: {
     name: RETRIEVER_NAME,
     status: RETRIEVER_STATUS,
@@ -365,6 +389,7 @@ export const RESULT_NAMES = {
       claims: RECALL_CLAIM,
     },
     facets: RECALL_FACET,
+    paths: RECALL_PATH,
     shapeDisposition: SHAPE_DISPOSITION,
     relevance: RELEVANCE,
     premise: RECALL_PREMISE,

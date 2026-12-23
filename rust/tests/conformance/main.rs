@@ -27,6 +27,7 @@ use brain_db_sdk::wire::types::*;
 use serde::de::DeserializeOwned;
 
 mod recall_evidence;
+mod recall_paths;
 
 fn corpus_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

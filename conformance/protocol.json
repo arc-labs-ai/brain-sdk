@@ -2444,6 +2444,9 @@
        "type": "usize"
       }
      ]
+    },
+    {
+     "name": "PathShape"
     }
    ]
   },
@@ -5270,6 +5273,74 @@
     }
    ]
   },
+  "PathCompletionWire": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Complete"
+    },
+    {
+     "name": "Partial",
+     "struct": [
+      {
+       "name": "reached",
+       "serde": {},
+       "type": "u8"
+      },
+      {
+       "name": "of",
+       "serde": {},
+       "type": "u8"
+      },
+      {
+       "name": "stop",
+       "serde": {},
+       "type": "PathStopWire"
+      }
+     ]
+    }
+   ]
+  },
+  "PathDirectionWire": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Forward"
+    },
+    {
+     "name": "Backward"
+    }
+   ]
+  },
+  "PathStopWire": {
+   "encoding": "tagged",
+   "repr": null,
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Deadline"
+    },
+    {
+     "name": "Rows"
+    },
+    {
+     "name": "NoEdge"
+    },
+    {
+     "name": "KindMismatch"
+    }
+   ]
+  },
   "PlanState": {
    "encoding": "tagged",
    "repr": null,
@@ -5531,6 +5602,10 @@
     {
      "discriminant": 4,
      "name": "ReadFault"
+    },
+    {
+     "discriminant": 5,
+     "name": "OtherHolder"
     }
    ]
   },
@@ -5786,6 +5861,10 @@
     {
      "discriminant": 0,
      "name": "SemanticUnavailable"
+    },
+    {
+     "discriminant": 1,
+     "name": "GraphWalk"
     }
    ]
   },
@@ -15506,6 +15585,126 @@
    ],
    "serde": {}
   },
+  "PathAnchorWire": {
+   "fields": [
+    {
+     "name": "entity",
+     "serde": {},
+     "type": "EntityRefWire"
+    },
+    {
+     "name": "operand",
+     "serde": {},
+     "type": "u8"
+    },
+    {
+     "name": "ambiguous",
+     "serde": {},
+     "type": "bool"
+    }
+   ],
+   "serde": {}
+  },
+  "PathEdgeWire": {
+   "fields": [
+    {
+     "name": "statement",
+     "serde": {
+      "with": "serde_bytes"
+     },
+     "type": "[u8; 16]"
+    },
+    {
+     "name": "relation",
+     "serde": {},
+     "type": "ClaimRelationWire"
+    },
+    {
+     "name": "direction",
+     "serde": {},
+     "type": "PathDirectionWire"
+    },
+    {
+     "name": "from",
+     "serde": {},
+     "type": "EntityRefWire"
+    },
+    {
+     "name": "to",
+     "serde": {},
+     "type": "ClaimValueWire"
+    },
+    {
+     "name": "memories",
+     "serde": {},
+     "type": "Capped<PathMemoryWire, MAX_EDGE_MEMORIES>"
+    }
+   ],
+   "serde": {}
+  },
+  "PathMemoryWire": {
+   "fields": [
+    {
+     "name": "memory_id",
+     "serde": {},
+     "type": "u128"
+    },
+    {
+     "name": "quote",
+     "serde": {},
+     "type": "Option<OccurrenceQuote>"
+    }
+   ],
+   "serde": {}
+  },
+  "PathView": {
+   "fields": [
+    {
+     "name": "anchor",
+     "serde": {},
+     "type": "PathAnchorWire"
+    },
+    {
+     "name": "edges",
+     "serde": {},
+     "type": "Capped<PathEdgeWire, MAX_PATH_EDGES>"
+    },
+    {
+     "name": "answer",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<ClaimValueWire>"
+    },
+    {
+     "name": "completion",
+     "serde": {},
+     "type": "PathCompletionWire"
+    },
+    {
+     "name": "score",
+     "serde": {},
+     "type": "f32"
+    },
+    {
+     "name": "truncated_steps",
+     "serde": {
+      "default": true
+     },
+     "type": "u8"
+    }
+   ],
+   "serde": {}
+  },
+  "Paths": {
+   "fields": [],
+   "newtype": "Capped<PathView, MAX_PATHS>",
+   "serde": {
+    "into": "Capped<PathView, MAX_PATHS>",
+    "try_from": "Capped<PathView, MAX_PATHS>"
+   }
+  },
   "PingRequest": {
    "fields": [
     {
@@ -16902,6 +17101,14 @@
      "type": "Facets"
     },
     {
+     "name": "paths",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Paths::is_empty"
+     },
+     "type": "Paths"
+    },
+    {
      "name": "is_final",
      "serde": {},
      "type": "bool"
@@ -17042,6 +17249,14 @@
      "name": "diagnostics",
      "serde": {},
      "type": "RecallTraceDiagnostics"
+    },
+    {
+     "name": "walk",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<RecallTraceWalk>"
     }
    ],
    "serde": {}
@@ -18117,6 +18332,151 @@
      "name": "fused_score",
      "serde": {},
      "type": "f32"
+    }
+   ],
+   "serde": {}
+  },
+  "RecallTraceWalk": {
+   "fields": [
+    {
+     "name": "depths",
+     "serde": {},
+     "type": "Vec<RecallTraceWalkDepth>"
+    },
+    {
+     "name": "refused",
+     "serde": {},
+     "type": "RecallTraceWalkRefusals"
+    },
+    {
+     "name": "cycles_skipped",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "witness_rejects",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "stop",
+     "serde": {},
+     "type": "Option<RecallTraceWalkStop>"
+    },
+    {
+     "name": "reads",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "elapsed_us",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "slowest_read_us",
+     "serde": {},
+     "type": "u64"
+    },
+    {
+     "name": "paths",
+     "serde": {},
+     "type": "Vec<RecallTraceWalkPath>"
+    }
+   ],
+   "serde": {}
+  },
+  "RecallTraceWalkDepth": {
+   "fields": [
+    {
+     "name": "rows_allowed",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "rows_read",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "states_expanded",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "pruned",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "truncated",
+     "serde": {},
+     "type": "u32"
+    }
+   ],
+   "serde": {}
+  },
+  "RecallTraceWalkPath": {
+   "fields": [
+    {
+     "name": "complete",
+     "serde": {},
+     "type": "bool"
+    },
+    {
+     "name": "reserved",
+     "serde": {},
+     "type": "u8"
+    }
+   ],
+   "serde": {}
+  },
+  "RecallTraceWalkRefusals": {
+   "fields": [
+    {
+     "name": "superseded",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "denied",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "modality",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "unbound",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "not_admitted",
+     "serde": {},
+     "type": "u32"
+    },
+    {
+     "name": "out_of_window",
+     "serde": {},
+     "type": "u32"
+    }
+   ],
+   "serde": {}
+  },
+  "RecallTraceWalkStop": {
+   "fields": [
+    {
+     "name": "reason",
+     "serde": {},
+     "type": "PathStopWire"
+    },
+    {
+     "name": "depth",
+     "serde": {},
+     "type": "u8"
     }
    ],
    "serde": {}
@@ -19527,7 +19887,12 @@
   "SchemaParseLimits": {
    "fields": [
     {
-     "name": "max_bytes",
+     "name": "max_document_bytes",
+     "serde": {},
+     "type": "usize"
+    },
+    {
+     "name": "max_declaration_bytes",
      "serde": {},
      "type": "usize"
     },

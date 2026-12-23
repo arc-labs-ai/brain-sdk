@@ -57,6 +57,8 @@ from .names import (
     RecallClaimKind,
     RecallDegraded,
     RecallFacetKeyKind,
+    RecallPathDirection,
+    RecallPathStop,
     RecallPropertyCardinality,
     RecallTraceEvidencePart,
     ReferenceLabel,
@@ -743,6 +745,12 @@ MAX_RECALL_FACETS = 6
 MAX_RECALL_FACET_MEMBERS = 32
 #: Most occurrences one facet member lists.
 MAX_RECALL_MEMBER_OCCURRENCES = 8
+#: Most graph paths one recall response carries.
+MAX_RECALL_PATHS = 6
+#: Most relations one graph path crosses.
+MAX_RECALL_PATH_EDGES = 8
+#: Most evidence memories one path edge lists.
+MAX_RECALL_EDGE_MEMORIES = 2
 
 
 def _bounded(rows: list[Any], limit: int, name: str) -> list[Any]:
@@ -1008,6 +1016,146 @@ class RecallFacet:
             total=total,
             truncated=truncated,
         )
+
+
+@dataclass(frozen=True)
+class RecallPathAnchor:
+    """The subject a graph path starts from."""
+
+    entity: RecallEntityRef
+    #: The position of the query's subject operand the anchor binds.
+    operand: int
+    #: The query's subject named several entities and this is one of them; an
+    #: answer reached from it is not certain.
+    ambiguous: bool
+
+
+@dataclass(frozen=True)
+class RecallPathMemory:
+    """A memory that evidences a path edge."""
+
+    #: Decimal memory id.
+    memory_id: str
+    #: The cited text, at most 160 UTF-8 bytes; ``None`` when the memory's
+    #: text could not be read or the request set ``include_text`` to false.
+    quote: str | None
+
+
+@dataclass(frozen=True)
+class RecallPathEdge:
+    """One claim a path crossed: ``from_`` is the end the path entered at,
+    ``to`` the end it left by."""
+
+    #: The statement UUID.
+    statement: str
+    relation: RecallClaimRelation
+    direction: RecallPathDirection
+    #: Carried under the JSON key ``from``.
+    from_: RecallEntityRef
+    to: RecallClaimValue
+    #: The first admitted memories citing the claim, in source order; at most
+    #: ``MAX_RECALL_EDGE_MEMORIES``, empty for a claim stated directly.
+    memories: tuple[RecallPathMemory, ...]
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallPathEdge:
+        memories = _bounded(list(d["memories"]), MAX_RECALL_EDGE_MEMORIES, "memories")
+        return cls(
+            statement=d["statement"],
+            relation=RecallClaimRelation.from_dict(d["relation"]),
+            direction=decode(RecallPathDirection, d["direction"]),
+            from_=RecallEntityRef.from_dict(d["from"]),
+            to=_recall_claim_value(d["to"]),
+            memories=tuple(RecallPathMemory(m["memory_id"], m["quote"]) for m in memories),
+        )
+
+
+@dataclass(frozen=True)
+class RecallPathPartial:
+    """A path that took ``reached`` of the chain's ``of`` relations, then
+    stopped for ``stop``."""
+
+    reached: int
+    of: int
+    stop: RecallPathStop
+
+
+#: Whether a path took every relation of the chain: ``"complete"``, a
+#: :class:`RecallPathPartial`, or ``"unknown"`` for a completion this build
+#: cannot name.
+RecallPathCompletion = Union[Literal["complete", "unknown"], RecallPathPartial]
+
+
+def _recall_path_completion(d: dict[str, Any]) -> RecallPathCompletion:
+    state = d["state"]
+    if state == "complete":
+        return "complete"
+    if state == "partial":
+        return RecallPathPartial(d["reached"], d["of"], decode(RecallPathStop, d["stop"]))
+    return "unknown"
+
+
+@dataclass(frozen=True)
+class RecallPath:
+    """One graph path the query's chain of relations walked from a subject it
+    binds.
+
+    A complete path answers with the far end of its last edge. A partial path
+    answers nothing and lists exactly the ``reached`` edges it crossed; only a
+    path stopped by ``kind_mismatch`` reaches every relation and still answers
+    nothing. Decoding refuses a path whose completion disagrees with its edges
+    or answer, or that counts more truncated steps than edges."""
+
+    anchor: RecallPathAnchor
+    #: The claims the path crossed, in order; at most
+    #: ``MAX_RECALL_PATH_EDGES``.
+    edges: tuple[RecallPathEdge, ...]
+    #: The far end of the last edge of a complete path; ``None`` for a
+    #: partial one.
+    answer: RecallClaimValue | None
+    completion: RecallPathCompletion
+    #: The product of the path's edge weights: how well stored evidence
+    #: supports it, never how similar it is to the query.
+    score: float
+    #: Edges read from a relation range with more rows than the walk's share.
+    truncated_steps: int
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallPath:
+        edges = tuple(
+            RecallPathEdge.from_dict(edge)
+            for edge in _bounded(list(d["edges"]), MAX_RECALL_PATH_EDGES, "edges")
+        )
+        answer = _optional(d, "answer", _recall_claim_value)
+        completion = _recall_path_completion(d["completion"])
+        truncated_steps = d["truncated_steps"]
+        if isinstance(completion, RecallPathPartial):
+            reached, of = completion.reached, completion.of
+            short = reached < of or (reached == of and completion.stop == "kind_mismatch")
+            consistent = answer is None and reached == len(edges) and short
+        elif completion == "complete":
+            consistent = answer is not None and bool(edges) and edges[-1].to == answer
+        else:
+            consistent = True
+        if not consistent or truncated_steps > len(edges):
+            raise ValueError("a path's completion disagrees with its edges or answer")
+        return cls(
+            anchor=RecallPathAnchor(
+                RecallEntityRef.from_dict(d["anchor"]["entity"]),
+                d["anchor"]["operand"],
+                d["anchor"]["ambiguous"],
+            ),
+            edges=edges,
+            answer=answer,
+            completion=completion,
+            score=d["score"],
+            truncated_steps=truncated_steps,
+        )
+
+    @property
+    def is_complete(self) -> bool:
+        """Whether the path took every relation of the chain."""
+        return self.completion == "complete"
 
 
 class RecallRelation(TypedDict):
@@ -1299,6 +1447,11 @@ class RecallResult(HttpMetadata):
     #: hit limit, from the final frame; at most ``MAX_RECALL_FACETS``, empty
     #: when the query binds none.
     facets: list[RecallFacet]
+    #: The graph paths the query's chain of relations walked from the subjects
+    #: it binds, from the final frame: at most ``MAX_RECALL_PATHS``, complete
+    #: paths before partial ones, each group by descending score; empty when
+    #: the recall walked no chain.
+    paths: list[RecallPath]
     is_final: bool
     cumulative_count: int
     #: The space's settled watermark when the read started: every write at or
@@ -1346,6 +1499,10 @@ class RecallResult(HttpMetadata):
             facets=[
                 RecallFacet.from_dict(f)
                 for f in _bounded(list(d["facets"]), MAX_RECALL_FACETS, "facets")
+            ],
+            paths=[
+                RecallPath.from_dict(p)
+                for p in _bounded(list(d["paths"]), MAX_RECALL_PATHS, "paths")
             ],
             claims_next_cursor=d.get("claims_next_cursor"),
             is_final=d["is_final"],
@@ -5852,6 +6009,95 @@ class RecallTraceOccurrence:
 
 
 @dataclass
+class RecallTraceWalkDepth:
+    """One depth of a graph walk."""
+
+    #: Index rows this depth was allowed.
+    rows_allowed: int
+    rows_read: int
+    states_expanded: int
+    #: States left unexpanded when the depth's allowance ran out.
+    pruned: int
+    #: Range reads that left rows past their share unread.
+    truncated: int
+
+
+@dataclass
+class RecallTraceWalkRefusals:
+    """Claims a graph walk read and did not step, by reason."""
+
+    superseded: int
+    denied: int
+    modality: int
+    unbound: int
+    not_admitted: int
+    #: Terminal claims whose event falls outside the query's event window.
+    out_of_window: int
+
+
+@dataclass
+class RecallTraceWalkStop:
+    """Where and why a graph walk stopped."""
+
+    reason: RecallPathStop
+    #: The one-based depth whose read the walk did not make.
+    depth: int
+
+
+@dataclass
+class RecallTraceWalkPath:
+    """Whether one path on the response reserved a place on the page."""
+
+    complete: bool
+    #: Page places the path's evidence memories took that no lane had filled.
+    reserved: int
+
+
+@dataclass
+class RecallTraceWalk:
+    """What a recall's graph walk did."""
+
+    #: One entry per depth the walk reached, in order.
+    depths: list[RecallTraceWalkDepth]
+    refused: RecallTraceWalkRefusals
+    #: Edges skipped because their far entity was already on the path.
+    cycles_skipped: int
+    #: Steps refused because the bridge entity's spellings in the two edges'
+    #: evidence do not nest.
+    witness_rejects: int
+    #: Why the walk stopped before every state took every relation; ``None``
+    #: when it ran out of states to expand.
+    stop: Optional[RecallTraceWalkStop]
+    #: Range reads, each one relation sense at one end of one entity.
+    reads: int
+    elapsed_us: int
+    #: The slowest single range read.
+    slowest_read_us: int
+    #: One entry per path on the response, in response order.
+    paths: list[RecallTraceWalkPath]
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallTraceWalk:
+        return cls(
+            depths=[RecallTraceWalkDepth(**depth) for depth in d["depths"]],
+            refused=RecallTraceWalkRefusals(**d["refused"]),
+            cycles_skipped=d["cycles_skipped"],
+            witness_rejects=d["witness_rejects"],
+            stop=_optional(
+                d,
+                "stop",
+                lambda stop: RecallTraceWalkStop(
+                    decode(RecallPathStop, stop["reason"]), stop["depth"]
+                ),
+            ),
+            reads=d["reads"],
+            elapsed_us=d["elapsed_us"],
+            slowest_read_us=d["slowest_read_us"],
+            paths=[RecallTraceWalkPath(**path) for path in d["paths"]],
+        )
+
+
+@dataclass
 class RecallTrace:
     """Brain's read-pipeline trace for one recall."""
 
@@ -5866,6 +6112,9 @@ class RecallTrace:
     embed: RecallTraceEmbed
     diagnostics: RecallTraceDiagnostics
     occurrence: RecallTraceOccurrence
+    #: The graph walk of a recall that planned a chain of relations; ``None``
+    #: otherwise.
+    walk: Optional[RecallTraceWalk] = None
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> RecallTrace:
@@ -5883,6 +6132,7 @@ class RecallTrace:
             embed=RecallTraceEmbed.from_dict(d["embed"]),
             occurrence=RecallTraceOccurrence.from_dict(d["occurrence"]),
             diagnostics=RecallTraceDiagnostics.from_dict(d["diagnostics"]),
+            walk=_optional(d, "walk", RecallTraceWalk.from_dict),
         )
 
 

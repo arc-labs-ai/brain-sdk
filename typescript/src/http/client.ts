@@ -10,6 +10,7 @@ import {
   assertSafeCount,
   checkRecallFacets,
   checkRecallHitClaims,
+  checkRecallPaths,
   decodeMemoryInspect,
   decodeRecallResult,
   decodeSpaceState,
@@ -662,6 +663,7 @@ export class BrainHttpClient {
       hit.graph?.relations.forEach(checkRelationQualifiers);
     }
     checkRecallFacets(result.facets);
+    checkRecallPaths(result.paths);
     return result;
   }
 

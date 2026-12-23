@@ -55,7 +55,7 @@ use crate::wire::types::{
     MemoryHistoryResponse, MemoryInspectRequest, MemoryInspectResponse, MemoryListRequest,
     MemoryListResponseFrame, MemoryRelatedRequest, MemoryRelatedResponse, MemoryResult,
     MemorySimilarRequest, MemorySimilarResponse, MemorySupersedeRequest, MemorySupersedeResponse,
-    MtlsClaim, PingRequest, PlanRequest, PlanResponseFrame, PlanStep, PongResponse,
+    MtlsClaim, Paths, PingRequest, PlanRequest, PlanResponseFrame, PlanStep, PongResponse,
     QueryExplainRequest, QueryExplainResponse, QueryTraceRequest, QueryTraceResponse,
     ReasonRequest, ReasonResponseFrame, RecallDegradedWire, RecallRequest, RecallResponseFrame,
     ReextractRequest, ReextractResponse, RelationCreateRequest, RelationCreateResponse,
@@ -316,6 +316,9 @@ pub struct RecallAnswer {
     /// What each holder the cue binds has under each key the cue binds, read
     /// past the hit limit; from the final frame.
     pub facets: Facets,
+    /// The graph paths the cue's chain of relations walked from its bound
+    /// subjects, complete paths first; from the final frame.
+    pub paths: Paths,
     /// Result of an explicit event query.
     pub event_result: Option<crate::wire::types::EventResultWire>,
     /// The space's settled watermark when the read started: every write at or
@@ -351,6 +354,7 @@ impl RecallAnswer {
             claims: Vec::new(),
             memories: Vec::new(),
             facets: Facets::default(),
+            paths: Paths::default(),
             event_result: None,
             settled_through_lsn: 0,
             accepted_write_lsn: 0,
@@ -361,6 +365,7 @@ impl RecallAnswer {
             answer.shape = frame.shape;
             answer.claims = frame.claims;
             answer.facets = frame.facets;
+            answer.paths = frame.paths;
             answer.settled_through_lsn = frame.settled_through_lsn;
             answer.accepted_write_lsn = frame.accepted_write_lsn;
             answer.degraded = frame.degraded;

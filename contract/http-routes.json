@@ -5311,6 +5311,107 @@
     }
    ]
   },
+  "RecallPathAnchorDto": {
+   "fields": [
+    {
+     "name": "entity",
+     "serde": {},
+     "shape": "RecallEntityRefDto"
+    },
+    {
+     "name": "operand",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "ambiguous",
+     "serde": {},
+     "shape": "bool"
+    }
+   ]
+  },
+  "RecallPathDto": {
+   "fields": [
+    {
+     "name": "anchor",
+     "serde": {},
+     "shape": "RecallPathAnchorDto"
+    },
+    {
+     "name": "edges",
+     "serde": {},
+     "shape": "list(RecallPathEdgeDto)"
+    },
+    {
+     "name": "answer",
+     "serde": {},
+     "shape": "opt(RecallClaimValueDto)"
+    },
+    {
+     "name": "completion",
+     "serde": {},
+     "shape": "RecallPathCompletionDto"
+    },
+    {
+     "name": "score",
+     "serde": {},
+     "shape": "float"
+    },
+    {
+     "name": "truncated_steps",
+     "serde": {},
+     "shape": "int"
+    }
+   ]
+  },
+  "RecallPathEdgeDto": {
+   "fields": [
+    {
+     "name": "statement",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "relation",
+     "serde": {},
+     "shape": "RecallClaimRelationDto"
+    },
+    {
+     "name": "direction",
+     "serde": {},
+     "shape": "RecallPathDirectionDto"
+    },
+    {
+     "name": "from",
+     "serde": {},
+     "shape": "RecallEntityRefDto"
+    },
+    {
+     "name": "to",
+     "serde": {},
+     "shape": "RecallClaimValueDto"
+    },
+    {
+     "name": "memories",
+     "serde": {},
+     "shape": "list(RecallPathMemoryDto)"
+    }
+   ]
+  },
+  "RecallPathMemoryDto": {
+   "fields": [
+    {
+     "name": "memory_id",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "quote",
+     "serde": {},
+     "shape": "opt(string)"
+    }
+   ]
+  },
   "RecallPremiseClaimDto": {
    "fields": [
     {
@@ -5495,6 +5596,11 @@
      "name": "facets",
      "serde": {},
      "shape": "list(RecallFacetDto)"
+    },
+    {
+     "name": "paths",
+     "serde": {},
+     "shape": "list(RecallPathDto)"
     },
     {
      "name": "claims_next_cursor",
@@ -5770,6 +5876,13 @@
      "name": "embed",
      "serde": {},
      "shape": "RecallTraceEmbedDto"
+    },
+    {
+     "name": "walk",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(RecallTraceWalk)"
     }
    ]
   },
@@ -6289,6 +6402,161 @@
      "shape": "float"
     }
    ]
+  },
+  "RecallTraceWalk": {
+   "fields": [
+    {
+     "name": "depths",
+     "serde": {},
+     "shape": "list(RecallTraceWalkDepth)"
+    },
+    {
+     "name": "refused",
+     "serde": {},
+     "shape": "RecallTraceWalkRefusals"
+    },
+    {
+     "name": "cycles_skipped",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "witness_rejects",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "stop",
+     "serde": {},
+     "shape": "opt(RecallTraceWalkStop)"
+    },
+    {
+     "name": "reads",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "elapsed_us",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "slowest_read_us",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "paths",
+     "serde": {},
+     "shape": "list(RecallTraceWalkPath)"
+    }
+   ],
+   "serde": {
+    "deny_unknown_fields": true
+   }
+  },
+  "RecallTraceWalkDepth": {
+   "fields": [
+    {
+     "name": "rows_allowed",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "rows_read",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "states_expanded",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "pruned",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "truncated",
+     "serde": {},
+     "shape": "int"
+    }
+   ],
+   "serde": {
+    "deny_unknown_fields": true
+   }
+  },
+  "RecallTraceWalkPath": {
+   "fields": [
+    {
+     "name": "complete",
+     "serde": {},
+     "shape": "bool"
+    },
+    {
+     "name": "reserved",
+     "serde": {},
+     "shape": "int"
+    }
+   ],
+   "serde": {
+    "deny_unknown_fields": true
+   }
+  },
+  "RecallTraceWalkRefusals": {
+   "fields": [
+    {
+     "name": "superseded",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "denied",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "modality",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "unbound",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "not_admitted",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "out_of_window",
+     "serde": {},
+     "shape": "int"
+    }
+   ],
+   "serde": {
+    "deny_unknown_fields": true
+   }
+  },
+  "RecallTraceWalkStop": {
+   "fields": [
+    {
+     "name": "reason",
+     "serde": {},
+     "shape": "PathStopWire"
+    },
+    {
+     "name": "depth",
+     "serde": {},
+     "shape": "int"
+    }
+   ],
+   "serde": {
+    "deny_unknown_fields": true
+   }
   },
   "ReceiptDto": {
    "fields": [
@@ -10811,6 +11079,25 @@
     }
    ]
   },
+  "PathStopWire": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Deadline"
+    },
+    {
+     "name": "Rows"
+    },
+    {
+     "name": "NoEdge"
+    },
+    {
+     "name": "KindMismatch"
+    }
+   ]
+  },
   "Polarity": {
    "serde": {
     "rename_all": "snake_case"
@@ -10943,6 +11230,9 @@
     },
     {
      "name": "ReadFault"
+    },
+    {
+     "name": "OtherHolder"
     }
    ]
   },
@@ -11235,6 +11525,9 @@
    "variants": [
     {
      "name": "SemanticUnavailable"
+    },
+    {
+     "name": "GraphWalk"
     }
    ]
   },
@@ -11251,6 +11544,69 @@
     },
     {
      "name": "Holds"
+    }
+   ]
+  },
+  "RecallPathCompletionDto": {
+   "serde": {
+    "rename_all": "snake_case",
+    "tag": "state"
+   },
+   "variants": [
+    {
+     "name": "Complete"
+    },
+    {
+     "fields": [
+      {
+       "name": "reached",
+       "serde": {},
+       "shape": "int"
+      },
+      {
+       "name": "of",
+       "serde": {},
+       "shape": "int"
+      },
+      {
+       "name": "stop",
+       "serde": {},
+       "shape": "RecallPathStopDto"
+      }
+     ],
+     "name": "Partial"
+    }
+   ]
+  },
+  "RecallPathDirectionDto": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Forward"
+    },
+    {
+     "name": "Backward"
+    }
+   ]
+  },
+  "RecallPathStopDto": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Deadline"
+    },
+    {
+     "name": "Rows"
+    },
+    {
+     "name": "NoEdge"
+    },
+    {
+     "name": "KindMismatch"
     }
    ]
   },

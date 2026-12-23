@@ -5243,6 +5243,11 @@ export enum RecallDegradedWire {
    * without the semantic lane: term, entity and structured matches only. A
    * later recall reads the full pipeline once the endpoint answers. */
   SemanticUnavailable = 0,
+  /** The graph walk of a chain of relations stopped at the deadline before
+   * its last relation: the frame's paths include partial ones stopped at
+   * `deadline`. A recall also read without the semantic lane reports
+   * `SemanticUnavailable`. */
+  GraphWalk = 1,
 }
 
 export enum RecallRelevanceWire {
@@ -5261,8 +5266,8 @@ export enum PremiseStateWire {
   /** A matching fact has a named entity as its subject, bound by a declared
    * or model-derived resolution. */
   Supported = 1,
-  /** Corroborated evidence conflicts with the premise; `contradiction` says
-   * how. */
+  /** A stored claim excludes the premise; `contradiction` says how. The
+   * absence of the named subject's claims never contradicts it. */
   Contradicted = 2,
   /** The memories read are settled and no fact matched the cue. A commitment
    * (an intent, an arrangement, a duty or a permission) never supports a
@@ -5281,14 +5286,18 @@ export enum PremiseStateWire {
 
 /** What contradicts a premise. */
 export enum PremiseContradictionWire {
-  /** Another subject, and no named one, holds the fact the cue asks about
-   * ("Did Bob adopt the dog?" when Alice did); `found` names it. */
+  /** Another subject, and no named one, holds the thing the cue asks about
+   * under a relation the schema declares to hold for one subject per object,
+   * a relation type of cardinality one-to-one or one-to-many ("Is Dr. Lee
+   * Bob's primary physician?" when Dr. Kim is, one per patient); `found`
+   * names it. */
   OtherSubject = 1,
   /** The named subject holds the asked relation with another value, and the
    * relation holds one value at a time ("Is Maria's dose 20 mg?" when it is
    * 10 mg). */
   Value = 2,
-  /** The named subjects' own claims deny the premise. */
+  /** The named subjects' own claims deny the premise in more memories than
+   * affirm it. */
   Denied = 3,
 }
 
@@ -5304,6 +5313,10 @@ export enum PremiseUnknownWire {
   ExtractionFailed = 3,
   /** A memory read ranking above every settled one could not be read. */
   ReadFault = 4,
+  /** No named subject holds a matching fact and other subjects do, under no
+   * relation that excludes the named one ("Did Bob adopt the dog?" when Alice
+   * did); `found` names them. */
+  OtherHolder = 5,
 }
 
 /** Whether a memory's claims could be read as complete. */
@@ -6050,6 +6063,12 @@ export const MAX_MEMBER_OCCURRENCES = 8;
 export const MAX_FRAME_OCCURRENCES = 64;
 /** Longest occurrence quote, in UTF-8 bytes. */
 export const MAX_OCCURRENCE_QUOTE_BYTES = 160;
+/** Most graph paths one recall frame carries. */
+export const MAX_PATHS = MAX_FACETS;
+/** Most relations one graph path crosses. */
+export const MAX_PATH_EDGES = 8;
+/** Most evidence memories one path edge lists. */
+export const MAX_EDGE_MEMORIES = 2;
 
 const propertyCardinalities = ["one", "many"] as const;
 const claimCurrencies = ["current", "ended", "superseded", "contested"] as const;
@@ -6459,6 +6478,250 @@ function decodeFacets(value: unknown): FacetView[] {
   return facets;
 }
 
+const pathDirections = ["forward", "backward"] as const;
+const pathStops = ["deadline", "rows", "no_edge", "kind_mismatch"] as const;
+
+/** Which end of an edge's claim the path entered from: `forward` when `from`
+ * is the claim's subject and `to` its object, `backward` when `from` is the
+ * claim's object and `to` its subject. */
+export type PathDirectionWire = (typeof pathDirections)[number];
+/** Why a walk stopped before a path took every relation of the chain:
+ * `deadline` when the request's deadline came before the next read, `rows`
+ * when the recall's graph row allowance was spent, `no_edge` when no live
+ * claim continues the path, `kind_mismatch` when the path's last entity is not
+ * of the class the cue asks for. */
+export type PathStopWire = (typeof pathStops)[number];
+
+/** Whether a path took every relation of the chain: `complete`, or `partial`
+ * after `reached` of the chain's `of` relations, then `stop`. */
+export type PathCompletionWire =
+  | { kind: "complete" }
+  | { kind: "partial"; reached: number; of: number; stop: PathStopWire };
+
+/** The subject a path starts from. */
+export interface PathAnchorWire {
+  entity: EntityRef;
+  /** The position of the cue's subject operand the anchor binds. */
+  operand: number;
+  /** The cue's subject named several entities and this is one of them; an
+   * answer reached from it is not certain. */
+  ambiguous: boolean;
+}
+
+/** A memory that evidences a path edge, with the bounded excerpt facets
+ * quote; `quote` is null when the memory's text could not be read. */
+export interface PathMemoryWire {
+  memoryId: bigint;
+  quote: string | null;
+}
+
+/** One claim a path crossed. */
+export interface PathEdgeWire {
+  /** 16-byte statement id (CBOR byte string). */
+  statement: WireUuid;
+  relation: ClaimRelation;
+  direction: PathDirectionWire;
+  from: EntityRef;
+  to: ClaimValue;
+  /** The first admitted memories citing the claim, in source order, at most
+   * {@link MAX_EDGE_MEMORIES}; empty for a claim stated directly. */
+  memories: PathMemoryWire[];
+}
+
+/**
+ * One graph path: its anchor, the edges it crossed in order, and its answer.
+ *
+ * A complete path answers with the far end of its last edge. A partial path
+ * answers nothing (`answer` null) and lists exactly the `reached` edges it
+ * crossed; only a path stopped by `kind_mismatch` reaches every relation and
+ * still answers nothing. Decoding refuses a path whose completion disagrees
+ * with its edges, answer or score.
+ */
+export interface PathView {
+  anchor: PathAnchorWire;
+  edges: PathEdgeWire[];
+  answer: ClaimValue | null;
+  completion: PathCompletionWire;
+  /** The product of the path's edge weights: how well stored evidence
+   * supports it, never how similar it is to the cue. */
+  score: number;
+  /** Edges read from a relation range with more rows than the walk's share. */
+  truncatedSteps: number;
+}
+
+function encodeClaimRelation(r: ClaimRelation): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["label", r.label],
+    ["class", encodeRelationClass(r.class)],
+  ]);
+}
+
+function decodeClaimRelation(value: unknown): ClaimRelation {
+  const m = closedMap(value, ["label", "class"]);
+  return { label: asStr(field(m, "label")), class: decodeRelationClass(field(m, "class")) };
+}
+
+function encodePathView(p: PathView): Map<string, unknown> {
+  const map = new Map<string, unknown>([
+    [
+      "anchor",
+      new Map<string, unknown>([
+        ["entity", encodeEntityRef(p.anchor.entity)],
+        ["operand", p.anchor.operand],
+        ["ambiguous", p.anchor.ambiguous],
+      ]),
+    ],
+    [
+      "edges",
+      p.edges.map(
+        (e) =>
+          new Map<string, unknown>([
+            ["statement", e.statement],
+            ["relation", encodeClaimRelation(e.relation)],
+            ["direction", e.direction],
+            ["from", encodeEntityRef(e.from)],
+            ["to", encodeClaimValue(e.to)],
+            [
+              "memories",
+              e.memories.map(
+                (memory) =>
+                  new Map<string, unknown>([
+                    ["memory_id", memory.memoryId],
+                    ["quote", memory.quote],
+                  ]),
+              ),
+            ],
+          ]),
+      ),
+    ],
+  ]);
+  if (p.answer !== null) map.set("answer", encodeClaimValue(p.answer));
+  map.set(
+    "completion",
+    p.completion.kind === "complete"
+      ? "complete"
+      : tagged(
+          "partial",
+          new Map<string, unknown>([
+            ["reached", p.completion.reached],
+            ["of", p.completion.of],
+            ["stop", p.completion.stop],
+          ]),
+        ),
+  );
+  map.set("score", f32(p.score));
+  map.set("truncated_steps", p.truncatedSteps);
+  return map;
+}
+
+function decodePathCompletion(value: unknown): PathCompletionWire {
+  if (typeof value === "string") {
+    asTextEnum(value, ["complete"] as const);
+    return { kind: "complete" };
+  }
+  const [tag, payload] = asTagged(value);
+  if (tag !== "partial") throw new CborError(`unknown path completion: ${tag}`);
+  const m = closedMap(payload, ["reached", "of", "stop"]);
+  return {
+    kind: "partial",
+    reached: asU8(field(m, "reached")),
+    of: asU8(field(m, "of")),
+    stop: asTextEnum(field(m, "stop"), pathStops),
+  };
+}
+
+function decodePathEdge(value: unknown): PathEdgeWire {
+  const m = closedMap(value, ["statement", "relation", "direction", "from", "to", "memories"]);
+  return {
+    statement: asBytes(field(m, "statement")),
+    relation: decodeClaimRelation(field(m, "relation")),
+    direction: asTextEnum(field(m, "direction"), pathDirections),
+    from: decodeEntityRef(field(m, "from")),
+    to: decodeClaimValue(field(m, "to")),
+    memories: cappedArray(field(m, "memories"), MAX_EDGE_MEMORIES).map((raw) => {
+      const memory = closedMap(raw, ["memory_id", "quote"]);
+      const quote = asOpt(field(memory, "quote"), asStr);
+      if (quote !== null && evidenceText.encode(quote).length > MAX_OCCURRENCE_QUOTE_BYTES) {
+        throw new CborError(
+          `a ${evidenceText.encode(quote).length}-byte quote exceeds ${MAX_OCCURRENCE_QUOTE_BYTES} bytes`,
+        );
+      }
+      return { memoryId: asMemoryId(field(memory, "memory_id")), quote };
+    }),
+  };
+}
+
+const pathShapeError = "a path's completion disagrees with its edges, answer, score or order";
+
+function decodePathView(value: unknown): PathView {
+  const m = closedMap(value, [
+    "anchor",
+    "edges",
+    "answer",
+    "completion",
+    "score",
+    "truncated_steps",
+  ]);
+  const anchor = closedMap(field(m, "anchor"), ["entity", "operand", "ambiguous"]);
+  const edges = cappedArray(field(m, "edges"), MAX_PATH_EDGES).map(decodePathEdge);
+  const answer = m.has("answer") ? asOpt(field(m, "answer"), decodeClaimValue) : null;
+  const completion = decodePathCompletion(field(m, "completion"));
+  const score = asNum(field(m, "score"));
+  const truncatedSteps = m.has("truncated_steps") ? asU8(field(m, "truncated_steps")) : 0;
+  const last = edges[edges.length - 1];
+  const consistent =
+    completion.kind === "complete"
+      ? last !== undefined &&
+        answer !== null &&
+        JSON.stringify(claimValueKey(answer)) === JSON.stringify(claimValueKey(last.to))
+      : answer === null &&
+        completion.reached === edges.length &&
+        (completion.reached < completion.of ||
+          (completion.reached === completion.of && completion.stop === "kind_mismatch"));
+  if (!consistent || !Number.isFinite(score) || truncatedSteps > edges.length) {
+    throw new CborError(pathShapeError);
+  }
+  return {
+    anchor: {
+      entity: decodeEntityRef(field(anchor, "entity")),
+      operand: asU8(field(anchor, "operand")),
+      ambiguous: asBool(field(anchor, "ambiguous")),
+    },
+    edges,
+    answer,
+    completion,
+    score,
+    truncatedSteps,
+  };
+}
+
+/** A comparable form of a claim value: equal keys mean equal values. */
+function claimValueKey(v: ClaimValue): unknown {
+  switch (v.kind) {
+    case "entity":
+      return [v.kind, Array.from(v.entity.id), v.entity.name, v.entity.kind, v.classes];
+    case "literal":
+      return [v.kind, v.text];
+    case "quantity":
+      return [v.kind, v.value, v.high, v.unit];
+    case "time":
+      return [v.kind, v.stated];
+  }
+}
+
+function decodePaths(value: unknown): PathView[] {
+  const paths = cappedArray(value, MAX_PATHS).map(decodePathView);
+  for (let at = 1; at < paths.length; at += 1) {
+    const left = paths[at - 1]!;
+    const right = paths[at]!;
+    const leftComplete = left.completion.kind === "complete";
+    const rightComplete = right.completion.kind === "complete";
+    const ordered = leftComplete === rightComplete ? left.score >= right.score : leftComplete;
+    if (!ordered) throw new CborError(pathShapeError);
+  }
+  return paths;
+}
+
 /** One source turn in session apply order. */
 export interface ExchangeMember {
   memoryId: bigint;
@@ -6695,6 +6958,9 @@ export interface RecallAnswer {
   /** What each holder the cue binds has under each key the cue binds, read
    * past the hit limit; from the final frame. */
   facets: FacetView[];
+  /** The graph paths the cue's chain of relations walked from its bound
+   * subjects, complete paths first; from the final frame. */
+  paths: PathView[];
   eventResult: EventResult | null;
   /** The space's settled watermark when the read started: every write at or
    * below this LSN is fully visible to this read (meaning, links, facts). A
@@ -6729,6 +6995,7 @@ export function recallAnswerFromFrames(frames: readonly RecallResponseFrame[]): 
     claims: last ? last.claims : [],
     memories: frames.flatMap((f) => f.memories),
     facets: last ? last.facets : [],
+    paths: last ? last.paths : [],
     eventResult: last?.eventResult ?? null,
     settledThroughLsn: last ? last.settledThroughLsn : 0n,
     acceptedWriteLsn: last ? last.acceptedWriteLsn : 0n,
@@ -6818,6 +7085,10 @@ export interface RecallResponseFrame {
    * {@link MAX_FRAME_OCCURRENCES} occurrences across them. Omitted from the
    * wire when empty. */
   facets: FacetView[];
+  /** The graph paths a cue's chain of relations walked from its bound
+   * subjects: at most {@link MAX_PATHS}, complete paths before partial ones,
+   * each group by descending score. Omitted from the wire when empty. */
+  paths: PathView[];
   isFinal: boolean;
   cumulativeCount: number;
   estimatedRemaining: number | null;
@@ -6855,6 +7126,7 @@ export function encodeRecallResponse(p: RecallResponseFrame): Uint8Array {
   if (p.premise != null) map.set("premise", encodePremise(p.premise));
   map.set("memories", p.memories.map(encodeMemoryResult));
   if (p.facets.length > 0) map.set("facets", p.facets.map(encodeFacetView));
+  if (p.paths.length > 0) map.set("paths", p.paths.map(encodePathView));
   map.set("is_final", p.isFinal);
   map.set("cumulative_count", p.cumulativeCount);
   map.set("estimated_remaining", p.estimatedRemaining);
@@ -6881,6 +7153,7 @@ export function decodeRecallResponse(bytes: Uint8Array): RecallResponseFrame {
     "premise",
     "memories",
     "facets",
+    "paths",
     "is_final",
     "cumulative_count",
     "estimated_remaining",
@@ -6916,6 +7189,7 @@ export function decodeRecallResponse(bytes: Uint8Array): RecallResponseFrame {
     premise: asOpt(m.get("premise"), decodePremise),
     memories: asArray(field(m, "memories")).map(decodeMemoryResult),
     facets: m.has("facets") ? decodeFacets(field(m, "facets")) : [],
+    paths: m.has("paths") ? decodePaths(field(m, "paths")) : [],
     isFinal: asBool(field(m, "is_final")),
     cumulativeCount: asNum(field(m, "cumulative_count")),
     estimatedRemaining: asOpt(field(m, "estimated_remaining"), asNum),
@@ -7567,6 +7841,185 @@ export interface RecallTrace {
   /** Query-embedding cost for this recall. */
   embed: RecallTraceEmbed;
   diagnostics: RecallTraceDiagnostics;
+  /** The graph walk of a recall that planned a chain of relations; absent
+   * (CBOR-omitted) otherwise. */
+  walk?: RecallTraceWalk;
+}
+
+/** What a recall's graph walk did, on a traced recall that planned a chain. */
+export interface RecallTraceWalk {
+  /** One entry per depth the walk reached, in order. */
+  depths: RecallTraceWalkDepth[];
+  refused: RecallTraceWalkRefusals;
+  /** Edges skipped because their far entity was already on the path. */
+  cyclesSkipped: number;
+  /** Steps refused because the bridge entity's spellings in the two edges'
+   * evidence do not nest. */
+  witnessRejects: number;
+  /** Why the walk stopped before every state took every relation; null when
+   * it ran out of states to expand. */
+  stop: RecallTraceWalkStop | null;
+  /** Range reads, each one relation sense at one end of one entity. */
+  reads: number;
+  elapsedUs: bigint;
+  /** The slowest single range read, the walk's deadline reserve. */
+  slowestReadUs: bigint;
+  /** One entry per path on the frame, in frame order. */
+  paths: RecallTraceWalkPath[];
+}
+
+/** One depth of a walk. */
+export interface RecallTraceWalkDepth {
+  /** Index rows this depth was allowed. */
+  rowsAllowed: number;
+  rowsRead: number;
+  statesExpanded: number;
+  /** States left unexpanded when the depth's allowance ran out. */
+  pruned: number;
+  /** Range reads that left rows past their share unread. */
+  truncated: number;
+}
+
+/** Claims a walk read and did not step, by reason. */
+export interface RecallTraceWalkRefusals {
+  superseded: number;
+  denied: number;
+  modality: number;
+  unbound: number;
+  notAdmitted: number;
+  /** Terminal claims whose event falls outside the cue's event window. */
+  outOfWindow: number;
+}
+
+/** Where and why a walk stopped. */
+export interface RecallTraceWalkStop {
+  reason: PathStopWire;
+  /** The one-based depth whose read the walk did not make. */
+  depth: number;
+}
+
+/** Whether one path on the frame reserved a place on the page. */
+export interface RecallTraceWalkPath {
+  complete: boolean;
+  /** Page places the path's evidence memories took that no lane had filled. */
+  reserved: number;
+}
+
+function encodeRecallTraceWalk(w: RecallTraceWalk): Map<string, unknown> {
+  return new Map<string, unknown>([
+    [
+      "depths",
+      w.depths.map(
+        (d) =>
+          new Map<string, unknown>([
+            ["rows_allowed", d.rowsAllowed],
+            ["rows_read", d.rowsRead],
+            ["states_expanded", d.statesExpanded],
+            ["pruned", d.pruned],
+            ["truncated", d.truncated],
+          ]),
+      ),
+    ],
+    [
+      "refused",
+      new Map<string, unknown>([
+        ["superseded", w.refused.superseded],
+        ["denied", w.refused.denied],
+        ["modality", w.refused.modality],
+        ["unbound", w.refused.unbound],
+        ["not_admitted", w.refused.notAdmitted],
+        ["out_of_window", w.refused.outOfWindow],
+      ]),
+    ],
+    ["cycles_skipped", w.cyclesSkipped],
+    ["witness_rejects", w.witnessRejects],
+    [
+      "stop",
+      w.stop === null
+        ? null
+        : new Map<string, unknown>([
+            ["reason", w.stop.reason],
+            ["depth", w.stop.depth],
+          ]),
+    ],
+    ["reads", w.reads],
+    ["elapsed_us", w.elapsedUs],
+    ["slowest_read_us", w.slowestReadUs],
+    [
+      "paths",
+      w.paths.map(
+        (p) =>
+          new Map<string, unknown>([
+            ["complete", p.complete],
+            ["reserved", p.reserved],
+          ]),
+      ),
+    ],
+  ]);
+}
+
+function decodeRecallTraceWalk(value: unknown): RecallTraceWalk {
+  const m = closedMap(value, [
+    "depths",
+    "refused",
+    "cycles_skipped",
+    "witness_rejects",
+    "stop",
+    "reads",
+    "elapsed_us",
+    "slowest_read_us",
+    "paths",
+  ]);
+  const refused = closedMap(field(m, "refused"), [
+    "superseded",
+    "denied",
+    "modality",
+    "unbound",
+    "not_admitted",
+    "out_of_window",
+  ]);
+  return {
+    depths: asArray(field(m, "depths")).map((raw) => {
+      const d = closedMap(raw, [
+        "rows_allowed",
+        "rows_read",
+        "states_expanded",
+        "pruned",
+        "truncated",
+      ]);
+      return {
+        rowsAllowed: asU32(field(d, "rows_allowed")),
+        rowsRead: asU32(field(d, "rows_read")),
+        statesExpanded: asU32(field(d, "states_expanded")),
+        pruned: asU32(field(d, "pruned")),
+        truncated: asU32(field(d, "truncated")),
+      };
+    }),
+    refused: {
+      superseded: asU32(field(refused, "superseded")),
+      denied: asU32(field(refused, "denied")),
+      modality: asU32(field(refused, "modality")),
+      unbound: asU32(field(refused, "unbound")),
+      notAdmitted: asU32(field(refused, "not_admitted")),
+      outOfWindow: asU32(field(refused, "out_of_window")),
+    },
+    cyclesSkipped: asU32(field(m, "cycles_skipped")),
+    witnessRejects: asU32(field(m, "witness_rejects")),
+    stop: asOpt(field(m, "stop"), (raw) => {
+      const stop = closedMap(raw, ["reason", "depth"]);
+      return {
+        reason: asTextEnum(field(stop, "reason"), pathStops),
+        depth: asU8(field(stop, "depth")),
+      };
+    }),
+    reads: asU32(field(m, "reads")),
+    elapsedUs: asU64(field(m, "elapsed_us")),
+    slowestReadUs: asU64(field(m, "slowest_read_us")),
+    paths: asArray(field(m, "paths")).map((raw) => {
+      const p = closedMap(raw, ["complete", "reserved"]);
+      return { complete: asBool(field(p, "complete")), reserved: asU8(field(p, "reserved")) };
+    }),
+  };
 }
 
 function encodeRecallTraceCandidate(c: RecallTraceCandidate): Map<string, unknown> {
@@ -7931,6 +8384,7 @@ function encodeRecallTrace(t: RecallTrace): Map<string, unknown> {
     ["resolution", encodeRecallTraceResolution(t.resolution)],
     ["embed", encodeRecallTraceEmbed(t.embed)],
     ["diagnostics", encodeRecallTraceDiagnostics(t.diagnostics)],
+    ...optionalField("walk", t.walk, encodeRecallTraceWalk),
   ]);
 }
 
@@ -8027,6 +8481,7 @@ function decodeRecallTrace(value: unknown): RecallTrace {
     assembly: decodeRecallTraceAssembly(field(m, "assembly")),
     resolution: decodeRecallTraceResolution(field(m, "resolution")),
     embed: decodeRecallTraceEmbed(field(m, "embed")),
+    ...(m.has("walk") ? { walk: decodeRecallTraceWalk(field(m, "walk")) } : {}),
   };
 }
 
