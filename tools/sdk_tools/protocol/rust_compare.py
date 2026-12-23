@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from sdk_tools.shared import print_discrepancies
 from .wire_projection import encoded_type
 
@@ -104,11 +106,13 @@ def compare(server: dict, sdk: dict) -> list[str]:
         for name, entry in sdk["structs"].items()
         if entry["serde"].get("transparent") and "newtype" in entry
     })
+    reported_newtypes: set[str] = set()
     for name in sorted(server_transparent):
         expected = encoded_type(name, server_transparent)
         actual = encoded_type(name, sdk_transparent) if name in sdk_transparent else None
         if expected != actual:
             problems.append(f"STRUCT {name}: newtype server={expected!r} sdk={actual!r}")
+            reported_newtypes.add(name)
 
     # --- structs ----------------------------------------------------------
     for name, s_def in sorted(sdk["structs"].items()):
@@ -149,9 +153,14 @@ def compare(server: dict, sdk: dict) -> list[str]:
             g = srv_by.get(f["name"])
             if not g:
                 continue
-            if encoded_type(f["type"], sdk_transparent) != encoded_type(
-                g["type"], server_transparent
-            ):
+            # A field both sides spell the same differs only through a newtype
+            # whose own line already names the cause.
+            same_name_reported = f["type"] == g["type"] and bool(
+                reported_newtypes.intersection(re.findall(r"\w+", f["type"]))
+            )
+            if not same_name_reported and encoded_type(
+                f["type"], sdk_transparent
+            ) != encoded_type(g["type"], server_transparent):
                 exemption = KNOWN_LOCAL_FIELD_TYPES.get((name, f["name"]))
                 if (g["type"], f["type"]) != exemption:
                     problems.append(

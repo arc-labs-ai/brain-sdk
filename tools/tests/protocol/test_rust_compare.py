@@ -59,3 +59,14 @@ class TransparentNewtypeTests(unittest.TestCase):
             {"X": "Inner"},
         )
         self.assertEqual(rust_compare.compare(self.server, sdk), [])
+
+    def test_same_named_field_reports_only_the_newtype(self):
+        for ty in ("X", "Option<X>"):
+            with self.subTest(ty=ty):
+                field = {"fields": [{"name": "value", "type": ty, "serde": {}}], "serde": {}}
+                server = manifest({"X": newtype("Inner"), "Response": field})
+                sdk = manifest({"X": newtype("Other"), "Response": field})
+                self.assertEqual(
+                    rust_compare.compare(server, sdk),
+                    ["STRUCT X: newtype server='Inner' sdk='Other'"],
+                )
