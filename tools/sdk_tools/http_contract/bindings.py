@@ -316,7 +316,7 @@ def py_types(text: str) -> dict[str, dict[str, str]]:
                     case ast.keyword(
                         arg=name,
                         value=ast.Call(
-                            func=ast.Name(id="_decimal_uint"),
+                            func=ast.Name(id="_decimal_uint" | "_optional_decimal_uint"),
                             args=[
                                 ast.Subscript(slice=ast.Constant(value=wire))
                                 | ast.Call(

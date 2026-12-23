@@ -27,25 +27,26 @@ use super::types::{
     DeleteSessionQuery, DropSchemaQuery, DropSchemaResult, EncodeInput, EncodeResult,
     EncodeVectorInput, EntityDetail, ForgetInput, ForgetResult, GetRelationQuery,
     GetStatementQuery, GraphFetchQuery, GraphPage, LinkInput, LinkResult, ListEntitiesQuery,
-    ListEntitiesResult, ListEntityTypesResult, ListExtractorsResult, ListRelationsQuery,
-    ListRelationsResult, ListSchemasQuery, ListSchemasResult, ListSessionsQuery,
-    ListSessionsResult, ListSpacesQuery, ListSpacesResult, ListStatementsQuery,
-    ListStatementsResult, LlmCredential, LlmCredentialCheck, LlmCredentialDeleted,
-    LlmProviderDefaults, MaterializeProceduralInput, MaterializeProceduralResult, MemoryDetail,
+    ListEntitiesResult, ListEntityTypesQuery, ListEntityTypesResult, ListExtractorsQuery,
+    ListExtractorsResult, ListRelationsQuery, ListRelationsResult, ListSchemasQuery,
+    ListSchemasResult, ListSessionsQuery, ListSessionsResult, ListSpacesQuery, ListSpacesResult,
+    ListStatementsQuery, ListStatementsResult, LlmCredential, LlmCredentialCheck,
+    LlmCredentialDeleted, LlmProviderDefaults, MaterializeProceduralInput,
+    MaterializeProceduralResult, MemoryDetail, MemoryFeedbackInput, MemoryFeedbackResult,
     MemoryHistoryPage, MemoryHistoryQuery, MemoryInspect, MemoryInspectQuery, MemoryListPage,
     MemoryListQuery, MemoryReextractResult, MemoryRelatedPage, MemoryRelatedQuery,
-    MemoryRestoreResult, MemorySupersedeInput, MemorySupersedeResult, MergeEntitiesInput,
-    MergeEntitiesResult, PlanInput, PlanResult, PutLlmCredentialInput, PutLlmCredentialResult,
-    QueryExplainResult, QueryInput, QueryTraceResult, ReasonInput, ReasonResult, RecallInput,
-    RecallResult, RelationDetail, RenameEntityInput, ResolveEntityInput, ResolveEntityResult,
-    RetireStatementQuery, RetractStatementResult, Schema, SchemaGetQuery, SchemaReplaceInput,
-    SchemaReplaceResult, SchemaUploadInput, SchemaUploadResult, SchemaValidateInput,
-    SchemaValidateResult, SessionDetail, SessionErased, SessionProvision, SimilarPage,
-    SimilarQuery, SpaceErased, SpaceProvision, SpaceState, SpaceStatus, StatementDetail,
-    StatementHistoryQuery, StatementHistoryResult, SubscribeQuery, SupersedeRelationResult,
-    SupersedeStatementResult, TombstoneEntityQuery, TombstoneRelationQuery, TombstoneResult,
-    TraverseInput, TraverseResult, UnlinkInput, UnlinkResult, UnmergeEntityResult,
-    UpdateEntityInput, WaitSettledError, Whoami,
+    MemoryRestoreResult, MemorySpeakersPage, MemorySpeakersQuery, MemorySupersedeInput,
+    MemorySupersedeResult, MergeEntitiesInput, MergeEntitiesResult, PlanInput, PlanResult,
+    PutLlmCredentialInput, PutLlmCredentialResult, QueryExplainResult, QueryInput,
+    QueryTraceResult, ReasonInput, ReasonResult, RecallInput, RecallResult, RelationDetail,
+    RenameEntityInput, ResolveEntityInput, ResolveEntityResult, RetireStatementQuery,
+    RetractStatementResult, Schema, SchemaGetQuery, SchemaReplaceInput, SchemaReplaceResult,
+    SchemaUploadInput, SchemaUploadResult, SchemaValidateInput, SchemaValidateResult,
+    SessionDetail, SessionErased, SessionProvision, SimilarPage, SimilarQuery, SpaceErased,
+    SpaceProvision, SpaceState, SpaceStatus, StatementDetail, StatementHistoryQuery,
+    StatementHistoryResult, SubscribeQuery, SupersedeRelationResult, SupersedeStatementResult,
+    TombstoneEntityQuery, TombstoneRelationQuery, TombstoneResult, TraverseInput, TraverseResult,
+    UnlinkInput, UnlinkResult, UnmergeEntityResult, UpdateEntityInput, WaitSettledError, Whoami,
 };
 
 /// The default edge base URL (self-host).
@@ -691,6 +692,37 @@ impl BrainHttpClient {
         .await
     }
 
+    /// Record the caller's verdicts on memories a recall returned. Retried:
+    /// every attempt carries one idempotency key, so a repeat counts once.
+    pub async fn memory_feedback(
+        &self,
+        input: &MemoryFeedbackInput,
+    ) -> Result<MemoryFeedbackResult, BrainHttpError> {
+        self.send(
+            reqwest::Method::POST,
+            "/v1/memories/feedback",
+            Some(input),
+            true,
+        )
+        .await
+    }
+
+    /// Read a page of the speakers the selected space's current memories
+    /// name. Continue with the cursor from the page metadata.
+    pub async fn list_memory_speakers(
+        &self,
+        query: &MemorySpeakersQuery,
+    ) -> Result<MemorySpeakersPage, BrainHttpError> {
+        self.send_with_query::<(), _, _>(
+            reqwest::Method::GET,
+            "/v1/memories/speakers",
+            Some(query),
+            None,
+            true,
+        )
+        .await
+    }
+
     /// Replace a memory with revised text and keep its predecessor in history.
     pub async fn memory_supersede(
         &self,
@@ -1007,9 +1039,10 @@ impl BrainHttpClient {
             .await
     }
 
-    /// The spaces in the caller's namespace.
+    /// Read one page of the spaces in the caller's namespace. Continue with
+    /// the cursor from the page metadata until it is absent.
     ///
-    /// Check `cross_shard_complete`: `false` means the listing covered one
+    /// Check `meta.cross_shard_complete`: `false` means the listing covered one
     /// shard, and treating a partial listing as complete is how a caller
     /// concludes a space is gone.
     pub async fn list_spaces(
@@ -1165,7 +1198,9 @@ impl BrainHttpClient {
             .await
     }
 
-    /// The sessions in the caller's space.
+    /// Read one page of the sessions in the caller's space, most recently
+    /// active first. Continue with the cursor from the page metadata until it
+    /// is absent.
     pub async fn list_sessions(
         &self,
         query: &ListSessionsQuery,
@@ -1454,24 +1489,46 @@ impl BrainHttpClient {
         .await
     }
 
-    /// The extractors registered on the shard. Read-only: extraction is
-    /// always-on and cannot be toggled. Here so a caller reading
-    /// `extractor_id` on a statement can find out what produced it.
-    pub async fn list_extractors(&self) -> Result<ListExtractorsResult, BrainHttpError> {
-        self.send::<(), _>(reqwest::Method::GET, "/v1/extractors", None, true)
-            .await
+    /// Read one page of the extractors the selected scope resolves, ordered
+    /// by qualified name. Read-only: extraction is always-on and cannot be
+    /// toggled. Here so a caller reading `extractor_id` on a statement can
+    /// find out what produced it. Continue with the cursor from the page
+    /// metadata until it is absent.
+    pub async fn list_extractors(
+        &self,
+        query: &ListExtractorsQuery,
+    ) -> Result<ListExtractorsResult, BrainHttpError> {
+        self.send_with_query::<(), _, _>(
+            reqwest::Method::GET,
+            "/v1/extractors",
+            Some(query),
+            None,
+            true,
+        )
+        .await
     }
 
-    /// The entity types this caller can use, with their ids.
+    /// Read one page of the entity types this caller can use, with their
+    /// ids, ordered by type name. Continue with the cursor from the page
+    /// metadata until it is absent.
     ///
     /// The id is a number the registry assigns, and nothing else reports it:
     /// a schema document names its types without ids, and a type the
     /// extractor coined is in no document at all. Read this to turn a
     /// `type_qname` seen on a recalled memory into the id `create_entity`
     /// takes as `entity_type_id` and `list_entities` takes as `type_id`.
-    pub async fn list_entity_types(&self) -> Result<ListEntityTypesResult, BrainHttpError> {
-        self.send::<(), _>(reqwest::Method::GET, "/v1/entity-types", None, true)
-            .await
+    pub async fn list_entity_types(
+        &self,
+        query: &ListEntityTypesQuery,
+    ) -> Result<ListEntityTypesResult, BrainHttpError> {
+        self.send_with_query::<(), _, _>(
+            reqwest::Method::GET,
+            "/v1/entity-types",
+            Some(query),
+            None,
+            true,
+        )
+        .await
     }
 
     /// Drop one declared predicate or relation type.

@@ -509,7 +509,8 @@ export interface EncodeResult extends HttpMetadata {
   lsn: bigint;
   /** The id the deployment names the memory's space by. */
   spaceId: string;
-  sessionId: bigint;
+  /** `null` for a sessionless memory. */
+  sessionId: bigint | null;
   edgesOutCount: number;
   /** Fingerprint of the embedding model that embedded the text, lowercase hex. */
   embeddingModelFp: string;
@@ -1663,7 +1664,8 @@ export interface MemoryListItem {
   kind: MemoryKind;
   speaker: string | null;
   spaceId?: string;
-  sessionId: bigint;
+  /** `null` for a sessionless memory. */
+  sessionId: bigint | null;
   sessionOrdinal: number | bigint | null;
   lifecycle: MemoryLifecycle;
   /** Brain ingestion time in Unix nanoseconds. */
@@ -1697,6 +1699,9 @@ export type MemoryPipelineStep = {
   stage: MemoryPipelineStage;
   attempt: number;
   at: MemoryTimestamp | null;
+  /** When the stage became runnable in this attempt; `at - queuedAt` is its
+   * span, waiting included. Absent when no queue time was recorded. */
+  queuedAt?: MemoryTimestamp;
 } & (
   | { state: "queued" | "started" | "retrying" | "completed" | "skipped" }
   | { state: "failed"; cause: MemoryPipelineFailureCause }
@@ -1732,6 +1737,71 @@ export interface MemoryReextractResult extends HttpMetadata {
 export interface MemoryRestoreResult extends HttpMetadata {
   memoryId: string;
   outcome: "restored" | "already_active";
+}
+
+/**
+ * What the caller did with one recalled memory: `used` contributed to the
+ * answer, `not_used` was recalled and not used, `wrong` states something the
+ * caller found to be false. `wrong` is a ranking signal, not a correction: a
+ * claim changes only by an explicit supersede or retract.
+ */
+export type MemoryFeedbackVerdict = "used" | "not_used" | "wrong";
+
+/** One memory's verdict in {@link MemoryFeedbackInput}. */
+export interface MemoryFeedbackItem {
+  /** Canonical decimal memory id. */
+  memoryId: string;
+  verdict: MemoryFeedbackVerdict;
+  /** The claim (statement UUID) the verdict is about, when the caller can name one. */
+  statementId?: string;
+}
+
+/**
+ * `memoryFeedback` input: 1 to 64 verdicts, each on a distinct memory. The
+ * edge refuses any other count, or a memory named twice, with `400` naming
+ * `items`.
+ */
+export interface MemoryFeedbackInput {
+  items: MemoryFeedbackItem[];
+}
+
+/** What one feedback request recorded. */
+export interface MemoryFeedbackResult extends HttpMetadata {
+  /** Verdicts applied to memories the space holds. */
+  recorded: number;
+  /**
+   * Memories named in the request that the space does not hold, as canonical
+   * decimal strings; their verdicts were not recorded.
+   */
+  unknown: string[];
+  /** Statement UUIDs the `wrong` memories evidence. */
+  wrongClaims: string[];
+  recordedAtUnixNanos: bigint;
+}
+
+/** Paging for the speakers the selected space's memories name. */
+export interface MemorySpeakersQuery {
+  /** Page size from 1 to 100. Defaults to 50. */
+  limit?: number;
+  /** Opaque hex continuation from the previous page's `nextCursor`. */
+  cursor?: string;
+}
+
+/** One speaker named by at least one current memory. */
+export interface MemorySpeaker {
+  /** The name `memoryList`'s `speaker` filter accepts. */
+  name: string;
+}
+
+export interface MemorySpeakersMeta {
+  /** Absent on the last page. */
+  nextCursor?: string;
+}
+
+/** One cursor page of speakers, in an order that is stable but carries no meaning. */
+export interface MemorySpeakersPage extends HttpMetadata {
+  data: MemorySpeaker[];
+  meta: MemorySpeakersMeta;
 }
 
 export interface MemorySupersedeInput {
@@ -1772,7 +1842,10 @@ export interface MemoryHistoryEntry {
     | "reextracted";
   objectId?: string;
   byMemory?: string;
+  /** The subject a `subject` change acted as. */
   actor?: string;
+  /** Who made the change; absent when none was recorded. */
+  actorKind?: "extraction" | "subject";
 }
 
 export interface MemoryHistoryMeta {
@@ -2295,7 +2368,18 @@ export interface InspectIndex {
   index: "text" | "meaning" | "question" | "graph" | "relationship_search";
   state: MemoryPipelineSummary["state"];
   at: MemoryTimestamp | null;
+  /** What the index holds for this memory, shaped by `index`; present once
+   * the index is settled. */
+  holds?: InspectIndexHolds;
 }
+
+/** What one index holds for a memory. */
+export type InspectIndexHolds =
+  | { terms: number; fields: number }
+  | { dims: number }
+  | { questions: number }
+  | { entities: number; relations: number }
+  | { links: number };
 
 export interface MemoryInspectSections {
   statements?: MemoryInspectSection<InspectStatement>;
@@ -3046,8 +3130,14 @@ export interface SpaceProvision extends HttpMetadata {
   memoryCount: number;
   sessionCount: number;
 }
+/** Paging for the spaces in the caller's namespace. */
 export interface ListSpacesQuery {
+  /** Page size from 1 to 1000. Defaults to 50. */
   limit?: number;
+  /** Opaque lowercase hex continuation from the previous page's `meta.nextCursor`. */
+  cursor?: string;
+  /** Only these spaces, 1 to 200 distinct `spaceId`s; ones not in the caller's namespace are absent from the page. Empty sends no filter. */
+  ids?: string[];
 }
 export interface SpaceSummary {
   /** The id the deployment names the space by. */
@@ -3057,14 +3147,23 @@ export interface SpaceSummary {
   memoryCount: number;
   sessionCount: number;
 }
-export interface ListSpacesResult extends HttpMetadata {
-  spaces: SpaceSummary[];
+export interface ListSpacesMeta {
+  /** Absent on the last page. */
+  nextCursor?: string;
   /**
    * `false` when the listing covered only the caller's shard. Treat a `false`
    * as partial: concluding a space is gone from an incomplete listing is the
    * failure this field exists to prevent.
    */
   crossShardComplete: boolean;
+}
+/**
+ * One cursor page of spaces. A page can hold fewer than `limit` spaces, even
+ * none, and still carry `meta.nextCursor`: page until it is absent.
+ */
+export interface ListSpacesResult extends HttpMetadata {
+  data: SpaceSummary[];
+  meta: ListSpacesMeta;
 }
 /** A figure the engine reports exactly, or says it cannot report now. */
 export type Known<T> = { state: "exact"; value: T } | { state: "unknown"; reason: UnknownReason };
@@ -3415,8 +3514,12 @@ export interface SessionProvision extends HttpMetadata {
   lastActiveUnixNanos: bigint;
   memoryCount: number;
 }
+/** Paging for the sessions in the caller's space. */
 export interface ListSessionsQuery {
+  /** Page size from 1 to 1000. Defaults to 50. */
   limit?: number;
+  /** Opaque lowercase hex continuation from the previous page's `meta.nextCursor`. */
+  cursor?: string;
 }
 export interface SessionSummary {
   sessionId: bigint;
@@ -3433,10 +3536,20 @@ export interface SessionDetail extends HttpMetadata {
   lastActive: MemoryTimestamp;
 }
 
-export interface ListSessionsResult extends HttpMetadata {
+export interface ListSessionsMeta {
   /** The id the deployment names the space by; a request may send it back to address the same space. */
   spaceId: string;
-  sessions: SessionSummary[];
+  /** Absent on the last page. */
+  nextCursor?: string;
+}
+/**
+ * One cursor page of sessions, most recently active first. A page can hold
+ * fewer than `limit` sessions, even none, and still carry `meta.nextCursor`:
+ * page until it is absent.
+ */
+export interface ListSessionsResult extends HttpMetadata {
+  data: SessionSummary[];
+  meta: ListSessionsMeta;
 }
 export interface DeleteSessionQuery {
   /** The irreversible form, which has to be asked for by name. */
@@ -3618,9 +3731,25 @@ export interface Extractor {
   schemaVersion: number;
   createdAtUnixNanos: bigint;
 }
+/** Paging for the extractors the caller's scope resolves. */
+export interface ListExtractorsQuery {
+  /** Page size from 1 to 1000. Defaults to 50. */
+  limit?: number;
+  /** Opaque lowercase hex continuation from the previous page's `meta.nextCursor`. */
+  cursor?: string;
+}
+export interface ListExtractorsMeta {
+  /** Absent on the last page. */
+  nextCursor?: string;
+}
+/**
+ * One cursor page of extractors, ordered by qualified name. A page can hold
+ * fewer than `limit` rows, even none, and still carry `meta.nextCursor`: page
+ * until it is absent.
+ */
 export interface ListExtractorsResult extends HttpMetadata {
-  items: Extractor[];
-  total: number;
+  data: Extractor[];
+  meta: ListExtractorsMeta;
 }
 export interface DropSchemaQuery {
   /**
@@ -3837,7 +3966,8 @@ export interface SubscriptionEvent {
   eventType: string;
   /** A 128-bit decimal string. */
   memoryId: string;
-  sessionId: bigint;
+  /** `null` for a sessionless memory. */
+  sessionId: bigint | null;
   text: string;
   kind: MemoryKind;
   salience: number;
@@ -4067,8 +4197,23 @@ export interface EntityType {
   createdAtUnixNanos: bigint;
 }
 
-/** `listEntityTypes` result. */
+/** Paging for the entity types the caller's scope resolves. */
+export interface ListEntityTypesQuery {
+  /** Page size from 1 to 1000. Defaults to 50. */
+  limit?: number;
+  /** Opaque lowercase hex continuation from the previous page's `meta.nextCursor`. */
+  cursor?: string;
+}
+export interface ListEntityTypesMeta {
+  /** Absent on the last page. */
+  nextCursor?: string;
+}
+/**
+ * One cursor page of entity types, ordered by type name. A page can hold
+ * fewer than `limit` rows, even none, and still carry `meta.nextCursor`: page
+ * until it is absent.
+ */
 export interface ListEntityTypesResult extends HttpMetadata {
-  items: EntityType[];
-  total: number;
+  data: EntityType[];
+  meta: ListEntityTypesMeta;
 }

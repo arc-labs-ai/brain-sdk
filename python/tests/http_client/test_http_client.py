@@ -55,6 +55,14 @@ from brain_db_sdk.http import (
     GraphStatement,
     InstantTimePoint,
     KnownUnknown,
+    ListEntityTypesMeta,
+    ListEntityTypesResult,
+    ListExtractorsMeta,
+    ListExtractorsResult,
+    ListSessionsMeta,
+    ListSessionsResult,
+    ListSpacesMeta,
+    ListSpacesResult,
     LlmProviderDefaults,
     MemoryListTotal,
     MemoryListTotalExactness,
@@ -99,11 +107,14 @@ from brain_db_sdk.http.types import (
     LifecycleEvent,
     LifecycleObligation,
     LifecycleStateKind,
+    MemoryFeedbackItem,
+    MemoryFeedbackVerdict,
     MemoryHistoryChange,
     MemoryKindCounts,
     MemoryReextractOutcome,
     MemoryRelatedGroupKind,
     MemoryRestoreOutcome,
+    MemorySpeaker,
     RestoredEvent,
     SpaceCounts,
     StoreClassBytes,
@@ -174,6 +185,7 @@ def _serve(rec: _Recorder):
                     "path": self.path,
                     "auth": self.headers.get("authorization"),
                     "space": self.headers.get("x-brain-space"),
+                    "idempotency_key": self.headers.get("idempotency-key"),
                     "content_type": self.headers.get("content-type"),
                     "body": json.loads(raw) if raw else None,
                     "raw": raw.decode() if raw else "",
@@ -447,7 +459,7 @@ def test_write_assertion_contract_recall_decodes_claims_edges_and_promoted_time(
     assert (out.is_final, out.cumulative_count, out.estimated_remaining) == (True, 1, 0)
     assert (out.empty_reason, out.emptied_by_state) == (None, None)
     memory = out.memories[0]
-    assert memory.session_id == 0
+    assert memory.session_id is None
     assert memory.edges == [RecallEdge(target="43", kind="supports", weight=0.5)]
     assert memory.contributing_retrievers == ["semantic", "lexical"]
     assert memory.kind == "episodic"
@@ -3208,7 +3220,7 @@ def test_whoami_and_session_results_name_the_space_by_the_deployment_id(edge) ->
             },
             {},
         ),
-        (200, {**ids, "sessions": []}, {}),
+        (200, {"data": [], "meta": ids}, {}),
         (200, {**ids, "session_id": "7", "existed": True, "memories_forgotten": 0}, {}),
     ]
     me = client.whoami()
@@ -3216,7 +3228,7 @@ def test_whoami_and_session_results_name_the_space_by_the_deployment_id(edge) ->
     assert not hasattr(me, "brain_space_id")
     for result in (
         client.create_session(7),
-        client.list_sessions(),
+        client.list_sessions().meta,
         client.delete_session(7),
     ):
         assert result.space_id == "s"
@@ -3603,7 +3615,7 @@ def test_space_results_name_the_space_by_space_id(edge) -> None:
     }
     rec.responses = [
         (200, {**summary, "created": True}, {}),
-        (200, {"spaces": [summary], "cross_shard_complete": True}, {}),
+        (200, {"data": [summary], "meta": {"cross_shard_complete": True}}, {}),
         (200, {"space_id": "s", "existed": True, "memories_forgotten": 3}, {}),
         (
             200,
@@ -3618,7 +3630,7 @@ def test_space_results_name_the_space_by_space_id(edge) -> None:
         ),
     ]
     assert client.create_space().space_id == "s"
-    assert client.list_spaces().spaces[0].space_id == "s"
+    assert client.list_spaces().data[0].space_id == "s"
     assert client.delete_space().space_id == "s"
     state = client.space_state("s")
     assert state.counts == KnownUnknown("rebuilding")
@@ -3959,6 +3971,252 @@ def test_memory_restore(edge) -> None:
     with pytest.raises(BrainHttpError) as exc:
         client.memory_restore("42")
     assert (exc.value.status, exc.value.code) == (404, "resource.not_found")
+
+
+_FEEDBACK_REFUSAL = {
+    "type": "about:blank",
+    "title": "Bad Request",
+    "status": 400,
+    "code": "request.invalid",
+    "detail": "items: must hold 1 to 64 distinct memories",
+    "instance": "/v1/memories/feedback",
+    "trace_id": "trace-1",
+}
+
+
+def test_memory_feedback(edge) -> None:
+    client, rec = edge
+    client = client.with_idempotency_key("feedback-42")
+    wide = str((1 << 128) - 1)
+    rec.responses = [
+        (503, {"code": "engine.unavailable", "detail": "shard restarting"}, {}),
+        (
+            200,
+            '{"recorded":1,"unknown":["' + wide + '"],'
+            '"wrong_claims":["0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b"],'
+            '"recorded_at_unix_nanos":1792843455566064875}',
+            {},
+        ),
+        (
+            200,
+            {"recorded": 1, "unknown": [42], "wrong_claims": [], "recorded_at_unix_nanos": 1},
+            {},
+        ),
+        (400, _FEEDBACK_REFUSAL, {"content-type": "application/problem+json"}),
+    ]
+    items = [
+        MemoryFeedbackItem("42", MemoryFeedbackVerdict.USED),
+        MemoryFeedbackItem(
+            wide, MemoryFeedbackVerdict.WRONG, "0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b"
+        ),
+        MemoryFeedbackItem("7", MemoryFeedbackVerdict.NOT_USED),
+    ]
+
+    result = client.memory_feedback(items)
+    assert result.recorded == 1
+    assert result.unknown == [wide]
+    assert result.wrong_claims == ["0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b"]
+    assert result.recorded_at_unix_nanos == 1792843455566064875
+    with pytest.raises(ValueError, match="unknown"):
+        client.memory_feedback(items)
+    with pytest.raises(BrainHttpError) as exc:
+        client.memory_feedback([])
+    assert (exc.value.status, exc.value.code) == (400, "request.invalid")
+    assert exc.value.message.startswith("items:")
+
+    assert len(rec.requests) == 4, "the 503 is retried and the 400 is not"
+    for request in rec.requests:
+        assert (request["method"], request["path"]) == ("POST", "/v1/memories/feedback")
+        assert request["idempotency_key"] == "feedback-42"
+    expected = {
+        "items": [
+            {"memory_id": "42", "verdict": "used"},
+            {
+                "memory_id": wide,
+                "verdict": "wrong",
+                "statement_id": "0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b",
+            },
+            {"memory_id": "7", "verdict": "not_used"},
+        ]
+    }
+    assert rec.requests[0]["body"] == expected
+    assert rec.requests[1]["body"] == expected
+    assert rec.requests[3]["body"] == {"items": []}
+
+
+def test_memory_feedback_without_a_key_mints_one_per_call(edge) -> None:
+    client, rec = edge
+    reply = {"recorded": 1, "unknown": [], "wrong_claims": [], "recorded_at_unix_nanos": 1}
+    rec.responses = [
+        (503, {"code": "engine.unavailable", "detail": "shard restarting"}, {}),
+        (200, reply, {}),
+        (200, reply, {}),
+    ]
+    items = [MemoryFeedbackItem("42", MemoryFeedbackVerdict.USED)]
+    client.memory_feedback(items)
+    client.memory_feedback(items)
+
+    keys = [request["idempotency_key"] for request in rec.requests]
+    assert len(keys) == 3
+    assert all(keys)
+    assert keys[0] == keys[1], "a retry repeats its call's key"
+    assert keys[1] != keys[2], "a new call is a new write"
+
+
+def test_list_memory_speakers(edge) -> None:
+    client, rec = edge
+    rec.responses = [
+        (
+            200,
+            {"data": [{"name": "Ada"}, {"name": "Grace Hopper"}], "meta": {"next_cursor": "0a1b"}},
+            {},
+        ),
+        (200, {"data": [], "meta": {}}, {}),
+        (
+            400,
+            {
+                "type": "about:blank",
+                "title": "Bad Request",
+                "status": 400,
+                "code": "request.invalid",
+                "detail": "limit: must be in 1..=100",
+                "instance": "/v1/memories/speakers",
+                "trace_id": "trace-1",
+            },
+            {"content-type": "application/problem+json"},
+        ),
+    ]
+
+    page = client.list_memory_speakers(limit=2, cursor="ff00")
+    assert page.data == [MemorySpeaker("Ada"), MemorySpeaker("Grace Hopper")]
+    assert page.meta.next_cursor == "0a1b"
+    last = client.list_memory_speakers()
+    assert last.data == []
+    assert last.meta.next_cursor is None
+    with pytest.raises(BrainHttpError) as exc:
+        client.list_memory_speakers(limit=0)
+    assert (exc.value.status, exc.value.code) == (400, "request.invalid")
+
+    assert [(r["method"], r["path"]) for r in rec.requests] == [
+        ("GET", "/v1/memories/speakers?limit=2&cursor=ff00"),
+        ("GET", "/v1/memories/speakers"),
+        ("GET", "/v1/memories/speakers?limit=0"),
+    ]
+    assert all(r["idempotency_key"] is None for r in rec.requests)
+
+
+_SESSION_ROW = {
+    "session_id": "7",
+    "created_at_unix_nanos": 1,
+    "last_active_unix_nanos": 2,
+    "title": None,
+    "memory_count": 3,
+}
+_SPACE_ROW = {
+    "space_id": "s",
+    "created_at_unix_nanos": 1,
+    "last_active_unix_nanos": 2,
+    "memory_count": 3,
+    "session_count": 4,
+}
+_ENTITY_TYPE_ROW = {
+    "entity_type_id": 1,
+    "type_qname": "org:Person",
+    "declared": True,
+    "created_at_unix_nanos": 5,
+}
+_EXTRACTOR_ROW = {
+    "extractor_id": 7,
+    "namespace": "org",
+    "name": "org.default",
+    "kind": "llm",
+    "schema_version": 1,
+    "created_at_unix_nanos": 5,
+}
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "row", "meta"),
+    [
+        ("list_sessions", "/v1/sessions", _SESSION_ROW, {"space_id": "s"}),
+        ("list_spaces", "/v1/spaces", _SPACE_ROW, {"cross_shard_complete": False}),
+        ("list_entity_types", "/v1/entity-types", _ENTITY_TYPE_ROW, {}),
+        ("list_extractors", "/v1/extractors", _EXTRACTOR_ROW, {}),
+    ],
+)
+def test_list_routes_page_by_cursor(edge, method, path, row, meta) -> None:
+    client, rec = edge
+    rec.responses = [
+        (200, {"data": [row], "meta": {**meta, "next_cursor": "0a1b"}}, {}),
+        (200, {"data": [], "meta": meta}, {}),
+    ]
+    page = getattr(client, method)(limit=1, cursor="ff00")
+    assert len(page.data) == 1
+    assert page.meta.next_cursor == "0a1b"
+    last = getattr(client, method)()
+    assert last.data == []
+    assert last.meta.next_cursor is None
+    assert [(r["method"], r["path"]) for r in rec.requests] == [
+        ("GET", f"{path}?limit=1&cursor=ff00"),
+        ("GET", path),
+    ]
+    assert all(r["idempotency_key"] is None for r in rec.requests)
+
+
+def test_list_spaces_filters_by_comma_joined_ids(edge) -> None:
+    client, rec = edge
+    page = {"data": [], "meta": {"cross_shard_complete": True}}
+    rec.responses = [(200, page, {}), (200, page, {})]
+    client.list_spaces(limit=2, cursor="ff", ids=["a", "b"])
+    client.list_spaces(limit=2, ids=[])
+    assert [(r["method"], r["path"]) for r in rec.requests] == [
+        ("GET", "/v1/spaces?limit=2&cursor=ff&ids=a%2Cb"),
+        ("GET", "/v1/spaces?limit=2"),
+    ]
+    with pytest.raises(BrainHttpError, match="at most 200 space IDs"):
+        client.list_spaces(ids=[f"s{i}" for i in range(201)])
+    assert len(rec.requests) == 2
+
+
+def test_list_route_rows_and_meta_decode() -> None:
+    sessions = ListSessionsResult.from_dict({"data": [_SESSION_ROW], "meta": {"space_id": "s"}})
+    assert (sessions.data[0].session_id, sessions.data[0].memory_count) == (7, 3)
+    assert sessions.meta == ListSessionsMeta(space_id="s", next_cursor=None)
+    spaces = ListSpacesResult.from_dict(
+        {"data": [_SPACE_ROW], "meta": {"next_cursor": "ab", "cross_shard_complete": True}}
+    )
+    assert spaces.data[0].session_count == 4
+    assert spaces.meta == ListSpacesMeta(next_cursor="ab", cross_shard_complete=True)
+    types = ListEntityTypesResult.from_dict({"data": [_ENTITY_TYPE_ROW], "meta": {}})
+    assert types.data[0].type_qname == "org:Person"
+    assert types.meta == ListEntityTypesMeta(next_cursor=None)
+    extractors = ListExtractorsResult.from_dict(
+        {"data": [_EXTRACTOR_ROW], "meta": {"next_cursor": "01"}}
+    )
+    assert extractors.data[0].kind == "llm"
+    assert extractors.meta == ListExtractorsMeta(next_cursor="01")
+
+
+@pytest.mark.parametrize(
+    ("result", "body", "field"),
+    [
+        (ListSessionsResult, {"data": [], "meta": {}}, "meta.space_id"),
+        (ListSessionsResult, {"sessions": [], "space_id": "s"}, "meta"),
+        (
+            ListSpacesResult,
+            {"data": [], "meta": {"next_cursor": "ab"}},
+            "meta.cross_shard_complete",
+        ),
+        (ListSpacesResult, {"spaces": [], "cross_shard_complete": True}, "meta"),
+        (ListEntityTypesResult, {"data": [], "meta": {"next_cursor": 5}}, "meta.next_cursor"),
+        (ListEntityTypesResult, {"items": [], "total": 0}, "meta"),
+        (ListExtractorsResult, {"data": {}, "meta": {}}, "data"),
+        (ListExtractorsResult, {"data": [], "meta": []}, "meta"),
+    ],
+)
+def test_list_route_malformed_page_is_refused(result, body, field) -> None:
+    with pytest.raises(ValueError, match=field):
+        result.from_dict(body)
 
 
 def test_memory_supersede(edge) -> None:

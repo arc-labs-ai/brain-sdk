@@ -79,7 +79,7 @@ fn recall_fixture(retrievers: Value, matched_created_at: &Value) -> Value {
         "salience_now": 0.5,
         "kind": "semantic",
         "space_id": null,
-        "session_id": "0",
+        "session_id": null,
         "ingested_at": "2",
         "creator": null,
         "created_at": matched_created_at,

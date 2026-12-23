@@ -279,7 +279,7 @@ describe("enumerations", () => {
         would_be_version: 2,
         validation_errors: [{ code: "x", message: "y", severity: "warning" }],
       },
-      { items: [{ extractor_id: 1, kind: "llm" }], total: 1 },
+      { data: [{ extractor_id: 1, kind: "llm" }], meta: {} },
       { namespace: "ns", target_kind: "relation_type", validation_errors: [] },
       {
         counts: { state: "unknown", reason: "rebuilding" },
@@ -307,7 +307,7 @@ describe("enumerations", () => {
     );
     const validated = await client.validateSchema({ schemaDocument: "x" });
     expect(validated.validationErrors[0]?.severity).toBe("warning");
-    expect((await client.listExtractors()).items[0]?.kind).toBe("llm");
+    expect((await client.listExtractors()).data[0]?.kind).toBe("llm");
     expect((await client.dropSchema("relation_type", "knows")).targetKind).toBe("relation_type");
     const state = await client.spaceState("notes");
     expect(state.counts).toEqual({ state: "unknown", reason: "rebuilding" });
@@ -466,7 +466,10 @@ describe("identity, spaces, sessions and credentials", () => {
         permissions: {},
       },
       { space_id: "s", created: true, created_at_unix_nanos: 1, last_active_unix_nanos: 1 },
-      { spaces: [{ space_id: "s", created_at_unix_nanos: 1 }], cross_shard_complete: true },
+      {
+        data: [{ space_id: "s", created_at_unix_nanos: 1 }],
+        meta: { cross_shard_complete: true },
+      },
       { space_id: "s", existed: true, memories_forgotten: 2 },
       { space_id: "s", session_id: "7", created: true },
       new Response(
@@ -478,7 +481,7 @@ describe("identity, spaces, sessions and credentials", () => {
     expect(me.space).toBe("notes");
     expect(me).not.toHaveProperty("brainSpaceId");
     expect((await client.createSpace()).spaceId).toBe("s");
-    expect((await client.listSpaces()).spaces[0]?.spaceId).toBe("s");
+    expect((await client.listSpaces()).data[0]?.spaceId).toBe("s");
     expect((await client.deleteSpace()).spaceId).toBe("s");
     expect(await client.createSession({ sessionId: 7n })).toMatchObject({
       spaceId: "s",

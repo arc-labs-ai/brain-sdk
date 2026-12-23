@@ -424,7 +424,10 @@ function toCamelRecord(value: Record<string, unknown>): Record<string, unknown> 
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value)) {
     const key = k.replace(/_([a-z0-9])/g, (_m, c: string) => c.toUpperCase());
-    if (DECIMAL_RESPONSE_KEYS.has(key)) {
+    if (key === "sessionId" && v === null) {
+      // A sessionless memory has no session.
+      out[key] = null;
+    } else if (DECIMAL_RESPONSE_KEYS.has(key)) {
       out[key] = decodeDecimalId(v, snakeCase(key));
     } else if (key === "createdAt" && typeof v !== "number") {
       // A session's `created_at` is a plain timestamp; a memory's is a source clock.
@@ -448,9 +451,8 @@ function toCamelRecord(value: Record<string, unknown>): Record<string, unknown> 
     } else if (isWideField(key)) {
       out[key] = widen(v);
     } else if (key === "sessions" && Array.isArray(v)) {
-      // `sessions` is a list of session ids on a filter and a list of session
-      // objects on a listing; only the ids are integers to widen.
-      out[key] = v.map((item) => (typeof item === "number" ? widen(item) : toCamelKeys(item)));
+      // A `sessions` list is a list of session ids.
+      out[key] = v.map(widen);
     } else {
       out[key] = toCamelKeys(v);
     }

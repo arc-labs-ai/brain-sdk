@@ -460,7 +460,7 @@ export const RESULT_NAMES = {
   statementHistory: { items: STATEMENT },
   schemaErrors: SCHEMA_ERRORS,
   dropSchema: { ...SCHEMA_ERRORS, targetKind: SCHEMA_DROP_TARGET },
-  extractors: { items: { kind: EXTRACTOR_KIND } },
+  extractors: { data: { kind: EXTRACTOR_KIND } },
   spaceState: { counts: { reason: UNKNOWN_REASON }, storedBytes: { reason: UNKNOWN_REASON } },
   subscriptionEvent: {
     kind: MEMORY_KIND,

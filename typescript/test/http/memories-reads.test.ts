@@ -141,6 +141,17 @@ describe("scoped Memories HTTP reads", () => {
     });
   });
 
+  it("reads a sessionless memory row's null session_id as null", async () => {
+    const { client } = mockReads(
+      Response.json({
+        data: [{ ...memory, session_id: null }],
+        meta: { total: { exactness: "unknown" } },
+      }),
+    );
+    const page = await client.memoryList();
+    expect(page.data[0]?.sessionId).toBeNull();
+  });
+
   it.each(["08", "8a", "18446744073709551616", 8])(
     "rejects a memory row with invalid session_id %j",
     async (invalidSessionId) => {

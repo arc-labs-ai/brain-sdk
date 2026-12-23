@@ -1025,7 +1025,7 @@
     {
      "name": "session_id",
      "serde": {},
-     "shape": "string"
+     "shape": "opt(string)"
     },
     {
      "name": "edges_out_count",
@@ -1894,6 +1894,13 @@
      "name": "at",
      "serde": {},
      "shape": "opt(int)"
+    },
+    {
+     "name": "holds",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(InspectIndexHoldsDto)"
     }
    ]
   },
@@ -2622,31 +2629,87 @@
     }
    ]
   },
+  "ListEntityTypesMetaDto": {
+   "fields": [
+    {
+     "name": "next_cursor",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(string)"
+    }
+   ]
+  },
+  "ListEntityTypesQuery": {
+   "fields": [
+    {
+     "name": "limit",
+     "serde": {},
+     "shape": "opt(string)"
+    },
+    {
+     "name": "cursor",
+     "serde": {},
+     "shape": "opt(string)"
+    }
+   ],
+   "serde": {
+    "deny_unknown_fields": true
+   }
+  },
   "ListEntityTypesResponseDto": {
    "fields": [
     {
-     "name": "items",
+     "name": "data",
      "serde": {},
      "shape": "list(EntityTypeDto)"
     },
     {
-     "name": "total",
+     "name": "meta",
      "serde": {},
-     "shape": "int"
+     "shape": "ListEntityTypesMetaDto"
     }
    ]
+  },
+  "ListExtractorsMetaDto": {
+   "fields": [
+    {
+     "name": "next_cursor",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(string)"
+    }
+   ]
+  },
+  "ListExtractorsQuery": {
+   "fields": [
+    {
+     "name": "limit",
+     "serde": {},
+     "shape": "opt(string)"
+    },
+    {
+     "name": "cursor",
+     "serde": {},
+     "shape": "opt(string)"
+    }
+   ],
+   "serde": {
+    "deny_unknown_fields": true
+   }
   },
   "ListExtractorsResponseDto": {
    "fields": [
     {
-     "name": "items",
+     "name": "data",
      "serde": {},
      "shape": "list(ExtractorDto)"
     },
     {
-     "name": "total",
+     "name": "meta",
      "serde": {},
-     "shape": "int"
+     "shape": "ListExtractorsMetaDto"
     }
    ]
   },
@@ -2791,18 +2854,7 @@
     }
    ]
   },
-  "ListSessionsQuery": {
-   "fields": [
-    {
-     "name": "limit",
-     "serde": {
-      "default": true
-     },
-     "shape": "opt(int)"
-    }
-   ]
-  },
-  "ListSessionsResponseDto": {
+  "ListSessionsMetaDto": {
    "fields": [
     {
      "name": "space_id",
@@ -2810,9 +2862,58 @@
      "shape": "string"
     },
     {
-     "name": "sessions",
+     "name": "next_cursor",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(string)"
+    }
+   ]
+  },
+  "ListSessionsQuery": {
+   "fields": [
+    {
+     "name": "limit",
+     "serde": {},
+     "shape": "opt(string)"
+    },
+    {
+     "name": "cursor",
+     "serde": {},
+     "shape": "opt(string)"
+    }
+   ],
+   "serde": {
+    "deny_unknown_fields": true
+   }
+  },
+  "ListSessionsResponseDto": {
+   "fields": [
+    {
+     "name": "data",
      "serde": {},
      "shape": "list(SessionSummaryDto)"
+    },
+    {
+     "name": "meta",
+     "serde": {},
+     "shape": "ListSessionsMetaDto"
+    }
+   ]
+  },
+  "ListSpacesMetaDto": {
+   "fields": [
+    {
+     "name": "next_cursor",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(string)"
+    },
+    {
+     "name": "cross_shard_complete",
+     "serde": {},
+     "shape": "bool"
     }
    ]
   },
@@ -2820,24 +2921,35 @@
    "fields": [
     {
      "name": "limit",
-     "serde": {
-      "default": true
-     },
-     "shape": "opt(int)"
+     "serde": {},
+     "shape": "opt(string)"
+    },
+    {
+     "name": "cursor",
+     "serde": {},
+     "shape": "opt(string)"
+    },
+    {
+     "name": "ids",
+     "serde": {},
+     "shape": "opt(string)"
     }
-   ]
+   ],
+   "serde": {
+    "deny_unknown_fields": true
+   }
   },
   "ListSpacesResponseDto": {
    "fields": [
     {
-     "name": "spaces",
+     "name": "data",
      "serde": {},
      "shape": "list(SpaceSummaryDto)"
     },
     {
-     "name": "cross_shard_complete",
+     "name": "meta",
      "serde": {},
-     "shape": "bool"
+     "shape": "ListSpacesMetaDto"
     }
    ]
   },
@@ -3112,7 +3224,7 @@
     {
      "name": "session_id",
      "serde": {},
-     "shape": "string"
+     "shape": "opt(string)"
     },
     {
      "name": "session_ordinal",
@@ -3237,6 +3349,66 @@
     }
    ]
   },
+  "MemoryFeedbackBody": {
+   "fields": [
+    {
+     "name": "items",
+     "serde": {},
+     "shape": "list(MemoryFeedbackItemDto)"
+    }
+   ],
+   "serde": {
+    "deny_unknown_fields": true
+   }
+  },
+  "MemoryFeedbackItemDto": {
+   "fields": [
+    {
+     "name": "memory_id",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "verdict",
+     "serde": {},
+     "shape": "MemoryFeedbackVerdictDto"
+    },
+    {
+     "name": "statement_id",
+     "serde": {
+      "default": true
+     },
+     "shape": "opt(string)"
+    }
+   ],
+   "serde": {
+    "deny_unknown_fields": true
+   }
+  },
+  "MemoryFeedbackResponseDto": {
+   "fields": [
+    {
+     "name": "recorded",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "unknown",
+     "serde": {},
+     "shape": "list(string)"
+    },
+    {
+     "name": "wrong_claims",
+     "serde": {},
+     "shape": "list(string)"
+    },
+    {
+     "name": "recorded_at_unix_nanos",
+     "serde": {},
+     "shape": "int"
+    }
+   ]
+  },
   "MemoryHistoryEntryDto": {
    "fields": [
     {
@@ -3269,6 +3441,13 @@
       "skip_serializing_if": "Option::is_none"
      },
      "shape": "opt(string)"
+    },
+    {
+     "name": "actor_kind",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(MemoryHistoryActorKindDto)"
     }
    ]
   },
@@ -3400,7 +3579,7 @@
     {
      "name": "session_id",
      "serde": {},
-     "shape": "string"
+     "shape": "opt(string)"
     },
     {
      "name": "session_ordinal",
@@ -3719,7 +3898,7 @@
     {
      "name": "session_id",
      "serde": {},
-     "shape": "string"
+     "shape": "opt(string)"
     },
     {
      "name": "session_ordinal",
@@ -3927,6 +4106,14 @@
     {
      "name": "at",
      "serde": {},
+     "shape": "opt(int)"
+    },
+    {
+     "name": "queued_at",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
      "shape": "opt(int)"
     }
    ]
@@ -4164,6 +4351,57 @@
      "shape": "opt(string)"
     }
    ]
+  },
+  "MemorySpeakerDto": {
+   "fields": [
+    {
+     "name": "name",
+     "serde": {},
+     "shape": "string"
+    }
+   ]
+  },
+  "MemorySpeakersMetaDto": {
+   "fields": [
+    {
+     "name": "next_cursor",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(string)"
+    }
+   ]
+  },
+  "MemorySpeakersPageDto": {
+   "fields": [
+    {
+     "name": "data",
+     "serde": {},
+     "shape": "list(MemorySpeakerDto)"
+    },
+    {
+     "name": "meta",
+     "serde": {},
+     "shape": "MemorySpeakersMetaDto"
+    }
+   ]
+  },
+  "MemorySpeakersQuery": {
+   "fields": [
+    {
+     "name": "limit",
+     "serde": {},
+     "shape": "opt(string)"
+    },
+    {
+     "name": "cursor",
+     "serde": {},
+     "shape": "opt(string)"
+    }
+   ],
+   "serde": {
+    "deny_unknown_fields": true
+   }
   },
   "MemorySupersedeBody": {
    "fields": [
@@ -8586,7 +8824,7 @@
     {
      "name": "session_id",
      "serde": {},
-     "shape": "string"
+     "shape": "opt(string)"
     },
     {
      "name": "text",
@@ -10335,6 +10573,73 @@
     }
    ]
   },
+  "InspectIndexHoldsDto": {
+   "serde": {
+    "untagged": true
+   },
+   "variants": [
+    {
+     "fields": [
+      {
+       "name": "terms",
+       "serde": {},
+       "shape": "int"
+      },
+      {
+       "name": "fields",
+       "serde": {},
+       "shape": "int"
+      }
+     ],
+     "name": "Text"
+    },
+    {
+     "fields": [
+      {
+       "name": "dims",
+       "serde": {},
+       "shape": "int"
+      }
+     ],
+     "name": "Meaning"
+    },
+    {
+     "fields": [
+      {
+       "name": "questions",
+       "serde": {},
+       "shape": "int"
+      }
+     ],
+     "name": "Question"
+    },
+    {
+     "fields": [
+      {
+       "name": "entities",
+       "serde": {},
+       "shape": "int"
+      },
+      {
+       "name": "relations",
+       "serde": {},
+       "shape": "int"
+      }
+     ],
+     "name": "Graph"
+    },
+    {
+     "fields": [
+      {
+       "name": "links",
+       "serde": {},
+       "shape": "int"
+      }
+     ],
+     "name": "RelationshipSearch"
+    }
+   ]
+  },
   "InspectIndexNameWire": {
    "serde": {
     "rename_all": "snake_case"
@@ -10675,6 +10980,35 @@
     },
     {
      "name": "Turn"
+    }
+   ]
+  },
+  "MemoryFeedbackVerdictDto": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Used"
+    },
+    {
+     "name": "NotUsed"
+    },
+    {
+     "name": "Wrong"
+    }
+   ]
+  },
+  "MemoryHistoryActorKindDto": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Extraction"
+    },
+    {
+     "name": "Subject"
     }
    ]
   },
@@ -12685,7 +13019,7 @@
    "method": "GET",
    "path": "/v1/entity-types",
    "plane": "data",
-   "query": null,
+   "query": "ListEntityTypesQuery",
    "request_body": null,
    "response": "ListEntityTypesResponseDto"
   },
@@ -12694,7 +13028,7 @@
    "method": "GET",
    "path": "/v1/extractors",
    "plane": "data",
-   "query": null,
+   "query": "ListExtractorsQuery",
    "request_body": null,
    "response": "ListExtractorsResponseDto"
   },
@@ -12796,6 +13130,24 @@
    "query": null,
    "request_body": "EncodeBody",
    "response": "EncodeResponseDto"
+  },
+  {
+   "handler": "memory::feedback",
+   "method": "POST",
+   "path": "/v1/memories/feedback",
+   "plane": "data",
+   "query": null,
+   "request_body": "MemoryFeedbackBody",
+   "response": "MemoryFeedbackResponseDto"
+  },
+  {
+   "handler": "memory::speakers",
+   "method": "GET",
+   "path": "/v1/memories/speakers",
+   "plane": "data",
+   "query": "MemorySpeakersQuery",
+   "request_body": null,
+   "response": "MemorySpeakersPageDto"
   },
   {
    "handler": "memory::encode_vector",

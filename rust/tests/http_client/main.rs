@@ -19,9 +19,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use brain_db_sdk::http::types::{
-    Count, LifecycleFailureCause, MemoryHistoryChange, MemoryHistoryQuery, MemoryKindCounts,
-    MemoryPipelineStageState, MemoryReextractOutcome, MemoryRelatedGroupKind, MemoryRelatedQuery,
-    MemoryRestoreOutcome, MemorySupersedeInput,
+    Count, LifecycleFailureCause, MemoryFeedbackInput, MemoryFeedbackItem, MemoryFeedbackVerdict,
+    MemoryHistoryChange, MemoryHistoryQuery, MemoryKindCounts, MemoryPipelineStageState,
+    MemoryReextractOutcome, MemoryRelatedGroupKind, MemoryRelatedQuery, MemoryRestoreOutcome,
+    MemorySpeaker, MemorySpeakersQuery, MemorySupersedeInput,
 };
 use brain_db_sdk::http::{
     AdmissionDisposition, AdmitReceiptView, AnchorOffsetView, AnchorRelation, AssertionFallback,
@@ -31,8 +32,9 @@ use brain_db_sdk::http::{
     DeleteSessionQuery, EdgeKind, EncodeVectorInput, ExtractionMode, FeedItem, ForgetInput,
     GenericRelationSlot, GetRelationQuery, GetStatementQuery, GraphEdgeLabel, GraphFetchQuery,
     HttpRetryPolicy, Known, LifecycleStage, LifecycleState, LinkKind, ListEntitiesQuery,
-    ListRelationsQuery, ListSessionsQuery, ListStatementsQuery, MemoryKind, MemoryLifecycle,
-    MemoryListDir, MemoryListPipeline, MemoryListQuery, MemoryListSort, MemoryListState,
+    ListEntityTypesQuery, ListExtractorsQuery, ListRelationsQuery, ListSessionsQuery,
+    ListSpacesQuery, ListStatementsQuery, MemoryKind, MemoryLifecycle, MemoryListDir,
+    MemoryListPipeline, MemoryListQuery, MemoryListSort, MemoryListState,
     MemoryPipelineFailureCause, MemoryPipelineStage, MemoryPipelineSummary, MemoryTotal, Modality,
     OpenRelationLabel, Polarity, PredicateResolution, QuantityBoundView, QuantityValue,
     QuestionView, RecallCell, RecallClaimRelation, RecallInput, RecallPropertyCardinality,
@@ -54,6 +56,7 @@ struct Seen {
     path: String,
     auth: Option<String>,
     space: Option<String>,
+    idempotency_key: Option<String>,
     body: String,
 }
 
@@ -148,6 +151,7 @@ async fn mock_edge_with(replies: Vec<(u16, &str)>, dedup: bool) -> MockEdge {
                     path: parts.next().unwrap_or_default().to_string(),
                     auth: header(&head, "authorization"),
                     space: header(&head, "x-brain-space"),
+                    idempotency_key: header(&head, "idempotency-key"),
                     body: String::from_utf8_lossy(&buf[head_end..]).to_string(),
                 };
 
@@ -234,7 +238,7 @@ fn dedup_reply(st: &mut State, sent: &str) -> Option<(u16, String)> {
 /// The `EncodeResponseDto` fields after `auto_edges_added`, for an
 /// acknowledged write with no trace.
 const ENCODE_TAIL: &str = r#""lsn":"9","space_id":"0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b",
-    "session_id":"0","edges_out_count":0,"embedding_model_fp":"00112233445566778899aabbccddeeff",
+    "session_id":null,"edges_out_count":0,"embedding_model_fp":"00112233445566778899aabbccddeeff",
     "pending_stages":["embedding","auto_edge","extractor"],"has_active_schema":false,
     "processing_lag":0"#;
 
@@ -570,7 +574,7 @@ async fn encode_sends_client_request_id_only_when_set() {
     let edge = mock_edge(vec![(200, &reply), (200, &reply)]).await;
     let client = client(&edge);
     for client_request_id in [Some("client-42".into()), None] {
-        client
+        let encoded = client
             .encode(&brain_db_sdk::http::EncodeInput {
                 text: "kettle".into(),
                 client_request_id,
@@ -578,6 +582,10 @@ async fn encode_sends_client_request_id_only_when_set() {
             })
             .await
             .expect("encode");
+        assert_eq!(
+            encoded.session_id, None,
+            "a sessionless write has no session"
+        );
     }
     let seen = edge.seen();
     let with_id: serde_json::Value = serde_json::from_str(&seen[0].body).unwrap();
@@ -624,7 +632,7 @@ async fn whoami_and_session_results_name_the_space_by_its_deployment_id() {
         r#"{{{ids},"session_id":"18446744073709551615","created":true,"created_at_unix_nanos":0,
         "last_active_unix_nanos":0,"memory_count":0}}"#
     );
-    let listed = format!(r#"{{{ids},"sessions":[]}}"#);
+    let listed = format!(r#"{{"data":[],"meta":{{{ids}}}}}"#);
     let erased = format!(r#"{{{ids},"session_id":"7","existed":true,"memories_forgotten":0}}"#);
     let edge = mock_edge(vec![(200, &provisioned), (200, &listed), (200, &erased)]).await;
     let c = client(&edge);
@@ -643,7 +651,7 @@ async fn whoami_and_session_results_name_the_space_by_its_deployment_id() {
         .list_sessions(&ListSessionsQuery::default())
         .await
         .expect("list");
-    assert_eq!(l.space_id, ID);
+    assert_eq!(l.meta.space_id, ID);
     let e = c
         .delete_session(7, &DeleteSessionQuery::default())
         .await
@@ -780,7 +788,7 @@ async fn memories_http_get_detail() {
         .await
         .expect("memory detail after retry");
     assert_eq!(detail.memory_id, u128::MAX.to_string());
-    assert_eq!(detail.session_id, 9_007_199_254_740_993);
+    assert_eq!(detail.session_id, Some(9_007_199_254_740_993));
     assert_eq!(detail.lsn, 7);
     assert_eq!(detail.ingested_at, 12);
     assert!(detail.created_at.is_none());
@@ -951,6 +959,317 @@ async fn memories_http_restore() {
 }
 
 #[tokio::test]
+async fn memories_http_feedback() {
+    let edge = mock_edge(vec![
+        (503, r#"{"code":"engine.unavailable","detail":"shard restarting"}"#),
+        (200, r#"{"recorded":1,"unknown":["340282366920938463463374607431768211455"],
+            "wrong_claims":["0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b"],
+            "recorded_at_unix_nanos":1792843455566064875}"#),
+        (200, r#"{"recorded":1,"unknown":[42],"wrong_claims":[],"recorded_at_unix_nanos":1}"#),
+        (400, r#"{"type":"about:blank","title":"Bad Request","status":400,"code":"request.invalid","detail":"items: must hold 1 to 64 distinct memories","instance":"/v1/memories/feedback","trace_id":"trace-42"}"#),
+    ]).await;
+    let client = client(&edge)
+        .with_idempotency_key("feedback-42")
+        .expect("valid key");
+    let input = MemoryFeedbackInput {
+        items: vec![
+            MemoryFeedbackItem {
+                memory_id: "42".into(),
+                verdict: MemoryFeedbackVerdict::Used,
+                statement_id: None,
+            },
+            MemoryFeedbackItem {
+                memory_id: u128::MAX.to_string(),
+                verdict: MemoryFeedbackVerdict::Wrong,
+                statement_id: Some("0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b".into()),
+            },
+            MemoryFeedbackItem {
+                memory_id: "7".into(),
+                verdict: MemoryFeedbackVerdict::NotUsed,
+                statement_id: None,
+            },
+        ],
+    };
+    let result = client
+        .memory_feedback(&input)
+        .await
+        .expect("recorded after retry");
+    assert_eq!(result.recorded, 1);
+    assert_eq!(result.unknown, vec![u128::MAX.to_string()]);
+    assert_eq!(
+        result.wrong_claims,
+        vec!["0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b".to_string()]
+    );
+    assert_eq!(result.recorded_at_unix_nanos, 1_792_843_455_566_064_875);
+    assert!(result.server_request_id.is_some());
+
+    let error = client
+        .memory_feedback(&input)
+        .await
+        .expect_err("numeric unknown id");
+    assert_eq!(error.code, "protocol");
+    let error = client
+        .memory_feedback(&MemoryFeedbackInput::default())
+        .await
+        .expect_err("empty items");
+    assert_eq!(error.status, 400);
+    assert_eq!(error.code, "request.invalid");
+    assert!(error.message.starts_with("items:"), "{error}");
+
+    let seen = edge.seen();
+    assert_eq!(seen.len(), 4, "the 503 is retried and the 400 is not");
+    for request in &seen {
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.path, "/v1/memories/feedback");
+        assert_eq!(request.idempotency_key.as_deref(), Some("feedback-42"));
+    }
+    let expected = serde_json::json!({"items": [
+        {"memory_id": "42", "verdict": "used"},
+        {
+            "memory_id": "340282366920938463463374607431768211455",
+            "verdict": "wrong",
+            "statement_id": "0190a8b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b"
+        },
+        {"memory_id": "7", "verdict": "not_used"}
+    ]});
+    for request in [&seen[0], &seen[1]] {
+        assert_eq!(
+            serde_json::from_str::<Value>(&request.body).expect("JSON body"),
+            expected
+        );
+    }
+    assert_eq!(
+        serde_json::from_str::<Value>(&seen[3].body).expect("JSON body"),
+        serde_json::json!({"items": []}),
+    );
+}
+
+#[tokio::test]
+async fn a_feedback_write_without_a_key_mints_one_per_call() {
+    let reply = r#"{"recorded":1,"unknown":[],"wrong_claims":[],"recorded_at_unix_nanos":1}"#;
+    let edge = mock_edge(vec![
+        (
+            503,
+            r#"{"code":"engine.unavailable","detail":"shard restarting"}"#,
+        ),
+        (200, reply),
+        (200, reply),
+    ])
+    .await;
+    let client = client(&edge);
+    let input = MemoryFeedbackInput {
+        items: vec![MemoryFeedbackItem {
+            memory_id: "42".into(),
+            verdict: MemoryFeedbackVerdict::Used,
+            statement_id: None,
+        }],
+    };
+    client.memory_feedback(&input).await.expect("first call");
+    client.memory_feedback(&input).await.expect("second call");
+
+    let keys: Vec<String> = edge
+        .seen()
+        .into_iter()
+        .map(|request| {
+            request
+                .idempotency_key
+                .expect("every attempt carries a key")
+        })
+        .collect();
+    assert_eq!(keys.len(), 3);
+    assert_eq!(keys[0], keys[1], "a retry repeats its call's key");
+    assert_ne!(keys[1], keys[2], "a new call is a new write");
+}
+
+#[tokio::test]
+async fn memories_http_speakers() {
+    let edge = mock_edge(vec![
+        (200, r#"{"data":[{"name":"Ada"},{"name":"Grace Hopper"}],"meta":{"next_cursor":"0a1b"}}"#),
+        (200, r#"{"data":[],"meta":{}}"#),
+        (400, r#"{"type":"about:blank","title":"Bad Request","status":400,"code":"request.invalid","detail":"limit: must be in 1..=100","instance":"/v1/memories/speakers","trace_id":"trace-42"}"#),
+    ]).await;
+    let client = client(&edge);
+    let page = client
+        .list_memory_speakers(&MemorySpeakersQuery {
+            limit: Some(2),
+            cursor: Some("ff00".into()),
+        })
+        .await
+        .expect("speakers page");
+    assert_eq!(
+        page.data,
+        vec![
+            MemorySpeaker { name: "Ada".into() },
+            MemorySpeaker {
+                name: "Grace Hopper".into()
+            }
+        ]
+    );
+    assert_eq!(page.meta.next_cursor.as_deref(), Some("0a1b"));
+
+    let last = client
+        .list_memory_speakers(&MemorySpeakersQuery::default())
+        .await
+        .expect("last page");
+    assert_eq!(last.data, []);
+    assert!(last.meta.next_cursor.is_none());
+
+    let error = client
+        .list_memory_speakers(&MemorySpeakersQuery {
+            limit: Some(0),
+            cursor: None,
+        })
+        .await
+        .expect_err("bad limit");
+    assert_eq!(error.status, 400);
+    assert_eq!(error.code, "request.invalid");
+
+    let seen = edge.seen();
+    assert_eq!(seen.len(), 3);
+    assert_eq!(seen[0].method, "GET");
+    assert_eq!(seen[0].path, "/v1/memories/speakers?limit=2&cursor=ff00");
+    assert_eq!(seen[1].path, "/v1/memories/speakers");
+    assert_eq!(seen[2].path, "/v1/memories/speakers?limit=0");
+    assert!(seen.iter().all(|request| request.idempotency_key.is_none()));
+}
+
+/// The four registry listings send `limit` and `cursor` as query parameters
+/// and decode `{data, meta}`; `meta.next_cursor` is absent on the last page.
+#[tokio::test]
+async fn registry_lists_page_with_cursors() {
+    let edge = mock_edge(vec![
+        (200, r#"{"data":[{"session_id":"18446744073709551615","created_at_unix_nanos":1,"last_active_unix_nanos":2,"title":null,"memory_count":3}],"meta":{"space_id":"sp","next_cursor":"0a"}}"#),
+        (200, r#"{"data":[],"meta":{"space_id":"sp"}}"#),
+        (200, r#"{"data":[{"space_id":"sp","created_at_unix_nanos":1,"last_active_unix_nanos":2,"memory_count":3,"session_count":4}],"meta":{"next_cursor":"0b","cross_shard_complete":false}}"#),
+        (200, r#"{"data":[],"meta":{"cross_shard_complete":true}}"#),
+        (200, r#"{"data":[{"entity_type_id":1,"type_qname":"org:Person","declared":true,"created_at_unix_nanos":5}],"meta":{"next_cursor":"6f"}}"#),
+        (200, r#"{"data":[],"meta":{}}"#),
+        (200, r#"{"data":[{"extractor_id":7,"namespace":"org","name":"org.default","kind":"llm","schema_version":1,"created_at_unix_nanos":5}],"meta":{"next_cursor":"0c"}}"#),
+        (200, r#"{"data":[],"meta":{}}"#),
+    ])
+    .await;
+    let c = client(&edge);
+
+    let sessions = c
+        .list_sessions(&ListSessionsQuery {
+            limit: Some(1),
+            cursor: Some("ff".into()),
+        })
+        .await
+        .expect("sessions page");
+    assert_eq!(sessions.data[0].session_id, u64::MAX);
+    assert_eq!(sessions.meta.space_id, "sp");
+    assert_eq!(sessions.meta.next_cursor.as_deref(), Some("0a"));
+    let last = c
+        .list_sessions(&ListSessionsQuery::default())
+        .await
+        .expect("last sessions page");
+    assert!(last.data.is_empty());
+    assert!(last.meta.next_cursor.is_none());
+
+    let spaces = c
+        .list_spaces(&ListSpacesQuery {
+            limit: Some(1000),
+            cursor: Some("0a".into()),
+            ids: Some("sp,other".into()),
+        })
+        .await
+        .expect("spaces page");
+    assert_eq!(spaces.data[0].session_count, 4);
+    assert_eq!(spaces.meta.next_cursor.as_deref(), Some("0b"));
+    assert!(!spaces.meta.cross_shard_complete);
+    let last = c
+        .list_spaces(&ListSpacesQuery::default())
+        .await
+        .expect("last spaces page");
+    assert!(last.meta.next_cursor.is_none());
+    assert!(last.meta.cross_shard_complete);
+
+    let types = c
+        .list_entity_types(&ListEntityTypesQuery {
+            limit: Some(7),
+            cursor: Some("6f7267".into()),
+        })
+        .await
+        .expect("entity types page");
+    assert_eq!(types.data[0].type_qname, "org:Person");
+    assert_eq!(types.meta.next_cursor.as_deref(), Some("6f"));
+    let last = c
+        .list_entity_types(&ListEntityTypesQuery::default())
+        .await
+        .expect("last entity types page");
+    assert!(last.data.is_empty() && last.meta.next_cursor.is_none());
+
+    let extractors = c
+        .list_extractors(&ListExtractorsQuery {
+            limit: Some(2),
+            cursor: None,
+        })
+        .await
+        .expect("extractors page");
+    assert_eq!(extractors.data[0].extractor_id, 7);
+    assert_eq!(extractors.meta.next_cursor.as_deref(), Some("0c"));
+    let last = c
+        .list_extractors(&ListExtractorsQuery {
+            limit: None,
+            cursor: Some("0c".into()),
+        })
+        .await
+        .expect("last extractors page");
+    assert!(last.data.is_empty() && last.meta.next_cursor.is_none());
+
+    let paths: Vec<_> = edge
+        .seen()
+        .into_iter()
+        .map(|r| (r.method, r.path))
+        .collect();
+    let get = |path: &str| ("GET".to_string(), path.to_string());
+    assert_eq!(
+        paths,
+        [
+            get("/v1/sessions?limit=1&cursor=ff"),
+            get("/v1/sessions"),
+            get("/v1/spaces?limit=1000&cursor=0a&ids=sp%2Cother"),
+            get("/v1/spaces"),
+            get("/v1/entity-types?limit=7&cursor=6f7267"),
+            get("/v1/entity-types"),
+            get("/v1/extractors?limit=2"),
+            get("/v1/extractors?cursor=0c"),
+        ]
+    );
+}
+
+/// A listing whose body is not the `{data, meta}` page is refused, not read
+/// as an empty page.
+#[tokio::test]
+async fn registry_lists_refuse_a_body_without_the_page_meta() {
+    let edge = mock_edge(vec![
+        (200, r#"{"sessions":[],"space_id":"sp"}"#),
+        (200, r#"{"data":[],"meta":{}}"#),
+        (200, r#"{"items":[],"total":0}"#),
+        (200, r#"{"data":[],"meta":{"next_cursor":7}}"#),
+    ])
+    .await;
+    let c = client(&edge);
+    assert!(c
+        .list_sessions(&ListSessionsQuery::default())
+        .await
+        .is_err());
+    assert!(
+        c.list_spaces(&ListSpacesQuery::default()).await.is_err(),
+        "a spaces page must say whether it covers every shard"
+    );
+    assert!(c
+        .list_entity_types(&ListEntityTypesQuery::default())
+        .await
+        .is_err());
+    assert!(c
+        .list_extractors(&ListExtractorsQuery::default())
+        .await
+        .is_err());
+}
+
+#[tokio::test]
 async fn memories_http_supersede() {
     let edge = mock_edge(vec![
         (503, r#"{"code":"engine.unavailable","detail":"shard restarting"}"#),
@@ -1085,7 +1404,10 @@ async fn memories_http_related() {
     assert_eq!(group.next_cursor.as_deref(), Some("next"));
     assert_eq!(group.items.len(), 1);
     assert_eq!(group.items[0].memory.memory_id, u128::MAX.to_string());
-    assert_eq!(group.items[0].memory.session_id, 9_007_199_254_740_993);
+    assert_eq!(
+        group.items[0].memory.session_id,
+        Some(9_007_199_254_740_993)
+    );
     assert_eq!(group.items[0].via, ["exchange-a", "exchange-b"]);
     assert!(group.count_exact);
 
@@ -1200,7 +1522,7 @@ async fn memories_http_similar() {
     let item = &page.data[0];
     assert_eq!(item.score, 0.75);
     assert_eq!(item.memory.memory_id, u128::MAX.to_string());
-    assert_eq!(item.memory.session_id, 9_007_199_254_740_993);
+    assert_eq!(item.memory.session_id, Some(9_007_199_254_740_993));
     assert_eq!(item.memory.space_id, "space-a");
     assert!(item.memory.speaker.is_none());
     let source = item.memory.source.as_ref().expect("source attribution");
@@ -1273,7 +1595,7 @@ async fn memories_http_list_canonical_query_and_partial_page() {
     let row = &page.data[0];
     assert_eq!(row.memory_id, "340282366920938463463374607431768211455");
     assert_eq!(row.speaker.as_deref(), Some("A & B"));
-    assert_eq!(row.session_id, 9_007_199_254_740_993);
+    assert_eq!(row.session_id, Some(9_007_199_254_740_993));
     assert_eq!(row.session_ordinal, None);
     assert_eq!(
         row.lifecycle,
@@ -2390,7 +2712,7 @@ async fn write_assertion_contract_shaped_recall_round_trips_claims_and_hit_detai
         (edges[0].target.as_str(), edges[0].kind),
         ("12", EdgeKind::DerivedFrom)
     );
-    assert_eq!((hit.session_id, hit.lsn), (3, 11));
+    assert_eq!((hit.session_id, hit.lsn), (Some(3), 11));
     assert_eq!(hit.ingested_at, 7);
     assert_eq!(hit.created_at, Some(civil_minute()));
     let assertion = hit.assertion.as_ref().expect("promoting assertion");
@@ -3825,9 +4147,9 @@ async fn space_results_carry_space_id() {
         "last_active_unix_nanos":2,"memory_count":0,"session_count":0}}"#
     );
     let listed = format!(
-        r#"{{"spaces":[{{"space_id":"{ID}","created_at_unix_nanos":1,
+        r#"{{"data":[{{"space_id":"{ID}","created_at_unix_nanos":1,
         "last_active_unix_nanos":2,"memory_count":3,"session_count":1}}],
-        "cross_shard_complete":true}}"#
+        "meta":{{"cross_shard_complete":true}}}}"#
     );
     let erased = format!(r#"{{"space_id":"{ID}","existed":true,"memories_forgotten":3}}"#);
     let edge = mock_edge(vec![(200, &provisioned), (200, &listed), (200, &erased)]).await;
@@ -3841,7 +4163,7 @@ async fn space_results_carry_space_id() {
         .list_spaces(&brain_db_sdk::http::ListSpacesQuery::default())
         .await
         .expect("list_spaces");
-    assert_eq!(l.spaces[0].space_id, ID);
+    assert_eq!(l.data[0].space_id, ID);
     let e = c.delete_space().await.expect("delete_space");
     assert_eq!((e.space_id.as_str(), e.memories_forgotten), (ID, 3));
 }

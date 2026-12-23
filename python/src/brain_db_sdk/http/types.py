@@ -529,7 +529,8 @@ class EncodeResult(HttpMetadata):
     #: The id the deployment names the space the memory landed in by, as
     #: ``Whoami.space_id``.
     space_id: str
-    session_id: int
+    #: ``None`` for a sessionless memory.
+    session_id: Optional[int]
     edges_out_count: int
     #: Fingerprint of the embedding model that embedded the text, lowercase hex.
     embedding_model_fp: str
@@ -557,7 +558,7 @@ class EncodeResult(HttpMetadata):
             auto_edges_added=d["auto_edges_added"],
             lsn=_decimal_uint(d.get("lsn"), "lsn"),
             space_id=d["space_id"],
-            session_id=_decimal_uint(d.get("session_id"), "session_id"),
+            session_id=_optional_decimal_uint(d.get("session_id"), "session_id"),
             edges_out_count=d["edges_out_count"],
             embedding_model_fp=d["embedding_model_fp"],
             pending_stages=[decode(StageKind, k) for k in d["pending_stages"]],
@@ -604,6 +605,128 @@ class MemoryRestoreResult(HttpMetadata):
             **result_metadata(d),
             memory_id=d["memory_id"],
             outcome=MemoryRestoreOutcome(d["outcome"]),
+        )
+
+
+class MemoryFeedbackVerdict(str, Enum):
+    """What the caller did with one recalled memory.
+
+    ``WRONG`` is a ranking signal, not a correction: a claim changes only by an
+    explicit supersede or retract.
+    """
+
+    #: The memory contributed to the caller's answer.
+    USED = "used"
+    #: The memory was recalled and not used.
+    NOT_USED = "not_used"
+    #: The memory states something the caller found to be false.
+    WRONG = "wrong"
+
+
+@dataclass(frozen=True)
+class MemoryFeedbackItem:
+    """One memory's verdict for :meth:`BrainHttpClient.memory_feedback`."""
+
+    #: Canonical decimal memory id.
+    memory_id: str
+    verdict: MemoryFeedbackVerdict
+    #: The claim (statement UUID) the verdict is about, when the caller can name one.
+    statement_id: Optional[str] = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return _present_fields(
+            memory_id=self.memory_id,
+            verdict=MemoryFeedbackVerdict(self.verdict).value,
+            statement_id=self.statement_id,
+        )
+
+
+@dataclass
+class MemoryFeedbackResult(HttpMetadata):
+    """What one feedback request recorded."""
+
+    #: Verdicts applied to memories the space holds.
+    recorded: int
+    #: Memories named in the request that the space does not hold, as
+    #: canonical decimal strings; their verdicts were not recorded.
+    unknown: list[str]
+    #: Statement UUIDs the ``wrong`` memories evidence.
+    wrong_claims: list[str]
+    recorded_at_unix_nanos: int
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> MemoryFeedbackResult:
+        recorded = d.get("recorded")
+        if type(recorded) is not int or not 0 <= recorded < 1 << 32:
+            raise ValueError("recorded must be an unsigned 32-bit integer")
+        return cls(
+            **result_metadata(d),
+            recorded=recorded,
+            unknown=[
+                _journal_memory_id(item, "unknown")
+                for item in _memory_read_items(d.get("unknown"), "unknown")
+            ],
+            wrong_claims=[
+                _list_string(item, "wrong_claims")
+                for item in _memory_read_items(d.get("wrong_claims"), "wrong_claims")
+            ],
+            recorded_at_unix_nanos=_list_uint(
+                d.get("recorded_at_unix_nanos"), "recorded_at_unix_nanos"
+            ),
+        )
+
+
+@dataclass(frozen=True)
+class MemorySpeaker:
+    """One speaker named by at least one current memory."""
+
+    #: The name :meth:`BrainHttpClient.memory_list`'s ``speaker`` filter accepts.
+    name: str
+
+    @classmethod
+    def from_dict(cls, value: object) -> MemorySpeaker:
+        d = _list_object(value, "speaker")
+        return cls(name=_list_string(d.get("name"), "speaker name"))
+
+
+@dataclass
+class MemorySpeakersMeta:
+    #: Absent on the last page.
+    next_cursor: Optional[str]
+
+    @classmethod
+    def from_dict(cls, value: object) -> MemorySpeakersMeta:
+        meta = _list_object(value, "meta")
+        return cls(
+            next_cursor=_list_string(meta["next_cursor"], "meta.next_cursor")
+            if "next_cursor" in meta
+            else None,
+        )
+
+
+def _page_next_cursor(meta: dict[str, Any]) -> Optional[str]:
+    """A page's hex continuation; ``None`` on the last page."""
+    if "next_cursor" not in meta:
+        return None
+    return _list_string(meta["next_cursor"], "meta.next_cursor")
+
+
+@dataclass
+class MemorySpeakersPage(HttpMetadata):
+    """One cursor page of speakers, in an order that is stable but carries no meaning."""
+
+    data: list[MemorySpeaker]
+    meta: MemorySpeakersMeta
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> MemorySpeakersPage:
+        meta = MemorySpeakersMeta.from_dict(d.get("meta"))
+        return cls(
+            **result_metadata(d),
+            data=[
+                MemorySpeaker.from_dict(item) for item in _memory_read_items(d.get("data"), "data")
+            ],
+            meta=meta,
         )
 
 
@@ -1219,7 +1342,8 @@ class MemoryResult:
     #: ``Whoami.space_id``; ``None`` for a namespace-scoped hit whose space has
     #: no name the edge can report.
     space_id: Optional[str]
-    session_id: int
+    #: ``None`` for a sessionless memory.
+    session_id: Optional[int]
     #: Memory-to-memory links; ``None`` unless ``include_edges`` was asked for.
     edges: Optional[list[RecallEdge]]
     #: The retriever lanes that found this hit.
@@ -1265,7 +1389,7 @@ class MemoryResult:
             kind=decode(MemoryKind, d["kind"]),
             ingested_at=_decimal_uint(d["ingested_at"], "ingested_at"),
             space_id=d.get("space_id"),
-            session_id=_decimal_uint(d.get("session_id"), "session_id"),
+            session_id=_optional_decimal_uint(d.get("session_id"), "session_id"),
             edges=None if edges is None else [RecallEdge.from_dict(e) for e in edges],
             contributing_retrievers=[
                 decode(RetrieverName, r) for r in d["contributing_retrievers"]
@@ -2706,7 +2830,8 @@ class MemoryListItem:
     kind: MemoryKind
     speaker: Optional[str]
     space_id: str
-    session_id: int
+    #: ``None`` for a sessionless memory.
+    session_id: Optional[int]
     session_ordinal: Optional[int]
     lifecycle: MemoryListLifecycle
     #: Brain ingestion time in Unix nanoseconds.
@@ -2730,7 +2855,7 @@ class MemoryListItem:
             kind=decode(MemoryKind, _list_string(d.get("kind"), "kind")),
             speaker=None if speaker is None else _list_string(speaker, "speaker"),
             space_id=_list_string(d.get("space_id"), "space_id"),
-            session_id=_decimal_uint(d.get("session_id"), "session_id"),
+            session_id=_optional_decimal_uint(d.get("session_id"), "session_id"),
             session_ordinal=None if ordinal is None else _list_uint(ordinal, "session_ordinal"),
             lifecycle=MemoryListLifecycle.from_dict(d.get("lifecycle")),
             ingested_at=_decimal_uint(d.get("ingested_at"), "ingested_at"),
@@ -2824,6 +2949,9 @@ class MemoryPipelineStageRecord:
     attempt: int
     at: Optional[int]
     cause: Optional[str]
+    #: When the stage became runnable in this attempt; ``at - queued_at`` is its
+    #: span, waiting included. ``None`` when no queue time was recorded.
+    queued_at: Optional[int] = None
 
     @classmethod
     def from_dict(cls, value: object) -> MemoryPipelineStageRecord:
@@ -2842,6 +2970,9 @@ class MemoryPipelineStageRecord:
             cause=_list_choice(d.get("cause"), "pipeline stage cause", _MEMORY_LIST_PIPELINE_CAUSES)
             if state == "failed"
             else None,
+            queued_at=_optional(
+                d, "queued_at", lambda v: _list_uint(v, "pipeline stage queued_at")
+            ),
         )
 
 
@@ -2880,7 +3011,8 @@ class MemoryDetail:
     kind: MemoryKind
     speaker: Optional[str]
     space_id: str
-    session_id: int
+    #: ``None`` for a sessionless memory.
+    session_id: Optional[int]
     session_ordinal: Optional[int]
     lifecycle: MemoryListLifecycle
     #: Brain ingestion time in Unix nanoseconds.
@@ -2910,7 +3042,7 @@ class MemoryDetail:
             kind=decode(MemoryKind, _list_string(d.get("kind"), "kind")),
             speaker=None if speaker is None else _list_string(speaker, "speaker"),
             space_id=_list_string(d.get("space_id"), "space_id"),
-            session_id=_decimal_uint(d["session_id"], "session_id"),
+            session_id=_optional_decimal_uint(d.get("session_id"), "session_id"),
             session_ordinal=None if ordinal is None else _list_uint(ordinal, "session_ordinal"),
             lifecycle=MemoryListLifecycle.from_dict(d.get("lifecycle")),
             ingested_at=_decimal_uint(d.get("ingested_at"), "ingested_at"),
@@ -2997,7 +3129,10 @@ class MemoryHistoryEntry:
     change: MemoryHistoryChange
     object_id: Optional[str]
     by_memory: Optional[str]
+    #: The subject a ``subject`` change acted as.
     actor: Optional[str]
+    #: ``extraction`` or ``subject``; ``None`` when no actor was recorded.
+    actor_kind: Optional[str] = None
 
     @classmethod
     def from_dict(cls, value: object) -> MemoryHistoryEntry:
@@ -3008,6 +3143,11 @@ class MemoryHistoryEntry:
             object_id=_list_string(d["object_id"], "object_id") if "object_id" in d else None,
             by_memory=_list_string(d["by_memory"], "by_memory") if "by_memory" in d else None,
             actor=_list_string(d["actor"], "actor") if "actor" in d else None,
+            actor_kind=_optional(
+                d,
+                "actor_kind",
+                lambda v: _list_choice(v, "history actor_kind", ("extraction", "subject")),
+            ),
         )
 
 
@@ -4240,6 +4380,10 @@ class InspectIndex:
     index: Literal["text", "meaning", "question", "graph", "relationship_search"]
     state: Literal["settled", "processing", "failed", "unknown"]
     at: int | None
+    #: What the index holds for this memory, shaped by ``index`` (``terms`` and
+    #: ``fields``, ``dims``, ``questions``, ``entities`` and ``relations``, or
+    #: ``links``); present once the index is settled.
+    holds: dict[str, int] | None = None
 
 
 @dataclass
@@ -4453,19 +4597,39 @@ class SpaceSummary:
 
 
 @dataclass
-class ListSpacesResult(HttpMetadata):
-    spaces: list[SpaceSummary]
+class ListSpacesMeta:
+    #: Absent on the last page; a page can be short, even empty, and still carry one.
+    next_cursor: Optional[str]
     #: ``False`` when the listing covered only the caller's shard. Treat a
     #: ``False`` as partial: concluding a space is gone from an incomplete
     #: listing is the failure this field exists to prevent.
     cross_shard_complete: bool
 
     @classmethod
+    def from_dict(cls, value: object) -> ListSpacesMeta:
+        meta = _list_object(value, "meta")
+        return cls(
+            next_cursor=_page_next_cursor(meta),
+            cross_shard_complete=_list_bool(
+                meta.get("cross_shard_complete"), "meta.cross_shard_complete"
+            ),
+        )
+
+
+@dataclass
+class ListSpacesResult(HttpMetadata):
+    """One cursor page of the caller's namespace's spaces, in its stable space order."""
+
+    data: list[SpaceSummary]
+    meta: ListSpacesMeta
+
+    @classmethod
     def from_dict(cls, d: dict[str, Any]) -> ListSpacesResult:
+        meta = ListSpacesMeta.from_dict(d.get("meta"))
         return cls(
             **result_metadata(d),
-            spaces=[SpaceSummary.from_dict(s) for s in d.get("spaces", [])],
-            cross_shard_complete=d["cross_shard_complete"],
+            data=[SpaceSummary.from_dict(s) for s in _memory_read_items(d.get("data"), "data")],
+            meta=meta,
         )
 
 
@@ -4627,6 +4791,10 @@ def _decimal_uint(value: object, field_name: str) -> int:
     if len(value) > 20 or (number := int(value)) >= 1 << 64:
         raise ValueError(f"{field_name} exceeds its unsigned 64-bit range")
     return number
+
+
+def _optional_decimal_uint(value: object, field_name: str) -> Optional[int]:
+    return None if value is None else _decimal_uint(value, field_name)
 
 
 def _decimal_out(value: int, field: str) -> str:
@@ -4861,17 +5029,35 @@ class SessionSummary:
 
 
 @dataclass
-class ListSessionsResult(HttpMetadata):
+class ListSessionsMeta:
     #: The id the deployment names the space by, as ``Whoami.space_id``.
     space_id: str
-    sessions: list[SessionSummary]
+    #: Absent on the last page; a page can be short, even empty, and still carry one.
+    next_cursor: Optional[str]
+
+    @classmethod
+    def from_dict(cls, value: object) -> ListSessionsMeta:
+        meta = _list_object(value, "meta")
+        return cls(
+            space_id=_list_string(meta.get("space_id"), "meta.space_id"),
+            next_cursor=_page_next_cursor(meta),
+        )
+
+
+@dataclass
+class ListSessionsResult(HttpMetadata):
+    """One cursor page of the caller's space's sessions, most recently active first."""
+
+    data: list[SessionSummary]
+    meta: ListSessionsMeta
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> ListSessionsResult:
+        meta = ListSessionsMeta.from_dict(d.get("meta"))
         return cls(
             **result_metadata(d),
-            space_id=d["space_id"],
-            sessions=[SessionSummary.from_dict(s) for s in d.get("sessions", [])],
+            data=[SessionSummary.from_dict(s) for s in _memory_read_items(d.get("data"), "data")],
+            meta=meta,
         )
 
 
@@ -5098,16 +5284,29 @@ class Extractor:
 
 
 @dataclass
+class ListExtractorsMeta:
+    #: Absent on the last page; a page can be short, even empty, and still carry one.
+    next_cursor: Optional[str]
+
+    @classmethod
+    def from_dict(cls, value: object) -> ListExtractorsMeta:
+        return cls(next_cursor=_page_next_cursor(_list_object(value, "meta")))
+
+
+@dataclass
 class ListExtractorsResult(HttpMetadata):
-    items: list[Extractor]
-    total: int
+    """One cursor page of the extractors the caller's scope resolves, by qualified name."""
+
+    data: list[Extractor]
+    meta: ListExtractorsMeta
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> ListExtractorsResult:
+        meta = ListExtractorsMeta.from_dict(d.get("meta"))
         return cls(
             **result_metadata(d),
-            items=[Extractor.from_dict(i) for i in d.get("items", [])],
-            total=d["total"],
+            data=[Extractor.from_dict(i) for i in _memory_read_items(d.get("data"), "data")],
+            meta=meta,
         )
 
 
@@ -5311,7 +5510,8 @@ class SubscriptionEvent:
     event_type: str
     #: A 128-bit decimal string.
     memory_id: str
-    session_id: int
+    #: ``None`` for a sessionless memory.
+    session_id: Optional[int]
     text: str
     kind: MemoryKind
     salience: float
@@ -5332,7 +5532,7 @@ class SubscriptionEvent:
         return cls(
             event_type=d["event_type"],
             memory_id=d["memory_id"],
-            session_id=_decimal_uint(d.get("session_id"), "session_id"),
+            session_id=_optional_decimal_uint(d.get("session_id"), "session_id"),
             text=d["text"],
             kind=decode(MemoryKind, d["kind"]),
             salience=d["salience"],
@@ -5538,16 +5738,29 @@ class EntityType:
 
 
 @dataclass
+class ListEntityTypesMeta:
+    #: Absent on the last page; a page can be short, even empty, and still carry one.
+    next_cursor: Optional[str]
+
+    @classmethod
+    def from_dict(cls, value: object) -> ListEntityTypesMeta:
+        return cls(next_cursor=_page_next_cursor(_list_object(value, "meta")))
+
+
+@dataclass
 class ListEntityTypesResult(HttpMetadata):
-    items: list[EntityType]
-    total: int
+    """One cursor page of the entity types the caller's scope resolves, by type name."""
+
+    data: list[EntityType]
+    meta: ListEntityTypesMeta
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> ListEntityTypesResult:
+        meta = ListEntityTypesMeta.from_dict(d.get("meta"))
         return cls(
             **result_metadata(d),
-            items=[EntityType.from_dict(i) for i in d.get("items", [])],
-            total=d["total"],
+            data=[EntityType.from_dict(i) for i in _memory_read_items(d.get("data"), "data")],
+            meta=meta,
         )
 
 

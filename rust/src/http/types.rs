@@ -1376,6 +1376,106 @@ pub enum MemoryRestoreOutcome {
     AlreadyActive,
 }
 
+/// What the caller did with one recalled memory. `Wrong` is a ranking signal,
+/// not a correction: a claim changes only by an explicit supersede or retract.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryFeedbackVerdict {
+    /// The memory contributed to the caller's answer.
+    Used,
+    /// The memory was recalled and not used.
+    NotUsed,
+    /// The memory states something the caller found to be false.
+    Wrong,
+}
+
+/// One memory's verdict in [`MemoryFeedbackInput`].
+#[derive(Clone, Debug, Serialize)]
+pub struct MemoryFeedbackItem {
+    /// Canonical decimal string on the wire.
+    pub memory_id: String,
+    pub verdict: MemoryFeedbackVerdict,
+    /// The claim (statement UUID) the verdict is about, when the caller can
+    /// name one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub statement_id: Option<String>,
+}
+
+/// `memory_feedback` input: 1 to 64 verdicts, each on a distinct memory. The
+/// edge refuses any other count, or a memory named twice, with `400` naming
+/// `items`.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct MemoryFeedbackInput {
+    pub items: Vec<MemoryFeedbackItem>,
+}
+
+/// What one feedback request recorded.
+#[derive(Clone, Debug, Deserialize)]
+pub struct MemoryFeedbackResult {
+    /// Brain-assigned request identifier from the response header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<HttpReceipt>,
+    /// Verdicts applied to memories the space holds.
+    pub recorded: u32,
+    /// Memories named in the request that the space does not hold, as
+    /// canonical decimal strings; their verdicts were not recorded.
+    #[serde(deserialize_with = "decimal_memory_ids")]
+    pub unknown: Vec<String>,
+    /// Statement UUIDs the `wrong` memories evidence.
+    pub wrong_claims: Vec<String>,
+    pub recorded_at_unix_nanos: u64,
+}
+
+fn decimal_memory_ids<'de, D: serde::Deserializer<'de>>(
+    decoder: D,
+) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(transparent)]
+    struct DecimalMemoryId(#[serde(deserialize_with = "decimal_memory_id")] String);
+
+    Vec::<DecimalMemoryId>::deserialize(decoder)
+        .map(|ids| ids.into_iter().map(|DecimalMemoryId(id)| id).collect())
+}
+
+/// Paging for the speakers the selected space's memories name.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct MemorySpeakersQuery {
+    /// Page size from 1 to 100. Defaults to 50.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// Opaque hex continuation from the previous page's `next_cursor`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+/// One speaker named by at least one current memory.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct MemorySpeaker {
+    /// The name `memory_list`'s `speaker` filter accepts.
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct MemorySpeakersMeta {
+    /// Absent on the last page.
+    pub next_cursor: Option<String>,
+}
+
+/// One cursor page of speakers, in an order that is stable but carries no
+/// meaning.
+#[derive(Clone, Debug, Deserialize)]
+pub struct MemorySpeakersPage {
+    /// Brain-assigned request identifier from the response header.
+    pub server_request_id: Option<crate::ServerRequestId>,
+    /// Accounting facts supplied by Brain when it answered.
+    pub receipt: Option<HttpReceipt>,
+    pub data: Vec<MemorySpeaker>,
+    pub meta: MemorySpeakersMeta,
+}
+
 /// Replacement memory submitted to `memory_supersede`.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct MemorySupersedeInput {
@@ -1454,9 +1554,10 @@ pub struct EncodeResult {
     #[serde(deserialize_with = "decimal_u64")]
     pub lsn: u64,
     pub space_id: String,
-    /// Canonical decimal string on the wire.
-    #[serde(deserialize_with = "decimal_u64")]
-    pub session_id: u64,
+    /// Canonical decimal string on the wire; `None` (JSON `null`) for a
+    /// sessionless memory.
+    #[serde(deserialize_with = "decimal_u64_opt")]
+    pub session_id: Option<u64>,
     pub edges_out_count: u32,
     /// The embedding model's 16-byte fingerprint as lowercase hex.
     pub embedding_model_fp: String,
@@ -2207,9 +2308,10 @@ pub struct MemoryResult {
     /// with; `None` for a namespace-scoped hit whose space has no name the
     /// caller can use.
     pub space_id: Option<String>,
-    /// Canonical decimal string on the wire.
-    #[serde(deserialize_with = "decimal_u64")]
-    pub session_id: u64,
+    /// Canonical decimal string on the wire; `None` (JSON `null`) for a
+    /// sessionless memory.
+    #[serde(deserialize_with = "decimal_u64_opt")]
+    pub session_id: Option<u64>,
     /// Outgoing memory edges; `None` unless the request set
     /// [`RecallInput::include_edges`].
     pub edges: Option<Vec<RecallEdge>>,
@@ -2728,9 +2830,10 @@ pub struct MemoryListItem {
     pub kind: MemoryKind,
     pub speaker: Option<String>,
     pub space_id: String,
-    /// Canonical decimal string on the wire.
-    #[serde(deserialize_with = "decimal_u64")]
-    pub session_id: u64,
+    /// Canonical decimal string on the wire; `None` (JSON `null`) for a
+    /// sessionless memory.
+    #[serde(deserialize_with = "decimal_u64_opt")]
+    pub session_id: Option<u64>,
     pub session_ordinal: Option<u64>,
     pub lifecycle: MemoryLifecycle,
     #[serde(deserialize_with = "ingested_at_nanos")]
@@ -2813,9 +2916,10 @@ pub struct MemoryDetail {
     pub kind: MemoryKind,
     pub speaker: Option<String>,
     pub space_id: String,
-    /// Canonical decimal string on the wire.
-    #[serde(deserialize_with = "decimal_u64")]
-    pub session_id: u64,
+    /// Canonical decimal string on the wire; `None` (JSON `null`) for a
+    /// sessionless memory.
+    #[serde(deserialize_with = "decimal_u64_opt")]
+    pub session_id: Option<u64>,
     pub session_ordinal: Option<u64>,
     pub lifecycle: MemoryLifecycle,
     #[serde(deserialize_with = "ingested_at_nanos")]
@@ -2858,6 +2962,10 @@ pub struct MemoryPipelineStageRecord {
     pub state: MemoryPipelineStageState,
     pub attempt: u64,
     pub at: Option<u64>,
+    /// When the stage became runnable in this attempt; `at - queued_at` is
+    /// its span, waiting included. `None` when no queue time was recorded.
+    #[serde(default)]
+    pub queued_at: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -2894,7 +3002,21 @@ pub struct MemoryHistoryEntry {
     pub object_id: Option<String>,
     /// Canonical decimal string on the wire when present.
     pub by_memory: Option<String>,
+    /// The subject a `Subject` change acted as.
     pub actor: Option<String>,
+    /// Who made the change; `None` when none was recorded.
+    #[serde(default)]
+    pub actor_kind: Option<MemoryHistoryActorKind>,
+}
+
+/// Who made a memory history change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryHistoryActorKind {
+    /// Brain's extraction derived the change from the memory's text.
+    Extraction,
+    /// A caller's write; `actor` names the subject it acted as.
+    Subject,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -3316,6 +3438,20 @@ pub struct InspectIndex {
     pub index: InspectIndexName,
     pub state: String,
     pub at: Option<u64>,
+    /// What the index holds for this memory; present once it is settled.
+    #[serde(default)]
+    pub holds: Option<InspectIndexHolds>,
+}
+
+/// What one index holds for a memory, shaped by the row's `index`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum InspectIndexHolds {
+    Text { terms: u64, fields: u32 },
+    Meaning { dims: u32 },
+    Question { questions: u64 },
+    Graph { entities: u64, relations: u64 },
+    RelationshipSearch { links: u64 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -5140,11 +5276,20 @@ pub struct SpaceProvision {
     pub session_count: u32,
 }
 
-/// `list_spaces` query.
+/// Paging and filtering for `list_spaces`.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct ListSpacesQuery {
+    /// Page size from 1 to 1000. Defaults to 50.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// Opaque hex continuation from the previous page's `next_cursor`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    /// Comma-separated `space_id`s, 1 to 200 distinct: the page holds only
+    /// these spaces. One not in the caller's namespace is absent from the
+    /// page, not refused. Omitted lists every space.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ids: Option<String>,
 }
 
 /// One row of a space listing.
@@ -5157,7 +5302,21 @@ pub struct SpaceSummary {
     pub session_count: u32,
 }
 
-/// `list_spaces` result.
+/// `list_spaces` page metadata.
+#[derive(Clone, Debug, Deserialize)]
+pub struct ListSpacesMeta {
+    /// Absent on the last page.
+    pub next_cursor: Option<String>,
+    /// `false` when the listing covered only the caller's shard. Treat a
+    /// `false` as partial: concluding a space is gone from an incomplete
+    /// listing is the failure this field exists to prevent.
+    pub cross_shard_complete: bool,
+}
+
+/// One cursor page of the caller's namespace's spaces, in the namespace's
+/// stable space order.
+/// A page can hold fewer than `limit` rows, even none, and still carry
+/// `meta.next_cursor`; page until it is absent.
 #[derive(Clone, Debug, Deserialize)]
 pub struct ListSpacesResult {
     /// Brain-assigned request identifier from the response header.
@@ -5166,11 +5325,8 @@ pub struct ListSpacesResult {
     /// Accounting facts supplied by Brain when it answered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receipt: Option<HttpReceipt>,
-    pub spaces: Vec<SpaceSummary>,
-    /// `false` when the listing covered only the caller's shard. Treat a
-    /// `false` as partial: concluding a space is gone from an incomplete
-    /// listing is the failure this field exists to prevent.
-    pub cross_shard_complete: bool,
+    pub data: Vec<SpaceSummary>,
+    pub meta: ListSpacesMeta,
 }
 
 /// `delete_space` result.
@@ -5561,11 +5717,15 @@ pub struct SessionProvision {
     pub memory_count: u32,
 }
 
-/// `list_sessions` query.
+/// Paging for `list_sessions`.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct ListSessionsQuery {
+    /// Page size from 1 to 1000. Defaults to 50.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// Opaque hex continuation from the previous page's `next_cursor`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
 }
 
 /// Detail of one session in the selected space.
@@ -5592,7 +5752,20 @@ pub struct SessionSummary {
     pub memory_count: u32,
 }
 
-/// `list_sessions` result.
+/// `list_sessions` page metadata.
+#[derive(Clone, Debug, Deserialize)]
+pub struct ListSessionsMeta {
+    /// The id the deployment names the space by; a request may send it back
+    /// to address the same space.
+    pub space_id: String,
+    /// Absent on the last page.
+    pub next_cursor: Option<String>,
+}
+
+/// One cursor page of the selected space's sessions, most recently active
+/// first.
+/// A page can hold fewer than `limit` rows, even none, and still carry
+/// `meta.next_cursor`; page until it is absent.
 #[derive(Clone, Debug, Deserialize)]
 pub struct ListSessionsResult {
     /// Brain-assigned request identifier from the response header.
@@ -5601,10 +5774,8 @@ pub struct ListSessionsResult {
     /// Accounting facts supplied by Brain when it answered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receipt: Option<HttpReceipt>,
-    /// The id the deployment names the space by; a request may send it back
-    /// to address the same space.
-    pub space_id: String,
-    pub sessions: Vec<SessionSummary>,
+    pub data: Vec<SessionSummary>,
+    pub meta: ListSessionsMeta,
 }
 
 /// `delete_session` query. Soft unless `hard` is asked for by name.
@@ -5988,7 +6159,28 @@ pub struct Extractor {
     pub created_at_unix_nanos: u64,
 }
 
-/// `list_extractors` result. Read-only: extraction is always-on.
+/// Paging for `list_extractors`.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct ListExtractorsQuery {
+    /// Page size from 1 to 1000. Defaults to 50.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// Opaque hex continuation from the previous page's `next_cursor`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+/// `list_extractors` page metadata.
+#[derive(Clone, Debug, Deserialize)]
+pub struct ListExtractorsMeta {
+    /// Absent on the last page.
+    pub next_cursor: Option<String>,
+}
+
+/// One cursor page of the extractors the selected scope resolves, ordered by
+/// qualified name. Read-only: extraction is always-on.
+/// A page can hold fewer than `limit` rows, even none, and still carry
+/// `meta.next_cursor`; page until it is absent.
 #[derive(Clone, Debug, Deserialize)]
 pub struct ListExtractorsResult {
     /// Brain-assigned request identifier from the response header.
@@ -5997,8 +6189,8 @@ pub struct ListExtractorsResult {
     /// Accounting facts supplied by Brain when it answered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receipt: Option<HttpReceipt>,
-    pub items: Vec<Extractor>,
-    pub total: u32,
+    pub data: Vec<Extractor>,
+    pub meta: ListExtractorsMeta,
 }
 
 /// One entity type: its id, its `<namespace>:<Name>` qname, and whether a
@@ -6017,7 +6209,28 @@ pub struct EntityType {
     pub created_at_unix_nanos: u64,
 }
 
-/// `list_entity_types` result.
+/// Paging for `list_entity_types`.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct ListEntityTypesQuery {
+    /// Page size from 1 to 1000. Defaults to 50.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// Opaque hex continuation from the previous page's `next_cursor`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+/// `list_entity_types` page metadata.
+#[derive(Clone, Debug, Deserialize)]
+pub struct ListEntityTypesMeta {
+    /// Absent on the last page.
+    pub next_cursor: Option<String>,
+}
+
+/// One cursor page of the entity types the caller can use, ordered by type
+/// name.
+/// A page can hold fewer than `limit` rows, even none, and still carry
+/// `meta.next_cursor`; page until it is absent.
 #[derive(Clone, Debug, Deserialize)]
 pub struct ListEntityTypesResult {
     /// Brain-assigned request identifier from the response header.
@@ -6026,8 +6239,8 @@ pub struct ListEntityTypesResult {
     /// Accounting facts supplied by Brain when it answered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receipt: Option<HttpReceipt>,
-    pub items: Vec<EntityType>,
-    pub total: u32,
+    pub data: Vec<EntityType>,
+    pub meta: ListEntityTypesMeta,
 }
 
 /// `drop_schema` query.
@@ -6711,9 +6924,10 @@ pub struct SubscriptionEvent {
     pub event_type: String,
     /// A 128-bit decimal string.
     pub memory_id: String,
-    /// Canonical decimal string on the wire.
-    #[serde(deserialize_with = "decimal_u64")]
-    pub session_id: u64,
+    /// Canonical decimal string on the wire; `None` (JSON `null`) for a
+    /// sessionless memory.
+    #[serde(deserialize_with = "decimal_u64_opt")]
+    pub session_id: Option<u64>,
     pub text: String,
     pub kind: MemoryKind,
     pub salience: f32,

@@ -76,6 +76,8 @@ from .types import (
     LlmProviderDefaults,
     MaterializeProceduralResult,
     MemoryDetail,
+    MemoryFeedbackItem,
+    MemoryFeedbackResult,
     MemoryHistoryResult,
     MemoryInspect,
     MemoryListPage,
@@ -84,6 +86,7 @@ from .types import (
     MemoryRelatedResult,
     MemoryRestoreResult,
     MemorySimilarResult,
+    MemorySpeakersPage,
     MemorySupersedeResult,
     MergeEntitiesResult,
     PlanResult,
@@ -677,6 +680,36 @@ class BrainHttpClient:
             self._request("POST", f"/v1/memories/{_seg(memory_id)}/restore", idempotent=True)
         )
 
+    def memory_feedback(self, items: Sequence[MemoryFeedbackItem]) -> MemoryFeedbackResult:
+        """Record the caller's verdicts on memories a recall returned.
+
+        ``items`` holds 1 to 64 verdicts, each on a distinct memory; the edge
+        refuses any other count, or a memory named twice, with ``400`` naming
+        ``items``. Retried: every attempt carries one idempotency key, so a
+        repeat counts once.
+        """
+        body = {"items": [item.to_dict() for item in items]}
+        return MemoryFeedbackResult.from_dict(
+            self._request("POST", "/v1/memories/feedback", body, idempotent=True)
+        )
+
+    def list_memory_speakers(
+        self, limit: int | None = None, cursor: str | None = None
+    ) -> MemorySpeakersPage:
+        """Read a page of the speakers the selected space's current memories name.
+
+        ``limit`` is 1 to 100 (the edge defaults to 50); ``cursor`` is the
+        previous page's ``next_cursor``.
+        """
+        return MemorySpeakersPage.from_dict(
+            self._request(
+                "GET",
+                "/v1/memories/speakers",
+                query=_compact({"limit": limit, "cursor": cursor}),
+                idempotent=True,
+            )
+        )
+
     def memory_supersede(
         self,
         memory_id: str,
@@ -1165,15 +1198,32 @@ class BrainHttpClient:
             self._request("POST", "/v1/spaces", _compact({"metadata": metadata}), idempotent=True)
         )
 
-    def list_spaces(self, limit: Optional[int] = None) -> ListSpacesResult:
-        """The spaces in the caller's namespace.
+    def list_spaces(
+        self,
+        limit: int | None = None,
+        cursor: str | None = None,
+        *,
+        ids: Sequence[str] | None = None,
+    ) -> ListSpacesResult:
+        """Read a page of the spaces in the caller's namespace.
 
-        Check :attr:`ListSpacesResult.cross_shard_complete`: ``False`` means
+        ``limit`` is 1 to 1000 (the edge defaults to 50); ``cursor`` is the
+        previous page's ``meta.next_cursor``. Page until it is absent: a page
+        can be short, even empty, and still carry one.
+
+        ``ids`` lists only these spaces: 1 to 200 distinct ``space_id``s; ones
+        not in the caller's namespace are absent from the page. An empty
+        ``ids`` sends no filter.
+
+        Check :attr:`ListSpacesMeta.cross_shard_complete`: ``False`` means
         the listing covered one shard, and treating a partial listing as
         complete is how a caller concludes a space is gone.
         """
+        if ids is not None and len(ids) > 200:
+            raise BrainHttpError(0, "config", "ids must contain at most 200 space IDs")
+        query = _compact({"limit": limit, "cursor": cursor, "ids": ",".join(ids) if ids else None})
         return ListSpacesResult.from_dict(
-            self._request("GET", "/v1/spaces", query=_compact({"limit": limit}), idempotent=True)
+            self._request("GET", "/v1/spaces", query=query, idempotent=True)
         )
 
     def space_state(self, space: str) -> SpaceState:
@@ -1275,10 +1325,22 @@ class BrainHttpClient:
             )
         )
 
-    def list_sessions(self, limit: Optional[int] = None) -> ListSessionsResult:
-        """The sessions in the caller's space."""
+    def list_sessions(
+        self, limit: int | None = None, cursor: str | None = None
+    ) -> ListSessionsResult:
+        """Read a page of the caller's space's sessions, most recently active first.
+
+        ``limit`` is 1 to 1000 (the edge defaults to 50); ``cursor`` is the
+        previous page's ``meta.next_cursor``. Page until it is absent: a page
+        can be short, even empty, and still carry one.
+        """
         return ListSessionsResult.from_dict(
-            self._request("GET", "/v1/sessions", query=_compact({"limit": limit}), idempotent=True)
+            self._request(
+                "GET",
+                "/v1/sessions",
+                query=_compact({"limit": limit, "cursor": cursor}),
+                idempotent=True,
+            )
         )
 
     def get_session(self, session_id: int) -> SessionDetail:
@@ -1661,8 +1723,14 @@ class BrainHttpClient:
             )
         )
 
-    def list_entity_types(self) -> ListEntityTypesResult:
-        """The entity types this caller can use, with their ids.
+    def list_entity_types(
+        self, limit: int | None = None, cursor: str | None = None
+    ) -> ListEntityTypesResult:
+        """Read a page of the entity types this caller can use, with their ids, by type name.
+
+        ``limit`` is 1 to 1000 (the edge defaults to 50); ``cursor`` is the
+        previous page's ``meta.next_cursor``. Page until it is absent: a page
+        can be short, even empty, and still carry one.
 
         The id is a number the registry assigns. Nothing else reports it: a
         schema document names its types without ids, and a type the extractor
@@ -1671,18 +1739,34 @@ class BrainHttpClient:
         ``entity_type_id`` and :meth:`list_entities` takes as ``type_id``.
         """
         return ListEntityTypesResult.from_dict(
-            self._request("GET", "/v1/entity-types", idempotent=True)
+            self._request(
+                "GET",
+                "/v1/entity-types",
+                query=_compact({"limit": limit, "cursor": cursor}),
+                idempotent=True,
+            )
         )
 
-    def list_extractors(self) -> ListExtractorsResult:
-        """The extractors registered on the shard.
+    def list_extractors(
+        self, limit: int | None = None, cursor: str | None = None
+    ) -> ListExtractorsResult:
+        """Read a page of the extractors the caller's scope resolves, by qualified name.
+
+        ``limit`` is 1 to 1000 (the edge defaults to 50); ``cursor`` is the
+        previous page's ``meta.next_cursor``. Page until it is absent: a page
+        can be short, even empty, and still carry one.
 
         Read-only: extraction is always-on and cannot be toggled. Here so a
         caller reading ``extractor_id`` on a statement can find out what
         produced it.
         """
         return ListExtractorsResult.from_dict(
-            self._request("GET", "/v1/extractors", idempotent=True)
+            self._request(
+                "GET",
+                "/v1/extractors",
+                query=_compact({"limit": limit, "cursor": cursor}),
+                idempotent=True,
+            )
         )
 
     def drop_schema(

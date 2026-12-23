@@ -76,7 +76,9 @@ import type {
   LinkResult,
   ListEntitiesQuery,
   ListEntitiesResult,
+  ListEntityTypesQuery,
   ListEntityTypesResult,
+  ListExtractorsQuery,
   ListExtractorsResult,
   ListRelationsQuery,
   ListRelationsResult,
@@ -95,6 +97,8 @@ import type {
   MaterializeProceduralInput,
   MaterializeProceduralResult,
   MemoryDetail,
+  MemoryFeedbackInput,
+  MemoryFeedbackResult,
   MemoryHistoryQuery,
   MemoryHistoryResult,
   MemoryInspect,
@@ -107,6 +111,8 @@ import type {
   MemoryRestoreResult,
   MemorySimilarQuery,
   MemorySimilarResult,
+  MemorySpeakersPage,
+  MemorySpeakersQuery,
   MemorySupersedeInput,
   MemorySupersedeResult,
   MergeEntitiesInput,
@@ -459,6 +465,16 @@ function assertMemoryEnvelope(
   }
 }
 
+/** The `meta` of a cursor-paged `{data, meta}` list, its `nextCursor` checked. */
+function decodeListPageMeta(payload: unknown, operation: string): Record<string, unknown> {
+  assertMemoryEnvelope(payload, operation);
+  const { meta } = payload;
+  if (meta.nextCursor !== undefined && typeof meta.nextCursor !== "string") {
+    throw new BrainHttpError(0, "transport", `decode ${operation}: invalid meta.nextCursor`);
+  }
+  return meta;
+}
+
 function decodeMemoryEnvelopeMeta(payload: unknown, operation: string): object {
   assertMemoryEnvelope(payload, operation);
   return payload.meta;
@@ -778,6 +794,61 @@ export class BrainHttpClient {
     }
     decodeMemoryNames(payload, "memories restore", RESULT_NAMES.memoryRestore);
     return payload as unknown as MemoryRestoreResult;
+  }
+
+  /**
+   * Record the caller's verdicts on memories a recall returned. Retried: every
+   * attempt carries one idempotency key, so a repeat counts once.
+   */
+  async memoryFeedback(
+    input: MemoryFeedbackInput,
+    options?: RequestOptions,
+  ): Promise<MemoryFeedbackResult> {
+    const payload = await this.requestWithRetry<unknown>(
+      "POST",
+      "/v1/memories/feedback",
+      { body: input },
+      options,
+    );
+    if (
+      !isRecord(payload) ||
+      !isU32(payload.recorded) ||
+      !Array.isArray(payload.unknown) ||
+      !payload.unknown.every(isDecimalMemoryId) ||
+      !Array.isArray(payload.wrongClaims) ||
+      !payload.wrongClaims.every((claim) => typeof claim === "string") ||
+      typeof payload.recordedAtUnixNanos !== "bigint" ||
+      payload.recordedAtUnixNanos < 0n
+    ) {
+      throw new BrainHttpError(0, "transport", "decode memories feedback: invalid result");
+    }
+    return payload as unknown as MemoryFeedbackResult;
+  }
+
+  /**
+   * Read a page of the speakers the selected space's current memories name.
+   * Continue with the cursor from the page metadata. Idempotent GET — retried.
+   */
+  async listMemorySpeakers(
+    query?: MemorySpeakersQuery,
+    options?: RequestOptions,
+  ): Promise<MemorySpeakersPage> {
+    const operation = "memories speakers";
+    const payload = await this.requestWithRetry<unknown>(
+      "GET",
+      "/v1/memories/speakers",
+      { query },
+      options,
+    );
+    assertMemoryEnvelope(payload, operation);
+    const { data, meta } = payload;
+    if (meta.nextCursor !== undefined && typeof meta.nextCursor !== "string") {
+      throw new BrainHttpError(0, "transport", `decode ${operation}: invalid meta.nextCursor`);
+    }
+    if (!data.every((speaker) => isRecord(speaker) && typeof speaker.name === "string")) {
+      throw new BrainHttpError(0, "transport", `decode ${operation}: invalid speaker`);
+    }
+    return payload as unknown as MemorySpeakersPage;
   }
 
   async memorySupersede(
@@ -1150,14 +1221,34 @@ export class BrainHttpClient {
   }
 
   /**
-   * The spaces in the caller's namespace.
+   * Read one page of the spaces in the caller's namespace. Continue with the
+   * cursor from the page metadata until it is absent.
    *
-   * Check `crossShardComplete`: `false` means the listing covered one shard,
-   * and treating a partial listing as complete is how a caller concludes a
-   * space is gone.
+   * Check `meta.crossShardComplete`: `false` means the listing covered one
+   * shard, and treating a partial listing as complete is how a caller
+   * concludes a space is gone.
    */
-  listSpaces(query?: ListSpacesQuery, options?: RequestOptions): Promise<ListSpacesResult> {
-    return this.requestWithRetry("GET", "/v1/spaces", { query }, options);
+  async listSpaces(query?: ListSpacesQuery, options?: RequestOptions): Promise<ListSpacesResult> {
+    const operation = "spaces list";
+    const params = query && {
+      ...query,
+      ids: query.ids?.length ? query.ids.join(",") : undefined,
+    };
+    const payload = await this.requestWithRetry<unknown>(
+      "GET",
+      "/v1/spaces",
+      { query: params },
+      options,
+    );
+    const meta = decodeListPageMeta(payload, operation);
+    if (typeof meta.crossShardComplete !== "boolean") {
+      throw new BrainHttpError(
+        0,
+        "transport",
+        `decode ${operation}: invalid meta.crossShardComplete`,
+      );
+    }
+    return payload as ListSpacesResult;
   }
 
   /** Erase the caller's space and everything under it. Hard, immediate. */
@@ -1298,9 +1389,21 @@ export class BrainHttpClient {
     return this.requestWithRetry("POST", "/v1/sessions", { body: input }, options);
   }
 
-  /** The sessions in the caller's space. */
-  listSessions(query?: ListSessionsQuery, options?: RequestOptions): Promise<ListSessionsResult> {
-    return this.requestWithRetry("GET", "/v1/sessions", { query }, options);
+  /**
+   * Read one page of the sessions in the caller's space, most recently active
+   * first. Continue with the cursor from the page metadata until it is absent.
+   */
+  async listSessions(
+    query?: ListSessionsQuery,
+    options?: RequestOptions,
+  ): Promise<ListSessionsResult> {
+    const operation = "sessions list";
+    const payload = await this.requestWithRetry<unknown>("GET", "/v1/sessions", { query }, options);
+    const meta = decodeListPageMeta(payload, operation);
+    if (typeof meta.spaceId !== "string") {
+      throw new BrainHttpError(0, "transport", `decode ${operation}: invalid meta.spaceId`);
+    }
+    return payload as ListSessionsResult;
   }
 
   /** Read one session in the selected space. */
@@ -1535,17 +1638,24 @@ export class BrainHttpClient {
   }
 
   /**
-   * The extractors registered on the shard. Read-only: extraction is
-   * always-on and cannot be toggled. Here so a caller reading `extractorId`
-   * on a statement can find out what produced it.
+   * Read one page of the extractors the caller's scope resolves, ordered by
+   * qualified name. Read-only: extraction is always-on and cannot be toggled.
+   * Here so a caller reading `extractorId` on a statement can find out what
+   * produced it. Continue with the cursor from the page metadata until it is
+   * absent.
    */
-  listExtractors(options?: RequestOptions): Promise<ListExtractorsResult> {
-    return this.requestWithRetry(
+  async listExtractors(
+    query?: ListExtractorsQuery,
+    options?: RequestOptions,
+  ): Promise<ListExtractorsResult> {
+    const payload = await this.requestWithRetry<unknown>(
       "GET",
       "/v1/extractors",
-      { names: RESULT_NAMES.extractors },
+      { query, names: RESULT_NAMES.extractors },
       options,
     );
+    decodeListPageMeta(payload, "extractors list");
+    return payload as ListExtractorsResult;
   }
 
   /**
@@ -1555,10 +1665,22 @@ export class BrainHttpClient {
    * schema document names its types without ids, and a type the extractor
    * coined is in no document at all. Read this to turn a `typeQname` seen on a
    * recalled memory into the id `createEntity` takes as `entityTypeId` and
-   * `listEntities` takes as `typeId` (`type_id` on the wire).
+   * `listEntities` takes as `typeId` (`type_id` on the wire). Pages are
+   * ordered by type name; continue with the cursor from the page metadata
+   * until it is absent.
    */
-  listEntityTypes(options?: RequestOptions): Promise<ListEntityTypesResult> {
-    return this.requestWithRetry("GET", "/v1/entity-types", {}, options);
+  async listEntityTypes(
+    query?: ListEntityTypesQuery,
+    options?: RequestOptions,
+  ): Promise<ListEntityTypesResult> {
+    const payload = await this.requestWithRetry<unknown>(
+      "GET",
+      "/v1/entity-types",
+      { query },
+      options,
+    );
+    decodeListPageMeta(payload, "entity types list");
+    return payload as ListEntityTypesResult;
   }
 
   /**
