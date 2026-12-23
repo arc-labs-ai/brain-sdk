@@ -1203,6 +1203,31 @@ def test_c1_request_envelope():
     assert encode_request(Opcode.ENCODE_REQ, body, options) == golden + body
 
 
+def test_request_envelope_preserves_deadline():
+    from brain_db_sdk.wire.cbor import CborError
+    from brain_db_sdk.wire.envelope import CallOptions, decode_request, encode_request
+    from brain_db_sdk.wire.opcode import Opcode
+
+    body = b"\xa0"
+    for fields in ({}, {"timeout_ms": None}, *({"timeout_ms": n} for n in (1500, 1, 2**32 - 1))):
+        options, remaining = decode_request(to_cbor(fields) + body)
+        expected = fields.get("timeout_ms")
+        assert remaining == body
+        assert options.timeout_ms == expected
+        canonical = {} if expected is None else fields
+        assert encode_request(Opcode.RECALL_REQ, remaining, options) == to_cbor(canonical) + body
+
+    assert encode_request(Opcode.RECALL_REQ, body, CallOptions()) == to_cbor({}) + body
+    assert encode_request(Opcode.RECALL_REQ, body, CallOptions(timeout_ms=1500)) == (
+        to_cbor({"timeout_ms": 1500}) + body
+    )
+    for invalid in (0, 2**32, -1, 1.5, True, "1500"):
+        with pytest.raises(CborError, match="timeout_ms"):
+            decode_request(to_cbor({"timeout_ms": invalid}) + body)
+        with pytest.raises(CborError, match="timeout_ms"):
+            encode_request(Opcode.RECALL_REQ, body, CallOptions(timeout_ms=invalid))
+
+
 @pytest.mark.parametrize(
     ("name", "op", "outcome"), [("success", 32, "ok"), ("refusal", 33, "refused")]
 )

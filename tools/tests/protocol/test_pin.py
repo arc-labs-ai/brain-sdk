@@ -11,6 +11,9 @@ import unittest
 from pathlib import Path
 from zipfile import ZipFile
 
+from sdk_tools.protocol.binding_sources import extract_python, extract_typescript
+from sdk_tools.shared import camel_to_snake
+
 from .support import (
     BASELINE_MAX_RSS_MB,
     BASELINE_MEDIAN_SECONDS,
@@ -106,6 +109,37 @@ class ManifestPinEvidence(unittest.TestCase):
                 output = subprocess.check_output([manifest_binary(), tree])
                 self.assert_pin_conversion(json.loads(output))
                 self.assertEqual(output, expected)
+
+    def test_envelope_field_sets_match_server(self):
+        server = json.loads((SDK / "conformance/protocol.json").read_bytes())["structs"]
+        rust = collect([SDK / "rust/src/wire"])["structs"]
+        python = extract_python(
+            (SDK / "python/src/brain_db_sdk/wire/envelope.py").read_text(encoding="utf-8")
+        )["structs"]
+        typescript = extract_typescript(
+            (SDK / "typescript/src/wire/envelope.ts").read_text(encoding="utf-8")
+        )["structs"]
+
+        for server_name, sdk_name in (
+            ("RequestEnvelope", "CallOptions"),
+            ("ResponseEnvelope", "ResponseEnvelope"),
+        ):
+            expected = {field["name"] for field in server[server_name]["fields"]}
+            for sdk, declarations in (
+                ("Rust", rust),
+                ("Python", python),
+                ("TypeScript", typescript),
+            ):
+                with self.subTest(sdk=sdk, envelope=server_name):
+                    self.assertIn(sdk_name, declarations, f"missing declaration {sdk_name}")
+                    actual = {field["name"] for field in declarations[sdk_name]["fields"]}
+                    if sdk == "TypeScript":
+                        actual = {camel_to_snake(name) for name in actual}
+                    self.assertEqual(
+                        actual, expected,
+                        f"{sdk} {sdk_name} vs {server_name}: "
+                        f"missing {sorted(expected - actual)}, extra {sorted(actual - expected)}",
+                    )
 
     def test_pinned_manifest_bytes(self):
         binary = manifest_binary(release=True)

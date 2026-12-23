@@ -1,7 +1,7 @@
 //! Native operation metadata and exact accounting facts.
 #![allow(missing_docs)]
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, num::NonZeroU32};
 
 use serde::{ser::SerializeMap, Deserialize, Deserializer, Serialize, Serializer};
 
@@ -303,6 +303,9 @@ pub struct CallOptions {
     /// Caller-supplied correlation ID for memory writes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_request_id: Option<ClientRequestId>,
+    /// Request deadline duration in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<NonZeroU32>,
 }
 
 pub type RequestEnvelope = CallOptions;
@@ -358,6 +361,7 @@ impl CallOptions {
             idempotency_key: Some(*uuid::Uuid::new_v4().as_bytes()),
             trace_context: crate::otel::current_context(),
             client_request_id: None,
+            timeout_ms: None,
         }
     }
 
@@ -378,6 +382,7 @@ impl CallOptions {
         let envelope = Self {
             trace_context,
             client_request_id: self.client_request_id.clone(),
+            timeout_ms: self.timeout_ms,
             idempotency_key: self
                 .idempotency_key
                 .or_else(|| is_mutating(opcode, &body).then(|| *uuid::Uuid::new_v4().as_bytes())),

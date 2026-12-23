@@ -5951,6 +5951,14 @@
       "skip_serializing_if": "Option::is_none"
      },
      "type": "Option<ClientRequestId>"
+    },
+    {
+     "name": "timeout_ms",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<NonZeroU32>"
     }
    ],
    "serde": {}

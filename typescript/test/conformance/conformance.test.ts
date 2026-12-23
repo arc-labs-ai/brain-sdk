@@ -1222,6 +1222,42 @@ it("round-trips the C1 request envelope and leaves the body intact", () => {
   );
 });
 
+it("preserves the deadline in the request envelope", () => {
+  const body = Uint8Array.of(0xa0);
+  const payload = (timeout: unknown) =>
+    Buffer.concat([
+      toCbor(new Map(timeout === undefined ? [] : [["timeout_ms", timeout]])),
+      body,
+    ]);
+
+  for (const timeout of [undefined, null, 1500, 1, 2 ** 32 - 1]) {
+    const { options, body: remaining } = decodeRequest(payload(timeout));
+    expectBytesEqual(remaining, body, "request body");
+    expect(options.timeoutMs).toBe(timeout ?? undefined);
+    expectBytesEqual(
+      encodeRequest(Opcode.RecallReq, remaining, options),
+      payload(timeout ?? undefined),
+      "request envelope",
+    );
+  }
+
+  expectBytesEqual(encodeRequest(Opcode.RecallReq, body, {}), payload(undefined), "no deadline");
+  expectBytesEqual(
+    encodeRequest(Opcode.RecallReq, body, { timeoutMs: 1500 }),
+    payload(1500),
+    "caller deadline",
+  );
+  for (const invalid of [0, 2 ** 32, -1, 1.5, true, "1500"]) {
+    const input = payload(invalid);
+    expect(() => decodeRequest(input)).toThrow(CborError);
+  }
+  for (const invalid of [0, 2 ** 32, -1, 1.5, true, "1500", null, NaN, Infinity]) {
+    expect(() =>
+      encodeRequest(Opcode.RecallReq, body, { timeoutMs: invalid as number }),
+    ).toThrow(CborError);
+  }
+});
+
 it.each([
   ["success", 32, "ok"],
   ["refusal", 33, "refused"],

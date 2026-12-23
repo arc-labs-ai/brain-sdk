@@ -11,6 +11,7 @@ export interface CallOptions {
   idempotencyKey?: Uint8Array;
   traceContext?: TraceContext;
   clientRequestId?: string;
+  timeoutMs?: number;
 }
 
 export type ReceiptOutcome = { kind: "ok" } | { kind: "refused" | "failed"; code: number };
@@ -135,6 +136,8 @@ export function encodeRequest(opcode: number, body: Uint8Array, options: CallOpt
     }
     fields.set("trace_context", context);
   }
+  const timeoutMs =
+    options.timeoutMs === undefined ? undefined : validateTimeoutMs(options.timeoutMs);
   const writes = isMutating(opcode, body);
   const key =
     options.idempotencyKey ?? (writes ? crypto.getRandomValues(new Uint8Array(16)) : undefined);
@@ -142,7 +145,15 @@ export function encodeRequest(opcode: number, body: Uint8Array, options: CallOpt
   if (options.clientRequestId !== undefined) {
     fields.set("client_request_id", validateClientRequestId(options.clientRequestId));
   }
+  if (timeoutMs !== undefined) fields.set("timeout_ms", timeoutMs);
   return prefixBody(toCbor(fields), body);
+}
+
+function validateTimeoutMs(value: unknown): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 0xffffffff) {
+    throw new CborError("timeout_ms must be an integer from 1 to 4294967295");
+  }
+  return value;
 }
 
 function validateClientRequestId(value: unknown): string {
@@ -308,6 +319,10 @@ export function decodeRequest(payload: Uint8Array): { options: CallOptions; body
   if (fields.has("idempotency_key")) options.idempotencyKey = id(fields.get("idempotency_key"));
   if (fields.has("client_request_id")) {
     options.clientRequestId = validateClientRequestId(fields.get("client_request_id"));
+  }
+  const timeoutMs = fields.get("timeout_ms");
+  if (fields.has("timeout_ms") && timeoutMs !== null) {
+    options.timeoutMs = validateTimeoutMs(timeoutMs);
   }
   return { options, body: payload.subarray(consumed) };
 }

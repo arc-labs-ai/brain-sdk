@@ -22,6 +22,7 @@ class CallOptions:
     idempotency_key: bytes | None = None
     trace_context: TraceContext | None = None
     client_request_id: str | None = None
+    timeout_ms: int | None = None
 
 
 DEFAULT_CALL_OPTIONS = CallOptions()
@@ -185,6 +186,7 @@ def encode_request(opcode: Opcode, body: bytes, options: CallOptions) -> bytes:
                 raise CborError("tracestate exceeds 512 bytes")
             context["tracestate"] = trace.tracestate
         fields["trace_context"] = context
+    timeout_ms = _timeout_ms(options.timeout_ms)
     key = options.idempotency_key
     if key is None and _is_mutating(opcode, body):
         key = os.urandom(16)
@@ -192,7 +194,17 @@ def encode_request(opcode: Opcode, body: bytes, options: CallOptions) -> bytes:
         fields["idempotency_key"] = _id(key)
     if options.client_request_id is not None:
         fields["client_request_id"] = _client_request_id(options.client_request_id)
+    if timeout_ms is not None:
+        fields["timeout_ms"] = timeout_ms
     return to_cbor(fields) + body
+
+
+def _timeout_ms(value: object) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 0xFFFFFFFF:
+        raise CborError("timeout_ms must be an integer from 1 to 4294967295")
+    return value
 
 
 def _client_request_id(value: object) -> str:
@@ -333,7 +345,8 @@ def decode_request(payload: bytes) -> tuple[CallOptions, bytes]:
     request_id = fields.get("client_request_id")
     if request_id is not None:
         request_id = _client_request_id(request_id)
-    return CallOptions(key, trace, request_id), payload[consumed:]
+    timeout_ms = _timeout_ms(fields.get("timeout_ms"))
+    return CallOptions(key, trace, request_id, timeout_ms=timeout_ms), payload[consumed:]
 
 
 def encode_receipt(receipt: Receipt) -> dict[str, object]:

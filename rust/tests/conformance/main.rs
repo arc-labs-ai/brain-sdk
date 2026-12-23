@@ -2104,6 +2104,57 @@ fn recall_space_read_enum_discriminants_round_trip() {
 }
 
 #[test]
+fn request_envelope_preserves_deadline() {
+    use brain_db_sdk::wire::{cbor::CborError, envelope::CallOptions, opcode::Opcode};
+
+    let body = [0xa0];
+    let payload = |deadline: Option<Option<u64>>| {
+        let fields: std::collections::BTreeMap<_, _> = deadline
+            .into_iter()
+            .map(|value| ("timeout_ms", value))
+            .collect();
+        [to_cbor_bytes(&fields).as_slice(), &body].concat()
+    };
+
+    assert_eq!(CallOptions::for_retry().timeout_ms, None);
+    assert_eq!(
+        CallOptions::default()
+            .encode(Opcode::RecallReq, body.to_vec())
+            .unwrap(),
+        payload(None)
+    );
+    for deadline in [
+        None,
+        Some(None),
+        Some(Some(1500)),
+        Some(Some(1)),
+        Some(Some(u64::from(u32::MAX))),
+    ] {
+        let input = payload(deadline);
+        let (options, consumed) = from_cbor_prefix::<CallOptions>(&input).unwrap();
+        let remaining = &input[consumed..];
+        assert_eq!(remaining, body);
+        let expected = deadline.flatten();
+        assert_eq!(
+            options.timeout_ms.map(|value| u64::from(value.get())),
+            expected
+        );
+        assert_eq!(
+            options
+                .encode(Opcode::RecallReq, remaining.to_vec())
+                .unwrap(),
+            payload(expected.map(Some))
+        );
+    }
+    for invalid in [0, 1 << 32] {
+        assert!(matches!(
+            from_cbor_prefix::<CallOptions>(&payload(Some(Some(invalid)))),
+            Err(CborError::Decode(_))
+        ));
+    }
+}
+
+#[test]
 fn c1_envelopes_match_the_plan_vectors() {
     use brain_db_sdk::wire::envelope::{RequestEnvelope, ResponseEnvelope, ServerRequestId};
     use brain_db_sdk::wire::opcode::Opcode;
