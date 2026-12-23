@@ -116,6 +116,7 @@ fn recall_fixture(retrievers: Value, matched_created_at: &Value) -> Value {
         "evidence_complete": true,
         "claims": [],
         "facets": [facet()],
+        "paths": [],
         "memories": [populated, empty],
         "is_final": true,
         "cumulative_count": 2
