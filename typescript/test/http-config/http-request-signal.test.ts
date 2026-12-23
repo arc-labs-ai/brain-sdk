@@ -112,7 +112,7 @@ describe("per-call abort signal", () => {
         new Response(
           JSON.stringify({
             memories: [],
-            facets: [],
+            sets: [],
             paths: [],
             settled_through_lsn: "0",
             accepted_write_lsn: "0",

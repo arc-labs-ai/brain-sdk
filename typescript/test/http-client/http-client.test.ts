@@ -267,7 +267,7 @@ describe("routing and auth", () => {
       {
         answer_kind: "none",
         memories: [],
-        facets: [],
+        sets: [],
         paths: [],
         settled_through_lsn: "0",
         accepted_write_lsn: "0",
@@ -1000,7 +1000,7 @@ describe("supersession, provenance and merge redirects", () => {
       [
         200,
         `{
-                "shape":"passages","evidence_complete":true,"memories":[],"facets":[],"paths":[],
+                "shape":"passages","evidence_complete":true,"memories":[],"sets":[],"paths":[],
                 "settled_through_lsn":"9007199254740993","accepted_write_lsn":"18446744073709551615",
                 "trace":{
                     "retrievers": [],
@@ -1054,7 +1054,7 @@ describe("supersession, provenance and merge redirects", () => {
     [
       "acceptedWriteLsn",
       {
-        facets: [],
+        sets: [],
         paths: [],
         settled_through_lsn: "0",
         accepted_write_lsn: "18446744073709551616",
@@ -1079,7 +1079,7 @@ describe("supersession, provenance and merge redirects", () => {
         {
           answer_kind: "none",
           memories: [],
-          facets: [],
+          sets: [],
           paths: [],
           settled_through_lsn: "0",
           accepted_write_lsn: "0",
@@ -1090,7 +1090,7 @@ describe("supersession, provenance and merge redirects", () => {
         {
           answer_kind: "none",
           memories: [],
-          facets: [],
+          sets: [],
           paths: [],
           settled_through_lsn: "0",
           accepted_write_lsn: "0",
@@ -1107,7 +1107,7 @@ describe("supersession, provenance and merge redirects", () => {
     const empty = {
       answer_kind: "none",
       memories: [],
-      facets: [],
+      sets: [],
       paths: [],
       settled_through_lsn: "0",
       accepted_write_lsn: "0",
@@ -1204,7 +1204,7 @@ describe("write assertion contracts", () => {
         {
           shape: "passages",
           evidence_complete: true,
-          facets: [],
+          sets: [],
           paths: [],
           settled_through_lsn: "0",
           accepted_write_lsn: "0",
@@ -2214,7 +2214,7 @@ describe("retry", () => {
         {
           answer_kind: "none",
           memories: [],
-          facets: [],
+          sets: [],
           paths: [],
           settled_through_lsn: "0",
           accepted_write_lsn: "0",

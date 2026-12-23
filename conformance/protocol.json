@@ -20753,6 +20753,13 @@
    ],
    "serde": {}
   },
+  "Sets": {
+   "fields": [],
+   "newtype": "Vec<SetView>",
+   "serde": {
+    "transparent": true
+   }
+  },
   "SimilarityFilter": {
    "fields": [
     {

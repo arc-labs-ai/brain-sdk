@@ -102,9 +102,32 @@ pub fn project_struct(
         &name, &metadata,
     ) {
         Conversion::Ordinary => {
+            let transparent = metadata.get("transparent") == Some(&json!(true));
+            if transparent && matches!(&item.fields, Fields::Named(_)) {
+                result.diagnostic(format!(
+                    "struct {name}: named transparent fields are unsupported"
+                ));
+                return;
+            }
             let Fields::Named(fields) = &item.fields else {
                 if let Some(reason) = serde.refusal() {
                     result.diagnostic(format!("struct {name}: {reason}"));
+                } else if transparent {
+                    match (&item.fields, own_fields.as_slice()) {
+                        (Fields::Unnamed(fields), [attrs]) if attrs.is_empty() => {
+                            result.record_struct(
+                                name,
+                                json!({
+                                    "fields": [],
+                                    "newtype": render_type(&fields.unnamed[0].ty),
+                                    "serde": metadata,
+                                }),
+                            );
+                        }
+                        _ => result.diagnostic(format!(
+                            "struct {name}: transparent tuple needs one plain field"
+                        )),
+                    }
                 }
                 return;
             };

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from sdk_tools.shared import print_discrepancies
+from .wire_projection import encoded_type
 
 # Fields the SDK is allowed to carry that the server's struct does not, because
 # they do not come from that struct's CBOR map.
@@ -88,6 +89,27 @@ def cmp_serde(a: dict, b: dict) -> list[str]:
 def compare(server: dict, sdk: dict) -> list[str]:
     problems: list[str] = []
 
+    server_transparent = {
+        name: entry["newtype"]
+        for name, entry in server["structs"].items()
+        if entry["serde"].get("transparent") and "newtype" in entry
+    }
+    sdk_aliases = {**sdk.get("aliases", {}), **sdk.get("binding_aliases", {})}
+    sdk_transparent = {
+        name: encoded_type(sdk_aliases[name], sdk_aliases)
+        for name in server_transparent.keys() & sdk_aliases.keys() - sdk["structs"].keys()
+    }
+    sdk_transparent.update({
+        name: entry["newtype"]
+        for name, entry in sdk["structs"].items()
+        if entry["serde"].get("transparent") and "newtype" in entry
+    })
+    for name in sorted(server_transparent):
+        expected = encoded_type(name, server_transparent)
+        actual = encoded_type(name, sdk_transparent) if name in sdk_transparent else None
+        if expected != actual:
+            problems.append(f"STRUCT {name}: newtype server={expected!r} sdk={actual!r}")
+
     # --- structs ----------------------------------------------------------
     for name, s_def in sorted(sdk["structs"].items()):
         if name in SDK_LOCAL_TYPES or name in ENVELOPE_TYPES:
@@ -127,7 +149,9 @@ def compare(server: dict, sdk: dict) -> list[str]:
             g = srv_by.get(f["name"])
             if not g:
                 continue
-            if f["type"] != g["type"]:
+            if encoded_type(f["type"], sdk_transparent) != encoded_type(
+                g["type"], server_transparent
+            ):
                 exemption = KNOWN_LOCAL_FIELD_TYPES.get((name, f["name"]))
                 if (g["type"], f["type"]) != exemption:
                     problems.append(

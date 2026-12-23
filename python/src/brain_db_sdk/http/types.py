@@ -56,10 +56,12 @@ from .names import (
     RecallClaimCurrency,
     RecallClaimKind,
     RecallDegraded,
-    RecallFacetKeyKind,
+    RecallMemberRole,
     RecallPathDirection,
     RecallPathStop,
     RecallPropertyCardinality,
+    RecallSetReadingKind,
+    RecallSetTruncation,
     RecallTraceEvidencePart,
     ReferenceLabel,
     Relevance,
@@ -862,12 +864,6 @@ MAX_RECALL_HIT_CLAIMS = 6
 MAX_RECALL_CLAIM_SOURCES = 3
 #: Most entity classes a claim's entity value carries.
 MAX_RECALL_VALUE_CLASSES = 2
-#: Most facets one recall response carries.
-MAX_RECALL_FACETS = 6
-#: Most members one facet lists.
-MAX_RECALL_FACET_MEMBERS = 32
-#: Most occurrences one facet member lists.
-MAX_RECALL_MEMBER_OCCURRENCES = 8
 #: Most graph paths one recall response carries.
 MAX_RECALL_PATHS = 6
 #: Most relations one graph path crosses.
@@ -884,7 +880,7 @@ def _bounded(rows: list[Any], limit: int, name: str) -> list[Any]:
 
 @dataclass(frozen=True)
 class RecallEntityRef:
-    """An entity a recall claim or facet names."""
+    """An entity a recall claim or set names."""
 
     #: The entity's UUID.
     id: str
@@ -1060,84 +1056,160 @@ def _recall_hit_claims(rows: list[Any]) -> list[RecallHitClaim]:
 
 
 @dataclass(frozen=True)
-class RecallFacetKey:
-    """What a facet groups its members by."""
+class RecallSetReading:
+    """One way the words of a cue span bound."""
 
-    #: The relation, class or holds label the facet was read under.
     label: str
-    kind: RecallFacetKeyKind
+    kind: RecallSetReadingKind
 
 
 @dataclass(frozen=True)
-class RecallFacetOccurrence:
-    """One occurrence of a facet member: a citing memory on one day."""
+class RecallSetOccurrences:
+    """The holder's occurrence counts under a cue span."""
 
-    #: Decimal memory id.
-    memory_id: str
-    session_ordinal: int | None
-    #: The claim's event time, else when the citing memory happened as its
-    #: source says (a zone-less calendar time read as UTC); ``None`` when
-    #: neither is known.
-    at_unix_nanos: int | None
-    #: The cited text, at most 160 UTF-8 bytes; ``None`` when the request set
-    #: ``include_text`` to false.
-    quote: str | None
+    occurrences: int
+    open_ended: int
+    possibly_restated: int
 
 
 @dataclass(frozen=True)
-class RecallFacetMember:
-    """One member of a facet and where it occurred."""
+class RecallSetSpan:
+    """The readings of a cue span and whether the read dropped it."""
 
-    claim: RecallHitClaim
-    occurrences: tuple[RecallFacetOccurrence, ...]
+    readings: tuple[RecallSetReading, ...]
+    relaxed: bool
+    occurrences: RecallSetOccurrences | None
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> RecallFacetMember:
-        occurrences = _bounded(list(d["occurrences"]), MAX_RECALL_MEMBER_OCCURRENCES, "occurrences")
+    def from_dict(cls, d: dict[str, Any]) -> RecallSetSpan:
+        occurrences = d.get("occurrences")
         return cls(
-            claim=RecallHitClaim.from_dict(d["claim"]),
-            occurrences=tuple(
-                RecallFacetOccurrence(
-                    memory_id=o["memory_id"],
-                    session_ordinal=o["session_ordinal"],
-                    at_unix_nanos=o["at_unix_nanos"],
-                    quote=o["quote"],
+            readings=tuple(
+                RecallSetReading(r["label"], decode(RecallSetReadingKind, r["kind"]))
+                for r in d["readings"]
+            ),
+            relaxed=d["relaxed"],
+            occurrences=(
+                RecallSetOccurrences(
+                    occurrences["occurrences"],
+                    occurrences["open_ended"],
+                    occurrences["possibly_restated"],
                 )
-                for o in occurrences
+                if occurrences is not None
+                else None
             ),
         )
 
 
 @dataclass(frozen=True)
-class RecallFacet:
-    """A facet: the live members one holder has under one key.
+class RecallSetOccurrence:
+    """One occurrence of a set member in a citing memory."""
 
-    ``total`` is the scanned member count. An untruncated facet lists every
-    member, so ``total`` equals the member count; a truncated one lists fewer.
-    Decoding refuses a facet whose total disagrees with its members."""
+    #: Decimal memory id.
+    memory_id: str
+    session_ordinal: int | None
+    #: Event or citing memory time in Unix nanoseconds, when known.
+    at_unix_nanos: int | None
 
-    holder: RecallEntityRef
-    key: RecallFacetKey
-    members: tuple[RecallFacetMember, ...]
-    total: int
-    truncated: bool
+
+@dataclass(frozen=True)
+class RecallMemberHit:
+    """The zero-based rank of the page hit that tells the member."""
+
+    rank: int
+    type: Literal["hit"] = field(default="hit", init=False)
+
+
+@dataclass(frozen=True)
+class RecallMemberQuote:
+    """A citing memory's text, which may be withheld."""
+
+    memory_id: str
+    text: str | None
+    type: Literal["quote"] = field(default="quote", init=False)
+
+
+@dataclass(frozen=True)
+class RecallUnknownEvidence:
+    """A member evidence type this build cannot name."""
+
+    type: str
+
+
+RecallMemberEvidence = Union[RecallMemberHit, RecallMemberQuote, RecallUnknownEvidence]
+
+
+def _recall_member_evidence(d: dict[str, Any]) -> RecallMemberEvidence:
+    kind = d["type"]
+    if kind == "hit":
+        return RecallMemberHit(d["rank"])
+    if kind == "quote":
+        return RecallMemberQuote(d["memory_id"], d["text"])
+    return RecallUnknownEvidence(kind)
+
+
+@dataclass(frozen=True)
+class RecallSetMember:
+    """One member, the side of its claim it holds, and where it occurred."""
+
+    claim: RecallHitClaim
+    role: RecallMemberRole
+    occurrences: tuple[RecallSetOccurrence, ...]
+    occurrence_total: int
+    evidence: RecallMemberEvidence
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> RecallFacet:
-        members = _bounded(list(d["members"]), MAX_RECALL_FACET_MEMBERS, "members")
-        total, truncated = d["total"], d["truncated"]
-        if (total < len(members)) if truncated else (total != len(members)):
-            raise ValueError(
-                f"a facet total of {total} disagrees with {len(members)} members "
-                f"(truncated: {truncated})"
+    def from_dict(cls, d: dict[str, Any]) -> RecallSetMember:
+        return cls(
+            claim=RecallHitClaim.from_dict(d["claim"]),
+            role=decode(RecallMemberRole, d["role"]),
+            occurrences=tuple(
+                RecallSetOccurrence(o["memory_id"], o["session_ordinal"], o["at_unix_nanos"])
+                for o in d["occurrences"]
+            ),
+            occurrence_total=d["occurrence_total"],
+            evidence=_recall_member_evidence(d["evidence"]),
+        )
+
+
+@dataclass(frozen=True)
+class RecallSet:
+    """The members one holder has under the spans its cue bound."""
+
+    holder: RecallEntityRef
+    spans: tuple[RecallSetSpan, ...]
+    members: tuple[RecallSetMember, ...]
+    total: int
+    truncation: RecallSetTruncation | None
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallSet:
+        members = tuple(RecallSetMember.from_dict(member) for member in d["members"])
+        total, truncation = d["total"], d["truncation"]
+        if total < len(members) or (
+            truncation is None
+            and (
+                total != len(members)
+                or any(m.occurrence_total != len(m.occurrences) for m in members)
             )
-        key = d["key"]
+        ):
+            raise ValueError(
+                "recall set totals disagree with the listed members or occurrences "
+                f"(total={total}, listed members={len(members)}, truncation={truncation!r})"
+            )
+        for member in members:
+            if member.occurrence_total < len(member.occurrences):
+                raise ValueError(
+                    "recall set occurrence total is smaller than the listed occurrences "
+                    f"(occurrence_total={member.occurrence_total}, "
+                    f"listed occurrences={len(member.occurrences)})"
+                )
         return cls(
             holder=RecallEntityRef.from_dict(d["holder"]),
-            key=RecallFacetKey(key["label"], decode(RecallFacetKeyKind, key["kind"])),
-            members=tuple(RecallFacetMember.from_dict(member) for member in members),
+            spans=tuple(RecallSetSpan.from_dict(span) for span in d["spans"]),
+            members=members,
             total=total,
-            truncated=truncated,
+            truncation=None if truncation is None else decode(RecallSetTruncation, truncation),
         )
 
 
@@ -1567,10 +1639,8 @@ class RecallResult(HttpMetadata):
     shape_disposition: ShapeDisposition
     #: The claims read from the declared cell.
     claims: list[RecallClaim]
-    #: What each holder the query binds has under each key it binds, past the
-    #: hit limit, from the final frame; at most ``MAX_RECALL_FACETS``, empty
-    #: when the query binds none.
-    facets: list[RecallFacet]
+    #: The members each holder has under the spans its cue bound, from the final frame.
+    sets: list[RecallSet]
     #: The graph paths the query's chain of relations walked from the subjects
     #: it binds, from the final frame: at most ``MAX_RECALL_PATHS``, complete
     #: paths before partial ones, each group by descending score; empty when
@@ -1620,10 +1690,7 @@ class RecallResult(HttpMetadata):
             memories=[MemoryResult.from_dict(m) for m in d["memories"]],
             shape_disposition=decode(ShapeDisposition, d["shape_disposition"]),
             claims=[RecallClaim.from_dict(c) for c in d["claims"]],
-            facets=[
-                RecallFacet.from_dict(f)
-                for f in _bounded(list(d["facets"]), MAX_RECALL_FACETS, "facets")
-            ],
+            sets=[RecallSet.from_dict(item) for item in d["sets"]],
             paths=[
                 RecallPath.from_dict(p)
                 for p in _bounded(list(d["paths"]), MAX_RECALL_PATHS, "paths")
@@ -6112,7 +6179,7 @@ class RecallTraceDiagnostics:
     graph_peer_ids: list[str]
     graph_truncations: int
     #: Parts of the response's evidence a read fault left out; empty when it
-    #: carries every claim and facet the recall read.
+    #: carries every claim and set the recall read.
     omitted_evidence: list[RecallTraceEvidencePart]
 
     @classmethod

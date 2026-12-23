@@ -5,7 +5,7 @@ crates/brain-core/src at the committed revision below.
 
 commit: 581d87dc272625d3153674c2faf27ed0d8dd6f5a
 date: 2026-12-24
-protocol.json sha256: 0010f215415536e1f7756f523d231d2154f8890d74ce2e009bb5b5321d43c785
+protocol.json sha256: a0c8a06860871971006708633126955247baaa7f6112835fd6f7533060da2745
 
 The manifest records native structs, enums, opcodes and serde declarations.
 The protocol gate compares the SDK bindings with these declarations.

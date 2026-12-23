@@ -220,7 +220,7 @@ describe("scoped Memories HTTP reads", () => {
     const { client, requests } = mockReads(
       Response.json({
         shape: "passages",
-        facets: [],
+        sets: [],
         paths: [],
         settled_through_lsn: "0",
         accepted_write_lsn: "0",

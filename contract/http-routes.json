@@ -5395,87 +5395,6 @@
     }
    ]
   },
-  "RecallFacetDto": {
-   "fields": [
-    {
-     "name": "holder",
-     "serde": {},
-     "shape": "RecallEntityRefDto"
-    },
-    {
-     "name": "key",
-     "serde": {},
-     "shape": "RecallFacetKeyDto"
-    },
-    {
-     "name": "members",
-     "serde": {},
-     "shape": "list(RecallFacetMemberDto)"
-    },
-    {
-     "name": "total",
-     "serde": {},
-     "shape": "int"
-    },
-    {
-     "name": "truncated",
-     "serde": {},
-     "shape": "bool"
-    }
-   ]
-  },
-  "RecallFacetKeyDto": {
-   "fields": [
-    {
-     "name": "label",
-     "serde": {},
-     "shape": "string"
-    },
-    {
-     "name": "kind",
-     "serde": {},
-     "shape": "RecallFacetKeyKindDto"
-    }
-   ]
-  },
-  "RecallFacetMemberDto": {
-   "fields": [
-    {
-     "name": "claim",
-     "serde": {},
-     "shape": "RecallHitClaimDto"
-    },
-    {
-     "name": "occurrences",
-     "serde": {},
-     "shape": "list(RecallFacetOccurrenceDto)"
-    }
-   ]
-  },
-  "RecallFacetOccurrenceDto": {
-   "fields": [
-    {
-     "name": "memory_id",
-     "serde": {},
-     "shape": "string"
-    },
-    {
-     "name": "session_ordinal",
-     "serde": {},
-     "shape": "opt(int)"
-    },
-    {
-     "name": "at_unix_nanos",
-     "serde": {},
-     "shape": "opt(int)"
-    },
-    {
-     "name": "quote",
-     "serde": {},
-     "shape": "opt(string)"
-    }
-   ]
-  },
   "RecallGraphDto": {
    "fields": [
     {
@@ -5831,9 +5750,9 @@
      "shape": "list(RecallClaimDto)"
     },
     {
-     "name": "facets",
+     "name": "sets",
      "serde": {},
-     "shape": "list(RecallFacetDto)"
+     "shape": "list(RecallSetDto)"
     },
     {
      "name": "paths",
@@ -5887,6 +5806,137 @@
       "skip_serializing_if": "Option::is_none"
      },
      "shape": "opt(RecallDegradedDto)"
+    }
+   ]
+  },
+  "RecallSetDto": {
+   "fields": [
+    {
+     "name": "holder",
+     "serde": {},
+     "shape": "RecallEntityRefDto"
+    },
+    {
+     "name": "spans",
+     "serde": {},
+     "shape": "list(RecallSetSpanDto)"
+    },
+    {
+     "name": "members",
+     "serde": {},
+     "shape": "list(RecallSetMemberDto)"
+    },
+    {
+     "name": "total",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "truncation",
+     "serde": {},
+     "shape": "opt(RecallSetTruncationDto)"
+    }
+   ]
+  },
+  "RecallSetMemberDto": {
+   "fields": [
+    {
+     "name": "claim",
+     "serde": {},
+     "shape": "RecallHitClaimDto"
+    },
+    {
+     "name": "role",
+     "serde": {},
+     "shape": "RecallMemberRoleDto"
+    },
+    {
+     "name": "occurrences",
+     "serde": {},
+     "shape": "list(RecallSetOccurrenceDto)"
+    },
+    {
+     "name": "occurrence_total",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "evidence",
+     "serde": {},
+     "shape": "RecallMemberEvidenceDto"
+    }
+   ]
+  },
+  "RecallSetOccurrenceDto": {
+   "fields": [
+    {
+     "name": "memory_id",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "session_ordinal",
+     "serde": {},
+     "shape": "opt(int)"
+    },
+    {
+     "name": "at_unix_nanos",
+     "serde": {},
+     "shape": "opt(int)"
+    }
+   ]
+  },
+  "RecallSetOccurrencesDto": {
+   "fields": [
+    {
+     "name": "occurrences",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "open_ended",
+     "serde": {},
+     "shape": "int"
+    },
+    {
+     "name": "possibly_restated",
+     "serde": {},
+     "shape": "int"
+    }
+   ]
+  },
+  "RecallSetReadingDto": {
+   "fields": [
+    {
+     "name": "label",
+     "serde": {},
+     "shape": "string"
+    },
+    {
+     "name": "kind",
+     "serde": {},
+     "shape": "RecallSetReadingKindDto"
+    }
+   ]
+  },
+  "RecallSetSpanDto": {
+   "fields": [
+    {
+     "name": "readings",
+     "serde": {},
+     "shape": "list(RecallSetReadingDto)"
+    },
+    {
+     "name": "relaxed",
+     "serde": {},
+     "shape": "bool"
+    },
+    {
+     "name": "occurrences",
+     "serde": {
+      "skip_serializing_if": "Option::is_none"
+     },
+     "shape": "opt(RecallSetOccurrencesDto)"
     }
    ]
   },
@@ -11865,19 +11915,49 @@
     }
    ]
   },
-  "RecallFacetKeyKindDto": {
+  "RecallMemberEvidenceDto": {
+   "serde": {
+    "rename_all": "snake_case",
+    "tag": "type"
+   },
+   "variants": [
+    {
+     "fields": [
+      {
+       "name": "rank",
+       "serde": {},
+       "shape": "int"
+      }
+     ],
+     "name": "Hit"
+    },
+    {
+     "fields": [
+      {
+       "name": "memory_id",
+       "serde": {},
+       "shape": "string"
+      },
+      {
+       "name": "text",
+       "serde": {},
+       "shape": "opt(string)"
+      }
+     ],
+     "name": "Quote"
+    }
+   ]
+  },
+  "RecallMemberRoleDto": {
    "serde": {
     "rename_all": "snake_case"
    },
    "variants": [
     {
-     "name": "Relation"
+     "name": "Object"
     },
     {
-     "name": "Class"
-    },
-    {
-     "name": "Holds"
+     "name": "Subject"
     }
    ]
   },
@@ -11973,6 +12053,38 @@
     }
    ]
   },
+  "RecallSetReadingKindDto": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Relation"
+    },
+    {
+     "name": "RelationOf"
+    },
+    {
+     "name": "Class"
+    },
+    {
+     "name": "Holds"
+    }
+   ]
+  },
+  "RecallSetTruncationDto": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Budget"
+    },
+    {
+     "name": "Deadline"
+    }
+   ]
+  },
   "RecallTraceEvidencePartDto": {
    "serde": {
     "rename_all": "snake_case"
@@ -11982,7 +12094,7 @@
      "name": "Claims"
     },
     {
-     "name": "Facets"
+     "name": "Sets"
     }
    ]
   },

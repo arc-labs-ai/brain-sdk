@@ -1,12 +1,13 @@
-//! HTTP recall response decoding for hit claims, facets, omitted evidence
+//! HTTP recall response decoding for hit claims, sets, omitted evidence
 //! and retriever names.
 
 use brain_db_sdk::http::types::{
     CreatedAt as HttpCreatedAt, DeclaredAgentView, Modality, Polarity, PremiseBasis,
     PremiseExtraction, PremiseState, PremiseUnknownReason, RecallClaimCurrency, RecallClaimKind,
-    RecallClaimRelation, RecallClaimValue, RecallEntityRef, RecallFacetKeyKind,
-    RecallPremiseMemory, RecallPropertyCardinality, RecallResult, ReferenceLabelView,
-    RetrieverName, TimePoint as HttpTimePoint, TimePrecision as HttpTimePrecision,
+    RecallClaimRelation, RecallClaimValue, RecallEntityRef, RecallMemberEvidence, RecallMemberRole,
+    RecallPremiseMemory, RecallPropertyCardinality, RecallResult, RecallSetReadingKind,
+    RecallSetTruncation, RecallTraceEvidencePart, ReferenceLabelView, RetrieverName,
+    TimePoint as HttpTimePoint, TimePrecision as HttpTimePrecision,
 };
 use serde_json::{json, Value};
 
@@ -46,10 +47,14 @@ fn literal_claim() -> Value {
     })
 }
 
-fn facet() -> Value {
+fn recall_set() -> Value {
     json!({
         "holder": ada(),
-        "key": {"label": "pet", "kind": "relation"},
+        "spans": [
+            {"readings": [{"label": "pet", "kind": "relation_of"}], "relaxed": false},
+            {"readings": [{"label": "holds", "kind": "holds"}], "relaxed": true,
+             "occurrences": {"occurrences": 1, "open_ended": 0, "possibly_restated": 1}}
+        ],
         "members": [{
             "claim": {
                 "holder": ada(), "subject_text": "Ada",
@@ -59,13 +64,16 @@ fn facet() -> Value {
                 "event_at_unix_nanos": null, "currency": "ended",
                 "sources": {"count": 0, "first": []}
             },
+            "role": "subject",
             "occurrences": [{
-                "memory_id": "2", "session_ordinal": 3,
-                "at_unix_nanos": 1_700_000_000_000_000_000_u64, "quote": null
-            }]
+                "memory_id": "9007199254740993", "session_ordinal": 3,
+                "at_unix_nanos": 1_700_000_000_000_000_000_u64
+            }],
+            "occurrence_total": 1,
+            "evidence": {"type": "quote", "memory_id": "9007199254740993", "text": null}
         }],
         "total": 2,
-        "truncated": true
+        "truncation": "budget"
     })
 }
 
@@ -115,7 +123,7 @@ fn recall_fixture(retrievers: Value, matched_created_at: &Value) -> Value {
         "shape_disposition": "not_declared",
         "evidence_complete": true,
         "claims": [],
-        "facets": [facet()],
+        "sets": [recall_set()],
         "paths": [],
         "memories": [populated, empty],
         "is_final": true,
@@ -229,39 +237,66 @@ fn http_recall_hit_decodes_its_claims_and_exchange() {
 }
 
 #[test]
-fn http_recall_decodes_facets_with_a_withheld_quote() {
+fn http_recall_decodes_sets_with_a_withheld_quote() {
     let response = decode(&http_recall_fixture()).unwrap();
-    let [facet] = response.facets.as_slice() else {
-        panic!("expected one facet");
+    let [set] = response.sets.as_slice() else {
+        panic!("expected one set");
     };
-    assert_eq!(facet.holder().name.as_deref(), Some("Ada"));
-    assert_eq!(facet.key().kind, RecallFacetKeyKind::Relation);
-    assert_eq!((facet.total(), facet.truncated()), (2, true));
-    let [member] = facet.members() else {
+    assert_eq!(set.holder().name.as_deref(), Some("Ada"));
+    assert_eq!(
+        set.spans()[0].readings[0].kind,
+        RecallSetReadingKind::RelationOf
+    );
+    assert!(!set.spans()[0].relaxed);
+    assert_eq!(set.spans()[0].occurrences, None);
+    assert!(set.spans()[1].relaxed);
+    let counts = set.spans()[1].occurrences.unwrap();
+    assert_eq!(
+        (
+            counts.occurrences,
+            counts.open_ended,
+            counts.possibly_restated
+        ),
+        (1, 0, 1)
+    );
+    assert_eq!(
+        (set.total(), set.truncation()),
+        (2, Some(RecallSetTruncation::Budget))
+    );
+    let [member] = set.members() else {
         panic!("expected one member");
     };
     assert_eq!(
-        member.claim.value,
+        member.claim().value,
         RecallClaimValue::Quantity {
             value: "2.5".into(),
             high: Some("3".into()),
             unit: Some("kg".into()),
         }
     );
-    assert_eq!(member.occurrences[0].quote, None);
+    assert_eq!(member.role(), RecallMemberRole::Subject);
+    assert_eq!(member.occurrence_total(), 1);
+    assert_eq!(member.occurrences()[0].memory_id, "9007199254740993");
     assert_eq!(
-        member.occurrences[0].at_unix_nanos,
+        member.evidence(),
+        &RecallMemberEvidence::Quote {
+            memory_id: "9007199254740993".into(),
+            text: None
+        }
+    );
+    assert_eq!(
+        member.occurrences()[0].at_unix_nanos,
         Some(1_700_000_000_000_000_000)
     );
 }
 
 #[test]
-fn http_recall_reads_an_undated_facet_occurrence_as_no_time() {
+fn http_recall_reads_an_undated_set_occurrence_as_no_time() {
     let mut fixture = http_recall_fixture();
-    fixture["facets"][0]["members"][0]["occurrences"][0]["at_unix_nanos"] = Value::Null;
+    fixture["sets"][0]["members"][0]["occurrences"][0]["at_unix_nanos"] = Value::Null;
     let response = decode(&fixture).unwrap();
     assert_eq!(
-        response.facets[0].members()[0].occurrences[0].at_unix_nanos,
+        response.sets[0].members()[0].occurrences()[0].at_unix_nanos,
         None
     );
 }
@@ -363,21 +398,81 @@ fn http_recall_refuses_evidence_past_its_bounds() {
     let mut mismatched = http_recall_fixture();
     mismatched["memories"][0]["claims"][1]["sources"]["count"] = json!(2);
     assert!(decode(&mismatched).is_err(), "three sources listed for two");
-
-    let mut disagreeing = http_recall_fixture();
-    disagreeing["facets"][0]["truncated"] = json!(false);
-    assert!(
-        decode(&disagreeing).is_err(),
-        "an untruncated facet of two listing one"
-    );
-
-    let mut too_many_facets = http_recall_fixture();
-    too_many_facets["facets"] = json!(vec![facet(); 7]);
-    assert!(decode(&too_many_facets).is_err(), "seven facets");
 }
 
 #[test]
-fn http_recall_requires_claims_and_facets() {
+fn http_recall_refuses_inconsistent_sets() {
+    let mut uncut = http_recall_fixture();
+    uncut["sets"][0]["truncation"] = Value::Null;
+    assert!(decode(&uncut)
+        .unwrap_err()
+        .to_string()
+        .contains("a set total of 2 disagrees"));
+
+    let mut cut = http_recall_fixture();
+    cut["sets"][0]["total"] = json!(0);
+    assert!(decode(&cut)
+        .unwrap_err()
+        .to_string()
+        .contains("a set total of 0 disagrees"));
+
+    let mut occurrences = http_recall_fixture();
+    occurrences["sets"][0]["members"][0]["occurrence_total"] = json!(0);
+    assert!(decode(&occurrences)
+        .unwrap_err()
+        .to_string()
+        .contains("an occurrence total of 0 is below"));
+
+    let mut quote = http_recall_fixture();
+    quote["sets"][0]["members"][0]["evidence"]["memory_id"] = json!("9007199254740994");
+    assert!(decode(&quote)
+        .unwrap_err()
+        .to_string()
+        .contains("quote must come from one of its listed occurrences"));
+}
+
+#[test]
+fn http_recall_decodes_unknown_set_variants() {
+    let mut fixture = http_recall_fixture();
+    let set = &mut fixture["sets"][0];
+    set["truncation"] = json!("future_limit");
+    set["spans"][0]["readings"][0]["kind"] = json!("future_reading");
+    set["members"][0]["role"] = json!("future_role");
+    set["members"][0]["evidence"] = json!({"type": "future_source", "data": 1});
+    let response = decode(&fixture).unwrap();
+    let set = &response.sets[0];
+    assert_eq!(set.truncation(), Some(RecallSetTruncation::Unknown));
+    assert_eq!(
+        set.spans()[0].readings[0].kind,
+        RecallSetReadingKind::Unknown
+    );
+    assert_eq!(set.members()[0].role(), RecallMemberRole::Unknown);
+    assert_eq!(set.members()[0].evidence(), &RecallMemberEvidence::Unknown);
+}
+
+#[test]
+fn http_recall_decodes_uncut_sets_with_hit_evidence() {
+    let mut set = recall_set();
+    set["total"] = json!(1);
+    set["truncation"] = Value::Null;
+    set["members"][0]["evidence"] = json!({"type": "hit", "rank": 0});
+    let mut fixture = http_recall_fixture();
+    fixture["sets"] = json!(vec![set; 7]);
+    let response = decode(&fixture).unwrap();
+    assert_eq!(response.sets.len(), 7);
+    assert_eq!(response.sets[0].truncation(), None);
+    assert_eq!(
+        response.sets[0].members()[0].evidence(),
+        &RecallMemberEvidence::Hit { rank: 0 }
+    );
+    assert_eq!(
+        serde_json::from_value::<RecallTraceEvidencePart>(json!("sets")).unwrap(),
+        RecallTraceEvidencePart::Sets
+    );
+}
+
+#[test]
+fn http_recall_requires_claims_and_sets() {
     let mut no_claims = http_recall_fixture();
     no_claims["memories"][1]
         .as_object_mut()
@@ -390,11 +485,22 @@ fn http_recall_requires_claims_and_facets() {
         "{error}"
     );
 
-    let mut no_facets = http_recall_fixture();
-    no_facets.as_object_mut().unwrap().remove("facets");
-    let error = decode(&no_facets).unwrap_err();
+    let mut no_sets = http_recall_fixture();
+    no_sets.as_object_mut().unwrap().remove("sets");
+    let error = decode(&no_sets).unwrap_err();
     assert!(
-        error.to_string().contains("missing field `facets`"),
+        error.to_string().contains("missing field `sets`"),
+        "{error}"
+    );
+
+    let mut no_truncation = http_recall_fixture();
+    no_truncation["sets"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("truncation");
+    let error = decode(&no_truncation).unwrap_err();
+    assert!(
+        error.to_string().contains("missing field `truncation`"),
         "{error}"
     );
 }

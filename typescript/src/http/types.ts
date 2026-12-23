@@ -691,14 +691,6 @@ export const MAX_RECALL_HIT_CLAIMS = 6;
 export const MAX_RECALL_LISTED_CLAIM_SOURCES = 3;
 /** Most entity classes an entity claim value carries. */
 export const MAX_RECALL_VALUE_CLASSES = 2;
-/** Most facets one recall response carries. */
-export const MAX_RECALL_FACETS = 6;
-/** Most members one facet lists; `total` keeps the scanned count. */
-export const MAX_RECALL_FACET_MEMBERS = 32;
-/** Most occurrences one facet member lists. */
-export const MAX_RECALL_MEMBER_OCCURRENCES = 8;
-/** Most occurrences across every facet of one recall response. */
-export const MAX_RECALL_FACET_OCCURRENCES = 64;
 /** Longest occurrence quote, in UTF-8 bytes. */
 export const MAX_RECALL_OCCURRENCE_QUOTE_BYTES = 160;
 /** Most graph paths one recall response carries. */
@@ -708,7 +700,7 @@ export const MAX_RECALL_PATH_EDGES = 8;
 /** Most evidence memories one path edge lists. */
 export const MAX_RECALL_EDGE_MEMORIES = 2;
 
-/** An entity a recall claim or facet names. */
+/** An entity a recall claim or set names. */
 export interface RecallEntityRef {
   /** The entity's UUID. */
   id: string;
@@ -786,46 +778,95 @@ export interface RecallHitClaim {
   sources: RecallClaimSources;
 }
 
-/** Whether a facet key names one relation sense group, the values of one
- * entity class, or everything the holder holds. */
-export type RecallFacetKeyKind = "relation" | "class" | "holds" | "unknown";
+/**
+ * `relation` reads claims with the holder as subject. `relation_of` reads
+ * claims with the holder as object and returns their subjects as members.
+ * `class` reads the holder's values of one entity class. `holds` reads
+ * everything the holder holds.
+ */
+export type RecallSetReadingKind = "relation" | "relation_of" | "class" | "holds" | "unknown";
 
-/** What a facet groups its members by. */
-export interface RecallFacetKey {
-  /** The relation, class or holds label the facet was read under. */
+/** One way the words in a cue span bound. */
+export interface RecallSetReading {
+  /** The relation, class or holds label. */
   label: string;
-  kind: RecallFacetKeyKind;
+  kind: RecallSetReadingKind;
 }
 
-/** One occurrence of a facet member: a citing memory on one day. */
-export interface RecallFacetOccurrence {
+/** Counts of the holder's occurrences under a cue span. */
+export interface RecallSetOccurrences {
+  /** Distinct occurrences, counted once regardless of how often they were told. */
+  occurrences: number;
+  /** Recurring happenings, such as "every morning", which make the count open-ended. */
+  openEnded: number;
+  /** Possible restatements told in a separate conversation window with no overlapping stated day. */
+  possiblyRestated: number;
+}
+
+/** One span of the cue and the ways its words bound. */
+export interface RecallSetSpan {
+  readings: RecallSetReading[];
+  /** True when no set satisfies this span alongside the others and the read drops it. */
+  relaxed: boolean;
+  /** The holder's occurrences under these readings. Absent for holdings and facts. */
+  occurrences?: RecallSetOccurrences;
+}
+
+/** `object` means the member is what the holder has. `subject` means the holder is the claim's object. */
+export type RecallMemberRole = "object" | "subject" | "unknown";
+
+/** Where the words that support a set member can be read. */
+export type RecallMemberEvidence =
+  | {
+      type: "hit";
+      /** Zero-based rank of the page hit whose memory tells the member. */
+      rank: number;
+    }
+  | {
+      type: "quote";
+      /** Decimal memory ID of one of the member's listed occurrences. */
+      memoryId: string;
+      /** Text quoted from that occurrence, at most 160 UTF-8 bytes. Null when `includeText` is false. */
+      text: string | null;
+    }
+  | { type: "unknown" };
+
+/** One occurrence of a set member. */
+export interface RecallSetOccurrence {
   /** Decimal memory id. */
   memoryId: string;
-  sessionOrdinal: number | null;
-  /** The claim's event time, else the start of the time its own words cite,
-   * else when the citing memory happened as its source says (a zone-less time
-   * read as UTC); `null` when none is known. */
+  sessionOrdinal: number | bigint | null;
+  /** The event or source time in nanoseconds, when known. */
   atUnixNanos: bigint | null;
-  /** The cited text, at most 160 UTF-8 bytes; `null` when the request set
-   * `includeText` to false. */
-  quote: string | null;
 }
 
-/** One member of a facet and at most eight of its occurrences. */
-export interface RecallFacetMember {
+/** One member of a set and where it occurred. */
+export interface RecallSetMember {
   claim: RecallHitClaim;
-  occurrences: RecallFacetOccurrence[];
+  role: RecallMemberRole;
+  /** The earliest occurrences, up to what fits the response budget. */
+  occurrences: RecallSetOccurrence[];
+  /** All occurrences the reader may see, including those omitted from the list. */
+  occurrenceTotal: number;
+  evidence: RecallMemberEvidence;
 }
 
-/** A facet: the live members one holder has under one key. `total` is the
- * scanned member count; an untruncated facet lists every member, a truncated
- * one lists fewer (at most 32). */
-export interface RecallFacet {
+/**
+ * `budget` means the response spent its byte budget and `total` is exact.
+ * `deadline` means the request deadline stopped the read and `total` is a
+ * lower bound. The deadline takes precedence over the budget.
+ */
+export type RecallSetTruncation = "budget" | "deadline" | "unknown";
+
+/** The members a holder has under its bound cue spans. */
+export interface RecallSet {
   holder: RecallEntityRef;
-  key: RecallFacetKey;
-  members: RecallFacetMember[];
+  spans: RecallSetSpan[];
+  members: RecallSetMember[];
+  /** Members found. This is a lower bound if the read reached its deadline. */
   total: number;
-  truncated: boolean;
+  /** Why members or occurrences were cut, or null when none were cut. */
+  truncation: RecallSetTruncation | null;
 }
 
 /** Why a walk stopped before a path took every relation of the chain:
@@ -895,8 +936,8 @@ export interface RecallPath {
 }
 
 /** A part of a recall response's evidence: the claims on its hits, or its
- * facets. */
-export type RecallTraceEvidencePart = "claims" | "facets" | "unknown";
+ * sets. */
+export type RecallTraceEvidencePart = "claims" | "sets" | "unknown";
 export interface RecallRelation {
   fromName: string | null;
   predicate: string;
@@ -993,7 +1034,7 @@ export interface RecallTraceDiagnostics {
   graphPeerIds: string[];
   graphTruncations: number;
   /** Parts of the response's evidence a read fault left out; empty when it
-   * carries every claim and facet the recall read. */
+   * carries every claim and set the recall read. */
   omittedEvidence: RecallTraceEvidencePart[];
 }
 
@@ -1265,10 +1306,8 @@ export interface RecallResult extends HttpMetadata {
   cell?: RecallCell;
   /** The claims read from the declared cell. */
   claims: RecallClaim[];
-  /** What each holder the query binds has under each key it binds, past the
-   * hit limit, from the final frame: at most six facets with at most 64
-   * occurrences across them. Empty when the query binds none. */
-  facets: RecallFacet[];
+  /** Sets bound by the query, with members and occurrences limited by the response byte budget. */
+  sets: RecallSet[];
   /** The graph paths the query's chain of relations walked from the subjects
    * it binds, from the final frame: at most six, complete paths before
    * partial ones, each group by descending score. Empty when the recall
@@ -1354,46 +1393,91 @@ export function checkRecallHitClaims(claims: unknown): void {
   for (const claim of claims as RecallHitClaim[]) checkHitClaim(claim);
 }
 
-/** Refuse `facets` over any cap, a quote over its byte bound, or a facet
- * whose `total` disagrees with the members it lists. */
-export function checkRecallFacets(facets: unknown): void {
-  if (!Array.isArray(facets)) invalidRecallField("facets");
-  if (facets.length > MAX_RECALL_FACETS) invalidRecallField("facets");
-  let occurrences = 0;
-  for (const facet of facets as RecallFacet[]) {
-    checkEntityRef(facet?.holder, "facets.holder");
-    const { members, total, truncated } = facet;
-    if (!Array.isArray(members) || members.length > MAX_RECALL_FACET_MEMBERS) {
-      invalidRecallField("facets.members");
+/** Validate set totals and member evidence. */
+export function checkRecallSets(sets: unknown): void {
+  if (!Array.isArray(sets)) invalidRecallField("sets");
+  for (const set of sets as RecallSet[]) {
+    checkEntityRef(set?.holder, "sets.holder");
+    const { spans, members, total, truncation } = set;
+    if (!Array.isArray(spans)) invalidRecallField("sets.spans");
+    for (const span of spans) {
+      if (!Array.isArray(span?.readings) || typeof span.relaxed !== "boolean") {
+        invalidRecallField("sets.spans");
+      }
+      for (const reading of span.readings) {
+        if (typeof reading?.label !== "string" || typeof reading.kind !== "string") {
+          invalidRecallField("sets.spans.readings");
+        }
+      }
+      const counts = span.occurrences;
+      if (
+        counts !== undefined &&
+        (!isU32(counts?.occurrences) || !isU32(counts.openEnded) || !isU32(counts.possiblyRestated))
+      ) {
+        invalidRecallField("sets.spans.occurrences");
+      }
+    }
+    if (!Array.isArray(members)) invalidRecallField("sets.members");
+    if (truncation !== null && typeof truncation !== "string") {
+      invalidRecallField("sets.truncation");
     }
     if (
       !isU32(total) ||
-      typeof truncated !== "boolean" ||
-      (truncated ? total < members.length : total !== members.length)
+      total < members.length ||
+      (truncation === null && total !== members.length)
     ) {
-      invalidRecallField("facets.total");
+      invalidRecallField("sets.total");
     }
     for (const member of members) {
       checkHitClaim(member?.claim);
-      const listed = member.occurrences;
-      if (!Array.isArray(listed) || listed.length > MAX_RECALL_MEMBER_OCCURRENCES) {
-        invalidRecallField("facets.members.occurrences");
+      const { role, occurrences, occurrenceTotal, evidence } = member;
+      if (typeof role !== "string") invalidRecallField("sets.members.role");
+      if (
+        !Array.isArray(occurrences) ||
+        !isU32(occurrenceTotal) ||
+        occurrenceTotal < occurrences.length ||
+        (truncation === null && occurrenceTotal !== occurrences.length)
+      ) {
+        invalidRecallField("sets.members.occurrences");
       }
-      occurrences += listed.length;
-      for (const occurrence of listed) {
-        const quote = occurrence?.quote;
+      for (const occurrence of occurrences) {
         if (
-          typeof occurrence?.memoryId !== "string" ||
-          (quote !== null &&
-            (typeof quote !== "string" ||
-              UTF8.encode(quote).length > MAX_RECALL_OCCURRENCE_QUOTE_BYTES))
+          !isSetMemoryId(occurrence?.memoryId) ||
+          (occurrence.sessionOrdinal !== null &&
+            typeof occurrence.sessionOrdinal !== "number" &&
+            typeof occurrence.sessionOrdinal !== "bigint") ||
+          (occurrence.atUnixNanos !== null && typeof occurrence.atUnixNanos !== "bigint")
         ) {
-          invalidRecallField("facets.members.occurrences");
+          invalidRecallField("sets.members.occurrences");
         }
+      }
+      switch (evidence?.type) {
+        case "hit":
+          if (!isU32(evidence.rank)) invalidRecallField("sets.members.evidence.rank");
+          break;
+        case "quote":
+          if (!isSetMemoryId(evidence.memoryId)) {
+            invalidRecallField("sets.members.evidence.memory_id");
+          }
+          if (
+            evidence.text !== null &&
+            (typeof evidence.text !== "string" ||
+              UTF8.encode(evidence.text).length > MAX_RECALL_OCCURRENCE_QUOTE_BYTES)
+          ) {
+            invalidRecallField("sets.members.evidence.text");
+          }
+          break;
+        case "unknown":
+          break;
+        default:
+          invalidRecallField("sets.members.evidence");
       }
     }
   }
-  if (occurrences > MAX_RECALL_FACET_OCCURRENCES) invalidRecallField("facets");
+}
+
+function isSetMemoryId(value: unknown): value is string {
+  return typeof value === "string" && /^(?:0|[1-9][0-9]{0,38})$/.test(value);
 }
 
 /** Refuse `paths` over any cap, a quote over its byte bound, or a path whose

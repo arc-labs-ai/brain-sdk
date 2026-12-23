@@ -18,6 +18,7 @@ pub const PROJECTED_KEYS: &[&str] = &[
     "skip_serializing_if",
     "rename",
     "rename_all",
+    "transparent",
 ];
 
 pub fn index_structs<'a>(items: &[&'a Item]) -> StructIndex<'a> {

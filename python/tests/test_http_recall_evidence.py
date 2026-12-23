@@ -1,4 +1,4 @@
-"""HTTP recall response contracts for hit claims, facets and graph paths in JSON."""
+"""HTTP recall response contracts for hit claims, sets and graph paths in JSON."""
 
 import json
 from typing import Any
@@ -6,6 +6,12 @@ from typing import Any
 import pytest
 from http_responses import memory_hit, recall_response
 
+from brain_db_sdk.http import (
+    RecallMemberHit,
+    RecallMemberQuote,
+    RecallSetOccurrences,
+    RecallUnknownEvidence,
+)
 from brain_db_sdk.http.types import (
     Modality,
     Polarity,
@@ -23,6 +29,7 @@ from brain_db_sdk.http.types import (
     RecallUnknownValue,
 )
 
+LARGE_MEMORY_ID = "340282366920938463463374607431768211455"
 EVENT_TIME = 1_800_000_000_000_000_001
 ADA = {"id": "11111111-1111-1111-1111-111111111111", "name": "Ada", "kind": "person"}
 
@@ -68,10 +75,17 @@ def literal_claim() -> dict[str, Any]:
     }
 
 
-def facet() -> dict[str, Any]:
+def recall_set() -> dict[str, Any]:
     return {
         "holder": ADA,
-        "key": {"label": "pet", "kind": "relation"},
+        "spans": [
+            {
+                "readings": [{"label": "pet", "kind": "relation_of"}],
+                "relaxed": False,
+                "occurrences": {"occurrences": 4, "open_ended": 1, "possibly_restated": 2},
+            },
+            {"readings": [{"label": "has", "kind": "holds"}], "relaxed": True},
+        ],
         "members": [
             {
                 "claim": {
@@ -80,18 +94,20 @@ def facet() -> dict[str, Any]:
                     "value": {"type": "quantity", "value": "2.5", "high": "3", "unit": "kg"},
                     "currency": "ended",
                 },
+                "role": "subject",
+                "occurrence_total": 2,
+                "evidence": {"type": "quote", "memory_id": LARGE_MEMORY_ID, "text": None},
                 "occurrences": [
                     {
-                        "memory_id": "2",
+                        "memory_id": LARGE_MEMORY_ID,
                         "session_ordinal": 3,
                         "at_unix_nanos": 1_700_000_000_000_000_000,
-                        "quote": None,
                     }
                 ],
             }
         ],
         "total": 2,
-        "truncated": True,
+        "truncation": "budget",
     }
 
 
@@ -104,7 +120,7 @@ def body(**overrides: Any) -> dict[str, Any]:
             ),
             memory_hit(claims=[]),
         ],
-        facets=[facet()],
+        sets=[recall_set()],
         cumulative_count=2,
         **overrides,
     )
@@ -151,17 +167,51 @@ def test_http_recall_hit_carries_its_claims() -> None:
     assert empty.claims == []
 
 
-def test_http_recall_carries_facets_with_a_withheld_quote() -> None:
-    (only,) = decode(body()).facets
+@pytest.mark.parametrize("truncation", ["budget", "deadline", None])
+def test_http_recall_carries_sets_with_member_evidence(truncation: str | None) -> None:
+    fixture = body()
+    payload = fixture["sets"][0]
+    payload["truncation"] = truncation
+    if truncation is None:
+        payload["total"] = 1
+        payload["members"][0]["occurrence_total"] = 1
+
+    (only,) = decode(fixture).sets
     assert only.holder.name == "Ada"
-    assert (only.key.label, only.key.kind) == ("pet", "relation")
-    assert (only.total, only.truncated) == (2, True)
+    span, relaxed = only.spans
+    (reading,) = span.readings
+    assert (reading.label, reading.kind) == ("pet", "relation_of")
+    assert span.relaxed is False
+    assert span.occurrences == RecallSetOccurrences(4, 1, 2)
+    assert relaxed.relaxed is True
+    assert relaxed.occurrences is None
+    assert (only.total, only.truncation) == (payload["total"], truncation)
     (member,) = only.members
     assert member.claim.value == RecallQuantityValue("2.5", "3", "kg")
     assert member.claim.currency == "ended"
+    assert (member.role, member.occurrence_total) == (
+        "subject",
+        payload["members"][0]["occurrence_total"],
+    )
     (occurrence,) = member.occurrences
-    assert occurrence.quote is None
     assert occurrence.at_unix_nanos == 1_700_000_000_000_000_000
+    assert member.evidence == RecallMemberQuote(LARGE_MEMORY_ID, None)
+
+    for evidence, expected in (
+        ({"type": "hit", "rank": 0}, RecallMemberHit(0)),
+        (
+            {"type": "quote", "memory_id": LARGE_MEMORY_ID, "text": "Two kilos"},
+            RecallMemberQuote(LARGE_MEMORY_ID, "Two kilos"),
+        ),
+    ):
+        payload["members"][0]["evidence"] = evidence
+        assert decode(fixture).sets[0].members[0].evidence == expected
+
+
+def test_http_recall_accepts_seven_sets() -> None:
+    fixture = body()
+    fixture["sets"] = [recall_set() for _ in range(7)]
+    assert len(decode(fixture).sets) == 7
 
 
 def test_http_recall_names_unknown_claim_classes_and_values() -> None:
@@ -170,13 +220,24 @@ def test_http_recall_names_unknown_claim_classes_and_values() -> None:
     claim["relation"] = {"class": "future_class", "label": "x"}
     claim["value"] = {"type": "future_value", "x": 1}
     claim["currency"] = "future_currency"
-    fixture["facets"][0]["key"]["kind"] = "future_key"
+    recall = fixture["sets"][0]
+    recall["spans"][0]["readings"][0]["kind"] = "future_reading"
+    recall["truncation"] = "future_cut"
+    recall["members"][0]["role"] = "future_role"
     decoded = decode(fixture)
     first = decoded.memories[0].claims[0]
     assert first.relation == RecallClaimRelation("unknown", "x")
     assert first.value == RecallUnknownValue("future_value")
     assert first.currency == "unknown"
-    assert decoded.facets[0].key.kind == "unknown"
+    assert decoded.sets[0].spans[0].readings[0].kind == "unknown"
+    assert decoded.sets[0].truncation == "unknown"
+    assert decoded.sets[0].members[0].role == "unknown"
+
+
+def test_http_recall_preserves_unknown_member_evidence_tag() -> None:
+    fixture = body()
+    fixture["sets"][0]["members"][0]["evidence"] = {"type": "future_evidence"}
+    assert decode(fixture).sets[0].members[0].evidence == RecallUnknownEvidence("future_evidence")
 
 
 @pytest.mark.parametrize(
@@ -187,8 +248,19 @@ def test_http_recall_names_unknown_claim_classes_and_values() -> None:
             lambda f: f["memories"][0]["claims"][1]["sources"].update(count=2),
             "listed claim sources",
         ),
-        (lambda f: f["facets"][0].update(truncated=False), "facet total"),
-        (lambda f: f.update(facets=[facet()] * 7), "facets"),
+        (lambda f: f["sets"][0].update(truncation=None), "recall set totals"),
+        (
+            lambda f: f["sets"][0].update(truncation=None, total=1),
+            r"recall set totals.*total=1, listed members=1, truncation=None",
+        ),
+        (
+            lambda f: f["sets"][0].update(truncation="budget", total=0),
+            r"recall set totals.*total=0, listed members=1, truncation='budget'",
+        ),
+        (
+            lambda f: f["sets"][0]["members"][0].update(occurrence_total=0),
+            r"recall set occurrence total.*occurrence_total=0, listed occurrences=1",
+        ),
         (
             lambda f: f["memories"][0]["claims"][0]["value"].update(classes=["a", "b", "c"]),
             "classes",
@@ -202,11 +274,13 @@ def test_http_recall_refuses_evidence_past_its_bounds(mutate: Any, refusal: str)
         decode(fixture)
 
 
-@pytest.mark.parametrize("field", ["claims", "facets", "paths"])
-def test_http_recall_requires_claims_facets_and_paths(field: str) -> None:
+@pytest.mark.parametrize("field", ["claims", "sets", "paths", "truncation"])
+def test_http_recall_requires_evidence_fields(field: str) -> None:
     fixture = body()
     if field == "claims":
         del fixture["memories"][1]["claims"]
+    elif field == "truncation":
+        del fixture["sets"][0]["truncation"]
     else:
         del fixture[field]
     with pytest.raises(KeyError, match=rf"^'{field}'$"):
@@ -215,10 +289,10 @@ def test_http_recall_requires_claims_facets_and_paths(field: str) -> None:
 
 def test_http_recall_occurrence_with_no_known_date_reads_as_none() -> None:
     fixture = body()
-    fixture["facets"][0]["members"][0]["occurrences"][0]["at_unix_nanos"] = None
-    (occurrence,) = decode(fixture).facets[0].members[0].occurrences
+    fixture["sets"][0]["members"][0]["occurrences"][0]["at_unix_nanos"] = None
+    (occurrence,) = decode(fixture).sets[0].members[0].occurrences
     assert occurrence.at_unix_nanos is None
-    assert occurrence.memory_id == "2"
+    assert occurrence.memory_id == LARGE_MEMORY_ID
 
 
 MARIA = "33333333-3333-3333-3333-333333333333"

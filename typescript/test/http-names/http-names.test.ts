@@ -144,7 +144,7 @@ const TRACE = {
 describe("enumerations", () => {
   it("decodes names, and an unrecognised one as unknown", async () => {
     const { client } = edge({
-      facets: [],
+      sets: [],
       paths: [],
       settled_through_lsn: "0",
       accepted_write_lsn: "0",
@@ -193,7 +193,7 @@ describe("enumerations", () => {
 
   it("names the pipeline part a recall was read without, an unknown part as unknown", async () => {
     const body = (degraded: string) => ({
-      facets: [],
+      sets: [],
       paths: [],
       settled_through_lsn: "0",
       accepted_write_lsn: "0",
@@ -214,7 +214,7 @@ describe("enumerations", () => {
 
   it("reports a recall's premise check by entity id, an unknown state as unknown", async () => {
     const body = (state: string) => ({
-      facets: [],
+      sets: [],
       paths: [],
       settled_through_lsn: "0",
       accepted_write_lsn: "0",
@@ -317,7 +317,7 @@ describe("enumerations", () => {
   it("sends request enumerations and cursors as the names and hex the edge takes", async () => {
     const { client, sent } = edge(
       { ingested_at: "1" },
-      { memories: [], facets: [], paths: [], settled_through_lsn: "0", accepted_write_lsn: "0" },
+      { memories: [], sets: [], paths: [], settled_through_lsn: "0", accepted_write_lsn: "0" },
       {},
       {
         data: [],
@@ -358,7 +358,7 @@ describe("recall trace", () => {
       evidence_complete: true,
       memories: [],
       shape_disposition: "not_declared",
-      facets: [],
+      sets: [],
       paths: [],
       settled_through_lsn: "0",
       accepted_write_lsn: "0",
@@ -421,7 +421,7 @@ describe("receipt", () => {
         evidence_complete: true,
         memories: [],
         claims: [],
-        facets: [],
+        sets: [],
         paths: [],
         settled_through_lsn: "0",
         accepted_write_lsn: "0",

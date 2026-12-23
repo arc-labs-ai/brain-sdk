@@ -124,7 +124,7 @@ def recall_response(**overrides: Any) -> dict[str, Any]:
         "shape_disposition": "not_declared",
         "relevance": "unjudged",
         "claims": [],
-        "facets": [],
+        "sets": [],
         "paths": [],
         "is_final": True,
         "cumulative_count": 0,

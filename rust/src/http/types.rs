@@ -760,7 +760,7 @@ pub struct RecallTraceDiagnostics {
     pub graph_peer_ids: Vec<String>,
     pub graph_truncations: u64,
     /// Parts of the response's evidence a read fault left out; empty when it
-    /// carries every claim and facet the recall read.
+    /// carries every claim and set the recall read.
     pub omitted_evidence: Vec<RecallTraceEvidencePart>,
 }
 
@@ -1753,12 +1753,6 @@ pub const MAX_RECALL_HIT_CLAIMS: usize = 6;
 pub const MAX_RECALL_CLAIM_SOURCES: usize = 3;
 /// Most entity classes a claim's entity value carries.
 pub const MAX_RECALL_VALUE_CLASSES: usize = 2;
-/// Most facets one recall response carries.
-pub const MAX_RECALL_FACETS: usize = 6;
-/// Most members one facet lists.
-pub const MAX_RECALL_FACET_MEMBERS: usize = 32;
-/// Most occurrences one facet member lists.
-pub const MAX_RECALL_MEMBER_OCCURRENCES: usize = 8;
 /// Most graph paths one recall response carries.
 pub const MAX_RECALL_PATHS: usize = 6;
 /// Most relations one graph path crosses.
@@ -1766,7 +1760,7 @@ pub const MAX_RECALL_PATH_EDGES: usize = 8;
 /// Most evidence memories one path edge lists.
 pub const MAX_RECALL_EDGE_MEMORIES: usize = 2;
 
-/// An entity a recall claim or facet names.
+/// An entity a recall claim or set names.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct RecallEntityRef {
     /// The entity's UUID.
@@ -1940,133 +1934,265 @@ pub struct RecallClaimSource {
     pub session_ordinal: Option<u64>,
 }
 
-/// A facet: the live members one holder has under one key.
-///
-/// `total` is the scanned member count. An untruncated facet lists every
-/// member, so `total` equals the member count; a truncated one lists fewer.
-/// Decoding refuses a facet whose total disagrees with its members.
+/// A set: the members one holder has under the spans its cue bound.
+/// Members satisfy every span not marked `relaxed`. `total` counts every
+/// member found; an untruncated set lists all of them, a truncated one lists
+/// fewer and `truncation` says why.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(try_from = "RecallFacetFields")]
-pub struct RecallFacet {
+#[serde(try_from = "RecallSetFields")]
+pub struct RecallSet {
     holder: RecallEntityRef,
-    key: RecallFacetKey,
-    members: Vec<RecallFacetMember>,
+    spans: Vec<RecallSetSpan>,
+    members: Vec<RecallSetMember>,
     total: u32,
-    truncated: bool,
+    truncation: Option<RecallSetTruncation>,
 }
 
 #[derive(Deserialize)]
-struct RecallFacetFields {
+struct RecallSetFields {
     holder: RecallEntityRef,
-    key: RecallFacetKey,
-    #[serde(deserialize_with = "deserialize_bounded_rows::<_, _, MAX_RECALL_FACET_MEMBERS>")]
-    members: Vec<RecallFacetMember>,
+    spans: Vec<RecallSetSpan>,
+    members: Vec<RecallSetMember>,
     total: u32,
-    truncated: bool,
+    #[serde(deserialize_with = "Option::deserialize")]
+    truncation: Option<RecallSetTruncation>,
 }
 
-impl TryFrom<RecallFacetFields> for RecallFacet {
+impl TryFrom<RecallSetFields> for RecallSet {
     type Error = String;
 
-    fn try_from(fields: RecallFacetFields) -> Result<Self, Self::Error> {
-        let listed = u32::try_from(fields.members.len()).unwrap_or(u32::MAX);
-        let consistent = if fields.truncated {
-            fields.total >= listed
-        } else {
-            fields.total == listed
-        };
-        if !consistent {
+    fn try_from(fields: RecallSetFields) -> Result<Self, Self::Error> {
+        let members = fields.members.len();
+        let total = fields.total as usize;
+        let truncated = fields.truncation.is_some();
+        if total < members || (!truncated && total != members) {
             return Err(format!(
-                "a facet total of {} disagrees with {} members (truncated: {})",
-                fields.total,
-                fields.members.len(),
-                fields.truncated
+                "a set total of {total} disagrees with {members} members (truncated: {truncated})"
             ));
         }
         Ok(Self {
             holder: fields.holder,
-            key: fields.key,
+            spans: fields.spans,
             members: fields.members,
             total: fields.total,
-            truncated: fields.truncated,
+            truncation: fields.truncation,
         })
     }
 }
 
-impl RecallFacet {
-    /// The entity whose members these are.
+impl RecallSet {
     #[must_use]
     pub fn holder(&self) -> &RecallEntityRef {
         &self.holder
     }
 
-    /// The relation, class or holds key the members were read under.
+    /// Every span the cue bound for the holder, in cue order.
     #[must_use]
-    pub fn key(&self) -> &RecallFacetKey {
-        &self.key
+    pub fn spans(&self) -> &[RecallSetSpan] {
+        &self.spans
     }
 
-    /// The listed members, at most [`MAX_RECALL_FACET_MEMBERS`].
     #[must_use]
-    pub fn members(&self) -> &[RecallFacetMember] {
+    pub fn members(&self) -> &[RecallSetMember] {
         &self.members
     }
 
-    /// How many members the read scanned.
     #[must_use]
-    pub const fn total(&self) -> u32 {
+    pub fn total(&self) -> u32 {
         self.total
     }
 
-    /// Whether the read scanned more members than it lists.
+    /// Why members or occurrences were cut, if any.
     #[must_use]
-    pub const fn truncated(&self) -> bool {
-        self.truncated
+    pub fn truncation(&self) -> Option<RecallSetTruncation> {
+        self.truncation
     }
 }
 
-/// What a facet groups its members by.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct RecallFacetKey {
-    /// The relation, class or holds label the facet was read under.
-    pub label: String,
-    pub kind: RecallFacetKeyKind,
-}
-
-/// Whether a facet key names one relation sense group, the values of one
-/// entity class, or everything the holder holds.
+/// Why a set lists fewer members, or a member fewer occurrences, than it
+/// has: `budget` when the response's byte budget was spent (`total` is
+/// exact), `deadline` when the request deadline stopped the read (`total` is
+/// a lower bound). A deadline outranks the budget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum RecallFacetKeyKind {
+pub enum RecallSetTruncation {
+    Budget,
+    Deadline,
+    #[serde(other)]
+    Unknown,
+}
+
+/// One cue span of a set: the ways its words bound, and whether the read
+/// dropped it because no set satisfies it beside the others.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct RecallSetSpan {
+    pub readings: Vec<RecallSetReading>,
+    pub relaxed: bool,
+    /// The holder's occurrences under the span's readings; absent for
+    /// holdings and facts.
+    pub occurrences: Option<RecallSetOccurrences>,
+}
+
+/// What the holder's occurrences under a span count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub struct RecallSetOccurrences {
+    /// Distinct occurrences, each counted once however often it was told.
+    pub occurrences: u32,
+    /// Repeating happenings told under the span ("every morning"): when any
+    /// is listed, the number of occurrences is open-ended.
+    pub open_ended: u32,
+    /// Occurrences only their telling keeps apart from an earlier one: told
+    /// in another conversation window with no overlapping stated day, so
+    /// each is possibly a restatement.
+    pub possibly_restated: u32,
+}
+
+/// One way a span's words bound.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct RecallSetReading {
+    /// The relation, class or holds label read.
+    pub label: String,
+    pub kind: RecallSetReadingKind,
+}
+
+/// How a reading binds: `relation` reads the holder's claims under a
+/// relation with the holder as subject, `relation_of` the claims under a
+/// relation whose object is the holder (the members are their subjects),
+/// `class` the holder's values of one entity class, `holds` everything the
+/// holder holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecallSetReadingKind {
     Relation,
+    RelationOf,
     Class,
     Holds,
     #[serde(other)]
     Unknown,
 }
 
-/// One member of a facet and where it occurred.
+/// One member of a set and where it occurred. `occurrence_total` counts
+/// every occurrence the reader may see; `occurrences` lists the earliest of
+/// them, as many as fit the budget.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct RecallFacetMember {
-    pub claim: RecallHitClaim,
-    #[serde(deserialize_with = "deserialize_bounded_rows::<_, _, MAX_RECALL_MEMBER_OCCURRENCES>")]
-    pub occurrences: Vec<RecallFacetOccurrence>,
+#[serde(try_from = "RecallSetMemberFields")]
+pub struct RecallSetMember {
+    claim: RecallHitClaim,
+    role: RecallMemberRole,
+    occurrences: Vec<RecallSetOccurrence>,
+    occurrence_total: u32,
+    evidence: RecallMemberEvidence,
 }
 
-/// One occurrence of a facet member: a citing memory on one day, or one
+#[derive(Deserialize)]
+struct RecallSetMemberFields {
+    claim: RecallHitClaim,
+    role: RecallMemberRole,
+    occurrences: Vec<RecallSetOccurrence>,
+    occurrence_total: u32,
+    evidence: RecallMemberEvidence,
+}
+
+impl TryFrom<RecallSetMemberFields> for RecallSetMember {
+    type Error = String;
+
+    fn try_from(fields: RecallSetMemberFields) -> Result<Self, Self::Error> {
+        let listed = fields.occurrences.len();
+        let total = fields.occurrence_total as usize;
+        if total < listed {
+            return Err(format!(
+                "an occurrence total of {total} is below the {listed} occurrences listed"
+            ));
+        }
+        if let RecallMemberEvidence::Quote { memory_id, .. } = &fields.evidence {
+            if !fields.occurrences.iter().any(|o| &o.memory_id == memory_id) {
+                return Err(
+                    "a set member's quote must come from one of its listed occurrences".to_owned(),
+                );
+            }
+        }
+        Ok(Self {
+            claim: fields.claim,
+            role: fields.role,
+            occurrences: fields.occurrences,
+            occurrence_total: fields.occurrence_total,
+            evidence: fields.evidence,
+        })
+    }
+}
+
+impl RecallSetMember {
+    #[must_use]
+    pub fn claim(&self) -> &RecallHitClaim {
+        &self.claim
+    }
+
+    #[must_use]
+    pub fn role(&self) -> RecallMemberRole {
+        self.role
+    }
+
+    #[must_use]
+    pub fn occurrences(&self) -> &[RecallSetOccurrence] {
+        &self.occurrences
+    }
+
+    #[must_use]
+    pub fn occurrence_total(&self) -> u32 {
+        self.occurrence_total
+    }
+
+    #[must_use]
+    pub fn evidence(&self) -> &RecallMemberEvidence {
+        &self.evidence
+    }
+}
+
+/// Which end of its claim a member holds: `object` when the member is what
+/// the holder has, `subject` when the holder is the claim's object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecallMemberRole {
+    Object,
+    Subject,
+    #[serde(other)]
+    Unknown,
+}
+
+/// Where a member's words can be read, by `type`: `hit` names the
+/// zero-based `rank` of the page hit whose memory tells the member; `quote`
+/// quotes a memory telling it, one of the member's listed occurrences.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RecallMemberEvidence {
+    Hit {
+        rank: u32,
+    },
+    Quote {
+        /// Decimal memory id.
+        memory_id: String,
+        /// The cited text, at most 160 UTF-8 bytes; `null` when the request
+        /// set `include_text` to false.
+        #[serde(deserialize_with = "Option::deserialize")]
+        text: Option<String>,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+/// One occurrence of a set member: a citing memory on one day, or one
 /// undated citing memory.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct RecallFacetOccurrence {
+pub struct RecallSetOccurrence {
     /// Decimal memory id.
     pub memory_id: String,
+    #[serde(deserialize_with = "Option::deserialize")]
     pub session_ordinal: Option<u64>,
-    /// The claim's event time, else the start of the time its own words
-    /// cite, else when the citing memory happened as its source says (a
-    /// zone-less calendar time read as UTC); `None` when none is known.
+    /// The claim's event time, else when the citing memory happened as its
+    /// source says (a zone-less calendar time read as UTC); `null` when
+    /// neither is known.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub at_unix_nanos: Option<u64>,
-    /// The cited text, at most 160 UTF-8 bytes; `None` when the request set
-    /// [`RecallInput::include_text`] to false.
-    pub quote: Option<String>,
 }
 
 /// One graph path the query's chain of relations walked from a subject it
@@ -2258,8 +2384,8 @@ pub enum RecallPathStop {
 pub enum RecallTraceEvidencePart {
     /// The claims on the hits.
     Claims,
-    /// The response's facets.
-    Facets,
+    /// The response's sets.
+    Sets,
     #[serde(other)]
     Unknown,
 }
@@ -2385,11 +2511,9 @@ pub struct RecallResult {
     pub cell: Option<RecallCell>,
     /// The answer's claims; empty for `passages`.
     pub claims: Vec<RecallClaim>,
-    /// What each holder the query binds has under each key it binds, past
-    /// the hit limit, from the final frame; at most [`MAX_RECALL_FACETS`],
-    /// empty when the query binds none.
-    #[serde(deserialize_with = "deserialize_bounded_rows::<_, _, MAX_RECALL_FACETS>")]
-    pub facets: Vec<RecallFacet>,
+    /// What each holder the query binds has under the spans its cue bound.
+    /// These sets come from the final frame and are bounded by the response byte budget.
+    pub sets: Vec<RecallSet>,
     /// The graph paths the query's chain of relations walked from the
     /// subjects it binds, from the final frame: at most
     /// [`MAX_RECALL_PATHS`], complete paths before partial ones, each group
@@ -4844,7 +4968,7 @@ mod recall_trace_tests {
         let body = |premise: &str| {
             format!(
                 r#"{{"shape":"passages","evidence_complete":true,"memories":[],
-                "shape_disposition":"not_declared","relevance":"matched","claims":[],"facets":[],"paths":[],
+                "shape_disposition":"not_declared","relevance":"matched","claims":[],"sets":[],"paths":[],
                 "is_final":true,"cumulative_count":0,
                 "settled_through_lsn":"0","accepted_write_lsn":"0"{premise}}}"#
             )
@@ -4882,7 +5006,7 @@ mod recall_trace_tests {
         let raw = r#"{
                 "shape":"passages","evidence_complete":true,"memories":[],
                 "shape_disposition":"not_declared","relevance":"no_match","claims":[],
-                "facets":[],"paths":[],"is_final":true,"cumulative_count":0,
+                "sets":[],"paths":[],"is_final":true,"cumulative_count":0,
                 "settled_through_lsn":"0","accepted_write_lsn":"0",
                 "trace":{
                     "retrievers": [{"name":"semantic","lane":"semantic","status":"success","status_detail":"","latency_ms":0.5,"candidate_count":1,
@@ -4959,7 +5083,7 @@ mod recall_trace_tests {
         serde_json::from_str(&format!(
             r#"{{"shape":"passages","evidence_complete":true,"memories":[],
                 "shape_disposition":"not_declared","relevance":"matched","claims":[],
-                "facets":[],"paths":{paths},"is_final":true,"cumulative_count":0,
+                "sets":[],"paths":{paths},"is_final":true,"cumulative_count":0,
                 "settled_through_lsn":"0","accepted_write_lsn":"0"}}"#
         ))
     }
@@ -5085,7 +5209,7 @@ mod recall_trace_tests {
         let body = |degraded: &str| {
             format!(
                 r#"{{"shape":"passages","evidence_complete":true,"memories":[],
-                "shape_disposition":"not_declared","relevance":"unjudged","claims":[],"facets":[],"paths":[],
+                "shape_disposition":"not_declared","relevance":"unjudged","claims":[],"sets":[],"paths":[],
                 "is_final":true,"cumulative_count":0,
                 "settled_through_lsn":"0","accepted_write_lsn":"0"{degraded}}}"#
             )
@@ -5113,7 +5237,7 @@ mod recall_trace_tests {
                 "shape_disposition":"honoured","relevance":"unjudged","claims":[{"statement_id":"s","object_label":"o",
                 "object_entity_id":null,"state":"unspecified","polarity":"positive","tier":"asserted",
                 "confidence":1.0,"valid_from_unix_nanos":0,"valid_to_unix_nanos":0,"evidence":[]}],
-                "claims_next_cursor":"0aff","facets":[],"paths":[],"is_final":false,"cumulative_count":1,
+                "claims_next_cursor":"0aff","sets":[],"paths":[],"is_final":false,"cumulative_count":1,
                 "settled_through_lsn":"0","accepted_write_lsn":"0"}"#,
         )
         .expect("decode recall");
@@ -5182,7 +5306,7 @@ mod recall_trace_tests {
     fn a_missing_trace_is_none_not_an_error() {
         let r: RecallResult = serde_json::from_str(
             r#"{"shape":"passages","evidence_complete":true,"memories":[],
-                "shape_disposition":"not_declared","relevance":"unjudged","claims":[],"facets":[],"paths":[],
+                "shape_disposition":"not_declared","relevance":"unjudged","claims":[],"sets":[],"paths":[],
                 "is_final":true,"cumulative_count":0,
                 "settled_through_lsn":"9007199254740993","accepted_write_lsn":"18446744073709551615"}"#,
         )

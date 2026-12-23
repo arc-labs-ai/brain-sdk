@@ -42,10 +42,17 @@ const literalClaim = {
   },
 };
 
-function facet(overrides: Record<string, unknown> = {}) {
+function recallSet(overrides: Record<string, unknown> = {}) {
   return {
     holder: ada,
-    key: { label: "pet", kind: "relation" },
+    spans: [
+      {
+        readings: [{ label: "pet", kind: "relation" }],
+        relaxed: false,
+        occurrences: { occurrences: 2, open_ended: 1, possibly_restated: 0 },
+      },
+      { readings: [{ label: "friend", kind: "relation_of" }], relaxed: true },
+    ],
     members: [
       {
         claim: {
@@ -56,11 +63,14 @@ function facet(overrides: Record<string, unknown> = {}) {
           currency: "ended",
           sources: { count: 0, first: [] },
         },
-        occurrences: [{ memory_id: "171", session_ordinal: 3, at_unix_nanos: 5, quote: null }],
+        role: "object",
+        occurrences: [{ memory_id: "9007199254740993", session_ordinal: 3, at_unix_nanos: 5 }],
+        occurrence_total: 2,
+        evidence: { type: "quote", memory_id: "9007199254740993", text: null },
       },
     ],
     total: 2,
-    truncated: true,
+    truncation: "budget",
     ...overrides,
   };
 }
@@ -76,16 +86,11 @@ function hit(claims: unknown[]) {
   };
 }
 
-function body(
-  memories: unknown[],
-  facets: unknown[],
-  omitted: string[] = [],
-  paths: unknown[] = [],
-) {
+function body(memories: unknown[], sets: unknown[], omitted: string[] = [], paths: unknown[] = []) {
   return JSON.stringify({
     shape: "passages",
     memories,
-    facets,
+    sets,
     paths,
     settled_through_lsn: "0",
     accepted_write_lsn: "0",
@@ -103,9 +108,9 @@ function recallHttp(text: string) {
 }
 
 describe("HTTP recall evidence", () => {
-  it("decodes a hit's claims, the response's facets and the omitted evidence", async () => {
+  it("decodes a hit's claims, the response's sets and the omitted evidence", async () => {
     const out = await recallHttp(
-      body([hit([entityClaim, literalClaim]), hit([])], [facet()], ["facets"]),
+      body([hit([entityClaim, literalClaim]), hit([])], [recallSet()], ["sets"]),
     );
     expect(out.memories[0]?.claims).toEqual([
       {
@@ -145,11 +150,23 @@ describe("HTTP recall evidence", () => {
       },
     ]);
     expect(out.memories[1]?.claims).toEqual([]);
-    expect(out.facets).toHaveLength(1);
-    const [only] = out.facets;
-    expect(only?.key).toEqual({ label: "pet", kind: "relation" });
+    expect(out.sets).toHaveLength(1);
+    const [only] = out.sets;
+    expect(only?.spans).toEqual([
+      {
+        readings: [{ label: "pet", kind: "relation" }],
+        relaxed: false,
+        occurrences: { occurrences: 2, openEnded: 1, possiblyRestated: 0 },
+      },
+      { readings: [{ label: "friend", kind: "relation_of" }], relaxed: true },
+    ]);
     expect(only?.total).toBe(2);
-    expect(only?.truncated).toBe(true);
+    expect(only?.truncation).toBe("budget");
+    expect(only?.members[0]).toMatchObject({
+      role: "object",
+      occurrenceTotal: 2,
+      evidence: { type: "quote", memoryId: "9007199254740993", text: null },
+    });
     expect(only?.members[0]?.claim.value).toEqual({
       type: "quantity",
       value: "2.5",
@@ -157,15 +174,15 @@ describe("HTTP recall evidence", () => {
       unit: "kg",
     });
     expect(only?.members[0]?.occurrences).toEqual([
-      { memoryId: "171", sessionOrdinal: 3, atUnixNanos: 5n, quote: null },
+      { memoryId: "9007199254740993", sessionOrdinal: 3, atUnixNanos: 5n },
     ]);
-    expect(out.trace?.diagnostics.omittedEvidence).toEqual(["facets"]);
+    expect(out.trace?.diagnostics.omittedEvidence).toEqual(["sets"]);
   });
 
-  it("an empty recall carries no claims and no facets", async () => {
+  it("an empty recall carries no claims and no sets", async () => {
     const out = await recallHttp(body([hit([])], []));
     expect(out.memories[0]?.claims).toEqual([]);
-    expect(out.facets).toEqual([]);
+    expect(out.sets).toEqual([]);
     expect(out.trace?.diagnostics.omittedEvidence).toEqual([]);
   });
 
@@ -178,7 +195,15 @@ describe("HTTP recall evidence", () => {
       currency: "a_currency_from_tomorrow",
     };
     const out = await recallHttp(
-      body([hit([claim])], [facet({ key: { label: "pet", kind: "a_key" } })], ["tomorrow"]),
+      body(
+        [hit([claim])],
+        [
+          recallSet({
+            spans: [{ readings: [{ label: "pet", kind: "a_reading" }], relaxed: false }],
+          }),
+        ],
+        ["tomorrow"],
+      ),
     );
     expect(out.memories[0]?.claims[0]).toMatchObject({
       relation: { class: "unknown", label: "x" },
@@ -186,8 +211,20 @@ describe("HTTP recall evidence", () => {
       kind: "unknown",
       currency: "unknown",
     });
-    expect(out.facets[0]?.key.kind).toBe("unknown");
+    expect(out.sets[0]?.spans[0]?.readings[0]?.kind).toBe("unknown");
     expect(out.trace?.diagnostics.omittedEvidence).toEqual(["unknown"]);
+  });
+
+  const [setMember] = recallSet().members;
+  const [setOccurrence] = setMember.occurrences;
+  const [setSpan] = recallSet().spans;
+
+  it("decodes an unfamiliar set evidence tag as unknown", async () => {
+    const set = recallSet({
+      members: [{ ...setMember, evidence: { type: "a_tag_from_tomorrow" } }],
+    });
+    const out = await recallHttp(body([], [set]));
+    expect(out.sets[0]?.members[0]?.evidence).toEqual({ type: "unknown" });
   });
 
   it.each([
@@ -203,29 +240,95 @@ describe("HTTP recall evidence", () => {
         [],
       ),
     ],
-    ["facets over six", body([], Array(7).fill(facet()))],
-    ["an untruncated facet whose total disagrees", body([], [facet({ truncated: false })])],
+    [
+      "an untruncated set whose total disagrees",
+      body([], [recallSet({ members: [], truncation: null })]),
+    ],
+    ["a set without truncation", body([], [recallSet({ truncation: undefined })])],
+    [
+      "an uncut member whose occurrence total exceeds its listed occurrences",
+      body([], [recallSet({ total: 1, truncation: null })]),
+    ],
+    [
+      "a truncated member whose occurrence total is below its listed occurrences",
+      body([], [recallSet({ members: [{ ...setMember, occurrence_total: 0 }] })]),
+    ],
+    ...["0x1", "01"].map(
+      (memory_id) =>
+        [
+          `a set occurrence with memory ID ${memory_id}`,
+          body(
+            [],
+            [
+              recallSet({
+                members: [{ ...setMember, occurrences: [{ ...setOccurrence, memory_id }] }],
+              }),
+            ],
+          ),
+        ] as const,
+    ),
+    [
+      "a member quote with a nondecimal memory ID",
+      body(
+        [],
+        [
+          recallSet({
+            members: [{ ...setMember, evidence: { ...setMember.evidence, memory_id: "abc" } }],
+          }),
+        ],
+      ),
+    ],
+    [
+      "a set member without evidence",
+      body([], [recallSet({ members: [{ ...setMember, evidence: undefined }] })]),
+    ],
+    [
+      "a hit with a negative rank",
+      body(
+        [hit([])],
+        [recallSet({ members: [{ ...setMember, evidence: { type: "hit", rank: -1 } }] })],
+      ),
+    ],
+    [
+      "a set span with a nonboolean relaxed flag",
+      body([], [recallSet({ spans: [{ ...setSpan, relaxed: "no" }] })]),
+    ],
+    [
+      "a set span with a negative open-ended occurrence count",
+      body(
+        [],
+        [
+          recallSet({
+            spans: [{ ...setSpan, occurrences: { ...setSpan.occurrences, open_ended: -1 } }],
+          }),
+        ],
+      ),
+    ],
+    [
+      "a set member without a role",
+      body([], [recallSet({ members: [{ ...setMember, role: undefined }] })]),
+    ],
+    [
+      "a truncated set whose total is below its listed members",
+      body([], [recallSet({ total: 0 })]),
+    ],
     [
       "a quote over 160 UTF-8 bytes",
       body(
         [],
         [
-          facet({
+          recallSet({
             members: [
               {
                 claim: literalClaim,
-                occurrences: [
-                  {
-                    memory_id: "1",
-                    session_ordinal: null,
-                    at_unix_nanos: 5,
-                    quote: "é".repeat(81),
-                  },
-                ],
+                role: "object",
+                occurrences: [{ memory_id: "1", session_ordinal: null, at_unix_nanos: 5 }],
+                occurrence_total: 1,
+                evidence: { type: "quote", memory_id: "1", text: "é".repeat(81) },
               },
             ],
             total: 1,
-            truncated: false,
+            truncation: null,
           }),
         ],
       ),
@@ -234,21 +337,28 @@ describe("HTTP recall evidence", () => {
     await expect(recallHttp(text)).rejects.toThrow(/invalid recall field/);
   });
 
-  it("an occurrence with no known date decodes as null", async () => {
-    const undated = facet({
+  it("decodes seven uncut sets with undated hit evidence", async () => {
+    const undated = recallSet({
       members: [
         {
           claim: literalClaim,
-          occurrences: [{ memory_id: "9", session_ordinal: null, at_unix_nanos: null, quote: "x" }],
+          role: "subject",
+          occurrences: [{ memory_id: "170", session_ordinal: null, at_unix_nanos: null }],
+          occurrence_total: 1,
+          evidence: { type: "hit", rank: 0 },
         },
       ],
       total: 1,
-      truncated: false,
+      truncation: null,
     });
-    const out = await recallHttp(body([], [undated]));
-    expect(out.facets[0]?.members[0]?.occurrences).toEqual([
-      { memoryId: "9", sessionOrdinal: null, atUnixNanos: null, quote: "x" },
-    ]);
+    const out = await recallHttp(body([hit([])], Array(7).fill(undated)));
+    expect(out.sets).toHaveLength(7);
+    expect(out.sets[0]?.truncation).toBeNull();
+    expect(out.sets[0]?.members[0]).toMatchObject({
+      role: "subject",
+      evidence: { type: "hit", rank: 0 },
+      occurrences: [{ memoryId: "170", sessionOrdinal: null, atUnixNanos: null }],
+    });
   });
 
   describe("premise", () => {
@@ -260,7 +370,7 @@ describe("HTTP recall evidence", () => {
       return JSON.stringify({
         shape: "passages",
         memories: [],
-        facets: [],
+        sets: [],
         paths: [],
         settled_through_lsn: "0",
         accepted_write_lsn: "0",
@@ -427,7 +537,7 @@ describe("HTTP recall paths", () => {
     return JSON.stringify({
       shape: "passages",
       memories: [],
-      facets: [],
+      sets: [],
       paths,
       settled_through_lsn: "0",
       accepted_write_lsn: "0",

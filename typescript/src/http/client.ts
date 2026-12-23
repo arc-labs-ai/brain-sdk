@@ -8,7 +8,7 @@ import { currentContext } from "../otel.js";
 import { parseReceipt, parseRequestId } from "./metadata.js";
 import {
   assertSafeCount,
-  checkRecallFacets,
+  checkRecallSets,
   checkRecallHitClaims,
   checkRecallPaths,
   decodeMemoryInspect,
@@ -678,7 +678,7 @@ export class BrainHttpClient {
       hit.exchange.forEach(checkIngestionClock);
       hit.graph?.relations.forEach(checkRelationQualifiers);
     }
-    checkRecallFacets(result.facets);
+    checkRecallSets(result.sets);
     checkRecallPaths(result.paths);
     return result;
   }

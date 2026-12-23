@@ -121,6 +121,19 @@ fn validated_string_newtype() {
         #[derive(serde::Serialize, serde::Deserialize)]
         #[serde(try_from = "Capped<Item, MAX_ITEMS>", into = "Capped<Item, MAX_ITEMS>")]
         pub struct OtherItems(Vec<Item>);
+
+        #[derive(serde::Serialize, serde::Deserialize)]
+        #[serde(transparent)]
+        pub struct TransparentItems(Vec<Item>);
+
+        #[derive(serde::Serialize, serde::Deserialize)]
+        #[serde(transparent)]
+        pub struct NamedTransparent {
+            pub inner: Vec<Item>,
+        }
+
+        #[derive(serde::Serialize, serde::Deserialize)]
+        pub struct OrdinaryItems(Vec<Item>);
         "#,
     )
     .expect("write projection input");
@@ -156,10 +169,20 @@ fn validated_string_newtype() {
                     "into": "Capped<Item, MAX_ITEMS>",
                 },
             },
+            "TransparentItems": {
+                "fields": [],
+                "newtype": "Vec<Item>",
+                "serde": {"transparent": true},
+            },
         })
     );
     let diagnostics = manifest["unparsed"].as_array().expect("diagnostics array");
+    assert!(manifest["structs"].get("NamedTransparent").is_none());
     let refused = [
+        (
+            "NamedTransparent",
+            "named transparent fields are unsupported",
+        ),
         ("WrongField", "requires a plain String newtype"),
         ("TwoFields", "requires a plain String newtype"),
         ("NamedField", "requires a plain String newtype"),

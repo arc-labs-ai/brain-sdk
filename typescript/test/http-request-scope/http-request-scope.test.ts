@@ -64,7 +64,7 @@ const EMPTY_RECALL = {
   shape: "passages",
   evidence_complete: true,
   memories: [],
-  facets: [],
+  sets: [],
   paths: [],
   settled_through_lsn: "0",
   accepted_write_lsn: "0",

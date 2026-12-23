@@ -50,7 +50,10 @@ import type {
   RecallClaimRelation,
   RecallClaimValue,
   RecallDegraded,
-  RecallFacetKeyKind,
+  RecallMemberEvidence,
+  RecallMemberRole,
+  RecallSetReadingKind,
+  RecallSetTruncation,
   RecallPathCompletion,
   RecallPathEdge,
   RecallPathStop,
@@ -321,11 +324,25 @@ const RECALL_CLAIM: NameSpec = {
     contested: true,
   }),
 };
-const RECALL_FACET: NameSpec = {
-  key: { kind: names<RecallFacetKeyKind>({ relation: true, class: true, holds: true }) },
-  members: { claim: RECALL_CLAIM },
+const RECALL_SET: NameSpec = {
+  spans: {
+    readings: {
+      kind: names<RecallSetReadingKind>({
+        relation: true,
+        relation_of: true,
+        class: true,
+        holds: true,
+      }),
+    },
+  },
+  members: {
+    claim: RECALL_CLAIM,
+    role: names<RecallMemberRole>({ object: true, subject: true }),
+    evidence: { type: names<RecallMemberEvidence["type"]>({ hit: true, quote: true }) },
+  },
+  truncation: names<RecallSetTruncation>({ budget: true, deadline: true }),
 };
-const RECALL_EVIDENCE_PART = names<RecallTraceEvidencePart>({ claims: true, facets: true });
+const RECALL_EVIDENCE_PART = names<RecallTraceEvidencePart>({ claims: true, sets: true });
 const RECALL_PATH_STOP = names<RecallPathStop>({
   deadline: true,
   rows: true,
@@ -388,7 +405,7 @@ export const RESULT_NAMES = {
       edges: { kind: EDGE_KIND },
       claims: RECALL_CLAIM,
     },
-    facets: RECALL_FACET,
+    sets: RECALL_SET,
     paths: RECALL_PATH,
     shapeDisposition: SHAPE_DISPOSITION,
     relevance: RELEVANCE,

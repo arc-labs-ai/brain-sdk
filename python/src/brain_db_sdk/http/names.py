@@ -108,8 +108,10 @@ RetrieverName = Literal["semantic", "lexical", "graph", "statement", "unknown"]
 RecallClaimKind = Literal["event", "state", "unknown"]
 RecallClaimCurrency = Literal["current", "ended", "superseded", "contested", "unknown"]
 RecallPropertyCardinality = Literal["one", "many", "unknown"]
-RecallFacetKeyKind = Literal["relation", "class", "holds", "unknown"]
-RecallTraceEvidencePart = Literal["claims", "facets", "unknown"]
+RecallMemberRole = Literal["object", "subject", "unknown"]
+RecallSetReadingKind = Literal["relation", "relation_of", "class", "holds", "unknown"]
+RecallSetTruncation = Literal["budget", "deadline", "unknown"]
+RecallTraceEvidencePart = Literal["claims", "sets", "unknown"]
 #: Which end of a path edge's claim the path entered from: ``forward`` when
 #: ``from_`` is the claim's subject and ``to`` its object, ``backward`` when
 #: ``from_`` is the claim's object and ``to`` its subject.
