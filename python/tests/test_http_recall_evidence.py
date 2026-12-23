@@ -1,6 +1,7 @@
 """HTTP recall response contracts for hit claims, sets and graph paths in JSON."""
 
 import json
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -26,6 +27,7 @@ from brain_db_sdk.http.types import (
     RecallPremiseMemory,
     RecallQuantityValue,
     RecallResult,
+    RecallSet,
     RecallUnknownValue,
 )
 
@@ -391,6 +393,118 @@ def test_http_recall_occurrence_with_no_known_date_reads_as_none() -> None:
     (occurrence,) = decode(fixture).sets[0].members[0].occurrences
     assert occurrence.at_unix_nanos is None
     assert occurrence.memory_id == LARGE_MEMORY_ID
+
+
+@pytest.mark.parametrize(
+    ("path", "field", "name"),
+    [
+        pytest.param((), "sets", "recall sets", id="sets"),
+        pytest.param(("sets", 0), "spans", "recall set spans", id="spans"),
+        pytest.param(("sets", 0), "members", "recall set members", id="members"),
+        pytest.param(
+            ("sets", 0, "spans", 0), "readings", "recall set span readings", id="readings"
+        ),
+        pytest.param(
+            ("sets", 0, "members", 0),
+            "occurrences",
+            "recall set member occurrences",
+            id="occurrences",
+        ),
+    ],
+)
+def test_http_recall_refuses_an_object_for_a_set_array(
+    path: tuple[str | int, ...], field: str, name: str
+) -> None:
+    fixture = body()
+    data: Any = fixture
+    for key in path:
+        data = data[key]
+    data[field] = {}
+    with pytest.raises(ValueError, match=f"^{name} must be a list$"):
+        decode(fixture)
+
+
+@pytest.mark.parametrize(
+    ("path", "field", "name"),
+    [
+        pytest.param(
+            ("spans", 0, "readings", 0), "kind", "recall set reading kind", id="reading-kind"
+        ),
+        pytest.param(("members", 0), "role", "recall set member role", id="member-role"),
+        pytest.param((), "truncation", "recall set truncation", id="truncation"),
+        pytest.param(
+            ("members", 0, "evidence"), "type", "recall set evidence type", id="evidence-type"
+        ),
+    ],
+)
+def test_http_recall_refuses_a_set_name_that_is_not_a_string(
+    path: tuple[str | int, ...], field: str, name: str
+) -> None:
+    fixture = body()
+    data: Any = fixture["sets"][0]
+    for key in path:
+        data = data[key]
+    data[field] = 3
+    with pytest.raises(ValueError, match=f"^{name} must be a string$"):
+        decode(fixture)
+
+
+def test_http_recall_refuses_null_span_occurrences_and_accepts_them_omitted() -> None:
+    fixture = body()
+    spans = fixture["sets"][0]["spans"]
+    assert "occurrences" not in spans[1]
+    assert decode(fixture).sets[0].spans[1].occurrences is None
+    spans[1]["occurrences"] = None
+    with pytest.raises(ValueError, match=r"^recall set span occurrences must be an object$"):
+        decode(fixture)
+
+
+@pytest.mark.parametrize(
+    ("build", "refusal"),
+    [
+        pytest.param(
+            lambda s: replace(s, total=-1), "recall set total must be an unsigned", id="total"
+        ),
+        pytest.param(
+            lambda s: replace(s, truncation=None, total=len(s.members)),
+            r"recall set totals.*truncation=None",
+            id="uncut-occurrence-gap",
+        ),
+        pytest.param(
+            lambda s: replace(s, truncation=None),
+            r"recall set totals.*total=2, listed members=1",
+            id="uncut-member-gap",
+        ),
+        pytest.param(
+            lambda s: replace(s, spans={}), "recall set spans must be a tuple", id="spans"
+        ),
+        pytest.param(
+            lambda s: replace(s, members={}), "recall set members must be a tuple", id="members"
+        ),
+        pytest.param(
+            lambda s: replace(s.spans[0], readings={}),
+            "recall set span readings must be a tuple",
+            id="readings",
+        ),
+        pytest.param(
+            lambda s: replace(s.spans[0], occurrences={}),
+            "recall set span occurrences must be RecallSetOccurrences",
+            id="span-occurrences",
+        ),
+        pytest.param(
+            lambda s: replace(s.members[0], occurrences={}, evidence=RecallMemberHit(0)),
+            "recall set member occurrences must be a tuple",
+            id="member-occurrences",
+        ),
+    ],
+)
+def test_http_recall_set_values_refuse_invalid_direct_construction(
+    build: Any, refusal: str
+) -> None:
+    (decoded,) = decode(body()).sets
+    assert isinstance(decoded, RecallSet)
+    with pytest.raises(ValueError, match=refusal):
+        build(decoded)
 
 
 MARIA = "33333333-3333-3333-3333-333333333333"

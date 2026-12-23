@@ -889,6 +889,12 @@ def _recall_quote_text(text: object, field_name: str) -> None:
         )
 
 
+def _json_array(value: object, name: str) -> list[Any]:
+    if not isinstance(value, list):
+        raise ValueError(f"{name} must be a list")  # noqa: TRY004 - malformed response field
+    return value
+
+
 def _bounded(rows: list[Any], limit: int, name: str) -> list[Any]:
     if len(rows) > limit:
         raise ValueError(f"{name}: {len(rows)} items exceed the cap of {limit}")
@@ -1077,6 +1083,11 @@ def _recall_hit_claims(rows: list[Any]) -> list[RecallHitClaim]:
     ]
 
 
+def _tuple_of(value: object, item: type, name: str) -> None:
+    if not isinstance(value, tuple) or not all(isinstance(v, item) for v in value):
+        raise ValueError(f"{name} must be a tuple of {item.__name__}")
+
+
 @dataclass(frozen=True)
 class RecallSetReading:
     """One way the words of a cue span bound."""
@@ -1112,16 +1123,28 @@ class RecallSetSpan:
     occurrences: RecallSetOccurrences | None
 
     def __post_init__(self) -> None:
+        _tuple_of(self.readings, RecallSetReading, "recall set span readings")
         if type(self.relaxed) is not bool:
             raise ValueError("recall set span relaxed must be a boolean")
+        if self.occurrences is not None and not isinstance(self.occurrences, RecallSetOccurrences):
+            raise ValueError("recall set span occurrences must be RecallSetOccurrences or None")
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> RecallSetSpan:
-        occurrences = d.get("occurrences")
+        occurrences = (
+            _list_object(d["occurrences"], "recall set span occurrences")
+            if "occurrences" in d
+            else None
+        )
         return cls(
             readings=tuple(
-                RecallSetReading(r["label"], decode(RecallSetReadingKind, r["kind"]))
-                for r in d["readings"]
+                RecallSetReading(
+                    r["label"],
+                    decode(
+                        RecallSetReadingKind, _list_string(r["kind"], "recall set reading kind")
+                    ),
+                )
+                for r in _json_array(d["readings"], "recall set span readings")
             ),
             relaxed=d["relaxed"],
             occurrences=(
@@ -1189,7 +1212,7 @@ RecallMemberEvidence = Union[RecallMemberHit, RecallMemberQuote, RecallUnknownEv
 
 
 def _recall_member_evidence(d: dict[str, Any]) -> RecallMemberEvidence:
-    kind = d["type"]
+    kind = _list_string(d["type"], "recall set evidence type")
     if kind == "hit":
         return RecallMemberHit(d["rank"])
     if kind == "quote":
@@ -1208,6 +1231,7 @@ class RecallSetMember:
     evidence: RecallMemberEvidence
 
     def __post_init__(self) -> None:
+        _tuple_of(self.occurrences, RecallSetOccurrence, "recall set member occurrences")
         _uint(self.occurrence_total, 32, "recall set occurrence_total")
         if self.occurrence_total < len(self.occurrences):
             raise ValueError(
@@ -1225,10 +1249,10 @@ class RecallSetMember:
     def from_dict(cls, d: dict[str, Any]) -> RecallSetMember:
         return cls(
             claim=RecallHitClaim.from_dict(d["claim"]),
-            role=decode(RecallMemberRole, d["role"]),
+            role=decode(RecallMemberRole, _list_string(d["role"], "recall set member role")),
             occurrences=tuple(
                 RecallSetOccurrence(o["memory_id"], o["session_ordinal"], o["at_unix_nanos"])
-                for o in d["occurrences"]
+                for o in _json_array(d["occurrences"], "recall set member occurrences")
             ),
             occurrence_total=d["occurrence_total"],
             evidence=_recall_member_evidence(d["evidence"]),
@@ -1245,13 +1269,13 @@ class RecallSet:
     total: int
     truncation: RecallSetTruncation | None
 
-    @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> RecallSet:
-        members = tuple(RecallSetMember.from_dict(member) for member in d["members"])
-        total = _uint(d["total"], 32, "recall set total")
-        truncation = d["truncation"]
+    def __post_init__(self) -> None:
+        _tuple_of(self.spans, RecallSetSpan, "recall set spans")
+        _tuple_of(self.members, RecallSetMember, "recall set members")
+        total = _uint(self.total, 32, "recall set total")
+        members = self.members
         if total < len(members) or (
-            truncation is None
+            self.truncation is None
             and (
                 total != len(members)
                 or any(m.occurrence_total != len(m.occurrences) for m in members)
@@ -1259,14 +1283,29 @@ class RecallSet:
         ):
             raise ValueError(
                 "recall set totals disagree with the listed members or occurrences "
-                f"(total={total}, listed members={len(members)}, truncation={truncation!r})"
+                f"(total={total}, listed members={len(members)}, "
+                f"truncation={self.truncation!r})"
             )
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> RecallSet:
+        truncation = d["truncation"]
         return cls(
             holder=RecallEntityRef.from_dict(d["holder"]),
-            spans=tuple(RecallSetSpan.from_dict(span) for span in d["spans"]),
-            members=members,
-            total=total,
-            truncation=None if truncation is None else decode(RecallSetTruncation, truncation),
+            spans=tuple(
+                RecallSetSpan.from_dict(span)
+                for span in _json_array(d["spans"], "recall set spans")
+            ),
+            members=tuple(
+                RecallSetMember.from_dict(member)
+                for member in _json_array(d["members"], "recall set members")
+            ),
+            total=d["total"],
+            truncation=(
+                None
+                if truncation is None
+                else decode(RecallSetTruncation, _list_string(truncation, "recall set truncation"))
+            ),
         )
 
 
@@ -1751,7 +1790,7 @@ class RecallResult(HttpMetadata):
             memories=[MemoryResult.from_dict(m) for m in d["memories"]],
             shape_disposition=decode(ShapeDisposition, d["shape_disposition"]),
             claims=[RecallClaim.from_dict(c) for c in d["claims"]],
-            sets=[RecallSet.from_dict(item) for item in d["sets"]],
+            sets=[RecallSet.from_dict(item) for item in _json_array(d["sets"], "recall sets")],
             paths=[
                 RecallPath.from_dict(p)
                 for p in _bounded(list(d["paths"]), MAX_RECALL_PATHS, "paths")

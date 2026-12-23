@@ -2041,8 +2041,9 @@ pub enum RecallSetTruncation {
 pub struct RecallSetSpan {
     pub readings: Vec<RecallSetReading>,
     pub relaxed: bool,
-    /// The holder's occurrences under the span's readings; absent for
-    /// holdings and facts.
+    /// The holder's occurrences under the span's readings; the key is absent
+    /// for holdings and facts, and an explicit `null` is refused.
+    #[serde(default, deserialize_with = "span_occurrences")]
     pub occurrences: Option<RecallSetOccurrences>,
 }
 
@@ -2366,8 +2367,8 @@ pub struct RecallPathMemory {
     pub memory_id: String,
     /// The cited text, at most 160 UTF-8 bytes; `None` when the memory's text
     /// could not be read or the request set [`RecallInput::include_text`] to
-    /// false.
-    #[serde(default, deserialize_with = "path_quote")]
+    /// false. The key is always present.
+    #[serde(deserialize_with = "path_quote")]
     pub quote: Option<String>,
 }
 
@@ -3634,6 +3635,12 @@ fn path_quote<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<Str
         }
     }
     Ok(quote)
+}
+
+fn span_occurrences<'de, D: serde::Deserializer<'de>>(
+    decoder: D,
+) -> Result<Option<RecallSetOccurrences>, D::Error> {
+    RecallSetOccurrences::deserialize(decoder).map(Some)
 }
 
 fn ingested_at_nanos<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<u64, D::Error> {

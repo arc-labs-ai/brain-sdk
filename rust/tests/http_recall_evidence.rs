@@ -757,3 +757,83 @@ fn http_recall_caps_path_quotes_at_the_utf8_byte_limit() {
         "{error}"
     );
 }
+
+#[test]
+fn http_recall_span_occurrences_may_be_absent_but_not_null() {
+    let fixture = http_recall_fixture();
+    let set = &decode(&fixture).unwrap().sets[0];
+    assert!(set.spans()[0].occurrences.is_none());
+    assert!(set.spans()[1].occurrences.is_some());
+
+    let mut null_fixture = fixture;
+    null_fixture["sets"][0]["spans"][0]["occurrences"] = Value::Null;
+    let error = decode(&null_fixture).unwrap_err();
+    assert!(error.is_data());
+    assert!(error.to_string().contains("invalid type: null"), "{error}");
+}
+
+#[test]
+fn http_recall_requires_the_path_quote_key_and_allows_null() {
+    let mut fixture = http_recall_path_fixture();
+    fixture["paths"][0]["edges"][0]["memories"][0]["quote"] = Value::Null;
+    let result = decode(&fixture).unwrap();
+    assert!(result.paths[0].edges()[0].memories[0].quote.is_none());
+
+    fixture["paths"][0]["edges"][0]["memories"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("quote");
+    let error = decode(&fixture).unwrap_err();
+    assert!(
+        error.to_string().contains("missing field `quote`"),
+        "{error}"
+    );
+}
+
+#[test]
+fn http_recall_requires_set_collections_to_be_arrays() {
+    for field in [
+        "/sets",
+        "/sets/0/spans",
+        "/sets/0/spans/0/readings",
+        "/sets/0/members",
+        "/sets/0/members/0/occurrences",
+    ] {
+        let mut fixture = http_recall_fixture();
+        *fixture.pointer_mut(field).unwrap() = json!({});
+        let error = decode(&fixture).unwrap_err();
+        assert!(error.is_data(), "{field} produced {error}");
+        assert!(
+            error.to_string().contains("invalid type: map"),
+            "{field} produced {error}"
+        );
+    }
+}
+
+#[test]
+fn http_recall_requires_set_names_and_tags_to_be_strings() {
+    for field in [
+        "/sets/0/spans/0/readings/0/kind",
+        "/sets/0/spans/0/readings/0/label",
+        "/sets/0/members/0/role",
+        "/sets/0/truncation",
+        "/sets/0/members/0/evidence/type",
+    ] {
+        for invalid in [json!(0), json!(7)] {
+            let mut fixture = http_recall_fixture();
+            *fixture.pointer_mut(field).unwrap() = invalid.clone();
+            let error = decode(&fixture).unwrap_err();
+            let message = error.to_string();
+            assert!(
+                [
+                    "expected value",
+                    "expected a string",
+                    "expected variant identifier"
+                ]
+                .iter()
+                .any(|refusal| message.contains(refusal)),
+                "{field}={invalid} produced {error}"
+            );
+        }
+    }
+}
