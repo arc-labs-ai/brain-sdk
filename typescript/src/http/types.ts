@@ -1216,8 +1216,9 @@ export interface RecallTraceVectorPlan {
   path: VectorPath;
   /** The probe beam of an `"ann"` path; `null` on an exact path. */
   ef: number | null;
-  /** Memory rows the plan counted, the read's own pending writes included;
-   * `null` when the plan had no row count. */
+  /** Committed memory rows the plan counted; a transaction's own pending
+   * writes are scored beside them and not counted. `null` when the plan had
+   * no row count. */
   rows: number | bigint | null;
   /** The planned cost of the path in microseconds: the whole exact scan for
    * `"exact"` and `"exact_bounded"`, one probe with its re-scores for

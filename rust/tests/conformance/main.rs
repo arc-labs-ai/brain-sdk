@@ -319,6 +319,9 @@ fn registry() -> BTreeMap<&'static str, Checker> {
     payload!("resp_recall_contested", RecallResponseFrame);
     payload!("resp_recall_empty", RecallResponseFrame);
     payload!("resp_recall_semantic_unavailable", RecallResponseFrame);
+    payload!("resp_recall_semantic_partial", RecallResponseFrame);
+    payload!("resp_recall_semantic_approximate", RecallResponseFrame);
+    payload!("resp_recall_trace_space_reads", RecallResponseFrame);
     payload!("req_memory_get", MemoryGetRequest);
     payload!("resp_memory_get", MemoryGetResponse);
     payload!("req_memory_similar", MemorySimilarRequest);
@@ -2752,6 +2755,54 @@ fn a_recall_read_without_the_semantic_lane_says_so() {
         from_cbor_bytes(&read_bin("resp_error_vector_space_mismatch")).unwrap();
     assert_eq!(error.code, ErrorCodeWire::VectorSpaceMismatch);
     assert_eq!(error.category, ErrorCategoryWire::OperatorIntervention);
+}
+
+#[test]
+fn a_recall_whose_semantic_lane_read_part_of_the_space_says_how() {
+    let partial: RecallResponseFrame =
+        from_cbor_bytes(&read_bin("resp_recall_semantic_partial")).unwrap();
+    assert_eq!(partial.degraded, Some(RecallDegradedWire::SemanticPartial));
+    let approximate: RecallResponseFrame =
+        from_cbor_bytes(&read_bin("resp_recall_semantic_approximate")).unwrap();
+    assert_eq!(
+        approximate.degraded,
+        Some(RecallDegradedWire::SemanticApproximate)
+    );
+}
+
+#[test]
+fn a_traced_space_read_reports_its_planned_path_beside_what_ran() {
+    let frame: RecallResponseFrame =
+        from_cbor_bytes(&read_bin("resp_recall_trace_space_reads")).unwrap();
+    assert_eq!(frame.degraded, Some(RecallDegradedWire::SemanticPartial));
+    let reads = &frame.trace.as_ref().expect("traced frame").space_reads;
+    let [probe, bounded] = reads.as_slice() else {
+        panic!("two space reads, got {reads:?}");
+    };
+    assert_eq!(probe.strategy, RecallTraceReadStrategy::ResidentHnsw);
+    assert_eq!(probe.coverage, RecallTraceCoverage::Covered);
+    assert_eq!(probe.rows_visited, Some(96));
+    assert_eq!(
+        probe.planned,
+        Some(RecallTraceVectorPlan {
+            path: RecallTraceVectorPath::Ann,
+            ef: Some(64),
+            rows: Some(9_000),
+            estimate_micros: Some(700),
+            share_micros: Some(2_000),
+            index_wanted: false,
+        })
+    );
+    assert_eq!(bounded.strategy, RecallTraceReadStrategy::Rescore);
+    assert_eq!(bounded.coverage, RecallTraceCoverage::Behind);
+    assert_eq!(
+        (bounded.rows_visited, bounded.rows_scored),
+        (Some(3_100), Some(3_096))
+    );
+    let plan = bounded.planned.expect("planned exact-bounded read");
+    assert_eq!(plan.path, RecallTraceVectorPath::ExactBounded);
+    assert_eq!(plan.ef, None);
+    assert!(plan.index_wanted);
 }
 
 #[test]

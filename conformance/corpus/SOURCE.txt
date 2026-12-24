@@ -1,13 +1,13 @@
 Corpus vendored from arc-labs-ai/brain-db
-commit: 96861651789b3170d4bb25f0bbc4104a2b4b9af7
+commit: 6b86e02acdd0ef193e10613e13e84c9e16602270
 date: 2026-12-24
-crates/brain-protocol/tests/conformance.rs sha256: 0680fd4183b39e61a57586e39d29bc2d8148cce8f16e9b331b0ba194b296651b
+crates/brain-protocol/tests/conformance.rs sha256: 3cdd057b918ef2c8c03e1257f71eec4a224bdfd6ef3ba29b0f643db621016741
 crates/brain-protocol/examples/write_conformance_corpus.rs sha256: f44e29e0158ed2b04edebb1cb83d2906f06a9f4903eca8e42d1a3afbd706dfd2
-index.json sha256: 5b5cc5e082cd6d9b2a8925493369169c4033b1a4ceb06aff43a7a5e8fc65732b
-artifact inventory sha256: e5d6f7ed762c23d6e493059e39daff311058f13777b3be0dc7095d7a2ef03bc8
+index.json sha256: 6595b7d7897f152d8cc296ee3b491093fc23f2d07c808d0499693c1703b96030
+artifact inventory sha256: f55376d26c04e2c5fc5f1ee3aca67ce74735223bce975a945eb6f129e337da70
 
 The .bin and .json case files match crates/brain-protocol/tests/conformance/corpus
-generated from the committed producer recorded above. The inventory lists 515 artifacts across 257 cases.
+generated from the committed producer recorded above. The inventory lists 521 artifacts across 260 cases.
 Framed HELLO and WELCOME lengths include the frame header.
 
 Each case is a `.bin` holding the exact CBOR payload and a `.json` holding
@@ -112,7 +112,14 @@ reasons carried by TransactionConflict error responses.
 resp_recall_semantic_unavailable pins a recall answered without the semantic
 lane (`degraded`), and resp_error_vector_space_mismatch pins the
 operator-intervention refusal of an embedding endpoint serving another vector
-space.
+space. resp_recall_semantic_partial pins a semantic lane that stopped at its
+deadline share after scoring part of the space, and
+resp_recall_semantic_approximate one whose candidates came from the space's
+approximate index. resp_recall_trace_space_reads pins a traced frame whose
+space reads carry `rows_visited` and the `planned` access path beside what ran:
+an index probe (ResidentHnsw, Covered, an Ann plan with its beam) and an
+exact-bounded scan that stopped at its share (Rescore, Behind), so the frame
+reports SemanticPartial.
 
 The memory read and lifecycle operations are pinned request and response:
 memory_get, memory_history, memory_related, memory_similar,

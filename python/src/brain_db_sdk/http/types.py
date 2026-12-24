@@ -6121,8 +6121,9 @@ class RecallTraceVectorPlan:
     path: VectorPath
     #: The probe beam of an ``ann`` path; ``None`` on an exact path.
     ef: Optional[int]
-    #: Memory rows the plan counted, the read's own pending writes included;
-    #: ``None`` when the plan had no row count.
+    #: Committed memory rows the plan counted; a transaction's own pending
+    #: writes are scored beside them and not counted. ``None`` when the plan
+    #: had no row count.
     rows: Optional[int]
     #: The planned cost of the path in microseconds: the whole exact scan for
     #: ``exact`` and ``exact_bounded``, one probe with its re-scores for

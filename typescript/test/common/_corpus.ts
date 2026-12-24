@@ -131,6 +131,12 @@ export const codecs: Record<string, Codec> = {
     t.decodeRecallResponse,
     t.encodeRecallResponse,
   ),
+  resp_recall_semantic_partial: payloadRoundTrip(t.decodeRecallResponse, t.encodeRecallResponse),
+  resp_recall_semantic_approximate: payloadRoundTrip(
+    t.decodeRecallResponse,
+    t.encodeRecallResponse,
+  ),
+  resp_recall_trace_space_reads: payloadRoundTrip(t.decodeRecallResponse, t.encodeRecallResponse),
 
   req_memory_history: payloadRoundTrip(t.decodeMemoryHistory, t.encodeMemoryHistory),
   resp_memory_history: payloadRoundTrip(

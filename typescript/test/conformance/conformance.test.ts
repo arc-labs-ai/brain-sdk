@@ -57,6 +57,9 @@ import {
   LifecycleFailureCause,
   LifecycleStage,
   RecallDegradedWire,
+  RecallTraceCoverage,
+  RecallTraceReadStrategy,
+  RecallTraceVectorPath,
   recallAnswerFromFrames,
   decodeMemoryListResponse,
   decodeRecall,
@@ -1572,6 +1575,42 @@ describe("Memories lifecycle wire", () => {
     expect(decodeError(readBin("resp_error_vector_space_mismatch"))).toMatchObject({
       code: WireErrorCode.VectorSpaceMismatch,
       category: ErrorCategoryWire.OperatorIntervention,
+    });
+  });
+
+  it("a recall whose semantic lane read part of the space says how", () => {
+    expect(decodeRecallResponse(readBin("resp_recall_semantic_partial")).degraded).toBe(
+      RecallDegradedWire.SemanticPartial,
+    );
+    expect(decodeRecallResponse(readBin("resp_recall_semantic_approximate")).degraded).toBe(
+      RecallDegradedWire.SemanticApproximate,
+    );
+  });
+
+  it("a traced space read reports its planned path beside what ran", () => {
+    const frame = decodeRecallResponse(readBin("resp_recall_trace_space_reads"));
+    expect(frame.degraded).toBe(RecallDegradedWire.SemanticPartial);
+    const [probe, bounded] = frame.trace!.spaceReads;
+    expect(frame.trace!.spaceReads).toHaveLength(2);
+    expect(probe).toMatchObject({
+      strategy: RecallTraceReadStrategy.ResidentHnsw,
+      coverage: RecallTraceCoverage.Covered,
+      rowsVisited: 96n,
+      planned: {
+        path: RecallTraceVectorPath.Ann,
+        ef: 64,
+        rows: 9_000n,
+        estimateMicros: 700n,
+        shareMicros: 2_000n,
+        indexWanted: false,
+      },
+    });
+    expect(bounded).toMatchObject({
+      strategy: RecallTraceReadStrategy.Rescore,
+      coverage: RecallTraceCoverage.Behind,
+      rowsVisited: 3_100n,
+      rowsScored: 3_096n,
+      planned: { path: RecallTraceVectorPath.ExactBounded, ef: null, indexWanted: true },
     });
   });
 

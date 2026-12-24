@@ -68,6 +68,9 @@ PAYLOAD_TYPES = {
     "resp_recall_contested": t.RecallResponseFrame,
     "resp_recall_empty": t.RecallResponseFrame,
     "resp_recall_semantic_unavailable": t.RecallResponseFrame,
+    "resp_recall_semantic_partial": t.RecallResponseFrame,
+    "resp_recall_semantic_approximate": t.RecallResponseFrame,
+    "resp_recall_trace_space_reads": t.RecallResponseFrame,
     "req_memory_history": t.MemoryHistoryRequest,
     "resp_memory_history": t.MemoryHistoryResponse,
     "req_memory_related": t.MemoryRelatedRequest,
@@ -437,6 +440,38 @@ def test_a_recall_read_without_the_semantic_lane_says_so():
     error = decode_payload(t.ErrorResponse, _read_bin("resp_error_vector_space_mismatch"))
     assert error.code == t.ErrorCode.VECTOR_SPACE_MISMATCH
     assert error.category == t.ErrorCategory.OPERATOR_INTERVENTION
+
+
+def test_a_recall_whose_semantic_lane_read_part_of_the_space_says_how():
+    partial = decode_payload(t.RecallResponseFrame, _read_bin("resp_recall_semantic_partial"))
+    assert partial.degraded == t.RecallDegradedWire.SEMANTIC_PARTIAL
+    approximate = decode_payload(
+        t.RecallResponseFrame, _read_bin("resp_recall_semantic_approximate")
+    )
+    assert approximate.degraded == t.RecallDegradedWire.SEMANTIC_APPROXIMATE
+
+
+def test_a_traced_space_read_reports_its_planned_path_beside_what_ran():
+    frame = decode_payload(t.RecallResponseFrame, _read_bin("resp_recall_trace_space_reads"))
+    assert frame.degraded == t.RecallDegradedWire.SEMANTIC_PARTIAL
+    probe, bounded = frame.trace.space_reads
+    assert probe.strategy == t.RecallTraceReadStrategy.RESIDENT_HNSW
+    assert probe.coverage == t.RecallTraceCoverage.COVERED
+    assert probe.rows_visited == 96
+    assert probe.planned.to_map() == {
+        "path": t.RecallTraceVectorPath.ANN,
+        "ef": 64,
+        "rows": 9_000,
+        "estimate_micros": 700,
+        "share_micros": 2_000,
+        "index_wanted": False,
+    }
+    assert bounded.strategy == t.RecallTraceReadStrategy.RESCORE
+    assert bounded.coverage == t.RecallTraceCoverage.BEHIND
+    assert (bounded.rows_visited, bounded.rows_scored) == (3_100, 3_096)
+    assert bounded.planned.path == t.RecallTraceVectorPath.EXACT_BOUNDED
+    assert bounded.planned.ef is None
+    assert bounded.planned.index_wanted is True
 
 
 def test_a_recall_answer_says_which_part_of_the_read_it_ran_without():
