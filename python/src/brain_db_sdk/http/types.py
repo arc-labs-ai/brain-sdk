@@ -5765,9 +5765,6 @@ class SubscriptionEvent:
     #: client that pattern-matches on ``type`` reads the same either way.
     graph: Optional[dict[str, Any]]
     edge: Optional[dict[str, Any]]
-    stage_kind: Optional[str]
-    stage_outcome: Optional[str]
-    stage: Optional[dict[str, Any]]
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> SubscriptionEvent:
@@ -5782,9 +5779,6 @@ class SubscriptionEvent:
             lsn=_decimal_uint(d.get("lsn"), "lsn"),
             graph=d.get("graph"),
             edge=d.get("edge"),
-            stage_kind=d.get("stage_kind"),
-            stage_outcome=d.get("stage_outcome"),
-            stage=d.get("stage"),
         )
 
 

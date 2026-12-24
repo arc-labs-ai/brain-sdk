@@ -4337,9 +4337,6 @@ export interface SubscriptionEvent {
    */
   graph?: { type: string } & Record<string, unknown>;
   edge?: EdgeEvent;
-  stageKind?: string;
-  stageOutcome?: string;
-  stage?: { type: string } & Record<string, unknown>;
 }
 /** A memory-graph edge change on the feed. */
 export interface EdgeEvent {

@@ -7975,26 +7975,6 @@ http_object! {
 }
 
 http_object! {
-    /// What a write-pipeline stage produced, tagged by `type`.
-    #[derive(Clone, Debug)]
-    #[serde(tag = "type", rename_all = "snake_case")]
-    pub enum StageEvent {
-        AutoEdge {
-            edges_written: u32,
-        },
-        TemporalEdge {
-            edges_written: u32,
-        },
-        Extractor {
-            entity_count: u32,
-            statement_count: u32,
-            relation_count: u32,
-            error_message: String,
-        },
-    }
-}
-
-http_object! {
     /// A write transition in the exact-space lifecycle journal.
     #[derive(Clone, Debug)]
     pub struct LifecycleEvent {
@@ -8235,9 +8215,6 @@ http_object! {
         pub lsn: u64,
         pub graph: Option<GraphEvent>,
         pub edge: Option<EdgeEvent>,
-        pub stage_kind: Option<String>,
-        pub stage_outcome: Option<String>,
-        pub stage: Option<StageEvent>,
     }
 }
 
