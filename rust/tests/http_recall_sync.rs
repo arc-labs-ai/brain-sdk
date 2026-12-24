@@ -10,8 +10,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
 fn decode<T: DeserializeOwned>(value: Value) -> Result<T, String> {
-    let from_value = serde_json::from_value::<T>(value.clone()).map_err(|e| e.to_string());
     let from_text = serde_json::from_str::<T>(&value.to_string()).map_err(|e| e.to_string());
+    let from_value = serde_json::from_value::<T>(value).map_err(|e| e.to_string());
     match (from_value, from_text) {
         (Ok(_), Ok(decoded)) => Ok(decoded),
         (Err(error), _) | (_, Err(error)) => Err(error),
@@ -19,30 +19,32 @@ fn decode<T: DeserializeOwned>(value: Value) -> Result<T, String> {
 }
 
 fn space_read(rows_visited: Value, planned: Value) -> Value {
-    json!({
+    let mut read = json!({
         "space_id": "0190f5a2-7c3e-7000-8000-000000000001",
         "tip": null,
         "coverage": "covered",
         "strategy": "rescore",
         "frames_opened": 2,
-        "rows_visited": rows_visited,
         "rows_scored": 300,
         "rows_dropped_dead": 0,
         "hits": 12,
-        "latency_micros": 840,
-        "planned": planned
-    })
+        "latency_micros": 840
+    });
+    read["rows_visited"] = rows_visited;
+    read["planned"] = planned;
+    read
 }
 
 fn plan(path: &str, ef: Value) -> Value {
-    json!({
+    let mut plan = json!({
         "path": path,
-        "ef": ef,
         "rows": 300,
         "estimate_micros": 1200,
         "share_micros": 900,
         "index_wanted": true
-    })
+    });
+    plan["ef"] = ef;
+    plan
 }
 
 #[test]

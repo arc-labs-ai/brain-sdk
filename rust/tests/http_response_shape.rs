@@ -13,20 +13,22 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 fn decode<T: DeserializeOwned>(value: Value) -> Result<T, String> {
-    serde_json::from_value::<T>(value.clone())
-        .and_then(|_| serde_json::from_str::<T>(&value.to_string()))
+    let text = value.to_string();
+    serde_json::from_value::<T>(value)
+        .and_then(|_| serde_json::from_str::<T>(&text))
         .map_err(|error| error.to_string())
 }
 
 /// Both the text decoder and the `Value` decoder refuse the array.
 fn refused_as_array<T: DeserializeOwned>(value: Value) {
-    let from_text = serde_json::from_str::<T>(&value.to_string()).err();
-    let from_value = serde_json::from_value::<T>(value.clone()).err();
+    let text = value.to_string();
+    let from_text = serde_json::from_str::<T>(&text).err();
+    let from_value = serde_json::from_value::<T>(value).err();
     for (decoder, error) in [("text", from_text), ("value", from_value)] {
         let error = error
-            .unwrap_or_else(|| panic!("{decoder} decoder accepted a positional array: {value}"))
+            .unwrap_or_else(|| panic!("{decoder} decoder accepted a positional array: {text}"))
             .to_string();
-        assert!(error.contains("sequence"), "{decoder}: {value}: {error}");
+        assert!(error.contains("sequence"), "{decoder}: {text}: {error}");
     }
 }
 
@@ -34,7 +36,7 @@ fn ada() -> Value {
     json!({"id": "11111111-1111-1111-1111-111111111111", "name": "Ada", "kind": "person"})
 }
 
-fn hit_claim(holder: Value, value: Value) -> Value {
+fn hit_claim(holder: &Value, value: &Value) -> Value {
     json!({
         "holder": holder,
         "subject_text": "Ada",
@@ -56,7 +58,7 @@ fn valid_objects_decode() {
     assert_eq!(entity.name.as_deref(), Some("Ada"));
     assert_eq!(entity.kind.as_deref(), Some("person"));
 
-    let claim: RecallHitClaim = decode(hit_claim(ada(), literal())).expect("hit claim");
+    let claim: RecallHitClaim = decode(hit_claim(&ada(), &literal())).expect("hit claim");
     assert_eq!(claim.holder, Some(entity));
 
     let value: RecallClaimValue = decode(json!({
@@ -85,8 +87,8 @@ fn top_level_struct_refuses_positional_array() {
 #[test]
 fn nested_struct_refuses_positional_array() {
     refused_as_array::<RecallHitClaim>(hit_claim(
-        json!(["11111111-1111-1111-1111-111111111111", "Ada", "person"]),
-        literal(),
+        &json!(["11111111-1111-1111-1111-111111111111", "Ada", "person"]),
+        &literal(),
     ));
 }
 

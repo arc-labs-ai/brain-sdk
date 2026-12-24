@@ -27,8 +27,7 @@ fn field<'v>(map: &'v mut Value, key: &str) -> &'v mut Value {
         .expect("map")
         .iter_mut()
         .find(|(k, _)| k.as_text() == Some(key))
-        .map(|(_, v)| v)
-        .unwrap_or_else(|| panic!("missing CBOR field {key}"))
+        .map_or_else(|| panic!("missing CBOR field {key}"), |(_, v)| v)
 }
 
 fn keys(map: &Value) -> Vec<&str> {

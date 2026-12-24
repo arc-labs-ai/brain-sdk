@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import keyword
 import struct
 from pathlib import Path
 
@@ -58,10 +59,15 @@ PAYLOAD_TYPES = _payload_types()
 
 CORPUS = Path(__file__).resolve().parents[3] / "conformance" / "corpus"
 
-# Wire field names that are Python keywords get a trailing underscore. The
-# mapping is declared rather than inferred so a genuinely misspelled field
-# can't be waved through as "probably an alias".
-FIELD_ALIASES = {"from_": "from"}
+
+def _wire_name(attribute: str) -> str:
+    """The wire name of a declared attribute. A wire field whose name is a
+    Python keyword is declared with one trailing underscore; any other
+    attribute carries the wire name unchanged, so a misspelled field still
+    fails the comparison."""
+    stem = attribute[:-1]
+    return stem if attribute.endswith("_") and keyword.iskeyword(stem) else attribute
+
 
 # Fields that are structurally absent from the CBOR map, so their absence from
 # the mirror says nothing about drift. `vector` rides the trailing raw-f32
@@ -93,18 +99,27 @@ def _project(value, encoded=None):
             to_map = getattr(value, "to_map", None)
             if callable(to_map):
                 encoded = to_map()
-        # An externally tagged variant encodes as `{tag: fields}`, with a tag
-        # that names no declared field.
-        names = {FIELD_ALIASES.get(f.name, f.name) for f in dataclasses.fields(value)}
+        # An externally tagged variant encodes as `{tag: fields}`. Its tag
+        # names no declared field, or it shares a field's name and the inner
+        # map carries exactly the declared fields. A newtype variant (one
+        # declared field) encodes as `{tag: value}`: its field name never
+        # reaches the wire, so only the tag and the value are compared.
+        fields = dataclasses.fields(value)
+        names = {_wire_name(f.name) for f in fields}
         tag = None
         if isinstance(encoded, dict) and len(encoded) == 1:
             (only,) = encoded
-            if only not in names and isinstance(encoded[only], dict):
-                tag, encoded = only, encoded[only]
+            inner = encoded[only]
+            if isinstance(inner, dict) and (
+                only not in names or (len(names) > 1 and inner.keys() == names)
+            ):
+                tag, encoded = only, inner
+            elif only not in names and len(fields) == 1:
+                return {only: _project(getattr(value, fields[0].name), encoded[only])}
         encoded_fields = encoded if isinstance(encoded, dict) else None
         out = {}
-        for f in dataclasses.fields(value):
-            key = FIELD_ALIASES.get(f.name, f.name)
+        for f in fields:
+            key = _wire_name(f.name)
             if encoded_fields is not None and key not in encoded_fields:
                 continue
             encoded_field = encoded_fields[key] if encoded_fields is not None else None

@@ -28,7 +28,11 @@ const ENTITY_TYPE_LIST_RESPONSE: &str = "a2656974656d7381a46e656e746974795f74797
 const EXTRACTOR_LIST_RESPONSE: &str = "a2656974656d7381a66c657874726163746f725f696407696e616d657370616365636f7267646e616d656b6f72672e64656661756c74646b696e64026e736368656d615f76657273696f6e0175637265617465645f61745f756e69785f6e616e6f73056b6e6578745f637572736f7280";
 
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    use std::fmt::Write;
+    bytes.iter().fold(String::new(), |mut out, b| {
+        write!(out, "{b:02x}").expect("writing to a String cannot fail");
+        out
+    })
 }
 
 fn unhex(text: &str) -> Vec<u8> {
