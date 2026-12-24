@@ -9157,21 +9157,20 @@ function decodeStatementObject(value: unknown): StatementObjectWire {
   throw new CborError("unknown StatementObject variant");
 }
 
-/** Evidence reference. Externally tagged. */
-export type EvidenceRefWire =
-  | { kind: "Inline"; ids: WireUuid[] }
-  | { kind: "Overflow"; id: WireUuid };
+/**
+ * Evidence a statement or relation rests on: `{"Inline": [id, ...]}`, the
+ * 16-byte ids of its source memories, each a CBOR byte string. Inline is the
+ * only form the engine reads.
+ */
+export type EvidenceRefWire = { kind: "Inline"; ids: WireUuid[] };
 
 function encodeEvidence(e: EvidenceRefWire): Map<string, unknown> {
-  if (e.kind === "Inline") return new Map<string, unknown>([["Inline", e.ids]]);
-  return new Map<string, unknown>([["Overflow", e.id]]);
+  return new Map<string, unknown>([["Inline", e.ids.map(asUuidBytes)]]);
 }
 
 function decodeEvidence(value: unknown): EvidenceRefWire {
-  const m = asMap(value);
-  if (m.has("Inline")) return { kind: "Inline", ids: asArray(m.get("Inline")).map(asBytes) };
-  if (m.has("Overflow")) return { kind: "Overflow", id: asBytes(m.get("Overflow")) };
-  throw new CborError("unknown EvidenceRef variant");
+  const m = closedMap(value, ["Inline"]);
+  return { kind: "Inline", ids: asArray(field(m, "Inline")).map(asUuidBytes) };
 }
 
 /** ENTITY_CREATE (`0x0130`): declare a typed entity with a canonical name, aliases, and an attributes blob. */
