@@ -362,28 +362,43 @@ impl KeyLog {
     }
 
     /// True when the map whose keys begin at `map` holds a key twice that
-    /// the per-key scan did not compare.
+    /// the per-key scan did not compare. The keys are sorted so that equal
+    /// keys are neighbours, in O(n log n) comparisons whatever the keys, and
+    /// the pass stops at the first equal pair.
     fn end_map(&mut self, map: MapStart) -> bool {
         if self.words.len() - map.words <= LINEAR_SCAN_MAX {
             return false;
         }
-        let own = &mut self.words[map.words..];
-        own.sort_unstable();
-        let own = &self.words[map.words..];
-        let packed_twice = own
-            .windows(2)
-            .any(|pair| pair[0] == pair[1] && pair[0] & LONG != LONG);
-        // Long words sort by fingerprint, so keys sharing one are adjacent.
-        let mut long_twice = false;
-        for (i, &word) in own.iter().enumerate() {
-            for &later in own[i + 1..]
-                .iter()
-                .take_while(|&&later| same_long(word, later))
-            {
-                long_twice |= self.long_key(word) == self.long_key(later);
+        let KeyLog {
+            words,
+            spans,
+            bytes,
+            ..
+        } = self;
+        let long_key = |word: u128| {
+            let (start, end) = spans[(word as u64) as usize];
+            &bytes[start..end]
+        };
+        let own = &mut words[map.words..];
+        // Packed words order by value. Long words follow them, ordered by
+        // fingerprint and then by encoding, so keys sharing a fingerprint are
+        // ordered by their bytes too.
+        own.sort_unstable_by(|&a, &b| {
+            if same_long(a, b) {
+                long_key(a).cmp(long_key(b))
+            } else if a & LONG == LONG && b & LONG == LONG {
+                (a >> 64).cmp(&(b >> 64))
+            } else {
+                a.cmp(&b)
             }
-        }
-        packed_twice || long_twice
+        });
+        own.windows(2).any(|pair| {
+            if same_long(pair[0], pair[1]) {
+                long_key(pair[0]) == long_key(pair[1])
+            } else {
+                pair[0] == pair[1]
+            }
+        })
     }
 }
 

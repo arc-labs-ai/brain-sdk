@@ -4,7 +4,9 @@
  * outside the field's declared width (negative for an unsigned field, or above
  * its width) is refused. Each float field (`f32`/`f64`) accepts only a CBOR
  * float, as `ciborium` does: an integer is refused even when the field's value
- * is whole. A map that repeats a key is refused (RFC 8949 §5.6).
+ * is whole. A map that repeats a key is refused (RFC 8949 §5.6); two keys are
+ * the same when they are the same CBOR value, so equal floats are the same key
+ * at any width, and integer 1 and float 1.0 are different keys.
  */
 
 import { describe, expect, it } from "vitest";
@@ -16,6 +18,7 @@ import {
   MemoryKindWire,
   decodeEncodeResponse,
   decodeForgetResponse,
+  decodeReceiptLookupResponse,
   encodeEncodeResponse,
   encodeForgetResponse,
 } from "../../src/wire/types.js";
@@ -144,4 +147,56 @@ describe("native CBOR strictness", () => {
     expect(() => fromCbor(repeated, false)).toThrow(CborError);
     expect(() => decodeEncodeResponse(repeated)).toThrow(CborError);
   });
+
+  describe("map keys compared by CBOR value", () => {
+    // RECEIPT_LOOKUP_RESP `{"state": "not_found"}`, then extra key/value pairs.
+    const stateField = hex("657374617465696e6f745f666f756e64");
+
+    function receiptLookup(entries: number, extra: string): Uint8Array {
+      return Uint8Array.from([0xa0 + entries, ...stateField, ...hex(extra)]);
+    }
+
+    it.each([
+      // 1.5 as half, twice.
+      ["the same float at the same width", "f93e0000f93e0001"],
+      // 1.5 as half, then as single.
+      ["the same float at different widths", "f93e0000fa3fc0000001"],
+      // 1.5 as half, then as double.
+      ["the same float as half and double", "f93e0000fb3ff800000000000001"],
+      // NaN as half, twice.
+      ["NaN", "f97e0000f97e0001"],
+      // -0.0 as half, twice.
+      ["float -0.0", "f9800000f9800001"],
+    ])("refuses a map that repeats %s as a key", (_case, extra) => {
+      const bytes = receiptLookup(3, extra);
+      expect(() => fromCbor(bytes, true)).toThrow(CborError);
+      expect(() => decodeReceiptLookupResponse(bytes)).toThrow(CborError);
+    });
+
+    it.each([
+      // 1.5 and 2.0 as half.
+      ["two different floats", "f93e0000f9400001"],
+      // integer 1, then 1.0 as half.
+      ["integer 1 and float 1.0", "0100f93c0001"],
+      // 0.0 and -0.0 as half.
+      ["float 0.0 and -0.0", "f9000000f9800001"],
+    ])("accepts %s as keys of one map", (_case, extra) => {
+      const bytes = receiptLookup(3, extra);
+      expect(decodeReceiptLookupResponse(bytes)).toEqual({ state: "not_found" });
+      expect((fromCbor(bytes, true) as Map<unknown, unknown>).size).toBe(3);
+    });
+  });
+
+  it("decodes equal floats in separate positions as separate objects", () => {
+    // [1.5, 1.5], both as half.
+    const values = fromCbor(hex("82f93e00f93e00")) as CborFloat[];
+    const [first, second] = values;
+    expect(first).not.toBe(second);
+    (first as { value: number }).value = 2.5;
+    expect(second).toEqual(new CborFloat(1.5));
+  });
 });
+
+function hex(digits: string): Uint8Array {
+  return Uint8Array.from(digits.match(/../g) ?? [], (byte) => Number.parseInt(byte, 16));
+}

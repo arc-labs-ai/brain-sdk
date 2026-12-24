@@ -3,7 +3,9 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import re
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -82,8 +84,8 @@ class TestAdvisoryNotFailure(unittest.TestCase):
         self.assertIn("declares no request DTO for this route", out)
         self.assertNotIn("include_trace", out)
 
-    def test_a_response_type_that_is_not_a_declared_struct_is_advisory(self):
-        """The SSE feed shape: `subscribe` returns a stream, not a DTO."""
+    def test_an_undeclared_rust_response_type_fails_the_gate(self):
+        """A Rust response struct the parser cannot read compares no fields."""
         contract = json.loads(json.dumps(CONTRACT))
         for route in contract["routes"]:
             if route["path"] == "/v1/things/{id}":
@@ -95,7 +97,52 @@ class TestAdvisoryNotFailure(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = build_tree(Path(tmp), contract=contract, rust_client=rust)
             code, out = run_gate(root)
-        self.assertIn("returns ThingStream, which is not a declared type", out)
+        self.assertEqual(1, code)
+        self.assertRegex(out, r"undeclared\s+GET /v1/things/\{id\}\s+response\s+ThingStream")
+
+    def test_an_unparsed_rust_response_struct_fails_the_gate(self):
+        """The struct exists in source but in a form the parser does not read."""
+        rust = RUST_TYPES.replace("pub struct Thing {", "pub struct Thing<T> {")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = build_tree(Path(tmp))
+            (root / "rust/src/http/types.rs").write_text(rust)
+            code, out = run_gate(root)
+        self.assertEqual(1, code)
+        self.assertRegex(out, r"undeclared\s+GET /v1/things/\{id\}\s+response\s+Thing\n")
+
+    def test_a_clean_tree_of_http_object_types_exits_zero(self):
+        """Every Rust struct wrapped in `http_object!` reads as declared."""
+        rust = (
+            RUST_TYPES.replace("    pub include_trace: Option<bool>,\n", "")
+            .replace("    pub latency_ms: u64,\n", "")
+            .replace("    pub count: String,", "    pub count: u32,")
+        )
+        rust = re.sub(
+            r"^#\[derive\(Deserialize\)\]\n(pub struct \w+ \{.*?\n\})",
+            lambda m: "http_object! {\n" + textwrap.indent(m[1], "    ") + "\n}",
+            rust,
+            flags=re.M | re.S,
+        )
+        self.assertIn("http_object! {\n    pub struct Thing {", rust)
+        contract = json.loads(json.dumps(CONTRACT))
+        contract["dtos"]["RecallBody"]["fields"] = [
+            f for f in contract["dtos"]["RecallBody"]["fields"] if f["name"] != "scope"
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = build_tree(Path(tmp), contract=contract)
+            (root / "rust/src/http/types.rs").write_text(rust)
+            saved = dict(routes.CLIENTS)
+            stdout = io.StringIO()
+            try:
+                routes.CLIENTS.clear()
+                routes.CLIENTS["rust"] = saved["rust"]
+                with contextlib.redirect_stdout(stdout):
+                    code = check.main(["--root", str(root)])
+            finally:
+                routes.CLIENTS.clear()
+                routes.CLIENTS.update(saved)
+        self.assertEqual(0, code, stdout.getvalue())
+        self.assertNotIn("not a declared type", stdout.getvalue())
 
     def test_a_clean_tree_exits_zero(self):
         """Without this the suite only ever proves the gate can say no."""

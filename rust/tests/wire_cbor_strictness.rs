@@ -324,3 +324,69 @@ fn a_duplicate_in_an_indefinite_length_struct_map_is_refused() {
         Err(CborError::DuplicateKey)
     ));
 }
+
+/// A 14-byte byte-string key; for every `i` the canonical key encoding
+/// (marker 8, length 14, payload) has the same fingerprint under the
+/// decoder's key hash, so the keys differ only in their bytes.
+fn fingerprint_colliding_key(i: u64) -> Value {
+    const MULTIPLIER: u64 = 0x517c_c1b7_2722_0a95;
+    let step = |hash: u64, word: u64| (hash.rotate_left(5) ^ word).wrapping_mul(MULTIPLIER);
+    let mut first = [0u8; 8];
+    first[0] = 8;
+    first[1] = 14;
+    first[2..].copy_from_slice(&i.to_le_bytes()[..6]);
+    let second = 0x1234_5678_9abc_def0 ^ step(16, u64::from_le_bytes(first)).rotate_left(5);
+    let mut payload = first[2..].to_vec();
+    payload.extend_from_slice(&second.to_le_bytes());
+    Value::Bytes(payload)
+}
+
+const LARGE_MAP: u64 = 40_000;
+
+/// Decodes `entries` as a generic value and returns whether the decode was
+/// refused as a duplicate key, failing if it took longer than a decode
+/// linear in the key count can take.
+fn refused_in_bounded_time(entries: Vec<(Value, Value)>) -> bool {
+    let bytes = encode(&Value::Map(entries));
+    let started = std::time::Instant::now();
+    let outcome = from_cbor_bytes::<Value>(&bytes);
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(2),
+        "decode of a {LARGE_MAP}-key map took {elapsed:?}"
+    );
+    match outcome {
+        Ok(_) => false,
+        Err(CborError::DuplicateKey) => true,
+        Err(other) => panic!("unexpected decode error: {other:?}"),
+    }
+}
+
+#[test]
+fn a_large_map_of_long_keys_sharing_a_fingerprint_is_checked_by_their_bytes() {
+    let mut entries: Vec<(Value, Value)> = (0..LARGE_MAP)
+        .map(|i| (fingerprint_colliding_key(i), int(0)))
+        .collect();
+    assert!(!refused_in_bounded_time(entries.clone()));
+    entries.push((fingerprint_colliding_key(LARGE_MAP / 2), int(1)));
+    assert!(refused_in_bounded_time(entries));
+}
+
+#[test]
+fn a_long_key_repeated_through_a_large_map_is_refused() {
+    let mut entries: Vec<(Value, Value)> = (0..LINEAR_KEYS).map(|n| (int(n), int(0))).collect();
+    let long = text("a_long_key_that_is_longer_than_one_word");
+    entries.extend((LINEAR_KEYS..LARGE_MAP).map(|_| (long.clone(), int(0))));
+    assert!(refused_in_bounded_time(entries));
+}
+
+/// More keys than the decoder compares one by one as they arrive.
+const LINEAR_KEYS: u64 = 33;
+
+#[test]
+fn a_large_map_of_distinct_long_keys_is_accepted() {
+    let entries: Vec<(Value, Value)> = (0..LARGE_MAP)
+        .map(|i| (text(&format!("a_distinct_long_key_{i:08}")), int(0)))
+        .collect();
+    assert!(!refused_in_bounded_time(entries));
+}

@@ -359,9 +359,9 @@ def test_a_graph_walk_refuses_an_unknown_stop_or_field(
     assert refusal in _decode_error(encoded)
 
 
-def test_a_degraded_discriminant_past_graph_walk_is_refused() -> None:
+def test_a_degraded_discriminant_past_semantic_approximate_is_refused() -> None:
     value = _encoded(_frame_with_paths())
-    value["degraded"] = 2
+    value["degraded"] = 4
     assert "RecallDegradedWire" in _decode_error(value)
 
 

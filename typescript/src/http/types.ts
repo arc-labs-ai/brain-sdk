@@ -127,8 +127,22 @@ export type Relevance = "unjudged" | "matched" | "no_match" | "unknown";
  * structured matches only. A later recall reads the full pipeline once the
  * endpoint answers. `"graph_walk"`: the walk of the query's chain of
  * relations stopped at the deadline before its last relation, so `paths`
- * includes partial paths stopped at `"deadline"`. */
-export type RecallDegraded = "semantic_unavailable" | "graph_walk" | "unknown";
+ * includes partial paths stopped at `"deadline"`; a recall that also lost
+ * semantic information reports that value instead. `"semantic_partial"`: the
+ * semantic lane stopped at the end of its share of the deadline after scoring
+ * part of the space, so a memory it did not reach can be missing from the
+ * answer; every returned memory's rank and score are exact. Reported over
+ * `"semantic_approximate"` and `"graph_walk"`. `"semantic_approximate"`: the
+ * semantic lane's candidates came from the space's approximate index, so a
+ * memory the index did not offer can be missing from the answer; every
+ * returned memory was re-read and re-scored exactly. Reported over
+ * `"graph_walk"`. */
+export type RecallDegraded =
+  | "semantic_unavailable"
+  | "graph_walk"
+  | "semantic_partial"
+  | "semantic_approximate"
+  | "unknown";
 /** The outcome of a recall's premise check. */
 export type PremiseState = "supported" | "contradicted" | "no_evidence" | "contested" | "unknown";
 /** What contradicts a premise: another subject holds the asked thing under a
@@ -253,6 +267,12 @@ export type ReadStrategy =
   | "shared_hnsw"
   | "mixed"
   | "unknown";
+/** How a planned memory-vector read takes rows from the space: `"exact"`
+ * scores every row exactly (the estimate fits the share, or no cost is
+ * measured yet); `"ann"` probes the approximate index and re-scores every
+ * candidate exactly; `"exact_bounded"` scores rows exactly until the share
+ * ends, because the estimate does not fit it and no index is ready. */
+export type VectorPath = "exact" | "ann" | "exact_bounded";
 /** Why the statement projector removed a candidate. */
 export type ProjectorDropCause =
   | "not_memory_backed"
@@ -1179,10 +1199,36 @@ export interface RecallTraceSpaceRead {
   coverage: Coverage;
   strategy: ReadStrategy;
   framesOpened: number | null;
+  /** Rows the read took from the space: every row an exact scan visited, or
+   * every candidate an index probe re-read; `null` without a scan report. */
+  rowsVisited: number | bigint | null;
   rowsScored: number | null;
   rowsDroppedDead: number | null;
   hits: number;
   latencyMicros: number;
+  /** The access path the plan chose for this read before it ran, beside what
+   * `strategy`, `coverage` and the counters report it carried out; `null`
+   * when the read was not planned from the space's statistics. */
+  planned: RecallTraceVectorPlan | null;
+}
+/** The memory-vector access path a recall planned for one space. */
+export interface RecallTraceVectorPlan {
+  path: VectorPath;
+  /** The probe beam of an `"ann"` path; `null` on an exact path. */
+  ef: number | null;
+  /** Memory rows the plan counted, the read's own pending writes included;
+   * `null` when the plan had no row count. */
+  rows: number | bigint | null;
+  /** The planned cost of the path in microseconds: the whole exact scan for
+   * `"exact"` and `"exact_bounded"`, one probe with its re-scores for
+   * `"ann"`; `null` while the shard has not measured that cost. */
+  estimateMicros: number | bigint | null;
+  /** The part of the request's remaining time the read may spend, in
+   * microseconds; `null` when the read runs to the request deadline. */
+  shareMicros: number | bigint | null;
+  /** The plan asked for the space's approximate index to be built for later
+   * reads. */
+  indexWanted: boolean;
 }
 export interface RecallTraceSpaceTip {
   frames: number;
@@ -1339,9 +1385,11 @@ export interface RecallResult extends HttpMetadata {
 }
 
 /** Decode the recall watermarks, which the edge always sends as canonical
- * decimal strings; an absent or malformed watermark is a protocol error. */
+ * decimal strings; an absent or malformed watermark is a protocol error. A
+ * traced recall's space reads are checked too. */
 export function decodeRecallResult(value: RecallResult): RecallResult {
   const wire = value as unknown as Record<string, unknown>;
+  if (value.trace != null) checkRecallSpaceReads(value.trace.spaceReads);
   return {
     ...value,
     settledThroughLsn: decimalU64(wire.settledThroughLsn, "settledThroughLsn", invalidRecallField),
@@ -1506,6 +1554,47 @@ function isOptionalU64(value: unknown): boolean {
   if (value === null) return true;
   if (typeof value === "bigint") return value >= 0n && value <= MAX_U64;
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+const VECTOR_PATHS: ReadonlySet<unknown> = new Set<VectorPath>(["exact", "ann", "exact_bounded"]);
+
+/** Refuse a space read whose `rows_visited` is not an optional u64, or whose
+ * `planned` is neither `null` nor a plan the edge sends: a declared path, a
+ * nonzero u32 `ef` on an `ann` path and `null` on an exact one, optional u64
+ * counters and a boolean `index_wanted`. A missing `rows_visited`, `planned`,
+ * `ef`, `rows`, `estimate_micros` or `share_micros` reads as `null`; a trace
+ * without `space_reads` has nothing to check. */
+function checkRecallSpaceReads(reads: unknown): void {
+  if (reads === undefined) return;
+  if (!Array.isArray(reads)) invalidRecallField("trace.space_reads");
+  for (const read of reads as RecallTraceSpaceRead[]) {
+    if (!isJsonObject(read)) invalidRecallField("trace.space_reads");
+    read.rowsVisited ??= null;
+    read.planned ??= null;
+    if (!isOptionalU64(read.rowsVisited)) invalidRecallField("trace.space_reads.rows_visited");
+    const plan = read.planned;
+    if (plan === null) continue;
+    if (!isJsonObject(plan)) invalidRecallField("trace.space_reads.planned");
+    if (!VECTOR_PATHS.has(plan.path)) invalidRecallField("trace.space_reads.planned.path");
+    plan.ef ??= null;
+    plan.rows ??= null;
+    plan.estimateMicros ??= null;
+    plan.shareMicros ??= null;
+    if (plan.ef !== null && !isU32(plan.ef)) invalidRecallField("trace.space_reads.planned.ef");
+    if (plan.path === "ann" ? plan.ef === null || plan.ef === 0 : plan.ef !== null) {
+      invalidRecallField("trace.space_reads.planned.ef");
+    }
+    if (!isOptionalU64(plan.rows)) invalidRecallField("trace.space_reads.planned.rows");
+    if (!isOptionalU64(plan.estimateMicros)) {
+      invalidRecallField("trace.space_reads.planned.estimate_micros");
+    }
+    if (!isOptionalU64(plan.shareMicros)) {
+      invalidRecallField("trace.space_reads.planned.share_micros");
+    }
+    if (typeof plan.indexWanted !== "boolean") {
+      invalidRecallField("trace.space_reads.planned.index_wanted");
+    }
+  }
 }
 
 /** Refuse `paths` over any cap, a quote over its byte bound, or a path whose

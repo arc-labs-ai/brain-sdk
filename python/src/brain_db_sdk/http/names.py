@@ -46,9 +46,19 @@ Relevance = Literal["unjudged", "matched", "no_match", "unknown"]
 #: structured matches only. A later recall reads the full pipeline once the
 #: endpoint answers. ``graph_walk``: the walk of the query's chain of relations
 #: stopped at the deadline before its last relation, so ``paths`` includes
-#: partial ones stopped at ``deadline``; a recall also read without the
-#: semantic lane reports ``semantic_unavailable``.
-RecallDegraded = Literal["semantic_unavailable", "graph_walk", "unknown"]
+#: partial ones stopped at ``deadline``; a recall that also lost semantic
+#: information reports that value instead. ``semantic_partial``: the semantic
+#: lane stopped at the end of its share of the deadline after scoring part of
+#: the space, so a memory it did not reach can be missing from the answer;
+#: every returned memory's rank and score are exact. Reported over
+#: ``semantic_approximate`` and ``graph_walk``. ``semantic_approximate``: the
+#: semantic lane's candidates came from the space's approximate index, so a
+#: memory the index did not offer can be missing from the answer; every
+#: returned memory was re-read and re-scored exactly. Reported over
+#: ``graph_walk``.
+RecallDegraded = Literal[
+    "semantic_unavailable", "graph_walk", "semantic_partial", "semantic_approximate", "unknown"
+]
 #: The outcome of a recall's premise check. ``unknown`` is a real state: the
 #: premise could not be judged, and the premise's ``unknown`` field says why;
 #: it is not ``no_evidence`` and not ``contradicted``. A state this build
@@ -160,6 +170,12 @@ Coverage = Literal["empty", "covered", "behind", "diverged", "unavailable"]
 ReadStrategy = Literal[
     "rescore", "codes_then_rescore", "resident_hnsw", "shared_hnsw", "mixed", "unknown"
 ]
+#: How a planned memory-vector read takes rows from the space: ``exact``
+#: scores every row exactly (the estimate fits the share, or no cost is
+#: measured yet); ``ann`` probes the approximate index and re-scores every
+#: candidate exactly; ``exact_bounded`` scores rows exactly until the share
+#: ends, because the estimate does not fit it and no index is ready.
+VectorPath = Literal["exact", "ann", "exact_bounded"]
 ProjectorDropCause = Literal[
     "not_memory_backed",
     "statement_has_no_evidence_memory",

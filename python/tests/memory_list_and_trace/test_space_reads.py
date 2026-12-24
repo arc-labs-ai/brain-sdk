@@ -57,10 +57,12 @@ def space_reads() -> list[RecallTraceSpaceRead]:
             RecallTraceCoverage.BEHIND,
             RecallTraceReadStrategy.RESCORE,
             2,
+            300,
             298,
             2,
             3,
             (1 << 64) - 1,
+            None,
         ),
         RecallTraceSpaceRead(
             bytes([8] * 16),
@@ -70,8 +72,10 @@ def space_reads() -> list[RecallTraceSpaceRead]:
             None,
             None,
             None,
+            None,
             0,
             80,
+            None,
         ),
     ]
 
@@ -88,10 +92,12 @@ def test_space_read_types_round_trip() -> None:
             "coverage",
             "strategy",
             "frames_opened",
+            "rows_visited",
             "rows_scored",
             "rows_dropped_dead",
             "hits",
             "latency_micros",
+            "planned",
         ]
     tip = RecallTraceSpaceTip((1 << 64) - 1, (1 << 53) + 1)
     assert decode_payload(RecallTraceSpaceTip, encode_payload(tip)) == tip

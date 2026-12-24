@@ -29,7 +29,9 @@ dependencies = [
   # loads() lets a peer crash the client with a <100KB deeply-nested payload.
   # 5.9 added the nesting-depth cap that turns that into a clean
   # CBORDecodeError. See tests/test_malformed.py, which pins the behaviour.
-  "cbor2>=5.9",
+  # >=6.1 is the feature floor: wire/cbor.py decodes with
+  # allow_duplicate_keys=False, which 6.1.0 added.
+  "cbor2>=6.1",
   # CRC32C is implemented in pure Python (wire/crc32c.py) — no native or
   # network dependency for a core checksum.
 ]

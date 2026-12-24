@@ -1,0 +1,196 @@
+/**
+ * The recall degradation markers and the planned access path of a space read,
+ * as brain-db 96861651 declares them: every engine discriminant decodes to its
+ * named member and re-encodes to the same integer, and a discriminant the
+ * engine does not declare is refused.
+ */
+
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+
+import { CborFloat, fromCbor, toCbor } from "../../src/wire/cbor.js";
+import {
+  decodeRecallResponse,
+  encodeRecallResponse,
+  RecallDegradedWire,
+  RecallTraceCoverage,
+  RecallTraceReadStrategy,
+  type RecallTraceSpaceRead,
+  type RecallTraceVectorPlan,
+  RecallTraceVectorPath,
+  recallAnswerFromFrames,
+} from "../../src/wire/types.js";
+import { readBin } from "../common/_corpus.js";
+
+interface ManifestEnum {
+  variants: { name: string; discriminant: number }[];
+}
+
+const manifest = JSON.parse(
+  readFileSync(new URL("../../../conformance/protocol.json", import.meta.url), "utf8"),
+) as { enums: Record<string, ManifestEnum> };
+
+const degradedCorpus = readBin("resp_recall_semantic_unavailable");
+const traceCorpus = readBin("resp_recall_trace");
+
+function toMaps(value: unknown): unknown {
+  if (value instanceof Uint8Array || value instanceof CborFloat) return value;
+  if (Array.isArray(value)) return value.map(toMaps);
+  if (value !== null && typeof value === "object") {
+    return new Map(Object.entries(value).map(([k, v]): [string, unknown] => [k, toMaps(v)]));
+  }
+  return value;
+}
+
+type Raw = Record<string, unknown>;
+
+function raw(wire: Uint8Array): Raw {
+  return fromCbor(wire) as Raw;
+}
+
+function rewire(frame: Raw): Uint8Array {
+  return toCbor(toMaps(frame));
+}
+
+function plan(path: RecallTraceVectorPath): RecallTraceVectorPlan {
+  return {
+    path,
+    ef: path === RecallTraceVectorPath.Ann ? 0xffff_ffff : null,
+    rows: 300n,
+    estimateMicros: 9000n,
+    shareMicros: path === RecallTraceVectorPath.Exact ? null : 4000n,
+    indexWanted: path === RecallTraceVectorPath.ExactBounded,
+  };
+}
+
+function spaceRead(planned: RecallTraceVectorPlan | null): RecallTraceSpaceRead {
+  return {
+    space: new Uint8Array(16).fill(5),
+    tip: { frames: 1n, rows: 300n },
+    coverage: RecallTraceCoverage.Covered,
+    strategy: RecallTraceReadStrategy.Rescore,
+    framesOpened: 1n,
+    rowsVisited: 300n,
+    rowsScored: 298n,
+    rowsDroppedDead: 2n,
+    hits: 4n,
+    latencyMicros: 120n,
+    planned,
+  };
+}
+
+/** The raw first space read of a trace frame carrying `planned`. */
+function rawWithPlan(planned: RecallTraceVectorPlan | null): Raw {
+  const frame = decodeRecallResponse(traceCorpus);
+  frame.trace!.spaceReads = [spaceRead(planned)];
+  return raw(encodeRecallResponse(frame));
+}
+
+function firstRead(frame: Raw): Raw {
+  return ((frame.trace as Raw).space_reads as Raw[])[0]!;
+}
+
+describe("recall degraded markers", () => {
+  it("names every engine marker with its discriminant", () => {
+    const variants = manifest.enums.RecallDegradedWire!.variants;
+    expect(variants.map((v) => v.name)).toContain("SemanticPartial");
+    for (const { name, discriminant } of variants) {
+      expect(RecallDegradedWire[discriminant]).toBe(name);
+    }
+    expect(RecallDegradedWire.SemanticPartial).toBe(2);
+    expect(RecallDegradedWire.SemanticApproximate).toBe(3);
+  });
+
+  it.each([
+    RecallDegradedWire.SemanticUnavailable,
+    RecallDegradedWire.GraphWalk,
+    RecallDegradedWire.SemanticPartial,
+    RecallDegradedWire.SemanticApproximate,
+  ])("decodes and re-encodes degraded %s", (code) => {
+    const frame = raw(degradedCorpus);
+    frame.degraded = code;
+    const decoded = decodeRecallResponse(rewire(frame));
+    expect(decoded.degraded).toBe(code);
+    expect(recallAnswerFromFrames([decoded]).degraded).toBe(code);
+    expect(raw(encodeRecallResponse(decoded)).degraded).toBe(code);
+  });
+
+  it.each([4, 255])("refuses degraded %s", (code) => {
+    const frame = raw(degradedCorpus);
+    frame.degraded = code;
+    expect(() => decodeRecallResponse(rewire(frame))).toThrow("unknown enum discriminant");
+  });
+});
+
+describe("planned space read", () => {
+  it("names every engine path with its discriminant", () => {
+    const variants = manifest.enums.RecallTraceVectorPath!.variants;
+    expect(variants).toHaveLength(3);
+    for (const { name, discriminant } of variants) {
+      expect(RecallTraceVectorPath[discriminant]).toBe(name);
+    }
+  });
+
+  it.each([
+    RecallTraceVectorPath.Exact,
+    RecallTraceVectorPath.Ann,
+    RecallTraceVectorPath.ExactBounded,
+  ])("decodes and re-encodes a read planned on path %s", (path) => {
+    const frame = rawWithPlan(plan(path));
+    const read = firstRead(frame);
+    expect(read.rows_visited).toBe(300);
+    expect((read.planned as Raw).path).toBe(path);
+    const decoded = decodeRecallResponse(rewire(frame));
+    expect(decoded.trace!.spaceReads).toEqual([spaceRead(plan(path))]);
+    expect(encodeRecallResponse(decoded)).toEqual(rewire(frame));
+  });
+
+  it("writes the engine's key order, with null for an absent value", () => {
+    const read = firstRead(rawWithPlan(plan(RecallTraceVectorPath.Exact)));
+    expect(Object.keys(read).slice(4, 6)).toEqual(["frames_opened", "rows_visited"]);
+    expect(Object.keys(read).at(-1)).toBe("planned");
+    expect(Object.keys(read.planned as Raw)).toEqual([
+      "path",
+      "ef",
+      "rows",
+      "estimate_micros",
+      "share_micros",
+      "index_wanted",
+    ]);
+    expect((read.planned as Raw).ef).toBeNull();
+    expect(firstRead(rawWithPlan(null)).planned).toBeNull();
+  });
+
+  it("reads a missing rows_visited or planned as null", () => {
+    const frame = rawWithPlan(plan(RecallTraceVectorPath.Ann));
+    const read = firstRead(frame);
+    delete read.rows_visited;
+    delete read.planned;
+    const decoded = decodeRecallResponse(rewire(frame)).trace!.spaceReads[0]!;
+    expect(decoded.rowsVisited).toBeNull();
+    expect(decoded.planned).toBeNull();
+  });
+
+  it.each([3, 42, 255])("refuses planned path %s", (path) => {
+    const frame = rawWithPlan(plan(RecallTraceVectorPath.Exact));
+    (firstRead(frame).planned as Raw).path = path;
+    expect(() => decodeRecallResponse(rewire(frame))).toThrow("unknown enum discriminant");
+  });
+
+  it("refuses a plan without index_wanted or path", () => {
+    for (const key of ["index_wanted", "path"]) {
+      const frame = rawWithPlan(plan(RecallTraceVectorPath.Exact));
+      delete (firstRead(frame).planned as Raw)[key];
+      expect(() => decodeRecallResponse(rewire(frame))).toThrow(`missing field: ${key}`);
+    }
+  });
+
+  it("refuses an ef above u32 and a rows_visited above u64", () => {
+    const ef = rawWithPlan(plan(RecallTraceVectorPath.Ann));
+    (firstRead(ef).planned as Raw).ef = 2 ** 32;
+    expect(() => decodeRecallResponse(rewire(ef))).toThrow("expected an unsigned 32-bit integer");
+    const rows = rawWithPlan(null);
+    firstRead(rows).rows_visited = 1n << 64n;
+    expect(() => decodeRecallResponse(rewire(rows))).toThrow("expected an unsigned 64-bit integer");
+  });
+});

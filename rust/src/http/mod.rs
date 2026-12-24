@@ -52,12 +52,12 @@ pub use types::{
     RecallTraceFusion, RecallTraceFusionItem, RecallTraceGap, RecallTraceProjectorDrop,
     RecallTraceRerank, RecallTraceResolution, RecallTraceRetriever, RecallTraceScore,
     RecallTraceScorerPromotion, RecallTraceSpaceRead, RecallTraceSpaceTip,
-    RecallTraceStatementSource, RecallTraceWalk, RecallTraceWalkDepth, RecallTraceWalkPath,
-    RecallTraceWalkRefusals, RecallTraceWalkStop, RelationDetail, RelationEvidence,
-    RelationIdentity, RelationRecord, RelationSource, Relevance, RenameEntityInput,
-    ResolutionOutcome, ResolutionTier, ResolveEntityInput, ResolveEntityResult, RetireReason,
-    RetireStatementQuery, RetractStatementResult, RetrieverName, RetrieverStatus, Schema,
-    SchemaDeclKind, SchemaDropTarget, SchemaError, SchemaGetQuery, SchemaReplaceInput,
+    RecallTraceStatementSource, RecallTraceVectorPlan, RecallTraceWalk, RecallTraceWalkDepth,
+    RecallTraceWalkPath, RecallTraceWalkRefusals, RecallTraceWalkStop, RelationDetail,
+    RelationEvidence, RelationIdentity, RelationRecord, RelationSource, Relevance,
+    RenameEntityInput, ResolutionOutcome, ResolutionTier, ResolveEntityInput, ResolveEntityResult,
+    RetireReason, RetireStatementQuery, RetractStatementResult, RetrieverName, RetrieverStatus,
+    Schema, SchemaDeclKind, SchemaDropTarget, SchemaError, SchemaGetQuery, SchemaReplaceInput,
     SchemaReplaceResult, SchemaSeverity, SchemaUploadInput, SchemaUploadResult,
     SchemaValidateInput, SchemaValidateResult, SchemaVersion, SessionErased, SessionProvision,
     SessionSummary, ShapeDisposition, SimilarItem, SimilarMeta, SimilarPage, SimilarQuery,
@@ -69,7 +69,7 @@ pub use types::{
     TombstoneEntityQuery, TombstoneReason, TombstoneRelationQuery, TombstoneResult, TraceItem,
     TraceItemKind, TraceStatus, TraversalNode, TraversalPath, TraversalStep, TraverseInput,
     TraverseResult, TrustTier, UnknownReason, UnlinkInput, UnlinkResult, UnmergeEntityResult,
-    UpdateEntityInput, WaitMode, Want, Whoami,
+    UpdateEntityInput, VectorPath, WaitMode, Want, Whoami,
 };
 
 pub use sse::{FeedItem, Subscription};

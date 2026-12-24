@@ -10,7 +10,7 @@ import keyword
 import re
 import sys
 
-from sdk_tools.shared import SDK_ROOT as ROOT, camel_to_snake
+from sdk_tools.shared import SDK_ROOT as ROOT, camel_to_snake, rust_struct_bodies
 
 # Methods that exist for language reasons rather than protocol reasons, and so
 # are not expected to appear in all three.
@@ -211,7 +211,7 @@ MINIMUM_SHARED_DTOS = 25
 def rust_struct_fields(text: str) -> dict[str, set[str]]:
     fields = {}
     getter = r"\bpub (?:const )?fn (\w+)\(&self\)\s*->[^{}]+\{\s*&?self\.\1(?:\.as_(?:ref|deref)\(\))?\s*\}"
-    for name, body in re.findall(r"pub struct (\w+)\s*\{(.*?)\n\}", text, re.S):
+    for name, body in rust_struct_bodies(text).items():
         public = set(re.findall(r"^\s*pub (\w+):", body, re.M))
         private = set(re.findall(r"^\s*(\w+):", body, re.M))
         getters = set(re.findall(getter, rust_impl_body(text, name)))

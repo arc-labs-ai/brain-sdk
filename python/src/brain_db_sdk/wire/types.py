@@ -3941,10 +3941,20 @@ class RecallDegradedWire:
     # later recall reads the full pipeline once the endpoint answers.
     SEMANTIC_UNAVAILABLE = 0
     # The graph walk of a chain of relations stopped at the deadline before
-    # its last relation: the frame's paths include partial ones stopped at
-    # ``deadline``. A recall also read without the semantic lane reports
-    # ``SEMANTIC_UNAVAILABLE``.
+    # its last relation: the frame's paths include partial ones marked
+    # ``deadline``. A recall that also lost semantic information reports that
+    # marker instead.
     GRAPH_WALK = 1
+    # The semantic lane stopped at the end of its share of the deadline after
+    # scoring part of the space: a memory it did not reach can be missing from
+    # the answer. Every returned memory's rank and score are exact. Reported
+    # over ``SEMANTIC_APPROXIMATE`` and ``GRAPH_WALK``.
+    SEMANTIC_PARTIAL = 2
+    # The semantic lane's candidates came from the space's approximate index:
+    # a memory the index did not offer can be missing from the answer. Every
+    # returned memory was re-read and re-scored exactly. Reported over
+    # ``GRAPH_WALK``.
+    SEMANTIC_APPROXIMATE = 3
 
 
 class PremiseStateWire:
@@ -6189,6 +6199,62 @@ class RecallTraceSpaceTip:
         return cls(_wire_uint(m["frames"], "frames", 64), _wire_uint(m["rows"], "rows", 64))
 
 
+class RecallTraceVectorPath:
+    """The access path a planned space read chose, as its wire integer."""
+
+    # Every row is scored exactly: the estimate fits the share, or no cost is
+    # measured yet.
+    EXACT = 0
+    # The approximate index is probed and every candidate re-scored exactly.
+    ANN = 1
+    # The estimate does not fit its share and no index is ready: rows are
+    # scored exactly until the share ends.
+    EXACT_BOUNDED = 2
+
+
+@dataclass
+class RecallTraceVectorPlan:
+    """The access path the plan chose for one space read before it ran."""
+
+    path: int  # RecallTraceVectorPath discriminant
+    # Probe beam of an ``ANN`` path; absent on an exact path.
+    ef: Optional[int]  # u32
+    # Memory rows the plan counted, pending writes included; absent with no
+    # row count.
+    rows: Optional[int]  # u64
+    # Planned cost: the whole exact scan for ``EXACT`` and ``EXACT_BOUNDED``,
+    # one probe plus its re-scores for ``ANN``; absent while unmeasured.
+    estimate_micros: Optional[int]  # u64
+    # Part of the remaining time the read may spend; absent when it runs to
+    # the request deadline.
+    share_micros: Optional[int]  # u64
+    # The plan asked for the approximate index to be built for later reads.
+    index_wanted: bool
+
+    def to_map(self) -> dict[str, Any]:
+        return {
+            "path": _wire_enum(self.path, RecallTraceVectorPath),
+            "ef": _wire_optional(self.ef, "ef", _wire_uint, 32),
+            "rows": _wire_optional(self.rows, "rows", _wire_uint, 64),
+            "estimate_micros": _wire_optional(
+                self.estimate_micros, "estimate_micros", _wire_uint, 64
+            ),
+            "share_micros": _wire_optional(self.share_micros, "share_micros", _wire_uint, 64),
+            "index_wanted": _wire_bool(self.index_wanted, "index_wanted"),
+        }
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> RecallTraceVectorPlan:
+        return cls(
+            _wire_enum(m["path"], RecallTraceVectorPath),
+            _wire_optional(m.get("ef"), "ef", _wire_uint, 32),
+            _wire_optional(m.get("rows"), "rows", _wire_uint, 64),
+            _wire_optional(m.get("estimate_micros"), "estimate_micros", _wire_uint, 64),
+            _wire_optional(m.get("share_micros"), "share_micros", _wire_uint, 64),
+            _wire_bool(m["index_wanted"], "index_wanted"),
+        )
+
+
 @dataclass
 class RecallTraceSpaceRead:
     """What one space's semantic read did during RECALL."""
@@ -6200,11 +6266,18 @@ class RecallTraceSpaceRead:
     strategy: int  # RecallTraceReadStrategy discriminant
     # Frame-scan counters are absent for graph walks without a scan report.
     frames_opened: Optional[int]  # u64
+    # Rows the read took from the space: every row an exact scan visited, or
+    # every candidate an index probe re-read. Absent without a scan report.
+    rows_visited: Optional[int]  # u64
     rows_scored: Optional[int]  # u64
     rows_dropped_dead: Optional[int]  # u64
     hits: int  # u64; includes repeated retrieval passes
     # Shared graph walks charge every participating space; do not sum them.
     latency_micros: int  # u64
+    # The access path the plan chose for this read before it ran, beside what
+    # ``strategy``, ``coverage`` and the counters report it carried out.
+    # Absent when the read was not planned from the space's statistics.
+    planned: Optional[RecallTraceVectorPlan]
 
     def to_map(self) -> dict[str, Any]:
         return {
@@ -6213,25 +6286,30 @@ class RecallTraceSpaceRead:
             "coverage": self.coverage,
             "strategy": self.strategy,
             "frames_opened": self.frames_opened,
+            "rows_visited": _wire_optional(self.rows_visited, "rows_visited", _wire_uint, 64),
             "rows_scored": self.rows_scored,
             "rows_dropped_dead": self.rows_dropped_dead,
             "hits": self.hits,
             "latency_micros": self.latency_micros,
+            "planned": None if self.planned is None else self.planned.to_map(),
         }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> RecallTraceSpaceRead:
         tip = m.get("tip")
+        planned = m.get("planned")
         return cls(
             _wire_bytes(m["space"], "space", 16),
             None if tip is None else RecallTraceSpaceTip.from_map(tip),
             _wire_enum(m["coverage"], RecallTraceCoverage),
             _wire_enum(m["strategy"], RecallTraceReadStrategy),
             _wire_optional(m.get("frames_opened"), "frames_opened", _wire_uint, 64),
+            _wire_optional(m.get("rows_visited"), "rows_visited", _wire_uint, 64),
             _wire_optional(m.get("rows_scored"), "rows_scored", _wire_uint, 64),
             _wire_optional(m.get("rows_dropped_dead"), "rows_dropped_dead", _wire_uint, 64),
             _wire_uint(m["hits"], "hits", 64),
             _wire_uint(m["latency_micros"], "latency_micros", 64),
+            None if planned is None else RecallTraceVectorPlan.from_map(planned),
         )
 
 
@@ -7180,8 +7258,9 @@ class RecallAnswer:
         """Drains the streamed ``RECALL_RESP`` frames of one recall into its
         answer.
 
-        The shape, claims, watermarks and degradation are decided before
-        retrieval runs, so the last frame's are every frame's; ``memories`` is
+        The shape, claims and watermarks are decided before retrieval runs, so
+        the last frame's are every frame's; ``degraded`` is the last frame's,
+        which reports the most information the recall lost; ``memories`` is
         concatenated across the frames in order, and ``sets`` are the last
         frame's, as are ``paths``. No frames at all is a
         ``PASSAGES`` answer with nothing in it, since ``PASSAGES`` is what an

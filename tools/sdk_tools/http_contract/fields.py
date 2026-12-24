@@ -29,6 +29,10 @@ ALLOWED: set[tuple[str, str, str]] = set()
 # manifest records the DTO only, so these are not drift on any route.
 RESPONSE_ENVELOPE = frozenset({"receipt", "trace_id", "server_request_id"})
 
+# SDKs whose every route response is a struct the parser reads. A response
+# type it cannot read there is a finding: its fields were never compared.
+DECLARES_EVERY_RESPONSE = frozenset({"rust"})
+
 # A field comparison fails if the parser binds too few routes.
 MIN_BOUND_FRACTION = 0.8
 
@@ -208,7 +212,9 @@ def compare_binding(
     if streaming == "sse" and resp_type == "Subscription":
         resp_type = "SubscriptionEvent"
     if resp_type not in declared:
-        if expected_resp:
+        if expected_resp and lang in DECLARES_EVERY_RESPONSE:
+            rep.finding(lang, "undeclared", label, "response", str(resp_type))
+        elif expected_resp:
             rep.advisory.append(
                 f"{label:40} {lang:11} returns {resp_type}, which is not a "
                 "declared type — fields not compared"

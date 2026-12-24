@@ -35,6 +35,14 @@ def _hex(text: str) -> bytes:
         pytest.param("a2 6161 01 7f 6161 ff 02", id="definite and indefinite text of one value"),
         pytest.param("a2 01 01 f93c00 02", id="integer 1 and float 1.0 land on one dict entry"),
         pytest.param("a2 01 01 f5 02", id="integer 1 and true land on one dict entry"),
+        pytest.param("a2 f93c00 01 fa3f800000 02", id="float 1.0 as a half and a single"),
+        pytest.param(
+            "a2 fa3f800000 01 fb3ff0000000000000 02", id="float 1.0 as a single and a double"
+        ),
+        pytest.param(
+            "a2 1a00000001 01 1b0000000000000001 02", id="integer 1 in a 4-byte and an 8-byte head"
+        ),
+        pytest.param("a2 20 01 3800 02", id="integer -1 in a short and a long head"),
         pytest.param("a2 8101 01 8101 02", id="array key repeated"),
         pytest.param("a1 6178 a2 6161 01 6161 02", id="nested map"),
         pytest.param("82 00 a2 6161 01 6161 02", id="map inside an array"),
@@ -58,6 +66,20 @@ def test_repeated_key_is_refused_before_a_trailing_section() -> None:
 def test_map_with_distinct_keys_decodes_every_entry() -> None:
     assert from_cbor(_hex("a3 01 6161 02 6162 03 6163")) == {1: "a", 2: "b", 3: "c"}
     assert from_cbor(_hex("bf 6161 01 6162 02 ff")) == {"a": 1, "b": 2}
+
+
+def test_keys_of_distinct_values_are_not_a_repeat() -> None:
+    assert from_cbor(_hex("a4 6161 01 4161 02 01 03 02 04")) == {"a": 1, b"a": 2, 1: 3, 2: 4}
+    assert from_cbor(_hex("a2 f93c00 01 f94000 02")) == {1.0: 1, 2.0: 2}
+
+
+def test_indefinite_text_key_is_refused() -> None:
+    with pytest.raises(CborError, match="indefinite-length map key at offset 1"):
+        from_cbor(_hex("a1 7f 6161 ff 01"))
+
+
+def test_indefinite_value_is_accepted() -> None:
+    assert from_cbor(_hex("a1 6161 7f 6162 ff")) == {"a": "b"}
 
 
 def test_one_key_in_sibling_maps_is_not_a_repeat() -> None:

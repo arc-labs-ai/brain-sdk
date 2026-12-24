@@ -22,6 +22,9 @@ Determinism is field-order plus per-field float width:
     but also sorts keys, so neither global mode works. So each float field
     is wrapped in an :class:`F32` or :class:`F64` marker and a ``default``
     hook emits the shortest faithful form.
+
+Keys that are equal as Python dict keys (1, 1.0 and True) are refused when
+they share a map, because a Python dict cannot hold them apart.
 """
 
 from __future__ import annotations
@@ -161,12 +164,31 @@ def from_cbor_prefix(data: bytes) -> tuple[object, int]:
     consumed count. We therefore measure the first item's byte length with a
     dependency-free scanner, then decode exactly that slice with ``loads``.
     """
-    consumed = _cbor_item_end(data, 0)
+    consumed, indefinite_key_at = _scan_item(data, 0)
     try:
-        value = cbor2.loads(data[:consumed])
+        value = cbor2.loads(data[:consumed], allow_duplicate_keys=False)
     except Exception as exc:  # cbor2 raises CBORDecodeError subclasses
+        if _DUPLICATE_KEY_MESSAGE in str(exc):
+            raise DuplicateKeyError(f"CBOR decode failed: {exc}") from exc
+        _refuse_indefinite_key(indefinite_key_at)
         raise CborError(f"CBOR decode failed: {exc}") from exc
+    _refuse_indefinite_key(indefinite_key_at)
     return value, consumed
+
+
+def _refuse_indefinite_key(offset: int | None) -> None:
+    if offset is not None:
+        raise CborError(f"indefinite-length map key at offset {offset}")
+
+
+# cbor2 6.1 refuses a repeated map key under ``allow_duplicate_keys=False``
+# with a plain ``CBORDecodeError`` carrying this text; it has no subclass of
+# its own. Keys are compared as the ``dict`` keys cbor2 builds, so two
+# encodings of one value (a short and a long integer head, a half and a single
+# float, definite and indefinite text) and keys Python compares equal (``1``,
+# ``1.0`` and ``true``) are one key: keeping either would silently drop the
+# other's value.
+_DUPLICATE_KEY_MESSAGE = "Duplicate map key"
 
 
 # Deepest CBOR nesting this SDK will walk. Brain's own payloads nest ~8 levels
@@ -180,6 +202,18 @@ _MAX_NESTING_DEPTH = 128
 def _cbor_item_end(data: bytes, start: int) -> int:
     """Return the offset one past the end of the CBOR item at ``start``.
 
+    Raises :class:`CborError` on a truncated, malformed, or over-nested item,
+    or on an indefinite-length map key.
+    """
+    end, indefinite_key_at = _scan_item(data, start)
+    _refuse_indefinite_key(indefinite_key_at)
+    return end
+
+
+def _scan_item(data: bytes, start: int) -> tuple[int, int | None]:
+    """Return the offset one past the end of the CBOR item at ``start``, and
+    the offset of the first indefinite-length map key, if any.
+
     A structural scanner only — it walks lengths without materialising
     values, so it never allocates the decoded tree. It is NOT automatically
     immune to unbounded recursion, though: it runs *before* cbor2 sees the
@@ -189,19 +223,22 @@ def _cbor_item_end(data: bytes, start: int) -> int:
     catch :class:`CborError`. That is CVE-2026-26209's shape, reintroduced
     one layer up. Hence the explicit depth bound below.
 
-    Every map key is decoded on its own and compared with the map's earlier
-    keys, so a repeated key is refused before cbor2 builds the ``dict``.
+    The server reads a field name only from a definite-length string, so a
+    map key that is an indefinite-length text or byte string, past any tags,
+    is reported for refusal; an indefinite value or an indefinite map is not.
+    Repeated keys are left to cbor2, which refuses them in the same decode.
 
-    Raises :class:`CborError` on a truncated, malformed, or over-nested item,
-    and :class:`DuplicateKeyError` on a map that repeats a key.
+    Raises :class:`CborError` on a truncated, malformed, or over-nested item.
     """
     n = len(data)
+    indefinite_key_at: int | None = None
 
     def need(i: int, k: int) -> None:
         if i + k > n:
             raise CborError(f"truncated CBOR: need {k} byte(s) at offset {i}, have {n - i}")
 
     def scan(i: int, depth: int = 0) -> int:
+        nonlocal indefinite_key_at
         if depth > _MAX_NESTING_DEPTH:
             raise CborError(f"CBOR nesting deeper than {_MAX_NESTING_DEPTH} at offset {i}")
         need(i, 1)
@@ -259,61 +296,54 @@ def _cbor_item_end(data: bytes, start: int) -> int:
                 i = scan(i, depth + 1)
             return i
         if major == 5:  # map
-            seen: set[object] = set()
-
-            def entry(i: int) -> int:
-                key_start = i
-                i = scan(i, depth + 1)
-                key = _map_key_identity(data[key_start:i])
-                if key in seen:
-                    raise DuplicateKeyError(f"duplicate CBOR map key at offset {key_start}")
-                if _indefinite_string_key(data, key_start):
-                    raise CborError(f"indefinite-length map key at offset {key_start}")
-                seen.add(key)
-                return scan(i, depth + 1)
-
+            inner = depth + 1
             if arg is None:
                 while True:
                     need(i, 1)
                     if data[i] == 0xFF:
                         return i + 1
-                    i = entry(i)
+                    key_start = i
+                    i = scan(i, inner)
+                    if (
+                        data[key_start] in _KEY_HEADS_TO_CHECK
+                        and indefinite_key_at is None
+                        and _indefinite_string_key(data, key_start)
+                    ):
+                        indefinite_key_at = key_start
+                    i = scan(i, inner)
             for _ in range(arg):
-                i = entry(i)
+                key_start = i
+                i = scan(i, inner)
+                if (
+                    data[key_start] in _KEY_HEADS_TO_CHECK
+                    and indefinite_key_at is None
+                    and _indefinite_string_key(data, key_start)
+                ):
+                    indefinite_key_at = key_start
+                i = scan(i, inner)
             return i
         if major == 6:  # tag — one nested data item follows
             return scan(i, depth + 1)
         raise CborError(f"unreachable major type {major}")
 
-    return scan(start)
+    return scan(start), indefinite_key_at
 
 
 def _indefinite_string_key(data: bytes, i: int) -> bool:
-    """Whether the key at ``i``, past any tags, is an indefinite-length text or byte string.
-
-    The server reads a field name only from a definite-length string, so such
-    a key is refused; an indefinite value or an indefinite map stays accepted.
-    """
-    while i < len(data) and data[i] >> 5 == 6:
-        ai = data[i] & 0x1F
-        i += 1 + ({24: 1, 25: 2, 26: 4, 27: 8}.get(ai, 0))
-    return i < len(data) and data[i] in (0x5F, 0x7F)
+    """Whether the well-formed key at ``i``, past any tags, is an
+    indefinite-length text or byte string."""
+    ib = data[i]
+    while ib >> 5 == 6:
+        i += 1 + _ARGUMENT_BYTES.get(ib & 0x1F, 0)
+        ib = data[i]
+    return ib in {0x5F, 0x7F}
 
 
-def _map_key_identity(encoded: bytes) -> object:
-    """Return the ``dict`` key cbor2 builds for one encoded map key.
+_ARGUMENT_BYTES = {24: 1, 25: 2, 26: 4, 27: 8}
 
-    The key is decoded as the only key of a one-entry map, so it takes the
-    exact form cbor2 gives keys (an array key becomes a tuple). Two keys that
-    land on one ``dict`` entry are duplicates, including two encodings of one
-    value and keys Python compares equal, such as ``1``, ``1.0`` and ``true``:
-    keeping either would silently drop the other's value.
-    """
-    try:
-        entry = cbor2.loads(b"\xa1" + encoded + b"\xf6")
-    except Exception as exc:  # cbor2 raises CBORDecodeError subclasses
-        raise CborError(f"CBOR decode failed: {exc}") from exc
-    return next(iter(entry))
+# Initial bytes of a key that may be an indefinite-length string: the
+# indefinite byte-string and text-string heads, and every tag head.
+_KEY_HEADS_TO_CHECK = frozenset({0x5F, 0x7F, *range(0xC0, 0xE0)})
 
 
 def round_f32(x: float) -> F32:

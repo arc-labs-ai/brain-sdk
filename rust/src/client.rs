@@ -332,19 +332,25 @@ pub struct RecallAnswer {
     /// the final frame. `None` when the recall did not check: a cell, event or
     /// scalar answer, or a cue that names no known entity.
     pub premise: Option<crate::wire::types::PremiseWire>,
-    /// The part of the read pipeline this answer was read without, from the
-    /// final frame. `None` when the recall ran whole. `SemanticUnavailable`
-    /// means the cue was not embedded and the answer comes from term, entity
-    /// and structured matches only; a later recall reads the full pipeline
-    /// once the embedding endpoint answers.
+    /// The part of the read pipeline this answer was read without or read
+    /// only in part, as the read reported it, from the final frame. `None`
+    /// when the recall ran whole. When several parts degraded, the one that
+    /// lost the most information is reported. `SemanticUnavailable` means the
+    /// cue was not embedded and the answer comes from term, entity and
+    /// structured matches only; a later recall reads the full pipeline once
+    /// the embedding endpoint answers. `SemanticPartial` and
+    /// `SemanticApproximate` mean the semantic lane ran but scored only part
+    /// of the space, or took its candidates from the approximate index, so a
+    /// memory it did not reach can be missing.
     pub degraded: Option<RecallDegradedWire>,
 }
 
 impl RecallAnswer {
     /// Drains the streamed `RECALL_RESP` frames of one recall into its answer.
     ///
-    /// The shape, claims, watermarks and degradation are decided before
-    /// retrieval runs, so the last frame's are every frame's; `memories` is
+    /// The shape, claims and watermarks are decided before retrieval runs,
+    /// so the last frame's are every frame's. The degradation is reported by
+    /// the read itself and is taken from the last frame; `memories` is
     /// concatenated across the frames in order. No frames at all is a
     /// `Passages` answer with nothing in it, since `Passages` is what an
     /// undeclared want resolves to.

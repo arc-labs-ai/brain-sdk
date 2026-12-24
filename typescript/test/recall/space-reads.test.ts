@@ -9,6 +9,7 @@ import {
   RecallTraceCoverage,
   RecallTraceReadStrategy,
   type RecallTraceSpaceRead,
+  RecallTraceVectorPath,
 } from "../../src/wire/types.js";
 
 const corpus = readBin("resp_recall_trace");
@@ -21,10 +22,19 @@ function spaceReads(): RecallTraceSpaceRead[] {
       coverage: RecallTraceCoverage.Behind,
       strategy: RecallTraceReadStrategy.Rescore,
       framesOpened: 2n,
+      rowsVisited: 300n,
       rowsScored: 298n,
       rowsDroppedDead: 2n,
       hits: 3n,
       latencyMicros: (1n << 64n) - 1n,
+      planned: {
+        path: RecallTraceVectorPath.ExactBounded,
+        ef: null,
+        rows: 300n,
+        estimateMicros: 9000n,
+        shareMicros: 4000n,
+        indexWanted: true,
+      },
     },
     {
       space: new Uint8Array(16).fill(8),
@@ -32,10 +42,12 @@ function spaceReads(): RecallTraceSpaceRead[] {
       coverage: RecallTraceCoverage.Covered,
       strategy: RecallTraceReadStrategy.SharedHnsw,
       framesOpened: null,
+      rowsVisited: null,
       rowsScored: null,
       rowsDroppedDead: null,
       hits: 0n,
       latencyMicros: 80n,
+      planned: null,
     },
   ];
 }
@@ -108,10 +120,12 @@ describe("recall space reads", () => {
       "coverage",
       "strategy",
       "frames_opened",
+      "rows_visited",
       "rows_scored",
       "rows_dropped_dead",
       "hits",
       "latency_micros",
+      "planned",
     ]);
   });
 

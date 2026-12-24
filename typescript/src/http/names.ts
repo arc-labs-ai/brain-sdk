@@ -144,6 +144,8 @@ const RELEVANCE = names<Relevance>({
 const RECALL_DEGRADED = names<RecallDegraded>({
   semantic_unavailable: true,
   graph_walk: true,
+  semantic_partial: true,
+  semantic_approximate: true,
 });
 const PREMISE_STATE = names<PremiseState>({
   supported: true,

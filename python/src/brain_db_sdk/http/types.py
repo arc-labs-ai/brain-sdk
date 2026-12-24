@@ -78,6 +78,7 @@ from .names import (
     TraceStatus,
     TrustTier,
     UnknownReason,
+    VectorPath,
     decode,
 )
 
@@ -6081,10 +6082,17 @@ class RecallTraceSpaceRead:
     coverage: Coverage
     strategy: ReadStrategy
     frames_opened: Optional[int]
+    #: Rows the read took from the space: every row an exact scan visited, or
+    #: every candidate an index probe re-read; ``None`` without a scan report.
+    rows_visited: Optional[int]
     rows_scored: Optional[int]
     rows_dropped_dead: Optional[int]
     hits: int
     latency_micros: int
+    #: The access path the plan chose for this read before it ran, beside what
+    #: ``strategy``, ``coverage`` and the counters report it carried out;
+    #: ``None`` when the read was not planned from the space's statistics.
+    planned: Optional[RecallTraceVectorPlan]
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> RecallTraceSpaceRead:
@@ -6095,10 +6103,61 @@ class RecallTraceSpaceRead:
             coverage=decode(Coverage, d["coverage"]),
             strategy=decode(ReadStrategy, d["strategy"]),
             frames_opened=d.get("frames_opened"),
+            rows_visited=_optional(
+                d, "rows_visited", lambda v: _uint(v, 64, "space read rows_visited")
+            ),
             rows_scored=d.get("rows_scored"),
             rows_dropped_dead=d.get("rows_dropped_dead"),
             hits=d["hits"],
             latency_micros=d["latency_micros"],
+            planned=_optional(d, "planned", RecallTraceVectorPlan.from_dict),
+        )
+
+
+@dataclass(frozen=True)
+class RecallTraceVectorPlan:
+    """The memory-vector access path a recall planned for one space."""
+
+    path: VectorPath
+    #: The probe beam of an ``ann`` path; ``None`` on an exact path.
+    ef: Optional[int]
+    #: Memory rows the plan counted, the read's own pending writes included;
+    #: ``None`` when the plan had no row count.
+    rows: Optional[int]
+    #: The planned cost of the path in microseconds: the whole exact scan for
+    #: ``exact`` and ``exact_bounded``, one probe with its re-scores for
+    #: ``ann``; ``None`` while the shard has not measured that cost.
+    estimate_micros: Optional[int]
+    #: The part of the request's remaining time the read may spend, in
+    #: microseconds; ``None`` when the read runs to the request deadline.
+    share_micros: Optional[int]
+    #: The plan asked for the space's approximate index to be built for later
+    #: reads.
+    index_wanted: bool
+
+    @classmethod
+    def from_dict(cls, value: object) -> RecallTraceVectorPlan:
+        """Decode a plan; a missing ``ef``, ``rows``, ``estimate_micros`` or
+        ``share_micros`` reads as ``None``. An ``ann`` plan without a nonzero
+        ``ef``, or an exact plan with one, is refused."""
+        d = _list_object(value, "space read planned")
+        path = decode(VectorPath, d["path"])
+        ef = _optional(d, "ef", lambda v: _uint(v, 32, "planned ef"))
+        if path == "ann" and not ef:
+            raise ValueError("planned ef must be a nonzero u32 on an ann path")
+        if path != "ann" and ef is not None:
+            raise ValueError(f"planned ef must be null on an {path} path")
+        return cls(
+            path=path,
+            ef=ef,
+            rows=_optional(d, "rows", lambda v: _uint(v, 64, "planned rows")),
+            estimate_micros=_optional(
+                d, "estimate_micros", lambda v: _uint(v, 64, "planned estimate_micros")
+            ),
+            share_micros=_optional(
+                d, "share_micros", lambda v: _uint(v, 64, "planned share_micros")
+            ),
+            index_wanted=_list_bool(d["index_wanted"], "planned index_wanted"),
         )
 
 

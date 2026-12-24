@@ -720,10 +720,19 @@ fn recall_space_reads() -> Vec<RecallTraceSpaceRead> {
             coverage: RecallTraceCoverage::Behind,
             strategy: RecallTraceReadStrategy::Rescore,
             frames_opened: Some(2),
+            rows_visited: Some(300),
             rows_scored: Some(298),
             rows_dropped_dead: Some(2),
             hits: 3,
             latency_micros: u64::MAX,
+            planned: Some(RecallTraceVectorPlan {
+                path: RecallTraceVectorPath::ExactBounded,
+                ef: None,
+                rows: Some(300),
+                estimate_micros: Some(9000),
+                share_micros: Some(4000),
+                index_wanted: true,
+            }),
         },
         RecallTraceSpaceRead {
             space: [8; 16],
@@ -731,10 +740,12 @@ fn recall_space_reads() -> Vec<RecallTraceSpaceRead> {
             coverage: RecallTraceCoverage::Covered,
             strategy: RecallTraceReadStrategy::SharedHnsw,
             frames_opened: None,
+            rows_visited: None,
             rows_scored: None,
             rows_dropped_dead: None,
             hits: 0,
             latency_micros: 80,
+            planned: None,
         },
     ]
 }
@@ -789,10 +800,12 @@ fn recall_space_read_types_round_trip() {
                 "coverage",
                 "strategy",
                 "frames_opened",
+                "rows_visited",
                 "rows_scored",
                 "rows_dropped_dead",
                 "hits",
                 "latency_micros",
+                "planned",
             ]
         );
     }

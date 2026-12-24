@@ -5412,10 +5412,20 @@ export enum RecallDegradedWire {
    * later recall reads the full pipeline once the endpoint answers. */
   SemanticUnavailable = 0,
   /** The graph walk of a chain of relations stopped at the deadline before
-   * its last relation: the frame's paths include partial ones stopped at
-   * `deadline`. A recall also read without the semantic lane reports
-   * `SemanticUnavailable`. */
+   * its last relation: the frame's paths include partial ones marked
+   * `deadline`. A recall that also lost semantic information reports that
+   * marker instead. */
   GraphWalk = 1,
+  /** The semantic lane stopped at the end of its share of the deadline after
+   * scoring part of the space: a memory it did not reach can be missing from
+   * the answer. Every returned memory's rank and score are exact. Reported over
+   * `SemanticApproximate` and `GraphWalk`. */
+  SemanticPartial = 2,
+  /** The semantic lane's candidates came from the space's approximate index: a
+   * memory the index did not offer can be missing from the answer. Every
+   * returned memory was re-read and re-scored exactly. Reported over
+   * `GraphWalk`. */
+  SemanticApproximate = 3,
 }
 
 export enum RecallRelevanceWire {
@@ -7240,16 +7250,17 @@ export interface RecallAnswer {
    * final frame. `null` when the recall ran whole. `SemanticUnavailable` means
    * the cue was not embedded and the answer comes from term, entity and
    * structured matches only; a later recall reads the full pipeline once the
-   * embedding endpoint answers. */
+   * embedding endpoint answers; `SemanticPartial` and `SemanticApproximate`
+   * mean a memory the semantic lane did not reach can be missing. */
   degraded: RecallDegradedWire | null;
 }
 
 /**
  * Drains the streamed `RECALL_RESP` frames of one recall into its answer.
  *
- * The shape, claims, watermarks and degradation are decided before retrieval
- * runs, so the last frame's are every frame's; `memories` is concatenated
- * across the frames in order. No frames at all is a `Passages` answer with
+ * The shape, claims and watermarks are decided before retrieval runs, so the
+ * last frame's are every frame's. The degradation is the last frame's.
+ * `memories` is concatenated across the frames in order. No frames at all is a `Passages` answer with
  * nothing in it, since `Passages` is what an undeclared want resolves to.
  */
 export function recallAnswerFromFrames(frames: readonly RecallResponseFrame[]): RecallAnswer {
@@ -7514,6 +7525,35 @@ export enum RecallTraceReadStrategy {
   Mixed = 4,
 }
 
+/** The access path a space read's plan chose. Integer discriminant. */
+export enum RecallTraceVectorPath {
+  /** Every row is scored exactly: the estimate fits the read's share, or no
+   * cost is measured yet. */
+  Exact = 0,
+  /** The approximate index is probed and every candidate re-scored exactly. */
+  Ann = 1,
+  /** The estimate does not fit the read's share and no index is ready: rows
+   * are scored exactly until the share ends. */
+  ExactBounded = 2,
+}
+
+/** The plan a space read was given before it ran. */
+export interface RecallTraceVectorPlan {
+  path: RecallTraceVectorPath;
+  /** Probe beam of an `Ann` path; null on an exact path. */
+  ef: number | null;
+  /** Memory rows the plan counted, pending writes included; null with no row count. */
+  rows: bigint | null;
+  /** Planned cost: the whole exact scan for `Exact` and `ExactBounded`, one
+   * probe plus its re-scores for `Ann`; null while unmeasured. */
+  estimateMicros: bigint | null;
+  /** Part of the remaining time the read may spend; null when it runs to the
+   * request deadline. */
+  shareMicros: bigint | null;
+  /** The plan asked for the approximate index to be built for later reads. */
+  indexWanted: boolean;
+}
+
 /** Published counts in the space's active vector segment. */
 export interface RecallTraceSpaceTip {
   frames: bigint;
@@ -7530,12 +7570,19 @@ export interface RecallTraceSpaceRead {
   strategy: RecallTraceReadStrategy;
   /** Frame-scan counters are absent for graph walks without a scan report. */
   framesOpened: bigint | null;
+  /** Rows the read took from the space: every row an exact scan visited, or
+   * every candidate an index probe re-read. Null without a scan report. */
+  rowsVisited: bigint | null;
   rowsScored: bigint | null;
   rowsDroppedDead: bigint | null;
   /** Hits across this space's reads, including repeated retrieval passes. */
   hits: bigint;
   /** Shared graph walks charge every participating space; do not sum them. */
   latencyMicros: bigint;
+  /** The access path the plan chose for this read before it ran, beside what
+   * `strategy`, `coverage` and the counters report it carried out. Null when
+   * the read was not planned from the space's statistics. */
+  planned: RecallTraceVectorPlan | null;
 }
 
 /** Terminal status of a retriever lane in a RECALL trace. Integer discriminant. */
@@ -8452,6 +8499,29 @@ function decodeRecallTraceSpaceTip(value: unknown): RecallTraceSpaceTip {
   return { frames: asU64(field(t, "frames")), rows: asU64(field(t, "rows")) };
 }
 
+function encodeRecallTraceVectorPlan(p: RecallTraceVectorPlan): Map<string, unknown> {
+  return new Map<string, unknown>([
+    ["path", p.path],
+    ["ef", p.ef],
+    ["rows", p.rows],
+    ["estimate_micros", p.estimateMicros],
+    ["share_micros", p.shareMicros],
+    ["index_wanted", p.indexWanted],
+  ]);
+}
+
+function decodeRecallTraceVectorPlan(value: unknown): RecallTraceVectorPlan {
+  const p = asMap(value);
+  return {
+    path: asWireEnum(field(p, "path"), RecallTraceVectorPath) as RecallTraceVectorPath,
+    ef: asOpt(p.get("ef"), asU32),
+    rows: asOpt(p.get("rows"), asU64),
+    estimateMicros: asOpt(p.get("estimate_micros"), asU64),
+    shareMicros: asOpt(p.get("share_micros"), asU64),
+    indexWanted: asBool(field(p, "index_wanted")),
+  };
+}
+
 function encodeRecallTraceSpaceRead(r: RecallTraceSpaceRead): Map<string, unknown> {
   return new Map<string, unknown>([
     ["space", Array.from(r.space)],
@@ -8459,10 +8529,12 @@ function encodeRecallTraceSpaceRead(r: RecallTraceSpaceRead): Map<string, unknow
     ["coverage", r.coverage],
     ["strategy", r.strategy],
     ["frames_opened", r.framesOpened],
+    ["rows_visited", r.rowsVisited],
     ["rows_scored", r.rowsScored],
     ["rows_dropped_dead", r.rowsDroppedDead],
     ["hits", r.hits],
     ["latency_micros", r.latencyMicros],
+    ["planned", encodeNullable(r.planned, encodeRecallTraceVectorPlan)],
   ]);
 }
 
@@ -8475,10 +8547,12 @@ function decodeRecallTraceSpaceRead(value: unknown): RecallTraceSpaceRead {
     coverage: asWireEnum(field(r, "coverage"), RecallTraceCoverage) as RecallTraceCoverage,
     strategy: asWireEnum(field(r, "strategy"), RecallTraceReadStrategy) as RecallTraceReadStrategy,
     framesOpened: asOpt(r.get("frames_opened"), asU64),
+    rowsVisited: asOpt(r.get("rows_visited"), asU64),
     rowsScored: asOpt(r.get("rows_scored"), asU64),
     rowsDroppedDead: asOpt(r.get("rows_dropped_dead"), asU64),
     hits: asU64(field(r, "hits")),
     latencyMicros: asU64(field(r, "latency_micros")),
+    planned: asOpt(r.get("planned"), decodeRecallTraceVectorPlan),
   };
 }
 

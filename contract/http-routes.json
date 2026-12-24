@@ -6632,6 +6632,11 @@
      "shape": "opt(int)"
     },
     {
+     "name": "rows_visited",
+     "serde": {},
+     "shape": "opt(int)"
+    },
+    {
      "name": "rows_scored",
      "serde": {},
      "shape": "opt(int)"
@@ -6650,6 +6655,11 @@
      "name": "latency_micros",
      "serde": {},
      "shape": "int"
+    },
+    {
+     "name": "planned",
+     "serde": {},
+     "shape": "opt(RecallTraceVectorPlanDto)"
     }
    ]
   },
@@ -6688,6 +6698,40 @@
      "name": "fused_score",
      "serde": {},
      "shape": "float"
+    }
+   ]
+  },
+  "RecallTraceVectorPlanDto": {
+   "fields": [
+    {
+     "name": "path",
+     "serde": {},
+     "shape": "VectorPathDto"
+    },
+    {
+     "name": "ef",
+     "serde": {},
+     "shape": "opt(int)"
+    },
+    {
+     "name": "rows",
+     "serde": {},
+     "shape": "opt(int)"
+    },
+    {
+     "name": "estimate_micros",
+     "serde": {},
+     "shape": "opt(int)"
+    },
+    {
+     "name": "share_micros",
+     "serde": {},
+     "shape": "opt(int)"
+    },
+    {
+     "name": "index_wanted",
+     "serde": {},
+     "shape": "bool"
     }
    ]
   },
@@ -11912,6 +11956,12 @@
     },
     {
      "name": "GraphWalk"
+    },
+    {
+     "name": "SemanticPartial"
+    },
+    {
+     "name": "SemanticApproximate"
     }
    ]
   },
@@ -12963,6 +13013,22 @@
     },
     {
      "name": "Unavailable"
+    }
+   ]
+  },
+  "VectorPathDto": {
+   "serde": {
+    "rename_all": "snake_case"
+   },
+   "variants": [
+    {
+     "name": "Exact"
+    },
+    {
+     "name": "Ann"
+    },
+    {
+     "name": "ExactBounded"
     }
    ]
   },

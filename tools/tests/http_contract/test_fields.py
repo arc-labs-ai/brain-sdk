@@ -114,23 +114,25 @@ class UnusedRelation(Relation):
 
     def test_rust_response_uses_flattened_wire_fields_behind_serde_conversions(self):
         parsed = rust_types("""
-#[serde(try_from = "IdentityFields")]
 pub enum Identity {
     Typed,
 }
+validated_by! { Identity => IdentityFields }
 struct IdentityFields {
     /// An ID returned by `Relation::get`.
     relation_id: Option<String>,
 }
-#[serde(try_from = "RelationFields")]
 pub struct Relation {
     pub identity: Identity,
 }
-struct RelationFields {
-    #[serde(flatten)]
-    identity: Identity,
-    #[serde(flatten)]
-    extra: Option<Extra>,
+validated_by! { Relation => RelationFields }
+http_object! {
+    struct RelationFields {
+        #[serde(flatten)]
+        identity: Identity,
+        #[serde(flatten)]
+        extra: Option<Extra>,
+    }
 }
 pub struct Extra {
     #[serde(deserialize_with = "ingested_at_nanos")]
@@ -146,6 +148,38 @@ pub struct GraphEdge {
             {"relation_id": "string", "ingested_at": "string"}, parsed["Relation"]
         )
         self.assertNotIn("GraphEdge", parsed)
+
+    def test_rust_http_object_declares_its_struct_with_serde_attributes(self):
+        parsed = rust_types(strip_comments("""
+http_object! {
+    /// `tombstone_entity` result.
+    #[derive(Clone, Debug)]
+    pub struct TombstoneResult {
+        /// Brain-assigned request identifier from the response header.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub server_request_id: Option<crate::ServerRequestId>,
+        #[serde(rename = "at")]
+        pub tombstoned_at_unix_nanos: u64,
+        #[serde(default)]
+        #[serde(deserialize_with = "object_shape::wire")]
+        pub polarity: Option<String>,
+        #[serde(skip)]
+        pub local_only: bool,
+    }
+}
+
+http_object! {
+    #[serde(untagged)]
+    enum Label {
+        Display { label: String },
+    }
+}
+"""))
+        self.assertEqual(
+            {"server_request_id": "?", "at": "int", "polarity": "string"},
+            parsed["TombstoneResult"],
+        )
+        self.assertNotIn("Label", parsed)
 
     def test_typescript_cursor_record_spreads_its_wire_keys_into_the_query(self):
         parsed = ts_types("""

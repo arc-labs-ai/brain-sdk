@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 import re
 
-from sdk_tools.shared import camel_to_snake
+from sdk_tools.shared import camel_to_snake, rust_struct_bodies
 
 from .routes import ROUTE_CALL, normalize
 
@@ -91,17 +91,17 @@ def rust_kind(ty: str) -> str:
 
 
 def rust_types(text: str) -> dict[str, dict[str, str]]:
-    """`{struct: {wire_name: kind}}` including Serde conversions and flattened fields."""
-    structs = {
-        match[1]: match[2]
-        for match in re.finditer(r"^(?:pub )?struct (\w+)\s*\{(.*?)\n\}", text, re.M | re.S)
-    }
+    """`{struct: {wire_name: kind}}` including Serde conversions and flattened fields.
+
+    Structs are read plain or inside `http_object! { … }`; a `validated_by!`
+    conversion projects the public type onto its fields struct.
+    """
+    structs = rust_struct_bodies(text)
+    # `validated_by! { Public => Fields }` decodes `Fields`, then converts.
     conversions = {
         name: source
-        for source, name in re.findall(
-            r'^#\[serde\(try_from = "(\w+)"\)\]\n(?:pub )?(?:struct|enum) (\w+)',
-            text,
-            re.M,
+        for name, source in re.findall(
+            r"^[ \t]*validated_by!\s*\{\s*(\w+)\s*=>\s*(\w+)\s*\}", text, re.M
         )
         if source in structs
     }

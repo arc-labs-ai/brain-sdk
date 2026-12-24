@@ -93,6 +93,9 @@
     {
      "name": "RaggedVector",
      "payload": "usize"
+    },
+    {
+     "name": "DuplicateKey"
     }
    ]
   },
@@ -4011,6 +4014,14 @@
     {
      "discriminant": 1,
      "name": "GraphWalk"
+    },
+    {
+     "discriminant": 2,
+     "name": "SemanticPartial"
+    },
+    {
+     "discriminant": 3,
+     "name": "SemanticApproximate"
     }
    ]
   },
@@ -4662,6 +4673,25 @@
     },
     {
      "name": "Cancelled"
+    }
+   ]
+  },
+  "RecallTraceVectorPath": {
+   "encoding": "int",
+   "repr": "u8",
+   "serde": {},
+   "variants": [
+    {
+     "discriminant": 0,
+     "name": "Exact"
+    },
+    {
+     "discriminant": 1,
+     "name": "Ann"
+    },
+    {
+     "discriminant": 2,
+     "name": "ExactBounded"
     }
    ]
   },
@@ -13725,6 +13755,11 @@
      "type": "Option<u64>"
     },
     {
+     "name": "rows_visited",
+     "serde": {},
+     "type": "Option<u64>"
+    },
+    {
      "name": "rows_scored",
      "serde": {},
      "type": "Option<u64>"
@@ -13743,6 +13778,11 @@
      "name": "latency_micros",
      "serde": {},
      "type": "u64"
+    },
+    {
+     "name": "planned",
+     "serde": {},
+     "type": "Option<RecallTraceVectorPlan>"
     }
    ],
    "serde": {}
@@ -13785,6 +13825,41 @@
      "name": "fused_score",
      "serde": {},
      "type": "f32"
+    }
+   ],
+   "serde": {}
+  },
+  "RecallTraceVectorPlan": {
+   "fields": [
+    {
+     "name": "path",
+     "serde": {},
+     "type": "RecallTraceVectorPath"
+    },
+    {
+     "name": "ef",
+     "serde": {},
+     "type": "Option<u32>"
+    },
+    {
+     "name": "rows",
+     "serde": {},
+     "type": "Option<u64>"
+    },
+    {
+     "name": "estimate_micros",
+     "serde": {},
+     "type": "Option<u64>"
+    },
+    {
+     "name": "share_micros",
+     "serde": {},
+     "type": "Option<u64>"
+    },
+    {
+     "name": "index_wanted",
+     "serde": {},
+     "type": "bool"
     }
    ],
    "serde": {}

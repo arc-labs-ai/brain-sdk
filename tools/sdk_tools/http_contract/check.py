@@ -276,6 +276,8 @@ def main(argv: list[str]) -> int:
         print("             it does nothing. Drop it, or add it to the edge.", file=sys.stderr)
         print("  edge-only  the edge declares it and no SDK user can reach it.", file=sys.stderr)
         print("  shape      both sides have it and disagree on the type.", file=sys.stderr)
+        print("  undeclared the route's response type is not a struct the gate can read,", file=sys.stderr)
+        print("             so none of its fields were compared.", file=sys.stderr)
         print("Or the vendored manifest is stale — refresh it per contract/SOURCE.txt.", file=sys.stderr)
         return 1
     if borrowed_status:

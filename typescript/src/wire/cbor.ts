@@ -29,10 +29,11 @@
  * decoder folds the bignum case (a u128) back into a BigInt. Every CBOR float
  * (major type 7, half, single or double) decodes as a `CborFloat`, so an
  * integer field can refuse a float even when its value is whole, exactly as
- * the server's `ciborium` decoder does. A map with a repeated key is refused.
+ * the server's `ciborium` decoder does; each wire float is its own object. A
+ * map with a repeated key is refused, keys compared by their CBOR value.
  */
 
-import { Token, Tokenizer, Type, decode as cborgDecode } from "cborg";
+import { type Token, Tokenizer, Type, decode as cborgDecode } from "cborg";
 
 /** Failures decoding a CBOR payload. */
 export class CborError extends Error {
@@ -376,12 +377,20 @@ const TAG_DECODERS: Record<number, (decode: () => unknown) => bigint> = {
   },
 };
 
-/** The cborg tokenizer, with every float token's value wrapped as a `CborFloat`. */
+/**
+ * The cborg tokenizer, with every float token's value wrapped as a `CborFloat`.
+ *
+ * Each float on the wire decodes to its own `CborFloat`; two equal floats in
+ * different positions are never the same object.
+ */
 class FloatMarkingTokenizer extends Tokenizer {
   override next(): Token {
     const token = super.next();
-    if (!Type.equals(token.type, Type.float)) return token;
-    return new Token(Type.float, new CborFloat(token.value as number), token.encodedLength);
+    if (Type.equals(token.type, Type.float)) {
+      // cborg builds a fresh token for every float, so it is safe to rewrap.
+      token.value = new CborFloat(token.value as number);
+    }
+    return token;
   }
 }
 
@@ -417,25 +426,54 @@ export function fromCbor(bytes: Uint8Array, useMaps = false): unknown {
   // The reader returns byte strings as views into its internal buffers, which
   // it recycles across calls; a retained view can read another frame's bytes
   // later. Copy every byte string out so each decoded value owns its memory.
-  return detachByteStrings(decoded);
+  return finishDecoded(decoded);
 }
 
-/** Recursively replace every `Uint8Array` view with an owned copy. */
-function detachByteStrings(value: unknown): unknown {
+/**
+ * Recursively replace every `Uint8Array` view with an owned copy, and refuse
+ * a map that repeats a float key.
+ *
+ * cborg refuses a repeated text or integer key itself. A float key is a
+ * distinct `CborFloat` object, so this compares float keys by value: equal at
+ * any width (half, single or double) is the same key, `-0` and `0` differ and
+ * every NaN is the same, as the Rust SDK compares float keys by their f64
+ * bits. An integer key is a `number` or `bigint`, never a `CborFloat`, so
+ * integer 1 and float 1.0 are different keys.
+ */
+function finishDecoded(value: unknown): unknown {
   if (value instanceof Uint8Array) return value.slice();
   if (value instanceof CborFloat) return value;
-  if (Array.isArray(value)) return value.map(detachByteStrings);
+  if (Array.isArray(value)) return value.map(finishDecoded);
   if (value instanceof Map) {
     const out = new Map<unknown, unknown>();
-    for (const [k, v] of value) out.set(k, detachByteStrings(v));
+    // `Set` compares by SameValueZero, which merges `-0` into `0`.
+    let floatKeys: Set<number> | undefined;
+    let negativeZeroKey = false;
+    for (const [k, v] of value) {
+      if (k instanceof CborFloat) {
+        if (Object.is(k.value, -0)) {
+          if (negativeZeroKey) throw repeatedFloatKey(k);
+          negativeZeroKey = true;
+        } else {
+          floatKeys ??= new Set();
+          if (floatKeys.has(k.value)) throw repeatedFloatKey(k);
+          floatKeys.add(k.value);
+        }
+      }
+      out.set(k, finishDecoded(v));
+    }
     return out;
   }
   if (value !== null && typeof value === "object") {
     const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value)) out[k] = detachByteStrings(v);
+    for (const [k, v] of Object.entries(value)) out[k] = finishDecoded(v);
     return out;
   }
   return value;
+}
+
+function repeatedFloatKey(key: CborFloat): CborError {
+  return new CborError(`CBOR decode failed: found repeat map key ${key.value}`);
 }
 
 /**

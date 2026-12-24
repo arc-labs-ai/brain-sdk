@@ -13,7 +13,7 @@ use futures_util::{Stream, StreamExt};
 use super::error::BrainHttpError;
 use super::protocol_error;
 use super::types::{
-    ForgottenEvent, LaggedEvent, LifecycleEvent, RestoredEvent, SubscriptionClosed,
+    ForgottenEvent, HttpReceipt, LaggedEvent, LifecycleEvent, RestoredEvent, SubscriptionClosed,
     SubscriptionEvent, SupersededEvent,
 };
 
@@ -21,7 +21,7 @@ use super::types::{
 #[derive(Clone, Debug)]
 pub enum FeedItem {
     /// Accounting for opening the subscription.
-    Receipt(Box<super::types::HttpReceipt>),
+    Receipt(Box<HttpReceipt>),
     /// A change.
     Event(Box<SubscriptionEvent>),
     /// An accepted write's lifecycle transition.
@@ -213,10 +213,6 @@ impl Subscription {
         data: &str,
         id: Option<&str>,
     ) -> Result<FeedItem, BrainHttpError> {
-        #[derive(serde::Deserialize)]
-        struct Opening {
-            receipt: Box<super::types::HttpReceipt>,
-        }
         let cursor = || {
             id.filter(|value| !value.is_empty())
                 .map(str::to_owned)
@@ -226,9 +222,7 @@ impl Subscription {
                 })
         };
         let item = match name {
-            Some("receipt") => {
-                serde_json::from_str::<Opening>(data).map(|item| FeedItem::Receipt(item.receipt))
-            }
+            Some("receipt") => HttpReceipt::decode_opening(data).map(FeedItem::Receipt),
             Some("closed") => SubscriptionClosed::decode(data).map(FeedItem::Closed),
             Some("lifecycle") => LifecycleEvent::decode(data, cursor()?).map(FeedItem::Lifecycle),
             Some("superseded") => {
@@ -252,7 +246,7 @@ mod tests {
 
     /// Drive the frame parser directly: it is the part with the logic, and it
     /// needs no socket.
-    fn feed(chunks: &[&str]) -> Vec<FeedItem> {
+    fn frames(chunks: &[&str]) -> Vec<Result<FeedItem, BrainHttpError>> {
         let mut sub = Subscription {
             server_request_id: None,
             stream: Some(Box::new(futures_util::stream::empty())),
@@ -266,10 +260,17 @@ mod tests {
         for c in chunks {
             sub.buf.extend_from_slice(c.as_bytes());
             while let Some(item) = sub.take_frame() {
-                out.push(item.expect("frame decodes"));
+                out.push(item);
             }
         }
         out
+    }
+
+    fn feed(chunks: &[&str]) -> Vec<FeedItem> {
+        frames(chunks)
+            .into_iter()
+            .map(|item| item.expect("frame decodes"))
+            .collect()
     }
 
     const EVENT: &str = r#"{"event_type":"encoded","memory_id":"5","session_id":"1","text":"hi","kind":"semantic","salience":0.5,"timestamp_unix_nanos":7,"lsn":"42"}"#;
@@ -303,6 +304,29 @@ mod tests {
     fn crlf_line_endings_parse() {
         let items = feed(&[&format!("id: 9\r\ndata: {EVENT}\r\n\r\n")]);
         assert_eq!(items.len(), 1);
+    }
+
+    #[test]
+    fn the_opening_receipt_decodes_from_an_object_only() {
+        let receipt = r#"{"op":"subscribe","server_request_id":"0123456789abcdef0123456789abcdef","replayed":false,"stages_us":{},"total_us":3,"outcome":{"kind":"ok"}}"#;
+        let items = feed(&[&format!(
+            "event: receipt\ndata: {{\"receipt\":{receipt}}}\n\n"
+        )]);
+        let [FeedItem::Receipt(opened)] = items.as_slice() else {
+            panic!("expected the opening receipt")
+        };
+        assert_eq!(opened.op, "subscribe");
+
+        for data in [
+            format!("[{receipt}]"),
+            r#"{"receipt":["subscribe","0123456789abcdef0123456789abcdef",false,{},3]}"#.to_owned(),
+        ] {
+            let items = frames(&[&format!("event: receipt\ndata: {data}\n\n")]);
+            let [Err(error)] = items.as_slice() else {
+                panic!("a positional opening was accepted: {data}")
+            };
+            assert!(error.to_string().contains("sequence"), "{data}: {error}");
+        }
     }
 
     #[test]
