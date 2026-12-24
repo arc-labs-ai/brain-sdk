@@ -430,15 +430,17 @@ export function fromCbor(bytes: Uint8Array, useMaps = false): unknown {
 }
 
 /**
- * Recursively replace every `Uint8Array` view with an owned copy, and refuse
- * a map that repeats a float key.
+ * Walk the whole decoded value, map keys and values alike at every depth:
+ * replace every `Uint8Array` view with an owned copy, and refuse a map that
+ * repeats a float key.
  *
  * cborg refuses a repeated text or integer key itself. A float key is a
  * distinct `CborFloat` object, so this compares float keys by value: equal at
  * any width (half, single or double) is the same key, `-0` and `0` differ and
  * every NaN is the same, as the Rust SDK compares float keys by their f64
  * bits. An integer key is a `number` or `bigint`, never a `CborFloat`, so
- * integer 1 and float 1.0 are different keys.
+ * integer 1 and float 1.0 are different keys. A byte-string, array or map key
+ * is compared by identity, so two equal ones in one map are not refused.
  */
 function finishDecoded(value: unknown): unknown {
   if (value instanceof Uint8Array) return value.slice();
@@ -460,7 +462,7 @@ function finishDecoded(value: unknown): unknown {
           floatKeys.add(k.value);
         }
       }
-      out.set(k, finishDecoded(v));
+      out.set(typeof k === "object" && k !== null ? finishDecoded(k) : k, finishDecoded(v));
     }
     return out;
   }

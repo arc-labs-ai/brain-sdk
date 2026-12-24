@@ -8033,7 +8033,9 @@ mod credential_redaction_tests {
 /// The object rule's structural guards, checked over this module's source:
 /// no type here takes `Deserialize` from anything but `http_object!` or
 /// `validated_by!`, and every field holding a reused wire DTO decodes through
-/// `object_shape::wire`.
+/// `object_shape::wire` or through one of the hooks in
+/// `SCALAR_FIRST_HOOKS`, each of which reads a scalar first. Any other
+/// `deserialize_with` hook on such a field fails the sweep.
 #[cfg(test)]
 mod object_rule_sweep {
     const TYPES: &str = include_str!("types.rs");
@@ -8045,6 +8047,36 @@ mod object_rule_sweep {
     }
 
     const WIRE_PATH: &str = "crate::wire::";
+
+    /// The guard every reused wire DTO field decodes through by default.
+    const WIRE_GUARD: &str = "object_shape::wire";
+
+    /// The only other hooks a reused wire DTO field may decode through, each
+    /// with why it refuses an array or a map on its own.
+    const SCALAR_FIRST_HOOKS: [(&str, &str); 3] = [
+        (
+            "schema_generation_hex",
+            "reads a String first, so an array or a map is refused",
+        ),
+        (
+            "SpaceStatusFailure::stage",
+            "reads a String first, so an array or a map is refused",
+        ),
+        (
+            "SpaceStatusFailure::cause",
+            "reads a String first, so an array or a map is refused",
+        ),
+    ];
+
+    /// The hook named by the first `deserialize_with = "…"` in `text`.
+    fn hook(text: &str) -> Option<&str> {
+        let (_, rest) = text.split_once("deserialize_with = \"")?;
+        rest.split_once('"').map(|(name, _)| name)
+    }
+
+    fn accepted_hook(name: &str) -> bool {
+        name == WIRE_GUARD || SCALAR_FIRST_HOOKS.iter().any(|(hook, _)| *hook == name)
+    }
 
     /// Every name `src` binds to a wire type: each item of every
     /// `use crate::wire::…` import, braced or single, under its `as` alias
@@ -8085,8 +8117,8 @@ mod object_rule_sweep {
     }
 
     /// The fields of `src`'s `http_object!` items that hold a wire type and
-    /// decode without a `deserialize_with` guard, and how many wire-typed
-    /// fields there were.
+    /// decode through neither `object_shape::wire` nor a hook in
+    /// `SCALAR_FIRST_HOOKS`, and how many wire-typed fields there were.
     fn unguarded_wire_fields(file: &str, src: &str) -> (usize, Vec<String>) {
         let reused = reused_wire_names(src);
         let mut depth = 0usize;
@@ -8107,7 +8139,7 @@ mod object_rule_sweep {
                 for ty in field_types(line) {
                     if names_wire_type(ty, &reused) {
                         checked += 1;
-                        if !attrs.contains("deserialize_with") && !ty.contains("deserialize_with") {
+                        if !hook(ty).or_else(|| hook(&attrs)).is_some_and(accepted_hook) {
                             unguarded.push(format!("{file}:{}: {line}", index + 1));
                         }
                     }
@@ -8195,6 +8227,10 @@ mod object_rule_sweep {
         }
         assert!(checked > 45, "the sweep saw {checked} reused-type fields");
         assert!(unguarded.is_empty(), "unguarded: {unguarded:#?}");
+        for (name, _) in SCALAR_FIRST_HOOKS {
+            let hooked = format!("deserialize_with = \"{name}\"");
+            assert!(TYPES.contains(&hooked), "allowlisted hook {name} is unused");
+        }
     }
 
     #[test]
@@ -8214,6 +8250,10 @@ mod object_rule_sweep {
             "        pub pathed: Option<crate::wire::types::Pathed>,",
             "        pub commented: Commented,",
             "        pub own: String,",
+            "        #[serde(deserialize_with = \"schema_generation_hex\")]",
+            "        pub listed: Plain,",
+            "        #[serde(deserialize_with = \"lenient_text\")]",
+            "        pub unlisted: Plain,",
             "    }",
             "}",
         ]
@@ -8223,7 +8263,7 @@ mod object_rule_sweep {
             ["Plain", "Aliased", "Single", "Renamed"]
         );
         let (checked, unguarded) = unguarded_wire_fields("fixture", &src);
-        assert_eq!(checked, 5);
+        assert_eq!(checked, 7);
         assert_eq!(
             unguarded,
             [
@@ -8231,6 +8271,7 @@ mod object_rule_sweep {
                 "fixture:10: pub single: Option<Single>,",
                 "fixture:11: pub renamed: Renamed,",
                 "fixture:12: pub pathed: Option<crate::wire::types::Pathed>,",
+                "fixture:18: pub unlisted: Plain,",
             ]
         );
     }

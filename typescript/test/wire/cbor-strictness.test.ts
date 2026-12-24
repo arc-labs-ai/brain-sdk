@@ -185,6 +185,42 @@ describe("native CBOR strictness", () => {
       expect(decodeReceiptLookupResponse(bytes)).toEqual({ state: "not_found" });
       expect((fromCbor(bytes, true) as Map<unknown, unknown>).size).toBe(3);
     });
+
+    it.each([
+      // {1.5: 0, 1.5: 1} as a key, the second 1.5 as single.
+      ["a map used as a key", "a2f93e0000fa3fc0000001" + "00"],
+      // [{1.5: 0, 1.5: 1}] as a key.
+      ["a map inside an array used as a key", "81a2f93e0000fa3fc0000001" + "00"],
+    ])("refuses a repeated float key inside %s", (_case, extra) => {
+      const bytes = receiptLookup(2, extra);
+      expect(() => fromCbor(bytes, true)).toThrow("found repeat map key 1.5");
+      expect(() => decodeReceiptLookupResponse(bytes)).toThrow(CborError);
+    });
+
+    it("accepts distinct float keys inside a map used as a key", () => {
+      // {1.5: 0, 2.0: 1} as a key.
+      const bytes = receiptLookup(2, "a2f93e0000f9400001" + "00");
+      expect(decodeReceiptLookupResponse(bytes)).toEqual({ state: "not_found" });
+    });
+  });
+
+  it("detaches a byte string inside a map or array used as a key", () => {
+    // {[h'0102']: 0, {1: h'0304'}: 1}
+    const frame = fromCbor(hex("a281420102" + "00" + "a10142030401"), true) as Map<
+      unknown,
+      unknown
+    >;
+    const [arrayKey, mapKey] = [...frame.keys()] as [Uint8Array[], Map<number, Uint8Array>];
+    const inArray = arrayKey[0] as Uint8Array;
+    const inMap = mapKey.get(1) as Uint8Array;
+    for (const [bytes, expected] of [
+      [inArray, [1, 2]],
+      [inMap, [3, 4]],
+    ] as const) {
+      expect([...bytes]).toEqual(expected);
+      expect(bytes.byteOffset).toBe(0);
+      expect(bytes.buffer.byteLength).toBe(2);
+    }
   });
 
   it("decodes equal floats in separate positions as separate objects", () => {
