@@ -14,6 +14,8 @@
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
+mod unique_keys;
+
 /// Failures decoding a CBOR payload.
 #[derive(Debug, thiserror::Error)]
 pub enum CborError {
@@ -28,6 +30,10 @@ pub enum CborError {
     /// floats.
     #[error("vector section is {0} bytes, not a multiple of 4")]
     RaggedVector(usize),
+    /// A map in the payload holds the same key twice. The payload is refused
+    /// whole; no entry is chosen.
+    #[error("duplicate map key in CBOR payload")]
+    DuplicateKey,
 }
 
 /// Serialize a value to a fresh CBOR byte vector.
@@ -48,13 +54,7 @@ pub fn to_cbor_bytes<T: Serialize>(value: &T) -> Vec<u8> {
 /// Decode a CBOR `T`, requiring the whole buffer to be consumed.
 /// Trailing bytes after a complete item mean a malformed frame.
 pub fn from_cbor_bytes<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, CborError> {
-    let mut cursor = std::io::Cursor::new(bytes);
-    let value: T =
-        ciborium::from_reader(&mut cursor).map_err(|e| CborError::Decode(e.to_string()))?;
-    // `position()` is a u64, but it indexes a `&[u8]` whose length is a usize,
-    // so it cannot exceed `usize::MAX`. `try_from` states that rather than
-    // leaving a silent truncation on 32-bit targets to inspection.
-    let consumed = usize::try_from(cursor.position()).map_err(|_| CborError::TrailingBytes)?;
+    let (value, consumed) = from_cbor_prefix(bytes)?;
     if consumed != bytes.len() {
         return Err(CborError::TrailingBytes);
     }
@@ -64,12 +64,25 @@ pub fn from_cbor_bytes<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, CborError
 /// Decode a CBOR `T` from the front of `bytes` and report how many bytes
 /// the CBOR section consumed, so the caller can read a trailing raw
 /// section from `bytes[consumed..]`.
+///
+/// A map anywhere inside the item that holds a key twice refuses the whole
+/// payload with [`CborError::DuplicateKey`] (RFC 8949 §5.6 lets a protocol
+/// treat that as an error), whatever type the map decodes into, including
+/// maps under keys `T` ignores. Bytes after the item are not read.
 pub fn from_cbor_prefix<T: DeserializeOwned>(bytes: &[u8]) -> Result<(T, usize), CborError> {
     let mut cursor = std::io::Cursor::new(bytes);
-    let value: T =
-        ciborium::from_reader(&mut cursor).map_err(|e| CborError::Decode(e.to_string()))?;
-    // Same bound as `from_cbor_bytes`: the cursor indexes `bytes`, so its
-    // position fits a usize by construction.
+    let unique_keys::UniqueKeys(value) =
+        ciborium::from_reader(&mut cursor).map_err(|error| match error {
+            ciborium::de::Error::Semantic(_, ref message)
+                if unique_keys::is_duplicate_key(message) =>
+            {
+                CborError::DuplicateKey
+            }
+            other => CborError::Decode(other.to_string()),
+        })?;
+    // `position()` is a u64, but it indexes a `&[u8]` whose length is a usize,
+    // so it cannot exceed `usize::MAX`. `try_from` states that rather than
+    // leaving a silent truncation on 32-bit targets to inspection.
     let consumed = usize::try_from(cursor.position()).map_err(|_| CborError::TrailingBytes)?;
     Ok((value, consumed))
 }

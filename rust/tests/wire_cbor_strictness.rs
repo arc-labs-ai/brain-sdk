@@ -1,0 +1,326 @@
+//! Native CBOR strictness: the decoder refuses a map holding a key twice and
+//! a whole-number float where the wire declares an integer, matching what
+//! the engine's decoder refuses.
+
+use brain_db_sdk::wire::cbor::{from_cbor_bytes, from_cbor_prefix, to_cbor_bytes, CborError};
+use brain_db_sdk::wire::types::ServerPingResponse;
+use brain_db_sdk::ResponseEnvelope;
+use ciborium::value::Value;
+
+fn encode(value: &Value) -> Vec<u8> {
+    let mut out = Vec::new();
+    ciborium::into_writer(value, &mut out).expect("encode test value");
+    out
+}
+
+fn text(s: &str) -> Value {
+    Value::Text(s.into())
+}
+
+fn int(n: u64) -> Value {
+    Value::Integer(n.into())
+}
+
+fn ping_map(entries: Vec<(Value, Value)>) -> Vec<u8> {
+    encode(&Value::Map(entries))
+}
+
+/// A response envelope as the engine sends it, as a generic CBOR value.
+fn envelope_value(outcome: &serde_json::Value) -> Value {
+    let id = format!("{:032x}", 7);
+    let envelope: ResponseEnvelope = serde_json::from_value(serde_json::json!({
+        "server_request_id": id,
+        "receipt": {
+            "op": 1,
+            "server_request_id": id,
+            "replayed": false,
+            "stages_us": {"queue": 5},
+            "total_us": 9,
+            "outcome": outcome
+        }
+    }))
+    .expect("fixture envelope");
+    ciborium::from_reader(to_cbor_bytes(&envelope).as_slice()).expect("generic decode")
+}
+
+fn entry<'v>(map: &'v mut Value, key: &str) -> &'v mut Value {
+    let Value::Map(entries) = map else {
+        panic!("not a map")
+    };
+    entries
+        .iter_mut()
+        .find(|(k, _)| k.as_text() == Some(key))
+        .map_or_else(|| panic!("no {key}"), |(_, v)| v)
+}
+
+#[test]
+fn a_struct_field_sent_twice_is_refused_as_a_duplicate_key() {
+    let bytes = ping_map(vec![
+        (text("server_timestamp_unix_nanos"), int(1)),
+        (text("server_timestamp_unix_nanos"), int(2)),
+    ]);
+    assert!(matches!(
+        from_cbor_bytes::<ServerPingResponse>(&bytes),
+        Err(CborError::DuplicateKey)
+    ));
+}
+
+#[test]
+fn an_unknown_key_sent_twice_is_refused() {
+    let bytes = ping_map(vec![
+        (text("server_timestamp_unix_nanos"), int(1)),
+        (text("future"), int(1)),
+        (text("future"), int(2)),
+    ]);
+    assert!(matches!(
+        from_cbor_bytes::<ServerPingResponse>(&bytes),
+        Err(CborError::DuplicateKey)
+    ));
+}
+
+#[test]
+fn a_receipt_stage_sent_twice_is_refused() {
+    let mut envelope = envelope_value(&serde_json::json!({"kind": "ok"}));
+    let receipt = entry(&mut envelope, "receipt");
+    let Value::Map(stages) = entry(receipt, "stages_us") else {
+        panic!("stages_us is not a map")
+    };
+    stages.push((int(0), int(6)));
+    let bytes = encode(&envelope);
+    assert!(matches!(
+        ResponseEnvelope::decode_prefix(&bytes),
+        Err(CborError::DuplicateKey)
+    ));
+}
+
+#[test]
+fn a_duplicate_deep_inside_arrays_and_tags_is_refused() {
+    let inner = Value::Map(vec![(text("k"), int(1)), (text("k"), int(2))]);
+    let value = Value::Array(vec![int(0), Value::Tag(40, Box::new(inner))]);
+    assert!(matches!(
+        from_cbor_bytes::<Value>(&encode(&value)),
+        Err(CborError::DuplicateKey)
+    ));
+}
+
+#[test]
+fn keys_compare_by_value_not_by_encoding() {
+    // {1: 0, 1 (two-byte head): 0}
+    let wide_integer = [0xA2, 0x01, 0x00, 0x18, 0x01, 0x00];
+    // {"ab": 0, (_ "a" "b"): 0}
+    let chunked_text = [
+        0xA2, 0x62, b'a', b'b', 0x00, 0x7F, 0x61, b'a', 0x61, b'b', 0xFF, 0x00,
+    ];
+    // indefinite map {"a": 0, "a": 0}
+    let indefinite_map = [0xBF, 0x61, b'a', 0x00, 0x61, b'a', 0x00, 0xFF];
+    for bytes in [&wide_integer[..], &chunked_text[..], &indefinite_map[..]] {
+        assert!(
+            matches!(
+                from_cbor_bytes::<Value>(bytes),
+                Err(CborError::DuplicateKey)
+            ),
+            "{bytes:02x?}"
+        );
+    }
+}
+
+#[test]
+fn distinct_keys_are_accepted() {
+    // An integer key and a whole-number float key are different keys.
+    let integer_and_float = Value::Map(vec![(int(1), int(0)), (Value::Float(1.0), int(0))]);
+    let text_and_bytes = Value::Map(vec![
+        (text("a"), int(0)),
+        (Value::Bytes(b"a".to_vec()), int(0)),
+    ]);
+    // The same key in two sibling maps is not a duplicate.
+    let siblings = Value::Array(vec![
+        Value::Map(vec![(text("k"), int(1))]),
+        Value::Map(vec![(text("k"), int(1))]),
+    ]);
+    for value in [integer_and_float, text_and_bytes, siblings] {
+        assert!(from_cbor_bytes::<Value>(&encode(&value)).is_ok());
+    }
+}
+
+#[test]
+fn the_raw_vector_section_after_a_prefix_is_not_scanned() {
+    let mut payload = ping_map(vec![(text("server_timestamp_unix_nanos"), int(1))]);
+    let cbor_len = payload.len();
+    // Bytes that would read as {1: 0, 1: 0}.
+    payload.extend_from_slice(&[0xA2, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00]);
+    let (ping, consumed) = from_cbor_prefix::<ServerPingResponse>(&payload).expect("prefix");
+    assert_eq!(ping.server_timestamp_unix_nanos, 1);
+    assert_eq!(consumed, cbor_len);
+
+    let mut duplicated = ping_map(vec![
+        (text("server_timestamp_unix_nanos"), int(1)),
+        (text("server_timestamp_unix_nanos"), int(1)),
+    ]);
+    duplicated.extend_from_slice(&[0; 4]);
+    assert!(matches!(
+        from_cbor_prefix::<ServerPingResponse>(&duplicated),
+        Err(CborError::DuplicateKey)
+    ));
+}
+
+#[test]
+fn a_whole_number_float_is_refused_for_an_integer_field() {
+    let key = [
+        0xA1, 0x78, 0x1B, // map(1), text(27)
+    ]
+    .into_iter()
+    .chain(*b"server_timestamp_unix_nanos")
+    .collect::<Vec<u8>>();
+    let floats: [&[u8]; 3] = [
+        &[0xF9, 0x3C, 0x00],                                     // f16 1.0
+        &[0xFA, 0x3F, 0x80, 0x00, 0x00],                         // f32 1.0
+        &[0xFB, 0x3F, 0xF0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00], // f64 1.0
+    ];
+    let mut integer = key.clone();
+    integer.push(0x01);
+    assert_eq!(
+        from_cbor_bytes::<ServerPingResponse>(&integer)
+            .expect("integer")
+            .server_timestamp_unix_nanos,
+        1
+    );
+    for float in floats {
+        let mut bytes = key.clone();
+        bytes.extend_from_slice(float);
+        assert!(
+            matches!(
+                from_cbor_bytes::<ServerPingResponse>(&bytes),
+                Err(CborError::Decode(_))
+            ),
+            "{float:02x?}"
+        );
+    }
+}
+
+#[test]
+fn a_whole_number_float_is_refused_in_a_receipt_and_a_tagged_outcome() {
+    let mut envelope = envelope_value(&serde_json::json!({"kind": "ok"}));
+    *entry(entry(&mut envelope, "receipt"), "total_us") = Value::Float(9.0);
+    assert!(matches!(
+        ResponseEnvelope::decode_prefix(&encode(&envelope)),
+        Err(CborError::Decode(_))
+    ));
+
+    let refused = serde_json::json!({"kind": "refused", "code": 64});
+    let accepted = envelope_value(&refused);
+    assert!(ResponseEnvelope::decode_prefix(&encode(&accepted)).is_ok());
+    let mut envelope = accepted;
+    *entry(entry(entry(&mut envelope, "receipt"), "outcome"), "code") = Value::Float(64.0);
+    assert!(matches!(
+        ResponseEnvelope::decode_prefix(&encode(&envelope)),
+        Err(CborError::Decode(_))
+    ));
+}
+
+#[test]
+fn a_duplicate_inside_an_ignored_unknown_value_is_refused() {
+    let ignored = Value::Map(vec![(text("k"), int(1)), (text("k"), int(2))]);
+    let bytes = ping_map(vec![
+        (text("server_timestamp_unix_nanos"), int(1)),
+        (text("future"), Value::Array(vec![ignored])),
+    ]);
+    assert!(matches!(
+        from_cbor_bytes::<ServerPingResponse>(&bytes),
+        Err(CborError::DuplicateKey)
+    ));
+}
+
+#[test]
+fn a_duplicate_in_a_large_map_is_refused() {
+    let mut entries: Vec<(Value, Value)> = (0..100).map(|n| (int(n), int(0))).collect();
+    assert!(from_cbor_bytes::<Value>(&encode(&Value::Map(entries.clone()))).is_ok());
+    entries.push((int(3), int(1)));
+    assert!(matches!(
+        from_cbor_bytes::<Value>(&encode(&Value::Map(entries))),
+        Err(CborError::DuplicateKey)
+    ));
+}
+
+#[test]
+fn compound_keys_compare_by_their_items() {
+    let key = |items: &[u64]| Value::Array(items.iter().map(|n| int(*n)).collect());
+    let same = Value::Map(vec![(key(&[1, 2]), int(0)), (key(&[1, 2]), int(0))]);
+    assert!(matches!(
+        from_cbor_bytes::<Value>(&encode(&same)),
+        Err(CborError::DuplicateKey)
+    ));
+    let different = Value::Map(vec![(key(&[1, 2]), int(0)), (key(&[1]), int(0))]);
+    assert!(from_cbor_bytes::<Value>(&encode(&different)).is_ok());
+}
+
+#[test]
+fn deeply_nested_maps_decode_and_are_checked_at_the_deepest_level() {
+    let nest = |innermost: Value| {
+        (0..200).fold(innermost, |inner, _| Value::Map(vec![(text("a"), inner)]))
+    };
+    assert!(from_cbor_bytes::<Value>(&encode(&nest(int(0)))).is_ok());
+    let duplicate = Value::Map(vec![(text("k"), int(1)), (text("k"), int(2))]);
+    assert!(matches!(
+        from_cbor_bytes::<Value>(&encode(&nest(duplicate))),
+        Err(CborError::DuplicateKey)
+    ));
+}
+
+fn ping_with_unknown(keys: &[Value]) -> Vec<u8> {
+    let mut entries = vec![(text("server_timestamp_unix_nanos"), int(1))];
+    entries.extend(keys.iter().map(|key| (key.clone(), int(0))));
+    ping_map(entries)
+}
+
+#[test]
+fn a_long_unknown_key_sent_twice_is_refused() {
+    let word = text("a_future_field_longer_than_one_word");
+    let page = text(&"k".repeat(300));
+    for key in [word, page] {
+        assert!(matches!(
+            from_cbor_bytes::<ServerPingResponse>(&ping_with_unknown(&[key.clone(), key])),
+            Err(CborError::DuplicateKey)
+        ));
+    }
+    let distinct = [
+        text("a_future_field_longer_than_one_word"),
+        text("a_future_field_longer_than_one_wore"),
+        Value::Bytes(b"a_future_field_longer_than_one_word".to_vec()),
+    ];
+    assert!(from_cbor_bytes::<ServerPingResponse>(&ping_with_unknown(&distinct)).is_ok());
+}
+
+#[test]
+fn an_unknown_key_repeated_among_many_unknown_keys_is_refused() {
+    let mut keys: Vec<Value> = (0..40).map(|n| text(&format!("future_{n}"))).collect();
+    assert!(from_cbor_bytes::<ServerPingResponse>(&ping_with_unknown(&keys)).is_ok());
+    keys.push(text("future_3"));
+    assert!(matches!(
+        from_cbor_bytes::<ServerPingResponse>(&ping_with_unknown(&keys)),
+        Err(CborError::DuplicateKey)
+    ));
+}
+
+#[test]
+fn a_duplicate_in_an_indefinite_length_struct_map_is_refused() {
+    let field = b"server_timestamp_unix_nanos";
+    let mut bytes = vec![0xBF, 0x78, 0x1B];
+    bytes.extend_from_slice(field);
+    bytes.push(0x01);
+    let unknown = [0x66, b'f', b'u', b't', b'u', b'r', b'e', 0x00];
+    bytes.extend_from_slice(&unknown);
+    let mut once = bytes.clone();
+    once.push(0xFF);
+    assert_eq!(
+        from_cbor_bytes::<ServerPingResponse>(&once)
+            .expect("indefinite map")
+            .server_timestamp_unix_nanos,
+        1
+    );
+    bytes.extend_from_slice(&unknown);
+    bytes.push(0xFF);
+    assert!(matches!(
+        from_cbor_bytes::<ServerPingResponse>(&bytes),
+        Err(CborError::DuplicateKey)
+    ));
+}
