@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { readBin } from "../common/_corpus.js";
-import { fromCbor, toCbor } from "../../src/wire/cbor.js";
+import { CborFloat, fromCbor, toCbor } from "../../src/wire/cbor.js";
 import {
   decodeRecallResponse,
   encodeRecallResponse,
@@ -60,7 +60,7 @@ function rawFrame(wire: Uint8Array): RawFrame {
 }
 
 function toMaps(value: unknown): unknown {
-  if (value instanceof Uint8Array) return value;
+  if (value instanceof Uint8Array || value instanceof CborFloat) return value;
   if (Array.isArray(value)) return value.map(toMaps);
   if (value !== null && typeof value === "object") {
     return new Map(Object.entries(value).map(([k, v]): [string, unknown] => [k, toMaps(v)]));

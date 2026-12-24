@@ -34,7 +34,7 @@ import {
   isFactFieldPath,
 } from "../../src/assertion-receipt.js";
 import { RecallBuilder } from "../../src/verbs.js";
-import { CborError, fromCbor, toCbor } from "../../src/wire/cbor.js";
+import { CborError, CborFloat, fromCbor, toCbor } from "../../src/wire/cbor.js";
 import { Opcode } from "../../src/wire/opcode.js";
 import { crc32c } from "../../src/wire/frame.js";
 import {
@@ -1225,10 +1225,7 @@ it("round-trips the C1 request envelope and leaves the body intact", () => {
 it("preserves the deadline in the request envelope", () => {
   const body = Uint8Array.of(0xa0);
   const payload = (timeout: unknown) =>
-    Buffer.concat([
-      toCbor(new Map(timeout === undefined ? [] : [["timeout_ms", timeout]])),
-      body,
-    ]);
+    Buffer.concat([toCbor(new Map(timeout === undefined ? [] : [["timeout_ms", timeout]])), body]);
 
   for (const timeout of [undefined, null, 1500, 1, 2 ** 32 - 1]) {
     const { options, body: remaining } = decodeRequest(payload(timeout));
@@ -1252,9 +1249,9 @@ it("preserves the deadline in the request envelope", () => {
     expect(() => decodeRequest(input)).toThrow(CborError);
   }
   for (const invalid of [0, 2 ** 32, -1, 1.5, true, "1500", null, NaN, Infinity]) {
-    expect(() =>
-      encodeRequest(Opcode.RecallReq, body, { timeoutMs: invalid as number }),
-    ).toThrow(CborError);
+    expect(() => encodeRequest(Opcode.RecallReq, body, { timeoutMs: invalid as number })).toThrow(
+      CborError,
+    );
   }
 });
 
@@ -1448,7 +1445,12 @@ it("refuses repeated inspect cursors before requesting another page", async () =
 function fixtureCbor(value: Record<string, unknown>): Uint8Array {
   function asCborValue(item: unknown): unknown {
     if (Array.isArray(item)) return item.map(asCborValue);
-    if (item != null && typeof item === "object" && !(item instanceof Uint8Array)) {
+    if (
+      item != null &&
+      typeof item === "object" &&
+      !(item instanceof Uint8Array) &&
+      !(item instanceof CborFloat)
+    ) {
       return new Map(Object.entries(item).map(([key, field]) => [key, asCborValue(field)]));
     }
     return item;
@@ -1839,7 +1841,7 @@ describe("Memories read wire", () => {
       lifecycle: { state: "forgotten", forgotten_at: 51, restore_until: 99 },
       ingested_at: 42,
       salience_now: 0.5,
-      salience_initial: 1,
+      salience_initial: new CborFloat(1),
       counts: { state: "unknown", reason: "rebuilding" },
       pipeline: { state: "processing", stage: "extraction" },
     };
@@ -2131,7 +2133,7 @@ describe("Memories read wire", () => {
         session_id: 1,
         text: "",
         kind: MemoryKindWire.Episodic,
-        salience: 0,
+        salience: new CborFloat(0),
         timestamp_unix_nanos: 2,
         lsn: 3,
         graph_payload: null,
@@ -2214,7 +2216,7 @@ describe("Memories read wire", () => {
       session_id: 1,
       text: "",
       kind: MemoryKindWire.Episodic,
-      salience: 0,
+      salience: new CborFloat(0),
       timestamp_unix_nanos: 2,
       lsn: 3,
       graph_payload: null,

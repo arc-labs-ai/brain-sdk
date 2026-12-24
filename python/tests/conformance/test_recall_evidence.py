@@ -1,6 +1,11 @@
 """A recall hit carries its claims attributed to a holder, a frame carries
 per-holder sets, and the trace names the evidence a read fault left out.
-Every evidence list is capped, and decoding refuses a frame over a cap."""
+
+Decoding refuses a hit over six claims, claim sources listing more than the
+first three citing memories or disagreeing with their count, an entity value
+over two classes, a member quote over 160 bytes or from an unlisted
+occurrence, a member total below its listed occurrences, and a set total that
+disagrees with its members."""
 
 from __future__ import annotations
 

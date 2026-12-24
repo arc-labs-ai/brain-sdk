@@ -6611,10 +6611,8 @@ pub struct EntityResolveResponse {
     /// `[0; 16]` unless an ambiguity audit was written.
     #[serde(with = "serde_bytes")]
     pub audit_id: WireUuid,
-    /// `true` when the candidate matched as a short form: its words are a
-    /// strict subset of a name or alias ("Acme" of "Acme Corp"). A short form
-    /// reports confidence `0.9` times the share of the name's words it keeps,
-    /// below every exact name or alias match.
+    /// Always `false`: a candidate that only shortens a name or alias
+    /// ("Acme" of "Acme Corp") resolves nothing.
     pub short_form: bool,
 }
 
@@ -6637,7 +6635,9 @@ pub struct StatementView {
     pub predicate: String,
     pub object: StatementObjectWire,
     /// The entity subject's name and kind, read in the snapshot that read
-    /// the claim; empty for a pending or memory subject.
+    /// the claim. For a literal subject (`flags & 4 != 0`) `name` carries the
+    /// subject's words and `kind` is `None`; empty for a pending or memory
+    /// subject.
     pub subject_caption: EntityCaptionWire,
     /// The entity object's name and kind, read in the snapshot that read the
     /// claim; empty for an object that is not an entity.

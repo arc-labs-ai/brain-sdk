@@ -26,10 +26,13 @@
  *
  * Decoding uses the `cborg` reader, which distinguishes byte strings
  * (Uint8Array) from arrays and decodes 64-bit integers as BigInt; a tag-2
- * decoder folds the bignum case (a u128) back into a BigInt.
+ * decoder folds the bignum case (a u128) back into a BigInt. Every CBOR float
+ * (major type 7, half, single or double) decodes as a `CborFloat`, so an
+ * integer field can refuse a float even when its value is whole, exactly as
+ * the server's `ciborium` decoder does. A map with a repeated key is refused.
  */
 
-import { decode as cborgDecode } from "cborg";
+import { Token, Tokenizer, Type, decode as cborgDecode } from "cborg";
 
 /** Failures decoding a CBOR payload. */
 export class CborError extends Error {
@@ -61,6 +64,15 @@ export class F32 {
 
 /** A double-precision (f64) float field. */
 export class F64 {
+  constructor(public readonly value: number) {}
+}
+
+/**
+ * A decoded CBOR float. Integers decode as `number` or `bigint`; a float keeps
+ * this wrapper so a field's decoder sees which major type the wire carried.
+ * Encoding one writes the shortest float form that holds its value exactly.
+ */
+export class CborFloat {
   constructor(public readonly value: number) {}
 }
 
@@ -226,7 +238,7 @@ function writeValue(w: Writer, value: unknown): void {
     writeF32(w, value.value);
     return;
   }
-  if (value instanceof F64) {
+  if (value instanceof F64 || value instanceof CborFloat) {
     writeF64(w, value.value);
     return;
   }
@@ -364,28 +376,41 @@ const TAG_DECODERS: Record<number, (decode: () => unknown) => bigint> = {
   },
 };
 
-// Build a fresh options object (with a fresh tags table) per decode. cborg's
-// tag-decode path binds a control closure to the active tokenizer; reusing one
-// options/tags instance across calls can leak that binding between frames.
-function makeDecodeOptions(useMaps: boolean) {
-  return {
+/** The cborg tokenizer, with every float token's value wrapped as a `CborFloat`. */
+class FloatMarkingTokenizer extends Tokenizer {
+  override next(): Token {
+    const token = super.next();
+    if (!Type.equals(token.type, Type.float)) return token;
+    return new Token(Type.float, new CborFloat(token.value as number), token.encodedLength);
+  }
+}
+
+// Build a fresh options object (with a fresh tags table and tokenizer) per
+// decode. cborg's tag-decode path binds a control closure to the active
+// tokenizer; reusing one options/tags instance across calls can leak that
+// binding between frames.
+function makeDecodeOptions(bytes: Uint8Array, useMaps: boolean) {
+  const options = {
     allowBigInt: true,
     tags: { ...TAG_DECODERS },
-    // A frame carries exactly one CBOR item; reject duplicate keys the server
-    // never emits.
+    // RFC 8949 §5.6: a map with a repeated key is not valid CBOR, and the
+    // server never emits one.
     rejectDuplicateMapKeys: true,
     useMaps,
   };
+  return { ...options, tokenizer: new FloatMarkingTokenizer(bytes, options) };
 }
 
 /** Decode a single CBOR item, requiring the whole buffer to be consumed. */
 export function fromCbor(bytes: Uint8Array, useMaps = false): unknown {
   let decoded: unknown;
   try {
-    // Decode against a private copy. The input may be a view into a shared
-    // arena (Node's Buffer pool, a socket read buffer), and cborg returns byte
-    // strings as views into whatever buffer it reads; copying severs both ties.
-    decoded = cborgDecode(bytes.slice(), makeDecodeOptions(useMaps));
+    // Decode against a private plain `Uint8Array` copy. The input may be a
+    // Node `Buffer` view into a shared arena (the Buffer pool, a socket read
+    // buffer), and cborg returns byte strings as views into whatever buffer it
+    // reads; copying severs both ties.
+    const owned = new Uint8Array(bytes);
+    decoded = cborgDecode(owned, makeDecodeOptions(owned, useMaps));
   } catch (err) {
     throw new CborError(`CBOR decode failed: ${describeValue(err)}`, { cause: err });
   }
@@ -398,6 +423,7 @@ export function fromCbor(bytes: Uint8Array, useMaps = false): unknown {
 /** Recursively replace every `Uint8Array` view with an owned copy. */
 function detachByteStrings(value: unknown): unknown {
   if (value instanceof Uint8Array) return value.slice();
+  if (value instanceof CborFloat) return value;
   if (Array.isArray(value)) return value.map(detachByteStrings);
   if (value instanceof Map) {
     const out = new Map<unknown, unknown>();

@@ -106,6 +106,15 @@ class TrailingBytesError(CborError):
     """A complete CBOR item decoded but unexpected bytes followed it."""
 
 
+class DuplicateKeyError(CborError):
+    """A CBOR map carried the same key twice.
+
+    RFC 8949 §5.6 (https://www.rfc-editor.org/rfc/rfc8949.html#section-5.6)
+    makes such a map invalid. Brain's decoder refuses a repeated struct field,
+    so this SDK refuses the whole payload instead of keeping either value.
+    """
+
+
 class RaggedVectorError(CborError):
     """A trailing raw-vector section was not a whole number of 4-byte floats."""
 
@@ -180,7 +189,11 @@ def _cbor_item_end(data: bytes, start: int) -> int:
     catch :class:`CborError`. That is CVE-2026-26209's shape, reintroduced
     one layer up. Hence the explicit depth bound below.
 
-    Raises :class:`CborError` on a truncated, malformed, or over-nested item.
+    Every map key is decoded on its own and compared with the map's earlier
+    keys, so a repeated key is refused before cbor2 builds the ``dict``.
+
+    Raises :class:`CborError` on a truncated, malformed, or over-nested item,
+    and :class:`DuplicateKeyError` on a map that repeats a key.
     """
     n = len(data)
 
@@ -246,22 +259,61 @@ def _cbor_item_end(data: bytes, start: int) -> int:
                 i = scan(i, depth + 1)
             return i
         if major == 5:  # map
+            seen: set[object] = set()
+
+            def entry(i: int) -> int:
+                key_start = i
+                i = scan(i, depth + 1)
+                key = _map_key_identity(data[key_start:i])
+                if key in seen:
+                    raise DuplicateKeyError(f"duplicate CBOR map key at offset {key_start}")
+                if _indefinite_string_key(data, key_start):
+                    raise CborError(f"indefinite-length map key at offset {key_start}")
+                seen.add(key)
+                return scan(i, depth + 1)
+
             if arg is None:
                 while True:
                     need(i, 1)
                     if data[i] == 0xFF:
                         return i + 1
-                    i = scan(i, depth + 1)  # key
-                    i = scan(i, depth + 1)  # value
+                    i = entry(i)
             for _ in range(arg):
-                i = scan(i, depth + 1)  # key
-                i = scan(i, depth + 1)  # value
+                i = entry(i)
             return i
         if major == 6:  # tag — one nested data item follows
             return scan(i, depth + 1)
         raise CborError(f"unreachable major type {major}")
 
     return scan(start)
+
+
+def _indefinite_string_key(data: bytes, i: int) -> bool:
+    """Whether the key at ``i``, past any tags, is an indefinite-length text or byte string.
+
+    The server reads a field name only from a definite-length string, so such
+    a key is refused; an indefinite value or an indefinite map stays accepted.
+    """
+    while i < len(data) and data[i] >> 5 == 6:
+        ai = data[i] & 0x1F
+        i += 1 + ({24: 1, 25: 2, 26: 4, 27: 8}.get(ai, 0))
+    return i < len(data) and data[i] in (0x5F, 0x7F)
+
+
+def _map_key_identity(encoded: bytes) -> object:
+    """Return the ``dict`` key cbor2 builds for one encoded map key.
+
+    The key is decoded as the only key of a one-entry map, so it takes the
+    exact form cbor2 gives keys (an array key becomes a tuple). Two keys that
+    land on one ``dict`` entry are duplicates, including two encodings of one
+    value and keys Python compares equal, such as ``1``, ``1.0`` and ``true``:
+    keeping either would silently drop the other's value.
+    """
+    try:
+        entry = cbor2.loads(b"\xa1" + encoded + b"\xf6")
+    except Exception as exc:  # cbor2 raises CBORDecodeError subclasses
+        raise CborError(f"CBOR decode failed: {exc}") from exc
+    return next(iter(entry))
 
 
 def round_f32(x: float) -> F32:

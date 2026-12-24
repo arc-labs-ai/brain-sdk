@@ -39,6 +39,7 @@ import {
   f32ToLeBytes,
   leBytesToF32,
   CborError,
+  CborFloat,
   IndefiniteMap,
 } from "./cbor.js";
 import {
@@ -93,14 +94,78 @@ function asOptBytes(value: unknown): Uint8Array | null {
   return value === null || value === undefined ? null : asBytes(value);
 }
 
-function asOptBig(value: unknown): bigint | null {
-  return value === null || value === undefined ? null : asBig(value);
+/**
+ * Read an integer field. Only CBOR major types 0 and 1 (and the tag-2 bignum)
+ * are integers; a float is refused even when its value is whole.
+ */
+function asInteger(value: unknown): number | bigint {
+  if (typeof value === "bigint") return value;
+  if (typeof value === "number" && Number.isInteger(value)) return value;
+  throw new CborError("expected an integer");
 }
 
-function asNum(value: unknown): number {
-  if (typeof value === "number") return value;
-  if (typeof value === "bigint") return Number(value);
-  throw new CborError("expected a number");
+/** Read an unsigned integer field of `bits` width; a negative value or one above the width is refused. */
+function asUnsigned(value: unknown, bits: number): bigint {
+  const integer = BigInt(asInteger(value));
+  if (integer < 0n || integer >= 1n << BigInt(bits)) {
+    throw new CborError(`expected an unsigned ${bits}-bit integer`);
+  }
+  return integer;
+}
+
+/** Read a signed integer field of `bits` width; a value outside the width is refused. */
+function asSigned(value: unknown, bits: number): bigint {
+  const integer = BigInt(asInteger(value));
+  const limit = 1n << BigInt(bits - 1);
+  if (integer < -limit || integer >= limit) {
+    throw new CborError(`expected a signed ${bits}-bit integer`);
+  }
+  return integer;
+}
+
+function asU8(value: unknown): number {
+  return Number(asUnsigned(value, 8));
+}
+
+function asU16(value: unknown): number {
+  return Number(asUnsigned(value, 16));
+}
+
+function asU32(value: unknown): number {
+  return Number(asUnsigned(value, 32));
+}
+
+function asU64(value: unknown): bigint {
+  return asUnsigned(value, 64);
+}
+
+/** A `u64` or `usize` count read as a `number`; a value above 2^53 - 1 is refused. */
+function asU64Number(value: unknown): number {
+  const integer = asU64(value);
+  if (integer > BigInt(Number.MAX_SAFE_INTEGER)) throw new CborError("expected an exact integer");
+  return Number(integer);
+}
+
+function asU128(value: unknown): bigint {
+  return asUnsigned(value, 128);
+}
+
+function asI32(value: unknown): number {
+  return Number(asSigned(value, 32));
+}
+
+function asI64(value: unknown): bigint {
+  return asSigned(value, 64);
+}
+
+function asI128(value: unknown): bigint {
+  return asSigned(value, 128);
+}
+
+/** Read an `f32` or `f64` field: a CBOR float only; an integer is refused, as brain-db refuses it. */
+function asFloat(value: unknown): number {
+  if (value instanceof CborFloat) return value.value;
+  throw new CborError("expected a float");
 }
 
 function closedMap(value: unknown, keys: readonly string[]): Map<string, unknown> {
@@ -112,24 +177,11 @@ function closedMap(value: unknown, keys: readonly string[]): Map<string, unknown
 }
 
 function asWireEnum(value: unknown, members: Record<string, string | number>): number {
-  const n = asNum(value);
-  if (!Number.isInteger(n) || !Object.values(members).includes(n)) {
+  const n = Number(asInteger(value));
+  if (!Object.values(members).includes(n)) {
     throw new CborError(`unknown enum discriminant: ${n}`);
   }
   return n;
-}
-
-function asBig(value: unknown): bigint {
-  if (typeof value === "bigint") return value;
-  if (typeof value === "number") return BigInt(value);
-  throw new CborError("expected an integer");
-}
-
-function asExactBig(value: unknown): bigint {
-  if (typeof value === "number" && !Number.isSafeInteger(value)) {
-    throw new CborError("expected an exact integer");
-  }
-  return asBig(value);
 }
 
 function asStr(value: unknown): string {
@@ -523,7 +575,7 @@ export function decodeHello(bytes: Uint8Array): HelloPayload {
   const m = closedMap(fromCbor(bytes), ["client_id", "protocol_version", "capabilities"]);
   return {
     clientId: asStr(field(m, "client_id")),
-    protocolVersion: asNum(field(m, "protocol_version")),
+    protocolVersion: asU8(field(m, "protocol_version")),
     capabilities: decodeCapabilities(field(m, "capabilities")),
   };
 }
@@ -584,9 +636,9 @@ export function decodeWelcome(bytes: Uint8Array): WelcomePayload {
     connectionId: asBytes(field(m, "connection_id")),
     capabilities: decodeCapabilities(field(m, "capabilities")),
     serverFeatures: {
-      maxPayloadSize: asNum(field(sf, "max_payload_size")),
-      maxConcurrentStreams: asNum(field(sf, "max_concurrent_streams")),
-      idleTimeoutSeconds: asNum(field(sf, "idle_timeout_seconds")),
+      maxPayloadSize: asU32(field(sf, "max_payload_size")),
+      maxConcurrentStreams: asU32(field(sf, "max_concurrent_streams")),
+      idleTimeoutSeconds: asU32(field(sf, "idle_timeout_seconds")),
       authMethods: asArray(field(sf, "auth_methods")).map(
         (v) => asWireEnum(v, AuthMethod) as AuthMethod,
       ),
@@ -624,7 +676,7 @@ function encodeCredentials(c: AuthCredentials): unknown {
 function decodeCredentials(value: unknown): AuthCredentials {
   const m = asMap(value);
   if (m.has("Token")) {
-    return { kind: "Token", token: Uint8Array.from(asArray(m.get("Token")).map(asNum)) };
+    return { kind: "Token", token: Uint8Array.from(asArray(m.get("Token")).map(asU8)) };
   }
   if (m.has("Mtls")) {
     const inner = asMap(m.get("Mtls"));
@@ -753,7 +805,7 @@ export function decodeAuthOk(bytes: Uint8Array): AuthOkPayload {
   return {
     spaceId: asBytes(field(m, "space_id")),
     spaceName: asOpt(field(m, "space_name"), asStr),
-    boundShardId: asNum(field(m, "bound_shard_id")),
+    boundShardId: asU16(field(m, "bound_shard_id")),
     permissions: {
       canEncode: asBool(field(perm, "can_encode")),
       canRecall: asBool(field(perm, "can_recall")),
@@ -774,7 +826,7 @@ export function decodeAuthOk(bytes: Uint8Array): AuthOkPayload {
       canResolve: asBool(field(perm, "can_resolve")),
     },
     namespace: asStr(field(m, "namespace")),
-    serverTimeUnixNanos: asBig(field(m, "server_time_unix_nanos")),
+    serverTimeUnixNanos: asU64(field(m, "server_time_unix_nanos")),
   };
 }
 
@@ -829,7 +881,7 @@ export function encodePing(p: PingRequest): Uint8Array {
 export function decodePing(bytes: Uint8Array): PingRequest {
   const m = asMap(fromCbor(bytes));
   return {
-    clientTimestampUnixNanos: asBig(field(m, "client_timestamp_unix_nanos")),
+    clientTimestampUnixNanos: asU64(field(m, "client_timestamp_unix_nanos")),
   };
 }
 
@@ -853,8 +905,8 @@ export function encodePong(p: PongResponse): Uint8Array {
 export function decodePong(bytes: Uint8Array): PongResponse {
   const m = asMap(fromCbor(bytes));
   return {
-    clientTimestampUnixNanos: asBig(field(m, "client_timestamp_unix_nanos")),
-    serverTimestampUnixNanos: asBig(field(m, "server_timestamp_unix_nanos")),
+    clientTimestampUnixNanos: asU64(field(m, "client_timestamp_unix_nanos")),
+    serverTimestampUnixNanos: asU64(field(m, "server_timestamp_unix_nanos")),
   };
 }
 
@@ -874,7 +926,7 @@ export function encodeServerPing(p: ServerPingResponse): Uint8Array {
 export function decodeServerPing(bytes: Uint8Array): ServerPingResponse {
   const m = asMap(fromCbor(bytes));
   return {
-    serverTimestampUnixNanos: asBig(field(m, "server_timestamp_unix_nanos")),
+    serverTimestampUnixNanos: asU64(field(m, "server_timestamp_unix_nanos")),
   };
 }
 
@@ -898,8 +950,8 @@ export function encodeClientPong(p: ClientPongRequest): Uint8Array {
 export function decodeClientPong(bytes: Uint8Array): ClientPongRequest {
   const m = asMap(fromCbor(bytes));
   return {
-    serverTimestampUnixNanos: asBig(field(m, "server_timestamp_unix_nanos")),
-    clientTimestampUnixNanos: asBig(field(m, "client_timestamp_unix_nanos")),
+    serverTimestampUnixNanos: asU64(field(m, "server_timestamp_unix_nanos")),
+    clientTimestampUnixNanos: asU64(field(m, "client_timestamp_unix_nanos")),
   };
 }
 
@@ -1080,7 +1132,7 @@ function encodeActAs(a: ActAs): Map<string, unknown> {
 
 function decodeActAs(value: unknown): ActAs {
   const m = asMap(value);
-  const grant = m.has("grant") ? asNum(field(m, "grant")) : 0;
+  const grant = m.has("grant") ? asU32(field(m, "grant")) : 0;
   const subject = m.has("subject") ? asStr(field(m, "subject")) : "";
   return {
     namespace: asStr(field(m, "namespace")),
@@ -1158,10 +1210,10 @@ function decodeSpaceView(value: unknown): SpaceView {
   const m = asMap(value);
   return {
     space: asStr(field(m, "space")),
-    createdAtUnixNanos: asBig(field(m, "created_at_unix_nanos")),
-    lastActiveUnixNanos: asBig(field(m, "last_active_unix_nanos")),
-    memoryCount: asBig(field(m, "memory_count")),
-    sessionCount: asNum(field(m, "session_count")),
+    createdAtUnixNanos: asU64(field(m, "created_at_unix_nanos")),
+    lastActiveUnixNanos: asU64(field(m, "last_active_unix_nanos")),
+    memoryCount: asU64(field(m, "memory_count")),
+    sessionCount: asU32(field(m, "session_count")),
   };
 }
 
@@ -1195,7 +1247,7 @@ export function encodeSpaceCreate(p: SpaceCreateRequest): Uint8Array {
 export function decodeSpaceCreate(bytes: Uint8Array): SpaceCreateRequest {
   const m = asMap(fromCbor(bytes));
   return {
-    metadata: m.has("metadata") ? Uint8Array.from(asArray(field(m, "metadata")).map(asNum)) : null,
+    metadata: m.has("metadata") ? Uint8Array.from(asArray(field(m, "metadata")).map(asU8)) : null,
     actAs: decodeOptActAs(m),
     ...(m.has("extraction")
       ? { extraction: asTextVariant(field(m, "extraction"), ["enabled", "disabled"]) }
@@ -1235,10 +1287,10 @@ export function decodeSpaceCreateResponse(bytes: Uint8Array): SpaceCreateRespons
   return {
     space: asStr(field(m, "space")),
     created: asBool(field(m, "created")),
-    createdAtUnixNanos: asBig(field(m, "created_at_unix_nanos")),
-    lastActiveUnixNanos: asBig(field(m, "last_active_unix_nanos")),
-    memoryCount: asBig(field(m, "memory_count")),
-    sessionCount: asNum(field(m, "session_count")),
+    createdAtUnixNanos: asU64(field(m, "created_at_unix_nanos")),
+    lastActiveUnixNanos: asU64(field(m, "last_active_unix_nanos")),
+    memoryCount: asU64(field(m, "memory_count")),
+    sessionCount: asU32(field(m, "session_count")),
   };
 }
 
@@ -1407,7 +1459,7 @@ export function decodeSpaceDeleteResponse(bytes: Uint8Array): SpaceDeleteRespons
   return {
     space: asStr(field(m, "space")),
     existed: asBool(field(m, "existed")),
-    memoriesForgotten: asBig(field(m, "memories_forgotten")),
+    memoriesForgotten: asU64(field(m, "memories_forgotten")),
   };
 }
 
@@ -1525,7 +1577,7 @@ function decodeStatusFailure(value: unknown): SpaceStatusFailure {
     stage: decodeLifecycleStage(field(m, "stage")),
     cause: decodeLifecycleCause(field(m, "cause")),
     ...(m.get("at_unix_nanos") != null ? { atUnixNanos: asU64(field(m, "at_unix_nanos")) } : {}),
-    ...(m.get("memory_id") != null ? { memoryId: asMemoryId(field(m, "memory_id")) } : {}),
+    ...(m.get("memory_id") != null ? { memoryId: asU128(field(m, "memory_id")) } : {}),
   };
 }
 
@@ -1880,7 +1932,7 @@ export function encodeSessionCreate(p: SessionCreateRequest): Uint8Array {
 export function decodeSessionCreate(bytes: Uint8Array): SessionCreateRequest {
   const m = asMap(fromCbor(bytes));
   return {
-    sessionId: asBig(field(m, "session_id")),
+    sessionId: asU64(field(m, "session_id")),
     title: m.has("title") ? asStr(field(m, "title")) : null,
     actAs: decodeOptActAs(m),
   };
@@ -1917,11 +1969,11 @@ export function decodeSessionCreateResponse(bytes: Uint8Array): SessionCreateRes
   const m = asMap(fromCbor(bytes));
   return {
     spaceId: asBytes(field(m, "space_id")),
-    sessionId: asBig(field(m, "session_id")),
+    sessionId: asU64(field(m, "session_id")),
     created: asBool(field(m, "created")),
-    createdAtUnixNanos: asBig(field(m, "created_at_unix_nanos")),
-    lastActiveUnixNanos: asBig(field(m, "last_active_unix_nanos")),
-    memoryCount: asNum(field(m, "memory_count")),
+    createdAtUnixNanos: asU64(field(m, "created_at_unix_nanos")),
+    lastActiveUnixNanos: asU64(field(m, "last_active_unix_nanos")),
+    memoryCount: asU32(field(m, "memory_count")),
   };
 }
 
@@ -2042,7 +2094,7 @@ export function encodeSessionDelete(p: SessionDeleteRequest): Uint8Array {
 export function decodeSessionDelete(bytes: Uint8Array): SessionDeleteRequest {
   const m = asMap(fromCbor(bytes));
   return {
-    sessionId: asBig(field(m, "session_id")),
+    sessionId: asU64(field(m, "session_id")),
     hard: m.has("hard") ? asBool(field(m, "hard")) : false,
     actAs: decodeOptActAs(m),
   };
@@ -2075,9 +2127,9 @@ export function decodeSessionDeleteResponse(bytes: Uint8Array): SessionDeleteRes
   const m = asMap(fromCbor(bytes));
   return {
     spaceId: asBytes(field(m, "space_id")),
-    sessionId: asBig(field(m, "session_id")),
+    sessionId: asU64(field(m, "session_id")),
     existed: asBool(field(m, "existed")),
-    memoriesForgotten: asBig(field(m, "memories_forgotten")),
+    memoriesForgotten: asU64(field(m, "memories_forgotten")),
   };
 }
 
@@ -2103,9 +2155,9 @@ function encodeEdge(e: EdgeRequest): Map<string, unknown> {
 function decodeEdge(value: unknown): EdgeRequest {
   const m = asMap(value);
   return {
-    target: asBig(field(m, "target")),
-    kind: asNum(field(m, "kind")),
-    weight: asNum(field(m, "weight")),
+    target: asU128(field(m, "target")),
+    kind: asU8(field(m, "kind")),
+    weight: asFloat(field(m, "weight")),
   };
 }
 
@@ -2225,16 +2277,14 @@ function encodeCivilDateTime(dt: CivilDateTime): Map<string, unknown> {
 
 function decodeCivilDateTime(value: unknown): CivilDateTime {
   const m = closedMap(value, ["year", "month", "day", "hour", "minute", "second", "nanosecond"]);
-  const year = asExactBig(field(m, "year"));
-  if (year < -2147483648n || year > 2147483647n) throw new CborError("expected an i32 year");
   return {
-    year: Number(year),
-    month: asEventNumber(field(m, "month"), 8),
-    day: asEventNumber(field(m, "day"), 8),
-    hour: asEventNumber(field(m, "hour"), 8),
-    minute: asEventNumber(field(m, "minute"), 8),
-    second: asEventNumber(field(m, "second"), 8),
-    nanosecond: asEventNumber(field(m, "nanosecond"), 32),
+    year: asI32(field(m, "year")),
+    month: asU8(field(m, "month")),
+    day: asU8(field(m, "day")),
+    hour: asU8(field(m, "hour")),
+    minute: asU8(field(m, "minute")),
+    second: asU8(field(m, "second")),
+    nanosecond: asU32(field(m, "nanosecond")),
   };
 }
 
@@ -2242,13 +2292,6 @@ function encodeTimePoint(value: TimePoint): Map<string, unknown> {
   return value.kind === "civil"
     ? tagged("Civil", encodeCivilDateTime(value.dt))
     : tagged("Instant", asI128(value.nanos));
-}
-
-function asI128(value: unknown): bigint {
-  const integer = asExactBig(value);
-  const limit = 1n << 127n;
-  if (integer < -limit || integer >= limit) throw new CborError("expected an i128");
-  return integer;
 }
 
 function decodeTimePoint(value: unknown): TimePoint {
@@ -2281,9 +2324,9 @@ function decodeTimeZone(value: unknown): TimeZone {
     case "iana":
       return { kind, name: asStr(raw) };
     case "offset": {
-      const seconds = asExactBig(raw);
-      if (seconds <= -86400n || seconds >= 86400n) throw new CborError("invalid zone offset");
-      return { kind, seconds: Number(seconds) };
+      const seconds = asI32(raw);
+      if (seconds <= -86400 || seconds >= 86400) throw new CborError("invalid zone offset");
+      return { kind, seconds };
     }
     default:
       throw new CborError("unknown time zone variant");
@@ -2494,7 +2537,7 @@ export function decodeEncode(bytes: Uint8Array): EncodeRequest {
     txnId: asOptBytes(field(m, "txn_id")),
     sourceContext: asOpt(m.get("source_context"), decodeSourceContext),
     actAs: decodeOptActAs(m),
-    wait: m.has("wait") ? asNum(field(m, "wait")) : WaitMode.Ack,
+    wait: m.has("wait") ? asU8(field(m, "wait")) : WaitMode.Ack,
     allowDuplicates: m.has("allow_duplicates") ? asBool(field(m, "allow_duplicates")) : false,
   };
 }
@@ -2561,8 +2604,8 @@ export function decodeEncodeVectorDirect(bytes: Uint8Array): EncodeVectorDirectR
     vector,
     modelFingerprint: asBytes(field(m, "model_fingerprint")),
     sessionId: asU64(field(m, "session_id")),
-    kind: asNum(field(m, "kind")),
-    salienceHint: asNum(field(m, "salience_hint")),
+    kind: asU8(field(m, "kind")),
+    salienceHint: asFloat(field(m, "salience_hint")),
     edges: asArray(field(m, "edges")).map(decodeEdge),
     txnId: asOptBytes(field(m, "txn_id")),
     deduplicate: asBool(field(m, "deduplicate")),
@@ -2621,18 +2664,18 @@ export function encodeEncodeResponse(p: EncodeResponse): Uint8Array {
 export function decodeEncodeResponse(bytes: Uint8Array): EncodeResponse {
   const m = asMap(fromCbor(bytes));
   const out: EncodeResponse = {
-    memoryId: asEventBig(field(m, "memory_id"), 128),
+    memoryId: asU128(field(m, "memory_id")),
     wasDeduplicated: asBool(field(m, "was_deduplicated")),
-    salience: asNum(field(m, "salience")),
-    autoEdgesAdded: asNum(field(m, "auto_edges_added")),
+    salience: asFloat(field(m, "salience")),
+    autoEdgesAdded: asU32(field(m, "auto_edges_added")),
     lsn: asU64(field(m, "lsn")),
     spaceId: asBytes(field(m, "space_id")),
     sessionId: asU64(field(m, "session_id")),
-    kind: asNum(field(m, "kind")),
+    kind: asU8(field(m, "kind")),
     ingestedAt: asU64(field(m, "ingested_at")),
-    edgesOutCount: asNum(field(m, "edges_out_count")),
+    edgesOutCount: asU32(field(m, "edges_out_count")),
     embeddingModelFp: asBytes(field(m, "embedding_model_fp")),
-    pendingStages: asArray(field(m, "pending_stages")).map((v) => asNum(v)),
+    pendingStages: asArray(field(m, "pending_stages")).map((v) => asU8(v)),
     hasActiveSchema: asBool(field(m, "has_active_schema")),
     processingLag: m.has("processing_lag") ? asU64(field(m, "processing_lag")) : 0n,
   };
@@ -2830,14 +2873,14 @@ function decodeEncodeTrace(value: unknown): EncodeTrace {
       const stage: EncodeTraceStage = {
         name: asStr(field(s, "name")),
         status: asWireEnum(field(s, "status"), EncodeTraceStageStatus) as EncodeTraceStageStatus,
-        latencyUs: asBig(field(s, "latency_us")),
+        latencyUs: asU64(field(s, "latency_us")),
         detail: asStr(field(s, "detail")),
       };
       if (s.has("artifact")) stage.artifact = decodeStageArtifact(field(s, "artifact"));
       return stage;
     }),
     artifacts: decodeEncodeTraceArtifacts(field(m, "artifacts")),
-    totalLatencyUs: asBig(field(m, "total_latency_us")),
+    totalLatencyUs: asU64(field(m, "total_latency_us")),
   };
 }
 
@@ -2859,9 +2902,9 @@ function decodeEncodeTraceArtifacts(value: unknown): EncodeTraceArtifacts {
         subjectName: asOpt(field(s, "subject_name"), asStr),
         predicate: asStr(field(s, "predicate")),
         objectName: asOpt(field(s, "object_name"), asStr),
-        confidence: asNum(field(s, "confidence")),
+        confidence: asFloat(field(s, "confidence")),
         eventAtUnixNanos: s.has("event_at_unix_nanos")
-          ? asBig(field(s, "event_at_unix_nanos"))
+          ? asU64(field(s, "event_at_unix_nanos"))
           : null,
       };
     }),
@@ -2878,14 +2921,14 @@ function decodeEncodeTraceArtifacts(value: unknown): EncodeTraceArtifacts {
       const i = asMap(v);
       return {
         name: asStr(field(i, "name")),
-        status: asNum(field(i, "status")),
+        status: asU8(field(i, "status")),
       };
     }),
     dedup: (() => {
       const d = asMap(field(m, "dedup"));
       return {
         wasDeduplicated: asBool(field(d, "was_deduplicated")),
-        matchedMemoryId: asOptBig(field(d, "matched_memory_id")),
+        matchedMemoryId: asOpt(field(d, "matched_memory_id"), asU128),
       };
     })(),
   };
@@ -2932,13 +2975,13 @@ function encodeStageRecord(r: EncodeStageRecord): Map<string, unknown> {
 function decodeStageRecord(value: unknown): EncodeStageRecord {
   const m = asMap(value);
   return {
-    memoryId: asEventBig(field(m, "memory_id"), 128),
-    kind: asNum(field(m, "kind")),
-    salience: asNum(field(m, "salience")),
+    memoryId: asU128(field(m, "memory_id")),
+    kind: asU8(field(m, "kind")),
+    salience: asFloat(field(m, "salience")),
     ingestedAt: asU64(field(m, "ingested_at")),
     createdAt: asOpt(m.get("created_at"), decodeCreatedAt),
-    vectorDim: asNum(field(m, "vector_dim")),
-    textLen: asNum(field(m, "text_len")),
+    vectorDim: asU32(field(m, "vector_dim")),
+    textLen: asU32(field(m, "text_len")),
     lsn: asU64(field(m, "lsn")),
   };
 }
@@ -3042,8 +3085,8 @@ function decodeStageGraphEdge(value: unknown): EncodeGraphEdge {
     target: asBytes(field(m, "target")),
     predicate: asStr(field(m, "predicate")),
     kind,
-    confidence: asNum(field(m, "confidence")),
-    eventAtUnixNanos: m.has("event_at_unix_nanos") ? asBig(field(m, "event_at_unix_nanos")) : null,
+    confidence: asFloat(field(m, "confidence")),
+    eventAtUnixNanos: m.has("event_at_unix_nanos") ? asU64(field(m, "event_at_unix_nanos")) : null,
     ...decodeGraphQualifiers(m, kind === "relation"),
   };
 }
@@ -3106,7 +3149,7 @@ function encodeStageArtifact(a: EncodeStageArtifact): Map<string, unknown> {
 function decodeStageArtifact(value: unknown): EncodeStageArtifact {
   const m = asMap(value);
   return {
-    vector: m.has("vector") ? asArray(field(m, "vector")).map(asNum) : [],
+    vector: m.has("vector") ? asArray(field(m, "vector")).map(asFloat) : [],
     record: m.has("record") ? decodeStageRecord(field(m, "record")) : null,
     keywordFields: m.has("keyword_fields")
       ? asArray(field(m, "keyword_fields")).map(decodeStageKeywordField)
@@ -3226,8 +3269,8 @@ function encodeSpan(span: Span): Map<string, unknown> {
 
 function decodeSpan(value: unknown): Span {
   const m = closedMap(value, ["start", "end"]);
-  const start = asEventNumber(field(m, "start"), 32);
-  const end = asEventNumber(field(m, "end"), 32);
+  const start = asU32(field(m, "start"));
+  const end = asU32(field(m, "end"));
   if (start >= end) throw new CborError("expected a nonempty span");
   return { start, end };
 }
@@ -3242,12 +3285,12 @@ function encodeAssertionId(id: AssertionId): Map<string, unknown> {
 
 function decodeAssertionId(value: unknown): AssertionId {
   const m = closedMap(value, ["memory_id", "generation", "ordinal"]);
-  const memoryId = asEventBig(field(m, "memory_id"), 128);
+  const memoryId = asU128(field(m, "memory_id"));
   const generation = asU64(field(m, "generation"));
   if (generation === 0n || memoryId === 0n || (memoryId & 0xffffn) !== 0n) {
     throw new CborError("invalid scoped assertion ID");
   }
-  return { memoryId, generation, ordinal: asEventNumber(field(m, "ordinal"), 32) };
+  return { memoryId, generation, ordinal: asU32(field(m, "ordinal")) };
 }
 
 function encodeAssertionTimeAnchor(value: AssertionTimeAnchor): Map<string, unknown> {
@@ -3689,7 +3732,7 @@ function decodeAssertionPredicate(value: unknown): AssertionPredicate {
   if (raw !== "open") {
     const [kind, id] = asTagged(raw);
     if (kind !== "declared") throw new CborError("unknown predicate resolution variant");
-    resolution = { kind, id: asEventNumber(id, 32) };
+    resolution = { kind, id: asU32(id) };
   }
   return {
     baseForm: asStr(field(m, "base_form")),
@@ -3838,7 +3881,7 @@ function decodeAssertionQuantity(value: unknown): AssertionQuantity {
       const ref = closedMap(entry, ["assertion", "ordinal"]);
       return {
         assertion: decodeAssertionId(field(ref, "assertion")),
-        ordinal: asEventNumber(field(ref, "ordinal"), 16),
+        ordinal: asU16(field(ref, "ordinal")),
       };
     }),
     inferred: asBool(field(m, "inferred")),
@@ -4242,8 +4285,8 @@ function encodeReceiptRows<T>(
 function decodeReceiptRows<T>(value: unknown, decode: (row: unknown) => T): ReceiptRows<T> {
   const map = closedMap(value, ["rows", "total", "returned"]);
   const rows = boundedArray(field(map, "rows"), 64);
-  const total = asEventNumber(field(map, "total"), 32);
-  const returned = asEventNumber(field(map, "returned"), 32);
+  const total = asU32(field(map, "total"));
+  const returned = asU32(field(map, "returned"));
   if (returned !== rows.length || returned > total) {
     throw new CborError("receipt row counts disagree");
   }
@@ -4288,10 +4331,10 @@ function encodeDetectedSpan(value: DetectedSpanView): Map<string, unknown> {
 function decodeDetectedSpan(value: unknown): DetectedSpanView {
   const m = asMap(value);
   return {
-    id: asEventNumber(field(m, "id"), 32),
-    label: asEventNumber(field(m, "label"), 16),
+    id: asU32(field(m, "id")),
+    label: asU16(field(m, "label")),
     span: decodeSpan(field(m, "span")),
-    score: asNum(field(m, "score")),
+    score: asFloat(field(m, "score")),
   };
 }
 
@@ -4315,7 +4358,7 @@ function encodeComposeReceiptRow(value: ComposeReceiptRowView): Map<string, unkn
 
 function decodeComposeReceiptRow(value: unknown): ComposeReceiptRowView {
   const m = closedMap(value, ["ordinal", "outcome"]);
-  const ordinal = asEventNumber(field(m, "ordinal"), 32);
+  const ordinal = asU32(field(m, "ordinal"));
   const outcome = field(m, "outcome");
   if (outcome === "decoded") return { ordinal, outcome: { kind: "decoded" } };
   const [kind, raw] = asTagged(outcome);
@@ -4350,7 +4393,7 @@ function decodeAdmissionReason(value: unknown): AdmissionReason {
 
 function decodeAdmitReceiptRow(value: unknown): AdmitReceiptRowView {
   const m = closedMap(value, ["ordinal", "disposition"]);
-  const ordinal = asEventNumber(field(m, "ordinal"), 32);
+  const ordinal = asU32(field(m, "ordinal"));
   const [kind, raw] = asTagged(field(m, "disposition"));
   if (kind === "admitted")
     return { ordinal, disposition: { kind, assertionId: decodeAssertionId(raw) } };
@@ -4371,9 +4414,9 @@ function encodeSlotDowngrade(value: SlotDowngradeView): Map<string, unknown> {
 function decodeSlotDowngrade(value: unknown): SlotDowngradeView {
   const m = closedMap(value, ["ordinal", "slot", "filler", "reason"]);
   return {
-    ordinal: asEventNumber(field(m, "ordinal"), 32),
+    ordinal: asU32(field(m, "ordinal")),
     slot: asTextEnum(field(m, "slot"), structuralSlots),
-    filler: asEventNumber(field(m, "filler"), 16),
+    filler: asU16(field(m, "filler")),
     reason: asTextEnum(field(m, "reason"), downgradeReasons),
   };
 }
@@ -4391,7 +4434,7 @@ function decodeAdmissionDiagnostic(value: unknown): AdmissionDiagnosticView {
   const kind = asTextEnum(field(m, "kind"), admissionDiagnosticKinds);
   const path = field(m, "path");
   if (!isDiagnosticPath(kind, path)) throw new CborError("invalid admission diagnostic path");
-  return { ordinal: asEventNumber(field(m, "ordinal"), 32), kind, path };
+  return { ordinal: asU32(field(m, "ordinal")), kind, path };
 }
 
 function encodeDerivationReceipt(value: DerivationReceiptView): Map<string, unknown> {
@@ -4440,8 +4483,8 @@ function decodeDerivationReceipt(value: unknown): DerivationReceiptView {
       findings: decodeReceiptRows(field(completed, "findings"), decodeDetectedSpan),
     })),
     compose: decodeStageReceipt(field(m, "compose"), composeFailures, (completed) => ({
-      used: decodeReceiptRows(field(completed, "used"), (id) => asEventNumber(id, 32)),
-      unused: decodeReceiptRows(field(completed, "unused"), (id) => asEventNumber(id, 32)),
+      used: decodeReceiptRows(field(completed, "used"), (id) => asU32(id)),
+      unused: decodeReceiptRows(field(completed, "unused"), (id) => asU32(id)),
       outcomes: decodeReceiptRows(field(completed, "outcomes"), decodeComposeReceiptRow),
     })),
     admit: decodeStageReceipt(field(m, "admit"), admitFailures, (completed) => ({
@@ -4489,7 +4532,7 @@ function encodeInspectPage<T>(
 function decodeInspectPage<T>(value: unknown, decode: (row: unknown) => T): InspectPage<T> {
   const map = closedMap(value, ["rows", "total", "next"]);
   const rows = boundedArray(field(map, "rows"), 64);
-  const total = asEventNumber(field(map, "total"), 32);
+  const total = asU32(field(map, "total"));
   const next = map.has("next") ? inspectCursor(map.get("next")) : undefined;
   if (
     rows.length > total ||
@@ -4547,8 +4590,8 @@ function decodeInspectReceipt(value: unknown): InspectReceiptView {
       findings: decodeInspectPage(field(completed, "findings"), decodeDetectedSpan),
     })),
     compose: decodeStageReceipt(field(m, "compose"), composeFailures, (completed) => ({
-      used: decodeInspectPage(field(completed, "used"), (id) => asEventNumber(id, 32)),
-      unused: decodeInspectPage(field(completed, "unused"), (id) => asEventNumber(id, 32)),
+      used: decodeInspectPage(field(completed, "used"), (id) => asU32(id)),
+      unused: decodeInspectPage(field(completed, "unused"), (id) => asU32(id)),
       outcomes: decodeInspectPage(field(completed, "outcomes"), decodeComposeReceiptRow),
     })),
     admit: decodeStageReceipt(field(m, "admit"), admitFailures, (completed) => ({
@@ -4799,7 +4842,7 @@ function decodeInspectStatement(value: unknown): InspectStatement {
     object: decodeStatementObject(field(m, "object")),
     polarity: asTextEnum(field(m, "polarity"), assertionPolarities),
     kind: decodeStatementKind(field(m, "kind")),
-    confidence: asNum(field(m, "confidence")),
+    confidence: asFloat(field(m, "confidence")),
     state: asWireEnum(field(m, "state"), ClaimStateWire) as ClaimStateWire,
     validFrom: asU64(field(m, "valid_from")),
     validTo: asOpt(field(m, "valid_to"), asU64),
@@ -5037,7 +5080,7 @@ function decodeExchangeMember(value: unknown): ExchangeMember {
     "matched",
   ]);
   return {
-    memoryId: asMemoryId(field(m, "memory_id")),
+    memoryId: asU128(field(m, "memory_id")),
     text: asStr(field(m, "text")),
     createdAt: asOpt(m.get("created_at"), decodeCreatedAt),
     promotedAssertion: asOpt(m.get("promoted_assertion"), decodePromotedAssertion),
@@ -5070,7 +5113,7 @@ export function encodeMemoryInspect(p: MemoryInspectRequest): Uint8Array {
   if (p.include != null && p.include.length > 0) m.set("include", p.include);
   if (p.actAs != null) m.set("act_as", encodeActAs(p.actAs));
   if (p.trace) m.set("trace", true);
-  if (p.limit !== undefined) m.set("limit", asEventNumber(p.limit, 32));
+  if (p.limit !== undefined) m.set("limit", asU32(p.limit));
   if (p.cursors !== undefined) {
     const cursors = new Map<string, Uint8Array>();
     for (const key of inspectCollections) {
@@ -5095,7 +5138,7 @@ export function decodeMemoryInspect(bytes: Uint8Array): MemoryInspectRequest {
     "cursors",
   ]);
   const result: MemoryInspectRequest = {
-    memoryId: asMemoryId(field(m, "memory_id")),
+    memoryId: asU128(field(m, "memory_id")),
     ...(m.get("section_limit") != null ? { sectionLimit: asU32(field(m, "section_limit")) } : {}),
     ...(m.get("as_of") != null ? { asOf: asU64(field(m, "as_of")) } : {}),
     ...(m.get("include") != null
@@ -5104,7 +5147,7 @@ export function decodeMemoryInspect(bytes: Uint8Array): MemoryInspectRequest {
     ...(m.get("act_as") != null ? { actAs: decodeActAs(field(m, "act_as")) } : {}),
     ...(m.has("trace") ? { trace: asBool(field(m, "trace")) } : {}),
   };
-  if (m.get("limit") != null) result.limit = asEventNumber(field(m, "limit"), 32);
+  if (m.get("limit") != null) result.limit = asU32(field(m, "limit"));
   if (m.get("cursors") != null) {
     const cursors = closedMap(m.get("cursors"), inspectCollections);
     result.cursors = {};
@@ -5153,8 +5196,8 @@ function decodeMemoryEdge(value: unknown): MemoryEdge {
   return {
     kind: decodeEdgeKind(field(m, "kind")),
     direction: decodeEdgeDirection(field(m, "direction")),
-    peer: asMemoryId(field(m, "peer")),
-    weight: asNum(field(m, "weight")),
+    peer: asU128(field(m, "peer")),
+    weight: asFloat(field(m, "weight")),
     createdAtUnixNanos: asU64(field(m, "created_at_unix_nanos")),
     annotation: m.get("annotation") == null ? null : asStr(m.get("annotation")),
   };
@@ -5224,7 +5267,7 @@ export function decodeMemoryInspectResponse(bytes: Uint8Array): MemoryInspectRes
     "diagnostics",
   ]);
   return {
-    memoryId: asMemoryId(field(m, "memory_id")),
+    memoryId: asU128(field(m, "memory_id")),
     text: asStr(field(m, "text")),
     artifact: decodeStageArtifact(field(m, "artifact")),
     links: decodeInspectSection(field(m, "links"), decodeMemoryEdge),
@@ -5598,7 +5641,7 @@ function decodePremiseClaim(value: unknown): PremiseClaimWire {
   const m = closedMap(value, ["statement", "memory", "subject", "basis"]);
   return {
     statement: asUuidBytes(field(m, "statement")),
-    memory: asMemoryId(field(m, "memory")),
+    memory: asU128(field(m, "memory")),
     subject: asUuidBytes(field(m, "subject")),
     basis: decodePremiseBasis(field(m, "basis")),
   };
@@ -5607,7 +5650,7 @@ function decodePremiseClaim(value: unknown): PremiseClaimWire {
 function decodePremiseMemory(value: unknown): PremiseMemoryWire {
   const m = closedMap(value, ["memory", "extraction", "unresolved"]);
   return {
-    memory: asMemoryId(field(m, "memory")),
+    memory: asU128(field(m, "memory")),
     extraction: asWireEnum(field(m, "extraction"), PremiseExtractionWire) as PremiseExtractionWire,
     unresolved: asU32(field(m, "unresolved")),
   };
@@ -5793,11 +5836,11 @@ function decodeClaimView(value: unknown): ClaimView {
       ? (asWireEnum(field(m, "state"), ClaimStateWire) as ClaimStateWire)
       : ClaimStateWire.Unspecified,
     polarity: asTextEnum(field(m, "polarity"), assertionPolarities),
-    tier: asNum(field(m, "tier")),
-    confidence: asNum(field(m, "confidence")),
-    validFromUnixNanos: asBig(field(m, "valid_from_unix_nanos")),
-    validToUnixNanos: asBig(field(m, "valid_to_unix_nanos")),
-    evidence: asArray(field(m, "evidence")).map(asBig),
+    tier: asU8(field(m, "tier")),
+    confidence: asFloat(field(m, "confidence")),
+    validFromUnixNanos: asU64(field(m, "valid_from_unix_nanos")),
+    validToUnixNanos: asU64(field(m, "valid_to_unix_nanos")),
+    evidence: asArray(field(m, "evidence")).map(asU128),
   };
 }
 
@@ -5911,12 +5954,6 @@ export function recallTimeWindowReference(referenceUnixNanos: bigint): RecallTim
 const I64_MIN = -(1n << 63n);
 const I64_MAX = (1n << 63n) - 1n;
 
-function asI64(value: unknown): bigint {
-  const integer = asExactBig(value);
-  if (integer < I64_MIN || integer > I64_MAX) throw new CborError("expected an i64");
-  return integer;
-}
-
 function checkedI64(value: bigint): bigint {
   if (value < I64_MIN || value > I64_MAX) throw new CborError("time_window bound is not an i64");
   return value;
@@ -6010,16 +6047,16 @@ export function decodeRecall(bytes: Uint8Array): RecallRequest {
   return {
     cueText: asStr(field(m, "cue_text")),
     subjectName: asStr(field(m, "subject_name")),
-    maxResults: asNum(field(m, "max_results")),
-    confidenceThreshold: asNum(field(m, "confidence_threshold")),
-    sessionFilter: asOpt(field(m, "session_filter"), (v) => asArray(v).map(asBig)),
-    ageBoundUnixNanos: asOpt(field(m, "age_bound_unix_nanos"), asBig),
-    asOfRecordTimeUnixNanos: asOpt(field(m, "as_of_record_time_unix_nanos"), asBig),
+    maxResults: asU32(field(m, "max_results")),
+    confidenceThreshold: asFloat(field(m, "confidence_threshold")),
+    sessionFilter: asOpt(field(m, "session_filter"), (v) => asArray(v).map(asU64)),
+    ageBoundUnixNanos: asOpt(field(m, "age_bound_unix_nanos"), asU64),
+    asOfRecordTimeUnixNanos: asOpt(field(m, "as_of_record_time_unix_nanos"), asU64),
     kinds: m.has("kinds") ? asArray(field(m, "kinds")).map(decodeKind) : [],
     ...(m.get("speaker") != null ? { speaker: asStr(field(m, "speaker")) } : {}),
     ...(m.get("entity") != null ? { entity: asUuidBytes(field(m, "entity")) } : {}),
     state: m.has("state") ? decodeMemoryListState(field(m, "state")) : "current",
-    salienceFloor: asNum(field(m, "salience_floor")),
+    salienceFloor: asFloat(field(m, "salience_floor")),
     includeEdges: asBool(field(m, "include_edges")),
     includeGraph: m.has("include_graph") ? asBool(field(m, "include_graph")) : true,
     includeText: asBool(field(m, "include_text")),
@@ -6168,8 +6205,12 @@ function encodeGraph(g: GraphEnrichment): Map<string, unknown> {
 
 // ---------------------------------------------------------------------------
 // Recall evidence: the claims a hit evidences and the sets a frame
-// aggregates per holder. Every list is capped at the server's limit, and
-// decoding refuses a frame over a cap.
+// aggregates per holder. A hit's claims, a claim's listed sources, a value's
+// classes and a frame's paths are capped, and decoding refuses a frame over a
+// cap. A set's members and occurrences have no count cap: the server lists them
+// while they fit the response's encoded byte budget, marks the rest truncated,
+// and decoding checks that each total covers what is listed. An occurrence
+// quote is at most 160 UTF-8 bytes. The frame size bounds what is buffered.
 // ---------------------------------------------------------------------------
 
 /** Most claims one recalled memory carries. */
@@ -6461,7 +6502,7 @@ function encodeClaimSource(s: ClaimSource): Map<string, unknown> {
 function decodeClaimSource(value: unknown): ClaimSource {
   const m = closedMap(value, ["memory_id", "session_ordinal"]);
   return {
-    memoryId: asMemoryId(field(m, "memory_id")),
+    memoryId: asU128(field(m, "memory_id")),
     sessionOrdinal: asOpt(field(m, "session_ordinal"), asU64),
   };
 }
@@ -6536,16 +6577,28 @@ function decodeHitClaim(value: unknown): HitClaim {
 
 function encodeSetSpan(span: SetSpanWire): Map<string, unknown> {
   const map = new Map<string, unknown>([
-    ["readings", span.readings.map(({ label, kind }) => new Map([["label", label], ["kind", kind]]))],
+    [
+      "readings",
+      span.readings.map(
+        ({ label, kind }) =>
+          new Map([
+            ["label", label],
+            ["kind", kind],
+          ]),
+      ),
+    ],
     ["relaxed", span.relaxed],
   ]);
   const counts = span.occurrences;
   if (counts !== undefined) {
-    map.set("occurrences", new Map([
-      ["occurrences", counts.occurrences],
-      ["open_ended", counts.openEnded],
-      ["possibly_restated", counts.possiblyRestated],
-    ]));
+    map.set(
+      "occurrences",
+      new Map([
+        ["occurrences", counts.occurrences],
+        ["open_ended", counts.openEnded],
+        ["possibly_restated", counts.possiblyRestated],
+      ]),
+    );
   }
   return map;
 }
@@ -6580,19 +6633,28 @@ function encodeSetMember(member: SetMemberWire): Map<string, unknown> {
     ["role", member.role],
     [
       "occurrences",
-      member.occurrences.map((occurrence) => new Map<string, unknown>([
-        ["memory_id", occurrence.memoryId],
-        ["session_ordinal", occurrence.sessionOrdinal],
-        ["at_unix_nanos", occurrence.atUnixNanos],
-      ])),
+      member.occurrences.map(
+        (occurrence) =>
+          new Map<string, unknown>([
+            ["memory_id", occurrence.memoryId],
+            ["session_ordinal", occurrence.sessionOrdinal],
+            ["at_unix_nanos", occurrence.atUnixNanos],
+          ]),
+      ),
     ],
     ["occurrence_total", member.occurrenceTotal],
-    ["evidence", evidence.kind === "hit"
-      ? tagged("hit", new Map([["rank", evidence.rank]]))
-      : tagged("quote", new Map<string, unknown>([
-        ["memory_id", evidence.memoryId],
-        ["text", evidence.text],
-      ]))],
+    [
+      "evidence",
+      evidence.kind === "hit"
+        ? tagged("hit", new Map([["rank", evidence.rank]]))
+        : tagged(
+            "quote",
+            new Map<string, unknown>([
+              ["memory_id", evidence.memoryId],
+              ["text", evidence.text],
+            ]),
+          ),
+    ],
   ]);
 }
 
@@ -6609,7 +6671,7 @@ function encodeSetView(set: SetView): Map<string, unknown> {
 function decodeSetOccurrence(value: unknown): SetOccurrenceWire {
   const m = closedMap(value, ["memory_id", "session_ordinal", "at_unix_nanos"]);
   return {
-    memoryId: asMemoryId(field(m, "memory_id")),
+    memoryId: asU128(field(m, "memory_id")),
     sessionOrdinal: asOpt(m.get("session_ordinal"), asU64),
     atUnixNanos: asOpt(m.get("at_unix_nanos"), asU64),
   };
@@ -6629,7 +6691,7 @@ function decodeMemberEvidence(value: unknown): MemberEvidenceWire {
       if (bytes > MAX_OCCURRENCE_QUOTE_BYTES) {
         throw new CborError(`a ${bytes}-byte quote exceeds ${MAX_OCCURRENCE_QUOTE_BYTES} bytes`);
       }
-      return { kind, memoryId: asMemoryId(field(quote, "memory_id")), text };
+      return { kind, memoryId: asU128(field(quote, "memory_id")), text };
     }
     default:
       throw new CborError(`unknown member evidence: ${kind}`);
@@ -6641,10 +6703,15 @@ function decodeSetMember(value: unknown): SetMemberWire {
   const occurrences = asArray(field(member, "occurrences")).map(decodeSetOccurrence);
   const occurrenceTotal = asU32(field(member, "occurrence_total"));
   if (occurrenceTotal < occurrences.length) {
-    throw new CborError(`an occurrence total of ${occurrenceTotal} is less than ${occurrences.length} listed`);
+    throw new CborError(
+      `an occurrence total of ${occurrenceTotal} is less than ${occurrences.length} listed`,
+    );
   }
   const evidence = decodeMemberEvidence(field(member, "evidence"));
-  if (evidence.kind === "quote" && !occurrences.some(({ memoryId }) => memoryId === evidence.memoryId)) {
+  if (
+    evidence.kind === "quote" &&
+    !occurrences.some(({ memoryId }) => memoryId === evidence.memoryId)
+  ) {
     throw new CborError("the quote source is absent from the member's occurrences");
   }
   return {
@@ -6843,7 +6910,7 @@ function decodePathEdge(value: unknown): PathEdgeWire {
           `a ${evidenceText.encode(quote).length}-byte quote exceeds ${MAX_OCCURRENCE_QUOTE_BYTES} bytes`,
         );
       }
-      return { memoryId: asMemoryId(field(memory, "memory_id")), quote };
+      return { memoryId: asU128(field(memory, "memory_id")), quote };
     }),
   };
 }
@@ -6863,7 +6930,7 @@ function decodePathView(value: unknown): PathView {
   const edges = cappedArray(field(m, "edges"), MAX_PATH_EDGES).map(decodePathEdge);
   const answer = m.has("answer") ? asOpt(field(m, "answer"), decodeClaimValue) : null;
   const completion = decodePathCompletion(field(m, "completion"));
-  const score = asNum(field(m, "score"));
+  const score = asFloat(field(m, "score"));
   const truncatedSteps = m.has("truncated_steps") ? asU8(field(m, "truncated_steps")) : 0;
   const last = edges[edges.length - 1];
   const consistent =
@@ -7016,9 +7083,9 @@ function encodeMemoryResult(r: MemoryResult): Map<string, unknown> {
 function decodeEdgeView(value: unknown): EdgeView {
   const m = asMap(value);
   return {
-    target: asBig(field(m, "target")),
-    kind: asNum(field(m, "kind")),
-    weight: asNum(field(m, "weight")),
+    target: asU128(field(m, "target")),
+    kind: asU8(field(m, "kind")),
+    weight: asFloat(field(m, "weight")),
   };
 }
 
@@ -7040,10 +7107,10 @@ function decodeGraph(value: unknown): GraphEnrichment {
         subjectName: asOpt(field(s, "subject_name"), asStr),
         predicate: asStr(field(s, "predicate")),
         objectLabel: asOpt(field(s, "object_label"), asStr),
-        confidence: asNum(field(s, "confidence")),
+        confidence: asFloat(field(s, "confidence")),
         polarity: asTextEnum(field(s, "polarity"), assertionPolarities),
         eventAtUnixNanos: s.has("event_at_unix_nanos")
-          ? asBig(field(s, "event_at_unix_nanos"))
+          ? asU64(field(s, "event_at_unix_nanos"))
           : null,
         // Absent means "the object is a literal, not an entity" — which is
         // the safe reading, and the question `objectLabel` cannot answer.
@@ -7098,15 +7165,15 @@ function decodeMemoryResult(value: unknown): MemoryResult {
   ]);
   return {
     speaker: asOpt(field(m, "speaker"), asStr),
-    memoryId: asEventBig(field(m, "memory_id"), 128),
+    memoryId: asU128(field(m, "memory_id")),
     text: asStr(field(m, "text")),
     attachments: decodeAttachments(m.get("attachments") ?? []),
     claims: cappedArray(field(m, "claims"), MAX_HIT_CLAIMS).map(decodeHitClaim),
     matchedQuestion: asOpt(field(m, "matched_question"), decodeMatchedQuestion),
     exchange: asArray(field(m, "exchange")).map(decodeExchangeMember),
-    similarityScore: asNum(field(m, "similarity_score")),
-    confidence: asNum(field(m, "confidence")),
-    salienceNow: asNum(field(m, "salience_now")),
+    similarityScore: asFloat(field(m, "similarity_score")),
+    confidence: asFloat(field(m, "confidence")),
+    salienceNow: asFloat(field(m, "salience_now")),
     kind: asWireEnum(field(m, "kind"), MemoryKindWire) as MemoryKindWire,
     spaceId: asBytes(field(m, "space_id")),
     sessionId: asU64(field(m, "session_id")),
@@ -7119,16 +7186,16 @@ function decodeMemoryResult(value: unknown): MemoryResult {
     contributingRetrievers: asArray(field(m, "contributing_retrievers")).map(
       (x) => asWireEnum(x, RetrieverNameWire) as RetrieverNameWire,
     ),
-    fusedScore: asNum(field(m, "fused_score")),
-    rerankScore: asOpt(field(m, "rerank_score"), asNum),
-    salienceInitial: asNum(field(m, "salience_initial")),
-    lsn: asBig(field(m, "lsn")),
-    flags: asNum(field(m, "flags")),
+    fusedScore: asFloat(field(m, "fused_score")),
+    rerankScore: asOpt(field(m, "rerank_score"), asFloat),
+    salienceInitial: asFloat(field(m, "salience_initial")),
+    lsn: asU64(field(m, "lsn")),
+    flags: asU32(field(m, "flags")),
     consolidatedAtUnixNanos: asOpt(field(m, "consolidated_at_unix_nanos"), asU64),
     createdAt: asOpt(m.get("created_at"), decodeCreatedAt),
     promotedAssertion: asOpt(m.get("promoted_assertion"), decodePromotedAssertion),
-    edgesOutCount: asNum(field(m, "edges_out_count")),
-    edgesInCount: asNum(field(m, "edges_in_count")),
+    edgesOutCount: asU32(field(m, "edges_out_count")),
+    edgesInCount: asU32(field(m, "edges_in_count")),
     graph: asOpt(field(m, "graph"), decodeGraph),
   };
 }
@@ -7378,7 +7445,7 @@ export function decodeRecallResponse(bytes: Uint8Array): RecallResponseFrame {
       : null,
     cell: m.has("cell") ? asOpt(field(m, "cell"), decodeResolvedCell) : null,
     claims: asArray(field(m, "claims")).map(decodeClaimView),
-    claimsNextCursor: Uint8Array.from(asArray(field(m, "claims_next_cursor")).map(asNum)),
+    claimsNextCursor: Uint8Array.from(asArray(field(m, "claims_next_cursor")).map(asU8)),
     evidenceComplete: asBool(field(m, "evidence_complete")),
     relevance: m.has("relevance")
       ? (asWireEnum(field(m, "relevance"), RecallRelevanceWire) as RecallRelevanceWire)
@@ -7388,8 +7455,8 @@ export function decodeRecallResponse(bytes: Uint8Array): RecallResponseFrame {
     sets: m.has("sets") ? asArray(field(m, "sets")).map(decodeSetView) : [],
     paths: m.has("paths") ? decodePaths(field(m, "paths")) : [],
     isFinal: asBool(field(m, "is_final")),
-    cumulativeCount: asNum(field(m, "cumulative_count")),
-    estimatedRemaining: asOpt(field(m, "estimated_remaining"), asNum),
+    cumulativeCount: asU32(field(m, "cumulative_count")),
+    estimatedRemaining: asOpt(field(m, "estimated_remaining"), asU32),
     settledThroughLsn: m.has("settled_through_lsn") ? asU64(field(m, "settled_through_lsn")) : 0n,
     acceptedWriteLsn: m.has("accepted_write_lsn") ? asU64(field(m, "accepted_write_lsn")) : 0n,
   };
@@ -7820,9 +7887,9 @@ function encodeRecallTraceCosineScale(scale: RecallTraceCosineScale): Map<string
 function decodeRecallTraceCosineScale(raw: unknown): RecallTraceCosineScale {
   const m = asMap(raw);
   return {
-    answering: asNum(field(m, "answering")),
-    other: asNum(field(m, "other")),
-    floor: asOpt(field(m, "floor"), asNum),
+    answering: asU32(field(m, "answering")),
+    other: asU32(field(m, "other")),
+    floor: asOpt(field(m, "floor"), asFloat),
   };
 }
 
@@ -7869,16 +7936,16 @@ function decodeRecallTraceRelevance(raw: unknown): RecallTraceRelevance {
     hits: asArray(field(m, "hits")).map((value) => {
       const hit = asMap(value);
       return {
-        memoryId: asBig(field(hit, "memory_id")),
-        cosine: asOpt(field(hit, "cosine"), asNum),
-        memory: asOpt(field(hit, "memory"), asNum),
-        questionCosine: asOpt(field(hit, "question_cosine"), asNum),
-        question: asOpt(field(hit, "question"), asNum),
-        statementCosine: asOpt(field(hit, "statement_cosine"), asNum),
-        statement: asOpt(field(hit, "statement"), asNum),
-        terms: asOpt(field(hit, "terms"), asNum),
+        memoryId: asU128(field(hit, "memory_id")),
+        cosine: asOpt(field(hit, "cosine"), asFloat),
+        memory: asOpt(field(hit, "memory"), asFloat),
+        questionCosine: asOpt(field(hit, "question_cosine"), asFloat),
+        question: asOpt(field(hit, "question"), asFloat),
+        statementCosine: asOpt(field(hit, "statement_cosine"), asFloat),
+        statement: asOpt(field(hit, "statement"), asFloat),
+        terms: asOpt(field(hit, "terms"), asFloat),
         structured: asBool(field(hit, "structured")),
-        confidence: asNum(field(hit, "confidence")),
+        confidence: asFloat(field(hit, "confidence")),
       };
     }),
   };
@@ -7979,15 +8046,15 @@ function encodeRecallTraceHop(h: RecallTraceHop): Map<string, unknown> {
 }
 
 function decodeFixedUuid(value: unknown): Uint8Array {
-  return Uint8Array.from(asArray(value).map(asNum));
+  return Uint8Array.from(asArray(value).map(asU8));
 }
 
 function decodeRecallTraceHop(value: unknown): RecallTraceHop {
   const m = closedMap(value, ["reads", "hubs_skipped", "steps_rejected_by_witness", "paths"]);
   return {
-    reads: asNum(field(m, "reads")),
-    hubsSkipped: asNum(field(m, "hubs_skipped")),
-    stepsRejectedByWitness: asNum(field(m, "steps_rejected_by_witness")),
+    reads: asU64Number(field(m, "reads")),
+    hubsSkipped: asU64Number(field(m, "hubs_skipped")),
+    stepsRejectedByWitness: asU64Number(field(m, "steps_rejected_by_witness")),
     paths: asArray(field(m, "paths")).map((item) => {
       const path = closedMap(item, [
         "seed",
@@ -8000,13 +8067,13 @@ function decodeRecallTraceHop(value: unknown): RecallTraceHop {
         "admitted",
       ]);
       return {
-        seed: asEventBig(field(path, "seed"), 128),
+        seed: asU128(field(path, "seed")),
         r1: asOpt(field(path, "r1"), decodeFixedUuid),
         entity: decodeFixedUuid(field(path, "entity")),
         r2: asOpt(field(path, "r2"), decodeFixedUuid),
-        target: asEventBig(field(path, "target"), 128),
-        pathScore: asNum(field(path, "path_score")),
-        depth: asNum(field(path, "depth")),
+        target: asU128(field(path, "target")),
+        pathScore: asFloat(field(path, "path_score")),
+        depth: asU8(field(path, "depth")),
         admitted: asBool(field(path, "admitted")),
       };
     }),
@@ -8231,10 +8298,10 @@ function encodeRecallTraceCandidate(c: RecallTraceCandidate): Map<string, unknow
 function decodeRecallTraceCandidate(value: unknown): RecallTraceCandidate {
   const c = asMap(value);
   return {
-    itemId: asBig(field(c, "item_id")),
+    itemId: asU128(field(c, "item_id")),
     kind: asWireEnum(field(c, "kind"), RecallCandidateKind) as RecallCandidateKind,
     text: asStr(field(c, "text")),
-    score: asNum(field(c, "score")),
+    score: asFloat(field(c, "score")),
   };
 }
 
@@ -8249,7 +8316,7 @@ function decodeRecallTraceDroppedId(value: unknown): RecallTraceDroppedId {
   const d = asMap(value);
   return {
     kind: asWireEnum(field(d, "kind"), RankedItemKindWire) as RankedItemKindWire,
-    id: asBig(field(d, "id")),
+    id: asU128(field(d, "id")),
   };
 }
 
@@ -8265,10 +8332,10 @@ function encodeRecallTraceStatementSource(s: RecallTraceStatementSource): Map<st
 function decodeRecallTraceStatementSource(value: unknown): RecallTraceStatementSource {
   const s = asMap(value);
   return {
-    memoryId: asBig(field(s, "memory_id")),
+    memoryId: asU128(field(s, "memory_id")),
     statementId: asBytes(field(s, "statement_id")),
-    fusedRank: asNum(field(s, "fused_rank")),
-    fusedScore: asNum(field(s, "fused_score")),
+    fusedRank: asU32(field(s, "fused_rank")),
+    fusedScore: asFloat(field(s, "fused_score")),
   };
 }
 
@@ -8322,10 +8389,10 @@ function encodeRecallTraceAssembly(a: RecallTraceAssembly): Map<string, unknown>
 function decodeRecallTraceAssembly(value: unknown): RecallTraceAssembly {
   const a = asMap(value);
   return {
-    graphOnly: asArray(field(a, "graph_only")).map(asBig),
+    graphOnly: asArray(field(a, "graph_only")).map(asU128),
     statementSourced: asArray(field(a, "statement_sourced")).map(decodeRecallTraceStatementSource),
     projectorDropped: asArray(field(a, "projector_dropped")).map(decodeRecallTraceProjectorDrop),
-    orderIntoResolution: asArray(field(a, "order_into_resolution")).map(asBig),
+    orderIntoResolution: asArray(field(a, "order_into_resolution")).map(asU128),
   };
 }
 
@@ -8362,8 +8429,8 @@ function encodeRecallTraceEmbed(e: RecallTraceEmbed): Map<string, unknown> {
 function decodeRecallTraceEmbed(value: unknown): RecallTraceEmbed {
   const e = asMap(value);
   return {
-    cueLatencyMs: asNum(field(e, "cue_latency_ms")),
-    queryLatencyMs: asNum(field(e, "query_latency_ms")),
+    cueLatencyMs: asFloat(field(e, "cue_latency_ms")),
+    queryLatencyMs: asFloat(field(e, "query_latency_ms")),
     queryReusedCue: asBool(field(e, "query_reused_cue")),
     queryHedgeFired: e.has("query_hedge_fired") ? asBool(e.get("query_hedge_fired")) : false,
     queryHedgeWon: e.has("query_hedge_won") ? asBool(e.get("query_hedge_won")) : false,
@@ -8382,7 +8449,7 @@ function encodeRecallTraceSpaceTip(t: RecallTraceSpaceTip): Map<string, unknown>
 
 function decodeRecallTraceSpaceTip(value: unknown): RecallTraceSpaceTip {
   const t = asMap(value);
-  return { frames: asBig(field(t, "frames")), rows: asBig(field(t, "rows")) };
+  return { frames: asU64(field(t, "frames")), rows: asU64(field(t, "rows")) };
 }
 
 function encodeRecallTraceSpaceRead(r: RecallTraceSpaceRead): Map<string, unknown> {
@@ -8403,15 +8470,15 @@ function decodeRecallTraceSpaceRead(value: unknown): RecallTraceSpaceRead {
   const r = asMap(value);
   const tip = r.get("tip");
   return {
-    space: Uint8Array.from(asArray(field(r, "space")).map(asNum)),
+    space: Uint8Array.from(asArray(field(r, "space")).map(asU8)),
     tip: tip == null ? null : decodeRecallTraceSpaceTip(tip),
     coverage: asWireEnum(field(r, "coverage"), RecallTraceCoverage) as RecallTraceCoverage,
     strategy: asWireEnum(field(r, "strategy"), RecallTraceReadStrategy) as RecallTraceReadStrategy,
-    framesOpened: asOptBig(r.get("frames_opened")),
-    rowsScored: asOptBig(r.get("rows_scored")),
-    rowsDroppedDead: asOptBig(r.get("rows_dropped_dead")),
-    hits: asBig(field(r, "hits")),
-    latencyMicros: asBig(field(r, "latency_micros")),
+    framesOpened: asOpt(r.get("frames_opened"), asU64),
+    rowsScored: asOpt(r.get("rows_scored"), asU64),
+    rowsDroppedDead: asOpt(r.get("rows_dropped_dead"), asU64),
+    hits: asU64(field(r, "hits")),
+    latencyMicros: asU64(field(r, "latency_micros")),
   };
 }
 
@@ -8460,22 +8527,22 @@ function decodeRecallTraceDiagnostics(raw: unknown): RecallTraceDiagnostics {
       const item = asMap(value);
       return {
         scorer: asStr(field(item, "scorer")),
-        memoryIds: asArray(field(item, "memory_ids")).map(asBig),
+        memoryIds: asArray(field(item, "memory_ids")).map(asU128),
       };
     }),
     scores: asArray(field(diagnostics, "scores")).map((value) => {
       const item = asMap(value);
       return {
-        memoryId: asBig(field(item, "memory_id")),
-        beforeWeight: asNum(field(item, "before_weight")),
-        afterWeight: asOpt(field(item, "after_weight"), asNum),
-        rankBeforeDiversity: asOpt(field(item, "rank_before_diversity"), asNum),
-        rankAfterDiversity: asOpt(field(item, "rank_after_diversity"), asNum),
+        memoryId: asU128(field(item, "memory_id")),
+        beforeWeight: asFloat(field(item, "before_weight")),
+        afterWeight: asOpt(field(item, "after_weight"), asFloat),
+        rankBeforeDiversity: asOpt(field(item, "rank_before_diversity"), asU32),
+        rankAfterDiversity: asOpt(field(item, "rank_after_diversity"), asU32),
       };
     }),
-    graphSeedIds: asArray(field(diagnostics, "graph_seed_ids")).map(asBig),
-    graphPeerIds: asArray(field(diagnostics, "graph_peer_ids")).map(asBig),
-    graphTruncations: asNum(field(diagnostics, "graph_truncations")),
+    graphSeedIds: asArray(field(diagnostics, "graph_seed_ids")).map(asU128),
+    graphPeerIds: asArray(field(diagnostics, "graph_peer_ids")).map(asU128),
+    graphTruncations: asU64Number(field(diagnostics, "graph_truncations")),
     ...(diagnostics.has("multihop")
       ? { multihop: asOpt(diagnostics.get("multihop"), decodeMultihopRecallTrace) }
       : {}),
@@ -8598,10 +8665,10 @@ function decodeRecallTrace(value: unknown): RecallTrace {
   ]);
   return {
     occurrence: {
-      seeds: asNum(field(occurrence, "seeds")),
-      admissions: asNum(field(occurrence, "admissions")),
-      reached: asNum(field(occurrence, "reached")),
-      visited: asNum(field(occurrence, "visited")),
+      seeds: asU64Number(field(occurrence, "seeds")),
+      admissions: asU64Number(field(occurrence, "admissions")),
+      reached: asU64Number(field(occurrence, "reached")),
+      visited: asU64Number(field(occurrence, "visited")),
       cap: asOpt(field(occurrence, "cap"), occurrenceCap),
       hop: decodeRecallTraceHop(field(occurrence, "hop")),
     },
@@ -8616,28 +8683,28 @@ function decodeRecallTrace(value: unknown): RecallTrace {
           RecallTraceRetrieverStatus,
         ) as RecallTraceRetrieverStatus,
         statusDetail: asStr(field(r, "status_detail")),
-        latencyMs: asNum(field(r, "latency_ms")),
-        candidateCount: asNum(field(r, "candidate_count")),
+        latencyMs: asFloat(field(r, "latency_ms")),
+        candidateCount: asU32(field(r, "candidate_count")),
         candidates: asArray(field(r, "candidates")).map(decodeRecallTraceCandidate),
       };
     }),
     spaceReads: asArray(field(m, "space_reads")).map(decodeRecallTraceSpaceRead),
     filterChain: {
-      before: asNum(field(fc, "before")),
-      afterSalience: asNum(field(fc, "after_salience")),
-      afterType: asNum(field(fc, "after_type")),
-      afterTemporal: asNum(field(fc, "after_temporal")),
-      afterConfidence: asNum(field(fc, "after_confidence")),
-      afterTombstone: asNum(field(fc, "after_tombstone")),
-      afterSupersession: asNum(field(fc, "after_supersession")),
-      afterAsOf: asNum(field(fc, "after_as_of")),
-      afterSummary: asNum(field(fc, "after_summary")),
-      afterLimit: asNum(field(fc, "after_limit")),
+      before: asU32(field(fc, "before")),
+      afterSalience: asU32(field(fc, "after_salience")),
+      afterType: asU32(field(fc, "after_type")),
+      afterTemporal: asU32(field(fc, "after_temporal")),
+      afterConfidence: asU32(field(fc, "after_confidence")),
+      afterTombstone: asU32(field(fc, "after_tombstone")),
+      afterSupersession: asU32(field(fc, "after_supersession")),
+      afterAsOf: asU32(field(fc, "after_as_of")),
+      afterSummary: asU32(field(fc, "after_summary")),
+      afterLimit: asU32(field(fc, "after_limit")),
       droppedBySalience: asArray(field(fc, "dropped_by_salience")).map(decodeRecallTraceDroppedId),
-      droppedByType: asArray(field(fc, "dropped_by_type")).map(asBig),
-      droppedByTemporal: asArray(field(fc, "dropped_by_temporal")).map(asBig),
-      droppedByConfidence: asArray(field(fc, "dropped_by_confidence")).map(asBig),
-      droppedByTombstone: asArray(field(fc, "dropped_by_tombstone")).map(asBig),
+      droppedByType: asArray(field(fc, "dropped_by_type")).map(asU128),
+      droppedByTemporal: asArray(field(fc, "dropped_by_temporal")).map(asU128),
+      droppedByConfidence: asArray(field(fc, "dropped_by_confidence")).map(asU128),
+      droppedByTombstone: asArray(field(fc, "dropped_by_tombstone")).map(asU128),
       droppedBySupersession: asArray(field(fc, "dropped_by_supersession")).map(
         decodeRecallTraceDroppedId,
       ),
@@ -8649,27 +8716,27 @@ function decodeRecallTrace(value: unknown): RecallTrace {
       const rr = asMap(v);
       return {
         applied: asBool(field(rr, "applied")),
-        candidates: asNum(field(rr, "candidates")),
-        latencyMs: asNum(field(rr, "latency_ms")),
-        beforeOrder: asArray(field(rr, "before_order")).map(asBig),
-        afterOrder: asArray(field(rr, "after_order")).map(asBig),
+        candidates: asU32(field(rr, "candidates")),
+        latencyMs: asFloat(field(rr, "latency_ms")),
+        beforeOrder: asArray(field(rr, "before_order")).map(asU128),
+        afterOrder: asArray(field(rr, "after_order")).map(asU128),
       };
     }),
-    totalLatencyMs: asNum(field(m, "total_latency_ms")),
+    totalLatencyMs: asFloat(field(m, "total_latency_ms")),
     fusion: asOpt(field(m, "fusion"), (v) => {
       const fu = asMap(v);
       return {
         items: asArray(field(fu, "items")).map((iv) => {
           const i = asMap(iv);
           return {
-            memoryId: asBig(field(i, "memory_id")),
-            rrfScore: asNum(field(i, "rrf_score")),
+            memoryId: asU128(field(i, "memory_id")),
+            rrfScore: asFloat(field(i, "rrf_score")),
             laneScores: asArray(field(i, "lane_scores")).map((lsv) => {
               const ls = asArray(lsv);
-              return [asWireEnum(ls[0], RetrieverNameWire) as RetrieverNameWire, asNum(ls[1])] as [
-                RetrieverNameWire,
-                number,
-              ];
+              return [
+                asWireEnum(ls[0], RetrieverNameWire) as RetrieverNameWire,
+                asFloat(ls[1]),
+              ] as [RetrieverNameWire, number];
             }),
           };
         }),
@@ -8714,8 +8781,8 @@ export function encodeForget(p: ForgetRequest): Uint8Array {
 export function decodeForget(bytes: Uint8Array): ForgetRequest {
   const m = asMap(fromCbor(bytes));
   return {
-    memoryId: asBig(field(m, "memory_id")),
-    mode: asNum(field(m, "mode")),
+    memoryId: asU128(field(m, "memory_id")),
+    mode: asU8(field(m, "mode")),
     txnId: asOptBytes(field(m, "txn_id")),
     actAs: decodeOptActAs(m),
   };
@@ -8746,9 +8813,9 @@ export function encodeForgetResponse(p: ForgetResponse): Uint8Array {
 export function decodeForgetResponse(bytes: Uint8Array): ForgetResponse {
   const m = asMap(fromCbor(bytes));
   return {
-    memoryId: asBig(field(m, "memory_id")),
+    memoryId: asU128(field(m, "memory_id")),
     wasAlreadyForgotten: asBool(field(m, "was_already_forgotten")),
-    edgesRemoved: asNum(field(m, "edges_removed")),
+    edgesRemoved: asU32(field(m, "edges_removed")),
     restoreUntil: asOpt(field(m, "restore_until"), asU64),
   };
 }
@@ -8824,7 +8891,7 @@ export function decodeError(bytes: Uint8Array): ErrorResponse {
     "details",
     "retry_after_ms",
   ]);
-  const code = asNum(field(m, "code"));
+  const code = asU16(field(m, "code"));
   if (!ERROR_CODES.has(code)) throw new CborError(`unknown error code: ${code}`);
   return {
     code,
@@ -8845,7 +8912,7 @@ export function decodeError(bytes: Uint8Array): ErrorResponse {
       }
       return details;
     }),
-    retryAfterMs: asOpt(field(m, "retry_after_ms"), asNum),
+    retryAfterMs: asOpt(field(m, "retry_after_ms"), asU32),
   };
 }
 
@@ -8892,7 +8959,7 @@ function decodeStatementKind(value: unknown): StatementKindWire {
     }
   }
   const m = asMap(value);
-  if (m.has("Custom")) return { Custom: asNum(m.get("Custom")) };
+  if (m.has("Custom")) return { Custom: asU8(m.get("Custom")) };
   throw new CborError("unknown StatementKind variant");
 }
 
@@ -8930,12 +8997,12 @@ function encodeStatementValue(v: StatementValueWire): Map<string, unknown> {
 function decodeStatementValue(value: unknown): StatementValueWire {
   const m = asMap(value);
   if (m.has("Text")) return { kind: "Text", value: asStr(m.get("Text")) };
-  if (m.has("Integer")) return { kind: "Integer", value: asBig(m.get("Integer")) };
-  if (m.has("Float")) return { kind: "Float", value: asNum(m.get("Float")) };
+  if (m.has("Integer")) return { kind: "Integer", value: asI64(m.get("Integer")) };
+  if (m.has("Float")) return { kind: "Float", value: asFloat(m.get("Float")) };
   if (m.has("Bool")) return { kind: "Bool", value: asBool(m.get("Bool")) };
-  if (m.has("UnixNanos")) return { kind: "UnixNanos", value: asBig(m.get("UnixNanos")) };
+  if (m.has("UnixNanos")) return { kind: "UnixNanos", value: asU64(m.get("UnixNanos")) };
   if (m.has("Blob")) {
-    return { kind: "Blob", value: Uint8Array.from(asArray(m.get("Blob")).map(asNum)) };
+    return { kind: "Blob", value: Uint8Array.from(asArray(m.get("Blob")).map(asU8)) };
   }
   if (m.has("Time")) return { kind: "Time", value: asStr(m.get("Time")) };
   throw new CborError("unknown StatementValue variant");
@@ -9019,11 +9086,11 @@ export function encodeEntityCreate(p: EntityCreateRequest): Uint8Array {
 export function decodeEntityCreate(bytes: Uint8Array): EntityCreateRequest {
   const m = asMap(fromCbor(bytes));
   return {
-    entityTypeId: asNum(field(m, "entity_type_id")),
+    entityTypeId: asU32(field(m, "entity_type_id")),
     canonicalName: asStr(field(m, "canonical_name")),
     aliases: asArray(field(m, "aliases")).map(asStr),
-    attributesBlob: Uint8Array.from(asArray(field(m, "attributes_blob")).map(asNum)),
-    sessionId: asBig(field(m, "session_id")),
+    attributesBlob: Uint8Array.from(asArray(field(m, "attributes_blob")).map(asU8)),
+    sessionId: asU64(field(m, "session_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -9095,14 +9162,14 @@ function statementCreateFromMap(m: Map<string, unknown>): StatementCreateRequest
     subject: asBytes(field(m, "subject")),
     predicate: asStr(field(m, "predicate")),
     object: decodeStatementObject(field(m, "object")),
-    confidence: asNum(field(m, "confidence")),
+    confidence: asFloat(field(m, "confidence")),
     evidence: decodeEvidence(field(m, "evidence")),
-    extractorId: asNum(field(m, "extractor_id")),
-    validFromUnixNanos: asBig(field(m, "valid_from_unix_nanos")),
-    validToUnixNanos: asBig(field(m, "valid_to_unix_nanos")),
-    eventAtUnixNanos: asBig(field(m, "event_at_unix_nanos")),
-    schemaVersion: asNum(field(m, "schema_version")),
-    sessionId: asBig(field(m, "session_id")),
+    extractorId: asU32(field(m, "extractor_id")),
+    validFromUnixNanos: asU64(field(m, "valid_from_unix_nanos")),
+    validToUnixNanos: asU64(field(m, "valid_to_unix_nanos")),
+    eventAtUnixNanos: asU64(field(m, "event_at_unix_nanos")),
+    schemaVersion: asU32(field(m, "schema_version")),
+    sessionId: asU64(field(m, "session_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -9199,13 +9266,13 @@ function relationCreateFromMap(m: Map<string, unknown>): RelationCreateRequest {
     ...(m.get("definition") == null ? {} : { definition: asStr(m.get("definition")) }),
     fromEntity: asBytes(field(m, "from_entity")),
     toEntity: asBytes(field(m, "to_entity")),
-    propertiesBlob: Uint8Array.from(asArray(field(m, "properties_blob")).map(asNum)),
+    propertiesBlob: Uint8Array.from(asArray(field(m, "properties_blob")).map(asU8)),
     evidence: decodeEvidence(field(m, "evidence")),
-    extractorId: asNum(field(m, "extractor_id")),
-    confidence: asNum(field(m, "confidence")),
-    validFromUnixNanos: asBig(field(m, "valid_from_unix_nanos")),
-    validToUnixNanos: asBig(field(m, "valid_to_unix_nanos")),
-    sessionId: asBig(field(m, "session_id")),
+    extractorId: asU32(field(m, "extractor_id")),
+    confidence: asFloat(field(m, "confidence")),
+    validFromUnixNanos: asU64(field(m, "valid_from_unix_nanos")),
+    validToUnixNanos: asU64(field(m, "valid_to_unix_nanos")),
+    sessionId: asU64(field(m, "session_id")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -9291,7 +9358,7 @@ export function decodeSchemaUpload(bytes: Uint8Array): SchemaUploadRequest {
     schemaDocument: asStr(field(m, "schema_document")),
     dryRun: asBool(field(m, "dry_run")),
     ...spreadOptActAs(m),
-    scope: asNum(field(m, "scope")),
+    scope: asU8(field(m, "scope")),
   };
 }
 
@@ -9357,11 +9424,11 @@ export function decodeSchemaDrop(bytes: Uint8Array): SchemaDropRequest {
   const m = asMap(fromCbor(bytes));
   return {
     namespace: asStr(field(m, "namespace")),
-    targetKind: asNum(field(m, "target_kind")),
+    targetKind: asU8(field(m, "target_kind")),
     targetName: asStr(field(m, "target_name")),
     force: asBool(field(m, "force")),
     ...spreadOptActAs(m),
-    scope: asNum(field(m, "scope")),
+    scope: asU8(field(m, "scope")),
   };
 }
 
@@ -9417,20 +9484,20 @@ export function decodeSchemaDropResponse(bytes: Uint8Array): SchemaDropResponse 
   const m = asMap(fromCbor(bytes));
   return {
     namespace: asStr(field(m, "namespace")),
-    schemaVersion: asNum(field(m, "schema_version")),
-    targetKind: asNum(field(m, "target_kind")),
+    schemaVersion: asU32(field(m, "schema_version")),
+    targetKind: asU8(field(m, "target_kind")),
     targetName: asStr(field(m, "target_name")),
     dropped: asBool(field(m, "dropped")),
-    liveRows: asNum(field(m, "live_rows")),
+    liveRows: asU32(field(m, "live_rows")),
     validationErrors: asArray(field(m, "validation_errors")).map((v) => {
       const e = asMap(v);
       return {
         code: asStr(field(e, "code")),
         message: asStr(field(e, "message")),
-        line: asNum(field(e, "line")),
-        column: asNum(field(e, "column")),
-        length: asNum(field(e, "length")),
-        severity: asNum(field(e, "severity")),
+        line: asU32(field(e, "line")),
+        column: asU32(field(e, "column")),
+        length: asU32(field(e, "length")),
+        severity: asU8(field(e, "severity")),
       };
     }),
   };
@@ -9489,7 +9556,7 @@ export function decodeSchemaReplace(bytes: Uint8Array): SchemaReplaceRequest {
     schemaDocument: asStr(field(m, "schema_document")),
     forceDropExisting: asBool(field(m, "force_drop_existing")),
     ...spreadOptActAs(m),
-    scope: asNum(field(m, "scope")),
+    scope: asU8(field(m, "scope")),
   };
 }
 
@@ -9537,17 +9604,17 @@ export function decodeSchemaReplaceResponse(bytes: Uint8Array): SchemaReplaceRes
   const m = asMap(fromCbor(bytes));
   return {
     namespace: asStr(field(m, "namespace")),
-    schemaVersion: asNum(field(m, "schema_version")),
-    droppedCount: asNum(field(m, "dropped_count")),
+    schemaVersion: asU32(field(m, "schema_version")),
+    droppedCount: asU32(field(m, "dropped_count")),
     validationErrors: asArray(field(m, "validation_errors")).map((v) => {
       const e = asMap(v);
       return {
         code: asStr(field(e, "code")),
         message: asStr(field(e, "message")),
-        line: asNum(field(e, "line")),
-        column: asNum(field(e, "column")),
-        length: asNum(field(e, "length")),
-        severity: asNum(field(e, "severity")),
+        line: asU32(field(e, "line")),
+        column: asU32(field(e, "column")),
+        length: asU32(field(e, "length")),
+        severity: asU8(field(e, "severity")),
       };
     }),
   };
@@ -9596,7 +9663,7 @@ export function decodeCancelStream(bytes: Uint8Array): CancelStreamRequest {
     typeof raw === "string"
       ? (raw as CancellationReason)
       : { Other: asStr(field(asMap(raw), "Other")) };
-  return { targetStreamId: asNum(field(m, "target_stream_id")), reason };
+  return { targetStreamId: asU32(field(m, "target_stream_id")), reason };
 }
 
 /** CANCEL_STREAM_ACK (`0x00D0`). */
@@ -9619,8 +9686,8 @@ export function encodeCancelStreamAck(p: CancelStreamAck): Uint8Array {
 export function decodeCancelStreamAck(bytes: Uint8Array): CancelStreamAck {
   const m = asMap(fromCbor(bytes));
   return {
-    targetStreamId: asNum(field(m, "target_stream_id")),
-    cancelledAtUnixNanos: asBig(field(m, "cancelled_at_unix_nanos")),
+    targetStreamId: asU32(field(m, "target_stream_id")),
+    cancelledAtUnixNanos: asU64(field(m, "cancelled_at_unix_nanos")),
   };
 }
 
@@ -9670,16 +9737,16 @@ export function decodeSchemaUploadResponse(bytes: Uint8Array): SchemaUploadRespo
   const m = closedMap(fromCbor(bytes), ["namespace", "schema_version", "validation_errors"]);
   return {
     namespace: asStr(field(m, "namespace")),
-    schemaVersion: asNum(field(m, "schema_version")),
+    schemaVersion: asU32(field(m, "schema_version")),
     validationErrors: asArray(field(m, "validation_errors")).map((v) => {
       const e = asMap(v);
       return {
         code: asStr(field(e, "code")),
         message: asStr(field(e, "message")),
-        line: asNum(field(e, "line")),
-        column: asNum(field(e, "column")),
-        length: asNum(field(e, "length")),
-        severity: asNum(field(e, "severity")),
+        line: asU32(field(e, "line")),
+        column: asU32(field(e, "column")),
+        length: asU32(field(e, "length")),
+        severity: asU8(field(e, "severity")),
       };
     }),
   };
@@ -9787,29 +9854,29 @@ function queryFromMap(m: Map<string, unknown>): QueryRequest {
   return {
     text: asStr(field(m, "text")),
     entityAnchor: asOptBytes(field(m, "entity_anchor")),
-    kindFilter: asArray(field(m, "kind_filter")).map(asNum),
+    kindFilter: asArray(field(m, "kind_filter")).map(asU8),
     predicateFilter: asArray(field(m, "predicate_filter")).map(asStr),
-    sessionFilter: asOpt(field(m, "session_filter"), (v) => asArray(v).map(asBig)),
+    sessionFilter: asOpt(field(m, "session_filter"), (v) => asArray(v).map(asU64)),
     timeFilter: asOpt(field(m, "time_filter"), (v) => {
       const ti = asMap(v);
       return {
-        fromUnixMs: asOpt(field(ti, "from_unix_ms"), asBig),
-        toUnixMs: asOpt(field(ti, "to_unix_ms"), asBig),
+        fromUnixMs: asOpt(field(ti, "from_unix_ms"), asU64),
+        toUnixMs: asOpt(field(ti, "to_unix_ms"), asU64),
       };
     }),
-    asOfRecordTimeUnixNanos: asOpt(field(m, "as_of_record_time_unix_nanos"), asBig),
-    confidenceMin: asOpt(field(m, "confidence_min"), asNum),
+    asOfRecordTimeUnixNanos: asOpt(field(m, "as_of_record_time_unix_nanos"), asU64),
+    confidenceMin: asOpt(field(m, "confidence_min"), asFloat),
     includeTombstoned: asBool(field(m, "include_tombstoned")),
     includeSuperseded: asBool(field(m, "include_superseded")),
-    limit: asNum(field(m, "limit")),
+    limit: asU32(field(m, "limit")),
     retrievers: decodeRetrieverSelection(field(m, "retrievers")),
     fusionConfig: asOpt(field(m, "fusion_config"), (v) => {
       const fc = asMap(v);
       return {
-        k: asNum(field(fc, "k")),
-        semanticWeight: asNum(field(fc, "semantic_weight")),
-        lexicalWeight: asNum(field(fc, "lexical_weight")),
-        graphWeight: asNum(field(fc, "graph_weight")),
+        k: asU32(field(fc, "k")),
+        semanticWeight: asFloat(field(fc, "semantic_weight")),
+        lexicalWeight: asFloat(field(fc, "lexical_weight")),
+        graphWeight: asFloat(field(fc, "graph_weight")),
       };
     }),
   };
@@ -9849,9 +9916,9 @@ export function decodeMaterializeProcedural(bytes: Uint8Array): MaterializeProce
   const m = asMap(fromCbor(bytes));
   return {
     spaceId: asBytes(field(m, "space_id")),
-    sessionFilter: asOpt(field(m, "session_filter"), (v) => asArray(v).map(asBig)),
-    topK: asNum(field(m, "top_k")),
-    minConfidence: asNum(field(m, "min_confidence")),
+    sessionFilter: asOpt(field(m, "session_filter"), (v) => asArray(v).map(asU64)),
+    topK: asU32(field(m, "top_k")),
+    minConfidence: asFloat(field(m, "min_confidence")),
     categories: asArray(field(m, "categories")).map(asStr),
     actAs: decodeOptActAs(m),
   };
@@ -9885,7 +9952,7 @@ export function decodeMaterializeProceduralResponse(
   return {
     systemBlock: asStr(field(m, "system_block")),
     statementIds: asArray(field(m, "statement_ids")).map(asBytes),
-    totalCandidates: asNum(field(m, "total_candidates")),
+    totalCandidates: asU32(field(m, "total_candidates")),
     trimmedByBudget: asBool(field(m, "trimmed_by_budget")),
   };
 }
@@ -9929,10 +9996,10 @@ export function encodeLink(p: LinkRequest): Uint8Array {
 export function decodeLink(bytes: Uint8Array): LinkRequest {
   const m = asMap(fromCbor(bytes));
   return {
-    source: asBig(field(m, "source")),
-    target: asBig(field(m, "target")),
-    kind: asNum(field(m, "kind")),
-    weight: asNum(field(m, "weight")),
+    source: asU128(field(m, "source")),
+    target: asU128(field(m, "target")),
+    kind: asU8(field(m, "kind")),
+    weight: asFloat(field(m, "weight")),
     txnId: asOptBytes(field(m, "txn_id")),
     actAs: decodeOptActAs(m),
   };
@@ -9967,11 +10034,11 @@ export function encodeLinkResponse(p: LinkResponse): Uint8Array {
 export function decodeLinkResponse(bytes: Uint8Array): LinkResponse {
   const m = asMap(fromCbor(bytes));
   return {
-    source: asBig(field(m, "source")),
-    target: asBig(field(m, "target")),
-    kind: asNum(field(m, "kind")),
-    weight: asNum(field(m, "weight")),
-    createdAtUnixNanos: asBig(field(m, "created_at_unix_nanos")),
+    source: asU128(field(m, "source")),
+    target: asU128(field(m, "target")),
+    kind: asU8(field(m, "kind")),
+    weight: asFloat(field(m, "weight")),
+    createdAtUnixNanos: asU64(field(m, "created_at_unix_nanos")),
     alreadyExisted: asBool(field(m, "already_existed")),
   };
 }
@@ -10006,9 +10073,9 @@ export function encodeUnlink(p: UnlinkRequest): Uint8Array {
 export function decodeUnlink(bytes: Uint8Array): UnlinkRequest {
   const m = asMap(fromCbor(bytes));
   return {
-    source: asBig(field(m, "source")),
-    target: asBig(field(m, "target")),
-    kind: asNum(field(m, "kind")),
+    source: asU128(field(m, "source")),
+    target: asU128(field(m, "target")),
+    kind: asU8(field(m, "kind")),
     txnId: asOptBytes(field(m, "txn_id")),
     actAs: decodeOptActAs(m),
   };
@@ -10039,9 +10106,9 @@ export function encodeUnlinkResponse(p: UnlinkResponse): Uint8Array {
 export function decodeUnlinkResponse(bytes: Uint8Array): UnlinkResponse {
   const m = asMap(fromCbor(bytes));
   return {
-    source: asBig(field(m, "source")),
-    target: asBig(field(m, "target")),
-    kind: asNum(field(m, "kind")),
+    source: asU128(field(m, "source")),
+    target: asU128(field(m, "target")),
+    kind: asU8(field(m, "kind")),
     removed: asBool(field(m, "removed")),
   };
 }
@@ -10050,29 +10117,9 @@ export function decodeUnlinkResponse(bytes: Uint8Array): UnlinkResponse {
 // MEMORY_LIST.
 // ---------------------------------------------------------------------------
 
-function asU32(value: unknown): number {
-  const n = asU64(value);
-  if (n > 0xffff_ffffn) throw new CborError("expected a u32");
-  return Number(n);
-}
-
-function asMemoryId(value: unknown): bigint {
-  if (typeof value === "number" && !Number.isSafeInteger(value))
-    throw new CborError("expected an exact memory id");
-  const n = asBig(value);
-  if (n < 0n || n >= 1n << 128n) throw new CborError("expected a u128 memory id");
-  return n;
-}
-
 function asTextVariant<T extends string>(value: unknown, variants: readonly T[]): T {
   for (const variant of variants) if (variant === value) return variant;
   throw new CborError("unknown text enum variant");
-}
-
-function asU8(value: unknown): number {
-  const n = asU32(value);
-  if (n > 255) throw new CborError("expected a u8");
-  return n;
 }
 
 function decodeByteArray(value: unknown): Uint8Array {
@@ -10172,7 +10219,7 @@ function encodeMemoryLifecycle(p: MemoryLifecycle): Map<string, unknown> {
 function decodeMemoryLifecycle(value: unknown): MemoryLifecycle {
   const m = asMap(value);
   const state = decodeMemoryListState(field(m, "state"));
-  const supersededBy = asOpt(m.get("superseded_by"), asMemoryId);
+  const supersededBy = asOpt(m.get("superseded_by"), asU128);
   const forgottenAt = asOpt(m.get("forgotten_at"), asU64);
   const restoreUntil = asOpt(m.get("restore_until"), asU64);
   if (state === "current" && supersededBy === null && forgottenAt === null && restoreUntil === null)
@@ -10356,7 +10403,7 @@ export function decodeMemoryList(bytes: Uint8Array): MemoryListRequest {
     ...(m.get("speaker") != null ? { speaker: asStr(field(m, "speaker")) } : {}),
     ...(m.get("entity") != null ? { entity: decodeUuidArray(field(m, "entity")) } : {}),
     ...(m.get("session") != null ? { session: asU64(field(m, "session")) } : {}),
-    ...(m.get("ids") != null ? { ids: asArray(field(m, "ids")).map(asMemoryId) } : {}),
+    ...(m.get("ids") != null ? { ids: asArray(field(m, "ids")).map(asU128) } : {}),
     ...(m.get("ingested_from") != null ? { ingestedFrom: asU64(field(m, "ingested_from")) } : {}),
     ...(m.get("ingested_to") != null ? { ingestedTo: asU64(field(m, "ingested_to")) } : {}),
     ...(m.get("act_as") != null ? { actAs: decodeActAs(field(m, "act_as")) } : {}),
@@ -10437,7 +10484,7 @@ function encodeMemoryListItem(p: MemoryListItem): Map<string, unknown> {
 function decodeMemoryListItem(value: unknown): MemoryListItem {
   const m = asMap(value);
   return {
-    memoryId: asMemoryId(field(m, "memory_id")),
+    memoryId: asU128(field(m, "memory_id")),
     spaceId: asUuidBytes(field(m, "space_id")),
     sessionId: asU64(field(m, "session_id")),
     sessionOrdinal: asOpt(field(m, "session_ordinal"), asU64),
@@ -10447,8 +10494,8 @@ function decodeMemoryListItem(value: unknown): MemoryListItem {
     lifecycle: decodeMemoryLifecycle(field(m, "lifecycle")),
     ingestedAt: asU64(field(m, "ingested_at")),
     createdAt: asOpt(m.get("created_at"), decodeCreatedAt),
-    salienceNow: asNum(field(m, "salience_now")),
-    salienceInitial: asNum(field(m, "salience_initial")),
+    salienceNow: asFloat(field(m, "salience_now")),
+    salienceInitial: asFloat(field(m, "salience_initial")),
     counts: decodeKnown(field(m, "counts"), decodeMemoryRowCounts),
     pipeline: decodeMemoryPipeline(field(m, "pipeline")),
     ...(m.get("source") == null ? {} : { source: decodeMemorySource(field(m, "source")) }),
@@ -10499,7 +10546,7 @@ export function encodeMemoryGet(p: MemoryGetRequest): Uint8Array {
 export function decodeMemoryGet(bytes: Uint8Array): MemoryGetRequest {
   const m = closedMap(fromCbor(bytes), ["memory_id", "act_as"]);
   return {
-    memoryId: asMemoryId(field(m, "memory_id")),
+    memoryId: asU128(field(m, "memory_id")),
     ...(m.get("act_as") != null ? { actAs: decodeActAs(field(m, "act_as")) } : {}),
   };
 }
@@ -10589,10 +10636,8 @@ export function decodeMemoryGetResponse(bytes: Uint8Array): MemoryGetResponse {
     textLen: asU32(field(m, "text_len")),
     lsn: asU64(field(m, "lsn")),
     storedAt: asU64(field(m, "stored_at")),
-    ...(m.get("supersedes") != null ? { supersedes: asMemoryId(field(m, "supersedes")) } : {}),
-    ...(m.get("superseded_by") != null
-      ? { supersededBy: asMemoryId(field(m, "superseded_by")) }
-      : {}),
+    ...(m.get("supersedes") != null ? { supersedes: asU128(field(m, "supersedes")) } : {}),
+    ...(m.get("superseded_by") != null ? { supersededBy: asU128(field(m, "superseded_by")) } : {}),
     pipeline: decodeKnown(field(m, "pipeline"), decodeMemoryPipelineDetail),
   };
 }
@@ -10603,7 +10648,7 @@ interface MemoryLifecycleTarget {
 }
 
 function decodeLifecycleMemoryId(value: unknown): bigint {
-  const id = asMemoryId(value);
+  const id = asU128(value);
   if ((id & 0xffffn) !== 0n || ((id >> 16n) & 0xffff_ffffn) === 0n) {
     throw new CborError("invalid memory_id");
   }
@@ -10730,7 +10775,7 @@ function encodeMemoryHistoryEntry(p: MemoryHistoryEntry): Map<string, unknown> {
 function decodeMemoryHistoryEntry(value: unknown): MemoryHistoryEntry {
   const m = asMap(value);
   const objectId = asOpt(m.get("object_id"), asUuidBytes);
-  const byMemory = asOpt(m.get("by_memory"), asMemoryId);
+  const byMemory = asOpt(m.get("by_memory"), asU128);
   const actor = asOpt(m.get("actor"), asUuidBytes);
   const actorKind = asOpt(m.get("actor_kind"), (v) =>
     asTextVariant<MemoryHistoryActorKind>(v, ["extraction", "subject"]),
@@ -10935,8 +10980,8 @@ export function encodeMemorySupersedeResponse(p: MemorySupersedeResponse): Uint8
 export function decodeMemorySupersedeResponse(bytes: Uint8Array): MemorySupersedeResponse {
   const m = asMap(fromCbor(bytes));
   return {
-    memoryId: asMemoryId(field(m, "memory_id")),
-    supersededId: asMemoryId(field(m, "superseded_id")),
+    memoryId: asU128(field(m, "memory_id")),
+    supersededId: asU128(field(m, "superseded_id")),
     lsn: asU64(field(m, "lsn")),
     pendingStages: asArray(field(m, "pending_stages")).map(
       (v) => asWireEnum(v, StageKind) as StageKind,
@@ -10991,7 +11036,7 @@ export function encodeRestoreResponse(p: RestoreResponse): Uint8Array {
 export function decodeRestoreResponse(bytes: Uint8Array): RestoreResponse {
   const m = asMap(fromCbor(bytes));
   return {
-    memoryId: asMemoryId(field(m, "memory_id")),
+    memoryId: asU128(field(m, "memory_id")),
     outcome: asTextVariant(field(m, "outcome"), restoreOutcomes),
   };
 }
@@ -11017,7 +11062,7 @@ export function encodeReextractResponse(p: ReextractResponse): Uint8Array {
 export function decodeReextractResponse(bytes: Uint8Array): ReextractResponse {
   const m = asMap(fromCbor(bytes));
   return {
-    memoryId: asMemoryId(field(m, "memory_id")),
+    memoryId: asU128(field(m, "memory_id")),
     outcome: asTextVariant(field(m, "outcome"), reextractOutcomes),
     writeLsn: asU64(field(m, "write_lsn")),
   };
@@ -11051,9 +11096,9 @@ export function decodeMemorySimilar(bytes: Uint8Array): MemorySimilarRequest {
     "act_as",
   ]);
   return {
-    memoryId: asMemoryId(field(m, "memory_id")),
+    memoryId: asU128(field(m, "memory_id")),
     ...(m.get("limit") != null ? { limit: asU32(field(m, "limit")) } : {}),
-    ...(m.get("min_score") != null ? { minScore: asNum(field(m, "min_score")) } : {}),
+    ...(m.get("min_score") != null ? { minScore: asFloat(field(m, "min_score")) } : {}),
     sameSpeaker: m.has("same_speaker") ? asBool(field(m, "same_speaker")) : false,
     ...(m.get("act_as") != null ? { actAs: decodeActAs(field(m, "act_as")) } : {}),
   };
@@ -11075,7 +11120,7 @@ function decodeMemorySimilarItem(value: unknown): MemorySimilarItem {
   const m = asMap(value);
   return {
     memory: decodeMemoryListItem(field(m, "memory")),
-    score: asNum(field(m, "score")),
+    score: asFloat(field(m, "score")),
   };
 }
 
@@ -11223,7 +11268,7 @@ function decodeMemoryFeedbackItem(value: unknown): MemoryFeedbackItem {
   const m = asMap(value);
   const statementId = m.get("statement_id");
   return {
-    memoryId: asMemoryId(field(m, "memory_id")),
+    memoryId: asU128(field(m, "memory_id")),
     verdict: asWireEnum(field(m, "verdict"), FeedbackVerdict) as FeedbackVerdict,
     ...(statementId != null ? { statementId: asUuidBytes(statementId) } : {}),
   };
@@ -11274,7 +11319,7 @@ export function decodeMemoryFeedbackResponse(bytes: Uint8Array): MemoryFeedbackR
   const m = asMap(fromCbor(bytes));
   const response: MemoryFeedbackResponse = {
     recorded: asU32(field(m, "recorded")),
-    unknown: boundedArray(field(m, "unknown"), MEMORY_FEEDBACK_MAX_ITEMS).map(asMemoryId),
+    unknown: boundedArray(field(m, "unknown"), MEMORY_FEEDBACK_MAX_ITEMS).map(asU128),
     wrongClaims: boundedArray(field(m, "wrong_claims"), MEMORY_FEEDBACK_MAX_WRONG_CLAIMS).map(
       asUuidBytes,
     ),
@@ -11584,8 +11629,8 @@ export function encodeGraphFetch(p: GraphFetchRequest): Uint8Array {
 export function decodeGraphFetch(bytes: Uint8Array): GraphFetchRequest {
   const m = asMap(fromCbor(bytes));
   return {
-    limit: asNum(field(m, "limit")),
-    cursor: Uint8Array.from(asArray(field(m, "cursor")).map(asNum)),
+    limit: asU32(field(m, "limit")),
+    cursor: Uint8Array.from(asArray(field(m, "cursor")).map(asU8)),
     includeStatements: asBool(field(m, "include_statements")),
     includeMemories: asBool(field(m, "include_memories")),
     includeMemoryEdges: asBool(field(m, "include_memory_edges")),
@@ -11624,7 +11669,7 @@ export function decodeGraphFetchResponse(bytes: Uint8Array): GraphFetchResponseF
   return {
     nodes: asArray(field(m, "nodes")).map(decodeGraphNode),
     edges: asArray(field(m, "edges")).map(decodeGraphEdge),
-    nextCursor: Uint8Array.from(asArray(field(m, "next_cursor")).map(asNum)),
+    nextCursor: Uint8Array.from(asArray(field(m, "next_cursor")).map(asU8)),
     isFinal: asBool(field(m, "is_final")),
   };
 }
@@ -11668,14 +11713,14 @@ function encodePlanState(s: PlanState): unknown {
 
 function decodePlanState(value: unknown): PlanState {
   const m = asMap(value);
-  if (m.has("ByMemoryId")) return { kind: "ByMemoryId", memoryId: asBig(m.get("ByMemoryId")) };
+  if (m.has("ByMemoryId")) return { kind: "ByMemoryId", memoryId: asU128(m.get("ByMemoryId")) };
   if (m.has("ByText")) return { kind: "ByText", text: asStr(m.get("ByText")) };
   if (m.has("ByVector")) {
     const inner = asMap(m.get("ByVector"));
     return {
       kind: "ByVector",
-      offset: asNum(field(inner, "offset")),
-      dim: asNum(field(inner, "dim")),
+      offset: asU32(field(inner, "offset")),
+      dim: asU16(field(inner, "dim")),
     };
   }
   throw new CborError("unknown PlanState variant");
@@ -11699,9 +11744,9 @@ function encodePlanBudget(b: PlanBudget): Map<string, unknown> {
 function decodePlanBudget(value: unknown): PlanBudget {
   const m = asMap(value);
   return {
-    maxSteps: asNum(field(m, "max_steps")),
-    maxWallTimeMs: asNum(field(m, "max_wall_time_ms")),
-    maxBranchesExplored: asNum(field(m, "max_branches_explored")),
+    maxSteps: asU32(field(m, "max_steps")),
+    maxWallTimeMs: asU32(field(m, "max_wall_time_ms")),
+    maxBranchesExplored: asU32(field(m, "max_branches_explored")),
   };
 }
 
@@ -11750,8 +11795,8 @@ export function decodePlan(bytes: Uint8Array): PlanRequest {
     start: decodePlanState(field(m, "start")),
     goal: decodePlanState(field(m, "goal")),
     budget: decodePlanBudget(field(m, "budget")),
-    strategyHint: asOpt(field(m, "strategy_hint"), (v) => asNum(v)),
-    sessionFilter: asOpt(field(m, "session_filter"), (v) => asArray(v).map(asBig)),
+    strategyHint: asOpt(field(m, "strategy_hint"), (v) => asU8(v)),
+    sessionFilter: asOpt(field(m, "session_filter"), (v) => asArray(v).map(asU64)),
     txnId: asOptBytes(field(m, "txn_id")),
     trace: m.has("trace") ? asBool(field(m, "trace")) : false,
     actAs: decodeOptActAs(m),
@@ -11813,12 +11858,12 @@ function encodePlanStep(s: PlanStep): Map<string, unknown> {
 function decodePlanStep(value: unknown): PlanStep {
   const m = asMap(value);
   return {
-    stepIndex: asNum(field(m, "step_index")),
-    memoryId: asBig(field(m, "memory_id")),
+    stepIndex: asU32(field(m, "step_index")),
+    memoryId: asU128(field(m, "memory_id")),
     text: asStr(field(m, "text")),
     transitionKind: decodeTransitionKind(field(m, "transition_kind")),
-    confidence: asNum(field(m, "confidence")),
-    estimatedDistanceToGoal: asNum(field(m, "estimated_distance_to_goal")),
+    confidence: asFloat(field(m, "confidence")),
+    estimatedDistanceToGoal: asFloat(field(m, "estimated_distance_to_goal")),
   };
 }
 
@@ -11917,12 +11962,12 @@ function encodePlanTraceNode(n: PlanTraceNode): Map<string, unknown> {
 function decodePlanTraceNode(value: unknown): PlanTraceNode {
   const m = asMap(value);
   return {
-    memoryId: asBig(field(m, "memory_id")),
+    memoryId: asU128(field(m, "memory_id")),
     text: asStr(field(m, "text")),
     direction: asWireEnum(field(m, "direction"), PlanTraceDirection) as PlanTraceDirection,
-    depth: asNum(field(m, "depth")),
-    parentEdge: asOpt(field(m, "parent_edge"), asBig),
-    alignmentScore: asOpt(field(m, "alignment_score"), asNum),
+    depth: asU32(field(m, "depth")),
+    parentEdge: asOpt(field(m, "parent_edge"), asU128),
+    alignmentScore: asOpt(field(m, "alignment_score"), asFloat),
   };
 }
 
@@ -11937,7 +11982,7 @@ function encodePlanTraceMeetingPoint(p: PlanTraceMeetingPoint): Map<string, unkn
 function decodePlanTraceMeetingPoint(value: unknown): PlanTraceMeetingPoint {
   const m = asMap(value);
   return {
-    memoryId: asBig(field(m, "memory_id")),
+    memoryId: asU128(field(m, "memory_id")),
     text: asStr(field(m, "text")),
     includedInResult: asBool(field(m, "included_in_result")),
   };
@@ -11974,7 +12019,7 @@ function encodeObservationInput(o: ObservationInput): unknown {
 
 function decodeObservationInput(value: unknown): ObservationInput {
   const m = asMap(value);
-  if (m.has("ByMemoryId")) return { kind: "ByMemoryId", memoryId: asBig(m.get("ByMemoryId")) };
+  if (m.has("ByMemoryId")) return { kind: "ByMemoryId", memoryId: asU128(m.get("ByMemoryId")) };
   if (m.has("ByText")) return { kind: "ByText", text: asStr(m.get("ByText")) };
   throw new CborError("unknown ObservationInput variant");
 }
@@ -12025,11 +12070,11 @@ export function decodeReason(bytes: Uint8Array): ReasonRequest {
   const m = asMap(fromCbor(bytes));
   return {
     observation: decodeObservationInput(field(m, "observation")),
-    depth: asNum(field(m, "depth")),
-    confidenceThreshold: asNum(field(m, "confidence_threshold")),
-    sessionFilter: asOpt(field(m, "session_filter"), (v) => asArray(v).map(asBig)),
-    maxInferences: asNum(field(m, "max_inferences")),
-    budgetWallTimeMs: asNum(field(m, "budget_wall_time_ms")),
+    depth: asU32(field(m, "depth")),
+    confidenceThreshold: asFloat(field(m, "confidence_threshold")),
+    sessionFilter: asOpt(field(m, "session_filter"), (v) => asArray(v).map(asU64)),
+    maxInferences: asU32(field(m, "max_inferences")),
+    budgetWallTimeMs: asU32(field(m, "budget_wall_time_ms")),
     txnId: asOptBytes(field(m, "txn_id")),
     trace: m.has("trace") ? asBool(field(m, "trace")) : false,
     actAs: decodeOptActAs(m),
@@ -12089,11 +12134,11 @@ function encodeInferenceStep(s: InferenceStep): Map<string, unknown> {
 function decodeInferenceStep(value: unknown): InferenceStep {
   const m = asMap(value);
   return {
-    stepIndex: asNum(field(m, "step_index")),
+    stepIndex: asU32(field(m, "step_index")),
     claim: asStr(field(m, "claim")),
-    supportingMemories: asArray(field(m, "supporting_memories")).map(asBig),
-    contradictingMemories: asArray(field(m, "contradicting_memories")).map(asBig),
-    confidence: asNum(field(m, "confidence")),
+    supportingMemories: asArray(field(m, "supporting_memories")).map(asU128),
+    contradictingMemories: asArray(field(m, "contradicting_memories")).map(asU128),
+    confidence: asFloat(field(m, "confidence")),
     inferenceKind: decodeInferenceKind(field(m, "inference_kind")),
   };
 }
@@ -12270,9 +12315,9 @@ function encodeReasonTraceCandidate(c: ReasonTraceCandidate): Map<string, unknow
 function decodeReasonTraceCandidate(value: unknown): ReasonTraceCandidate {
   const c = asMap(value);
   return {
-    memoryId: asBig(field(c, "memory_id")),
+    memoryId: asU128(field(c, "memory_id")),
     text: asStr(field(c, "text")),
-    score: asNum(field(c, "score")),
+    score: asFloat(field(c, "score")),
   };
 }
 
@@ -12290,12 +12335,12 @@ function encodeReasonTraceEdgeCandidate(e: ReasonTraceEdgeCandidate): Map<string
 function decodeReasonTraceEdgeCandidate(value: unknown): ReasonTraceEdgeCandidate {
   const e = asMap(value);
   return {
-    memoryId: asBig(field(e, "memory_id")),
+    memoryId: asU128(field(e, "memory_id")),
     text: asStr(field(e, "text")),
-    edgeKind: asNum(field(e, "edge_kind")),
-    depth: asNum(field(e, "depth")),
-    fromMemoryId: asBig(field(e, "from_memory_id")),
-    rawScore: asNum(field(e, "raw_score")),
+    edgeKind: asU8(field(e, "edge_kind")),
+    depth: asU32(field(e, "depth")),
+    fromMemoryId: asU128(field(e, "from_memory_id")),
+    rawScore: asFloat(field(e, "raw_score")),
   };
 }
 
@@ -12309,7 +12354,7 @@ function encodeReasonTraceIdWithText(i: ReasonTraceIdWithText): Map<string, unkn
 function decodeReasonTraceIdWithText(value: unknown): ReasonTraceIdWithText {
   const i = asMap(value);
   return {
-    memoryId: asBig(field(i, "memory_id")),
+    memoryId: asU128(field(i, "memory_id")),
     text: asStr(field(i, "text")),
   };
 }
@@ -12325,9 +12370,9 @@ function encodeReasonTraceScoredId(s: ReasonTraceScoredId): Map<string, unknown>
 function decodeReasonTraceScoredId(value: unknown): ReasonTraceScoredId {
   const s = asMap(value);
   return {
-    memoryId: asBig(field(s, "memory_id")),
+    memoryId: asU128(field(s, "memory_id")),
     text: asStr(field(s, "text")),
-    score: asNum(field(s, "score")),
+    score: asFloat(field(s, "score")),
   };
 }
 
@@ -12347,14 +12392,14 @@ function encodeReasonTraceScoreBreakdown(s: ReasonTraceScoreBreakdown): Map<stri
 function decodeReasonTraceScoreBreakdown(value: unknown): ReasonTraceScoreBreakdown {
   const s = asMap(value);
   return {
-    memoryId: asBig(field(s, "memory_id")),
+    memoryId: asU128(field(s, "memory_id")),
     text: asStr(field(s, "text")),
-    baseSimilarity: asNum(field(s, "base_similarity")),
-    decay: asNum(field(s, "decay")),
-    weightProduct: asNum(field(s, "weight_product")),
-    alignment: asNum(field(s, "alignment")),
-    analogicalFit: asNum(field(s, "analogical_fit")),
-    finalScore: asNum(field(s, "final_score")),
+    baseSimilarity: asFloat(field(s, "base_similarity")),
+    decay: asFloat(field(s, "decay")),
+    weightProduct: asFloat(field(s, "weight_product")),
+    alignment: asFloat(field(s, "alignment")),
+    analogicalFit: asFloat(field(s, "analogical_fit")),
+    finalScore: asFloat(field(s, "final_score")),
   };
 }
 
@@ -12405,8 +12450,8 @@ function decodeReasonTrace(value: unknown): ReasonTrace {
   return {
     base: {
       candidates: asArray(field(base, "candidates")).map(decodeReasonTraceCandidate),
-      undetermined: asArray(field(base, "undetermined")).map(asBig),
-      unrelated: asArray(field(base, "unrelated")).map(asBig),
+      undetermined: asArray(field(base, "undetermined")).map(asU128),
+      unrelated: asArray(field(base, "unrelated")).map(asU128),
     },
     walk: {
       considered: asArray(field(walk, "considered")).map(decodeReasonTraceEdgeCandidate),
@@ -12470,7 +12515,7 @@ export function decodeTxnBegin(bytes: Uint8Array): TxnBeginRequest {
   const m = asMap(fromCbor(bytes));
   return {
     txnId: asBytes(field(m, "txn_id")),
-    timeoutSeconds: asNum(field(m, "timeout_seconds")),
+    timeoutSeconds: asU32(field(m, "timeout_seconds")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -12498,8 +12543,8 @@ export function decodeTxnBeginResponse(bytes: Uint8Array): TxnBeginResponse {
   const m = asMap(fromCbor(bytes));
   return {
     txnId: asBytes(field(m, "txn_id")),
-    timeoutSeconds: asNum(field(m, "timeout_seconds")),
-    startedAtUnixNanos: asBig(field(m, "started_at_unix_nanos")),
+    timeoutSeconds: asU32(field(m, "timeout_seconds")),
+    startedAtUnixNanos: asU64(field(m, "started_at_unix_nanos")),
   };
 }
 
@@ -12542,8 +12587,8 @@ export function decodeTxnCommitResponse(bytes: Uint8Array): TxnCommitResponse {
   const m = asMap(fromCbor(bytes));
   return {
     txnId: asBytes(field(m, "txn_id")),
-    committedAtUnixNanos: asBig(field(m, "committed_at_unix_nanos")),
-    operationsApplied: asNum(field(m, "operations_applied")),
+    committedAtUnixNanos: asU64(field(m, "committed_at_unix_nanos")),
+    operationsApplied: asU32(field(m, "operations_applied")),
   };
 }
 
@@ -12584,7 +12629,7 @@ export function decodeTxnAbortResponse(bytes: Uint8Array): TxnAbortResponse {
   const m = asMap(fromCbor(bytes));
   return {
     txnId: asBytes(field(m, "txn_id")),
-    operationsDiscarded: asNum(field(m, "operations_discarded")),
+    operationsDiscarded: asU32(field(m, "operations_discarded")),
   };
 }
 
@@ -12658,7 +12703,7 @@ export function decodeGetCapabilitiesResponse(bytes: Uint8Array): GetCapabilitie
       classifierExtractor: asBool(field(c, "classifier_extractor")),
       patternExtractor: asBool(field(c, "pattern_extractor")),
       schemaNamespaces: asArray(field(c, "schema_namespaces")).map(asStr),
-      vectorDim: asNum(field(c, "vector_dim")),
+      vectorDim: asU16(field(c, "vector_dim")),
     },
   };
 }
@@ -12744,12 +12789,12 @@ export function decodeExtractorListResponse(bytes: Uint8Array): ExtractorListRes
     items: asArray(field(m, "items")).map((v) => {
       const im = asMap(v);
       return {
-        extractorId: asNum(field(im, "extractor_id")),
+        extractorId: asU32(field(im, "extractor_id")),
         namespace: asStr(field(im, "namespace")),
         name: asStr(field(im, "name")),
-        kind: asNum(field(im, "kind")),
-        schemaVersion: asNum(field(im, "schema_version")),
-        createdAtUnixNanos: asBig(field(im, "created_at_unix_nanos")),
+        kind: asU8(field(im, "kind")),
+        schemaVersion: asU32(field(im, "schema_version")),
+        createdAtUnixNanos: asU64(field(im, "created_at_unix_nanos")),
       };
     }),
     nextCursor: decodeByteArray(field(m, "next_cursor")),
@@ -12816,18 +12861,18 @@ function decodeEntityView(value: unknown): EntityView {
   const m = asMap(value);
   return {
     entityId: asBytes(field(m, "entity_id")),
-    entityTypeId: asNum(field(m, "entity_type_id")),
+    entityTypeId: asU32(field(m, "entity_type_id")),
     kind: asOpt(field(m, "kind"), asStr),
     canonicalName: asOpt(field(m, "canonical_name"), asStr),
     normalizedName: asOpt(field(m, "normalized_name"), asStr),
     aliases: asArray(field(m, "aliases")).map(asStr),
-    attributesBlob: Uint8Array.from(asArray(field(m, "attributes_blob")).map(asNum)),
-    mentionCount: asNum(field(m, "mention_count")),
-    createdAtUnixNanos: asOptBig(field(m, "created_at_unix_nanos")),
-    updatedAtUnixNanos: asOptBig(field(m, "updated_at_unix_nanos")),
+    attributesBlob: Uint8Array.from(asArray(field(m, "attributes_blob")).map(asU8)),
+    mentionCount: asU32(field(m, "mention_count")),
+    createdAtUnixNanos: asOpt(field(m, "created_at_unix_nanos"), asU64),
+    updatedAtUnixNanos: asOpt(field(m, "updated_at_unix_nanos"), asU64),
     mergedInto: asBytes(field(m, "merged_into")),
-    embeddingVersion: asNum(field(m, "embedding_version")),
-    flags: asNum(field(m, "flags")),
+    embeddingVersion: asU32(field(m, "embedding_version")),
+    flags: asU32(field(m, "flags")),
   };
 }
 
@@ -12888,10 +12933,10 @@ export function decodeEntityGetResponse(bytes: Uint8Array): EntityGetResponse {
   return {
     entity: decodeEntityView(field(m, "entity")),
     resolvedFrom: asArray(field(m, "resolved_from")).map((u) =>
-      Uint8Array.from(asArray(u).map(asNum)),
+      Uint8Array.from(asArray(u).map(asU8)),
     ),
     duplicateCandidates: asArray(field(m, "duplicate_candidates")).map((u) =>
-      Uint8Array.from(asArray(u).map(asNum)),
+      Uint8Array.from(asArray(u).map(asU8)),
     ),
   };
 }
@@ -12949,14 +12994,14 @@ export function encodeEntityList(p: EntityListRequest): Uint8Array {
 export function decodeEntityList(bytes: Uint8Array): EntityListRequest {
   const m = asMap(fromCbor(bytes));
   return {
-    entityTypeId: asNum(field(m, "entity_type_id")),
+    entityTypeId: asU32(field(m, "entity_type_id")),
     namePrefix: asStr(field(m, "name_prefix")),
     kind: asStr(field(m, "kind")),
-    mentionCountMin: asNum(field(m, "mention_count_min")),
+    mentionCountMin: asU32(field(m, "mention_count_min")),
     includeTombstoned: asBool(field(m, "include_tombstoned")),
     includeMerged: asBool(field(m, "include_merged")),
-    limit: asNum(field(m, "limit")),
-    cursor: Uint8Array.from(asArray(field(m, "cursor")).map(asNum)),
+    limit: asU32(field(m, "limit")),
+    cursor: Uint8Array.from(asArray(field(m, "cursor")).map(asU8)),
     actAs: decodeOptActAs(m),
   };
 }
@@ -12996,8 +13041,8 @@ export function decodeEntityListResponse(bytes: Uint8Array): EntityListResponseF
     items: asArray(field(m, "items")).map((v) => ({
       entity: decodeEntityView(field(asMap(v), "entity")),
     })),
-    nextCursor: Uint8Array.from(asArray(field(m, "next_cursor")).map(asNum)),
-    cumulativeCount: asNum(field(m, "cumulative_count")),
+    nextCursor: Uint8Array.from(asArray(field(m, "next_cursor")).map(asU8)),
+    cumulativeCount: asU32(field(m, "cumulative_count")),
     isFinal: asBool(field(m, "is_final")),
   };
 }
@@ -13041,7 +13086,7 @@ export function decodeEntityResolve(bytes: Uint8Array): EntityResolveRequest {
   return {
     candidateName: asStr(field(m, "candidate_name")),
     resolutionContext: asStr(field(m, "resolution_context")),
-    entityTypeHint: asNum(field(m, "entity_type_hint")),
+    entityTypeHint: asU32(field(m, "entity_type_hint")),
     allowCreate: asBool(field(m, "allow_create")),
     actAs: decodeOptActAs(m),
   };
@@ -13059,10 +13104,8 @@ export interface EntityResolveResponse {
   candidateIds: WireUuid[];
   /** All-zero (16 bytes) unless an ambiguity audit was written. */
   auditId: WireUuid;
-  /** `true` when the candidate matched as a short form: its words are a
-   * strict subset of a name or alias ("Acme" of "Acme Corp"). A short form
-   * reports confidence `0.9` times the share of the name's words it keeps,
-   * below every exact name or alias match. */
+  /** Always `false`: a candidate that only shortens a name or alias
+   * ("Acme" of "Acme Corp") resolves nothing. */
   shortForm: boolean;
 }
 
@@ -13086,8 +13129,8 @@ export function decodeEntityResolveResponse(bytes: Uint8Array): EntityResolveRes
   const m = asMap(fromCbor(bytes));
   return {
     outcome: asWireEnum(field(m, "outcome"), ResolutionOutcomeWire) as ResolutionOutcomeWire,
-    tier: asNum(field(m, "tier")),
-    confidence: asNum(field(m, "confidence")),
+    tier: asU8(field(m, "tier")),
+    confidence: asFloat(field(m, "confidence")),
     resolvedEntity: asBytes(field(m, "resolved_entity")),
     candidateIds: asArray(field(m, "candidate_ids")).map(asBytes),
     auditId: asBytes(field(m, "audit_id")),
@@ -13108,7 +13151,9 @@ export interface StatementView {
   predicate: string;
   object: StatementObjectWire;
   /** The entity subject's name and kind, read in the snapshot that read the
-   * claim; empty for a pending or memory subject. */
+   * claim. For a literal subject (`flags & 4`) the name carries the subject's
+   * literal words and the kind is absent; empty for a pending or memory
+   * subject. */
   subjectCaption: EntityCaptionWire;
   /** The entity object's name and kind, read in the snapshot that read the
    * claim; empty for an object that is not an entity. */
@@ -13135,6 +13180,8 @@ export interface StatementView {
   tombstoned: boolean;
   tombstonedAtUnixNanos: bigint;
   tombstoneReason: number;
+  /** The subject's kind: `1` pending, `2` memory, `4` literal (its words ride
+   * {@link subjectCaption}'s name), none set for an entity. */
   flags: number;
   isStateful: boolean;
   /**
@@ -13197,23 +13244,23 @@ function decodeStatementView(value: unknown): StatementView {
     subjectCaption: decodeEntityCaption(field(m, "subject_caption")),
     objectCaption: decodeEntityCaption(field(m, "object_caption")),
     polarity: asTextEnum(field(m, "polarity"), assertionPolarities),
-    confidence: asNum(field(m, "confidence")),
+    confidence: asFloat(field(m, "confidence")),
     evidence: decodeEvidence(field(m, "evidence")),
-    extractorId: asNum(field(m, "extractor_id")),
-    extractedAtUnixNanos: asBig(field(m, "extracted_at_unix_nanos")),
-    schemaVersion: asNum(field(m, "schema_version")),
-    validFromUnixNanos: asBig(field(m, "valid_from_unix_nanos")),
-    validToUnixNanos: asBig(field(m, "valid_to_unix_nanos")),
-    eventAtUnixNanos: asBig(field(m, "event_at_unix_nanos")),
+    extractorId: asU32(field(m, "extractor_id")),
+    extractedAtUnixNanos: asU64(field(m, "extracted_at_unix_nanos")),
+    schemaVersion: asU32(field(m, "schema_version")),
+    validFromUnixNanos: asU64(field(m, "valid_from_unix_nanos")),
+    validToUnixNanos: asU64(field(m, "valid_to_unix_nanos")),
+    eventAtUnixNanos: asU64(field(m, "event_at_unix_nanos")),
     ...(m.has("event_time") ? { eventTime: asOpt(m.get("event_time"), asStr) } : {}),
-    version: asNum(field(m, "version")),
+    version: asU32(field(m, "version")),
     supersededBy: asBytes(field(m, "superseded_by")),
     supersedes: asBytes(field(m, "supersedes")),
     chainRoot: asBytes(field(m, "chain_root")),
     tombstoned: asBool(field(m, "tombstoned")),
-    tombstonedAtUnixNanos: asBig(field(m, "tombstoned_at_unix_nanos")),
-    tombstoneReason: asNum(field(m, "tombstone_reason")),
-    flags: asNum(field(m, "flags")),
+    tombstonedAtUnixNanos: asU64(field(m, "tombstoned_at_unix_nanos")),
+    tombstoneReason: asU8(field(m, "tombstone_reason")),
+    flags: asU32(field(m, "flags")),
     isStateful: asBool(field(m, "is_stateful")),
     state: m.has("state")
       ? (asWireEnum(field(m, "state"), ClaimStateWire) as ClaimStateWire)
@@ -13332,14 +13379,14 @@ export function decodeStatementList(bytes: Uint8Array): StatementListRequest {
   return {
     subject: asBytes(field(m, "subject")),
     predicate: asStr(field(m, "predicate")),
-    kind: asNum(field(m, "kind")),
-    minConfidence: asNum(field(m, "min_confidence")),
-    timeRangeStartUnixNanos: asBig(field(m, "time_range_start_unix_nanos")),
-    timeRangeEndUnixNanos: asBig(field(m, "time_range_end_unix_nanos")),
+    kind: asU8(field(m, "kind")),
+    minConfidence: asFloat(field(m, "min_confidence")),
+    timeRangeStartUnixNanos: asU64(field(m, "time_range_start_unix_nanos")),
+    timeRangeEndUnixNanos: asU64(field(m, "time_range_end_unix_nanos")),
     onlyCurrent: asBool(field(m, "only_current")),
     includeTombstoned: asBool(field(m, "include_tombstoned")),
-    limit: asNum(field(m, "limit")),
-    cursor: Uint8Array.from(asArray(field(m, "cursor")).map(asNum)),
+    limit: asU32(field(m, "limit")),
+    cursor: Uint8Array.from(asArray(field(m, "cursor")).map(asU8)),
     actAs: decodeOptActAs(m),
   };
 }
@@ -13369,8 +13416,8 @@ export function decodeStatementListResponse(bytes: Uint8Array): StatementListRes
   const m = asMap(fromCbor(bytes));
   return {
     items: asArray(field(m, "items")).map(decodeStatementView),
-    nextCursor: Uint8Array.from(asArray(field(m, "next_cursor")).map(asNum)),
-    cumulativeCount: asNum(field(m, "cumulative_count")),
+    nextCursor: Uint8Array.from(asArray(field(m, "next_cursor")).map(asU8)),
+    cumulativeCount: asU32(field(m, "cumulative_count")),
     isFinal: asBool(field(m, "is_final")),
   };
 }
@@ -13509,14 +13556,14 @@ function decodeOpenRelationLabel(value: unknown): OpenRelationLabel {
     text: asStr(field(m, "text")),
     definition: asStr(field(m, "definition")),
     ...(m.has("role") ? { role: decodeRelationRole(m.get("role")) } : {}),
-    ...(m.has("predicate") ? { predicate: asEventNumber(m.get("predicate"), 32) } : {}),
+    ...(m.has("predicate") ? { predicate: asU32(m.get("predicate")) } : {}),
   };
 }
 
 function decodeRelationSource(value: unknown): RelationSource {
   const m = closedMap(value, ["memory_id", "assertion_id"]);
   return {
-    memoryId: asMemoryId(field(m, "memory_id")),
+    memoryId: asU128(field(m, "memory_id")),
     ...(m.has("assertion_id") ? { assertionId: decodeAssertionId(m.get("assertion_id")) } : {}),
   };
 }
@@ -13524,7 +13571,7 @@ function decodeRelationSource(value: unknown): RelationSource {
 function decodeRelationEvidence(value: unknown): RelationEvidence {
   const m = closedMap(value, ["count", "sources"]);
   return {
-    count: asEventNumber(field(m, "count"), 32),
+    count: asU32(field(m, "count")),
     sources: asArray(field(m, "sources")).map(decodeRelationSource),
   };
 }
@@ -13639,17 +13686,17 @@ function decodeRelationView(value: unknown): RelationView {
     toEntity: asRelationUuid(field(m, "to_entity")),
     fromCaption: decodeEntityCaption(field(m, "from_caption")),
     toCaption: decodeEntityCaption(field(m, "to_caption")),
-    propertiesBlob: Uint8Array.from(asArray(field(m, "properties_blob")).map(asNum)),
-    extractorId: asNum(field(m, "extractor_id")),
-    extractedAtUnixNanos: asBig(field(m, "extracted_at_unix_nanos")),
-    confidence: asNum(field(m, "confidence")),
-    validFromUnixNanos: asBig(field(m, "valid_from_unix_nanos")),
-    validToUnixNanos: asBig(field(m, "valid_to_unix_nanos")),
-    version: asNum(field(m, "version")),
+    propertiesBlob: Uint8Array.from(asArray(field(m, "properties_blob")).map(asU8)),
+    extractorId: asU32(field(m, "extractor_id")),
+    extractedAtUnixNanos: asU64(field(m, "extracted_at_unix_nanos")),
+    confidence: asFloat(field(m, "confidence")),
+    validFromUnixNanos: asU64(field(m, "valid_from_unix_nanos")),
+    validToUnixNanos: asU64(field(m, "valid_to_unix_nanos")),
+    version: asU32(field(m, "version")),
     supersededBy: asRelationUuid(field(m, "superseded_by")),
     supersedes: asRelationUuid(field(m, "supersedes")),
     tombstoned: asBool(field(m, "tombstoned")),
-    tombstonedAtUnixNanos: asBig(field(m, "tombstoned_at_unix_nanos")),
+    tombstonedAtUnixNanos: asU64(field(m, "tombstoned_at_unix_nanos")),
   };
 }
 
@@ -13710,14 +13757,14 @@ function decodeValidityFilter(value: unknown): ValidityFilterWire {
   const [tag, body] = asTagged(value);
   if (tag === "as_of") {
     const m = closedMap(body, ["at_unix_nanos"]);
-    return { asOf: { atUnixNanos: asBig(field(m, "at_unix_nanos")) } };
+    return { asOf: { atUnixNanos: asU64(field(m, "at_unix_nanos")) } };
   }
   if (tag === "window") {
     const m = closedMap(body, ["from_unix_nanos", "to_unix_nanos"]);
     return {
       window: {
-        ...(m.has("from_unix_nanos") ? { fromUnixNanos: asBig(m.get("from_unix_nanos")) } : {}),
-        ...(m.has("to_unix_nanos") ? { toUnixNanos: asBig(m.get("to_unix_nanos")) } : {}),
+        ...(m.has("from_unix_nanos") ? { fromUnixNanos: asU64(m.get("from_unix_nanos")) } : {}),
+        ...(m.has("to_unix_nanos") ? { toUnixNanos: asU64(m.get("to_unix_nanos")) } : {}),
       },
     };
   }
@@ -13771,8 +13818,8 @@ export function decodeRelationListFrom(bytes: Uint8Array): RelationListFromReque
     validity: decodeValidityFilter(field(m, "validity")),
     includeSuperseded: asBool(field(m, "include_superseded")),
     includeTombstoned: asBool(field(m, "include_tombstoned")),
-    limit: asNum(field(m, "limit")),
-    cursor: Uint8Array.from(asArray(field(m, "cursor")).map(asNum)),
+    limit: asU32(field(m, "limit")),
+    cursor: Uint8Array.from(asArray(field(m, "cursor")).map(asU8)),
     actAs: decodeOptActAs(m),
   };
 }
@@ -13802,8 +13849,8 @@ export function decodeRelationListFromResponse(bytes: Uint8Array): RelationListF
   const m = asMap(fromCbor(bytes));
   return {
     items: asArray(field(m, "items")).map(decodeRelationView),
-    nextCursor: Uint8Array.from(asArray(field(m, "next_cursor")).map(asNum)),
-    cumulativeCount: asNum(field(m, "cumulative_count")),
+    nextCursor: Uint8Array.from(asArray(field(m, "next_cursor")).map(asU8)),
+    cumulativeCount: asU32(field(m, "cumulative_count")),
     isFinal: asBool(field(m, "is_final")),
   };
 }
@@ -13855,8 +13902,8 @@ export function decodeRelationListTo(bytes: Uint8Array): RelationListToRequest {
     validity: decodeValidityFilter(field(m, "validity")),
     includeSuperseded: asBool(field(m, "include_superseded")),
     includeTombstoned: asBool(field(m, "include_tombstoned")),
-    limit: asNum(field(m, "limit")),
-    cursor: Uint8Array.from(asArray(field(m, "cursor")).map(asNum)),
+    limit: asU32(field(m, "limit")),
+    cursor: Uint8Array.from(asArray(field(m, "cursor")).map(asU8)),
     actAs: decodeOptActAs(m),
   };
 }
@@ -13886,8 +13933,8 @@ export function decodeRelationListToResponse(bytes: Uint8Array): RelationListToR
   const m = asMap(fromCbor(bytes));
   return {
     items: asArray(field(m, "items")).map(decodeRelationView),
-    nextCursor: Uint8Array.from(asArray(field(m, "next_cursor")).map(asNum)),
-    cumulativeCount: asNum(field(m, "cumulative_count")),
+    nextCursor: Uint8Array.from(asArray(field(m, "next_cursor")).map(asU8)),
+    cumulativeCount: asU32(field(m, "cumulative_count")),
     isFinal: asBool(field(m, "is_final")),
   };
 }
@@ -14012,7 +14059,7 @@ export function decodeRelationSupersedeResponse(bytes: Uint8Array): RelationSupe
   const m = asMap(fromCbor(bytes));
   return {
     newRelationId: asBytes(field(m, "new_relation_id")),
-    version: asNum(field(m, "version")),
+    version: asU32(field(m, "version")),
   };
 }
 
@@ -14050,7 +14097,7 @@ export function decodeRelationTombstone(bytes: Uint8Array): RelationTombstoneReq
   const m = asMap(fromCbor(bytes));
   return {
     relationId: asBytes(field(m, "relation_id")),
-    reason: asNum(field(m, "reason")),
+    reason: asU8(field(m, "reason")),
     reasonMessage: asStr(field(m, "reason_message")),
     actAs: decodeOptActAs(m),
   };
@@ -14069,7 +14116,7 @@ export function encodeRelationTombstoneResponse(p: RelationTombstoneResponse): U
 /** Decode a RELATION_TOMBSTONE_RESP (`0x01D3`) payload. */
 export function decodeRelationTombstoneResponse(bytes: Uint8Array): RelationTombstoneResponse {
   const m = asMap(fromCbor(bytes));
-  return { tombstonedAtUnixNanos: asBig(field(m, "tombstoned_at_unix_nanos")) };
+  return { tombstonedAtUnixNanos: asU64(field(m, "tombstoned_at_unix_nanos")) };
 }
 
 const stepDirections = ["forward", "reverse"] as const;
@@ -14123,7 +14170,7 @@ function decodeTraversalStep(value: unknown): TraversalStepWire {
     to: asRelationUuid(field(m, "to")),
     direction: asTextEnum(field(m, "direction"), stepDirections),
     ...decodeAssertionRelationQualification(m),
-    depth: asNum(field(m, "depth")),
+    depth: asU32(field(m, "depth")),
   };
 }
 
@@ -14196,9 +14243,9 @@ export function decodeRelationTraverse(bytes: Uint8Array): RelationTraverseReque
     startEntity: asBytes(field(m, "start_entity")),
     relationTypes: asArray(field(m, "relation_types")).map(asStr),
     labels: asArray(field(m, "labels")).map(asStr),
-    direction: asNum(field(m, "direction")),
-    maxDepth: asNum(field(m, "max_depth")),
-    maxNodes: asNum(field(m, "max_nodes")),
+    direction: asU8(field(m, "direction")),
+    maxDepth: asU32(field(m, "max_depth")),
+    maxNodes: asU32(field(m, "max_nodes")),
     validity: decodeValidityFilter(field(m, "validity")),
     includeSuperseded: asBool(field(m, "include_superseded")),
     includeQualified: asBool(field(m, "include_qualified")),
@@ -14264,7 +14311,7 @@ export function decodeRelationTraverseResponse(bytes: Uint8Array): RelationTrave
   return {
     paths: asArray(field(m, "paths")).map(decodeTraversalPath),
     nodes: asArray(field(m, "nodes")).map(decodeTraversalNode),
-    totalPaths: asNum(field(m, "total_paths")),
+    totalPaths: asU32(field(m, "total_paths")),
     truncated: asBool(field(m, "truncated")),
     isFinal: asBool(field(m, "is_final")),
   };
@@ -14316,7 +14363,7 @@ export function decodeQueryExplainResponse(bytes: Uint8Array): QueryExplainRespo
   const m = asMap(fromCbor(bytes));
   return {
     planText: asStr(field(m, "plan_text")),
-    estimatedCostMs: asNum(field(m, "estimated_cost_ms")),
+    estimatedCostMs: asFloat(field(m, "estimated_cost_ms")),
   };
 }
 
@@ -14362,7 +14409,7 @@ export function decodeQueryTraceResponse(bytes: Uint8Array): QueryTraceResponse 
   const m = asMap(fromCbor(bytes));
   return {
     traceText: asStr(field(m, "trace_text")),
-    totalLatencyMs: asNum(field(m, "total_latency_ms")),
+    totalLatencyMs: asFloat(field(m, "total_latency_ms")),
   };
 }
 
@@ -14398,7 +14445,7 @@ export function decodeSchemaGet(bytes: Uint8Array): SchemaGetRequest {
   const m = asMap(fromCbor(bytes));
   return {
     namespace: asStr(field(m, "namespace")),
-    version: asNum(field(m, "version")),
+    version: asU32(field(m, "version")),
     ...spreadOptActAs(m),
   };
 }
@@ -14439,9 +14486,9 @@ export function decodeSchemaGetResponse(bytes: Uint8Array): SchemaGetResponse {
   ]);
   return {
     namespace: asStr(field(m, "namespace")),
-    schemaVersion: asNum(field(m, "schema_version")),
+    schemaVersion: asU32(field(m, "schema_version")),
     schemaDocument: asStr(field(m, "schema_document")),
-    uploadedAtUnixNanos: asBig(field(m, "uploaded_at_unix_nanos")),
+    uploadedAtUnixNanos: asU64(field(m, "uploaded_at_unix_nanos")),
   };
 }
 
@@ -14475,8 +14522,8 @@ export function decodeSchemaList(bytes: Uint8Array): SchemaListRequest {
   const m = asMap(fromCbor(bytes));
   return {
     namespace: asStr(field(m, "namespace")),
-    limit: asNum(field(m, "limit")),
-    cursor: Uint8Array.from(asArray(field(m, "cursor")).map(asNum)),
+    limit: asU32(field(m, "limit")),
+    cursor: Uint8Array.from(asArray(field(m, "cursor")).map(asU8)),
     ...spreadOptActAs(m),
   };
 }
@@ -14499,8 +14546,8 @@ function encodeSchemaListItem(s: SchemaListItemWire): Map<string, unknown> {
 function decodeSchemaListItem(value: unknown): SchemaListItemWire {
   const m = asMap(value);
   return {
-    schemaVersion: asNum(field(m, "schema_version")),
-    uploadedAtUnixNanos: asBig(field(m, "uploaded_at_unix_nanos")),
+    schemaVersion: asU32(field(m, "schema_version")),
+    uploadedAtUnixNanos: asU64(field(m, "uploaded_at_unix_nanos")),
     hasSourceText: asBool(field(m, "has_source_text")),
   };
 }
@@ -14533,8 +14580,8 @@ export function decodeSchemaListResponse(bytes: Uint8Array): SchemaListResponseF
   return {
     namespace: asStr(field(m, "namespace")),
     items: asArray(field(m, "items")).map(decodeSchemaListItem),
-    total: asNum(field(m, "total")),
-    nextCursor: Uint8Array.from(asArray(field(m, "next_cursor")).map(asNum)),
+    total: asU32(field(m, "total")),
+    nextCursor: Uint8Array.from(asArray(field(m, "next_cursor")).map(asU8)),
     isFinal: asBool(field(m, "is_final")),
   };
 }
@@ -14563,7 +14610,7 @@ export function decodeSchemaValidate(bytes: Uint8Array): SchemaValidateRequest {
   return {
     schemaDocument: asStr(field(m, "schema_document")),
     ...spreadOptActAs(m),
-    ...(scope == null ? {} : { scope: asNum(scope) }),
+    ...(scope == null ? {} : { scope: asU8(scope) }),
   };
 }
 
@@ -14604,16 +14651,16 @@ export function decodeSchemaValidateResponse(bytes: Uint8Array): SchemaValidateR
   const m = asMap(fromCbor(bytes));
   return {
     namespace: asStr(field(m, "namespace")),
-    wouldBeVersion: asNum(field(m, "would_be_version")),
+    wouldBeVersion: asU32(field(m, "would_be_version")),
     validationErrors: asArray(field(m, "validation_errors")).map((v) => {
       const e = asMap(v);
       return {
         code: asStr(field(e, "code")),
         message: asStr(field(e, "message")),
-        line: asNum(field(e, "line")),
-        column: asNum(field(e, "column")),
-        length: asNum(field(e, "length")),
-        severity: asNum(field(e, "severity")),
+        line: asU32(field(e, "line")),
+        column: asU32(field(e, "column")),
+        length: asU32(field(e, "length")),
+        severity: asU8(field(e, "severity")),
       };
     }),
   };
@@ -14740,13 +14787,13 @@ function decodeStagePayload(value: unknown): StagePayload {
   const m = asMap(value);
   if (m.has("AutoEdge")) {
     const inner = asMap(m.get("AutoEdge"));
-    return { kind: "AutoEdge", value: { edgesWritten: asNum(field(inner, "edges_written")) } };
+    return { kind: "AutoEdge", value: { edgesWritten: asU32(field(inner, "edges_written")) } };
   }
   if (m.has("TemporalEdge")) {
     const inner = asMap(m.get("TemporalEdge"));
     return {
       kind: "TemporalEdge",
-      value: { edgesWritten: asNum(field(inner, "edges_written")) },
+      value: { edgesWritten: asU32(field(inner, "edges_written")) },
     };
   }
   if (m.has("Extractor")) {
@@ -14754,14 +14801,14 @@ function decodeStagePayload(value: unknown): StagePayload {
     return {
       kind: "Extractor",
       value: {
-        entityCount: asNum(field(inner, "entity_count")),
-        statementCount: asNum(field(inner, "statement_count")),
-        relationCount: asNum(field(inner, "relation_count")),
-        droppedCount: asNum(field(inner, "dropped_count")),
-        contradictionCount: asNum(field(inner, "contradiction_count")),
-        undeclaredEntityCount: asNum(field(inner, "undeclared_entity_count")),
+        entityCount: asU32(field(inner, "entity_count")),
+        statementCount: asU32(field(inner, "statement_count")),
+        relationCount: asU32(field(inner, "relation_count")),
+        droppedCount: asU32(field(inner, "dropped_count")),
+        contradictionCount: asU32(field(inner, "contradiction_count")),
+        undeclaredEntityCount: asU32(field(inner, "undeclared_entity_count")),
         hasActiveSchema: asBool(field(inner, "has_active_schema")),
-        auditStatus: asNum(field(inner, "audit_status")),
+        auditStatus: asU8(field(inner, "audit_status")),
         errorMessage: asStr(field(inner, "error_message")),
       },
     };
@@ -14807,34 +14854,23 @@ function encodeSubscriptionFilter(f: SubscriptionFilter): Map<string, unknown> {
 function decodeSubscriptionFilter(value: unknown): SubscriptionFilter {
   const m = asMap(value);
   return {
-    sessionFilter: asOpt(field(m, "session_filter"), (v) => asArray(v).map(asBig)),
-    kinds: asOpt(field(m, "kinds"), (v) => asArray(v).map((k) => asNum(k))),
+    sessionFilter: asOpt(field(m, "session_filter"), (v) => asArray(v).map(asU64)),
+    kinds: asOpt(field(m, "kinds"), (v) => asArray(v).map((k) => asU8(k))),
     similarTo: asOpt(field(m, "similar_to"), (v) => {
       const sf = asMap(v);
       return {
-        referenceMemoryId: asBig(field(sf, "reference_memory_id")),
-        threshold: asNum(field(sf, "threshold")),
+        referenceMemoryId: asU128(field(sf, "reference_memory_id")),
+        threshold: asFloat(field(sf, "threshold")),
       };
     }),
     spaces: asOpt(field(m, "spaces"), (v) => asArray(v).map(asBytes)),
-    memoryIds: asOpt(field(m, "memory_ids"), (v) => asArray(v).map(asBig)),
+    memoryIds: asOpt(field(m, "memory_ids"), (v) => asArray(v).map(asU128)),
   };
 }
 
 export interface SubscriptionCursor {
   generation: WireUuid;
   position: bigint;
-}
-
-function asU64(value: unknown): bigint {
-  if (typeof value === "number" && !Number.isSafeInteger(value)) {
-    throw new CborError("expected an exact unsigned integer");
-  }
-  const integer = asBig(value);
-  if (integer < 0n || integer > 0xffff_ffff_ffff_ffffn) {
-    throw new CborError("expected a u64");
-  }
-  return integer;
 }
 
 function asUuidBytes(value: unknown): WireUuid {
@@ -14891,7 +14927,7 @@ export function decodeSubscribe(bytes: Uint8Array): SubscribeRequest {
     filter: decodeSubscriptionFilter(field(m, "filter")),
     includeHistory: asBool(field(m, "include_history")),
     fromCursor: asOpt(field(m, "from_cursor"), decodeSubscriptionCursor),
-    maxInflight: asNum(field(m, "max_inflight")),
+    maxInflight: asU32(field(m, "max_inflight")),
     actAs: decodeOptActAs(m),
   };
 }
@@ -14933,17 +14969,17 @@ function encodeEdgeEventPayload(e: EdgeEventPayload): Map<string, unknown> {
 function decodeEdgeEventPayload(value: unknown): EdgeEventPayload {
   const m = asMap(value);
   return {
-    fromKind: asNum(field(m, "from_kind")),
+    fromKind: asU8(field(m, "from_kind")),
     fromId: asBytes(field(m, "from_id")),
-    toKind: asNum(field(m, "to_kind")),
+    toKind: asU8(field(m, "to_kind")),
     toId: asBytes(field(m, "to_id")),
-    edgeKindTag: asNum(field(m, "edge_kind_tag")),
-    edgeKindByte: asNum(field(m, "edge_kind_byte")),
-    relationTypeId: asOpt(field(m, "relation_type_id"), asNum),
-    weight: asNum(field(m, "weight")),
+    edgeKindTag: asU8(field(m, "edge_kind_tag")),
+    edgeKindByte: asU8(field(m, "edge_kind_byte")),
+    relationTypeId: asOpt(field(m, "relation_type_id"), asU32),
+    weight: asFloat(field(m, "weight")),
     relationId: asOptBytes(field(m, "relation_id")),
     supersededRelationId: asOptBytes(field(m, "superseded_relation_id")),
-    origin: asNum(field(m, "origin")),
+    origin: asU8(field(m, "origin")),
   };
 }
 
@@ -15184,7 +15220,7 @@ function decodeGraphEventPayload(value: unknown): GraphEventPayload {
       kind: "EntityCreated",
       value: {
         entityId: asBytes(field(e, "entity_id")),
-        entityTypeId: asNum(field(e, "entity_type_id")),
+        entityTypeId: asU32(field(e, "entity_type_id")),
         canonicalName: asStr(field(e, "canonical_name")),
       },
     };
@@ -15195,7 +15231,7 @@ function decodeGraphEventPayload(value: unknown): GraphEventPayload {
       kind: "EntityUpdated",
       value: {
         entityId: asBytes(field(e, "entity_id")),
-        entityTypeId: asNum(field(e, "entity_type_id")),
+        entityTypeId: asU32(field(e, "entity_type_id")),
         canonicalName: asOpt(field(e, "canonical_name"), asStr),
         embeddingVersionChanged: asBool(field(e, "embedding_version_changed")),
       },
@@ -15221,9 +15257,9 @@ function decodeGraphEventPayload(value: unknown): GraphEventPayload {
         survivor: asBytes(field(e, "survivor")),
         merged: asBytes(field(e, "merged")),
         auditId: asBytes(field(e, "audit_id")),
-        confidence: asNum(field(e, "confidence")),
-        statementsRerouted: asNum(field(e, "statements_rerouted")),
-        relationsRerouted: asNum(field(e, "relations_rerouted")),
+        confidence: asFloat(field(e, "confidence")),
+        statementsRerouted: asU32(field(e, "statements_rerouted")),
+        relationsRerouted: asU32(field(e, "relations_rerouted")),
       },
     };
   }
@@ -15251,10 +15287,10 @@ function decodeGraphEventPayload(value: unknown): GraphEventPayload {
       kind: "StatementCreated",
       value: {
         statementId: asBytes(field(e, "statement_id")),
-        kind: asNum(field(e, "kind")),
+        kind: asU8(field(e, "kind")),
         subject: asBytes(field(e, "subject")),
         predicate: asStr(field(e, "predicate")),
-        confidence: asNum(field(e, "confidence")),
+        confidence: asFloat(field(e, "confidence")),
         polarity: asTextEnum(field(e, "polarity"), assertionPolarities),
       },
     };
@@ -15312,8 +15348,8 @@ function decodeGraphEventPayload(value: unknown): GraphEventPayload {
       kind: "SchemaUpdated",
       value: {
         namespace: asStr(field(e, "namespace")),
-        fromVersion: asNum(field(e, "from_version")),
-        toVersion: asNum(field(e, "to_version")),
+        fromVersion: asU32(field(e, "from_version")),
+        toVersion: asU32(field(e, "to_version")),
       },
     };
   }
@@ -15598,18 +15634,18 @@ function decodeJournalEvent(value: unknown): SubscriptionJournalEvent {
         type,
         data: {
           cursor,
-          memoryId: asMemoryId(field(data, "memory_id")),
-          supersededBy: asMemoryId(field(data, "superseded_by")),
+          memoryId: asU128(field(data, "memory_id")),
+          supersededBy: asU128(field(data, "superseded_by")),
         },
       };
     case "restored":
-      return { type, data: { cursor, memoryId: asMemoryId(field(data, "memory_id")) } };
+      return { type, data: { cursor, memoryId: asU128(field(data, "memory_id")) } };
     case "forgotten":
       return {
         type,
         data: {
           cursor,
-          memoryId: asMemoryId(field(data, "memory_id")),
+          memoryId: asU128(field(data, "memory_id")),
           mode: asWireEnum(field(data, "mode"), ForgetMode) as ForgetMode,
         },
       };
@@ -15619,7 +15655,7 @@ function decodeJournalEvent(value: unknown): SubscriptionJournalEvent {
 }
 
 function decodeJournalMemoryId(m: Map<string, unknown>): { memoryId?: bigint } {
-  const memoryId = asOpt(m.get("memory_id"), asMemoryId);
+  const memoryId = asOpt(m.get("memory_id"), asU128);
   return memoryId === null ? {} : { memoryId };
 }
 
@@ -15688,13 +15724,13 @@ export function decodeSubscriptionEvent(bytes: Uint8Array): SubscriptionEvent {
     ...decodeJournalMemoryId(m),
     sessionId: asU64(field(m, "session_id")),
     text: asStr(field(m, "text")),
-    kind: asNum(field(m, "kind")),
-    salience: asNum(field(m, "salience")),
+    kind: asU8(field(m, "kind")),
+    salience: asFloat(field(m, "salience")),
     timestampUnixNanos: asU64(field(m, "timestamp_unix_nanos")),
     lsn: asU64(field(m, "lsn")),
     graphPayload: asOpt(field(m, "graph_payload"), decodeGraphEventPayload),
     edgePayload: asOpt(field(m, "edge_payload"), decodeEdgeEventPayload),
-    stageKind: asOpt(field(m, "stage_kind"), (v) => asNum(v)),
+    stageKind: asOpt(field(m, "stage_kind"), (v) => asU8(v)),
     stageOutcome: asOpt(
       field(m, "stage_outcome"),
       (v) => asWireEnum(v, StageOutcome) as StageOutcome,
@@ -15716,7 +15752,7 @@ export function encodeUnsubscribe(p: UnsubscribeRequest): Uint8Array {
 /** Decode an UNSUBSCRIBE (`0x0031`) request payload. */
 export function decodeUnsubscribe(bytes: Uint8Array): UnsubscribeRequest {
   const m = asMap(fromCbor(bytes));
-  return { targetStreamId: asNum(field(m, "target_stream_id")) };
+  return { targetStreamId: asU32(field(m, "target_stream_id")) };
 }
 
 /** UNSUBSCRIBE_RESP (`0x00B1`): the torn-down stream id and the final journal cursor delivered. */
@@ -15739,7 +15775,7 @@ export function encodeUnsubscribeResponse(p: UnsubscribeResponse): Uint8Array {
 export function decodeUnsubscribeResponse(bytes: Uint8Array): UnsubscribeResponse {
   const m = asMap(fromCbor(bytes));
   return {
-    targetStreamId: asNum(field(m, "target_stream_id")),
+    targetStreamId: asU32(field(m, "target_stream_id")),
     finalCursor: asOpt(field(m, "final_cursor"), decodeSubscriptionCursor),
   };
 }
@@ -15782,7 +15818,7 @@ export function decodeEntityUpdate(bytes: Uint8Array): EntityUpdateRequest {
     entityId: asBytes(field(m, "entity_id")),
     canonicalName: asStr(field(m, "canonical_name")),
     aliases: asArray(field(m, "aliases")).map(asStr),
-    attributesBlob: Uint8Array.from(asArray(field(m, "attributes_blob")).map(asNum)),
+    attributesBlob: Uint8Array.from(asArray(field(m, "attributes_blob")).map(asU8)),
     actAs: decodeOptActAs(m),
   };
 }
@@ -15880,7 +15916,7 @@ export function decodeEntityMerge(bytes: Uint8Array): EntityMergeRequest {
   return {
     survivor: asBytes(field(m, "survivor")),
     merged: asBytes(field(m, "merged")),
-    confidence: asNum(field(m, "confidence")),
+    confidence: asFloat(field(m, "confidence")),
     reason: asStr(field(m, "reason")),
     actAs: decodeOptActAs(m),
   };
@@ -15907,7 +15943,7 @@ export function decodeEntityMergeResponse(bytes: Uint8Array): EntityMergeRespons
   const m = asMap(fromCbor(bytes));
   return {
     auditId: asBytes(field(m, "audit_id")),
-    gracePeriodSeconds: asBig(field(m, "grace_period_seconds")),
+    gracePeriodSeconds: asU64(field(m, "grace_period_seconds")),
   };
 }
 
@@ -15994,7 +16030,7 @@ export function encodeEntityTombstoneResponse(p: EntityTombstoneResponse): Uint8
 /** Decode an ENTITY_TOMBSTONE_RESP (`0x01B8`) payload. */
 export function decodeEntityTombstoneResponse(bytes: Uint8Array): EntityTombstoneResponse {
   const m = asMap(fromCbor(bytes));
-  return { tombstonedAtUnixNanos: asBig(field(m, "tombstoned_at_unix_nanos")) };
+  return { tombstonedAtUnixNanos: asU64(field(m, "tombstoned_at_unix_nanos")) };
 }
 
 // ---------------------------------------------------------------------------
@@ -16059,7 +16095,7 @@ export function decodeStatementSupersedeResponse(bytes: Uint8Array): StatementSu
   return {
     newStatementId: asBytes(field(m, "new_statement_id")),
     chainRoot: asBytes(field(m, "chain_root")),
-    version: asNum(field(m, "version")),
+    version: asU32(field(m, "version")),
   };
 }
 
@@ -16092,7 +16128,7 @@ export function decodeStatementReason(bytes: Uint8Array): StatementReasonRequest
   const m = asMap(fromCbor(bytes));
   return {
     statementId: asBytes(field(m, "statement_id")),
-    reason: asNum(field(m, "reason")),
+    reason: asU8(field(m, "reason")),
     reasonMessage: asStr(field(m, "reason_message")),
     actAs: decodeOptActAs(m),
   };
@@ -16123,7 +16159,7 @@ export function encodeStatementTombstoneResponse(p: StatementTombstoneResponse):
 /** Decode a STATEMENT_TOMBSTONE_RESP (`0x01C3`) payload. */
 export function decodeStatementTombstoneResponse(bytes: Uint8Array): StatementTombstoneResponse {
   const m = asMap(fromCbor(bytes));
-  return { tombstonedAtUnixNanos: asBig(field(m, "tombstoned_at_unix_nanos")) };
+  return { tombstonedAtUnixNanos: asU64(field(m, "tombstoned_at_unix_nanos")) };
 }
 
 /** STATEMENT_RETRACT_RESP (`0x01C4`). Retracted-at + scheduled zero-at. */
@@ -16146,8 +16182,8 @@ export function encodeStatementRetractResponse(p: StatementRetractResponse): Uin
 export function decodeStatementRetractResponse(bytes: Uint8Array): StatementRetractResponse {
   const m = asMap(fromCbor(bytes));
   return {
-    retractedAtUnixNanos: asBig(field(m, "retracted_at_unix_nanos")),
-    willZeroAtUnixNanos: asBig(field(m, "will_zero_at_unix_nanos")),
+    retractedAtUnixNanos: asU64(field(m, "retracted_at_unix_nanos")),
+    willZeroAtUnixNanos: asU64(field(m, "will_zero_at_unix_nanos")),
   };
 }
 
@@ -16237,8 +16273,8 @@ export function decodeStatementResolveConflictResponse(
 ): StatementResolveConflictResponse {
   const m = asMap(fromCbor(bytes));
   return {
-    resolvedAtUnixNanos: asBig(field(m, "resolved_at_unix_nanos")),
-    supersededCount: asNum(field(m, "superseded_count")),
+    resolvedAtUnixNanos: asU64(field(m, "resolved_at_unix_nanos")),
+    supersededCount: asU32(field(m, "superseded_count")),
   };
 }
 
@@ -16315,8 +16351,8 @@ export function encodeStatementVoidResponse(p: StatementVoidResponse): Uint8Arra
 export function decodeStatementVoidResponse(bytes: Uint8Array): StatementVoidResponse {
   const m = asMap(fromCbor(bytes));
   return {
-    voidedAtUnixNanos: asBig(field(m, "voided_at_unix_nanos")),
-    revertedValidToCount: asNum(field(m, "reverted_valid_to_count")),
+    voidedAtUnixNanos: asU64(field(m, "voided_at_unix_nanos")),
+    revertedValidToCount: asU32(field(m, "reverted_valid_to_count")),
   };
 }
 
@@ -16363,7 +16399,7 @@ export function decodeStatementRetier(bytes: Uint8Array): StatementRetierRequest
   const m = asMap(fromCbor(bytes));
   return {
     statementId: asBytes(field(m, "statement_id")),
-    newTier: asNum(field(m, "new_tier")),
+    newTier: asU8(field(m, "new_tier")),
     reasonMessage: asStr(field(m, "reason_message")),
     actAs: decodeOptActAs(m),
   };
@@ -16392,8 +16428,8 @@ export function encodeStatementRetierResponse(p: StatementRetierResponse): Uint8
 export function decodeStatementRetierResponse(bytes: Uint8Array): StatementRetierResponse {
   const m = asMap(fromCbor(bytes));
   return {
-    retieredAtUnixNanos: asBig(field(m, "retiered_at_unix_nanos")),
-    previousTier: asNum(field(m, "previous_tier")),
+    retieredAtUnixNanos: asU64(field(m, "retiered_at_unix_nanos")),
+    previousTier: asU8(field(m, "previous_tier")),
   };
 }
 
@@ -16439,8 +16475,8 @@ export function decodeStatementHistory(bytes: Uint8Array): StatementHistoryReque
   return {
     anchorId: asBytes(field(m, "anchor_id")),
     includeTombstoned: asBool(field(m, "include_tombstoned")),
-    limit: asNum(field(m, "limit")),
-    cursor: Uint8Array.from(asArray(field(m, "cursor")).map(asNum)),
+    limit: asU32(field(m, "limit")),
+    cursor: Uint8Array.from(asArray(field(m, "cursor")).map(asU8)),
     actAs: decodeOptActAs(m),
   };
 }
@@ -16478,8 +16514,8 @@ export function decodeStatementHistoryResponseFrame(
   return {
     items: asArray(field(m, "items")).map(decodeStatementView),
     chainRoot: asBytes(field(m, "chain_root")),
-    totalVersions: asNum(field(m, "total_versions")),
-    nextCursor: Uint8Array.from(asArray(field(m, "next_cursor")).map(asNum)),
+    totalVersions: asU32(field(m, "total_versions")),
+    nextCursor: Uint8Array.from(asArray(field(m, "next_cursor")).map(asU8)),
     isFinal: asBool(field(m, "is_final")),
   };
 }
@@ -16654,7 +16690,7 @@ export function decodeLlmCredentialPutResponse(bytes: Uint8Array): LlmCredential
     baseUrl: asStr(field(m, "base_url")),
     model: asStr(field(m, "model")),
     fingerprint: asStr(field(m, "fingerprint")),
-    createdAtUnixNanos: asBig(field(m, "created_at_unix_nanos")),
+    createdAtUnixNanos: asU64(field(m, "created_at_unix_nanos")),
     replaced: asBool(field(m, "replaced")),
   };
 }
@@ -16718,7 +16754,7 @@ export function decodeLlmCredentialGetResponse(bytes: Uint8Array): LlmCredential
       baseUrl: asStr(field(c, "base_url")),
       model: asStr(field(c, "model")),
       fingerprint: asStr(field(c, "fingerprint")),
-      createdAtUnixNanos: asBig(field(c, "created_at_unix_nanos")),
+      createdAtUnixNanos: asU64(field(c, "created_at_unix_nanos")),
       inherited: asBool(field(c, "inherited")),
     },
   };
@@ -16875,7 +16911,7 @@ function decodeEmbedCredentialView(value: unknown): EmbedCredentialView {
     model: asStr(field(c, "model")),
     vectorSpace: asStr(field(c, "vector_space")),
     fingerprint: asStr(field(c, "fingerprint")),
-    createdAtUnixNanos: asBig(field(c, "created_at_unix_nanos")),
+    createdAtUnixNanos: asU64(field(c, "created_at_unix_nanos")),
     inherited: asBool(field(c, "inherited")),
   };
 }
@@ -16971,7 +17007,7 @@ export function decodeEmbedCredentialPutResponse(bytes: Uint8Array): EmbedCreden
     model: asStr(field(m, "model")),
     vectorSpace: asStr(field(m, "vector_space")),
     fingerprint: asStr(field(m, "fingerprint")),
-    createdAtUnixNanos: asBig(field(m, "created_at_unix_nanos")),
+    createdAtUnixNanos: asU64(field(m, "created_at_unix_nanos")),
     replaced: asBool(field(m, "replaced")),
     probe: asStr(field(m, "probe")) as EmbedCredentialProbeOutcome,
   };
@@ -17149,10 +17185,10 @@ export function decodeEntityTypeListResponse(bytes: Uint8Array): EntityTypeListR
     items: asArray(field(m, "items")).map((v) => {
       const im = asMap(v);
       return {
-        entityTypeId: asNum(field(im, "entity_type_id")),
+        entityTypeId: asU32(field(im, "entity_type_id")),
         typeQname: asStr(field(im, "type_qname")),
         declared: asBool(field(im, "declared")),
-        createdAtUnixNanos: asBig(field(im, "created_at_unix_nanos")),
+        createdAtUnixNanos: asU64(field(im, "created_at_unix_nanos")),
       };
     }),
     nextCursor: decodeByteArray(field(m, "next_cursor")),
@@ -17172,7 +17208,7 @@ export function encodeAdminListMergeProposals(p: AdminListMergeProposalsRequest)
 export function decodeAdminListMergeProposals(bytes: Uint8Array): AdminListMergeProposalsRequest {
   const m = asMap(fromCbor(bytes));
   return {
-    limit: asNum(field(m, "limit")),
+    limit: asU32(field(m, "limit")),
   };
 }
 
@@ -17212,13 +17248,13 @@ function mergeProposalViewFromValue(value: unknown): MergeProposalView {
     proposalId: asBytes(field(m, "proposal_id")),
     sourceEntity: asBytes(field(m, "source_entity")),
     candidateEntity: asBytes(field(m, "candidate_entity")),
-    confidence: asNum(field(m, "confidence")),
-    tierThatProposed: asNum(field(m, "tier_that_proposed")),
-    status: asNum(field(m, "status")),
-    proposedAtUnixNanos: asBig(field(m, "proposed_at_unix_nanos")),
-    lastRecheckConfidence: asNum(field(m, "last_recheck_confidence")),
-    lastRecheckUnixNanos: asBig(field(m, "last_recheck_unix_nanos")),
-    resolvedAtUnixNanos: asBig(field(m, "resolved_at_unix_nanos")),
+    confidence: asFloat(field(m, "confidence")),
+    tierThatProposed: asU8(field(m, "tier_that_proposed")),
+    status: asU8(field(m, "status")),
+    proposedAtUnixNanos: asU64(field(m, "proposed_at_unix_nanos")),
+    lastRecheckConfidence: asFloat(field(m, "last_recheck_confidence")),
+    lastRecheckUnixNanos: asU64(field(m, "last_recheck_unix_nanos")),
+    resolvedAtUnixNanos: asU64(field(m, "resolved_at_unix_nanos")),
   };
 }
 
@@ -17323,7 +17359,7 @@ export function decodeAdminListPendingContradictions(
 ): AdminListPendingContradictionsRequest {
   const m = asMap(fromCbor(bytes));
   return {
-    limit: asNum(field(m, "limit")),
+    limit: asU32(field(m, "limit")),
   };
 }
 
@@ -17352,10 +17388,10 @@ function contradictionAuditViewFromValue(value: unknown): ContradictionAuditView
   return {
     auditId: asBytes(field(m, "audit_id")),
     subjectId: asBytes(field(m, "subject_id")),
-    predicateId: asNum(field(m, "predicate_id")),
+    predicateId: asU32(field(m, "predicate_id")),
     contradictingStatementIds: asArray(field(m, "contradicting_statement_ids")).map(asBytes),
-    detectedAtUnixNanos: asBig(field(m, "detected_at_unix_nanos")),
-    outcome: asNum(field(m, "outcome")),
+    detectedAtUnixNanos: asU64(field(m, "detected_at_unix_nanos")),
+    outcome: asU8(field(m, "outcome")),
   };
 }
 
@@ -17383,18 +17419,6 @@ export function decodeAdminListPendingContradictionsResponse(
 }
 
 // Native event operators and diagnostic projections.
-
-function asEventBig(value: unknown, bits: number): bigint {
-  const integer = asExactBig(value);
-  if (integer < 0n || integer >= 1n << BigInt(bits)) {
-    throw new CborError(`expected an unsigned ${bits}-bit integer`);
-  }
-  return integer;
-}
-
-function asEventNumber(value: unknown, bits: number): number {
-  return Number(asEventBig(value, bits));
-}
 
 function distinctEventEntities(values: Uint8Array[]): Uint8Array[] {
   const distinct = new Map<string, Uint8Array>();
@@ -17425,15 +17449,11 @@ function decodeEventScalar(value: unknown): StatementValueWire {
   if (tag === "Blob") {
     return {
       kind: "Blob",
-      value: Uint8Array.from(asArray(entry).map((byte) => asEventNumber(byte, 8))),
+      value: Uint8Array.from(asArray(entry).map((byte) => asU8(byte))),
     };
   }
   if (tag === "UnixNanos") return { kind: "UnixNanos", value: asU64(entry) };
-  if (tag === "Integer") {
-    const integer = asExactBig(entry);
-    if (integer < -(1n << 63n) || integer >= 1n << 63n) throw new CborError("expected an i64");
-    return { kind: "Integer", value: integer };
-  }
+  if (tag === "Integer") return { kind: "Integer", value: asI64(entry) };
   return decodeStatementValue(value);
 }
 
@@ -17508,7 +17528,7 @@ function decodeEventOperator(value: unknown): EventOperator {
         operand: decodeEventOperand(field(map, "operand")),
         projection: decodeEventProjection(field(map, "projection")),
         cursor: map.has("cursor") ? asBytes(field(map, "cursor")) : null,
-        pageSize: asOpt(map.get("page_size"), (entry) => asEventNumber(entry, 32)),
+        pageSize: asOpt(map.get("page_size"), (entry) => asU32(entry)),
       };
     }
     case "count_distinct": {
@@ -17526,7 +17546,7 @@ function decodeEventOperator(value: unknown): EventOperator {
         operands: asArray(field(map, "operands")).map(decodeEventOperand),
         projection: decodeEventProjection(field(map, "projection")),
         cursor: map.has("cursor") ? asBytes(field(map, "cursor")) : null,
-        pageSize: asOpt(map.get("page_size"), (entry) => asEventNumber(entry, 32)),
+        pageSize: asOpt(map.get("page_size"), (entry) => asU32(entry)),
       };
     }
     case "time_window": {
@@ -17537,7 +17557,7 @@ function decodeEventOperator(value: unknown): EventOperator {
         projection: decodeEventProjection(field(map, "projection")),
         interval: decodeEventInterval(field(map, "interval")),
         cursor: map.has("cursor") ? asBytes(field(map, "cursor")) : null,
-        pageSize: asOpt(map.get("page_size"), (entry) => asEventNumber(entry, 32)),
+        pageSize: asOpt(map.get("page_size"), (entry) => asU32(entry)),
       };
     }
     default:
@@ -17570,7 +17590,7 @@ function decodeEventProjection(value: unknown): EventProjection {
       closedMap(map, ["kind", "schema_type"]);
       return {
         kind: "value",
-        schemaType: asOpt(map.get("schema_type"), (entry) => asEventNumber(entry, 32)),
+        schemaType: asOpt(map.get("schema_type"), (entry) => asU32(entry)),
       };
     }
     default:
@@ -17621,7 +17641,7 @@ function decodeEventResult(value: unknown): EventResult {
       closedMap(map, ["status", "total", "witnesses", "more_witnesses"]);
       return {
         status: "complete_count",
-        total: asEventBig(field(map, "total"), 64),
+        total: asU64(field(map, "total")),
         witnesses: checkedEventWitnesses(asArray(field(map, "witnesses")).map(decodeEventWitness)),
         moreWitnesses: asBool(field(map, "more_witnesses")),
       };
@@ -17748,7 +17768,7 @@ function decodeRecallTraceSlot(value: unknown): RecallTraceSlot {
     case "subject": {
       return {
         kind: "subject",
-        operand: asEventNumber(field(map, "operand"), 32),
+        operand: asU32(field(map, "operand")),
         direction: asOpt(
           map.get("direction"),
           (entry) => asWireEnum(entry, EdgeDirectionWire) as EdgeDirectionWire,
@@ -17762,7 +17782,7 @@ function decodeRecallTraceSlot(value: unknown): RecallTraceSlot {
       return {
         kind: "relation",
         resolution: decodeRecallTraceSlotResolution(field(map, "resolution"), (entry) =>
-          asEventNumber(entry, 32),
+          asU32(entry),
         ),
       };
     }
@@ -17770,7 +17790,7 @@ function decodeRecallTraceSlot(value: unknown): RecallTraceSlot {
       return {
         kind: "answer_type",
         resolution: decodeRecallTraceSlotResolution(field(map, "resolution"), (entry) =>
-          asEventNumber(entry, 32),
+          asU32(entry),
         ),
       };
     }
@@ -17831,7 +17851,7 @@ function decodeRecallTraceSlotResolution<T>(
       return { status: "unknown" };
     }
     case "ambiguous": {
-      return { status: "ambiguous", matches: asEventBig(field(map, "matches"), 64) };
+      return { status: "ambiguous", matches: asU64(field(map, "matches")) };
     }
     case "resolved": {
       return { status: "resolved", value: decode(field(map, "value")) };
@@ -17870,7 +17890,7 @@ function decodeRecallTraceClauseKind(value: unknown): RecallTraceClauseKind {
       return { kind: "term" };
     }
     case "phrase": {
-      return { kind: "phrase", slop: asEventNumber(field(map, "slop"), 32) };
+      return { kind: "phrase", slop: asU32(field(map, "slop")) };
     }
     case "filter": {
       return { kind: "filter" };
@@ -17982,7 +18002,7 @@ function decodeTraceEvidenceId(value: unknown): TraceEvidenceId {
   const [kind, id] = asTagged(value);
   switch (kind) {
     case "memory":
-      return { kind, id: asEventBig(id, 128) };
+      return { kind, id: asU128(id) };
     case "fact":
     case "event":
     case "episode":
@@ -18256,7 +18276,7 @@ function decodeInspectPostingKey(value: unknown): InspectPostingKey {
       };
     }
     case "predicate": {
-      return { kind: "predicate", predicateId: asEventNumber(field(map, "predicate_id"), 32) };
+      return { kind: "predicate", predicateId: asU32(field(map, "predicate_id")) };
     }
     case "role": {
       return {
@@ -18394,7 +18414,7 @@ function decodeEventOperand(value: unknown): EventOperand {
     ),
     predicateIds: distinctEventPredicates(
       asArray(map.get("predicate_ids") === undefined ? [] : field(map, "predicate_ids")).map(
-        (entry) => asEventNumber(entry, 32),
+        (entry) => asU32(entry),
       ),
     ),
   };
@@ -18438,7 +18458,7 @@ function encodeEventWitness(value: EventWitness): Map<string, unknown> {
 function decodeEventWitness(value: unknown): EventWitness {
   const map = closedMap(value, ["memory_id", "span"]);
   return {
-    memoryId: asMemoryId(field(map, "memory_id")),
+    memoryId: asU128(field(map, "memory_id")),
     span: decodeTraceSpan(field(map, "span")),
   };
 }
@@ -18463,7 +18483,7 @@ function encodeTraceSection<T>(
 function decodeTraceSection<T>(value: unknown, decode: (value: unknown) => T): TraceSection<T> {
   const map = asMap(value);
   return {
-    observed: asEventBig(field(map, "observed"), 64),
+    observed: asU64(field(map, "observed")),
     rows: asArray(field(map, "rows")).map(decode),
     truncated: asBool(field(map, "truncated")),
   };
@@ -18484,8 +18504,8 @@ function encodeTraceSpan(value: TraceSpan): Map<string, unknown> {
 function decodeTraceSpan(value: unknown): TraceSpan {
   const map = closedMap(value, ["start", "end"]);
   const result: TraceSpan = {
-    start: asEventNumber(field(map, "start"), 32),
-    end: asEventNumber(field(map, "end"), 32),
+    start: asU32(field(map, "start")),
+    end: asU32(field(map, "end")),
   };
   if (result.start >= result.end) throw new CborError("interval start must precede its end");
   return result;
@@ -18506,7 +18526,7 @@ function encodeTraceCitation(value: TraceCitation): Map<string, unknown> {
 function decodeTraceCitation(value: unknown): TraceCitation {
   const map = asMap(value);
   return {
-    memoryId: asEventBig(field(map, "memory_id"), 128),
+    memoryId: asU128(field(map, "memory_id")),
     span: decodeTraceSpan(field(map, "span")),
   };
 }
@@ -18541,7 +18561,7 @@ function decodeRecallTraceIdentity(value: unknown): RecallTraceIdentity {
     namespaceId: asUuidBytes(field(map, "namespace_id")),
     spaceId: asUuidBytes(field(map, "space_id")),
     generationId: asUuidBytes(field(map, "generation_id")),
-    recordsFrontier: asEventBig(field(map, "records_frontier"), 64),
+    recordsFrontier: asU64(field(map, "records_frontier")),
     overlay: asOpt(map.get("overlay"), decodeRecallTraceOverlay),
   };
 }
@@ -18562,7 +18582,7 @@ function decodeRecallTraceOverlay(value: unknown): RecallTraceOverlay {
   const map = asMap(value);
   return {
     transactionId: asUuidBytes(field(map, "transaction_id")),
-    frontier: asEventBig(field(map, "frontier"), 64),
+    frontier: asU64(field(map, "frontier")),
   };
 }
 
@@ -18643,8 +18663,8 @@ function encodeTraceTimeBounds(value: TraceTimeBounds): Map<string, unknown> {
 function decodeTraceTimeBounds(value: unknown): TraceTimeBounds {
   const map = asMap(value);
   return {
-    fromUnixNanos: asOpt(map.get("from_unix_nanos"), (entry) => asEventBig(entry, 64)),
-    untilUnixNanos: asOpt(map.get("until_unix_nanos"), (entry) => asEventBig(entry, 64)),
+    fromUnixNanos: asOpt(map.get("from_unix_nanos"), (entry) => asU64(entry)),
+    untilUnixNanos: asOpt(map.get("until_unix_nanos"), (entry) => asU64(entry)),
   };
 }
 
@@ -18713,8 +18733,8 @@ function decodeRecallTraceLaneBudget(value: unknown): RecallTraceLaneBudget {
       asTextEnum(entry, recallTraceLexicalFallbackValues),
     ),
     work: asTextEnum(field(map, "work"), recallTraceWorkValues),
-    ceiling: asEventBig(field(map, "ceiling"), 64),
-    consumed: asEventBig(field(map, "consumed"), 64),
+    ceiling: asU64(field(map, "ceiling")),
+    consumed: asU64(field(map, "consumed")),
     firstStop: asOpt(map.get("first_stop"), (entry) => asTextEnum(entry, recallTraceStopValues)),
   };
 }
@@ -18746,8 +18766,8 @@ function decodeRecallTraceDisposition(value: unknown): RecallTraceDisposition {
   return {
     lane: asTextEnum(field(map, "lane"), recallTraceLaneValues),
     admission: decodeRecallTraceAdmission(field(map, "admission")),
-    count: asEventBig(field(map, "count"), 64),
-    sourceMemoryId: asOpt(map.get("source_memory_id"), (entry) => asEventBig(entry, 128)),
+    count: asU64(field(map, "count")),
+    sourceMemoryId: asOpt(map.get("source_memory_id"), (entry) => asU128(entry)),
     documentId: asOpt(map.get("document_id"), asUuidBytes),
     documentKind: asOpt(map.get("document_kind"), (entry) =>
       asTextEnum(entry, traceDocumentKindValues),
@@ -18779,12 +18799,12 @@ function encodeRecallTraceRanks(value: RecallTraceRanks): Map<string, unknown> {
 function decodeRecallTraceRanks(value: unknown): RecallTraceRanks {
   const map = asMap(value);
   return {
-    memoryId: asEventBig(field(map, "memory_id"), 128),
+    memoryId: asU128(field(map, "memory_id")),
     backend: asOpt(map.get("backend"), (entry) => asTextEnum(entry, traceReadBackendValues)),
     lane: asOpt(map.get("lane"), (entry) => asTextEnum(entry, recallTraceLaneValues)),
-    rawRank: asOpt(map.get("raw_rank"), (entry) => asEventNumber(entry, 32)),
-    fusedRank: asOpt(map.get("fused_rank"), (entry) => asEventNumber(entry, 32)),
-    weightedRank: asOpt(map.get("weighted_rank"), (entry) => asEventNumber(entry, 32)),
+    rawRank: asOpt(map.get("raw_rank"), (entry) => asU32(entry)),
+    fusedRank: asOpt(map.get("fused_rank"), (entry) => asU32(entry)),
+    weightedRank: asOpt(map.get("weighted_rank"), (entry) => asU32(entry)),
   };
 }
 
@@ -18809,8 +18829,8 @@ function encodeRecallTraceCoverageRow(value: RecallTraceCoverageRow): Map<string
 function decodeRecallTraceCoverageRow(value: unknown): RecallTraceCoverageRow {
   const map = asMap(value);
   return {
-    memoryId: asEventBig(field(map, "memory_id"), 128),
-    windowAnchorId: asEventBig(field(map, "window_anchor_id"), 128),
+    memoryId: asU128(field(map, "memory_id")),
+    windowAnchorId: asU128(field(map, "window_anchor_id")),
     decision: asTextEnum(field(map, "decision"), recallTraceCoverageDecisionValues),
     newEvidence: asOpt(map.get("new_evidence"), (entry) =>
       decodeTraceSection(entry, decodeTraceEvidenceId),
@@ -18839,9 +18859,9 @@ function encodeRecallTraceHydration(value: RecallTraceHydration): Map<string, un
 function decodeRecallTraceHydration(value: unknown): RecallTraceHydration {
   const map = asMap(value);
   return {
-    windowAnchorId: asEventBig(field(map, "window_anchor_id"), 128),
+    windowAnchorId: asU128(field(map, "window_anchor_id")),
     outcome: asTextEnum(field(map, "outcome"), recallTraceHydrationOutcomeValues),
-    tokensUsed: asEventBig(field(map, "tokens_used"), 64),
+    tokensUsed: asU64(field(map, "tokens_used")),
     witnesses: asOpt(map.get("witnesses"), (entry) =>
       decodeTraceSection(entry, decodeTraceCitation),
     ),
@@ -18946,16 +18966,16 @@ function decodeInspectDerivationTiming(value: unknown): InspectDerivationTiming 
       return {
         stage: asTextEnum(field(stage, "stage"), derivationTimingStages),
         outcome: asTextEnum(field(stage, "outcome"), derivationTimingOutcomes),
-        elapsedNs: asEventBig(field(stage, "elapsed_ns"), 64),
+        elapsedNs: asU64(field(stage, "elapsed_ns")),
       };
     }),
     composeUsage: asOpt(map.get("compose_usage"), (entry) => {
       const usage = asMap(entry);
       return {
-        input: asEventBig(field(usage, "input"), 64),
-        cachedInput: asEventBig(field(usage, "cached_input"), 64),
-        output: asEventBig(field(usage, "output"), 64),
-        reasoning: asEventBig(field(usage, "reasoning"), 64),
+        input: asU64(field(usage, "input")),
+        cachedInput: asU64(field(usage, "cached_input")),
+        output: asU64(field(usage, "output")),
+        reasoning: asU64(field(usage, "reasoning")),
       };
     }),
   };
@@ -19023,8 +19043,8 @@ function encodeTraceOccurrenceId(value: TraceOccurrenceId): Map<string, unknown>
 function decodeTraceOccurrenceId(value: unknown): TraceOccurrenceId {
   const map = asMap(value);
   return {
-    memoryId: asEventBig(field(map, "memory_id"), 128),
-    localId: asEventNumber(field(map, "local_id"), 16),
+    memoryId: asU128(field(map, "memory_id")),
+    localId: asU16(field(map, "local_id")),
   };
 }
 
@@ -19060,11 +19080,11 @@ function decodeInspectOccurrence(value: unknown): InspectOccurrence {
   const map = asMap(value);
   return {
     citation: decodeTraceCitation(field(map, "citation")),
-    localId: asEventNumber(field(map, "local_id"), 16),
+    localId: asU16(field(map, "local_id")),
     canonicalId: decodeTraceOccurrenceId(field(map, "canonical_id")),
     eventId: asOpt(map.get("event_id"), asUuidBytes),
     kind: asTextEnum(field(map, "kind"), inspectOccurrenceKindValues),
-    predicateId: asOpt(map.get("predicate_id"), (entry) => asEventNumber(entry, 32)),
+    predicateId: asOpt(map.get("predicate_id"), (entry) => asU32(entry)),
     createdAt: asOpt(map.get("created_at"), decodeCreatedAt),
     promotedAssertion: asOpt(map.get("promoted_assertion"), decodePromotedAssertion),
     mentions: asOpt(map.get("mentions"), (entry) =>
@@ -19095,7 +19115,7 @@ function decodeInspectMention(value: unknown): InspectMention {
     entityId: asUuidBytes(field(map, "entity_id")),
     role: asTextEnum(field(map, "role"), inspectOccurrenceRoleValues),
     span: decodeTraceSpan(field(map, "span")),
-    extractorId: asOpt(map.get("extractor_id"), (entry) => asEventNumber(entry, 32)),
+    extractorId: asOpt(map.get("extractor_id"), (entry) => asU32(entry)),
   };
 }
 
@@ -19133,7 +19153,7 @@ function decodeInspectRelationshipDocument(value: unknown): InspectRelationshipD
     documentId: asUuidBytes(field(map, "document_id")),
     citation: decodeTraceCitation(field(map, "citation")),
     subjectId: asUuidBytes(field(map, "subject_id")),
-    predicateId: asEventNumber(field(map, "predicate_id"), 32),
+    predicateId: asU32(field(map, "predicate_id")),
     objectId: asUuidBytes(field(map, "object_id")),
     polarity: asTextEnum(field(map, "polarity"), assertionPolarities),
     modality: asTextEnum(field(map, "modality"), assertionModalities),
@@ -19161,7 +19181,7 @@ function decodeInspectSieve(value: unknown): InspectSieve {
   return {
     projection: asTextEnum(field(map, "projection"), inspectProjectionValues),
     reason: asTextEnum(field(map, "reason"), inspectSieveReasonValues),
-    count: asEventBig(field(map, "count"), 64),
+    count: asU64(field(map, "count")),
   };
 }
 
@@ -19190,7 +19210,7 @@ function decodeInspectPostingMembership(value: unknown): InspectPostingMembershi
     key: decodeInspectPostingKey(field(map, "key")),
     citation: decodeTraceCitation(field(map, "citation")),
     present: asBool(field(map, "present")),
-    termFrequency: asOpt(map.get("term_frequency"), (entry) => asEventNumber(entry, 32)),
+    termFrequency: asOpt(map.get("term_frequency"), (entry) => asU32(entry)),
   };
 }
 
@@ -19225,9 +19245,9 @@ function decodeInspectReaderParity(value: unknown): InspectReaderParity {
     index: asTextEnum(field(map, "index"), inspectReaderIndexValues),
     state: asTextEnum(field(map, "state"), inspectReaderStateValues),
     generationId: asUuidBytes(field(map, "generation_id")),
-    recordsFrontier: asEventBig(field(map, "records_frontier"), 64),
+    recordsFrontier: asU64(field(map, "records_frontier")),
     readerGenerationId: asOpt(map.get("reader_generation_id"), asUuidBytes),
-    readerFrontier: asOpt(map.get("reader_frontier"), (entry) => asEventBig(entry, 64)),
+    readerFrontier: asOpt(map.get("reader_frontier"), (entry) => asU64(entry)),
   };
 }
 
@@ -19249,7 +19269,7 @@ function decodeInspectNeighbour(value: unknown): InspectNeighbour {
   const map = asMap(value);
   return {
     direction: asTextEnum(field(map, "direction"), inspectNeighbourDirectionValues),
-    sessionId: asEventBig(field(map, "session_id"), 64),
+    sessionId: asU64(field(map, "session_id")),
     citation: decodeTraceCitation(field(map, "citation")),
   };
 }
@@ -19278,7 +19298,7 @@ export function decodeExtractionReceiptView(value: unknown): ExtractionReceiptVi
   const map = asMap(value);
   return {
     status: asTextEnum(field(map, "status"), extractionAttemptStatusValues),
-    overflowCount: asOpt(map.get("overflow_count"), (entry) => asEventBig(entry, 64)),
+    overflowCount: asOpt(map.get("overflow_count"), (entry) => asU64(entry)),
     stageTotals: asOpt(map.get("stage_totals"), (entry) =>
       decodeTraceSection(entry, decodeExtractionStageTotal),
     ),
@@ -19306,8 +19326,8 @@ function decodeExtractionStageTotal(value: unknown): ExtractionStageTotal {
   const map = asMap(value);
   return {
     stage: asTextEnum(field(map, "stage"), extractionStageValues),
-    examined: asEventBig(field(map, "examined"), 64),
-    dropped: asEventBig(field(map, "dropped"), 64),
+    examined: asU64(field(map, "examined")),
+    dropped: asU64(field(map, "dropped")),
   };
 }
 
@@ -19346,8 +19366,8 @@ function encodeEventInterval(value: EventInterval): Map<string, unknown> {
 function decodeEventInterval(value: unknown): EventInterval {
   const map = closedMap(value, ["start_unix_nanos", "end_unix_nanos"]);
   const result: EventInterval = {
-    startUnixNanos: asEventBig(field(map, "start_unix_nanos"), 64),
-    endUnixNanos: asEventBig(field(map, "end_unix_nanos"), 64),
+    startUnixNanos: asU64(field(map, "start_unix_nanos")),
+    endUnixNanos: asU64(field(map, "end_unix_nanos")),
   };
   if (result.startUnixNanos >= result.endUnixNanos)
     throw new CborError("interval start must precede its end");
