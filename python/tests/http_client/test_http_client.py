@@ -107,6 +107,7 @@ from brain_db_sdk.http.types import (
     LifecycleEvent,
     LifecycleObligation,
     LifecycleStateKind,
+    LiveLaggedEvent,
     MemoryFeedbackItem,
     MemoryFeedbackVerdict,
     MemoryHistoryChange,
@@ -3815,6 +3816,29 @@ def test_subscribe_decodes_named_journal_frames(edge) -> None:
             with pytest.raises(SubscriptionDecodeError, match=rf"forgotten: .*{field}"):
                 next(feed)
             assert feed.last_event_id == "cursor-2"
+
+
+def test_a_live_feed_loss_frame_decodes_and_the_feed_continues(edge) -> None:
+    client, rec = edge
+    headers = {"content-type": "text/event-stream"}
+    restored = 'event: restored\nid: cursor-43\ndata: {"memory_id": "42"}\n\n'
+    notice = 'event: live_lagged\nid: cursor-42\ndata: {"missed": "7"}\n\n'
+    rec.responses = [(200, notice + restored, headers)]
+
+    with client.subscribe() as feed:
+        assert list(feed) == [LiveLaggedEvent("cursor-42", 7), RestoredEvent("cursor-43", "42")]
+        assert feed.last_event_id == "cursor-43"
+
+    for invalid, field in [
+        ('event: live_lagged\ndata: {"missed": "7"}\n\n', "cursor"),
+        ('event: live_lagged\nid: cursor-44\ndata: {"missed": 7}\n\n', "missed"),
+    ]:
+        rec.responses = [(200, restored + invalid, headers)]
+        with client.subscribe() as feed:
+            assert next(feed) == RestoredEvent("cursor-43", "42")
+            with pytest.raises(SubscriptionDecodeError, match=rf"live_lagged: .*{field}"):
+                next(feed)
+            assert feed.last_event_id == "cursor-43"
 
 
 def test_a_whoami_without_a_slug_names_the_space_by_its_id(edge) -> None:

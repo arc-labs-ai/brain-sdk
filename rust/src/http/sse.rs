@@ -13,8 +13,8 @@ use futures_util::{Stream, StreamExt};
 use super::error::BrainHttpError;
 use super::protocol_error;
 use super::types::{
-    ForgottenEvent, HttpReceipt, LaggedEvent, LifecycleEvent, RestoredEvent, SubscriptionClosed,
-    SubscriptionEvent, SupersededEvent,
+    ForgottenEvent, HttpReceipt, LaggedEvent, LifecycleEvent, LiveLaggedEvent, RestoredEvent,
+    SubscriptionClosed, SubscriptionEvent, SupersededEvent,
 };
 
 /// What arrived on the feed.
@@ -34,6 +34,10 @@ pub enum FeedItem {
     Forgotten(ForgottenEvent),
     /// The reader fell behind journal retention. The stream can continue.
     Lagged(LaggedEvent),
+    /// The reader fell behind the live feed and lost live business events.
+    /// The journal lost nothing and the stream continues; the live feed has
+    /// no replay, so refetch the affected state.
+    LiveLagged(LiveLaggedEvent),
     /// The feed closed. Always the last item, and it carries where the feed
     /// got to so the next connection can resume exactly rather than guess.
     Closed(SubscriptionClosed),
@@ -231,6 +235,9 @@ impl Subscription {
             Some("restored") => RestoredEvent::decode(data, cursor()?).map(FeedItem::Restored),
             Some("forgotten") => ForgottenEvent::decode(data, cursor()?).map(FeedItem::Forgotten),
             Some("lagged") => LaggedEvent::decode(data, cursor()?).map(FeedItem::Lagged),
+            Some("live_lagged") => {
+                LiveLaggedEvent::decode(data, cursor()?).map(FeedItem::LiveLagged)
+            }
             _ => serde_json::from_str(data).map(|event| FeedItem::Event(Box::new(event))),
         };
         item.map_err(|error| {
@@ -408,6 +415,56 @@ data: {"memory_id":"42","mode":"soft"}
             assert!(error.message.contains("forgotten"));
             assert!(error.message.contains(detail));
             assert_eq!(sub.last_event_id(), Some("journal:3"));
+            assert!(sub.next().await.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_live_feed_loss_frame_decodes_and_the_feed_continues() {
+        let frames = r#"event: live_lagged
+id: journal:42
+data: {"missed":"7"}
+
+event: restored
+id: journal:43
+data: {"memory_id":"42"}
+
+"#;
+        let mut sub = Subscription {
+            server_request_id: None,
+            stream: Some(Box::new(futures_util::stream::empty())),
+            buf: frames.as_bytes().to_vec(),
+            event_name: None,
+            data: String::new(),
+            last_id: None,
+            frame_id: None,
+        };
+        let Some(Ok(FeedItem::LiveLagged(event))) = sub.next().await else {
+            panic!("expected a live_lagged notice");
+        };
+        assert_eq!(event.missed, 7);
+        assert_eq!(event.cursor(), "journal:42");
+        assert_eq!(sub.last_event_id(), Some("journal:42"));
+        let Some(Ok(FeedItem::Restored(event))) = sub.next().await else {
+            panic!("expected the feed to continue after the notice");
+        };
+        assert_eq!(event.cursor(), "journal:43");
+
+        for (frame, detail) in [
+            (
+                "event: live_lagged\ndata: {\"missed\":\"7\"}\n\n",
+                "no event ID",
+            ),
+            (
+                "event: live_lagged\nid: journal:44\ndata: {\"missed\":7}\n\n",
+                "live_lagged",
+            ),
+        ] {
+            sub.stream = Some(Box::new(futures_util::stream::empty()));
+            sub.buf.extend_from_slice(frame.as_bytes());
+            let error = sub.next().await.expect("frame arrives").unwrap_err();
+            assert_eq!(error.code, "protocol");
+            assert!(error.message.contains(detail), "{}", error.message);
             assert!(sub.next().await.is_none());
         }
     }

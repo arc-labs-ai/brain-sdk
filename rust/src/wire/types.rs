@@ -6036,6 +6036,7 @@ pub struct SubscriptionCursor {
 pub enum SubscriptionJournalEvent {
     Lifecycle(LifecycleEvent),
     Lagged(LaggedEvent),
+    LiveLagged(LiveLaggedEvent),
     Superseded(SupersededEvent),
     Forgotten(ForgottenEvent),
     Restored(RestoredEvent),
@@ -6167,6 +6168,16 @@ pub struct LaggedEvent {
     pub cursor: SubscriptionCursor,
     pub first_missed: u64,
     pub last_missed: u64,
+}
+
+/// Live business events the subscriber lost because it fell behind its
+/// shard's live feed. The live feed has no replay: the caller refetches the
+/// affected state. `cursor` is the journal position already reached; no
+/// journal entry was lost.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct LiveLaggedEvent {
+    pub cursor: SubscriptionCursor,
+    pub missed: u64,
 }
 
 /// UNSUBSCRIBE (`0x0031`). `target_stream_id` is the stream id of the

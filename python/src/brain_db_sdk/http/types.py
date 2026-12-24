@@ -5881,6 +5881,20 @@ class LaggedEvent:
         return cls(cursor, first, last)
 
 
+@dataclass(frozen=True)
+class LiveLaggedEvent:
+    """Live business events lost because the reader fell behind the live
+    feed. The live feed has no replay: refetch the affected state. The
+    frame's cursor is the journal position already reached."""
+
+    cursor: str
+    missed: int
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any], cursor: str) -> LiveLaggedEvent:
+        return cls(cursor, _decimal_uint(d["missed"], "missed"))
+
+
 def _memory_id_decimal(value: object, field: str) -> str:
     if (
         not isinstance(value, str)

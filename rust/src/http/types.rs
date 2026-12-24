@@ -8095,7 +8095,33 @@ http_object! {
     }
 }
 
+http_object! {
+    /// Live business events lost because the reader fell behind the live
+    /// feed. The live feed has no replay: refetch the affected state. The
+    /// frame's cursor is the journal position already reached.
+    #[derive(Clone, Debug)]
+    pub struct LiveLaggedEvent {
+        #[serde(skip)]
+        cursor: String,
+        #[serde(deserialize_with = "decimal_u64")]
+        pub missed: u64,
+    }
+}
+
 impl LifecycleEvent {
+    #[must_use]
+    pub fn cursor(&self) -> &str {
+        &self.cursor
+    }
+
+    pub fn decode(data: &str, cursor: String) -> Result<Self, serde_json::Error> {
+        let mut event: Self = serde_json::from_str(data)?;
+        event.cursor = cursor;
+        Ok(event)
+    }
+}
+
+impl LiveLaggedEvent {
     #[must_use]
     pub fn cursor(&self) -> &str {
         &self.cursor

@@ -1685,6 +1685,25 @@ describe("Memories lifecycle wire", () => {
     expect(decodeSubscriptionEvent(encodeSubscriptionEvent(restored))).toEqual(restored);
   });
 
+  it("decodes a live-feed loss notice with its cursor and missed count", () => {
+    // One `live_lagged` notice under event type 35 reports live business events
+    // lost: the journal cursor already reached and the missed count, no memory id.
+    const bytes = readBin("resp_memory_live_lagged_event");
+    const event = decodeSubscriptionEvent(bytes);
+    expect(event.eventType).toBe(EventType.Lagged);
+    expect(event).not.toHaveProperty("memoryId");
+    expect(event.journal).toEqual({
+      type: "live_lagged",
+      data: { cursor: { generation: new Uint8Array(16).fill(34), position: 42n }, missed: 7n },
+    });
+    expect(encodeSubscriptionEvent(event)).toEqual(bytes);
+
+    // A `lagged` tag is a journal-retention gap and cannot carry these fields.
+    const retagged = fromCbor(bytes, true) as Map<string, unknown>;
+    (retagged.get("journal") as Map<string, unknown>).set("type", "lagged");
+    expect(() => decodeSubscriptionEvent(toCbor(retagged))).toThrow(CborError);
+  });
+
   it.each(lifecycleErrorReasons)("decodes the %s error response", (reason) => {
     const name = `resp_error_lifecycle_${reason}`;
     const bytes = readBin(name);

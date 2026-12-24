@@ -414,6 +414,7 @@ fn registry() -> BTreeMap<&'static str, Checker> {
     payload!("req_memory_reextract", ReextractRequest);
     payload!("resp_memory_reextract", ReextractResponse);
     payload!("resp_memory_lagged_event", SubscriptionEvent);
+    payload!("resp_memory_live_lagged_event", SubscriptionEvent);
     payload!("resp_memory_forgotten_event", SubscriptionEvent);
     payload!("resp_memory_superseded_event", SubscriptionEvent);
     payload!("resp_memory_restored_event", SubscriptionEvent);
@@ -896,6 +897,39 @@ fn subscription_cursors_match_the_native_corpus() {
     assert_eq!(from.position, 4096);
     assert_eq!(final_cursor.generation, from.generation);
     assert_eq!(final_cursor.position, 4211);
+}
+
+/// A subscriber that falls behind the live business feed receives one
+/// `live_lagged` notice under event type 35: the journal cursor already
+/// reached and the count of lost live events, with no memory id. A `lagged`
+/// tag is a journal-retention gap and cannot carry the live notice's fields.
+#[test]
+fn a_live_feed_loss_notice_decodes_with_its_cursor_and_missed_count() {
+    use brain_db_sdk::wire::cbor::CborError;
+    use ciborium::value::Value;
+
+    let bytes = read_bin("resp_memory_live_lagged_event");
+    let event: SubscriptionEvent = from_cbor_bytes(&bytes).unwrap();
+    assert_eq!(event.event_type, EventType::Lagged);
+    assert_eq!(event.memory_id, None);
+    let Some(SubscriptionJournalEvent::LiveLagged(notice)) = event.journal.as_deref() else {
+        panic!(
+            "expected a live_lagged journal notice, got {:?}",
+            event.journal
+        );
+    };
+    assert_eq!(notice.cursor.generation, [34; 16]);
+    assert_eq!(notice.cursor.position, 42);
+    assert_eq!(notice.missed, 7);
+    assert_eq!(to_cbor_bytes(&event), bytes);
+
+    let mut retagged: Value = from_cbor_bytes(&bytes).unwrap();
+    let journal = cbor_field_mut(&mut retagged, "journal");
+    *cbor_field_mut(journal, "type") = Value::Text("lagged".into());
+    assert!(matches!(
+        from_cbor_bytes::<SubscriptionEvent>(&to_cbor_bytes(&retagged)),
+        Err(CborError::Decode(_))
+    ));
 }
 
 #[test]

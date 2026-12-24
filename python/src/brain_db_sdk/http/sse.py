@@ -26,6 +26,7 @@ from .types import (
     ForgottenEvent,
     LaggedEvent,
     LifecycleEvent,
+    LiveLaggedEvent,
     RestoredEvent,
     SubscriptionClosed,
     SubscriptionEvent,
@@ -52,6 +53,7 @@ FeedItem = Union[
     SubscriptionEvent,
     LifecycleEvent,
     LaggedEvent,
+    LiveLaggedEvent,
     SupersededEvent,
     RestoredEvent,
     ForgottenEvent,
@@ -60,7 +62,8 @@ FeedItem = Union[
 ]
 
 
-_MEMORY_JOURNAL_EVENTS = {
+_JOURNAL_FRAMES = {
+    "live_lagged": LiveLaggedEvent,
     "superseded": SupersededEvent,
     "restored": RestoredEvent,
     "forgotten": ForgottenEvent,
@@ -198,7 +201,7 @@ class Subscription:
             if frame.event == "lifecycle":
                 return LifecycleEvent.from_dict(payload, frame.cursor)
             return LaggedEvent.from_dict(payload, frame.cursor)
-        if frame.event is not None and (decoder := _MEMORY_JOURNAL_EVENTS.get(frame.event)):
+        if frame.event is not None and (decoder := _JOURNAL_FRAMES.get(frame.event)):
             if not frame.cursor:
                 raise ValueError(f"{frame.event}: missing SSE cursor")
             try:

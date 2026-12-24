@@ -551,6 +551,10 @@ export const codecs: Record<string, Codec> = {
   ),
   resp_memory_halted_event: payloadRoundTrip(t.decodeSubscriptionEvent, t.encodeSubscriptionEvent),
   resp_memory_lagged_event: payloadRoundTrip(t.decodeSubscriptionEvent, t.encodeSubscriptionEvent),
+  resp_memory_live_lagged_event: payloadRoundTrip(
+    t.decodeSubscriptionEvent,
+    t.encodeSubscriptionEvent,
+  ),
   resp_memory_forgotten_event: payloadRoundTrip(
     t.decodeSubscriptionEvent,
     t.encodeSubscriptionEvent,

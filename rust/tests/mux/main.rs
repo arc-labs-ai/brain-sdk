@@ -761,6 +761,117 @@ async fn memories_mux_lifecycle_events() {
     .expect("subscription exchange timed out");
 }
 
+/// A `live_lagged` notice reports live business events the subscriber lost;
+/// the journal it carries a cursor for lost nothing. The feed delivers the
+/// notice, records its cursor as the position reached, and keeps delivering.
+/// The notice is valid only under event type 35.
+#[tokio::test]
+async fn a_live_feed_loss_notice_is_delivered_and_the_feed_continues() {
+    use brain_db_sdk::wire::types::LiveLaggedEvent;
+    use brain_db_sdk::BrainError;
+
+    let superseded = SubscriptionEvent {
+        event_type: EventType::Superseded,
+        memory_id: Some(41),
+        journal: Some(Box::new(SubscriptionJournalEvent::Superseded(
+            SupersededEvent {
+                cursor: sample_cursor(1),
+                memory_id: 41,
+                superseded_by: 42,
+            },
+        ))),
+        ..sample_event(1)
+    };
+    let live_lagged = SubscriptionEvent {
+        event_type: EventType::Lagged,
+        memory_id: None,
+        journal: Some(Box::new(SubscriptionJournalEvent::LiveLagged(
+            LiveLaggedEvent {
+                cursor: sample_cursor(2),
+                missed: 7,
+            },
+        ))),
+        ..sample_event(2)
+    };
+    let restored = SubscriptionEvent {
+        event_type: EventType::Restored,
+        memory_id: Some(42),
+        journal: Some(Box::new(SubscriptionJournalEvent::Restored(
+            RestoredEvent {
+                cursor: sample_cursor(3),
+                memory_id: 42,
+            },
+        ))),
+        ..sample_event(3)
+    };
+    let mistyped = SubscriptionEvent {
+        event_type: EventType::Restored,
+        ..live_lagged.clone()
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let payloads = vec![
+        to_cbor_bytes(&superseded),
+        to_cbor_bytes(&live_lagged),
+        to_cbor_bytes(&restored),
+        to_cbor_bytes(&mistyped),
+    ];
+    let server = tokio::spawn(async move {
+        let (sock, _) = listener.accept().await.expect("accept");
+        serve_subscription(sock, payloads).await;
+    });
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let client = BrainClient::connect(addr, Auth::Token(b"test-token".to_vec()))
+            .await
+            .expect("connect");
+        let options = brain_db_sdk::CallOptions::default();
+        let mut sub = client
+            .subscribe(
+                &SubscribeRequest {
+                    filter: SubscriptionFilter {
+                        session_filter: None,
+                        kinds: None,
+                        similar_to: None,
+                        spaces: None,
+                        memory_ids: None,
+                    },
+                    include_history: false,
+                    from_cursor: None,
+                    max_inflight: 8,
+                    act_as: None,
+                },
+                &options,
+            )
+            .await
+            .expect("subscribe")
+            .value;
+
+        for (expected, position) in [(superseded, 1), (live_lagged, 2), (restored, 3)] {
+            assert_eq!(
+                sub.next()
+                    .await
+                    .expect("subscription event")
+                    .expect("decode event"),
+                expected
+            );
+            assert_eq!(sub.last_cursor(), Some(sample_cursor(position)));
+        }
+        assert!(matches!(
+            sub.next().await,
+            Some(Err(BrainError::Protocol(message)))
+                if message == "invalid SUBSCRIBE_EVENT journal payload"
+        ));
+        assert_eq!(sub.last_cursor(), Some(sample_cursor(3)));
+        sub.unsubscribe(&options).await.expect("unsubscribe");
+        client.close().await.expect("close");
+        server.await.expect("server task");
+    })
+    .await
+    .expect("subscription exchange timed out");
+}
+
 #[tokio::test]
 async fn memories_mux_forgotten_advances_cursor() {
     use brain_db_sdk::wire::types::{ForgetMode, ForgottenEvent};

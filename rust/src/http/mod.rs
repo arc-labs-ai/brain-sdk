@@ -112,7 +112,7 @@ pub use types::{
 };
 pub use types::{
     LaggedEvent, LifecycleEvent, LifecycleFailureCause, LifecycleObligation, LifecycleStage,
-    LifecycleState, SpaceStatus, SpaceStatusFailure, WaitSettledError,
+    LifecycleState, LiveLaggedEvent, SpaceStatus, SpaceStatusFailure, WaitSettledError,
 };
 
 fn protocol_error(message: impl Into<String>) -> BrainHttpError {

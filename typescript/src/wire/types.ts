@@ -15458,6 +15458,16 @@ export interface LaggedEvent {
   lastMissed: bigint;
 }
 
+/**
+ * Live business events lost because the subscriber fell behind its shard's
+ * live feed. The live feed has no replay: refetch the affected state. `cursor`
+ * is the journal position already reached; no journal entry was lost.
+ */
+export interface LiveLaggedEvent {
+  cursor: SubscriptionCursor;
+  missed: bigint;
+}
+
 export interface SupersededEvent {
   cursor: SubscriptionCursor;
   memoryId: bigint;
@@ -15478,6 +15488,7 @@ export interface ForgottenEvent {
 export type SubscriptionJournalEvent =
   | { type: "lifecycle"; data: LifecycleEvent }
   | { type: "lagged"; data: LaggedEvent }
+  | { type: "live_lagged"; data: LiveLaggedEvent }
   | { type: "superseded"; data: SupersededEvent }
   | { type: "restored"; data: RestoredEvent }
   | { type: "forgotten"; data: ForgottenEvent };
@@ -15573,6 +15584,9 @@ function encodeJournalEvent(event: SubscriptionJournalEvent): Map<string, unknow
       data.set("first_missed", event.data.firstMissed);
       data.set("last_missed", event.data.lastMissed);
       break;
+    case "live_lagged":
+      data.set("missed", event.data.missed);
+      break;
     case "superseded":
       data.set("memory_id", event.data.memoryId);
       data.set("superseded_by", event.data.supersededBy);
@@ -15618,6 +15632,8 @@ function decodeJournalEvent(value: unknown): SubscriptionJournalEvent {
           lastMissed: asU64(field(data, "last_missed")),
         },
       };
+    case "live_lagged":
+      return { type, data: { cursor, missed: asU64(field(data, "missed")) } };
     case "superseded":
       return {
         type,
@@ -15651,6 +15667,7 @@ function decodeJournalMemoryId(m: Map<string, unknown>): { memoryId?: bigint } {
 const journalEventTypes: Record<SubscriptionJournalEvent["type"], EventType> = {
   lifecycle: EventType.Lifecycle,
   lagged: EventType.Lagged,
+  live_lagged: EventType.Lagged,
   superseded: EventType.Superseded,
   restored: EventType.Restored,
   forgotten: EventType.Forgotten,

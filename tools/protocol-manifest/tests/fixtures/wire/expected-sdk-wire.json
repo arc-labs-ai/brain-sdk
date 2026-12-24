@@ -5190,6 +5190,10 @@
      "payload": "LaggedEvent"
     },
     {
+     "name": "LiveLagged",
+     "payload": "LiveLaggedEvent"
+    },
+    {
      "name": "Superseded",
      "payload": "SupersededEvent"
     },
@@ -9547,6 +9551,21 @@
      "name": "already_existed",
      "serde": {},
      "type": "bool"
+    }
+   ],
+   "serde": {}
+  },
+  "LiveLaggedEvent": {
+   "fields": [
+    {
+     "name": "cursor",
+     "serde": {},
+     "type": "SubscriptionCursor"
+    },
+    {
+     "name": "missed",
+     "serde": {},
+     "type": "u64"
     }
    ],
    "serde": {}

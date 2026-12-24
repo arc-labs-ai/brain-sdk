@@ -4424,6 +4424,16 @@ export interface LaggedEvent {
   lastMissed: bigint;
 }
 
+/**
+ * Live business events lost because the reader fell behind the live feed.
+ * The live feed has no replay: refetch the affected state. `cursor` is the
+ * journal position already reached.
+ */
+export interface LiveLaggedEvent {
+  cursor: string;
+  missed: bigint;
+}
+
 export interface SupersededEvent {
   cursor: string;
   memoryId: string;
@@ -4447,6 +4457,7 @@ export type FeedItem =
   | { kind: "event"; event: SubscriptionEvent }
   | { kind: "lifecycle"; event: LifecycleEvent }
   | { kind: "lagged"; event: LaggedEvent }
+  | { kind: "live_lagged"; event: LiveLaggedEvent }
   | { kind: "superseded"; event: SupersededEvent }
   | { kind: "restored"; event: RestoredEvent }
   | { kind: "forgotten"; event: ForgottenEvent }
@@ -4532,6 +4543,13 @@ export function decodeSubscriptionItem(
     const lastMissed = decimalU64(payload.lastMissed, "lastMissed");
     if (firstMissed === 0n || firstMissed > lastMissed) return invalidField("lagged range");
     return { kind: "lagged", event: { cursor: eventCursor(cursor), firstMissed, lastMissed } };
+  }
+  if (event === "live_lagged") {
+    if (!cursor) return invalidJournalField("live_lagged.cursor");
+    return {
+      kind: event,
+      event: { cursor, missed: decimalU64(payload.missed, "live_lagged.missed") },
+    };
   }
   if (event === "lifecycle") {
     return {

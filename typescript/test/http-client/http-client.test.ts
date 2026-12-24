@@ -1995,6 +1995,41 @@ it("decodes named superseded, restored and forgotten frames", async () => {
   }
 });
 
+it("decodes a live-feed loss frame and keeps the feed open", async () => {
+  const headers = { "content-type": "text/event-stream" };
+  const restored = `event: restored\nid: cursor-43\ndata: {"memory_id":"42"}\n\n`;
+  const notice = `event: live_lagged\nid: cursor-42\ndata: {"missed":"7"}\n\n`;
+  replies = [[200, notice + restored, headers]];
+
+  const subscription = await client.subscribe();
+  const items = [];
+  for await (const item of subscription) {
+    items.push(item);
+  }
+  expect(items).toEqual([
+    { kind: "live_lagged", event: { cursor: "cursor-42", missed: 7n } },
+    { kind: "restored", event: { cursor: "cursor-43", memoryId: "42" } },
+  ]);
+  expect(subscription.lastEventId).toBe("cursor-43");
+
+  for (const [invalid, field] of [
+    [`event: live_lagged\ndata: {"missed":"7"}\n\n`, "cursor"],
+    [`event: live_lagged\nid: cursor-44\ndata: {"missed":7}\n\n`, "missed"],
+  ] as const) {
+    replies = [[200, restored + invalid, headers]];
+    const feed = await client.subscribe();
+    const iterator = feed[Symbol.asyncIterator]();
+    await expect(iterator.next()).resolves.toMatchObject({
+      value: { kind: "restored", event: { cursor: "cursor-43", memoryId: "42" } },
+    });
+    await expect(iterator.next()).rejects.toMatchObject({
+      code: "protocol",
+      message: expect.stringContaining(field),
+    });
+    expect(feed.lastEventId).toBe("cursor-43");
+  }
+});
+
 // --- idempotency of the new routes -----------------------------------------
 
 describe("idempotency of the new routes", () => {

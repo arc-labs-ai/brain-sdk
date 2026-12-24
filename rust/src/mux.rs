@@ -741,6 +741,9 @@ where
                     {
                         self.last_cursor = Some(body.cursor);
                     }
+                    (EventType::Lagged, Some(SubscriptionJournalEvent::LiveLagged(body))) => {
+                        self.last_cursor = Some(body.cursor);
+                    }
                     (
                         EventType::Lifecycle
                         | EventType::Lagged

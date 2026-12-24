@@ -159,6 +159,7 @@ function decode(frame: Frame, serverRequestId: bigint | undefined): FeedItem {
     frame.event !== "closed" &&
     frame.event !== "lifecycle" &&
     frame.event !== "lagged" &&
+    frame.event !== "live_lagged" &&
     frame.event !== "superseded" &&
     frame.event !== "restored" &&
     frame.event !== "forgotten"

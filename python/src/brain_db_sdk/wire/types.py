@@ -11431,7 +11431,9 @@ class LifecycleState:
         raise ValueError(f"unknown lifecycle state {state!r}")
 
 
-_JournalEventTag = Literal["lifecycle", "lagged", "superseded", "restored", "forgotten"]
+_JournalEventTag = Literal[
+    "lifecycle", "lagged", "live_lagged", "superseded", "restored", "forgotten"
+]
 
 
 class _JournalEventMap(TypedDict):
@@ -11510,6 +11512,28 @@ class LaggedEvent(_JournalEventBody):
 
 
 @dataclass(frozen=True)
+class LiveLaggedEvent(_JournalEventBody):
+    """Live business events lost because the subscriber fell behind its
+    shard's live feed. The live feed has no replay: refetch the affected
+    state. ``cursor`` is the journal position already reached; no journal
+    entry was lost."""
+
+    type: ClassVar[_JournalEventTag] = "live_lagged"
+    cursor: SubscriptionCursor
+    missed: int
+
+    def to_map(self) -> dict[str, Any]:
+        return {"cursor": self.cursor.to_map(), "missed": self.missed}
+
+    @classmethod
+    def from_map(cls, m: dict[str, Any]) -> LiveLaggedEvent:
+        return cls(
+            SubscriptionCursor.from_map(_as_map(m["cursor"])),
+            _wire_uint(m["missed"], "missed"),
+        )
+
+
+@dataclass(frozen=True)
 class SupersededEvent(_JournalEventBody):
     type: ClassVar[_JournalEventTag] = "superseded"
     cursor: SubscriptionCursor
@@ -11575,26 +11599,31 @@ class ForgottenEvent(_JournalEventBody):
         )
 
 
-_JournalEvent = Union[LifecycleEvent, LaggedEvent, SupersededEvent, RestoredEvent, ForgottenEvent]
+_JournalEvent = Union[
+    LifecycleEvent, LaggedEvent, LiveLaggedEvent, SupersededEvent, RestoredEvent, ForgottenEvent
+]
 
 
-_JOURNAL_EVENTS: dict[int, type[_JournalEvent]] = {
-    EventType.LIFECYCLE: LifecycleEvent,
-    EventType.LAGGED: LaggedEvent,
-    EventType.SUPERSEDED: SupersededEvent,
-    EventType.RESTORED: RestoredEvent,
-    EventType.FORGOTTEN: ForgottenEvent,
+# The journal bodies each event type may carry: event type 35 carries either
+# lag notice, the journal-retention gap or the live-feed loss.
+_JOURNAL_EVENTS: dict[int, tuple[type[_JournalEvent], ...]] = {
+    EventType.LIFECYCLE: (LifecycleEvent,),
+    EventType.LAGGED: (LaggedEvent, LiveLaggedEvent),
+    EventType.SUPERSEDED: (SupersededEvent,),
+    EventType.RESTORED: (RestoredEvent,),
+    EventType.FORGOTTEN: (ForgottenEvent,),
 }
 
 
 def _decode_journal(event_type: int, value: object) -> _JournalEvent | None:
-    expected = _JOURNAL_EVENTS.get(event_type)
-    if expected is None and value is None:
+    allowed = _JOURNAL_EVENTS.get(event_type)
+    if allowed is None and value is None:
         return None
-    if expected is not None:
+    if allowed is not None:
         journal = _as_map(value)
-        if journal["type"] == expected.type:
-            return expected.from_map(_as_map(journal["data"]))
+        for body in allowed:
+            if journal["type"] == body.type:
+                return body.from_map(_as_map(journal["data"]))
     raise ValueError("journal type does not match subscription event type")
 
 

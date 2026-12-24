@@ -92,6 +92,7 @@ PAYLOAD_TYPES = {
     "resp_memory_lifecycle_event": t.SubscriptionEvent,
     "resp_memory_halted_event": t.SubscriptionEvent,
     "resp_memory_lagged_event": t.SubscriptionEvent,
+    "resp_memory_live_lagged_event": t.SubscriptionEvent,
     "resp_memory_forgotten_event": t.SubscriptionEvent,
     "resp_memory_superseded_event": t.SubscriptionEvent,
     "resp_memory_restored_event": t.SubscriptionEvent,
@@ -434,6 +435,23 @@ def test_a_halted_write_names_its_failure_and_the_detail_reports_it_halted():
     assert event.journal.state.to_map() == {"state": "halted", "stage": 0, "cause": 1}
     detail = decode_payload(t.MemoryGetResponse, _read_bin("resp_memory_get"))
     assert (detail.pipeline.value.settled, detail.pipeline.value.halted) == (False, True)
+
+
+def test_a_live_feed_loss_notice_decodes_with_its_cursor_and_missed_count():
+    """One `live_lagged` notice under event type 35 reports live business
+    events lost; it carries the journal cursor already reached and the
+    missed count, and no memory id. A `lagged` tag cannot carry its fields."""
+    raw = _read_bin("resp_memory_live_lagged_event")
+    event = decode_payload(t.SubscriptionEvent, raw)
+    assert event.event_type == t.EventType.LAGGED
+    assert event.memory_id is None
+    assert event.journal == t.LiveLaggedEvent(t.SubscriptionCursor(bytes([34]) * 16, 42), missed=7)
+    assert encode_payload(event) == raw
+
+    retagged = from_cbor(raw)
+    retagged["journal"]["type"] = "lagged"
+    with pytest.raises(ProtocolError, match="invalid SubscriptionEvent body"):
+        decode_payload(t.SubscriptionEvent, to_cbor(retagged))
 
 
 def test_a_recall_read_without_the_semantic_lane_says_so():

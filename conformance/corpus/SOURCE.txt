@@ -1,16 +1,13 @@
 Corpus vendored from arc-labs-ai/brain-db
-commit: 133eb9d79e94c1a17e78922a9282b4128cc11295
+commit: 6e089c4722d965a9d933c71998764bfa49ba91c9
 date: 2026-12-25
 crates/brain-protocol/tests/conformance.rs sha256: 27cfa556a1764b6bca8cb34d505240547f196dfccf0a40f6e2da6f1c7e59d668
 crates/brain-protocol/examples/write_conformance_corpus.rs sha256: f44e29e0158ed2b04edebb1cb83d2906f06a9f4903eca8e42d1a3afbd706dfd2
-index.json sha256: fe62fdadab52f11c6897b343cf78f51726308faa454d6757f486d2a5d0c983a9
-artifact inventory sha256: 12427c931a9becbca842616150c390f615d07009d7d59670526bf847447f54fb
+index.json sha256: d5ebb4aa6e96dd1114024c7465b61694639cb6e999636cd5afa553a5e71be434
+artifact inventory sha256: 2ee9f6c6abee989c70f503198c397e060bf1d649f480c230c7fd8638355302d3
 
 The .bin and .json case files match crates/brain-protocol/tests/conformance/corpus
-at the commit above, except one case: resp_memory_live_lagged_event (the
-`live_lagged` journal notice, brain-db 63621f2e) is not vendored because this
-SDK does not decode it yet, and index.json omits its entry. The inventory
-lists 521 artifacts across 260 cases.
+at the commit above. The inventory lists 523 artifacts across 261 cases.
 Framed HELLO and WELCOME lengths include the frame header.
 
 Each case is a `.bin` holding the exact CBOR payload and a `.json` holding
@@ -101,6 +98,9 @@ Write progress reaches subscribers through the lifecycle journal.
 resp_memory_lifecycle_event and resp_memory_lagged_event pin the memory
 lifecycle event and the lagged notice a subscriber receives when it falls
 behind the event stream; the lagged notice carries a cursor at last_missed.
+resp_memory_live_lagged_event pins the live_lagged notice a subscriber
+receives when it falls behind the live business feed: event type 35 with the
+journal cursor already reached and the `missed` count, and no memory_id.
 resp_memory_halted_event pins the terminal `halted` lifecycle state with the
 stage and cause of the failure the write reports, and resp_memory_get pins
 the pipeline detail's `halted` beside `settled`.
