@@ -72,7 +72,7 @@ pub use types::{
     TombstoneReason, TombstoneRelationQuery, TombstoneResult, TraceItem, TraceItemKind,
     TraceStatus, TraversalNode, TraversalPath, TraversalStep, TraverseInput, TraverseResult,
     TrustTier, UnknownReason, UnlinkInput, UnlinkResult, UnmergeEntityResult, UpdateEntityInput,
-    VectorPath, WaitMode, Want, Whoami,
+    VectorPath, VectorRegime, WaitMode, Want, Whoami,
 };
 
 pub use sse::{FeedItem, Subscription};

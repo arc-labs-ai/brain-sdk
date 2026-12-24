@@ -1,13 +1,13 @@
 Corpus vendored from arc-labs-ai/brain-db
-commit: ba0fe0794162d4ec657d50c039c32595ea2579b7
+commit: db633162385e10d4515faaa51a7db85bb0f71c70
 date: 2026-12-24
-crates/brain-protocol/tests/conformance.rs sha256: 0e8624778356e5e2382602ebc9a2ceec4a109a692a0d3973ce474417d45bea17
+crates/brain-protocol/tests/conformance.rs sha256: f696093713bc44ad5c84fb29e4e86113d3a1523fce0039fad6894c5429fe44a6
 crates/brain-protocol/examples/write_conformance_corpus.rs sha256: f44e29e0158ed2b04edebb1cb83d2906f06a9f4903eca8e42d1a3afbd706dfd2
-index.json sha256: 11dedc8861b72e9a17659af4f0b3cfa57f0a0170a718f585a47d58aebdfc31d0
-artifact inventory sha256: fa23ba5eb4b93cf2012766dd5cef8c60a4fc352adc7cefa9bbb5df52100be987
+index.json sha256: f78ebe3a5734e22fe350523036d5fd556b9503b48d9159cc111c5f3475dc525a
+artifact inventory sha256: c1cbc5d7400d595b3ce2fe259d99a29731d7a91ca43e07f02231d825299867e3
 
 The .bin and .json case files match crates/brain-protocol/tests/conformance/corpus
-generated from the committed producer recorded above. The inventory lists 519 artifacts across 259 cases.
+generated from the committed producer recorded above. The inventory lists 521 artifacts across 260 cases.
 Framed HELLO and WELCOME lengths include the frame header.
 
 Each case is a `.bin` holding the exact CBOR payload and a `.json` holding
@@ -121,7 +121,10 @@ approximate index. resp_recall_trace_space_reads pins a traced frame whose
 space reads carry `rows_visited` and the `planned` access path beside what ran:
 an index probe (ResidentHnsw, Covered, an Ann plan with its beam) and an
 exact-bounded scan that stopped at its share (Rescore, Behind), so the frame
-reports SemanticPartial.
+reports SemanticPartial. Each planned access carries its `regime`: the index
+probe was Deepened, the exact-bounded scan Unfiltered.
+resp_recall_slots_partial pins a recall whose subject-slot binding stopped at
+its share before every slot was bound (`degraded` SlotsPartial).
 
 The memory read and lifecycle operations are pinned request and response:
 memory_get, memory_history, memory_related, memory_similar,

@@ -1,10 +1,10 @@
 //! The HTTP recall answer names every degraded value the edge reports, and a
 //! traced space read carries the rows it visited and the vector plan chosen
-//! for it: each declared path decodes, an undeclared path or a plan sent as a
-//! positional array is refused.
+//! for it: each declared path and regime decodes, an undeclared path or regime
+//! or a plan sent as a positional array is refused.
 
 use brain_db_sdk::http::types::{
-    RecallDegraded, RecallTraceSpaceRead, RecallTraceVectorPlan, VectorPath,
+    RecallDegraded, RecallTraceSpaceRead, RecallTraceVectorPlan, VectorPath, VectorRegime,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
@@ -38,6 +38,7 @@ fn space_read(rows_visited: Value, planned: Value) -> Value {
 fn plan(path: &str, ef: Value) -> Value {
     let mut plan = json!({
         "path": path,
+        "regime": "unfiltered",
         "rows": 300,
         "estimate_micros": 1200,
         "share_micros": 900,
@@ -54,6 +55,7 @@ fn every_degraded_value_decodes_and_serialises_under_its_own_name() {
         ("graph_walk", RecallDegraded::GraphWalk),
         ("semantic_partial", RecallDegraded::SemanticPartial),
         ("semantic_approximate", RecallDegraded::SemanticApproximate),
+        ("slots_partial", RecallDegraded::SlotsPartial),
     ] {
         assert_eq!(decode::<RecallDegraded>(json!(name)), Ok(value), "{name}");
         assert_eq!(serde_json::to_value(value).expect("serialise"), json!(name));
@@ -79,6 +81,7 @@ fn a_planned_space_read_decodes_for_each_path() {
             read.planned,
             Some(RecallTraceVectorPlan {
                 path,
+                regime: VectorRegime::Unfiltered,
                 ef,
                 rows: Some(300),
                 estimate_micros: Some(1200),
@@ -104,7 +107,7 @@ fn an_unplanned_space_read_reads_none() {
     assert_eq!((read.rows_visited, read.planned), (None, None));
 
     let plan: RecallTraceVectorPlan = decode(json!({
-        "path": "exact", "ef": null, "rows": null, "estimate_micros": null,
+        "path": "exact", "regime": "scan_filtered", "ef": null, "rows": null, "estimate_micros": null,
         "share_micros": null, "index_wanted": false
     }))
     .expect("plan of nulls");
@@ -126,8 +129,43 @@ fn an_undeclared_path_is_refused() {
 }
 
 #[test]
+fn a_planned_space_read_decodes_for_each_regime() {
+    for (name, regime) in [
+        ("unfiltered", VectorRegime::Unfiltered),
+        ("scan_filtered", VectorRegime::ScanFiltered),
+        ("over_matches", VectorRegime::OverMatches),
+        ("match_aware", VectorRegime::MatchAware),
+        ("deepened", VectorRegime::Deepened),
+    ] {
+        let mut planned = plan("exact", json!(null));
+        planned["regime"] = json!(name);
+        let read: RecallTraceSpaceRead = decode(space_read(json!(280), planned))
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert_eq!(read.planned.expect("planned").regime, regime, "{name}");
+        assert_eq!(
+            serde_json::to_value(regime).expect("serialise"),
+            json!(name)
+        );
+    }
+}
+
+#[test]
+fn an_undeclared_or_missing_regime_is_refused() {
+    for regime in ["unknown", "filtered", "OverMatches", "over-matches", ""] {
+        let mut planned = plan("exact", json!(null));
+        planned["regime"] = json!(regime);
+        let error = decode::<RecallTraceVectorPlan>(planned).expect_err(regime);
+        assert!(error.contains("unknown variant"), "{regime}: {error}");
+    }
+    let mut missing = plan("exact", json!(null));
+    missing.as_object_mut().expect("object").remove("regime");
+    let error = decode::<RecallTraceVectorPlan>(missing).expect_err("missing regime");
+    assert!(error.contains("regime"), "{error}");
+}
+
+#[test]
 fn a_plan_sent_as_an_array_is_refused() {
-    let positional = json!(["ann", 64, 300, 1200, 900, true]);
+    let positional = json!(["ann", "unfiltered", 64, 300, 1200, 900, true]);
     let error =
         decode::<RecallTraceSpaceRead>(space_read(json!(1), positional.clone())).expect_err("read");
     assert!(error.contains("sequence"), "{error}");

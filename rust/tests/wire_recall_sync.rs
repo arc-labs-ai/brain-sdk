@@ -1,12 +1,12 @@
-//! RECALL wire values added at brain-db 96861651: the two semantic degraded
-//! markers, and a space read's `rows_visited` and planned vector path.
+//! RECALL wire values: the degraded markers, and a space read's `rows_visited`
+//! and planned vector path with its regime.
 
 use std::path::PathBuf;
 
 use brain_db_sdk::wire::cbor::{from_cbor_bytes, to_cbor_bytes};
 use brain_db_sdk::wire::types::{
     RecallDegradedWire, RecallResponseFrame, RecallTraceCoverage, RecallTraceReadStrategy,
-    RecallTraceSpaceRead, RecallTraceVectorPath, RecallTraceVectorPlan,
+    RecallTraceSpaceRead, RecallTraceVectorPath, RecallTraceVectorPlan, RecallTraceVectorRegime,
 };
 use brain_db_sdk::ResponseEnvelope;
 use ciborium::value::Value;
@@ -54,12 +54,13 @@ fn recall_frame_with_degraded(code: u64) -> Vec<u8> {
 }
 
 #[test]
-fn a_recall_frame_carries_each_semantic_degraded_marker() {
+fn a_recall_frame_carries_each_degraded_marker() {
     for (code, marker) in [
         (0, RecallDegradedWire::SemanticUnavailable),
         (1, RecallDegradedWire::GraphWalk),
         (2, RecallDegradedWire::SemanticPartial),
         (3, RecallDegradedWire::SemanticApproximate),
+        (4, RecallDegradedWire::SlotsPartial),
     ] {
         let bytes = recall_frame_with_degraded(code);
         let frame: RecallResponseFrame =
@@ -71,8 +72,8 @@ fn a_recall_frame_carries_each_semantic_degraded_marker() {
 }
 
 #[test]
-fn a_recall_frame_refuses_a_degraded_code_past_semantic_approximate() {
-    for code in [4, 42, 255] {
+fn a_recall_frame_refuses_a_degraded_code_past_slots_partial() {
+    for code in [5, 42, 255] {
         assert!(
             from_cbor_bytes::<RecallResponseFrame>(&recall_frame_with_degraded(code)).is_err(),
             "degraded {code} decoded"
@@ -81,8 +82,8 @@ fn a_recall_frame_refuses_a_degraded_code_past_semantic_approximate() {
 }
 
 /// A space read as the engine encodes it, with `planned` on the path coded
-/// `path`.
-fn space_read_value(path: u64, ef: Option<u64>) -> Value {
+/// `path` and the regime coded `regime`.
+fn space_read_value_in(path: u64, regime: u64, ef: Option<u64>) -> Value {
     let opt = |v: Option<u64>| v.map_or(Value::Null, uint);
     Value::Map(vec![
         (text("space"), Value::Array(vec![uint(9); 16])),
@@ -99,6 +100,7 @@ fn space_read_value(path: u64, ef: Option<u64>) -> Value {
             text("planned"),
             Value::Map(vec![
                 (text("path"), uint(path)),
+                (text("regime"), uint(regime)),
                 (text("ef"), opt(ef)),
                 (text("rows"), uint(300)),
                 (text("estimate_micros"), uint(9000)),
@@ -107,6 +109,11 @@ fn space_read_value(path: u64, ef: Option<u64>) -> Value {
             ]),
         ),
     ])
+}
+
+/// A space read planned over every row of the path coded `path`.
+fn space_read_value(path: u64, ef: Option<u64>) -> Value {
+    space_read_value_in(path, 0, ef)
 }
 
 #[test]
@@ -135,6 +142,7 @@ fn a_space_read_carries_rows_visited_and_the_planned_path() {
                 latency_micros: 900,
                 planned: Some(RecallTraceVectorPlan {
                     path,
+                    regime: RecallTraceVectorRegime::Unfiltered,
                     ef: ef.map(|ef| u32::try_from(ef).unwrap()),
                     rows: Some(300),
                     estimate_micros: Some(9000),
@@ -174,6 +182,7 @@ fn a_space_read_and_its_plan_keep_the_engine_key_order() {
         keys(field(&mut raw, "planned")),
         [
             "path",
+            "regime",
             "ef",
             "rows",
             "estimate_micros",
@@ -207,6 +216,44 @@ fn a_planned_path_past_exact_bounded_is_refused() {
 }
 
 #[test]
+fn a_planned_read_carries_each_vector_regime() {
+    for (code, regime) in [
+        (0, RecallTraceVectorRegime::Unfiltered),
+        (1, RecallTraceVectorRegime::ScanFiltered),
+        (2, RecallTraceVectorRegime::OverMatches),
+        (3, RecallTraceVectorRegime::MatchAware),
+        (4, RecallTraceVectorRegime::Deepened),
+    ] {
+        let bytes = to_cbor_bytes(&space_read_value_in(0, code, None));
+        let read: RecallTraceSpaceRead =
+            from_cbor_bytes(&bytes).unwrap_or_else(|e| panic!("regime {code}: {e}"));
+        assert_eq!(read.planned.unwrap().regime, regime, "regime {code}");
+        assert_eq!(to_cbor_bytes(&read), bytes, "regime {code} re-encodes");
+    }
+}
+
+#[test]
+fn a_planned_regime_past_deepened_is_refused() {
+    for code in [5, 42, 255] {
+        let bytes = to_cbor_bytes(&space_read_value_in(0, code, None));
+        assert!(
+            from_cbor_bytes::<RecallTraceSpaceRead>(&bytes).is_err(),
+            "regime {code} decoded"
+        );
+    }
+}
+
+#[test]
+fn a_plan_without_its_regime_is_refused() {
+    let mut value = space_read_value(0, None);
+    field(&mut value, "planned")
+        .as_map_mut()
+        .unwrap()
+        .retain(|(k, _)| k.as_text() != Some("regime"));
+    assert!(from_cbor_bytes::<RecallTraceSpaceRead>(&to_cbor_bytes(&value)).is_err());
+}
+
+#[test]
 fn a_plan_without_index_wanted_is_refused() {
     let mut value = space_read_value(0, None);
     field(&mut value, "planned")
@@ -235,11 +282,21 @@ fn vector_path_discriminants_match_the_manifest() {
     let degraded = manifest["enums"]["RecallDegradedWire"]["variants"]
         .as_array()
         .expect("manifest declares RecallDegradedWire");
-    assert_eq!(degraded.len(), 4);
+    assert_eq!(degraded.len(), 5);
     for variant in degraded {
         let raw = variant["discriminant"].as_u64().unwrap();
         let value: RecallDegradedWire = from_cbor_bytes(&to_cbor_bytes(&raw))
             .unwrap_or_else(|error| panic!("degraded variant {variant}: {error}"));
+        assert_eq!(format!("{value:?}"), variant["name"].as_str().unwrap());
+    }
+    let regimes = manifest["enums"]["RecallTraceVectorRegime"]["variants"]
+        .as_array()
+        .expect("manifest declares RecallTraceVectorRegime");
+    assert_eq!(regimes.len(), 5);
+    for variant in regimes {
+        let raw = variant["discriminant"].as_u64().unwrap();
+        let value: RecallTraceVectorRegime = from_cbor_bytes(&to_cbor_bytes(&raw))
+            .unwrap_or_else(|error| panic!("regime variant {variant}: {error}"));
         assert_eq!(format!("{value:?}"), variant["name"].as_str().unwrap());
     }
 }

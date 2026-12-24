@@ -125,4 +125,4 @@ collection and its input.
 | `malformed/refused-unterminated-variant-rename.rs` | combined round 4 / scanner-edge-fixtures / inside-enum-variant.rs |
 | `wire/expected-sdk-wire.json` | Manifest generated from `rust/src/wire` |
 | `wire/pin-with-refused-helper-conversion.json` | Engine source fixture with the block-comment conversion probe on `MemoryFeedbackRequestFields` |
-| `wire/pinned-engine-wire.json` | Manifest generated from the engine source fixture pinned to `ba0fe0794` |
+| `wire/pinned-engine-wire.json` | Manifest generated from the engine source fixture pinned to `db633162` |

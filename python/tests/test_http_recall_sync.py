@@ -1,9 +1,10 @@
 """HTTP recall follows brain-edge's degraded markers and planned space reads.
 
-brain-edge src/dto/memory.rs: `RecallDegradedDto` names four markers;
+brain-edge src/dto/memory.rs: `RecallDegradedDto` names five markers;
 `RecallTraceSpaceReadDto` carries `rows_visited` after `frames_opened` and
 `planned` last, both `null` when unknown; `RecallTraceVectorPlanDto` carries
-`path` (`VectorPathDto`: exact, ann, exact_bounded), `ef` as u32, `rows`,
+`path` (`VectorPathDto`: exact, ann, exact_bounded), `regime` (`VectorRegimeDto`:
+unfiltered, scan_filtered, over_matches, match_aware, deepened), `ef` as u32, `rows`,
 `estimate_micros` and `share_micros` as u64, and `index_wanted` as a boolean.
 """
 
@@ -12,7 +13,7 @@ from typing import Any, get_args
 import pytest
 from http_responses import recall_response
 
-from brain_db_sdk.http import RecallDegraded, RecallTraceVectorPlan, VectorPath
+from brain_db_sdk.http import RecallDegraded, RecallTraceVectorPlan, VectorPath, VectorRegime
 from brain_db_sdk.http.types import RecallResult, RecallTrace, RecallTraceSpaceRead
 
 U64_MAX = (1 << 64) - 1
@@ -22,6 +23,7 @@ U32_MAX = (1 << 32) - 1
 def plan(**overrides: Any) -> dict[str, Any]:
     return {
         "path": "exact_bounded",
+        "regime": "unfiltered",
         "ef": None,
         "rows": 300,
         "estimate_micros": 9000,
@@ -114,12 +116,20 @@ def test_degraded_declares_every_marker_the_edge_sends() -> None:
         "graph_walk",
         "semantic_partial",
         "semantic_approximate",
+        "slots_partial",
         "unknown",
     }
 
 
 @pytest.mark.parametrize(
-    "name", ["semantic_unavailable", "graph_walk", "semantic_partial", "semantic_approximate"]
+    "name",
+    [
+        "semantic_unavailable",
+        "graph_walk",
+        "semantic_partial",
+        "semantic_approximate",
+        "slots_partial",
+    ],
 )
 def test_each_degraded_marker_decodes_under_its_own_name(name: str) -> None:
     assert RecallResult.from_dict(recall_response(degraded=name)).degraded == name
@@ -147,12 +157,36 @@ def test_a_planned_read_carries_its_path_and_rows_visited(path: str, ef: int | N
     assert read.rows_visited == 300
     assert read.planned == RecallTraceVectorPlan(
         path=path,  # type: ignore[arg-type]
+        regime="unfiltered",
         ef=ef,
         rows=300,
         estimate_micros=9000,
         share_micros=None,
         index_wanted=True,
     )
+
+
+def test_vector_regime_declares_exactly_the_edge_regimes() -> None:
+    assert get_args(VectorRegime) == (
+        "unfiltered",
+        "scan_filtered",
+        "over_matches",
+        "match_aware",
+        "deepened",
+    )
+
+
+@pytest.mark.parametrize("regime", get_args(VectorRegime))
+def test_a_planned_read_carries_its_regime(regime: str) -> None:
+    read = RecallTraceSpaceRead.from_dict(space_read(planned=plan(regime=regime)))
+    assert read.planned is not None
+    assert read.planned.regime == regime
+
+
+@pytest.mark.parametrize("regime", ["unknown", "filtered", "OverMatches", "over-matches", 0, None])
+def test_a_regime_the_edge_never_sends_is_refused(regime: object) -> None:
+    with pytest.raises(ValueError, match="invalid response name"):
+        RecallTraceSpaceRead.from_dict(space_read(planned=plan(regime=regime)))
 
 
 def test_a_planned_read_reaches_the_recall_trace() -> None:
@@ -323,6 +357,7 @@ def test_space_read_fields_follow_the_edge_order() -> None:
     ]
     assert list(RecallTraceVectorPlan.__dataclass_fields__) == [
         "path",
+        "regime",
         "ef",
         "rows",
         "estimate_micros",
@@ -375,7 +410,7 @@ def test_a_path_the_edge_never_sends_is_refused(path: object) -> None:
         RecallTraceSpaceRead.from_dict(space_read(planned=plan(path=path)))
 
 
-@pytest.mark.parametrize("missing", ["path", "index_wanted"])
+@pytest.mark.parametrize("missing", ["path", "regime", "index_wanted"])
 def test_a_plan_without_its_required_fields_is_refused(missing: str) -> None:
     body = plan()
     del body[missing]

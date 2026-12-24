@@ -146,6 +146,7 @@ const RECALL_DEGRADED = names<RecallDegraded>({
   graph_walk: true,
   semantic_partial: true,
   semantic_approximate: true,
+  slots_partial: true,
 });
 const PREMISE_STATE = names<PremiseState>({
   supported: true,

@@ -1,6 +1,6 @@
 /**
- * The recall degradation markers and the planned access path of a space read,
- * as brain-db 96861651 declares them: every engine discriminant decodes to its
+ * The recall degradation markers and the planned access path and regime of a
+ * space read, as brain-db declares them: every engine discriminant decodes to its
  * named member and re-encodes to the same integer, and a discriminant the
  * engine does not declare is refused.
  */
@@ -18,6 +18,7 @@ import {
   type RecallTraceSpaceRead,
   type RecallTraceVectorPlan,
   RecallTraceVectorPath,
+  RecallTraceVectorRegime,
   recallAnswerFromFrames,
 } from "../../src/wire/types.js";
 import { readBin } from "../common/_corpus.js";
@@ -52,9 +53,13 @@ function rewire(frame: Raw): Uint8Array {
   return toCbor(toMaps(frame));
 }
 
-function plan(path: RecallTraceVectorPath): RecallTraceVectorPlan {
+function plan(
+  path: RecallTraceVectorPath,
+  regime: RecallTraceVectorRegime = RecallTraceVectorRegime.Unfiltered,
+): RecallTraceVectorPlan {
   return {
     path,
+    regime,
     ef: path === RecallTraceVectorPath.Ann ? 0xffff_ffff : null,
     rows: 300n,
     estimateMicros: 9000n,
@@ -99,6 +104,7 @@ describe("recall degraded markers", () => {
     }
     expect(RecallDegradedWire.SemanticPartial).toBe(2);
     expect(RecallDegradedWire.SemanticApproximate).toBe(3);
+    expect(RecallDegradedWire.SlotsPartial).toBe(4);
   });
 
   it.each([
@@ -106,6 +112,7 @@ describe("recall degraded markers", () => {
     RecallDegradedWire.GraphWalk,
     RecallDegradedWire.SemanticPartial,
     RecallDegradedWire.SemanticApproximate,
+    RecallDegradedWire.SlotsPartial,
   ])("decodes and re-encodes degraded %s", (code) => {
     const frame = raw(degradedCorpus);
     frame.degraded = code;
@@ -115,7 +122,7 @@ describe("recall degraded markers", () => {
     expect(raw(encodeRecallResponse(decoded)).degraded).toBe(code);
   });
 
-  it.each([4, 255])("refuses degraded %s", (code) => {
+  it.each([5, 255])("refuses degraded %s", (code) => {
     const frame = raw(degradedCorpus);
     frame.degraded = code;
     expect(() => decodeRecallResponse(rewire(frame))).toThrow("unknown enum discriminant");
@@ -151,6 +158,7 @@ describe("planned space read", () => {
     expect(Object.keys(read).at(-1)).toBe("planned");
     expect(Object.keys(read.planned as Raw)).toEqual([
       "path",
+      "regime",
       "ef",
       "rows",
       "estimate_micros",
@@ -177,8 +185,36 @@ describe("planned space read", () => {
     expect(() => decodeRecallResponse(rewire(frame))).toThrow("unknown enum discriminant");
   });
 
-  it("refuses a plan without index_wanted or path", () => {
-    for (const key of ["index_wanted", "path"]) {
+  it("names every engine regime with its discriminant", () => {
+    const variants = manifest.enums.RecallTraceVectorRegime!.variants;
+    expect(variants).toHaveLength(5);
+    for (const { name, discriminant } of variants) {
+      expect(RecallTraceVectorRegime[discriminant]).toBe(name);
+    }
+  });
+
+  it.each([
+    RecallTraceVectorRegime.Unfiltered,
+    RecallTraceVectorRegime.ScanFiltered,
+    RecallTraceVectorRegime.OverMatches,
+    RecallTraceVectorRegime.MatchAware,
+    RecallTraceVectorRegime.Deepened,
+  ])("decodes and re-encodes a read planned in regime %s", (regime) => {
+    const frame = rawWithPlan(plan(RecallTraceVectorPath.Exact, regime));
+    expect((firstRead(frame).planned as Raw).regime).toBe(regime);
+    const decoded = decodeRecallResponse(rewire(frame));
+    expect(decoded.trace!.spaceReads[0]!.planned!.regime).toBe(regime);
+    expect(encodeRecallResponse(decoded)).toEqual(rewire(frame));
+  });
+
+  it.each([5, 42, 255])("refuses planned regime %s", (regime) => {
+    const frame = rawWithPlan(plan(RecallTraceVectorPath.Exact));
+    (firstRead(frame).planned as Raw).regime = regime;
+    expect(() => decodeRecallResponse(rewire(frame))).toThrow("unknown enum discriminant");
+  });
+
+  it("refuses a plan without index_wanted, regime or path", () => {
+    for (const key of ["index_wanted", "regime", "path"]) {
       const frame = rawWithPlan(plan(RecallTraceVectorPath.Exact));
       delete (firstRead(frame).planned as Raw)[key];
       expect(() => decodeRecallResponse(rewire(frame))).toThrow(`missing field: ${key}`);

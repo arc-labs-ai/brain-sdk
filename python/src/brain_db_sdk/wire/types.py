@@ -3955,6 +3955,12 @@ class RecallDegradedWire:
     # returned memory was re-read and re-scored exactly. Reported over
     # ``GRAPH_WALK``.
     SEMANTIC_APPROXIMATE = 3
+    # Binding the cue's subject slots against the space's inventory stopped at
+    # its share of the deadline or its work allowance before every slot was
+    # bound: a memory reached only through an unbound slot can be missing from
+    # the answer. Every returned memory's rank and score are exact. Reported
+    # over ``SEMANTIC_APPROXIMATE`` and ``GRAPH_WALK``.
+    SLOTS_PARTIAL = 4
 
 
 class PremiseStateWire:
@@ -6212,15 +6218,36 @@ class RecallTraceVectorPath:
     EXACT_BOUNDED = 2
 
 
+class RecallTraceVectorRegime:
+    """Which rows feed a planned space read and how its filter is applied, as
+    its wire integer."""
+
+    # The read admits every row of the path.
+    UNFILTERED = 0
+    # An exact scan whose filter drops excluded rows.
+    SCAN_FILTERED = 1
+    # Only the counted matches are read and scored exactly.
+    OVER_MATCHES = 2
+    # The index probes only lists holding admitted rows and scores admitted keys.
+    MATCH_AWARE = 3
+    # The index probe is deepened by the filter's inverse selectivity and its
+    # re-read is post-filtered.
+    DEEPENED = 4
+
+
 @dataclass
 class RecallTraceVectorPlan:
     """The access path the plan chose for one space read before it ran."""
 
     path: int  # RecallTraceVectorPath discriminant
+    # Which rows feed the path and how the read's filter is applied.
+    regime: int  # RecallTraceVectorRegime discriminant
     # Probe beam of an ``ANN`` path; absent on an exact path.
     ef: Optional[int]  # u32
-    # Committed memory rows the plan counted; a transaction's own pending
-    # writes are scored beside them and not counted. Absent with no row count.
+    # Committed memory rows the plan counted: the counted matches for an
+    # ``OVER_MATCHES`` or ``MATCH_AWARE`` regime, else the space's rows. A
+    # transaction's own pending writes are scored beside them and not
+    # counted. Absent with no row count.
     rows: Optional[int]  # u64
     # Planned cost: the whole exact scan for ``EXACT`` and ``EXACT_BOUNDED``,
     # one probe plus its re-scores for ``ANN``; absent while unmeasured.
@@ -6234,6 +6261,7 @@ class RecallTraceVectorPlan:
     def to_map(self) -> dict[str, Any]:
         return {
             "path": _wire_enum(self.path, RecallTraceVectorPath),
+            "regime": _wire_enum(self.regime, RecallTraceVectorRegime),
             "ef": _wire_optional(self.ef, "ef", _wire_uint, 32),
             "rows": _wire_optional(self.rows, "rows", _wire_uint, 64),
             "estimate_micros": _wire_optional(
@@ -6247,6 +6275,7 @@ class RecallTraceVectorPlan:
     def from_map(cls, m: dict[str, Any]) -> RecallTraceVectorPlan:
         return cls(
             _wire_enum(m["path"], RecallTraceVectorPath),
+            _wire_enum(m["regime"], RecallTraceVectorRegime),
             _wire_optional(m.get("ef"), "ef", _wire_uint, 32),
             _wire_optional(m.get("rows"), "rows", _wire_uint, 64),
             _wire_optional(m.get("estimate_micros"), "estimate_micros", _wire_uint, 64),
@@ -7176,8 +7205,10 @@ class RecallTrace:
     plan_micros: Optional[int] = None
     # Microseconds spent reading the space's statistics.
     plan_stats_micros: Optional[int] = None
-    # Microseconds spent binding the cue's subject slots.
-    plan_bind_micros: Optional[int] = None
+    # Microseconds of the bind stage, the recall's first execution stage:
+    # binding the cue's subject slots against the space's inventory. Not part
+    # of ``plan_micros``. Absent when the recall planned no binding.
+    bind_micros: Optional[int] = None
 
     def to_map(self) -> dict[str, Any]:
         return {
@@ -7192,9 +7223,7 @@ class RecallTrace:
                 plan_stats_micros=_wire_optional(
                     self.plan_stats_micros, "plan_stats_micros", _wire_uint, 64
                 ),
-                plan_bind_micros=_wire_optional(
-                    self.plan_bind_micros, "plan_bind_micros", _wire_uint, 64
-                ),
+                bind_micros=_wire_optional(self.bind_micros, "bind_micros", _wire_uint, 64),
             ),
             "fusion": None if self.fusion is None else self.fusion.to_map(),
             "assembly": self.assembly.to_map(),
@@ -7219,9 +7248,7 @@ class RecallTrace:
             plan_stats_micros=_wire_optional(
                 m.get("plan_stats_micros"), "plan_stats_micros", _wire_uint, 64
             ),
-            plan_bind_micros=_wire_optional(
-                m.get("plan_bind_micros"), "plan_bind_micros", _wire_uint, 64
-            ),
+            bind_micros=_wire_optional(m.get("bind_micros"), "bind_micros", _wire_uint, 64),
             fusion=None if fusion is None else RecallTraceFusion.from_map(fusion),
             assembly=RecallTraceAssembly.from_map(m["assembly"]),
             resolution=RecallTraceResolution.from_map(m["resolution"]),

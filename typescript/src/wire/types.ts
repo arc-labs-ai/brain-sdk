@@ -5426,6 +5426,12 @@ export enum RecallDegradedWire {
    * returned memory was re-read and re-scored exactly. Reported over
    * `GraphWalk`. */
   SemanticApproximate = 3,
+  /** Binding the cue's subject slots against the space's inventory stopped at
+   * its share of the deadline or its work allowance before every slot was
+   * bound: a memory reached only through an unbound slot can be missing from
+   * the answer. Every returned memory's rank and score are exact. Reported over
+   * `SemanticApproximate` and `GraphWalk`. */
+  SlotsPartial = 4,
 }
 
 export enum RecallRelevanceWire {
@@ -7537,13 +7543,33 @@ export enum RecallTraceVectorPath {
   ExactBounded = 2,
 }
 
+/** Which rows feed a planned space read and how its filter is applied.
+ * Integer discriminant. */
+export enum RecallTraceVectorRegime {
+  /** The read admits every row of the path. */
+  Unfiltered = 0,
+  /** An exact scan whose filter drops excluded rows. */
+  ScanFiltered = 1,
+  /** Only the counted matches are read and scored exactly. */
+  OverMatches = 2,
+  /** The index probes only lists holding admitted rows and scores admitted keys. */
+  MatchAware = 3,
+  /** The index probe is deepened by the filter's inverse selectivity and its
+   * re-read is post-filtered. */
+  Deepened = 4,
+}
+
 /** The plan a space read was given before it ran. */
 export interface RecallTraceVectorPlan {
   path: RecallTraceVectorPath;
+  /** Which rows feed the path and how the read's filter is applied. */
+  regime: RecallTraceVectorRegime;
   /** Probe beam of an `Ann` path; null on an exact path. */
   ef: number | null;
-  /** Committed memory rows the plan counted; a transaction's own pending
-   * writes are scored beside them and not counted. Null with no row count. */
+  /** Committed memory rows the plan counted: the counted matches for an
+   * `OverMatches` or `MatchAware` regime, else the space's rows. A
+   * transaction's own pending writes are scored beside them and not counted.
+   * Null with no row count. */
   rows: bigint | null;
   /** Planned cost: the whole exact scan for `Exact` and `ExactBounded`, one
    * probe plus its re-scores for `Ann`; null while unmeasured. */
@@ -8145,8 +8171,10 @@ export interface RecallTrace {
   planMicros?: bigint;
   /** Microseconds spent reading the space's statistics. */
   planStatsMicros?: bigint;
-  /** Microseconds spent binding the cue's subject slots. */
-  planBindMicros?: bigint;
+  /** Microseconds of the bind stage, the recall's first execution stage:
+   * binding the cue's subject slots against the space's inventory. Not part of
+   * `planMicros`. Absent when the recall planned no binding. */
+  bindMicros?: bigint;
   /** Full-detail mode only: per-fused-item score breakdown by contributing
    * lane. `null` when trace detail wasn't requested or fusion produced
    * nothing. */
@@ -8510,6 +8538,7 @@ function decodeRecallTraceSpaceTip(value: unknown): RecallTraceSpaceTip {
 function encodeRecallTraceVectorPlan(p: RecallTraceVectorPlan): Map<string, unknown> {
   return new Map<string, unknown>([
     ["path", p.path],
+    ["regime", p.regime],
     ["ef", p.ef],
     ["rows", p.rows],
     ["estimate_micros", p.estimateMicros],
@@ -8522,6 +8551,7 @@ function decodeRecallTraceVectorPlan(value: unknown): RecallTraceVectorPlan {
   const p = asMap(value);
   return {
     path: asWireEnum(field(p, "path"), RecallTraceVectorPath) as RecallTraceVectorPath,
+    regime: asWireEnum(field(p, "regime"), RecallTraceVectorRegime) as RecallTraceVectorRegime,
     ef: asOpt(p.get("ef"), asU32),
     rows: asOpt(p.get("rows"), asU64),
     estimateMicros: asOpt(p.get("estimate_micros"), asU64),
@@ -8710,7 +8740,7 @@ function encodeRecallTrace(t: RecallTrace): Map<string, unknown> {
     ["total_latency_ms", f64(t.totalLatencyMs)],
     ...optionalField("plan_micros", t.planMicros, asU64),
     ...optionalField("plan_stats_micros", t.planStatsMicros, asU64),
-    ...optionalField("plan_bind_micros", t.planBindMicros, asU64),
+    ...optionalField("bind_micros", t.bindMicros, asU64),
     [
       "fusion",
       t.fusion === null
@@ -8812,9 +8842,7 @@ function decodeRecallTrace(value: unknown): RecallTrace {
     ...(m.get("plan_stats_micros") != null
       ? { planStatsMicros: asU64(field(m, "plan_stats_micros")) }
       : {}),
-    ...(m.get("plan_bind_micros") != null
-      ? { planBindMicros: asU64(field(m, "plan_bind_micros")) }
-      : {}),
+    ...(m.get("bind_micros") != null ? { bindMicros: asU64(field(m, "bind_micros")) } : {}),
     fusion: asOpt(field(m, "fusion"), (v) => {
       const fu = asMap(v);
       return {

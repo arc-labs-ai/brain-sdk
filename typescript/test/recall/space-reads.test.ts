@@ -10,6 +10,7 @@ import {
   RecallTraceReadStrategy,
   type RecallTraceSpaceRead,
   RecallTraceVectorPath,
+  RecallTraceVectorRegime,
 } from "../../src/wire/types.js";
 
 const corpus = readBin("resp_recall_trace");
@@ -29,6 +30,7 @@ function spaceReads(): RecallTraceSpaceRead[] {
       latencyMicros: (1n << 64n) - 1n,
       planned: {
         path: RecallTraceVectorPath.ExactBounded,
+        regime: RecallTraceVectorRegime.OverMatches,
         ef: null,
         rows: 300n,
         estimateMicros: 9000n,

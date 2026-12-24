@@ -298,6 +298,12 @@ http_object! {
         /// answer; every returned memory was re-read and re-scored exactly.
         /// Reported over `GraphWalk`.
         SemanticApproximate,
+        /// Binding the query's subject slots against the space's inventory
+        /// stopped at its share of the deadline or its work allowance before
+        /// every slot was bound, so a memory reached only through an unbound
+        /// slot can be missing from the answer; every returned memory's rank and
+        /// score are exact. Reported over `SemanticApproximate` and `GraphWalk`.
+        SlotsPartial,
         #[serde(other)]
         Unknown,
     }
@@ -708,6 +714,25 @@ http_object! {
         /// Scores rows exactly until the share ends, because the estimate does
         /// not fit it and no index is ready.
         ExactBounded,
+    }
+}
+
+http_object! {
+    /// Which rows feed a planned memory-vector read and how its filter is applied.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum VectorRegime {
+        /// The read admits every row of the path.
+        Unfiltered,
+        /// An exact scan whose filter drops excluded rows.
+        ScanFiltered,
+        /// Only the counted matches are read and scored exactly.
+        OverMatches,
+        /// The index probes only lists holding admitted rows and scores admitted keys.
+        MatchAware,
+        /// The index probe is deepened by the filter's inverse selectivity and its
+        /// re-read is post-filtered.
+        Deepened,
     }
 }
 
@@ -1330,11 +1355,14 @@ http_object! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RecallTraceVectorPlan {
     pub path: VectorPath,
+    /// Which rows feed the path and how the read's filter is applied.
+    pub regime: VectorRegime,
     /// The probe beam of an `ann` path; `None` on an exact path.
     pub ef: Option<u32>,
-    /// Committed memory rows the plan counted; a transaction's own pending
-    /// writes are scored beside them and not counted. `None` when the plan had
-    /// no row count.
+    /// Committed memory rows the plan counted: the counted matches for an
+    /// `over_matches` or `match_aware` regime, else the space's rows. A
+    /// transaction's own pending writes are scored beside them and not counted.
+    /// `None` when the plan had no row count.
     pub rows: Option<u64>,
     /// The planned cost of the path in microseconds: the whole exact scan for
     /// `exact` and `exact_bounded`, one probe with its re-scores for `ann`;
@@ -1364,6 +1392,7 @@ impl TryFrom<RecallTraceVectorPlanFields> for RecallTraceVectorPlan {
         }
         Ok(Self {
             path: fields.path,
+            regime: fields.regime,
             ef: fields.ef,
             rows: fields.rows,
             estimate_micros: fields.estimate_micros,
@@ -1376,6 +1405,7 @@ impl TryFrom<RecallTraceVectorPlanFields> for RecallTraceVectorPlan {
 http_object! {
     struct RecallTraceVectorPlanFields {
         path: VectorPath,
+        regime: VectorRegime,
         ef: Option<u32>,
         rows: Option<u64>,
         estimate_micros: Option<u64>,

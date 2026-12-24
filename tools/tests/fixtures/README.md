@@ -2,7 +2,7 @@
 
 `pinned-brain-protocol.zip` contains the regular files from
 `crates/brain-protocol/src` in `brain-db` at commit
-`ba0fe0794162d4ec657d50c039c32595ea2579b7`. Each member preserves the source
+`db633162385e10d4515faaa51a7db85bb0f71c70`. Each member preserves the source
 bytes under `pinned-brain-protocol/`. Members are sorted by name and use the
 fixed timestamp `1980-01-01 00:00:00`.
 
@@ -21,7 +21,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-pin = "ba0fe0794162d4ec657d50c039c32595ea2579b7"
+pin = "db633162385e10d4515faaa51a7db85bb0f71c70"
 source = "crates/brain-protocol/src"
 destination = Path("brain-sdk/tools/tests/fixtures/pinned-brain-protocol.zip")
 scratch = Path(".work/scratchpad/write-throughput/codex-ask-proto-sdk")

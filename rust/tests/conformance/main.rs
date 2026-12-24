@@ -321,6 +321,7 @@ fn registry() -> BTreeMap<&'static str, Checker> {
     payload!("resp_recall_semantic_unavailable", RecallResponseFrame);
     payload!("resp_recall_semantic_partial", RecallResponseFrame);
     payload!("resp_recall_semantic_approximate", RecallResponseFrame);
+    payload!("resp_recall_slots_partial", RecallResponseFrame);
     payload!("resp_recall_trace_space_reads", RecallResponseFrame);
     payload!("req_memory_get", MemoryGetRequest);
     payload!("resp_memory_get", MemoryGetResponse);
@@ -726,6 +727,7 @@ fn recall_space_reads() -> Vec<RecallTraceSpaceRead> {
             latency_micros: u64::MAX,
             planned: Some(RecallTraceVectorPlan {
                 path: RecallTraceVectorPath::ExactBounded,
+                regime: RecallTraceVectorRegime::OverMatches,
                 ef: None,
                 rows: Some(300),
                 estimate_micros: Some(9000),
@@ -2767,6 +2769,13 @@ fn a_recall_whose_semantic_lane_read_part_of_the_space_says_how() {
 }
 
 #[test]
+fn a_recall_whose_slot_binding_stopped_at_its_share_says_slots_partial() {
+    let frame: RecallResponseFrame =
+        from_cbor_bytes(&read_bin("resp_recall_slots_partial")).unwrap();
+    assert_eq!(frame.degraded, Some(RecallDegradedWire::SlotsPartial));
+}
+
+#[test]
 fn a_traced_space_read_reports_its_planned_path_beside_what_ran() {
     let frame: RecallResponseFrame =
         from_cbor_bytes(&read_bin("resp_recall_trace_space_reads")).unwrap();
@@ -2782,6 +2791,7 @@ fn a_traced_space_read_reports_its_planned_path_beside_what_ran() {
         probe.planned,
         Some(RecallTraceVectorPlan {
             path: RecallTraceVectorPath::Ann,
+            regime: RecallTraceVectorRegime::Deepened,
             ef: Some(64),
             rows: Some(9_000),
             estimate_micros: Some(700),
@@ -2797,6 +2807,7 @@ fn a_traced_space_read_reports_its_planned_path_beside_what_ran() {
     );
     let plan = bounded.planned.expect("planned exact-bounded read");
     assert_eq!(plan.path, RecallTraceVectorPath::ExactBounded);
+    assert_eq!(plan.regime, RecallTraceVectorRegime::Unfiltered);
     assert_eq!(plan.ef, None);
     assert!(plan.index_wanted);
 }

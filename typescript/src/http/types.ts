@@ -146,12 +146,18 @@ export type Relevance = "unjudged" | "matched" | "no_match" | "unknown";
  * semantic lane's candidates came from the space's approximate index, so a
  * memory the index did not offer can be missing from the answer; every
  * returned memory was re-read and re-scored exactly. Reported over
+ * `"graph_walk"`. `"slots_partial"`: binding the query's subject slots against
+ * the space's inventory stopped at its share of the deadline or its work
+ * allowance before every slot was bound, so a memory reached only through an
+ * unbound slot can be missing from the answer; every returned memory's rank
+ * and score are exact. Reported over `"semantic_approximate"` and
  * `"graph_walk"`. */
 export type RecallDegraded =
   | "semantic_unavailable"
   | "graph_walk"
   | "semantic_partial"
   | "semantic_approximate"
+  | "slots_partial"
   | "unknown";
 /** The outcome of a recall's premise check. */
 export type PremiseState = "supported" | "contradicted" | "no_evidence" | "contested" | "unknown";
@@ -283,6 +289,18 @@ export type ReadStrategy =
  * candidate exactly; `"exact_bounded"` scores rows exactly until the share
  * ends, because the estimate does not fit it and no index is ready. */
 export type VectorPath = "exact" | "ann" | "exact_bounded";
+/** Which rows feed a planned memory-vector read and how its filter is applied:
+ * `"unfiltered"` admits every row of the path; `"scan_filtered"` is an exact
+ * scan whose filter drops excluded rows; `"over_matches"` reads and scores
+ * only the counted matches; `"match_aware"` probes only index lists holding
+ * admitted rows; `"deepened"` deepens the index probe by the filter's inverse
+ * selectivity and post-filters its re-read. */
+export type VectorRegime =
+  | "unfiltered"
+  | "scan_filtered"
+  | "over_matches"
+  | "match_aware"
+  | "deepened";
 /** Why the statement projector removed a candidate. */
 export type ProjectorDropCause =
   | "not_memory_backed"
@@ -1361,11 +1379,14 @@ export interface RecallTraceSpaceRead {
 /** The memory-vector access path a recall planned for one space. */
 export interface RecallTraceVectorPlan {
   path: VectorPath;
+  /** Which rows feed the path and how the read's filter is applied. */
+  regime: VectorRegime;
   /** The probe beam of an `"ann"` path; `null` on an exact path. */
   ef: number | null;
-  /** Committed memory rows the plan counted; a transaction's own pending
-   * writes are scored beside them and not counted. `null` when the plan had
-   * no row count. */
+  /** Committed memory rows the plan counted: the counted matches for an
+   * `"over_matches"` or `"match_aware"` regime, else the space's rows. A
+   * transaction's own pending writes are scored beside them and not counted.
+   * `null` when the plan had no row count. */
   rows: number | bigint | null;
   /** The planned cost of the path in microseconds: the whole exact scan for
    * `"exact"` and `"exact_bounded"`, one probe with its re-scores for
@@ -1705,10 +1726,17 @@ function isOptionalU64(value: unknown): boolean {
 }
 
 const VECTOR_PATHS: ReadonlySet<unknown> = new Set<VectorPath>(["exact", "ann", "exact_bounded"]);
+const VECTOR_REGIMES: ReadonlySet<unknown> = new Set<VectorRegime>([
+  "unfiltered",
+  "scan_filtered",
+  "over_matches",
+  "match_aware",
+  "deepened",
+]);
 
 /** Refuse a space read whose `rows_visited` is not an optional u64, or whose
- * `planned` is neither `null` nor a plan the edge sends: a declared path, a
- * nonzero u32 `ef` on an `ann` path and `null` on an exact one, optional u64
+ * `planned` is neither `null` nor a plan the edge sends: a declared path and
+ * regime, a nonzero u32 `ef` on an `ann` path and `null` on an exact one, optional u64
  * counters and a boolean `index_wanted`. A missing `rows_visited`, `planned`,
  * `ef`, `rows`, `estimate_micros` or `share_micros` reads as `null`; a trace
  * without `space_reads` has nothing to check. */
@@ -1724,6 +1752,7 @@ function checkRecallSpaceReads(reads: unknown): void {
     if (plan === null) continue;
     if (!isJsonObject(plan)) invalidRecallField("trace.space_reads.planned");
     if (!VECTOR_PATHS.has(plan.path)) invalidRecallField("trace.space_reads.planned.path");
+    if (!VECTOR_REGIMES.has(plan.regime)) invalidRecallField("trace.space_reads.planned.regime");
     plan.ef ??= null;
     plan.rows ??= null;
     plan.estimateMicros ??= null;

@@ -1,8 +1,9 @@
 """A recall frame names every degradation brain-db reports, and a space read in
 its trace carries the rows it visited and the access path its plan chose.
 
-``RecallDegradedWire`` is closed at ``SEMANTIC_APPROXIMATE`` (3), and
-``RecallTraceVectorPath`` at ``EXACT_BOUNDED`` (2); a larger discriminant is
+``RecallDegradedWire`` is closed at ``SLOTS_PARTIAL`` (4),
+``RecallTraceVectorPath`` at ``EXACT_BOUNDED`` (2) and
+``RecallTraceVectorRegime`` at ``DEEPENED`` (4); a larger discriminant is
 refused. ``RecallTraceSpaceRead`` encodes its eleven keys in brain-db's order,
 with ``rows_visited`` after ``frames_opened`` and ``planned`` last."""
 
@@ -50,9 +51,10 @@ def _refusal(payload: type, value: object) -> str:
     [
         (2, t.RecallDegradedWire.SEMANTIC_PARTIAL),
         (3, t.RecallDegradedWire.SEMANTIC_APPROXIMATE),
+        (4, t.RecallDegradedWire.SLOTS_PARTIAL),
     ],
 )
-def test_a_semantic_degradation_decodes_with_its_code(code: int, member: int) -> None:
+def test_a_partial_or_approximate_read_decodes_with_its_code(code: int, member: int) -> None:
     assert member == code
     value = _recall_frame()
     value["degraded"] = code
@@ -62,15 +64,16 @@ def test_a_semantic_degradation_decodes_with_its_code(code: int, member: int) ->
     assert t.RecallAnswer.from_frames([frame]).degraded == code
 
 
-def test_a_degradation_past_semantic_approximate_is_refused() -> None:
+def test_a_degradation_past_slots_partial_is_refused() -> None:
     value = _recall_frame()
-    value["degraded"] = 4
+    value["degraded"] = 5
     assert "RecallDegradedWire" in _refusal(t.RecallResponseFrame, value)
 
 
-def _plan(path: int) -> t.RecallTraceVectorPlan:
+def _plan(path: int, regime: int = t.RecallTraceVectorRegime.UNFILTERED) -> t.RecallTraceVectorPlan:
     return t.RecallTraceVectorPlan(
         path,
+        regime,
         64 if path == t.RecallTraceVectorPath.ANN else None,
         300,
         9000,
@@ -108,7 +111,7 @@ SPACE_READ_KEYS = [
     "latency_micros",
     "planned",
 ]
-PLAN_KEYS = ["path", "ef", "rows", "estimate_micros", "share_micros", "index_wanted"]
+PLAN_KEYS = ["path", "regime", "ef", "rows", "estimate_micros", "share_micros", "index_wanted"]
 
 
 @pytest.mark.parametrize(
@@ -176,6 +179,40 @@ def test_a_plan_field_of_the_wrong_type_is_refused(key: str, value: object, refu
     raw = from_cbor(encode_payload(_read(_plan(t.RecallTraceVectorPath.ANN))))
     raw["planned"][key] = value
     assert refusal in _read_refusal(raw)
+
+
+@pytest.mark.parametrize(
+    ("code", "regime"),
+    [
+        (0, t.RecallTraceVectorRegime.UNFILTERED),
+        (1, t.RecallTraceVectorRegime.SCAN_FILTERED),
+        (2, t.RecallTraceVectorRegime.OVER_MATCHES),
+        (3, t.RecallTraceVectorRegime.MATCH_AWARE),
+        (4, t.RecallTraceVectorRegime.DEEPENED),
+    ],
+)
+def test_a_planned_space_read_decodes_for_each_regime(code: int, regime: int) -> None:
+    assert regime == code
+    read = _read(_plan(t.RecallTraceVectorPath.EXACT, regime))
+    wire = encode_payload(read)
+    assert from_cbor(wire)["planned"]["regime"] == code
+    decoded = decode_payload(t.RecallTraceSpaceRead, wire)
+    assert decoded == read
+    assert decoded.planned is not None
+    assert decoded.planned.regime == code
+
+
+@pytest.mark.parametrize("code", [5, 42])
+def test_an_unknown_vector_regime_is_refused(code: int) -> None:
+    raw = from_cbor(encode_payload(_read(_plan(t.RecallTraceVectorPath.EXACT))))
+    raw["planned"]["regime"] = code
+    assert "RecallTraceVectorRegime" in _read_refusal(raw)
+
+
+def test_a_plan_without_its_regime_is_refused() -> None:
+    raw = from_cbor(encode_payload(_read(_plan(t.RecallTraceVectorPath.ANN))))
+    del raw["planned"]["regime"]
+    assert "regime" in _read_refusal(raw)
 
 
 def test_a_plan_without_index_wanted_is_refused() -> None:

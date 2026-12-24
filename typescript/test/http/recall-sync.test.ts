@@ -1,11 +1,17 @@
 import { describe, expect, it } from "vitest";
 
-import { BrainHttpClient, type RecallDegraded, type VectorPath } from "../../src/http/index.js";
+import {
+  BrainHttpClient,
+  type RecallDegraded,
+  type VectorPath,
+  type VectorRegime,
+} from "../../src/http/index.js";
 
-// brain-edge src/dto/memory.rs: `RecallDegradedDto` names four markers;
+// brain-edge src/dto/memory.rs: `RecallDegradedDto` names five markers;
 // `RecallTraceSpaceReadDto` carries `rows_visited` after `frames_opened` and
 // `planned` last, both `null` when unknown; `RecallTraceVectorPlanDto` carries
-// `path` (`VectorPathDto`: exact, ann, exact_bounded), `ef` as u32, `rows`,
+// `path` (`VectorPathDto`: exact, ann, exact_bounded), `regime` (`VectorRegimeDto`:
+// unfiltered, scan_filtered, over_matches, match_aware, deepened), `ef` as u32, `rows`,
 // `estimate_micros` and `share_micros` as u64, and `index_wanted` as a boolean.
 
 const U32_MAX = 0xffff_ffff;
@@ -15,6 +21,7 @@ const U64_OVER = "18446744073709551616";
 function plan(overrides: Record<string, unknown> = {}) {
   return {
     path: "exact_bounded",
+    regime: "unfiltered",
     ef: null,
     rows: 300,
     estimate_micros: 9000,
@@ -73,6 +80,7 @@ describe("recall degraded markers", () => {
     "graph_walk",
     "semantic_partial",
     "semantic_approximate",
+    "slots_partial",
   ])("decodes %s under its own name", async (name) => {
     expect((await recall({ degraded: name })).degraded).toBe(name);
   });
@@ -97,6 +105,7 @@ describe("recall trace planned space reads", () => {
     expect(read?.rowsVisited).toBe(300);
     expect(read?.planned).toEqual({
       path,
+      regime: "unfiltered",
       ef,
       rows: 300,
       estimateMicros: 9000,
@@ -122,6 +131,7 @@ describe("recall trace planned space reads", () => {
     ]);
     expect(Object.keys(read?.planned ?? {})).toEqual([
       "path",
+      "regime",
       "ef",
       "rows",
       "estimateMicros",
@@ -172,7 +182,24 @@ describe("recall trace planned space reads", () => {
     },
   );
 
-  it.each(["path", "index_wanted"])("refuses a plan without %s", async (missing) => {
+  it.each<VectorRegime>(["unfiltered", "scan_filtered", "over_matches", "match_aware", "deepened"])(
+    "carries a plan in regime %s",
+    async (regime) => {
+      const out = await traced([spaceRead({ planned: plan({ regime }) })]);
+      expect(out.trace?.spaceReads[0]?.planned?.regime).toBe(regime);
+    },
+  );
+
+  it.each(["unknown", "filtered", "OverMatches", "over-matches", 0, null])(
+    "refuses the regime %s, which the edge never sends",
+    async (regime) => {
+      await expect(traced([spaceRead({ planned: plan({ regime }) })])).rejects.toThrow(
+        /trace\.space_reads\.planned\.regime$/,
+      );
+    },
+  );
+
+  it.each(["path", "regime", "index_wanted"])("refuses a plan without %s", async (missing) => {
     const body: Record<string, unknown> = plan();
     delete body[missing];
     await expect(traced([spaceRead({ planned: body })])).rejects.toThrow(

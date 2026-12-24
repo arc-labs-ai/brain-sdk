@@ -79,6 +79,7 @@ from .names import (
     TrustTier,
     UnknownReason,
     VectorPath,
+    VectorRegime,
     WaitMode,
     Want,
 )
@@ -864,6 +865,7 @@ __all__ = [
     "UnlinkResult",
     "UnmergeEntityResult",
     "VectorPath",
+    "VectorRegime",
     "WaitMode",
     "Want",
     "Whoami",

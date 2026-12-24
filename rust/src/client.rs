@@ -341,7 +341,9 @@ pub struct RecallAnswer {
     /// the embedding endpoint answers. `SemanticPartial` and
     /// `SemanticApproximate` mean the semantic lane ran but scored only part
     /// of the space, or took its candidates from the approximate index, so a
-    /// memory it did not reach can be missing.
+    /// memory it did not reach can be missing. `SlotsPartial` means binding
+    /// the cue's subject slots stopped at its share before every slot was
+    /// bound, so a memory reached only through an unbound slot can be missing.
     pub degraded: Option<RecallDegradedWire>,
 }
 

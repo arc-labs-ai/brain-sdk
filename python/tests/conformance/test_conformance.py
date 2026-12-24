@@ -70,6 +70,7 @@ PAYLOAD_TYPES = {
     "resp_recall_semantic_unavailable": t.RecallResponseFrame,
     "resp_recall_semantic_partial": t.RecallResponseFrame,
     "resp_recall_semantic_approximate": t.RecallResponseFrame,
+    "resp_recall_slots_partial": t.RecallResponseFrame,
     "resp_recall_trace_space_reads": t.RecallResponseFrame,
     "req_memory_history": t.MemoryHistoryRequest,
     "resp_memory_history": t.MemoryHistoryResponse,
@@ -448,6 +449,11 @@ def test_a_recall_whose_semantic_lane_read_part_of_the_space_says_how():
     assert approximate.degraded == t.RecallDegradedWire.SEMANTIC_APPROXIMATE
 
 
+def test_a_recall_whose_slot_binding_stopped_at_its_share_says_slots_partial():
+    frame = decode_payload(t.RecallResponseFrame, _read_bin("resp_recall_slots_partial"))
+    assert frame.degraded == t.RecallDegradedWire.SLOTS_PARTIAL
+
+
 def test_a_traced_space_read_reports_its_planned_path_beside_what_ran():
     frame = decode_payload(t.RecallResponseFrame, _read_bin("resp_recall_trace_space_reads"))
     assert frame.degraded == t.RecallDegradedWire.SEMANTIC_PARTIAL
@@ -457,6 +463,7 @@ def test_a_traced_space_read_reports_its_planned_path_beside_what_ran():
     assert probe.rows_visited == 96
     assert probe.planned.to_map() == {
         "path": t.RecallTraceVectorPath.ANN,
+        "regime": t.RecallTraceVectorRegime.DEEPENED,
         "ef": 64,
         "rows": 9_000,
         "estimate_micros": 700,
@@ -467,6 +474,7 @@ def test_a_traced_space_read_reports_its_planned_path_beside_what_ran():
     assert bounded.coverage == t.RecallTraceCoverage.BEHIND
     assert (bounded.rows_visited, bounded.rows_scored) == (3_100, 3_096)
     assert bounded.planned.path == t.RecallTraceVectorPath.EXACT_BOUNDED
+    assert bounded.planned.regime == t.RecallTraceVectorRegime.UNFILTERED
     assert bounded.planned.ef is None
     assert bounded.planned.index_wanted is True
 

@@ -60,6 +60,7 @@ import {
   RecallTraceCoverage,
   RecallTraceReadStrategy,
   RecallTraceVectorPath,
+  RecallTraceVectorRegime,
   recallAnswerFromFrames,
   decodeMemoryListResponse,
   decodeRecall,
@@ -1580,6 +1581,12 @@ describe("Memories lifecycle wire", () => {
     );
   });
 
+  it("a recall whose slot binding stopped at its share says slots partial", () => {
+    expect(decodeRecallResponse(readBin("resp_recall_slots_partial")).degraded).toBe(
+      RecallDegradedWire.SlotsPartial,
+    );
+  });
+
   it("a traced space read reports its planned path beside what ran", () => {
     const frame = decodeRecallResponse(readBin("resp_recall_trace_space_reads"));
     expect(frame.degraded).toBe(RecallDegradedWire.SemanticPartial);
@@ -1591,6 +1598,7 @@ describe("Memories lifecycle wire", () => {
       rowsVisited: 96n,
       planned: {
         path: RecallTraceVectorPath.Ann,
+        regime: RecallTraceVectorRegime.Deepened,
         ef: 64,
         rows: 9_000n,
         estimateMicros: 700n,
@@ -1603,7 +1611,12 @@ describe("Memories lifecycle wire", () => {
       coverage: RecallTraceCoverage.Behind,
       rowsVisited: 3_100n,
       rowsScored: 3_096n,
-      planned: { path: RecallTraceVectorPath.ExactBounded, ef: null, indexWanted: true },
+      planned: {
+        path: RecallTraceVectorPath.ExactBounded,
+        regime: RecallTraceVectorRegime.Unfiltered,
+        ef: null,
+        indexWanted: true,
+      },
     });
   });
 

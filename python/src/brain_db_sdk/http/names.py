@@ -55,9 +55,19 @@ Relevance = Literal["unjudged", "matched", "no_match", "unknown"]
 #: semantic lane's candidates came from the space's approximate index, so a
 #: memory the index did not offer can be missing from the answer; every
 #: returned memory was re-read and re-scored exactly. Reported over
+#: ``graph_walk``. ``slots_partial``: binding the query's subject slots against
+#: the space's inventory stopped at its share of the deadline or its work
+#: allowance before every slot was bound, so a memory reached only through an
+#: unbound slot can be missing from the answer; every returned memory's rank
+#: and score are exact. Reported over ``semantic_approximate`` and
 #: ``graph_walk``.
 RecallDegraded = Literal[
-    "semantic_unavailable", "graph_walk", "semantic_partial", "semantic_approximate", "unknown"
+    "semantic_unavailable",
+    "graph_walk",
+    "semantic_partial",
+    "semantic_approximate",
+    "slots_partial",
+    "unknown",
 ]
 #: The outcome of a recall's premise check. ``unknown`` is a real state: the
 #: premise could not be judged, and the premise's ``unknown`` field says why;
@@ -176,6 +186,13 @@ ReadStrategy = Literal[
 #: candidate exactly; ``exact_bounded`` scores rows exactly until the share
 #: ends, because the estimate does not fit it and no index is ready.
 VectorPath = Literal["exact", "ann", "exact_bounded"]
+#: Which rows feed a planned memory-vector read and how its filter is applied:
+#: ``unfiltered`` admits every row of the path; ``scan_filtered`` is an exact
+#: scan whose filter drops excluded rows; ``over_matches`` reads and scores
+#: only the counted matches; ``match_aware`` probes only index lists holding
+#: admitted rows; ``deepened`` deepens the index probe by the filter's inverse
+#: selectivity and post-filters its re-read.
+VectorRegime = Literal["unfiltered", "scan_filtered", "over_matches", "match_aware", "deepened"]
 ProjectorDropCause = Literal[
     "not_memory_backed",
     "statement_has_no_evidence_memory",

@@ -92,6 +92,7 @@ from .names import (
     TrustTier,
     UnknownReason,
     VectorPath,
+    VectorRegime,
     decode,
 )
 
@@ -6121,11 +6122,14 @@ class RecallTraceVectorPlan:
     """The memory-vector access path a recall planned for one space."""
 
     path: VectorPath
+    #: Which rows feed the path and how the read's filter is applied.
+    regime: VectorRegime
     #: The probe beam of an ``ann`` path; ``None`` on an exact path.
     ef: Optional[int]
-    #: Committed memory rows the plan counted; a transaction's own pending
-    #: writes are scored beside them and not counted. ``None`` when the plan
-    #: had no row count.
+    #: Committed memory rows the plan counted: the counted matches for an
+    #: ``over_matches`` or ``match_aware`` regime, else the space's rows. A
+    #: transaction's own pending writes are scored beside them and not
+    #: counted. ``None`` when the plan had no row count.
     rows: Optional[int]
     #: The planned cost of the path in microseconds: the whole exact scan for
     #: ``exact`` and ``exact_bounded``, one probe with its re-scores for
@@ -6145,6 +6149,7 @@ class RecallTraceVectorPlan:
         ``ef``, or an exact plan with one, is refused."""
         d = _list_object(value, "space read planned")
         path = decode(VectorPath, d["path"])
+        regime = decode(VectorRegime, d["regime"])
         ef = _optional(d, "ef", lambda v: _uint(v, 32, "planned ef"))
         if path == "ann" and not ef:
             raise ValueError("planned ef must be a nonzero u32 on an ann path")
@@ -6152,6 +6157,7 @@ class RecallTraceVectorPlan:
             raise ValueError(f"planned ef must be null on an {path} path")
         return cls(
             path=path,
+            regime=regime,
             ef=ef,
             rows=_optional(d, "rows", lambda v: _uint(v, 64, "planned rows")),
             estimate_micros=_optional(

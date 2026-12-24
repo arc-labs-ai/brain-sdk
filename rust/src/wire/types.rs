@@ -2011,6 +2011,12 @@ pub enum RecallDegradedWire {
     /// returned memory was re-read and re-scored exactly. Reported over
     /// `GraphWalk`.
     SemanticApproximate = 3,
+    /// Binding the cue's subject slots against the space's inventory stopped at
+    /// its share of the deadline or its work allowance before every slot was
+    /// bound: a memory reached only through an unbound slot can be missing from
+    /// the answer. Every returned memory's rank and score are exact. Reported
+    /// over `SemanticApproximate` and `GraphWalk`.
+    SlotsPartial = 4,
 }
 
 impl RecallResponseFrame {
@@ -2058,9 +2064,11 @@ pub struct RecallTrace {
     /// The part of planning spent reading the space's statistics, in microseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_stats_micros: Option<u64>,
-    /// The part of planning spent binding the cue's subject slots, in microseconds.
+    /// Wall-time of the bind stage, the recall's first execution stage: binding
+    /// the cue's subject slots against the space's inventory, in microseconds.
+    /// Not part of `plan_micros`. Absent when the recall planned no binding.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plan_bind_micros: Option<u64>,
+    pub bind_micros: Option<u64>,
     /// Full-detail mode only: per-fused-item score breakdown by
     /// contributing lane. `None` when trace detail wasn't requested or
     /// fusion produced nothing.
@@ -2273,11 +2281,14 @@ pub struct RecallTraceSpaceRead {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RecallTraceVectorPlan {
     pub path: RecallTraceVectorPath,
+    /// Which rows feed the path and how the read's filter is applied.
+    pub regime: RecallTraceVectorRegime,
     /// The probe beam of an `Ann` path; absent on an exact path.
     pub ef: Option<u32>,
-    /// Committed memory rows the plan counted; a transaction's own pending
-    /// writes are scored beside them and not counted. Absent when the plan had
-    /// no row count.
+    /// Committed memory rows the plan counted: the counted matches for an
+    /// `OverMatches` or `MatchAware` regime, else the space's rows. A
+    /// transaction's own pending writes are scored beside them and not counted.
+    /// Absent when the plan had no row count.
     pub rows: Option<u64>,
     /// The planned cost of the path in microseconds: the whole exact scan for
     /// `Exact` and `ExactBounded`, one probe with its re-scores for `Ann`.
@@ -2289,6 +2300,25 @@ pub struct RecallTraceVectorPlan {
     /// The plan asked for the space's approximate index to be built for later
     /// reads.
     pub index_wanted: bool,
+}
+
+/// Which rows feed a planned memory-vector read and how its filter is applied.
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr, serde_repr::Deserialize_repr,
+)]
+#[repr(u8)]
+pub enum RecallTraceVectorRegime {
+    /// The read admits every row of the path.
+    Unfiltered = 0,
+    /// An exact scan whose filter drops excluded rows.
+    ScanFiltered = 1,
+    /// Only the counted matches are read and scored exactly.
+    OverMatches = 2,
+    /// The index probes only lists holding admitted rows and scores admitted keys.
+    MatchAware = 3,
+    /// The index probe is deepened by the filter's inverse selectivity and its
+    /// re-read is post-filtered.
+    Deepened = 4,
 }
 
 /// How a planned memory-vector read takes rows from the space.

@@ -5312,6 +5312,10 @@
     {
      "discriminant": 3,
      "name": "SemanticApproximate"
+    },
+    {
+     "discriminant": 4,
+     "name": "SlotsPartial"
     }
    ]
   },
@@ -5982,6 +5986,33 @@
     {
      "discriminant": 2,
      "name": "ExactBounded"
+    }
+   ]
+  },
+  "RecallTraceVectorRegime": {
+   "encoding": "int",
+   "repr": "u8",
+   "serde": {},
+   "variants": [
+    {
+     "discriminant": 0,
+     "name": "Unfiltered"
+    },
+    {
+     "discriminant": 1,
+     "name": "ScanFiltered"
+    },
+    {
+     "discriminant": 2,
+     "name": "OverMatches"
+    },
+    {
+     "discriminant": 3,
+     "name": "MatchAware"
+    },
+    {
+     "discriminant": 4,
+     "name": "Deepened"
     }
    ]
   },
@@ -16196,7 +16227,7 @@
      "type": "Option<u64>"
     },
     {
-     "name": "plan_bind_micros",
+     "name": "bind_micros",
      "serde": {
       "default": true,
       "skip_serializing_if": "Option::is_none"
@@ -17330,6 +17361,11 @@
      "name": "path",
      "serde": {},
      "type": "RecallTraceVectorPath"
+    },
+    {
+     "name": "regime",
+     "serde": {},
+     "type": "RecallTraceVectorRegime"
     },
     {
      "name": "ef",
