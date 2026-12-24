@@ -8,8 +8,8 @@ same bodies instead of building a payload the server would never send.
 
 Enum fields accept only the variants brain-db declares (no brain-db wire enum
 is open), and byte fields follow the serde codec each field uses: a byte
-string or an array of bytes, except ``byte_array16``, which takes a byte string
-only.
+string or an array of bytes, except the 16-byte id codecs (``byte_array16``
+and its optional and list forms), which take a 16-byte byte string only.
 """
 
 from __future__ import annotations
@@ -437,12 +437,11 @@ def test_wire_byte_ids_reads_an_array_of_ids() -> None:
             t._wire_byte_ids(bad, "ids")
 
 
-def test_a_serde_bytes_id_is_a_byte_string_or_an_array() -> None:
+def test_a_16_byte_id_is_a_byte_string_only() -> None:
     body = {"txn_id": _ID, "timeout_seconds": 5}
     assert t.TxnBeginRequest.from_map(body).txn_id == _ID
-    assert t.TxnBeginRequest.from_map({**body, "txn_id": list(_ID)}).txn_id == _ID
-    for bad in (_ID[:15], list(_ID[:15]), "0" * 16):
-        with pytest.raises(ValueError, match="txn_id must be"):
+    for bad in (list(_ID), _ID[:15], _ID + b"\x00", list(_ID[:15]), "0" * 16):
+        with pytest.raises(ValueError, match="txn_id must be a 16-byte identifier"):
             t.TxnBeginRequest.from_map({**body, "txn_id": bad})
 
 
@@ -467,16 +466,19 @@ def test_a_strict_optional_id_is_absent_or_a_byte_string() -> None:
             t.ReceiptLookupBy.from_map({"idempotency_key": bad})
 
 
-def test_an_optional_id_is_null_a_byte_string_or_an_array() -> None:
+def test_an_optional_id_is_null_or_a_16_byte_byte_string() -> None:
     item = {"memory_id": 1, "verdict": 0}
     assert t.MemoryFeedbackItem.from_map(item).statement_id is None
-    assert t.MemoryFeedbackItem.from_map({**item, "statement_id": list(_ID)}).statement_id == _ID
-    with pytest.raises(ValueError, match="statement_id must be 16 bytes"):
-        t.MemoryFeedbackItem.from_map({**item, "statement_id": _ID + b"\x00"})
-    request = {"memory_id": 1, "mode": 0, "txn_id": list(_ID)}
+    assert t.MemoryFeedbackItem.from_map({**item, "statement_id": _ID}).statement_id == _ID
+    for bad in (list(_ID), _ID + b"\x00"):
+        with pytest.raises(ValueError, match="statement_id must be a 16-byte identifier"):
+            t.MemoryFeedbackItem.from_map({**item, "statement_id": bad})
+    request = {"memory_id": 1, "mode": 0, "txn_id": _ID}
     assert t.ForgetRequest.from_map(request).txn_id == _ID
-    with pytest.raises(ValueError, match="txn_id must be a byte string"):
-        t.ForgetRequest.from_map({**request, "txn_id": "id"})
+    assert t.ForgetRequest.from_map({**request, "txn_id": None}).txn_id is None
+    for bad in ("id", list(_ID)):
+        with pytest.raises(ValueError, match="txn_id must be a 16-byte identifier"):
+            t.ForgetRequest.from_map({**request, "txn_id": bad})
 
 
 def test_a_plain_id_and_optional_id_take_either_form() -> None:
@@ -515,16 +517,19 @@ def test_a_byte_vector_takes_either_form_and_any_length() -> None:
 
 def test_an_id_array_refuses_a_short_id_after_its_cap() -> None:
     body = {"recorded": 0, "unknown": [], "recorded_at_unix_nanos": 0}
-    decoded = t.MemoryFeedbackResponse.from_map({**body, "wrong_claims": [_ID, list(_ID)]})
+    decoded = t.MemoryFeedbackResponse.from_map({**body, "wrong_claims": [_ID, _ID]})
     assert decoded.wrong_claims == [_ID, _ID]
-    with pytest.raises(ValueError, match="wrong_claims must be 16 bytes"):
-        t.MemoryFeedbackResponse.from_map({**body, "wrong_claims": [_ID[:15]]})
+    for bad in (_ID[:15], list(_ID)):
+        with pytest.raises(ValueError, match="wrong_claims must be a 16-byte identifier"):
+            t.MemoryFeedbackResponse.from_map({**body, "wrong_claims": [_ID, bad]})
 
 
 def test_an_optional_id_array_is_null_or_an_id_array() -> None:
     body = {"session_filter": None, "kinds": None, "similar_to": None, "spaces": None}
     assert t.SubscriptionFilter.from_map(body).spaces is None
-    assert t.SubscriptionFilter.from_map({**body, "spaces": [list(_ID)]}).spaces == [_ID]
+    assert t.SubscriptionFilter.from_map({**body, "spaces": [_ID]}).spaces == [_ID]
+    with pytest.raises(ValueError, match="spaces must be a 16-byte identifier"):
+        t.SubscriptionFilter.from_map({**body, "spaces": [list(_ID)]})
     with pytest.raises(ValueError, match="spaces must be an array"):
         t.SubscriptionFilter.from_map({**body, "spaces": _ID})
     with pytest.raises(ValueError, match="unknown MemoryKind discriminant: 3"):
@@ -553,3 +558,13 @@ def test_evidence_refuses_a_flat_byte_buffer_and_any_form_but_inline() -> None:
     for bad in ({"Overflow": _ID}, {"Inline": [_ID], "Overflow": _ID}, [_ID]):
         with pytest.raises(ValueError, match="evidence must be a map holding only Inline"):
             t.EvidenceRef.from_cbor_value(bad)
+
+
+def test_a_statement_object_reference_is_a_16_byte_byte_string() -> None:
+    for variant in ("EntityRef", "MemoryRef", "StatementRef"):
+        assert t.StatementObject.from_cbor_value({variant: _ID}) == t.StatementObject(variant, _ID)
+        for bad in (list(_ID), _ID[:15]):
+            with pytest.raises(ValueError, match=f"{variant} must be a 16-byte identifier"):
+                t.StatementObject.from_cbor_value({variant: bad})
+    with pytest.raises(ValueError, match="unknown statement object variant"):
+        t.StatementObject.from_cbor_value({"Overflow": _ID})

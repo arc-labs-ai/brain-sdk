@@ -40,7 +40,14 @@ from brain_db_sdk.mux import MuxConnection
 from brain_db_sdk.retry import RetryPolicy
 from brain_db_sdk.verbs import RecallBuilder
 from brain_db_sdk.wire import types as t
-from brain_db_sdk.wire.cbor import _FloatField, from_cbor, round_f32, to_cbor
+from brain_db_sdk.wire.cbor import (
+    CborError,
+    _FloatField,
+    from_cbor,
+    from_cbor_prefix,
+    round_f32,
+    to_cbor,
+)
 from brain_db_sdk.wire.envelope import Receipt, ReceiptOutcome, ResponseEnvelope
 from brain_db_sdk.wire.frame import FLAG_EOS, decode_frame, encode_frame
 from brain_db_sdk.wire.opcode import Opcode
@@ -515,6 +522,45 @@ def _assert_payload_round_trip(name):
     assert reencoded == bin_, (
         f"{name}: re-encoded bytes != .bin\n got: {reencoded.hex()}\n exp: {bin_.hex()}"
     )
+
+
+def _id_paths(value: object, path: tuple = ()) -> list[tuple]:
+    """Where a decoded CBOR value holds a 16-byte byte string. A bignum (a
+    wide memory id) decodes to an int, so every such string is a 16-byte id."""
+    if isinstance(value, bytes):
+        return [path] if len(value) == 16 else []
+    if isinstance(value, list):
+        return [p for at, item in enumerate(value) for p in _id_paths(item, (*path, at))]
+    if isinstance(value, dict):
+        return [p for key, item in value.items() for p in _id_paths(item, (*path, key))]
+    return []
+
+
+def _replaced(value: Any, path: tuple, new: object) -> Any:
+    if not path:
+        return new
+    head, rest = path[0], path[1:]
+    if isinstance(value, list):
+        return [_replaced(item, rest, new) if at == head else item for at, item in enumerate(value)]
+    return {key: _replaced(item, rest, new) if key == head else item for key, item in value.items()}
+
+
+@pytest.mark.parametrize("name", _payload_cases())
+def test_every_16_byte_id_is_a_byte_string_only(name):
+    """The engine reads every 16-byte id as a CBOR byte string of exactly 16
+    bytes; the same id sent as an array of 16 integers is refused, and so is
+    it here."""
+    payload_type = PAYLOAD_TYPES[name]
+    bin_ = _read_bin(name)
+    raw, consumed = from_cbor_prefix(bin_)
+    trailer = bin_[consumed:]
+    for path in _id_paths(raw):
+        id_ = raw
+        for step in path:
+            id_ = id_[step]
+        mutated = to_cbor(_replaced(raw, path, list(id_))) + trailer
+        with pytest.raises((CborError, KeyError, TypeError, ValueError, ProtocolError)):
+            decode_payload(payload_type, mutated)
 
 
 @pytest.mark.parametrize("name", _frame_cases())

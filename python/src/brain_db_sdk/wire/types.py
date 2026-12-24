@@ -849,7 +849,7 @@ class WelcomePayload:
         _closed_map(m, "server_id", "connection_id", "capabilities", "server_features")
         return cls(
             _wire_str(m["server_id"], "server_id"),
-            _wire_bytes(m["connection_id"], "connection_id", 16),
+            _wire_uuid(m["connection_id"], "connection_id"),
             HelloCapabilities.from_map(m["capabilities"]),
             ServerFeatures.from_map(m["server_features"]),
         )
@@ -895,7 +895,7 @@ class AuthOkPayload:
             "server_time_unix_nanos",
         )
         return cls(
-            _wire_bytes(m["space_id"], "space_id", 16),
+            _wire_uuid(m["space_id"], "space_id"),
             _wire_uint(m["bound_shard_id"], "bound_shard_id", 16),
             SpacePermissions.from_map(m["permissions"]),
             # REQUIRED, same reasoning as `can_act_as` above: the server
@@ -1541,7 +1541,7 @@ def _attachment_fields(attachments: list[SourceAttachment]) -> dict[str, Any]:
 
 
 def _decode_optional_txn_id(value: object) -> bytes | None:
-    return _wire_optional(value, "txn_id", _wire_bytes, 16)
+    return _wire_optional(value, "txn_id", _wire_uuid)
 
 
 @dataclass
@@ -1669,7 +1669,7 @@ class EncodeVectorDirectRequest:
         act_as = m.get("act_as")
         return cls(
             _event_text(m["text"]),
-            _wire_bytes(m["model_fingerprint"], "model_fingerprint", 16),
+            _wire_uuid(m["model_fingerprint"], "model_fingerprint"),
             _wire_uint(m["session_id"], "session_id"),
             _wire_enum(m["kind"], MemoryKind),
             _wire_float(m["salience_hint"], "salience_hint"),
@@ -1736,12 +1736,12 @@ class EncodeResponse:
             _wire_float(m["salience"], "salience"),
             _wire_uint(m["auto_edges_added"], "auto_edges_added", 32),
             _wire_uint(m["lsn"], "lsn"),
-            _wire_bytes(m["space_id"], "space_id", 16),
+            _wire_uuid(m["space_id"], "space_id"),
             _wire_uint(m["session_id"], "session_id"),
             _wire_enum(m["kind"], MemoryKind),
             _wire_uint(m["ingested_at"], "ingested_at"),
             _wire_uint(m["edges_out_count"], "edges_out_count", 32),
-            _wire_bytes(m["embedding_model_fp"], "embedding_model_fp", 16),
+            _wire_uuid(m["embedding_model_fp"], "embedding_model_fp"),
             [_wire_enum(stage, StageKind) for stage in _event_array(m["pending_stages"])],
             _wire_bool(m["has_active_schema"]),
             _optional_from_map(m.get("trace"), EncodeTrace.from_map),
@@ -1819,7 +1819,7 @@ class EncodeTraceEntity:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> EncodeTraceEntity:
         return cls(
-            _wire_bytes(m["id"], "id", 16),
+            _wire_uuid(m["id"], "id"),
             _wire_optional(m.get("name"), "name", _wire_str),
             _wire_str(m["type_qname"], "type_qname"),
         )
@@ -1858,7 +1858,7 @@ class EncodeTraceStatement:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> EncodeTraceStatement:
         return cls(
-            _wire_bytes(m["id"], "id", 16),
+            _wire_uuid(m["id"], "id"),
             _wire_optional(m.get("subject_name"), "subject_name", _wire_str),
             _wire_str(m["predicate"], "predicate"),
             _wire_optional(m.get("object_name"), "object_name", _wire_str),
@@ -2083,7 +2083,7 @@ class EncodeGraphNode:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> EncodeGraphNode:
         return cls(
-            _wire_bytes(m["id"], "id", 16),
+            _wire_uuid(m["id"], "id"),
             _wire_optional(m.get("name"), "name", _wire_str),
             _wire_str(m["kind"], "kind"),
             _wire_str(m["type_qname"], "type_qname"),
@@ -2138,8 +2138,8 @@ class EncodeGraphEdge:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> EncodeGraphEdge:
         return cls(
-            _wire_bytes(m["source"], "source", 16),
-            _wire_bytes(m["target"], "target", 16),
+            _wire_uuid(m["source"], "source"),
+            _wire_uuid(m["target"], "target"),
             _wire_str(m["predicate"], "predicate"),
             _wire_str(m["kind"], "kind"),
             _wire_float(m["confidence"], "confidence"),
@@ -4104,9 +4104,9 @@ class PremiseClaimWire:
     def from_map(cls, m: dict[str, Any]) -> PremiseClaimWire:
         _closed_map(m, "statement", "memory", "subject", "basis")
         return cls(
-            _wire_bytes(m["statement"], "statement", 16),
+            _wire_uuid(m["statement"], "statement"),
             _wire_uint(m["memory"], "memory", 128),
-            _wire_bytes(m["subject"], "subject", 16),
+            _wire_uuid(m["subject"], "subject"),
             _decode_premise_basis(m["basis"]),
         )
 
@@ -4196,8 +4196,8 @@ class PremiseWire:
         _closed_map(m, "state", "asked", "found", "contradiction", "unknown", "claims", "memories")
         return cls(
             _wire_enum(m["state"], PremiseStateWire),
-            _wire_byte_ids(m["asked"], "asked"),
-            _wire_byte_ids(m["found"], "found"),
+            _wire_list(m["asked"], "asked", _wire_uuid),
+            _wire_list(m["found"], "found", _wire_uuid),
             _optional_value(
                 m.get("contradiction"), lambda value: _wire_enum(value, PremiseContradictionWire)
             ),
@@ -4265,7 +4265,7 @@ class ResolvedCell:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> ResolvedCell:
-        return cls(_wire_bytes(m["subject"], "subject", 16), _wire_str(m["predicate"], "predicate"))
+        return cls(_wire_uuid(m["subject"], "subject"), _wire_str(m["predicate"], "predicate"))
 
 
 def _signed_nanos(value: object, name: str) -> int:
@@ -4403,9 +4403,9 @@ class ClaimView:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> ClaimView:
         return cls(
-            _wire_bytes(m["statement_id"], "statement_id", 16),
+            _wire_uuid(m["statement_id"], "statement_id"),
             _wire_str(m["object_label"], "object_label"),
-            _wire_optional(m.get("object_entity_id"), "object_entity_id", _wire_bytes, 16),
+            _wire_optional(m.get("object_entity_id"), "object_entity_id", _wire_uuid),
             _wire_enum(m.get("state", ClaimStateWire.UNSPECIFIED), ClaimStateWire),
             _event_variant(m["polarity"], _polarity_values),
             _wire_uint(m["tier"], "tier", 8),
@@ -4587,7 +4587,7 @@ class RecallRequest:
             _wire_bool(m["include_edges"], "include_edges"),
             _wire_bool(m.get("include_graph", True), "include_graph"),
             _wire_bool(m["include_text"], "include_text"),
-            _wire_optional(m["txn_id"], "txn_id", _wire_bytes, 16),
+            _wire_optional(m["txn_id"], "txn_id", _wire_uuid),
             _wire_bool(m.get("trace", False), "trace"),
             None if act_as is None else ActAs.from_map(act_as),
             _event_variant(m.get("scope", RecallScope.SPACE), _RECALL_SCOPES),
@@ -4597,7 +4597,7 @@ class RecallRequest:
             _optional_from_map(m.get("event_operator"), _decode_event_operator),
             [_wire_enum(v, MemoryKind) for v in m.get("kinds", [])],
             _wire_optional(m.get("speaker"), "speaker", _wire_str),
-            _wire_optional(m.get("entity"), "entity", _wire_bytes, 16),
+            _wire_optional(m.get("entity"), "entity", _wire_uuid),
             MemoryLifecycleState(m.get("state", "current")),
             _optional_from_map(m.get("time_window"), RecallTimeWindow.from_map),
         )
@@ -4640,7 +4640,7 @@ class EnrichedEntity:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> EnrichedEntity:
         return cls(
-            _wire_bytes(m["id"], "id", 16),
+            _wire_uuid(m["id"], "id"),
             _wire_optional(m.get("name"), "name", _wire_str),
             _wire_str(m["type_qname"], "type_qname"),
         )
@@ -4691,14 +4691,14 @@ class EnrichedStatement:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> EnrichedStatement:
         return cls(
-            _wire_bytes(m["id"], "id", 16),
+            _wire_uuid(m["id"], "id"),
             _wire_optional(m.get("subject_name"), "subject_name", _wire_str),
             _wire_str(m["predicate"], "predicate"),
             _wire_optional(m.get("object_label"), "object_label", _wire_str),
             _wire_float(m["confidence"], "confidence"),
             _event_variant(m["polarity"], _polarity_values),
             _wire_optional(m.get("event_at_unix_nanos"), "event_at_unix_nanos", _wire_uint, 64),
-            _wire_optional(m.get("object_entity_id"), "object_entity_id", _wire_bytes, 16),
+            _wire_optional(m.get("object_entity_id"), "object_entity_id", _wire_uuid),
         )
 
 
@@ -4828,7 +4828,7 @@ class EntityRef:
     def from_map(cls, m: dict[str, Any]) -> EntityRef:
         _closed_map(m, "id", "name", "kind")
         return cls(
-            _wire_bytes(m["id"], "id", 16),
+            _wire_uuid(m["id"], "id"),
             _optional_text(m.get("name")),
             _optional_text(m.get("kind")),
         )
@@ -5485,7 +5485,7 @@ class PathEdge:
         _closed_map(m, "statement", "relation", "direction", "from", "to", "memories")
         memories = _capped_array(m["memories"], MAX_EDGE_MEMORIES, "memories")
         return cls(
-            _wire_bytes(m["statement"], "statement", 16),
+            _wire_uuid(m["statement"], "statement"),
             ClaimRelation.from_map(_as_map(m["relation"])),
             _event_variant(m["direction"], _path_directions),
             EntityRef.from_map(_as_map(m["from"])),
@@ -5929,7 +5929,7 @@ class MemoryResult:
             _wire_float(m["confidence"], "confidence"),
             _wire_float(m["salience_now"], "salience_now"),
             _wire_enum(m["kind"], MemoryKind),
-            _wire_bytes(m["space_id"], "space_id", 16),
+            _wire_uuid(m["space_id"], "space_id"),
             _wire_uint(m["session_id"], "session_id"),
             _wire_optional(m.get("session_ordinal"), "session_ordinal", _wire_uint, 64),
             MemoryLifecycle.from_map(m["lifecycle"]),
@@ -6737,7 +6737,7 @@ class RecallTraceStatementSource:
     def from_map(cls, m: dict[str, Any]) -> RecallTraceStatementSource:
         return cls(
             _wire_uint(m["memory_id"], "memory_id", 128),
-            _wire_bytes(m["statement_id"], "statement_id", 16),
+            _wire_uuid(m["statement_id"], "statement_id"),
             _wire_uint(m["fused_rank"], "fused_rank", 32),
             _wire_float(m["fused_score"], "fused_score"),
         )
@@ -7384,7 +7384,7 @@ class ForgetRequest:
         return cls(
             _wire_uint(m["memory_id"], "memory_id", 128),
             _wire_enum(m["mode"], ForgetMode),
-            _wire_optional(m["txn_id"], "txn_id", _wire_bytes, 16),
+            _wire_optional(m["txn_id"], "txn_id", _wire_uuid),
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -7706,7 +7706,7 @@ class MemorySourceWire:
             client_request_id=None
             if m.get("client_request_id") is None
             else _source_request_id(m["client_request_id"]),
-            key_id=_wire_optional(m.get("key_id"), "key_id", _wire_bytes, 16),
+            key_id=_wire_optional(m.get("key_id"), "key_id", _wire_uuid),
         )
 
 
@@ -7760,7 +7760,7 @@ class MemoryListItem:
         _closed_map(m, *(entry.name for entry in fields(cls)))
         return cls(
             memory_id=_wire_uint(m["memory_id"], "memory_id", 128),
-            space_id=_wire_bytes(m["space_id"], "space_id", 16),
+            space_id=_wire_uuid(m["space_id"], "space_id"),
             session_id=_wire_uint(m["session_id"], "session_id"),
             session_ordinal=_wire_optional(
                 m.get("session_ordinal"), "session_ordinal", _wire_uint, 64
@@ -8095,11 +8095,11 @@ class MemoryHistoryEntry:
         return cls(
             at=_wire_uint(m["at"], "at", 64),
             change=MemoryHistoryKind(m["change"]),
-            object_id=_wire_optional(m.get("object_id"), "object_id", _wire_bytes, 16),
+            object_id=_wire_optional(m.get("object_id"), "object_id", _wire_uuid),
             by_memory=None
             if m.get("by_memory") is None
             else _wire_uint(m["by_memory"], "by_memory", 128),
-            actor=_wire_optional(m.get("actor"), "actor", _wire_bytes, 16),
+            actor=_wire_optional(m.get("actor"), "actor", _wire_uuid),
             actor_kind=None
             if m.get("actor_kind") is None
             else _wire_choice(m["actor_kind"], ("extraction", "subject")),
@@ -8204,7 +8204,7 @@ class MemoryRelatedItem:
     def from_map(cls, m: dict[str, Any]) -> MemoryRelatedItem:
         return cls(
             memory=MemoryListItem.from_map(_as_map(m["memory"])),
-            via=_wire_byte_ids(m.get("via", []), "via"),
+            via=_wire_list(m.get("via", []), "via", _wire_uuid),
         )
 
 
@@ -8487,7 +8487,7 @@ class MemoryFeedbackItem:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> MemoryFeedbackItem:
-        statement_id = _wire_optional(m.get("statement_id"), "statement_id", _wire_bytes, 16)
+        statement_id = _wire_optional(m.get("statement_id"), "statement_id", _wire_uuid)
         return cls(
             memory_id=_wire_uint(m["memory_id"], "memory_id", 128),
             verdict=_feedback_verdict(m["verdict"]),
@@ -8535,7 +8535,7 @@ class MemoryFeedbackRequest:
     def from_map(cls, m: dict[str, Any]) -> MemoryFeedbackRequest:
         _closed_map(m, "recall_request_id", "items", "act_as")
         recall_request_id = _wire_optional(
-            m.get("recall_request_id"), "recall_request_id", _wire_bytes, 16
+            m.get("recall_request_id"), "recall_request_id", _wire_uuid
         )
         items = _event_array(m["items"])
         if len(items) > MEMORY_FEEDBACK_MAX_ITEMS:
@@ -8604,7 +8604,7 @@ class MemoryFeedbackResponse:
         return cls(
             recorded=recorded,
             unknown=[_wire_uint(memory_id, "unknown", 128) for memory_id in unknown],
-            wrong_claims=_wire_byte_ids(claims, "wrong_claims"),
+            wrong_claims=_wire_list(claims, "wrong_claims", _wire_uuid),
             recorded_at_unix_nanos=_wire_uint(
                 m["recorded_at_unix_nanos"], "recorded_at_unix_nanos", 64
             ),
@@ -8829,8 +8829,8 @@ class GraphEdge:
         kind = _wire_enum(m["kind"], GraphEdgeKindWire)
         _check_graph_relation(kind, m)
         endpoints = (
-            _wire_bytes(m["from_id"], "from_id", 16),
-            _wire_bytes(m["to_id"], "to_id", 16),
+            _wire_uuid(m["from_id"], "from_id"),
+            _wire_uuid(m["to_id"], "to_id"),
         )
         label = _event_text(m["label"])
         if kind == GraphEdgeKindWire.RELATION:
@@ -9236,7 +9236,13 @@ class StatementObject:
         ((variant, value),) = v.items()
         if variant == "Value":
             return cls("Value", StatementValue.from_cbor_value(value))
-        return cls(variant, value)
+        if variant in _STATEMENT_OBJECT_REFS:
+            return cls(variant, _wire_uuid(value, variant))
+        raise ValueError(f"unknown statement object variant {variant!r}")
+
+
+# The statement-object variants that name a node by its 16-byte id.
+_STATEMENT_OBJECT_REFS = frozenset({"EntityRef", "MemoryRef", "StatementRef"})
 
 
 @dataclass
@@ -9319,7 +9325,7 @@ class EntityCreateResponse:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> EntityCreateResponse:
-        return cls(_wire_bytes(m["entity_id"], "entity_id", 16))
+        return cls(_wire_uuid(m["entity_id"], "entity_id"))
 
 
 @dataclass
@@ -9367,7 +9373,7 @@ class StatementCreateRequest:
         act_as = m.get("act_as")
         return cls(
             _wire_statement_kind(m["kind"]),
-            _wire_bytes(m["subject"], "subject", 16),
+            _wire_uuid(m["subject"], "subject"),
             _wire_str(m["predicate"], "predicate"),
             StatementObject.from_cbor_value(m["object"]),
             _wire_float(m["confidence"], "confidence"),
@@ -9400,9 +9406,9 @@ class StatementCreateResponse:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> StatementCreateResponse:
         return cls(
-            _wire_bytes(m["statement_id"], "statement_id", 16),
-            _wire_bytes(m["auto_superseded"], "auto_superseded", 16),
-            _wire_bytes(m["chain_root"], "chain_root", 16),
+            _wire_uuid(m["statement_id"], "statement_id"),
+            _wire_uuid(m["auto_superseded"], "auto_superseded"),
+            _wire_uuid(m["chain_root"], "chain_root"),
         )
 
 
@@ -9448,8 +9454,8 @@ class RelationCreateRequest:
         act_as = m.get("act_as")
         return cls(
             _wire_str(m["relation_type"], "relation_type"),
-            _wire_bytes(m["from_entity"], "from_entity", 16),
-            _wire_bytes(m["to_entity"], "to_entity", 16),
+            _wire_uuid(m["from_entity"], "from_entity"),
+            _wire_uuid(m["to_entity"], "to_entity"),
             list(_wire_bytes(m["properties_blob"], "properties_blob")),
             EvidenceRef.from_cbor_value(m["evidence"]),
             _wire_uint(m["extractor_id"], "extractor_id", 32),
@@ -9473,7 +9479,7 @@ class RelationCreateResponse:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> RelationCreateResponse:
-        return cls(_wire_bytes(m["relation_id"], "relation_id", 16))
+        return cls(_wire_uuid(m["relation_id"], "relation_id"))
 
 
 class SchemaScope:
@@ -9970,7 +9976,7 @@ class QueryRequest:
     def from_map(cls, m: dict[str, Any]) -> QueryRequest:
         return cls(
             _wire_str(m["text"], "text"),
-            _wire_optional(m["entity_anchor"], "entity_anchor", _wire_bytes, 16),
+            _wire_optional(m["entity_anchor"], "entity_anchor", _wire_uuid),
             list(_wire_bytes(m["kind_filter"], "kind_filter")),
             _wire_list(m["predicate_filter"], "predicate_filter", _wire_str),
             None
@@ -10019,7 +10025,7 @@ class MaterializeProceduralRequest:
     def from_map(cls, m: dict[str, Any]) -> MaterializeProceduralRequest:
         act_as = m.get("act_as")
         return cls(
-            _wire_bytes(m["space_id"], "space_id", 16),
+            _wire_uuid(m["space_id"], "space_id"),
             None
             if m["session_filter"] is None
             else _wire_optional(m["session_filter"], "session_filter", _wire_list, _wire_uint, 64),
@@ -10051,7 +10057,7 @@ class MaterializeProceduralResponse:
     def from_map(cls, m: dict[str, Any]) -> MaterializeProceduralResponse:
         return cls(
             _wire_str(m["system_block"], "system_block"),
-            _wire_byte_ids(m["statement_ids"], "statement_ids"),
+            _wire_list(m["statement_ids"], "statement_ids", _wire_uuid),
             _wire_uint(m["total_candidates"], "total_candidates", 32),
             _wire_bool(m["trimmed_by_budget"], "trimmed_by_budget"),
         )
@@ -10095,7 +10101,7 @@ class LinkRequest:
             _wire_uint(m["target"], "target", 128),
             _wire_enum(m["kind"], EdgeKind),
             _wire_float(m["weight"], "weight"),
-            _wire_optional(m["txn_id"], "txn_id", _wire_bytes, 16),
+            _wire_optional(m["txn_id"], "txn_id", _wire_uuid),
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -10163,7 +10169,7 @@ class UnlinkRequest:
             _wire_uint(m["source"], "source", 128),
             _wire_uint(m["target"], "target", 128),
             _wire_enum(m["kind"], EdgeKind),
-            _wire_optional(m["txn_id"], "txn_id", _wire_bytes, 16),
+            _wire_optional(m["txn_id"], "txn_id", _wire_uuid),
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -10348,7 +10354,7 @@ class PlanRequest:
             None
             if m["session_filter"] is None
             else _wire_optional(m["session_filter"], "session_filter", _wire_list, _wire_uint, 64),
-            _wire_optional(m["txn_id"], "txn_id", _wire_bytes, 16),
+            _wire_optional(m["txn_id"], "txn_id", _wire_uuid),
             _wire_bool(m.get("trace", False), "trace"),
             None if act_as is None else ActAs.from_map(act_as),
         )
@@ -10635,7 +10641,7 @@ class ReasonRequest:
             else _wire_optional(m["session_filter"], "session_filter", _wire_list, _wire_uint, 64),
             _wire_uint(m["max_inferences"], "max_inferences", 32),
             _wire_uint(m["budget_wall_time_ms"], "budget_wall_time_ms", 32),
-            _wire_optional(m["txn_id"], "txn_id", _wire_bytes, 16),
+            _wire_optional(m["txn_id"], "txn_id", _wire_uuid),
             _wire_bool(m.get("trace", False), "trace"),
             None if act_as is None else ActAs.from_map(act_as),
         )
@@ -11017,7 +11023,7 @@ class TxnBeginRequest:
     def from_map(cls, m: dict[str, Any]) -> TxnBeginRequest:
         act_as = m.get("act_as")
         return cls(
-            _wire_bytes(m["txn_id"], "txn_id", 16),
+            _wire_uuid(m["txn_id"], "txn_id"),
             _wire_uint(m["timeout_seconds"], "timeout_seconds", 32),
             None if act_as is None else ActAs.from_map(act_as),
         )
@@ -11041,7 +11047,7 @@ class TxnBeginResponse:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> TxnBeginResponse:
         return cls(
-            _wire_bytes(m["txn_id"], "txn_id", 16),
+            _wire_uuid(m["txn_id"], "txn_id"),
             _wire_uint(m["timeout_seconds"], "timeout_seconds", 32),
             _wire_uint(m["started_at_unix_nanos"], "started_at_unix_nanos", 64),
         )
@@ -11058,7 +11064,7 @@ class TxnCommitRequest:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> TxnCommitRequest:
-        return cls(_wire_bytes(m["txn_id"], "txn_id", 16))
+        return cls(_wire_uuid(m["txn_id"], "txn_id"))
 
 
 @dataclass
@@ -11079,7 +11085,7 @@ class TxnCommitResponse:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> TxnCommitResponse:
         return cls(
-            _wire_bytes(m["txn_id"], "txn_id", 16),
+            _wire_uuid(m["txn_id"], "txn_id"),
             _wire_uint(m["committed_at_unix_nanos"], "committed_at_unix_nanos", 64),
             _wire_uint(m["operations_applied"], "operations_applied", 32),
         )
@@ -11096,7 +11102,7 @@ class TxnAbortRequest:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> TxnAbortRequest:
-        return cls(_wire_bytes(m["txn_id"], "txn_id", 16))
+        return cls(_wire_uuid(m["txn_id"], "txn_id"))
 
 
 @dataclass
@@ -11112,7 +11118,7 @@ class TxnAbortResponse:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> TxnAbortResponse:
         return cls(
-            _wire_bytes(m["txn_id"], "txn_id", 16),
+            _wire_uuid(m["txn_id"], "txn_id"),
             _wire_uint(m["operations_discarded"], "operations_discarded", 32),
         )
 
@@ -11211,7 +11217,7 @@ class SubscriptionFilter:
             if m["kinds"] is None
             else [_wire_enum(kind, MemoryKind) for kind in _event_array(m["kinds"])],
             None if m["similar_to"] is None else SimilarityFilter.from_map(m["similar_to"]),
-            _wire_optional(m["spaces"], "spaces", _wire_byte_ids),
+            _wire_optional(m["spaces"], "spaces", _wire_list, _wire_uuid),
             None
             if m.get("memory_ids") is None
             else _wire_optional(m["memory_ids"], "memory_ids", _wire_list, _wire_uint, 128),
@@ -11266,7 +11272,7 @@ class SubscriptionCursor:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> SubscriptionCursor:
         return cls(
-            _wire_bytes(m["generation"], "generation", 16),
+            _wire_uuid(m["generation"], "generation"),
             _wire_uint(m["position"], "position", 64),
         )
 
@@ -11284,7 +11290,7 @@ class LifecycleObligation:
     def from_map(cls, m: dict[str, Any]) -> LifecycleObligation:
         return cls(
             LifecycleStage(_wire_uint(m["stage"], "stage", 8)),
-            _wire_bytes(m["item"], "item", 16),
+            _wire_uuid(m["item"], "item"),
             _wire_uint(m["token"], "token"),
         )
 
@@ -11674,15 +11680,15 @@ class EdgeEventPayload:
     def from_map(cls, m: dict[str, Any]) -> EdgeEventPayload:
         return cls(
             _wire_uint(m["from_kind"], "from_kind", 8),
-            _wire_bytes(m["from_id"], "from_id", 16),
+            _wire_uuid(m["from_id"], "from_id"),
             _wire_uint(m["to_kind"], "to_kind", 8),
-            _wire_bytes(m["to_id"], "to_id", 16),
+            _wire_uuid(m["to_id"], "to_id"),
             _wire_uint(m["edge_kind_tag"], "edge_kind_tag", 8),
             _wire_uint(m["edge_kind_byte"], "edge_kind_byte", 8),
             _wire_optional(m["relation_type_id"], "relation_type_id", _wire_uint, 32),
             _wire_float(m["weight"], "weight"),
-            _wire_optional(m["relation_id"], "relation_id", _wire_bytes, 16),
-            _wire_optional(m["superseded_relation_id"], "superseded_relation_id", _wire_bytes, 16),
+            _wire_optional(m["relation_id"], "relation_id", _wire_uuid),
+            _wire_optional(m["superseded_relation_id"], "superseded_relation_id", _wire_uuid),
             _wire_uint(m["origin"], "origin", 8),
         )
 
@@ -11705,7 +11711,7 @@ class EntityCreatedEvent:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> EntityCreatedEvent:
         return cls(
-            _wire_bytes(m["entity_id"], "entity_id", 16),
+            _wire_uuid(m["entity_id"], "entity_id"),
             _wire_uint(m["entity_type_id"], "entity_type_id", 32),
             _wire_str(m["canonical_name"], "canonical_name"),
         )
@@ -11735,7 +11741,7 @@ class EntityUpdatedEvent:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> EntityUpdatedEvent:
         return cls(
-            _wire_bytes(m["entity_id"], "entity_id", 16),
+            _wire_uuid(m["entity_id"], "entity_id"),
             _wire_uint(m["entity_type_id"], "entity_type_id", 32),
             _wire_optional(m.get("canonical_name"), "canonical_name", _wire_str),
             _wire_bool(m["embedding_version_changed"], "embedding_version_changed"),
@@ -11768,7 +11774,7 @@ class EntityRenamedEvent:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> EntityRenamedEvent:
         return cls(
-            _wire_bytes(m["entity_id"], "entity_id", 16),
+            _wire_uuid(m["entity_id"], "entity_id"),
             _wire_optional(m.get("old_canonical_name"), "old_canonical_name", _wire_str),
             _wire_optional(m.get("new_canonical_name"), "new_canonical_name", _wire_str),
             _wire_bool(m["old_moved_to_alias"], "old_moved_to_alias"),
@@ -11799,9 +11805,9 @@ class EntityMergedEvent:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> EntityMergedEvent:
         return cls(
-            _wire_bytes(m["survivor"], "survivor", 16),
-            _wire_bytes(m["merged"], "merged", 16),
-            _wire_bytes(m["audit_id"], "audit_id", 16),
+            _wire_uuid(m["survivor"], "survivor"),
+            _wire_uuid(m["merged"], "merged"),
+            _wire_uuid(m["audit_id"], "audit_id"),
             _wire_float(m["confidence"], "confidence"),
             _wire_uint(m["statements_rerouted"], "statements_rerouted", 32),
             _wire_uint(m["relations_rerouted"], "relations_rerouted", 32),
@@ -11826,9 +11832,9 @@ class EntityUnmergedEvent:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> EntityUnmergedEvent:
         return cls(
-            _wire_bytes(m["restored_entity_id"], "restored_entity_id", 16),
-            _wire_bytes(m["from_survivor"], "from_survivor", 16),
-            _wire_bytes(m["audit_id"], "audit_id", 16),
+            _wire_uuid(m["restored_entity_id"], "restored_entity_id"),
+            _wire_uuid(m["from_survivor"], "from_survivor"),
+            _wire_uuid(m["audit_id"], "audit_id"),
         )
 
 
@@ -11844,7 +11850,7 @@ class EntityTombstonedEvent:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> EntityTombstonedEvent:
-        return cls(_wire_bytes(m["entity_id"], "entity_id", 16), _wire_str(m["reason"], "reason"))
+        return cls(_wire_uuid(m["entity_id"], "entity_id"), _wire_str(m["reason"], "reason"))
 
 
 @dataclass
@@ -11872,9 +11878,9 @@ class StatementCreatedEvent:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> StatementCreatedEvent:
         return cls(
-            _wire_bytes(m["statement_id"], "statement_id", 16),
+            _wire_uuid(m["statement_id"], "statement_id"),
             _wire_uint(m["kind"], "kind", 8),
-            _wire_bytes(m["subject"], "subject", 16),
+            _wire_uuid(m["subject"], "subject"),
             _wire_str(m["predicate"], "predicate"),
             _wire_float(m["confidence"], "confidence"),
             _event_variant(m["polarity"], _polarity_values),
@@ -11899,9 +11905,9 @@ class StatementSupersededEvent:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> StatementSupersededEvent:
         return cls(
-            _wire_bytes(m["old_statement_id"], "old_statement_id", 16),
-            _wire_bytes(m["new_statement_id"], "new_statement_id", 16),
-            _wire_bytes(m["chain_root"], "chain_root", 16),
+            _wire_uuid(m["old_statement_id"], "old_statement_id"),
+            _wire_uuid(m["new_statement_id"], "new_statement_id"),
+            _wire_uuid(m["chain_root"], "chain_root"),
         )
 
 
@@ -11917,9 +11923,7 @@ class StatementTombstonedEvent:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> StatementTombstonedEvent:
-        return cls(
-            _wire_bytes(m["statement_id"], "statement_id", 16), _wire_str(m["reason"], "reason")
-        )
+        return cls(_wire_uuid(m["statement_id"], "statement_id"), _wire_str(m["reason"], "reason"))
 
 
 @dataclass
@@ -11942,10 +11946,10 @@ class RelationCreatedEvent:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> RelationCreatedEvent:
         return cls(
-            _wire_bytes(m["relation_id"], "relation_id", 16),
+            _wire_uuid(m["relation_id"], "relation_id"),
             _wire_str(m["relation_type"], "relation_type"),
-            _wire_bytes(m["from"], "from", 16),
-            _wire_bytes(m["to"], "to", 16),
+            _wire_uuid(m["from"], "from"),
+            _wire_uuid(m["to"], "to"),
         )
 
 
@@ -11965,8 +11969,8 @@ class RelationSupersededEvent:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> RelationSupersededEvent:
         return cls(
-            _wire_bytes(m["old_relation_id"], "old_relation_id", 16),
-            _wire_bytes(m["new_relation_id"], "new_relation_id", 16),
+            _wire_uuid(m["old_relation_id"], "old_relation_id"),
+            _wire_uuid(m["new_relation_id"], "new_relation_id"),
         )
 
 
@@ -11982,9 +11986,7 @@ class RelationTombstonedEvent:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> RelationTombstonedEvent:
-        return cls(
-            _wire_bytes(m["relation_id"], "relation_id", 16), _wire_str(m["reason"], "reason")
-        )
+        return cls(_wire_uuid(m["relation_id"], "relation_id"), _wire_str(m["reason"], "reason"))
 
 
 @dataclass
@@ -12381,7 +12383,7 @@ class EntityView:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> EntityView:
         return cls(
-            _wire_bytes(m["entity_id"], "entity_id", 16),
+            _wire_uuid(m["entity_id"], "entity_id"),
             _wire_uint(m["entity_type_id"], "entity_type_id", 32),
             _wire_optional(m.get("kind"), "kind", _wire_str),
             _wire_optional(m.get("canonical_name"), "canonical_name", _wire_str),
@@ -12391,7 +12393,7 @@ class EntityView:
             _wire_uint(m["mention_count"], "mention_count", 32),
             _wire_optional(m.get("created_at_unix_nanos"), "created_at_unix_nanos", _wire_uint, 64),
             _wire_optional(m.get("updated_at_unix_nanos"), "updated_at_unix_nanos", _wire_uint, 64),
-            _wire_bytes(m["merged_into"], "merged_into", 16),
+            _wire_uuid(m["merged_into"], "merged_into"),
             _wire_uint(m["embedding_version"], "embedding_version", 32),
             _wire_uint(m["flags"], "flags", 32),
         )
@@ -12416,7 +12418,7 @@ class EntityGetRequest:
     def from_map(cls, m: dict[str, Any]) -> EntityGetRequest:
         act_as = m.get("act_as")
         return cls(
-            _wire_bytes(m["entity_id"], "entity_id", 16),
+            _wire_uuid(m["entity_id"], "entity_id"),
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -12629,9 +12631,9 @@ class EntityResolveResponse:
             _wire_enum(m["outcome"], ResolutionOutcome),
             _wire_uint(m["tier"], "tier", 8),
             _wire_float(m["confidence"], "confidence"),
-            _wire_bytes(m["resolved_entity"], "resolved_entity", 16),
-            _wire_byte_ids(m["candidate_ids"], "candidate_ids"),
-            _wire_bytes(m["audit_id"], "audit_id", 16),
+            _wire_uuid(m["resolved_entity"], "resolved_entity"),
+            _wire_list(m["candidate_ids"], "candidate_ids", _wire_uuid),
+            _wire_uuid(m["audit_id"], "audit_id"),
         )
 
 
@@ -12757,10 +12759,10 @@ class StatementView:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> StatementView:
         return cls(
-            _wire_bytes(m["statement_id"], "statement_id", 16),
+            _wire_uuid(m["statement_id"], "statement_id"),
             _wire_statement_kind(m["kind"]),
-            _wire_bytes(m["subject"], "subject", 16),
-            _wire_bytes(m["subject_pending_audit_id"], "subject_pending_audit_id", 16),
+            _wire_uuid(m["subject"], "subject"),
+            _wire_uuid(m["subject_pending_audit_id"], "subject_pending_audit_id"),
             _wire_str(m["predicate"], "predicate"),
             StatementObject.from_cbor_value(m["object"]),
             EntityCaptionWire.from_map(_as_map(m["subject_caption"])),
@@ -12775,9 +12777,9 @@ class StatementView:
             _wire_uint(m["valid_to_unix_nanos"], "valid_to_unix_nanos", 64),
             _wire_uint(m["event_at_unix_nanos"], "event_at_unix_nanos", 64),
             _wire_uint(m["version"], "version", 32),
-            _wire_bytes(m["superseded_by"], "superseded_by", 16),
-            _wire_bytes(m["supersedes"], "supersedes", 16),
-            _wire_bytes(m["chain_root"], "chain_root", 16),
+            _wire_uuid(m["superseded_by"], "superseded_by"),
+            _wire_uuid(m["supersedes"], "supersedes"),
+            _wire_uuid(m["chain_root"], "chain_root"),
             _wire_bool(m["tombstoned"], "tombstoned"),
             _wire_uint(m["tombstoned_at_unix_nanos"], "tombstoned_at_unix_nanos", 64),
             _wire_uint(m["tombstone_reason"], "tombstone_reason", 8),
@@ -12811,7 +12813,7 @@ class StatementGetRequest:
     def from_map(cls, m: dict[str, Any]) -> StatementGetRequest:
         act_as = m.get("act_as")
         return cls(
-            _wire_bytes(m["statement_id"], "statement_id", 16),
+            _wire_uuid(m["statement_id"], "statement_id"),
             _wire_bool(m["follow_supersession"], "follow_supersession"),
             None if act_as is None else ActAs.from_map(act_as),
         )
@@ -12877,7 +12879,7 @@ class StatementListRequest:
     def from_map(cls, m: dict[str, Any]) -> StatementListRequest:
         act_as = m.get("act_as")
         return cls(
-            _wire_bytes(m["subject"], "subject", 16),
+            _wire_uuid(m["subject"], "subject"),
             _wire_str(m["predicate"], "predicate"),
             _wire_uint(m["kind"], "kind", 8),
             _wire_float(m["min_confidence"], "min_confidence"),
@@ -13273,7 +13275,7 @@ class RelationListFromRequest:
     def from_map(cls, m: dict[str, Any]) -> RelationListFromRequest:
         act_as = m.get("act_as")
         return cls(
-            _wire_bytes(m["from_entity"], "from_entity", 16),
+            _wire_uuid(m["from_entity"], "from_entity"),
             _wire_str(m["relation_type_filter"], "relation_type_filter"),
             _wire_str(m["label_filter"], "label_filter"),
             _decode_validity(m["validity"]),
@@ -13347,7 +13349,7 @@ class RelationListToRequest:
     def from_map(cls, m: dict[str, Any]) -> RelationListToRequest:
         act_as = m.get("act_as")
         return cls(
-            _wire_bytes(m["to_entity"], "to_entity", 16),
+            _wire_uuid(m["to_entity"], "to_entity"),
             _wire_str(m["relation_type_filter"], "relation_type_filter"),
             _wire_str(m["label_filter"], "label_filter"),
             _decode_validity(m["validity"]),
@@ -13742,7 +13744,7 @@ class EntityUpdateRequest:
     def from_map(cls, m: dict[str, Any]) -> EntityUpdateRequest:
         act_as = m.get("act_as")
         return cls(
-            _wire_bytes(m["entity_id"], "entity_id", 16),
+            _wire_uuid(m["entity_id"], "entity_id"),
             _wire_str(m["canonical_name"], "canonical_name"),
             _wire_list(m["aliases"], "aliases", _wire_str),
             list(_wire_bytes(m["attributes_blob"], "attributes_blob")),
@@ -13789,7 +13791,7 @@ class EntityRenameRequest:
         _closed_map(m, "entity_id", "new_canonical_name", "act_as")
         act_as = m.get("act_as")
         return cls(
-            _wire_bytes(m["entity_id"], "entity_id", 16),
+            _wire_uuid(m["entity_id"], "entity_id"),
             _wire_str(m["new_canonical_name"], "new_canonical_name"),
             None if act_as is None else ActAs.from_map(act_as),
         )
@@ -13837,8 +13839,8 @@ class EntityMergeRequest:
     def from_map(cls, m: dict[str, Any]) -> EntityMergeRequest:
         act_as = m.get("act_as")
         return cls(
-            _wire_bytes(m["survivor"], "survivor", 16),
-            _wire_bytes(m["merged"], "merged", 16),
+            _wire_uuid(m["survivor"], "survivor"),
+            _wire_uuid(m["merged"], "merged"),
             _wire_float(m["confidence"], "confidence"),
             _wire_str(m["reason"], "reason"),
             None if act_as is None else ActAs.from_map(act_as),
@@ -13858,7 +13860,7 @@ class EntityMergeResponse:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> EntityMergeResponse:
         return cls(
-            _wire_bytes(m["audit_id"], "audit_id", 16),
+            _wire_uuid(m["audit_id"], "audit_id"),
             _wire_uint(m["grace_period_seconds"], "grace_period_seconds", 64),
         )
 
@@ -13883,7 +13885,7 @@ class EntityUnmergeRequest:
     def from_map(cls, m: dict[str, Any]) -> EntityUnmergeRequest:
         act_as = m.get("act_as")
         return cls(
-            _wire_bytes(m["merged_entity"], "merged_entity", 16),
+            _wire_uuid(m["merged_entity"], "merged_entity"),
             None if act_as is None else ActAs.from_map(act_as),
         )
 
@@ -13899,7 +13901,7 @@ class EntityUnmergeResponse:
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> EntityUnmergeResponse:
-        return cls(_wire_bytes(m["restored_entity_id"], "restored_entity_id", 16))
+        return cls(_wire_uuid(m["restored_entity_id"], "restored_entity_id"))
 
 
 @dataclass
@@ -13926,7 +13928,7 @@ class EntityTombstoneRequest:
     def from_map(cls, m: dict[str, Any]) -> EntityTombstoneRequest:
         act_as = m.get("act_as")
         return cls(
-            _wire_bytes(m["entity_id"], "entity_id", 16),
+            _wire_uuid(m["entity_id"], "entity_id"),
             _wire_str(m["reason"], "reason"),
             None if act_as is None else ActAs.from_map(act_as),
         )
@@ -13976,7 +13978,7 @@ class StatementSupersedeRequest:
     def from_map(cls, m: dict[str, Any]) -> StatementSupersedeRequest:
         act_as = m.get("act_as")
         return cls(
-            _wire_bytes(m["old_statement_id"], "old_statement_id", 16),
+            _wire_uuid(m["old_statement_id"], "old_statement_id"),
             StatementCreateRequest.from_map(m["new_statement"]),
             None if act_as is None else ActAs.from_map(act_as),
         )
@@ -14000,8 +14002,8 @@ class StatementSupersedeResponse:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> StatementSupersedeResponse:
         return cls(
-            _wire_bytes(m["new_statement_id"], "new_statement_id", 16),
-            _wire_bytes(m["chain_root"], "chain_root", 16),
+            _wire_uuid(m["new_statement_id"], "new_statement_id"),
+            _wire_uuid(m["chain_root"], "chain_root"),
             _wire_uint(m["version"], "version", 32),
         )
 
@@ -14032,7 +14034,7 @@ class StatementTombstoneRequest:
     def from_map(cls, m: dict[str, Any]) -> StatementTombstoneRequest:
         act_as = m.get("act_as")
         return cls(
-            _wire_bytes(m["statement_id"], "statement_id", 16),
+            _wire_uuid(m["statement_id"], "statement_id"),
             _wire_uint(m["reason"], "reason", 8),
             _wire_str(m["reason_message"], "reason_message"),
             None if act_as is None else ActAs.from_map(act_as),
@@ -14079,7 +14081,7 @@ class StatementRetractRequest:
     def from_map(cls, m: dict[str, Any]) -> StatementRetractRequest:
         act_as = m.get("act_as")
         return cls(
-            _wire_bytes(m["statement_id"], "statement_id", 16),
+            _wire_uuid(m["statement_id"], "statement_id"),
             _wire_uint(m["reason"], "reason", 8),
             _wire_str(m["reason_message"], "reason_message"),
             None if act_as is None else ActAs.from_map(act_as),
@@ -14139,7 +14141,7 @@ class StatementHistoryRequest:
     def from_map(cls, m: dict[str, Any]) -> StatementHistoryRequest:
         act_as = m.get("act_as")
         return cls(
-            _wire_bytes(m["anchor_id"], "anchor_id", 16),
+            _wire_uuid(m["anchor_id"], "anchor_id"),
             _wire_bool(m["include_tombstoned"], "include_tombstoned"),
             _wire_uint(m["limit"], "limit", 32),
             list(_wire_bytes(m["cursor"], "cursor")),
@@ -14173,7 +14175,7 @@ class StatementHistoryResponseFrame:
     def from_map(cls, m: dict[str, Any]) -> StatementHistoryResponseFrame:
         return cls(
             [StatementView.from_map(x) for x in m["items"]],
-            _wire_bytes(m["chain_root"], "chain_root", 16),
+            _wire_uuid(m["chain_root"], "chain_root"),
             _wire_uint(m["total_versions"], "total_versions", 32),
             list(_wire_bytes(m["next_cursor"], "next_cursor")),
             _wire_bool(m["is_final"], "is_final"),
@@ -14234,7 +14236,7 @@ class StatementResolveConflictRequest:
     def from_map(cls, m: dict[str, Any]) -> StatementResolveConflictRequest:
         act_as = m.get("act_as")
         return cls(
-            _wire_bytes(m["survivor_statement_id"], "survivor_statement_id", 16),
+            _wire_uuid(m["survivor_statement_id"], "survivor_statement_id"),
             _wire_str(m["reason_message"], "reason_message"),
             None if act_as is None else ActAs.from_map(act_as),
         )
@@ -14306,7 +14308,7 @@ class StatementVoidRequest:
     def from_map(cls, m: dict[str, Any]) -> StatementVoidRequest:
         act_as = m.get("act_as")
         return cls(
-            _wire_bytes(m["statement_id"], "statement_id", 16),
+            _wire_uuid(m["statement_id"], "statement_id"),
             _wire_str(m["reason_message"], "reason_message"),
             None if act_as is None else ActAs.from_map(act_as),
         )
@@ -14380,7 +14382,7 @@ class StatementRetierRequest:
     def from_map(cls, m: dict[str, Any]) -> StatementRetierRequest:
         act_as = m.get("act_as")
         return cls(
-            _wire_bytes(m["statement_id"], "statement_id", 16),
+            _wire_uuid(m["statement_id"], "statement_id"),
             _wire_uint(m["new_tier"], "new_tier", 8),
             _wire_str(m["reason_message"], "reason_message"),
             None if act_as is None else ActAs.from_map(act_as),
@@ -14440,7 +14442,7 @@ class RelationGetRequest:
     def from_map(cls, m: dict[str, Any]) -> RelationGetRequest:
         act_as = m.get("act_as")
         return cls(
-            _wire_bytes(m["relation_id"], "relation_id", 16),
+            _wire_uuid(m["relation_id"], "relation_id"),
             _wire_bool(m["follow_supersession"], "follow_supersession"),
             None if act_as is None else ActAs.from_map(act_as),
         )
@@ -14494,7 +14496,7 @@ class RelationSupersedeRequest:
     def from_map(cls, m: dict[str, Any]) -> RelationSupersedeRequest:
         act_as = m.get("act_as")
         return cls(
-            _wire_bytes(m["old_relation_id"], "old_relation_id", 16),
+            _wire_uuid(m["old_relation_id"], "old_relation_id"),
             RelationCreateRequest.from_map(m["new_relation"]),
             None if act_as is None else ActAs.from_map(act_as),
         )
@@ -14514,7 +14516,7 @@ class RelationSupersedeResponse:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> RelationSupersedeResponse:
         return cls(
-            _wire_bytes(m["new_relation_id"], "new_relation_id", 16),
+            _wire_uuid(m["new_relation_id"], "new_relation_id"),
             _wire_uint(m["version"], "version", 32),
         )
 
@@ -14550,7 +14552,7 @@ class RelationTombstoneRequest:
     def from_map(cls, m: dict[str, Any]) -> RelationTombstoneRequest:
         act_as = m.get("act_as")
         return cls(
-            _wire_bytes(m["relation_id"], "relation_id", 16),
+            _wire_uuid(m["relation_id"], "relation_id"),
             _wire_uint(m["reason"], "reason", 8),
             _wire_str(m["reason_message"], "reason_message"),
             None if act_as is None else ActAs.from_map(act_as),
@@ -14687,7 +14689,7 @@ class RelationTraverseRequest:
     def from_map(cls, m: dict[str, Any]) -> RelationTraverseRequest:
         act_as = m.get("act_as")
         return cls(
-            _wire_bytes(m["start_entity"], "start_entity", 16),
+            _wire_uuid(m["start_entity"], "start_entity"),
             _wire_list(m["relation_types"], "relation_types", _wire_str),
             _wire_list(m["labels"], "labels", _wire_str),
             _wire_uint(m["direction"], "direction", 8),
@@ -15645,7 +15647,7 @@ class SessionCreateResponse:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> SessionCreateResponse:
         return cls(
-            _wire_bytes(m["space_id"], "space_id", 16),
+            _wire_uuid(m["space_id"], "space_id"),
             _wire_uint(m["session_id"], "session_id", 64),
             _wire_bool(m["created"], "created"),
             _wire_uint(m["created_at_unix_nanos"], "created_at_unix_nanos", 64),
@@ -15713,7 +15715,7 @@ class SessionListResponse:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> SessionListResponse:
         return cls(
-            _wire_bytes(m["space_id"], "space_id", 16),
+            _wire_uuid(m["space_id"], "space_id"),
             [SessionView.from_map(s) for s in m["sessions"]],
             _wire_bytes(m["next_cursor"], "next_cursor"),
         )
@@ -15792,7 +15794,7 @@ class SessionDeleteResponse:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> SessionDeleteResponse:
         return cls(
-            _wire_bytes(m["space_id"], "space_id", 16),
+            _wire_uuid(m["space_id"], "space_id"),
             _wire_uint(m["session_id"], "session_id", 64),
             _wire_bool(m["existed"], "existed"),
             _wire_uint(m["memories_forgotten"], "memories_forgotten", 64),
@@ -16513,9 +16515,9 @@ class MergeProposalView:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> MergeProposalView:
         return cls(
-            _wire_bytes(m["proposal_id"], "proposal_id", 16),
-            _wire_bytes(m["source_entity"], "source_entity", 16),
-            _wire_bytes(m["candidate_entity"], "candidate_entity", 16),
+            _wire_uuid(m["proposal_id"], "proposal_id"),
+            _wire_uuid(m["source_entity"], "source_entity"),
+            _wire_uuid(m["candidate_entity"], "candidate_entity"),
             _wire_float(m["confidence"], "confidence"),
             _wire_uint(m["tier_that_proposed"], "tier_that_proposed", 8),
             _wire_uint(m["status"], "status", 8),
@@ -16558,7 +16560,7 @@ class AdminApproveMergeRequest:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> AdminApproveMergeRequest:
         return cls(
-            _wire_bytes(m["proposal_id"], "proposal_id", 16),
+            _wire_uuid(m["proposal_id"], "proposal_id"),
         )
 
 
@@ -16578,8 +16580,8 @@ class AdminApproveMergeResponse:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> AdminApproveMergeResponse:
         return cls(
-            _wire_bytes(m["proposal_id"], "proposal_id", 16),
-            _wire_bytes(m["audit_id"], "audit_id", 16),
+            _wire_uuid(m["proposal_id"], "proposal_id"),
+            _wire_uuid(m["audit_id"], "audit_id"),
         )
 
 
@@ -16597,7 +16599,7 @@ class AdminRejectMergeRequest:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> AdminRejectMergeRequest:
         return cls(
-            _wire_bytes(m["proposal_id"], "proposal_id", 16),
+            _wire_uuid(m["proposal_id"], "proposal_id"),
         )
 
 
@@ -16615,7 +16617,7 @@ class AdminRejectMergeResponse:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> AdminRejectMergeResponse:
         return cls(
-            _wire_bytes(m["proposal_id"], "proposal_id", 16),
+            _wire_uuid(m["proposal_id"], "proposal_id"),
         )
 
 
@@ -16661,10 +16663,10 @@ class ContradictionAuditView:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> ContradictionAuditView:
         return cls(
-            _wire_bytes(m["audit_id"], "audit_id", 16),
-            _wire_bytes(m["subject_id"], "subject_id", 16),
+            _wire_uuid(m["audit_id"], "audit_id"),
+            _wire_uuid(m["subject_id"], "subject_id"),
             _wire_uint(m["predicate_id"], "predicate_id", 32),
-            _wire_byte_ids(m["contradicting_statement_ids"], "contradicting_statement_ids"),
+            _wire_list(m["contradicting_statement_ids"], "contradicting_statement_ids", _wire_uuid),
             _wire_uint(m["detected_at_unix_nanos"], "detected_at_unix_nanos", 64),
             _wire_uint(m["outcome"], "outcome", 8),
         )
@@ -18423,7 +18425,7 @@ class RecallTraceDisposition:
             source_memory_id=None
             if m.get("source_memory_id") is None
             else _wire_uint(m["source_memory_id"], "u128", 128),
-            document_id=_wire_optional(m.get("document_id"), "document_id", _wire_bytes, 16),
+            document_id=_wire_optional(m.get("document_id"), "document_id", _wire_uuid),
             document_kind=None
             if m.get("document_kind") is None
             else _decode_trace_document_kind(m["document_kind"]),
@@ -18849,10 +18851,10 @@ class InspectStatement:
             "superseded_by",
             "templated_questions",
         )
-        superseded_by = _wire_optional(m.get("superseded_by"), "superseded_by", _wire_bytes, 16)
+        superseded_by = _wire_optional(m.get("superseded_by"), "superseded_by", _wire_uuid)
         return cls(
-            id=_wire_bytes(m["id"], "id", 16),
-            subject=_wire_bytes(m["subject"], "subject", 16),
+            id=_wire_uuid(m["id"], "id"),
+            subject=_wire_uuid(m["subject"], "subject"),
             predicate=_wire_str(m["predicate"], "predicate"),
             object=StatementObject.from_cbor_value(m["object"]),
             polarity=_event_variant(m["polarity"], _polarity_values),
@@ -18891,7 +18893,7 @@ class InspectEntity:
     def from_map(cls, m: dict[str, Any]) -> InspectEntity:
         _closed_map(m, "id", "name", "type_qname", "kind", "aliases")
         return cls(
-            id=_wire_bytes(m["id"], "id", 16),
+            id=_wire_uuid(m["id"], "id"),
             name=_wire_optional(m.get("name"), "name", _wire_str),
             type_qname=_wire_str(m["type_qname"], "type_qname"),
             kind=_optional_text(m.get("kind")),
@@ -18929,10 +18931,10 @@ class InspectRelation:
             m, "id", "subject", "predicate", "object", "valid_from", "valid_to", "state", "polarity"
         )
         return cls(
-            id=_wire_bytes(m["id"], "id", 16),
-            subject=_wire_bytes(m["subject"], "subject", 16),
+            id=_wire_uuid(m["id"], "id"),
+            subject=_wire_uuid(m["subject"], "subject"),
             predicate=_wire_str(m["predicate"], "predicate"),
-            object=_wire_bytes(m["object"], "object", 16),
+            object=_wire_uuid(m["object"], "object"),
             valid_from=_wire_uint(m["valid_from"], "valid_from", 64),
             valid_to=_wire_optional(m.get("valid_to"), "valid_to", _wire_uint, 64),
             state=_wire_choice(m["state"], ("active", "superseded", "tombstoned")),
@@ -19205,7 +19207,7 @@ class InspectReaderParity:
             generation_id=_wire_uuid(m["generation_id"], "generation_id"),
             records_frontier=_wire_uint(m["records_frontier"], "u64", 64),
             reader_generation_id=_wire_optional(
-                m.get("reader_generation_id"), "reader_generation_id", _wire_bytes, 16
+                m.get("reader_generation_id"), "reader_generation_id", _wire_uuid
             ),
             reader_frontier=None
             if m.get("reader_frontier") is None
@@ -19318,7 +19320,7 @@ class ExtractionCandidateView:
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> ExtractionCandidateView:
         return cls(
-            candidate_id=_wire_bytes(m["candidate_id"], "candidate_id", 16),
+            candidate_id=_wire_uuid(m["candidate_id"], "candidate_id"),
             disposition=_decode_extraction_candidate_disposition(m["disposition"]),
         )
 
