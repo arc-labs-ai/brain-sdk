@@ -13179,9 +13179,6 @@ export interface EntityResolveResponse {
   candidateIds: WireUuid[];
   /** All-zero (16 bytes) unless an ambiguity audit was written. */
   auditId: WireUuid;
-  /** Always `false`: a candidate that only shortens a name or alias
-   * ("Acme" of "Acme Corp") resolves nothing. */
-  shortForm: boolean;
 }
 
 /** Encode an ENTITY_RESOLVE_RESP (`0x01B6`) payload. */
@@ -13194,7 +13191,6 @@ export function encodeEntityResolveResponse(p: EntityResolveResponse): Uint8Arra
       ["resolved_entity", p.resolvedEntity],
       ["candidate_ids", p.candidateIds],
       ["audit_id", p.auditId],
-      ["short_form", p.shortForm],
     ]),
   );
 }
@@ -13209,7 +13205,6 @@ export function decodeEntityResolveResponse(bytes: Uint8Array): EntityResolveRes
     resolvedEntity: asBytes(field(m, "resolved_entity")),
     candidateIds: asArray(field(m, "candidate_ids")).map(asBytes),
     auditId: asBytes(field(m, "audit_id")),
-    shortForm: asBool(field(m, "short_form")),
   };
 }
 

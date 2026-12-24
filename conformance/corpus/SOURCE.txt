@@ -1,10 +1,10 @@
 Corpus vendored from arc-labs-ai/brain-db
-commit: 6b86e02acdd0ef193e10613e13e84c9e16602270
+commit: 096e4929321a98ef483b1b5fcf7dc34770459f3e
 date: 2026-12-24
-crates/brain-protocol/tests/conformance.rs sha256: 3cdd057b918ef2c8c03e1257f71eec4a224bdfd6ef3ba29b0f643db621016741
+crates/brain-protocol/tests/conformance.rs sha256: 6341867c79010c1ad9c65744a8dda5ba2602c2b87be5f72cc83cd629d5c4694c
 crates/brain-protocol/examples/write_conformance_corpus.rs sha256: f44e29e0158ed2b04edebb1cb83d2906f06a9f4903eca8e42d1a3afbd706dfd2
-index.json sha256: 6595b7d7897f152d8cc296ee3b491093fc23f2d07c808d0499693c1703b96030
-artifact inventory sha256: f55376d26c04e2c5fc5f1ee3aca67ce74735223bce975a945eb6f129e337da70
+index.json sha256: 90f52d12a999fc4ef1ee930171af0f9391dffb240f8aa676666b26e87756ba9b
+artifact inventory sha256: facde7bc79c3b69d23aa601dd1bec8c67f00ff3f2023586a4b4d511aca41fe55
 
 The .bin and .json case files match crates/brain-protocol/tests/conformance/corpus
 generated from the committed producer recorded above. The inventory lists 521 artifacts across 260 cases.
@@ -68,7 +68,8 @@ resp_memory_related pins `via` as a list and each group's `count_exact`.
 Statement rows carry `subject_caption` and `object_caption` and relation
 rows `from_caption` and `to_caption`, each `{name, kind}`; a relation
 evidence source names its memory by the packed u128 memory id, as ENCODE
-does. resp_entity_resolve pins `short_form`.
+does. resp_entity_resolve pins the outcome, tier, confidence, entity ids and
+audit id.
 
 resp_memory_inspect and resp_memory_inspect_page pin each assertion
 filler's `reference`: the cited span, the composer's label and how the

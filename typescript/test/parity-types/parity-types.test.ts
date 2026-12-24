@@ -402,7 +402,6 @@ describe("ENTITY read-side round-trip", () => {
       resolvedEntity: ID16(0x11),
       candidateIds: [],
       auditId: new Uint8Array(16),
-      shortForm: false,
     });
     rt(encodeEntityResolveResponse, decodeEntityResolveResponse, {
       outcome: ResolutionOutcomeWire.Ambiguous,
@@ -411,7 +410,6 @@ describe("ENTITY read-side round-trip", () => {
       resolvedEntity: new Uint8Array(16),
       candidateIds: [ID16(0x11), ID16(0x22)],
       auditId: ID16(0x33),
-      shortForm: true,
     });
   });
 });

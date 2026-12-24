@@ -3229,7 +3229,7 @@ async fn entity_writes_hit_their_routes() {
 
     let edge = mock_edge(vec![(
         200,
-        r#"{"outcome":"created","tier":"created","confidence":1.0,"entity_id":"e9","candidate_ids":[],"short_form":false}"#,
+        r#"{"outcome":"created","tier":"created","confidence":1.0,"entity_id":"e9","candidate_ids":[]}"#,
     )])
     .await;
     let out = client(&edge)
@@ -3248,7 +3248,7 @@ async fn entity_writes_hit_their_routes() {
     assert!(!body.contains("resolution_context"), "{body}");
     assert_eq!(out.entity_id.as_deref(), Some("e9"));
     assert_eq!(out.tier, brain_db_sdk::http::ResolutionTier::Created);
-    assert!(!out.short_form);
+    assert_eq!(out.candidate_ids, Vec::<String>::new());
 }
 
 const TRAVERSAL_RELATIONS: &str =

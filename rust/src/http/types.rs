@@ -4987,10 +4987,6 @@ http_object! {
         pub confidence: f32,
         pub entity_id: Option<String>,
         pub candidate_ids: Vec<String>,
-        /// `true` when the candidate matched as a short form of a name or alias
-        /// ("Acme" of "Acme Corp"); its confidence is `0.9` times the share of the
-        /// name's words it keeps.
-        pub short_form: bool,
     }
 }
 

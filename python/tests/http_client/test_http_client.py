@@ -2201,21 +2201,28 @@ def _resolve_result(**overrides: object) -> dict:
         "confidence": 1.0,
         "entity_id": "ent-1",
         "candidate_ids": [],
-        "short_form": False,
     } | overrides
 
 
-def test_resolve_entity_reports_a_short_form_match(edge) -> None:
+def test_resolve_entity_decodes_a_bound_id_or_ranked_candidates(edge) -> None:
     client, rec = edge
     rec.responses = [
         (200, _resolve_result(), {}),
-        (200, _resolve_result(confidence=0.45, short_form=True), {}),
+        (
+            200,
+            _resolve_result(
+                outcome="ambiguous", tier="fuzzy", entity_id=None, candidate_ids=["ent-2", "ent-1"]
+            ),
+            {},
+        ),
     ]
 
     exact = client.resolve_entity("Acme Corp")
-    assert exact.short_form is False and exact.confidence == 1.0
-    short = client.resolve_entity("Acme")
-    assert short.short_form is True and short.confidence == 0.45
+    assert (exact.outcome, exact.tier, exact.confidence) == ("resolved", "exact", 1.0)
+    assert (exact.entity_id, exact.candidate_ids) == ("ent-1", [])
+    ambiguous = client.resolve_entity("Acme")
+    assert (ambiguous.outcome, ambiguous.tier) == ("ambiguous", "fuzzy")
+    assert (ambiguous.entity_id, ambiguous.candidate_ids) == (None, ["ent-2", "ent-1"])
 
 
 def test_statement_detail_preserves_decimal_evidence(edge) -> None:

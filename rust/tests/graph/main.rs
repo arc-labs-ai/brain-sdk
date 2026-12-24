@@ -510,7 +510,6 @@ fn read_side_types_round_trip() {
         resolved_entity: id(7),
         candidate_ids: Vec::new(),
         audit_id: [0; 16],
-        short_form: false,
     });
     round_trip(&EntityResolveResponse {
         outcome: ResolutionOutcomeWire::Ambiguous,
@@ -519,7 +518,6 @@ fn read_side_types_round_trip() {
         resolved_entity: [0; 16],
         candidate_ids: vec![id(7), id(8)],
         audit_id: id(9),
-        short_form: false,
     });
 
     round_trip(&StatementGetRequest {
@@ -724,7 +722,6 @@ async fn serve_read(mut sock: TcpStream) {
             resolved_entity: id(7),
             candidate_ids: Vec::new(),
             audit_id: [0; 16],
-            short_form: false,
         },
     )
     .await;

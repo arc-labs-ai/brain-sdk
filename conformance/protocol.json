@@ -11718,11 +11718,6 @@
       "with": "serde_bytes"
      },
      "type": "[u8; 16]"
-    },
-    {
-     "name": "short_form",
-     "serde": {},
-     "type": "bool"
     }
    ],
    "serde": {}

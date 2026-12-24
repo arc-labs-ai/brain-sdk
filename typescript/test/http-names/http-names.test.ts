@@ -266,12 +266,11 @@ describe("enumerations", () => {
         meta: { next_cursor: "next", total: { exactness: "exact", value: 3 } },
       },
       {
-        outcome: "resolved",
+        outcome: "ambiguous",
         tier: "fuzzy",
         confidence: 0.45,
         entity_id: null,
-        candidate_ids: [],
-        short_form: true,
+        candidate_ids: ["ent-2", "ent-1"],
       },
       { statements: [{ statement_id: "s", tombstone_reason: "retention_expired" }], count: 1 },
       {
@@ -300,7 +299,7 @@ describe("enumerations", () => {
     expect(page.meta.total).toEqual({ exactness: "exact", value: 3 });
     expect(await client.resolveEntity({ candidateName: "Ada" })).toMatchObject({
       tier: "fuzzy",
-      shortForm: true,
+      candidateIds: ["ent-2", "ent-1"],
     });
     expect((await client.listStatements()).statements[0]?.tombstoneReason).toBe(
       "retention_expired",

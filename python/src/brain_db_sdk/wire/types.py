@@ -12695,9 +12695,6 @@ class EntityResolveResponse:
     resolved_entity: bytes  # all-zero for Ambiguous / NotFound
     candidate_ids: list[bytes]  # list of 16-byte byte strings; populated for Ambiguous
     audit_id: bytes
-    # Always False: a candidate that only shortens a name or alias ("Acme" of
-    # "Acme Corp") resolves nothing.
-    short_form: bool
 
     def to_map(self) -> dict[str, Any]:
         return {
@@ -12707,7 +12704,6 @@ class EntityResolveResponse:
             "resolved_entity": self.resolved_entity,
             "candidate_ids": list(self.candidate_ids),
             "audit_id": self.audit_id,
-            "short_form": self.short_form,
         }
 
     @classmethod
@@ -12719,7 +12715,6 @@ class EntityResolveResponse:
             _wire_bytes(m["resolved_entity"], "resolved_entity", 16),
             _wire_byte_ids(m["candidate_ids"], "candidate_ids"),
             _wire_bytes(m["audit_id"], "audit_id", 16),
-            _wire_bool(m["short_form"]),
         )
 
 

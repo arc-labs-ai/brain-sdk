@@ -2235,10 +2235,6 @@ class ResolveEntityResult(HttpMetadata):
     confidence: float
     entity_id: Optional[str]
     candidate_ids: list[str]
-    #: True when the candidate matched as a short form of a name or alias
-    #: ("Acme" of "Acme Corp"); its confidence is ``0.9`` times the share of
-    #: the name's words it keeps.
-    short_form: bool
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> ResolveEntityResult:
@@ -2249,7 +2245,6 @@ class ResolveEntityResult(HttpMetadata):
             confidence=d["confidence"],
             entity_id=d.get("entity_id"),
             candidate_ids=list(d.get("candidate_ids", [])),
-            short_form=d["short_form"],
         )
 
 

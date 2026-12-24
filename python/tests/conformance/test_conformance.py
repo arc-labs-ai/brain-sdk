@@ -1889,16 +1889,14 @@ def test_statement_and_relation_reads_carry_endpoint_captions() -> None:
         t.EntityCaptionWire.from_map({"name": None, "kind": None, "label": "x"})
 
 
-def test_entity_resolve_reports_whether_it_matched_a_short_form() -> None:
-    resolved = decode_payload(t.EntityResolveResponse, _read_bin("resp_entity_resolve"))
-    assert resolved.short_form is False
-    short = t.EntityResolveResponse.from_map(resolved.to_map() | {"short_form": True})
-    assert short.short_form is True
-    assert decode_payload(t.EntityResolveResponse, encode_payload(short)) == short
-    without = resolved.to_map()
-    del without["short_form"]
-    with pytest.raises(KeyError, match="short_form"):
-        t.EntityResolveResponse.from_map(without)
+def test_entity_resolve_round_trips_the_resolution_and_audit_fields() -> None:
+    raw = _read_bin("resp_entity_resolve")
+    resolved = decode_payload(t.EntityResolveResponse, raw)
+    assert (resolved.outcome, resolved.tier) == (t.ResolutionOutcome.RESOLVED, 2)
+    assert resolved.confidence == pytest.approx(0.95)
+    assert (resolved.resolved_entity, resolved.candidate_ids) == (b"\x44" * 16, [])
+    assert resolved.audit_id == bytes(16)
+    assert encode_payload(resolved) == raw
 
 
 def test_relation_evidence_sources_name_memories_by_packed_u128_id() -> None:

@@ -376,24 +376,17 @@ it("names statement and relation endpoints by caption and reads source ids as pa
   }
 });
 
-it("reports whether an entity resolved as a short form of its name", () => {
-  const exact = decodeEntityResolveResponse(readBin("resp_entity_resolve"));
-  expect(exact).toMatchObject({ tier: 2, shortForm: false });
-  for (const shortForm of [true, false]) {
-    const response = { ...exact, confidence: 0.5, shortForm };
-    expect(decodeEntityResolveResponse(encodeEntityResolveResponse(response))).toEqual(response);
-  }
-  expect(() =>
-    decodeEntityResolveResponse(
-      toCbor(
-        new Map(
-          [...(fromCbor(readBin("resp_entity_resolve"), true) as Map<string, unknown>)].filter(
-            ([key]) => key !== "short_form",
-          ),
-        ),
-      ),
-    ),
-  ).toThrow("missing field: short_form");
+it("round-trips the entity resolution and audit fields", () => {
+  const bytes = readBin("resp_entity_resolve");
+  const resolved = decodeEntityResolveResponse(bytes);
+  expect(resolved).toMatchObject({
+    tier: 2,
+    resolvedEntity: new Uint8Array(16).fill(0x44),
+    candidateIds: [],
+    auditId: new Uint8Array(16),
+  });
+  expect(resolved.confidence).toBeCloseTo(0.95);
+  expect(encodeEntityResolveResponse(resolved)).toEqual(bytes);
 });
 
 it("separates a transient compose failure from a permanent provider refusal", () => {

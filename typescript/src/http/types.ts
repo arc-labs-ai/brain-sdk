@@ -2933,10 +2933,6 @@ export interface ResolveEntityResult extends HttpMetadata {
   /** The resolved entity, or `null` when nothing matched. */
   entityId: string | null;
   candidateIds: string[];
-  /** `true` when the candidate matched as a short form of a name or alias
-   * ("Acme" of "Acme Corp"); its confidence is `0.9` times the share of the
-   * name's words it keeps. */
-  shortForm: boolean;
 }
 
 // --- traversal -------------------------------------------------------------
