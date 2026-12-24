@@ -251,9 +251,10 @@ describe("recall evidence", () => {
       (get(value, "entity") as CborMap).set("classes", classes);
       return frame;
     };
-    expect(
-      decodes(withClasses(["drink", "food"])).sets[0]!.members[0]!.claim.value,
-    ).toMatchObject({ kind: "entity", classes: ["drink", "food"] });
+    expect(decodes(withClasses(["drink", "food"])).sets[0]!.members[0]!.claim.value).toMatchObject({
+      kind: "entity",
+      classes: ["drink", "food"],
+    });
     expect(decodeError(withClasses(["drink", "food", "gift"]))).toContain("at most 2");
   });
 
@@ -263,11 +264,15 @@ describe("recall evidence", () => {
     const member = firstMember(frame);
     const occurrence = (get(member, "occurrences") as CborMap[])[0]!;
 
-    const withOccurrences = (count: number) => new Map(member)
-      .set("occurrences", Array.from({ length: count }, (_, index) =>
-        new Map(occurrence).set("at_unix_nanos", BigInt(index + 1) * 86_400_000_000_000n),
-      ))
-      .set("occurrence_total", count);
+    const withOccurrences = (count: number) =>
+      new Map(member)
+        .set(
+          "occurrences",
+          Array.from({ length: count }, (_, index) =>
+            new Map(occurrence).set("at_unix_nanos", BigInt(index + 1) * 86_400_000_000_000n),
+          ),
+        )
+        .set("occurrence_total", count);
     const setWithThirtyThreeMembers = new Map(set)
       .set("members", [withOccurrences(9), ...Array(32).fill(member)])
       .set("total", 33)
@@ -329,11 +334,14 @@ describe("recall evidence", () => {
     const span = (get(set, "spans") as CborMap[])[0]!;
     const reading = (get(span, "readings") as CborMap[])[0]!;
     reading.set("kind", "relation_of");
-    span.set("occurrences", new Map([
-      ["occurrences", 3],
-      ["open_ended", 2],
-      ["possibly_restated", 1],
-    ]));
+    span.set(
+      "occurrences",
+      new Map([
+        ["occurrences", 3],
+        ["open_ended", 2],
+        ["possibly_restated", 1],
+      ]),
+    );
     const member = firstMember(frame);
     member.set("role", "subject");
     member.set("evidence", new Map([["hit", new Map([["rank", 0]])]]));

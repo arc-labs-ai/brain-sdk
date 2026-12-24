@@ -197,13 +197,15 @@ async function serveRecallForget(sock: net.Socket): Promise<void> {
     evidenceComplete: true,
     relevance: RecallRelevanceWire.Unjudged,
     memories: [sampleResult(0xbb, "second hit")],
-    sets: [{
-      holder: { id: new Uint8Array(16).fill(10), name: "Ana", kind: "person" },
-      spans: [{ readings: [{ label: "topic", kind: "class" }], relaxed: false }],
-      members: [],
-      total: 1,
-      truncation: "budget",
-    }],
+    sets: [
+      {
+        holder: { id: new Uint8Array(16).fill(10), name: "Ana", kind: "person" },
+        spans: [{ readings: [{ label: "topic", kind: "class" }], relaxed: false }],
+        members: [],
+        total: 1,
+        truncation: "budget",
+      },
+    ],
     paths: [],
     isFinal: true,
     cumulativeCount: 2,
