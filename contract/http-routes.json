@@ -3035,6 +3035,15 @@
     }
    ]
   },
+  "LiveLaggedEventDto": {
+   "fields": [
+    {
+     "name": "missed",
+     "serde": {},
+     "shape": "string"
+    }
+   ]
+  },
   "LlmCredentialCheckDto": {
    "fields": [
     {
