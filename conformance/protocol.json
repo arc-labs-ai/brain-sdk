@@ -8135,7 +8135,7 @@
    "variants": [
     {
      "name": "EntityRef",
-     "payload": "#[serde(with = \"serde_bytes\")] [u8; 16]"
+     "payload": "#[serde(with = \"byte_array16\")] [u8; 16]"
     },
     {
      "name": "Value",
@@ -8143,11 +8143,11 @@
     },
     {
      "name": "MemoryRef",
-     "payload": "#[serde(with = \"serde_bytes\")] [u8; 16]"
+     "payload": "#[serde(with = \"byte_array16\")] [u8; 16]"
     },
     {
      "name": "StatementRef",
-     "payload": "#[serde(with = \"serde_bytes\")] [u8; 16]"
+     "payload": "#[serde(with = \"byte_array16\")] [u8; 16]"
     }
    ]
   },
@@ -9007,7 +9007,7 @@
     {
      "name": "proposal_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     }
@@ -9019,14 +9019,14 @@
     {
      "name": "proposal_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
     {
      "name": "audit_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     }
@@ -9078,7 +9078,7 @@
     {
      "name": "proposal_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     }
@@ -9090,7 +9090,7 @@
     {
      "name": "proposal_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     }
@@ -9609,7 +9609,7 @@
     {
      "name": "space_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -9823,7 +9823,7 @@
     {
      "name": "statement_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -9958,14 +9958,14 @@
     {
      "name": "audit_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
     {
      "name": "subject_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -10194,7 +10194,7 @@
     {
      "name": "from_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -10206,7 +10206,7 @@
     {
      "name": "to_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -10486,14 +10486,14 @@
     {
      "name": "source",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
     {
      "name": "target",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -10546,7 +10546,7 @@
     {
      "name": "id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -10652,7 +10652,7 @@
     {
      "name": "space_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -10679,7 +10679,7 @@
     {
      "name": "embedding_model_fp",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -10904,7 +10904,7 @@
     {
      "name": "id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -11004,7 +11004,7 @@
     {
      "name": "id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -11065,7 +11065,7 @@
     {
      "name": "model_fingerprint",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -11117,7 +11117,7 @@
     {
      "name": "id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -11169,7 +11169,7 @@
     {
      "name": "id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -11278,7 +11278,7 @@
     {
      "name": "entity_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     }
@@ -11290,7 +11290,7 @@
     {
      "name": "entity_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -11312,7 +11312,7 @@
     {
      "name": "entity_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -11440,14 +11440,14 @@
     {
      "name": "survivor",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
     {
      "name": "merged",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -11477,7 +11477,7 @@
     {
      "name": "audit_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -11494,21 +11494,21 @@
     {
      "name": "survivor",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
     {
      "name": "merged",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
     {
      "name": "audit_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -11535,7 +11535,7 @@
     {
      "name": "id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -11557,7 +11557,7 @@
     {
      "name": "entity_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -11592,7 +11592,7 @@
     {
      "name": "entity_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -11667,7 +11667,7 @@
     {
      "name": "resolved_entity",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -11681,7 +11681,7 @@
     {
      "name": "audit_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     }
@@ -11693,7 +11693,7 @@
     {
      "name": "entity_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -11728,7 +11728,7 @@
     {
      "name": "entity_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -11830,7 +11830,7 @@
     {
      "name": "merged_entity",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -11850,7 +11850,7 @@
     {
      "name": "restored_entity_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     }
@@ -11862,21 +11862,21 @@
     {
      "name": "restored_entity_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
     {
      "name": "from_survivor",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
     {
      "name": "audit_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     }
@@ -11888,7 +11888,7 @@
     {
      "name": "entity_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -11933,7 +11933,7 @@
     {
      "name": "entity_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -11960,7 +11960,7 @@
     {
      "name": "entity_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -12012,7 +12012,7 @@
     {
      "name": "merged_into",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -12229,7 +12229,7 @@
     {
      "name": "candidate_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -13165,7 +13165,7 @@
     {
      "name": "id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -13495,14 +13495,14 @@
     {
      "name": "id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
     {
      "name": "subject",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -13514,7 +13514,7 @@
     {
      "name": "object",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -13633,14 +13633,14 @@
     {
      "name": "id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
     {
      "name": "subject",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -13826,7 +13826,7 @@
     {
      "name": "item",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -14151,7 +14151,7 @@
     {
      "name": "space_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -14787,7 +14787,7 @@
     {
      "name": "space_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -15216,7 +15216,7 @@
     {
      "name": "space_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -15556,21 +15556,21 @@
     {
      "name": "proposal_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
     {
      "name": "source_entity",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
     {
      "name": "candidate_entity",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -15759,7 +15759,7 @@
     {
      "name": "statement",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -16253,7 +16253,7 @@
     {
      "name": "statement",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -16265,7 +16265,7 @@
     {
      "name": "subject",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -18502,7 +18502,7 @@
     {
      "name": "statement_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -18949,14 +18949,14 @@
     {
      "name": "from_entity",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
     {
      "name": "to_entity",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -19013,7 +19013,7 @@
     {
      "name": "relation_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     }
@@ -19025,7 +19025,7 @@
     {
      "name": "relation_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -19037,14 +19037,14 @@
     {
      "name": "from",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
     {
      "name": "to",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     }
@@ -19071,7 +19071,7 @@
     {
      "name": "relation_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -19146,7 +19146,7 @@
     {
      "name": "from_entity",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -19226,7 +19226,7 @@
     {
      "name": "to_entity",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -19343,7 +19343,7 @@
     {
      "name": "old_relation_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -19368,7 +19368,7 @@
     {
      "name": "new_relation_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -19385,14 +19385,14 @@
     {
      "name": "old_relation_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
     {
      "name": "new_relation_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     }
@@ -19404,7 +19404,7 @@
     {
      "name": "relation_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -19444,7 +19444,7 @@
     {
      "name": "relation_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -19461,7 +19461,7 @@
     {
      "name": "start_entity",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -19765,7 +19765,7 @@
     {
      "name": "subject",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -20497,7 +20497,7 @@
     {
      "name": "space_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -20559,7 +20559,7 @@
     {
      "name": "space_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -20627,7 +20627,7 @@
     {
      "name": "space_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -21488,7 +21488,7 @@
     {
      "name": "subject",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -21560,21 +21560,21 @@
     {
      "name": "statement_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
     {
      "name": "auto_superseded",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
     {
      "name": "chain_root",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     }
@@ -21586,7 +21586,7 @@
     {
      "name": "statement_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -21598,7 +21598,7 @@
     {
      "name": "subject",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -21627,7 +21627,7 @@
     {
      "name": "statement_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -21667,7 +21667,7 @@
     {
      "name": "anchor_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -21707,7 +21707,7 @@
     {
      "name": "chain_root",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -21734,7 +21734,7 @@
     {
      "name": "subject",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -21824,7 +21824,7 @@
     {
      "name": "survivor_statement_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -21864,7 +21864,7 @@
     {
      "name": "statement_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -21909,7 +21909,7 @@
     {
      "name": "statement_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -21954,7 +21954,7 @@
     {
      "name": "old_statement_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -21979,14 +21979,14 @@
     {
      "name": "new_statement_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
     {
      "name": "chain_root",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -22003,21 +22003,21 @@
     {
      "name": "old_statement_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
     {
      "name": "new_statement_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
     {
      "name": "chain_root",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     }
@@ -22029,7 +22029,7 @@
     {
      "name": "statement_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -22069,7 +22069,7 @@
     {
      "name": "statement_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -22086,7 +22086,7 @@
     {
      "name": "statement_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -22098,14 +22098,14 @@
     {
      "name": "subject",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
     {
      "name": "subject_pending_audit_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -22192,21 +22192,21 @@
     {
      "name": "superseded_by",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
     {
      "name": "supersedes",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
     {
      "name": "chain_root",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -22250,7 +22250,7 @@
     {
      "name": "statement_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -22348,7 +22348,7 @@
     {
      "name": "generation",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -22692,7 +22692,7 @@
     {
      "name": "txn_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     }
@@ -22704,7 +22704,7 @@
     {
      "name": "txn_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -22721,7 +22721,7 @@
     {
      "name": "txn_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -22746,7 +22746,7 @@
     {
      "name": "txn_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -22768,7 +22768,7 @@
     {
      "name": "txn_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     }
@@ -22780,7 +22780,7 @@
     {
      "name": "txn_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },
@@ -22912,7 +22912,7 @@
     {
      "name": "connection_id",
      "serde": {
-      "with": "serde_bytes"
+      "with": "byte_array16"
      },
      "type": "[u8; 16]"
     },

@@ -171,6 +171,67 @@ where
         hex(&reencoded),
         hex(&bin),
     );
+
+    assert_ids_are_byte_strings_only::<T>(name, &bin);
+}
+
+/// Every 16-byte id on the native wire is a CBOR byte string of exactly 16
+/// bytes, as the engine's codec reads it: the same id sent as an array of 16
+/// integers is refused. Each 16-byte byte string in the case is replaced, one
+/// at a time, by that array, and the typed decode must fail.
+fn assert_ids_are_byte_strings_only<T: DeserializeOwned>(name: &str, bin: &[u8]) {
+    use ciborium::value::Value;
+
+    fn id_paths(value: &Value, path: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
+        match value {
+            Value::Bytes(bytes) if bytes.len() == 16 => out.push(path.clone()),
+            Value::Array(items) => {
+                for (at, item) in items.iter().enumerate() {
+                    path.push(at);
+                    id_paths(item, path, out);
+                    path.pop();
+                }
+            }
+            Value::Map(entries) => {
+                for (at, (_, item)) in entries.iter().enumerate() {
+                    path.push(at);
+                    id_paths(item, path, out);
+                    path.pop();
+                }
+            }
+            // A tagged byte string is a bignum (a wide memory id), not a
+            // 16-byte id.
+            _ => {}
+        }
+    }
+
+    fn at_path<'v>(value: &'v mut Value, path: &[usize]) -> &'v mut Value {
+        let Some((&first, rest)) = path.split_first() else {
+            return value;
+        };
+        match value {
+            Value::Array(items) => at_path(&mut items[first], rest),
+            Value::Map(entries) => at_path(&mut entries[first].1, rest),
+            _ => unreachable!("id path leads through a container"),
+        }
+    }
+
+    let generic: Value =
+        from_cbor_bytes(bin).unwrap_or_else(|e| panic!("{name}: generic decode: {e}"));
+    let mut paths = Vec::new();
+    id_paths(&generic, &mut Vec::new(), &mut paths);
+    for path in paths {
+        let mut mutated = generic.clone();
+        let slot = at_path(&mut mutated, &path);
+        let Value::Bytes(id) = slot else {
+            unreachable!("path names a byte string")
+        };
+        *slot = Value::Array(id.iter().map(|&b| Value::Integer(b.into())).collect());
+        assert!(
+            from_cbor_bytes::<T>(&to_cbor_bytes(&mutated)).is_err(),
+            "{name}: the 16-byte id at {path:?} decoded from an array of integers"
+        );
+    }
 }
 
 /// Decode a full `Frame` `.bin`, assert its header fields and payload

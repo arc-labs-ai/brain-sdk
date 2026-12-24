@@ -514,7 +514,7 @@ pub struct HelloPayload {
 pub struct WelcomePayload {
     pub server_id: String,
     /// 16 cryptographically-random bytes; per-connection identifier.
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub connection_id: [u8; 16],
     pub capabilities: HelloCapabilities,
     pub server_features: ServerFeatures,
@@ -534,7 +534,7 @@ pub struct AuthPayload {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AuthOkPayload {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub space_id: WireUuid,
     /// The name the key binds its space by: the string `space_id` derives
     /// from in `namespace`, and the same string a delegated request names as
@@ -705,7 +705,7 @@ pub struct EncodeVectorDirectRequest {
     /// Carried in the trailing raw section, not the CBOR map.
     #[serde(skip, default)]
     pub vector: Vec<f32>,
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub model_fingerprint: [u8; 16],
     pub session_id: WireSessionId,
     pub kind: MemoryKindWire,
@@ -728,13 +728,13 @@ pub struct EncodeResponse {
     pub salience: f32,
     pub auto_edges_added: u32,
     pub lsn: u64,
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub space_id: WireUuid,
     pub session_id: WireSessionId,
     pub kind: MemoryKindWire,
     pub ingested_at: u64,
     pub edges_out_count: u32,
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub embedding_model_fp: [u8; 16],
     pub pending_stages: Vec<StageKind>,
     pub has_active_schema: bool,
@@ -801,7 +801,7 @@ pub struct EncodeTraceArtifacts {
 /// One entity artifact in an `EncodeTrace`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EncodeTraceEntity {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub id: [u8; 16],
     /// The entity's readable name, or `None` when no readable spelling is
     /// left: a name lives on the mentions that supplied it, sealed under the
@@ -816,7 +816,7 @@ pub struct EncodeTraceEntity {
 /// One statement artifact in an `EncodeTrace`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EncodeTraceStatement {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub id: [u8; 16],
     /// The subject's readable name, or `None` when every subject who named
     /// that entity has been erased and no readable spelling is left. The
@@ -966,7 +966,7 @@ pub struct EncodeStageKeywordField {
 /// A node in the knowledge graph an ENCODE produced.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EncodeGraphNode {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub id: [u8; 16],
     /// The node's readable name, or `None` when every subject who named it
     /// has been erased and no readable spelling is left. The node is still
@@ -995,9 +995,9 @@ pub struct EncodeGraphEdge {
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "EncodeGraphEdge")]
 struct EncodeGraphEdgeFields {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     source: [u8; 16],
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     target: [u8; 16],
     predicate: String,
     kind: String,
@@ -1139,9 +1139,9 @@ pub enum MemoryInspectSectionName {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InspectStatementWire {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub id: WireUuid,
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub subject: WireUuid,
     pub predicate: String,
     pub object: StatementObjectWire,
@@ -1161,7 +1161,7 @@ pub struct InspectStatementWire {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InspectEntityWire {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub id: WireUuid,
     pub name: Option<String>,
     pub type_qname: String,
@@ -1174,12 +1174,12 @@ pub struct InspectEntityWire {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InspectRelationWire {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub id: WireUuid,
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub subject: WireUuid,
     pub predicate: String,
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub object: WireUuid,
     pub valid_from: u64,
     pub valid_to: Option<u64>,
@@ -1560,12 +1560,12 @@ pub enum PremiseUnknownWire {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PremiseClaimWire {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub statement: WireUuid,
     /// The memory evidencing the claim.
     pub memory: WireMemoryId,
     /// The entity the claim binds as its subject.
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub subject: WireUuid,
     pub basis: PremiseBasisWire,
 }
@@ -1680,7 +1680,7 @@ impl Default for ShapeDispositionWire {
 pub struct ResolvedCell {
     /// The subject's resolved entity id. `[0; 16]` declares no subject, which
     /// leaves the cell unaddressed.
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub subject: WireUuid,
     /// The canonical `"namespace:name"` predicate qname. Empty declares no
     /// predicate, which leaves the cell unaddressed.
@@ -1708,7 +1708,7 @@ pub struct ClaimView {
     /// `STATEMENT_RETRACT`, `STATEMENT_VOID` and
     /// `STATEMENT_RESOLVE_CONFLICT` name, so a contested answer is
     /// addressable by the operation that closes it.
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub statement_id: WireUuid,
     /// Rendered object: the entity's canonical name for an entity object, the
     /// formatted scalar for a literal.
@@ -2605,7 +2605,7 @@ pub struct RecallTraceAssembly {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RecallTraceStatementSource {
     pub memory_id: WireMemoryId,
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub statement_id: WireUuid,
     /// Zero-based position in the fused order the projector walked.
     pub fused_rank: u32,
@@ -2741,7 +2741,7 @@ pub struct MemoryResult {
     pub confidence: f32,
     pub salience_now: f32,
     pub kind: MemoryKindWire,
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub space_id: WireUuid,
     pub session_id: WireSessionId,
     pub session_ordinal: Option<u64>,
@@ -2798,7 +2798,7 @@ pub struct GraphEnrichment {
 /// entity id, its display name, and its schema type qname.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EnrichedEntity {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub id: [u8; 16],
     /// The entity's display name, or `None` when every subject who named it
     /// has been erased and no readable spelling is left. A hit with an
@@ -2812,7 +2812,7 @@ pub struct EnrichedEntity {
 /// confidence.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EnrichedStatement {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub id: [u8; 16],
     /// The subject's display name, or `None` when every subject who named
     /// that entity has been erased and no readable spelling is left.
@@ -3143,7 +3143,7 @@ pub enum MemoryPipelineWire {
 pub struct MemoryListItem {
     pub memory_id: WireMemoryId,
     /// Owner space (16-byte storage key) the row belongs to.
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub space_id: [u8; 16],
     /// Session (conversation) the memory was encoded under; `0` = default.
     pub session_id: WireSessionId,
@@ -3938,7 +3938,7 @@ pub enum GraphNodeKindWire {
 /// says which id-space it is (0 = Entity, 1 = Statement, 2 = Memory).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GraphNode {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub id: [u8; 16],
     pub kind: GraphNodeKindWire,
     pub label: String,
@@ -4800,10 +4800,10 @@ pub enum StatementValueWire {
 /// Statement object. Each id variant is a CBOR byte string.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum StatementObjectWire {
-    EntityRef(#[serde(with = "serde_bytes")] WireUuid),
+    EntityRef(#[serde(with = "crate::wire::cbor::byte_array16")] WireUuid),
     Value(StatementValueWire),
-    MemoryRef(#[serde(with = "serde_bytes")] [u8; 16]),
-    StatementRef(#[serde(with = "serde_bytes")] WireUuid),
+    MemoryRef(#[serde(with = "crate::wire::cbor::byte_array16")] [u8; 16]),
+    StatementRef(#[serde(with = "crate::wire::cbor::byte_array16")] WireUuid),
 }
 
 /// Evidence reference: an array of byte-string memory ids, at most eight.
@@ -4840,7 +4840,7 @@ pub struct EntityCreateRequest {
 /// thing as new detail arrives.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EntityUpdateRequest {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub entity_id: WireUuid,
     pub canonical_name: String,
     pub aliases: Vec<String>,
@@ -4861,7 +4861,7 @@ pub struct EntityUpdateResponse {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EntityRenameRequest {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub entity_id: WireUuid,
     pub new_canonical_name: String,
     /// Effective identity this rename runs as. `None` (omitted on the
@@ -4882,9 +4882,9 @@ pub struct EntityRenameResponse {
 /// destructive.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EntityMergeRequest {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub survivor: WireUuid,
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub merged: WireUuid,
     pub confidence: f32,
     pub reason: String,
@@ -4898,7 +4898,7 @@ pub struct EntityMergeRequest {
 /// entity id); `grace_period_seconds` is how long an unmerge can still undo it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EntityMergeResponse {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub audit_id: WireUuid,
     pub grace_period_seconds: u64,
 }
@@ -4907,7 +4907,7 @@ pub struct EntityMergeResponse {
 /// as its own row again. Only valid inside the merge's grace window.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EntityUnmergeRequest {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub merged_entity: WireUuid,
     /// Effective identity this unmerge runs as. `None` (omitted on the
     /// wire) means the op runs as the connection's own key-bound identity.
@@ -4918,7 +4918,7 @@ pub struct EntityUnmergeRequest {
 /// ENTITY_UNMERGE_RESP (`0x01B5`). The id the restored entity now lives under.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EntityUnmergeResponse {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub restored_entity_id: WireUuid,
 }
 
@@ -4927,7 +4927,7 @@ pub struct EntityUnmergeResponse {
 /// of resolution and traversal.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EntityTombstoneRequest {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub entity_id: WireUuid,
     pub reason: String,
     /// Effective identity this tombstone runs as. `None` (omitted on the
@@ -4947,7 +4947,7 @@ pub struct EntityTombstoneResponse {
 /// on this field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EntityCreateResponse {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub entity_id: WireUuid,
 }
 
@@ -4955,7 +4955,7 @@ pub struct EntityCreateResponse {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StatementCreateRequest {
     pub kind: StatementKindWire,
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub subject: WireUuid,
     pub predicate: String,
     pub object: StatementObjectWire,
@@ -4980,11 +4980,11 @@ pub struct StatementCreateRequest {
 /// (major type 2), matching the server's uniform 16-byte id encoding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatementCreateResponse {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub statement_id: WireUuid,
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub auto_superseded: WireUuid,
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub chain_root: WireUuid,
 }
 
@@ -4994,7 +4994,7 @@ pub struct StatementCreateResponse {
 /// hold.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StatementSupersedeRequest {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub old_statement_id: WireUuid,
     pub new_statement: StatementCreateRequest,
     /// Effective identity this supersede runs as. `None` (omitted on the
@@ -5010,9 +5010,9 @@ pub struct StatementSupersedeRequest {
 /// and monotonically-increasing version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatementSupersedeResponse {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub new_statement_id: WireUuid,
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub chain_root: WireUuid,
     pub version: u32,
 }
@@ -5021,7 +5021,7 @@ pub struct StatementSupersedeResponse {
 /// the audit trail. Soft: the row survives (recoverable) but stops answering.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StatementTombstoneRequest {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub statement_id: WireUuid,
     pub reason: u8,
     pub reason_message: String,
@@ -5042,7 +5042,7 @@ pub struct StatementTombstoneResponse {
 /// mistake can be scrubbed rather than left tombstoned forever.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StatementRetractRequest {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub statement_id: WireUuid,
     pub reason: u8,
     pub reason_message: String,
@@ -5080,7 +5080,7 @@ pub struct StatementRetractResponse {
 /// [`ErrorCodeWire::PermissionDenied`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatementResolveConflictRequest {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub survivor_statement_id: WireUuid,
     /// Audit note recorded with the resolution. Capped at 4 KiB; over the cap
     /// is [`ErrorCodeWire::InvalidArgument`] naming `reason_message`.
@@ -5118,7 +5118,7 @@ pub struct StatementResolveConflictResponse {
 /// half of the gate.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatementVoidRequest {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub statement_id: WireUuid,
     /// Why the interval was never valid. Audit-only; capped at 4 KiB.
     pub reason_message: String,
@@ -5157,7 +5157,7 @@ pub struct StatementVoidResponse {
 /// tier asked for.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatementRetierRequest {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub statement_id: WireUuid,
     /// Target trust tier: `0` Reported, `1` Observed, `2` Asserted,
     /// `3` Curated.
@@ -5185,7 +5185,7 @@ pub struct StatementRetierResponse {
 /// the first page, then the `next_cursor` echoed from the previous response.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StatementHistoryRequest {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub anchor_id: WireUuid,
     pub include_tombstoned: bool,
     pub limit: u32,
@@ -5202,7 +5202,7 @@ pub struct StatementHistoryRequest {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StatementHistoryResponseFrame {
     pub items: Vec<StatementView>,
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub chain_root: WireUuid,
     pub total_versions: u32,
     pub next_cursor: Vec<u8>,
@@ -5216,9 +5216,9 @@ pub struct RelationCreateRequest {
     /// Intended sense of an open relation surface.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub definition: Option<String>,
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub from_entity: WireUuid,
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub to_entity: WireUuid,
     pub properties_blob: Vec<u8>,
     pub evidence: EvidenceRefWire,
@@ -5239,7 +5239,7 @@ pub struct RelationCreateRequest {
 /// RELATION_CREATE_RESP (`0x01D0`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelationCreateResponse {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub relation_id: WireUuid,
 }
 
@@ -5538,7 +5538,7 @@ pub struct QueryRequest {
 /// MATERIALIZE_PROCEDURAL (`0x0164`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MaterializeProceduralRequest {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub space_id: WireUuid,
     /// Sessions to scope the materialization to. `None` or empty = no
     /// restriction.
@@ -5723,7 +5723,7 @@ pub struct SessionCreateRequest {
 /// id (a CBOR byte string).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionCreateResponse {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub space_id: WireUuid,
     pub session_id: WireSessionId,
     /// `false` on an idempotent replay of an existing session.
@@ -5761,7 +5761,7 @@ pub struct SessionListRequest {
 /// (a CBOR byte string).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionListResponse {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub space_id: WireUuid,
     pub sessions: Vec<SessionView>,
     /// Empty when the listing is exhausted; otherwise resume from it.
@@ -5785,7 +5785,7 @@ pub struct SessionDeleteRequest {
 /// id (a CBOR byte string).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionDeleteResponse {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub space_id: WireUuid,
     pub session_id: WireSessionId,
     /// `false` when the session had no registry row.
@@ -5802,7 +5802,7 @@ pub struct SessionDeleteResponse {
 /// transaction to it for the duration of the session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TxnBeginRequest {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub txn_id: WireUuid,
     pub timeout_seconds: u32,
     /// Effective identity every write buffered in this transaction commits as.
@@ -5816,7 +5816,7 @@ pub struct TxnBeginRequest {
 /// TXN_BEGIN_RESP (`0x00C0`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TxnBeginResponse {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub txn_id: WireUuid,
     pub timeout_seconds: u32,
     pub started_at_unix_nanos: u64,
@@ -5825,14 +5825,14 @@ pub struct TxnBeginResponse {
 /// TXN_COMMIT (`0x0041`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TxnCommitRequest {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub txn_id: WireUuid,
 }
 
 /// TXN_COMMIT_RESP (`0x00C1`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TxnCommitResponse {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub txn_id: WireUuid,
     pub committed_at_unix_nanos: u64,
     pub operations_applied: u32,
@@ -5841,14 +5841,14 @@ pub struct TxnCommitResponse {
 /// TXN_ABORT (`0x0042`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TxnAbortRequest {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub txn_id: WireUuid,
 }
 
 /// TXN_ABORT_RESP (`0x00C2`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TxnAbortResponse {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub txn_id: WireUuid,
     pub operations_discarded: u32,
 }
@@ -5947,10 +5947,10 @@ pub struct SubscribeRequest {
 pub struct EdgeEventPayload {
     /// `0` = Memory, `1` = Entity.
     pub from_kind: u8,
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub from_id: WireUuid,
     pub to_kind: u8,
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub to_id: WireUuid,
     /// `0` = Builtin memory-graph kind, `1` = Mentions, `2` = Typed relation.
     pub edge_kind_tag: u8,
@@ -6018,7 +6018,7 @@ pub enum LifecycleFailureCause {
 /// An exclusive resume position in one exact space generation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SubscriptionCursor {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub generation: WireUuid,
     pub position: u64,
 }
@@ -6149,7 +6149,7 @@ pub enum LifecycleState {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct LifecycleObligation {
     pub stage: LifecycleStage,
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub item: WireUuid,
     pub token: u64,
 }
@@ -6202,7 +6202,7 @@ pub enum GraphEventPayload {
 /// [`GraphEventPayload::EntityCreated`] body: a new typed entity was created.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EntityCreatedEvent {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub entity_id: WireUuid,
     pub entity_type_id: u32,
     pub canonical_name: String,
@@ -6212,7 +6212,7 @@ pub struct EntityCreatedEvent {
 /// `embedding_version_changed` flags whether its vector was re-embedded.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EntityUpdatedEvent {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub entity_id: WireUuid,
     pub entity_type_id: u32,
     /// The entity's canonical name, or `None` when every subject who named it
@@ -6227,7 +6227,7 @@ pub struct EntityUpdatedEvent {
 /// changed; `old_moved_to_alias` says whether the old name was kept as an alias.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EntityRenamedEvent {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub entity_id: WireUuid,
     /// The name the entity carried before the rename, or `None` when that
     /// spelling is no longer readable because every subject who supplied it
@@ -6244,11 +6244,11 @@ pub struct EntityRenamedEvent {
 /// `survivor`; reports how many statements and relations were rerouted.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EntityMergedEvent {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub survivor: WireUuid,
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub merged: WireUuid,
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub audit_id: WireUuid,
     pub confidence: f32,
     pub statements_rerouted: u32,
@@ -6259,11 +6259,11 @@ pub struct EntityMergedEvent {
 /// splitting `restored_entity_id` back out of `from_survivor`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EntityUnmergedEvent {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub restored_entity_id: WireUuid,
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub from_survivor: WireUuid,
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub audit_id: WireUuid,
 }
 
@@ -6271,7 +6271,7 @@ pub struct EntityUnmergedEvent {
 /// the operator-supplied reason.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EntityTombstonedEvent {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub entity_id: WireUuid,
     pub reason: String,
 }
@@ -6280,11 +6280,11 @@ pub struct EntityTombstonedEvent {
 /// asserted about `subject`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StatementCreatedEvent {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub statement_id: WireUuid,
     /// 1=Fact, 2=Preference, 3=Event.
     pub kind: u8,
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub subject: WireUuid,
     pub predicate: String,
     pub confidence: f32,
@@ -6296,11 +6296,11 @@ pub struct StatementCreatedEvent {
 /// `old_statement_id`; `chain_root` identifies the supersession chain's origin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatementSupersededEvent {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub old_statement_id: WireUuid,
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub new_statement_id: WireUuid,
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub chain_root: WireUuid,
 }
 
@@ -6308,7 +6308,7 @@ pub struct StatementSupersededEvent {
 /// with the operator-supplied reason.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StatementTombstonedEvent {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub statement_id: WireUuid,
     pub reason: String,
 }
@@ -6317,12 +6317,12 @@ pub struct StatementTombstonedEvent {
 /// from `from` to `to`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RelationCreatedEvent {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub relation_id: WireUuid,
     pub relation_type: String,
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub from: WireUuid,
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub to: WireUuid,
 }
 
@@ -6330,9 +6330,9 @@ pub struct RelationCreatedEvent {
 /// `old_relation_id`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelationSupersededEvent {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub old_relation_id: WireUuid,
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub new_relation_id: WireUuid,
 }
 
@@ -6340,7 +6340,7 @@ pub struct RelationSupersededEvent {
 /// with the operator-supplied reason.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RelationTombstonedEvent {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub relation_id: WireUuid,
     pub reason: String,
 }
@@ -6443,7 +6443,7 @@ pub struct ExtractorListResponseFrame {
 /// Read-side view of an entity. Mirrors the server's `EntityView`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EntityView {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub entity_id: WireUuid,
     pub entity_type_id: u32,
     /// The entity's open, coarse kind: the detection label key of the
@@ -6470,7 +6470,7 @@ pub struct EntityView {
     /// `None` when none is readable.
     pub updated_at_unix_nanos: Option<u64>,
     /// `[0; 16]` when not merged; consumers treat all-zero as None.
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub merged_into: WireUuid,
     pub embedding_version: u32,
     pub flags: u32,
@@ -6479,7 +6479,7 @@ pub struct EntityView {
 /// ENTITY_GET (`0x0131`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EntityGetRequest {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub entity_id: WireUuid,
     /// Effective identity this get runs as. `None` (omitted on the wire) means
     /// the op runs as the connection's own key-bound identity. Honored only when
@@ -6601,13 +6601,13 @@ pub struct EntityResolveResponse {
     pub confidence: f32,
     /// Populated when `outcome == Resolved | Created` (single id);
     /// `[0; 16]` for `Ambiguous | NotFound`.
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub resolved_entity: WireUuid,
     /// Populated when `outcome == Ambiguous`; ranked by score.
     #[serde(with = "crate::wire::cbor::vec_byte_array16")]
     pub candidate_ids: Vec<WireUuid>,
     /// `[0; 16]` unless an ambiguity audit was written.
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub audit_id: WireUuid,
 }
 
@@ -6620,12 +6620,12 @@ pub struct EntityResolveResponse {
 /// (`[0; 16]` for ids, `0` for nanos).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StatementView {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub statement_id: WireUuid,
     pub kind: StatementKindWire,
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub subject: WireUuid,
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub subject_pending_audit_id: WireUuid,
     pub predicate: String,
     pub object: StatementObjectWire,
@@ -6654,11 +6654,11 @@ pub struct StatementView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_time: Option<StatedTime>,
     pub version: u32,
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub superseded_by: WireUuid,
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub supersedes: WireUuid,
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub chain_root: WireUuid,
     pub tombstoned: bool,
     pub tombstoned_at_unix_nanos: u64,
@@ -6683,7 +6683,7 @@ pub struct StatementView {
 /// STATEMENT_GET (`0x0141`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatementGetRequest {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub statement_id: WireUuid,
     /// If `true` and the row is superseded, the server returns the current
     /// statement in the chain (with `returned_via_supersession = true`).
@@ -6710,7 +6710,7 @@ pub struct StatementGetResponse {
 /// selectors, filters, or toggles according to their individual values.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StatementListRequest {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub subject: WireUuid,
     pub predicate: String,
     /// `0` = no kind filter; otherwise `1 = Fact / 2 = Preference / 3 = Event`.
@@ -6893,7 +6893,7 @@ pub struct EntityCaptionWire {
 /// validity window passes it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RelationListFromRequest {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub from_entity: WireUuid,
     pub relation_type_filter: String,
     pub label_filter: String,
@@ -6921,7 +6921,7 @@ pub struct RelationListFromResponseFrame {
 /// `to_entity`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RelationListToRequest {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub to_entity: WireUuid,
     pub relation_type_filter: String,
     pub label_filter: String,
@@ -7089,7 +7089,7 @@ pub struct ClientPongRequest {
 /// superseded relation's chain rather than the (retired) id asked for.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RelationGetRequest {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub relation_id: WireUuid,
     pub follow_supersession: bool,
     /// Effective identity this get runs as. `None` (omitted on the wire) means
@@ -7109,7 +7109,7 @@ pub struct RelationGetResponse {
 /// RELATION_SUPERSEDE (`0x0152`). Revise a relation, keeping both on one chain.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RelationSupersedeRequest {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub old_relation_id: WireUuid,
     pub new_relation: RelationCreateRequest,
     /// Effective identity this supersede runs as. `None` (omitted on the
@@ -7124,7 +7124,7 @@ pub struct RelationSupersedeRequest {
 /// RELATION_SUPERSEDE_RESP (`0x01D2`). New id + monotonic version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelationSupersedeResponse {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub new_relation_id: WireUuid,
     pub version: u32,
 }
@@ -7136,7 +7136,7 @@ pub struct RelationSupersedeResponse {
 /// 4=ExtractorRetraction` — and `reason_message` is the free-text note.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RelationTombstoneRequest {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub relation_id: WireUuid,
     pub reason: u8,
     pub reason_message: String,
@@ -7209,7 +7209,7 @@ pub struct TraversalPathWire {
 /// entities reached; `relation_types`, `labels` and `validity` select edges.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RelationTraverseRequest {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub start_entity: WireUuid,
     pub relation_types: Vec<String>,
     pub labels: Vec<String>,
@@ -7903,9 +7903,9 @@ pub struct AdminListPendingContradictionsRequest {
 /// Two or more current Facts with distinct objects for the same subject and predicate.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ContradictionAuditView {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub audit_id: WireUuid,
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub subject_id: WireUuid,
     pub predicate_id: u32,
     #[serde(with = "crate::wire::cbor::vec_byte_array16")]
@@ -7935,11 +7935,11 @@ pub struct AdminListMergeProposalsRequest {
 /// survives is decided only if the proposal is approved.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MergeProposalView {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub proposal_id: WireUuid,
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub source_entity: WireUuid,
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub candidate_entity: WireUuid,
     /// Resolver score at the time the proposal was parked.
     pub confidence: f32,
@@ -7970,7 +7970,7 @@ pub struct AdminListMergeProposalsResponse {
 /// scope or already terminal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AdminApproveMergeRequest {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub proposal_id: WireUuid,
 }
 
@@ -7978,9 +7978,9 @@ pub struct AdminApproveMergeRequest {
 /// merge-log row the merge wrote.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AdminApproveMergeResponse {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub proposal_id: WireUuid,
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub audit_id: WireUuid,
 }
 
@@ -7990,14 +7990,14 @@ pub struct AdminApproveMergeResponse {
 /// terminal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AdminRejectMergeRequest {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub proposal_id: WireUuid,
 }
 
 /// `ADMIN_REJECT_MERGE` (0x01F2) response — the proposal stamped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AdminRejectMergeResponse {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub proposal_id: WireUuid,
 }
 

@@ -390,3 +390,113 @@ fn a_large_map_of_distinct_long_keys_is_accepted() {
         .collect();
     assert!(!refused_in_bounded_time(entries));
 }
+
+fn id_body(field: &str, id: Value) -> Vec<u8> {
+    encode(&Value::Map(vec![
+        (text("txn_id"), id),
+        (text(field), int(5)),
+    ]))
+}
+
+#[test]
+fn a_16_byte_id_is_a_16_byte_byte_string_only() {
+    use brain_db_sdk::wire::types::TxnBeginRequest;
+
+    let valid = id_body("timeout_seconds", Value::Bytes(vec![1; 16]));
+    let request: TxnBeginRequest = from_cbor_bytes(&valid).expect("a 16-byte id decodes");
+    assert_eq!(request.txn_id, [1; 16]);
+    for (case, id) in [
+        ("an array of 16 integers", Value::Array(vec![int(1); 16])),
+        ("a 15-byte string", Value::Bytes(vec![1; 15])),
+        ("a 17-byte string", Value::Bytes(vec![1; 17])),
+        ("a text string", text("0123456789abcdef")),
+    ] {
+        assert!(
+            from_cbor_bytes::<TxnBeginRequest>(&id_body("timeout_seconds", id)).is_err(),
+            "txn_id decoded from {case}"
+        );
+    }
+}
+
+#[test]
+fn listed_and_optional_ids_are_byte_strings_only() {
+    use brain_db_sdk::wire::types::{EvidenceRefWire, SubscriptionFilter};
+
+    let evidence = |id: Value| encode(&Value::Map(vec![(text("Inline"), Value::Array(vec![id]))]));
+    assert_eq!(
+        from_cbor_bytes::<EvidenceRefWire>(&evidence(Value::Bytes(vec![2; 16]))).unwrap(),
+        EvidenceRefWire::Inline(vec![[2; 16]])
+    );
+    assert!(from_cbor_bytes::<EvidenceRefWire>(&evidence(Value::Array(vec![int(2); 16]))).is_err());
+
+    let filter = |spaces: Value| {
+        encode(&Value::Map(vec![
+            (text("session_filter"), Value::Null),
+            (text("kinds"), Value::Null),
+            (text("similar_to"), Value::Null),
+            (text("spaces"), spaces),
+            (text("memory_ids"), Value::Null),
+        ]))
+    };
+    let decoded: SubscriptionFilter =
+        from_cbor_bytes(&filter(Value::Array(vec![Value::Bytes(vec![3; 16])]))).unwrap();
+    assert_eq!(decoded.spaces, Some(vec![[3; 16]]));
+    let integer_id = Value::Array(vec![int(3); 16]);
+    assert!(
+        from_cbor_bytes::<SubscriptionFilter>(&filter(Value::Array(vec![integer_id]))).is_err()
+    );
+}
+
+#[test]
+fn an_optional_id_is_null_or_a_16_byte_byte_string() {
+    use brain_db_sdk::wire::types::ForgetRequest;
+
+    let request = ForgetRequest {
+        memory_id: 7,
+        mode: brain_db_sdk::wire::types::ForgetMode::Soft,
+        txn_id: Some([4; 16]),
+        act_as: None,
+    };
+    let mut raw: Value = ciborium::from_reader(to_cbor_bytes(&request).as_slice()).unwrap();
+    assert_eq!(
+        from_cbor_bytes::<ForgetRequest>(&encode(&raw)).unwrap(),
+        request
+    );
+    *entry(&mut raw, "txn_id") = Value::Array(vec![int(4); 16]);
+    assert!(from_cbor_bytes::<ForgetRequest>(&encode(&raw)).is_err());
+    *entry(&mut raw, "txn_id") = Value::Null;
+    assert_eq!(
+        from_cbor_bytes::<ForgetRequest>(&encode(&raw))
+            .unwrap()
+            .txn_id,
+        None
+    );
+}
+
+#[test]
+fn the_json_projection_of_an_id_reads_back() {
+    use brain_db_sdk::wire::types::{EvidenceRefWire, TxnBeginRequest};
+
+    let request = TxnBeginRequest {
+        txn_id: [5; 16],
+        timeout_seconds: 9,
+        act_as: None,
+    };
+    let json = serde_json::to_value(&request).unwrap();
+    assert_eq!(json["txn_id"], serde_json::json!(vec![5u8; 16]));
+    assert_eq!(
+        serde_json::from_value::<TxnBeginRequest>(json).unwrap(),
+        request
+    );
+
+    let evidence = EvidenceRefWire::Inline(vec![[6; 16]]);
+    let json = serde_json::to_value(&evidence).unwrap();
+    assert_eq!(
+        serde_json::from_value::<EvidenceRefWire>(json).unwrap(),
+        evidence
+    );
+    assert!(serde_json::from_value::<TxnBeginRequest>(
+        serde_json::json!({"txn_id": vec![5u8; 15], "timeout_seconds": 9})
+    )
+    .is_err());
+}

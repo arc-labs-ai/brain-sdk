@@ -778,7 +778,7 @@ pub enum ExtractionCandidateDisposition {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExtractionCandidateView {
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub candidate_id: WireUuid,
     pub disposition: ExtractionCandidateDisposition,
 }
