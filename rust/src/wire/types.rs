@@ -2126,10 +2126,13 @@ pub struct RecallTraceHopPath {
     pub seed: WireMemoryId,
     /// The seed's statement binding the entity; `None` when the seed binds it
     /// by mention only.
+    #[serde(with = "crate::wire::cbor::opt_byte_array16")]
     pub r1: Option<WireUuid>,
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub entity: WireUuid,
     /// The target's statement binding the entity; `None` when the target is
     /// reached through a mention or a witnessed spelling.
+    #[serde(with = "crate::wire::cbor::opt_byte_array16")]
     pub r2: Option<WireUuid>,
     pub target: WireMemoryId,
     /// The seed's fused score times the cue's similarity to the target's
@@ -2254,6 +2257,7 @@ fn recall_graph_default() -> bool {
 /// What one space's semantic read did during RECALL.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RecallTraceSpaceRead {
+    #[serde(with = "crate::wire::cbor::byte_array16")]
     pub space: [u8; 16],
     /// Published frame counts when the space read began; absent if unavailable.
     pub tip: Option<RecallTraceSpaceTip>,
@@ -3003,7 +3007,11 @@ pub struct MemoryListRequest {
     pub pipeline: Option<MemoryListPipelineWire>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub speaker: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
+    #[serde(
+        with = "crate::wire::cbor::opt_byte_array16",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub entity: Option<WireUuid>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub session: Option<WireSessionId>,
@@ -6497,16 +6505,15 @@ pub struct EntityGetResponse {
     /// reach `entity` (the surviving row), in order, EXCLUDING the survivor
     /// itself. Empty on a direct hit (the requested id was live). For
     /// `A → B → C`, `ENTITY_GET(A)` returns `entity = C` and
-    /// `resolved_from = [A, B]`. Each id encodes as a CBOR array of 16 ints
-    /// (plain `[u8; 16]`), matching the server's default serde encoding for
-    /// this field.
+    /// `resolved_from = [A, B]`. Each id is a 16-byte CBOR byte string.
+    #[serde(with = "crate::wire::cbor::vec_byte_array16")]
     pub resolved_from: Vec<WireUuid>,
     /// Live entities of the caller's `(namespace, space)` that a merge
     /// proposal pairs with `entity`, on either side: at most 8, distinct, never
     /// `entity` itself. A non-empty list invites `ENTITY_MERGE`; a merge or
     /// tombstone of either side removes the pair. Empty when no proposal names
-    /// the entity. Each id encodes as a CBOR array of 16 ints, like
-    /// `resolved_from`.
+    /// the entity. Each id is a 16-byte CBOR byte string.
+    #[serde(with = "crate::wire::cbor::vec_byte_array16")]
     pub duplicate_candidates: Vec<WireUuid>,
 }
 

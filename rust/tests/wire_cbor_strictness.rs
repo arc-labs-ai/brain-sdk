@@ -500,3 +500,68 @@ fn the_json_projection_of_an_id_reads_back() {
     )
     .is_err());
 }
+
+#[test]
+fn a_hop_path_and_a_list_filter_carry_their_ids_as_16_byte_byte_strings_only() {
+    use brain_db_sdk::wire::types::{
+        MemoryListDirWire, MemoryListRequest, MemoryListSortWire, MemoryListStateWire,
+        RecallTraceHopPath,
+    };
+
+    let path = RecallTraceHopPath {
+        seed: 1,
+        r1: Some([7; 16]),
+        entity: [8; 16],
+        r2: None,
+        target: 2,
+        path_score: 0.5,
+        depth: 2,
+        admitted: true,
+    };
+    let mut raw: Value = ciborium::from_reader(to_cbor_bytes(&path).as_slice()).unwrap();
+    assert_eq!(*entry(&mut raw, "r1"), Value::Bytes(vec![7; 16]));
+    assert_eq!(*entry(&mut raw, "entity"), Value::Bytes(vec![8; 16]));
+    assert_eq!(
+        from_cbor_bytes::<RecallTraceHopPath>(&encode(&raw)).unwrap(),
+        path
+    );
+    for (key, refused) in [
+        ("r1", Value::Array(vec![int(7); 16])),
+        ("r2", Value::Array(vec![int(7); 16])),
+        ("entity", Value::Array(vec![int(8); 16])),
+        ("entity", Value::Bytes(vec![8; 15])),
+    ] {
+        let mut mutated = raw.clone();
+        *entry(&mut mutated, key) = refused;
+        assert!(
+            from_cbor_bytes::<RecallTraceHopPath>(&encode(&mutated)).is_err(),
+            "hop path {key} decoded from a value that is not a 16-byte byte string"
+        );
+    }
+
+    let request = MemoryListRequest {
+        sort: MemoryListSortWire::Created,
+        dir: MemoryListDirWire::Desc,
+        limit: 50,
+        cursor: Vec::new(),
+        kinds: Vec::new(),
+        q: None,
+        state: MemoryListStateWire::default(),
+        pipeline: None,
+        speaker: None,
+        entity: Some([9; 16]),
+        session: None,
+        ids: Vec::new(),
+        ingested_from: None,
+        ingested_to: None,
+        act_as: None,
+    };
+    let mut raw: Value = ciborium::from_reader(to_cbor_bytes(&request).as_slice()).unwrap();
+    assert_eq!(*entry(&mut raw, "entity"), Value::Bytes(vec![9; 16]));
+    assert_eq!(
+        from_cbor_bytes::<MemoryListRequest>(&encode(&raw)).unwrap(),
+        request
+    );
+    *entry(&mut raw, "entity") = Value::Array(vec![int(9); 16]);
+    assert!(from_cbor_bytes::<MemoryListRequest>(&encode(&raw)).is_err());
+}

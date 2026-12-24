@@ -85,7 +85,7 @@ def test_space_read_types_round_trip() -> None:
         wire = encode_payload(read)
         assert decode_payload(RecallTraceSpaceRead, wire) == read
         raw = from_cbor(wire)
-        assert raw["space"] == list(read.space)
+        assert raw["space"] == read.space
         assert list(raw) == [
             "space",
             "tip",

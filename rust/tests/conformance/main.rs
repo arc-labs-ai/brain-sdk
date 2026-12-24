@@ -845,8 +845,10 @@ fn recall_space_read_types_round_trip() {
         );
         let mut raw: ciborium::value::Value = from_cbor_bytes(&wire).unwrap();
         assert_eq!(
-            cbor_field_mut(&mut raw, "space").as_array().unwrap().len(),
-            16
+            cbor_field_mut(&mut raw, "space")
+                .as_bytes()
+                .map(Vec::as_slice),
+            Some(read.space.as_slice())
         );
         let keys: Vec<_> = raw
             .as_map()

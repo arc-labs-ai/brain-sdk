@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from corpus_fixtures import read_body_fixture
 
 from brain_db_sdk.wire import types as t
 from brain_db_sdk.wire.cbor import F32, CborError, round_f32
@@ -426,15 +427,19 @@ def test_wire_bytes_reads_a_byte_string_or_an_array_of_bytes() -> None:
             t._wire_bytes(short, "b", 16)
 
 
-def test_wire_byte_ids_reads_an_array_of_ids() -> None:
-    assert t._wire_byte_ids([_ID, list(_ID)], "ids") == [_ID, _ID]
-    assert t._wire_byte_ids([], "ids") == []
-    assert t._wire_byte_ids(b"", "ids") == []
-    with pytest.raises(ValueError, match="ids must be 16 bytes"):
-        t._wire_byte_ids([_ID[:15]], "ids")
-    for bad in (b"\x01", _ID, None):
-        with pytest.raises(ValueError, match="ids must be an array"):
-            t._wire_byte_ids(bad, "ids")
+def test_a_merge_trail_id_is_a_16_byte_byte_string_only() -> None:
+    corpus = Path(__file__).resolve().parents[2] / "conformance/corpus"
+    body = read_body_fixture(corpus, "resp_entity_get")
+    entity = decode_payload(t.EntityGetResponse, body).entity.to_map()
+    body = {"entity": entity, "resolved_from": [_ID], "duplicate_candidates": [_ID, _ID]}
+    decoded = t.EntityGetResponse.from_map(body)
+    assert (decoded.resolved_from, decoded.duplicate_candidates) == ([_ID], [_ID, _ID])
+    assert decoded.to_map()["resolved_from"] == [_ID]
+    assert decoded.to_map()["duplicate_candidates"] == [_ID, _ID]
+    for field in ("resolved_from", "duplicate_candidates"):
+        for bad in ([list(_ID)], [_ID[:15]], b"", None):
+            with pytest.raises(ValueError, match=field):
+                t.EntityGetResponse.from_map({**body, field: bad})
 
 
 def test_a_16_byte_id_is_a_byte_string_only() -> None:
@@ -481,11 +486,11 @@ def test_an_optional_id_is_null_or_a_16_byte_byte_string() -> None:
             t.ForgetRequest.from_map({**request, "txn_id": bad})
 
 
-def test_a_plain_id_and_optional_id_take_either_form() -> None:
+def test_a_hop_path_id_is_a_16_byte_byte_string_only() -> None:
     hop = {
         "seed": 1,
-        "r1": list(_ID),
-        "entity": list(_ID),
+        "r1": _ID,
+        "entity": _ID,
         "r2": None,
         "target": 2,
         "path_score": 0.5,
@@ -494,9 +499,40 @@ def test_a_plain_id_and_optional_id_take_either_form() -> None:
     }
     decoded = t.RecallTraceHopPath.from_map(hop)
     assert (decoded.r1, decoded.entity, decoded.r2) == (_ID, _ID, None)
-    for field, bad in (("entity", _ID[:8]), ("r1", [300] * 16)):
-        with pytest.raises(ValueError, match=f"{field} must be"):
-            t.RecallTraceHopPath.from_map({**hop, field: bad})
+    assert (decoded.to_map()["r1"], decoded.to_map()["entity"]) == (_ID, _ID)
+    for field in ("r1", "r2", "entity"):
+        for bad in (list(_ID), _ID[:15], _ID + b"\x00"):
+            with pytest.raises(ValueError, match=f"{field} must be a 16-byte identifier"):
+                t.RecallTraceHopPath.from_map({**hop, field: bad})
+
+
+def test_a_space_read_and_a_list_filter_carry_their_id_as_a_16_byte_byte_string() -> None:
+    read = {
+        "space": _ID,
+        "tip": None,
+        "coverage": 0,
+        "strategy": 0,
+        "frames_opened": None,
+        "rows_visited": None,
+        "rows_scored": None,
+        "rows_dropped_dead": None,
+        "hits": 0,
+        "latency_micros": 0,
+        "planned": None,
+    }
+    decoded = t.RecallTraceSpaceRead.from_map(read)
+    assert decoded.space == _ID
+    assert decoded.to_map()["space"] == _ID
+    for bad in (list(_ID), _ID[:15]):
+        with pytest.raises(ValueError, match="space must be a 16-byte identifier"):
+            t.RecallTraceSpaceRead.from_map({**read, "space": bad})
+
+    request = t.MemoryListRequest(0, 1, 10, b"", [], entity=_ID).to_map()
+    assert request["entity"] == _ID
+    assert t.MemoryListRequest.from_map(request).entity == _ID
+    for bad in (list(_ID), _ID[:15]):
+        with pytest.raises(ValueError, match="entity must be a 16-byte identifier"):
+            t.MemoryListRequest.from_map({**request, "entity": bad})
 
 
 def test_a_byte_vector_takes_either_form_and_any_length() -> None:

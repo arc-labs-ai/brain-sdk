@@ -432,16 +432,6 @@ def _wire_bytes(value: object, name: str, size: int | None = None) -> bytes:
     return data
 
 
-def _wire_byte_ids(value: object, name: str) -> list[bytes]:
-    """A CBOR array of 16-byte ids, each a byte string or an array of bytes.
-
-    An empty byte string is an empty list.
-    """
-    if type(value) is bytes and not value:
-        return []
-    return _wire_list(value, name, _wire_bytes, 16)
-
-
 def _wire_tagged(
     value: object,
     name: str,
@@ -6288,7 +6278,7 @@ class RecallTraceVectorPlan:
 class RecallTraceSpaceRead:
     """What one space's semantic read did during RECALL."""
 
-    space: bytes  # [u8; 16] without serde_bytes -> CBOR array of ints
+    space: bytes  # 16-byte id
     # Published counts when the space read began; absent if unavailable.
     tip: Optional[RecallTraceSpaceTip]
     coverage: int  # RecallTraceCoverage discriminant
@@ -6310,7 +6300,7 @@ class RecallTraceSpaceRead:
 
     def to_map(self) -> dict[str, Any]:
         return {
-            "space": list(self.space),
+            "space": self.space,
             "tip": None if self.tip is None else self.tip.to_map(),
             "coverage": self.coverage,
             "strategy": self.strategy,
@@ -6328,7 +6318,7 @@ class RecallTraceSpaceRead:
         tip = m.get("tip")
         planned = m.get("planned")
         return cls(
-            _wire_bytes(m["space"], "space", 16),
+            _wire_uuid(m["space"], "space"),
             None if tip is None else RecallTraceSpaceTip.from_map(tip),
             _wire_enum(m["coverage"], RecallTraceCoverage),
             _wire_enum(m["strategy"], RecallTraceReadStrategy),
@@ -7058,8 +7048,8 @@ class RecallTraceHopPath:
     seed: int  # u128
     # The seed's statement binding the entity; None when the seed binds it by
     # mention only.
-    r1: Optional[bytes]  # [u8; 16] without serde_bytes -> CBOR array of ints
-    entity: bytes  # [u8; 16] without serde_bytes -> CBOR array of ints
+    r1: Optional[bytes]  # 16-byte id
+    entity: bytes  # 16-byte id
     # The target's statement binding the entity; None when the target is
     # reached through a mention or a witnessed spelling.
     r2: Optional[bytes]
@@ -7076,13 +7066,13 @@ class RecallTraceHopPath:
     def from_map(cls, m: dict[str, Any]) -> RecallTraceHopPath:
         _closed_map(m, "seed", "r1", "entity", "r2", "target", "path_score", "depth", "admitted")
         r1, r2 = (
-            _wire_optional(m.get("r1"), "r1", _wire_bytes, 16),
-            _wire_optional(m.get("r2"), "r2", _wire_bytes, 16),
+            _wire_optional(m.get("r1"), "r1", _wire_uuid),
+            _wire_optional(m.get("r2"), "r2", _wire_uuid),
         )
         return cls(
             _wire_uint(m["seed"], "seed", 128),
             r1,
-            _wire_bytes(m["entity"], "entity", 16),
+            _wire_uuid(m["entity"], "entity"),
             r2,
             _wire_uint(m["target"], "target", 128),
             _wire_float(m["path_score"], "path_score"),
@@ -7093,9 +7083,9 @@ class RecallTraceHopPath:
     def to_map(self) -> dict[str, Any]:
         return {
             "seed": self.seed,
-            "r1": None if self.r1 is None else list(self.r1),
-            "entity": list(self.entity),
-            "r2": None if self.r2 is None else list(self.r2),
+            "r1": self.r1,
+            "entity": self.entity,
+            "r2": self.r2,
             "target": self.target,
             "path_score": mark_f64(self.path_score),
             "depth": self.depth,
@@ -7623,7 +7613,7 @@ class MemoryListRequest:
         if self.speaker is not None:
             m["speaker"] = self.speaker
         if self.entity is not None:
-            m["entity"] = list(self.entity)
+            m["entity"] = self.entity
         if self.session is not None:
             m["session"] = self.session
         if self.ids:
@@ -7657,7 +7647,7 @@ class MemoryListRequest:
             "act_as",
         )
         pipeline = m.get("pipeline")
-        entity = _wire_optional(m.get("entity"), "entity", _wire_bytes, 16)
+        entity = _wire_optional(m.get("entity"), "entity", _wire_uuid)
         act_as = m.get("act_as")
         return cls(
             sort=_wire_enum(m["sort"], MemoryListSort),
@@ -12432,34 +12422,28 @@ class EntityGetResponse:
     # Merge audit trail: the redirect ids the GET walked through to reach
     # ``entity`` (the survivor), in order, EXCLUDING the survivor. Empty on a
     # direct hit. For ``A -> B -> C``, ``ENTITY_GET(A)`` returns ``entity = C``
-    # and ``resolved_from = [A, B]``. Each id is a 16-byte ``bytes`` like every
-    # other uuid in this SDK, but — unlike every other id on the wire — this
-    # field carries NO ``serde_bytes`` server-side, so each id encodes as a
-    # CBOR array of 16 ints (major type 4), not a byte string. So, exactly like
-    # ``attributes_blob``, ``to_map`` spreads each id to a ``list[int]`` and
-    # ``from_map`` reassembles the bytes.
+    # and ``resolved_from = [A, B]``. Each id is a 16-byte byte string.
     resolved_from: list[bytes]
     # Live entities of the caller's ``(namespace, space)`` that a merge
     # proposal pairs with ``entity``, on either side: at most 8, distinct, never
     # ``entity`` itself. A non-empty list invites ``ENTITY_MERGE``; a merge or
     # tombstone of either side removes the pair. Empty when no proposal names
-    # the entity. Encoded like ``resolved_from``: each id a CBOR array of 16
-    # ints.
+    # the entity. Each id is a 16-byte byte string.
     duplicate_candidates: list[bytes]
 
     def to_map(self) -> dict[str, Any]:
         return {
             "entity": self.entity.to_map(),
-            "resolved_from": [list(x) for x in self.resolved_from],
-            "duplicate_candidates": [list(x) for x in self.duplicate_candidates],
+            "resolved_from": list(self.resolved_from),
+            "duplicate_candidates": list(self.duplicate_candidates),
         }
 
     @classmethod
     def from_map(cls, m: dict[str, Any]) -> EntityGetResponse:
         return cls(
             EntityView.from_map(m["entity"]),
-            _wire_byte_ids(m["resolved_from"], "resolved_from"),
-            _wire_byte_ids(m["duplicate_candidates"], "duplicate_candidates"),
+            _wire_list(m["resolved_from"], "resolved_from", _wire_uuid),
+            _wire_list(m["duplicate_candidates"], "duplicate_candidates", _wire_uuid),
         )
 
 

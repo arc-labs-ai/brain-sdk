@@ -86,7 +86,7 @@ fn a_recall_frame_refuses_a_degraded_code_past_slots_partial() {
 fn space_read_value_in(path: u64, regime: u64, ef: Option<u64>) -> Value {
     let opt = |v: Option<u64>| v.map_or(Value::Null, uint);
     Value::Map(vec![
-        (text("space"), Value::Array(vec![uint(9); 16])),
+        (text("space"), Value::Bytes(vec![9; 16])),
         (text("tip"), Value::Null),
         (text("coverage"), uint(1)),
         (text("strategy"), uint(0)),

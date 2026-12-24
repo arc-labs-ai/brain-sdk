@@ -8056,9 +8056,9 @@ function occurrenceCap(value: unknown): RecallTraceOccurrenceCap {
 export interface RecallTraceHopPath {
   seed: bigint;
   /** The seed's statement binding the entity; `null` when the seed binds it by
-   * mention only. Plain `[u8; 16]` on the engine: a CBOR array. */
+   * mention only. A 16-byte id. */
   r1: Uint8Array | null;
-  /** Plain `[u8; 16]` on the engine: a CBOR array. */
+  /** The bridge entity: a 16-byte id. */
   entity: Uint8Array;
   /** The target's statement binding the entity; `null` when the target is
    * reached through a mention or a witnessed spelling. */
@@ -8109,9 +8109,9 @@ function encodeRecallTraceHop(h: RecallTraceHop): Map<string, unknown> {
         (path) =>
           new Map<string, unknown>([
             ["seed", path.seed],
-            ["r1", path.r1 === null ? null : Array.from(path.r1)],
-            ["entity", Array.from(path.entity)],
-            ["r2", path.r2 === null ? null : Array.from(path.r2)],
+            ["r1", path.r1 === null ? null : asUuidBytes(path.r1)],
+            ["entity", asUuidBytes(path.entity)],
+            ["r2", path.r2 === null ? null : asUuidBytes(path.r2)],
             ["target", path.target],
             ["path_score", f64(path.pathScore)],
             ["depth", path.depth],
@@ -8120,10 +8120,6 @@ function encodeRecallTraceHop(h: RecallTraceHop): Map<string, unknown> {
       ),
     ],
   ]);
-}
-
-function decodeFixedUuid(value: unknown): Uint8Array {
-  return Uint8Array.from(asArray(value).map(asU8));
 }
 
 function decodeRecallTraceHop(value: unknown): RecallTraceHop {
@@ -8145,9 +8141,9 @@ function decodeRecallTraceHop(value: unknown): RecallTraceHop {
       ]);
       return {
         seed: asU128(field(path, "seed")),
-        r1: asOpt(field(path, "r1"), decodeFixedUuid),
-        entity: decodeFixedUuid(field(path, "entity")),
-        r2: asOpt(field(path, "r2"), decodeFixedUuid),
+        r1: asOpt(field(path, "r1"), asUuidBytes),
+        entity: asUuidBytes(field(path, "entity")),
+        r2: asOpt(field(path, "r2"), asUuidBytes),
         target: asU128(field(path, "target")),
         pathScore: asFloat(field(path, "path_score")),
         depth: asU8(field(path, "depth")),
@@ -8565,7 +8561,7 @@ function decodeRecallTraceVectorPlan(value: unknown): RecallTraceVectorPlan {
 
 function encodeRecallTraceSpaceRead(r: RecallTraceSpaceRead): Map<string, unknown> {
   return new Map<string, unknown>([
-    ["space", Array.from(r.space)],
+    ["space", asUuidBytes(r.space)],
     ["tip", r.tip === null ? null : encodeRecallTraceSpaceTip(r.tip)],
     ["coverage", r.coverage],
     ["strategy", r.strategy],
@@ -8583,7 +8579,7 @@ function decodeRecallTraceSpaceRead(value: unknown): RecallTraceSpaceRead {
   const r = asMap(value);
   const tip = r.get("tip");
   return {
-    space: Uint8Array.from(asArray(field(r, "space")).map(asU8)),
+    space: asUuidBytes(field(r, "space")),
     tip: tip == null ? null : decodeRecallTraceSpaceTip(tip),
     coverage: asWireEnum(field(r, "coverage"), RecallTraceCoverage) as RecallTraceCoverage,
     strategy: asWireEnum(field(r, "strategy"), RecallTraceReadStrategy) as RecallTraceReadStrategy,
@@ -10249,12 +10245,6 @@ function decodeByteArray(value: unknown): Uint8Array {
   return Uint8Array.from(asArray(value), asU8);
 }
 
-function decodeUuidArray(value: unknown): WireUuid {
-  const id = decodeByteArray(value);
-  if (id.length !== 16) throw new CborError("expected a 16-byte identifier");
-  return id;
-}
-
 function decodeKind(value: unknown): MemoryKindWire {
   return asWireEnum(value, MemoryKindWire) as MemoryKindWire;
 }
@@ -10485,7 +10475,7 @@ export function encodeMemoryList(p: MemoryListRequest): Uint8Array {
   m.set("state", p.state ?? "current");
   if (p.pipeline != null) m.set("pipeline", p.pipeline);
   if (p.speaker != null) m.set("speaker", p.speaker);
-  if (p.entity != null) m.set("entity", Array.from(p.entity));
+  if (p.entity != null) m.set("entity", asUuidBytes(p.entity));
   if (p.session != null) m.set("session", p.session);
   if (p.ids != null && p.ids.length > 0) m.set("ids", p.ids);
   if (p.ingestedFrom != null) m.set("ingested_from", p.ingestedFrom);
@@ -10524,7 +10514,7 @@ export function decodeMemoryList(bytes: Uint8Array): MemoryListRequest {
       ? { pipeline: decodeMemoryListPipeline(field(m, "pipeline")) }
       : {}),
     ...(m.get("speaker") != null ? { speaker: asStr(field(m, "speaker")) } : {}),
-    ...(m.get("entity") != null ? { entity: decodeUuidArray(field(m, "entity")) } : {}),
+    ...(m.get("entity") != null ? { entity: asUuidBytes(field(m, "entity")) } : {}),
     ...(m.get("session") != null ? { session: asU64(field(m, "session")) } : {}),
     ...(m.get("ids") != null ? { ids: asArray(field(m, "ids")).map(asU128) } : {}),
     ...(m.get("ingested_from") != null ? { ingestedFrom: asU64(field(m, "ingested_from")) } : {}),
@@ -13026,16 +13016,13 @@ export interface EntityGetResponse {
   /** Merge audit trail: the redirect ids the GET walked through to reach
    *  `entity` (the survivor), in order, EXCLUDING the survivor. Empty on a
    *  direct hit. For `A -> B -> C`, `ENTITY_GET(A)` returns `entity = C` and
-   *  `resolvedFrom = [A, B]`. Unlike every other id on the wire, this field
-   *  carries no `serde_bytes` server-side, so each id encodes as a CBOR array
-   *  of 16 ints (major type 4), not a byte string — encoded here the same way
-   *  as `attributesBlob`. */
+   *  `resolvedFrom = [A, B]`. Each id is a 16-byte CBOR byte string. */
   resolvedFrom: WireUuid[];
   /** Live entities of the caller's `(namespace, space)` that a merge proposal
    *  pairs with `entity`, on either side: at most 8, distinct, never `entity`
    *  itself. A non-empty list invites `ENTITY_MERGE`; a merge or tombstone of
    *  either side removes the pair. Empty when no proposal names the entity.
-   *  Each id encodes as a CBOR array of 16 ints, like `resolvedFrom`. */
+   *  Each id is a 16-byte CBOR byte string. */
   duplicateCandidates: WireUuid[];
 }
 
@@ -13044,8 +13031,8 @@ export function encodeEntityGetResponse(p: EntityGetResponse): Uint8Array {
   return toCbor(
     new Map<string, unknown>([
       ["entity", encodeEntityView(p.entity)],
-      ["resolved_from", p.resolvedFrom.map((u) => Array.from(u))],
-      ["duplicate_candidates", p.duplicateCandidates.map((u) => Array.from(u))],
+      ["resolved_from", p.resolvedFrom.map(asUuidBytes)],
+      ["duplicate_candidates", p.duplicateCandidates.map(asUuidBytes)],
     ]),
   );
 }
@@ -13055,12 +13042,8 @@ export function decodeEntityGetResponse(bytes: Uint8Array): EntityGetResponse {
   const m = asMap(fromCbor(bytes));
   return {
     entity: decodeEntityView(field(m, "entity")),
-    resolvedFrom: asArray(field(m, "resolved_from")).map((u) =>
-      Uint8Array.from(asArray(u).map(asU8)),
-    ),
-    duplicateCandidates: asArray(field(m, "duplicate_candidates")).map((u) =>
-      Uint8Array.from(asArray(u).map(asU8)),
-    ),
+    resolvedFrom: asArray(field(m, "resolved_from")).map(asUuidBytes),
+    duplicateCandidates: asArray(field(m, "duplicate_candidates")).map(asUuidBytes),
   };
 }
 

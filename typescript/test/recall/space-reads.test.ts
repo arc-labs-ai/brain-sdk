@@ -55,7 +55,7 @@ function spaceReads(): RecallTraceSpaceRead[] {
 }
 
 interface RawSpaceRead {
-  space: number[];
+  space: Uint8Array;
   coverage: number;
   strategy: number;
 }
@@ -109,7 +109,7 @@ describe("recall space reads", () => {
     ]);
     expect(encodeRecallResponse(decoded)).toEqual(wire);
     const raw = rawFrame(wire);
-    expect(raw.trace.space_reads![0]!.space).toEqual(Array(16).fill(7));
+    expect(raw.trace.space_reads![0]!.space).toEqual(new Uint8Array(16).fill(7));
     expect(Object.keys(raw.trace).slice(0, 4)).toEqual([
       "occurrence",
       "retrievers",

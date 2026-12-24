@@ -7315,12 +7315,16 @@
     },
     {
      "name": "resolved_from",
-     "serde": {},
+     "serde": {
+      "with": "vec_byte_array16"
+     },
      "type": "Vec<[u8; 16]>"
     },
     {
      "name": "duplicate_candidates",
-     "serde": {},
+     "serde": {
+      "with": "vec_byte_array16"
+     },
      "type": "Vec<[u8; 16]>"
     }
    ],
@@ -10561,7 +10565,8 @@
      "name": "entity",
      "serde": {
       "default": true,
-      "skip_serializing_if": "Option::is_none"
+      "skip_serializing_if": "Option::is_none",
+      "with": "opt_byte_array16"
      },
      "type": "Option<[u8; 16]>"
     },
@@ -13265,17 +13270,23 @@
     },
     {
      "name": "r1",
-     "serde": {},
+     "serde": {
+      "with": "opt_byte_array16"
+     },
      "type": "Option<[u8; 16]>"
     },
     {
      "name": "entity",
-     "serde": {},
+     "serde": {
+      "with": "byte_array16"
+     },
      "type": "[u8; 16]"
     },
     {
      "name": "r2",
-     "serde": {},
+     "serde": {
+      "with": "opt_byte_array16"
+     },
      "type": "Option<[u8; 16]>"
     },
     {
@@ -13716,7 +13727,9 @@
    "fields": [
     {
      "name": "space",
-     "serde": {},
+     "serde": {
+      "with": "byte_array16"
+     },
      "type": "[u8; 16]"
     },
     {
