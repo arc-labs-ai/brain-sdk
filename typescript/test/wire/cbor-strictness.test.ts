@@ -34,7 +34,7 @@ const response: EncodeResponse = {
   kind: MemoryKindWire.Episodic,
   ingestedAt: 1_700_000_000n,
   edgesOutCount: 2,
-  embeddingModelFp: new Uint8Array([1, 2, 3, 4]),
+  embeddingModelFp: new Uint8Array(16).fill(0x22),
   pendingStages: [],
   hasActiveSchema: true,
   processingLag: 0n,
