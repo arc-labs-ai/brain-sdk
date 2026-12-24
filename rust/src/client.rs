@@ -731,7 +731,7 @@ impl BrainClient {
     /// for it. To read the write fully settled, send it with
     /// [`WaitMode::Derived`], wait until SPACE_STATUS `settled_through_lsn`
     /// reaches the acknowledged `lsn` ([`Self::wait_settled`]), or follow its
-    /// stages on SUBSCRIBE.
+    /// lifecycle journal events on SUBSCRIBE.
     ///
     /// A space whose processing lag stays above its budget refuses the write
     /// with `Overloaded` and `retry_after_ms`. A write carrying an idempotency

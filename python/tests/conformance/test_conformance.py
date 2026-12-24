@@ -236,9 +236,6 @@ PAYLOAD_TYPES = {
     # Capabilities + subscription event.
     "resp_get_capabilities": t.GetCapabilitiesResponse,
     "resp_subscribe_event": t.SubscriptionEvent,
-    # The populated StageCompleted form. Same payload type; the case exists so
-    # the extractor detail's own keys are pinned, not just the event's.
-    "resp_subscribe_event_stage": t.SubscriptionEvent,
     # Extractor introspection (read-only; empty request).
     "req_entity_type_list": t.EntityTypeListRequest,
     "resp_entity_type_list": t.EntityTypeListResponseFrame,
@@ -1801,9 +1798,6 @@ def test_memories_lifecycle_wire_events():
         "lsn": 0,
         "graph_payload": None,
         "edge_payload": None,
-        "stage_kind": None,
-        "stage_outcome": None,
-        "stage_payload": None,
     }
     for event_type, tag, data in (
         (34, "lifecycle", lifecycle),

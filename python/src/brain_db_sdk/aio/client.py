@@ -343,7 +343,7 @@ class AsyncBrainClient:
         ``processing_lag`` counts the space's memories still queued for it. To read
         the write fully settled, send it with ``WaitMode.DERIVED``, wait until
         SPACE_STATUS ``settled_through_lsn`` reaches the acknowledged ``lsn``
-        (``wait_settled``), or follow its stages on SUBSCRIBE.
+        (``wait_settled``), or follow its lifecycle journal events on SUBSCRIBE.
 
         A space whose processing lag stays above its budget refuses the write with
         ``Overloaded`` and ``retry_after_ms``. A write carrying an idempotency key

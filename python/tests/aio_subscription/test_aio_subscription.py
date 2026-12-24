@@ -60,9 +60,6 @@ def _event(lsn: int, text: str) -> bytes:
             lsn=lsn,
             graph_payload=None,
             edge_payload=None,
-            stage_kind=None,
-            stage_outcome=None,
-            stage_payload=None,
             journal=LifecycleEvent(
                 SubscriptionCursor(bytes(16), lsn), lsn, 0, 1, LifecycleState("accepted")
             ),

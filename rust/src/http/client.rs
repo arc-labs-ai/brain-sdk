@@ -559,7 +559,7 @@ impl BrainHttpClient {
     /// `processing_lag` counts the space's memories still queued for it. To
     /// read the write fully settled, send `wait: derived`, call
     /// [`Self::wait_settled`] with the returned `lsn` (SPACE_STATUS
-    /// `settled_through_lsn` reaches it), or follow its stages on the
+    /// `settled_through_lsn` reaches it), or follow its lifecycle events on the
     /// subscription feed.
     ///
     /// A space whose processing lag stays above its budget answers 503

@@ -8140,6 +8140,13 @@ export interface RecallTrace {
    * `RecallTraceRerank.applied`. */
   rerank: RecallTraceRerank | null;
   totalLatencyMs: number;
+  /** Planning wall-time before any lane ran, in microseconds. Absent when
+   * the recall executed a plan made elsewhere. */
+  planMicros?: bigint;
+  /** Microseconds spent reading the space's statistics. */
+  planStatsMicros?: bigint;
+  /** Microseconds spent binding the cue's subject slots. */
+  planBindMicros?: bigint;
   /** Full-detail mode only: per-fused-item score breakdown by contributing
    * lane. `null` when trace detail wasn't requested or fusion produced
    * nothing. */
@@ -8701,6 +8708,9 @@ function encodeRecallTrace(t: RecallTrace): Map<string, unknown> {
           ]),
     ],
     ["total_latency_ms", f64(t.totalLatencyMs)],
+    ...optionalField("plan_micros", t.planMicros, asU64),
+    ...optionalField("plan_stats_micros", t.planStatsMicros, asU64),
+    ...optionalField("plan_bind_micros", t.planBindMicros, asU64),
     [
       "fusion",
       t.fusion === null
@@ -8798,6 +8808,13 @@ function decodeRecallTrace(value: unknown): RecallTrace {
       };
     }),
     totalLatencyMs: asFloat(field(m, "total_latency_ms")),
+    ...(m.get("plan_micros") != null ? { planMicros: asU64(field(m, "plan_micros")) } : {}),
+    ...(m.get("plan_stats_micros") != null
+      ? { planStatsMicros: asU64(field(m, "plan_stats_micros")) }
+      : {}),
+    ...(m.get("plan_bind_micros") != null
+      ? { planBindMicros: asU64(field(m, "plan_bind_micros")) }
+      : {}),
     fusion: asOpt(field(m, "fusion"), (v) => {
       const fu = asMap(v);
       return {
@@ -14740,7 +14757,7 @@ export function decodeSchemaValidateResponse(bytes: Uint8Array): SchemaValidateR
 // SUBSCRIBE / UNSUBSCRIBE + the subscription event union.
 // ---------------------------------------------------------------------------
 
-/** Discriminant for a SUBSCRIBE_EVENT: which change the server is pushing (encode, forget, entity/statement/relation lifecycle, edge, stage, schema). */
+/** Discriminant for a SUBSCRIBE_EVENT: which change the server is pushing (encode, forget, entity/statement/relation changes, edge, schema, journal). */
 export enum EventType {
   Encoded = 0,
   Forgotten = 1,
@@ -14757,7 +14774,6 @@ export enum EventType {
   StatementTombstoned = 24,
   RelationCreated = 25,
   RelationSuperseded = 26,
-  StageCompleted = 27,
   SchemaUpdated = 29,
   RelationTombstoned = 30,
   EdgeAdded = 31,
@@ -14767,123 +14783,6 @@ export enum EventType {
   Lagged = 35,
   Superseded = 36,
   Restored = 37,
-}
-
-/** Outcome of a completed write-pipeline stage carried on a StageCompleted event (ok, empty, failed). */
-export enum StageOutcome {
-  Ok = 0,
-  Empty = 1,
-  Failed = 2,
-}
-
-/** How far an extractor stage's audited writes were applied (succeeded, partial, failed, skipped). */
-export enum StageAuditStatus {
-  Succeeded = 0,
-  PartiallyApplied = 1,
-  Failed = 2,
-  Skipped = 3,
-}
-
-/** StageCompleted detail for the auto-edge stage: how many edges it wrote. */
-export interface StageAutoEdgePayload {
-  edgesWritten: number;
-}
-
-/** StageCompleted detail for the temporal-edge stage: how many edges it wrote. */
-export interface StageTemporalEdgePayload {
-  edgesWritten: number;
-}
-
-/**
- * StageCompleted detail for the extractor stage: what the extraction yielded,
- * what it threw away, the audit status, and any error.
- *
- * `droppedCount` is the denominator the three counts lack — they are
- * survivors, so two statements out of two and two out of nine are otherwise
- * indistinguishable. `undeclaredEntityCount` is the entity half of the same
- * question, and means something only alongside `hasActiveSchema`: a schema is
- * an optional add-on, so with none declared there is no vocabulary to be
- * outside of.
- */
-export interface StageExtractorPayload {
-  entityCount: number;
-  statementCount: number;
-  relationCount: number;
-  droppedCount: number;
-  contradictionCount: number;
-  undeclaredEntityCount: number;
-  hasActiveSchema: boolean;
-  auditStatus: StageAuditStatus;
-  errorMessage: string;
-}
-
-/** Per-stage detail sidecar on StageCompleted events. Externally tagged. */
-export type StagePayload =
-  | { kind: "AutoEdge"; value: StageAutoEdgePayload }
-  | { kind: "TemporalEdge"; value: StageTemporalEdgePayload }
-  | { kind: "Extractor"; value: StageExtractorPayload };
-
-function encodeStagePayload(s: StagePayload): unknown {
-  switch (s.kind) {
-    case "AutoEdge":
-      return new Map<string, unknown>([
-        ["AutoEdge", new Map<string, unknown>([["edges_written", s.value.edgesWritten]])],
-      ]);
-    case "TemporalEdge":
-      return new Map<string, unknown>([
-        ["TemporalEdge", new Map<string, unknown>([["edges_written", s.value.edgesWritten]])],
-      ]);
-    case "Extractor":
-      return new Map<string, unknown>([
-        [
-          "Extractor",
-          new Map<string, unknown>([
-            ["entity_count", s.value.entityCount],
-            ["statement_count", s.value.statementCount],
-            ["relation_count", s.value.relationCount],
-            ["dropped_count", s.value.droppedCount],
-            ["contradiction_count", s.value.contradictionCount],
-            ["undeclared_entity_count", s.value.undeclaredEntityCount],
-            ["has_active_schema", s.value.hasActiveSchema],
-            ["audit_status", s.value.auditStatus],
-            ["error_message", s.value.errorMessage],
-          ]),
-        ],
-      ]);
-  }
-}
-
-function decodeStagePayload(value: unknown): StagePayload {
-  const m = asMap(value);
-  if (m.has("AutoEdge")) {
-    const inner = asMap(m.get("AutoEdge"));
-    return { kind: "AutoEdge", value: { edgesWritten: asU32(field(inner, "edges_written")) } };
-  }
-  if (m.has("TemporalEdge")) {
-    const inner = asMap(m.get("TemporalEdge"));
-    return {
-      kind: "TemporalEdge",
-      value: { edgesWritten: asU32(field(inner, "edges_written")) },
-    };
-  }
-  if (m.has("Extractor")) {
-    const inner = asMap(m.get("Extractor"));
-    return {
-      kind: "Extractor",
-      value: {
-        entityCount: asU32(field(inner, "entity_count")),
-        statementCount: asU32(field(inner, "statement_count")),
-        relationCount: asU32(field(inner, "relation_count")),
-        droppedCount: asU32(field(inner, "dropped_count")),
-        contradictionCount: asU32(field(inner, "contradiction_count")),
-        undeclaredEntityCount: asU32(field(inner, "undeclared_entity_count")),
-        hasActiveSchema: asBool(field(inner, "has_active_schema")),
-        auditStatus: asU8(field(inner, "audit_status")),
-        errorMessage: asStr(field(inner, "error_message")),
-      },
-    };
-  }
-  throw new CborError("unknown StagePayload variant");
 }
 
 /** A subscribe filter clause matching events for memories similar to a reference above a threshold. */
@@ -15749,9 +15648,6 @@ export interface SubscriptionEvent {
   lsn: bigint;
   graphPayload: GraphEventPayload | null;
   edgePayload: EdgeEventPayload | null;
-  stageKind: StageKind | null;
-  stageOutcome: StageOutcome | null;
-  stagePayload: StagePayload | null;
   journal?: SubscriptionJournalEvent;
 }
 
@@ -15768,9 +15664,6 @@ export function encodeSubscriptionEvent(p: SubscriptionEvent): Uint8Array {
     ["lsn", p.lsn],
     ["graph_payload", p.graphPayload === null ? null : encodeGraphEventPayload(p.graphPayload)],
     ["edge_payload", p.edgePayload === null ? null : encodeEdgeEventPayload(p.edgePayload)],
-    ["stage_kind", p.stageKind === null ? null : p.stageKind],
-    ["stage_outcome", p.stageOutcome === null ? null : p.stageOutcome],
-    ["stage_payload", p.stagePayload === null ? null : encodeStagePayload(p.stagePayload)],
   ]);
   if (p.journal !== undefined) fields.set("journal", encodeJournalEvent(p.journal));
   return toCbor(fields);
@@ -15800,12 +15693,6 @@ export function decodeSubscriptionEvent(bytes: Uint8Array): SubscriptionEvent {
     lsn: asU64(field(m, "lsn")),
     graphPayload: asOpt(field(m, "graph_payload"), decodeGraphEventPayload),
     edgePayload: asOpt(field(m, "edge_payload"), decodeEdgeEventPayload),
-    stageKind: asOpt(field(m, "stage_kind"), (v) => asU8(v)),
-    stageOutcome: asOpt(
-      field(m, "stage_outcome"),
-      (v) => asWireEnum(v, StageOutcome) as StageOutcome,
-    ),
-    stagePayload: asOpt(field(m, "stage_payload"), decodeStagePayload),
   };
 }
 

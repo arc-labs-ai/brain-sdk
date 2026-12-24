@@ -740,8 +740,6 @@ pub struct EncodeResponse {
     pub has_active_schema: bool,
     /// Full synchronous write-analysis trace, present only when the request
     /// set `trace = true`; `None` otherwise (and absent from the wire map).
-    /// The same async stages are also observable on SUBSCRIBE keyed by `lsn`
-    /// + `pending_stages`; this field is the one-response alternative.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub trace: Option<EncodeTrace>,
     /// Memories of the space still queued for embedding and extraction when
@@ -2053,6 +2051,16 @@ pub struct RecallTrace {
     /// `RecallTraceRerank::applied`.
     pub rerank: Option<RecallTraceRerank>,
     pub total_latency_ms: f64,
+    /// Planning wall-time before any lane ran, in microseconds. Absent when
+    /// the recall executed a plan made elsewhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_micros: Option<u64>,
+    /// The part of planning spent reading the space's statistics, in microseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_stats_micros: Option<u64>,
+    /// The part of planning spent binding the cue's subject slots, in microseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_bind_micros: Option<u64>,
     /// Full-detail mode only: per-fused-item score breakdown by
     /// contributing lane. `None` when trace detail wasn't requested or
     /// fusion produced nothing.
@@ -5845,7 +5853,6 @@ pub enum EventType {
     StatementTombstoned = 24,
     RelationCreated = 25,
     RelationSuperseded = 26,
-    StageCompleted = 27,
     SchemaUpdated = 29,
     RelationTombstoned = 30,
 
@@ -5857,97 +5864,6 @@ pub enum EventType {
     Lagged = 35,
     Superseded = 36,
     Restored = 37,
-}
-
-/// Verdict of a completed background stage. Integer discriminant.
-#[derive(
-    Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr, serde_repr::Deserialize_repr,
-)]
-#[repr(u8)]
-pub enum StageOutcome {
-    Ok = 0,
-    Empty = 1,
-    Failed = 2,
-}
-
-/// Audit verdict for an extractor stage. Integer discriminant.
-#[derive(
-    Clone, Copy, Debug, Eq, PartialEq, serde_repr::Serialize_repr, serde_repr::Deserialize_repr,
-)]
-#[repr(u8)]
-pub enum StageAuditStatus {
-    Succeeded = 0,
-    PartiallyApplied = 1,
-    Failed = 2,
-    Skipped = 3,
-}
-
-/// [`StagePayload::AutoEdge`] body: how many similarity edges the auto-edge
-/// stage wrote for the source memory.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StageAutoEdgePayload {
-    pub edges_written: u32,
-}
-
-/// [`StagePayload::TemporalEdge`] body: how many temporal (followed-by) edges
-/// the temporal-edge stage wrote.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StageTemporalEdgePayload {
-    pub edges_written: u32,
-}
-
-/// [`StagePayload::Extractor`] body: the typed-graph rows the extractor stage
-/// produced (entity / statement / relation counts) plus its audit verdict.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StageExtractorPayload {
-    pub entity_count: u32,
-    pub statement_count: u32,
-    pub relation_count: u32,
-    /// Candidates the apply pass discarded before commit — the denominator
-    /// the three counts above lack, since those are survivors.
-    ///
-    /// Strict, like every other field here: `0` is a real reading ("nothing
-    /// was discarded"), so a defaulted value would be indistinguishable from
-    /// a version mismatch. Requires the engine to ship this field before any
-    /// consumer that reads it.
-    pub dropped_count: u32,
-    /// Committed statements that landed in a Fact-vs-Fact contradiction.
-    /// Read from the durable audit row rather than inferred from the write,
-    /// which succeeds because coexisting Facts are legal.
-    ///
-    /// Strict for the same reason as `dropped_count`: a defaulted `0` reads
-    /// as "this corpus never contradicts itself".
-    pub contradiction_count: u32,
-    /// Entities whose type no schema declares — neither the system's nor the
-    /// writing namespace's.
-    ///
-    /// Not a discard: an undeclared type is interned into the tenant's
-    /// namespace, so the entity commits and `dropped_count` never sees it.
-    /// The entity half of a junk rate, where `dropped_count` is the triple
-    /// half.
-    ///
-    /// Strict, like the other counts: `0` means "every entity matched a
-    /// declared type".
-    pub undeclared_entity_count: u32,
-    /// Whether the writing namespace had an active schema.
-    ///
-    /// The denominator for `undeclared_entity_count`: a schema is optional,
-    /// so with none declared there is no vocabulary to be outside of and a
-    /// coined type is ordinary discovery. Without this, a schemaless tenant
-    /// and a tenant whose extractor left its schema look identical.
-    pub has_active_schema: bool,
-    pub audit_status: StageAuditStatus,
-    /// Populated only when `audit_status == Failed`; empty otherwise.
-    pub error_message: String,
-}
-
-/// Per-stage detail sidecar on `StageCompleted` events. Externally-tagged
-/// enum (CBOR map keyed by the variant name), matching the server.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum StagePayload {
-    AutoEdge(StageAutoEdgePayload),
-    TemporalEdge(StageTemporalEdgePayload),
-    Extractor(StageExtractorPayload),
 }
 
 /// Vector-similarity subscription filter.
@@ -6021,6 +5937,7 @@ pub struct EdgeEventPayload {
 }
 
 /// SUBSCRIBE_EVENT (`0x00B0`) — a single server-push event frame.
+/// Write progress is carried by lifecycle journal events.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SubscriptionEvent {
     pub event_type: EventType,
@@ -6037,10 +5954,6 @@ pub struct SubscriptionEvent {
     pub graph_payload: Option<GraphEventPayload>,
     /// `Some(_)` for `EdgeAdded` / `EdgeRemoved` / `EdgeSuperseded`.
     pub edge_payload: Option<EdgeEventPayload>,
-    /// `Some(_)` when `event_type == StageCompleted`.
-    pub stage_kind: Option<StageKind>,
-    pub stage_outcome: Option<StageOutcome>,
-    pub stage_payload: Option<StagePayload>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub journal: Option<Box<SubscriptionJournalEvent>>,
 }

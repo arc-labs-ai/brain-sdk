@@ -389,10 +389,6 @@ fn registry() -> BTreeMap<&'static str, Checker> {
     payload!("resp_txn_abort", TxnAbortResponse);
     payload!("resp_get_capabilities", GetCapabilitiesResponse);
     payload!("resp_subscribe_event", SubscriptionEvent);
-    // A stage-completion event. The vector existed upstream for ten cases'
-    // worth of vendoring without reaching this registry, so the shape the
-    // server actually emits for a derivation stage went unverified here.
-    payload!("resp_subscribe_event_stage", SubscriptionEvent);
     payload!("req_space_create", SpaceCreateRequest);
     payload!("req_space_create_extraction_disabled", SpaceCreateRequest);
     payload!("req_space_list", SpaceListRequest);

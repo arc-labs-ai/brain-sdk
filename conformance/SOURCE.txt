@@ -1,16 +1,11 @@
 protocol.json vendored from arc-labs-ai/brain-db
 
-The base manifest uses crates/brain-protocol/src and its referenced wire
-values in crates/brain-core/src at the committed revision below.
+Extracted from crates/brain-protocol/src and its referenced wire values in
+crates/brain-core/src at the committed revision below.
 
-commit: 96861651789b3170d4bb25f0bbc4104a2b4b9af7
+commit: ba0fe0794162d4ec657d50c039c32595ea2579b7
 date: 2026-12-24
-protocol.json sha256: c2adfe19ee2cbbf9f691e4137bdf3c3021bf9f0c864bb887ffdbc232f536913a
-
-EntityResolveResponse is generated from Brain DB commit
-096e4929321a98ef483b1b5fcf7dc34770459f3e. Generate both revisions and replace
-that struct in the base manifest with the newer declaration, using the
-generator's sorted JSON format.
+protocol.json sha256: 142bd8be602bdde406dbea32fe5956779ba447f37bbaab0381efbcf717c5bf38
 
 The manifest records native structs, enums, opcodes and serde declarations.
 The protocol gate compares the SDK bindings with these declarations.

@@ -563,13 +563,7 @@ export const codecs: Record<string, Codec> = {
     t.encodeSubscriptionEvent,
   ),
   resp_subscribe_event: payloadRoundTrip(t.decodeSubscriptionEvent, t.encodeSubscriptionEvent),
-  // The populated StageCompleted form, so the extractor detail's own keys are
-  // pinned across languages and not only the event's.
   resp_subscribe_event_skipped: payloadRoundTrip(
-    t.decodeSubscriptionEvent,
-    t.encodeSubscriptionEvent,
-  ),
-  resp_subscribe_event_stage: payloadRoundTrip(
     t.decodeSubscriptionEvent,
     t.encodeSubscriptionEvent,
   ),

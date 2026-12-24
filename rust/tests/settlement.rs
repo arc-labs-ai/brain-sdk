@@ -669,9 +669,6 @@ async fn status_wait_contract_native_resume() {
                     lsn: TARGET,
                     graph_payload: None,
                     edge_payload: None,
-                    stage_kind: None,
-                    stage_outcome: None,
-                    stage_payload: None,
                     journal: Some(Box::new(SubscriptionJournalEvent::Lifecycle(
                         LifecycleEvent {
                             cursor,

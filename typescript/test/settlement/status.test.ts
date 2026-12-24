@@ -281,9 +281,6 @@ it.each([
                         lsn: writeLsn,
                         graphPayload: null,
                         edgePayload: null,
-                        stageKind: null,
-                        stageOutcome: null,
-                        stagePayload: null,
                         journal: {
                           type: "lifecycle",
                           data: {

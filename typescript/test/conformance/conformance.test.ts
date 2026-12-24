@@ -2170,9 +2170,6 @@ describe("Memories read wire", () => {
         lsn: 3,
         graph_payload: null,
         edge_payload: null,
-        stage_kind: null,
-        stage_outcome: null,
-        stage_payload: null,
         journal: {
           type: "lifecycle",
           data: {
@@ -2253,9 +2250,6 @@ describe("Memories read wire", () => {
       lsn: 3,
       graph_payload: null,
       edge_payload: null,
-      stage_kind: null,
-      stage_outcome: null,
-      stage_payload: null,
       journal: {
         type: "lifecycle",
         data: {

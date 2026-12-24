@@ -123,6 +123,6 @@ collection and its input.
 | `malformed/refused-unterminated-serde-private.rs` | fix 3 probes / serde-unterminated-private.rs |
 | `malformed/refused-unterminated-serde-public.rs` | fix 3 probes / serde-unterminated-public.rs |
 | `malformed/refused-unterminated-variant-rename.rs` | combined round 4 / scanner-edge-fixtures / inside-enum-variant.rs |
-| `wire/expected-sdk-wire.json` | combined round 1 / sdk-wire.json |
-| `wire/pin-with-refused-helper-conversion.json` | combined round 3 / db-block-comment-balanced-round2.json |
-| `wire/pinned-engine-wire.json` | task 301 (`301-recall-matched-statements`) / frozen byte copy of `conformance/protocol.json` at engine pin `85114aeb`, so the parser oracle test does not move when the vendored manifest is refreshed |
+| `wire/expected-sdk-wire.json` | Manifest generated from `rust/src/wire` |
+| `wire/pin-with-refused-helper-conversion.json` | Engine source fixture with the block-comment conversion probe on `MemoryFeedbackRequestFields` |
+| `wire/pinned-engine-wire.json` | Manifest generated from the engine source fixture pinned to `ba0fe0794` |

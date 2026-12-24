@@ -633,7 +633,7 @@ export class BrainClient {
    * `processingLag` counts the space's memories still queued for it. To read
    * the write fully settled, send it with {@link WaitMode.Derived}, wait until
    * SPACE_STATUS `settledThroughLsn` reaches the acknowledged `lsn`
-   * ({@link waitSettled}), or follow its stages on SUBSCRIBE.
+   * ({@link waitSettled}), or follow its lifecycle journal events on SUBSCRIBE.
    *
    * A space whose processing lag stays above its budget refuses the write with
    * `Overloaded` and `retryAfterMs`. A write carrying an idempotency key is

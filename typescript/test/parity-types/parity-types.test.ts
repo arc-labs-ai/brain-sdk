@@ -3,7 +3,7 @@
  * reach verb parity with the Rust + Python SDKs: LINK/UNLINK, PLAN, REASON,
  * TXN, GET_CAPABILITIES, ENTITY/STATEMENT read-side views, RELATION views,
  * SCHEMA get/list/validate, and the SUBSCRIBE event union (cognitive +
- * typed-graph + edge + stage variants).
+ * typed-graph + edge variants).
  *
  * These ops have no conformance corpus, so correctness rides on the encoders
  * mirroring the Rust structs field-for-field; a stable round-trip plus the
@@ -21,9 +21,6 @@ import {
   PlanStrategy,
   ReasonStatus,
   SchemaScope,
-  StageAuditStatus,
-  StageKind,
-  StageOutcome,
   decodeEmbedCredentialDelete,
   decodeEmbedCredentialDeleteResponse,
   decodeEmbedCredentialGet,
@@ -559,7 +556,7 @@ describe("SUBSCRIBE round-trip", () => {
     });
   });
 
-  it("cognitive event (no graph/edge/stage payload)", () => {
+  it("cognitive event (no graph or edge payload)", () => {
     const ev: SubscriptionEvent = {
       eventType: EventType.Encoded,
       memoryId: 42n,
@@ -571,9 +568,6 @@ describe("SUBSCRIBE round-trip", () => {
       lsn: 7n,
       graphPayload: null,
       edgePayload: null,
-      stageKind: null,
-      stageOutcome: null,
-      stagePayload: null,
     };
     rt(encodeSubscriptionEvent, decodeSubscriptionEvent, ev);
   });
@@ -593,9 +587,6 @@ describe("SUBSCRIBE round-trip", () => {
         value: { entityId: ID16(0x11), entityTypeId: 7, canonicalName: "Ada" },
       },
       edgePayload: null,
-      stageKind: null,
-      stageOutcome: null,
-      stagePayload: null,
     };
     rt(encodeSubscriptionEvent, decodeSubscriptionEvent, ev);
   });
@@ -623,45 +614,6 @@ describe("SUBSCRIBE round-trip", () => {
         relationId: ID16(0x03),
         supersededRelationId: null,
         origin: 1,
-      },
-      stageKind: null,
-      stageOutcome: null,
-      stagePayload: null,
-    };
-    rt(encodeSubscriptionEvent, decodeSubscriptionEvent, ev);
-  });
-
-  it("stage-completed event (stage fields populated)", () => {
-    const ev: SubscriptionEvent = {
-      eventType: EventType.StageCompleted,
-      memoryId: 42n,
-      sessionId: 1n,
-      text: "",
-      kind: MemoryKindWire.Episodic,
-      salience: 0.0,
-      timestampUnixNanos: 1n,
-      lsn: 2n,
-      graphPayload: null,
-      edgePayload: null,
-      stageKind: StageKind.Extractor,
-      stageOutcome: StageOutcome.Ok,
-      stagePayload: {
-        kind: "Extractor",
-        value: {
-          entityCount: 2,
-          statementCount: 3,
-          relationCount: 1,
-          // Non-zero so the yield counts are pinned to survive the round
-          // trip rather than defaulting. `hasActiveSchema` is the
-          // denominator for `undeclaredEntityCount`: without a declared
-          // schema there is no vocabulary to be outside of.
-          droppedCount: 4,
-          contradictionCount: 1,
-          undeclaredEntityCount: 2,
-          hasActiveSchema: true,
-          auditStatus: StageAuditStatus.Succeeded,
-          errorMessage: "",
-        },
       },
     };
     rt(encodeSubscriptionEvent, decodeSubscriptionEvent, ev);

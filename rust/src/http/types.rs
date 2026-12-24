@@ -2064,8 +2064,8 @@ http_object! {
         #[serde(deserialize_with = "ingested_at_nanos")]
         pub ingested_at: u64,
         pub auto_edges_added: u32,
-        /// The write's position in the space's change feed; pass it to
-        /// `subscribe` to follow the background stages it queued.
+        /// The write's position in the space. Use lifecycle events from
+        /// `subscribe` to follow the memory's write progress.
         /// Canonical decimal string on the wire.
         #[serde(deserialize_with = "decimal_u64")]
         pub lsn: u64,

@@ -275,10 +275,8 @@ _INT_ENUMS = {
     "PlanStatus": t.PlanStatus,
     "PlanTraceDirection": t.PlanTraceDirection,
     "ReasonStatus": t.ReasonStatus,
-    "StageAuditStatus": t.StageAuditStatus,
     "MemoryKindWire": t.MemoryKind,
     "StageKind": t.StageKind,
-    "StageOutcome": t.StageOutcome,
     "ResolutionOutcomeWire": t.ResolutionOutcome,
 }
 

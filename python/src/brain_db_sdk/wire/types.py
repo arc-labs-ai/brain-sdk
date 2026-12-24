@@ -111,7 +111,7 @@ class ForgetMode(IntEnum):
 
 
 class StageKind:
-    """The write-pipeline background stage a subscription event reports, as its on-wire integer discriminant.
+    """A background stage listed in a write acknowledgement's pending stages.
 
     A fresh memory lists ``EMBEDDING`` first: its meaning (vector), then its
     links and facts, follow the acknowledgement.
@@ -7171,6 +7171,13 @@ class RecallTrace:
     # The graph walk of a recall that planned a chain of relations; None
     # otherwise, and omitted from the CBOR map then.
     walk: Optional[RecallTraceWalk] = None
+    # Planning wall-time before any lane ran, in microseconds. Absent when
+    # the recall executed a plan made elsewhere.
+    plan_micros: Optional[int] = None
+    # Microseconds spent reading the space's statistics.
+    plan_stats_micros: Optional[int] = None
+    # Microseconds spent binding the cue's subject slots.
+    plan_bind_micros: Optional[int] = None
 
     def to_map(self) -> dict[str, Any]:
         return {
@@ -7180,6 +7187,15 @@ class RecallTrace:
             "filter_chain": self.filter_chain.to_map(),
             "rerank": None if self.rerank is None else self.rerank.to_map(),
             "total_latency_ms": mark_f64(self.total_latency_ms),
+            **_present_fields(
+                plan_micros=_wire_optional(self.plan_micros, "plan_micros", _wire_uint, 64),
+                plan_stats_micros=_wire_optional(
+                    self.plan_stats_micros, "plan_stats_micros", _wire_uint, 64
+                ),
+                plan_bind_micros=_wire_optional(
+                    self.plan_bind_micros, "plan_bind_micros", _wire_uint, 64
+                ),
+            ),
             "fusion": None if self.fusion is None else self.fusion.to_map(),
             "assembly": self.assembly.to_map(),
             "resolution": self.resolution.to_map(),
@@ -7199,6 +7215,13 @@ class RecallTrace:
             filter_chain=RecallTraceFilterChain.from_map(m["filter_chain"]),
             rerank=None if rerank is None else RecallTraceRerank.from_map(rerank),
             total_latency_ms=_wire_float(m["total_latency_ms"], "total_latency_ms"),
+            plan_micros=_wire_optional(m.get("plan_micros"), "plan_micros", _wire_uint, 64),
+            plan_stats_micros=_wire_optional(
+                m.get("plan_stats_micros"), "plan_stats_micros", _wire_uint, 64
+            ),
+            plan_bind_micros=_wire_optional(
+                m.get("plan_bind_micros"), "plan_bind_micros", _wire_uint, 64
+            ),
             fusion=None if fusion is None else RecallTraceFusion.from_map(fusion),
             assembly=RecallTraceAssembly.from_map(m["assembly"]),
             resolution=RecallTraceResolution.from_map(m["resolution"]),
@@ -11093,7 +11116,6 @@ class EventType:
     STATEMENT_TOMBSTONED = 24
     RELATION_CREATED = 25
     RELATION_SUPERSEDED = 26
-    STAGE_COMPLETED = 27
     SCHEMA_UPDATED = 29
     RELATION_TOMBSTONED = 30
     # Unified-edge change feed (edge_payload populated).
@@ -11104,127 +11126,6 @@ class EventType:
     LAGGED = 35
     SUPERSEDED = 36
     RESTORED = 37
-
-
-class StageOutcome:
-    """The result of a write-pipeline background stage, as its on-wire integer discriminant."""
-
-    OK = 0
-    EMPTY = 1
-    FAILED = 2
-
-
-class StageAuditStatus:
-    """The audit disposition of an extractor stage, as its on-wire integer discriminant."""
-
-    SUCCEEDED = 0
-    PARTIALLY_APPLIED = 1
-    FAILED = 2
-    SKIPPED = 3
-
-
-@dataclass
-class StageAutoEdgePayload:
-    """Auto-edge stage detail: how many edges the stage wrote."""
-
-    edges_written: int
-
-    def to_map(self) -> dict[str, Any]:
-        return {"edges_written": self.edges_written}
-
-    @classmethod
-    def from_map(cls, m: dict[str, Any]) -> StageAutoEdgePayload:
-        return cls(_wire_uint(m["edges_written"], "edges_written", 32))
-
-
-@dataclass
-class StageTemporalEdgePayload:
-    """Temporal-edge stage detail: how many edges the stage wrote."""
-
-    edges_written: int
-
-    def to_map(self) -> dict[str, Any]:
-        return {"edges_written": self.edges_written}
-
-    @classmethod
-    def from_map(cls, m: dict[str, Any]) -> StageTemporalEdgePayload:
-        return cls(_wire_uint(m["edges_written"], "edges_written", 32))
-
-
-@dataclass
-class StageExtractorPayload:
-    """Extractor stage detail: what the extraction yielded, what it threw away,
-    the audit status, and any error message.
-
-    ``dropped_count`` is the denominator the three counts lack — they are
-    survivors, so two statements out of two and two out of nine are otherwise
-    indistinguishable. ``undeclared_entity_count`` is the entity half of the
-    same question, and means something only alongside ``has_active_schema``:
-    a schema is an optional add-on, so with none declared there is no
-    vocabulary to be outside of.
-    """
-
-    entity_count: int
-    statement_count: int
-    relation_count: int
-    dropped_count: int
-    contradiction_count: int
-    undeclared_entity_count: int
-    has_active_schema: bool
-    audit_status: int
-    error_message: str
-
-    def to_map(self) -> dict[str, Any]:
-        return {
-            "entity_count": self.entity_count,
-            "statement_count": self.statement_count,
-            "relation_count": self.relation_count,
-            "dropped_count": self.dropped_count,
-            "contradiction_count": self.contradiction_count,
-            "undeclared_entity_count": self.undeclared_entity_count,
-            "has_active_schema": self.has_active_schema,
-            "audit_status": self.audit_status,
-            "error_message": self.error_message,
-        }
-
-    @classmethod
-    def from_map(cls, m: dict[str, Any]) -> StageExtractorPayload:
-        return cls(
-            _wire_uint(m["entity_count"], "entity_count", 32),
-            _wire_uint(m["statement_count"], "statement_count", 32),
-            _wire_uint(m["relation_count"], "relation_count", 32),
-            _wire_uint(m["dropped_count"], "dropped_count", 32),
-            _wire_uint(m["contradiction_count"], "contradiction_count", 32),
-            _wire_uint(m["undeclared_entity_count"], "undeclared_entity_count", 32),
-            _wire_bool(m["has_active_schema"], "has_active_schema"),
-            _wire_enum(m["audit_status"], StageAuditStatus),
-            _wire_str(m["error_message"], "error_message"),
-        )
-
-
-@dataclass
-class StagePayload:
-    """Externally-tagged per-stage detail: ``{"AutoEdge": {...}}`` /
-    ``{"TemporalEdge": {...}}`` / ``{"Extractor": {...}}``.
-    """
-
-    variant: str
-    # The nested event/stage dataclass; every one of them renders via `to_map`.
-    value: _WirePayload
-
-    def to_cbor_value(self) -> dict[str, Any]:
-        return {self.variant: self.value.to_map()}
-
-    @classmethod
-    def from_cbor_value(cls, v: dict) -> StagePayload:
-        ((variant, value),) = v.items()
-        if variant == "AutoEdge":
-            return cls("AutoEdge", StageAutoEdgePayload.from_map(value))
-        if variant == "TemporalEdge":
-            return cls("TemporalEdge", StageTemporalEdgePayload.from_map(value))
-        if variant == "Extractor":
-            return cls("Extractor", StageExtractorPayload.from_map(value))
-        raise ValueError(f"unknown stage payload variant {variant!r}")
 
 
 @dataclass
@@ -12126,7 +12027,10 @@ class GraphEventPayload:
 
 @dataclass
 class SubscriptionEvent:
-    """SUBSCRIBE_EVENT (``0x00B0``). One pushed event: the event type and core memory fields, plus the optional graph, edge, or stage payload for typed-graph and pipeline events."""
+    """SUBSCRIBE_EVENT (``0x00B0``) with optional graph, edge or journal data.
+
+    Lifecycle journal events carry write progress.
+    """
 
     event_type: int
     memory_id: int | None  # u128
@@ -12138,9 +12042,6 @@ class SubscriptionEvent:
     lsn: int
     graph_payload: Optional[GraphEventPayload]
     edge_payload: Optional[EdgeEventPayload]
-    stage_kind: Optional[int]
-    stage_outcome: Optional[int]
-    stage_payload: Optional[StagePayload]
 
     journal: _JournalEvent | None = None
 
@@ -12160,11 +12061,6 @@ class SubscriptionEvent:
                     None if self.graph_payload is None else self.graph_payload.to_cbor_value()
                 ),
                 "edge_payload": None if self.edge_payload is None else self.edge_payload.to_map(),
-                "stage_kind": self.stage_kind,
-                "stage_outcome": self.stage_outcome,
-                "stage_payload": (
-                    None if self.stage_payload is None else self.stage_payload.to_cbor_value()
-                ),
             }
         )
 
@@ -12193,11 +12089,6 @@ class SubscriptionEvent:
             if m["graph_payload"] is None
             else GraphEventPayload.from_cbor_value(m["graph_payload"]),
             None if m["edge_payload"] is None else EdgeEventPayload.from_map(m["edge_payload"]),
-            None if m["stage_kind"] is None else _wire_enum(m["stage_kind"], StageKind),
-            None if m["stage_outcome"] is None else _wire_enum(m["stage_outcome"], StageOutcome),
-            None
-            if m["stage_payload"] is None
-            else StagePayload.from_cbor_value(m["stage_payload"]),
             _decode_journal(event_type, m.get("journal")),
         )
 

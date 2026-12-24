@@ -468,9 +468,6 @@ function subscriptionEvent(lsn: bigint, text = `event ${lsn}`): SubscriptionEven
     lsn,
     graphPayload: null,
     edgePayload: null,
-    stageKind: null,
-    stageOutcome: null,
-    stagePayload: null,
     journal: {
       type: "lifecycle",
       data: {

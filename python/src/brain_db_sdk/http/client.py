@@ -352,7 +352,7 @@ class BrainHttpClient:
         space's memories still queued for it. To read the write fully settled,
         pass ``wait="derived"``, call :meth:`wait_settled` with the returned
         ``lsn`` (SPACE_STATUS ``settled_through_lsn`` reaches it), or follow
-        its stages on the subscription feed.
+        its lifecycle events on the subscription feed.
 
         A space whose processing lag stays above its budget answers 503
         ``overloaded`` with ``Retry-After``; the client retries no sooner than

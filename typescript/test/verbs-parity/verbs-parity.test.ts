@@ -325,9 +325,6 @@ async function serveSubscription(sock: net.Socket): Promise<void> {
       lsn: id,
       graphPayload: null,
       edgePayload: null,
-      stageKind: null,
-      stageOutcome: null,
-      stagePayload: null,
       journal: {
         type: "lifecycle",
         data: {

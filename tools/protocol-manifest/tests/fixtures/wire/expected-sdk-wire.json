@@ -1124,10 +1124,6 @@
      "name": "RelationSuperseded"
     },
     {
-     "discriminant": 27,
-     "name": "StageCompleted"
-    },
-    {
      "discriminant": 29,
      "name": "SchemaUpdated"
     },
@@ -5022,29 +5018,6 @@
     }
    ]
   },
-  "StageAuditStatus": {
-   "encoding": "int",
-   "repr": "u8",
-   "serde": {},
-   "variants": [
-    {
-     "discriminant": 0,
-     "name": "Succeeded"
-    },
-    {
-     "discriminant": 1,
-     "name": "PartiallyApplied"
-    },
-    {
-     "discriminant": 2,
-     "name": "Failed"
-    },
-    {
-     "discriminant": 3,
-     "name": "Skipped"
-    }
-   ]
-  },
   "StageKind": {
    "encoding": "int",
    "repr": "u8",
@@ -5065,44 +5038,6 @@
     {
      "discriminant": 3,
      "name": "Embedding"
-    }
-   ]
-  },
-  "StageOutcome": {
-   "encoding": "int",
-   "repr": "u8",
-   "serde": {},
-   "variants": [
-    {
-     "discriminant": 0,
-     "name": "Ok"
-    },
-    {
-     "discriminant": 1,
-     "name": "Empty"
-    },
-    {
-     "discriminant": 2,
-     "name": "Failed"
-    }
-   ]
-  },
-  "StagePayload": {
-   "encoding": "tagged",
-   "repr": null,
-   "serde": {},
-   "variants": [
-    {
-     "name": "AutoEdge",
-     "payload": "StageAutoEdgePayload"
-    },
-    {
-     "name": "TemporalEdge",
-     "payload": "StageTemporalEdgePayload"
-    },
-    {
-     "name": "Extractor",
-     "payload": "StageExtractorPayload"
     }
    ]
   },
@@ -12704,6 +12639,30 @@
      "type": "f64"
     },
     {
+     "name": "plan_micros",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<u64>"
+    },
+    {
+     "name": "plan_stats_micros",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<u64>"
+    },
+    {
+     "name": "plan_bind_micros",
+     "serde": {
+      "default": true,
+      "skip_serializing_if": "Option::is_none"
+     },
+     "type": "Option<u64>"
+    },
+    {
      "name": "fusion",
      "serde": {},
      "type": "Option<RecallTraceFusion>"
@@ -16341,76 +16300,6 @@
    ],
    "serde": {}
   },
-  "StageAutoEdgePayload": {
-   "fields": [
-    {
-     "name": "edges_written",
-     "serde": {},
-     "type": "u32"
-    }
-   ],
-   "serde": {}
-  },
-  "StageExtractorPayload": {
-   "fields": [
-    {
-     "name": "entity_count",
-     "serde": {},
-     "type": "u32"
-    },
-    {
-     "name": "statement_count",
-     "serde": {},
-     "type": "u32"
-    },
-    {
-     "name": "relation_count",
-     "serde": {},
-     "type": "u32"
-    },
-    {
-     "name": "dropped_count",
-     "serde": {},
-     "type": "u32"
-    },
-    {
-     "name": "contradiction_count",
-     "serde": {},
-     "type": "u32"
-    },
-    {
-     "name": "undeclared_entity_count",
-     "serde": {},
-     "type": "u32"
-    },
-    {
-     "name": "has_active_schema",
-     "serde": {},
-     "type": "bool"
-    },
-    {
-     "name": "audit_status",
-     "serde": {},
-     "type": "StageAuditStatus"
-    },
-    {
-     "name": "error_message",
-     "serde": {},
-     "type": "String"
-    }
-   ],
-   "serde": {}
-  },
-  "StageTemporalEdgePayload": {
-   "fields": [
-    {
-     "name": "edges_written",
-     "serde": {},
-     "type": "u32"
-    }
-   ],
-   "serde": {}
-  },
   "StatementCreateRequest": {
    "fields": [
     {
@@ -17342,21 +17231,6 @@
      "name": "edge_payload",
      "serde": {},
      "type": "Option<EdgeEventPayload>"
-    },
-    {
-     "name": "stage_kind",
-     "serde": {},
-     "type": "Option<StageKind>"
-    },
-    {
-     "name": "stage_outcome",
-     "serde": {},
-     "type": "Option<StageOutcome>"
-    },
-    {
-     "name": "stage_payload",
-     "serde": {},
-     "type": "Option<StagePayload>"
     },
     {
      "name": "journal",

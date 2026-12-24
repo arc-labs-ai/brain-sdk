@@ -1,13 +1,13 @@
 Corpus vendored from arc-labs-ai/brain-db
-commit: 096e4929321a98ef483b1b5fcf7dc34770459f3e
+commit: ba0fe0794162d4ec657d50c039c32595ea2579b7
 date: 2026-12-24
-crates/brain-protocol/tests/conformance.rs sha256: 6341867c79010c1ad9c65744a8dda5ba2602c2b87be5f72cc83cd629d5c4694c
+crates/brain-protocol/tests/conformance.rs sha256: 0e8624778356e5e2382602ebc9a2ceec4a109a692a0d3973ce474417d45bea17
 crates/brain-protocol/examples/write_conformance_corpus.rs sha256: f44e29e0158ed2b04edebb1cb83d2906f06a9f4903eca8e42d1a3afbd706dfd2
-index.json sha256: 90f52d12a999fc4ef1ee930171af0f9391dffb240f8aa676666b26e87756ba9b
-artifact inventory sha256: facde7bc79c3b69d23aa601dd1bec8c67f00ff3f2023586a4b4d511aca41fe55
+index.json sha256: 11dedc8861b72e9a17659af4f0b3cfa57f0a0170a718f585a47d58aebdfc31d0
+artifact inventory sha256: fa23ba5eb4b93cf2012766dd5cef8c60a4fc352adc7cefa9bbb5df52100be987
 
 The .bin and .json case files match crates/brain-protocol/tests/conformance/corpus
-generated from the committed producer recorded above. The inventory lists 521 artifacts across 260 cases.
+generated from the committed producer recorded above. The inventory lists 519 artifacts across 259 cases.
 Framed HELLO and WELCOME lengths include the frame header.
 
 Each case is a `.bin` holding the exact CBOR payload and a `.json` holding
@@ -94,6 +94,7 @@ answers.
 
 req_subscribe pins the resume cursor and resp_unsubscribe pins the final cursor.
 
+Write progress reaches subscribers through the lifecycle journal.
 resp_memory_lifecycle_event and resp_memory_lagged_event pin the memory
 lifecycle event and the lagged notice a subscriber receives when it falls
 behind the event stream; the lagged notice carries a cursor at last_missed.

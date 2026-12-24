@@ -266,7 +266,7 @@ The surface is the same in all three, in each language's own casing:
 | **Typed graph** | entities, statements and relations — create, read, supersede, retract, tombstone |
 | **Schema** | upload, validate, replace, drop, materialize procedural |
 | **Transactions** | begin, commit, abort |
-| **Change feed** | subscribe to changes as they land |
+| **Change feed** | subscribe to changes as they land and track write progress through lifecycle events |
 | **Spaces & sessions** | the per-request isolation unit, and conversation groupings |
 
 Each client multiplexes: one connection carries many requests at once, demultiplexed by `stream_id`, so verbs are concurrency-safe. Each ships a round-robin pool whose healthy-member accessor replaces a connection whose peer has gone away, and a retry layer with exponential backoff and full jitter that honors a server-sent `retry_after_ms` as its floor.

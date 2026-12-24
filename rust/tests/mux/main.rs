@@ -343,9 +343,6 @@ fn sample_event(lsn: u64) -> SubscriptionEvent {
         lsn: 0,
         graph_payload: None,
         edge_payload: None,
-        stage_kind: None,
-        stage_outcome: None,
-        stage_payload: None,
         journal: Some(Box::new(SubscriptionJournalEvent::Lifecycle(
             LifecycleEvent {
                 cursor: sample_cursor(lsn),

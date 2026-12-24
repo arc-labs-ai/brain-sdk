@@ -636,8 +636,8 @@ export class BrainHttpClient {
    * follow: `pendingStages` lists that work and `processingLag` counts the
    * space's memories still queued for it. To read the write fully settled,
    * send `wait: "derived"`, call {@link waitSettled} with the returned `lsn`
-   * (SPACE_STATUS `settledThroughLsn` reaches it), or follow its stages on the
-   * subscription feed.
+   * (SPACE_STATUS `settledThroughLsn` reaches it), or follow its lifecycle
+   * events on the subscription feed.
    *
    * A space whose processing lag stays above its budget answers 503
    * `overloaded` with `Retry-After`; the client retries no sooner than that

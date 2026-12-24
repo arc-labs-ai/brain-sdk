@@ -11,7 +11,7 @@ from pathlib import Path
 from sdk_tools.shared import SDK_ROOT as SDK
 
 FIXTURES = SDK / "tools/protocol-manifest/tests/fixtures"
-PIN = "85114aebf054befed96adf8d69f7b45edc34086a"
+PIN = "ba0fe0794162d4ec657d50c039c32595ea2579b7"
 BASELINE_MEDIAN_SECONDS = 1.196
 BASELINE_MAX_RSS_MB = 22.0
 MAPS = ("structs", "enums", "opcodes")
@@ -78,79 +78,6 @@ def example_enum():
         "encoding": "tagged", "repr": None, "variants": [{"name": "Variant"}],
         "serde": {"rename_all": "snake_case"},
     }
-
-
-D4_ENUM_VARIANTS = {
-    "AttrType": [
-        {"name": "Text"},
-        {"name": "Number"},
-        {"name": "Bool"},
-        {"name": "Date"},
-        {"name": "Timestamp"},
-        {"name": "Enum", "struct": [
-            field("variants", "Vec<String>"),
-        ]},
-        {"name": "Ref", "struct": [
-            field("target", "String"),
-        ]},
-    ],
-    "ConditionExpr": [
-        {"name": "Atom", "struct": [
-            field("field", "Vec<String>"),
-            field("op", "ConditionOp"),
-            field("value", "ConditionValue"),
-        ]},
-        {"name": "Matches", "struct": [
-            field("field", "Vec<String>"),
-            field("regex", "String"),
-        ]},
-        {"name": "And", "payload": "Box<ConditionExpr>, Box<ConditionExpr>"},
-        {"name": "Or", "payload": "Box<ConditionExpr>, Box<ConditionExpr>"},
-    ],
-    "ObjectTypeDecl": [
-        {"name": "Value", "struct": [
-            field("value_type", "AttrType"),
-        ]},
-        {"name": "Entity", "struct": [
-            field("entity_type", "String"),
-        ]},
-        {"name": "Memory"},
-        {"name": "Statement"},
-        {"name": "Any"},
-    ],
-    "ParseError": [
-        {"name": "Syntax", "struct": [
-            field("line", "usize"),
-            field("col", "usize"),
-            field("message", "String"),
-        ]},
-        {"name": "InvalidNumber", "struct": [
-            field("line", "usize"),
-            field("col", "usize"),
-            field("value", "String"),
-        ]},
-        {"name": "InvalidJson", "struct": [
-            field("line", "usize"),
-            field("col", "usize"),
-            field("message", "String"),
-        ]},
-        {"name": "InvalidDuration", "struct": [
-            field("line", "usize"),
-            field("col", "usize"),
-            field("value", "String"),
-        ]},
-        {"name": "InvalidCost", "struct": [
-            field("line", "usize"),
-            field("col", "usize"),
-            field("message", "String"),
-        ]},
-        {"name": "MissingField", "struct": [
-            field("line", "usize"),
-            field("col", "usize"),
-            field("field", "String"),
-        ]},
-    ],
-}
 
 
 PUBLIC_FROM = "unsupported serde from on public struct"

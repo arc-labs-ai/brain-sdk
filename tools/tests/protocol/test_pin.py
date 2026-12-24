@@ -17,7 +17,6 @@ from sdk_tools.shared import camel_to_snake
 from .support import (
     BASELINE_MAX_RSS_MB,
     BASELINE_MEDIAN_SECONDS,
-    D4_ENUM_VARIANTS,
     FIXTURES,
     PIN,
     PIN_CONVERSION,
@@ -65,13 +64,7 @@ class ManifestPinEvidence(unittest.TestCase):
             self.assert_pin_conversion(collect([tree]))
 
     def test_historical_pin_conversion_manifests(self):
-        saved = FIXTURES / "wire/pin-with-refused-helper-conversion.json"
-        reference = json.loads(saved.read_bytes())
-        for name, variants in D4_ENUM_VARIANTS.items():
-            reference["enums"][name]["variants"] = variants
-        expected = (
-            json.dumps(reference, ensure_ascii=False, sort_keys=True, indent=1) + "\n"
-        ).encode("utf-8")
+        expected = (FIXTURES / "wire/pin-with-refused-helper-conversion.json").read_bytes()
         conversion = b'#[serde(from = "ReviewIncoming")]'
         nested_conversion_tail = (
             b"\n#[derive(serde::Deserialize)]\n"
